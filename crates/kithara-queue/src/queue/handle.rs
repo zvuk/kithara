@@ -59,6 +59,57 @@ where
         Ok(id)
     }
 
+    #[kithara::hang_watchdog(ctx = String, timeout = kithara_test_utils::hang::default_timeout().min(Duration::from_secs(4)))]
+    pub(super) fn call(&self, command: QueueCommand<S>) -> Result<(), QueueError> {
+        let mut ticket = self.post(command)?;
+        let seq = ticket.seq().get();
+        loop {
+            let remaining = __hang_detector.remaining();
+            let now = Instant::now();
+            match ticket.wait_until(now + remaining) {
+                Ok(answer) => {
+                    hang_reset!();
+                    return answer.map_err(|refused| match refused {
+                        Refused::Owner(error) => error,
+                        Refused::Unanswered => PlayError::Closed.into(),
+                    });
+                }
+                Err(pending) => {
+                    ticket = pending;
+                    hang_tick!(format!("queue post {seq} wait_outcome=timeout"));
+                }
+            }
+        }
+    }
+
+    /// Removes all items and releases every active track.
+    /// # Errors
+    /// Returns a release refusal or a closed mailbox.
+    pub fn clear(&self) -> Result<(), QueueError> {
+        self.call(QueueCommand::RemoveAll)
+    }
+
+    /// Releases the tracks and cancels queue-owned work.
+    /// # Errors
+    /// Returns a release refusal or a closed mailbox.
+    pub fn close(&self) -> Result<(), QueueError> {
+        self.call(QueueCommand::Close)
+    }
+
+    /// Changes one setting on active and subsequent tracks.
+    /// # Errors
+    /// Returns the broadcast's refusal or a closed mailbox.
+    pub fn configure_track(&self, change: TrackSettingsChange) -> Result<(), QueueError> {
+        self.call(QueueCommand::ConfigureTrack(change, When::Next))
+    }
+
+    /// Forwards `changes` of the deck's FX units, applied at `at`, to the host owner.
+    /// # Errors
+    /// Returns the host's refusal or a closed mailbox.
+    pub fn fx(&self, at: When<SessionFrame>, changes: Vec<DeckFxChange>) -> Result<(), QueueError> {
+        self.call(QueueCommand::Fx { at, changes })
+    }
+
     /// Inserts an item after an identity, or at the head.
     /// # Errors
     /// Returns an unknown identity, the queue's refusal or a closed mailbox.
@@ -87,6 +138,78 @@ where
         Ok(id)
     }
 
+    /// Whether the queue is gone, so no command reaches it.
+    #[must_use]
+    pub fn is_closed(&self) -> bool {
+        self.postbox.is_closed()
+    }
+
+    /// Forwards one mix change to the deck owner at `at`.
+    /// # Errors
+    /// Returns the owner's refusal or a closed mailbox.
+    pub fn mix(
+        &self,
+        at: When<SessionFrame>,
+        change: DeckMixSettingsChange,
+    ) -> Result<(), QueueError> {
+        self.call(QueueCommand::Mix(change, at))
+    }
+
+    /// Moves after the last requested target.
+    /// Answers once the owner accepted and sent it; effects publish on receipts.
+    /// # Errors
+    /// Returns an admission refusal or a closed mailbox.
+    pub fn next(&self, transition: Transition) -> Result<(), QueueError> {
+        self.call(QueueCommand::Next {
+            transition,
+            at: When::Next,
+        })
+    }
+
+    /// Posts an interruption to the deck owner.
+    ///
+    /// # Errors
+    /// Returns [`QueueError::Play`] with [`PlayError::Closed`] if the queue or
+    /// mailbox is closed, or with [`PlayError::NotReady`] if the outbox has no
+    /// host session binding.
+    pub fn notify_interruption(&self, kind: InterruptionKind) -> Result<(), QueueError> {
+        self.call(QueueCommand::NotifyInterruption(kind))
+    }
+
+    pub fn pause(&self) {
+        let _ = self.call(QueueCommand::Pause { at: When::Next });
+    }
+
+    pub fn play(&self) {
+        let _ = self.call(QueueCommand::Play { at: When::Next });
+    }
+
+    /// Posts to the owner without waiting for admission or execution.
+    /// The ticket reports the owner's outcome; dropping it does not cancel the command.
+    ///
+    /// # Errors
+    /// Returns a closed mailbox. Observe the ticket off the owner's executor thread.
+    pub fn post(&self, command: QueueCommand<S>) -> Result<Ticket<QueueError>, QueueError> {
+        self.postbox
+            .post(command)
+            .map_err(|_| PlayError::Closed.into())
+    }
+
+    /// Selects the previous identity in navigation history.
+    /// Answers once the owner accepted and sent it; effects publish on receipts.
+    /// # Errors
+    /// Returns an admission refusal or a closed mailbox.
+    pub fn previous(&self, transition: Transition) -> Result<(), QueueError> {
+        self.call(QueueCommand::Previous(transition))
+    }
+
+    /// Removes an item.
+    /// # Errors
+    /// Returns an unknown identity, a release refusal or a closed mailbox.
+    pub fn remove(&self, id: TrackId) -> Result<(), QueueError> {
+        self.call(QueueCommand::Remove(id))
+    }
+
     /// Replaces the indexed occurrence in one owner pass.
     /// # Errors
     /// Returns an invalid index, duplicate identity, release refusal or closed mailbox.
@@ -100,12 +223,28 @@ where
         self.call(QueueCommand::ReplaceAt { index, id, source })
     }
 
-    pub fn play(&self) {
-        let _ = self.call(QueueCommand::Play { at: When::Next });
+    /// Replaces the current track with another source of the same media.
+    /// The logical track retains its identity, media position and known duration
+    /// while the incoming source has yet to report its extent.
+    /// The accepted source changes when the replacement enters the deck.
+    /// # Errors
+    /// Returns an unknown or non-current identity, an admission refusal or a closed mailbox.
+    pub fn replace_source<T: Into<TrackSource<S>>>(
+        &self,
+        id: TrackId,
+        source: T,
+    ) -> Result<(), QueueError> {
+        self.call(QueueCommand::ReplaceSource {
+            id,
+            source: source.into(),
+        })
     }
 
-    pub fn pause(&self) {
-        let _ = self.call(QueueCommand::Pause { at: When::Next });
+    /// Requests neutral gains and clears kill in the deck's EQ layout.
+    /// # Errors
+    /// Returns the host's refusal or a closed mailbox.
+    pub fn reset_eq(&self) -> Result<(), QueueError> {
+        self.call(QueueCommand::ResetEq)
     }
 
     /// Seeks the sounding track in media seconds.
@@ -137,96 +276,8 @@ where
         self.call(QueueCommand::Select { id, transition })
     }
 
-    /// Replaces the current track with another source of the same media.
-    /// The logical track retains its identity, media position and known duration
-    /// while the incoming source has yet to report its extent.
-    /// The accepted source changes when the replacement enters the deck.
-    /// # Errors
-    /// Returns an unknown or non-current identity, an admission refusal or a closed mailbox.
-    pub fn replace_source<T: Into<TrackSource<S>>>(
-        &self,
-        id: TrackId,
-        source: T,
-    ) -> Result<(), QueueError> {
-        self.call(QueueCommand::ReplaceSource {
-            id,
-            source: source.into(),
-        })
-    }
-
-    /// Moves after the last requested target.
-    /// Answers once the owner accepted and sent it; effects publish on receipts.
-    /// # Errors
-    /// Returns an admission refusal or a closed mailbox.
-    pub fn next(&self, transition: Transition) -> Result<(), QueueError> {
-        self.call(QueueCommand::Next {
-            transition,
-            at: When::Next,
-        })
-    }
-
-    /// Selects the previous identity in navigation history.
-    /// Answers once the owner accepted and sent it; effects publish on receipts.
-    /// # Errors
-    /// Returns an admission refusal or a closed mailbox.
-    pub fn previous(&self, transition: Transition) -> Result<(), QueueError> {
-        self.call(QueueCommand::Previous(transition))
-    }
-
-    /// Removes an item.
-    /// # Errors
-    /// Returns an unknown identity, a release refusal or a closed mailbox.
-    pub fn remove(&self, id: TrackId) -> Result<(), QueueError> {
-        self.call(QueueCommand::Remove(id))
-    }
-
-    /// Removes all items and releases every active track.
-    /// # Errors
-    /// Returns a release refusal or a closed mailbox.
-    pub fn clear(&self) -> Result<(), QueueError> {
-        self.call(QueueCommand::RemoveAll)
-    }
-
-    /// Replaces the queue's items.
-    /// # Errors
-    /// Returns a release refusal or a closed mailbox.
-    pub fn set_tracks<I, T>(&self, sources: I) -> Result<(), QueueError>
-    where
-        I: IntoIterator<Item = T>,
-        T: Into<TrackSource<S>>,
-    {
-        self.call(QueueCommand::SetTracks(
-            sources.into_iter().map(Into::into).collect(),
-        ))
-    }
-
-    /// Requests an owner pass.
-    /// # Errors
-    /// Returns the queue's refusal or a closed mailbox.
-    pub fn tick(&self) -> Result<(), QueueError> {
-        self.call(QueueCommand::Tick)
-    }
-
-    /// Releases the tracks and cancels queue-owned work.
-    /// # Errors
-    /// Returns a release refusal or a closed mailbox.
-    pub fn close(&self) -> Result<(), QueueError> {
-        self.call(QueueCommand::Close)
-    }
-
-    /// Changes one setting on active and subsequent tracks.
-    /// # Errors
-    /// Returns the broadcast's refusal or a closed mailbox.
-    pub fn configure_track(&self, change: TrackSettingsChange) -> Result<(), QueueError> {
-        self.call(QueueCommand::ConfigureTrack(change, When::Next))
-    }
-
-    /// Moves the deck's pitch by `step`; every active track and every later
-    /// track plays the pitch it lands on.
-    /// # Errors
-    /// Returns the broadcast's refusal or a closed mailbox.
-    pub fn step_pitch(&self, step: PitchStep) -> Result<(), QueueError> {
-        self.call(QueueCommand::StepPitch(step))
+    pub fn set_action_at_item_end(&self, action: ActionAtItemEnd) {
+        let _ = self.call(QueueCommand::SetActionAtItemEnd(action));
     }
 
     /// Changes the next transition's crossfade profile.
@@ -237,36 +288,6 @@ where
             QueueSettingsChange::Crossfade(settings),
             When::Next,
         ))
-    }
-
-    pub fn set_repeat(&self, mode: RepeatMode) {
-        let _ = self.call(QueueCommand::SetRepeat(mode));
-    }
-
-    pub fn set_playback_order(&self, order: PlaybackOrder) {
-        let _ = self.call(QueueCommand::SetPlaybackOrder(order));
-    }
-
-    pub fn set_action_at_item_end(&self, action: ActionAtItemEnd) {
-        let _ = self.call(QueueCommand::SetActionAtItemEnd(action));
-    }
-
-    /// Forwards one mix change to the deck owner at `at`.
-    /// # Errors
-    /// Returns the owner's refusal or a closed mailbox.
-    pub fn mix(
-        &self,
-        at: When<SessionFrame>,
-        change: DeckMixSettingsChange,
-    ) -> Result<(), QueueError> {
-        self.call(QueueCommand::Mix(change, at))
-    }
-
-    /// Forwards `changes` of the deck's FX units, applied at `at`, to the host owner.
-    /// # Errors
-    /// Returns the host's refusal or a closed mailbox.
-    pub fn fx(&self, at: When<SessionFrame>, changes: Vec<DeckFxChange>) -> Result<(), QueueError> {
-        self.call(QueueCommand::Fx { at, changes })
     }
 
     /// Forwards an EQ gain to the host owner.
@@ -305,60 +326,39 @@ where
         self.call(QueueCommand::SetEqLayout(layout))
     }
 
-    /// Requests neutral gains and clears kill in the deck's EQ layout.
+    pub fn set_playback_order(&self, order: PlaybackOrder) {
+        let _ = self.call(QueueCommand::SetPlaybackOrder(order));
+    }
+
+    pub fn set_repeat(&self, mode: RepeatMode) {
+        let _ = self.call(QueueCommand::SetRepeat(mode));
+    }
+
+    /// Replaces the queue's items.
     /// # Errors
-    /// Returns the host's refusal or a closed mailbox.
-    pub fn reset_eq(&self) -> Result<(), QueueError> {
-        self.call(QueueCommand::ResetEq)
+    /// Returns a release refusal or a closed mailbox.
+    pub fn set_tracks<I, T>(&self, sources: I) -> Result<(), QueueError>
+    where
+        I: IntoIterator<Item = T>,
+        T: Into<TrackSource<S>>,
+    {
+        self.call(QueueCommand::SetTracks(
+            sources.into_iter().map(Into::into).collect(),
+        ))
     }
 
-    /// Posts an interruption to the deck owner.
-    ///
+    /// Moves the deck's pitch by `step`; every active track and every later
+    /// track plays the pitch it lands on.
     /// # Errors
-    /// Returns [`QueueError::Play`] with [`PlayError::Closed`] if the queue or
-    /// mailbox is closed, or with [`PlayError::NotReady`] if the outbox has no
-    /// host session binding.
-    pub fn notify_interruption(&self, kind: InterruptionKind) -> Result<(), QueueError> {
-        self.call(QueueCommand::NotifyInterruption(kind))
+    /// Returns the broadcast's refusal or a closed mailbox.
+    pub fn step_pitch(&self, step: PitchStep) -> Result<(), QueueError> {
+        self.call(QueueCommand::StepPitch(step))
     }
 
-    /// Whether the queue is gone, so no command reaches it.
-    #[must_use]
-    pub fn is_closed(&self) -> bool {
-        self.postbox.is_closed()
-    }
-
-    /// Posts to the owner without waiting for admission or execution.
-    /// The ticket reports the owner's outcome; dropping it does not cancel the command.
-    ///
+    /// Requests an owner pass.
     /// # Errors
-    /// Returns a closed mailbox. Observe the ticket off the owner's executor thread.
-    pub fn post(&self, command: QueueCommand<S>) -> Result<Ticket<QueueError>, QueueError> {
-        self.postbox
-            .post(command)
-            .map_err(|_| PlayError::Closed.into())
-    }
-
-    #[kithara::hang_watchdog(ctx = String, timeout = kithara_test_utils::hang::default_timeout().min(Duration::from_secs(4)))]
-    pub(super) fn call(&self, command: QueueCommand<S>) -> Result<(), QueueError> {
-        let mut ticket = self.post(command)?;
-        let seq = ticket.seq().get();
-        loop {
-            let remaining = __hang_detector.remaining();
-            let now = Instant::now();
-            match ticket.wait_until(now + remaining) {
-                Ok(answer) => {
-                    hang_reset!();
-                    return answer.map_err(|refused| match refused {
-                        Refused::Owner(error) => error,
-                        Refused::Unanswered => PlayError::Closed.into(),
-                    });
-                }
-                Err(pending) => {
-                    ticket = pending;
-                    hang_tick!(format!("queue post {seq} wait_outcome=timeout"));
-                }
-            }
-        }
+    /// Returns the queue's refusal or a closed mailbox.
+    pub fn tick(&self) -> Result<(), QueueError> {
+        self.call(QueueCommand::Tick)
     }
 }

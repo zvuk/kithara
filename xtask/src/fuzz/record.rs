@@ -1,5 +1,3 @@
-//! Sealed effective invocation records and replay admission.
-
 use std::{
     collections::BTreeMap,
     fs,

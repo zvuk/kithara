@@ -1,11 +1,3 @@
-//! Host CPU steal, PSI, and runner-slice cgroup pressure telemetry for Linux
-//! health ticks.
-//!
-//! Real-clock test freezes of 1-2 seconds with near-zero thread runqueue wait
-//! point to hypervisor steal, cgroup CPU throttling, or `MemoryHigh` reclaim
-//! stalls inside `kithara-ci-runners.slice`. Logging these counters on each
-//! health pass puts their timeline directly into the host journal.
-
 use std::{fs, path::Path};
 
 use tracing::info;

@@ -52,10 +52,21 @@ impl SmoothedParam64 {
         }
     }
 
-    /// Replace the target without changing the current value.
-    pub fn set_value(&mut self, value: f64) {
-        self.target = value;
-        self.target_times_a = value * (1.0 - self.b1);
+    /// The retained value, without advancing or settling the filter.
+    #[must_use]
+    pub fn current_value(&self) -> f64 {
+        self.value
+    }
+
+    fn decay(seconds: f64, ratio: f64, sample_rate: NonZeroU32) -> f64 {
+        let frames = (seconds * f64::from(sample_rate.get())).max(1.0);
+        ratio.powf(frames.recip())
+    }
+
+    /// Whether the retained value equals its current target.
+    #[must_use]
+    pub fn has_settled(&self) -> bool {
+        self.value == self.target
     }
 
     /// Advance one frame using separate multiplies and addition.
@@ -63,6 +74,17 @@ impl SmoothedParam64 {
     pub fn next_smoothed(&mut self) -> f64 {
         self.value = self.target_times_a + self.value * self.b1;
         self.value
+    }
+
+    /// Clear smoothing history while retaining the target.
+    pub fn reset_to_target(&mut self) {
+        self.value = self.target;
+    }
+
+    /// Replace the target without changing the current value.
+    pub fn set_value(&mut self, value: f64) {
+        self.target = value;
+        self.target_times_a = value * (1.0 - self.b1);
     }
 
     /// Snap within the configured fraction of the span; the boundary is strict.
@@ -79,32 +101,10 @@ impl SmoothedParam64 {
         }
     }
 
-    /// Whether the retained value equals its current target.
-    #[must_use]
-    pub fn has_settled(&self) -> bool {
-        self.value == self.target
-    }
-
-    /// The retained value, without advancing or settling the filter.
-    #[must_use]
-    pub fn current_value(&self) -> f64 {
-        self.value
-    }
-
-    /// Clear smoothing history while retaining the target.
-    pub fn reset_to_target(&mut self) {
-        self.value = self.target;
-    }
-
     /// Recompute time constants without resetting the current value.
     pub fn update_sample_rate(&mut self, sample_rate: NonZeroU32) {
         self.b1 = Self::decay(self.smooth_seconds, self.settle_ratio, sample_rate);
         self.target_times_a = self.target * (1.0 - self.b1);
-    }
-
-    fn decay(seconds: f64, ratio: f64, sample_rate: NonZeroU32) -> f64 {
-        let frames = (seconds * f64::from(sample_rate.get())).max(1.0);
-        ratio.powf(frames.recip())
     }
 }
 

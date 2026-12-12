@@ -1,5 +1,3 @@
-//! The libFuzzer process: admitted options, one sealed record, one outcome.
-
 use std::{
     fs,
     path::{Path, PathBuf},

@@ -1,5 +1,3 @@
-//! Explicit per-target fuzz policy resolved from `tests/fuzz/Cargo.toml`.
-
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,

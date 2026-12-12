@@ -74,27 +74,6 @@ impl<S> TrackSource<S>
 where
     S: HasPool<u8> + Send + Sync + 'static,
 {
-    /// Canonical source location: the string for [`TrackSource::Uri`], the
-    /// config's URL or file path for [`TrackSource::Config`]. `None` only
-    /// for a non-UTF-8 file path.
-    #[must_use]
-    pub fn uri(&self) -> Option<&str> {
-        match self {
-            Self::Uri(s) => Some(s),
-            Self::Config(cfg) => match cfg.source() {
-                ResourceSrc::Url(url) => Some(url.as_str()),
-                ResourceSrc::Path(path) => path.to_str(),
-            },
-        }
-    }
-
-    pub(crate) fn metadata(&self) -> Option<&TrackMetadata> {
-        match self {
-            Self::Config(config) => config.metadata(),
-            Self::Uri(_) => None,
-        }
-    }
-
     /// The analysis document this source's settings request, if any.
     pub(crate) fn analysis(&self) -> Option<&ArtifactRequest> {
         match self {
@@ -107,6 +86,27 @@ where
         match self {
             Self::Config(config) => config.beat_grid(),
             Self::Uri(_) => None,
+        }
+    }
+
+    pub(crate) fn metadata(&self) -> Option<&TrackMetadata> {
+        match self {
+            Self::Config(config) => config.metadata(),
+            Self::Uri(_) => None,
+        }
+    }
+
+    /// Canonical source location: the string for [`TrackSource::Uri`], the
+    /// config's URL or file path for [`TrackSource::Config`]. `None` only
+    /// for a non-UTF-8 file path.
+    #[must_use]
+    pub fn uri(&self) -> Option<&str> {
+        match self {
+            Self::Uri(s) => Some(s),
+            Self::Config(cfg) => match cfg.source() {
+                ResourceSrc::Url(url) => Some(url.as_str()),
+                ResourceSrc::Path(path) => path.to_str(),
+            },
         }
     }
 }
@@ -319,29 +319,6 @@ where
         read
     }
 
-    /// Place what `id`'s analysis read `read` answered and record
-    /// [`QueueEvent::TrackAnalysisChanged`], unless the track no longer holds
-    /// that read: a removed track or a replaced request drops its answer.
-    pub(crate) fn place_analysis(
-        &mut self,
-        id: TrackId,
-        read: u64,
-        analysis: Option<Arc<TrackAnalysis>>,
-    ) {
-        let Some(record) = self.record_mut(id) else {
-            return;
-        };
-        if !record
-            .analysis_read
-            .as_ref()
-            .is_some_and(|claim| claim.holds(read))
-        {
-            return;
-        }
-        record.analysis = analysis.map_or(ArtifactState::Failed, ArtifactState::Ready);
-        self.events.push(QueueEvent::TrackAnalysisChanged { id });
-    }
-
     pub(crate) fn begin_beat_grid(
         &mut self,
         id: TrackId,
@@ -373,6 +350,29 @@ where
         read
     }
 
+    /// Place what `id`'s analysis read `read` answered and record
+    /// [`QueueEvent::TrackAnalysisChanged`], unless the track no longer holds
+    /// that read: a removed track or a replaced request drops its answer.
+    pub(crate) fn place_analysis(
+        &mut self,
+        id: TrackId,
+        read: u64,
+        analysis: Option<Arc<TrackAnalysis>>,
+    ) {
+        let Some(record) = self.record_mut(id) else {
+            return;
+        };
+        if !record
+            .analysis_read
+            .as_ref()
+            .is_some_and(|claim| claim.holds(read))
+        {
+            return;
+        }
+        record.analysis = analysis.map_or(ArtifactState::Failed, ArtifactState::Ready);
+        self.events.push(QueueEvent::TrackAnalysisChanged { id });
+    }
+
     pub(crate) fn place_beat_grid(
         &mut self,
         id: TrackId,
@@ -393,18 +393,6 @@ where
         self.events.push(QueueEvent::TrackBeatGridChanged { id });
     }
 
-    delegate::delegate! {
-        to self {
-            /// The analysis document `id`'s source requests now.
-            #[expr($.and_then(|record| record.source.analysis().cloned()))]
-            #[call(find)]
-            pub(crate) fn analysis_request(&self, id: TrackId) -> Option<ArtifactRequest>;
-            #[expr($?.source.beat_grid().cloned())]
-            #[call(find)]
-            pub(crate) fn beat_grid_request(&self, id: TrackId) -> Option<BeatGridSource>;
-        }
-    }
-
     /// Place the cover a load read for `id` and record
     /// [`QueueEvent::TrackMetadataChanged`], unless that load's token `load`
     /// is cancelled: a superseded load's cover is dropped.
@@ -417,6 +405,18 @@ where
         };
         record.metadata.artwork = Some(cover);
         self.events.push(QueueEvent::TrackMetadataChanged { id });
+    }
+
+    delegate::delegate! {
+        to self {
+            /// The analysis document `id`'s source requests now.
+            #[expr($.and_then(|record| record.source.analysis().cloned()))]
+            #[call(find)]
+            pub(crate) fn analysis_request(&self, id: TrackId) -> Option<ArtifactRequest>;
+            #[expr($?.source.beat_grid().cloned())]
+            #[call(find)]
+            pub(crate) fn beat_grid_request(&self, id: TrackId) -> Option<BeatGridSource>;
+        }
     }
 }
 
@@ -433,95 +433,6 @@ where
         }
     }
 
-    delegate::delegate! {
-        to self {
-            /// What reaches `id`'s decoder from the observers attached to it.
-            #[expr($.map(|record| Box::new(record.observer.relay()) as Box<dyn AudioObserver>))]
-            #[call(find)]
-            pub(crate) fn observer(&self, id: TrackId) -> Option<Box<dyn AudioObserver>>;
-            #[expr($.is_some_and(|record| record.source_change.is_some()))]
-            #[call(find)]
-            pub(crate) fn is_changing_source(&self, id: TrackId) -> bool;
-            #[expr($.map(|record| &record.status))]
-            #[call(find)]
-            pub(crate) fn status(&self, id: TrackId) -> Option<&TrackStatus>;
-        }
-    }
-
-    pub(crate) fn load_spec(&self, id: TrackId) -> Option<(TrackSource<S>, Position)> {
-        self.find(id).map(|record| {
-            record.source_change.as_ref().map_or_else(
-                || (record.source.clone(), record.initial_position),
-                |change| (change.source.clone(), change.position),
-            )
-        })
-    }
-
-    pub(crate) fn stage_source(
-        &mut self,
-        id: TrackId,
-        source: TrackSource<S>,
-        position: Position,
-    ) -> Result<(), QueueError> {
-        let record = self.record_mut(id).ok_or(QueueError::UnknownTrackId(id))?;
-        if record.source_change.is_some() {
-            return Err(QueueError::NotReady(id));
-        }
-        record.source_change = Some(SourceChange {
-            source,
-            position,
-            previous_status: record.status.clone(),
-        });
-        record.source_failed = false;
-        Ok(())
-    }
-
-    pub(crate) fn fail_source(&mut self, id: TrackId) {
-        self.restore_source(id);
-        if let Some(record) = self.record_mut(id) {
-            record.source_failed = true;
-        }
-    }
-
-    pub(crate) fn commit_source(&mut self, id: TrackId, duration: Option<Duration>) -> bool {
-        let Some(record) = self.record_mut(id) else {
-            return false;
-        };
-        let Some(change) = record.source_change.take() else {
-            return false;
-        };
-        record.url = change.source.uri().map(str::to_owned);
-        record.source = change.source;
-        record.logical_duration = duration.or(record.logical_duration);
-        true
-    }
-
-    /// The end `id` shows: its source's own end once known, which then
-    /// replaces any end carried over from a previous source.
-    pub(crate) fn known_duration(
-        &mut self,
-        id: TrackId,
-        own: Option<Duration>,
-    ) -> Option<Duration> {
-        let record = self.record_mut(id)?;
-        if own.is_some() {
-            record.logical_duration = own;
-        }
-        record.logical_duration
-    }
-
-    pub(crate) fn restore_source(&mut self, id: TrackId) -> bool {
-        let Some(record) = self.record_mut(id) else {
-            return false;
-        };
-        let Some(change) = record.source_change.take() else {
-            return false;
-        };
-        drop(record.load.take());
-        self.set_status(id, change.previous_status);
-        true
-    }
-
     /// `id` loads under `load`: a load it replaces is cancelled.
     pub(crate) fn begin_load(&mut self, id: TrackId, load: TrackLoad) {
         let Some(record) = self.record_mut(id) else {
@@ -530,125 +441,6 @@ where
         record.load = Some(load);
         if !matches!(record.status, TrackStatus::Loading | TrackStatus::Slow) {
             self.set_status(id, TrackStatus::Loading);
-        }
-    }
-
-    /// `id`'s track opened on the deck or in the background: the token passes to its
-    /// resource, the metadata the caller left unset fills from the decoder's
-    /// tags, and the track is `Loaded`. `false` when the load was cancelled
-    /// meanwhile: the cancel is the last word on it, and the track is left
-    /// `Cancelled` for the queue to let go. An already `Loaded` or `Consumed` record also
-    /// returns `false` without announcing another status change.
-    pub(crate) fn loaded(&mut self, id: TrackId, metadata: &TrackMetadata) -> bool {
-        let Some(record) = self.record_mut(id) else {
-            return false;
-        };
-        if matches!(record.status, TrackStatus::Loaded | TrackStatus::Consumed) {
-            return false;
-        }
-        if record.load_cancelled() {
-            self.set_status(id, TrackStatus::Cancelled);
-            return false;
-        }
-        if let Some(mut load) = record.load.take() {
-            load.disarm();
-        }
-        record.metadata.fill_missing_from(metadata);
-        self.set_status(id, TrackStatus::Loaded);
-        true
-    }
-
-    /// `id`'s open was refused with `error`. Returns whether to ask again.
-    ///
-    /// A cancel is the last word on a load, whatever its open ended with. A
-    /// refusal a later ask can answer keeps a `wanted` track loading, so a
-    /// track chosen during an outage plays once the network answers; a load
-    /// nobody waits for fails. A track no longer loading has nothing to fail.
-    pub(crate) fn refused(
-        &mut self,
-        id: TrackId,
-        error: &QueueError,
-        asks_again: bool,
-        wanted: bool,
-    ) -> bool {
-        let Some(record) = self.find(id) else {
-            return false;
-        };
-        if !matches!(record.status, TrackStatus::Loading | TrackStatus::Slow) {
-            return false;
-        }
-        if record.load_cancelled() {
-            self.set_status(id, TrackStatus::Cancelled);
-            return false;
-        }
-        if asks_again && wanted {
-            debug!(?id, %error, "a wanted load failed on a cause a later ask can answer; asking again");
-            return true;
-        }
-        self.fail(id, error);
-        false
-    }
-
-    /// Fail `id` with `error`. Its load gives the track's token up rather
-    /// than cancelling it: a cover read beside the load still lands.
-    pub(crate) fn fail(&mut self, id: TrackId, error: &QueueError) {
-        if let Some(mut load) = self.record_mut(id).and_then(|record| record.load.take()) {
-            load.disarm();
-        }
-        self.set_status(id, TrackStatus::Failed(error.to_string()));
-    }
-
-    fn find(&self, id: TrackId) -> Option<&TrackRecord<S>> {
-        self.records.iter().find(|record| record.id == id)
-    }
-
-    fn record_mut(&mut self, id: TrackId) -> Option<&mut TrackRecord<S>> {
-        self.records_mut().iter_mut().find(|record| record.id == id)
-    }
-
-    /// The records for a direct edit. Callers that only need to flip status
-    /// should prefer [`Self::set_status`].
-    pub(crate) fn records_mut(&mut self) -> &mut Vec<TrackRecord<S>> {
-        self.revision += 1;
-        &mut self.records
-    }
-
-    /// Take the changes recorded since the last take, in order, for the
-    /// queue to announce.
-    pub(crate) fn drain_events(&mut self) -> vec::Drain<'_, QueueEvent> {
-        self.events.drain(..)
-    }
-
-    /// The rows the queue publishes for its handles, in queue order.
-    pub(crate) fn rows(&self) -> Arc<[TrackRow<S>]> {
-        self.records
-            .iter()
-            .map(|record| TrackRow {
-                entry: record.entry(),
-                source: record.source.clone(),
-                observer: record.observer.clone(),
-            })
-            .collect()
-    }
-
-    /// Set `record.status` and record [`QueueEvent::TrackStatusChanged`] when
-    /// it differs from the status the track had.
-    /// `Cancelled` also aborts the track's live load: a cancelled track never
-    /// keeps loading.
-    /// No-op when `id` is not present (caller raced `Queue::remove`).
-    pub(crate) fn set_status(&mut self, id: TrackId, status: TrackStatus) {
-        let Some(record) = self.record_mut(id) else {
-            return;
-        };
-        let changed = record.status != status;
-        record.status = status.clone();
-        let aborted = matches!(status, TrackStatus::Cancelled)
-            .then(|| record.load.take())
-            .flatten();
-        drop(aborted);
-        if changed {
-            self.events
-                .push(QueueEvent::TrackStatusChanged { id, status });
         }
     }
 
@@ -694,6 +486,214 @@ where
                 record.analysis = ArtifactState::Failed;
             }
             self.events.push(QueueEvent::TrackAnalysisChanged { id });
+        }
+    }
+
+    pub(crate) fn commit_source(&mut self, id: TrackId, duration: Option<Duration>) -> bool {
+        let Some(record) = self.record_mut(id) else {
+            return false;
+        };
+        let Some(change) = record.source_change.take() else {
+            return false;
+        };
+        record.url = change.source.uri().map(str::to_owned);
+        record.source = change.source;
+        record.logical_duration = duration.or(record.logical_duration);
+        true
+    }
+
+    /// Take the changes recorded since the last take, in order, for the
+    /// queue to announce.
+    pub(crate) fn drain_events(&mut self) -> vec::Drain<'_, QueueEvent> {
+        self.events.drain(..)
+    }
+
+    /// Fail `id` with `error`. Its load gives the track's token up rather
+    /// than cancelling it: a cover read beside the load still lands.
+    pub(crate) fn fail(&mut self, id: TrackId, error: &QueueError) {
+        if let Some(mut load) = self.record_mut(id).and_then(|record| record.load.take()) {
+            load.disarm();
+        }
+        self.set_status(id, TrackStatus::Failed(error.to_string()));
+    }
+
+    pub(crate) fn fail_source(&mut self, id: TrackId) {
+        self.restore_source(id);
+        if let Some(record) = self.record_mut(id) {
+            record.source_failed = true;
+        }
+    }
+
+    fn find(&self, id: TrackId) -> Option<&TrackRecord<S>> {
+        self.records.iter().find(|record| record.id == id)
+    }
+
+    /// The end `id` shows: its source's own end once known, which then
+    /// replaces any end carried over from a previous source.
+    pub(crate) fn known_duration(
+        &mut self,
+        id: TrackId,
+        own: Option<Duration>,
+    ) -> Option<Duration> {
+        let record = self.record_mut(id)?;
+        if own.is_some() {
+            record.logical_duration = own;
+        }
+        record.logical_duration
+    }
+
+    pub(crate) fn load_spec(&self, id: TrackId) -> Option<(TrackSource<S>, Position)> {
+        self.find(id).map(|record| {
+            record.source_change.as_ref().map_or_else(
+                || (record.source.clone(), record.initial_position),
+                |change| (change.source.clone(), change.position),
+            )
+        })
+    }
+
+    /// `id`'s track opened on the deck or in the background: the token passes to its
+    /// resource, the metadata the caller left unset fills from the decoder's
+    /// tags, and the track is `Loaded`. `false` when the load was cancelled
+    /// meanwhile: the cancel is the last word on it, and the track is left
+    /// `Cancelled` for the queue to let go. An already `Loaded` or `Consumed` record also
+    /// returns `false` without announcing another status change.
+    pub(crate) fn loaded(&mut self, id: TrackId, metadata: &TrackMetadata) -> bool {
+        let Some(record) = self.record_mut(id) else {
+            return false;
+        };
+        if matches!(record.status, TrackStatus::Loaded | TrackStatus::Consumed) {
+            return false;
+        }
+        if record.load_cancelled() {
+            self.set_status(id, TrackStatus::Cancelled);
+            return false;
+        }
+        if let Some(mut load) = record.load.take() {
+            load.disarm();
+        }
+        record.metadata.fill_missing_from(metadata);
+        self.set_status(id, TrackStatus::Loaded);
+        true
+    }
+
+    fn record_mut(&mut self, id: TrackId) -> Option<&mut TrackRecord<S>> {
+        self.records_mut().iter_mut().find(|record| record.id == id)
+    }
+
+    /// The records for a direct edit. Callers that only need to flip status
+    /// should prefer [`Self::set_status`].
+    pub(crate) fn records_mut(&mut self) -> &mut Vec<TrackRecord<S>> {
+        self.revision += 1;
+        &mut self.records
+    }
+
+    /// `id`'s open was refused with `error`. Returns whether to ask again.
+    ///
+    /// A cancel is the last word on a load, whatever its open ended with. A
+    /// refusal a later ask can answer keeps a `wanted` track loading, so a
+    /// track chosen during an outage plays once the network answers; a load
+    /// nobody waits for fails. A track no longer loading has nothing to fail.
+    pub(crate) fn refused(
+        &mut self,
+        id: TrackId,
+        error: &QueueError,
+        asks_again: bool,
+        wanted: bool,
+    ) -> bool {
+        let Some(record) = self.find(id) else {
+            return false;
+        };
+        if !matches!(record.status, TrackStatus::Loading | TrackStatus::Slow) {
+            return false;
+        }
+        if record.load_cancelled() {
+            self.set_status(id, TrackStatus::Cancelled);
+            return false;
+        }
+        if asks_again && wanted {
+            debug!(?id, %error, "a wanted load failed on a cause a later ask can answer; asking again");
+            return true;
+        }
+        self.fail(id, error);
+        false
+    }
+
+    pub(crate) fn restore_source(&mut self, id: TrackId) -> bool {
+        let Some(record) = self.record_mut(id) else {
+            return false;
+        };
+        let Some(change) = record.source_change.take() else {
+            return false;
+        };
+        drop(record.load.take());
+        self.set_status(id, change.previous_status);
+        true
+    }
+
+    /// The rows the queue publishes for its handles, in queue order.
+    pub(crate) fn rows(&self) -> Arc<[TrackRow<S>]> {
+        self.records
+            .iter()
+            .map(|record| TrackRow {
+                entry: record.entry(),
+                source: record.source.clone(),
+                observer: record.observer.clone(),
+            })
+            .collect()
+    }
+
+    /// Set `record.status` and record [`QueueEvent::TrackStatusChanged`] when
+    /// it differs from the status the track had.
+    /// `Cancelled` also aborts the track's live load: a cancelled track never
+    /// keeps loading.
+    /// No-op when `id` is not present (caller raced `Queue::remove`).
+    pub(crate) fn set_status(&mut self, id: TrackId, status: TrackStatus) {
+        let Some(record) = self.record_mut(id) else {
+            return;
+        };
+        let changed = record.status != status;
+        record.status = status.clone();
+        let aborted = matches!(status, TrackStatus::Cancelled)
+            .then(|| record.load.take())
+            .flatten();
+        drop(aborted);
+        if changed {
+            self.events
+                .push(QueueEvent::TrackStatusChanged { id, status });
+        }
+    }
+
+    pub(crate) fn stage_source(
+        &mut self,
+        id: TrackId,
+        source: TrackSource<S>,
+        position: Position,
+    ) -> Result<(), QueueError> {
+        let record = self.record_mut(id).ok_or(QueueError::UnknownTrackId(id))?;
+        if record.source_change.is_some() {
+            return Err(QueueError::NotReady(id));
+        }
+        record.source_change = Some(SourceChange {
+            source,
+            position,
+            previous_status: record.status.clone(),
+        });
+        record.source_failed = false;
+        Ok(())
+    }
+
+    delegate::delegate! {
+        to self {
+            /// What reaches `id`'s decoder from the observers attached to it.
+            #[expr($.map(|record| Box::new(record.observer.relay()) as Box<dyn AudioObserver>))]
+            #[call(find)]
+            pub(crate) fn observer(&self, id: TrackId) -> Option<Box<dyn AudioObserver>>;
+            #[expr($.is_some_and(|record| record.source_change.is_some()))]
+            #[call(find)]
+            pub(crate) fn is_changing_source(&self, id: TrackId) -> bool;
+            #[expr($.map(|record| &record.status))]
+            #[call(find)]
+            pub(crate) fn status(&self, id: TrackId) -> Option<&TrackStatus>;
         }
     }
 }

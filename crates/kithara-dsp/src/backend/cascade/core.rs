@@ -42,27 +42,12 @@ impl Cascade {
         })
     }
 
-    pub(crate) fn set_section(
-        &mut self,
-        section: usize,
-        planes: Range<usize>,
-        coefficients: [f32; 5],
-    ) -> Result<(), FilterError> {
-        if section >= self.sections.get() || planes.is_empty() || planes.end > self.channels.get() {
+    #[cfg(any(test, not(any(target_os = "macos", target_os = "ios"))))]
+    pub(crate) fn copy_state_from(&mut self, source: &Self) -> Result<(), FilterError> {
+        if self.channels != source.channels || self.state.len() != source.state.len() {
             return Err(FilterError::Shape);
         }
-        let selected = self
-            .coefficients
-            .get_mut(
-                planes.start.saturating_mul(self.sections.get())
-                    ..planes.end.saturating_mul(self.sections.get()),
-            )
-            .ok_or(FilterError::Shape)?;
-        for channel in selected.chunks_exact_mut(self.sections.get()) {
-            if let Some(slot) = channel.get_mut(section) {
-                *slot = coefficients;
-            }
-        }
+        self.state.copy_from_slice(&source.state);
         Ok(())
     }
 
@@ -104,12 +89,27 @@ impl Cascade {
         self.state.fill([0.0; 4]);
     }
 
-    #[cfg(any(test, not(any(target_os = "macos", target_os = "ios"))))]
-    pub(crate) fn copy_state_from(&mut self, source: &Self) -> Result<(), FilterError> {
-        if self.channels != source.channels || self.state.len() != source.state.len() {
+    pub(crate) fn set_section(
+        &mut self,
+        section: usize,
+        planes: Range<usize>,
+        coefficients: [f32; 5],
+    ) -> Result<(), FilterError> {
+        if section >= self.sections.get() || planes.is_empty() || planes.end > self.channels.get() {
             return Err(FilterError::Shape);
         }
-        self.state.copy_from_slice(&source.state);
+        let selected = self
+            .coefficients
+            .get_mut(
+                planes.start.saturating_mul(self.sections.get())
+                    ..planes.end.saturating_mul(self.sections.get()),
+            )
+            .ok_or(FilterError::Shape)?;
+        for channel in selected.chunks_exact_mut(self.sections.get()) {
+            if let Some(slot) = channel.get_mut(section) {
+                *slot = coefficients;
+            }
+        }
         Ok(())
     }
 }

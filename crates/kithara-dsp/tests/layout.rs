@@ -10,8 +10,6 @@ const STARTS: [usize; 2] = [0, 3];
 const MAX_CHANNELS: usize = 8;
 /// Past eight planes, where a stack array of plane references would spill.
 const MAX_CHANNEL_MAJOR: usize = 12;
-/// Samples after the last whole plane, which a channel-major layout ignores.
-const LEFTOVERS: [usize; 2] = [0, 1];
 const TAIL: usize = 3;
 const UNWRITTEN: f32 = -1.0;
 
@@ -139,6 +137,9 @@ fn typed_interleave_matches_fast_interleave_for_checked_views(#[case] inputs: us
 
 #[kithara::test]
 fn deinterleave_channel_major_matches_fast_interleave_over_its_planes() {
+    /// Samples after the last whole plane, which a channel-major layout ignores.
+    const LEFTOVERS: [usize; 2] = [0, 1];
+
     for inputs in 1..=MAX_CHANNEL_MAJOR {
         for outputs in 1..=MAX_CHANNEL_MAJOR {
             for frames in FRAMES {

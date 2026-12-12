@@ -30,9 +30,6 @@ pub(crate) const WARM_FRAMES: usize = 4096;
 pub(crate) const PRELUDE: usize = 529;
 /// Decks sounding together in the many-slot case.
 pub(crate) const DECKS: usize = 8;
-/// Many-slot amplitudes keep the summed decks below the session limiter.
-pub(crate) const MANY_LEVELS: [f64; 2] = [0.125, 0.031_25];
-const SINGLE_LEVELS: [f64; 2] = [1.0, 0.25];
 
 pub(super) async fn loaded_player() -> OfflinePlayer {
     let harness = OfflinePlayer::with_sample_rate(
@@ -79,6 +76,10 @@ pub(crate) struct Decks {
 
 impl Decks {
     pub(crate) async fn new(count: usize) -> Self {
+        /// Many-slot amplitudes keep the summed decks below the session limiter.
+        const MANY_LEVELS: [f64; 2] = [0.125, 0.031_25];
+        const SINGLE_LEVELS: [f64; 2] = [1.0, 0.25];
+
         let harness = loaded_player().await;
         let item = harness
             .with_queue(|queue| queue.current().expect("loaded item").id)
@@ -158,6 +159,46 @@ impl Decks {
         decks
     }
 
+    pub(crate) fn check(&self, output: &[f32], expected: &[f32]) {
+        assert_eq!(output, expected);
+        assert_eq!(self.harness.metrics().underruns(), 0);
+    }
+
+    /// Interleaved output of `frames` program frames on every deck.
+    pub(crate) fn oracle(&self, frames: usize, shape: CurveShape) -> Vec<f32> {
+        (0..frames)
+            .flat_map(|frame| {
+                let mut gain = [frame.to_f64().expect("offset") / frames.to_f64().expect("length")];
+                shape.process(&mut gain, self.levels);
+                [self.sample(gain[0].to_f32().expect("bounded gain")); 2]
+            })
+            .collect()
+    }
+
+    /// Submit a program `PRELUDE` frames ahead and render up to its first knot.
+    pub(crate) async fn prepare(&self, frames: usize, shape: CurveShape) {
+        let start = self.harness.host().position() + u64::try_from(PRELUDE).expect("prelude");
+        self.submit(start, frames, shape).await;
+        let _ = self.harness.render(PRELUDE).await;
+    }
+
+    /// The fixture sample at `gain`, summed over every deck in deck order.
+    fn sample(&self, gain: f32) -> f32 {
+        (0..self.slots.len()).fold(0.0, |sum, _| sum + 0.5 * gain)
+    }
+
+    /// Submit the same program to every deck.
+    pub(crate) async fn submit(&self, start: u64, frames: usize, shape: CurveShape) {
+        for (control, item) in &self.slots {
+            let program = program(self.levels, start, frames, shape);
+            let item = *item;
+            self.harness
+                .run(control, move |queue| queue.gain_program(item, program))
+                .await
+                .expect("reachable output curve");
+        }
+    }
+
     /// Retry a control call across rendered blocks until the deck has published.
     async fn until_ready(
         &self,
@@ -174,46 +215,6 @@ impl Decks {
             }
         }
         panic!("deck never published");
-    }
-
-    /// Submit the same program to every deck.
-    pub(crate) async fn submit(&self, start: u64, frames: usize, shape: CurveShape) {
-        for (control, item) in &self.slots {
-            let program = program(self.levels, start, frames, shape);
-            let item = *item;
-            self.harness
-                .run(control, move |queue| queue.gain_program(item, program))
-                .await
-                .expect("reachable output curve");
-        }
-    }
-
-    /// Submit a program `PRELUDE` frames ahead and render up to its first knot.
-    pub(crate) async fn prepare(&self, frames: usize, shape: CurveShape) {
-        let start = self.harness.host().position() + u64::try_from(PRELUDE).expect("prelude");
-        self.submit(start, frames, shape).await;
-        let _ = self.harness.render(PRELUDE).await;
-    }
-
-    /// Interleaved output of `frames` program frames on every deck.
-    pub(crate) fn oracle(&self, frames: usize, shape: CurveShape) -> Vec<f32> {
-        (0..frames)
-            .flat_map(|frame| {
-                let mut gain = [frame.to_f64().expect("offset") / frames.to_f64().expect("length")];
-                shape.process(&mut gain, self.levels);
-                [self.sample(gain[0].to_f32().expect("bounded gain")); 2]
-            })
-            .collect()
-    }
-
-    /// The fixture sample at `gain`, summed over every deck in deck order.
-    fn sample(&self, gain: f32) -> f32 {
-        (0..self.slots.len()).fold(0.0, |sum, _| sum + 0.5 * gain)
-    }
-
-    pub(crate) fn check(&self, output: &[f32], expected: &[f32]) {
-        assert_eq!(output, expected);
-        assert_eq!(self.harness.metrics().underruns(), 0);
     }
 }
 

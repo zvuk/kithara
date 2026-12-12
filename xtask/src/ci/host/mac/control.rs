@@ -1,5 +1,3 @@
-//! GitLab registrations for independent native service runners.
-
 use std::path::Path;
 
 use anyhow::{Context, Result, bail, ensure};

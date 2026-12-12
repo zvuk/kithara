@@ -1,5 +1,3 @@
-//! Constants owned by the fuzz invocation layer.
-
 pub(super) const FUZZ_DIR: &str = "tests/fuzz";
 pub(super) const FUZZ_MANIFEST: &str = "tests/fuzz/Cargo.toml";
 pub(super) const RECEIPTS_DIR: &str = "receipts";

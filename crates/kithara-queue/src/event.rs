@@ -1,4 +1,5 @@
 use kithara_events::{Event, TrackId};
+use kithara_platform::time::Duration;
 
 /// Why queue navigation advanced away from the previous current track.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -130,12 +131,12 @@ pub enum QueueEvent {
 pub enum ItemEvent {
     PlaybackLikelyToKeepUp {
         id: TrackId,
-        position: kithara_platform::time::Duration,
+        position: Duration,
         frames: u32,
     },
     PlaybackStalled {
         id: TrackId,
-        position: kithara_platform::time::Duration,
+        position: Duration,
     },
 }
 

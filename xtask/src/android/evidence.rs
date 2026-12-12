@@ -1,5 +1,3 @@
-//! Per-run Android test artifacts and preparation/cleanup results.
-
 use std::{
     fs,
     path::{Path as FsPath, PathBuf},

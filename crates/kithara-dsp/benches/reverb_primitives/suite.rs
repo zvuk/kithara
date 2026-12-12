@@ -6,6 +6,9 @@ use kithara_dsp::{
     filter::OnePoleLowPass,
 };
 use kithara_test_utils::bufpool::pools;
+use kithara_dsp::routes::delay_blend;
+use kithara_dsp::routes::delay_diffuse;
+use kithara_dsp::routes::one_pole_low_pass;
 
 fn tone(frames: usize) -> Vec<f32> {
     [0.25, -0.125, 0.375, -0.5, 0.0625, 0.75, -0.25]
@@ -32,7 +35,7 @@ fn routed_diffuse(c: &mut Criterion) {
         let mut history = input.clone();
         history.rotate_left(3);
         let mut writes = vec![0.0; frames];
-        for (name, kernel) in kithara_dsp::routes::delay_diffuse::routes() {
+        for (name, kernel) in delay_diffuse::routes() {
             group.bench_function(
                 BenchmarkId::new("diffuse", format!("{name}_size_{frames}")),
                 |b| {
@@ -65,7 +68,7 @@ fn routed_blend(c: &mut Criterion) {
         let mut older = newer.clone();
         older.rotate_left(1);
         let mut output = vec![0.0; frames];
-        for (name, kernel) in kithara_dsp::routes::delay_blend::routes() {
+        for (name, kernel) in delay_blend::routes() {
             group.bench_function(
                 BenchmarkId::new("blend", format!("{name}_size_{frames}")),
                 |b| {
@@ -147,7 +150,7 @@ fn routed_one_pole(c: &mut Criterion) {
         ));
         let input = tone(frames);
         let template = [input.clone(), input];
-        for (name, kernel) in kithara_dsp::routes::one_pole_low_pass::routes() {
+        for (name, kernel) in one_pole_low_pass::routes() {
             let mut state = [0.0_f32; 2];
             group.bench_function(
                 BenchmarkId::new("low_pass", format!("{name}_size_{frames}")),
@@ -281,7 +284,7 @@ fn diffuse_prepare(index: usize) -> DiffusePrepared {
 #[bench::entry_size_128(4_usize)]
 #[bench::entry_size_512(5_usize)]
 pub(crate) fn native_diffuse(mut prepared: DiffusePrepared) -> DiffusePrepared {
-    let kernel = kithara_dsp::routes::delay_diffuse::routes()
+    let kernel = delay_diffuse::routes()
         .nth(prepared.route)
         .expect("declared diffuse route")
         .1;
@@ -322,7 +325,7 @@ fn blend_prepare(index: usize) -> BlendPrepared {
 #[bench::entry_size_128(4_usize)]
 #[bench::entry_size_512(5_usize)]
 pub(crate) fn native_blend(mut prepared: BlendPrepared) -> BlendPrepared {
-    let kernel = kithara_dsp::routes::delay_blend::routes()
+    let kernel = delay_blend::routes()
         .nth(prepared.route)
         .expect("declared blend route")
         .1;

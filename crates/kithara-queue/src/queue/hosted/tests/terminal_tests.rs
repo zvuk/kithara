@@ -76,12 +76,6 @@ impl Player for SnapshotTrack {
     type Command = TrackCommand;
     type Snapshot = TrackSnapshot;
 
-    fn entry(&self, bound: Bound) -> Option<SessionFrame> {
-        Some(match bound {
-            Bound::AtOrAfter(at) | Bound::AtOrBefore(at) => at,
-        })
-    }
-
     fn apply(
         &mut self,
         command: Self::Command,
@@ -104,6 +98,12 @@ impl Player for SnapshotTrack {
         Ok(None)
     }
 
+    fn entry(&self, bound: Bound) -> Option<SessionFrame> {
+        Some(match bound {
+            Bound::AtOrAfter(at) | Bound::AtOrBefore(at) => at,
+        })
+    }
+
     fn settle(&mut self, receipt: TrackReceipt<'_>, _out: &mut Outbox<'_>) -> Settled {
         if let TrackReceipt::Deck {
             seq,
@@ -122,26 +122,16 @@ impl Player for SnapshotTrack {
         Settled::Pending
     }
 
-    fn tick(&mut self, _now: SessionFrame, _out: &mut Outbox<'_>) {
-        self.4 = Some(self.0.pending_lane);
-    }
-
     fn snapshot(&self) -> Self::Snapshot {
         self.0.clone()
+    }
+
+    fn tick(&mut self, _now: SessionFrame, _out: &mut Outbox<'_>) {
+        self.4 = Some(self.0.pending_lane);
     }
 }
 
 impl Track for SnapshotTrack {
-    fn wants_output(&self) -> bool {
-        self.0.pending_lane
-            || matches!(
-                self.0.status,
-                PlayerTrackStatus::Loading
-                    | PlayerTrackStatus::Playing { .. }
-                    | PlayerTrackStatus::Faded { .. }
-            )
-    }
-
     fn admit(
         &mut self,
         _change: TrackSettingsChange,
@@ -158,20 +148,23 @@ impl Track for SnapshotTrack {
         Ok(self.2)
     }
 
-    fn projected(&self) -> TrackSettings {
-        TrackSettings::default()
-    }
-
-    fn prepared_speed(&self) -> Option<&kithara_sync::SpeedCurve> {
-        None
-    }
-
-    fn prepare_entry(
+    fn cue(
         &mut self,
-        at: SessionFrame,
+        _position: Duration,
+        _speed: kithara_sync::SpeedCurve,
         _out: &mut Outbox<'_>,
-    ) -> Result<bool, PlayError> {
-        Ok(!self.0.pending_lane && self.entry(Bound::AtOrAfter(at)).is_some())
+    ) -> Result<Option<Seq>, PlayError> {
+        panic!("terminal-event fixture does not send cue commands")
+    }
+
+    fn finish_group(&mut self, _result: Result<Seq, &mut Vec<DeckPart>>) {
+        panic!("terminal-event fixture does not stage attachments")
+    }
+
+    fn lane_receipt(&mut self) -> Option<Settled<LaneFrame>> {
+        let receipt = self.3.pop_front()?;
+        self.0.pending_lane = !self.3.is_empty();
+        Some(receipt)
     }
 
     fn planned(
@@ -179,10 +172,6 @@ impl Track for SnapshotTrack {
         _at: SessionFrame,
         _sample_rate: NonZeroU32,
     ) -> Result<(Duration, f64), PlayError> {
-        panic!("terminal-event fixture does not project a render lane")
-    }
-
-    fn planned_law(&self, _at: SessionFrame) -> Result<kithara_sync::SpeedCurve, PlayError> {
         panic!("terminal-event fixture does not project a render lane")
     }
 
@@ -198,35 +187,46 @@ impl Track for SnapshotTrack {
         )))
     }
 
-    fn lane_receipt(&mut self) -> Option<Settled<LaneFrame>> {
-        let receipt = self.3.pop_front()?;
-        self.0.pending_lane = !self.3.is_empty();
-        Some(receipt)
+    fn planned_law(&self, _at: SessionFrame) -> Result<kithara_sync::SpeedCurve, PlayError> {
+        panic!("terminal-event fixture does not project a render lane")
+    }
+
+    fn prepare_entry(
+        &mut self,
+        at: SessionFrame,
+        _out: &mut Outbox<'_>,
+    ) -> Result<bool, PlayError> {
+        Ok(!self.0.pending_lane && self.entry(Bound::AtOrAfter(at)).is_some())
+    }
+
+    fn prepared_speed(&self) -> Option<&kithara_sync::SpeedCurve> {
+        None
+    }
+
+    fn projected(&self) -> TrackSettings {
+        TrackSettings::default()
     }
 
     fn seek_applied(&mut self, _seq: Seq) -> Option<bool> {
         panic!("terminal-event fixture does not send speed commands")
     }
 
-    fn source_request(&self) -> Option<Seq> {
-        None
-    }
-
     fn source_closed(&self) -> bool {
         true
     }
 
-    fn finish_group(&mut self, _result: Result<Seq, &mut Vec<DeckPart>>) {
-        panic!("terminal-event fixture does not stage attachments")
+    fn source_request(&self) -> Option<Seq> {
+        None
     }
 
-    fn cue(
-        &mut self,
-        _position: Duration,
-        _speed: kithara_sync::SpeedCurve,
-        _out: &mut Outbox<'_>,
-    ) -> Result<Option<Seq>, PlayError> {
-        panic!("terminal-event fixture does not send cue commands")
+    fn wants_output(&self) -> bool {
+        self.0.pending_lane
+            || matches!(
+                self.0.status,
+                PlayerTrackStatus::Loading
+                    | PlayerTrackStatus::Playing { .. }
+                    | PlayerTrackStatus::Faded { .. }
+            )
     }
 }
 
