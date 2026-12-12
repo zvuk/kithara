@@ -53,18 +53,6 @@ impl<'a> LiteralVisitor<'a> {
             && (self.bindings.unknown || self.bindings.names.contains(&first))
     }
 
-    pub(super) fn resolve_path(&self, path: &syn::Path) -> Option<DeclarationKey> {
-        if path.is_ident("Self") {
-            return self.owner.cloned();
-        }
-        if self.is_shadowed(path) {
-            return None;
-        }
-        self.scope
-            .declarations
-            .resolve_path(self.scope.rel, self.scope.inline, path)
-    }
-
     fn record_arg(&mut self, expr: &ExprStruct, parent_fn: Option<DeclarationKey>) {
         if expr.qself.is_some() {
             return;
@@ -83,6 +71,18 @@ impl<'a> LiteralVisitor<'a> {
             parent_fn,
             has_rest: expr.rest.is_some(),
         });
+    }
+
+    pub(super) fn resolve_path(&self, path: &syn::Path) -> Option<DeclarationKey> {
+        if path.is_ident("Self") {
+            return self.owner.cloned();
+        }
+        if self.is_shadowed(path) {
+            return None;
+        }
+        self.scope
+            .declarations
+            .resolve_path(self.scope.rel, self.scope.inline, path)
     }
 
     fn visit_call_args(
@@ -156,11 +156,6 @@ impl<'ast> Visit<'ast> for Bindings {
         }
     }
 
-    fn visit_pat_ident(&mut self, pattern: &'ast syn::PatIdent) {
-        self.names.insert(pattern.ident.to_string());
-        visit::visit_pat_ident(self, pattern);
-    }
-
     fn visit_item(&mut self, item: &'ast Item) {
         let name = match item {
             Item::Struct(item) => Some(&item.ident),
@@ -188,6 +183,11 @@ impl<'ast> Visit<'ast> for Bindings {
         if let Some(name) = name {
             self.names.insert(name.to_string());
         }
+    }
+
+    fn visit_pat_ident(&mut self, pattern: &'ast syn::PatIdent) {
+        self.names.insert(pattern.ident.to_string());
+        visit::visit_pat_ident(self, pattern);
     }
 
     fn visit_stmt_macro(&mut self, _item: &'ast syn::StmtMacro) {

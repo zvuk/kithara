@@ -1,5 +1,3 @@
-//! Fixed signal inputs prepared by the host build, available on every target.
-
 use crate::consts;
 
 /// One second of an unquantized 440 Hz mono sine computed in f32 at 48 kHz.

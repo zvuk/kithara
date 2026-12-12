@@ -144,6 +144,22 @@ impl TaskDiag {
         self.polls.fetch_add(1, Ordering::Release);
     }
 
+    /// A grant is unpollable behind a sole bridged driver or its own blocked
+    /// poll. An executing poll still owns its slot, even before driver publish.
+    pub(super) fn grants_unpollable_behind(
+        &self,
+        bridged: &BTreeSet<ThreadKey>,
+        owns_slot: bool,
+    ) -> bool {
+        self.driver()
+            .is_some_and(|driver| bridged.contains(&driver))
+            && match self.state.load() {
+                TaskState::Parked | TaskState::Runnable => self.sole_poller.load(Ordering::Relaxed),
+                TaskState::Running | TaskState::RunningNotified => !owns_slot,
+                TaskState::Done => false,
+            }
+    }
+
     /// Polls this task has actually entered (claimed at the gate), not polls the
     /// runtime attempted.
     pub(super) fn polls(&self) -> u64 {
@@ -159,22 +175,6 @@ impl TaskDiag {
             .is_some_and(|driver| bridged.contains(&driver))
             && self.sole_poller.load(Ordering::Relaxed)
             && self.state.load() == TaskState::Runnable
-    }
-
-    /// A grant is unpollable behind a sole bridged driver or its own blocked
-    /// poll. An executing poll still owns its slot, even before driver publish.
-    pub(super) fn grants_unpollable_behind(
-        &self,
-        bridged: &BTreeSet<ThreadKey>,
-        owns_slot: bool,
-    ) -> bool {
-        self.driver()
-            .is_some_and(|driver| bridged.contains(&driver))
-            && match self.state.load() {
-                TaskState::Parked | TaskState::Runnable => self.sole_poller.load(Ordering::Relaxed),
-                TaskState::Running | TaskState::RunningNotified => !owns_slot,
-                TaskState::Done => false,
-            }
     }
 }
 

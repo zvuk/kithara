@@ -55,11 +55,6 @@ fn expected_duration_secs(segment_count: usize) -> f64 {
     frame_count / f64::from(consts::D.sample_rate)
 }
 
-/// Headroom over the segment count for full-cache open assertions: covers
-/// the fMP4 init segment plus a few acquire-then-open double-touches before
-/// the cache settles (observed overhead is ~+4..+5).
-const FULL_CACHE_OPEN_SLACK: usize = 10;
-
 #[derive(Clone, Copy, Debug)]
 enum SeekAudioFixture {
     WavFileLike,
@@ -167,6 +162,11 @@ fn assert_backend_open_count(
     cache_capacity_override: Option<usize>,
     events: &[ProbeEvent],
 ) {
+    /// Headroom over the segment count for full-cache open assertions: covers
+    /// the fMP4 init segment plus a few acquire-then-open double-touches before
+    /// the cache settles (observed overhead is ~+4..+5).
+    const FULL_CACHE_OPEN_SLACK: usize = 10;
+
     let stats = asset_open_stats(events);
     let opens = stats.total;
     let full_cache = cache_capacity_override.is_some_and(|cap| cap >= segment_count);
@@ -362,6 +362,30 @@ impl SeekCheck {
         }
     }
 
+    fn assert_valid(&self) {
+        assert_eq!(self.successful_reads, consts::SEEK_ITERATIONS as u64);
+        assert_eq!(
+            self.channel_mismatches, 0,
+            "L/R channel data diverged {} times - data corruption",
+            self.channel_mismatches
+        );
+        assert_eq!(
+            self.content_errors, 0,
+            "fractional saw content or geometry differs: {:?}",
+            self.first_content_error
+        );
+    }
+
+    fn log(&self, message: &str) {
+        info!(
+            successful_reads = self.successful_reads,
+            total_samples_read = self.total_samples_read,
+            channel_mismatches = self.channel_mismatches,
+            content_errors = self.content_errors,
+            "{message}"
+        );
+    }
+
     /// Check the returned PCM and its exact source law against the requested seek.
     fn record(
         &mut self,
@@ -401,30 +425,6 @@ impl SeekCheck {
 
         self.successful_reads += 1;
         self.total_samples_read += chunk.len() as u64;
-    }
-
-    fn log(&self, message: &str) {
-        info!(
-            successful_reads = self.successful_reads,
-            total_samples_read = self.total_samples_read,
-            channel_mismatches = self.channel_mismatches,
-            content_errors = self.content_errors,
-            "{message}"
-        );
-    }
-
-    fn assert_valid(&self) {
-        assert_eq!(self.successful_reads, consts::SEEK_ITERATIONS as u64);
-        assert_eq!(
-            self.channel_mismatches, 0,
-            "L/R channel data diverged {} times - data corruption",
-            self.channel_mismatches
-        );
-        assert_eq!(
-            self.content_errors, 0,
-            "fractional saw content or geometry differs: {:?}",
-            self.first_content_error
-        );
     }
 }
 

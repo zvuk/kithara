@@ -15,11 +15,6 @@ pub struct DeferredWake {
 }
 
 impl DeferredWake {
-    /// Bind the owning peer's off-core wake target once, before the reader becomes active.
-    pub fn set_target(&self, target: Arc<dyn WorkerWake>) {
-        let _ = self.target.set(target);
-    }
-
     /// Record a pending wake without touching the runtime. Lock-free and
     /// syscall-free — safe to call from the forbid-blocking produce core.
     /// Repeated arms before a [`flush`](Self::flush) coalesce into one.
@@ -44,6 +39,11 @@ impl DeferredWake {
         if let Some(target) = self.target.get() {
             target.wake();
         }
+    }
+
+    /// Bind the owning peer's off-core wake target once, before the reader becomes active.
+    pub fn set_target(&self, target: Arc<dyn WorkerWake>) {
+        let _ = self.target.set(target);
     }
 }
 

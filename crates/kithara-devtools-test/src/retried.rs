@@ -2,7 +2,8 @@
 
 use std::{
     collections::BTreeSet,
-    fs, io,
+    fs,
+    io::ErrorKind,
     path::{Path, PathBuf},
     process::Command,
 };
@@ -48,6 +49,27 @@ pub(crate) enum Evidence {
 }
 
 impl Evidence {
+    /// Removes the report an earlier run left, so the report read after this
+    /// run is this run's own. A shared build directory keeps another job's.
+    ///
+    /// A report that cannot be removed is logged, not returned: nextest
+    /// overwrites it once it records a test, so only a lane that stopped
+    /// before that can read it, and such a lane is red whatever it names.
+    pub(crate) fn clear(&self) {
+        let Self::Report { path, .. } = self else {
+            return;
+        };
+        if let Err(error) = fs::remove_file(path)
+            && error.kind() != ErrorKind::NotFound
+        {
+            warn!(
+                "the previous report at {} stays: {error}; a lane that stops before nextest \
+                 records a test may name its tests",
+                path.display()
+            );
+        }
+    }
+
     /// Reads what the lane's command will leave behind.
     ///
     /// # Errors
@@ -70,27 +92,6 @@ impl Evidence {
                 declared.retries
             ),
             None => Ok(Self::Status),
-        }
-    }
-
-    /// Removes the report an earlier run left, so the report read after this
-    /// run is this run's own. A shared build directory keeps another job's.
-    ///
-    /// A report that cannot be removed is logged, not returned: nextest
-    /// overwrites it once it records a test, so only a lane that stopped
-    /// before that can read it, and such a lane is red whatever it names.
-    pub(crate) fn clear(&self) {
-        let Self::Report { path, .. } = self else {
-            return;
-        };
-        if let Err(error) = fs::remove_file(path)
-            && error.kind() != io::ErrorKind::NotFound
-        {
-            warn!(
-                "the previous report at {} stays: {error}; a lane that stops before nextest \
-                 records a test may name its tests",
-                path.display()
-            );
         }
     }
 

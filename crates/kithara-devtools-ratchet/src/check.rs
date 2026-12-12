@@ -157,7 +157,44 @@ impl CheckConfig for Thresholds {}
 /// `caches_by_file` answer because neighbours are absent from per-file keys.
 pub trait Check<C: CheckConfig = Thresholds>: Sync {
     #[must_use]
+    fn autofix_hint(&self, namespace: Namespace) -> Option<String> {
+        let flags: &[&str] = if namespace == Namespace::Arch {
+            &["--fix", "--apply"]
+        } else {
+            &["--fix"]
+        };
+        self.is_fixable()
+            .then(|| report::autofix_command(namespace.as_str(), self.id(), flags))
+    }
+
+    #[must_use]
+    fn caches_by_file(&self) -> bool {
+        C::CACHES_BY_FILE
+    }
+
+    /// # Errors
+    /// Returns an unsupported-fix or rewrite error.
+    fn fix(&self, ctx: &CheckContext<'_, C>, apply: bool) -> Result<FixOutcome> {
+        self.fixer().context("check has no autofix")?(ctx, apply)
+    }
+
+    #[must_use]
+    fn fixer(&self) -> Option<Fixer<C>> {
+        None
+    }
+
+    #[must_use]
     fn id(&self) -> &'static str;
+
+    #[must_use]
+    fn is_fixable(&self) -> bool {
+        self.fixer().is_some()
+    }
+
+    #[must_use]
+    fn policy(&self) -> ScanPolicy {
+        C::policy(self.id())
+    }
 
     /// # Errors
     /// Returns a checker or input error.
@@ -172,43 +209,6 @@ pub trait Check<C: CheckConfig = Thresholds>: Sync {
         #[serde(default, deny_unknown_fields)]
         struct Empty {}
         thresholds.parse::<Empty>(self.id()).map(|_| ())
-    }
-
-    #[must_use]
-    fn caches_by_file(&self) -> bool {
-        C::CACHES_BY_FILE
-    }
-
-    #[must_use]
-    fn policy(&self) -> ScanPolicy {
-        C::policy(self.id())
-    }
-
-    #[must_use]
-    fn fixer(&self) -> Option<Fixer<C>> {
-        None
-    }
-
-    #[must_use]
-    fn is_fixable(&self) -> bool {
-        self.fixer().is_some()
-    }
-
-    /// # Errors
-    /// Returns an unsupported-fix or rewrite error.
-    fn fix(&self, ctx: &CheckContext<'_, C>, apply: bool) -> Result<FixOutcome> {
-        self.fixer().context("check has no autofix")?(ctx, apply)
-    }
-
-    #[must_use]
-    fn autofix_hint(&self, namespace: Namespace) -> Option<String> {
-        let flags: &[&str] = if namespace == Namespace::Arch {
-            &["--fix", "--apply"]
-        } else {
-            &["--fix"]
-        };
-        self.is_fixable()
-            .then(|| report::autofix_command(namespace.as_str(), self.id(), flags))
     }
 }
 

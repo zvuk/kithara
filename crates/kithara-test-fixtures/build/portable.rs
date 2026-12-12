@@ -1,15 +1,14 @@
 use std::path::Path;
 
-use kithara_fixture_media::signal::Wave;
+use kithara_effects::LimiterConfig;
+use kithara_fixture_media::{signal, signal::Wave};
 
 pub(super) fn generate(output: &Path) {
-    let held = kithara_fixture_media::signal::metronome_held(f32::from(
-        kithara_effects::LimiterConfig::default().ceiling(),
-    ));
+    let held = signal::metronome_held(f32::from(LimiterConfig::default().ceiling()));
     write_pcm(
         output,
         "host_metronome_tone",
-        kithara_fixture_media::signal::metronome_tone(&held).into_iter(),
+        signal::metronome_tone(&held).into_iter(),
     );
     write_pcm(output, "host_metronome_held", held.into_iter());
     write_pcm(

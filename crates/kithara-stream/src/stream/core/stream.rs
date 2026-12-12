@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-use std::{io, ops::Range};
+use std::{io::Error, ops::Range};
 
 use kithara_platform::{CancelToken, sync::Arc, time::Duration};
 
@@ -56,11 +56,11 @@ impl<T: StreamType> Stream<T> {
     pub fn seek_time_anchor(
         &mut self,
         position: Duration,
-    ) -> Result<Option<SourceSeekAnchor>, io::Error> {
+    ) -> Result<Option<SourceSeekAnchor>, Error> {
         self.source
             .byte_map()
             .map_or(Ok(None), |m| m.anchor_at_time(position))
-            .map_err(|e| io::Error::other(e.to_string()))
+            .map_err(|e| Error::other(e.to_string()))
     }
 
     delegate::delegate! {

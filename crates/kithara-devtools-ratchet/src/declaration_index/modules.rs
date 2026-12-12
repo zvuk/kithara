@@ -1,6 +1,6 @@
 use std::{fs, path::PathBuf};
 
-use syn::{Attribute, Lit, Meta, punctuated::Punctuated};
+use syn::{Attribute, Expr, Lit, Meta, punctuated::Punctuated};
 
 use super::DeclarationKey;
 
@@ -13,17 +13,6 @@ pub(super) struct Source {
 }
 
 impl Source {
-    pub(super) fn root(file: PathBuf) -> Option<Self> {
-        let dir = file.parent()?.to_path_buf();
-        Some(Self {
-            module: (file.clone(), Vec::new()),
-            file,
-            inline: Vec::new(),
-            path_dir: dir.clone(),
-            dir,
-        })
-    }
-
     pub(super) fn child(&self, name: String) -> Self {
         let mut module = self.module.clone();
         module.1.push(name.clone());
@@ -50,6 +39,17 @@ impl Source {
         self.inline.clear();
         Some(self)
     }
+
+    pub(super) fn root(file: PathBuf) -> Option<Self> {
+        let dir = file.parent()?.to_path_buf();
+        Some(Self {
+            module: (file.clone(), Vec::new()),
+            file,
+            inline: Vec::new(),
+            path_dir: dir.clone(),
+            dir,
+        })
+    }
 }
 
 pub(super) fn module_file(module: &syn::ItemMod, source: &Source) -> Option<PathBuf> {
@@ -72,7 +72,7 @@ pub(super) fn module_file(module: &syn::ItemMod, source: &Source) -> Option<Path
             let Meta::NameValue(value) = &attr.meta else {
                 return None;
             };
-            let syn::Expr::Lit(lit) = &value.value else {
+            let Expr::Lit(lit) = &value.value else {
                 return None;
             };
             let Lit::Str(path) = &lit.lit else {

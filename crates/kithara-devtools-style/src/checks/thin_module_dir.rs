@@ -5,7 +5,7 @@ use std::{
 };
 
 use anyhow::{Context as _, Result};
-use kithara_devtools_ratchet::{violation::Violation, walker::relative_to};
+use kithara_devtools_ratchet::{ScanPolicy, violation::Violation, walker::relative_to};
 
 use super::{Check, Context};
 
@@ -23,6 +23,10 @@ pub(crate) struct ThinModuleDir;
 impl Check<crate::config::StyleConfig> for ThinModuleDir {
     fn id(&self) -> &'static str {
         consts::ID
+    }
+
+    fn policy(&self) -> ScanPolicy {
+        ScanPolicy::Unfiltered
     }
 
     fn run(&self, ctx: &Context<'_>) -> Result<Vec<Violation>> {
@@ -43,10 +47,6 @@ impl Check<crate::config::StyleConfig> for ThinModuleDir {
             &target_dirs,
             files.iter().map(PathBuf::as_path),
         )
-    }
-
-    fn policy(&self) -> kithara_devtools_ratchet::ScanPolicy {
-        kithara_devtools_ratchet::ScanPolicy::Unfiltered
     }
 }
 

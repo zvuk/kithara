@@ -47,6 +47,25 @@ impl MockSource {
 }
 
 impl Source for MockSource {
+    fn activity(&self) -> Activity {
+        self.activity.clone()
+    }
+
+    fn advance(&self, n: u64) {
+        self.position.fetch_add(n, Ordering::AcqRel);
+    }
+
+    fn len(&self) -> Option<u64> {
+        Some(self.reported_len)
+    }
+
+    fn phase_at(&self, range: Range<u64>) -> SourcePhase {
+        if self.reject_eof_wait && range.start >= self.reported_len {
+            return SourcePhase::Waiting;
+        }
+        SourcePhase::Ready
+    }
+
     fn playhead_read(&self) -> Arc<dyn PlayheadRead> {
         Arc::clone(&self.playhead) as Arc<dyn PlayheadRead>
     }
@@ -55,24 +74,39 @@ impl Source for MockSource {
         Arc::clone(&self.playhead) as Arc<dyn PlayheadWrite>
     }
 
-    fn activity(&self) -> Activity {
-        self.activity.clone()
-    }
-
-    fn take_activity_writer(&mut self) -> Option<ActivityWriter> {
-        self.activity_writer.take()
-    }
-
     fn position(&self) -> u64 {
         self.position.load(Ordering::Acquire)
     }
 
-    fn advance(&self, n: u64) {
-        self.position.fetch_add(n, Ordering::AcqRel);
+    fn probe(&self) -> Arc<dyn SourceProbe> {
+        Arc::new(ReadyProbe {
+            len: self.reported_len,
+            position: Arc::clone(&self.position),
+        })
+    }
+
+    fn read_at(&mut self, offset: u64, buf: &mut [u8]) -> StreamResult<ReadOutcome> {
+        let Ok(offset) = usize::try_from(offset) else {
+            return Ok(ReadOutcome::Eof);
+        };
+        if offset >= self.data.len() {
+            return Ok(ReadOutcome::Eof);
+        }
+        let available = &self.data[offset..];
+        let n = buf.len().min(available.len());
+        let Some(count) = NonZeroUsize::new(n) else {
+            return Ok(ReadOutcome::Eof);
+        };
+        buf[..n].copy_from_slice(&available[..n]);
+        Ok(ReadOutcome::Bytes(count))
     }
 
     fn set_position(&self, pos: u64) {
         self.position.store(pos, Ordering::Release);
+    }
+
+    fn take_activity_writer(&mut self) -> Option<ActivityWriter> {
+        self.activity_writer.take()
     }
 
     fn wait_range(
@@ -93,40 +127,6 @@ impl Source for MockSource {
         }
         Ok(WaitOutcome::Ready)
     }
-
-    fn read_at(&mut self, offset: u64, buf: &mut [u8]) -> StreamResult<ReadOutcome> {
-        let Ok(offset) = usize::try_from(offset) else {
-            return Ok(ReadOutcome::Eof);
-        };
-        if offset >= self.data.len() {
-            return Ok(ReadOutcome::Eof);
-        }
-        let available = &self.data[offset..];
-        let n = buf.len().min(available.len());
-        let Some(count) = NonZeroUsize::new(n) else {
-            return Ok(ReadOutcome::Eof);
-        };
-        buf[..n].copy_from_slice(&available[..n]);
-        Ok(ReadOutcome::Bytes(count))
-    }
-
-    fn phase_at(&self, range: Range<u64>) -> SourcePhase {
-        if self.reject_eof_wait && range.start >= self.reported_len {
-            return SourcePhase::Waiting;
-        }
-        SourcePhase::Ready
-    }
-
-    fn probe(&self) -> Arc<dyn SourceProbe> {
-        Arc::new(ReadyProbe {
-            len: self.reported_len,
-            position: Arc::clone(&self.position),
-        })
-    }
-
-    fn len(&self) -> Option<u64> {
-        Some(self.reported_len)
-    }
 }
 
 /// Always-ready byte-space probe sharing `MockSource`'s cursor and length.
@@ -136,6 +136,14 @@ struct ReadyProbe {
 }
 
 impl SourceProbe for ReadyProbe {
+    fn byte_map(&self) -> Option<Arc<dyn ByteMap>> {
+        None
+    }
+
+    fn len(&self) -> Option<u64> {
+        Some(self.len)
+    }
+
     fn phase(&self) -> SourcePhase {
         SourcePhase::Ready
     }
@@ -151,14 +159,6 @@ impl SourceProbe for ReadyProbe {
     fn set_position(&self, pos: u64) {
         self.position.store(pos, Ordering::Release);
     }
-
-    fn len(&self) -> Option<u64> {
-        Some(self.len)
-    }
-
-    fn byte_map(&self) -> Option<Arc<dyn ByteMap>> {
-        None
-    }
 }
 
 /// `StreamType` marker for `MockSource`.
@@ -166,8 +166,8 @@ struct MockStream;
 
 impl StreamType for MockStream {
     type Config = MockStreamConfig;
-    type Source = MockSource;
     type Events = ();
+    type Source = MockSource;
 
     async fn create(config: Self::Config) -> Result<Self::Source, kithara_stream::SourceError> {
         config

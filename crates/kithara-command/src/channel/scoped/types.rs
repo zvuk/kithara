@@ -15,16 +15,16 @@ pub struct ScopeId {
 }
 
 impl ScopeId {
-    /// The slot's fixed position in this channel.
-    #[must_use]
-    pub fn index(self) -> u16 {
-        self.index
-    }
-
     /// The slot's incarnation, incremented at retirement.
     #[must_use]
     pub fn generation(self) -> u32 {
         self.generation
+    }
+
+    /// The slot's fixed position in this channel.
+    #[must_use]
+    pub fn index(self) -> u16 {
+        self.index
     }
 }
 

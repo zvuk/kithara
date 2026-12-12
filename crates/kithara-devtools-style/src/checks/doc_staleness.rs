@@ -9,6 +9,7 @@ pub(crate) use kithara_devtools_context::markdown::{
     CodeFence, fenced_blocks, is_ignored_rust_fence, is_rust_fence, is_shell_fence,
 };
 use kithara_devtools_ratchet::{
+    ScanPolicy,
     scan::Scan,
     violation::Violation,
     walker::{compile_globs, matches_any, relative_to, workspace_tracked_files},
@@ -28,6 +29,10 @@ impl Check<crate::config::StyleConfig> for DocStaleness {
         consts::ID
     }
 
+    fn policy(&self) -> ScanPolicy {
+        ScanPolicy::Unfiltered
+    }
+
     fn run(&self, ctx: &Context<'_>) -> Result<Vec<Violation>> {
         let cfg = &ctx.config.thresholds.doc_staleness;
         let known = source_identifiers(ctx.scan, ctx.workspace_root)?;
@@ -45,10 +50,6 @@ impl Check<crate::config::StyleConfig> for DocStaleness {
         }
         violations.sort_by(|a, b| a.key.cmp(&b.key));
         Ok(violations)
-    }
-
-    fn policy(&self) -> kithara_devtools_ratchet::ScanPolicy {
-        kithara_devtools_ratchet::ScanPolicy::Unfiltered
     }
 }
 

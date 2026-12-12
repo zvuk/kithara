@@ -52,6 +52,16 @@ pub struct AudioChunkInfo {
 }
 
 impl AudioChunkInfo {
+    /// The decoded source frames this chunk carries, `[start, end)`.
+    ///
+    /// Read off the chunk's own metadata: `frame_offset` is absolute from the
+    /// start of the track and a seek landing rewrites it to the landed frame,
+    /// so a span never depends on arrival order.
+    #[must_use]
+    pub const fn frame_range(&self) -> Range<u64> {
+        self.frame_offset..self.frame_offset.saturating_add(self.frames as u64)
+    }
+
     /// Exact raw source geometry of this physical PCM interval.
     ///
     /// Existing mappings are preserved. Invalid or overflowing native clocks return `None`.
@@ -83,16 +93,6 @@ impl AudioChunkInfo {
             .with_render_revision(self.render_revision)
             .with_mapping_revision(self.mapping_revision),
         )
-    }
-
-    /// The decoded source frames this chunk carries, `[start, end)`.
-    ///
-    /// Read off the chunk's own metadata: `frame_offset` is absolute from the
-    /// start of the track and a seek landing rewrites it to the landed frame,
-    /// so a span never depends on arrival order.
-    #[must_use]
-    pub const fn frame_range(&self) -> Range<u64> {
-        self.frame_offset..self.frame_offset.saturating_add(self.frames as u64)
     }
 }
 

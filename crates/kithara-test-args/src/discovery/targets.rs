@@ -153,6 +153,12 @@ impl FilePlatformVisitor<'_> {
 }
 
 impl<'ast> Visit<'ast> for FilePlatformVisitor<'_> {
+    fn visit_attribute(&mut self, node: &'ast Attribute) {
+        if matches!(self.query, SourceQuery::AppleCfg) {
+            self.matched |= apple_cfg::in_meta(&node.meta);
+        }
+    }
+
     fn visit_item_fn(&mut self, node: &'ast ItemFn) {
         if !self.matched {
             self.matched = match self.query {
@@ -168,12 +174,6 @@ impl<'ast> Visit<'ast> for FilePlatformVisitor<'_> {
             };
         }
         visit::visit_item_fn(self, node);
-    }
-
-    fn visit_attribute(&mut self, node: &'ast Attribute) {
-        if matches!(self.query, SourceQuery::AppleCfg) {
-            self.matched |= apple_cfg::in_meta(&node.meta);
-        }
     }
 
     fn visit_item_mod(&mut self, node: &'ast ItemMod) {

@@ -3,6 +3,7 @@ use std::{fs, path::Path};
 use anyhow::{Context as _, Result, bail};
 use cargo_metadata::Metadata;
 use kithara_devtools_ratchet::{
+    ScanPolicy,
     violation::Violation,
     walker::{compile_globs, matches_any_segmented, relative_to},
 };
@@ -28,6 +29,10 @@ impl Check<crate::config::StyleConfig> for ReadmeShape {
         consts::ID
     }
 
+    fn policy(&self) -> ScanPolicy {
+        ScanPolicy::Unfiltered
+    }
+
     fn run(&self, ctx: &Context<'_>) -> Result<Vec<Violation>> {
         let cfg = &ctx.config.thresholds.readme_shape;
         if cfg.include_globs.is_empty() {
@@ -49,10 +54,6 @@ impl Check<crate::config::StyleConfig> for ReadmeShape {
         }
         violations.sort_by(|a, b| a.key.cmp(&b.key));
         Ok(violations)
-    }
-
-    fn policy(&self) -> kithara_devtools_ratchet::ScanPolicy {
-        kithara_devtools_ratchet::ScanPolicy::Unfiltered
     }
 }
 

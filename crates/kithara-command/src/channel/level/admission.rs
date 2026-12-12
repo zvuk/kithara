@@ -79,6 +79,19 @@ impl<P: Protocol> LevelInbox<'_, P> {
         changed
     }
 
+    fn reject_aborted_proposals(&mut self) -> bool {
+        let mut changed = false;
+        while let Some(sent) = self.docket.schedule.take_proposal_if(|sent| {
+            sent.publication
+                .as_ref()
+                .is_some_and(|participant| participant.state() == PublicationState::Aborted)
+        }) {
+            changed = true;
+            self.reborrow().reject(sent, Rejection::Aborted);
+        }
+        changed
+    }
+
     fn take_conflicting(
         &mut self,
         candidate: (crate::Seq, When<P::Clock>, &crate::Batch<P>),
@@ -96,18 +109,5 @@ impl<P: Protocol> LevelInbox<'_, P> {
                         .map(|index| entries.remove(index))
                 })
         })
-    }
-
-    fn reject_aborted_proposals(&mut self) -> bool {
-        let mut changed = false;
-        while let Some(sent) = self.docket.schedule.take_proposal_if(|sent| {
-            sent.publication
-                .as_ref()
-                .is_some_and(|participant| participant.state() == PublicationState::Aborted)
-        }) {
-            changed = true;
-            self.reborrow().reject(sent, Rejection::Aborted);
-        }
-        changed
     }
 }

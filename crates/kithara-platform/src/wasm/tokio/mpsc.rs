@@ -255,10 +255,6 @@ struct ReceiverCore<T> {
 }
 
 impl<T> ReceiverCore<T> {
-    fn recv(&mut self) -> impl Future<Output = Option<T>> + '_ {
-        RecvFuture { core: self }
-    }
-
     fn poll_recv(&mut self, cx: &mut Context<'_>) -> Poll<Option<T>> {
         let mut inner = self.shared.inner.lock();
         if let Some(waiter_id) = self.pending_waiter.take()
@@ -287,6 +283,10 @@ impl<T> ReceiverCore<T> {
         self.pending_waiter = Some(waiter_id);
         drop(inner);
         Poll::Pending
+    }
+
+    fn recv(&mut self) -> impl Future<Output = Option<T>> + '_ {
+        RecvFuture { core: self }
     }
 
     fn try_recv(&mut self) -> Result<T, TryRecvError> {

@@ -1,6 +1,6 @@
 //! Deliberate pacing in test bodies and spawned blocking work.
 
-use kithara_platform::time::Duration;
+use kithara_platform::{thread, time::Duration};
 
 use crate::kithara;
 
@@ -14,5 +14,5 @@ use crate::kithara;
 #[kithara::allow_block]
 #[kithara::flash(true)]
 pub fn pace(duration: Duration) {
-    kithara_platform::thread::sleep(duration);
+    thread::sleep(duration);
 }

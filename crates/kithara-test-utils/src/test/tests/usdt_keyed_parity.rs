@@ -14,24 +14,6 @@ struct LinearRecording {
 }
 
 impl LinearRecording {
-    fn push(&mut self, event: ProbeEvent) {
-        let fired = if let Some((latest, fired)) = self
-            .probes
-            .iter_mut()
-            .find(|(latest, _)| latest.probe == event.probe)
-        {
-            *latest = event;
-            *fired += 1;
-            *fired
-        } else {
-            self.probes.push((event, 1));
-            1
-        };
-        if fired <= MAX_EVENTS {
-            self.events.push(event);
-        }
-    }
-
     fn history(&self) -> &[ProbeEvent] {
         let overflowed = self
             .probes
@@ -61,6 +43,24 @@ impl LinearRecording {
             .filter(|event| event.probe == probe)
             .copied()
             .collect()
+    }
+
+    fn push(&mut self, event: ProbeEvent) {
+        let fired = if let Some((latest, fired)) = self
+            .probes
+            .iter_mut()
+            .find(|(latest, _)| latest.probe == event.probe)
+        {
+            *latest = event;
+            *fired += 1;
+            *fired
+        } else {
+            self.probes.push((event, 1));
+            1
+        };
+        if fired <= MAX_EVENTS {
+            self.events.push(event);
+        }
     }
 }
 

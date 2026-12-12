@@ -1,6 +1,6 @@
 use std::str::FromStr;
 
-use kithara_platform::time::Duration;
+use kithara_platform::{flash::AVAILABLE, time::Duration};
 
 /// Wall-time allowance for a test in real, Flash or Miri execution.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -53,11 +53,7 @@ impl FromStr for TestBudget {
 /// Select the named allowance for the test's requested and compiled clock mode.
 #[must_use]
 pub const fn timeout_for_clock(real: Duration, flash: Duration, requested: bool) -> Duration {
-    if requested && kithara_platform::flash::AVAILABLE {
-        flash
-    } else {
-        real
-    }
+    if requested && AVAILABLE { flash } else { real }
 }
 
 #[cfg(test)]

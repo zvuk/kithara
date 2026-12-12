@@ -34,6 +34,19 @@ impl TestTempDir {
         }
     }
 
+    /// Get the path of the temporary directory.
+    #[must_use]
+    pub fn path(&self) -> &Path {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.inner.path()
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            Path::new("/kithara-test")
+        }
+    }
+
     /// Write `bytes` into this directory under `name` and return the path.
     ///
     /// Generated bodies live in the fixture store or inside the binary; a test
@@ -49,19 +62,6 @@ impl TestTempDir {
         std::fs::write(&path, bytes)
             .unwrap_or_else(|error| panic!("write {}: {error}", path.display()));
         path
-    }
-
-    /// Get the path of the temporary directory.
-    #[must_use]
-    pub fn path(&self) -> &Path {
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            self.inner.path()
-        }
-        #[cfg(target_arch = "wasm32")]
-        {
-            Path::new("/kithara-test")
-        }
     }
 }
 

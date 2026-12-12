@@ -30,6 +30,17 @@ impl Approach {
         }
     }
 
+    pub(super) fn followed_by(self, next: Self, frames: u64) -> Option<Self> {
+        if self.curve != next.curve
+            || self.origin != next.origin
+            || self.affine != next.affine
+            || self.elapsed.checked_add(frames)? != next.elapsed
+        {
+            return None;
+        }
+        Some(self)
+    }
+
     pub(super) fn ratio_at(self, frame: u64) -> Option<Ratio> {
         let elapsed = self.elapsed.checked_add(frame)?;
         self.affine
@@ -48,17 +59,6 @@ impl Approach {
             affine: self.affine.then(affine)?,
             ..self
         })
-    }
-
-    pub(super) fn followed_by(self, next: Self, frames: u64) -> Option<Self> {
-        if self.curve != next.curve
-            || self.origin != next.origin
-            || self.affine != next.affine
-            || self.elapsed.checked_add(frames)? != next.elapsed
-        {
-            return None;
-        }
-        Some(self)
     }
 }
 

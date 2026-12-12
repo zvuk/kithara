@@ -105,12 +105,12 @@ pub trait PlayheadWrite: PlayheadRead {
 }
 
 impl PlayheadState {
-    /// Fixed-point scale for byte-prefix coverage: the value meaning "fully cached".
-    const CACHED_FULL_PPM: u32 = 1_000_000;
-    /// Bit 63 selects an exact nanosecond duration over a byte-prefix fraction.
-    const CACHED_DURATION_TAG: u64 = 1 << 63;
     /// Lower 63 bits hold the nanosecond payload when [`Self::CACHED_DURATION_TAG`] is set.
     const CACHED_DURATION_MASK: u64 = !Self::CACHED_DURATION_TAG;
+    /// Bit 63 selects an exact nanosecond duration over a byte-prefix fraction.
+    const CACHED_DURATION_TAG: u64 = 1 << 63;
+    /// Fixed-point scale for byte-prefix coverage: the value meaning "fully cached".
+    const CACHED_FULL_PPM: u32 = 1_000_000;
     /// Sentinel stored in `total_duration_ns` for "duration unknown".
     const NO_DURATION: u64 = u64::MAX;
 

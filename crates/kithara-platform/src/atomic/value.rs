@@ -18,11 +18,11 @@ pub trait AtomicPrimitive: Copy + sealed::Sealed {
     /// Backend-selected atomic storage.
     type Atomic;
 
-    /// Loads a primitive value from the backing atomic.
-    fn load(atomic: &Self::Atomic, order: Ordering) -> Self;
-
     /// Creates the backing atomic.
     fn new(value: Self) -> Self::Atomic;
+
+    /// Loads a primitive value from the backing atomic.
+    fn load(atomic: &Self::Atomic, order: Ordering) -> Self;
 
     /// Stores a primitive value in the backing atomic.
     fn store(atomic: &Self::Atomic, value: Self, order: Ordering);

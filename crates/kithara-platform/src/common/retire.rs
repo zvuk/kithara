@@ -16,16 +16,16 @@ pub struct Retired<T> {
 }
 
 impl<T> Retired<T> {
+    /// Free quiesced values without displacing another one.
+    pub fn collect(&mut self) {
+        self.displaced.retain(|value| Arc::strong_count(value) > 1);
+    }
+
     /// Free every quiesced value, then hold `displaced` until a later call
     /// finds it quiesced.
     pub fn retire(&mut self, displaced: Arc<T>) {
         self.collect();
         self.displaced.push(displaced);
-    }
-
-    /// Free quiesced values without displacing another one.
-    pub fn collect(&mut self) {
-        self.displaced.retain(|value| Arc::strong_count(value) > 1);
     }
 }
 

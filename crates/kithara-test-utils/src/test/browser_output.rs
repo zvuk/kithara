@@ -1,5 +1,8 @@
 use js_sys::{Promise, futures::JsFuture};
-use kithara_platform::time::{Duration, timeout};
+use kithara_platform::{
+    thread,
+    time::{Duration, timeout},
+};
 use wasm_bindgen::{JsValue, prelude::wasm_bindgen};
 
 #[wasm_bindgen(module = "/src/test/browser_output.js")]
@@ -30,7 +33,7 @@ impl OutputStartupProbe {
     /// # Errors
     /// Returns the browser error if hook installation fails.
     pub fn new() -> Result<Self, JsValue> {
-        kithara_platform::thread::assert_main_thread("OutputStartupProbe::new");
+        thread::assert_main_thread("OutputStartupProbe::new");
         JsOutputStartupProbe::new().map(|inner| Self { inner })
     }
 

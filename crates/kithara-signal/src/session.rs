@@ -1,3 +1,4 @@
+use core::ops::{Add, Sub};
 use std::{num::NonZeroU32, ops::Range};
 
 use crate::{FrameCount, Revision};
@@ -26,7 +27,7 @@ impl SessionFrame {
     }
 }
 
-impl core::ops::Add<FrameCount> for SessionFrame {
+impl Add<FrameCount> for SessionFrame {
     type Output = Self;
 
     fn add(self, frames: FrameCount) -> Self {
@@ -34,7 +35,7 @@ impl core::ops::Add<FrameCount> for SessionFrame {
     }
 }
 
-impl core::ops::Sub<FrameCount> for SessionFrame {
+impl Sub<FrameCount> for SessionFrame {
     type Output = Self;
 
     fn sub(self, frames: FrameCount) -> Self {

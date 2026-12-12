@@ -57,16 +57,21 @@ impl FileCoord {
     }
 
     #[must_use]
+    pub(crate) fn accepts_ranges(&self) -> bool {
+        self.accepts_ranges.load(Ordering::Acquire)
+    }
+
+    #[must_use]
     pub(crate) fn activity_handle(&self) -> Activity {
         self.activity.clone()
     }
 
-    pub(crate) fn take_activity_writer(&self) -> Option<ActivityWriter> {
-        self.activity_writer.lock().take()
-    }
-
     pub(crate) fn advance_position(&self, n: u64) {
         self.position.fetch_add(n, Ordering::AcqRel);
+    }
+
+    pub(crate) fn note_accepts_ranges(&self) {
+        self.accepts_ranges.store(true, Ordering::Release);
     }
 
     #[must_use]
@@ -82,17 +87,6 @@ impl FileCoord {
     #[must_use]
     pub(crate) fn position(&self) -> u64 {
         self.position.load(Ordering::Acquire)
-    }
-
-    pub(crate) fn read_pos(&self) -> u64 {
-        self.read_pos.load(Ordering::Acquire)
-    }
-
-    /// Shared reader-position cell handed to the demand index so the
-    /// elected producer can read the consumer's advances directly.
-    #[must_use]
-    pub(crate) fn read_pos_handle(&self) -> Arc<AtomicU64> {
-        Arc::clone(&self.read_pos)
     }
 
     /// Recompute and publish contiguous cached coverage on one serializer.
@@ -132,6 +126,17 @@ impl FileCoord {
         }
     }
 
+    pub(crate) fn read_pos(&self) -> u64 {
+        self.read_pos.load(Ordering::Acquire)
+    }
+
+    /// Shared reader-position cell handed to the demand index so the
+    /// elected producer can read the consumer's advances directly.
+    #[must_use]
+    pub(crate) fn read_pos_handle(&self) -> Arc<AtomicU64> {
+        Arc::clone(&self.read_pos)
+    }
+
     /// Publish the end of contiguous cached coverage from the active reader cursor.
     #[kithara::probe(value)]
     pub(crate) fn set_download_pos(&self, value: u64) {
@@ -157,13 +162,8 @@ impl FileCoord {
             .store(total.unwrap_or(Self::NO_TOTAL_BYTES), Ordering::Release);
     }
 
-    pub(crate) fn note_accepts_ranges(&self) {
-        self.accepts_ranges.store(true, Ordering::Release);
-    }
-
-    #[must_use]
-    pub(crate) fn accepts_ranges(&self) -> bool {
-        self.accepts_ranges.load(Ordering::Acquire)
+    pub(crate) fn take_activity_writer(&self) -> Option<ActivityWriter> {
+        self.activity_writer.lock().take()
     }
 
     #[must_use]

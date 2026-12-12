@@ -36,32 +36,20 @@ impl<T> OnceCell<T> {
         }
     }
 
+    fn finish_init(&self) {
+        let mut init = self.init.lock();
+        init.in_progress = false;
+        let waiters = mem::take(&mut init.waiters);
+        drop(init);
+        for (_, waker) in waiters {
+            waker.wake();
+        }
+    }
+
     /// Returns a shared reference to the initialized value, if present.
     #[must_use]
     pub fn get(&self) -> Option<&T> {
         self.value.get()
-    }
-
-    /// Sets the value if uninitialized, waking any waiting callers.
-    ///
-    /// # Errors
-    ///
-    /// Returns `Err(value)` when already initialized or actively initializing.
-    pub fn set(&self, value: T) -> Result<(), T> {
-        let mut init = self.init.lock();
-        if init.in_progress {
-            drop(init);
-            return Err(value);
-        }
-        let result = self.value.set(value);
-        if result.is_ok() {
-            let waiters = mem::take(&mut init.waiters);
-            drop(init);
-            for (_, waker) in waiters {
-                waker.wake();
-            }
-        }
-        result
     }
 
     /// Returns the stored value, initializing it asynchronously with `f` if empty.
@@ -136,14 +124,26 @@ impl<T> OnceCell<T> {
         }
     }
 
-    fn finish_init(&self) {
+    /// Sets the value if uninitialized, waking any waiting callers.
+    ///
+    /// # Errors
+    ///
+    /// Returns `Err(value)` when already initialized or actively initializing.
+    pub fn set(&self, value: T) -> Result<(), T> {
         let mut init = self.init.lock();
-        init.in_progress = false;
-        let waiters = mem::take(&mut init.waiters);
-        drop(init);
-        for (_, waker) in waiters {
-            waker.wake();
+        if init.in_progress {
+            drop(init);
+            return Err(value);
         }
+        let result = self.value.set(value);
+        if result.is_ok() {
+            let waiters = mem::take(&mut init.waiters);
+            drop(init);
+            for (_, waker) in waiters {
+                waker.wake();
+            }
+        }
+        result
     }
 }
 

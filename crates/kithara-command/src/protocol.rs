@@ -70,9 +70,6 @@ pub trait Protocol {
     /// A target whose time a batch shifts.
     type Target: Target + Debug;
 
-    /// Frames from `start` to `at`, or `None` when `at` comes before `start`.
-    fn frames_since(at: Self::Clock, start: Self::Clock) -> Option<u64>;
-
     /// Whether a retained batch invalidates a prepared proposal at this level.
     ///
     /// Each side is the batch's number, its moment and the batch. Retained
@@ -89,6 +86,9 @@ pub trait Protocol {
     {
         true
     }
+
+    /// Frames from `start` to `at`, or `None` when `at` comes before `start`.
+    fn frames_since(at: Self::Clock, start: Self::Clock) -> Option<u64>;
 }
 
 /// Commands applied together, and the basis they were computed from.

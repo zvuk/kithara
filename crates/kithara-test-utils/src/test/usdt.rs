@@ -92,7 +92,7 @@ struct ProbeTally {
 }
 
 impl ProbeTally {
-    fn overflowed(&self) -> bool {
+    const fn overflowed(&self) -> bool {
         self.fired > MAX_EVENTS
     }
 }

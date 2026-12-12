@@ -69,13 +69,6 @@ fn read_with_retry<R: AudioRead>(audio: &mut R, buf: &mut [f32]) -> (usize, usiz
     (0, consts::MAX_ZERO_READS, false)
 }
 
-/// Break sites carried into the continuity panic message.
-///
-/// A stress artifact keeps only the panic, and `info!` from a test binary never
-/// reaches it, so a bare count cannot say whether the phase jumped once over a
-/// segment gap or drifted everywhere.
-const MAX_REPORTED_BREAKS: usize = 5;
-
 /// Freeze the ladder on the variant phase 2 left active.
 ///
 /// Every variant carries its own waveform so phase 1 can see a switch by
@@ -151,6 +144,20 @@ struct SeekStress {
 }
 
 impl SeekStress {
+    /// Count a chunk with a sample outside `[-1, 1]`, or with stereo channels
+    /// that differ, once each.
+    fn check_chunk(&mut self, iteration: usize, pos_secs: f64, chunk: &[f32], channels: usize) {
+        if let Some((offset, sample)) = first_invalid_sample(chunk) {
+            self.integrity_errors += 1;
+            if self.integrity_errors <= 3 {
+                warn!(iteration, offset, sample, pos_secs, "bad sample");
+            }
+        }
+        if channels == 2 && channel_mismatches(chunk).next().is_some() {
+            self.channel_mismatches += 1;
+        }
+    }
+
     /// Seek to `pos_secs`, read one chunk, and count what the pair ran into.
     fn seek_and_read(
         &mut self,
@@ -186,20 +193,6 @@ impl SeekStress {
         }
 
         self.check_chunk(iteration, pos_secs, &buf[..n], channels);
-    }
-
-    /// Count a chunk with a sample outside `[-1, 1]`, or with stereo channels
-    /// that differ, once each.
-    fn check_chunk(&mut self, iteration: usize, pos_secs: f64, chunk: &[f32], channels: usize) {
-        if let Some((offset, sample)) = first_invalid_sample(chunk) {
-            self.integrity_errors += 1;
-            if self.integrity_errors <= 3 {
-                warn!(iteration, offset, sample, pos_secs, "bad sample");
-            }
-        }
-        if channels == 2 && channel_mismatches(chunk).next().is_some() {
-            self.channel_mismatches += 1;
-        }
     }
 }
 
@@ -269,6 +262,29 @@ struct SawContinuity {
 }
 
 impl SawContinuity {
+    /// Count a step that moves the saw by other than one frame, keeping the
+    /// first few sites for the panic message.
+    fn check(&mut self, kind: &str, frame: u64, prev: usize, curr: usize) {
+        /// Break sites carried into the continuity panic message.
+        ///
+        /// A stress artifact keeps only the panic, and `info!` from a test binary never
+        /// reaches it, so a bare count cannot say whether the phase jumped once over a
+        /// segment gap or drifted everywhere.
+        const MAX_REPORTED_BREAKS: usize = 5;
+
+        if signal::phase::distance(prev, curr) == 1 {
+            return;
+        }
+        self.breaks += 1;
+        if self.first_breaks.len() < MAX_REPORTED_BREAKS {
+            let next_asc = (prev + 1) % signal::SAW_PERIOD;
+            let next_desc = (prev + signal::SAW_PERIOD - 1) % signal::SAW_PERIOD;
+            self.first_breaks.push(format!(
+                "{kind}@{frame}: {prev}->{curr} (expected {next_asc} or {next_desc})"
+            ));
+        }
+    }
+
     /// Check a chunk that starts at `start_frame`: its first frame against the
     /// previous chunk's last, and every frame against the one before it.
     fn record(&mut self, chunk: &[f32], channels: usize, start_frame: u64) {
@@ -281,22 +297,6 @@ impl SawContinuity {
         }
         if let Some(frame) = chunk.chunks_exact(channels).last() {
             self.last_phase = Some(signal::phase::units(frame[0]));
-        }
-    }
-
-    /// Count a step that moves the saw by other than one frame, keeping the
-    /// first few sites for the panic message.
-    fn check(&mut self, kind: &str, frame: u64, prev: usize, curr: usize) {
-        if signal::phase::distance(prev, curr) == 1 {
-            return;
-        }
-        self.breaks += 1;
-        if self.first_breaks.len() < MAX_REPORTED_BREAKS {
-            let next_asc = (prev + 1) % signal::SAW_PERIOD;
-            let next_desc = (prev + signal::SAW_PERIOD - 1) % signal::SAW_PERIOD;
-            self.first_breaks.push(format!(
-                "{kind}@{frame}: {prev}->{curr} (expected {next_asc} or {next_desc})"
-            ));
         }
     }
 }

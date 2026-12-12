@@ -59,6 +59,33 @@ impl<R: Protocol, M: Protocol> ScopedInbox<R, M> {
         }
     }
 
+    /// Drains and refuses every At on every level, preserving Next, Deferred and parked batches.
+    pub fn refuse_timed(&mut self, root: R::Refusal, scope: M::Refusal)
+    where
+        R::Refusal: Clone,
+        M::Refusal: Clone,
+    {
+        self.drain();
+        self.root().refuse_timed(root);
+        for (index, docket) in (0..).zip(&mut self.scopes) {
+            docket
+                .level(index, &mut self.scope_answers, &self.answered)
+                .refuse_timed(scope.clone());
+        }
+    }
+
+    /// With no executor turn in flight, drains and retires every closing scope.
+    pub fn retire_closing(&mut self) {
+        self.drain();
+        for (index, scope) in (0..).zip(&mut self.scopes) {
+            if scope.lifecycle.closing {
+                scope
+                    .level(index, &mut self.scope_answers, &self.answered)
+                    .retire();
+            }
+        }
+    }
+
     /// Borrows the root's one-level executor.
     pub fn root(&mut self) -> LevelInbox<'_, R> {
         LevelInbox {
@@ -85,33 +112,6 @@ impl<R: Protocol, M: Protocol> ScopedInbox<R, M> {
     {
         for (index, scope) in (0..).zip(&mut self.scopes) {
             visit(scope.level(index, &mut self.scope_answers, &self.answered));
-        }
-    }
-
-    /// Drains and refuses every At on every level, preserving Next, Deferred and parked batches.
-    pub fn refuse_timed(&mut self, root: R::Refusal, scope: M::Refusal)
-    where
-        R::Refusal: Clone,
-        M::Refusal: Clone,
-    {
-        self.drain();
-        self.root().refuse_timed(root);
-        for (index, docket) in (0..).zip(&mut self.scopes) {
-            docket
-                .level(index, &mut self.scope_answers, &self.answered)
-                .refuse_timed(scope.clone());
-        }
-    }
-
-    /// With no executor turn in flight, drains and retires every closing scope.
-    pub fn retire_closing(&mut self) {
-        self.drain();
-        for (index, scope) in (0..).zip(&mut self.scopes) {
-            if scope.lifecycle.closing {
-                scope
-                    .level(index, &mut self.scope_answers, &self.answered)
-                    .retire();
-            }
         }
     }
 }

@@ -67,21 +67,6 @@ impl TaskGate {
         }
     }
 
-    delegate::delegate! {
-        to FLASH {
-            /// Poll returned `Ready`: the task is done — its slot is held for its
-            /// joiner. The `DONE` store and the move happen together under the
-            /// engine lock.
-            #[call(gate_complete)]
-            pub(in crate::flash) fn complete(&self, [ self.state() ], [ self.id ]) -> HeldSlot;
-            /// Drop: hold the slot for the joiner iff the task still occupies one
-            /// (`RUNNABLE`/`RUNNING`/`RUNNING_NOTIFIED`). `PARKED` and `DONE` hold
-            /// none.
-            #[call(gate_drop)]
-            pub(in crate::flash) fn on_drop(&self, [ self.state() ], [ self.id ]) -> Option<HeldSlot>;
-        }
-    }
-
     /// Poll returned `Pending`: `RUNNING`→`PARKED` releases the slot (a quiescent
     /// edge); a wake that landed mid-poll left `RUNNING_NOTIFIED`, so the CAS fails
     /// and the gate stays `RUNNABLE`, keeping the slot for the re-poll that wake
@@ -121,6 +106,21 @@ impl TaskGate {
             self.diag.enter_poll(credit::current_thread_key());
         }
         entered
+    }
+
+    delegate::delegate! {
+        to FLASH {
+            /// Poll returned `Ready`: the task is done — its slot is held for its
+            /// joiner. The `DONE` store and the move happen together under the
+            /// engine lock.
+            #[call(gate_complete)]
+            pub(in crate::flash) fn complete(&self, [ self.state() ], [ self.id ]) -> HeldSlot;
+            /// Drop: hold the slot for the joiner iff the task still occupies one
+            /// (`RUNNABLE`/`RUNNING`/`RUNNING_NOTIFIED`). `PARKED` and `DONE` hold
+            /// none.
+            #[call(gate_drop)]
+            pub(in crate::flash) fn on_drop(&self, [ self.state() ], [ self.id ]) -> Option<HeldSlot>;
+        }
     }
 }
 
