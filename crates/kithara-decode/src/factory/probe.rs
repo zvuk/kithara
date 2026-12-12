@@ -61,7 +61,8 @@ pub(crate) fn sniff_wav_format(source: &mut BoxedSource) -> DecodeResult<(AudioC
 }
 
 fn read_wav_format(source: &mut BoxedSource) -> DecodeResult<(AudioCodec, NonZeroU16)> {
-    let end = wav_container_end(source)?;
+    let origin = source.stream_position()?;
+    let end = wave_extent(source, origin)?;
     let mut found = None;
     while source
         .stream_position()?
@@ -91,10 +92,13 @@ fn read_wav_format(source: &mut BoxedSource) -> DecodeResult<(AudioCodec, NonZer
             }
             found = Some(read_fmt_payload(source, u64::from(size))?);
         }
-        let Some(next) = chunk_end
-            .checked_add(u64::from(size % 2))
-            .filter(|next| *next <= end)
-        else {
+        let odd = u64::from(!size.is_multiple_of(2));
+        let align = if &header[..4] == b"LIST" {
+            odd.saturating_mul(2)
+        } else {
+            odd
+        };
+        let Some(next) = chunk_end.checked_add(align).filter(|next| *next <= end) else {
             break;
         };
         source.seek(SeekFrom::Start(next))?;
@@ -251,7 +255,11 @@ pub(crate) fn wav_data_range(source: &mut BoxedSource) -> DecodeResult<std::ops:
 }
 
 pub(super) fn wav_container_end(source: &mut BoxedSource) -> DecodeResult<u64> {
-    let origin = skip_id3_tags(source, 0)?;
+    wave_extent(source, 0)
+}
+
+fn wave_extent(source: &mut BoxedSource, origin: u64) -> DecodeResult<u64> {
+    let origin = skip_id3_tags(source, origin)?;
     let mut header = [0; 12];
     source.read_exact(&mut header)?;
     if &header[..4] != b"RIFF" || &header[8..] != b"WAVE" {
@@ -262,10 +270,15 @@ pub(super) fn wav_container_end(source: &mut BoxedSource) -> DecodeResult<u64> {
             .try_into()
             .map_err(|_| DecodeError::ProbeFailed)?,
     );
+    if size < 4 {
+        return Err(DecodeError::ProbeFailed);
+    }
+    if size == u32::MAX {
+        return Ok(u64::MAX);
+    }
     origin
         .checked_add(u64::from(size))
         .and_then(|end| end.checked_add(8))
-        .filter(|_| size >= 4)
         .ok_or(DecodeError::ProbeFailed)
 }
 
@@ -500,7 +513,7 @@ pub(super) fn audio_specific_config(header: [u8; 7]) -> DecodeResult<[u8; 2]> {
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
-    use std::io::{self, Cursor, Seek};
+    use std::io::{self, Cursor, Seek, SeekFrom};
 
     use kithara_test_fixtures::unit_fixtures::{aac_init, aac_segment};
     use kithara_test_utils::kithara;
@@ -846,5 +859,67 @@ mod tests {
         let (codec, align) = sniff_wav_format(&mut source).expect("valid PCM WAV");
         assert_eq!(codec, AudioCodec::Pcm);
         assert!(align.get() > 0);
+    }
+
+    #[kithara::test]
+    fn sniff_wav_format_rejects_fmt_hidden_by_odd_list_pad() {
+        let mut source: BoxedSource = Box::new(Cursor::new(odd_list_desynced_fmt()));
+        assert!(matches!(
+            sniff_wav_format(&mut source),
+            Err(DecodeError::InvalidData { .. })
+        ));
+    }
+
+    #[kithara::test]
+    fn sniff_wav_format_rejects_overflow_at_the_current_cursor() {
+        let valid = pcm_fmt_wav(1, 16, 2);
+        let mut bytes = valid.clone();
+        let at = u64::try_from(bytes.len()).expect("WAV fits u64");
+        bytes.extend(pcm_fmt_wav(0x8001, 16, 2));
+        let mut cursor = Cursor::new(bytes);
+        cursor.seek(SeekFrom::Start(at)).expect("seek");
+        let mut source: BoxedSource = Box::new(cursor);
+        assert!(matches!(
+            sniff_wav_format(&mut source),
+            Err(DecodeError::InvalidData { .. })
+        ));
+    }
+
+    #[kithara::test]
+    fn sniff_wav_format_accepts_unknown_length_stream() {
+        let payload = &pcm_fmt_wav(1, 16, 2)[20..36];
+        let mut body = chunk(*b"fmt ", payload);
+        body.extend_from_slice(b"data");
+        body.extend_from_slice(&u32::MAX.to_le_bytes());
+        let mut wav = b"RIFF".to_vec();
+        wav.extend_from_slice(&u32::MAX.to_le_bytes());
+        wav.extend_from_slice(b"WAVE");
+        wav.extend_from_slice(&body);
+        let mut source: BoxedSource = Box::new(Cursor::new(wav));
+        let (codec, align) = sniff_wav_format(&mut source).expect("streaming WAV");
+        assert_eq!(codec, AudioCodec::Pcm);
+        assert_eq!(align.get(), 2);
+    }
+
+    fn odd_list_desynced_fmt() -> Vec<u8> {
+        let payload = &pcm_fmt_wav(1, 16, 2)[20..36];
+        let overflow = [
+            0x01, 0x00, 0x01, 0x80, 0x44, 0xac, 0x00, 0x00, 0x88, 0x58, 0x01, 0x00, 0x02, 0x00,
+            0x10, 0x00,
+        ];
+        let mut shifted = vec![b'X'];
+        shifted.extend_from_slice(b"fmt ");
+        shifted.extend_from_slice(&16_u32.to_le_bytes());
+        shifted.extend_from_slice(&overflow);
+        let skip = 8 + 0x1020;
+        if shifted.len() < skip {
+            shifted.resize(skip, 0);
+        }
+        shifted.extend_from_slice(b"data");
+        shifted.extend_from_slice(&0_u32.to_le_bytes());
+        let mut body = chunk(*b"fmt ", payload);
+        body.extend_from_slice(&chunk(*b"LIST", b"adtlZ"));
+        body.extend_from_slice(&shifted);
+        riff_wave(&body)
     }
 }

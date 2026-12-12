@@ -1,4 +1,4 @@
-use std::io::Cursor;
+use std::io::{Cursor, Seek, SeekFrom};
 
 #[cfg(feature = "symphonia")]
 use kithara_decode::DecoderBackend;
@@ -231,6 +231,60 @@ fn symphonia_probe_refuses_wav_hidden_behind_leading_junk() {
     bytes.extend_from_slice(FUZZ_WAV_FMT_OVERFLOW);
     let media = MediaInfo::builder().codec(AudioCodec::AacLc).build();
     assert_symphonia_refuses(bytes, &media);
+}
+
+#[cfg(feature = "symphonia")]
+#[kithara::test]
+fn symphonia_rejects_fmt_hidden_by_odd_list_pad() {
+    assert_invalid_data(&odd_list_desynced_fmt());
+}
+
+#[cfg(feature = "symphonia")]
+#[kithara::test]
+fn symphonia_rejects_overflow_wav_at_nonzero_cursor() {
+    let valid = pcm_fmt_wav(1, 16, 2);
+    let mut bytes = valid.clone();
+    let at = u64::try_from(bytes.len()).expect("WAV fits u64");
+    bytes.extend(pcm_fmt_wav(0x8001, 16, 2));
+    let mut cursor = Cursor::new(bytes);
+    cursor.seek(SeekFrom::Start(at)).expect("seek");
+    let media = MediaInfo::builder()
+        .codec(AudioCodec::Pcm)
+        .container(ContainerFormat::Wav)
+        .build();
+    let decoder_config = TestDecoderConfig::builder()
+        .pools(pools())
+        .backend(DecoderBackend::Symphonia)
+        .gapless(false)
+        .build();
+    match DecoderFactory::create_from_media_info(cursor, &media, decoder_config) {
+        Err(DecodeError::InvalidData { .. }) => {}
+        Err(err) => panic!("expected InvalidData, got Err({err:?})"),
+        Ok(_) => panic!("expected InvalidData, got Ok(decoder)"),
+    }
+}
+
+#[cfg(feature = "symphonia")]
+fn odd_list_desynced_fmt() -> Vec<u8> {
+    let payload = &pcm_fmt_wav(1, 16, 2)[20..36];
+    let overflow = [
+        0x01, 0x00, 0x01, 0x80, 0x44, 0xac, 0x00, 0x00, 0x88, 0x58, 0x01, 0x00, 0x02, 0x00, 0x10,
+        0x00,
+    ];
+    let mut shifted = vec![b'X'];
+    shifted.extend_from_slice(b"fmt ");
+    shifted.extend_from_slice(&16_u32.to_le_bytes());
+    shifted.extend_from_slice(&overflow);
+    let skip = 8 + 0x1020;
+    if shifted.len() < skip {
+        shifted.resize(skip, 0);
+    }
+    shifted.extend_from_slice(b"data");
+    shifted.extend_from_slice(&0_u32.to_le_bytes());
+    let mut body = chunk(*b"fmt ", payload);
+    body.extend_from_slice(&chunk(*b"LIST", b"adtlZ"));
+    body.extend_from_slice(&shifted);
+    riff_wave(&body)
 }
 
 #[cfg(feature = "symphonia")]
