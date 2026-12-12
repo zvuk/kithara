@@ -270,7 +270,9 @@ fn coverage_risk(artifacts: &Path, rows: usize, revision: &str) -> Result<String
         named(path, consts::CRAP_REPORT)
             && parent_named(path, consts::CRAP_DIRECTORY)
             && at_revision(path, revision)
-            && !under(path, consts::ASSESSMENT_DIRECTORY)
+            && path
+                .strip_prefix(artifacts)
+                .is_ok_and(|relative| !under(relative, consts::ASSESSMENT_DIRECTORY))
     })?
     else {
         return Ok(missing("Coverage risk (CRAP)", "coverage-risk"));
@@ -574,6 +576,20 @@ mod tests {
         let report = coverage_risk(temp.path(), 10, "rev").expect("coverage-risk section");
 
         assert!(report.contains("No `coverage-risk` artifact"));
+    }
+
+    #[test]
+    fn coverage_risk_selection_ignores_parent_directory_name() {
+        let temp = tempdir().expect("tempdir");
+        let artifacts = temp.path().join("quality-assessment-review/artifacts");
+        write(
+            &artifacts.join("quality-lab/rev/cargo-crap/report.md"),
+            "| parse | 12 |\n",
+        );
+
+        let report = coverage_risk(&artifacts, 10, "rev").expect("coverage-risk section");
+
+        assert!(report.contains("| parse | 12 |"), "{report}");
     }
 
     #[test]
