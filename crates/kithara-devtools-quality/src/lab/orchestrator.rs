@@ -177,8 +177,6 @@ fn should_fail(profile: Profile, statuses: impl IntoIterator<Item = Status>) -> 
 
 #[cfg(test)]
 mod tests {
-    #[cfg(unix)]
-    use std::os::unix::fs::symlink;
     use std::{
         sync::{Arc, Barrier},
         thread,
@@ -238,43 +236,6 @@ mod tests {
             serde_json::from_str(&fs::read_to_string(summary_path).expect("summary"))
                 .expect("summary json");
         assert_eq!(summary["attempt_id"], "attempt-1");
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn callback_tail_profile_rejects_symlinked_output_paths() {
-        let dir = tempdir().expect("tempdir");
-        let cfg = kithara_devtools_context::common::project::ProjectConfig::default();
-        let ctx = Ctx::new(dir.path().to_path_buf(), cfg);
-        let rev_dir = dir.path().join("target/quality-lab/deadbeef");
-        fs::create_dir_all(&rev_dir).expect("rev dir");
-        let outside = dir.path().join("outside");
-        fs::create_dir(&outside).expect("outside");
-        symlink(&outside, rev_dir.join("audio-callback-tails")).expect("symlink profile");
-
-        let stub = |_: &Path, _: &Path, _: &str, _: Duration| {
-            panic!("runner must not execute into symlinked output directory");
-        };
-        assert!(
-            run_callback_tail_profile(&ctx, &rev_dir, "deadbeef", Duration::from_secs(10), &stub)
-                .is_err()
-        );
-        assert!(!rev_dir.join("audio-callback-tails-summary.json").exists());
-
-        let outside_summary = outside.join("summary.json");
-        fs::write(&outside_summary, "keep").expect("outside summary");
-        let sym_rev = dir.path().join("target/quality-lab/cafebabe");
-        fs::create_dir_all(&sym_rev).expect("sym_rev");
-        symlink(
-            &outside_summary,
-            sym_rev.join("audio-callback-tails-summary.json"),
-        )
-        .expect("symlink summary");
-        assert!(
-            run_callback_tail_profile(&ctx, &sym_rev, "cafebabe", Duration::from_secs(10), &stub)
-                .is_err()
-        );
-        assert_eq!(fs::read_to_string(&outside_summary).expect("read"), "keep");
     }
 
     fn publish_test_attempt(out: &Path, idx: u64) -> Result<(LabProfileOutcome, FileLock)> {
@@ -437,5 +398,60 @@ mod tests {
                 "attempt-6",
             ]
         );
+    }
+
+    #[cfg(unix)]
+    mod native {
+        use std::os::unix::fs::symlink;
+
+        use super::*;
+
+        #[test]
+        fn callback_tail_profile_rejects_symlinked_output_paths() {
+            let dir = tempdir().expect("tempdir");
+            let cfg = kithara_devtools_context::common::project::ProjectConfig::default();
+            let ctx = Ctx::new(dir.path().to_path_buf(), cfg);
+            let rev_dir = dir.path().join("target/quality-lab/deadbeef");
+            fs::create_dir_all(&rev_dir).expect("rev dir");
+            let outside = dir.path().join("outside");
+            fs::create_dir(&outside).expect("outside");
+            symlink(&outside, rev_dir.join("audio-callback-tails")).expect("symlink profile");
+
+            let stub = |_: &Path, _: &Path, _: &str, _: Duration| {
+                panic!("runner must not execute into symlinked output directory");
+            };
+            assert!(
+                run_callback_tail_profile(
+                    &ctx,
+                    &rev_dir,
+                    "deadbeef",
+                    Duration::from_secs(10),
+                    &stub
+                )
+                .is_err()
+            );
+            assert!(!rev_dir.join("audio-callback-tails-summary.json").exists());
+
+            let outside_summary = outside.join("summary.json");
+            fs::write(&outside_summary, "keep").expect("outside summary");
+            let sym_rev = dir.path().join("target/quality-lab/cafebabe");
+            fs::create_dir_all(&sym_rev).expect("sym_rev");
+            symlink(
+                &outside_summary,
+                sym_rev.join("audio-callback-tails-summary.json"),
+            )
+            .expect("symlink summary");
+            assert!(
+                run_callback_tail_profile(
+                    &ctx,
+                    &sym_rev,
+                    "cafebabe",
+                    Duration::from_secs(10),
+                    &stub
+                )
+                .is_err()
+            );
+            assert_eq!(fs::read_to_string(&outside_summary).expect("read"), "keep");
+        }
     }
 }

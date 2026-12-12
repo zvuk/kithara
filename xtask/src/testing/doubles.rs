@@ -41,21 +41,29 @@ pub(crate) fn install_double(bin: &Path, role: &str) -> PathBuf {
     );
     fs::create_dir_all(bin).expect("create the tool directory");
     let destination = bin.join(format!("{role}{}", std::env::consts::EXE_SUFFIX));
-    publish(&source, &destination);
+    publish_platform::publish(&source, &destination);
     destination
 }
 
-/// A copy is written, and a test thread that forks while the copy is open for
-/// writing hands that descriptor to its child; executing the copy then fails
-/// with "Text file busy" until the child execs. A link writes nothing.
 #[cfg(unix)]
-fn publish(source: &Path, destination: &Path) {
-    std::os::unix::fs::symlink(source, destination).expect("publish the fake tool");
+mod publish_platform {
+    use std::path::Path;
+
+    /// A copy is written, and a test thread that forks while the copy is open for
+    /// writing hands that descriptor to its child; executing the copy then fails
+    /// with "Text file busy" until the child execs. A link writes nothing.
+    pub(super) fn publish(source: &Path, destination: &Path) {
+        std::os::unix::fs::symlink(source, destination).expect("publish the fake tool");
+    }
 }
 
 #[cfg(not(unix))]
-fn publish(source: &Path, destination: &Path) {
-    fs::copy(source, destination).expect("publish the fake tool");
+mod publish_platform {
+    use std::{fs, path::Path};
+
+    pub(super) fn publish(source: &Path, destination: &Path) {
+        fs::copy(source, destination).expect("publish the fake tool");
+    }
 }
 
 /// Install the workspace's `fake-tool` at `bin/<role>` running `body`, for a
@@ -85,7 +93,7 @@ pub(crate) fn install_scripted_double(bin: &Path, role: &str, body: &str) -> Pat
 /// call bounded by a shorter deadline does not outlast; a double installed
 /// with [`install_scripted_double`] runs nothing newly written.
 ///
-/// Writing it from this process would open the "Text file busy" window [`publish`]
+/// Writing it from this process would open the "Text file busy" window [`publish_platform::publish`]
 /// avoids, and a rename cannot close it: the leaked descriptor names the inode.
 /// A child shell writes it instead and is reaped before this returns, so no
 /// process that could still hold a writable descriptor for it remains.

@@ -287,11 +287,6 @@ mod tests {
         sync::{Arc, Condvar, Mutex},
         thread,
     };
-    #[cfg(unix)]
-    use std::{
-        process::Command,
-        sync::atomic::{AtomicBool, Ordering},
-    };
 
     use fs4::TryLockError;
     use tempfile::TempDir;
@@ -442,32 +437,6 @@ mod tests {
         assert_eq!(record(&directory), "");
     }
 
-    /// A waiter reads the holder's record from the file, which another
-    /// process's exclusive lock keeps unreadable on Windows.
-    #[cfg(unix)]
-    #[test]
-    fn a_contended_lock_names_its_holder_and_reports_the_take() {
-        let directory = TempDir::new().expect("temporary directory");
-        let first = FileLock::exclusive(
-            open(&directory),
-            &Wait {
-                subject: "the first lock",
-                holder: "job-a",
-            },
-        )
-        .expect("take the lock");
-        let sink = Sink::default();
-        let waiter = contend(&sink, open(&directory), "the test lock");
-
-        let waiting = sink.wait_for("waiting for the test lock");
-        assert!(waiting.contains("held by job-a for "), "{waiting}");
-        drop(first);
-        waiter.join().unwrap().expect("take the released lock");
-
-        let text = sink.text();
-        assert!(text.contains("took the test lock after "), "{text}");
-    }
-
     /// A record left by a holder that died with the lock names nobody who
     /// holds it now: shared readers clear it when they take the lock.
     #[test]
@@ -492,41 +461,73 @@ mod tests {
     }
 
     #[cfg(unix)]
-    #[test]
-    fn a_released_lock_is_free_while_children_are_being_spawned() {
-        let directory = TempDir::new().expect("temporary directory");
-        let stop = Arc::new(AtomicBool::new(false));
-        let spawner = {
-            let stop = Arc::clone(&stop);
-            thread::spawn(move || {
-                while !stop.load(Ordering::Relaxed) {
-                    let mut child = Command::new("/bin/sh")
-                        .args(["-c", "exit 0"])
-                        .spawn()
-                        .expect("spawn a child");
-                    child.wait().expect("reap the child");
-                }
-            })
+    mod native {
+        use std::{
+            process::Command,
+            sync::atomic::{AtomicBool, Ordering},
         };
 
-        let mut still_held = 0;
-        for _ in 0..2_000 {
-            match FileLock::try_shared(open(&directory)) {
-                Ok(held) => drop(held),
-                Err(_) => still_held += 1,
-            }
-            match FileLock::try_exclusive(open(&directory)) {
-                Ok(held) => drop(held),
-                Err(_) => still_held += 1,
-            }
-        }
-        stop.store(true, Ordering::Relaxed);
-        spawner.join().expect("join the spawner");
+        use super::*;
 
-        assert_eq!(
-            still_held, 0,
-            "a lock nobody holds must not read as held to the next asker"
-        );
+        #[test]
+        fn a_contended_lock_names_its_holder_and_reports_the_take() {
+            let directory = TempDir::new().expect("temporary directory");
+            let first = FileLock::exclusive(
+                open(&directory),
+                &Wait {
+                    subject: "the first lock",
+                    holder: "job-a",
+                },
+            )
+            .expect("take the lock");
+            let sink = Sink::default();
+            let waiter = contend(&sink, open(&directory), "the test lock");
+
+            let waiting = sink.wait_for("waiting for the test lock");
+            assert!(waiting.contains("held by job-a for "), "{waiting}");
+            drop(first);
+            waiter.join().unwrap().expect("take the released lock");
+
+            let text = sink.text();
+            assert!(text.contains("took the test lock after "), "{text}");
+        }
+
+        #[test]
+        fn a_released_lock_is_free_while_children_are_being_spawned() {
+            let directory = TempDir::new().expect("temporary directory");
+            let stop = Arc::new(AtomicBool::new(false));
+            let spawner = {
+                let stop = Arc::clone(&stop);
+                thread::spawn(move || {
+                    while !stop.load(Ordering::Relaxed) {
+                        let mut child = Command::new("/bin/sh")
+                            .args(["-c", "exit 0"])
+                            .spawn()
+                            .expect("spawn a child");
+                        child.wait().expect("reap the child");
+                    }
+                })
+            };
+
+            let mut still_held = 0;
+            for _ in 0..2_000 {
+                match FileLock::try_shared(open(&directory)) {
+                    Ok(held) => drop(held),
+                    Err(_) => still_held += 1,
+                }
+                match FileLock::try_exclusive(open(&directory)) {
+                    Ok(held) => drop(held),
+                    Err(_) => still_held += 1,
+                }
+            }
+            stop.store(true, Ordering::Relaxed);
+            spawner.join().expect("join the spawner");
+
+            assert_eq!(
+                still_held, 0,
+                "a lock nobody holds must not read as held to the next asker"
+            );
+        }
     }
 
     /// The record only names the holder to a waiter: a lock file this holder
