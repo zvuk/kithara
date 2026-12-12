@@ -24,6 +24,9 @@ const FUZZ_WAV_FMT_OVERFLOW: &[u8] = &[
     0x02, 0x00, 0x10, 0x00, 0x64, 0x61, 0x74, 0x61, 0xf0, 0xff, 0xff, 0xff,
 ];
 
+const FUZZ_WAV_FMT_OVERFLOW_BC697B0B: &[u8] =
+    include_bytes!("fixtures/crash-bc697b0bc1b9fafc81729c958dc27804330b4963");
+
 fn pcm_fmt_wav(channels: u16, bits_per_sample: u16, block_align: u16) -> Vec<u8> {
     let mut wav = Vec::with_capacity(44);
     wav.extend_from_slice(b"RIFF");
@@ -160,6 +163,11 @@ fn oversized_extensible_fmt_wav() -> Vec<u8> {
 #[kithara::test]
 fn create_with_probe_rejects_fuzz_wav_fmt_overflow() {
     assert_invalid_data(FUZZ_WAV_FMT_OVERFLOW.to_vec());
+}
+
+#[kithara::test]
+fn create_with_probe_rejects_fuzz_wav_bc697b0bc1b9() {
+    assert_invalid_data(FUZZ_WAV_FMT_OVERFLOW_BC697B0B.to_vec());
 }
 
 #[kithara::test]

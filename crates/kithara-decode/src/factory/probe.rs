@@ -813,10 +813,15 @@ mod tests {
         0x01, 0x00, 0x02, 0x00, 0x10, 0x00, 0x64, 0x61, 0x74, 0x61, 0xf0, 0xff, 0xff, 0xff,
     ];
 
+    const FUZZ_WAV_FMT_OVERFLOW_BC697B0B: &[u8] = include_bytes!(
+        "../../tests/decode/fixtures/crash-bc697b0bc1b9fafc81729c958dc27804330b4963"
+    );
+
     #[kithara::test]
     fn sniff_wav_format_rejects_overflow_fmt() {
         for bytes in [
             FUZZ_WAV_FMT_OVERFLOW.to_vec(),
+            FUZZ_WAV_FMT_OVERFLOW_BC697B0B.to_vec(),
             pcm_fmt_wav(0, 16, 2),
             pcm_fmt_wav(20_000, 32, 2),
             extensible_pcm_wav(40_000, 16, 0),
