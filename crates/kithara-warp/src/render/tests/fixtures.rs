@@ -115,6 +115,26 @@ pub(in crate::render) struct LaneFeed {
 }
 
 impl LaneFeed {
+    pub(in crate::render) fn end(&mut self, fx: &mut WarpRenderer) -> Vec<AudioChunk> {
+        let mut out = Vec::new();
+        let held = self.held_frames();
+        let Some(meta) = self.window_meta(held) else {
+            return out;
+        };
+        service(fx, &mut out);
+        assert!(
+            prepare_window(fx, meta, held, &mut out) > held,
+            "a covered window renders before the end of source"
+        );
+        let frames = fx
+            .prepare_terminal_quantum(held)
+            .expect("terminal quantum")
+            .get();
+        self.render_held(fx, meta, frames, &mut out);
+        fx.prepare(spec());
+        out
+    }
+
     pub(in crate::render) fn feed(
         &mut self,
         fx: &mut WarpRenderer,
@@ -164,38 +184,8 @@ impl LaneFeed {
         panic!("held source must drain into quanta");
     }
 
-    pub(in crate::render) fn end(&mut self, fx: &mut WarpRenderer) -> Vec<AudioChunk> {
-        let mut out = Vec::new();
-        let held = self.held_frames();
-        let Some(meta) = self.window_meta(held) else {
-            return out;
-        };
-        service(fx, &mut out);
-        assert!(
-            prepare_window(fx, meta, held, &mut out) > held,
-            "a covered window renders before the end of source"
-        );
-        let frames = fx
-            .prepare_terminal_quantum(held)
-            .expect("terminal quantum")
-            .get();
-        self.render_held(fx, meta, frames, &mut out);
-        fx.prepare(spec());
-        out
-    }
-
     fn held_frames(&self) -> usize {
         self.held.len() / usize::from(consts::CH)
-    }
-
-    fn window_meta(&mut self, held: usize) -> Option<AudioChunkInfo> {
-        if held == 0 {
-            self.meta = None;
-        }
-        self.meta.map(|meta| AudioChunkInfo {
-            frames: u32::try_from(held).expect("held frames fit u32"),
-            ..meta
-        })
     }
 
     fn render_held(
@@ -227,6 +217,16 @@ impl LaneFeed {
             ..meta
         });
         render_quantum(fx, input, out);
+    }
+
+    fn window_meta(&mut self, held: usize) -> Option<AudioChunkInfo> {
+        if held == 0 {
+            self.meta = None;
+        }
+        self.meta.map(|meta| AudioChunkInfo {
+            frames: u32::try_from(held).expect("held frames fit u32"),
+            ..meta
+        })
     }
 }
 

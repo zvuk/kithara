@@ -1,6 +1,6 @@
 use iced::{
     Event,
-    advanced::{Clipboard, clipboard, input_method},
+    advanced::{Clipboard, clipboard::Kind, input_method},
 };
 
 use crate::interact::iced as iced_interact;
@@ -10,7 +10,7 @@ pub(crate) fn paste(event: &Event, clipboard: &dyn Clipboard) -> Option<Event> {
         return None;
     }
     clipboard
-        .read(clipboard::Kind::Standard)
+        .read(Kind::Standard)
         .map(|text| Event::InputMethod(input_method::Event::Commit(text)))
 }
 
@@ -20,9 +20,9 @@ pub(crate) struct ClipboardText;
 
 #[cfg(test)]
 impl Clipboard for ClipboardText {
-    fn read(&self, _kind: clipboard::Kind) -> Option<String> {
+    fn read(&self, _kind: Kind) -> Option<String> {
         Some(" pasted".to_owned())
     }
 
-    fn write(&mut self, _kind: clipboard::Kind, _contents: String) {}
+    fn write(&mut self, _kind: Kind, _contents: String) {}
 }

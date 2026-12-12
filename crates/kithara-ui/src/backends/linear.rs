@@ -1,5 +1,3 @@
-//! Linear gradient meshes split at colour stops before GPU interpolation.
-
 use std::mem::size_of;
 
 use bytemuck::cast;
@@ -45,20 +43,6 @@ impl Ramp {
         }
     }
 
-    fn vertex(&self, position: [f32; 2]) -> Vertex {
-        let [dx, dy] = self.vector;
-        let length = dx.mul_add(dx, dy * dy);
-        let offset = if length > 0.0 {
-            dx.mul_add(
-                position[0] - self.start[0],
-                dy * (position[1] - self.start[1]),
-            ) / length
-        } else {
-            1.0
-        };
-        Vertex { position, offset }
-    }
-
     fn triangle(&self, points: [Vertex; 3], into: &mut Indexed<SolidVertex2D>) {
         let Some(&first) = self.stops.first() else {
             return;
@@ -72,6 +56,20 @@ impl Ramp {
             previous = stop;
         }
         paint(&remaining, previous, previous, into);
+    }
+
+    fn vertex(&self, position: [f32; 2]) -> Vertex {
+        let [dx, dy] = self.vector;
+        let length = dx.mul_add(dx, dy * dy);
+        let offset = if length > 0.0 {
+            dx.mul_add(
+                position[0] - self.start[0],
+                dy * (position[1] - self.start[1]),
+            ) / length
+        } else {
+            1.0
+        };
+        Vertex { position, offset }
     }
 }
 

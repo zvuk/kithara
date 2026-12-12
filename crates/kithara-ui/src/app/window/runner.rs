@@ -12,6 +12,7 @@ use masonry::vello::{
     },
 };
 use num_traits::cast::AsPrimitive;
+use window_clipboard::Clipboard;
 use winit::{
     application::ApplicationHandler,
     dpi::{LogicalSize, PhysicalPosition, PhysicalSize},
@@ -29,6 +30,7 @@ use super::super::{
     frame::Frame,
     neutral::{App, Config, RunError},
     target,
+    target::consts::FORMAT,
 };
 use crate::{
     backends::paint_color,
@@ -68,7 +70,7 @@ where
 /// The window and its GPU surface, with the UI mounted in it.
 struct Live<'config, Application> {
     /// Drops before the window whose display handle it borrows.
-    clipboard: Option<window_clipboard::Clipboard>,
+    clipboard: Option<Clipboard>,
     window: Arc<Window>,
     clicks: Clicks,
     frames: FrameClock,
@@ -337,12 +339,12 @@ where
         )
         .map_err(|error| RunError::Host(format!("vello renderer: {error}")))?;
         let shaders = ShaderPass::new(&handle.device);
-        let vis = VisPass::new(&handle.device, target::consts::FORMAT);
+        let vis = VisPass::new(&handle.device, FORMAT);
 
         let scale = window.scale_factor();
         let ui = Ui::new(app, self.config, (size.width, size.height), scale)?;
         // SAFETY: `Live` owns this window and drops `clipboard` before `window`.
-        let clipboard = unsafe { window_clipboard::Clipboard::connect(window.as_ref()) };
+        let clipboard = unsafe { Clipboard::connect(window.as_ref()) };
         let clipboard = match clipboard {
             Ok(clipboard) => Some(clipboard),
             Err(error) => {

@@ -11,7 +11,6 @@ use crate::{
 type Renderer = WarpRenderer<TestPools>;
 
 const QUANTUM: usize = 128;
-const GAP_FRAMES: u64 = 48_000;
 
 fn keylocked_renderer() -> Renderer {
     let spec = AudioSpec::stereo(NonZeroU32::new(consts::SR).expect("sample rate"));
@@ -93,6 +92,8 @@ fn tick(renderer: &mut Renderer, source: &mut u64) -> Vec<f32> {
 }
 
 fn after_gap(announced: bool) -> Vec<Vec<f32>> {
+    const GAP_FRAMES: u64 = 48_000;
+
     let mut renderer = keylocked_renderer();
     let mut source = 0;
     for _ in 0..64 {

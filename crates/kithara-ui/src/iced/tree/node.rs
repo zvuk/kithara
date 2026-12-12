@@ -125,6 +125,28 @@ impl<'a> DocumentHost for IcedHost<'a, '_> {
         Measured::new(branches, plan, size).into()
     }
 
+    fn modal(
+        &mut self,
+        modal: DocumentModal<'_>,
+        content: &mut dyn FnMut(&mut Self) -> Self::Output,
+    ) -> Self::Output {
+        let content = if modal.is_open() {
+            content(self)
+        } else {
+            Space::new().into()
+        };
+        Modal::new(
+            content,
+            modal.is_open(),
+            crate::hosts::event::control_event(
+                self.ctx.ui.resolve(modal.path()),
+                ControlAction::Activate,
+            ),
+            self.skin,
+        )
+        .into()
+    }
+
     fn module(
         &mut self,
         mut module: DocumentModule<'_>,
@@ -214,28 +236,6 @@ impl<'a> DocumentHost for IcedHost<'a, '_> {
         )
         .into();
         apply_size(Rendered::leading(element), popover.size())
-    }
-
-    fn modal(
-        &mut self,
-        modal: DocumentModal<'_>,
-        content: &mut dyn FnMut(&mut Self) -> Self::Output,
-    ) -> Self::Output {
-        let content = if modal.is_open() {
-            content(self)
-        } else {
-            Space::new().into()
-        };
-        Modal::new(
-            content,
-            modal.is_open(),
-            crate::hosts::event::control_event(
-                self.ctx.ui.resolve(modal.path()),
-                ControlAction::Activate,
-            ),
-            self.skin,
-        )
-        .into()
     }
 
     fn pressable(

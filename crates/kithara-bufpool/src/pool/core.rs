@@ -595,7 +595,7 @@ mod tests {
             .install_reclaimers(
                 [Arc::downgrade(&donor_slot), Arc::downgrade(&requester_slot)].into(),
             )
-            .unwrap_or_else(|_| panic!("reclaimer inventory installs once"));
+            .expect("reclaimer inventory installs once");
         let idle = donor
             .allocate(4, 0)
             .unwrap_or_else(|error| panic!("donor allocation: {error}"));

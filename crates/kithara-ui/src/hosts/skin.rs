@@ -87,6 +87,16 @@ impl TextRoleSkin {
         }
     }
 
+    /// This role set in the face a run names, keeping the skin's where it
+    /// names none.
+    pub(crate) fn faced(self, font: Option<FontFamily>, weight: Option<FontWeight>) -> Self {
+        Self {
+            font: font.unwrap_or(self.font),
+            weight: weight.unwrap_or(self.weight),
+            ..self
+        }
+    }
+
     /// The line this role sets in `max_width`. A layout box is whole pixels, so
     /// a line less than a pixel wider than its box was snapped down from its
     /// natural size and stays whole.
@@ -119,16 +129,6 @@ impl TextRoleSkin {
             return (line.width(), line.height());
         }
         (room, text.shape(content, self, Some(room)).height())
-    }
-
-    /// This role set in the face a run names, keeping the skin's where it
-    /// names none.
-    pub(crate) fn faced(self, font: Option<FontFamily>, weight: Option<FontWeight>) -> Self {
-        Self {
-            font: font.unwrap_or(self.font),
-            weight: weight.unwrap_or(self.weight),
-            ..self
-        }
     }
 }
 

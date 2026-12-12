@@ -148,6 +148,14 @@ fn load_text_resources(
 }
 
 impl Skin {
+    /// A skin-owned Lottie, or one of the toolkit's shipped artworks.
+    #[must_use]
+    pub fn artwork(&self, name: &str) -> Option<&Arc<crate::lottie::Artwork>> {
+        self.pictures
+            .artwork(name)
+            .or_else(|| crate::lottie::builtin_artwork(name))
+    }
+
     /// The skin one control instance wears.
     ///
     /// A skin dresses a control by kind; an override dresses one instance the
@@ -201,14 +209,6 @@ impl Skin {
     #[must_use]
     pub fn sheet(&self, name: &str) -> Option<&Arc<Sheet>> {
         self.pictures.sheet(name)
-    }
-
-    /// A skin-owned Lottie, or one of the toolkit's shipped artworks.
-    #[must_use]
-    pub fn artwork(&self, name: &str) -> Option<&Arc<crate::lottie::Artwork>> {
-        self.pictures
-            .artwork(name)
-            .or_else(|| crate::lottie::builtin_artwork(name))
     }
 }
 

@@ -6,6 +6,7 @@ use iced::{
         mouse,
         mouse::Cursor,
         overlay, renderer,
+        renderer::Quad,
         widget::{self, Operation, Tree, operation::focusable, tree::Tag},
     },
     window,
@@ -281,10 +282,10 @@ impl IcedWidget<Published, Theme, Renderer> for Host<'_> {
         );
         if tree.state.downcast_ref::<State>().zone.hovered {
             renderer.fill_quad(
-                renderer::Quad {
+                Quad {
                     bounds: layout.bounds(),
                     border: self.outline,
-                    ..renderer::Quad::default()
+                    ..Quad::default()
                 },
                 Color::TRANSPARENT,
             );
@@ -813,6 +814,17 @@ mod tests {
                 }
             }
 
+            fn modal(
+                &mut self,
+                modal: Modal<'_>,
+                content: &mut dyn FnMut(&mut Self) -> Self::Output,
+            ) -> Self::Output {
+                let mut built = Some(content(self));
+                self.inner.modal(modal, &mut |_| {
+                    built.take().expect("a modal builds its content once")
+                })
+            }
+
             fn popover(
                 &mut self,
                 popover: Popover<'_>,
@@ -822,17 +834,6 @@ mod tests {
                 let mut built = Some(content(self));
                 self.inner.popover(popover, anchor, &mut |_| {
                     built.take().expect("a popover builds its content once")
-                })
-            }
-
-            fn modal(
-                &mut self,
-                modal: Modal<'_>,
-                content: &mut dyn FnMut(&mut Self) -> Self::Output,
-            ) -> Self::Output {
-                let mut built = Some(content(self));
-                self.inner.modal(modal, &mut |_| {
-                    built.take().expect("a modal builds its content once")
                 })
             }
 
@@ -5376,9 +5377,52 @@ mod tests {
                 self.published.extend(published);
             }
 
+            pub(super) fn host_saw_a_carry(&self) -> bool {
+                self.published
+                    .iter()
+                    .any(|event| matches!(event, Published::Carry { .. }))
+            }
+
             pub(super) fn let_go(&mut self, ui: &CompiledUi, reads: &DropReads) -> Vec<UiEvent> {
                 let published = DropHost::let_go(self, ui, reads, drop_fixture::OVER_THE_DECK);
                 drop_fixture::writes(ui, &published, reads)
+            }
+
+            pub(super) fn lit(&mut self, ui: &CompiledUi, reads: &DropReads) -> Vec<String> {
+                let mut element: Element<'_, Published> = render(
+                    &ui.root,
+                    ui,
+                    reads,
+                    &view::EMPTY,
+                    builtin::skin(),
+                    Clock::default(),
+                    None,
+                );
+                let tree = self
+                    .tree
+                    .as_mut()
+                    .expect("the window must have drawn a frame");
+                let node = element.as_widget_mut().layout(
+                    tree,
+                    &self.renderer,
+                    &Limits::new(Size::ZERO, viewport()),
+                );
+                let mut lit = Lit(Vec::new());
+                element.as_widget_mut().operate(
+                    tree,
+                    layout::Layout::new(&node),
+                    &self.renderer,
+                    &mut lit,
+                );
+                lit.0
+            }
+
+            pub(super) fn open() -> Self {
+                Self {
+                    renderer: headless_renderer(),
+                    tree: None,
+                    published: Vec::new(),
+                }
             }
 
             pub(super) fn photo(
@@ -5399,7 +5443,7 @@ mod tests {
                 let tree = self
                     .tree
                     .as_mut()
-                    .unwrap_or_else(|| panic!("the window must have drawn a frame"));
+                    .expect("the window must have drawn a frame");
                 tree.diff(element.as_widget());
                 let node = element.as_widget_mut().layout(
                     tree,
@@ -5416,20 +5460,6 @@ mod tests {
                     &Rectangle::with_size(viewport()),
                 );
                 screenshot(&mut self.renderer, Color::BLACK)
-            }
-
-            pub(super) fn open() -> Self {
-                Self {
-                    renderer: headless_renderer(),
-                    tree: None,
-                    published: Vec::new(),
-                }
-            }
-
-            pub(super) fn host_saw_a_carry(&self) -> bool {
-                self.published
-                    .iter()
-                    .any(|event| matches!(event, Published::Carry { .. }))
             }
 
             pub(super) fn pick_up_and_carry(&mut self, ui: &CompiledUi, reads: &DropReads) {
@@ -5469,35 +5499,6 @@ mod tests {
                     || panic!("the document root must follow the drag"),
                     |tree| &tree.state.downcast_ref::<Root>().session,
                 )
-            }
-
-            pub(super) fn lit(&mut self, ui: &CompiledUi, reads: &DropReads) -> Vec<String> {
-                let mut element: Element<'_, Published> = render(
-                    &ui.root,
-                    ui,
-                    reads,
-                    &view::EMPTY,
-                    builtin::skin(),
-                    Clock::default(),
-                    None,
-                );
-                let tree = self
-                    .tree
-                    .as_mut()
-                    .unwrap_or_else(|| panic!("the window must have drawn a frame"));
-                let node = element.as_widget_mut().layout(
-                    tree,
-                    &self.renderer,
-                    &Limits::new(Size::ZERO, viewport()),
-                );
-                let mut lit = Lit(Vec::new());
-                element.as_widget_mut().operate(
-                    tree,
-                    layout::Layout::new(&node),
-                    &self.renderer,
-                    &mut lit,
-                );
-                lit.0
             }
 
             pub(super) fn to(&mut self, ui: &CompiledUi, reads: &DropReads, (x, y): (f32, f32)) {

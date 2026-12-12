@@ -2494,14 +2494,6 @@ fn assert_scalar_value(actions: &[TestAction], path: &str, expected: f32) {
 /// own, so a row of it cannot start answering pointers to keep a test green.
 const PRESS_KIND: &str = "press-extension";
 
-/// Opaque, so an empty Vello scene cannot be mistaken for ink nothing can see.
-const PRESS_INK: Rgba = Rgba {
-    a: 1.0,
-    b: 1.0,
-    g: 1.0,
-    r: 1.0,
-};
-
 /// An extension that claims a press and answers it with its own action.
 struct PressExtension;
 
@@ -2529,6 +2521,14 @@ impl CustomWidget for PressExtension {
         bounds: Rect,
         _skin: &CustomSkin,
     ) {
+        /// Opaque, so an empty Vello scene cannot be mistaken for ink nothing can see.
+        const PRESS_INK: Rgba = Rgba {
+            a: 1.0,
+            b: 1.0,
+            g: 1.0,
+            r: 1.0,
+        };
+
         list.fill_rect(bounds, PRESS_INK);
     }
 }
@@ -2960,29 +2960,6 @@ fn a_mounted_table_draws_rows_that_arrive_during_refresh() {
     assert!(after.encoding().resources.glyphs.len() > before_glyphs);
 }
 
-/// A flagged page holding a table, a read control, a nested block and a popover.
-const PAGED: &str = r#"Column(size: (w: Fill, h: Fill), gap: 0.0, pad: 0.0, children: [
-    Knob(id: "volume", read: Parameter(id: "player.output.volume")),
-    Optional(id: "page", hidden: Model(id: "ui.page.hidden"),
-        child: Column(size: (w: Fill, h: Fill), gap: 0.0, pad: 0.0, children: [
-            Table(
-                id: "tracks",
-                read: Model(id: "library.visible_tracks"),
-                columns: [(id: "title", label: "TITLE", style: Primary, width: 180.0)],
-            ),
-            Knob(id: "zoom", read: Model(id: "deck.view.zoom")),
-            Optional(id: "inner", hidden: Model(id: "ui.inner.hidden"),
-                child: Knob(id: "level", read: Model(id: "ui.inner.level"))),
-            Popover(
-                id: "menu",
-                open: Model(id: "ui.menu.open"),
-                align: Start,
-                anchor: Spacer(id: "anchor", size: Some((w: Fixed(40.0), h: Fixed(20.0)))),
-                content: Knob(id: "popped", read: Model(id: "deck.view.zoom")),
-            ),
-        ])),
-])"#;
-
 /// Answers the paged fixture and records every endpoint asked for.
 #[derive(Default)]
 struct PagedReads {
@@ -3019,6 +2996,29 @@ impl Reads for PagedReads {
 }
 
 fn paged_ui() -> CompiledUi {
+    /// A flagged page holding a table, a read control, a nested block and a popover.
+    const PAGED: &str = r#"Column(size: (w: Fill, h: Fill), gap: 0.0, pad: 0.0, children: [
+    Knob(id: "volume", read: Parameter(id: "player.output.volume")),
+    Optional(id: "page", hidden: Model(id: "ui.page.hidden"),
+        child: Column(size: (w: Fill, h: Fill), gap: 0.0, pad: 0.0, children: [
+            Table(
+                id: "tracks",
+                read: Model(id: "library.visible_tracks"),
+                columns: [(id: "title", label: "TITLE", style: Primary, width: 180.0)],
+            ),
+            Knob(id: "zoom", read: Model(id: "deck.view.zoom")),
+            Optional(id: "inner", hidden: Model(id: "ui.inner.hidden"),
+                child: Knob(id: "level", read: Model(id: "ui.inner.level"))),
+            Popover(
+                id: "menu",
+                open: Model(id: "ui.menu.open"),
+                align: Start,
+                anchor: Spacer(id: "anchor", size: Some((w: Fixed(40.0), h: Fixed(20.0)))),
+                content: Knob(id: "popped", read: Model(id: "deck.view.zoom")),
+            ),
+        ])),
+])"#;
+
     fixture_ui("paged", PAGED, &paged_registry())
 }
 
@@ -3791,6 +3791,19 @@ impl DocumentNodes {
         (output, Self(announced.split_off(before)))
     }
 
+    fn collect(&self, widget: WidgetRef<'_, dyn Widget>, ids: &mut Vec<WidgetId>) {
+        let raw = widget.id().to_raw();
+        let Some(node) = self.0.iter().find(|node| node.field("widget") == Some(raw)) else {
+            return;
+        };
+        ids.push(widget.id());
+        if node.field("exposes_children") == Some(1) {
+            for child in widget.children() {
+                self.collect(child, ids);
+            }
+        }
+    }
+
     /// Every announced node in `root`'s tree, in document order.
     fn in_tree(&self, root: &RenderRoot) -> Vec<WidgetId> {
         let mut ids = Vec::new();
@@ -3803,19 +3816,6 @@ impl DocumentNodes {
         self.in_tree(root)
             .pop()
             .unwrap_or_else(|| panic!("the fixture must retain a document node"))
-    }
-
-    fn collect(&self, widget: WidgetRef<'_, dyn Widget>, ids: &mut Vec<WidgetId>) {
-        let raw = widget.id().to_raw();
-        let Some(node) = self.0.iter().find(|node| node.field("widget") == Some(raw)) else {
-            return;
-        };
-        ids.push(widget.id());
-        if node.field("exposes_children") == Some(1) {
-            for child in widget.children() {
-                self.collect(child, ids);
-            }
-        }
     }
 }
 

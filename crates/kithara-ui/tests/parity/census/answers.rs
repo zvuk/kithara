@@ -34,39 +34,6 @@ impl<'a> Retained<'a> {
         }
     }
 
-    /// Hands the host one event and says what came of it that anything
-    /// outside the host can see.
-    ///
-    /// Neither observable is sound alone: a control can take an event and
-    /// change only what it shows - a table scrolled, a knob gripped - and a
-    /// control can publish without drawing anything new.
-    fn feed(&mut self, input: Input<'_>) -> Answer {
-        self.ui.input(input);
-        let published = self.ui.app().published().len();
-        let acted = published > self.counted;
-        self.counted = published;
-        let picture = picture(&mut self.ui);
-        let took = picture != self.picture;
-        self.picture = picture;
-        Answer { acted, took }
-    }
-
-    fn pointer(&mut self, at: Pt, phase: PointerPhase, clicks: u8) -> Answer {
-        self.feed(Input::Pointer(PointerInput::new(
-            MOUSE,
-            None,
-            phase,
-            Some(at),
-            clicks,
-        )))
-    }
-
-    /// A press and its release at one point.
-    fn click(&mut self, at: Pt, clicks: u8) -> Answer {
-        let down = self.pointer(at, PointerPhase::Down, clicks);
-        down.or(self.pointer(at, PointerPhase::Up, clicks))
-    }
-
     /// The point a fraction of the way across and down the box the control
     /// was actually laid out into.
     ///
@@ -87,6 +54,29 @@ impl<'a> Retained<'a> {
                 y: rect.y + rect.h * down,
             },
         )
+    }
+
+    /// A press and its release at one point.
+    fn click(&mut self, at: Pt, clicks: u8) -> Answer {
+        let down = self.pointer(at, PointerPhase::Down, clicks);
+        down.or(self.pointer(at, PointerPhase::Up, clicks))
+    }
+
+    /// Hands the host one event and says what came of it that anything
+    /// outside the host can see.
+    ///
+    /// Neither observable is sound alone: a control can take an event and
+    /// change only what it shows - a table scrolled, a knob gripped - and a
+    /// control can publish without drawing anything new.
+    fn feed(&mut self, input: Input<'_>) -> Answer {
+        self.ui.input(input);
+        let published = self.ui.app().published().len();
+        let acted = published > self.counted;
+        self.counted = published;
+        let picture = picture(&mut self.ui);
+        let took = picture != self.picture;
+        self.picture = picture;
+        Answer { acted, took }
     }
 
     /// Plays one gesture at one point and says what the document did with it.
@@ -135,6 +125,16 @@ impl<'a> Retained<'a> {
                 })
             }
         }
+    }
+
+    fn pointer(&mut self, at: Pt, phase: PointerPhase, clicks: u8) -> Answer {
+        self.feed(Input::Pointer(PointerInput::new(
+            MOUSE,
+            None,
+            phase,
+            Some(at),
+            clicks,
+        )))
     }
 }
 
