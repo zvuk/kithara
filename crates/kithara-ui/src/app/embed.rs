@@ -516,18 +516,14 @@ where
     /// Hands the application what the document published, then shows the new
     /// state.
     ///
-    /// Showing it re-reads the mounted document's endpoints in place. A rebuild
-    /// would replace the whole widget tree, which discards the gesture a control
-    /// is in the middle of, the pointer capture that feeds it, and the run of
-    /// clicks a double click is made of. The tree is only rebuilt when the
-    /// application turns to another document or another skin, the two cases
-    /// where its shape really did change — and only then is the document
-    /// compiled again. A hand on a knob publishes an action for every step it moves, and
-    /// compiling the page for each of them costs more than drawing it.
-    ///
-    /// The application may have turned without the document publishing
-    /// anything, so the turn is looked for on every call, not only after an
-    /// action.
+    /// Showing re-reads the mounted document's endpoints in place. Rebuilding
+    /// the widget tree would discard the gesture in progress, the pointer
+    /// capture that feeds it, and the clicks a double click is made of. The tree
+    /// is rebuilt only for another document or another skin, the cases where its
+    /// shape changed, and only then is the document compiled again. A knob
+    /// publishes an action per step, and compiling the page for each costs more
+    /// than drawing it. A turn can happen with nothing published, so every call
+    /// looks for one, not only the call after an action.
     fn settle(&mut self) {
         let actions = self.root.take_actions();
         let acted = !actions.is_empty();

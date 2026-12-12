@@ -13,6 +13,21 @@ document near its budget still crosses it when two branches each add a line.
 
 ## Autofix
 
+`just lint fix <path>` is the one local command for humans and agents. The
+path is workspace-relative and may be repeated. Without one, the command
+refuses instead of rewriting the workspace. It runs the fixers that already
+exist on those paths, then `just fmt`, and leaves the diff to inspect. A
+step that still reports diagnostics does not skip the later fixers or
+formatting. The command exits non-zero after that full sequence when any
+step did:
+
+```
+just lint fix crates/kithara-devtools-style
+```
+
+`just fmt` stays formatting only. The commit hook and CI run `just lint fast`
+and `just fmt check`. They do not rewrite the tree and they do not push.
+
 Every ratchet that can rewrite code does so under `--fix`. Prefer it to editing by
 hand: it applies the check's own rule mechanically, and the diff is the review. It
 rewrites the whole scope you give it, including the test code the report leaves out
@@ -40,8 +55,10 @@ Apply the supported fixes first, review the diff, then inspect the remaining
 findings and skips before assigning manual work. Native tool footnotes follow
 their replacement or machine-applicability information.
 
-Every `--fix` refuses to run on a dirty tree. Commit first, so the diff holds only
-what the tool did; `--allow-dirty` mixes its edits into yours. The three lint
+A bare `--fix` refuses to run on a dirty tree. `just lint fix <path>` passes
+`--allow-dirty` only with that path, so a dirty tree can still fix the files
+you named. It does not take an empty path and rewrite every warn-level fixer
+in the workspace. Review the diff before staging. The three lint
 namespaces scope with `--crate <name>` or `--path <path>`, which takes a directory
 or a single file; `typos`, `ast-grep`, and `similarity` take their paths
 positionally.
@@ -57,7 +74,10 @@ second lint pass calls its own output a fixpoint.
 A standalone `//` block directly above an item becomes that item's `///`: it
 already documents the item and only the marker was missing. Every other prose
 comment the report names is deleted whole; comments the report excludes, such as
-`#[cfg(test)]` code, keep theirs.
+`#[cfg(test)]` code, keep theirs. A prose `//` is a deny. Doc prose may run
+a dozen lines; a balanced fenced example does not count, and a longer prose
+block is a deny. A whitelisted inline block, including `SAFETY:`, may run 4
+lines.
 
 A comment inside a function body has no mechanical destination: being the only
 comment there does not make it the function's documentation - far more often it
@@ -66,9 +86,11 @@ contract. Carrying a reason worth keeping into the owning item's doc is therefor
 a judgment made before the fix runs, not by it. Oversized `//!` file and module
 headers do have an autofix: delete the whole block. Keeping a truncated prefix
 would still leave prose junk, and inventing a shorter contract is a judgment
-pass. Oversized outer `///`, whitelisted inline markup, and density findings
-stay report-only — wiping an item doc would drop `# Errors` sections that
-clippy still requires.
+pass. Oversized outer `///` and whitelisted inline markup stay report-only —
+wiping an item doc would drop `# Errors` sections that clippy still requires.
+`struct_field_order` stays on. Field order is drop order, and the fixer
+refuses a reorder when the safety owner cannot prove the relative drop order
+is unchanged. The diagnostic is the report; it is not a forced Drop change.
 
 ## Architecture Analysis
 

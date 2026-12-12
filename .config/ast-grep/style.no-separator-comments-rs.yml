@@ -1,6 +1,6 @@
 id: style.no-separator-comments-rs
-message: Separator comments are not allowed; use plain // section headers.
-severity: warning
+message: Separator banners are not allowed. Delete the banner; name the section in code or a doc comment.
+severity: error
 language: Rust
 files:
   - crates/**/*.rs

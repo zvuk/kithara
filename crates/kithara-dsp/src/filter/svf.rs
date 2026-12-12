@@ -114,22 +114,17 @@ pub(crate) fn coefficients(gain: f64, damping: f64) -> [f64; 3] {
 }
 
 /// Second-order TPT state-variable filter applied in place to channel planes.
-///
-/// Trapezoidal integrators in transposed direct form II carry the cutoff gain
-/// `g = tan(π·fc/fs)` before each integrator; `k = 1/Q` damps the band-pass
-/// feedback. The filter takes one cutoff per frame and computes `g` for a
-/// chunk of frames in one pass. One frame solves `y = (I − g·A)⁻¹·(s + g·b·x)` for
-/// `A = [[−k, −1], [1, 0]]` and stores `s' = 2·y − s`, so the state follows the
-/// Cayley transform of `g·A`. Since `A + Aᵀ ≤ 0`, that step never grows the
-/// state for any `g ≥ 0` and `k ≥ 0`, and `g` may change on every frame.
-///
-/// State is two `f64` planes, `CHANNELS` wide, held inline and processed in
-/// channel pairs. Gain preparation uses Accelerate on Apple and portable SIMD
-/// elsewhere; its scratch is on the stack, so nothing allocates.
-/// Low-pass, high-pass and all-pass are outputs of the same
-/// state; at fixed `g` and `k` they equal the RBJ cookbook responses. Two
-/// consecutive frames whose input and output both stay at or below `1e-9`
-/// reset the state, so silence never decays into denormals.
+/// Trapezoidal integrators in transposed direct form II carry `g = tan(π·fc/fs)`
+/// before each integrator; `k = 1/Q` damps band-pass feedback. One cutoff per frame;
+/// `g` is computed for a chunk in one pass. A frame solves
+/// `y = (I − g·A)⁻¹·(s + g·b·x)` for `A = [[−k, −1], [1, 0]]` and stores
+/// `s' = 2·y − s`, the Cayley transform of `g·A`. Since `A + Aᵀ ≤ 0`, that step
+/// never grows the state for `g ≥ 0` and `k ≥ 0`, and `g` may change every frame.
+/// Two inline `f64` planes, `CHANNELS` wide, are processed in pairs. Gain prep
+/// uses Accelerate on Apple and portable SIMD elsewhere; scratch stays on the
+/// stack and nothing allocates. Low-pass, high-pass and all-pass are the same
+/// state and match the RBJ cookbook at fixed `g` and `k`. Two frames at or below
+/// `1e-9` in and out reset the state, so silence never decays into denormals.
 pub struct StateVariableFilter<const CHANNELS: usize> {
     state: [[f64; CHANNELS]; 2],
     quiet: usize,

@@ -145,18 +145,16 @@ impl DelayLine {
     }
 
     /// Fills `output` with `channel` at per-frame modulated `delays`, starting
-    /// at the next write.
-    ///
-    /// Each frame `i` reads `newer + fraction · (older − newer)` at `delays[i]`
-    /// frames behind frame `i`'s write slot. Every delay must lie in
-    /// `1.0..=`[`capacity`](Self::capacity), reach no older than `capacity`, and
-    /// satisfy `floor(delays[i]) > i` so reading precedes writing.
+    /// at the next write. Frame `i` reads `newer + fraction · (older − newer)`
+    /// at `delays[i]` frames behind its write slot. Every delay lies in
+    /// `1.0..=`[`capacity`](Self::capacity), no older than `capacity`, with
+    /// `floor(delays[i]) > i` so reading precedes writing.
     ///
     /// # Errors
-    /// [`DelayError::OutOfRange`] when any delay is non-finite or reaches
-    /// outside `1..=capacity`; [`DelayError::Shape`] when `channel` is out of
-    /// range, `delays.len() != output.len()`, or any frame reaches at or past
-    /// its own write slot. `output` is untouched on refusal.
+    /// [`DelayError::OutOfRange`] for a non-finite delay or one outside
+    /// `1..=capacity`. [`DelayError::Shape`] when `channel` is out of range,
+    /// `delays.len() != output.len()`, or a frame reaches at or past its write slot.
+    /// `output` is untouched on refusal.
     pub fn read_modulated(
         &self,
         channel: usize,

@@ -121,17 +121,15 @@ where
 
     /// Read the document `request` names, under `cancel`.
     ///
-    /// A URL document goes through the track's asset store, keyed by the
-    /// request's URL inside the track's own scope. A stored document is read
-    /// without the network; one past [`MAX_ARTIFACT_BYTES`] or one that does
-    /// not read is removed, so the next read downloads it again. A missing
-    /// one is downloaded with exactly the request's headers and stored only
-    /// once it reads and `cancel` has not fired. A read that finds the same
-    /// document downloading waits, without holding a thread, until that
+    /// A URL document uses the track's asset store, keyed by that URL in the
+    /// track's own scope. A stored document is read without the network; one past
+    /// [`MAX_ARTIFACT_BYTES`], or one that does not read, is removed so the next
+    /// read downloads it. A missing one is downloaded with exactly the request's
+    /// headers and stored only once it reads and `cancel` has not fired. A read
+    /// that finds it already downloading waits, without a thread, until that
     /// download lets go, then acquires again. A path is read from its file.
     ///
     /// # Errors
-    ///
     /// Returns why the document could not be read, stored, or parsed.
     pub async fn read<T>(
         &self,

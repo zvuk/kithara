@@ -222,16 +222,15 @@ impl<S, O: HostOwner<S>> Host<S, O> {
     /// Closes and releases a deck on the canonical owner thread.
     ///
     /// Removing the last live deck stops the output and settles without a render.
-    /// An offline owner also settles non-last decks between processor turns,
-    /// without requiring another render; surviving decks remain available.
+    /// An offline owner also settles other decks between processor turns, with no
+    /// extra render; surviving decks remain available.
     ///
     /// # Errors
-    /// Returns [`PlayError::ForeignSession`] for another host's deck, or
-    /// [`PlayError::Session`] with [`SessionError::DeckNotFound`] for a missing
-    /// deck. Propagates the deck's close refusal, [`PlayError::Closed`] for a
-    /// retired channel, [`PlayError::Internal`] for scope retirement failure,
-    /// and session graph errors when stopping the final deck. Returns
-    /// [`PlayError::SessionGone`] if the owner stops or drops the post.
+    /// [`PlayError::ForeignSession`] for another host's deck, or
+    /// [`PlayError::Session`] with [`SessionError::DeckNotFound`] when it is
+    /// missing. Propagates close refusal, [`PlayError::Closed`] for a retired
+    /// channel, [`PlayError::Internal`] for scope retirement, and graph errors on
+    /// the final deck. [`PlayError::SessionGone`] if the owner stops or drops the post.
     pub fn remove<D: DeckControl>(&mut self, deck: &HostOwned<D>) -> Result<(), PlayError> {
         self.validate_removal(deck)?;
         self.ask(HostCommand::Release(deck.id()))

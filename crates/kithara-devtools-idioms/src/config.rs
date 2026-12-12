@@ -45,17 +45,11 @@ impl IdiomsConfig {
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct ThresholdsConfig {
     #[serde(default)]
-    pub(crate) accumulator_loops: AccumulatorLoopsConfig,
-    #[serde(default)]
     pub(crate) arc_mutex_collection: ExemptFilesConfig,
     #[serde(default)]
     pub(crate) await_under_guard: ExemptFilesConfig,
     #[serde(default)]
-    pub(crate) box_concrete_type: ExemptFilesConfig,
-    #[serde(default)]
     pub(crate) branch_chains: BranchChainsConfig,
-    #[serde(default)]
-    pub(crate) const_group_enum_shape: ConstGroupEnumShapeConfig,
     #[serde(default)]
     pub(crate) derivable_deref: DerivableConfig,
     #[serde(default)]
@@ -101,27 +95,11 @@ pub(crate) struct ThresholdsConfig {
     #[serde(default)]
     pub(crate) derivable_variants: ProductDeriveConfig,
     #[serde(default)]
-    pub(crate) fat_loop_body: FatLoopBodyConfig,
-    #[serde(default)]
-    pub(crate) function_branch_density: FunctionBranchDensityConfig,
-    #[serde(default)]
     pub(crate) guard_cascade: GuardCascadeConfig,
     #[serde(default)]
     pub(crate) loop_allocation: ExemptFilesConfig,
     #[serde(default)]
-    pub(crate) loop_flag_accumulator: ExemptFilesConfig,
-    #[serde(default)]
-    pub(crate) manual_question_mark: ExemptFilesConfig,
-    #[serde(default)]
-    pub(crate) multi_accumulator_loop: MultiAccumulatorLoopConfig,
-    #[serde(default)]
-    pub(crate) nested_if_let_pyramid: NestedIfLetPyramidConfig,
-    #[serde(default)]
     pub(crate) no_passthrough_builder: NoPassthroughBuilderConfig,
-    #[serde(default)]
-    pub(crate) parallel_loops: ExemptFilesConfig,
-    #[serde(default)]
-    pub(crate) pointwise_loop: ExemptFilesConfig,
     #[serde(default)]
     pub(crate) retry_fallback: RetryFallbackConfig,
     #[serde(default)]
@@ -298,100 +276,6 @@ impl Default for ExemptFilesConfig {
 
 #[derive(Debug, Deserialize, Clone)]
 #[serde(default, deny_unknown_fields)]
-pub(crate) struct FatLoopBodyConfig {
-    #[serde(default = "default_exempt_files")]
-    pub(crate) exempt_files: Vec<String>,
-    #[serde(default = "default_for_stmt_threshold")]
-    pub(crate) for_stmt_threshold: usize,
-    #[serde(default = "default_loop_stmt_threshold")]
-    pub(crate) loop_stmt_threshold: usize,
-    #[serde(default = "default_nested_ctrl_threshold")]
-    pub(crate) nested_ctrl_threshold: usize,
-    #[serde(default = "default_while_stmt_threshold")]
-    pub(crate) while_stmt_threshold: usize,
-}
-
-const fn default_for_stmt_threshold() -> usize {
-    6
-}
-
-const fn default_while_stmt_threshold() -> usize {
-    6
-}
-
-const fn default_loop_stmt_threshold() -> usize {
-    4
-}
-
-const fn default_nested_ctrl_threshold() -> usize {
-    1
-}
-
-impl Default for FatLoopBodyConfig {
-    fn default() -> Self {
-        Self {
-            for_stmt_threshold: default_for_stmt_threshold(),
-            while_stmt_threshold: default_while_stmt_threshold(),
-            loop_stmt_threshold: default_loop_stmt_threshold(),
-            nested_ctrl_threshold: default_nested_ctrl_threshold(),
-            exempt_files: default_exempt_files(),
-        }
-    }
-}
-
-#[derive(Debug, Deserialize, Clone)]
-#[serde(default, deny_unknown_fields)]
-pub(crate) struct ConstGroupEnumShapeConfig {
-    #[serde(default = "default_exempt_files")]
-    pub(crate) exempt_files: Vec<String>,
-    #[serde(default = "default_min_group_size")]
-    pub(crate) min_group_size: usize,
-    #[serde(default = "default_min_prefix_chars")]
-    pub(crate) min_prefix_chars: usize,
-}
-
-const fn default_min_group_size() -> usize {
-    3
-}
-
-const fn default_min_prefix_chars() -> usize {
-    3
-}
-
-impl Default for ConstGroupEnumShapeConfig {
-    fn default() -> Self {
-        Self {
-            min_group_size: default_min_group_size(),
-            min_prefix_chars: default_min_prefix_chars(),
-            exempt_files: default_exempt_files(),
-        }
-    }
-}
-
-#[derive(Debug, Deserialize, Clone)]
-#[serde(default, deny_unknown_fields)]
-pub(crate) struct NestedIfLetPyramidConfig {
-    #[serde(default = "default_exempt_files")]
-    pub(crate) exempt_files: Vec<String>,
-    #[serde(default = "default_pyramid_min_depth")]
-    pub(crate) min_depth: usize,
-}
-
-const fn default_pyramid_min_depth() -> usize {
-    2
-}
-
-impl Default for NestedIfLetPyramidConfig {
-    fn default() -> Self {
-        Self {
-            min_depth: default_pyramid_min_depth(),
-            exempt_files: default_exempt_files(),
-        }
-    }
-}
-
-#[derive(Debug, Deserialize, Clone)]
-#[serde(default, deny_unknown_fields)]
 pub(crate) struct BranchChainsConfig {
     /// Glob patterns relative to the workspace root that exempt a file from
     /// the check.
@@ -490,67 +374,6 @@ fn default_terminator_macros() -> Vec<String> {
 
 #[derive(Debug, Deserialize, Clone)]
 #[serde(default, deny_unknown_fields)]
-pub(crate) struct FunctionBranchDensityConfig {
-    #[serde(default = "default_exempt_files")]
-    pub(crate) exempt_files: Vec<String>,
-    /// Warn when a single function body owns more than this many branch
-    /// decisions (if / match-dispatch / loop / `&&` / `||` / let-else).
-    /// Density is attributed to the function that *owns* the branches, not
-    /// to thin callers that merely route into dense callees. Always a
-    /// warning — never escalated. Existing code that breaches the threshold
-    /// is technical debt, not an accepted floor; the detector keeps firing
-    /// on every audit run so the noise stays visible until restructured.
-    #[serde(default = "default_density_warn_own")]
-    pub(crate) warn_own: usize,
-}
-
-impl Default for FunctionBranchDensityConfig {
-    fn default() -> Self {
-        Self {
-            warn_own: default_density_warn_own(),
-            exempt_files: default_exempt_files(),
-        }
-    }
-}
-
-const fn default_density_warn_own() -> usize {
-    12
-}
-
-#[derive(Debug, Deserialize, Clone)]
-#[serde(default, deny_unknown_fields)]
-pub(crate) struct AccumulatorLoopsConfig {
-    /// Patterns to detect: `push`, `extend`, `sum` (numeric `+=`/`-=`),
-    /// `count` (conditional `+= 1` inside an `if`).
-    #[serde(default = "default_accumulator_patterns")]
-    pub(crate) detect: Vec<String>,
-    #[serde(default = "default_exempt_files")]
-    pub(crate) exempt_files: Vec<String>,
-    /// Skip loops with `break`/`continue`/`return` inside the body — converting
-    /// to an iterator chain there changes control flow semantics.
-    #[serde(default = "default_true")]
-    pub(crate) ignore_with_break: bool,
-}
-
-impl Default for AccumulatorLoopsConfig {
-    fn default() -> Self {
-        Self {
-            detect: default_accumulator_patterns(),
-            ignore_with_break: true,
-            exempt_files: default_exempt_files(),
-        }
-    }
-}
-
-fn default_accumulator_patterns() -> Vec<String> {
-    ["push", "extend", "sum", "count"]
-        .iter()
-        .map(|s| (*s).to_string())
-        .collect()
-}
-
-#[derive(Debug, Deserialize, Clone)]
-#[serde(default, deny_unknown_fields)]
 pub(crate) struct NoPassthroughBuilderConfig {
     #[serde(default = "default_exempt_files")]
     pub(crate) exempt_files: Vec<String>,
@@ -596,25 +419,6 @@ const fn default_min_net_saved_lines() -> usize {
 
 const fn default_true() -> bool {
     true
-}
-
-#[derive(Debug, Deserialize, Clone)]
-#[serde(default, deny_unknown_fields)]
-pub(crate) struct MultiAccumulatorLoopConfig {
-    #[serde(default = "default_exempt_files")]
-    pub(crate) exempt_files: Vec<String>,
-    /// Skip loops with `break`/`continue`/`return` inside.
-    #[serde(default = "default_true")]
-    pub(crate) ignore_with_break: bool,
-}
-
-impl Default for MultiAccumulatorLoopConfig {
-    fn default() -> Self {
-        Self {
-            ignore_with_break: true,
-            exempt_files: default_exempt_files(),
-        }
-    }
 }
 
 #[derive(Debug, Deserialize, Clone)]
@@ -752,12 +556,7 @@ severity = "warn"
     #[test]
     fn exemption_only_sections_keep_their_toml_names() -> Result<()> {
         let sections = [
-            "pointwise_loop",
-            "loop_flag_accumulator",
-            "parallel_loops",
-            "manual_question_mark",
             "loop_allocation",
-            "box_concrete_type",
             "arc_mutex_collection",
             "await_under_guard",
         ];
@@ -779,12 +578,7 @@ severity = "warn"
                 default_exempt_files()
             };
             for section in [
-                config.pointwise_loop,
-                config.loop_flag_accumulator,
-                config.parallel_loops,
-                config.manual_question_mark,
                 config.loop_allocation,
-                config.box_concrete_type,
                 config.arc_mutex_collection,
                 config.await_under_guard,
             ] {

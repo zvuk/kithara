@@ -30,23 +30,16 @@ pub struct CheckArgs {
 }
 
 /// Run the workspace or lane-scoped Clippy gate with the caching that suits
-/// where it runs.
-///
-/// The recipe used to state one caching policy for both, which is one policy too
-/// few: see [`sccache::clippy_cleared`] for why a workstation and a CI job want
-/// opposite halves of a trade they cannot both have.
-///
-/// The gate lints every target, not only the libraries and binaries Cargo picks
-/// by default: `#[cfg(test)]` modules, integration tests, benches and examples
-/// compile only under their own targets, and the lint policy holds them to the
-/// same standard.
-///
-/// Native product features come from the selected project's configuration.
+/// where it runs. One policy for a workstation and CI is one too few: see
+/// [`sccache::clippy_cleared`]. They want opposite halves of a trade they
+/// cannot both have. Every target is linted, not only what Cargo picks by
+/// default. `#[cfg(test)]` modules, integration tests, benches and examples
+/// compile only under their own targets and meet the same lint policy. Native
+/// product features come from the selected project's configuration.
 ///
 /// # Errors
 ///
-/// Returns an error when the lane is unknown, Clippy cannot be started, or the
-/// child reports a lint.
+/// The lane is unknown, Clippy cannot be started, or the child reports a lint.
 pub(crate) fn run(args: &ClippyArgs, ctx: &Ctx, scan_apple: AppleCfgScan) -> Result<()> {
     let mut cmd = build_clippy_command(ctx, args, cfg!(target_os = "macos"), scan_apple)?;
     for name in sccache::clippy_cleared() {

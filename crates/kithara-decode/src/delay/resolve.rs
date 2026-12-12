@@ -428,14 +428,15 @@ fn acquire_head(decoder: &mut dyn Decoder, control: &ReaderControl) -> DecodeRes
                         detail: "head PCM has no channels",
                     });
                 }
-                for frame in chunk
-                    .samples
-                    .chunks_exact(channels)
-                    .take(frames.saturating_sub(head.samples.len()))
-                {
-                    head.samples
-                        .push(frame.iter().sum::<f32>() / f32::from(chunk.meta.spec.channels()));
-                }
+                let pending = frames.saturating_sub(head.samples.len());
+                let width = f32::from(chunk.meta.spec.channels());
+                head.samples.extend(
+                    chunk
+                        .samples
+                        .chunks_exact(channels)
+                        .take(pending)
+                        .map(|frame| frame.iter().sum::<f32>() / width),
+                );
                 if head.samples.len() >= frames {
                     return Ok(head);
                 }
