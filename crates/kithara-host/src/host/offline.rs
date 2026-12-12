@@ -82,7 +82,7 @@ impl<S> HostConfig<S> {
             max_decks,
             deck_capacity,
             max_deck_slots,
-            fx_rack,
+
             limiter,
             max_sample_rate,
             settings,
@@ -118,6 +118,7 @@ where
 {
     pub(super) fn new(
         config: HostConfig<S>,
+        output: SessionOutput<S>,
         root: HostRoot,
         root_view: RootView,
         layer: impl FnOnce(HostCore<S, O::Deck>) -> O + MaybeSend + 'static,
@@ -128,19 +129,16 @@ where
             max_block_frames,
             declick_frames,
             declared_latency,
-            limiter,
-            max_sample_rate,
             settings,
             worker,
             dispatcher,
             task,
-            fx_rack,
+
             ..
         } = config
         else {
             unreachable!("offline runtime requires offline Host config");
         };
-        let output = SessionOutput::new(limiter, fx_rack, max_sample_rate, settings.sample_rate(), pools.clone())?;
         let settings = Live::new(settings)?;
         let worker = Worker::new(worker);
         let dispatcher = worker.dispatcher(*dispatcher);

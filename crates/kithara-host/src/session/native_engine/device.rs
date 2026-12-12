@@ -1,4 +1,4 @@
-use std::num::NonZeroU32;
+use std::{cmp::Reverse, num::NonZeroU32};
 
 use firewheel::{
     ActivateInfo,
@@ -44,7 +44,7 @@ impl AcquiredOutput {
             default,
             supported,
             request.output.desired_sample_rate,
-            max_sample_rate.get(),
+            max_sample_rate,
         )?;
         let mut config = selected.config();
         #[cfg(not(target_os = "ios"))]
@@ -108,13 +108,14 @@ pub(super) fn start_device(
 
 /// With the default channels and sample format, prefers the requested rate,
 /// then the default config if it fits the maximum, then the closest supported
-/// rate within that maximum.
+/// rate within that maximum, the higher of two equally close rates.
 fn select_format(
     default: cpal::SupportedStreamConfig,
     configs: impl IntoIterator<Item = cpal::SupportedStreamConfigRange>,
     requested: Option<u32>,
-    maximum: u32,
+    maximum: NonZeroU32,
 ) -> Result<cpal::SupportedStreamConfig, String> {
+    let maximum = maximum.get();
     let default_rate = default.sample_rate();
     let requested = requested.unwrap_or(default_rate);
     let closest = configs
@@ -128,7 +129,12 @@ fn select_format(
             let rate = requested.max(config.min_sample_rate()).min(upper);
             config.try_with_sample_rate(rate)
         })
-        .min_by_key(|config| requested.abs_diff(config.sample_rate()));
+        .min_by_key(|config| {
+            (
+                requested.abs_diff(config.sample_rate()),
+                Reverse(config.sample_rate()),
+            )
+        });
 
     match closest {
         Some(config) if config.sample_rate() == requested => Ok(config),
@@ -152,6 +158,8 @@ mod tests {
     #[case::default(95_000, 48_000, &[(48_000, 88_200)], Some(48_000))]
     #[case::bounded(95_000, 96_001, &[(44_100, 44_100), (96_000, 192_000)], Some(96_000))]
     #[case::above_maximum(95_000, 96_001, &[], None)]
+    #[case::equally_close(95_000, 96_001, &[(44_100, 94_000), (96_000, 192_000)], Some(96_000))]
+    #[case::equally_close_reversed(95_000, 96_001, &[(96_000, 192_000), (44_100, 94_000)], Some(96_000))]
     fn native_output_format_fits_the_session_maximum(
         #[case] requested: u32,
         #[case] default: u32,
@@ -179,7 +187,8 @@ mod tests {
                 .iter()
                 .map(|&(min, max)| config(2, cpal::SampleFormat::F32, min, max)),
         );
-        let result = select_format(default, configs, Some(requested), 96_000);
+        let maximum = NonZeroU32::new(96_000).expect("session maximum");
+        let result = select_format(default, configs, Some(requested), maximum);
 
         if let Some(expected) = expected {
             let selected = result.expect("a compatible output format is available");
