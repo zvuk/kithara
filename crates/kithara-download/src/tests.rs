@@ -25,7 +25,7 @@ use kithara_platform::{
     sync::{Arc, Condvar, CondvarGate, Mutex, Notify, WaitGate},
     thread,
     time::{self, Duration, Instant, WallInstant},
-    tokio::task::{spawn as tokio_spawn, yield_now},
+    tokio::task::{spawn as tokio_spawn, spawn_sync, yield_now},
 };
 use kithara_test_utils::{TestHttpServer, bufpool::pools as test_pools, kithara, pace};
 use url::Url;
@@ -1399,6 +1399,214 @@ async fn poll_next_respects_max_concurrent() {
     assert!(observed_peak > 0, "sanity: at least one request ran");
 }
 
+#[kithara::test(tokio, timeout(Long))]
+async fn urgent_slot_reserve_bounds_low_occupancy() {
+    const MAX_CONCURRENT: usize = 3;
+    const URGENT_RESERVE: usize = 1;
+    let (server, in_flight, released, release_gate, enter_gate) = spawn_holding_server().await;
+    let url = server.url("/data");
+
+    let config = DownloaderConfig {
+        max_concurrent: MAX_CONCURRENT,
+        urgent_slot_reserve: URGENT_RESERVE,
+        ..test_config()
+    };
+    let dl = Downloader::new(config);
+    let low_done = CompletionGate::new(3);
+    let low_cmds: Vec<FetchCmd> = (0..3)
+        .map(|_| {
+            let low_done = Arc::clone(&low_done);
+            FetchCmd::get(url.clone())
+                .demand(Box::new(|| false))
+                .writer(Box::new(|_| Ok(())))
+                .on_complete(Box::new(move |_, _, _| {
+                    low_done.complete();
+                }))
+                .build()
+        })
+        .collect();
+    let _low_handle = dl.register(
+        Arc::new(QueuedPeer {
+            cancel: CancelToken::never(),
+            cmds: Mutex::new(Some(low_cmds)),
+            yielded: Notify::default(),
+        }),
+        None,
+    );
+
+    wait_inflight(Arc::clone(&in_flight), Arc::clone(&enter_gate), 2).await;
+    assert_eq!(
+        in_flight.now.load(Ordering::SeqCst),
+        2,
+        "exactly 2 speculative Low requests must be in-flight"
+    );
+    assert_eq!(
+        in_flight.peak.load(Ordering::SeqCst),
+        2,
+        "3rd Low must stay blocked until High claims the reserved slot"
+    );
+
+    let high_done = CompletionGate::new(1);
+    let high_done_cb = Arc::clone(&high_done);
+    let _high_handle = dl.register(
+        Arc::new(QueuedPeer {
+            cancel: CancelToken::never(),
+            cmds: Mutex::new(Some(vec![
+                FetchCmd::get(url.clone())
+                    .priority(RequestPriority::High)
+                    .writer(Box::new(|_| Ok(())))
+                    .on_complete(Box::new(move |_, _, _| {
+                        high_done_cb.complete();
+                    }))
+                    .build(),
+            ])),
+            yielded: Notify::default(),
+        }),
+        None,
+    );
+
+    wait_inflight(Arc::clone(&in_flight), Arc::clone(&enter_gate), 3).await;
+    assert_eq!(
+        in_flight.peak.load(Ordering::SeqCst),
+        3,
+        "High must claim the reserved slot immediately"
+    );
+
+    release_held(&released, &release_gate);
+    low_done.wait().await;
+    high_done.wait().await;
+    assert!(
+        in_flight.peak.load(Ordering::SeqCst) <= MAX_CONCURRENT,
+        "peak {} exceeds max_concurrent {}",
+        in_flight.peak.load(Ordering::SeqCst),
+        MAX_CONCURRENT
+    );
+}
+
+#[kithara::test(tokio, timeout(Long))]
+async fn mixed_batch_never_oversubscribes_max_concurrent() {
+    const MAX_CONCURRENT: usize = 3;
+    const URGENT_RESERVE: usize = 1;
+    let (server, in_flight, released, release_gate, enter_gate) = spawn_holding_server().await;
+    let url = server.url("/data");
+
+    let config = DownloaderConfig {
+        max_concurrent: MAX_CONCURRENT,
+        urgent_slot_reserve: URGENT_RESERVE,
+        ..test_config()
+    };
+    let dl = Downloader::new(config);
+    let done = CompletionGate::new(4);
+    let mut mixed: Vec<FetchCmd> = (0..3)
+        .map(|_| {
+            let done = Arc::clone(&done);
+            FetchCmd::get(url.clone())
+                .priority(RequestPriority::High)
+                .writer(Box::new(|_| Ok(())))
+                .on_complete(Box::new(move |_, _, _| {
+                    done.complete();
+                }))
+                .build()
+        })
+        .collect();
+    mixed.push({
+        let done = Arc::clone(&done);
+        FetchCmd::get(url.clone())
+            .demand(Box::new(|| false))
+            .writer(Box::new(|_| Ok(())))
+            .on_complete(Box::new(move |_, _, _| {
+                done.complete();
+            }))
+            .build()
+    });
+    let _handle = dl.register(
+        Arc::new(QueuedPeer {
+            cancel: CancelToken::never(),
+            cmds: Mutex::new(Some(mixed)),
+            yielded: Notify::default(),
+        }),
+        None,
+    );
+
+    wait_inflight(Arc::clone(&in_flight), Arc::clone(&enter_gate), 3).await;
+    assert_eq!(
+        in_flight.peak.load(Ordering::SeqCst),
+        3,
+        "3 High must enter concurrently"
+    );
+    assert!(
+        in_flight.peak.load(Ordering::SeqCst) <= MAX_CONCURRENT,
+        "peak {} exceeds max_concurrent {}",
+        in_flight.peak.load(Ordering::SeqCst),
+        MAX_CONCURRENT
+    );
+
+    release_held(&released, &release_gate);
+    done.wait().await;
+    assert!(
+        in_flight.peak.load(Ordering::SeqCst) <= MAX_CONCURRENT,
+        "peak {} exceeds max_concurrent {}",
+        in_flight.peak.load(Ordering::SeqCst),
+        MAX_CONCURRENT
+    );
+}
+
+#[kithara::test(tokio, timeout(Long))]
+async fn probe_less_commands_saturate_max_concurrent() {
+    const MAX_CONCURRENT: usize = 3;
+    const URGENT_RESERVE: usize = 1;
+    let (server, in_flight, released, release_gate, enter_gate) = spawn_holding_server().await;
+    let url = server.url("/data");
+
+    let config = DownloaderConfig {
+        max_concurrent: MAX_CONCURRENT,
+        urgent_slot_reserve: URGENT_RESERVE,
+        ..test_config()
+    };
+    let dl = Downloader::new(config);
+    let done = CompletionGate::new(MAX_CONCURRENT);
+    let cmds: Vec<FetchCmd> = (0..MAX_CONCURRENT)
+        .map(|_| {
+            let done = Arc::clone(&done);
+            FetchCmd::get(url.clone())
+                .writer(Box::new(|_| Ok(())))
+                .on_complete(Box::new(move |_, _, _| {
+                    done.complete();
+                }))
+                .build()
+        })
+        .collect();
+    let _handle = dl.register(
+        Arc::new(QueuedPeer {
+            cancel: CancelToken::never(),
+            cmds: Mutex::new(Some(cmds)),
+            yielded: Notify::default(),
+        }),
+        None,
+    );
+
+    wait_inflight(
+        Arc::clone(&in_flight),
+        Arc::clone(&enter_gate),
+        MAX_CONCURRENT,
+    )
+    .await;
+    assert_eq!(
+        in_flight.peak.load(Ordering::SeqCst),
+        MAX_CONCURRENT,
+        "probe-less commands must saturate max_concurrent"
+    );
+
+    release_held(&released, &release_gate);
+    done.wait().await;
+    assert!(
+        in_flight.peak.load(Ordering::SeqCst) <= MAX_CONCURRENT,
+        "peak {} exceeds max_concurrent {}",
+        in_flight.peak.load(Ordering::SeqCst),
+        MAX_CONCURRENT
+    );
+}
+
 /// Verify that Downloaders sharing a single [`HttpClient`] reuse the same
 /// keep-alive pool across **successive** Downloader lifetimes: tracks come and
 /// go, ABR `switch_variant` rebuilds Downloaders, and the queue advances.
@@ -1748,6 +1956,80 @@ async fn spawn_in_flight_server() -> (TestHttpServer, Arc<InFlight>) {
         }),
     );
     (TestHttpServer::new(app).await, in_flight)
+}
+
+fn release_held(released: &AtomicBool, gate: &CondvarGate<u64>) {
+    released.store(true, Ordering::Release);
+    gate.signal();
+}
+
+async fn wait_inflight(in_flight: Arc<InFlight>, enter: Arc<CondvarGate<u64>>, target: usize) {
+    spawn_sync(move || {
+        loop {
+            let since = enter.current();
+            if in_flight.now.load(Ordering::SeqCst) >= target {
+                return;
+            }
+            assert!(
+                enter.wait_timeout(since, Duration::from_secs(5)),
+                "timed out waiting for {target} in-flight (have {})",
+                in_flight.now.load(Ordering::SeqCst)
+            );
+        }
+    })
+    .await
+    .expect("wait_inflight");
+}
+
+async fn spawn_holding_server() -> (
+    TestHttpServer,
+    Arc<InFlight>,
+    Arc<AtomicBool>,
+    Arc<CondvarGate<u64>>,
+    Arc<CondvarGate<u64>>,
+) {
+    let in_flight = Arc::new(InFlight::default());
+    let released = Arc::new(AtomicBool::new(false));
+    let release_gate = Arc::new(CondvarGate::<u64>::default());
+    let enter_gate = Arc::new(CondvarGate::<u64>::default());
+    let app = Router::new().route(
+        "/data",
+        get({
+            let in_flight = Arc::clone(&in_flight);
+            let released = Arc::clone(&released);
+            let release_gate = Arc::clone(&release_gate);
+            let enter_gate = Arc::clone(&enter_gate);
+            move || {
+                let in_flight = Arc::clone(&in_flight);
+                let released = Arc::clone(&released);
+                let release_gate = Arc::clone(&release_gate);
+                let enter_gate = Arc::clone(&enter_gate);
+                async move {
+                    let current = in_flight.now.fetch_add(1, Ordering::SeqCst) + 1;
+                    in_flight.peak.fetch_max(current, Ordering::SeqCst);
+                    enter_gate.signal();
+                    let since = release_gate.current();
+                    if !released.load(Ordering::Acquire) {
+                        let release_gate = Arc::clone(&release_gate);
+                        spawn_sync(move || {
+                            release_gate.wait_timeout(since, Duration::from_secs(60))
+                        })
+                        .await
+                        .expect("hold wait");
+                    }
+                    in_flight.now.fetch_sub(1, Ordering::SeqCst);
+                    "ok"
+                }
+            }
+        }),
+    );
+    (
+        TestHttpServer::new(app).await,
+        in_flight,
+        released,
+        release_gate,
+        enter_gate,
+    )
 }
 
 async fn spawn_flaky_retry_server() -> TestHttpServer {

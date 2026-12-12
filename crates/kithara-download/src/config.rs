@@ -49,6 +49,13 @@ pub struct DownloaderConfig {
     /// Maximum number of concurrent in-flight fetch commands.
     #[config(builder(default = 5))]
     pub(crate) max_concurrent: usize,
+    /// Number of concurrency slots reserved for `High`-priority (demand /
+    /// seek) fetches. `Low`-priority prefetches can occupy at most
+    /// `max_concurrent - urgent_slot_reserve` slots, so urgent work always
+    /// has a slot available. Clamped to `max_concurrent.saturating_sub(1)`
+    /// at dispatch time so `max_concurrent = 1` never deadlocks.
+    #[config(builder(default = 1))]
+    pub(crate) urgent_slot_reserve: usize,
     /// Capacity of the per-peer bounded command channel. A peer that fills
     /// it backpressures its own producer instead of the download loop, so
     /// this bounds the queue one peer may build ahead of the fetcher. The
@@ -95,6 +102,25 @@ mod tests {
             Duration::from_secs(9),
             "a silent field must keep its value"
         );
+    }
+
+    #[kithara::test(tokio, native)]
+    async fn urgent_slot_reserve_defaults_to_one_and_is_configurable() {
+        let config = DownloaderConfig::for_client(client())
+            .runtime(kithara_platform::tokio::runtime::Handle::current())
+            .build();
+        assert_eq!(
+            config.urgent_slot_reserve, 1,
+            "default reserves one urgent slot"
+        );
+
+        let patch: DownloaderConfigPatch =
+            serde_yaml_ng::from_str("urgent_slot_reserve: 2\n").expect("the document types");
+        let mut config = DownloaderConfig::for_client(client())
+            .runtime(kithara_platform::tokio::runtime::Handle::current())
+            .build();
+        config.apply(patch);
+        assert_eq!(config.urgent_slot_reserve, 2);
     }
 
     #[kithara::test(tokio, native)]

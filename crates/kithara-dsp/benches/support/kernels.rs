@@ -616,7 +616,6 @@ enum RatioImplementation {
     Simd,
     Scalar,
     Entry,
-    Native,
 }
 
 struct RatioRampPrepared {
@@ -624,28 +623,18 @@ struct RatioRampPrepared {
     kernel: kithara_dsp::routes::ratio_ramp::Kernel,
 }
 
+fn ratio_ramp_route(name: &'static str) -> kithara_dsp::routes::ratio_ramp::Kernel {
+    kithara_dsp::routes::ratio_ramp::routes()
+        .find(|(route, _)| *route == name)
+        .expect("ratio_ramp route row")
+        .1
+}
+
 fn prepare_ratio_ramp(frames: usize, implementation: RatioImplementation) -> RatioRampPrepared {
-    let native: kithara_dsp::routes::ratio_ramp::Kernel = kithara_dsp::ratio_ramp;
     let kernel = match implementation {
-        RatioImplementation::Simd => {
-            kithara_dsp::routes::ratio_ramp::routes()
-                .next()
-                .expect("ratio route")
-                .1
-        }
-        RatioImplementation::Scalar => {
-            kithara_dsp::routes::ratio_ramp::routes()
-                .nth(1)
-                .expect("ratio route")
-                .1
-        }
-        RatioImplementation::Entry => {
-            kithara_dsp::routes::ratio_ramp::routes()
-                .nth(2)
-                .expect("ratio route")
-                .1
-        }
-        RatioImplementation::Native => native,
+        RatioImplementation::Simd => ratio_ramp_route("simd"),
+        RatioImplementation::Scalar => ratio_ramp_route("scalar"),
+        RatioImplementation::Entry => ratio_ramp_route("entry"),
     };
     RatioRampPrepared {
         output: vec![0.0; frames],
@@ -657,11 +646,9 @@ fn prepare_ratio_ramp(frames: usize, implementation: RatioImplementation) -> Rat
 #[bench::case_simd_128(args = (128_usize, RatioImplementation::Simd))]
 #[bench::case_scalar_128(args = (128_usize, RatioImplementation::Scalar))]
 #[bench::case_entry_128(args = (128_usize, RatioImplementation::Entry))]
-#[bench::case_native_128(args = (128_usize, RatioImplementation::Native))]
 #[bench::case_simd_512(args = (512_usize, RatioImplementation::Simd))]
 #[bench::case_scalar_512(args = (512_usize, RatioImplementation::Scalar))]
 #[bench::case_entry_512(args = (512_usize, RatioImplementation::Entry))]
-#[bench::case_native_512(args = (512_usize, RatioImplementation::Native))]
 fn native_ratio_ramp(mut prepared: RatioRampPrepared) -> RatioRampPrepared {
     (prepared.kernel)(
         std::hint::black_box(&mut prepared.output),
