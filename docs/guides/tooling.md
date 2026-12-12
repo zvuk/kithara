@@ -32,8 +32,9 @@ do not push. `just lint fast` and `just lint gate` run `derivable_getter` and
 `derivable_delegation` only. `pure_collect_loop` runs in `just lint idioms`,
 which `just lint static` and `just lint full` include, and which the CI lint
 lane runs. A scoped format pass rewrites Rust, TOML, and JSON under the
-named path. It does not rewrite Markdown or Cargo manifests; those stay on
-`just fmt`.
+named path. `just _xtask format --check -- <path>` checks that path and does
+not write it. The pass does not rewrite Markdown or Cargo manifests; those
+stay on `just fmt`.
 
 Every ratchet that can rewrite code does so under `--fix`. Prefer it to editing by
 hand: it applies the check's own rule mechanically, and the diff is the review. It

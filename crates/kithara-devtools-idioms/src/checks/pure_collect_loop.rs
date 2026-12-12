@@ -29,11 +29,13 @@ call on the push receiver, in-place `*=`, and arithmetic `+=` are not this \
 shape. A `push` whose body is proven to call a function, assign, or leave \
 early, rather than only store into `self`, is a delivery and not a collect. \
 The proof names the crate and the file's module, so the same short name in \
-another crate or module is a different type. A `use` binds that name; a glob \
-import does not. Inside a module, a relative `a::Batch` stays unresolved. A \
-receiver bound by that same `for`, or a payload that reads the receiver, is \
-not this shape. A `let`, `for`, closure, `if let`, or `match` binding \
-replaces an outer type of the same name, and an untyped one does not keep it. \
+another crate or module is a different type. A library and a binary in one \
+package do not share types. A file named by `#[path]` stays unresolved. A \
+`use` binds that name; a glob import does not. Inside a module, a relative \
+`a::Batch` stays unresolved. A receiver bound by that same `for`, or a \
+payload that reads the receiver, is not this shape. A `let`, `for`, closure, \
+`if let` chain, or `match` binding, including a match guard, replaces an \
+outer type of the same name, and an untyped one does not keep it. \
 `extend`, `push_str`, and a `push` that only stores, including `Vec::push`, \
 stay collects. `.find(..).is_some()` stays with Clippy `search_is_some`, which \
 is already deny.";
@@ -56,6 +58,7 @@ impl Check<crate::config::IdiomsConfig> for PureCollectLoop {
     fn run(&self, ctx: &Context<'_>) -> Result<Vec<Violation>> {
         let diagnostic = ctx.scan.rs_files(ctx.scope)?;
         let proof = proof_paths(&diagnostic, ctx.workspace_root);
+        let path_attributed = path_attributed_files(&proof, ctx.workspace_root);
         let mut delivering = HashSet::new();
         let mut stores = HashSet::new();
         let mut fields = HashMap::new();
@@ -66,7 +69,7 @@ impl Check<crate::config::IdiomsConfig> for PureCollectLoop {
             let Ok(file) = syn::parse_file(&source) else {
                 continue;
             };
-            let place = FilePlace::from_path(path, ctx.workspace_root);
+            let place = FilePlace::from_path(path, ctx.workspace_root, &path_attributed);
             index_file(&file, &place, &mut delivering, &mut stores, &mut fields);
         }
         let mut violations = Vec::new();
@@ -86,7 +89,7 @@ impl Check<crate::config::IdiomsConfig> for PureCollectLoop {
                 suppress: &suppress,
                 delivering: &delivering,
                 fields: &fields,
-                place: FilePlace::from_path(path, ctx.workspace_root),
+                place: FilePlace::from_path(path, ctx.workspace_root, &path_attributed),
                 imports: Vec::new(),
                 ambiguous: Vec::new(),
                 modules: Vec::new(),
@@ -204,10 +207,9 @@ impl Visit<'_> for CollectVisitor<'_> {
     }
 
     fn visit_expr_if(&mut self, expr: &syn::ExprIf) {
-        if let Expr::Let(let_expr) = &*expr.cond {
-            self.visit_expr(&let_expr.expr);
+        if is_let_chain(&expr.cond) {
             self.scopes.push(HashMap::new());
-            self.bind_patterns(std::iter::once(let_expr.pat.as_ref()));
+            self.visit_let_chain(&expr.cond);
             self.visit_block(&expr.then_branch);
             self.scopes.pop();
             if let Some((_, else_expr)) = &expr.else_branch {
@@ -223,16 +225,16 @@ impl Visit<'_> for CollectVisitor<'_> {
         for arm in &expr.arms {
             self.scopes.push(HashMap::new());
             self.bind_patterns(std::iter::once(&arm.pat));
+            self.visit_pat_guards(&arm.pat);
             self.visit_expr(&arm.body);
             self.scopes.pop();
         }
     }
 
     fn visit_expr_while(&mut self, expr: &syn::ExprWhile) {
-        if let Expr::Let(let_expr) = &*expr.cond {
-            self.visit_expr(&let_expr.expr);
+        if is_let_chain(&expr.cond) {
             self.scopes.push(HashMap::new());
-            self.bind_patterns(std::iter::once(let_expr.pat.as_ref()));
+            self.visit_let_chain(&expr.cond);
             self.visit_block(&expr.body);
             self.scopes.pop();
             return;
@@ -242,6 +244,66 @@ impl Visit<'_> for CollectVisitor<'_> {
 }
 
 impl CollectVisitor<'_> {
+    /// A let chain binds each pattern for the rest of the condition and the body.
+    fn visit_let_chain(&mut self, expr: &Expr) {
+        match expr {
+            Expr::Group(group) => self.visit_let_chain(&group.expr),
+            Expr::Paren(paren) => self.visit_let_chain(&paren.expr),
+            Expr::Binary(binary) if matches!(binary.op, BinOp::And(_)) => {
+                self.visit_let_chain(&binary.left);
+                self.visit_let_chain(&binary.right);
+            }
+            Expr::Let(let_expr) => {
+                self.visit_expr(&let_expr.expr);
+                self.bind_patterns(std::iter::once(let_expr.pat.as_ref()));
+            }
+            other => self.visit_expr(other),
+        }
+    }
+
+    fn visit_pat_guards(&mut self, pat: &Pat) {
+        match pat {
+            Pat::Guard(guard) => {
+                self.visit_pat_guards(&guard.pat);
+                self.visit_expr(&guard.guard);
+            }
+            Pat::Or(or) => {
+                for case in &or.cases {
+                    self.visit_pat_guards(case);
+                }
+            }
+            Pat::Paren(inner) => self.visit_pat_guards(&inner.pat),
+            Pat::Reference(inner) => self.visit_pat_guards(&inner.pat),
+            Pat::Type(inner) => self.visit_pat_guards(&inner.pat),
+            Pat::Ident(ident) => {
+                if let Some((_, sub)) = &ident.subpat {
+                    self.visit_pat_guards(sub);
+                }
+            }
+            Pat::Tuple(tuple) => {
+                for element in &tuple.elems {
+                    self.visit_pat_guards(element);
+                }
+            }
+            Pat::TupleStruct(tuple) => {
+                for element in &tuple.elems {
+                    self.visit_pat_guards(element);
+                }
+            }
+            Pat::Slice(slice) => {
+                for element in &slice.elems {
+                    self.visit_pat_guards(element);
+                }
+            }
+            Pat::Struct(fields) => {
+                for field in &fields.fields {
+                    self.visit_pat_guards(&field.pat);
+                }
+            }
+            _ => {}
+        }
+    }
+
     fn bind_signature(&mut self, sig: &Signature) {
         let mut bound = HashMap::new();
         for input in &sig.inputs {
@@ -456,6 +518,18 @@ fn expr_uses(expr: &Expr, idents: &[String]) -> bool {
     let mut uses = Uses { idents, hit: false };
     uses.visit_expr(expr);
     uses.hit
+}
+
+fn is_let_chain(expr: &Expr) -> bool {
+    match expr {
+        Expr::Group(group) => is_let_chain(&group.expr),
+        Expr::Paren(paren) => is_let_chain(&paren.expr),
+        Expr::Let(_) => true,
+        Expr::Binary(binary) if matches!(binary.op, BinOp::And(_)) => {
+            is_let_chain(&binary.left) || is_let_chain(&binary.right)
+        }
+        _ => false,
+    }
 }
 
 fn contains_let(expr: &Expr) -> bool {
@@ -834,6 +908,8 @@ fn record_typed(
 struct FilePlace {
     crate_name: String,
     file_modules: Vec<String>,
+    /// A `#[path]` target is not a conventional `src/` module.
+    path_attributed: bool,
 }
 
 impl FilePlace {
@@ -841,27 +917,39 @@ impl FilePlace {
         Self {
             crate_name: "fixture".to_string(),
             file_modules: Vec::new(),
+            path_attributed: false,
         }
     }
 
-    /// `#[path]` is not applied. The module is `src` relative to the nearest
-    /// `Cargo.toml`: `registry/slots.rs` is `registry::slots`.
-    fn from_path(path: &Path, workspace: &Path) -> Self {
+    /// The module is `src` relative to the nearest `Cargo.toml`:
+    /// `registry/slots.rs` is `registry::slots`. A library and a binary in the
+    /// same package are different crates. A file named by `#[path]` stays
+    /// unresolved instead of taking its filesystem module.
+    fn from_path(path: &Path, workspace: &Path, path_attributed: &HashSet<PathBuf>) -> Self {
         let absolute = absolute_path(path, workspace);
+        if path_attributed.contains(&absolute) {
+            return Self {
+                crate_name: format!("path:{}", absolute.to_string_lossy().replace('\\', "/")),
+                file_modules: Vec::new(),
+                path_attributed: true,
+            };
+        }
         let Some(root) = crate_root(&absolute) else {
             return Self::fixture();
         };
         let workspace = workspace
             .canonicalize()
             .unwrap_or_else(|_| workspace.to_path_buf());
-        let crate_name = root
+        let package = root
             .strip_prefix(&workspace)
             .unwrap_or(root.as_path())
             .to_string_lossy()
             .replace('\\', "/");
+        let (target, file_modules) = compilation_target(&root, &absolute);
         Self {
-            crate_name,
-            file_modules: file_modules(&root, &absolute),
+            crate_name: format!("{package}::{target}"),
+            file_modules,
+            path_attributed: false,
         }
     }
 
@@ -908,6 +996,9 @@ impl NameScope<'_> {
     }
 
     fn resolve_path(&self, path: &syn::Path) -> Option<String> {
+        if self.place.path_attributed {
+            return None;
+        }
         let idents: Vec<String> = path
             .segments
             .iter()
@@ -1233,23 +1324,113 @@ fn crate_root(file: &Path) -> Option<PathBuf> {
     }
 }
 
-fn file_modules(crate_root: &Path, file: &Path) -> Vec<String> {
-    let Ok(rel) = file.strip_prefix(crate_root.join("src")) else {
-        return Vec::new();
+fn compilation_target(crate_root: &Path, file: &Path) -> (String, Vec<String>) {
+    let src = crate_root.join("src");
+    let Ok(rel) = file.strip_prefix(&src) else {
+        return ("lib".to_string(), Vec::new());
     };
     let mut mods: Vec<String> = rel
         .components()
         .filter_map(|component| component.as_os_str().to_str().map(str::to_string))
         .collect();
+    if mods.first().is_some_and(|name| name == "bin") {
+        mods.remove(0);
+        return bin_target(mods);
+    }
+    if !src.join("lib.rs").is_file() && is_binary_crate(&src) {
+        strip_module_file(&mut mods);
+        return ("bin".to_string(), mods);
+    }
+    if mods.len() == 1 && mods[0] == "main.rs" {
+        return ("bin".to_string(), Vec::new());
+    }
+    strip_module_file(&mut mods);
+    ("lib".to_string(), mods)
+}
+
+fn is_binary_crate(src: &Path) -> bool {
+    src.join("main.rs").is_file() || src.join("bin").is_dir()
+}
+
+fn bin_target(mut rest: Vec<String>) -> (String, Vec<String>) {
+    let Some(head) = rest.first().cloned() else {
+        return ("bin".to_string(), Vec::new());
+    };
+    if rest.len() == 1 {
+        let stem = module_name(&head);
+        return (format!("bin::{stem}"), Vec::new());
+    }
+    let name = module_name(&head);
+    rest.remove(0);
+    if rest.last().is_some_and(|file| file == "main.rs") && rest.len() == 1 {
+        return (format!("bin::{name}"), Vec::new());
+    }
+    strip_module_file(&mut rest);
+    (format!("bin::{name}"), rest)
+}
+
+fn module_name(file: &str) -> String {
+    file.strip_suffix(".rs").unwrap_or(file).to_string()
+}
+
+fn strip_module_file(mods: &mut Vec<String>) {
     let Some(last) = mods.last_mut() else {
-        return mods;
+        return;
     };
     if last == "mod.rs" || last == "lib.rs" || last == "main.rs" {
         mods.pop();
     } else if let Some(stem) = last.strip_suffix(".rs") {
         *last = stem.to_string();
     }
-    mods
+}
+
+fn path_attributed_files(files: &[PathBuf], workspace: &Path) -> HashSet<PathBuf> {
+    let mut out = HashSet::new();
+    for path in files {
+        let absolute = absolute_path(path, workspace);
+        let Ok(source) = fs::read_to_string(&absolute) else {
+            continue;
+        };
+        let Ok(file) = syn::parse_file(&source) else {
+            continue;
+        };
+        collect_path_targets(&file.items, &absolute, &mut out);
+    }
+    out
+}
+
+fn collect_path_targets(items: &[Item], file: &Path, out: &mut HashSet<PathBuf>) {
+    for item in items {
+        let Item::Mod(module) = item else {
+            continue;
+        };
+        if let Some(target) = path_attribute_target(&module.attrs, file) {
+            out.insert(absolute_path(&target, file.parent().unwrap_or(file)));
+        }
+        if let Some((_, nested)) = &module.content {
+            collect_path_targets(nested, file, out);
+        }
+    }
+}
+
+fn path_attribute_target(attrs: &[syn::Attribute], file: &Path) -> Option<PathBuf> {
+    let dir = file.parent()?;
+    for attr in attrs {
+        let syn::Meta::NameValue(name) = &attr.meta else {
+            continue;
+        };
+        if !name.path.is_ident("path") {
+            continue;
+        }
+        let Expr::Lit(literal) = &name.value else {
+            continue;
+        };
+        let syn::Lit::Str(value) = &literal.lit else {
+            continue;
+        };
+        return Some(dir.join(value.value()));
+    }
+    None
 }
 
 #[cfg(test)]
@@ -1293,6 +1474,24 @@ mod tests {
         }
         .visit_file(&file);
         out
+    }
+
+    struct TempWorkspace(PathBuf);
+
+    impl Drop for TempWorkspace {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn temp_workspace(label: &str) -> TempWorkspace {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
+        let path =
+            std::env::temp_dir().join(format!("kithara-pure-{label}-{n}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&path);
+        TempWorkspace(path)
     }
 
     fn messages(src: &str) -> Vec<String> {
@@ -1359,8 +1558,10 @@ fn field(xs: &[u8], batch: &mut Batch) {
         let workspace = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
         let batch_path = workspace.join("crates/kithara-download/src/batch.rs");
         let slots_path = workspace.join("crates/kithara-download/src/registry/slots.rs");
-        let batch_place = FilePlace::from_path(&batch_path, &workspace);
-        let slots_place = FilePlace::from_path(&slots_path, &workspace);
+        let files = [batch_path.clone(), slots_path.clone()];
+        let attributed = path_attributed_files(&files, &workspace);
+        let batch_place = FilePlace::from_path(&batch_path, &workspace, &attributed);
+        let slots_place = FilePlace::from_path(&slots_path, &workspace, &attributed);
         let key = batch_place.local(&[], "CancelledBatch");
         let batch = fs::read_to_string(&batch_path).expect("batch.rs");
         let slots = fs::read_to_string(&slots_path).expect("slots.rs");
@@ -1629,10 +1830,12 @@ fn f(xs: &[u8], out: &mut Wrap) {
         let alpha = FilePlace {
             crate_name: "alpha".to_string(),
             file_modules: Vec::new(),
+            path_attributed: false,
         };
         let beta = FilePlace {
             crate_name: "beta".to_string(),
             file_modules: Vec::new(),
+            path_attributed: false,
         };
         let delivering = "\
 struct Batch;
@@ -1659,10 +1862,12 @@ fn f(xs: &[u8], out: &mut Batch) {
         let batch_place = FilePlace {
             crate_name: "demo".to_string(),
             file_modules: vec!["batch".to_string()],
+            path_attributed: false,
         };
         let slots_place = FilePlace {
             crate_name: "demo".to_string(),
             file_modules: vec!["registry".to_string(), "slots".to_string()],
+            path_attributed: false,
         };
         let batch = "\
 pub struct Batch;
@@ -1709,6 +1914,164 @@ fn cancel(items: &[u8], batch: &mut crate::batch::Batch) {
     fn a_payload_that_reads_the_destination_is_not_a_collect() {
         let src = "fn f(xs: &[u8]) {\n    let mut out = Vec::new();\n    for x in xs { out.push(out.len() + *x); }\n}\n";
         assert!(messages(src).is_empty());
+    }
+
+    #[test]
+    fn an_if_let_chain_does_not_keep_the_outer_delivery() {
+        let header = "\
+struct Batch;
+impl Batch {
+    fn push(&mut self, entry: u8) { deliver(entry); }
+}
+fn deliver(_: u8) {}
+";
+        let chained = "\
+fn f(out: &mut Batch, xs: &[u8], maybe: Option<Vec<u8>>) {
+    if let Some(mut out) = maybe && true {
+        for x in xs { out.push(*x); }
+    } else {
+        for x in xs { out.push(*x); }
+    }
+}
+";
+        let repeated = "\
+fn g(out: &mut Batch, xs: &[u8], maybe: Option<Vec<u8>>) {
+    while let Some(mut out) = maybe && true {
+        for x in xs { out.push(*x); }
+    }
+}
+";
+        assert_eq!(messages(&format!("{header}{chained}")).len(), 1);
+        assert_eq!(messages(&format!("{header}{repeated}")).len(), 1);
+    }
+
+    #[test]
+    fn a_match_guard_push_does_not_keep_the_outer_delivery() {
+        let src = "\
+struct Batch;
+impl Batch {
+    fn push(&mut self, entry: u8) { deliver(entry); }
+}
+fn deliver(_: u8) {}
+fn f(out: &mut Batch, xs: &[u8]) {
+    match xs {
+        _ if {
+            let mut out = Vec::new();
+            for y in xs { out.push(*y); }
+            false
+        } => {}
+        _ => {}
+    }
+}
+";
+        assert_eq!(messages(src).len(), 1);
+    }
+
+    #[test]
+    fn a_library_delivery_does_not_cover_the_package_binary() {
+        let workspace = temp_workspace("bin");
+        let src = workspace.0.join("demo/src");
+        fs::create_dir_all(&src).expect("temp crate");
+        fs::write(
+            workspace.0.join("demo/Cargo.toml"),
+            "[package]\nname = \"demo\"\nversion = \"0.0.0\"\nedition = \"2024\"\n",
+        )
+        .expect("manifest");
+        let lib = "\
+pub struct Batch;
+impl Batch {
+    pub fn push(&mut self, entry: u8) { deliver(entry); }
+}
+pub fn deliver(_: u8) {}
+";
+        let bin = "\
+type Batch = Vec<u8>;
+fn main() {}
+fn f(xs: &[u8], out: &mut Batch) {
+    for x in xs { out.push(*x); }
+}
+";
+        let lib_path = src.join("lib.rs");
+        let bin_path = src.join("main.rs");
+        fs::write(&lib_path, lib).unwrap();
+        fs::write(&bin_path, bin).unwrap();
+        let files = [lib_path.clone(), bin_path.clone()];
+        let attributed = path_attributed_files(&files, &workspace.0);
+        let lib_place = FilePlace::from_path(&lib_path, &workspace.0, &attributed);
+        let bin_place = FilePlace::from_path(&bin_path, &workspace.0, &attributed);
+        assert!(
+            lib_place.crate_name.ends_with("::lib"),
+            "{}",
+            lib_place.crate_name
+        );
+        assert!(
+            bin_place.crate_name.ends_with("::bin"),
+            "{}",
+            bin_place.crate_name
+        );
+        let out = judge(
+            &bin_place,
+            &[(lib_place, lib), (bin_place.clone(), bin)],
+            bin,
+        );
+        assert_eq!(out.len(), 1, "{out:?}");
+    }
+
+    #[test]
+    fn a_path_attribute_file_does_not_grant_its_filesystem_name() {
+        let workspace = temp_workspace("path");
+        let src = workspace.0.join("demo/src");
+        fs::create_dir_all(&src).expect("temp crate");
+        fs::write(
+            workspace.0.join("demo/Cargo.toml"),
+            "[package]\nname = \"demo\"\nversion = \"0.0.0\"\nedition = \"2024\"\n",
+        )
+        .expect("manifest");
+        let batch = "\
+pub struct Batch;
+impl Batch {
+    pub fn push(&mut self, entry: u8) { deliver(entry); }
+}
+pub fn deliver(_: u8) {}
+";
+        let guessed = "\
+#[path = \"batch.rs\"]
+mod real;
+fn f(xs: &[u8], out: &mut batch::Batch) {
+    for x in xs { out.push(*x); }
+}
+";
+        let conventional = "\
+mod batch;
+fn f(xs: &[u8], out: &mut batch::Batch) {
+    for x in xs { out.push(*x); }
+}
+";
+        let lib_path = src.join("lib.rs");
+        let batch_path = src.join("batch.rs");
+        fs::write(&batch_path, batch).unwrap();
+        fs::write(&lib_path, guessed).unwrap();
+        let files = [lib_path.clone(), batch_path.clone()];
+        let attributed = path_attributed_files(&files, &workspace.0);
+        let lib_place = FilePlace::from_path(&lib_path, &workspace.0, &attributed);
+        let batch_place = FilePlace::from_path(&batch_path, &workspace.0, &attributed);
+        assert!(batch_place.path_attributed);
+        let flagged = judge(
+            &lib_place,
+            &[(lib_place.clone(), guessed), (batch_place, batch)],
+            guessed,
+        );
+        assert_eq!(flagged.len(), 1, "{flagged:?}");
+
+        let none = HashSet::new();
+        let lib_place = FilePlace::from_path(&lib_path, &workspace.0, &none);
+        let batch_place = FilePlace::from_path(&batch_path, &workspace.0, &none);
+        let clean = judge(
+            &lib_place,
+            &[(batch_place, batch), (lib_place.clone(), conventional)],
+            conventional,
+        );
+        assert!(clean.is_empty(), "{clean:?}");
     }
 
     #[test]

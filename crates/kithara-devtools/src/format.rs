@@ -67,7 +67,7 @@ pub(crate) fn run(args: &FormatArgs, ctx: &Ctx) -> Result<()> {
     }
     if !args.paths.is_empty() {
         for path in &args.paths {
-            format_scope(&ctx.root, path, &ctx.config.tools)
+            format_scope(&ctx.root, path, &ctx.config.tools, args.check)
                 .with_context(|| format!("format path {}", path.display()))?;
         }
         return Ok(());
@@ -82,8 +82,8 @@ pub(crate) fn run(args: &FormatArgs, ctx: &Ctx) -> Result<()> {
 
 /// Formats `path` when it is a file, or the Rust, TOML, and JSON files under
 /// it when it is a directory. Cargo manifests and Markdown stay with the
-/// whole-tree formatter.
-fn format_scope(root: &Path, path: &Path, tools: &ToolsConfig) -> Result<()> {
+/// whole-tree formatter. `check` reports drift and does not write.
+fn format_scope(root: &Path, path: &Path, tools: &ToolsConfig, check: bool) -> Result<()> {
     let candidate = if path.is_absolute() {
         path.to_path_buf()
     } else {
@@ -92,12 +92,12 @@ fn format_scope(root: &Path, path: &Path, tools: &ToolsConfig) -> Result<()> {
     let path = fs::canonicalize(&candidate)
         .with_context(|| format!("resolve formatting path {}", candidate.display()))?;
     if path.is_dir() {
-        return format_dir(root, &path, tools);
+        return format_dir(root, &path, tools, check);
     }
-    format_path(root, &path, tools)
+    format_one(root, &path, tools, check)
 }
 
-fn format_dir(root: &Path, dir: &Path, tools: &ToolsConfig) -> Result<()> {
+fn format_dir(root: &Path, dir: &Path, tools: &ToolsConfig, check: bool) -> Result<()> {
     for entry in fs::read_dir(dir).with_context(|| format!("read {}", dir.display()))? {
         let entry = entry.with_context(|| format!("read {}", dir.display()))?;
         let path = entry.path();
@@ -105,9 +105,9 @@ fn format_dir(root: &Path, dir: &Path, tools: &ToolsConfig) -> Result<()> {
             continue;
         }
         if path.is_dir() {
-            format_dir(root, &path, tools)?;
+            format_dir(root, &path, tools, check)?;
         } else {
-            format_path(root, &path, tools)?;
+            format_one(root, &path, tools, check)?;
         }
     }
     Ok(())
@@ -118,6 +118,10 @@ fn format_dir(root: &Path, dir: &Path, tools: &ToolsConfig) -> Result<()> {
 /// # Errors
 /// Returns an error if path resolution or formatting fails.
 pub fn format_path(root: &Path, path: &Path, tools: &ToolsConfig) -> Result<()> {
+    format_one(root, path, tools, false)
+}
+
+fn format_one(root: &Path, path: &Path, tools: &ToolsConfig, check: bool) -> Result<()> {
     let root = fs::canonicalize(root)
         .with_context(|| format!("resolve formatting root {}", root.display()))?;
     let candidate = if path.is_absolute() {
@@ -137,9 +141,9 @@ pub fn format_path(root: &Path, path: &Path, tools: &ToolsConfig) -> Result<()> 
     let Some(target) = path_format_target(&path) else {
         return Ok(());
     };
-    let command = path_format_command(target, &root, &path, tools);
+    let command = path_format_command(target, &root, &path, tools, check);
     if target == PathFormatTarget::Json {
-        return write_json_format(&command, &root, &path);
+        return write_json_format(&command, &root, &path, check);
     }
     let status = Command::new(command.program)
         .current_dir(&root)
@@ -182,11 +186,11 @@ fn path_format_command<'a>(
     root: &Path,
     path: &Path,
     tools: &'a ToolsConfig,
+    check: bool,
 ) -> PathFormatCommand<'a> {
     match target {
-        PathFormatTarget::Rust => PathFormatCommand {
-            program: "rustup",
-            args: vec![
+        PathFormatTarget::Rust => {
+            let mut args = vec![
                 "run".into(),
                 nightly_toolchain().into(),
                 "rustfmt".into(),
@@ -196,13 +200,27 @@ fn path_format_command<'a>(
                 root.join("rustfmt.toml").into_os_string(),
                 "--config".into(),
                 "skip_children=true".into(),
-                path.as_os_str().to_owned(),
-            ],
-        },
-        PathFormatTarget::Toml => PathFormatCommand {
-            program: tools.program("taplo"),
-            args: vec!["format".into(), path.as_os_str().to_owned()],
-        },
+            ];
+            if check {
+                args.push("--check".into());
+            }
+            args.push(path.as_os_str().to_owned());
+            PathFormatCommand {
+                args,
+                program: "rustup",
+            }
+        }
+        PathFormatTarget::Toml => {
+            let mut args = vec!["format".into()];
+            if check {
+                args.push("--check".into());
+            }
+            args.push(path.as_os_str().to_owned());
+            PathFormatCommand {
+                args,
+                program: tools.program("taplo"),
+            }
+        }
         PathFormatTarget::Json => json_format_command(tools),
     }
 }
@@ -216,13 +234,21 @@ fn json_format_command(tools: &ToolsConfig) -> PathFormatCommand<'_> {
     }
 }
 
-fn write_json_format(command: &PathFormatCommand<'_>, root: &Path, path: &Path) -> Result<()> {
+fn write_json_format(
+    command: &PathFormatCommand<'_>,
+    root: &Path,
+    path: &Path,
+    check: bool,
+) -> Result<()> {
     if is_commented_json(path.strip_prefix(root).unwrap_or(path)) {
         return Ok(());
     }
     let Some(formatted) = json_reformatted(command, path)? else {
         return Ok(());
     };
+    if check {
+        bail!("{} is not formatted", path.display());
+    }
     fs::write(path, formatted).with_context(|| format!("write {}", path.display()))
 }
 
@@ -617,8 +643,8 @@ mod tests {
 
     use super::{
         FileKind, FormatArgs, FormatTarget, PathFormatTarget, collect_files, format_path,
-        matches_file_kind, nightly_toolchain, path_format_command, select_files, selected_targets,
-        should_skip_dir,
+        format_scope, matches_file_kind, nightly_toolchain, path_format_command, select_files,
+        selected_targets, should_skip_dir,
     };
     use crate::common::tools::ToolsConfig;
 
@@ -658,6 +684,7 @@ mod tests {
             Path::new("/root"),
             Path::new("/root/a.toml"),
             &tools,
+            false,
         );
 
         assert_eq!(command.program, "/opt/pinned/bin/taplo");
@@ -696,7 +723,7 @@ mod tests {
         let toml = Path::new("/repo/.config/example.toml");
         let tools = ToolsConfig::default();
 
-        let rust_command = path_format_command(PathFormatTarget::Rust, root, rust, &tools);
+        let rust_command = path_format_command(PathFormatTarget::Rust, root, rust, &tools, false);
         assert_eq!(rust_command.program, "rustup");
         assert_eq!(rust_command.args.first(), Some(&OsString::from("run")));
         assert!(
@@ -714,11 +741,23 @@ mod tests {
                 .iter()
                 .any(|arg| arg == "skip_children=true")
         );
+        assert!(
+            !rust_command.args.iter().any(|arg| arg == "--check"),
+            "a writing format must not pass rustfmt --check"
+        );
         assert_eq!(rust_command.args.last(), Some(&rust.as_os_str().to_owned()));
+        let rust_check = path_format_command(PathFormatTarget::Rust, root, rust, &tools, true);
+        assert!(rust_check.args.iter().any(|arg| arg == "--check"));
+        assert_eq!(rust_check.args.last(), Some(&rust.as_os_str().to_owned()));
 
-        let toml_command = path_format_command(PathFormatTarget::Toml, root, toml, &tools);
+        let toml_command = path_format_command(PathFormatTarget::Toml, root, toml, &tools, false);
         assert_eq!(toml_command.program, "taplo");
         assert_eq!(toml_command.args, [OsString::from("format"), toml.into()]);
+        let toml_check = path_format_command(PathFormatTarget::Toml, root, toml, &tools, true);
+        assert_eq!(
+            toml_check.args,
+            [OsString::from("format"), "--check".into(), toml.into()]
+        );
     }
 
     #[test]
@@ -774,7 +813,13 @@ mod tests {
         let json = Path::new("/repo/tests/example.jsonc");
         let tools = ToolsConfig::default();
 
-        let command = path_format_command(PathFormatTarget::Json, Path::new("/repo"), json, &tools);
+        let command = path_format_command(
+            PathFormatTarget::Json,
+            Path::new("/repo"),
+            json,
+            &tools,
+            true,
+        );
 
         assert_eq!(command.program, "tidy-json");
         assert_eq!(
@@ -853,6 +898,32 @@ mod tests {
                 PathBuf::from("app.json")
             ]
         );
+        Ok(())
+    }
+
+    #[test]
+    fn scoped_format_checks_without_writing_and_leaves_the_neighbor() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        fs::write(root.path().join("rustfmt.toml"), "\n")?;
+        let owned_dir = root.path().join("owned");
+        let other_dir = root.path().join("other");
+        fs::create_dir(&owned_dir)?;
+        fs::create_dir(&other_dir)?;
+        let owned = owned_dir.join("needs.rs");
+        let other = other_dir.join("needs.rs");
+        let owned_src = "fn  owned( ){}\n";
+        let other_src = "fn  other( ){}\n";
+        fs::write(&owned, owned_src)?;
+        fs::write(&other, other_src)?;
+
+        let checked = format_scope(root.path(), &owned, &ToolsConfig::default(), true);
+        assert!(checked.is_err(), "an unformatted file fails --check");
+        assert_eq!(fs::read_to_string(&owned)?, owned_src);
+        assert_eq!(fs::read_to_string(&other)?, other_src);
+
+        format_scope(root.path(), &owned_dir, &ToolsConfig::default(), false)?;
+        assert_ne!(fs::read_to_string(&owned)?, owned_src);
+        assert_eq!(fs::read_to_string(&other)?, other_src);
         Ok(())
     }
 
