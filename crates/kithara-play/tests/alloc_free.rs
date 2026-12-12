@@ -48,8 +48,6 @@ use kithara_test_utils::{
 static ALLOCATOR: AllocDisabler = AllocDisabler;
 
 const SAMPLE_RATE: NonZeroU32 = NonZeroU32::MIN.saturating_add(47_999);
-const BLOCK: NonZeroU32 = NonZeroU32::MIN.saturating_add(127);
-const ABSENT_FADES: usize = 4;
 
 fn send(ring: &mut ScopedSender<DeckProtocol, DeckProtocol>, scope: ScopeId, part: DeckPart) {
     ring.scope(scope)
@@ -77,6 +75,9 @@ impl SessionInbox for TestSessionInbox {
 #[case::manual(false)]
 #[case::all_bands(true)]
 async fn a_deck_attaches_fades_and_retires_without_allocating(#[case] programs: bool) {
+    const BLOCK: NonZeroU32 = NonZeroU32::MIN.saturating_add(127);
+    const ABSENT_FADES: usize = 4;
+
     let (mut ring, inbox) = scoped_channel(
         ScopedConfig::builder()
             .scope(ChannelConfig::builder().targets(ABSENT_FADES + 2).build())

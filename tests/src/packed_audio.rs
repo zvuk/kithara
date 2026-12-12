@@ -4,16 +4,8 @@ pub const MPEG_TIMESCALE: u64 = 90_000;
 
 pub const TIMESTAMP_BITS: u32 = 33;
 
-const TAG_HEADER_LEN: usize = 10;
-const FRAME_HEADER_LEN: usize = 10;
 const TIMESTAMP_LEN: usize = 8;
-const ADTS_HEADER_LEN: usize = 7;
-const ADTS_CRC_LEN: usize = 2;
 const SAMPLES_PER_FRAME: u64 = 1_024;
-const SAMPLE_RATES: [u32; 13] = [
-    96_000, 88_200, 64_000, 48_000, 44_100, 32_000, 24_000, 22_050, 16_000, 12_000, 11_025, 8_000,
-    7_350,
-];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AdtsFrame {
@@ -33,18 +25,6 @@ pub struct PackedSegment {
 }
 
 impl PackedSegment {
-    pub fn parse(bytes: &[u8]) -> Result<Self, String> {
-        let (timestamp_bytes, prefix_len) = read_timestamp(bytes)?;
-        let frames = read_frames(&bytes[prefix_len..], prefix_len)?;
-
-        Ok(Self {
-            timestamp: u64::from_be_bytes(timestamp_bytes),
-            timestamp_bytes,
-            prefix_len,
-            frames,
-        })
-    }
-
     #[must_use]
     pub fn frame_seconds(&self) -> f64 {
         let rate = self.frames.first().map_or(0, |frame| frame.sample_rate);
@@ -63,9 +43,24 @@ impl PackedSegment {
         let ticks = self.frames.len() as u64 * SAMPLES_PER_FRAME * MPEG_TIMESCALE / u64::from(rate);
         (self.timestamp + ticks) % (1 << TIMESTAMP_BITS)
     }
+
+    pub fn parse(bytes: &[u8]) -> Result<Self, String> {
+        let (timestamp_bytes, prefix_len) = read_timestamp(bytes)?;
+        let frames = read_frames(&bytes[prefix_len..], prefix_len)?;
+
+        Ok(Self {
+            timestamp: u64::from_be_bytes(timestamp_bytes),
+            timestamp_bytes,
+            prefix_len,
+            frames,
+        })
+    }
 }
 
 fn read_timestamp(bytes: &[u8]) -> Result<([u8; TIMESTAMP_LEN], usize), String> {
+    const TAG_HEADER_LEN: usize = 10;
+    const FRAME_HEADER_LEN: usize = 10;
+
     if bytes.len() < TAG_HEADER_LEN + FRAME_HEADER_LEN {
         return Err(format!("{} bytes cannot hold an ID3 tag", bytes.len()));
     }
@@ -97,6 +92,13 @@ fn read_timestamp(bytes: &[u8]) -> Result<([u8; TIMESTAMP_LEN], usize), String> 
 }
 
 fn read_frames(bytes: &[u8], base: usize) -> Result<Vec<AdtsFrame>, String> {
+    const ADTS_HEADER_LEN: usize = 7;
+    const ADTS_CRC_LEN: usize = 2;
+    const SAMPLE_RATES: [u32; 13] = [
+        96_000, 88_200, 64_000, 48_000, 44_100, 32_000, 24_000, 22_050, 16_000, 12_000, 11_025,
+        8_000, 7_350,
+    ];
+
     let mut frames = Vec::new();
     let mut at = 0;
 

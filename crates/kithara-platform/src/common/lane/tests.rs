@@ -1,4 +1,4 @@
-// The tested API and shared driver must use the same Flash engine instance.
+/// The tested API and shared driver must use the same Flash engine instance.
 use kithara_platform as platform;
 use kithara_test_utils::kithara;
 use platform::{
@@ -22,6 +22,11 @@ impl Hold {
         })
     }
 
+    fn release(&self) {
+        *self.open.lock() = true;
+        self.cv.notify_all();
+    }
+
     fn wait(&self) {
         let deadline = self.cv.instant() + Duration::from_secs(5);
         let mut open = self.open.lock();
@@ -30,11 +35,6 @@ impl Hold {
         }
         assert!(*open, "test gate must be released before its deadline");
         drop(open);
-    }
-
-    fn release(&self) {
-        *self.open.lock() = true;
-        self.cv.notify_all();
     }
 }
 

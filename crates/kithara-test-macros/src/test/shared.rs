@@ -167,7 +167,7 @@ pub(crate) fn make_test_setup(args: &TestArgs, remaining_attrs: &[&Attribute]) -
     }
 }
 
-// rustc expands cfg_attr for the consumer target before invoking the attribute macro.
+/// rustc expands `cfg_attr` for the consumer target before invoking the attribute macro.
 fn expects_panic(remaining_attrs: &[&Attribute]) -> bool {
     remaining_attrs
         .iter()

@@ -140,30 +140,6 @@ where
         }
     }
 
-    pub(crate) fn observe_origin(&mut self, origin: u64) -> bool {
-        if self.origin.is_some_and(|known| known != origin) {
-            return false;
-        }
-        self.origin = Some(origin);
-        true
-    }
-
-    fn window_index(&self, start: u64, base: usize) -> usize {
-        if self.origin == Some(start) {
-            base / self.hop_frames
-        } else {
-            base.div_ceil(self.hop_frames)
-        }
-    }
-
-    fn window_offset(&self, start: u64, base: usize, span: usize, rate: f32) -> f32 {
-        if span < base {
-            start.to_f32().unwrap_or(f32::MAX) / self.source_rate.to_f32().unwrap_or(1.0)
-        } else {
-            span.to_f32().unwrap_or(f32::MAX) / rate
-        }
-    }
-
     pub(crate) fn apply_detection(&mut self, output: DetectOutput) {
         match output.result {
             Ok(raw) => self.apply_raw(output.window, raw),
@@ -224,6 +200,14 @@ where
         self.failure.as_ref()
     }
 
+    pub(crate) fn observe_origin(&mut self, origin: u64) -> bool {
+        if self.origin.is_some_and(|known| known != origin) {
+            return false;
+        }
+        self.origin = Some(origin);
+        true
+    }
+
     pub(crate) fn prepare_detection<S>(
         &mut self,
         pools: &PoolRegion<S>,
@@ -259,57 +243,6 @@ where
                 input: owned,
                 window,
             });
-        }
-        None
-    }
-
-    fn select_span_window(
-        &self,
-        start: u64,
-        frames: usize,
-        trailing: bool,
-        rate: f32,
-    ) -> Option<(Range<usize>, WindowMeta)> {
-        let base = self.runs.offset_in_run(0, start);
-        let mut index = self.window_index(start, base);
-        loop {
-            let span = index.saturating_mul(self.hop_frames);
-            let offset = span.saturating_sub(base);
-            let Some(available) = frames.checked_sub(offset).filter(|left| *left > 0) else {
-                break;
-            };
-
-            let full = available >= self.ready_frames;
-            if !full && !trailing && available < self.min_frames {
-                break;
-            }
-            let known = self.windows.contains_key(&index);
-            if !known || (full && self.short.contains(&index)) {
-                let end = if full {
-                    offset.saturating_add(self.window_frames)
-                } else {
-                    frames
-                };
-                let keep = if full {
-                    self.hop_frames.saturating_sub(base.saturating_sub(span))
-                } else {
-                    available
-                };
-                let offset_seconds = self.window_offset(start, base, span, rate);
-                return Some((
-                    offset..end,
-                    WindowMeta {
-                        full,
-                        index,
-                        keep_seconds: keep.to_f32().unwrap_or(f32::MAX) / rate,
-                        offset_seconds,
-                    },
-                ));
-            }
-            if !full {
-                break;
-            }
-            index = index.saturating_add(1);
         }
         None
     }
@@ -422,6 +355,57 @@ where
         Ok(())
     }
 
+    fn select_span_window(
+        &self,
+        start: u64,
+        frames: usize,
+        trailing: bool,
+        rate: f32,
+    ) -> Option<(Range<usize>, WindowMeta)> {
+        let base = self.runs.offset_in_run(0, start);
+        let mut index = self.window_index(start, base);
+        loop {
+            let span = index.saturating_mul(self.hop_frames);
+            let offset = span.saturating_sub(base);
+            let Some(available) = frames.checked_sub(offset).filter(|left| *left > 0) else {
+                break;
+            };
+
+            let full = available >= self.ready_frames;
+            if !full && !trailing && available < self.min_frames {
+                break;
+            }
+            let known = self.windows.contains_key(&index);
+            if !known || (full && self.short.contains(&index)) {
+                let end = if full {
+                    offset.saturating_add(self.window_frames)
+                } else {
+                    frames
+                };
+                let keep = if full {
+                    self.hop_frames.saturating_sub(base.saturating_sub(span))
+                } else {
+                    available
+                };
+                let offset_seconds = self.window_offset(start, base, span, rate);
+                return Some((
+                    offset..end,
+                    WindowMeta {
+                        full,
+                        index,
+                        keep_seconds: keep.to_f32().unwrap_or(f32::MAX) / rate,
+                        offset_seconds,
+                    },
+                ));
+            }
+            if !full {
+                break;
+            }
+            index = index.saturating_add(1);
+        }
+        None
+    }
+
     pub(crate) fn snapshot<S>(
         &mut self,
         pools: &PoolRegion<S>,
@@ -453,6 +437,22 @@ where
         extent.map_or_else(Vec::new, |extent| {
             self.runs.taken().gaps(&(0..extent)).collect()
         })
+    }
+
+    fn window_index(&self, start: u64, base: usize) -> usize {
+        if self.origin == Some(start) {
+            base / self.hop_frames
+        } else {
+            base.div_ceil(self.hop_frames)
+        }
+    }
+
+    fn window_offset(&self, start: u64, base: usize, span: usize, rate: f32) -> f32 {
+        if span < base {
+            start.to_f32().unwrap_or(f32::MAX) / self.source_rate.to_f32().unwrap_or(1.0)
+        } else {
+            span.to_f32().unwrap_or(f32::MAX) / rate
+        }
     }
 
     pub(crate) fn write_resume(&mut self, out: &mut Vec<u8>) {

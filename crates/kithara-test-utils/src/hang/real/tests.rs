@@ -68,7 +68,7 @@ mod native {
     use std::{
         env,
         panic::{AssertUnwindSafe, catch_unwind},
-        path::PathBuf,
+        path::{Path, PathBuf},
     };
 
     use kithara_platform::{thread::sleep, time::Duration};
@@ -562,23 +562,72 @@ mod native {
     /// control-flow unwind writes nothing, so its run has no evidence to look
     /// at. Only an absent path may mean that; a permission or read error would
     /// hide real dumps and must still fail the probe.
+    ///
+    /// Concurrent suite cleanup may remove the shared dump directory or a
+    /// listed file between `read_dir` and `read_to_string`. Treat those
+    /// disappearances as "no matching dump" rather than failing the probe.
     fn panic_dumps_containing(needle: &str) -> Vec<PathBuf> {
+        panic_dumps_in(&resolve_dump_dir(None), needle)
+    }
+
+    fn panic_dumps_in(dir: &Path, needle: &str) -> Vec<PathBuf> {
         let pid = format!("-{}-", std::process::id());
-        let dir = resolve_dump_dir(None);
-        let entries = match std::fs::read_dir(&dir) {
+        let entries = match std::fs::read_dir(dir) {
             Ok(entries) => entries,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Vec::new(),
             Err(error) => panic!("read panic dump directory {}: {error}", dir.display()),
         };
-        entries
-            .filter_map(Result::ok)
-            .filter(|entry| {
-                let name = entry.file_name().to_string_lossy().into_owned();
-                name.starts_with("kithara-hang-panic-") && name.contains(&pid)
-            })
-            .map(|entry| entry.path())
-            .filter(|path| std::fs::read_to_string(path).is_ok_and(|body| body.contains(needle)))
-            .collect()
+        let mut paths = Vec::new();
+        for entry in entries {
+            let Ok(entry) = entry else {
+                continue;
+            };
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if !(name.starts_with("kithara-hang-panic-") && name.contains(&pid)) {
+                continue;
+            }
+            let path = entry.path();
+            if let Ok(body) = std::fs::read_to_string(&path)
+                && body.contains(needle)
+            {
+                paths.push(path);
+            }
+        }
+        paths
+    }
+
+    #[kithara::test]
+    fn absent_or_raced_dump_paths_are_empty_evidence() {
+        let missing = env::temp_dir().join(format!(
+            "kithara-hang-panic-missing-{}-{}",
+            std::process::id(),
+            line!()
+        ));
+        let _ = std::fs::remove_dir_all(&missing);
+        assert!(
+            panic_dumps_in(&missing, "never-written").is_empty(),
+            "an absent dump directory is empty evidence"
+        );
+
+        let dir = env::temp_dir().join(format!(
+            "kithara-hang-panic-race-{}-{}",
+            std::process::id(),
+            line!()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let vanished = dir.join(format!(
+            "kithara-hang-panic-race-{}-{}.json",
+            std::process::id(),
+            line!()
+        ));
+        std::fs::write(&vanished, "{\"needle\":\"race-probe\"}").unwrap();
+        let _ = std::fs::remove_file(&vanished);
+        assert!(
+            panic_dumps_in(&dir, "race-probe").is_empty(),
+            "a dump removed before read is empty evidence"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[kithara::test]

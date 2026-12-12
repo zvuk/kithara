@@ -128,10 +128,6 @@ impl Source for ScriptSource {
         self.activity.clone()
     }
 
-    fn take_activity_writer(&mut self) -> Option<ActivityWriter> {
-        self.activity_writer.take()
-    }
-
     fn advance(&self, n: u64) {
         self.position.fetch_add(n, Ordering::AcqRel);
     }
@@ -198,6 +194,10 @@ impl Source for ScriptSource {
 
     fn set_position(&self, pos: u64) {
         self.position.store(pos, Ordering::Release);
+    }
+
+    fn take_activity_writer(&mut self) -> Option<ActivityWriter> {
+        self.activity_writer.take()
     }
 
     fn wait_range(
@@ -332,10 +332,6 @@ impl Source for SeekDuringWaitSource {
         self.activity.clone()
     }
 
-    fn take_activity_writer(&mut self) -> Option<ActivityWriter> {
-        self.activity_writer.take()
-    }
-
     fn advance(&self, n: u64) {
         self.position.fetch_add(n, Ordering::AcqRel);
     }
@@ -375,6 +371,10 @@ impl Source for SeekDuringWaitSource {
 
     fn set_position(&self, pos: u64) {
         self.position.store(pos, Ordering::Release);
+    }
+
+    fn take_activity_writer(&mut self) -> Option<ActivityWriter> {
+        self.activity_writer.take()
     }
 
     fn wait_range(

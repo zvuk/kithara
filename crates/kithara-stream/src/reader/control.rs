@@ -54,9 +54,15 @@ impl ReaderControl {
         }
     }
 
-    /// Transfer this input to a persistent native parser before its first operation.
-    pub fn require_blocking(&self) {
-        let _ = self.state.native.set(());
+    /// Retire only this reader, leaving its source and siblings live.
+    pub fn cancel(&self) {
+        self.state.cancel.cancel();
+        self.notify();
+    }
+
+    /// Clear a condition after source progress without manufacturing a readiness edge.
+    pub fn clear_pending(&self) {
+        self.state.readiness.lock().pending = None;
     }
 
     /// Native parser input always waits off-core, independently of caller preparation policy.
@@ -65,15 +71,14 @@ impl ReaderControl {
         self.state.native.get().is_some()
     }
 
-    /// Bind the owning audio lane's completion wake before starting parser work.
-    pub fn set_worker_wake(&self, wake: Arc<dyn WorkerWake>) {
-        let _ = self.state.wake.set(wake);
-    }
-
-    fn wake_lane(&self) {
-        if let Some(wake) = self.state.wake.get() {
-            wake.wake();
+    /// Publish availability after bytes or a terminal input result changed.
+    pub fn notify(&self) {
+        {
+            let mut readiness = self.state.readiness.lock();
+            readiness.revision = readiness.revision.wrapping_add(1);
+            readiness.pending = None;
         }
+        self.state.readiness.notify_all();
     }
 
     /// Notify the owning lane and asynchronous preparation waiter after parser progress.
@@ -82,10 +87,53 @@ impl ReaderControl {
         self.wake_lane();
     }
 
+    /// Transfer this input to a persistent native parser before its first operation.
+    pub fn require_blocking(&self) {
+        let _ = self.state.native.set(());
+    }
+
+    /// Retain a source's typed condition without ending its parser operation.
+    pub fn set_pending(&self, reason: PendingReason) {
+        self.state.readiness.lock().pending = Some(reason);
+        self.wake_lane();
+    }
+
+    /// Bind the owning audio lane's completion wake before starting parser work.
+    pub fn set_worker_wake(&self, wake: Arc<dyn WorkerWake>) {
+        let _ = self.state.wake.set(wake);
+    }
+
+    /// Wait for a source publication or this reader's cancellation.
+    /// Returns false when the reader was cancelled.
+    #[must_use]
+    pub fn wait(&self, revision: u64) -> bool {
+        let control = self.clone();
+        let _cancel_wake = self
+            .state
+            .cancel
+            .token()
+            .on_cancel(move || control.notify());
+        let mut readiness = self.state.readiness.lock();
+        while readiness.revision == revision && !self.is_cancelled() {
+            readiness = self.state.readiness.wait(readiness);
+        }
+        if readiness.revision != revision {
+            readiness.pending = None;
+        }
+        drop(readiness);
+        !self.is_cancelled()
+    }
+
     /// Await parser progress for this input's single asynchronous preparation owner.
     /// A notification before the wait retains one permit.
     pub fn wait_for_progress(&self) -> impl Future<Output = ()> + '_ {
         self.state.progress.notified()
+    }
+
+    fn wake_lane(&self) {
+        if let Some(wake) = self.state.wake.get() {
+            wake.wake();
+        }
     }
 
     delegate::delegate! {
@@ -110,54 +158,6 @@ impl ReaderControl {
             #[call(lock)]
             pub fn pending_reason(&self) -> Option<PendingReason>;
         }
-    }
-
-    /// Retire only this reader, leaving its source and siblings live.
-    pub fn cancel(&self) {
-        self.state.cancel.cancel();
-        self.notify();
-    }
-
-    /// Publish availability after bytes or a terminal input result changed.
-    pub fn notify(&self) {
-        {
-            let mut readiness = self.state.readiness.lock();
-            readiness.revision = readiness.revision.wrapping_add(1);
-            readiness.pending = None;
-        }
-        self.state.readiness.notify_all();
-    }
-
-    /// Retain a source's typed condition without ending its parser operation.
-    pub fn set_pending(&self, reason: PendingReason) {
-        self.state.readiness.lock().pending = Some(reason);
-        self.wake_lane();
-    }
-
-    /// Clear a condition after source progress without manufacturing a readiness edge.
-    pub fn clear_pending(&self) {
-        self.state.readiness.lock().pending = None;
-    }
-
-    /// Wait for a source publication or this reader's cancellation.
-    /// Returns false when the reader was cancelled.
-    #[must_use]
-    pub fn wait(&self, revision: u64) -> bool {
-        let control = self.clone();
-        let _cancel_wake = self
-            .state
-            .cancel
-            .token()
-            .on_cancel(move || control.notify());
-        let mut readiness = self.state.readiness.lock();
-        while readiness.revision == revision && !self.is_cancelled() {
-            readiness = self.state.readiness.wait(readiness);
-        }
-        if readiness.revision != revision {
-            readiness.pending = None;
-        }
-        drop(readiness);
-        !self.is_cancelled()
     }
 }
 

@@ -1,13 +1,3 @@
-//! `RTSan` + `DTrace` admission for the native outer audio callback boundary and
-//! its enabled raw USDT emitter.
-//!
-//! `just test rtsan-callback-tail` delegates here, so the whole flow is typed
-//! Rust: the macOS/`dtrace`/symbolizer admission, the `RTSan` build, the Cargo
-//! artifact lookup, the DOF section check, the nextest inventory, the positive
-//! and negative `RTSan` controls, and the `KTH_CB` records each enabled run must
-//! publish. A registered but disabled emitter, or a host where `dtrace` cannot
-//! attach, records nothing and fails; there is no tracing fallback.
-
 use std::{
     env,
     ffi::{OsStr, OsString},
@@ -309,7 +299,6 @@ fn run_positive(
         &backend.run_env(rtsan_options),
         RUN_TIMEOUT,
     )?;
-    // nextest writes its status lines to stderr, so both streams are read.
     let stdout = step.read("positive", "stdout")?;
     let stderr = step.read("positive", "stderr")?;
     print!("{stdout}{stderr}");
@@ -773,18 +762,25 @@ fn tool_path(name: &str) -> Option<PathBuf> {
     let path = env::var_os("PATH")?;
     env::split_paths(&path)
         .map(|dir| dir.join(name))
-        .find(|candidate| candidate.is_file() && is_executable(candidate))
+        .find(|candidate| candidate.is_file() && platform::is_executable(candidate))
 }
 
 #[cfg(unix)]
-fn is_executable(path: &Path) -> bool {
-    use std::os::unix::fs::PermissionsExt;
-    fs::metadata(path).is_ok_and(|meta| meta.permissions().mode() & 0o111 != 0)
+mod platform {
+    use std::{fs, os::unix::fs::PermissionsExt, path::Path};
+
+    pub(super) fn is_executable(path: &Path) -> bool {
+        fs::metadata(path).is_ok_and(|meta| meta.permissions().mode() & 0o111 != 0)
+    }
 }
 
 #[cfg(not(unix))]
-fn is_executable(path: &Path) -> bool {
-    path.is_file()
+mod platform {
+    use std::path::Path;
+
+    pub(super) fn is_executable(path: &Path) -> bool {
+        path.is_file()
+    }
 }
 
 /// True when some line of `log` reports `test` as a passing case.

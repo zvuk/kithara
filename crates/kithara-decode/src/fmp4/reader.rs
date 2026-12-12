@@ -43,7 +43,6 @@ fn seek_input(source: &mut BoxedSource, position: u64) -> DecodeResult<FillStatu
 }
 
 pub(super) fn read_publication_boundary(source: &mut BoxedSource) -> DecodeResult<PendingReason> {
-    // The next segment fill seeks to its descriptor and rereads this readiness byte.
     match source.try_read(&mut [0]).map_err(map_stream_err)? {
         InputReadOutcome::Pending(reason) => Ok(reason),
         InputReadOutcome::Bytes(_) => Ok(PendingReason::Retry),

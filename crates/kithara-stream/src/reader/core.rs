@@ -26,6 +26,12 @@ impl ConstructionGate {
         self.armed.store(false, Ordering::Release);
     }
 
+    /// Whether construction reads should wait for source bytes.
+    #[must_use]
+    pub fn is_armed(&self) -> bool {
+        self.armed.load(Ordering::Acquire)
+    }
+
     /// Keep source probes non-blocking until drop restores the previous mode.
     #[must_use = "keep the scope alive while probing source bytes"]
     pub fn nonblocking(&self) -> impl Drop + '_ {
@@ -44,12 +50,6 @@ impl ConstructionGate {
             armed: self.armed.as_ref(),
             previous: self.armed.swap(false, Ordering::AcqRel),
         }
-    }
-
-    /// Whether construction reads should wait for source bytes.
-    #[must_use]
-    pub fn is_armed(&self) -> bool {
-        self.armed.load(Ordering::Acquire)
     }
 }
 

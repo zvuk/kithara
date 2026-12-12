@@ -54,17 +54,33 @@ impl CallbackTailCollector {
         }
     }
 
-    pub(super) fn push(&mut self, ev: RawProbeEvent) {
-        if self.last_ts.is_some_and(|p| ev.ts < p) {
-            self.loss.clock_regressions += 1;
-            return;
-        }
-        self.last_ts = Some(ev.ts);
-        match ev.op {
-            consts::OP_OUTPUT_CALLBACK_BEGIN => self.on_begin(ev.ts, ev.args),
-            consts::OP_OUTPUT_CALLBACK_END => self.on_end(ev.ts, ev.args),
-            consts::OP_OUTPUT_STREAM_ERROR => self.on_error(ev.args[1]),
-            _ => {}
+    pub(super) fn into_observation(
+        mut self,
+        drops: u64,
+        prov: &CollectionProvenance,
+    ) -> CallbackTailObservation {
+        let open = self
+            .streams
+            .values()
+            .filter(|s| s.pending.is_some())
+            .count();
+        self.loss.unmatched_begins += u64::try_from(open).unwrap_or(u64::MAX);
+        self.loss.recorder_drops = drops;
+        let dist = summarize(&self.intervals);
+        let verdict = evaluate_verdict(prov, &dist, &self.errs, &self.loss);
+        let xrun = "CoreAudio HAL overload alerts only; no xrun counter";
+        CallbackTailObservation {
+            schema_version: consts::REPORT_SCHEMA_VERSION,
+            execution_scope: prov.execution_scope,
+            collection_method: prov.collection_method,
+            distribution: dist,
+            inferred_scheduling: self.sched,
+            device_errors: self.errs,
+            device_xrun_counter: DeviceCounterState::Unavailable {
+                reason: xrun.into(),
+            },
+            loss: self.loss,
+            verdict,
         }
     }
 
@@ -163,33 +179,17 @@ impl CallbackTailCollector {
         *slot += 1;
     }
 
-    pub(super) fn into_observation(
-        mut self,
-        drops: u64,
-        prov: &CollectionProvenance,
-    ) -> CallbackTailObservation {
-        let open = self
-            .streams
-            .values()
-            .filter(|s| s.pending.is_some())
-            .count();
-        self.loss.unmatched_begins += u64::try_from(open).unwrap_or(u64::MAX);
-        self.loss.recorder_drops = drops;
-        let dist = summarize(&self.intervals);
-        let verdict = evaluate_verdict(prov, &dist, &self.errs, &self.loss);
-        let xrun = "CoreAudio HAL overload alerts only; no xrun counter";
-        CallbackTailObservation {
-            schema_version: consts::REPORT_SCHEMA_VERSION,
-            execution_scope: prov.execution_scope,
-            collection_method: prov.collection_method,
-            distribution: dist,
-            inferred_scheduling: self.sched,
-            device_errors: self.errs,
-            device_xrun_counter: DeviceCounterState::Unavailable {
-                reason: xrun.into(),
-            },
-            loss: self.loss,
-            verdict,
+    pub(super) fn push(&mut self, ev: RawProbeEvent) {
+        if self.last_ts.is_some_and(|p| ev.ts < p) {
+            self.loss.clock_regressions += 1;
+            return;
+        }
+        self.last_ts = Some(ev.ts);
+        match ev.op {
+            consts::OP_OUTPUT_CALLBACK_BEGIN => self.on_begin(ev.ts, ev.args),
+            consts::OP_OUTPUT_CALLBACK_END => self.on_end(ev.ts, ev.args),
+            consts::OP_OUTPUT_STREAM_ERROR => self.on_error(ev.args[1]),
+            _ => {}
         }
     }
 }

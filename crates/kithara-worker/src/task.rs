@@ -95,7 +95,7 @@ pub struct TaskControl {
 }
 
 impl TaskControl {
-    pub(crate) fn new(config: Arc<TaskConfig>, token: CancelToken, wake: Wake) -> Self {
+    pub(crate) const fn new(config: Arc<TaskConfig>, token: CancelToken, wake: Wake) -> Self {
         Self {
             config,
             token,
@@ -134,7 +134,7 @@ pub struct TaskContext {
 }
 
 impl TaskContext {
-    pub(crate) fn new(
+    pub(crate) const fn new(
         cancel: CancelGroup,
         compute: Arc<ComputeRuntime>,
         compute_budget: Arc<Budget>,

@@ -34,7 +34,7 @@ impl ReaderEventSink for LoggingHooks {
             ReaderChunkSignal::Eof => "eof",
             _ => "other",
         };
-        self.log.lock().unwrap().chunks.push(tag);
+        self.log.lock().expect("call log").chunks.push(tag);
     }
 
     fn on_seek(&mut self, signal: ReaderSeekSignal) {
@@ -43,7 +43,7 @@ impl ReaderEventSink for LoggingHooks {
             ReaderSeekSignal::PastEof => "past_eof",
             _ => "other",
         };
-        self.log.lock().unwrap().seeks.push(tag);
+        self.log.lock().expect("call log").seeks.push(tag);
     }
 }
 
@@ -98,6 +98,10 @@ impl Demuxer for StubDemuxer {
         }
     }
 
+    fn prepare_seek(&mut self) -> DecodeResult<Option<DemuxSeekOutcome>> {
+        Ok(self.seek.pop())
+    }
+
     fn seek(
         &mut self,
         _pos: Duration,
@@ -106,10 +110,6 @@ impl Demuxer for StubDemuxer {
         Ok(self.seek.pop().unwrap_or(DemuxSeekOutcome::PastEof {
             duration: Duration::ZERO,
         }))
-    }
-
-    fn prepare_seek(&mut self) -> DecodeResult<Option<DemuxSeekOutcome>> {
-        Ok(self.seek.pop())
     }
 
     fn track_info(&self) -> &TrackInfo {

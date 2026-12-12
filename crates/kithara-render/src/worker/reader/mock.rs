@@ -1,5 +1,6 @@
 use std::num::NonZeroUsize;
 
+use kithara_events::EventBus;
 use kithara_platform::{
     sync::{Arc, ThreadGate, WaitGate, Weak},
     time::Duration,
@@ -34,118 +35,6 @@ impl PacketRing {
     #[must_use]
     pub fn new(spec: AudioSpec, duration: Duration, capacity: usize) -> Self {
         Self::with_wake(spec, duration, capacity, capacity, false, Wake::default())
-    }
-
-    pub(crate) fn with_wake(
-        spec: AudioSpec,
-        duration: Duration,
-        capacity: usize,
-        reverse_capacity: usize,
-        blocking: bool,
-        wake: Wake,
-    ) -> Self {
-        Self::with_wake_and_origin(
-            spec,
-            Some(duration),
-            capacity,
-            reverse_capacity,
-            blocking,
-            wake,
-            Duration::ZERO,
-        )
-    }
-
-    #[must_use]
-    pub fn with_origin(
-        spec: AudioSpec,
-        duration: Duration,
-        capacity: usize,
-        origin: Duration,
-    ) -> Self {
-        Self::with_wake_and_origin(
-            spec,
-            Some(duration),
-            capacity,
-            capacity,
-            false,
-            Wake::default(),
-            origin,
-        )
-    }
-
-    /// Creates packets with an explicitly known or unknown source duration.
-    #[must_use]
-    pub fn with_duration(spec: AudioSpec, duration: Option<Duration>, capacity: usize) -> Self {
-        Self::with_wake_and_origin(
-            spec,
-            duration,
-            capacity,
-            capacity,
-            false,
-            Wake::default(),
-            Duration::ZERO,
-        )
-    }
-
-    fn with_wake_and_origin(
-        spec: AudioSpec,
-        duration: Option<Duration>,
-        capacity: usize,
-        reverse_capacity: usize,
-        blocking: bool,
-        wake: Wake,
-        origin: Duration,
-    ) -> Self {
-        Self::with_lead(
-            spec,
-            duration,
-            (capacity, reverse_capacity),
-            unframed(capacity),
-            blocking,
-            wake,
-            origin,
-        )
-    }
-
-    fn with_lead(
-        spec: AudioSpec,
-        duration: Option<Duration>,
-        (capacity, reverse_capacity): (usize, usize),
-        lead: PcmLead,
-        blocking: bool,
-        wake: Wake,
-        origin: Duration,
-    ) -> Self {
-        let (forward_tx, forward_rx) = HeapRb::new(capacity).split();
-        let (reverse_tx, reverse_rx) = HeapRb::new(reverse_capacity).split();
-        let (playing_tx, playing_rx) = triple_buffer(&false);
-        let ready = blocking.then(|| Arc::new(ThreadGate::default()));
-        let playhead = Arc::new(PlayheadState::new());
-        playhead.set_duration(duration);
-
-        Self {
-            receiver: Some(PcmReceiver {
-                spec,
-                forward: forward_rx,
-                reverse: reverse_tx,
-                playing: playing_tx,
-                ready: ready.as_ref().map(Arc::downgrade),
-                wake,
-                position: Duration::ZERO,
-                frontier: Duration::ZERO,
-            }),
-            producer: PcmProducer {
-                forward: forward_tx,
-                reverse: reverse_rx,
-                lead,
-                playing: playing_rx,
-                ready: FinalWake(ready),
-                events: kithara_events::EventBus::default(),
-                output_pending: false,
-            },
-            playhead,
-            origin,
-        }
     }
 
     pub(in crate::worker) fn into_ends(mut self) -> (PcmReceiver, PcmProducer) {
@@ -207,6 +96,118 @@ impl PacketRing {
 
     pub fn returned(&mut self) -> Option<PcmPacket> {
         self.producer.reclaim()
+    }
+
+    /// Creates packets with an explicitly known or unknown source duration.
+    #[must_use]
+    pub fn with_duration(spec: AudioSpec, duration: Option<Duration>, capacity: usize) -> Self {
+        Self::with_wake_and_origin(
+            spec,
+            duration,
+            capacity,
+            capacity,
+            false,
+            Wake::default(),
+            Duration::ZERO,
+        )
+    }
+
+    fn with_lead(
+        spec: AudioSpec,
+        duration: Option<Duration>,
+        (capacity, reverse_capacity): (usize, usize),
+        lead: PcmLead,
+        blocking: bool,
+        wake: Wake,
+        origin: Duration,
+    ) -> Self {
+        let (forward_tx, forward_rx) = HeapRb::new(capacity).split();
+        let (reverse_tx, reverse_rx) = HeapRb::new(reverse_capacity).split();
+        let (playing_tx, playing_rx) = triple_buffer(&false);
+        let ready = blocking.then(|| Arc::new(ThreadGate::default()));
+        let playhead = Arc::new(PlayheadState::new());
+        playhead.set_duration(duration);
+
+        Self {
+            receiver: Some(PcmReceiver {
+                spec,
+                forward: forward_rx,
+                reverse: reverse_tx,
+                playing: playing_tx,
+                ready: ready.as_ref().map(Arc::downgrade),
+                wake,
+                position: Duration::ZERO,
+                frontier: Duration::ZERO,
+            }),
+            producer: PcmProducer {
+                forward: forward_tx,
+                reverse: reverse_rx,
+                lead,
+                playing: playing_rx,
+                ready: FinalWake(ready),
+                events: EventBus::default(),
+                output_pending: false,
+            },
+            playhead,
+            origin,
+        }
+    }
+
+    #[must_use]
+    pub fn with_origin(
+        spec: AudioSpec,
+        duration: Duration,
+        capacity: usize,
+        origin: Duration,
+    ) -> Self {
+        Self::with_wake_and_origin(
+            spec,
+            Some(duration),
+            capacity,
+            capacity,
+            false,
+            Wake::default(),
+            origin,
+        )
+    }
+
+    pub(crate) fn with_wake(
+        spec: AudioSpec,
+        duration: Duration,
+        capacity: usize,
+        reverse_capacity: usize,
+        blocking: bool,
+        wake: Wake,
+    ) -> Self {
+        Self::with_wake_and_origin(
+            spec,
+            Some(duration),
+            capacity,
+            reverse_capacity,
+            blocking,
+            wake,
+            Duration::ZERO,
+        )
+    }
+
+    fn with_wake_and_origin(
+        spec: AudioSpec,
+        duration: Option<Duration>,
+        capacity: usize,
+        reverse_capacity: usize,
+        blocking: bool,
+        wake: Wake,
+        origin: Duration,
+    ) -> Self {
+        Self::with_lead(
+            spec,
+            duration,
+            (capacity, reverse_capacity),
+            unframed(capacity),
+            blocking,
+            wake,
+            origin,
+        )
     }
 }
 
@@ -280,7 +281,7 @@ pub(in crate::worker) fn packet_fixture(
             lead: unframed(8),
             playing: activity,
             ready: FinalWake(ready),
-            events: kithara_events::EventBus::default(),
+            events: EventBus::default(),
             output_pending: false,
         },
     )

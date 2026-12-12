@@ -1,5 +1,3 @@
-//! Chunk geometry, frame rate, and mel bins the trained model fixes.
-
 /// Frames discarded from each edge of predictions.
 pub(super) const BORDER_SIZE: i64 = 6;
 /// Frames per chunk (30 seconds at 50 fps).

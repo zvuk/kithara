@@ -18,104 +18,6 @@ where
     S: HasPool<u8> + HasPool<f32> + Send + Sync + 'static,
     F: TrackFactory,
 {
-    pub(in crate::queue) fn send_transition(
-        &mut self,
-        incoming: usize,
-        frame: SessionFrame,
-        out: &mut Outbox<'_>,
-    ) -> Result<Option<Seq>, PlayError> {
-        if self.pending_handover.is_some() {
-            return Ok(None);
-        }
-        let target = self.target.ok_or(PlayError::NotReady)?;
-        if !self.prepare_transition(incoming, frame, out)? {
-            return Ok(None);
-        }
-        let slot = self
-            .active
-            .get(incoming)
-            .ok_or(PlayError::NoActiveSlot)?
-            .slot;
-        let replacement = self.active.is_replacement(incoming);
-        let current = self.active_current_index();
-        let outgoing = current.filter(|index| {
-            self.active.get(*index).is_some_and(|current| {
-                current.slot != slot
-                    && !matches!(
-                        current.track.snapshot().as_ref().status,
-                        PlayingStatus::Failed { .. } | PlayingStatus::Released
-                    )
-            })
-        });
-        let predecessor = self.chain_predecessor(target, replacement);
-        let chain = predecessor.is_some();
-        let at = self.transition_when(incoming, frame)?;
-        let sent = if chain {
-            self.active
-                .get_mut(incoming)
-                .ok_or(PlayError::NoActiveSlot)?
-                .track
-                .apply(
-                    TrackCommand::PlayAfter {
-                        track: predecessor.ok_or(PlayError::NoActiveSlot)?,
-                    },
-                    out,
-                )?
-        } else {
-            self.fade_transition(incoming, outgoing, at, target.settings, out)?
-        };
-        if let Some(seq) = sent {
-            if self.tracks.is_changing_source(target.to) {
-                tracing::debug!(id = ?target.to, ?seq, ?slot, ?at, "source continuation submitted");
-            }
-            self.pending_handover = Some(PendingHandover {
-                seq,
-                item: target.to,
-                slot,
-                replacement,
-                reason: target.reason,
-            });
-            if let Some(target) = &mut self.target {
-                target.chained = chain;
-            }
-        }
-        Ok(sent)
-    }
-
-    fn prepare_transition(
-        &mut self,
-        incoming: usize,
-        frame: SessionFrame,
-        out: &mut Outbox<'_>,
-    ) -> Result<bool, PlayError> {
-        if out.deck_available() == 0 {
-            return Err(PlayError::Full("deck"));
-        }
-        let id = self
-            .active
-            .get(incoming)
-            .ok_or(PlayError::NoActiveSlot)?
-            .item;
-        let anchor = if self.tracks.is_changing_source(id)
-            && let Some(current) = self.current_track().filter(|track| track.follows_host())
-        {
-            let rate = NonZeroU32::new(self.deck.mixer.sample_rate).ok_or(PlayError::Untimed)?;
-            let (position, _) = current.planned(frame, rate)?;
-            Some((position, current.planned_law(frame)?))
-        } else {
-            None
-        };
-        let track = &mut self
-            .active
-            .get_mut(incoming)
-            .ok_or(PlayError::NoActiveSlot)?
-            .track;
-        match anchor {
-            Some((position, law)) => track.prepare_source_continuation(frame, position, law, out),
-            None => track.prepare_entry(frame, out),
-        }
-    }
-
     fn chain_predecessor(&self, target: Target, replacement: bool) -> Option<Slot> {
         let predecessor = self
             .active_current_index()
@@ -134,18 +36,22 @@ where
         if chain { predecessor } else { None }
     }
 
-    fn transition_when(
-        &self,
-        incoming: usize,
-        frame: SessionFrame,
-    ) -> Result<When<SessionFrame>, PlayError> {
-        Ok(
-            if self.initial_attachment(incoming)? && frame == self.earliest()? {
-                When::Next
-            } else {
-                When::At(frame)
-            },
-        )
+    fn continuation_slot(&self, incoming: usize) -> Result<Option<Slot>, PlayError> {
+        let source = self
+            .active
+            .get(incoming)
+            .ok_or(PlayError::NoActiveSlot)?
+            .item;
+        if !self.tracks.is_changing_source(source) {
+            return Ok(None);
+        }
+        let current = self.active_current_index().ok_or(PlayError::NoActiveSlot)?;
+        Ok(Some(
+            self.active
+                .get(current)
+                .ok_or(PlayError::NoActiveSlot)?
+                .slot,
+        ))
     }
 
     fn fade_transition(
@@ -243,21 +149,115 @@ where
         }
     }
 
-    fn continuation_slot(&self, incoming: usize) -> Result<Option<Slot>, PlayError> {
-        let source = self
+    fn prepare_transition(
+        &mut self,
+        incoming: usize,
+        frame: SessionFrame,
+        out: &mut Outbox<'_>,
+    ) -> Result<bool, PlayError> {
+        if out.deck_available() == 0 {
+            return Err(PlayError::Full("deck"));
+        }
+        let id = self
             .active
             .get(incoming)
             .ok_or(PlayError::NoActiveSlot)?
             .item;
-        if !self.tracks.is_changing_source(source) {
+        let anchor = if self.tracks.is_changing_source(id)
+            && let Some(current) = self.current_track().filter(|track| track.follows_host())
+        {
+            let rate = NonZeroU32::new(self.deck.mixer.sample_rate).ok_or(PlayError::Untimed)?;
+            let (position, _) = current.planned(frame, rate)?;
+            Some((position, current.planned_law(frame)?))
+        } else {
+            None
+        };
+        let track = &mut self
+            .active
+            .get_mut(incoming)
+            .ok_or(PlayError::NoActiveSlot)?
+            .track;
+        match anchor {
+            Some((position, law)) => track.prepare_source_continuation(frame, position, law, out),
+            None => track.prepare_entry(frame, out),
+        }
+    }
+
+    pub(in crate::queue) fn send_transition(
+        &mut self,
+        incoming: usize,
+        frame: SessionFrame,
+        out: &mut Outbox<'_>,
+    ) -> Result<Option<Seq>, PlayError> {
+        if self.pending_handover.is_some() {
             return Ok(None);
         }
-        let current = self.active_current_index().ok_or(PlayError::NoActiveSlot)?;
-        Ok(Some(
+        let target = self.target.ok_or(PlayError::NotReady)?;
+        if !self.prepare_transition(incoming, frame, out)? {
+            return Ok(None);
+        }
+        let slot = self
+            .active
+            .get(incoming)
+            .ok_or(PlayError::NoActiveSlot)?
+            .slot;
+        let replacement = self.active.is_replacement(incoming);
+        let current = self.active_current_index();
+        let outgoing = current.filter(|index| {
+            self.active.get(*index).is_some_and(|current| {
+                current.slot != slot
+                    && !matches!(
+                        current.track.snapshot().as_ref().status,
+                        PlayingStatus::Failed { .. } | PlayingStatus::Released
+                    )
+            })
+        });
+        let predecessor = self.chain_predecessor(target, replacement);
+        let chain = predecessor.is_some();
+        let at = self.transition_when(incoming, frame)?;
+        let sent = if chain {
             self.active
-                .get(current)
+                .get_mut(incoming)
                 .ok_or(PlayError::NoActiveSlot)?
-                .slot,
-        ))
+                .track
+                .apply(
+                    TrackCommand::PlayAfter {
+                        track: predecessor.ok_or(PlayError::NoActiveSlot)?,
+                    },
+                    out,
+                )?
+        } else {
+            self.fade_transition(incoming, outgoing, at, target.settings, out)?
+        };
+        if let Some(seq) = sent {
+            if self.tracks.is_changing_source(target.to) {
+                tracing::debug!(id = ?target.to, ?seq, ?slot, ?at, "source continuation submitted");
+            }
+            self.pending_handover = Some(PendingHandover {
+                seq,
+                item: target.to,
+                slot,
+                replacement,
+                reason: target.reason,
+            });
+            if let Some(target) = &mut self.target {
+                target.chained = chain;
+            }
+        }
+        Ok(sent)
+    }
+
+    fn transition_when(
+        &self,
+        incoming: usize,
+        frame: SessionFrame,
+    ) -> Result<When<SessionFrame>, PlayError> {
+        Ok(
+            if self.initial_attachment(incoming)? && frame == self.earliest()? {
+                When::Next
+            } else {
+                When::At(frame)
+            },
+        )
     }
 }

@@ -6,11 +6,6 @@ use anyhow::{Context, Result};
 
 use crate::suite::{Mode, Suite};
 
-const INDEX: &str = include_str!("page/index.html");
-const BROWSER: &str = include_str!("page/browser.js");
-const DEDICATED_WORKER: &str = include_str!("page/dedicated_worker.js");
-const WORKER: &str = include_str!("page/worker.js");
-
 /// How the harness reports: `nocapture` streams console output with the
 /// results, otherwise it is kept aside and printed only for a failed run.
 #[derive(Clone, Copy, Debug)]
@@ -22,6 +17,11 @@ pub(crate) struct Options {
 /// Writes `run.js` (and `worker.js` for worker suites) next to the generated
 /// bindings and returns the index page that loads them.
 pub(crate) fn write(dir: &Path, suite: &Suite, options: Options, style: &str) -> Result<String> {
+    const INDEX: &str = include_str!("page/index.html");
+    const BROWSER: &str = include_str!("page/browser.js");
+    const DEDICATED_WORKER: &str = include_str!("page/dedicated_worker.js");
+    const WORKER: &str = include_str!("page/worker.js");
+
     let tests = serde_json::to_string(&suite.exports())?;
     let fill = |template: &str| {
         template

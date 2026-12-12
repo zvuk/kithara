@@ -640,36 +640,6 @@ mod tests {
 
     use super::*;
 
-    #[cfg(unix)]
-    #[test]
-    fn incomplete_child_manifest_breaks_successful_and_failed_stages() {
-        let temp = tempdir().expect("tempdir");
-        let logs = temp.path().join("logs");
-        fs::create_dir_all(&logs).expect("logs");
-        for exit in [0, 1] {
-            let root = temp.path().join(format!("child-{exit}"));
-            fs::create_dir_all(&root).expect("child directory");
-            let plan = StagePlan {
-                name: format!("child-{exit}"),
-                command: vec![
-                    "sh".to_owned(),
-                    "-c".to_owned(),
-                    format!(
-                        "printf '%s' '{{\"status\":\"incomplete\"}}' > manifest.json; exit {exit}"
-                    ),
-                ],
-                expected_artifacts: vec![root.join("manifest.json")],
-                tools: vec!["architecture".to_owned()],
-                hard_invariant: false,
-            };
-            let evidence = execute(&plan, &root, &logs).expect("stage evidence");
-            assert_eq!(evidence.status, StageStatus::Broken, "exit {exit}");
-            assert_eq!(evidence.exit_code, Some(exit));
-            assert_eq!(evidence.evidence_artifacts, ["manifest.json"]);
-            assert_eq!(evidence.note, "stage produced an incomplete manifest");
-        }
-    }
-
     #[test]
     fn revision_drift_creates_directories_without_saved_stages() {
         let (temp, ctx) = context("");
@@ -874,5 +844,39 @@ complete_only = true
 
         assert!(error.to_string().contains("parse assessment stage"));
         assert!(error.to_string().contains("broken.json"));
+    }
+
+    #[cfg(unix)]
+    mod native {
+        use super::*;
+
+        #[test]
+        fn incomplete_child_manifest_breaks_successful_and_failed_stages() {
+            let temp = tempdir().expect("tempdir");
+            let logs = temp.path().join("logs");
+            fs::create_dir_all(&logs).expect("logs");
+            for exit in [0, 1] {
+                let root = temp.path().join(format!("child-{exit}"));
+                fs::create_dir_all(&root).expect("child directory");
+                let plan = StagePlan {
+                    name: format!("child-{exit}"),
+                    command: vec![
+                        "sh".to_owned(),
+                        "-c".to_owned(),
+                        format!(
+                            "printf '%s' '{{\"status\":\"incomplete\"}}' > manifest.json; exit {exit}"
+                        ),
+                    ],
+                    expected_artifacts: vec![root.join("manifest.json")],
+                    tools: vec!["architecture".to_owned()],
+                    hard_invariant: false,
+                };
+                let evidence = execute(&plan, &root, &logs).expect("stage evidence");
+                assert_eq!(evidence.status, StageStatus::Broken, "exit {exit}");
+                assert_eq!(evidence.exit_code, Some(exit));
+                assert_eq!(evidence.evidence_artifacts, ["manifest.json"]);
+                assert_eq!(evidence.note, "stage produced an incomplete manifest");
+            }
+        }
     }
 }

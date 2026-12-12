@@ -56,6 +56,10 @@ impl FxSlot<TestPools> for Scaled {
 }
 
 impl DeckEffect for Scaled {
+    fn parameters(&self) -> &[FxParamDescriptor] {
+        &[]
+    }
+
     fn process(&mut self, input: [&[f32]; 2], wet: [&mut [f32]; 2]) {
         self.heard.lock().extend_from_slice(input[0]);
         for (input, wet) in input.into_iter().zip(wet) {
@@ -63,10 +67,6 @@ impl DeckEffect for Scaled {
                 *out = self.gain * *sample;
             }
         }
-    }
-
-    fn parameters(&self) -> &[FxParamDescriptor] {
-        &[]
     }
 
     fn set(&mut self, _: FxParamChange) {}

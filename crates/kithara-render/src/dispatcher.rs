@@ -9,8 +9,9 @@ use std::{
 };
 
 use futures::{FutureExt, StreamExt, future::LocalBoxFuture, stream::FuturesUnordered};
+use kithara_audio::TrackFailureKind;
 use kithara_command::{Inbox, Protocol, Seq};
-use kithara_platform::{time::Duration, tokio::runtime::Handle};
+use kithara_platform::{sync::Arc, time::Duration, tokio::runtime::Handle};
 use kithara_signal::FrameCount;
 use kithara_sync::SpeedCurve;
 use kithara_warp::WarpControls;
@@ -100,8 +101,8 @@ pub type OpenResult<O, L> = Result<(O, L, FrameCount), LoadRefusal>;
 
 /// One source open yielding its receiver and its actual worker-owned lane.
 pub trait Open: Debug {
-    type Opened: Debug;
     type Lane;
+    type Opened: Debug;
 
     fn open(
         self,
@@ -113,7 +114,6 @@ pub trait Open: Debug {
 
 /// Mutable lane state accessed only by the dispatcher that owns the task.
 pub trait LaneTask: Task {
-    fn set_priority(&mut self, class: ServiceClass);
     fn poll_commands(&mut self, cx: &mut Context<'_>) -> Poll<()>;
 
     /// Whether the lane holds its preload.
@@ -123,6 +123,8 @@ pub trait LaneTask: Task {
     /// Returns the refusal that ended the load: its cancellation or the
     /// source error it hit while preloading.
     fn preload_status(&mut self) -> Result<bool, LoadRefusal>;
+
+    fn set_priority(&mut self, class: ServiceClass);
 }
 
 #[derive(Debug)]
@@ -166,9 +168,10 @@ impl<I: Open> DispatchState<I>
 where
     I::Lane: LaneTask,
 {
-    fn remove_lane(&mut self, index: usize, refusal: LoadRefusal) {
-        let pending = Self::retire_resident(self.lanes.remove(index));
-        self.refuse_admission(pending, refusal);
+    fn cancel_lanes(&mut self) {
+        while !self.lanes.is_empty() {
+            self.remove_lane(self.lanes.len() - 1, LoadRefusal::Cancelled);
+        }
     }
 
     fn refuse_admission(&mut self, seq: Option<Seq>, refusal: LoadRefusal) {
@@ -177,6 +180,11 @@ where
         {
             due.refuse(refusal);
         }
+    }
+
+    fn remove_lane(&mut self, index: usize, refusal: LoadRefusal) {
+        let pending = Self::retire_resident(self.lanes.remove(index));
+        self.refuse_admission(pending, refusal);
     }
 
     fn retire_resident(mut resident: Resident<I::Opened, I::Lane>) -> Option<Seq> {
@@ -189,12 +197,6 @@ where
             tracing::error!(?lane, "render lane panicked during cleanup");
         }
         pending
-    }
-
-    fn cancel_lanes(&mut self) {
-        while !self.lanes.is_empty() {
-            self.remove_lane(self.lanes.len() - 1, LoadRefusal::Cancelled);
-        }
     }
 }
 
@@ -225,39 +227,15 @@ where
         }
     }
 
-    fn poll_openings(&mut self, cx: &mut Context<'_>) -> bool {
-        let mut progress = false;
-        while let Poll::Ready(Some((seq, lane, class, result))) = self.opening.poll_next_unpin(cx) {
-            progress = true;
-            if class != ServiceClass::Idle {
-                self.playing_opens = self.playing_opens.saturating_sub(1);
-            }
-            match result {
-                Ok((opened, task, engine_latency)) => {
-                    let index = self.lanes.len();
-                    self.lanes.push(Resident {
-                        id: lane,
-                        class,
-                        task,
-                        admission: Some((seq, opened, engine_latency)),
-                    });
-                    let prepared = catch_unwind(AssertUnwindSafe(|| {
-                        let task = &mut self.lanes[index].task;
-                        task.set_priority(class);
-                        task.warm_up();
-                    }));
-                    if prepared.is_err() {
-                        tracing::error!(?lane, "render lane panicked during preparation");
-                        self.remove_lane(
-                            index,
-                            LoadRefusal::Source(kithara_audio::TrackFailureKind::Render),
-                        );
-                    }
-                }
-                Err(refusal) => self.refuse_admission(Some(seq), refusal),
-            }
+    /// Soonest recheck of the resident lanes; a lane without its own keeps
+    /// the dispatcher's configured poll interval.
+    fn backpressure_recheck(&self) -> Option<Duration> {
+        let mut soonest: Option<Duration> = None;
+        for resident in &self.lanes {
+            let lane = resident.task.backpressure_recheck()?;
+            soonest = Some(soonest.map_or(lane, |soonest| soonest.min(lane)));
         }
-        progress
+        soonest
     }
 
     fn poll(&mut self, cx: &mut Context<'_>, runtime_ready: bool) -> Poll<()> {
@@ -324,7 +302,7 @@ where
                             .await
                             .unwrap_or_else(|_| {
                                 tracing::error!(?lane, "source open panicked");
-                                Err(LoadRefusal::Source(kithara_audio::TrackFailureKind::Render))
+                                Err(LoadRefusal::Source(TrackFailureKind::Render))
                             });
                             tracing::debug!(
                                 opened = result.is_ok(),
@@ -393,10 +371,7 @@ where
             }));
             let Ok((result, preload)) = visited else {
                 tracing::error!(lane = ?resident.id, "render lane panicked");
-                self.remove_lane(
-                    index,
-                    LoadRefusal::Source(kithara_audio::TrackFailureKind::Render),
-                );
+                self.remove_lane(index, LoadRefusal::Source(TrackFailureKind::Render));
                 progress = true;
                 continue;
             };
@@ -439,22 +414,43 @@ where
         }
     }
 
+    fn poll_openings(&mut self, cx: &mut Context<'_>) -> bool {
+        let mut progress = false;
+        while let Poll::Ready(Some((seq, lane, class, result))) = self.opening.poll_next_unpin(cx) {
+            progress = true;
+            if class != ServiceClass::Idle {
+                self.playing_opens = self.playing_opens.saturating_sub(1);
+            }
+            match result {
+                Ok((opened, task, engine_latency)) => {
+                    let index = self.lanes.len();
+                    self.lanes.push(Resident {
+                        id: lane,
+                        class,
+                        task,
+                        admission: Some((seq, opened, engine_latency)),
+                    });
+                    let prepared = catch_unwind(AssertUnwindSafe(|| {
+                        let task = &mut self.lanes[index].task;
+                        task.set_priority(class);
+                        task.warm_up();
+                    }));
+                    if prepared.is_err() {
+                        tracing::error!(?lane, "render lane panicked during preparation");
+                        self.remove_lane(index, LoadRefusal::Source(TrackFailureKind::Render));
+                    }
+                }
+                Err(refusal) => self.refuse_admission(Some(seq), refusal),
+            }
+        }
+        progress
+    }
+
     fn priority(&self) -> Option<Priority> {
         self.lanes
             .iter()
             .filter_map(|resident| resident.task.priority())
             .max()
-    }
-
-    /// Soonest recheck of the resident lanes; a lane without its own keeps
-    /// the dispatcher's configured poll interval.
-    fn backpressure_recheck(&self) -> Option<Duration> {
-        let mut soonest: Option<Duration> = None;
-        for resident in &self.lanes {
-            let lane = resident.task.backpressure_recheck()?;
-            soonest = Some(soonest.map_or(lane, |soonest| soonest.min(lane)));
-        }
-        soonest
     }
 }
 
@@ -493,7 +489,7 @@ where
     ) -> Self {
         Self {
             dispatcher: DispatchState::new(inbox, capacity),
-            waker: Waker::from(kithara_platform::sync::Arc::new(StreamWake::new(wake))),
+            waker: Waker::from(Arc::new(StreamWake::new(wake))),
             runtime,
         }
     }
@@ -505,15 +501,6 @@ where
     I::Opened: 'static,
     I::Lane: LaneTask,
 {
-    delegate::delegate! {
-        to self.dispatcher {
-            fn priority(&self) -> Option<Priority>;
-            fn backpressure_recheck(&self) -> Option<Duration>;
-            #[call(cancel_lanes)]
-            fn on_cancel(&mut self);
-        }
-    }
-
     fn tick(&mut self) -> TickResult {
         #[cfg(not(target_arch = "wasm32"))]
         let _runtime = self.runtime.as_ref().map(Handle::enter);
@@ -523,6 +510,15 @@ where
             TickResult::Done
         } else {
             self.dispatcher.outcome
+        }
+    }
+
+    delegate::delegate! {
+        to self.dispatcher {
+            fn priority(&self) -> Option<Priority>;
+            fn backpressure_recheck(&self) -> Option<Duration>;
+            #[call(cancel_lanes)]
+            fn on_cancel(&mut self);
         }
     }
 }
@@ -575,20 +571,20 @@ mod tests {
     }
 
     impl LaneTask for TestLane {
+        fn poll_commands(&mut self, _cx: &mut Context<'_>) -> Poll<()> {
+            Poll::Pending
+        }
+
         fn preload_status(&mut self) -> Result<bool, LoadRefusal> {
             Ok(self.ready)
         }
 
         fn set_priority(&mut self, _class: ServiceClass) {}
-
-        fn poll_commands(&mut self, _cx: &mut Context<'_>) -> Poll<()> {
-            Poll::Pending
-        }
     }
 
     impl Open for Gate {
-        type Opened = u32;
         type Lane = TestLane;
+        type Opened = u32;
 
         async fn open(
             self,
@@ -666,133 +662,6 @@ mod tests {
             "all admitted opens stay pending"
         );
         drop(answers);
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    #[derive(Debug)]
-    struct ExternalSource {
-        input: std::sync::mpsc::Receiver<()>,
-        blocked: Option<oneshot::Sender<()>>,
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    impl kithara_audio::AudioSource for ExternalSource {
-        type Chunk = kithara_signal::AudioChunk;
-
-        fn seek(
-            &mut self,
-            target: Duration,
-        ) -> Result<kithara_audio::SeekOutcome, kithara_audio::AudioReadError> {
-            Ok(kithara_audio::SeekOutcome::Landed {
-                target,
-                landed_at: target,
-            })
-        }
-
-        fn set_host_sample_rate(&mut self, _rate: std::num::NonZeroU32) {}
-
-        fn host_sample_rate(&self) -> Option<std::num::NonZeroU32> {
-            None
-        }
-
-        fn step_track(&mut self) -> kithara_audio::TrackStep<Self::Chunk> {
-            if self.input.try_recv().is_ok() {
-                kithara_audio::TrackStep::Produced(kithara_audio::Fetch::data(
-                    crate::mock::pcm_fixture::chunk(kithara_signal::SegmentId::FIRST, &[1.0; 4096]),
-                ))
-            } else {
-                if let Some(blocked) = self.blocked.take() {
-                    blocked.send(()).expect("report first blocked decode");
-                }
-                kithara_audio::TrackStep::Blocked(kithara_audio::WaitingReason::Waiting)
-            }
-        }
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    impl Open for ExternalSource {
-        type Opened = crate::PcmReceiver;
-        type Lane = crate::DecoderNode<Self, crate::test_pools::TestPools>;
-
-        async fn open(
-            self,
-            _position: Duration,
-            _start: LaneStart,
-            _inbox: Inbox<LaneProtocol>,
-        ) -> OpenResult<Self::Opened, Self::Lane> {
-            let spec =
-                kithara_signal::AudioSpec::mono(std::num::NonZeroU32::new(48_000).expect("rate"));
-            let (lane, pcm, _commands) = crate::worker::terminal_node(self, spec, true);
-            Ok((pcm, lane, FrameCount::new(0)))
-        }
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    #[kithara::test(tokio)]
-    #[kithara::hang_watchdog(ctx = String)]
-    async fn an_external_dispatcher_wake_completes_a_waiting_preload() {
-        use crate::{PlayWorker, PlayWorkerConfig, test_pools::pools};
-
-        let worker = PlayWorker::new(PlayWorkerConfig::builder(pools()).build());
-        let (mut sender, inbox) =
-            channel::<DispatcherProtocol<ExternalSource>>(ChannelConfig::builder().build());
-        let _dispatcher = worker.start_dispatcher(inbox).expect("dispatcher starts");
-        let (input, source) = std::sync::mpsc::channel();
-        let (blocked, first_block) = oneshot::channel();
-        let seq = sender
-            .send(
-                When::Next,
-                Batch {
-                    basis: Vec::new(),
-                    commands: vec![DispatcherCommand::Load(Box::new(LoadRequest {
-                        item: ExternalSource {
-                            input: source,
-                            blocked: Some(blocked),
-                        },
-                        class: ServiceClass::Warm,
-                        position: Duration::ZERO,
-                        start: LaneStart::default(),
-                        inbox: worker.lane_channel().1,
-                    }))],
-                },
-            )
-            .expect("load batch");
-        hang_tick!(format!(
-            "dispatcher load {seq:?} waits for its source to block"
-        ));
-        kithara_platform::time::timeout(__hang_detector.remaining(), first_block)
-            .await
-            .expect("source reaches its first block")
-            .expect("source blocks before producing");
-        hang_reset!();
-        assert!(sender.receipts().next().is_none(), "Load waits for preload");
-        input
-            .send(())
-            .expect("make upstream input available without a source waker");
-        worker.wake();
-        let budget = Duration::from_secs(2).min(__hang_detector.remaining());
-        let receipt = kithara_platform::time::timeout(
-            budget,
-            poll_fn(|cx| {
-                hang_tick!(format!(
-                    "dispatcher load {seq:?} waits for preload after wake"
-                ));
-                sender.hold(cx.waker().clone());
-                sender.receipts().next().map_or(Poll::Pending, Poll::Ready)
-            }),
-        )
-        .await
-        .expect("dispatcher gate wake must complete preload");
-        hang_reset!();
-        sender.release();
-        assert_eq!(receipt.seq(), seq);
-        assert!(matches!(
-            receipt.outcome(),
-            Outcome::Applied {
-                data: Dispatched::Loaded(_),
-                ..
-            }
-        ));
     }
 
     fn gate() -> (oneshot::Sender<Result<u32, LoadRefusal>>, Gate) {
@@ -998,109 +867,6 @@ mod tests {
         assert!(receipts(&mut sender).is_empty());
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
-    #[kithara::test(tokio)]
-    async fn releasing_an_admitting_lane_refuses_its_load_and_frees_capacity() {
-        type Loads = DispatcherProtocol<ExternalSource>;
-
-        let (mut sender, inbox) = channel::<Loads>(ChannelConfig::builder().build());
-        let (_input, source) = std::sync::mpsc::channel();
-        let (blocked, _first_block) = oneshot::channel();
-        let seq = sender
-            .send(
-                When::Next,
-                Batch {
-                    basis: Vec::new(),
-                    commands: vec![DispatcherCommand::Load(Box::new(LoadRequest {
-                        item: ExternalSource {
-                            input: source,
-                            blocked: Some(blocked),
-                        },
-                        class: ServiceClass::Warm,
-                        position: Duration::ZERO,
-                        start: LaneStart::default(),
-                        inbox: channel(ChannelConfig::builder().build()).1,
-                    }))],
-                },
-            )
-            .expect("load batch");
-        let mut dispatcher = DispatchState::new(inbox, NonZeroUsize::MIN);
-        let mut context = Context::from_waker(Waker::noop());
-        assert!(dispatcher.poll(&mut context, true).is_pending());
-        assert!(dispatcher.poll(&mut context, true).is_pending());
-        assert!(
-            sender.receipts().next().is_none(),
-            "admission retains the Load receipt"
-        );
-        assert_eq!(dispatcher.lanes.len(), 1, "admission occupies capacity");
-        let release = sender
-            .send(
-                When::Next,
-                Batch {
-                    basis: Vec::new(),
-                    commands: vec![DispatcherCommand::Release(LaneId::admitted(seq))],
-                },
-            )
-            .expect("release admitting lane");
-        assert!(dispatcher.poll(&mut context, true).is_pending());
-        let answered: Vec<_> = sender.receipts().collect();
-        assert_eq!(answered.len(), 2);
-        assert!(answered.iter().any(|receipt| receipt.seq() == seq
-            && matches!(
-                receipt.outcome(),
-                Outcome::Rejected(Rejection::Refused(LoadRefusal::Cancelled))
-            )));
-        assert!(answered.iter().any(|receipt| receipt.seq() == release
-            && matches!(
-                receipt.outcome(),
-                Outcome::Applied {
-                    data: Dispatched::Released,
-                    ..
-                }
-            )));
-        assert!(
-            dispatcher.lanes.is_empty(),
-            "release frees the admission slot"
-        );
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    #[kithara::test]
-    #[kithara::hang_watchdog(ctx = String)]
-    fn a_play_worker_without_a_runtime_refuses_an_open() {
-        use crate::{PlayWorker, PlayWorkerConfig, test_pools::pools};
-
-        assert!(Handle::try_current().is_err());
-        let worker = PlayWorker::new(PlayWorkerConfig::builder(pools()).build());
-        let (mut sender, inbox) = pair();
-        let _task = worker
-            .start_dispatcher(inbox)
-            .expect("the dispatcher starts");
-        let (_answer, opening) = gate();
-        let seq = send(&mut sender, vec![opening]);
-        let deadline = kithara_platform::time::WallInstant::now() + Duration::from_secs(5);
-
-        loop {
-            hang_tick!(format!("dispatcher load {seq:?} waits for NoRuntime"));
-            if let Some(receipt) = sender.receipts().next() {
-                hang_reset!();
-                assert_eq!(receipt.seq(), seq);
-                assert!(matches!(
-                    receipt.outcome(),
-                    Outcome::Rejected(Rejection::Refused(LoadRefusal::NoRuntime))
-                ));
-                break;
-            }
-            assert!(
-                kithara_platform::time::WallInstant::now() < deadline,
-                "the load must settle"
-            );
-            hang_park!(|remaining| {
-                kithara_platform::thread::sleep(Duration::from_millis(1).min(remaining));
-            });
-        }
-    }
-
     #[kithara::test]
     fn opens_run_together_and_each_receipt_carries_its_own_open() {
         let (mut sender, inbox) = pair();
@@ -1183,5 +949,238 @@ mod tests {
 
         assert_eq!(dispatcher.as_mut().poll(&mut cx), Poll::Ready(()));
         assert!(answer.is_canceled(), "the dispatcher drops the open it ran");
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    mod native {
+        use super::*;
+
+        #[derive(Debug)]
+        struct ExternalSource {
+            input: std::sync::mpsc::Receiver<()>,
+            blocked: Option<oneshot::Sender<()>>,
+        }
+
+        impl kithara_audio::AudioSource for ExternalSource {
+            type Chunk = kithara_signal::AudioChunk;
+
+            fn host_sample_rate(&self) -> Option<std::num::NonZeroU32> {
+                None
+            }
+
+            fn seek(
+                &mut self,
+                target: Duration,
+            ) -> Result<kithara_audio::SeekOutcome, kithara_audio::AudioReadError> {
+                Ok(kithara_audio::SeekOutcome::Landed {
+                    target,
+                    landed_at: target,
+                })
+            }
+
+            fn set_host_sample_rate(&mut self, _rate: std::num::NonZeroU32) {}
+
+            fn step_track(&mut self) -> kithara_audio::TrackStep<Self::Chunk> {
+                if self.input.try_recv().is_ok() {
+                    kithara_audio::TrackStep::Produced(kithara_audio::Fetch::data(
+                        crate::mock::pcm_fixture::chunk(
+                            kithara_signal::SegmentId::FIRST,
+                            &[1.0; 4096],
+                        ),
+                    ))
+                } else {
+                    if let Some(blocked) = self.blocked.take() {
+                        blocked.send(()).expect("report first blocked decode");
+                    }
+                    kithara_audio::TrackStep::Blocked(kithara_audio::WaitingReason::Waiting)
+                }
+            }
+        }
+
+        impl Open for ExternalSource {
+            type Lane = crate::DecoderNode<Self, crate::test_pools::TestPools>;
+            type Opened = crate::PcmReceiver;
+
+            async fn open(
+                self,
+                _position: Duration,
+                _start: LaneStart,
+                _inbox: Inbox<LaneProtocol>,
+            ) -> OpenResult<Self::Opened, Self::Lane> {
+                let spec = kithara_signal::AudioSpec::mono(
+                    std::num::NonZeroU32::new(48_000).expect("rate"),
+                );
+                let (lane, pcm, _commands) = crate::worker::terminal_node(self, spec, true);
+                Ok((pcm, lane, FrameCount::new(0)))
+            }
+        }
+
+        #[kithara::test(tokio)]
+        #[kithara::hang_watchdog(ctx = String)]
+        async fn an_external_dispatcher_wake_completes_a_waiting_preload() {
+            use crate::{PlayWorker, PlayWorkerConfig, test_pools::pools};
+
+            let worker = PlayWorker::new(PlayWorkerConfig::builder(pools()).build());
+            let (mut sender, inbox) =
+                channel::<DispatcherProtocol<ExternalSource>>(ChannelConfig::builder().build());
+            let _dispatcher = worker.start_dispatcher(inbox).expect("dispatcher starts");
+            let (input, source) = std::sync::mpsc::channel();
+            let (blocked, first_block) = oneshot::channel();
+            let seq = sender
+                .send(
+                    When::Next,
+                    Batch {
+                        basis: Vec::new(),
+                        commands: vec![DispatcherCommand::Load(Box::new(LoadRequest {
+                            item: ExternalSource {
+                                input: source,
+                                blocked: Some(blocked),
+                            },
+                            class: ServiceClass::Warm,
+                            position: Duration::ZERO,
+                            start: LaneStart::default(),
+                            inbox: worker.lane_channel().1,
+                        }))],
+                    },
+                )
+                .expect("load batch");
+            hang_tick!(format!(
+                "dispatcher load {seq:?} waits for its source to block"
+            ));
+            kithara_platform::time::timeout(__hang_detector.remaining(), first_block)
+                .await
+                .expect("source reaches its first block")
+                .expect("source blocks before producing");
+            hang_reset!();
+            assert!(sender.receipts().next().is_none(), "Load waits for preload");
+            input
+                .send(())
+                .expect("make upstream input available without a source waker");
+            worker.wake();
+            let budget = Duration::from_secs(2).min(__hang_detector.remaining());
+            let receipt = kithara_platform::time::timeout(
+                budget,
+                poll_fn(|cx| {
+                    hang_tick!(format!(
+                        "dispatcher load {seq:?} waits for preload after wake"
+                    ));
+                    sender.hold(cx.waker().clone());
+                    sender.receipts().next().map_or(Poll::Pending, Poll::Ready)
+                }),
+            )
+            .await
+            .expect("dispatcher gate wake must complete preload");
+            hang_reset!();
+            sender.release();
+            assert_eq!(receipt.seq(), seq);
+            assert!(matches!(
+                receipt.outcome(),
+                Outcome::Applied {
+                    data: Dispatched::Loaded(_),
+                    ..
+                }
+            ));
+        }
+
+        #[kithara::test(tokio)]
+        async fn releasing_an_admitting_lane_refuses_its_load_and_frees_capacity() {
+            type Loads = DispatcherProtocol<ExternalSource>;
+
+            let (mut sender, inbox) = channel::<Loads>(ChannelConfig::builder().build());
+            let (_input, source) = std::sync::mpsc::channel();
+            let (blocked, _first_block) = oneshot::channel();
+            let seq = sender
+                .send(
+                    When::Next,
+                    Batch {
+                        basis: Vec::new(),
+                        commands: vec![DispatcherCommand::Load(Box::new(LoadRequest {
+                            item: ExternalSource {
+                                input: source,
+                                blocked: Some(blocked),
+                            },
+                            class: ServiceClass::Warm,
+                            position: Duration::ZERO,
+                            start: LaneStart::default(),
+                            inbox: channel(ChannelConfig::builder().build()).1,
+                        }))],
+                    },
+                )
+                .expect("load batch");
+            let mut dispatcher = DispatchState::new(inbox, NonZeroUsize::MIN);
+            let mut context = Context::from_waker(Waker::noop());
+            assert!(dispatcher.poll(&mut context, true).is_pending());
+            assert!(dispatcher.poll(&mut context, true).is_pending());
+            assert!(
+                sender.receipts().next().is_none(),
+                "admission retains the Load receipt"
+            );
+            assert_eq!(dispatcher.lanes.len(), 1, "admission occupies capacity");
+            let release = sender
+                .send(
+                    When::Next,
+                    Batch {
+                        basis: Vec::new(),
+                        commands: vec![DispatcherCommand::Release(LaneId::admitted(seq))],
+                    },
+                )
+                .expect("release admitting lane");
+            assert!(dispatcher.poll(&mut context, true).is_pending());
+            let answered: Vec<_> = sender.receipts().collect();
+            assert_eq!(answered.len(), 2);
+            assert!(answered.iter().any(|receipt| receipt.seq() == seq
+                && matches!(
+                    receipt.outcome(),
+                    Outcome::Rejected(Rejection::Refused(LoadRefusal::Cancelled))
+                )));
+            assert!(answered.iter().any(|receipt| receipt.seq() == release
+                && matches!(
+                    receipt.outcome(),
+                    Outcome::Applied {
+                        data: Dispatched::Released,
+                        ..
+                    }
+                )));
+            assert!(
+                dispatcher.lanes.is_empty(),
+                "release frees the admission slot"
+            );
+        }
+
+        #[kithara::test]
+        #[kithara::hang_watchdog(ctx = String)]
+        fn a_play_worker_without_a_runtime_refuses_an_open() {
+            use crate::{PlayWorker, PlayWorkerConfig, test_pools::pools};
+
+            assert!(Handle::try_current().is_err());
+            let worker = PlayWorker::new(PlayWorkerConfig::builder(pools()).build());
+            let (mut sender, inbox) = pair();
+            let _task = worker
+                .start_dispatcher(inbox)
+                .expect("the dispatcher starts");
+            let (_answer, opening) = gate();
+            let seq = send(&mut sender, vec![opening]);
+            let deadline = kithara_platform::time::WallInstant::now() + Duration::from_secs(5);
+
+            loop {
+                hang_tick!(format!("dispatcher load {seq:?} waits for NoRuntime"));
+                if let Some(receipt) = sender.receipts().next() {
+                    hang_reset!();
+                    assert_eq!(receipt.seq(), seq);
+                    assert!(matches!(
+                        receipt.outcome(),
+                        Outcome::Rejected(Rejection::Refused(LoadRefusal::NoRuntime))
+                    ));
+                    break;
+                }
+                assert!(
+                    kithara_platform::time::WallInstant::now() < deadline,
+                    "the load must settle"
+                );
+                hang_park!(|remaining| {
+                    kithara_platform::thread::sleep(Duration::from_millis(1).min(remaining));
+                });
+            }
+        }
     }
 }

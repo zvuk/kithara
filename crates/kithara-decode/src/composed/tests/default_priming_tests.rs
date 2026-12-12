@@ -1,5 +1,6 @@
 use std::io::Cursor;
 
+use kithara_stream::PendingReason;
 use kithara_test_fixtures::fixtures::tone_mp3;
 #[cfg(feature = "symphonia")]
 use symphonia::{
@@ -14,6 +15,7 @@ use symphonia::{
 use super::*;
 #[cfg(feature = "symphonia")]
 use crate::symphonia::{SymphoniaCodec, SymphoniaConfig, SymphoniaDemuxer};
+use crate::{error::DecodeError, traits::Decoder};
 
 #[cfg(feature = "symphonia")]
 pub(super) fn build_mp3_decoder(

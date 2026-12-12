@@ -7,8 +7,8 @@ use super::manifest::{self, CollectionStatus, CustodyManifest, MemberRole};
 use crate::fuzz::{
     consts,
     invoke::{self, Classification, Scope},
-    policy::{Inventory, Target},
-    record::{self, InvocationRecord, SealedRecord},
+    policy::Inventory,
+    record::{self, InvocationRecord},
 };
 
 #[derive(Clone, Copy, Debug)]
@@ -117,8 +117,8 @@ pub(crate) fn run(root: &Path) -> Result<()> {
 
     refuse_corrupt_and_injected(&envelope, &sealed.manifest, manifest_name)?;
     refuse_mismatched_settings(&inventory, &sealed.manifest.invocation.record)?;
-    refuse_expired(&sealed.manifest)?;
-    refuse_dual_failure(root, target, &outcome, finding)?;
+    check_retention_and_refuse_expired(&sealed.manifest)?;
+    refuse_dual_failure(&envelope, &sealed.manifest, finding)?;
 
     info!(
         target = %target.name,
@@ -199,8 +199,19 @@ fn apply(
         Mutation::RemoveOutcome => fs::remove_file(outcome)?,
         Mutation::InjectManifestKey => {
             let mut value: serde_json::Value = serde_json::from_slice(&fs::read(manifest_path)?)?;
-            value["manifest"]["command"] = serde_json::json!("rm -rf /");
-            fs::write(manifest_path, serde_json::to_vec(&value)?)?;
+            value
+                .get_mut("manifest")
+                .context("the sealed envelope carries no manifest object")?
+                .as_object_mut()
+                .context("the sealed manifest is not an object")?
+                .insert("command".into(), serde_json::json!("rm -rf /"));
+            let checksum = record::canonical_json_sha256(
+                value
+                    .get("manifest")
+                    .context("the sealed envelope carries no manifest object")?,
+            )?;
+            value["manifest_checksum"] = serde_json::json!(checksum);
+            record::write_pretty(manifest_path, &value)?;
         }
         Mutation::BumpVersion => {
             let mut bumped = recorded.clone();
@@ -209,8 +220,29 @@ fn apply(
         }
         Mutation::InjectRecordKey => {
             let mut value: serde_json::Value = serde_json::from_slice(&fs::read(invocation)?)?;
-            value["record"]["command"] = serde_json::json!("rm -rf /");
-            fs::write(invocation, serde_json::to_vec(&value)?)?;
+            value
+                .get_mut("record")
+                .context("the sealed invocation carries no record object")?
+                .as_object_mut()
+                .context("the sealed record is not an object")?
+                .insert("command".into(), serde_json::json!("rm -rf /"));
+            let checksum = record::canonical_json_sha256(
+                value
+                    .get("record")
+                    .context("the sealed invocation carries no record object")?,
+            )?;
+            value["record_checksum"] = serde_json::json!(checksum);
+            record::write_pretty(invocation, &value)?;
+
+            let mut resealed = recorded.clone();
+            let member = resealed
+                .members
+                .iter_mut()
+                .find(|entry| entry.role == MemberRole::Invocation)
+                .context("the envelope retains no invocation member")?;
+            member.bytes = fs::metadata(invocation)?.len();
+            member.sha256 = record::sha256_file(invocation)?;
+            manifest::seal(manifest_path, &resealed)?;
         }
     }
     Ok(())
@@ -243,7 +275,10 @@ fn refuse_mismatched_settings(inventory: &Inventory, original: &InvocationRecord
     Ok(())
 }
 
-fn refuse_expired(recorded: &CustodyManifest) -> Result<()> {
+fn check_retention_and_refuse_expired(recorded: &CustodyManifest) -> Result<()> {
+    manifest::check_retention(recorded, consts::ACCEPTANCE_RETENTION_DAYS)
+        .context("the retrieved envelope must stay within declared retention")?;
+
     let mut stale = recorded.clone();
     stale.sealed_unix_secs = 0;
     ensure!(
@@ -253,48 +288,33 @@ fn refuse_expired(recorded: &CustodyManifest) -> Result<()> {
     Ok(())
 }
 
-fn refuse_dual_failure(
-    root: &Path,
-    target: &Target,
-    outcome: &invoke::Outcome,
-    finding: &str,
-) -> Result<()> {
+fn refuse_dual_failure(envelope: &Path, recorded: &CustodyManifest, finding: &str) -> Result<()> {
+    ensure!(
+        recorded.outcome.classification == Classification::Crash,
+        "the dual-failure fixture lost the target's own status ({:?})",
+        recorded.outcome.classification
+    );
+    ensure!(
+        recorded
+            .replay
+            .findings
+            .iter()
+            .any(|entry| entry == finding),
+        "the dual-failure fixture dropped `{finding}` from the sealed replay"
+    );
+
     let scratch = tempfile::tempdir().context("creating the dual-failure workspace")?;
-    let artifacts = invoke::artifacts_dir(scratch.path(), &target.name);
-    copy_tree(&invoke::artifacts_dir(root, &target.name), &artifacts)?;
-    fs::remove_file(artifacts.join(finding)).context("removing the finding")?;
-    let receipts = artifacts.join(consts::RECEIPTS_DIR);
-    let sealed_name = outcome
-        .sealed
-        .path
-        .file_name()
-        .context("the invocation record has no name")?;
-    let outcome_name = outcome
-        .outcome_path
-        .file_name()
-        .context("the outcome has no name")?;
-    let dual = invoke::Outcome {
-        classification: outcome.classification,
-        sealed: SealedRecord {
-            path: receipts.join(sealed_name),
-            checksum: outcome.sealed.checksum.clone(),
-        },
-        outcome_path: receipts.join(outcome_name),
+    let copy = scratch.path().join(&recorded.target);
+    copy_tree(envelope, &copy)?;
+    let member = manifest::member_path(&copy, finding)?;
+    fs::remove_file(&member).with_context(|| format!("removing {}", member.display()))?;
+    let Err(error) = manifest::verify(&copy, recorded) else {
+        bail!("a retrieved envelope missing its finding still verified");
     };
-    let collected = manifest::collect(scratch.path(), target, &dual)?;
+    let message = format!("{error:#}");
     ensure!(
-        collected.collection.status == CollectionStatus::Failed,
-        "a collection that lost its finding still reported {:?}",
-        collected.collection.status
-    );
-    let sealed = manifest::read(&collected.path)?;
-    ensure!(
-        sealed.manifest.outcome.classification == outcome.classification,
-        "the collection failure replaced the target's own status"
-    );
-    ensure!(
-        !sealed.manifest.collection.notes.is_empty(),
-        "the collection failure left no cause behind"
+        message.contains(finding) || message.contains("inspecting") || message.contains("member"),
+        "missing-member refusal did not name the finding: {message}"
     );
     Ok(())
 }

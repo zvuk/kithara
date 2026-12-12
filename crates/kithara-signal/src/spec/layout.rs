@@ -41,11 +41,13 @@ impl ChannelLayout {
         Speakers::FRONT_LEFT.union(Speakers::FRONT_RIGHT),
     ));
 
-    /// Declare a channel count without assigning speaker roles.
-    /// Zero is reserved for uninitialized metadata and is invalid for PCM math.
+    /// Derived positioned count or the explicitly unspecified count.
     #[must_use]
-    pub const fn unspecified(channels: u16) -> Self {
-        Self(Layout::Unspecified(channels))
+    pub const fn channels(self) -> u16 {
+        match self.0 {
+            Layout::Positioned(speakers) => (speakers.bits().count_ones() & 0xffff) as u16,
+            Layout::Unspecified(channels) => channels,
+        }
     }
 
     /// Build a positioned layout from non-overlapping speaker declarations.
@@ -77,15 +79,6 @@ impl ChannelLayout {
         Ok(Self(Layout::Positioned(set)))
     }
 
-    /// Derived positioned count or the explicitly unspecified count.
-    #[must_use]
-    pub const fn channels(self) -> u16 {
-        match self.0 {
-            Layout::Positioned(speakers) => (speakers.bits().count_ones() & 0xffff) as u16,
-            Layout::Unspecified(channels) => channels,
-        }
-    }
-
     /// Speaker set whose iteration follows PCM order, or `None` when unspecified.
     #[must_use]
     pub const fn speakers(self) -> Option<Speakers> {
@@ -93,6 +86,13 @@ impl ChannelLayout {
             Layout::Positioned(speakers) => Some(speakers),
             Layout::Unspecified(_) => None,
         }
+    }
+
+    /// Declare a channel count without assigning speaker roles.
+    /// Zero is reserved for uninitialized metadata and is invalid for PCM math.
+    #[must_use]
+    pub const fn unspecified(channels: u16) -> Self {
+        Self(Layout::Unspecified(channels))
     }
 }
 

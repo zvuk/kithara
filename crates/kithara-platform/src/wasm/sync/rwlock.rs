@@ -8,7 +8,7 @@ use wasm_safe_thread::guard::{ReadGuard, WriteGuard};
 
 type WstRwLock<T> = wasm_safe_thread::rwlock::RwLock<T>;
 
-// The backend's Sync implementation only requires Send; retain T's Sync bound.
+/// The backend's Sync implementation only requires Send; retain T's Sync bound.
 pub struct RwLock<T>(WstRwLock<T>, PhantomData<T>);
 
 impl<T> RwLock<T> {

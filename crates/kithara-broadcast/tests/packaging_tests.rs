@@ -20,15 +20,14 @@ use kithara_worker::{Worker, WorkerConfig};
 const SAMPLE_RATE: u32 = 48_000;
 const CHANNELS: u16 = 2;
 const TONE_HZ: f64 = 440.0;
-const BIT_RATE: u64 = 128_000;
 const FRAMES: usize = 2 * SAMPLE_RATE as usize;
-const PUSH_FRAMES: usize = 1_500;
 const TARGET: Duration = Duration::from_millis(500);
-const PRIMING_SKIP_FRAMES: usize = 4_800;
-const SEGMENT_PRIMING_SKIP_FRAMES: usize = 2_048;
 const TONE_MARGIN: f64 = 50.0;
 
 fn broadcast(samples: &[f32]) -> PlaylistSnapshot {
+    const BIT_RATE: u64 = 128_000;
+    const PUSH_FRAMES: usize = 1_500;
+
     let config = BroadcastConfig::builder(Worker::new(WorkerConfig::new()), pools())
         .sample_rate(SAMPLE_RATE)
         .channels(CHANNELS)
@@ -136,6 +135,8 @@ fn the_packaged_segments_decode_back_to_the_source_tone(
     packaging_tone: Vec<f32>,
     #[case] backend: DecoderBackend,
 ) {
+    const PRIMING_SKIP_FRAMES: usize = 4_800;
+
     let snapshot = broadcast(&packaging_tone);
 
     assert!(
@@ -169,6 +170,8 @@ fn a_late_joiner_decodes_one_segment_on_its_own(
     packaging_tone: Vec<f32>,
     #[case] backend: DecoderBackend,
 ) {
+    const SEGMENT_PRIMING_SKIP_FRAMES: usize = 2_048;
+
     let snapshot = broadcast(&packaging_tone);
 
     let joined = snapshot

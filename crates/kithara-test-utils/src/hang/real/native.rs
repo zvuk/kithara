@@ -78,7 +78,7 @@ mod consts {
 
     pub(super) const MAX_FLIGHT_CHANNEL_BYTES: usize = 32 * 1024;
 
-    // Keep worst-case JSON expansion below the exclusive envelope limit.
+    /// Keep worst-case JSON expansion below the exclusive envelope limit.
     pub(super) const MAX_THREADS_BYTES: usize = 28 * 1024 - 1;
     pub(super) const MAX_HOST_BYTES: usize = 4 * 1024;
     pub(super) const MAX_JSON_EXPANSION: usize = 6;

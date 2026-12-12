@@ -12,7 +12,7 @@ use crate::{
 
 const TWO: NonZeroUsize = NonZeroUsize::MIN.saturating_add(1);
 
-// Distinct stable sections make broadcasting a lane's coefficients observable.
+/// Distinct stable sections make broadcasting a lane's coefficients observable.
 const SECTIONS: [[f32; 5]; 2] = [
     [0.5, 0.25, 0.125, -0.25, 0.125],
     [0.25, -0.125, 0.0625, -0.5, 0.125],

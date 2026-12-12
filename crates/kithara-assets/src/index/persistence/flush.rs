@@ -23,8 +23,6 @@ use crate::error::AssetsResult;
 /// idempotent - replaying after a successful flush should be a no-op or write
 /// the same bytes.
 pub(crate) trait Flushable: Send + Sync {
-    fn publication(&self) -> &PublicationState;
-
     /// Best-effort flush. Atomic at the directory-entry level (POSIX
     /// rename), but does NOT `sync_data` — payload pages may still be
     /// in the OS page cache when this returns. Used on the per-
@@ -44,6 +42,8 @@ pub(crate) trait Flushable: Send + Sync {
     }
 
     fn name(&self) -> &'static str;
+
+    fn publication(&self) -> &PublicationState;
 }
 
 /// Tunables for [`FlushHub`].
@@ -350,10 +350,6 @@ mod tests {
     }
 
     impl Flushable for CountingSource {
-        fn publication(&self) -> &PublicationState {
-            &self.publication_state
-        }
-
         fn flush(&self) -> AssetsResult<()> {
             self.flushes.fetch_add(1, Ordering::AcqRel);
             if let Some(flushed) = &self.flushed {
@@ -371,6 +367,10 @@ mod tests {
 
         fn name(&self) -> &'static str {
             self.name
+        }
+
+        fn publication(&self) -> &PublicationState {
+            &self.publication_state
         }
     }
 

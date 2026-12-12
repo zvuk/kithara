@@ -57,7 +57,7 @@ enum MockBehavior {
     SeekSplit(SeekSplitCounts),
 }
 
-fn adoption_tracking(recorded_host_rate: Arc<AtomicU32>, duration: Duration) -> MockBehavior {
+const fn adoption_tracking(recorded_host_rate: Arc<AtomicU32>, duration: Duration) -> MockBehavior {
     MockBehavior::AdoptionTracking {
         recorded_host_rate,
         duration,
@@ -65,69 +65,9 @@ fn adoption_tracking(recorded_host_rate: Arc<AtomicU32>, duration: Duration) -> 
 }
 
 impl MockReader {
-    fn with_behavior(spec: AudioSpec, behavior: MockBehavior) -> Self {
-        Self {
-            behavior,
-            spec,
-            bus: EventBus::default(),
-            metadata: TrackMetadata::default(),
-        }
-    }
-
-    #[must_use]
-    pub fn sample_rate_tracking(spec: AudioSpec) -> (Self, Arc<AtomicU32>) {
-        Self::sample_rate_tracking_with_duration(spec, Duration::from_secs(60))
-    }
-
-    #[must_use]
-    pub fn sample_rate_tracking_with_duration(
-        spec: AudioSpec,
-        duration: Duration,
-    ) -> (Self, Arc<AtomicU32>) {
-        let recorded = Arc::new(AtomicU32::new(0));
-        let reader = Self::with_behavior(spec, adoption_tracking(Arc::clone(&recorded), duration));
-        (reader, recorded)
-    }
-
-    #[must_use]
-    pub fn seek_tracking(seek_log: Arc<Mutex<Vec<u64>>>) -> Self {
-        let spec = AudioSpec::stereo(consts::SEEK_TRACKING_RATE);
-        let mut reader = Self::with_behavior(spec, MockBehavior::SeekTracking { seek_log });
-        reader.metadata.title = Some("Tracking".to_owned());
-        reader
-    }
-
-    #[must_use]
-    pub fn misreported_duration(
-        spec: AudioSpec,
-        actual_frames: usize,
-        samples: &'static [u8],
-    ) -> Self {
-        Self::with_behavior(
-            spec,
-            MockBehavior::MisreportedDuration {
-                position_frames: 0,
-                remaining_frames: actual_frames,
-                samples,
-            },
-        )
-    }
-
-    #[must_use]
-    pub fn live_frontier(spec: AudioSpec, frontier_ns: Arc<AtomicU64>) -> Self {
-        Self::with_behavior(spec, MockBehavior::LiveFrontier { frontier_ns })
-    }
-
     #[must_use]
     pub fn faulty(spec: AudioSpec, fault: Fault) -> Self {
         Self::with_behavior(spec, MockBehavior::Faulty(fault))
-    }
-
-    #[must_use]
-    pub fn seek_split(spec: AudioSpec) -> (Self, SeekSplitCounts) {
-        let counts = SeekSplitCounts::default();
-        let reader = Self::with_behavior(spec, MockBehavior::SeekSplit(counts.clone()));
-        (reader, counts)
     }
 
     fn fixed_outcome(&self) -> Result<ReadOutcome, AudioReadError> {
@@ -150,9 +90,69 @@ impl MockReader {
         }
     }
 
+    #[must_use]
+    pub fn live_frontier(spec: AudioSpec, frontier_ns: Arc<AtomicU64>) -> Self {
+        Self::with_behavior(spec, MockBehavior::LiveFrontier { frontier_ns })
+    }
+
+    #[must_use]
+    pub fn misreported_duration(
+        spec: AudioSpec,
+        actual_frames: usize,
+        samples: &'static [u8],
+    ) -> Self {
+        Self::with_behavior(
+            spec,
+            MockBehavior::MisreportedDuration {
+                position_frames: 0,
+                remaining_frames: actual_frames,
+                samples,
+            },
+        )
+    }
+
     fn position_for(spec: AudioSpec, frames: usize) -> Duration {
         let frames = u64::try_from(frames).expect("test mock position non-negative");
         Duration::from_micros(frames * 1_000_000 / u64::from(spec.sample_rate.get()))
+    }
+
+    #[must_use]
+    pub fn sample_rate_tracking(spec: AudioSpec) -> (Self, Arc<AtomicU32>) {
+        Self::sample_rate_tracking_with_duration(spec, Duration::from_secs(60))
+    }
+
+    #[must_use]
+    pub fn sample_rate_tracking_with_duration(
+        spec: AudioSpec,
+        duration: Duration,
+    ) -> (Self, Arc<AtomicU32>) {
+        let recorded = Arc::new(AtomicU32::new(0));
+        let reader = Self::with_behavior(spec, adoption_tracking(Arc::clone(&recorded), duration));
+        (reader, recorded)
+    }
+
+    #[must_use]
+    pub fn seek_split(spec: AudioSpec) -> (Self, SeekSplitCounts) {
+        let counts = SeekSplitCounts::default();
+        let reader = Self::with_behavior(spec, MockBehavior::SeekSplit(counts.clone()));
+        (reader, counts)
+    }
+
+    #[must_use]
+    pub fn seek_tracking(seek_log: Arc<Mutex<Vec<u64>>>) -> Self {
+        let spec = AudioSpec::stereo(consts::SEEK_TRACKING_RATE);
+        let mut reader = Self::with_behavior(spec, MockBehavior::SeekTracking { seek_log });
+        reader.metadata.title = Some("Tracking".to_owned());
+        reader
+    }
+
+    fn with_behavior(spec: AudioSpec, behavior: MockBehavior) -> Self {
+        Self {
+            behavior,
+            spec,
+            bus: EventBus::default(),
+            metadata: TrackMetadata::default(),
+        }
     }
 }
 
@@ -325,13 +325,13 @@ pub struct SeekSplitCounts {
 
 impl SeekSplitCounts {
     #[must_use]
-    pub fn blocking_seeks(&self) -> u64 {
-        self.blocking_seeks.load(Ordering::Relaxed)
+    pub fn begins(&self) -> u64 {
+        self.begins.load(Ordering::Relaxed)
     }
 
     #[must_use]
-    pub fn begins(&self) -> u64 {
-        self.begins.load(Ordering::Relaxed)
+    pub fn blocking_seeks(&self) -> u64 {
+        self.blocking_seeks.load(Ordering::Relaxed)
     }
 
     #[must_use]

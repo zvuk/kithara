@@ -242,32 +242,36 @@ mod tests {
     }
 
     #[cfg(unix)]
-    #[test]
-    fn atomic_write_append_and_dir_checks_reject_symlinks() {
-        let temp = tempfile::tempdir().expect("tempdir");
-        let root = temp.path();
-        let outside = temp.path().join("outside");
-        fs::create_dir(&outside).expect("outside");
+    mod native {
+        use super::*;
 
-        let sym_dir = root.join("linked");
-        std::os::unix::fs::symlink(&outside, &sym_dir).expect("symlink dir");
-        assert!(ensure_real_dir_within(root, &sym_dir.join("child"), "profile").is_err());
-        assert!(!outside.join("child").exists());
+        #[test]
+        fn atomic_write_append_and_dir_checks_reject_symlinks() {
+            let temp = tempfile::tempdir().expect("tempdir");
+            let root = temp.path();
+            let outside = temp.path().join("outside");
+            fs::create_dir(&outside).expect("outside");
 
-        let real_dir = root.join("real");
-        fs::create_dir(&real_dir).expect("real dir");
-        let outside_file = outside.join("victim.txt");
-        fs::write(&outside_file, b"untouched").expect("victim");
-        let sym_file = real_dir.join("report.json");
-        std::os::unix::fs::symlink(&outside_file, &sym_file).expect("symlink file");
+            let sym_dir = root.join("linked");
+            std::os::unix::fs::symlink(&outside, &sym_dir).expect("symlink dir");
+            assert!(ensure_real_dir_within(root, &sym_dir.join("child"), "profile").is_err());
+            assert!(!outside.join("child").exists());
 
-        assert!(atomic_write(&sym_file, b"overwrite").is_err());
-        assert!(append_line_synced(&sym_file, "line").is_err());
-        assert_eq!(fs::read(&outside_file).expect("read"), b"untouched");
+            let real_dir = root.join("real");
+            fs::create_dir(&real_dir).expect("real dir");
+            let outside_file = outside.join("victim.txt");
+            fs::write(&outside_file, b"untouched").expect("victim");
+            let sym_file = real_dir.join("report.json");
+            std::os::unix::fs::symlink(&outside_file, &sym_file).expect("symlink file");
 
-        let lock_link = real_dir.join(".pub.lock");
-        std::os::unix::fs::symlink(&outside_file, &lock_link).expect("lock symlink");
-        assert!(lock_publication(&real_dir, ".pub.lock", "test lock").is_err());
+            assert!(atomic_write(&sym_file, b"overwrite").is_err());
+            assert!(append_line_synced(&sym_file, "line").is_err());
+            assert_eq!(fs::read(&outside_file).expect("read"), b"untouched");
+
+            let lock_link = real_dir.join(".pub.lock");
+            std::os::unix::fs::symlink(&outside_file, &lock_link).expect("lock symlink");
+            assert!(lock_publication(&real_dir, ".pub.lock", "test lock").is_err());
+        }
     }
 
     #[test]

@@ -3,6 +3,7 @@ use std::fmt;
 use kithara::{
     events::TrackId,
     platform::sync::{Arc, Mutex},
+    play::BeatGridSource,
 };
 use uuid::Uuid;
 
@@ -87,19 +88,6 @@ pub(crate) mod native {
     }
 
     impl ItemView {
-        delegate::delegate! {
-            to self.active_probe {
-                #[call(as_ref)]
-                pub(crate) fn active_probe(&self) -> Option<&ActiveProbe>;
-                #[call(replace)]
-                pub(crate) fn set_active_probe(&mut self, probe: ActiveProbe) -> Option<ActiveProbe>;
-                #[call(take)]
-                pub(crate) fn take_active_probe(&mut self) -> Option<ActiveProbe>;
-                #[call(is_some)]
-                pub(crate) fn has_active_probe(&self) -> bool;
-            }
-        }
-
         pub(crate) const fn alloc_probe_id(&mut self) -> u64 {
             let id = self.next_probe_id;
             self.next_probe_id = self.next_probe_id.saturating_add(1);
@@ -115,6 +103,14 @@ pub(crate) mod native {
 
         pub(crate) const fn mark_protected_content(&mut self) {
             self.has_protected_content = true;
+        }
+
+        /// Cancels a detached probe superseded by the queue taking over
+        /// loading, and records that the queue now owns it.
+        pub(crate) fn queue_loading_started(&mut self) {
+            if let Some(probe) = self.begin_queue_loading() {
+                probe.cancel.cancel();
+            }
         }
 
         pub(crate) const fn resolve_metadata(
@@ -171,16 +167,63 @@ pub(crate) mod native {
             }
         }
 
-        /// Cancels a detached probe superseded by the queue taking over
-        /// loading, and records that the queue now owns it.
-        pub(crate) fn queue_loading_started(&mut self) {
-            if let Some(probe) = self.begin_queue_loading() {
-                probe.cancel.cancel();
+        delegate::delegate! {
+            to self.active_probe {
+                #[call(as_ref)]
+                pub(crate) fn active_probe(&self) -> Option<&ActiveProbe>;
+                #[call(replace)]
+                pub(crate) fn set_active_probe(&mut self, probe: ActiveProbe) -> Option<ActiveProbe>;
+                #[call(take)]
+                pub(crate) fn take_active_probe(&mut self) -> Option<ActiveProbe>;
+                #[call(is_some)]
+                pub(crate) fn has_active_probe(&self) -> bool;
             }
         }
     }
 
     impl AudioPlayerItem {
+        /// Orders subscription, admission, and generation wiring per item; retires
+        /// old wiring and cancels superseded detached probes outside the guard.
+        pub(crate) fn admit_bridge(
+            &self,
+            bus: EventBus,
+            initial_load: bool,
+            admit: impl FnOnce() -> Result<(), crate::types::FfiError>,
+        ) -> Result<u64, crate::types::FfiError> {
+            let mut wiring = self.event_bridge.lock();
+            let bridge = ItemEventBridge::spawn(
+                bus.subscribe(),
+                ItemTracker::new(self.observer(), Arc::clone(&self.state)),
+                CancelToken::never(),
+            );
+            let (outcome, retired, cancelled_probe) = match admit() {
+                Ok(()) => {
+                    wiring.next_generation = wiring.next_generation.saturating_add(1);
+                    let generation = wiring.next_generation;
+                    wiring.active_generation = Some(generation);
+                    let retired = (wiring.bus.replace(bus), wiring.bridge.replace(bridge));
+                    let mut inserted = self.inserted.lock();
+                    let mut view = self.state.lock();
+                    *inserted = true;
+                    drop(inserted);
+                    let cancelled = if initial_load {
+                        view.begin_queue_loading()
+                    } else {
+                        None
+                    };
+                    drop(view);
+                    (Ok(generation), retired, cancelled)
+                }
+                Err(error) => (Err(error), (Some(bus), Some(bridge)), None),
+            };
+            drop(wiring);
+            drop(retired);
+            if let Some(probe) = cancelled_probe {
+                probe.cancel.cancel();
+            }
+            outcome
+        }
+
         pub(crate) fn cancel_probe(&self) {
             let cancelled = self.state.lock().active_probe.take();
             if let Some(probe) = cancelled {
@@ -251,48 +294,6 @@ pub(crate) mod native {
                     notify_load_waiters(waiters, load_result);
                 }
             }
-        }
-
-        /// Orders subscription, admission, and generation wiring per item; retires
-        /// old wiring and cancels superseded detached probes outside the guard.
-        pub(crate) fn admit_bridge(
-            &self,
-            bus: EventBus,
-            initial_load: bool,
-            admit: impl FnOnce() -> Result<(), crate::types::FfiError>,
-        ) -> Result<u64, crate::types::FfiError> {
-            let mut wiring = self.event_bridge.lock();
-            let bridge = ItemEventBridge::spawn(
-                bus.subscribe(),
-                ItemTracker::new(self.observer(), Arc::clone(&self.state)),
-                CancelToken::never(),
-            );
-            let (outcome, retired, cancelled_probe) = match admit() {
-                Ok(()) => {
-                    wiring.next_generation = wiring.next_generation.saturating_add(1);
-                    let generation = wiring.next_generation;
-                    wiring.active_generation = Some(generation);
-                    let retired = (wiring.bus.replace(bus), wiring.bridge.replace(bridge));
-                    let mut inserted = self.inserted.lock();
-                    let mut view = self.state.lock();
-                    *inserted = true;
-                    drop(inserted);
-                    let cancelled = if initial_load {
-                        view.begin_queue_loading()
-                    } else {
-                        None
-                    };
-                    drop(view);
-                    (Ok(generation), retired, cancelled)
-                }
-                Err(error) => (Err(error), (Some(bus), Some(bridge)), None),
-            };
-            drop(wiring);
-            drop(retired);
-            if let Some(probe) = cancelled_probe {
-                probe.cancel.cancel();
-            }
-            outcome
         }
     }
 }
@@ -427,18 +428,6 @@ impl ItemView {
         }
     }
 
-    delegate::delegate! {
-        to self {
-            /// [`Self::duration`] for the synchronous getter, `0.0` when unknown.
-            #[expr($.unwrap_or(0.0))]
-            #[call(duration)]
-            fn duration_sec(&self) -> f64;
-            #[expr($ || matches!(self.loading, LoadingState::Failed))]
-            #[call(is_ready)]
-            pub(crate) const fn is_settled(&self) -> bool;
-        }
-    }
-
     /// Resolved duration in seconds; `None` while pending, failed, or
     /// playable without metadata.
     pub(crate) const fn duration(&self) -> Option<f64> {
@@ -534,6 +523,18 @@ impl ItemView {
     pub(crate) fn take_load_waiters(&mut self) -> Vec<Arc<dyn ItemLoadCallback>> {
         std::mem::take(&mut self.load_waiters)
     }
+
+    delegate::delegate! {
+        to self {
+            /// [`Self::duration`] for the synchronous getter, `0.0` when unknown.
+            #[expr($.unwrap_or(0.0))]
+            #[call(duration)]
+            fn duration_sec(&self) -> f64;
+            #[expr($ || matches!(self.loading, LoadingState::Failed))]
+            #[call(is_ready)]
+            pub(crate) const fn is_settled(&self) -> bool;
+        }
+    }
 }
 
 pub(crate) fn notify_load_waiters(
@@ -617,7 +618,7 @@ pub struct AudioPlayerItem {
     /// answer playable". Pre-insert / post-remove value is `false`.
     pub(crate) inserted: Mutex<bool>,
     config: FfiItemConfig,
-    beat_grid: Result<Option<kithara::play::BeatGridSource>, crate::core::grid::GridSourceError>,
+    beat_grid: Result<Option<BeatGridSource>, crate::core::grid::GridSourceError>,
     /// Per-item queue wiring (scoped bus, event bridge, and admission
     /// generation) owned by native queue admission/retirement.
     #[cfg(not(target_arch = "wasm32"))]
@@ -818,15 +819,6 @@ impl AudioPlayerItem {
 
 /// Internal methods not exported across FFI.
 impl AudioPlayerItem {
-    pub(crate) fn beat_grid(
-        &self,
-    ) -> Result<Option<&kithara::play::BeatGridSource>, crate::core::grid::GridSourceError> {
-        self.beat_grid
-            .as_ref()
-            .map(Option::as_ref)
-            .map_err(|error| *error)
-    }
-
     /// The one place a queue-level track status reaches item state and
     /// item observers, on every platform.
     pub(crate) fn apply_track_status(&self, status: &FfiTrackStatus) {
@@ -871,6 +863,15 @@ impl AudioPlayerItem {
             }
             FfiTrackStatus::Slow => {}
         }
+    }
+
+    pub(crate) fn beat_grid(
+        &self,
+    ) -> Result<Option<&BeatGridSource>, crate::core::grid::GridSourceError> {
+        self.beat_grid
+            .as_ref()
+            .map(Option::as_ref)
+            .map_err(|error| *error)
     }
 
     pub(crate) fn cancel_load_waiters(&self) {

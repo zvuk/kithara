@@ -4,15 +4,6 @@
     clippy::unwrap_used,
     reason = "integration test crate - unwraps are acceptable in test code"
 )]
-//! Live playback through the product web graph, heard on the browser main
-//! thread's mix tap and measured against the rate the session asked the device
-//! for.
-//!
-//! `wasm-bindgen-test` picks its thread from a link-section flag that covers a
-//! whole binary, and `kithara::test` sets that flag to a dedicated worker. The
-//! product web session opens its `AudioContext` on the main thread only, so its
-//! tests get a binary whose flag says so and run through one locally owned
-//! browser session with explicit teardown.
 
 use std::num::NonZeroU32;
 

@@ -167,20 +167,6 @@ pub(crate) enum Descriptor {
 }
 
 impl Descriptor {
-    pub(crate) fn pressable(path: String, presses: Presses) -> Self {
-        Self::Activation {
-            path,
-            press: Press::Activate(presses),
-        }
-    }
-
-    pub(crate) fn text_actions(path: String, texts: Vec<Option<String>>) -> Self {
-        Self::Activation {
-            path,
-            press: Press::Texts(texts),
-        }
-    }
-
     pub(crate) fn column_divider(path: String, value: f32, track: Track) -> Self {
         Self::ColumnDivider {
             path,
@@ -300,6 +286,13 @@ impl Descriptor {
         }
     }
 
+    pub(crate) fn pressable(path: String, presses: Presses) -> Self {
+        Self::Activation {
+            path,
+            press: Press::Activate(presses),
+        }
+    }
+
     pub(crate) fn scroll(path: String, config: ScrollConfig) -> Self {
         Self::Scroll { path, config }
     }
@@ -310,6 +303,13 @@ impl Descriptor {
 
     pub(crate) fn stereo_meter(path: String) -> Self {
         Self::StereoMeter { path }
+    }
+
+    pub(crate) fn text_actions(path: String, texts: Vec<Option<String>>) -> Self {
+        Self::Activation {
+            path,
+            press: Press::Texts(texts),
+        }
     }
 
     pub(crate) fn text_input(path: String, query: String, layout: TextInputLayout) -> Self {

@@ -85,7 +85,7 @@ fn refine(
                 .fold((0.0, 0.0), |(dot, energy), (a, v)| {
                     let a = f64::from(*a);
                     let v = f64::from(*v);
-                    (dot + a * v, energy + v * v)
+                    (f64::mul_add(a, v, dot), f64::mul_add(v, v, energy))
                 });
         let scale = (reference_energy * energy).sqrt();
         if scale == 0.0 || !scale.is_finite() {

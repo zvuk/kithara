@@ -16,13 +16,6 @@ use crate::{
 impl WasmInner {
     const MS_PER_SECOND: f64 = 1000.0;
 
-    pub(crate) fn next(&self, transition: crate::types::FfiTransition) -> Result<(), FfiError> {
-        self.submit(QueueCommand::Next {
-            transition: transition.try_into()?,
-            at: When::Next,
-        })
-    }
-
     pub(crate) fn analyze(&self, id: TrackId) -> Result<(), FfiError> {
         let (sender, request) = self.bridge.analysis_request(id)?;
         let queue = self.bridge.control()?;
@@ -61,6 +54,13 @@ impl WasmInner {
         Ok(())
     }
 
+    pub(crate) fn next(&self, transition: crate::types::FfiTransition) -> Result<(), FfiError> {
+        self.submit(QueueCommand::Next {
+            transition: transition.try_into()?,
+            at: When::Next,
+        })
+    }
+
     pub(crate) fn notify_interruption(&self, kind: InterruptionKind) {
         self.send(QueueCommand::NotifyInterruption(kind));
     }
@@ -73,46 +73,8 @@ impl WasmInner {
         self.send(QueueCommand::Play { at: When::Next });
     }
 
-    delegate::delegate! {
-        to self.routes {
-            #[call(set_analysis)]
-            pub(crate) fn set_analysis_observer(&self, func: Function);
-            #[call(set_player)]
-            pub(crate) fn set_observer(&self, observer: Arc<dyn PlayerObserver>);
-        }
-        to self.bridge {
-            #[call(position_secs)]
-            pub(crate) fn current_time(&self) -> f64;
-            /// Audio-thread process calls served so far.
-            #[call(process_calls)]
-            pub(crate) fn rt_process_calls(&self) -> u64;
-            /// Underruns the audio thread has recorded so far.
-            #[call(underruns)]
-            pub(crate) fn rt_underruns(&self) -> u64;
-            #[expr($.map_or(0.0, FfiQueueControl::rate))]
-            #[call(queue)]
-            pub(crate) fn rate(&self) -> f32;
-        }
-    }
-
     pub(crate) fn return_to_previous_item(&self) -> Result<(), FfiError> {
         self.submit(QueueCommand::Previous(Transition::None))
-    }
-
-    fn seek_command(&self, seconds: f64) -> Result<QueueCommand<FfiPools>, FfiError> {
-        let seconds = if seconds == f64::INFINITY {
-            self.bridge
-                .queue()
-                .and_then(FfiQueueControl::duration_seconds)
-                .unwrap_or_default()
-        } else {
-            seconds.max(0.0)
-        };
-        let to =
-            Position::try_from_secs_f64(seconds).map_err(|error| FfiError::InvalidArgument {
-                reason: error.to_string(),
-            })?;
-        Ok(QueueCommand::Seek { to })
     }
 
     pub(crate) fn seek(
@@ -142,6 +104,22 @@ impl WasmInner {
                 routes.error(error.to_string());
             }
         });
+    }
+
+    fn seek_command(&self, seconds: f64) -> Result<QueueCommand<FfiPools>, FfiError> {
+        let seconds = if seconds == f64::INFINITY {
+            self.bridge
+                .queue()
+                .and_then(FfiQueueControl::duration_seconds)
+                .unwrap_or_default()
+        } else {
+            seconds.max(0.0)
+        };
+        let to =
+            Position::try_from_secs_f64(seconds).map_err(|error| FfiError::InvalidArgument {
+                reason: error.to_string(),
+            })?;
+        Ok(QueueCommand::Seek { to })
     }
 
     pub(crate) fn seek_ms(&self, position_ms: f64) {
@@ -175,5 +153,27 @@ impl WasmInner {
     pub(crate) fn stop(&self) {
         self.pause();
         self.seek_ms(0.0);
+    }
+
+    delegate::delegate! {
+        to self.routes {
+            #[call(set_analysis)]
+            pub(crate) fn set_analysis_observer(&self, func: Function);
+            #[call(set_player)]
+            pub(crate) fn set_observer(&self, observer: Arc<dyn PlayerObserver>);
+        }
+        to self.bridge {
+            #[call(position_secs)]
+            pub(crate) fn current_time(&self) -> f64;
+            /// Audio-thread process calls served so far.
+            #[call(process_calls)]
+            pub(crate) fn rt_process_calls(&self) -> u64;
+            /// Underruns the audio thread has recorded so far.
+            #[call(underruns)]
+            pub(crate) fn rt_underruns(&self) -> u64;
+            #[expr($.map_or(0.0, FfiQueueControl::rate))]
+            #[call(queue)]
+            pub(crate) fn rate(&self) -> f32;
+        }
     }
 }

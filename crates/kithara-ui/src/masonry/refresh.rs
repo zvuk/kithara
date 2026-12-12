@@ -1,3 +1,5 @@
+use kithara_platform::sync::Arc;
+
 use crate::{
     atoms::{
         bar::preset::PresetData, deck::summary::Loaded, icon::glyph::GlyphData,
@@ -205,7 +207,7 @@ impl Refresh for Glyph<'_> {
         _endpoint: Option<&str>,
     ) -> Option<DataRefresh<GlyphData>> {
         let appearance = self.appearance(read.skin)?;
-        let palette = kithara_platform::sync::Arc::clone(&read.skin.palette);
+        let palette = Arc::clone(&read.skin.palette);
         let color = self.color.cloned();
         let active = self.active.cloned();
         Some(Box::new(move |data, ctx| {

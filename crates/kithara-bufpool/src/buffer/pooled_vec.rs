@@ -8,7 +8,7 @@ use crate::PoolError;
 pub struct PooledVec<T, const SHARDS: usize>(pub(super) OwnedBuffer<SHARDS, Vec<T>, true>);
 
 impl<T, const SHARDS: usize> PooledVec<T, SHARDS> {
-    pub(crate) fn new(inner: OwnedBuffer<SHARDS, Vec<T>, true>) -> Self {
+    pub(crate) const fn new(inner: OwnedBuffer<SHARDS, Vec<T>, true>) -> Self {
         Self(inner)
     }
 

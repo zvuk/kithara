@@ -419,16 +419,13 @@ pub(crate) const JOB_ROOM_BYTES_ENV: &str = "KITHARA_CI_JOB_ROOM_BYTES";
 /// How many seconds a CI job waits for that room before refusing to start.
 pub(crate) const JOB_ROOM_WAIT_ENV: &str = "KITHARA_CI_JOB_ROOM_WAIT_SECONDS";
 
-#[cfg(test)]
-#[cfg(unix)]
+#[cfg(all(test, unix))]
 pub(crate) const CACHE_ROOT: &str = "KITHARA_TEST_CACHE_ROOT";
 
-#[cfg(test)]
-#[cfg(unix)]
+#[cfg(all(test, unix))]
 pub(crate) const FAILED_PREPARE: &str = "KITHARA_TEST_FAILED_ENV_CHILD";
 
-#[cfg(test)]
-#[cfg(unix)]
+#[cfg(all(test, unix))]
 pub(crate) const LANE_PREPARED: &str = "KITHARA_TEST_LANE_PREPARED_ENV_CHILD";
 
 /// Build cache older than this is rebuilt faster than it is worth keeping.

@@ -10,8 +10,6 @@ use kithara_test_utils::{
     kithara_platform::{self as platform, time::Duration},
 };
 
-const REPORT_ENV: &str = "KITHARA_TEST_CLOCK_MEASUREMENT";
-const REPORT_PREFIX: &str = "KITHARA_TEST_CLOCK ";
 const STEP: Duration = Duration::from_millis(7);
 
 #[kithara::test]
@@ -138,6 +136,9 @@ fn changed_clock() {
 #[case::changed("changed_clock", "flash")]
 #[case::disabled("plain_sync", "disabled")]
 fn reports_the_actual_body_clock(#[case] name: &str, #[case] expected_mode: &str) {
+    const REPORT_ENV: &str = "KITHARA_TEST_CLOCK_MEASUREMENT";
+    const REPORT_PREFIX: &str = "KITHARA_TEST_CLOCK ";
+
     let mut command = Command::new(env::current_exe().expect("clock control executable"));
     command.args(["--exact", name, "--nocapture"]);
     if expected_mode == "disabled" {

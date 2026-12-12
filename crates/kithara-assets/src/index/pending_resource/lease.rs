@@ -39,6 +39,13 @@ where
         }
     }
 
+    /// Validated reader-visible extent announced by the resource's writer.
+    /// This does not imply byte availability or commitment.
+    #[must_use]
+    pub fn declared_len(&self) -> Option<u64> {
+        self.session.slot.declared_len.get().copied()
+    }
+
     /// Wake the writer so it re-reads aggregate demand.
     pub fn note_progress(&self) {
         let state = self.session.slot.state.lock();
@@ -62,13 +69,6 @@ where
     #[must_use]
     pub fn session_cancel(&self) -> CancelToken {
         self.session.slot.writer_cancel.clone()
-    }
-
-    /// Validated reader-visible extent announced by the resource's writer.
-    /// This does not imply byte availability or commitment.
-    #[must_use]
-    pub fn declared_len(&self) -> Option<u64> {
-        self.session.slot.declared_len.get().copied()
     }
 
     /// Take the writer role when no current writer exists.

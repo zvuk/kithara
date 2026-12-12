@@ -63,6 +63,43 @@ where
         }
     }
 
+    async fn cached_media_complete(
+        &self,
+        master: &ParsedMaster,
+        master_key: &ResourceKey,
+        master_url: &Url,
+    ) -> HlsResult<bool> {
+        if master.variants.is_empty() {
+            return Ok(false);
+        }
+        for variant in &master.variants {
+            let Ok(url) = self.resolve_url(master_url, &variant.uri) else {
+                return Ok(false);
+            };
+            let location =
+                PlaylistLocation::for_variant(self.fetch.scope(), master_url, master_key, url)?;
+            let Some(bytes) = self.fetch.try_cached(&location.key, &location.url).await? else {
+                return Ok(false);
+            };
+            if !parse_media_playlist(location.url, &bytes).is_ok_and(|media| media.has_end_list) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    async fn entry_complete(
+        &self,
+        (master, media): &(ParsedMaster, Option<MediaPlaylist>),
+        key: &ResourceKey,
+        url: &Url,
+    ) -> HlsResult<bool> {
+        match media {
+            Some(media) => Ok(media.has_end_list),
+            None => self.cached_media_complete(master, key, url).await,
+        }
+    }
+
     async fn fetch_and_parse<T, F, C>(
         &self,
         key: &ResourceKey,
@@ -77,51 +114,6 @@ where
         self.fetch
             .fetch_validated(key, url, self.headers(), parse, cacheable)
             .await
-    }
-
-    #[must_use]
-    pub fn headers(&self) -> Option<Headers> {
-        self.config.read().headers.clone()
-    }
-
-    /// Reuse a parsed master within this source. Persistent reuse requires
-    /// complete cached media playlists for every advertised variant.
-    ///
-    /// # Errors
-    /// Returns an error when fetching or parsing fails.
-    pub async fn master_playlist(&self, key: &ResourceKey, url: &Url) -> HlsResult<ParsedMaster> {
-        let master = self
-            .master
-            .get_or_try_init(|| self.fetch_master(key, url))
-            .await?;
-        let (parsed, _) = Self::parse_entry(url, master)?;
-        Ok(parsed)
-    }
-
-    fn parse_entry(url: &Url, bytes: &[u8]) -> HlsResult<(ParsedMaster, Option<MediaPlaylist>)> {
-        let text = std::str::from_utf8(bytes)
-            .map_err(|error| HlsError::PlaylistParse(error.to_string()))?;
-        if text
-            .lines()
-            .any(|line| line.starts_with("#EXT-X-TARGETDURATION:"))
-        {
-            let media = parse_media_playlist(url.clone(), bytes)?;
-            let variant = super::VariantStream {
-                bandwidth: None,
-                codec: None,
-                name: None,
-                uri: url.to_string(),
-                id: VariantId(0),
-            };
-            Ok((
-                ParsedMaster {
-                    variants: vec![variant],
-                },
-                Some(media),
-            ))
-        } else {
-            Ok((parse_master_playlist(bytes)?, None))
-        }
     }
 
     async fn fetch_master(&self, key: &ResourceKey, url: &Url) -> HlsResult<Bytes> {
@@ -165,67 +157,23 @@ where
         Ok(bytes)
     }
 
-    pub(crate) async fn persist_master(&self, key: &ResourceKey, url: &Url) -> HlsResult<()> {
-        let bytes = self
+    #[must_use]
+    pub fn headers(&self) -> Option<Headers> {
+        self.config.read().headers.clone()
+    }
+
+    /// Reuse a parsed master within this source. Persistent reuse requires
+    /// complete cached media playlists for every advertised variant.
+    ///
+    /// # Errors
+    /// Returns an error when fetching or parsing fails.
+    pub async fn master_playlist(&self, key: &ResourceKey, url: &Url) -> HlsResult<ParsedMaster> {
+        let master = self
             .master
             .get_or_try_init(|| self.fetch_master(key, url))
             .await?;
-        let store = self.fetch.scope().store().clone();
-        store
-            .with_resource_transaction(key, || self.persist_complete_master(key, url, bytes))
-            .await
-    }
-
-    async fn persist_complete_master(
-        &self,
-        key: &ResourceKey,
-        url: &Url,
-        bytes: &Bytes,
-    ) -> HlsResult<()> {
-        let entry = Self::parse_entry(url, bytes)?;
-        if self.entry_complete(&entry, key, url).await?
-            && let Err(error) = self.fetch.write_back(key, url, bytes).await
-        {
-            warn!(%error, "kithara-hls: complete master could not be persisted");
-        }
-        Ok(())
-    }
-
-    async fn entry_complete(
-        &self,
-        (master, media): &(ParsedMaster, Option<MediaPlaylist>),
-        key: &ResourceKey,
-        url: &Url,
-    ) -> HlsResult<bool> {
-        match media {
-            Some(media) => Ok(media.has_end_list),
-            None => self.cached_media_complete(master, key, url).await,
-        }
-    }
-
-    async fn cached_media_complete(
-        &self,
-        master: &ParsedMaster,
-        master_key: &ResourceKey,
-        master_url: &Url,
-    ) -> HlsResult<bool> {
-        if master.variants.is_empty() {
-            return Ok(false);
-        }
-        for variant in &master.variants {
-            let Ok(url) = self.resolve_url(master_url, &variant.uri) else {
-                return Ok(false);
-            };
-            let location =
-                PlaylistLocation::for_variant(self.fetch.scope(), master_url, master_key, url)?;
-            let Some(bytes) = self.fetch.try_cached(&location.key, &location.url).await? else {
-                return Ok(false);
-            };
-            if !parse_media_playlist(location.url, &bytes).is_ok_and(|media| media.has_end_list) {
-                return Ok(false);
-            }
-        }
-        Ok(true)
+        let (parsed, _) = Self::parse_entry(url, master)?;
+        Ok(parsed)
     }
 
     /// Load and parse the media playlist for `variant_id`. Deduplicated
@@ -262,6 +210,58 @@ where
                 .remove_if(&variant_id, |_, current| Arc::ptr_eq(current, &cell));
         }
         Ok(playlist)
+    }
+
+    fn parse_entry(url: &Url, bytes: &[u8]) -> HlsResult<(ParsedMaster, Option<MediaPlaylist>)> {
+        let text = std::str::from_utf8(bytes)
+            .map_err(|error| HlsError::PlaylistParse(error.to_string()))?;
+        if text
+            .lines()
+            .any(|line| line.starts_with("#EXT-X-TARGETDURATION:"))
+        {
+            let media = parse_media_playlist(url.clone(), bytes)?;
+            let variant = super::VariantStream {
+                bandwidth: None,
+                codec: None,
+                name: None,
+                uri: url.to_string(),
+                id: VariantId(0),
+            };
+            Ok((
+                ParsedMaster {
+                    variants: vec![variant],
+                },
+                Some(media),
+            ))
+        } else {
+            Ok((parse_master_playlist(bytes)?, None))
+        }
+    }
+
+    async fn persist_complete_master(
+        &self,
+        key: &ResourceKey,
+        url: &Url,
+        bytes: &Bytes,
+    ) -> HlsResult<()> {
+        let entry = Self::parse_entry(url, bytes)?;
+        if self.entry_complete(&entry, key, url).await?
+            && let Err(error) = self.fetch.write_back(key, url, bytes).await
+        {
+            warn!(%error, "kithara-hls: complete master could not be persisted");
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn persist_master(&self, key: &ResourceKey, url: &Url) -> HlsResult<()> {
+        let bytes = self
+            .master
+            .get_or_try_init(|| self.fetch_master(key, url))
+            .await?;
+        let store = self.fetch.scope().store().clone();
+        store
+            .with_resource_transaction(key, || self.persist_complete_master(key, url, bytes))
+            .await
     }
 
     pub(crate) async fn reload_media_playlist(

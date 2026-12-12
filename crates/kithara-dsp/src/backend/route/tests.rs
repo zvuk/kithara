@@ -125,16 +125,24 @@ fn apple_os_stateful_route_matches_target_os_before_arch() {
 
 #[kithara::test]
 fn entry_executes_the_form_selected_by_its_cell() {
+    let native = Form::Simd(discriminant(&Level::new()));
+    let fallback = Form::Simd(discriminant(&Level::fallback()));
+
     assert_eq!(scalar_entry(), Form::Scalar);
+    assert_ne!(scalar_entry(), native);
+    assert_ne!(scalar_entry(), fallback);
     assert_eq!(scalar_probe::selected(), form_name(&scalar_entry()));
-    assert_eq!(simd_entry(), Form::Simd(discriminant(&Level::new())));
-    assert_eq!(simd_probe::selected(), form_name(&simd_entry()));
     assert!(scalar_probe::routes().any(|(name, entry)| name == "entry" && entry() == Form::Scalar));
-    assert!(
-        simd_probe::routes()
-            .any(|(name, entry)| name == "entry"
-                && entry() == Form::Simd(discriminant(&Level::new())))
-    );
+    assert!(scalar_probe::routes().any(|(name, run)| name == "scalar" && run() == Form::Scalar));
+
+    assert_eq!(simd_entry(), native);
+    assert_ne!(simd_entry(), Form::Scalar);
+    assert_eq!(simd_probe::selected(), form_name(&simd_entry()));
+    assert!(simd_probe::routes().any(|(name, entry)| name == "entry" && entry() == native));
+    assert!(simd_probe::routes().any(|(name, run)| name == "simd" && run() == native));
+    if discriminant(&Level::new()) != discriminant(&Level::fallback()) {
+        assert_ne!(simd_entry(), fallback);
+    }
 
     let apple_scalar = target_scalar_apple_entry();
     let apple_simd = target_simd_apple_entry();
@@ -154,11 +162,11 @@ fn entry_executes_the_form_selected_by_its_cell() {
     #[cfg(all(target_vendor = "apple", target_arch = "aarch64"))]
     {
         assert_eq!(apple_scalar, Form::Scalar);
-        assert_eq!(apple_simd, Form::Simd(discriminant(&Level::new())));
+        assert_eq!(apple_simd, native);
     }
     #[cfg(not(all(target_vendor = "apple", target_arch = "aarch64")))]
     {
-        assert_eq!(apple_scalar, Form::Simd(discriminant(&Level::new())));
+        assert_eq!(apple_scalar, native);
         assert_eq!(apple_simd, Form::Scalar);
     }
 }
@@ -183,8 +191,8 @@ fn platform_cell_executes_the_accelerate_form() {
     );
 }
 
-// Generic-arm fixtures: the arm forwards the exact declared args (no implicit S). The opaque-state
-// forms take the same args as the entry; the prepared-S forms declare S in both generics and args.
+/// Generic-arm fixtures: the arm forwards the exact declared args (no implicit S). The opaque-state
+/// forms take the same args as the entry; the prepared-S forms declare S in both generics and args.
 pub(crate) mod gen_probe {
     use std::mem::{Discriminant, discriminant};
 
@@ -251,7 +259,7 @@ pub(crate) mod gen_probe {
         false
     }
 
-    // The entry obtains the prepared S via the ordinary outer dispatch once, then routes with it.
+    /// The entry obtains the prepared S via the ordinary outer dispatch once, then routes with it.
     pub(crate) fn prepared_entry<S: Simd>(prepared: S, state: &mut State<2>) -> bool {
         route!(super::prepared_probe => (prepared, state))
     }
@@ -354,7 +362,7 @@ fn generic_bool_entry_routes_to_selected_form() {
     }
 }
 
-// Prepared-S witness: entry obtains S via ordinary outer dispatch once, then routes with it.
+/// Prepared-S witness: entry obtains S via ordinary outer dispatch once, then routes with it.
 #[kithara::test]
 fn generic_prepared_s_entry_routes_to_selected_form() {
     use std::mem::discriminant;
@@ -378,8 +386,8 @@ fn generic_prepared_s_entry_routes_to_selected_form() {
     }
 }
 
-// Platform portability: Apple-aarch64 executes the real platform form; every other target
-// compiles without the platform path and selects Scalar.
+/// Platform portability: Apple-aarch64 executes the real platform form; every other target
+/// compiles without the platform path and selects Scalar.
 #[kithara::test]
 fn generic_platform_entry_routes_to_selected_form() {
     use std::mem::discriminant;
@@ -505,7 +513,7 @@ fn dispatch_generic_route_executes_selected_cell_and_exposes_routes() {
     assert_eq!(names, ["simd", "scalar", "entry"]);
 }
 
-// Sibling-access witness: a sibling module reaches the crate-private generic invoke directly.
+/// Sibling-access witness: a sibling module reaches the crate-private generic invoke directly.
 pub(crate) mod gen_bridge {
     pub(crate) fn run_prepared<S: fearless_simd::Simd>(
         prepared: S,
@@ -628,6 +636,13 @@ impl StatefulProbeRunner {
         "platform"
     }
 
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    fn run_platform_entry(&mut self) -> &'static str {
+        let form = stateful_platform_probe::Target::FORM;
+        self.executed = Some(form);
+        form
+    }
+
     fn run_simd(&mut self) -> &'static str {
         self.executed = Some("simd");
         "simd"
@@ -635,13 +650,6 @@ impl StatefulProbeRunner {
 
     fn run_simd_entry(&mut self) -> &'static str {
         let form = stateful_simd_probe::Target::FORM;
-        self.executed = Some(form);
-        form
-    }
-
-    #[cfg(any(target_os = "macos", target_os = "ios"))]
-    fn run_platform_entry(&mut self) -> &'static str {
-        let form = stateful_platform_probe::Target::FORM;
         self.executed = Some(form);
         form
     }
@@ -877,5 +885,6 @@ fn measured_cells_select_their_route_on_the_target() {
     }
     check_measured_cells!(
         crossover => [Simd, Scalar, Simd],
+        ratio_ramp => [Scalar, Simd, Simd],
     );
 }

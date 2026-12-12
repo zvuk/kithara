@@ -20,6 +20,7 @@ use crate::{
     ids::InternId,
     interact::{Hit, iced as iced_interact},
     mount,
+    mount::panel::{table::host::Table, tree::host::Tree},
     render::{InputOwner, ReadValue, Skin, document::Ctx},
 };
 
@@ -78,27 +79,27 @@ pub(super) struct HostedControl {
 }
 
 impl HostedState for () {
-    type Tree = ();
-    type Table = ();
     type Search = ();
+    type Table = ();
+    type Tree = ();
 
-    fn bind_tree(
-        _state: &Self::Tree,
-        _tree: &mount::panel::tree::host::Tree<'_>,
-        _read: Option<&Binding>,
-        _cx: Resolving<'_>,
-    ) {
-    }
+    fn bind_search(_state: &Self::Search, _read: Option<&Binding>, _cx: Resolving<'_>) {}
 
     fn bind_table(
         _state: &Self::Table,
-        _table: &mount::panel::table::host::Table<'_>,
+        _table: &Table<'_>,
         _read: Option<&Binding>,
         _cx: Resolving<'_>,
     ) {
     }
 
-    fn bind_search(_state: &Self::Search, _read: Option<&Binding>, _cx: Resolving<'_>) {}
+    fn bind_tree(
+        _state: &Self::Tree,
+        _tree: &Tree<'_>,
+        _read: Option<&Binding>,
+        _cx: Resolving<'_>,
+    ) {
+    }
 }
 
 impl TablePlan<()> {

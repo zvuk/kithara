@@ -51,12 +51,6 @@ impl TestDecoder {
 }
 
 impl Decoder for TestDecoder {
-    fn update_byte_len(&self, _: u64) {}
-
-    fn encoder_delay(&self) -> Option<EncoderDelay> {
-        Some(self.delay)
-    }
-
     fn delay_profile(&self) -> Option<DelayProfile> {
         Some(DelayProfile {
             codec: self.codec,
@@ -66,16 +60,12 @@ impl Decoder for TestDecoder {
         })
     }
 
-    fn set_encoder_delay(&mut self, delay: EncoderDelay) -> DecodeResult<()> {
-        if let Some(on_set) = self.on_set.take() {
-            on_set(delay);
-        }
-        self.delay = delay;
-        Ok(())
+    fn duration(&self) -> Option<crate::DecoderDuration> {
+        None
     }
 
-    fn prepared_encoder_delay(&self) -> Option<EncoderDelay> {
-        (self.prepared && !self.fail).then_some(self.delay)
+    fn encoder_delay(&self) -> Option<EncoderDelay> {
+        Some(self.delay)
     }
 
     fn next_chunk(&mut self) -> DecodeResult<DecoderChunkOutcome> {
@@ -99,6 +89,22 @@ impl Decoder for TestDecoder {
         ))))
     }
 
+    fn prepared_encoder_delay(&self) -> Option<EncoderDelay> {
+        (self.prepared && !self.fail).then_some(self.delay)
+    }
+
+    fn seek(&mut self, _: Duration) -> DecodeResult<DecoderSeekOutcome> {
+        panic!("head acquisition must not seek the playing decoder")
+    }
+
+    fn set_encoder_delay(&mut self, delay: EncoderDelay) -> DecodeResult<()> {
+        if let Some(on_set) = self.on_set.take() {
+            on_set(delay);
+        }
+        self.delay = delay;
+        Ok(())
+    }
+
     fn spec(&self) -> AudioSpec {
         AudioSpec::mono(self.delay.sample_rate)
     }
@@ -107,13 +113,7 @@ impl Decoder for TestDecoder {
         DecoderTrackInfo::default()
     }
 
-    fn duration(&self) -> Option<crate::DecoderDuration> {
-        None
-    }
-
-    fn seek(&mut self, _: Duration) -> DecodeResult<DecoderSeekOutcome> {
-        panic!("head acquisition must not seek the playing decoder")
-    }
+    fn update_byte_len(&self, _: u64) {}
 }
 
 struct Candidates {
@@ -142,8 +142,20 @@ impl Candidates {
 }
 
 impl VariantControl for Candidates {
+    fn abort_variant(&self, _: VariantTransition) -> bool {
+        unreachable!()
+    }
+
+    fn bind_active_reader(&self, _: OpenedReader) -> OpenedReader {
+        unreachable!()
+    }
+
     fn delay_candidates(&self) -> Option<Vec<MediaInfo>> {
         Some(self.info.clone())
+    }
+
+    fn format_change_segment_range(&self) -> StreamResult<Range<u64>> {
+        unreachable!()
     }
 
     fn open_inactive_reader(
@@ -163,18 +175,6 @@ impl VariantControl for Candidates {
                 None,
             )
         }))
-    }
-
-    fn bind_active_reader(&self, _: OpenedReader) -> OpenedReader {
-        unreachable!()
-    }
-
-    fn abort_variant(&self, _: VariantTransition) -> bool {
-        unreachable!()
-    }
-
-    fn format_change_segment_range(&self) -> StreamResult<Range<u64>> {
-        unreachable!()
     }
 
     fn plan_variant_reader(&self, _: Option<Duration>) -> StreamResult<Option<VariantReaderPlan>> {

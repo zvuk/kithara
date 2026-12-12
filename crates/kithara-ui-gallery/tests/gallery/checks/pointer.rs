@@ -22,9 +22,6 @@ use crate::{
     sections::Page,
 };
 
-const STEP_Y: f32 = 20.0;
-const STEP_X: f32 = 60.0;
-
 fn published(
     interface: &mut UserInterface<'_, Message, iced::Theme, iced::Renderer>,
     pressed: &[Event],
@@ -65,12 +62,32 @@ impl Window {
         }
     }
 
-    fn press(&mut self, button: Button, at: Point) -> Vec<Published> {
-        let published = self.press_once(button, at);
-        for event in &published {
-            drop(app::update(&mut self.gallery, Message::Ui(event.clone())));
+    fn each_press(&mut self, button: Button, mut visit: impl FnMut(Point, &[Published])) {
+        const STEP_Y: f32 = 20.0;
+        const STEP_X: f32 = 60.0;
+
+        let logical = Size::from(crate::cli::WINDOW);
+        let mut interface = UserInterface::build(
+            app::view(&self.gallery, window::Id::unique()),
+            logical,
+            mem::take(&mut self.cache),
+            &mut self.renderer,
+        );
+        let pressed = [Event::Mouse(mouse::Event::ButtonPressed(button))];
+        let rows = (0..)
+            .map(|row: u16| f32::from(row) * STEP_Y)
+            .take_while(|y| *y < logical.height);
+        for y in rows {
+            let columns = (0..)
+                .map(|column: u16| f32::from(column) * STEP_X)
+                .take_while(|x| *x < logical.width);
+            for x in columns {
+                let at = Point::new(x, y);
+                let published = published(&mut interface, &pressed, at, &mut self.renderer);
+                visit(at, &published);
+            }
         }
-        published
+        self.cache = interface.into_cache();
     }
 
     fn find<const N: usize>(
@@ -96,29 +113,18 @@ impl Window {
         found
     }
 
-    fn each_press(&mut self, button: Button, mut visit: impl FnMut(Point, &[Published])) {
-        let logical = Size::from(crate::cli::WINDOW);
-        let mut interface = UserInterface::build(
-            app::view(&self.gallery, window::Id::unique()),
-            logical,
-            mem::take(&mut self.cache),
-            &mut self.renderer,
-        );
-        let pressed = [Event::Mouse(mouse::Event::ButtonPressed(button))];
-        let rows = (0..)
-            .map(|row: u16| f32::from(row) * STEP_Y)
-            .take_while(|y| *y < logical.height);
-        for y in rows {
-            let columns = (0..)
-                .map(|column: u16| f32::from(column) * STEP_X)
-                .take_while(|x| *x < logical.width);
-            for x in columns {
-                let at = Point::new(x, y);
-                let published = published(&mut interface, &pressed, at, &mut self.renderer);
-                visit(at, &published);
-            }
+    fn open_menus(&self) -> Vec<u8> {
+        (1..=4)
+            .filter(|row| self.gallery.view.flag(&format!("ctx/{row}")))
+            .collect()
+    }
+
+    fn press(&mut self, button: Button, at: Point) -> Vec<Published> {
+        let published = self.press_once(button, at);
+        for event in &published {
+            drop(app::update(&mut self.gallery, Message::Ui(event.clone())));
         }
-        self.cache = interface.into_cache();
+        published
     }
 
     fn press_once(&mut self, button: Button, at: Point) -> Vec<Published> {
@@ -133,12 +139,6 @@ impl Window {
         let published = published(&mut interface, &pressed, at, &mut self.renderer);
         self.cache = interface.into_cache();
         published
-    }
-
-    fn open_menus(&self) -> Vec<u8> {
-        (1..=4)
-            .filter(|row| self.gallery.view.flag(&format!("ctx/{row}")))
-            .collect()
     }
 }
 

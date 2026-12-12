@@ -32,12 +32,6 @@ impl ModeledServer {
         }
     }
 
-    /// Build a URL for `path` under this server.
-    #[must_use]
-    pub fn url(&self, path: &str) -> Url {
-        self.base_url.join(path).expect("join modeled URL path")
-    }
-
     /// Download through this router with the default HTTP policy.
     #[must_use]
     pub fn downloader(&self) -> Downloader {
@@ -51,6 +45,12 @@ impl ModeledServer {
                 .runtime(Handle::current())
                 .build(),
         )
+    }
+
+    /// Build a URL for `path` under this server.
+    #[must_use]
+    pub fn url(&self, path: &str) -> Url {
+        self.base_url.join(path).expect("join modeled URL path")
     }
 }
 

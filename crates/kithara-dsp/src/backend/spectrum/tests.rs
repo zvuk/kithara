@@ -11,9 +11,6 @@ use crate::{
 const LENGTHS: [usize; 7] = [16, 48, 80, 240, 1024, 3072, 4096];
 const UNWRITTEN: f32 = -1.0;
 const TAPS: [usize; 5] = [1, 3, 7, 64, 257];
-/// Lags beyond the longest kernel.
-const EXTRA: usize = 300;
-
 type Forward = fn(FftLen, &[f32]) -> Result<[Vec<f32>; 2], SpectrumError>;
 type Correlate = fn(&[f32], &[f32], &mut [f32]) -> usize;
 
@@ -77,8 +74,8 @@ mod apple {
 
     pub(super) fn transforms() -> Vec<Transform> {
         Vec::from([Transform {
-            name: "accelerate",
             forward,
+            name: "accelerate",
             scale: accelerate::Dft::WINDOW_SCALE,
         }])
     }
@@ -143,6 +140,9 @@ fn every_routed_fft_dft_matches_the_windowed_direct_dft() {
 fn correlate_tracks_the_f64_sliding_dot_product_on_every_backend(
     #[case] rows: fn() -> Vec<Correlation>,
 ) {
+    /// Lags beyond the longest kernel.
+    const EXTRA: usize = 300;
+
     for row in rows() {
         let name = row.name;
         for taps in TAPS {

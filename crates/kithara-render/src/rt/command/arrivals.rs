@@ -39,6 +39,109 @@ impl Deck {
         }
     }
 
+    pub(crate) fn fire_ended(
+        &mut self,
+        level: &mut LevelInbox<'_, DeckProtocol>,
+        start: SessionFrame,
+        at: SessionFrame,
+        context_valid: bool,
+        read_pcm: ReadPcm,
+    ) {
+        loop {
+            let next =
+                self.armed
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(index, armed)| {
+                        let armed = (*armed)?;
+                        let from = Slot::new(u16::try_from(index).ok()?);
+                        (!matches!(armed.action, EndAction::ContinueSource { .. })
+                            && self.tracks.at(from).is_some_and(|track| {
+                                track.state() == crate::bridge::SlotState::Ended
+                            }))
+                        .then_some((index, armed))
+                    })
+                    .min_by_key(|(_, armed)| armed.seq);
+            let Some((index, armed)) = next else { break };
+            self.armed[index] = None;
+            let Some(mut due) = level.resume(armed.seq, start, at) else {
+                continue;
+            };
+            if let Err(refusal) = self.validate(due.commands()) {
+                due.refuse(refusal);
+                continue;
+            }
+            let seq = due.seq();
+            let part = due.commands_mut().remove(0);
+            self.interrupt_output(&mut due, &part);
+            match &part {
+                DeckPart::Chain { from, to } => {
+                    self.interrupt_stop(&mut due, *from, 0);
+                    if to != from {
+                        self.interrupt_stop(&mut due, *to, 0);
+                    }
+                }
+                _ => {
+                    if let Some(slot) = shifted_slot(&part) {
+                        self.interrupt_stop(&mut due, slot, 0);
+                    }
+                }
+            }
+            if let Some(returned) = self.apply(part, at, seq, context_valid, read_pcm, None) {
+                due.commands_mut().push(returned);
+            }
+            due.apply(());
+            self.resolve_armed(level, start, at);
+        }
+    }
+
+    pub(in crate::rt) fn release_armed(&mut self, level: &LevelInbox<'_, DeckProtocol>) {
+        for entry in &mut self.armed {
+            if entry.is_some_and(|armed| !level.is_parked(armed.seq)) {
+                *entry = None;
+            }
+        }
+    }
+
+    pub(crate) fn resolve_armed(
+        &mut self,
+        level: &mut LevelInbox<'_, DeckProtocol>,
+        start: SessionFrame,
+        at: SessionFrame,
+    ) {
+        self.release_armed(level);
+        for index in 0..self.armed.len() {
+            let Some(armed) = self.armed[index] else {
+                continue;
+            };
+            let from = Slot::new(u16::try_from(index).unwrap_or(u16::MAX));
+            let refusal = if self.tracks.at(from).is_none() {
+                Some(DeckRefusal::Empty { slot: from })
+            } else {
+                match armed.action {
+                    EndAction::Chain { to } if self.tracks.at(to).is_none() => {
+                        Some(DeckRefusal::Empty { slot: to })
+                    }
+                    EndAction::Adopt { segment }
+                        if self
+                            .tracks
+                            .at(from)
+                            .is_some_and(|track| segment <= track.segment()) =>
+                    {
+                        Some(DeckRefusal::Outdated { slot: from })
+                    }
+                    _ => None,
+                }
+            };
+            if let Some(refusal) = refusal {
+                self.armed[index] = None;
+                if let Some(due) = level.resume(armed.seq, start, at) {
+                    due.refuse(refusal);
+                }
+            }
+        }
+    }
+
     pub(crate) fn take_due(
         &mut self,
         due: Due<'_, DeckProtocol>,
@@ -104,137 +207,6 @@ impl Deck {
             due.commit();
         } else {
             due.apply(());
-        }
-    }
-
-    fn validate_due(
-        &mut self,
-        commands: &[DeckPart],
-        at: SessionFrame,
-        clock: RenderClock<'_, '_>,
-    ) -> Result<Option<SessionAnchor>, DeckRefusal> {
-        let musical_anchor = clock.musical_anchor(commands, at)?;
-        if commands
-            .iter()
-            .any(|part| matches!(part, DeckPart::Chain { .. }))
-        {
-            return Err(DeckRefusal::Deferral);
-        }
-        self.validate(commands)?;
-        Self::validate_program_at(commands, at)?;
-        if !clock.is_valid()
-            && commands.iter().any(|part| {
-                matches!(
-                    part,
-                    DeckPart::GainProgram { .. } | DeckPart::Program { .. }
-                )
-            })
-        {
-            return Err(DeckRefusal::AxisRestarted);
-        }
-        Ok(musical_anchor)
-    }
-
-    pub(crate) fn resolve_armed(
-        &mut self,
-        level: &mut LevelInbox<'_, DeckProtocol>,
-        start: SessionFrame,
-        at: SessionFrame,
-    ) {
-        self.release_armed(level);
-        for index in 0..self.armed.len() {
-            let Some(armed) = self.armed[index] else {
-                continue;
-            };
-            let from = Slot::new(u16::try_from(index).unwrap_or(u16::MAX));
-            let refusal = if self.tracks.at(from).is_none() {
-                Some(DeckRefusal::Empty { slot: from })
-            } else {
-                match armed.action {
-                    EndAction::Chain { to } if self.tracks.at(to).is_none() => {
-                        Some(DeckRefusal::Empty { slot: to })
-                    }
-                    EndAction::Adopt { segment }
-                        if self
-                            .tracks
-                            .at(from)
-                            .is_some_and(|track| segment <= track.segment()) =>
-                    {
-                        Some(DeckRefusal::Outdated { slot: from })
-                    }
-                    _ => None,
-                }
-            };
-            if let Some(refusal) = refusal {
-                self.armed[index] = None;
-                if let Some(due) = level.resume(armed.seq, start, at) {
-                    due.refuse(refusal);
-                }
-            }
-        }
-    }
-
-    pub(crate) fn fire_ended(
-        &mut self,
-        level: &mut LevelInbox<'_, DeckProtocol>,
-        start: SessionFrame,
-        at: SessionFrame,
-        context_valid: bool,
-        read_pcm: ReadPcm,
-    ) {
-        loop {
-            let next =
-                self.armed
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(index, armed)| {
-                        let armed = (*armed)?;
-                        let from = Slot::new(u16::try_from(index).ok()?);
-                        (!matches!(armed.action, EndAction::ContinueSource { .. })
-                            && self.tracks.at(from).is_some_and(|track| {
-                                track.state() == crate::bridge::SlotState::Ended
-                            }))
-                        .then_some((index, armed))
-                    })
-                    .min_by_key(|(_, armed)| armed.seq);
-            let Some((index, armed)) = next else { break };
-            self.armed[index] = None;
-            let Some(mut due) = level.resume(armed.seq, start, at) else {
-                continue;
-            };
-            if let Err(refusal) = self.validate(due.commands()) {
-                due.refuse(refusal);
-                continue;
-            }
-            let seq = due.seq();
-            let part = due.commands_mut().remove(0);
-            self.interrupt_output(&mut due, &part);
-            match &part {
-                DeckPart::Chain { from, to } => {
-                    self.interrupt_stop(&mut due, *from, 0);
-                    if to != from {
-                        self.interrupt_stop(&mut due, *to, 0);
-                    }
-                }
-                _ => {
-                    if let Some(slot) = shifted_slot(&part) {
-                        self.interrupt_stop(&mut due, slot, 0);
-                    }
-                }
-            }
-            if let Some(returned) = self.apply(part, at, seq, context_valid, read_pcm, None) {
-                due.commands_mut().push(returned);
-            }
-            due.apply(());
-            self.resolve_armed(level, start, at);
-        }
-    }
-
-    pub(in crate::rt) fn release_armed(&mut self, level: &LevelInbox<'_, DeckProtocol>) {
-        for entry in &mut self.armed {
-            if entry.is_some_and(|armed| !level.is_parked(armed.seq)) {
-                *entry = None;
-            }
         }
     }
 
@@ -312,6 +284,34 @@ impl Deck {
             }
         }
         Ok(())
+    }
+
+    fn validate_due(
+        &mut self,
+        commands: &[DeckPart],
+        at: SessionFrame,
+        clock: RenderClock<'_, '_>,
+    ) -> Result<Option<SessionAnchor>, DeckRefusal> {
+        let musical_anchor = clock.musical_anchor(commands, at)?;
+        if commands
+            .iter()
+            .any(|part| matches!(part, DeckPart::Chain { .. }))
+        {
+            return Err(DeckRefusal::Deferral);
+        }
+        self.validate(commands)?;
+        Self::validate_program_at(commands, at)?;
+        if !clock.is_valid()
+            && commands.iter().any(|part| {
+                matches!(
+                    part,
+                    DeckPart::GainProgram { .. } | DeckPart::Program { .. }
+                )
+            })
+        {
+            return Err(DeckRefusal::AxisRestarted);
+        }
+        Ok(musical_anchor)
     }
 
     /// Check an FX change against the unit it names.

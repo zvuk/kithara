@@ -27,9 +27,6 @@ use kithara_test_fixtures::{assets, integration_fixtures::drain_tone};
 use kithara_test_utils::{TestTempDir, temp_dir};
 
 const BLOCK_FRAMES: usize = 512;
-/// 100 ms of stereo audio at 44.1 kHz: `4_410` frames × 2 channels.
-const TARGET_SAMPLES: usize = 8_820;
-const MAX_RENDERED_FRAMES: usize = 9_000;
 /// Varispeed rate of the Glide scenario.
 const GLIDE_RATE: f32 = 1.25;
 /// `drain_tone`: four seconds of stereo PCM at 44.1 kHz.
@@ -135,6 +132,10 @@ where
     type Command = <kithara::host::HostCore<S> as kithara::host::HostOwner<S>>::Command;
     type Deck = <kithara::host::HostCore<S> as kithara::host::HostOwner<S>>::Deck;
 
+    fn release_id(command: &Self::Command) -> Option<kithara::host::DeckId> {
+        kithara::host::HostCore::<S>::release_id(command)
+    }
+
     fn render_offline(
         &mut self,
         position: u64,
@@ -188,10 +189,6 @@ where
             fn begin_pass(&mut self);
             fn pass(&mut self) -> Vec<kithara::host::HostSettled>;
         }
-    }
-
-    fn release_id(command: &Self::Command) -> Option<kithara::host::DeckId> {
-        kithara::host::HostCore::<S>::release_id(command)
     }
 }
 
@@ -372,6 +369,10 @@ async fn stalled_on_owner_still_trips_liveness_budget() {
 #[kithara::flash(io)]
 #[kithara_test_utils::kithara::hang_watchdog(timeout = Duration::from_secs(5), ctx = String)]
 async fn render_target(harness: &OfflinePlayer) -> Vec<f32> {
+    /// 100 ms of stereo audio at 44.1 kHz: `4_410` frames × 2 channels.
+    const TARGET_SAMPLES: usize = 8_820;
+    const MAX_RENDERED_FRAMES: usize = 9_000;
+
     let mut rendered: Vec<f32> = Vec::new();
     let mut total_frames: usize = 0;
     while rendered.len() < TARGET_SAMPLES && total_frames < MAX_RENDERED_FRAMES {

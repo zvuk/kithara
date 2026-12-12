@@ -132,19 +132,6 @@ impl<'m, 'v> Expander<'m, 'v> {
         }
     }
 
-    /// Hands one site to the visitor, naming the popover a write from it shuts.
-    pub(super) fn visit(
-        &mut self,
-        site: ControlSite<'_>,
-        origin: &SourceUri,
-    ) -> Result<(), UiDocError> {
-        let shuts = match &self.surface {
-            Some(Surface::Popover(open, PopoverDismiss::OnAnyAction)) => Some(open),
-            _ => None,
-        };
-        (self.visitor)(ControlSite { shuts, ..site }, origin)
-    }
-
     pub(crate) fn expand_module(
         &mut self,
         set: &ModuleSet,
@@ -209,6 +196,19 @@ impl<'m, 'v> Expander<'m, 'v> {
             chrome: doc.chrome,
             includes: std::mem::take(&mut self.includes),
         })
+    }
+
+    /// Hands one site to the visitor, naming the popover a write from it shuts.
+    pub(super) fn visit(
+        &mut self,
+        site: ControlSite<'_>,
+        origin: &SourceUri,
+    ) -> Result<(), UiDocError> {
+        let shuts = match &self.surface {
+            Some(Surface::Popover(open, PopoverDismiss::OnAnyAction)) => Some(open),
+            _ => None,
+        };
+        (self.visitor)(ControlSite { shuts, ..site }, origin)
     }
 }
 

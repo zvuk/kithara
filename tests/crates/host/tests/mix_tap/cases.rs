@@ -22,11 +22,12 @@ use crate::{deck_fx::route_to, underrun};
 pub(super) const SAMPLE_RATE: u32 = 44_100;
 pub(super) const BLOCK_FRAMES: usize = 512;
 const BLOCKS: usize = 20;
-/// The level of the constant the effect decks play.
-const LEVEL: f32 = 0.2;
 
 #[kithara::test(tokio, platform = all)]
 async fn deck_eq_processes_the_crossfade_sum() {
+    /// Bands of the deck's default equalizer layout.
+    const DECK_EQ_BANDS: usize = 10;
+
     use std::num::NonZeroU32;
 
     use kithara::effects::{
@@ -70,9 +71,6 @@ async fn deck_eq_processes_the_crossfade_sum() {
         "one deck EQ state processes the gained sum of both faded slots"
     );
 }
-
-/// Bands of the deck's default equalizer layout.
-const DECK_EQ_BANDS: usize = 10;
 
 /// Plays one constant, manually crossfades to a second, and captures everything the
 /// deck sounded from its first block, with `cut` on the deck's lowest band.
@@ -144,7 +142,7 @@ async fn crossfade_take(cut: Option<kithara::effects::GainDb>) -> Vec<f32> {
     take
 }
 
-// Advance one callback period between reads instead of draining an offline burst.
+/// Advance one callback period between reads instead of draining an offline burst.
 #[kithara::flash(true)]
 pub(super) async fn render_effect_window(harness: &OfflinePlayer, frames: usize) -> Vec<f32> {
     use kithara::platform::time::{self, Duration};
@@ -169,6 +167,7 @@ async fn deck_multiband_eq_keeps_pcm_and_settings_across_a_host_rate_change() {
     deck_eq_format_change(true).await;
 }
 
+#[cfg(not(rtsan))]
 #[kithara::test(
     tokio,
     tracing(
@@ -177,14 +176,20 @@ async fn deck_multiband_eq_keeps_pcm_and_settings_across_a_host_rate_change() {
     platform = all,
 )]
 async fn nonblocking_deck_multiband_eq_keeps_pcm_and_settings_across_a_host_rate_change() {
-    #[cfg(not(any(feature = "flash", feature = "no-block", rtsan)))]
+    #[cfg(not(any(feature = "flash", feature = "no-block")))]
     let sampling = kithara::platform::tokio::task::spawn(trace_native_feeds());
     deck_eq_format_change(false).await;
-    #[cfg(not(any(feature = "flash", feature = "no-block", rtsan)))]
+    #[cfg(not(any(feature = "flash", feature = "no-block")))]
     {
         sampling.abort();
         let _ = sampling.await;
     }
+}
+
+#[cfg(rtsan)]
+#[kithara::test(tokio, platform = all)]
+async fn nonblocking_deck_multiband_eq_keeps_pcm_and_settings_across_a_host_rate_change() {
+    deck_eq_format_change(false).await;
 }
 
 #[cfg(not(any(feature = "flash", feature = "no-block", rtsan)))]
@@ -419,6 +424,9 @@ async fn deck_eq_format_change(block_on_underrun: bool) {
 }
 
 fn steady(take: &[f32]) -> bool {
+    /// The level of the constant the effect decks play.
+    const LEVEL: f32 = 0.2;
+
     take.iter()
         .all(|sample| sample.to_bits() == LEVEL.to_bits())
 }

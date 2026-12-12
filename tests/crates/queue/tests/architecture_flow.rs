@@ -29,12 +29,13 @@ use crate::bufpool_ext::TestPools;
 
 const SAMPLE_RATE: u32 = 44_100;
 const BLOCK_FRAMES: usize = 512;
-const RENDER_BLOCK_BUDGET: usize = 512;
 
 #[kithara::test(tokio, multi_thread, timeout(Duration::from_secs(120)))]
 #[ignore = "run through just arch viz --scenario queue-playback"]
 #[serial]
 async fn queue_playback_architecture(#[future(awt)] served_mp3: (TestServerHelper, Url)) {
+    const RENDER_BLOCK_BUDGET: usize = 512;
+
     let trace_path = env::var_os("ARCHITECTURE_TRACE_PATH").expect("architecture trace path");
     let probes = usdt_trace::scope();
     let (_helper, url) = served_mp3;

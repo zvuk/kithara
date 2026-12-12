@@ -1,21 +1,3 @@
-//! Cargo never removes a build unit, so a build directory keeps every unit any
-//! of its builds ever produced; a dependency update alone builds every member
-//! above it again under a new hash. This pass keeps the units some build still
-//! asks for and removes the rest.
-//!
-//! What a build asks for is told by what it built last: the newest instance of
-//! each unit - one package's target of one kind with one feature set - plus
-//! every instance built within the window before it, since two builds of one
-//! lane can each want their own and run together. Everything those reach
-//! through the dependencies their fingerprints name stays, however old: Cargo
-//! rewrites a unit only when it builds it again, so a unit every build reuses
-//! keeps the date of its first build. A unit nothing kept reaches goes, its
-//! fingerprint before its outputs, so a pass cut short leaves a unit Cargo
-//! builds again rather than one it believes is still there.
-//!
-//! The fingerprint format is Cargo's own. A pass that cannot read it removes
-//! nothing and says so.
-
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     fs, io,

@@ -52,19 +52,6 @@ struct Capture {
 }
 
 impl Capture {
-    fn frames(&self) -> usize {
-        self.samples.len() / usize::from(CHANNELS)
-    }
-
-    fn push(&mut self, chunk: &AudioChunk) {
-        assert_eq!(chunk.spec().sample_rate.get(), RATE);
-        assert_eq!(chunk.spec().channels(), CHANNELS);
-        assert_eq!(chunk.samples.len(), chunk.frames() * usize::from(CHANNELS));
-        assert!(chunk.samples.iter().all(|sample| sample.is_finite()));
-        self.chunks.push((self.frames(), chunk.meta));
-        self.samples.extend_from_slice(&chunk.samples);
-    }
-
     fn assert_media_phase(&self, original: bool, origin: Duration, score: &[usize]) {
         let (markers, _) = marked_rhythm_markers(&self.samples, CHANNELS, RATE);
         let mut media_markers = Vec::new();
@@ -94,6 +81,19 @@ impl Capture {
                     .as_slice(),
             );
         }
+    }
+
+    fn frames(&self) -> usize {
+        self.samples.len() / usize::from(CHANNELS)
+    }
+
+    fn push(&mut self, chunk: &AudioChunk) {
+        assert_eq!(chunk.spec().sample_rate.get(), RATE);
+        assert_eq!(chunk.spec().channels(), CHANNELS);
+        assert_eq!(chunk.samples.len(), chunk.frames() * usize::from(CHANNELS));
+        assert!(chunk.samples.iter().all(|sample| sample.is_finite()));
+        self.chunks.push((self.frames(), chunk.meta));
+        self.samples.extend_from_slice(&chunk.samples);
     }
 
     fn report(&self, label: &str, backend: DecoderBackend, mode: GaplessMode) {

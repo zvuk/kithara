@@ -169,7 +169,6 @@ impl<R> CachedReader<R> {
     /// stored resource or a fresh writer, never the generation that ended.
     pub async fn writer_released(&self) {
         let mut watch = self.writer.0.clone();
-        // The marker never sends: its drop is the one change this awaits.
         let _ = watch.changed().await;
     }
 }

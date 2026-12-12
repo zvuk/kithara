@@ -23,16 +23,24 @@ where
         Track::accept_tempo(self, trajectory);
     }
 
-    fn tempo_bounds(&self, pass: DeckPass<'_>) -> kithara_play::TempoBounds {
-        Track::tempo_bounds(self, pass)
-    }
-
     fn prepare_tempo(
         &mut self,
         proposal: &mut kithara_play::TempoProposal<'_>,
         out: &mut Outbox<'_>,
     ) -> Result<(), PlayError> {
         Track::prepare_tempo(self, proposal, out)
+    }
+
+    fn settle(&mut self, receipt: TrackReceipt<'_>, _pass: DeckPass<'_>, out: &mut Outbox<'_>) {
+        Player::settle(self, receipt, out);
+    }
+
+    fn tempo_bounds(&self, pass: DeckPass<'_>) -> kithara_play::TempoBounds {
+        Track::tempo_bounds(self, pass)
+    }
+
+    fn tick(&mut self, pass: DeckPass<'_>, out: &mut Outbox<'_>) {
+        Player::tick(self, pass.now, out);
     }
 
     fn wants_output(&self) -> bool {
@@ -49,13 +57,5 @@ where
             fn release(&mut self);
             fn drain(&mut self, pass: DeckPass<'_>, out: &mut Outbox<'_>);
         }
-    }
-
-    fn settle(&mut self, receipt: TrackReceipt<'_>, _pass: DeckPass<'_>, out: &mut Outbox<'_>) {
-        Player::settle(self, receipt, out);
-    }
-
-    fn tick(&mut self, pass: DeckPass<'_>, out: &mut Outbox<'_>) {
-        Player::tick(self, pass.now, out);
     }
 }

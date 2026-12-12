@@ -6,21 +6,21 @@ use kithara_derive::Ranged;
 pub struct Semitones(i8);
 
 impl Semitones {
-    /// One semitone up, held at [`Self::MAX`].
-    #[must_use]
-    pub const fn step_up(self) -> Self {
-        if self.0 < Self::MAX.0 {
-            Self(self.0 + 1)
-        } else {
-            self
-        }
-    }
-
     /// One semitone down, held at [`Self::MIN`].
     #[must_use]
     pub const fn step_down(self) -> Self {
         if self.0 > Self::MIN.0 {
             Self(self.0 - 1)
+        } else {
+            self
+        }
+    }
+
+    /// One semitone up, held at [`Self::MAX`].
+    #[must_use]
+    pub const fn step_up(self) -> Self {
+        if self.0 < Self::MAX.0 {
+            Self(self.0 + 1)
         } else {
             self
         }
@@ -66,6 +66,25 @@ impl Pitch {
         shift: Semitones::DEFAULT,
     };
 
+    /// The pitch factor for source advancing `speed` frames per output frame.
+    #[must_use]
+    pub fn factor(self, speed: f64) -> f64 {
+        let shift = (f64::from(self.shift().0) / 12.0).exp2();
+        if self.keylock() { shift } else { speed * shift }
+    }
+
+    /// Whether keylock holds the pitch against speed.
+    #[must_use]
+    pub const fn keylock(self) -> bool {
+        matches!(self, Self::Held { .. })
+    }
+
+    pub(crate) const fn shift(self) -> Semitones {
+        match self {
+            Self::Vinyl { shift } | Self::Held { shift } => shift,
+        }
+    }
+
     /// This pitch moved by `step`.
     #[must_use]
     pub const fn step(self, step: PitchStep) -> Self {
@@ -77,25 +96,6 @@ impl Pitch {
             PitchStep::Keylock(true) => Self::Held { shift },
             PitchStep::Keylock(false) => Self::Vinyl { shift },
             PitchStep::ToggleKeylock => self.step(PitchStep::Keylock(!self.keylock())),
-        }
-    }
-
-    /// Whether keylock holds the pitch against speed.
-    #[must_use]
-    pub const fn keylock(self) -> bool {
-        matches!(self, Self::Held { .. })
-    }
-
-    /// The pitch factor for source advancing `speed` frames per output frame.
-    #[must_use]
-    pub fn factor(self, speed: f64) -> f64 {
-        let shift = (f64::from(self.shift().0) / 12.0).exp2();
-        if self.keylock() { shift } else { speed * shift }
-    }
-
-    pub(crate) const fn shift(self) -> Semitones {
-        match self {
-            Self::Vinyl { shift } | Self::Held { shift } => shift,
         }
     }
 

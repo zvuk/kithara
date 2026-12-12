@@ -95,24 +95,13 @@ fn ends_within_cases(
     );
 }
 
+#[derive(derive_more::Deref, derive_more::DerefMut)]
 pub(super) struct Rig {
+    #[deref]
+    #[deref_mut]
     deck: DeckRig<TestPools>,
     sources: Vec<TestTempDir>,
     worker: std::cell::OnceCell<crate::PlayWorker<TestPools>>,
-}
-
-impl std::ops::Deref for Rig {
-    type Target = DeckRig<TestPools>;
-
-    fn deref(&self) -> &Self::Target {
-        &self.deck
-    }
-}
-
-impl std::ops::DerefMut for Rig {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        &mut self.deck
-    }
 }
 
 #[derive(fieldwork::Fieldwork)]
@@ -137,12 +126,6 @@ impl From<Receipt<DeckProtocol>> for Answer {
 }
 
 impl Rig {
-    fn worker(&self) -> &crate::PlayWorker<TestPools> {
-        self.worker.get_or_init(|| {
-            crate::PlayWorker::new(crate::PlayWorkerConfig::builder(pools()).build())
-        })
-    }
-
     pub(super) fn block(&mut self, at: SessionFrame, stopped_at: f64) -> Vec<Answer> {
         self.deck
             .block(at, stopped_at)
@@ -159,6 +142,12 @@ impl Rig {
             .into_iter()
             .map(Answer::from)
             .collect()
+    }
+
+    fn worker(&self) -> &crate::PlayWorker<TestPools> {
+        self.worker.get_or_init(|| {
+            crate::PlayWorker::new(crate::PlayWorkerConfig::builder(pools()).build())
+        })
     }
 }
 

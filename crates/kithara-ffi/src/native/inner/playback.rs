@@ -16,10 +16,8 @@ use crate::{
 };
 
 impl NativeInner {
-    pub(crate) fn notify_interruption(&self, kind: InterruptionKind) {
-        if let Err(error) = self.queue.notify_interruption(kind) {
-            tracing::warn!(%error, "platform interruption was not accepted");
-        }
+    pub(crate) fn configure_track(&self, change: TrackSettingsChange) -> Result<(), FfiError> {
+        self.queue.configure_track(change).map_err(Into::into)
     }
 
     pub(crate) fn next(&self, transition: crate::types::FfiTransition) -> Result<(), FfiError> {
@@ -29,6 +27,12 @@ impl NativeInner {
             .map_err(|error| FfiError::Internal {
                 description: error.to_string(),
             })
+    }
+
+    pub(crate) fn notify_interruption(&self, kind: InterruptionKind) {
+        if let Err(error) = self.queue.notify_interruption(kind) {
+            tracing::warn!(%error, "platform interruption was not accepted");
+        }
     }
 
     pub(crate) fn return_to_previous_item(&self) -> Result<(), FfiError> {
@@ -54,6 +58,18 @@ impl NativeInner {
                 callback.on_complete(false);
             }
         }
+    }
+
+    pub(crate) fn set_muted(&self, muted: bool) -> Result<(), FfiError> {
+        self.queue
+            .mix(When::Next, DeckMixSettingsChange::Muted(muted))
+            .map_err(Into::into)
+    }
+
+    pub(crate) fn set_volume(&self, volume: f32) -> Result<(), FfiError> {
+        self.queue
+            .mix(When::Next, DeckMixSettingsChange::Volume(volume.into()))
+            .map_err(Into::into)
     }
 
     pub(crate) fn snapshot(&self) -> FfiPlayerSnapshot {
@@ -103,22 +119,6 @@ impl NativeInner {
             #[expr(f32::from($))]
             pub(crate) fn volume(&self) -> f32;
         }
-    }
-
-    pub(crate) fn set_muted(&self, muted: bool) -> Result<(), FfiError> {
-        self.queue
-            .mix(When::Next, DeckMixSettingsChange::Muted(muted))
-            .map_err(Into::into)
-    }
-
-    pub(crate) fn set_volume(&self, volume: f32) -> Result<(), FfiError> {
-        self.queue
-            .mix(When::Next, DeckMixSettingsChange::Volume(volume.into()))
-            .map_err(Into::into)
-    }
-
-    pub(crate) fn configure_track(&self, change: TrackSettingsChange) -> Result<(), FfiError> {
-        self.queue.configure_track(change).map_err(Into::into)
     }
 }
 

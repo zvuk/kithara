@@ -130,24 +130,17 @@ impl<S> HostConfig<S> {
         }
     }
 
-    /// Settings the Host starts with.
-    #[must_use]
-    pub const fn settings(&self) -> HostSettings {
-        match self {
-            Self::Realtime { settings, .. } => *settings,
-            #[cfg(feature = "offline")]
-            Self::Offline { settings, .. } => *settings,
-        }
-    }
-
-    /// Maximum simultaneously open or closing deck scopes.
-    #[must_use]
-    pub const fn max_decks(&self) -> NonZeroU16 {
-        match self {
-            Self::Realtime { max_decks, .. } => *max_decks,
-            #[cfg(feature = "offline")]
-            Self::Offline { max_decks, .. } => *max_decks,
-        }
+    pub(crate) fn channel_config(&self) -> ScopedConfig {
+        ScopedConfig::builder()
+            .root(ChannelConfig::builder().build())
+            .scopes(self.max_decks())
+            .scope(
+                ChannelConfig::builder()
+                    .capacity(self.deck_capacity())
+                    .targets(self.max_deck_slots().get())
+                    .build(),
+            )
+            .build()
     }
 
     /// Batches in flight per deck scope.
@@ -170,16 +163,23 @@ impl<S> HostConfig<S> {
         }
     }
 
-    pub(crate) fn channel_config(&self) -> ScopedConfig {
-        ScopedConfig::builder()
-            .root(ChannelConfig::builder().build())
-            .scopes(self.max_decks())
-            .scope(
-                ChannelConfig::builder()
-                    .capacity(self.deck_capacity())
-                    .targets(self.max_deck_slots().get())
-                    .build(),
-            )
-            .build()
+    /// Maximum simultaneously open or closing deck scopes.
+    #[must_use]
+    pub const fn max_decks(&self) -> NonZeroU16 {
+        match self {
+            Self::Realtime { max_decks, .. } => *max_decks,
+            #[cfg(feature = "offline")]
+            Self::Offline { max_decks, .. } => *max_decks,
+        }
+    }
+
+    /// Settings the Host starts with.
+    #[must_use]
+    pub const fn settings(&self) -> HostSettings {
+        match self {
+            Self::Realtime { settings, .. } => *settings,
+            #[cfg(feature = "offline")]
+            Self::Offline { settings, .. } => *settings,
+        }
     }
 }

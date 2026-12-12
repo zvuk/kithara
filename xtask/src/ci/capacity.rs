@@ -1,14 +1,3 @@
-//! Host capacity accounting: what the configured targets actually cost.
-//!
-//! A target is a logical budget and the volume pays physical bytes. A
-//! content-addressed store keeps each blob once while every entry claims it,
-//! a sparse or cloned file is larger in every listing than it is on disk, and
-//! the same blocks can be counted under two paths. So the two views are
-//! measured apart and never inferred from one another: a logical target
-//! proves no physical capacity. A value no measurement reported stays unknown
-//! rather than reading as zero, and the bytes active work holds stay counted
-//! against every ceiling instead of being excused from it.
-
 use serde_json::Value;
 
 /// One measured budget or store, in bytes, as its owner measured it.

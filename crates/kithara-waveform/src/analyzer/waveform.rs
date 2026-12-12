@@ -63,6 +63,12 @@ impl WaveformAnalyzer {
         })
     }
 
+    /// Source frames in each pre-rolled window body.
+    #[must_use]
+    pub fn body_frames(&self) -> u64 {
+        self.hop() * 3
+    }
+
     /// Build the shared window pass without allocating display columns.
     ///
     /// # Errors
@@ -78,32 +84,6 @@ impl WaveformAnalyzer {
         let mut pass = Self::new(sample_rate, params, pools)?;
         pass.capture_peaks = false;
         Ok(pass)
-    }
-
-    /// Source frames in each pre-rolled window body.
-    #[must_use]
-    pub fn body_frames(&self) -> u64 {
-        self.hop() * 3
-    }
-
-    /// Accept PCM and emit each completed window's source range and stereo powers.
-    /// The same filter operation also produces display columns when enabled.
-    ///
-    /// # Errors
-    /// Nonfinite input, failed filtering or exhausted partial-window storage.
-    pub fn push_with_power<S, F>(
-        &mut self,
-        pools: &PoolRegion<S>,
-        pcm: &[f32],
-        channels: usize,
-        at: u64,
-        sink: &mut F,
-    ) -> Result<(), AnalyzerError>
-    where
-        S: HasPool<f32>,
-        F: FnMut(Range<u64>, BandPower),
-    {
-        self.push_inner(pools, pcm, channels, at, Some(sink))
     }
 
     /// Accepts complete interleaved frames at absolute source position `at`.
@@ -153,6 +133,26 @@ impl WaveformAnalyzer {
             self.evict_overflow();
         }
         Ok(())
+    }
+
+    /// Accept PCM and emit each completed window's source range and stereo powers.
+    /// The same filter operation also produces display columns when enabled.
+    ///
+    /// # Errors
+    /// Nonfinite input, failed filtering or exhausted partial-window storage.
+    pub fn push_with_power<S, F>(
+        &mut self,
+        pools: &PoolRegion<S>,
+        pcm: &[f32],
+        channels: usize,
+        at: u64,
+        sink: &mut F,
+    ) -> Result<(), AnalyzerError>
+    where
+        S: HasPool<f32>,
+        F: FnMut(Range<u64>, BandPower),
+    {
+        self.push_inner(pools, pcm, channels, at, Some(sink))
     }
 
     /// # Errors
@@ -228,23 +228,6 @@ impl WaveformAnalyzer {
             .ok_or_else(|| FilterError::Shape.into())
     }
 
-    /// Publish enabled display columns and emit the final covered power window.
-    /// `fold = None` keeps an energy-only pass free of display allocations.
-    ///
-    /// # Errors
-    /// Unrepresentable coordinates or failed filtering of the final partial window.
-    pub fn snapshot_with_power<F>(
-        &mut self,
-        fold: Option<NonZeroU32>,
-        extent: Option<u64>,
-        sink: &mut F,
-    ) -> Result<Option<Waveform>, AnalyzerError>
-    where
-        F: FnMut(Range<u64>, BandPower),
-    {
-        self.snapshot_inner(fold, extent, Some(sink))
-    }
-
     fn snapshot_inner(
         &mut self,
         fold: Option<NonZeroU32>,
@@ -289,6 +272,23 @@ impl WaveformAnalyzer {
             }
         }
         Ok(Some(Waveform::analysed(out, span_frames)))
+    }
+
+    /// Publish enabled display columns and emit the final covered power window.
+    /// `fold = None` keeps an energy-only pass free of display allocations.
+    ///
+    /// # Errors
+    /// Unrepresentable coordinates or failed filtering of the final partial window.
+    pub fn snapshot_with_power<F>(
+        &mut self,
+        fold: Option<NonZeroU32>,
+        extent: Option<u64>,
+        sink: &mut F,
+    ) -> Result<Option<Waveform>, AnalyzerError>
+    where
+        F: FnMut(Range<u64>, BandPower),
+    {
+        self.snapshot_inner(fold, extent, Some(sink))
     }
 
     pub fn write_resume(&self, out: &mut Vec<u8>) {

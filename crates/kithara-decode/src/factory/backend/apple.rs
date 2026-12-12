@@ -218,7 +218,7 @@ fn round_scaled_frames(count: u64, source_rate: u32, output_rate: u32) -> Decode
 /// RED (device repro): on the size-reduced apple-only build (no symphonia
 /// fallback), `MediaInfo { codec: AacLc, container: None }` over real fMP4
 /// bytes must resolve the shared container hint before backend dispatch.
-#[cfg(all(test, apple_backend))]
+#[cfg(test)]
 mod apple_factory_tests {
     use std::{io::Cursor, num::NonZeroU32};
 
@@ -665,7 +665,7 @@ mod apple_factory_tests {
 /// `pipeline/seek/emit.rs` never moves the stream's byte cursor. What only the
 /// factory owns is handing the resource length from `config.byte_len_handle`
 /// to the MPEG demuxer while it opens, so that is all this test asserts.
-#[cfg(all(test, apple_backend))]
+#[cfg(test)]
 mod apple_headerless_cbr_mp3_tests {
     use std::{io::Cursor, sync::atomic::AtomicU64};
 
@@ -741,7 +741,7 @@ mod apple_headerless_cbr_mp3_tests {
     }
 }
 
-#[cfg(all(test, apple_backend))]
+#[cfg(test)]
 mod apple_container_identity_tests {
     use std::io::Cursor;
 
@@ -793,7 +793,7 @@ mod apple_container_identity_tests {
     }
 }
 
-#[cfg(all(test, apple_backend))]
+#[cfg(test)]
 mod apple_output_clock_tests {
     use std::io::Cursor;
 

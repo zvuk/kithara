@@ -9,6 +9,7 @@ use std::{
 use anyhow::{Context, Result, ensure};
 use kithara_devtools_context::{
     common::project::{PerfConfig, ProjectConfig, StressRenderBudgets},
+    consts::{MAX_INVENTORY_BYTES, MAX_JUNIT_BYTES, MAX_MANIFEST_BYTES},
     io::read_bounded_utf8,
     junit::parse_junit_report,
     verdict::ChildFailure,
@@ -18,6 +19,7 @@ use kithara_devtools_stress::{
     run_output, run_stderr_output,
 };
 use kithara_devtools_test::{LaneChoice, LaneToggles, NextestAction, inventory_args, resolve};
+use toml::{Table, Value};
 
 use crate::{
     evidence,
@@ -65,11 +67,7 @@ pub(crate) fn run(params: &MatrixParams, project: &ProjectConfig, root: &Path) -
         tracked.status.success(),
         "measurement nextest config must be committed"
     );
-    let config = read_bounded_utf8(
-        &config_path,
-        kithara_devtools_context::consts::MAX_MANIFEST_BYTES as u64,
-        "nextest config",
-    )?;
+    let config = read_bounded_utf8(&config_path, MAX_MANIFEST_BYTES as u64, "nextest config")?;
     let mut planned = Vec::new();
     for lane in lanes {
         let runner = resolve(
@@ -113,7 +111,7 @@ pub(crate) fn run(params: &MatrixParams, project: &ProjectConfig, root: &Path) -
         nextest: command_text(root, "cargo-nextest", &["nextest", "--version"])?,
         nextest_config_sha256: evidence::digest(
             &config_path,
-            kithara_devtools_context::consts::MAX_MANIFEST_BYTES as u64,
+            MAX_MANIFEST_BYTES as u64,
             "nextest config",
         )?,
         primary_lane,
@@ -193,11 +191,7 @@ fn run_repeat(
             listed.code(),
         ));
     }
-    let json = read_bounded_utf8(
-        &inventory_path,
-        kithara_devtools_context::consts::MAX_INVENTORY_BYTES,
-        "matrix inventory",
-    )?;
+    let json = read_bounded_utf8(&inventory_path, MAX_INVENTORY_BYTES, "matrix inventory")?;
     validate_inventory(&json)?;
     let preparation_secs = prepared.elapsed().as_secs_f64();
     let mut command = lane.runner.command(NextestAction::Run, &arguments)?;
@@ -219,18 +213,14 @@ fn run_repeat(
     let duration_secs = clock.elapsed().as_secs_f64();
     let finished_unix_ms = evidence::unix_ms()?;
     let (junit_sha256, nextest_run_id) = if junit_path.is_file() {
-        let xml = read_bounded_utf8(
-            &junit_path,
-            kithara_devtools_context::consts::MAX_JUNIT_BYTES,
-            "matrix JUnit",
-        )?;
+        let xml = read_bounded_utf8(&junit_path, MAX_JUNIT_BYTES, "matrix JUnit")?;
         let execution = parse_junit_report(&xml)
             .ok()
             .and_then(|report| report.run_id);
         (
             Some(evidence::digest(
                 &junit_path,
-                kithara_devtools_context::consts::MAX_JUNIT_BYTES,
+                MAX_JUNIT_BYTES,
                 "matrix JUnit",
             )?),
             execution,
@@ -251,12 +241,12 @@ fn run_repeat(
         finished_unix_ms,
         nextest_config_sha256: evidence::digest(
             &config_path,
-            kithara_devtools_context::consts::MAX_MANIFEST_BYTES as u64,
+            MAX_MANIFEST_BYTES as u64,
             "invocation config",
         )?,
         inventory_sha256: evidence::digest(
             &inventory_path,
-            kithara_devtools_context::consts::MAX_INVENTORY_BYTES,
+            MAX_INVENTORY_BYTES,
             "matrix inventory",
         )?,
         junit_sha256,
@@ -326,22 +316,17 @@ fn validate_arguments(arguments: &[String]) -> Result<()> {
 }
 
 fn isolated_config(source: &Path, destination: &Path, profile: &str, junit: &Path) -> Result<()> {
-    fn table(value: &mut toml::Value) -> Result<&mut toml::Table> {
+    fn table(value: &mut Value) -> Result<&mut Table> {
         value
             .as_table_mut()
             .context("nextest configuration item must be a table")
     }
-    let text = read_bounded_utf8(
-        source,
-        kithara_devtools_context::consts::MAX_MANIFEST_BYTES as u64,
-        "nextest config",
-    )?;
-    let mut config: toml::Table =
-        toml::from_str(&text).context("parse measurement nextest config")?;
+    let text = read_bounded_utf8(source, MAX_MANIFEST_BYTES as u64, "nextest config")?;
+    let mut config: Table = toml::from_str(&text).context("parse measurement nextest config")?;
     let profiles = table(
         config
             .entry("profile")
-            .or_insert_with(|| toml::Value::Table(toml::Table::new())),
+            .or_insert_with(|| Value::Table(Table::new())),
     )?;
     ensure!(
         matches!(profile, "default" | "default-miri") || profiles.contains_key(profile),
@@ -350,29 +335,26 @@ fn isolated_config(source: &Path, destination: &Path, profile: &str, junit: &Pat
     let selected = table(
         profiles
             .entry(profile)
-            .or_insert_with(|| toml::Value::Table(toml::Table::new())),
+            .or_insert_with(|| Value::Table(Table::new())),
     )?;
     let junit_config = table(
         selected
             .entry("junit")
-            .or_insert_with(|| toml::Value::Table(toml::Table::new())),
+            .or_insert_with(|| Value::Table(Table::new())),
     )?;
     junit_config.insert(
         "path".to_owned(),
-        toml::Value::String(junit.to_string_lossy().into_owned()),
+        Value::String(junit.to_string_lossy().into_owned()),
     );
-    junit_config.insert(
-        "store-success-output".to_owned(),
-        toml::Value::Boolean(true),
-    );
+    junit_config.insert("store-success-output".to_owned(), Value::Boolean(true));
     let store = table(
         config
             .entry("store")
-            .or_insert_with(|| toml::Value::Table(toml::Table::new())),
+            .or_insert_with(|| Value::Table(Table::new())),
     )?;
     store.insert(
         "dir".to_owned(),
-        toml::Value::String(
+        Value::String(
             destination
                 .with_extension("store")
                 .to_string_lossy()
@@ -668,7 +650,7 @@ fn passes() {
         let temp = tempfile::tempdir().expect("configuration fixture");
         let source = temp.path().join("source.toml");
         fs::write(&source, CONFIG).expect("source policy");
-        let original: toml::Table = toml::from_str(CONFIG).expect("parse source policy");
+        let original: Table = toml::from_str(CONFIG).expect("parse source policy");
         let mut reports = BTreeSet::new();
         let mut stores = BTreeSet::new();
         for invocation in ["first", "second"] {
@@ -677,7 +659,7 @@ fn passes() {
             let destination = dir.join("nextest.toml");
             let junit = dir.join("junit.xml");
             isolated_config(&source, &destination, "perf", &junit).expect("isolate report policy");
-            let actual: toml::Table =
+            let actual: Table =
                 toml::from_str(&fs::read_to_string(&destination).expect("isolated policy"))
                     .expect("parse isolated policy");
             let mut expected = original.clone();
@@ -686,13 +668,10 @@ fn passes() {
                 .expect("expected JUnit configuration");
             expected_junit.insert(
                 "path".to_owned(),
-                toml::Value::String(junit.to_string_lossy().into_owned()),
+                Value::String(junit.to_string_lossy().into_owned()),
             );
-            expected_junit.insert(
-                "store-success-output".to_owned(),
-                toml::Value::Boolean(true),
-            );
-            expected["store"]["dir"] = toml::Value::String(
+            expected_junit.insert("store-success-output".to_owned(), Value::Boolean(true));
+            expected["store"]["dir"] = Value::String(
                 destination
                     .with_extension("store")
                     .to_string_lossy()

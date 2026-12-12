@@ -171,6 +171,12 @@ pub(super) struct CollectionProvenance {
 }
 
 impl CollectionProvenance {
+    pub(super) fn control() -> Self {
+        let mut p = Self::native(consts::CONTROL_COMMIT, false, "macos/aarch64/ctrl".into());
+        (p.device_available, p.pcm_check) = (true, PcmCheckStatus::Passed);
+        p
+    }
+
     pub(super) fn native(commit: &str, dirty: bool, host_target: String) -> Self {
         Self {
             commit: commit.into(),
@@ -195,12 +201,6 @@ impl CollectionProvenance {
                 "paced_null",
             ],
         }
-    }
-
-    pub(super) fn control() -> Self {
-        let mut p = Self::native(consts::CONTROL_COMMIT, false, "macos/aarch64/ctrl".into());
-        (p.device_available, p.pcm_check) = (true, PcmCheckStatus::Passed);
-        p
     }
 }
 

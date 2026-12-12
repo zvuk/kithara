@@ -38,23 +38,6 @@ pub enum AssembleError {
 
 #[bon::bon]
 impl AppConfig {
-    /// The HTTP client the document's `net:` section describes; `is_insecure`
-    /// forces invalid certificates to be accepted.
-    #[must_use]
-    pub fn client(
-        document: &Config,
-        pools: &Pools,
-        shutdown: &CancelToken,
-        is_insecure: bool,
-    ) -> HttpClient {
-        let mut net = NetOptions::builder().build();
-        net.apply(document.net());
-        let mut forced = NetOptionsPatch::default();
-        forced.is_insecure = is_insecure.then_some(true);
-        net.apply(forced);
-        HttpClient::new(net, pools.clone(), shutdown.child())
-    }
-
     /// Assembles what `document` describes over `pools` and `net`, with the
     /// key access the registered plugins grant.
     ///
@@ -140,5 +123,22 @@ impl AppConfig {
             .build();
         config.apply(document.app());
         Ok(config)
+    }
+
+    /// The HTTP client the document's `net:` section describes; `is_insecure`
+    /// forces invalid certificates to be accepted.
+    #[must_use]
+    pub fn client(
+        document: &Config,
+        pools: &Pools,
+        shutdown: &CancelToken,
+        is_insecure: bool,
+    ) -> HttpClient {
+        let mut net = NetOptions::builder().build();
+        net.apply(document.net());
+        let mut forced = NetOptionsPatch::default();
+        forced.is_insecure = is_insecure.then_some(true);
+        net.apply(forced);
+        HttpClient::new(net, pools.clone(), shutdown.child())
     }
 }

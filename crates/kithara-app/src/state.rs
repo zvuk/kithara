@@ -528,10 +528,6 @@ impl Held {
         }
     }
 
-    fn publication(&self) -> Option<TrackArtifacts> {
-        self.channel.as_ref()?.rx.borrow().clone()
-    }
-
     fn grid(&self) -> Option<GridAnswer> {
         let publication = self.publication()?;
         let model = match publication.grid_state() {
@@ -543,6 +539,10 @@ impl Held {
             model,
             item: self.track,
         })
+    }
+
+    fn publication(&self) -> Option<TrackArtifacts> {
+        self.channel.as_ref()?.rx.borrow().clone()
     }
 }
 
@@ -562,6 +562,18 @@ async fn changed(held: Option<&mut Held>) -> bool {
 }
 
 impl HeldAnalysis {
+    /// Answers `held` on `axis`, keeping a channel already answered there.
+    async fn attach(&self, mut held: Held, axis: Option<NonZeroU32>) -> Held {
+        if held.channel.as_ref().map(|channel| channel.axis) == axis {
+            return held;
+        }
+        held.channel = None;
+        if let Some(axis) = axis {
+            held.channel = self.subscribe(held.track, axis).await;
+        }
+        held
+    }
+
     fn axis(&self) -> Option<NonZeroU32> {
         let axis = NonZeroU32::new(self.queue.sample_rate());
         if axis.is_none() {
@@ -617,26 +629,6 @@ impl HeldAnalysis {
         self.mirror(state, Closed::Neither);
     }
 
-    /// Answers `held` on `axis`, keeping a channel already answered there.
-    async fn attach(&self, mut held: Held, axis: Option<NonZeroU32>) -> Held {
-        if held.channel.as_ref().map(|channel| channel.axis) == axis {
-            return held;
-        }
-        held.channel = None;
-        if let Some(axis) = axis {
-            held.channel = self.subscribe(held.track, axis).await;
-        }
-        held
-    }
-
-    async fn subscribe(&self, id: TrackId, axis: NonZeroU32) -> Option<Channel> {
-        let source = self.queue.track_source(id)?;
-        self.analysis
-            .subscribe(self.queue.clone(), id, source, axis)
-            .await
-            .map(|rx| Channel { axis, rx })
-    }
-
     fn mirror(&mut self, state: &Mutex<UiState>, closed: Closed) {
         let shown = self.held.as_ref().and_then(Held::publication);
         for answer in self.held.iter().chain(&self.next).filter_map(Held::grid) {
@@ -654,6 +646,14 @@ impl HeldAnalysis {
         if !same_revision(st.analysis.as_ref(), shown.as_ref()) {
             st.set_analysis(shown);
         }
+    }
+
+    async fn subscribe(&self, id: TrackId, axis: NonZeroU32) -> Option<Channel> {
+        let source = self.queue.track_source(id)?;
+        self.analysis
+            .subscribe(self.queue.clone(), id, source, axis)
+            .await
+            .map(|rx| Channel { axis, rx })
     }
 
     async fn warm(&self, state: &Mutex<UiState>) {

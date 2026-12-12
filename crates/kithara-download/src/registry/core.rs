@@ -18,7 +18,7 @@ use super::{
     slots::Slots,
 };
 use crate::{
-    batch::{BatchGroup, CancelledBatch},
+    batch::{AdmissionLimits, BatchGroup, CancelledBatch},
     downloader::{DownloaderInner, RegisteredPeerEntry},
 };
 
@@ -49,7 +49,6 @@ pub(crate) struct Registry {
     slots: Slots,
     cancelled: CancelledBatch,
     lane: SerialLane,
-    // Keep ownership across the downloader's cancellation select.
     settling_cancellations: Option<LaneTask<()>>,
 }
 
@@ -65,19 +64,6 @@ impl Registry {
         }
     }
 
-    fn reschedule(&mut self) {
-        self.slots
-            .reschedule(|peer| self.peers.priority(peer), &mut self.cancelled);
-    }
-
-    async fn process_batch(&mut self, batch: BatchGroup, inner: &DownloaderInner) -> usize {
-        let result = batch.process(inner, &mut self.cancelled);
-        self.slots
-            .requeue_pending(result.pending, |peer| self.peers.priority(peer));
-        self.finish_cancellations().await;
-        result.dispatched
-    }
-
     async fn finish_cancellations(&mut self) {
         if self.settling_cancellations.is_none() {
             self.settling_cancellations = mem::take(&mut self.cancelled).spawn(&self.lane);
@@ -89,6 +75,19 @@ impl Registry {
                 tracing::error!(%error, "queued streaming cancellation failed");
             }
         }
+    }
+
+    async fn process_batch(&mut self, batch: BatchGroup, inner: &DownloaderInner) -> usize {
+        let result = batch.process(inner, &mut self.cancelled);
+        self.slots
+            .requeue_pending(result.pending, |peer| self.peers.priority(peer));
+        self.finish_cancellations().await;
+        result.dispatched
+    }
+
+    fn reschedule(&mut self) {
+        self.slots
+            .reschedule(|peer| self.peers.priority(peer), &mut self.cancelled);
     }
 
     pub(crate) async fn shutdown(&mut self) {
@@ -136,11 +135,12 @@ impl Registry {
             aggregate.drained_cmds += stats.drained_cmds;
             aggregate.peer_batches += stats.peer_batches;
             self.reschedule();
-            let capacity = inner.inflight.load(Ordering::Relaxed) < inner.config.max_concurrent;
+            let limits = AdmissionLimits::from(inner);
+            let has_work_now = limits.capacity > 0 && self.slots.has_admissible_work(limits);
             if deadline_elapsed
                 || aggregate.abr_ticked
                 || !self.cancelled.is_empty()
-                || (self.slots.has_work() && capacity)
+                || has_work_now
             {
                 Poll::Ready(())
             } else {
@@ -159,12 +159,14 @@ impl Registry {
         let urgent_batch = self.slots.take(0..2);
         if !urgent_batch.is_empty() {
             dispatched += self.process_batch(urgent_batch, inner).await;
-            return classify_progress(
-                inflight_enter,
-                inner.inflight.load(Ordering::Relaxed),
-                aggregate,
-                dispatched,
-            );
+            if dispatched > 0 {
+                return classify_progress(
+                    inflight_enter,
+                    inner.inflight.load(Ordering::Relaxed),
+                    aggregate,
+                    dispatched,
+                );
+            }
         }
 
         if !inner.config.demand_throttle.is_zero() {

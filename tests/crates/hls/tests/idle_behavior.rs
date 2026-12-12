@@ -201,14 +201,14 @@ async fn idle_prefetch_is_capped(
     .await
     .expect("audio creation");
 
-    // Wait for prefetch quiescence on the real signal instead of a fixed
-    // wall: each segment fetch emits `DownloaderEvent` (Enqueued/Started/
-    // Completed). While the downloader is still working under the
-    // look_ahead cap, events keep arriving and reset the window; once the
-    // cap is hit and no reader advances the position, dispatch stops and no
-    // further event arrives. A bounded settle window with no event means
-    // quiescent. Under flash the window collapses to ~0 wall while the
-    // virtual clock advances to the deadline whenever nothing is runnable.
+    /// Wait for prefetch quiescence on the real signal instead of a fixed
+    /// wall: each segment fetch emits `DownloaderEvent` (Enqueued/Started/
+    /// Completed). While the downloader is still working under the
+    /// `look_ahead` cap, events keep arriving and reset the window; once the
+    /// cap is hit and no reader advances the position, dispatch stops and no
+    /// further event arrives. A bounded settle window with no event means
+    /// quiescent. Under flash the window collapses to ~0 wall while the
+    /// virtual clock advances to the deadline whenever nothing is runnable.
     const SETTLE_WINDOW: Duration = Duration::from_secs(3);
     // An event arrived inside the window — a downloader one means prefetch
     // is still active, any other is ignored — or Lagged, which also means
@@ -220,11 +220,11 @@ async fn idle_prefetch_is_capped(
 
     let files = count_files_recursive(temp_dir.path());
 
-    // Measured: the cap honored lands 10 files, and a look-ahead wide
-    // enough to cover the whole variant lands 28. The budget sits between
-    // them with room on both sides. The `_index/` dir (availability.bin /
-    // lru.bin / pins.bin written by the asset store's flush hub) is
-    // bookkeeping, not prefetched media, so it is excluded from the count.
+    /// Measured: the cap honored lands 10 files, and a look-ahead wide
+    /// enough to cover the whole variant lands 28. The budget sits between
+    /// them with room on both sides. The `_index/` dir (availability.bin /
+    /// lru.bin / pins.bin written by the asset store's flush hub) is
+    /// bookkeeping, not prefetched media, so it is excluded from the count.
     const PREFETCH_FILE_CAP: usize = 15;
     assert!(
         files <= PREFETCH_FILE_CAP,

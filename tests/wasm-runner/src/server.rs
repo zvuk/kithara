@@ -1,9 +1,3 @@
-//! Serves the test page and the generated files.
-//!
-//! The browser keeps its connections alive and opens new ones while old ones
-//! stay idle, so every connection is served on its own task: a new connection
-//! never waits for an idle one to close.
-
 use std::path::PathBuf;
 
 use axum::{

@@ -1,7 +1,7 @@
 #![forbid(unsafe_code)]
 
 use std::{
-    fs::{self, OpenOptions},
+    fs::{self, File, OpenOptions},
     path::{Path, PathBuf},
 };
 
@@ -174,9 +174,6 @@ impl DriverIo for MmapDriver {
         let mut mmap_guard = self.mmap.lock();
         #[cfg(windows)]
         if let MmapState::Active(mmap) = &*mmap_guard {
-            // Durability is owned by the caller's barrier (Barrier::Inline calls
-            // file.sync_data(); Barrier::Deferred batches it in the index).
-            // Schedule async writeback before unmapping so release never stalls on msync(MS_SYNC).
             match final_len.filter(|len| *len < mmap.len()) {
                 Some(len) => mmap.schedule_flush_range(0, len)?,
                 None => mmap.schedule_flush()?,
@@ -257,14 +254,13 @@ impl MmapDriver {
         mmap: &mut MmapState,
         rewrite_temp: Option<&Path>,
     ) -> StorageResult<Option<Arc<MemoryMappedFile>>> {
-        // Truncating the old inode invalidates retained committed mappings.
         let parent =
             self.config.path.parent().ok_or_else(|| {
                 StorageError::Failed("empty commit path has no parent".to_owned())
             })?;
         let generation = tempfile::tempdir_in(parent)?;
         let empty = generation.path().join("empty");
-        fs::File::create(&empty)?;
+        File::create(&empty)?;
         fs::rename(&empty, &self.config.path)?;
         let displaced = self.committed.swap(None);
         *mmap = MmapState::Empty;

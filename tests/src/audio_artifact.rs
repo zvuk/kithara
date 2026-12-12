@@ -185,14 +185,6 @@ fn append_index_entry(
 }
 
 impl AudioArtifactTap {
-    /// Build a tap only when `KITHARA_AUDIO_ARTIFACT_DIR` is set.
-    pub fn from_env(case: &str, sample_rate: u32, channels: u16) -> io::Result<Option<Self>> {
-        let Some(root) = env::var_os(ARTIFACT_DIR_ENV).map(PathBuf::from) else {
-            return Ok(None);
-        };
-        Self::create_in(&root, case, sample_rate, channels).map(Some)
-    }
-
     fn create_in(root: &Path, case: &str, sample_rate: u32, channels: u16) -> io::Result<Self> {
         validate_artifact_root(root, case, sample_rate, channels)?;
         fs::create_dir_all(root)?;
@@ -225,6 +217,39 @@ impl AudioArtifactTap {
         })
     }
 
+    /// Attach test-owned observed evidence to this artifact's manifest.
+    pub fn evidence(&mut self, key: &str, value: Value) {
+        self.evidence
+            .insert(key.to_owned(), EvidenceValue::Value(value));
+    }
+
+    /// Attach pre-serialized compact JSON evidence directly to the manifest.
+    pub fn evidence_raw_json(&mut self, key: &str, json: String) {
+        self.evidence
+            .insert(key.to_owned(), EvidenceValue::Json(json));
+    }
+
+    /// Serialize typed observed evidence once without building an intermediate `serde_json::Value`.
+    pub fn evidence_typed<T: Serialize>(&mut self, key: &str, value: &T) {
+        match serde_json::to_string(value) {
+            Ok(json) => {
+                self.evidence
+                    .insert(key.to_owned(), EvidenceValue::Json(json));
+            }
+            Err(error) => {
+                eprintln!("KITHARA_AUDIO_ARTIFACT evidence `{key}` not serialized: {error}");
+            }
+        }
+    }
+
+    /// Build a tap only when `KITHARA_AUDIO_ARTIFACT_DIR` is set.
+    pub fn from_env(case: &str, sample_rate: u32, channels: u16) -> io::Result<Option<Self>> {
+        let Some(root) = env::var_os(ARTIFACT_DIR_ENV).map(PathBuf::from) else {
+            return Ok(None);
+        };
+        Self::create_in(&root, case, sample_rate, channels).map(Some)
+    }
+
     /// Build a tap in the opt-in directory, falling back to `fallback` when unset.
     ///
     /// A harness whose product is the recording itself must have somewhere to
@@ -241,15 +266,6 @@ impl AudioArtifactTap {
         Self::create_in(fallback, case, sample_rate, channels)
     }
 
-    pub fn push(&mut self, pcm: &[f32]) {
-        if let Some(recording) = self.recording.as_mut() {
-            recording
-                .push(pcm)
-                .unwrap_or_else(|error| panic!("listening tap push: {error}"));
-            self.frames += (pcm.len() / usize::from(self.channels)) as u64;
-        }
-    }
-
     pub fn mark(&mut self, label: &str) {
         self.markers.push(Marker {
             frame: self.frames,
@@ -259,33 +275,13 @@ impl AudioArtifactTap {
             .point("control", self.frames, "command", label);
     }
 
-    pub fn source_grid(&mut self, track: u64, grid: BeatGridSnapshot) {
-        self.source_grids.insert(track, grid);
-    }
-
-    /// Attach test-owned observed evidence to this artifact's manifest.
-    pub fn evidence(&mut self, key: &str, value: Value) {
-        self.evidence
-            .insert(key.to_owned(), EvidenceValue::Value(value));
-    }
-
-    /// Serialize typed observed evidence once without building an intermediate `serde_json::Value`.
-    pub fn evidence_typed<T: Serialize>(&mut self, key: &str, value: &T) {
-        match serde_json::to_string(value) {
-            Ok(json) => {
-                self.evidence
-                    .insert(key.to_owned(), EvidenceValue::Json(json));
-            }
-            Err(error) => {
-                eprintln!("KITHARA_AUDIO_ARTIFACT evidence `{key}` not serialized: {error}");
-            }
+    pub fn push(&mut self, pcm: &[f32]) {
+        if let Some(recording) = self.recording.as_mut() {
+            recording
+                .push(pcm)
+                .unwrap_or_else(|error| panic!("listening tap push: {error}"));
+            self.frames += (pcm.len() / usize::from(self.channels)) as u64;
         }
-    }
-
-    /// Attach pre-serialized compact JSON evidence directly to the manifest.
-    pub fn evidence_raw_json(&mut self, key: &str, json: String) {
-        self.evidence
-            .insert(key.to_owned(), EvidenceValue::Json(json));
     }
 
     /// Retain the native tape that an output oracle used, including overflow status.
@@ -316,16 +312,6 @@ impl AudioArtifactTap {
             }),
         );
         Ok(())
-    }
-
-    /// Per-track ledger of every starved render this capture observed.
-    ///
-    /// Each entry carries the output interval the feeder silenced and the source
-    /// frontier it stopped at, so a starved capture is read at its own frames
-    /// instead of through a bare counter.
-    #[must_use]
-    pub fn underrun_ledger(&self) -> UnderrunLedger {
-        UnderrunLedger::from_probes(&usdt_trace::events())
     }
 
     fn serialize_manifest(
@@ -369,6 +355,20 @@ impl AudioArtifactTap {
         }
         bytes.extend_from_slice(b"}}");
         Ok(bytes)
+    }
+
+    pub fn source_grid(&mut self, track: u64, grid: BeatGridSnapshot) {
+        self.source_grids.insert(track, grid);
+    }
+
+    /// Per-track ledger of every starved render this capture observed.
+    ///
+    /// Each entry carries the output interval the feeder silenced and the source
+    /// frontier it stopped at, so a starved capture is read at its own frames
+    /// instead of through a bare counter.
+    #[must_use]
+    pub fn underrun_ledger(&self) -> UnderrunLedger {
+        UnderrunLedger::from_probes(&usdt_trace::events())
     }
 }
 
@@ -475,30 +475,6 @@ fn validate_artifact_root(
 }
 
 impl AudioArtifactSet {
-    /// Build an artifact set only when the absolute opt-in directory is set.
-    pub fn from_env(case: &str, sample_rate: u32, channels: u16) -> io::Result<Option<Self>> {
-        let Some(root) = env::var_os(ARTIFACT_DIR_ENV).map(PathBuf::from) else {
-            return Ok(None);
-        };
-        Self::new(&root, case, sample_rate, channels).map(Some)
-    }
-
-    /// Build an artifact set in the opt-in directory, or in `fallback` when unset.
-    ///
-    /// A recorder whose whole product is the artifact must run in every
-    /// ordinary suite run, so it needs a directory unconditionally.
-    pub fn from_env_or(
-        fallback: &Path,
-        case: &str,
-        sample_rate: u32,
-        channels: u16,
-    ) -> io::Result<Self> {
-        if let Some(set) = Self::from_env(case, sample_rate, channels)? {
-            return Ok(set);
-        }
-        Self::new(fallback, case, sample_rate, channels)
-    }
-
     /// Build an artifact set in an explicit absolute directory.
     pub fn new(root: &Path, case: &str, sample_rate: u32, channels: u16) -> io::Result<Self> {
         validate_artifact_root(root, case, sample_rate, channels)?;
@@ -523,6 +499,63 @@ impl AudioArtifactSet {
         })
     }
 
+    /// Append this artifact to the run-wide index so a reader can find the
+    /// WAV and SVG of a named case without opening every hashed directory.
+    pub fn append_index(
+        &self,
+        manifest: &Path,
+        output: Option<&Path>,
+        timeline: Option<&Path>,
+    ) -> io::Result<()> {
+        append_index_entry(
+            &self.root,
+            &self.case,
+            self.sample_rate,
+            self.channels,
+            manifest,
+            output,
+            timeline,
+        )
+    }
+
+    /// Finish and atomically publish one audio artifact.
+    pub fn finish(recording: AudioArtifactRecording) -> io::Result<AssetReader<TestPools>> {
+        recording.finish().map_err(io::Error::other)
+    }
+
+    /// Build an artifact set only when the absolute opt-in directory is set.
+    pub fn from_env(case: &str, sample_rate: u32, channels: u16) -> io::Result<Option<Self>> {
+        let Some(root) = env::var_os(ARTIFACT_DIR_ENV).map(PathBuf::from) else {
+            return Ok(None);
+        };
+        Self::new(&root, case, sample_rate, channels).map(Some)
+    }
+
+    /// Build an artifact set in the opt-in directory, or in `fallback` when unset.
+    ///
+    /// A recorder whose whole product is the artifact must run in every
+    /// ordinary suite run, so it needs a directory unconditionally.
+    pub fn from_env_or(
+        fallback: &Path,
+        case: &str,
+        sample_rate: u32,
+        channels: u16,
+    ) -> io::Result<Self> {
+        if let Some(set) = Self::from_env(case, sample_rate, channels)? {
+            return Ok(set);
+        }
+        Self::new(fallback, case, sample_rate, channels)
+    }
+
+    fn key(&self, name: &str) -> io::Result<kithara::assets::ResourceKey> {
+        self.scope
+            .key(&AssetResource::Named {
+                namespace: "artifacts".to_owned(),
+                name: name.to_owned(),
+            })
+            .map_err(io::Error::other)
+    }
+
     /// Open one WAV float32 transaction.
     pub fn recording(
         &self,
@@ -541,36 +574,6 @@ impl AudioArtifactSet {
             )
             .build();
         RecordingCore::new(&config, sink, expected_frames).map_err(io::Error::other)
-    }
-
-    /// Finish and atomically publish one audio artifact.
-    pub fn finish(recording: AudioArtifactRecording) -> io::Result<AssetReader<TestPools>> {
-        recording.finish().map_err(io::Error::other)
-    }
-
-    /// Serialize and atomically publish the set manifest.
-    pub fn write_manifest<T: Serialize>(&self, manifest: &T) -> io::Result<AssetReader<TestPools>> {
-        let bytes = serde_json::to_vec(manifest).map_err(io::Error::other)?;
-        self.write_bytes("manifest.json", &bytes)
-    }
-
-    /// Append this artifact to the run-wide index so a reader can find the
-    /// WAV and SVG of a named case without opening every hashed directory.
-    pub fn append_index(
-        &self,
-        manifest: &Path,
-        output: Option<&Path>,
-        timeline: Option<&Path>,
-    ) -> io::Result<()> {
-        append_index_entry(
-            &self.root,
-            &self.case,
-            self.sample_rate,
-            self.channels,
-            manifest,
-            output,
-            timeline,
-        )
     }
 
     /// Atomically publish one non-audio artifact in this set.
@@ -600,13 +603,10 @@ impl AudioArtifactSet {
             .map_err(io::Error::other)
     }
 
-    fn key(&self, name: &str) -> io::Result<kithara::assets::ResourceKey> {
-        self.scope
-            .key(&AssetResource::Named {
-                namespace: "artifacts".to_owned(),
-                name: name.to_owned(),
-            })
-            .map_err(io::Error::other)
+    /// Serialize and atomically publish the set manifest.
+    pub fn write_manifest<T: Serialize>(&self, manifest: &T) -> io::Result<AssetReader<TestPools>> {
+        let bytes = serde_json::to_vec(manifest).map_err(io::Error::other)?;
+        self.write_bytes("manifest.json", &bytes)
     }
 }
 

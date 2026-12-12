@@ -26,11 +26,7 @@ use crate::gapless_common::{
 
 const BLOCK_FRAMES: usize = 512;
 const WITHHELD_FROM_SEGMENT: usize = 2;
-const HEAD_DELAY_MS: u64 = 300;
 const SEGMENTS_PER_VARIANT: usize = 6;
-const STARTUP_TIMEOUT: Duration = Duration::from_secs(4);
-const STARTUP_POSITION_SECS: f64 = 0.05;
-const AUDIBLE_SAMPLE_THRESHOLD: f32 = 1.0e-3;
 
 /// Playback becomes audible while the tail of the playlist is still withheld.
 ///
@@ -51,6 +47,10 @@ async fn gapless_modes_do_not_block_network_startup_until_full_cache(
     #[case] gapless_mode: GaplessMode,
     temp_dir: TestTempDir,
 ) {
+    const STARTUP_TIMEOUT: Duration = Duration::from_secs(4);
+    const STARTUP_POSITION_SECS: f64 = 0.05;
+    const AUDIBLE_SAMPLE_THRESHOLD: f32 = 1.0e-3;
+
     let (_server, master, withheld_tail) = startup_source;
     let harness = OfflinePlayer::with_sample_rate(
         OfflinePlayerOptions::builder()
@@ -127,6 +127,8 @@ async fn create_delayed_gapless_hls_resource(
 /// `segment_eq` rule so the first-match-wins evaluation cannot depend on the
 /// order the rules were listed in.
 fn delay_rules() -> Vec<DelayRule> {
+    const HEAD_DELAY_MS: u64 = 300;
+
     (0..WITHHELD_FROM_SEGMENT)
         .map(|segment| DelayRule {
             variant: Some(0),

@@ -136,12 +136,12 @@ impl Seek for SeekGap {
 }
 
 impl MediaSource for SeekGap {
-    fn is_seekable(&self) -> bool {
-        self.seekable
-    }
-
     fn byte_len(&self) -> Option<u64> {
         Some(u64::try_from(self.cursor.get_ref().len()).expect("synthetic MPEG length fits u64"))
+    }
+
+    fn is_seekable(&self) -> bool {
+        self.seekable
     }
 }
 

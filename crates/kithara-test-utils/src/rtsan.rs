@@ -1,32 +1,3 @@
-//! `RealtimeSanitizer` context marking and escape hatches.
-//!
-//! Under `--cfg rtsan` the audio worker / RT paths are checked entry points
-//! (via `#[kithara::rtsan_forbid_blocking]`), so `RTSan` aborts on any
-//! `malloc` / `free` / lock / syscall reached from them. A function annotated
-//! `#[kithara::rtsan_allow_blocking]` opens a [`permit`] guard for its whole
-//! body — used to *inventory* genuinely-unavoidable blocking points one at a
-//! time while the surrounding coordination stays checked.
-//!
-//! Two backends answer to the same annotations, selected by `--cfg
-//! rtsan_standalone` alongside `--cfg rtsan`:
-//!
-//! - *instrumented* (nightly): the compiler marks the entry point through
-//!   `#[sanitize(realtime = "nonblocking")]` and links the runtime from
-//!   `-Zsanitizer=realtime`; this module reaches the runtime's `__rtsan_disable`
-//!   / `__rtsan_enable` C entry points directly.
-//! - *standalone* (stable): the entry point is marked at runtime by a
-//!   [`realtime_scope`] guard around the body, and the runtime comes from the
-//!   `rtsan-standalone` crate, whose own entry points are no-ops unless its
-//!   build saw `RTSAN_ENABLE`.
-//!
-//! Detection is identical either way — it is the runtime's libc interceptors
-//! that report, not the compiler.
-//!
-//! [`permit`] is **reentrant**: a thread-local depth counter toggles the
-//! runtime only at the outermost guard, so annotating both a caller and a
-//! callee (or re-entering through recursion) stays correct regardless of
-//! whether the runtime's own `disable` is refcounted. Off `rtsan` every guard
-//! here is a zero-cost ZST.
 #[cfg(all(rtsan, not(rtsan_standalone)))]
 unsafe extern "C" {
     fn __rtsan_disable();

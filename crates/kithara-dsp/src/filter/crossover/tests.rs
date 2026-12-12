@@ -39,6 +39,20 @@ impl ScalarSection {
         }
     }
 
+    fn count(&mut self, quiet: bool) {
+        self.quiet = if quiet {
+            self.quiet
+                .saturating_add(1)
+                .min(crate::consts::SECTION_MEMORY)
+        } else {
+            0
+        };
+        if self.quiet == crate::consts::SECTION_MEMORY {
+            self.state = [0.0; 2];
+            self.reset = true;
+        }
+    }
+
     fn run(&mut self, input: f32) -> f32 {
         if self.reset && input.to_bits() == 0 {
             self.count(true);
@@ -66,20 +80,6 @@ impl ScalarSection {
             input.abs() <= crate::consts::SILENT_PEAK && output.abs() <= crate::consts::SILENT_PEAK,
         );
         output
-    }
-
-    fn count(&mut self, quiet: bool) {
-        self.quiet = if quiet {
-            self.quiet
-                .saturating_add(1)
-                .min(crate::consts::SECTION_MEMORY)
-        } else {
-            0
-        };
-        if self.quiet == crate::consts::SECTION_MEMORY {
-            self.state = [0.0; 2];
-            self.reset = true;
-        }
     }
 }
 

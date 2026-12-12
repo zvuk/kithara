@@ -304,17 +304,6 @@ struct EstimatedSegmentLayout {
 }
 
 impl ByteMap for EstimatedSegmentLayout {
-    fn segment_at_index(&self, index: u32) -> Option<SegmentDescriptor> {
-        let mut segment = self.inner.segment_at_index(index)?;
-        if !self.committed.load(Ordering::Acquire) {
-            if index > 0 {
-                segment.byte_range.start += 16;
-            }
-            segment.byte_range.end += 16;
-        }
-        Some(segment)
-    }
-
     fn len(&self) -> Option<u64> {
         self.inner
             .len()
@@ -325,6 +314,17 @@ impl ByteMap for EstimatedSegmentLayout {
         (0..self.inner.segment_count()?)
             .filter_map(|index| self.segment_at_index(index))
             .find(|segment| segment.byte_range.start >= offset)
+    }
+
+    fn segment_at_index(&self, index: u32) -> Option<SegmentDescriptor> {
+        let mut segment = self.inner.segment_at_index(index)?;
+        if !self.committed.load(Ordering::Acquire) {
+            if index > 0 {
+                segment.byte_range.start += 16;
+            }
+            segment.byte_range.end += 16;
+        }
+        Some(segment)
     }
 
     fn segment_at_time(&self, time: Duration) -> Option<SegmentDescriptor> {

@@ -135,6 +135,108 @@ async fn a_changed_source_shows_its_latest_known_end(#[by_ref] worker_owner: &Wo
 }
 
 impl HandoverRig {
+    fn apply(&mut self, command: QueueCommand<TestPools>) -> Result<Option<Seq>, PlayError> {
+        with_outbox(&mut self.queue, &mut self.deck, |queue, out| {
+            Player::apply(queue, command, out)
+        })
+    }
+
+    #[kithara::hang_watchdog(timeout = Duration::from_secs(1))]
+    async fn arm(&mut self, index: usize) -> Slot {
+        hang_tick!();
+        let id = self.ids[index];
+        with_outbox(&mut self.queue, &mut self.deck, |queue, out| {
+            queue.load_track(id, Role::Preloaded, Some(&mock::output(None).get()), out)
+        })
+        .expect("preload item");
+        hang_reset!();
+        hang_tick!();
+        self.load(index, 162.0).await;
+        hang_reset!();
+        self.slot(index)
+    }
+
+    fn armed(&self) -> Option<TrackId> {
+        self.queue.target.map(|target| target.to).or_else(|| {
+            self.queue
+                .active
+                .iter()
+                .find(|active| active.role == Role::Preloaded)
+                .map(|active| active.item)
+        })
+    }
+
+    #[kithara::hang_watchdog]
+    fn assert_no_pending_load(&mut self) {
+        use kithara_render::{Dispatched, DispatcherCommand};
+
+        self.deck.opens.drain();
+        loop {
+            let Some(mut due) = self.deck.opens.next_due((), 1) else {
+                break;
+            };
+            hang_tick!();
+            let seq = due.seq();
+            let command = due.commands_mut().pop().expect("dispatcher command");
+            assert!(due.commands_mut().is_empty());
+            match command {
+                DispatcherCommand::Load(_) => panic!("promotion reuses the opened lane"),
+                DispatcherCommand::SetPriority(_, _) => due.apply(Dispatched::Prioritized),
+                DispatcherCommand::Release(_) => due.apply(Dispatched::Released),
+            }
+            let receipt = self
+                .deck
+                .dispatcher
+                .receipts()
+                .next()
+                .expect("dispatcher maintenance receipt");
+            assert_eq!(receipt.seq(), seq);
+            with_outbox(&mut self.queue, &mut self.deck, |queue, out| {
+                Player::settle(queue, TrackReceipt::Loaded(receipt), out)
+            });
+            hang_reset!();
+        }
+    }
+
+    fn chain(&mut self) {
+        let current = self.queue.active_current_index().expect("fixture current");
+        let active = self
+            .queue
+            .active
+            .get(current)
+            .expect("fixture current resource");
+        let snapshot = active.track.snapshot();
+        let observation = &self.queue.deck.mixer.slots[usize::from(active.slot.get())];
+        assert!(
+            self.queue.current_end().is_some(),
+            "Chain premise: planned_end={:?}, status={:?}, duration={:?}, visible_origin={:?}, mark={:?}, target={:?}, pending={:?}",
+            self.queue.current_end(),
+            snapshot.as_ref().status,
+            snapshot.as_ref().duration,
+            observation.source.and_then(|info| info.visible_origin),
+            observation.mark,
+            self.queue.target,
+            self.queue.pending_handover,
+        );
+        self.apply(QueueCommand::ConfigureQueue(
+            QueueSettingsChange::Gapless(true),
+            When::Next,
+        ))
+        .expect("gapless policy");
+        with_outbox(&mut self.queue, &mut self.deck, |queue, out| {
+            queue.next_target(
+                Transition::None,
+                AdvanceReason::NaturalEof,
+                When::Next,
+                true,
+                Some(&mock::output(None).get()),
+                out,
+            )
+        })
+        .expect("arm gapless entry");
+        crate::mock::settle(&mut self.queue, &mut self.deck, SessionFrame::new(0));
+    }
+
     /// Publishes the current track after its slot reports `end` as its own
     /// media end, returning the duration the queue shows.
     #[track_caller]
@@ -162,6 +264,40 @@ impl HandoverRig {
         self.queue.control().duration_seconds()
     }
 
+    fn entry(&mut self, index: usize, transition: Transition) -> Vec<Receipt<DeckProtocol>> {
+        self.select(index, transition)
+            .expect("select prepared item");
+        self.deck
+            .block(SessionFrame::new(128), 0.0)
+            .expect("entry block")
+    }
+
+    fn event(&mut self, event: DeckEvent) {
+        with_outbox(&mut self.queue, &mut self.deck, |queue, out| {
+            Player::settle(queue, TrackReceipt::Event(event), out)
+        });
+    }
+
+    #[kithara::hang_watchdog]
+    fn fill_to_room(&mut self, room: usize) {
+        let mut port = self.deck.ring.scope(self.deck.scope).expect("deck scope");
+        while port.available() > room {
+            hang_tick!();
+            port.send(
+                When::Next,
+                Batch {
+                    basis: Vec::new(),
+                    commands: vec![DeckPart::Mix(DeckMixSettingsChange::Crossfader(
+                        kithara_play::CrossfaderGain::MAX,
+                    ))],
+                },
+            )
+            .expect("fill available deck capacity");
+            hang_reset!();
+        }
+        assert_eq!(port.available(), room);
+    }
+
     async fn finish(self) {
         let Self {
             queue,
@@ -174,174 +310,20 @@ impl HandoverRig {
         dir.finish().await;
     }
 
-    fn on_pass<Value>(
-        &mut self,
-        now: SessionFrame,
-        run: impl FnOnce(&mut Queue<TestPools>, &mut Outbox<'_>) -> Value,
-    ) -> Value {
-        let output = mock::output(None).get();
-        let deck = self.queue.deck.mixer.clone();
-        let pass = DeckPass {
-            mix: self.queue.deck.mix,
-            suspended: false,
-            now,
-            delivery: FrameCount::new(128),
-            deck_delivery: FrameCount::new(128),
-            output: &output,
-            deck: &deck,
-            planned_tempo: &mock::planned_tempo(),
-        };
-        let mut scope = self.deck.ring.scope(self.deck.scope).expect("deck scope");
-        let mut out = Outbox::new(&mut scope, &mut self.deck.dispatcher).in_pass(pass);
-        self.queue.clock = out.pass().map(|pass| (pass.now, pass.delivery));
-        run(&mut self.queue, &mut out)
-    }
-
-    fn unrelated_mix(&mut self) -> Seq {
+    fn held_item(&self, index: usize) -> TrackId {
         self.deck
-            .ring
-            .scope(self.deck.scope)
-            .expect("deck scope")
-            .send(
-                When::Next,
-                Batch {
-                    basis: Vec::new(),
-                    commands: vec![DeckPart::Mix(DeckMixSettingsChange::Crossfader(
-                        kithara_play::CrossfaderGain::MIN,
-                    ))],
-                },
-            )
-            .expect("unrelated native sequence")
+            .mixer
+            .held(self.slot(index))
+            .expect("opened track identity")
     }
 
-    fn settle_batch(
-        &mut self,
-        seq: Seq,
-        outcome: &Outcome<DeckProtocol>,
-        batch: &mut Batch<DeckProtocol>,
-    ) -> kithara_play::Settled {
-        with_outbox(&mut self.queue, &mut self.deck, |queue, out| {
-            Player::settle(
-                queue,
-                TrackReceipt::Deck {
-                    seq,
-                    outcome,
-                    batch,
-                },
-                out,
-            )
-        })
-    }
-
-    #[kithara::hang_watchdog(timeout = Duration::from_secs(1))]
-    async fn playing(worker: &Worker) -> Self {
-        hang_tick!();
-        let rig =
-            Self::playing_with_sources(worker, ["item-1.wav", "item-2.wav", "item-3.wav"]).await;
-        hang_reset!();
-        rig
-    }
-
-    #[kithara::flash(io)]
-    #[kithara::hang_watchdog(timeout = Duration::from_secs(1))]
-    async fn playing_with_sources(worker: &Worker, names: [&str; 3]) -> Self {
-        Self::playing_with_config(worker, names, DeckMixerConfig::default()).await
-    }
-
-    #[kithara::flash(io)]
-    #[kithara::hang_watchdog(timeout = Duration::from_secs(1))]
-    async fn playing_with_config(
-        worker: &Worker,
-        names: [&str; 3],
-        config: DeckMixerConfig,
-    ) -> Self {
-        hang_tick!();
-        let (mut queue, _, dir) = empty_queue(worker);
-        queue.config.mixer = config;
-        queue.active = crate::queue::slots::Slots::new(config.slots().get());
-        queue.deck = crate::queue::view::DeckObservation::new(config);
-        queue.deck.mixer.sample_rate = mock::SAMPLE_RATE.get();
-        let deck = mock::DeckRig::new(config).expect("fixture deck");
-        let mut rig = Self {
-            queue,
-            deck,
-            loader: mock::DeckRig::new(DeckMixerConfig::default()).expect("fixture loader"),
-            dir,
-            ids: [
-                TrackId::allocate(),
-                TrackId::allocate(),
-                TrackId::allocate(),
-            ],
-            last_lane: None,
-        };
-        for name in std::collections::BTreeSet::from(names) {
-            hang_tick!();
-            seed_fixture(
-                rig.queue.config.store.as_ref().expect("fixture store"),
-                &fixture_uri(rig.dir.path(), name),
-                kithara_test_fixtures::assets::fixed_constant_wav_cd_half_1024().bytes(),
-            );
-            hang_reset!();
-        }
-        for (id, name) in rig.ids.into_iter().zip(names).take(1) {
-            hang_tick!();
-            rig.apply(QueueCommand::Append {
-                position: Position::ZERO,
-                id,
-                source: TrackSource::Uri(fixture_uri(rig.dir.path(), name)),
-            })
-            .expect("append item");
-            hang_reset!();
-        }
-        rig.select(0, Transition::None).expect("select first");
-        hang_tick!();
-        rig.load(0, 64.295).await;
-        hang_reset!();
-        crate::mock::finish(&mut rig.queue, &mut rig.deck);
-        assert_eq!(rig.queue.current, Some(rig.ids[0]));
-        let slot = rig.slot(0);
-        rig.queue.deck.mixer.slots[usize::from(slot.get())].mark = Some(SlotMark {
-            session: SessionFrame::new(128),
-            lane: LaneFrame::default(),
-            position: Duration::ZERO,
-        });
-        with_outbox(&mut rig.queue, &mut rig.deck, |queue, out| {
-            let current = queue.active_current_index().expect("current fixture");
-            queue
-                .active
-                .get_mut(current)
-                .expect("current fixture")
-                .track
-                .tick(SessionFrame::new(128), out);
-        });
-        rig.queue.insert_entry(
-            rig.ids[1],
-            TrackSource::Uri(fixture_uri(rig.dir.path(), names[1])),
-            Position::ZERO,
-            crate::queue::types::Placement::Append,
-        );
-        rig
-    }
-
-    fn apply(&mut self, command: QueueCommand<TestPools>) -> Result<Option<Seq>, PlayError> {
-        with_outbox(&mut self.queue, &mut self.deck, |queue, out| {
-            Player::apply(queue, command, out)
-        })
-    }
-
-    fn select(&mut self, index: usize, transition: Transition) -> Result<Option<Seq>, PlayError> {
-        if self.queue.track(self.ids[index]).is_none() {
-            self.queue.insert_entry(
-                self.ids[index],
-                TrackSource::Uri(fixture_uri(self.dir.path(), "item-3.wav")),
-                Position::ZERO,
-                crate::queue::types::Placement::Append,
-            );
-        }
-        self.apply(QueueCommand::Select {
-            id: self.ids[index],
-            transition,
-        })
+    fn held_receiver(&self, index: usize) -> *const kithara_render::PcmReceiver {
+        std::ptr::from_ref(
+            self.deck
+                .mixer
+                .receiver(self.slot(index))
+                .expect("opened PCM"),
+        )
     }
 
     #[kithara::flash(io)]
@@ -428,86 +410,38 @@ impl HandoverRig {
         });
     }
 
-    #[kithara::hang_watchdog(timeout = Duration::from_secs(1))]
-    async fn arm(&mut self, index: usize) -> Slot {
-        hang_tick!();
+    fn on_pass<Value>(
+        &mut self,
+        now: SessionFrame,
+        run: impl FnOnce(&mut Queue<TestPools>, &mut Outbox<'_>) -> Value,
+    ) -> Value {
+        let output = mock::output(None).get();
+        let deck = self.queue.deck.mixer.clone();
+        let pass = DeckPass {
+            mix: self.queue.deck.mix,
+            suspended: false,
+            now,
+            delivery: FrameCount::new(128),
+            deck_delivery: FrameCount::new(128),
+            output: &output,
+            deck: &deck,
+            planned_tempo: &mock::planned_tempo(),
+        };
+        let mut scope = self.deck.ring.scope(self.deck.scope).expect("deck scope");
+        let mut out = Outbox::new(&mut scope, &mut self.deck.dispatcher).in_pass(pass);
+        self.queue.clock = out.pass().map(|pass| (pass.now, pass.delivery));
+        run(&mut self.queue, &mut out)
+    }
+
+    fn only_current(&mut self, index: usize) {
         let id = self.ids[index];
-        with_outbox(&mut self.queue, &mut self.deck, |queue, out| {
-            queue.load_track(id, Role::Preloaded, Some(&mock::output(None).get()), out)
-        })
-        .expect("preload item");
-        hang_reset!();
-        hang_tick!();
-        self.load(index, 162.0).await;
-        hang_reset!();
-        self.slot(index)
-    }
-
-    fn slot(&self, index: usize) -> Slot {
         self.queue
-            .active
-            .iter()
-            .find(|active| active.item == self.ids[index])
-            .expect("active item")
-            .slot
-    }
-
-    fn held_item(&self, index: usize) -> TrackId {
-        self.deck
-            .mixer
-            .held(self.slot(index))
-            .expect("opened track identity")
-    }
-
-    fn held_receiver(&self, index: usize) -> *const kithara_render::PcmReceiver {
-        std::ptr::from_ref(
-            self.deck
-                .mixer
-                .receiver(self.slot(index))
-                .expect("opened PCM"),
-        )
-    }
-
-    fn armed(&self) -> Option<TrackId> {
-        self.queue.target.map(|target| target.to).or_else(|| {
-            self.queue
-                .active
-                .iter()
-                .find(|active| active.role == Role::Preloaded)
-                .map(|active| active.item)
-        })
-    }
-
-    fn entry(&mut self, index: usize, transition: Transition) -> Vec<Receipt<DeckProtocol>> {
-        self.select(index, transition)
-            .expect("select prepared item");
-        self.deck
-            .block(SessionFrame::new(128), 0.0)
-            .expect("entry block")
-    }
-
-    fn settle(&mut self, receipts: Vec<Receipt<DeckProtocol>>) {
-        for receipt in receipts {
-            let seq = receipt.seq();
-            let (outcome, mut batch) = receipt.into();
-            with_outbox(&mut self.queue, &mut self.deck, |queue, out| {
-                Player::settle(
-                    queue,
-                    TrackReceipt::Deck {
-                        seq,
-                        outcome: &outcome,
-                        batch: &mut batch,
-                    },
-                    out,
-                )
-            });
-        }
-    }
-
-    fn event(&mut self, event: DeckEvent) {
-        with_outbox(&mut self.queue, &mut self.deck, |queue, out| {
-            Player::settle(queue, TrackReceipt::Event(event), out)
-        });
+            .tracks
+            .records_mut()
+            .retain(|record| record.id == id);
+        self.queue.current = Some(id);
+        self.queue.config.action_at_item_end = ActionAtItemEnd::Advance;
+        self.queue.publish();
     }
 
     fn outgoing_observation(&mut self, index: usize) {
@@ -549,103 +483,6 @@ impl HandoverRig {
         self.queue.publish();
     }
 
-    fn chain(&mut self) {
-        let current = self.queue.active_current_index().expect("fixture current");
-        let active = self
-            .queue
-            .active
-            .get(current)
-            .expect("fixture current resource");
-        let snapshot = active.track.snapshot();
-        let observation = &self.queue.deck.mixer.slots[usize::from(active.slot.get())];
-        assert!(
-            self.queue.current_end().is_some(),
-            "Chain premise: planned_end={:?}, status={:?}, duration={:?}, visible_origin={:?}, mark={:?}, target={:?}, pending={:?}",
-            self.queue.current_end(),
-            snapshot.as_ref().status,
-            snapshot.as_ref().duration,
-            observation.source.and_then(|info| info.visible_origin),
-            observation.mark,
-            self.queue.target,
-            self.queue.pending_handover,
-        );
-        self.apply(QueueCommand::ConfigureQueue(
-            QueueSettingsChange::Gapless(true),
-            When::Next,
-        ))
-        .expect("gapless policy");
-        with_outbox(&mut self.queue, &mut self.deck, |queue, out| {
-            queue.next_target(
-                Transition::None,
-                AdvanceReason::NaturalEof,
-                When::Next,
-                true,
-                Some(&mock::output(None).get()),
-                out,
-            )
-        })
-        .expect("arm gapless entry");
-        crate::mock::settle(&mut self.queue, &mut self.deck, SessionFrame::new(0));
-    }
-
-    fn stitch(&mut self) -> Vec<Receipt<DeckProtocol>> {
-        self.deck
-            .end(self.slot(0), SessionFrame::new(128))
-            .expect("stitch block")
-    }
-
-    #[kithara::hang_watchdog]
-    fn fill_to_room(&mut self, room: usize) {
-        let mut port = self.deck.ring.scope(self.deck.scope).expect("deck scope");
-        while port.available() > room {
-            hang_tick!();
-            port.send(
-                When::Next,
-                Batch {
-                    basis: Vec::new(),
-                    commands: vec![DeckPart::Mix(DeckMixSettingsChange::Crossfader(
-                        kithara_play::CrossfaderGain::MAX,
-                    ))],
-                },
-            )
-            .expect("fill available deck capacity");
-            hang_reset!();
-        }
-        assert_eq!(port.available(), room);
-    }
-
-    #[kithara::hang_watchdog]
-    fn assert_no_pending_load(&mut self) {
-        use kithara_render::{Dispatched, DispatcherCommand};
-
-        self.deck.opens.drain();
-        loop {
-            let Some(mut due) = self.deck.opens.next_due((), 1) else {
-                break;
-            };
-            hang_tick!();
-            let seq = due.seq();
-            let command = due.commands_mut().pop().expect("dispatcher command");
-            assert!(due.commands_mut().is_empty());
-            match command {
-                DispatcherCommand::Load(_) => panic!("promotion reuses the opened lane"),
-                DispatcherCommand::SetPriority(_, _) => due.apply(Dispatched::Prioritized),
-                DispatcherCommand::Release(_) => due.apply(Dispatched::Released),
-            }
-            let receipt = self
-                .deck
-                .dispatcher
-                .receipts()
-                .next()
-                .expect("dispatcher maintenance receipt");
-            assert_eq!(receipt.seq(), seq);
-            with_outbox(&mut self.queue, &mut self.deck, |queue, out| {
-                Player::settle(queue, TrackReceipt::Loaded(receipt), out)
-            });
-            hang_reset!();
-        }
-    }
-
     #[kithara::hang_watchdog]
     fn pending_parts(&mut self) -> Vec<DeckPart> {
         self.deck.ring.publish().expect("publish pending commands");
@@ -665,15 +502,178 @@ impl HandoverRig {
         parts
     }
 
-    fn only_current(&mut self, index: usize) {
-        let id = self.ids[index];
+    #[kithara::hang_watchdog(timeout = Duration::from_secs(1))]
+    async fn playing(worker: &Worker) -> Self {
+        hang_tick!();
+        let rig =
+            Self::playing_with_sources(worker, ["item-1.wav", "item-2.wav", "item-3.wav"]).await;
+        hang_reset!();
+        rig
+    }
+
+    #[kithara::flash(io)]
+    #[kithara::hang_watchdog(timeout = Duration::from_secs(1))]
+    async fn playing_with_config(
+        worker: &Worker,
+        names: [&str; 3],
+        config: DeckMixerConfig,
+    ) -> Self {
+        hang_tick!();
+        let (mut queue, _, dir) = empty_queue(worker);
+        queue.config.mixer = config;
+        queue.active = crate::queue::slots::Slots::new(config.slots().get());
+        queue.deck = crate::queue::view::DeckObservation::new(config);
+        queue.deck.mixer.sample_rate = mock::SAMPLE_RATE.get();
+        let deck = mock::DeckRig::new(config).expect("fixture deck");
+        let mut rig = Self {
+            queue,
+            deck,
+            loader: mock::DeckRig::new(DeckMixerConfig::default()).expect("fixture loader"),
+            dir,
+            ids: [
+                TrackId::allocate(),
+                TrackId::allocate(),
+                TrackId::allocate(),
+            ],
+            last_lane: None,
+        };
+        for name in std::collections::BTreeSet::from(names) {
+            hang_tick!();
+            seed_fixture(
+                rig.queue.config.store.as_ref().expect("fixture store"),
+                &fixture_uri(rig.dir.path(), name),
+                kithara_test_fixtures::assets::fixed_constant_wav_cd_half_1024().bytes(),
+            );
+            hang_reset!();
+        }
+        for (id, name) in rig.ids.into_iter().zip(names).take(1) {
+            hang_tick!();
+            rig.apply(QueueCommand::Append {
+                position: Position::ZERO,
+                id,
+                source: TrackSource::Uri(fixture_uri(rig.dir.path(), name)),
+            })
+            .expect("append item");
+            hang_reset!();
+        }
+        rig.select(0, Transition::None).expect("select first");
+        hang_tick!();
+        rig.load(0, 64.295).await;
+        hang_reset!();
+        crate::mock::finish(&mut rig.queue, &mut rig.deck);
+        assert_eq!(rig.queue.current, Some(rig.ids[0]));
+        let slot = rig.slot(0);
+        rig.queue.deck.mixer.slots[usize::from(slot.get())].mark = Some(SlotMark {
+            session: SessionFrame::new(128),
+            lane: LaneFrame::default(),
+            position: Duration::ZERO,
+        });
+        with_outbox(&mut rig.queue, &mut rig.deck, |queue, out| {
+            let current = queue.active_current_index().expect("current fixture");
+            queue
+                .active
+                .get_mut(current)
+                .expect("current fixture")
+                .track
+                .tick(SessionFrame::new(128), out);
+        });
+        rig.queue.insert_entry(
+            rig.ids[1],
+            TrackSource::Uri(fixture_uri(rig.dir.path(), names[1])),
+            Position::ZERO,
+            crate::queue::types::Placement::Append,
+        );
+        rig
+    }
+
+    #[kithara::flash(io)]
+    #[kithara::hang_watchdog(timeout = Duration::from_secs(1))]
+    async fn playing_with_sources(worker: &Worker, names: [&str; 3]) -> Self {
+        Self::playing_with_config(worker, names, DeckMixerConfig::default()).await
+    }
+
+    fn select(&mut self, index: usize, transition: Transition) -> Result<Option<Seq>, PlayError> {
+        if self.queue.track(self.ids[index]).is_none() {
+            self.queue.insert_entry(
+                self.ids[index],
+                TrackSource::Uri(fixture_uri(self.dir.path(), "item-3.wav")),
+                Position::ZERO,
+                crate::queue::types::Placement::Append,
+            );
+        }
+        self.apply(QueueCommand::Select {
+            id: self.ids[index],
+            transition,
+        })
+    }
+
+    fn settle(&mut self, receipts: Vec<Receipt<DeckProtocol>>) {
+        for receipt in receipts {
+            let seq = receipt.seq();
+            let (outcome, mut batch) = receipt.into();
+            with_outbox(&mut self.queue, &mut self.deck, |queue, out| {
+                Player::settle(
+                    queue,
+                    TrackReceipt::Deck {
+                        seq,
+                        outcome: &outcome,
+                        batch: &mut batch,
+                    },
+                    out,
+                )
+            });
+        }
+    }
+
+    fn settle_batch(
+        &mut self,
+        seq: Seq,
+        outcome: &Outcome<DeckProtocol>,
+        batch: &mut Batch<DeckProtocol>,
+    ) -> kithara_play::Settled {
+        with_outbox(&mut self.queue, &mut self.deck, |queue, out| {
+            Player::settle(
+                queue,
+                TrackReceipt::Deck {
+                    seq,
+                    outcome,
+                    batch,
+                },
+                out,
+            )
+        })
+    }
+
+    fn slot(&self, index: usize) -> Slot {
         self.queue
-            .tracks
-            .records_mut()
-            .retain(|record| record.id == id);
-        self.queue.current = Some(id);
-        self.queue.config.action_at_item_end = ActionAtItemEnd::Advance;
-        self.queue.publish();
+            .active
+            .iter()
+            .find(|active| active.item == self.ids[index])
+            .expect("active item")
+            .slot
+    }
+
+    fn stitch(&mut self) -> Vec<Receipt<DeckProtocol>> {
+        self.deck
+            .end(self.slot(0), SessionFrame::new(128))
+            .expect("stitch block")
+    }
+
+    fn unrelated_mix(&mut self) -> Seq {
+        self.deck
+            .ring
+            .scope(self.deck.scope)
+            .expect("deck scope")
+            .send(
+                When::Next,
+                Batch {
+                    basis: Vec::new(),
+                    commands: vec![DeckPart::Mix(DeckMixSettingsChange::Crossfader(
+                        kithara_play::CrossfaderGain::MIN,
+                    ))],
+                },
+            )
+            .expect("unrelated native sequence")
     }
 }
 

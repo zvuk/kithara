@@ -22,15 +22,6 @@ pub(crate) mod consts {
 }
 
 impl Registry {
-    /// Retain each grant in its task record or as an untracked active credit
-    /// before publication. Unique async receipts settle their creating owner.
-    fn account_woken(&mut self, clock: &Clock, woken: &[Wake]) {
-        if !woken.is_empty() {
-            clock.post();
-        }
-        self.account_poll_woken(woken);
-    }
-
     /// [`Self::account_woken`] for polls woken by their own deadline: they
     /// leave [`Clock::posts`] alone, so pollers alone never owe each other a
     /// stop.
@@ -44,38 +35,13 @@ impl Registry {
         }
     }
 
-    fn pinning_grants(&self) -> usize {
-        self.task_diag
-            .iter()
-            .filter(|(id, task)| {
-                task.grants != 0
-                    && !task.diag.grants_unpollable_behind(
-                        &self.bridged,
-                        self.active_async_holders.contains_key(*id),
-                    )
-            })
-            .map(|(_, task)| task.grants)
-            .sum()
-    }
-
-    /// All retained credits, including grants whose owners are unpollable.
-    pub(super) fn total_active(&self) -> usize {
-        self.active
-            + self
-                .task_diag
-                .values()
-                .map(|task| task.grants)
-                .sum::<usize>()
-    }
-
-    pub(super) fn remove_settled_task(&mut self, id: u64) {
-        if self
-            .task_diag
-            .get(&id)
-            .is_some_and(|task| task.grants == 0 && task.diag.state.load() == TaskState::Done)
-        {
-            self.task_diag.remove(&id);
+    /// Retain each grant in its task record or as an untracked active credit
+    /// before publication. Unique async receipts settle their creating owner.
+    fn account_woken(&mut self, clock: &Clock, woken: &[Wake]) {
+        if !woken.is_empty() {
+            clock.post();
         }
+        self.account_poll_woken(woken);
     }
 
     fn fresh_cv(&mut self) -> CvId {
@@ -114,6 +80,40 @@ impl Registry {
             .count();
         self.active_async.saturating_sub(stranded)
     }
+
+    fn pinning_grants(&self) -> usize {
+        self.task_diag
+            .iter()
+            .filter(|(id, task)| {
+                task.grants != 0
+                    && !task.diag.grants_unpollable_behind(
+                        &self.bridged,
+                        self.active_async_holders.contains_key(*id),
+                    )
+            })
+            .map(|(_, task)| task.grants)
+            .sum()
+    }
+
+    pub(super) fn remove_settled_task(&mut self, id: u64) {
+        if self
+            .task_diag
+            .get(&id)
+            .is_some_and(|task| task.grants == 0 && task.diag.state.load() == TaskState::Done)
+        {
+            self.task_diag.remove(&id);
+        }
+    }
+
+    /// All retained credits, including grants whose owners are unpollable.
+    pub(super) fn total_active(&self) -> usize {
+        self.active
+            + self
+                .task_diag
+                .values()
+                .map(|task| task.grants)
+                .sum::<usize>()
+    }
 }
 
 /// Result of an advance attempt: the wakes to fire after releasing the `core`
@@ -132,6 +132,23 @@ impl WakeBatch {
 }
 
 impl Core {
+    /// Where the next advance lands: the earliest deadline when paced or when
+    /// a yielder waits for whatever comes due first, else the first one that
+    /// owes a stop, else the earliest. `None` when nothing is timed.
+    fn advance_target(&self, paced: bool, posts: u64) -> Option<u64> {
+        let (&(earliest, _), _) = self.sched.timed.iter().next()?;
+        if paced || !self.sched.yielders.is_empty() {
+            return Some(earliest);
+        }
+        let owed = self
+            .sched
+            .timed
+            .iter()
+            .find(|(_, e)| e.role.owes_stop(posts))
+            .map(|(&(deadline, _), _)| deadline);
+        Some(owed.unwrap_or(earliest))
+    }
+
     /// Bounds how far the paced clock may trail real time when a deadline is
     /// registered. A timer's overshoot carries to the next deadline, which is
     /// what keeps short timers at real pace where the OS sleeps in coarse
@@ -185,6 +202,30 @@ impl Core {
         );
         self.registry.active_async -= 1;
         self.try_advance(clock)
+    }
+
+    /// Pop every timed waiter due at `min` plus all yielders and account
+    /// them. Polls woken by their own deadline are accounted apart so they
+    /// leave [`Clock::posts`] alone.
+    fn release_due(&mut self, clock: &Clock, min: u64) -> Vec<Wake> {
+        let mut woken: Vec<Wake> = Vec::new();
+        let mut polls: Vec<Wake> = Vec::new();
+        while let Some((&(d, _), _)) = self.sched.timed.iter().next() {
+            if d > min {
+                break;
+            }
+            if let Some((_, entry)) = self.sched.timed.pop_first() {
+                match entry.role {
+                    ParkRole::Poll(_) => polls.push(entry.wake),
+                    ParkRole::Deadline | ParkRole::Backstop => woken.push(entry.wake),
+                }
+            }
+        }
+        woken.extend(std::mem::take(&mut self.sched.yielders).into_values());
+        self.registry.account_woken(clock, &woken);
+        self.registry.account_poll_woken(&polls);
+        woken.extend(polls);
+        woken
     }
 
     /// Drain eligible grants while holding core; each batch removes waiters.
@@ -257,47 +298,6 @@ impl Core {
         #[cfg(test)]
         self.sched.advance_log.push(min);
         WakeBatch(self.release_due(clock, min))
-    }
-
-    /// Where the next advance lands: the earliest deadline when paced or when
-    /// a yielder waits for whatever comes due first, else the first one that
-    /// owes a stop, else the earliest. `None` when nothing is timed.
-    fn advance_target(&self, paced: bool, posts: u64) -> Option<u64> {
-        let (&(earliest, _), _) = self.sched.timed.iter().next()?;
-        if paced || !self.sched.yielders.is_empty() {
-            return Some(earliest);
-        }
-        let owed = self
-            .sched
-            .timed
-            .iter()
-            .find(|(_, e)| e.role.owes_stop(posts))
-            .map(|(&(deadline, _), _)| deadline);
-        Some(owed.unwrap_or(earliest))
-    }
-
-    /// Pop every timed waiter due at `min` plus all yielders and account
-    /// them. Polls woken by their own deadline are accounted apart so they
-    /// leave [`Clock::posts`] alone.
-    fn release_due(&mut self, clock: &Clock, min: u64) -> Vec<Wake> {
-        let mut woken: Vec<Wake> = Vec::new();
-        let mut polls: Vec<Wake> = Vec::new();
-        while let Some((&(d, _), _)) = self.sched.timed.iter().next() {
-            if d > min {
-                break;
-            }
-            if let Some((_, entry)) = self.sched.timed.pop_first() {
-                match entry.role {
-                    ParkRole::Poll(_) => polls.push(entry.wake),
-                    ParkRole::Deadline | ParkRole::Backstop => woken.push(entry.wake),
-                }
-            }
-        }
-        woken.extend(std::mem::take(&mut self.sched.yielders).into_values());
-        self.registry.account_woken(clock, &woken);
-        self.registry.account_poll_woken(&polls);
-        woken.extend(polls);
-        woken
     }
 }
 

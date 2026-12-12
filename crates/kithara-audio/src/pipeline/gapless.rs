@@ -40,20 +40,6 @@ impl GaplessStage {
         }
     }
 
-    pub(crate) fn refresh_initial(
-        &mut self,
-        profile: GaplessProfile,
-        mode: GaplessMode,
-        codec: Option<AudioCodec>,
-    ) {
-        self.trimmer
-            .refresh_initial(configured_trimmer(profile, mode, codec));
-    }
-
-    pub(crate) fn prepare_deferred(&mut self) {
-        self.retired_pending.clear();
-    }
-
     /// Release any trimmer-held tail at decoder EOF.
     pub(crate) fn flush(&mut self) -> DecodeResult<()> {
         let output = self.trimmer.flush()?;
@@ -87,11 +73,25 @@ impl GaplessStage {
         self.trimmer.notify_seek();
     }
 
+    pub(crate) fn prepare_deferred(&mut self) {
+        self.retired_pending.clear();
+    }
+
     /// Feed one decoded chunk into the trimmer.
     pub(crate) fn push(&mut self, chunk: AudioChunk) -> DecodeResult<()> {
         let output = self.trimmer.push(chunk)?;
         self.replace_pending(output);
         Ok(())
+    }
+
+    pub(crate) fn refresh_initial(
+        &mut self,
+        profile: GaplessProfile,
+        mode: GaplessMode,
+        codec: Option<AudioCodec>,
+    ) {
+        self.trimmer
+            .refresh_initial(configured_trimmer(profile, mode, codec));
     }
 
     /// Install a new trimmer output batch after the previous one is drained.

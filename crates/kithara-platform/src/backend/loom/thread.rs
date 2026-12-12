@@ -36,9 +36,9 @@ pub(crate) enum GateBackend {
 
 impl GateBackend {
     #[inline]
-    pub(crate) const fn posts(&self) -> u64 {
+    pub(crate) fn park_timeout(&self, duration: Duration, _poll_posts: Option<u64>) {
         match self {
-            Self::Loom => 0,
+            Self::Loom => backend::park_timeout(duration),
         }
     }
 
@@ -50,9 +50,9 @@ impl GateBackend {
     }
 
     #[inline]
-    pub(crate) fn park_timeout(&self, duration: Duration, _poll_posts: Option<u64>) {
+    pub(crate) const fn posts(&self) -> u64 {
         match self {
-            Self::Loom => backend::park_timeout(duration),
+            Self::Loom => 0,
         }
     }
 

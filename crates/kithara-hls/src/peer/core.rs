@@ -236,7 +236,6 @@ where
                 state.coord.dispatch_inputs_changed();
             }
             let poll = state.dispatch.poll(cx, &outcome.coord, outcome.ctx, budget);
-            // Serialize snapshots so concurrent commits cannot publish a stale frontier last.
             state.coord.refresh_cached();
             poll
         } else {

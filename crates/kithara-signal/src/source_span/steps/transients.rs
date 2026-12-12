@@ -45,21 +45,6 @@ impl Transients {
     }
 
     #[inline(always)]
-    pub(super) fn take(
-        &mut self,
-        curve: ExponentialApproach,
-        elapsed_base: u64,
-        frame: NonZeroU64,
-    ) -> Option<f64> {
-        if self.next >= consts::TRANSIENT_BLOCK {
-            self.fill(curve, elapsed_base, frame);
-        }
-        let advance = self.advances[self.next];
-        self.next += 1;
-        advance
-    }
-
-    #[inline(always)]
     pub(super) fn integer_advance(&mut self, elapsed: u64, transient: f64) -> Option<u128> {
         let key = transient.to_bits();
         if let Some((_, correction)) = self.correction.as_ref().filter(|(bits, _)| *bits == key) {
@@ -76,5 +61,20 @@ impl Transients {
             }
             value
         }
+    }
+
+    #[inline(always)]
+    pub(super) fn take(
+        &mut self,
+        curve: ExponentialApproach,
+        elapsed_base: u64,
+        frame: NonZeroU64,
+    ) -> Option<f64> {
+        if self.next >= consts::TRANSIENT_BLOCK {
+            self.fill(curve, elapsed_base, frame);
+        }
+        let advance = self.advances[self.next];
+        self.next += 1;
+        advance
     }
 }

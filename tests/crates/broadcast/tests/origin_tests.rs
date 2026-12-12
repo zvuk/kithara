@@ -14,8 +14,6 @@ use super::origin::{
 
 const PRIMING_SKIP_FRAMES: usize = 4_800;
 const NOT_FOUND: u16 = 404;
-/// Non-progress watchdog: a cancelled token closes the socket at once.
-const TEARDOWN_DEADLINE: Duration = Duration::from_secs(10);
 
 fn assert_tone(pcm: &[f32], label: &str) {
     assert_carries_the_tone(pcm, TONE_HZ, SAMPLE_RATE, label);
@@ -186,6 +184,9 @@ async fn a_live_origin_leaves_the_virtual_clock_free(origin_tone: Vec<f32>) {
 
 #[kithara::test(tokio)]
 async fn cancelling_the_parent_stops_the_origin_and_the_worker(origin_tone: Vec<f32>) {
+    /// Non-progress watchdog: a cancelled token closes the socket at once.
+    const TEARDOWN_DEADLINE: Duration = Duration::from_secs(10);
+
     let origin = Origin::start(origin_tone);
     origin.advance_to(2).await;
     let addr = origin

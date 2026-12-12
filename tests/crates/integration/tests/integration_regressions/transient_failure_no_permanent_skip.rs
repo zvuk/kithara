@@ -31,22 +31,12 @@ fn hls_look_ahead(bytes: u64) -> HlsConfigPatch {
     patch
 }
 
-/// The ladder the blip lands on. One variant, since playback pins variant 0
-/// below, and 72 s of it: the downloader must still need further segments
-/// when the network drops, or the track is already fully cached and no fetch
-/// can fail.
-const VARIANT_SEGMENTS: usize = 24;
-const SEGMENT_SECS: f64 = 3.0;
 /// Bounded look-ahead: kept narrow because a wide window makes the scenario
 /// depend on how much happened to be cached. At the encoder's default
 /// 128 kbit/s a segment above runs roughly 48 KiB, so this window holds
 /// about one of them — the ratio the captured tree gave, where a 64 KiB
 /// window sat against ~50 KiB segments.
 const LOOK_AHEAD_BYTES: u64 = 64 * 1024;
-const PLAY_BEFORE_FAILURE_SECS: f64 = 1.0;
-/// How far playback must carry on past the blip. Bounds the "no auto-skip"
-/// window with a fact rather than a stopwatch.
-const MIN_RECOVERY_PROGRESS_SECS: f64 = 5.0;
 
 struct NetworkRestore<'a>(&'a PrivateTestServer);
 
@@ -61,6 +51,11 @@ async fn transient_failure_does_not_kill_the_track(
     temp_dir: TestTempDir,
     #[future(awt)] transient_sources: (PrivateTestServer, Url, Url, SegmentGateHandle),
 ) {
+    const PLAY_BEFORE_FAILURE_SECS: f64 = 1.0;
+    /// How far playback must carry on past the blip. Bounds the "no auto-skip"
+    /// window with a fact rather than a stopwatch.
+    const MIN_RECOVERY_PROGRESS_SECS: f64 = 5.0;
+
     let (server, target_url, fallback_url, fetch) = transient_sources;
 
     let pools = pools();
@@ -242,6 +237,13 @@ async fn transient_failure_does_not_kill_the_track(
 async fn transient_sources(
     tone_mp3: &'static [u8],
 ) -> (PrivateTestServer, Url, Url, SegmentGateHandle) {
+    /// The ladder the blip lands on. One variant, since playback pins variant 0
+    /// below, and 72 s of it: the downloader must still need further segments
+    /// when the network drops, or the track is already fully cached and no fetch
+    /// can fail.
+    const VARIANT_SEGMENTS: usize = 24;
+    const SEGMENT_SECS: f64 = 3.0;
+
     // A private server: the blip below takes every data route down, so sharing
     // one with parallel siblings would fail them instead.
     let server = PrivateTestServer::start().await;

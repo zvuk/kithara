@@ -4,8 +4,6 @@ use kithara_test_fixtures::integration_fixtures::origin_tone;
 
 use super::origin::{Origin, Playlist, SAMPLE_RATE, WINDOW};
 
-const POLLS: usize = 4;
-const SEGMENTS_PER_POLL: u64 = 2;
 const MIN_TARGETS: f64 = 3.0;
 const AU_SLACK: f64 = 1.0;
 const SAMPLES_PER_AU: f64 = 1_024.0;
@@ -13,6 +11,9 @@ const TIMESTAMP_SLACK: u64 = 1;
 
 #[kithara::test(tokio)]
 async fn the_live_playlist_obeys_the_reload_rules(origin_tone: Vec<f32>) {
+    const POLLS: usize = 4;
+    const SEGMENTS_PER_POLL: u64 = 2;
+
     let origin = Origin::start(origin_tone);
     let listed = u64::try_from(WINDOW).expect("the window fits");
 

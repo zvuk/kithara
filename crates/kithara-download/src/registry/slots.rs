@@ -11,7 +11,7 @@ use tracing::trace;
 
 use crate::{
     DownloaderEvent, RequestPriority,
-    batch::{BatchGroup, CancelledBatch},
+    batch::{AdmissionLimits, BatchGroup, CancelledBatch, is_speculative_low},
     consts,
     peer::SlotEntry,
 };
@@ -49,45 +49,6 @@ struct Queued {
 }
 
 impl Slots {
-    pub(super) fn register_waker(&self, waker: &std::task::Waker) {
-        self.cancel_waker.register(waker);
-    }
-
-    fn queued(&self, entry: SlotEntry) -> Queued {
-        let waker = Arc::clone(&self.cancel_waker);
-        let guards = entry.cmd.cancel.on_cancel(move || waker.wake());
-        Queued {
-            entry,
-            _cancel_wakes: guards,
-        }
-    }
-
-    pub(super) fn len(&self) -> usize {
-        self.slots.iter().map(VecDeque::len).sum()
-    }
-
-    pub(super) fn has_work(&self) -> bool {
-        self.slots.iter().any(|slot| !slot.is_empty())
-    }
-
-    delegate::delegate! {
-        to self.urgent_notify {
-            #[call(notify_one)]
-            pub(super) fn notify_urgent(&self);
-            #[call(notified)]
-            pub(super) fn urgent_notified(&self) -> impl Future<Output = ()> + '_;
-        }
-    }
-
-    pub(super) fn take(&mut self, range: Range<usize>) -> BatchGroup {
-        BatchGroup::from_iter(
-            self.slots[range]
-                .iter_mut()
-                .flat_map(|slot| slot.drain(..))
-                .map(|queued| queued.entry),
-        )
-    }
-
     pub(super) fn cancel_all(&mut self, cancelled: &mut CancelledBatch) {
         for slot in &mut self.slots {
             for entry in slot.drain(..) {
@@ -96,7 +57,7 @@ impl Slots {
         }
     }
 
-    /// Push a fetch command onto its priority slot — the moment a request
+    /// Push a fetch command onto its priority slot -- the moment a request
     /// becomes eligible for dispatch. Wakes the urgent slot (`High`/`High`
     /// or `High`/`Low`) consumer so it doesn't sit on the queue until the
     /// next periodic poll, and fans the descriptor out to bus subscribers.
@@ -125,18 +86,61 @@ impl Slots {
         }
     }
 
+    /// Whether any queued entry can be admitted under the given limits.
+    /// Used by `Registry::tick` to decide if the scheduler should park
+    /// instead of busy-spinning when the reserve blocks all Low work.
+    /// Shares the exact `can_admit` predicate with `BatchGroup::process`.
+    pub(super) fn has_admissible_work(&self, limits: AdmissionLimits) -> bool {
+        if limits.capacity == 0 {
+            return false;
+        }
+        if limits.low_capacity > 0 {
+            return self.has_work();
+        }
+        !self.slots[0].is_empty()
+            || !self.slots[2].is_empty()
+            || self.slots[1].iter().chain(&self.slots[3]).any(|q| {
+                limits.can_admit(is_speculative_low(
+                    &q.entry.cmd.cmd,
+                    q.entry.cmd.effective_priority(),
+                ))
+            })
+    }
+
+    pub(super) fn has_work(&self) -> bool {
+        self.slots.iter().any(|slot| !slot.is_empty())
+    }
+
+    pub(super) fn len(&self) -> usize {
+        self.slots.iter().map(VecDeque::len).sum()
+    }
+
+    fn queued(&self, entry: SlotEntry) -> Queued {
+        let waker = Arc::clone(&self.cancel_waker);
+        let guards = entry.cmd.cancel.on_cancel(move || waker.wake());
+        Queued {
+            entry,
+            _cancel_wakes: guards,
+        }
+    }
+
+    pub(super) fn register_waker(&self, waker: &std::task::Waker) {
+        self.cancel_waker.register(waker);
+    }
+
     pub(super) fn requeue_pending(
         &mut self,
         pending: Vec<SlotEntry>,
         peer_priority: impl Fn(Index) -> Option<RequestPriority>,
     ) {
         for entry in pending.into_iter().rev() {
+            let cmd_priority = entry.cmd.effective_priority();
             let peer_priority = entry
                 .cmd
                 .peer
                 .and_then(&peer_priority)
                 .unwrap_or(RequestPriority::Low);
-            let slot = slot_index(peer_priority, entry.cmd.effective_priority());
+            let slot = slot_index(peer_priority, cmd_priority);
             let queued = self.queued(entry);
             self.slots[slot].push_front(queued);
         }
@@ -202,5 +206,155 @@ impl Slots {
                 self.urgent_notify.notify_one();
             }
         }
+    }
+
+    pub(super) fn take(&mut self, range: Range<usize>) -> BatchGroup {
+        BatchGroup::from_iter(
+            self.slots[range]
+                .iter_mut()
+                .flat_map(|slot| slot.drain(..))
+                .map(|queued| queued.entry),
+        )
+    }
+
+    delegate::delegate! {
+        to self.urgent_notify {
+            #[call(notify_one)]
+            pub(super) fn notify_urgent(&self);
+            #[call(notified)]
+            pub(super) fn urgent_notified(&self) -> impl Future<Output = ()> + '_;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        num::NonZeroU64,
+        sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        },
+    };
+
+    use kithara_abr::AbrPeerId;
+    use kithara_platform::{CancelGroup, CancelToken, time::Instant, tokio::sync::oneshot};
+    use url::Url;
+
+    use super::*;
+    use crate::{
+        FetchCmd, RequestId, RequestPriority,
+        peer::{InternalCmd, ResponseTarget},
+    };
+
+    fn make_entry(url: &str, priority: RequestPriority) -> SlotEntry {
+        let cancel = CancelToken::never();
+        let (response, _receiver) = oneshot::channel();
+        SlotEntry {
+            peer_cancel: cancel.clone(),
+            cmd: InternalCmd {
+                peer_id: AbrPeerId::new(NonZeroU64::MIN),
+                cancel: CancelGroup::new(vec![cancel.child()]),
+                cmd: FetchCmd::get(Url::parse(url).expect("valid URL")).build(),
+                enqueued_at: Instant::now(),
+                bus: None,
+                peer: None,
+                request_id: RequestId::new(NonZeroU64::MIN),
+                priority,
+                response: ResponseTarget::Channel(response),
+            },
+        }
+    }
+
+    #[kithara::test]
+    fn requeue_pending_preserves_fifo_order() {
+        let mut slots = Slots::default();
+        slots.enqueue(3, make_entry("http://example.test/4", RequestPriority::Low));
+        let entries = vec![
+            make_entry("http://example.test/1", RequestPriority::Low),
+            make_entry("http://example.test/2", RequestPriority::Low),
+            make_entry("http://example.test/3", RequestPriority::Low),
+        ];
+        slots.requeue_pending(entries, |_| None);
+        let urls: Vec<String> = slots.slots[3]
+            .iter()
+            .map(|q| q.entry.cmd.cmd.url().to_string())
+            .collect();
+        assert_eq!(
+            urls,
+            vec![
+                "http://example.test/1",
+                "http://example.test/2",
+                "http://example.test/3",
+                "http://example.test/4"
+            ],
+            "requeue must preserve FIFO order"
+        );
+    }
+
+    #[kithara::test]
+    fn has_admissible_work_parks_on_denied_speculative_low() {
+        let mut slots = Slots::default();
+        let cancel = CancelToken::never();
+        let (response, _receiver) = oneshot::channel();
+        let demand_flag = Arc::new(AtomicBool::new(false));
+        let demand_flag_clone = demand_flag.clone();
+        let entry = SlotEntry {
+            peer_cancel: cancel.clone(),
+            cmd: InternalCmd {
+                peer_id: AbrPeerId::new(NonZeroU64::MIN),
+                cancel: CancelGroup::new(vec![cancel.child()]),
+                cmd: FetchCmd::get(Url::parse("http://example.test/low").expect("valid URL"))
+                    .demand(Box::new(move || demand_flag_clone.load(Ordering::Relaxed)))
+                    .build(),
+                enqueued_at: Instant::now(),
+                bus: None,
+                peer: None,
+                request_id: RequestId::new(NonZeroU64::MIN),
+                priority: RequestPriority::Low,
+                response: ResponseTarget::Channel(response),
+            },
+        };
+        slots.enqueue(1, entry);
+
+        let limits_park = AdmissionLimits {
+            capacity: 1,
+            low_capacity: 0,
+        };
+        assert!(
+            !slots.has_admissible_work(limits_park),
+            "speculative Low must park when `low_capacity` == 0"
+        );
+
+        demand_flag.store(true, Ordering::Relaxed);
+        assert!(
+            slots.has_admissible_work(limits_park),
+            "demand flip must wake the scheduler"
+        );
+    }
+
+    #[kithara::test]
+    fn try_admit_decrements_correctly() {
+        let mut limits = AdmissionLimits {
+            capacity: 3,
+            low_capacity: 2,
+        };
+        assert!(limits.try_admit(false), "High admits");
+        assert_eq!(limits.capacity, 2);
+        assert_eq!(
+            limits.low_capacity, 2,
+            "`low_capacity` clamped to `capacity`"
+        );
+
+        assert!(limits.try_admit(true), "speculative Low admits");
+        assert_eq!(limits.capacity, 1);
+        assert_eq!(limits.low_capacity, 1);
+
+        assert!(limits.try_admit(true), "speculative Low admits");
+        assert_eq!(limits.capacity, 0);
+        assert_eq!(limits.low_capacity, 0);
+
+        assert!(!limits.try_admit(false), "denied when `capacity` == 0");
+        assert!(!limits.try_admit(true), "denied when `low_capacity` == 0");
     }
 }

@@ -1,11 +1,3 @@
-//! The immediate host, kept between events so a gesture can be played to it.
-//!
-//! The other parity fixtures reach into one widget and hand it an event
-//! directly, which is enough for a control that stands in the tree. A surface
-//! does not: a popover is an overlay, and only the runtime's own interface
-//! builds one. So this mounts the whole document the way a window does, and
-//! keeps what the tree remembered between one event and the next.
-
 use iced::{
     Background, Color, Event, Point, Rectangle, Size, Theme,
     advanced::{

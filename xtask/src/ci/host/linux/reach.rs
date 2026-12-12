@@ -1,10 +1,3 @@
-//! Whether this machine reaches the outside endpoints its lanes fetch from.
-//!
-//! The runners lost name resolution and then every connection for minutes at a
-//! time, and the only trace was lanes failing their fetches. Health asks the
-//! same questions on a timer, so an outage shows in the journal with the time
-//! it started and which step failed.
-
 use std::{
     net::{TcpStream, ToSocketAddrs},
     time::{Duration, Instant},

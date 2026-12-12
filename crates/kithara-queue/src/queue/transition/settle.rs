@@ -33,114 +33,81 @@ where
         Ok(())
     }
 
-    /// Step 5: only the batch that starts the target changes the sounding item.
-    pub(in crate::queue) fn transition_applied(
+    fn commit_handover(
         &mut self,
         seq: Seq,
         index: usize,
         at: SessionFrame,
     ) -> Result<(), PlayError> {
-        let Some(pending) = self.pending_handover.filter(|pending| {
-            pending.seq == seq
-                && self.active.get(index).is_some_and(|active| {
-                    active.item == pending.item
-                        && active.slot == pending.slot
-                        && self.active.is_replacement(index) == pending.replacement
-                })
-        }) else {
-            return Ok(());
-        };
-        self.pending_handover = None;
-        let id = self.active.get(index).ok_or(PlayError::NoActiveSlot)?.item;
-        let withdrawn = self
-            .target
-            .is_some_and(|target| target.to == id && !target.auto && target.stale == Some(seq));
-        if self.target.is_none_or(|target| target.to != id) || withdrawn {
-            let duration = self.replacement_duration(id);
-            if let Some(current) = self.active_current_index() {
-                self.active
-                    .get_mut(current)
-                    .ok_or(PlayError::NoActiveSlot)?
-                    .role = Role::Outgoing;
-            }
+        self.transition_applied(seq, index, at)?;
+        if let Some(target) = self.target.filter(|target| !target.auto)
+            && self.incoming_index(target.to).is_none()
+            && let Some(requested) = self
+                .active
+                .position(|active| active.item == target.to && active.role == Role::Outgoing)
+        {
             self.active
-                .get_mut(index)
+                .get_mut(requested)
                 .ok_or(PlayError::NoActiveSlot)?
-                .role = Role::Current;
-            self.active.activate_replacement(index);
-            let source_changed = self.commit_source(id, duration);
-            if !source_changed {
-                self.navigation
-                    .commit(self.current, id, pending.reason, &self.track_ids());
-            }
-            self.current = Some(id);
-            if withdrawn {
-                self.target.as_mut().ok_or(PlayError::NotReady)?.stale = None;
-            }
-            self.tracks.set_status(id, TrackStatus::Consumed);
-            if !source_changed {
-                self.announce(QueueEvent::CurrentTrackChanged { id: self.current });
-                self.announce(QueueEvent::CurrentTrackAdvance {
-                    id: self.current,
-                    reason: pending.reason,
-                });
-            }
-            return Ok(());
+                .role = Role::Incoming;
         }
-        self.enter_target(index, at, pending.reason)
+        Ok(())
     }
 
-    pub(in crate::queue) fn settle_handover(
-        &self,
-        seq: Seq,
-        outcome: &Outcome<DeckProtocol>,
-        batch: &Batch<DeckProtocol>,
-    ) -> Option<(Option<usize>, Settled)> {
-        let pending = self.pending_handover.filter(|pending| pending.seq == seq)?;
-        if self
-            .active
-            .iter()
-            .enumerate()
-            .find(|(index, active)| {
-                active.item == pending.item
-                    && active.slot == pending.slot
-                    && self.active.is_replacement(*index) == pending.replacement
-            })
-            .is_some_and(|(_, active)| !batch.basis.iter().any(|&(slot, _)| slot == active.slot))
+    /// Commits `id`'s staged source. The replacement opened at the seek
+    /// target the outgoing receiver still holds pending, so that seek is done.
+    fn commit_source(&mut self, id: TrackId, duration: Option<Duration>) -> bool {
+        let changed = self.commit_staged_source(id, duration);
+        if changed
+            && matches!(self.held_position, Some(SeekPosition::Pending { item, .. }) if item == id)
         {
-            return None;
+            self.held_position = None;
         }
-        let index = self.active.iter().enumerate().find_map(|(index, active)| {
-            (active.item == pending.item
-                && active.slot == pending.slot
-                && self.active.is_replacement(index) == pending.replacement
-                && batch.basis.iter().any(|&(slot, _)| slot == active.slot)
-                && batch.commands.iter().any(|part| match part {
-                    DeckPart::Start { slot, .. }
-                    | DeckPart::Chain { to: slot, .. }
-                    | DeckPart::Fade {
-                        slot,
-                        dir: FadeDir::In,
-                        ..
-                    } => *slot == active.slot,
-                    _ => false,
-                }))
-            .then_some(index)
-        });
-        let settled = match outcome {
-            Outcome::Applied { at, .. } => Settled::Applied { seq, at: *at },
-            Outcome::Rejected(reason) => Settled::Rejected {
-                seq,
-                reason: match reason {
-                    Rejection::Late => Rejection::Late,
-                    Rejection::Stale => Rejection::Stale,
-                    Rejection::Aborted => Rejection::Aborted,
-                    Rejection::Unanswered => Rejection::Unanswered,
-                    Rejection::Refused(reason) => Rejection::Refused(PlayError::Deck(*reason)),
-                },
-            },
-        };
-        Some((index, settled))
+        changed
+    }
+
+    pub(in crate::queue) fn enter_target(
+        &mut self,
+        index: usize,
+        at: SessionFrame,
+        reason: AdvanceReason,
+    ) -> Result<(), PlayError> {
+        let target = self.target.ok_or(PlayError::NotReady)?;
+        let duration = self.replacement_duration(target.to);
+        let outgoing = self.active_current_index();
+        let incoming_slot = self.active.get(index).ok_or(PlayError::NoActiveSlot)?.slot;
+        let crossfading = outgoing
+            .and_then(|current| self.active.get(current))
+            .is_some_and(|active| active.slot != incoming_slot);
+        if let Some(current) = outgoing {
+            self.retire_outgoing(current, at, target)?;
+        }
+        self.active
+            .get_mut(index)
+            .ok_or(PlayError::NoActiveSlot)?
+            .role = Role::Current;
+        self.active.activate_replacement(index);
+        let source_changed = self.commit_source(target.to, duration);
+        if !source_changed {
+            self.navigation
+                .commit(self.current, target.to, reason, &self.track_ids());
+        }
+        self.current = Some(target.to);
+        if crossfading && target.playing && !target.settings.duration.is_zero() && !target.chained {
+            self.announce(QueueEvent::CrossfadeStarted {
+                settings: target.settings,
+            });
+        }
+        self.target = None;
+        if !source_changed {
+            self.announce(QueueEvent::CurrentTrackChanged { id: self.current });
+            self.announce(QueueEvent::CurrentTrackAdvance {
+                reason,
+                id: self.current,
+            });
+        }
+        self.tracks.set_status(target.to, TrackStatus::Consumed);
+        Ok(())
     }
 
     pub(in crate::queue) fn handover_settled(
@@ -196,27 +163,6 @@ where
             return Ok(());
         };
         self.recover_handover(index, seq, reason, out)
-    }
-
-    fn commit_handover(
-        &mut self,
-        seq: Seq,
-        index: usize,
-        at: SessionFrame,
-    ) -> Result<(), PlayError> {
-        self.transition_applied(seq, index, at)?;
-        if let Some(target) = self.target.filter(|target| !target.auto)
-            && self.incoming_index(target.to).is_none()
-            && let Some(requested) = self
-                .active
-                .position(|active| active.item == target.to && active.role == Role::Outgoing)
-        {
-            self.active
-                .get_mut(requested)
-                .ok_or(PlayError::NoActiveSlot)?
-                .role = Role::Incoming;
-        }
-        Ok(())
     }
 
     fn recover_handover(
@@ -275,48 +221,14 @@ where
         Ok(())
     }
 
-    pub(in crate::queue) fn enter_target(
-        &mut self,
-        index: usize,
-        at: SessionFrame,
-        reason: AdvanceReason,
-    ) -> Result<(), PlayError> {
-        let target = self.target.ok_or(PlayError::NotReady)?;
-        let duration = self.replacement_duration(target.to);
-        let outgoing = self.active_current_index();
-        let incoming_slot = self.active.get(index).ok_or(PlayError::NoActiveSlot)?.slot;
-        let crossfading = outgoing
-            .and_then(|current| self.active.get(current))
-            .is_some_and(|active| active.slot != incoming_slot);
-        if let Some(current) = outgoing {
-            self.retire_outgoing(current, at, target)?;
+    fn replacement_duration(&self, id: TrackId) -> Option<Duration> {
+        if !self.tracks.is_changing_source(id) {
+            return None;
         }
-        self.active
-            .get_mut(index)
-            .ok_or(PlayError::NoActiveSlot)?
-            .role = Role::Current;
-        self.active.activate_replacement(index);
-        let source_changed = self.commit_source(target.to, duration);
-        if !source_changed {
-            self.navigation
-                .commit(self.current, target.to, reason, &self.track_ids());
-        }
-        self.current = Some(target.to);
-        if crossfading && target.playing && !target.settings.duration.is_zero() && !target.chained {
-            self.announce(QueueEvent::CrossfadeStarted {
-                settings: target.settings,
-            });
-        }
-        self.target = None;
-        if !source_changed {
-            self.announce(QueueEvent::CurrentTrackChanged { id: self.current });
-            self.announce(QueueEvent::CurrentTrackAdvance {
-                reason,
-                id: self.current,
-            });
-        }
-        self.tracks.set_status(target.to, TrackStatus::Consumed);
-        Ok(())
+        self.active_current_index()
+            .and_then(|index| self.active.get(index))
+            .filter(|outgoing| outgoing.item == id)
+            .and_then(|outgoing| outgoing.track.snapshot().as_ref().duration)
     }
 
     fn retire_outgoing(
@@ -344,26 +256,114 @@ where
         Ok(())
     }
 
-    /// Commits `id`'s staged source. The replacement opened at the seek
-    /// target the outgoing receiver still holds pending, so that seek is done.
-    fn commit_source(&mut self, id: TrackId, duration: Option<Duration>) -> bool {
-        let changed = self.commit_staged_source(id, duration);
-        if changed
-            && matches!(self.held_position, Some(SeekPosition::Pending { item, .. }) if item == id)
+    pub(in crate::queue) fn settle_handover(
+        &self,
+        seq: Seq,
+        outcome: &Outcome<DeckProtocol>,
+        batch: &Batch<DeckProtocol>,
+    ) -> Option<(Option<usize>, Settled)> {
+        let pending = self.pending_handover.filter(|pending| pending.seq == seq)?;
+        if self
+            .active
+            .iter()
+            .enumerate()
+            .find(|(index, active)| {
+                active.item == pending.item
+                    && active.slot == pending.slot
+                    && self.active.is_replacement(*index) == pending.replacement
+            })
+            .is_some_and(|(_, active)| !batch.basis.iter().any(|&(slot, _)| slot == active.slot))
         {
-            self.held_position = None;
-        }
-        changed
-    }
-
-    fn replacement_duration(&self, id: TrackId) -> Option<Duration> {
-        if !self.tracks.is_changing_source(id) {
             return None;
         }
-        self.active_current_index()
-            .and_then(|index| self.active.get(index))
-            .filter(|outgoing| outgoing.item == id)
-            .and_then(|outgoing| outgoing.track.snapshot().as_ref().duration)
+        let index = self.active.iter().enumerate().find_map(|(index, active)| {
+            (active.item == pending.item
+                && active.slot == pending.slot
+                && self.active.is_replacement(index) == pending.replacement
+                && batch.basis.iter().any(|&(slot, _)| slot == active.slot)
+                && batch.commands.iter().any(|part| match part {
+                    DeckPart::Start { slot, .. }
+                    | DeckPart::Chain { to: slot, .. }
+                    | DeckPart::Fade {
+                        slot,
+                        dir: FadeDir::In,
+                        ..
+                    } => *slot == active.slot,
+                    _ => false,
+                }))
+            .then_some(index)
+        });
+        let settled = match outcome {
+            Outcome::Applied { at, .. } => Settled::Applied { seq, at: *at },
+            Outcome::Rejected(reason) => Settled::Rejected {
+                seq,
+                reason: match reason {
+                    Rejection::Late => Rejection::Late,
+                    Rejection::Stale => Rejection::Stale,
+                    Rejection::Aborted => Rejection::Aborted,
+                    Rejection::Unanswered => Rejection::Unanswered,
+                    Rejection::Refused(reason) => Rejection::Refused(PlayError::Deck(*reason)),
+                },
+            },
+        };
+        Some((index, settled))
+    }
+
+    /// Step 5: only the batch that starts the target changes the sounding item.
+    pub(in crate::queue) fn transition_applied(
+        &mut self,
+        seq: Seq,
+        index: usize,
+        at: SessionFrame,
+    ) -> Result<(), PlayError> {
+        let Some(pending) = self.pending_handover.filter(|pending| {
+            pending.seq == seq
+                && self.active.get(index).is_some_and(|active| {
+                    active.item == pending.item
+                        && active.slot == pending.slot
+                        && self.active.is_replacement(index) == pending.replacement
+                })
+        }) else {
+            return Ok(());
+        };
+        self.pending_handover = None;
+        let id = self.active.get(index).ok_or(PlayError::NoActiveSlot)?.item;
+        let withdrawn = self
+            .target
+            .is_some_and(|target| target.to == id && !target.auto && target.stale == Some(seq));
+        if self.target.is_none_or(|target| target.to != id) || withdrawn {
+            let duration = self.replacement_duration(id);
+            if let Some(current) = self.active_current_index() {
+                self.active
+                    .get_mut(current)
+                    .ok_or(PlayError::NoActiveSlot)?
+                    .role = Role::Outgoing;
+            }
+            self.active
+                .get_mut(index)
+                .ok_or(PlayError::NoActiveSlot)?
+                .role = Role::Current;
+            self.active.activate_replacement(index);
+            let source_changed = self.commit_source(id, duration);
+            if !source_changed {
+                self.navigation
+                    .commit(self.current, id, pending.reason, &self.track_ids());
+            }
+            self.current = Some(id);
+            if withdrawn {
+                self.target.as_mut().ok_or(PlayError::NotReady)?.stale = None;
+            }
+            self.tracks.set_status(id, TrackStatus::Consumed);
+            if !source_changed {
+                self.announce(QueueEvent::CurrentTrackChanged { id: self.current });
+                self.announce(QueueEvent::CurrentTrackAdvance {
+                    id: self.current,
+                    reason: pending.reason,
+                });
+            }
+            return Ok(());
+        }
+        self.enter_target(index, at, pending.reason)
     }
 }
 
@@ -372,6 +372,85 @@ where
     S: HasPool<u8> + HasPool<f32> + Send + Sync + 'static,
     F: TrackFactory,
 {
+    fn continuation_rejected(
+        &mut self,
+        reason: &Rejection<PlayError>,
+        out: &mut Outbox<'_>,
+    ) -> Result<(), PlayError> {
+        if outlives(reason) {
+            Ok(())
+        } else {
+            self.cancel_target(out).map_err(play_error)
+        }
+    }
+
+    fn pause_settled(
+        &mut self,
+        index: usize,
+        seq: Seq,
+        applied: bool,
+        settled: &Settled,
+        out: &mut Outbox<'_>,
+    ) -> Result<(), PlayError> {
+        let active = self.active.get(index).ok_or(PlayError::NoActiveSlot)?;
+        let Some(target) = self
+            .target
+            .filter(|target| active.role == Role::Incoming && target.to == active.item)
+        else {
+            return Ok(());
+        };
+        let continued = settled_continuation(target, seq);
+        let seated = matches!(continued, Some(Continuation::Seat(_)));
+        let paused = seated
+            || matches!(
+                active.track.snapshot().as_ref().status,
+                PlayingStatus::Paused { .. }
+            );
+        if continued.is_some() {
+            self.target.as_mut().ok_or(PlayError::NotReady)?.continued = None;
+            if let Settled::Rejected { reason, .. } = settled {
+                return self.continuation_rejected(reason, out);
+            }
+        }
+        if !applied || !paused || !enters(target, continued) {
+            return Ok(());
+        }
+        self.target.as_mut().ok_or(PlayError::NotReady)?.stale = None;
+        self.enter_target(index, self.earliest()?, target.reason)?;
+        if target.playing {
+            self.transport(TrackCommand::Play { at: When::Next }, out)?;
+        }
+        Ok(())
+    }
+
+    fn repeat_settled(
+        &mut self,
+        seq: Seq,
+        settled: &Settled,
+        out: &mut Outbox<'_>,
+    ) -> Result<(), PlayError> {
+        match settled {
+            Settled::Applied { .. } => {
+                self.target = None;
+                self.announce(QueueEvent::CurrentTrackAdvance {
+                    id: self.current,
+                    reason: AdvanceReason::NaturalEof,
+                });
+            }
+            Settled::Rejected {
+                reason: Rejection::Late | Rejection::Stale,
+                ..
+            } => {
+                if let Some(target) = &mut self.target {
+                    target.repeat = None;
+                    target.continued = Some(Continuation::Entry(seq));
+                }
+            }
+            _ => self.cancel_target(out).map_err(play_error)?,
+        }
+        Ok(())
+    }
+
     pub(in crate::queue) fn transition_settled(
         &mut self,
         index: usize,
@@ -405,87 +484,6 @@ where
             self.announce(QueueEvent::CurrentTrackChanged { id: self.current });
         }
         self.pause_settled(index, seq, applied, settled, out)
-    }
-
-    fn repeat_settled(
-        &mut self,
-        seq: Seq,
-        settled: &Settled,
-        out: &mut Outbox<'_>,
-    ) -> Result<(), PlayError> {
-        match settled {
-            Settled::Applied { .. } => {
-                self.target = None;
-                self.announce(QueueEvent::CurrentTrackAdvance {
-                    id: self.current,
-                    reason: AdvanceReason::NaturalEof,
-                });
-            }
-            Settled::Rejected {
-                reason: Rejection::Late | Rejection::Stale,
-                ..
-            } => {
-                if let Some(target) = &mut self.target {
-                    target.repeat = None;
-                    target.continued = Some(Continuation::Entry(seq));
-                }
-            }
-            _ => self.cancel_target(out).map_err(play_error)?,
-        }
-        Ok(())
-    }
-
-    fn continuation_rejected(
-        &mut self,
-        reason: &Rejection<PlayError>,
-        out: &mut Outbox<'_>,
-    ) -> Result<(), PlayError> {
-        if outlives(reason) {
-            Ok(())
-        } else {
-            self.cancel_target(out).map_err(play_error)
-        }
-    }
-
-    fn pause_settled(
-        &mut self,
-        index: usize,
-        seq: Seq,
-        applied: bool,
-        settled: &Settled,
-        out: &mut Outbox<'_>,
-    ) -> Result<(), PlayError> {
-        let active = self.active.get(index).ok_or(PlayError::NoActiveSlot)?;
-        let Some(target) = self
-            .target
-            .filter(|target| active.role == Role::Incoming && target.to == active.item)
-        else {
-            return Ok(());
-        };
-        let continued = settled_continuation(target, seq);
-        // An applied seat already gave the slot to the replacement, so it
-        // enters whatever its status; a paused target waits for its frame.
-        let seated = matches!(continued, Some(Continuation::Seat(_)));
-        let paused = seated
-            || matches!(
-                active.track.snapshot().as_ref().status,
-                PlayingStatus::Paused { .. }
-            );
-        if continued.is_some() {
-            self.target.as_mut().ok_or(PlayError::NotReady)?.continued = None;
-            if let Settled::Rejected { reason, .. } = settled {
-                return self.continuation_rejected(reason, out);
-            }
-        }
-        if !applied || !paused || !enters(target, continued) {
-            return Ok(());
-        }
-        self.target.as_mut().ok_or(PlayError::NotReady)?.stale = None;
-        self.enter_target(index, self.earliest()?, target.reason)?;
-        if target.playing {
-            self.transport(TrackCommand::Play { at: When::Next }, out)?;
-        }
-        Ok(())
     }
 }
 

@@ -1,24 +1,5 @@
 #![cfg(not(target_arch = "wasm32"))]
 
-//! A three-track queue played from the first frame of the first track to the
-//! last frame of the last, with every output frame attributed to the track
-//! that produced it. The same census runs over both readers a track can arrive
-//! through — segments streamed as HLS, and a whole FLAC file read from disk —
-//! and over a queue that alternates between them at every seam.
-//!
-//! `PlayerTrack::render` names the track, the block-relative span it was asked
-//! for, and the track's own media clock. What a track *actually* contributed
-//! to a block is the clock's increase across it, not the span it was handed,
-//! so the census reads a per-track active window on the session axis. Two
-//! properties follow, and together they are the two halves of a premature
-//! switch: a track must stay active for its whole length, and two tracks may
-//! share output frames only inside a crossfade the queue announced.
-//!
-//! The rendered audio then answers the same question twice more without the
-//! probe: its ramp direction says which track each stretch came from, and
-//! Cochlea says the take never falls silent for longer than the handover's
-//! block quantum and never sums two tracks above the level one plays at.
-
 use std::collections::BTreeMap;
 
 use ::kithara::{

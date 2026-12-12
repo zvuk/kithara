@@ -34,11 +34,46 @@ pub(crate) struct DraftScope {
 }
 
 impl DraftScope {
+    /// The one filterset a draft lane adds to its command.
+    pub(crate) fn filterset(&self) -> String {
+        self.packages
+            .iter()
+            .map(|package| format!("package({package})"))
+            .chain(self.filter.iter().map(|filter| format!("({filter})")))
+            .collect::<Vec<_>>()
+            .join(" | ")
+    }
+
+    /// Whether a lane that builds `cargo` holds any of the scope. A block
+    /// filterset may select tests of any package, so a lane always holds it.
+    pub(crate) fn holds(&self, cargo: &TestCargoOptions) -> bool {
+        self.package_selection(cargo)
+            .is_none_or(|packages| !packages.is_empty())
+    }
+
+    /// An exact package filter can rule out the lane without a test inventory.
+    /// An arbitrary block filter may still select cases in that package.
+    pub(super) fn holds_narrow(&self, narrow: Option<&str>) -> bool {
+        self.filter.is_some() || self.includes_package(narrow)
+    }
+
+    fn includes_package(&self, narrow: Option<&str>) -> bool {
+        narrow
+            .and_then(|filter| filter.strip_prefix("package(="))
+            .and_then(|name| name.strip_suffix(')'))
+            .filter(|name| self.members.contains(*name))
+            .is_none_or(|name| self.packages.contains(name))
+    }
+
     /// The draft scope of the workspace at `root`, with the pull request's
     /// block `block` when it carries one.
     pub(crate) fn load(test: &TestCommandConfig, root: &Path, block: Option<&str>) -> Result<Self> {
         let (graph, named) = read_scope(root, block)?;
         Self::of(test, &graph, named)
+    }
+
+    pub(super) fn needs_inventory(&self, narrow: Option<&str>) -> bool {
+        self.filter.is_some() && !self.includes_package(narrow)
     }
 
     fn of(test: &TestCommandConfig, graph: &PackageGraph, named: PrTests) -> Result<Self> {
@@ -70,13 +105,6 @@ impl DraftScope {
         })
     }
 
-    /// Whether a lane that builds `cargo` holds any of the scope. A block
-    /// filterset may select tests of any package, so a lane always holds it.
-    pub(crate) fn holds(&self, cargo: &TestCargoOptions) -> bool {
-        self.package_selection(cargo)
-            .is_none_or(|packages| !packages.is_empty())
-    }
-
     pub(super) fn package_selection(&self, cargo: &TestCargoOptions) -> Option<BTreeSet<String>> {
         self.filter.is_none().then(|| {
             self.packages
@@ -91,34 +119,6 @@ impl DraftScope {
                 .cloned()
                 .collect()
         })
-    }
-
-    /// An exact package filter can rule out the lane without a test inventory.
-    /// An arbitrary block filter may still select cases in that package.
-    pub(super) fn holds_narrow(&self, narrow: Option<&str>) -> bool {
-        self.filter.is_some() || self.includes_package(narrow)
-    }
-
-    pub(super) fn needs_inventory(&self, narrow: Option<&str>) -> bool {
-        self.filter.is_some() && !self.includes_package(narrow)
-    }
-
-    fn includes_package(&self, narrow: Option<&str>) -> bool {
-        narrow
-            .and_then(|filter| filter.strip_prefix("package(="))
-            .and_then(|name| name.strip_suffix(')'))
-            .filter(|name| self.members.contains(*name))
-            .is_none_or(|name| self.packages.contains(name))
-    }
-
-    /// The one filterset a draft lane adds to its command.
-    pub(crate) fn filterset(&self) -> String {
-        self.packages
-            .iter()
-            .map(|package| format!("package({package})"))
-            .chain(self.filter.iter().map(|filter| format!("({filter})")))
-            .collect::<Vec<_>>()
-            .join(" | ")
     }
 }
 
@@ -144,7 +144,6 @@ fn read_scope(root: &Path, block: Option<&str>) -> Result<(PackageGraph, PrTests
         .context("the pull request's kithara-tests block")?;
     let mut command = MetadataCommand::new();
     command.current_dir(root);
-    // Package lists need only members; a filter may query dependency edges.
     if named.filter.is_none() {
         command.no_deps();
     }

@@ -7,7 +7,8 @@ use std::{
 
 use anyhow::{Context, Result, ensure};
 use kithara_devtools_context::{
-    common::project::StressRenderBudgets, io::read_bounded_utf8, junit::CaseTiming,
+    common::project::StressRenderBudgets, consts::MAX_MANIFEST_BYTES, io::read_bounded_utf8,
+    junit::CaseTiming,
 };
 use kithara_devtools_stress::report::{parse_timestamp_ms, read_primary_evidence};
 use kithara_devtools_test::ResolvedLane;
@@ -93,8 +94,7 @@ pub(super) fn unix_ms() -> Result<u64> {
 }
 
 fn read_json<T: DeserializeOwned>(path: &Path) -> Result<T> {
-    let limit = u64::try_from(kithara_devtools_context::consts::MAX_MANIFEST_BYTES)
-        .context("metadata limit")?;
+    let limit = u64::try_from(MAX_MANIFEST_BYTES).context("metadata limit")?;
     let text = read_bounded_utf8(path, limit, "matrix metadata")?;
     serde_json::from_str(&text).with_context(|| format!("parse matrix metadata {}", path.display()))
 }
@@ -209,7 +209,7 @@ pub(super) fn read_matrix(paths: &RunPaths, run_id: &str) -> Result<(MatrixPlan,
     ensure!(
         digest(
             &paths.run_dir.join("nextest.toml"),
-            kithara_devtools_context::consts::MAX_MANIFEST_BYTES as u64,
+            MAX_MANIFEST_BYTES as u64,
             "nextest configuration"
         )? == plan.nextest_config_sha256,
         "matrix nextest configuration digest mismatch"
@@ -238,7 +238,7 @@ pub(super) fn read_matrix(paths: &RunPaths, run_id: &str) -> Result<(MatrixPlan,
             ensure!(
                 digest(
                     &dir.join("nextest.toml"),
-                    kithara_devtools_context::consts::MAX_MANIFEST_BYTES as u64,
+                    MAX_MANIFEST_BYTES as u64,
                     "invocation configuration"
                 )? == meta.nextest_config_sha256,
                 "matrix invocation configuration digest mismatch"
@@ -329,12 +329,8 @@ mod tests {
             architecture: "x86_64".to_owned(),
             toolchain: "rustc fixture".to_owned(),
             nextest: "nextest fixture".to_owned(),
-            nextest_config_sha256: digest(
-                &config_path,
-                kithara_devtools_context::consts::MAX_MANIFEST_BYTES as u64,
-                "config",
-            )
-            .expect("config digest"),
+            nextest_config_sha256: digest(&config_path, MAX_MANIFEST_BYTES as u64, "config")
+                .expect("config digest"),
             primary_lane: LANE.to_owned(),
             repeats: 3,
             lanes: vec![PlannedLane {

@@ -1,9 +1,8 @@
-use std::ops::Deref;
-
 use kithara_ui::render::{ControlAction, Published};
 
 use crate::{Gallery, Message, Page, Shot, sections, update};
 
+#[derive(derive_more::Deref)]
 pub(crate) struct Hand(Gallery);
 
 impl Hand {
@@ -18,12 +17,6 @@ impl Hand {
         })
     }
 
-    fn standing(shot: Shot) -> Self {
-        let mut gallery = Gallery::mounted();
-        gallery.select(shot);
-        Self(gallery)
-    }
-
     pub(crate) fn gesture(&mut self, path: &str, action: ControlAction) {
         let published = Published::Gesture {
             action,
@@ -35,12 +28,10 @@ impl Hand {
     pub(crate) fn press(&mut self, path: &str) {
         self.gesture(path, ControlAction::Activate);
     }
-}
 
-impl Deref for Hand {
-    type Target = Gallery;
-
-    fn deref(&self) -> &Gallery {
-        &self.0
+    fn standing(shot: Shot) -> Self {
+        let mut gallery = Gallery::mounted();
+        gallery.select(shot);
+        Self(gallery)
     }
 }

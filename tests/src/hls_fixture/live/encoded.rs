@@ -36,6 +36,18 @@ pub(super) struct EncodedRadio {
 }
 
 impl LiveRadio {
+    /// Advance the publisher's clock without sleeping through a long live-window expiry.
+    pub fn advance_elapsed(&self, elapsed: Duration) {
+        let RadioMedia::Encoded(encoded) = &self.media else {
+            panic!("encoded radio timeline");
+        };
+        let first = encoded
+            .starts
+            .partition_point(|start| *start <= elapsed)
+            .saturating_sub(1);
+        self.advance(first);
+    }
+
     /// Two live stations with left-only and right-only PCM, using real encoded media.
     pub async fn encoded(
         container: ContainerFormat,
@@ -149,18 +161,6 @@ impl LiveRadio {
             "m3u8"
         };
         self.server.url(&format!("/{name}/radio.{ext}"))
-    }
-
-    /// Advance the publisher's clock without sleeping through a long live-window expiry.
-    pub fn advance_elapsed(&self, elapsed: Duration) {
-        let RadioMedia::Encoded(encoded) = &self.media else {
-            panic!("encoded radio timeline");
-        };
-        let first = encoded
-            .starts
-            .partition_point(|start| *start <= elapsed)
-            .saturating_sub(1);
-        self.advance(first);
     }
 }
 

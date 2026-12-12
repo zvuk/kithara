@@ -24,15 +24,15 @@ impl FftLen {
         }
     }
 
-    /// Samples per frame.
-    #[must_use]
-    pub const fn get(self) -> usize {
-        self.0.get()
-    }
-
     /// Bins of the spectrum, `0..=N/2`.
     #[must_use]
     pub const fn bins(self) -> usize {
         (self.0.get() / 2).saturating_add(1)
+    }
+
+    /// Samples per frame.
+    #[must_use]
+    pub const fn get(self) -> usize {
+        self.0.get()
     }
 }

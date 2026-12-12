@@ -18,9 +18,6 @@ use crate::{
     bufpool_ext::{TestPools, pools},
 };
 
-/// Cadence the ticker drives `QueueControl::tick` at, like the app update loop.
-const TICK_INTERVAL: Duration = Duration::from_millis(50);
-
 /// How the offline Host advances while the test waits on state.
 #[derive(Clone, Copy, Debug, Default)]
 pub enum RenderPacing {
@@ -61,6 +58,9 @@ impl DiskQueue {
         #[builder(default)] block_on_underrun: bool,
         #[builder(default)] net: NetOptions,
     ) -> Self {
+        /// Cadence the ticker drives `QueueControl::tick` at, like the app update loop.
+        const TICK_INTERVAL: Duration = Duration::from_millis(50);
+
         let store = disk_asset_store(cache);
         let pools = pools();
         let session = HostConfig::offline(pools.clone()).build();

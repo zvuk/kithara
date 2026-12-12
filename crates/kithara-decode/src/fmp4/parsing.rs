@@ -6,7 +6,7 @@ use std::{
 use kithara_bufpool::{HasPool, PoolRegion};
 use kithara_platform::time::Duration;
 use kithara_stream::AudioCodec;
-use re_mp4::{Mp4, StsdBoxContent};
+use re_mp4::{Mp4, StsdBoxContent, TrackKind};
 
 use super::sample::{extract_aac_asc_raw, parse_flac_sample_entry};
 use crate::{
@@ -75,8 +75,7 @@ where
         .traks
         .iter()
         .find(|trak| {
-            re_mp4::TrackKind::try_from(&trak.mdia.hdlr.handler_type).ok()
-                == Some(re_mp4::TrackKind::Audio)
+            TrackKind::try_from(&trak.mdia.hdlr.handler_type).ok() == Some(TrackKind::Audio)
         })
         .ok_or_else(|| DecodeError::InvalidData {
             detail: "no audio trak in init segment",

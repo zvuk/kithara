@@ -125,6 +125,13 @@ impl HostOwner<TestPools> for RigOwner {
         }
     }
 
+    fn release_id(command: &Command) -> Option<DeckId> {
+        match command {
+            Command::Host(command) => HostCore::<TestPools>::release_id(command),
+            Command::Render { .. } => None,
+        }
+    }
+
     delegate::delegate! {
         to self.0 {
             fn poll_output(&mut self) -> std::task::Poll<Result<(), PlayError>>;
@@ -156,13 +163,6 @@ impl HostOwner<TestPools> for RigOwner {
             fn require_continuous_output(&mut self);
             fn clock(&self) -> Option<crate::PassClock>;
             fn host_room(&self) -> usize;
-        }
-    }
-
-    fn release_id(command: &Command) -> Option<DeckId> {
-        match command {
-            Command::Host(command) => HostCore::<TestPools>::release_id(command),
-            Command::Render { .. } => None,
         }
     }
 }

@@ -1,5 +1,3 @@
-//! Hosted GitHub gates that run before the full workspace tooling is available.
-
 use std::{env, fs::OpenOptions, io, io::Write};
 
 use serde_json::Value;
