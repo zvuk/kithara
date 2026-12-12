@@ -25,21 +25,21 @@ pub(crate) enum Browser {
 }
 
 impl Browser {
-    /// The variable naming the driver binary; `<VAR>_ARGS` adds arguments.
-    fn variable(self) -> &'static str {
-        match self {
-            Self::Chrome => "CHROMEDRIVER",
-            Self::Firefox => "GECKODRIVER",
-            Self::Safari => "SAFARIDRIVER",
-        }
-    }
-
     /// How the page hides its output, per browser, as `wasm-bindgen-test-runner`
     /// chose it.
     pub(crate) fn hidden_style(self) -> &'static str {
         match self {
             Self::Safari => "visibility:hidden",
             Self::Chrome | Self::Firefox => "display:none",
+        }
+    }
+
+    /// The variable naming the driver binary; `<VAR>_ARGS` adds arguments.
+    fn variable(self) -> &'static str {
+        match self {
+            Self::Chrome => "CHROMEDRIVER",
+            Self::Firefox => "GECKODRIVER",
+            Self::Safari => "SAFARIDRIVER",
         }
     }
 }
@@ -68,104 +68,6 @@ pub(crate) struct Session {
 }
 
 impl Session {
-    pub(crate) async fn start(
-        browser: Browser,
-        path: PathBuf,
-        capabilities: Map<String, Value>,
-    ) -> Result<Self> {
-        let port = free_loopback_port()?;
-        let variable = format!("{}_ARGS", browser.variable());
-        let arguments = driver_arguments(&env::var(&variable).unwrap_or_default())
-            .with_context(|| format!("{variable} does not split as a shell splits it"))?;
-        let driver = Command::new(&path)
-            .args(arguments)
-            .arg(format!("--port={port}"))
-            .stdout(Stdio::null())
-            .spawn()
-            .with_context(|| format!("starting {}", path.display()))?;
-        let address = SocketAddr::from(([127, 0, 0, 1], port));
-        let mut session = Self {
-            http: reqwest::Client::new(),
-            base: format!("http://{address}"),
-            id: String::new(),
-            driver,
-        };
-        let deadline = Instant::now() + DRIVER_START;
-        while TcpStream::connect(address).is_err() {
-            if let Some(status) = session.driver.try_wait()? {
-                bail!(
-                    "{} exited before binding its port: {status}",
-                    path.display()
-                );
-            }
-            if Instant::now() >= deadline {
-                bail!(
-                    "{} did not bind port {port} within {DRIVER_START:?}",
-                    path.display()
-                );
-            }
-            sleep(Duration::from_millis(100)).await;
-        }
-        let reply = session
-            .call(
-                reqwest::Method::POST,
-                "/session",
-                Some(new_session(browser, capabilities)),
-            )
-            .await?;
-        session.id = reply
-            .get("sessionId")
-            .or_else(|| reply.pointer("/value/sessionId"))
-            .and_then(Value::as_str)
-            .context("the driver answered a new session without an id")?
-            .to_owned();
-        Ok(session)
-    }
-
-    pub(crate) async fn visit(&self, url: &str) -> Result<()> {
-        let path = format!("/session/{}/url", self.id);
-        self.call(reqwest::Method::POST, &path, Some(json!({ "url": url })))
-            .await?;
-        Ok(())
-    }
-
-    pub(crate) async fn page_flag(&self, name: &str) -> Result<bool> {
-        let path = format!("/session/{}/execute/sync", self.id);
-        let reply = self
-            .call(
-                reqwest::Method::POST,
-                &path,
-                Some(json!({
-                    "script": "return window[arguments[0]] === true;",
-                    "args": [name]
-                })),
-            )
-            .await?;
-        reply
-            .get("value")
-            .and_then(Value::as_bool)
-            .with_context(|| format!("WebDriver returned a non-boolean value for {name}"))
-    }
-
-    pub(crate) async fn press_start_key(&self) -> Result<()> {
-        let path = format!("/session/{}/actions", self.id);
-        let actions = json!({
-            "actions": [{
-                "type": "key",
-                "id": "keyboard",
-                "actions": [
-                    { "type": "keyDown", "value": " " },
-                    { "type": "keyUp", "value": " " },
-                ],
-            }],
-        });
-        let perform = self.call(reqwest::Method::POST, &path, Some(actions)).await;
-        let release = self.call(reqwest::Method::DELETE, &path, None).await;
-        perform?;
-        release?;
-        Ok(())
-    }
-
     pub(crate) async fn activation_diagnostics(&self) -> Result<String> {
         let script = "return JSON.stringify({ \
                       ready: window.__kithara_tests_ready, \
@@ -189,41 +91,6 @@ impl Session {
             .and_then(Value::as_str)
             .unwrap_or("unavailable")
             .to_owned())
-    }
-
-    /// The text of element `id` past `offset`, and the offset after it.
-    pub(crate) async fn text_since(
-        &self,
-        id: &str,
-        offset: usize,
-        deadline: Instant,
-    ) -> Result<(String, usize)> {
-        let script = "const el = document.getElementById(arguments[0]); \
-                      const text = el ? el.textContent : ''; \
-                      const start = Math.min(arguments[1], text.length); \
-                      return { chunk: text.slice(start), next: text.length };";
-        let path = format!("/session/{}/execute/sync", self.id);
-        let reply = timeout(
-            deadline.saturating_duration_since(Instant::now()),
-            self.call(
-                reqwest::Method::POST,
-                &path,
-                Some(json!({ "script": script, "args": [id, offset] })),
-            ),
-        )
-        .await
-        .map_err(|_| {
-            anyhow::anyhow!("reading #{id} through WebDriver {path} exceeded the report deadline")
-        })??;
-        let chunk = reply
-            .pointer("/value/chunk")
-            .and_then(Value::as_str)
-            .unwrap_or_default();
-        let next = reply
-            .pointer("/value/next")
-            .and_then(Value::as_u64)
-            .map_or(offset, |next| usize::try_from(next).unwrap_or(offset));
-        Ok((chunk.to_owned(), next))
     }
 
     async fn call(
@@ -278,9 +145,142 @@ impl Session {
         self.stop();
     }
 
+    pub(crate) async fn page_flag(&self, name: &str) -> Result<bool> {
+        let path = format!("/session/{}/execute/sync", self.id);
+        let reply = self
+            .call(
+                reqwest::Method::POST,
+                &path,
+                Some(json!({
+                    "script": "return window[arguments[0]] === true;",
+                    "args": [name]
+                })),
+            )
+            .await?;
+        reply
+            .get("value")
+            .and_then(Value::as_bool)
+            .with_context(|| format!("WebDriver returned a non-boolean value for {name}"))
+    }
+
+    pub(crate) async fn press_start_key(&self) -> Result<()> {
+        let path = format!("/session/{}/actions", self.id);
+        let actions = json!({
+            "actions": [{
+                "type": "key",
+                "id": "keyboard",
+                "actions": [
+                    { "type": "keyDown", "value": " " },
+                    { "type": "keyUp", "value": " " },
+                ],
+            }],
+        });
+        let perform = self.call(reqwest::Method::POST, &path, Some(actions)).await;
+        let release = self.call(reqwest::Method::DELETE, &path, None).await;
+        perform?;
+        release?;
+        Ok(())
+    }
+
+    pub(crate) async fn start(
+        browser: Browser,
+        path: PathBuf,
+        capabilities: Map<String, Value>,
+    ) -> Result<Self> {
+        let port = free_loopback_port()?;
+        let variable = format!("{}_ARGS", browser.variable());
+        let arguments = driver_arguments(&env::var(&variable).unwrap_or_default())
+            .with_context(|| format!("{variable} does not split as a shell splits it"))?;
+        let driver = Command::new(&path)
+            .args(arguments)
+            .arg(format!("--port={port}"))
+            .stdout(Stdio::null())
+            .spawn()
+            .with_context(|| format!("starting {}", path.display()))?;
+        let address = SocketAddr::from(([127, 0, 0, 1], port));
+        let mut session = Self {
+            http: reqwest::Client::new(),
+            base: format!("http://{address}"),
+            id: String::new(),
+            driver,
+        };
+        let deadline = Instant::now() + DRIVER_START;
+        while TcpStream::connect(address).is_err() {
+            if let Some(status) = session.driver.try_wait()? {
+                bail!(
+                    "{} exited before binding its port: {status}",
+                    path.display()
+                );
+            }
+            if Instant::now() >= deadline {
+                bail!(
+                    "{} did not bind port {port} within {DRIVER_START:?}",
+                    path.display()
+                );
+            }
+            sleep(Duration::from_millis(100)).await;
+        }
+        let reply = session
+            .call(
+                reqwest::Method::POST,
+                "/session",
+                Some(new_session(browser, capabilities)),
+            )
+            .await?;
+        session.id = reply
+            .get("sessionId")
+            .or_else(|| reply.pointer("/value/sessionId"))
+            .and_then(Value::as_str)
+            .context("the driver answered a new session without an id")?
+            .to_owned();
+        Ok(session)
+    }
+
     fn stop(&mut self) {
         let _ = self.driver.kill();
         let _ = self.driver.wait();
+    }
+
+    /// The text of element `id` past `offset`, and the offset after it.
+    pub(crate) async fn text_since(
+        &self,
+        id: &str,
+        offset: usize,
+        deadline: Instant,
+    ) -> Result<(String, usize)> {
+        let script = "const el = document.getElementById(arguments[0]); \
+                      const text = el ? el.textContent : ''; \
+                      const start = Math.min(arguments[1], text.length); \
+                      return { chunk: text.slice(start), next: text.length };";
+        let path = format!("/session/{}/execute/sync", self.id);
+        let reply = timeout(
+            deadline.saturating_duration_since(Instant::now()),
+            self.call(
+                reqwest::Method::POST,
+                &path,
+                Some(json!({ "script": script, "args": [id, offset] })),
+            ),
+        )
+        .await
+        .map_err(|_| {
+            anyhow::anyhow!("reading #{id} through WebDriver {path} exceeded the report deadline")
+        })??;
+        let chunk = reply
+            .pointer("/value/chunk")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let next = reply
+            .pointer("/value/next")
+            .and_then(Value::as_u64)
+            .map_or(offset, |next| usize::try_from(next).unwrap_or(offset));
+        Ok((chunk.to_owned(), next))
+    }
+
+    pub(crate) async fn visit(&self, url: &str) -> Result<()> {
+        let path = format!("/session/{}/url", self.id);
+        self.call(reqwest::Method::POST, &path, Some(json!({ "url": url })))
+            .await?;
+        Ok(())
     }
 }
 
@@ -361,7 +361,7 @@ mod tests {
         assert_eq!(driver_arguments("--log-path='unclosed"), None);
     }
 
-    // Real loopback I/O requires the wall clock.
+    /// Real loopback I/O requires the wall clock.
     #[kithara::test(native, tokio, flash(false), timeout(Duration::from_secs(5)))]
     async fn text_since_reads_the_requested_element_and_offset() {
         let server = TestHttpServer::new(Router::new().route(

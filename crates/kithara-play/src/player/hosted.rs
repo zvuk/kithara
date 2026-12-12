@@ -24,10 +24,22 @@ pub trait HostedDeck<S>: Send + 'static {
     /// Receives the complete Host trajectory after its publication decision.
     fn accept_tempo(&mut self, _trajectory: &TempoTrajectory) {}
 
-    /// Bounds of this deck's affected tempo participants; ordinary decks have none.
-    fn tempo_bounds(&self, pass: DeckPass<'_>) -> super::TempoBounds {
-        super::TempoBounds::empty_at(pass.earliest())
-    }
+    /// Stops the deck's tracks and lets their slots go.
+    ///
+    /// # Errors
+    ///
+    /// Returns why the release did not go out.
+    fn close(&mut self, out: &mut Outbox<'_>) -> Result<(), PlayError>;
+
+    /// Runs every command the deck's handles posted since the last drain.
+    fn drain(&mut self, pass: DeckPass<'_>, out: &mut Outbox<'_>);
+
+    /// An executor took the deck: `waker` tells it when the deck's handles
+    /// post a command.
+    fn hold(&mut self, waker: Waker);
+
+    /// The mixer the owner builds for this deck when it registers it.
+    fn mixer_config(&self) -> DeckMixerConfig;
 
     /// Submits proposals without changing accepted track programmes.
     /// # Errors
@@ -40,11 +52,8 @@ pub trait HostedDeck<S>: Send + 'static {
         Ok(())
     }
 
-    /// Whether pending deck work needs the output clock to advance.
-    fn wants_output(&self) -> bool;
-
-    /// The worker and typed pools shared by the deck's resource loads.
-    fn worker(&self) -> Option<&PlayWorker<S>>;
+    /// The executor let the deck go: later commands wait for the next one.
+    fn release(&mut self);
 
     /// Resource-loading policy checked against the session before registration.
     /// Decks that do not load resources have no preparation policy.
@@ -52,31 +61,22 @@ pub trait HostedDeck<S>: Send + 'static {
         None
     }
 
-    /// The mixer the owner builds for this deck when it registers it.
-    fn mixer_config(&self) -> DeckMixerConfig;
-
-    /// Runs every command the deck's handles posted since the last drain.
-    fn drain(&mut self, pass: DeckPass<'_>, out: &mut Outbox<'_>);
-
     /// Takes a receipt or an event of the deck's slots.
     fn settle(&mut self, receipt: TrackReceipt<'_>, pass: DeckPass<'_>, out: &mut Outbox<'_>);
+
+    /// Bounds of this deck's affected tempo participants; ordinary decks have none.
+    fn tempo_bounds(&self, pass: DeckPass<'_>) -> super::TempoBounds {
+        super::TempoBounds::empty_at(pass.earliest())
+    }
 
     /// One step of session time.
     fn tick(&mut self, pass: DeckPass<'_>, out: &mut Outbox<'_>);
 
-    /// Stops the deck's tracks and lets their slots go.
-    ///
-    /// # Errors
-    ///
-    /// Returns why the release did not go out.
-    fn close(&mut self, out: &mut Outbox<'_>) -> Result<(), PlayError>;
+    /// Whether pending deck work needs the output clock to advance.
+    fn wants_output(&self) -> bool;
 
-    /// An executor took the deck: `waker` tells it when the deck's handles
-    /// post a command.
-    fn hold(&mut self, waker: Waker);
-
-    /// The executor let the deck go: later commands wait for the next one.
-    fn release(&mut self);
+    /// The worker and typed pools shared by the deck's resource loads.
+    fn worker(&self) -> Option<&PlayWorker<S>>;
 }
 
 /// What the owner tells its deck on one pass.

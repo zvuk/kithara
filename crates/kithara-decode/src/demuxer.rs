@@ -12,14 +12,18 @@ use crate::{InputState, PrepareWait, codec::CodecPriming, error::DecodeResult};
 /// and emit raw codec frames with timing metadata. The codec layer
 /// ([`crate::codec::FrameCodec`]) consumes those frames into PCM.
 pub(crate) trait Demuxer: Send {
-    /// Pending publication retains the packet; a published missing mapping is optional identity.
-    fn packet_metadata(&mut self) -> Poll<PacketMetadata> {
-        Poll::Ready(PacketMetadata::default())
-    }
-
     /// Total duration if the container can compute one (HLS playlist
     /// total, mp4 `mvhd`, …); `None` for live or unbounded streams.
     fn duration(&self) -> Option<crate::DecoderDuration>;
+
+    fn input_state(&self) -> InputState {
+        InputState::Idle
+    }
+
+    /// Raw packet coordinate of native media zero; absent when the translation is unknown.
+    fn media_origin(&self) -> Option<Duration> {
+        None
+    }
 
     /// Pull the next demuxed frame, borrowing the bytes from internal
     /// demuxer state. The caller must consume the frame (typically by
@@ -51,6 +55,11 @@ pub(crate) trait Demuxer: Send {
         Ok((self.next_frame_prepared()?, metadata))
     }
 
+    /// Pending publication retains the packet; a published missing mapping is optional identity.
+    fn packet_metadata(&mut self) -> Poll<PacketMetadata> {
+        Poll::Ready(PacketMetadata::default())
+    }
+
     /// Prepare container storage and metadata outside the real-time decode core.
     /// Packet metadata describes this prepared packet before it is borrowed.
     ///
@@ -64,8 +73,19 @@ pub(crate) trait Demuxer: Send {
         self.prepare_frame()
     }
 
-    fn input_state(&self) -> InputState {
-        InputState::Idle
+    /// Continue an unresolved seek, returning its settlement once.
+    ///
+    /// # Errors
+    /// Returns source or parser failures from the same seek operation.
+    fn prepare_seek(&mut self) -> DecodeResult<Option<DemuxSeekOutcome>> {
+        Ok(None)
+    }
+
+    fn prepare_seek_with_wait(
+        &mut self,
+        _wait: PrepareWait,
+    ) -> DecodeResult<Option<DemuxSeekOutcome>> {
+        self.prepare_seek()
     }
 
     fn release_input(&mut self) -> InputState {
@@ -87,26 +107,6 @@ pub(crate) trait Demuxer: Send {
         _wait: PrepareWait,
     ) -> DecodeResult<DemuxSeekOutcome> {
         self.seek(target, priming)
-    }
-
-    /// Continue an unresolved seek, returning its settlement once.
-    ///
-    /// # Errors
-    /// Returns source or parser failures from the same seek operation.
-    fn prepare_seek(&mut self) -> DecodeResult<Option<DemuxSeekOutcome>> {
-        Ok(None)
-    }
-
-    fn prepare_seek_with_wait(
-        &mut self,
-        _wait: PrepareWait,
-    ) -> DecodeResult<Option<DemuxSeekOutcome>> {
-        self.prepare_seek()
-    }
-
-    /// Raw packet coordinate of native media zero; absent when the translation is unknown.
-    fn media_origin(&self) -> Option<Duration> {
-        None
     }
 
     /// Track-level metadata exposed by the container.

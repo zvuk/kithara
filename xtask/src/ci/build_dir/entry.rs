@@ -189,19 +189,27 @@ fn point(alias: &Path, build: &Path) -> Result<()> {
             return Err(error).with_context(|| format!("removing {}", staged.display()));
         }
     }
-    link(build, &staged).with_context(|| format!("linking {}", staged.display()))?;
+    link_platform::link(build, &staged).with_context(|| format!("linking {}", staged.display()))?;
     fs::rename(&staged, alias)
         .with_context(|| format!("pointing {} at {}", alias.display(), build.display()))
 }
 
 #[cfg(unix)]
-fn link(target: &Path, at: &Path) -> io::Result<()> {
-    std::os::unix::fs::symlink(target, at)
+mod link_platform {
+    use std::{io, path::Path};
+
+    pub(super) fn link(target: &Path, at: &Path) -> io::Result<()> {
+        std::os::unix::fs::symlink(target, at)
+    }
 }
 
 #[cfg(windows)]
-fn link(target: &Path, at: &Path) -> io::Result<()> {
-    std::os::windows::fs::symlink_dir(target, at)
+mod link_platform {
+    use std::{io, path::Path};
+
+    pub(super) fn link(target: &Path, at: &Path) -> io::Result<()> {
+        std::os::windows::fs::symlink_dir(target, at)
+    }
 }
 
 #[cfg(test)]

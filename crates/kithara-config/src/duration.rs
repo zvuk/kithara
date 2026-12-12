@@ -1,5 +1,3 @@
-//! Serde adapters for the configuration duration syntax.
-
 use std::fmt;
 
 use fundu_core::{
@@ -111,7 +109,7 @@ impl TimeUnitsLike for TimeUnits {
     }
 }
 
-fn whitespace(byte: u8) -> bool {
+const fn whitespace(byte: u8) -> bool {
     byte.is_ascii_whitespace()
 }
 
@@ -174,7 +172,7 @@ fn number_overflow() -> String {
     String::from("number is too large")
 }
 
-fn unit_of(repr: &DurationRepr<'_>) -> Option<Unit> {
+const fn unit_of(repr: &DurationRepr<'_>) -> Option<Unit> {
     match (repr.unit, repr.multiplier) {
         (Some(TimeUnit::NanoSecond), consts::ONE) => Some(Unit::Nanosecond),
         (Some(TimeUnit::MicroSecond), consts::ONE) => Some(Unit::Microsecond),
@@ -323,9 +321,6 @@ fn parse(value: &str) -> Result<Duration, String> {
         return Err(String::from("unsupported duration syntax"));
     }
 
-    // `fundu`'s high-level duration parser saturates at `Duration::MAX`; keep its
-    // published representation parser for syntax and convert each span with the
-    // checked arithmetic the previous configuration parser exposed.
     let mut out = Duration::ZERO;
     let mut parser = &mut ReprParserMultiple::new(&input);
     loop {

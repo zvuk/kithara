@@ -11,12 +11,17 @@ use crate::{GridAnswer, LinkedPlayer, TempoTrajectory};
 
 /// Object-safe synchronization face of a deck held by the Host owner.
 pub trait LinkedDeck<S>: HostedDeck<S> {
-    /// Enables explicit phase alignment of the tracks not yet aligned, or
-    /// disables future Host retimes.
-    ///
-    /// # Errors
-    /// Returns the refusal of an alignment batch.
-    fn sync(&mut self, on: bool, out: &mut Outbox<'_>) -> Result<Option<Seq>, PlayError>;
+    /// Delivers analysis to the track owning the item.
+    fn grid(&mut self, answer: GridAnswer, out: &mut Outbox<'_>);
+
+    /// Minimum available room among lanes that would receive a retime.
+    fn lane_room(&self) -> usize;
+
+    /// Maximum lane lead among sounding synchronized tracks.
+    fn lead(&self, delivery: FrameCount) -> Option<FrameCount>;
+
+    /// Closes phase against the new trajectory without a commanded speed step.
+    fn realign(&mut self, trajectory: &TempoTrajectory, at: SessionFrame, out: &mut Outbox<'_>);
 
     /// Delivers the planned Host trajectory to every active synchronized track.
     fn retime(
@@ -26,28 +31,35 @@ pub trait LinkedDeck<S>: HostedDeck<S> {
         out: &mut Outbox<'_>,
     );
 
-    /// Delivers analysis to the track owning the item.
-    fn grid(&mut self, answer: GridAnswer, out: &mut Outbox<'_>);
-
-    /// Whether this deck follows the Host's tempo.
-    fn synced(&self) -> bool;
-
-    /// Maximum lane lead among sounding synchronized tracks.
-    fn lead(&self, delivery: FrameCount) -> Option<FrameCount>;
-
-    /// Minimum available room among lanes that would receive a retime.
-    fn lane_room(&self) -> usize;
-
     /// Scope batches needed to reopen silent tracks during a retime.
     fn scope_parts(&self) -> usize;
 
-    /// Closes phase against the new trajectory without a commanded speed step.
-    fn realign(&mut self, trajectory: &TempoTrajectory, at: SessionFrame, out: &mut Outbox<'_>);
+    /// Enables explicit phase alignment of the tracks not yet aligned, or
+    /// disables future Host retimes.
+    ///
+    /// # Errors
+    /// Returns the refusal of an alignment batch.
+    fn sync(&mut self, on: bool, out: &mut Outbox<'_>) -> Result<Option<Seq>, PlayError>;
+
+    /// Whether this deck follows the Host's tempo.
+    fn synced(&self) -> bool;
 }
 
 impl<S, D: HostedDeck<S> + LinkedPlayer> LinkedDeck<S> for D {
-    fn sync(&mut self, on: bool, out: &mut Outbox<'_>) -> Result<Option<Seq>, PlayError> {
-        LinkedPlayer::sync(self, on, out)
+    fn grid(&mut self, answer: GridAnswer, out: &mut Outbox<'_>) {
+        LinkedPlayer::grid(self, answer, out);
+    }
+
+    fn lane_room(&self) -> usize {
+        LinkedPlayer::lane_room(self)
+    }
+
+    fn lead(&self, delivery: FrameCount) -> Option<FrameCount> {
+        LinkedPlayer::lead(self, delivery)
+    }
+
+    fn realign(&mut self, trajectory: &TempoTrajectory, at: SessionFrame, out: &mut Outbox<'_>) {
+        LinkedPlayer::realign(self, trajectory, at, out);
     }
 
     fn retime(
@@ -59,28 +71,16 @@ impl<S, D: HostedDeck<S> + LinkedPlayer> LinkedDeck<S> for D {
         LinkedPlayer::retime(self, trajectory, frames, out);
     }
 
-    fn grid(&mut self, answer: GridAnswer, out: &mut Outbox<'_>) {
-        LinkedPlayer::grid(self, answer, out);
-    }
-
-    fn synced(&self) -> bool {
-        LinkedPlayer::synced(self)
-    }
-
-    fn lead(&self, delivery: FrameCount) -> Option<FrameCount> {
-        LinkedPlayer::lead(self, delivery)
-    }
-
-    fn lane_room(&self) -> usize {
-        LinkedPlayer::lane_room(self)
-    }
-
     fn scope_parts(&self) -> usize {
         LinkedPlayer::scope_parts(self)
     }
 
-    fn realign(&mut self, trajectory: &TempoTrajectory, at: SessionFrame, out: &mut Outbox<'_>) {
-        LinkedPlayer::realign(self, trajectory, at, out);
+    fn sync(&mut self, on: bool, out: &mut Outbox<'_>) -> Result<Option<Seq>, PlayError> {
+        LinkedPlayer::sync(self, on, out)
+    }
+
+    fn synced(&self) -> bool {
+        LinkedPlayer::synced(self)
     }
 }
 

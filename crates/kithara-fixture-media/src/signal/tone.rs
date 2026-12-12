@@ -17,5 +17,5 @@ pub fn goertzel_magnitude(samples: &[f32], freq_hz: f64, sample_rate: u32) -> f6
     }
     let real = previous - before_previous * omega.cos();
     let imag = before_previous * omega.sin();
-    (real * real + imag * imag).sqrt()
+    real.hypot(imag)
 }

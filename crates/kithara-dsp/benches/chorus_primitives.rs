@@ -3,7 +3,10 @@
 use std::num::NonZeroUsize;
 
 use criterion::{BenchmarkId, Criterion, Throughput};
-use kithara_dsp::delay::DelayLine;
+use kithara_dsp::{
+    delay::DelayLine,
+    routes::{delay_read_modulated, sine_f64},
+};
 use kithara_test_utils::bufpool::pools;
 
 const CAPACITY: usize = 4096;
@@ -53,7 +56,7 @@ fn routed_delay_read_modulated(c: &mut Criterion) {
         let plane = vec![0.0_f32; CAPACITY];
         let delays = sample_delays(frames);
         let mut output = vec![0.0_f32; frames];
-        for (name, kernel) in kithara_dsp::routes::delay_read_modulated::routes() {
+        for (name, kernel) in delay_read_modulated::routes() {
             group.bench_function(
                 BenchmarkId::new("delay_read_modulated", format!("{name}_size_{frames}")),
                 |b| {
@@ -80,7 +83,7 @@ fn routed_sine_f64(c: &mut Criterion) {
         ));
         let phases = sample_phases(frames);
         let mut output = vec![0.0_f64; frames];
-        for (name, kernel) in kithara_dsp::routes::sine_f64::routes() {
+        for (name, kernel) in sine_f64::routes() {
             group.bench_function(
                 BenchmarkId::new("sine_f64", format!("{name}_size_{frames}")),
                 |b| {
@@ -163,7 +166,7 @@ fn read_prepare(index: usize) -> ReadModulatedPrepared {
 #[bench::entry_size_128(4_usize)]
 #[bench::entry_size_512(5_usize)]
 pub(crate) fn native_read_modulated(mut prepared: ReadModulatedPrepared) -> ReadModulatedPrepared {
-    let kernel = kithara_dsp::routes::delay_read_modulated::routes()
+    let kernel = delay_read_modulated::routes()
         .nth(prepared.route)
         .expect("declared delay_read_modulated route")
         .1;

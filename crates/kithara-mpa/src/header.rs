@@ -59,7 +59,7 @@ pub(crate) fn check_header(header: u32) -> bool {
 
 /// Returns true if the provided frame header word is synced.
 #[inline(always)]
-pub(crate) fn is_frame_header_word_synced(sync: u32) -> bool {
+pub(crate) const fn is_frame_header_word_synced(sync: u32) -> bool {
     (sync & consts::HEADER_BITS_SYNC_MASK) == consts::HEADER_BITS_SYNC_MASK
 }
 

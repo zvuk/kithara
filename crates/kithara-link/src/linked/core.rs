@@ -1,5 +1,5 @@
 use kithara_beat::{BeatGridModel, BeatGridState};
-use kithara_command::{Rejection, Seq, When};
+use kithara_command::{Seq, When};
 use kithara_play::{
     Bound, Outbox, PlayError, Player, Position, SeekBatch, Settled, Track, TrackCommand,
     TrackReceipt, TrackSettings, TrackSettingsChange, TrackStatus,
@@ -43,78 +43,6 @@ pub(super) enum Refusal {
 }
 
 impl<P: Track> Linked<P> {
-    /// Sorts a refused step; an Internal refusal refuses SYNC here.
-    pub(super) fn triage(&mut self, error: &PlayError, out: &mut Outbox<'_>) -> Refusal {
-        match error {
-            PlayError::Full(_) | PlayError::Late | PlayError::NotReady | PlayError::Untimed => {
-                Refusal::Retry
-            }
-            PlayError::Internal(_) if self.synced() => {
-                warn!(%error, "track cannot follow the host");
-                self.refuse_sync(out);
-                Refusal::Unsyncable
-            }
-            _ => {
-                warn!(%error, "synchronized step dropped");
-                Refusal::Drop
-            }
-        }
-    }
-
-    /// A late waiting command drops: its frame passed while it waited.
-    fn resume_wait(&mut self, out: &mut Outbox<'_>) {
-        let Some(waiting) = self.waiting else {
-            return;
-        };
-        if !self.resumable(out) {
-            return;
-        }
-
-        let required = match waiting {
-            Waiting::Play { .. } | Waiting::Sync { .. } | Waiting::Align { .. } => {
-                cue_position(self.inner.snapshot().as_ref())
-            }
-            Waiting::Load { .. } | Waiting::Seek { .. } => waiting.required(),
-        };
-        if self.synced()
-            && self
-                .grid
-                .as_ref()
-                .is_none_or(|grid| !resolves(waiting, grid, required))
-        {
-            if let Waiting::Sync { .. } = waiting {
-                self.waiting = Some(Waiting::Sync { required });
-            } else if let Waiting::Align { .. } = waiting {
-                self.waiting = Some(Waiting::Align { required });
-            }
-            return;
-        }
-
-        self.waiting = None;
-        let Err(error) = self.apply_waiting(waiting, out) else {
-            return;
-        };
-        if let Refusal::Retry = self.triage(&error, out)
-            && !matches!(error, PlayError::Late)
-        {
-            self.waiting = Some(waiting);
-        }
-    }
-
-    /// Whether a loaded track with its start settled can enter on this pass.
-    fn resumable(&self, out: &Outbox<'_>) -> bool {
-        let status = self.inner.snapshot().as_ref().status;
-        !matches!(
-            status,
-            TrackStatus::Idle | TrackStatus::Loading | TrackStatus::Released
-        ) && self.start.is_none()
-            && out.pass().is_some_and(|pass| {
-                self.inner
-                    .entry(Bound::AtOrAfter(pass.earliest()))
-                    .is_some()
-            })
-    }
-
     fn apply_waiting(
         &mut self,
         waiting: Waiting,
@@ -136,118 +64,6 @@ impl<P: Track> Linked<P> {
             }
             Waiting::Align { .. } if self.synced() => self.align(out),
             Waiting::Load { .. } | Waiting::Sync { .. } | Waiting::Align { .. } => Ok(None),
-        }
-    }
-
-    /// Puts the track on the host; a refused alignment restores the mode,
-    /// cue and wait the track had.
-    fn enter_sync(&mut self, out: &mut Outbox<'_>) -> Result<Option<Seq>, PlayError> {
-        let previous = (self.mode, self.cue, self.waiting);
-        self.mode = SyncMode::On;
-        let result = self.align(out);
-        if result.is_err() {
-            (self.mode, self.cue, self.waiting) = previous;
-        }
-        result
-    }
-
-    fn reissue_seek(
-        &mut self,
-        to: Position,
-        out: &mut Outbox<'_>,
-    ) -> Result<Option<Seq>, PlayError> {
-        let sent = self.dispatch_seek(to, out)?;
-        if let Some(batch) = sent {
-            let relocation = self.relocation.get_or_insert_with(|| Relocation {
-                caller: batch.seq(),
-                required: to,
-                sent: None,
-            });
-            relocation.sent = Some(batch.into());
-        }
-        Ok(sent.map(SeekBatch::seq))
-    }
-
-    fn dispatch_seek(
-        &mut self,
-        to: Position,
-        out: &mut Outbox<'_>,
-    ) -> Result<Option<SeekBatch>, PlayError> {
-        if self.synced() {
-            self.seek_synced(to, out)
-        } else {
-            self.inner.seek(to, out)
-        }
-    }
-
-    pub(super) fn withdraw_start(&mut self, required: Position) {
-        if let Some(start) = self.start.take() {
-            self.withdrawn.push(start);
-            self.waiting = Some(Waiting::Play {
-                required,
-                at: When::Next,
-            });
-        }
-    }
-
-    /// A cue stays owed until placed, so a refusal that would drop it refuses SYNC.
-    pub(super) fn prepare_cue(&mut self, out: &mut Outbox<'_>) {
-        if let Err(error) = self.cue_on_beat(out)
-            && let Refusal::Drop = self.triage(&error, out)
-        {
-            self.refuse_sync(out);
-        }
-    }
-
-    pub(super) fn refuse_sync(&mut self, out: &mut Outbox<'_>) {
-        self.mode = if self
-            .grid
-            .as_ref()
-            .is_some_and(|grid| matches!(grid.as_raw().state, BeatGridState::Provisional))
-        {
-            SyncMode::NoGrid
-        } else {
-            SyncMode::Unsyncable
-        };
-        self.cue = None;
-        self.alignment = None;
-        self.plan_end = None;
-        self.resume_wait(out);
-    }
-
-    /// A new grid turns a track waiting for one to SYNC and aligns a synchronized one.
-    fn take_grid(&mut self, model: BeatGridModel, out: &mut Outbox<'_>) {
-        self.tempo = None;
-        self.grid = Some(model);
-        if self.continuation.is_some() {
-            return;
-        }
-
-        let track = self.inner.snapshot();
-        let playing = matches!(track.as_ref().status, TrackStatus::Playing { .. });
-        match self.mode {
-            SyncMode::NoGrid => {
-                self.mode = SyncMode::On;
-                let required = cue_position(track.as_ref());
-                self.waiting.get_or_insert(Waiting::Sync { required });
-                self.resume_wait(out);
-            }
-            SyncMode::On if playing && self.waiting.is_none() => {
-                self.alignment = Some(Cause::Drift);
-                self.realign(out);
-            }
-            SyncMode::On => {
-                if self.start.is_some() {
-                    self.cue = Some(Cue::Beat(track.as_ref().position));
-                } else if !playing {
-                    self.alignment = Some(Cause::Drift);
-                }
-                self.prepare_cue(out);
-                if self.cue.is_none() {
-                    self.resume_wait(out);
-                }
-            }
-            SyncMode::Off | SyncMode::Unsyncable => {}
         }
     }
 
@@ -302,29 +118,194 @@ impl<P: Track> Linked<P> {
         self.waiting = self.waiting.and_then(|waiting| waiting.cued(position));
         Ok(sent)
     }
+
+    fn dispatch_seek(
+        &mut self,
+        to: Position,
+        out: &mut Outbox<'_>,
+    ) -> Result<Option<SeekBatch>, PlayError> {
+        if self.synced() {
+            self.seek_synced(to, out)
+        } else {
+            self.inner.seek(to, out)
+        }
+    }
+
+    /// Puts the track on the host; a refused alignment restores the mode,
+    /// cue and wait the track had.
+    fn enter_sync(&mut self, out: &mut Outbox<'_>) -> Result<Option<Seq>, PlayError> {
+        let previous = (self.mode, self.cue, self.waiting);
+        self.mode = SyncMode::On;
+        let result = self.align(out);
+        if result.is_err() {
+            (self.mode, self.cue, self.waiting) = previous;
+        }
+        result
+    }
+
+    /// A cue stays owed until placed, so a refusal that would drop it refuses SYNC.
+    pub(super) fn prepare_cue(&mut self, out: &mut Outbox<'_>) {
+        if let Err(error) = self.cue_on_beat(out)
+            && let Refusal::Drop = self.triage(&error, out)
+        {
+            self.refuse_sync(out);
+        }
+    }
+
+    pub(super) fn refuse_sync(&mut self, out: &mut Outbox<'_>) {
+        self.mode = if self
+            .grid
+            .as_ref()
+            .is_some_and(|grid| matches!(grid.as_raw().state, BeatGridState::Provisional))
+        {
+            SyncMode::NoGrid
+        } else {
+            SyncMode::Unsyncable
+        };
+        self.cue = None;
+        self.alignment = None;
+        self.plan_end = None;
+        self.resume_wait(out);
+    }
+
+    fn reissue_seek(
+        &mut self,
+        to: Position,
+        out: &mut Outbox<'_>,
+    ) -> Result<Option<Seq>, PlayError> {
+        let sent = self.dispatch_seek(to, out)?;
+        if let Some(batch) = sent {
+            let relocation = self.relocation.get_or_insert_with(|| Relocation {
+                caller: batch.seq(),
+                required: to,
+                sent: None,
+            });
+            relocation.sent = Some(batch.into());
+        }
+        Ok(sent.map(SeekBatch::seq))
+    }
+
+    /// Whether a loaded track with its start settled can enter on this pass.
+    fn resumable(&self, out: &Outbox<'_>) -> bool {
+        let status = self.inner.snapshot().as_ref().status;
+        !matches!(
+            status,
+            TrackStatus::Idle | TrackStatus::Loading | TrackStatus::Released
+        ) && self.start.is_none()
+            && out.pass().is_some_and(|pass| {
+                self.inner
+                    .entry(Bound::AtOrAfter(pass.earliest()))
+                    .is_some()
+            })
+    }
+
+    /// A late waiting command drops: its frame passed while it waited.
+    fn resume_wait(&mut self, out: &mut Outbox<'_>) {
+        let Some(waiting) = self.waiting else {
+            return;
+        };
+        if !self.resumable(out) {
+            return;
+        }
+
+        let required = match waiting {
+            Waiting::Play { .. } | Waiting::Sync { .. } | Waiting::Align { .. } => {
+                cue_position(self.inner.snapshot().as_ref())
+            }
+            Waiting::Load { .. } | Waiting::Seek { .. } => waiting.required(),
+        };
+        if self.synced()
+            && self
+                .grid
+                .as_ref()
+                .is_none_or(|grid| !resolves(waiting, grid, required))
+        {
+            if let Waiting::Sync { .. } = waiting {
+                self.waiting = Some(Waiting::Sync { required });
+            } else if let Waiting::Align { .. } = waiting {
+                self.waiting = Some(Waiting::Align { required });
+            }
+            return;
+        }
+
+        self.waiting = None;
+        let Err(error) = self.apply_waiting(waiting, out) else {
+            return;
+        };
+        if let Refusal::Retry = self.triage(&error, out)
+            && !matches!(error, PlayError::Late)
+        {
+            self.waiting = Some(waiting);
+        }
+    }
+
+    /// A new grid turns a track waiting for one to SYNC and aligns a synchronized one.
+    fn take_grid(&mut self, model: BeatGridModel, out: &mut Outbox<'_>) {
+        self.tempo = None;
+        self.grid = Some(model);
+        if self.continuation.is_some() {
+            return;
+        }
+
+        let track = self.inner.snapshot();
+        let playing = matches!(track.as_ref().status, TrackStatus::Playing { .. });
+        match self.mode {
+            SyncMode::NoGrid => {
+                self.mode = SyncMode::On;
+                let required = cue_position(track.as_ref());
+                self.waiting.get_or_insert(Waiting::Sync { required });
+                self.resume_wait(out);
+            }
+            SyncMode::On if playing && self.waiting.is_none() => {
+                self.alignment = Some(Cause::Drift);
+                self.realign(out);
+            }
+            SyncMode::On => {
+                if self.start.is_some() {
+                    self.cue = Some(Cue::Beat(track.as_ref().position));
+                } else if !playing {
+                    self.alignment = Some(Cause::Drift);
+                }
+                self.prepare_cue(out);
+                if self.cue.is_none() {
+                    self.resume_wait(out);
+                }
+            }
+            SyncMode::Off | SyncMode::Unsyncable => {}
+        }
+    }
+
+    /// Sorts a refused step; an Internal refusal refuses SYNC here.
+    pub(super) fn triage(&mut self, error: &PlayError, out: &mut Outbox<'_>) -> Refusal {
+        match error {
+            PlayError::Full(_) | PlayError::Late | PlayError::NotReady | PlayError::Untimed => {
+                Refusal::Retry
+            }
+            PlayError::Internal(_) if self.synced() => {
+                warn!(%error, "track cannot follow the host");
+                self.refuse_sync(out);
+                Refusal::Unsyncable
+            }
+            _ => {
+                warn!(%error, "synchronized step dropped");
+                Refusal::Drop
+            }
+        }
+    }
+
+    pub(super) fn withdraw_start(&mut self, required: Position) {
+        if self.start.take().is_some() {
+            self.waiting = Some(Waiting::Play {
+                required,
+                at: When::Next,
+            });
+        }
+    }
 }
 
 impl<P: Track> Player for Linked<P> {
     type Command = TrackCommand;
     type Snapshot = LinkedSnapshot<P::Snapshot>;
-
-    fn entry(&self, bound: Bound) -> Option<SessionFrame> {
-        if !self.synced() {
-            return self.inner.entry(bound);
-        }
-        self.inner.entry(bound)?;
-        let track = self.inner.snapshot();
-        if matches!(
-            track.as_ref().status,
-            TrackStatus::Idle | TrackStatus::Loading | TrackStatus::Released
-        ) {
-            return None;
-        }
-        self.grid.as_ref().and_then(|grid| {
-            let position = cue_position(track.as_ref());
-            entry(&self.host, &self.source(grid).ok()?, position, bound)
-        })
-    }
 
     fn apply(
         &mut self,
@@ -360,6 +341,24 @@ impl<P: Track> Player for Linked<P> {
         }
     }
 
+    fn entry(&self, bound: Bound) -> Option<SessionFrame> {
+        if !self.synced() {
+            return self.inner.entry(bound);
+        }
+        self.inner.entry(bound)?;
+        let track = self.inner.snapshot();
+        if matches!(
+            track.as_ref().status,
+            TrackStatus::Idle | TrackStatus::Loading | TrackStatus::Released
+        ) {
+            return None;
+        }
+        self.grid.as_ref().and_then(|grid| {
+            let position = cue_position(track.as_ref());
+            entry(&self.host, &self.source(grid).ok()?, position, bound)
+        })
+    }
+
     fn settle(&mut self, receipt: TrackReceipt<'_>, out: &mut Outbox<'_>) -> Settled {
         let continuation = self.continuation.as_ref().and_then(|entry| {
             let ContinuationAdmission::Submitted { to, seq: submitted } = entry.admission else {
@@ -380,58 +379,23 @@ impl<P: Track> Player for Linked<P> {
                 _ => None,
             }))
         });
-        let mut settled = self.inner.settle(receipt, out);
+        let settled = self.inner.settle(receipt, out);
         if let Some(cut) = continuation
             && let Some(entry) = self.continuation.take()
         {
             self.settle_continuation(&entry, &settled, cut);
         }
         self.answer_reissued(&settled);
-        if let Settled::Rejected {
-            seq,
-            reason: Rejection::Stale,
-        } = &settled
-            && let Some(index) = self.withdrawn.iter().position(|withdrawn| withdrawn == seq)
-        {
-            self.withdrawn.remove(index);
-            return Settled::Pending;
-        }
         if matches!(&settled,
             Settled::Applied { seq, .. } | Settled::Rejected { seq, .. }
                 if self.start == Some(*seq)
         ) {
             self.start = None;
-            if let Some(caller) = self.start_caller.take() {
-                match &mut settled {
-                    Settled::Applied { seq, .. } | Settled::Rejected { seq, .. } => {
-                        *seq = caller;
-                    }
-                    Settled::Pending => {}
-                }
-            }
         }
         if self.cue.is_none() && matches!(self.waiting, Some(Waiting::Load { .. })) {
             self.resume_wait(out);
         }
         settled
-    }
-
-    fn tick(&mut self, now: SessionFrame, out: &mut Outbox<'_>) {
-        self.adopt_tempo();
-        self.keep_clock(out);
-        self.inner.tick(now, out);
-        self.drain_lane_receipts();
-        self.update_correction();
-        if self.synced() && self.tempo.is_none() {
-            self.renew_plan(out);
-            self.realign(out);
-        }
-        if self.synced() {
-            self.prepare_cue(out);
-        }
-        if self.cue.is_none() {
-            self.resume_wait(out);
-        }
     }
 
     fn snapshot(&self) -> Self::Snapshot {
@@ -461,6 +425,24 @@ impl<P: Track> Player for Linked<P> {
         };
         LinkedSnapshot { track, sync }
     }
+
+    fn tick(&mut self, now: SessionFrame, out: &mut Outbox<'_>) {
+        self.adopt_tempo();
+        self.keep_clock(out);
+        self.inner.tick(now, out);
+        self.drain_lane_receipts();
+        self.update_correction();
+        if self.synced() && self.tempo.is_none() {
+            self.renew_plan(out);
+            self.realign(out);
+        }
+        if self.synced() {
+            self.prepare_cue(out);
+        }
+        if self.cue.is_none() {
+            self.resume_wait(out);
+        }
+    }
 }
 
 impl<P: Track> Track for Linked<P> {
@@ -476,6 +458,36 @@ impl<P: Track> Track for Linked<P> {
     ) -> Result<Option<usize>, PlayError> {
         self.synced_speed(change)?;
         self.inner.admit(change, at, out)
+    }
+
+    fn cue(
+        &mut self,
+        position: Position,
+        speed: kithara_sync::SpeedCurve,
+        out: &mut Outbox<'_>,
+    ) -> Result<Option<Seq>, PlayError> {
+        self.paused_in_place = false;
+        self.send_cue(position, speed, None, out)
+    }
+
+    fn finish_group(&mut self, result: Result<Seq, &mut Vec<DeckPart>>) {
+        self.bind_continuation(result.as_ref().ok().copied());
+        self.inner.finish_group(result);
+    }
+
+    fn follows_host(&self) -> bool {
+        LinkedPlayer::synced(self)
+    }
+
+    fn lane_receipt(&mut self) -> Option<Settled<LaneFrame>> {
+        self.adopt_tempo();
+        let receipt = self.inner.lane_receipt()?;
+        match &receipt {
+            Settled::Applied { seq, at } => self.correction_applied(*seq, *at),
+            Settled::Rejected { seq, reason } => self.speed_rejected(*seq, reason),
+            Settled::Pending => {}
+        }
+        Some(receipt)
     }
 
     fn prepare_entry(&mut self, at: SessionFrame, out: &mut Outbox<'_>) -> Result<bool, PlayError> {
@@ -538,21 +550,6 @@ impl<P: Track> Track for Linked<P> {
         }
     }
 
-    fn finish_group(&mut self, result: Result<Seq, &mut Vec<DeckPart>>) {
-        self.bind_continuation(result.as_ref().ok().copied());
-        self.inner.finish_group(result);
-    }
-
-    fn cue(
-        &mut self,
-        position: Position,
-        speed: kithara_sync::SpeedCurve,
-        out: &mut Outbox<'_>,
-    ) -> Result<Option<Seq>, PlayError> {
-        self.paused_in_place = false;
-        self.send_cue(position, speed, None, out)
-    }
-
     fn seek(&mut self, to: Position, out: &mut Outbox<'_>) -> Result<Option<SeekBatch>, PlayError> {
         let sent = self.dispatch_seek(to, out)?;
         self.paused_in_place = false;
@@ -590,21 +587,6 @@ impl<P: Track> Track for Linked<P> {
         }
     }
 
-    fn lane_receipt(&mut self) -> Option<Settled<LaneFrame>> {
-        self.adopt_tempo();
-        let receipt = self.inner.lane_receipt()?;
-        match &receipt {
-            Settled::Applied { seq, at } => self.correction_applied(*seq, *at),
-            Settled::Rejected { seq, reason } => self.speed_rejected(*seq, reason),
-            Settled::Pending => {}
-        }
-        Some(receipt)
-    }
-
-    fn follows_host(&self) -> bool {
-        LinkedPlayer::synced(self)
-    }
-
     delegate::delegate! {
         to self.inner {
             fn wants_output(&self) -> bool;
@@ -637,20 +619,71 @@ impl<P: Track> Track for Linked<P> {
 }
 
 impl<P: Track> LinkedPlayer for Linked<P> {
-    fn sync(&mut self, on: bool, out: &mut Outbox<'_>) -> Result<Option<Seq>, PlayError> {
-        if !on {
-            self.tempo = None;
-            self.mode = SyncMode::Off;
-            self.waiting = None;
-            self.cue = None;
-            self.alignment = None;
-            self.plan_end = None;
-            return Ok(None);
+    fn grid(&mut self, answer: GridAnswer, out: &mut Outbox<'_>) {
+        if self.inner.snapshot().as_ref().item != answer.item {
+            return;
         }
-        if self.mode == SyncMode::On {
-            return Ok(None);
+        let validated = answer.model.and_then(|model| {
+            self.source(&model).map_err(|error| GridRefusal {
+                reason: error.to_string(),
+            })?;
+            Ok(model)
+        });
+        match validated {
+            Ok(model) if self.grid.as_ref() == Some(&model) => {}
+            Ok(model) => self.take_grid(model, out),
+            Err(refusal) => {
+                warn!(item = ?answer.item, %refusal, "track grid unavailable");
+                if self.synced() {
+                    self.refuse_sync(out);
+                }
+                self.clear_grid();
+            }
         }
-        self.enter_sync(out)
+    }
+
+    fn lane_room(&self) -> usize {
+        if !self.synced() || self.grid.is_none() {
+            usize::MAX
+        } else {
+            self.inner.snapshot().as_ref().lane_room
+        }
+    }
+
+    fn lead(&self, delivery: FrameCount) -> Option<FrameCount> {
+        if !self.synced()
+            || !matches!(
+                self.inner.snapshot().as_ref().status,
+                TrackStatus::Playing { .. }
+            )
+        {
+            return None;
+        }
+        let snapshot = self.inner.snapshot();
+        let track = snapshot.as_ref();
+        Some(FrameCount::new(
+            delivery
+                .get()
+                .saturating_add(track.ring_depth.get())
+                .saturating_add(track.engine_latency.get()),
+        ))
+    }
+
+    fn realign(&mut self, trajectory: &TempoTrajectory, at: SessionFrame, out: &mut Outbox<'_>) {
+        if !matches!(
+            self.inner.snapshot().as_ref().status,
+            TrackStatus::Playing { .. }
+        ) {
+            self.retime(trajectory, &[at], out);
+            return;
+        }
+        self.host = trajectory.clone();
+        if self.synced()
+            && let Err(error) = self.correct(at, Cause::Drift, out)
+        {
+            self.alignment = Some(Cause::Drift);
+            warn!(?at, %error, "tempo phase correction awaits a lane");
+        }
     }
 
     fn retime(
@@ -677,60 +710,6 @@ impl<P: Track> LinkedPlayer for Linked<P> {
         }
     }
 
-    fn grid(&mut self, answer: GridAnswer, out: &mut Outbox<'_>) {
-        if self.inner.snapshot().as_ref().item != answer.item {
-            return;
-        }
-        let validated = answer.model.and_then(|model| {
-            self.source(&model).map_err(|error| GridRefusal {
-                reason: error.to_string(),
-            })?;
-            Ok(model)
-        });
-        match validated {
-            Ok(model) if self.grid.as_ref() == Some(&model) => {}
-            Ok(model) => self.take_grid(model, out),
-            Err(refusal) => {
-                warn!(item = ?answer.item, %refusal, "track grid unavailable");
-                if self.synced() {
-                    self.refuse_sync(out);
-                }
-                self.clear_grid();
-            }
-        }
-    }
-
-    fn synced(&self) -> bool {
-        self.mode == SyncMode::On
-    }
-
-    fn lead(&self, delivery: FrameCount) -> Option<FrameCount> {
-        if !self.synced()
-            || !matches!(
-                self.inner.snapshot().as_ref().status,
-                TrackStatus::Playing { .. }
-            )
-        {
-            return None;
-        }
-        let snapshot = self.inner.snapshot();
-        let track = snapshot.as_ref();
-        Some(FrameCount::new(
-            delivery
-                .get()
-                .saturating_add(track.ring_depth.get())
-                .saturating_add(track.engine_latency.get()),
-        ))
-    }
-
-    fn lane_room(&self) -> usize {
-        if !self.synced() || self.grid.is_none() {
-            usize::MAX
-        } else {
-            self.inner.snapshot().as_ref().lane_room
-        }
-    }
-
     fn scope_parts(&self) -> usize {
         let snapshot = self.inner.snapshot();
         usize::from(
@@ -741,20 +720,23 @@ impl<P: Track> LinkedPlayer for Linked<P> {
         )
     }
 
-    fn realign(&mut self, trajectory: &TempoTrajectory, at: SessionFrame, out: &mut Outbox<'_>) {
-        if !matches!(
-            self.inner.snapshot().as_ref().status,
-            TrackStatus::Playing { .. }
-        ) {
-            self.retime(trajectory, &[at], out);
-            return;
+    fn sync(&mut self, on: bool, out: &mut Outbox<'_>) -> Result<Option<Seq>, PlayError> {
+        if !on {
+            self.tempo = None;
+            self.mode = SyncMode::Off;
+            self.waiting = None;
+            self.cue = None;
+            self.alignment = None;
+            self.plan_end = None;
+            return Ok(None);
         }
-        self.host = trajectory.clone();
-        if self.synced()
-            && let Err(error) = self.correct(at, Cause::Drift, out)
-        {
-            self.alignment = Some(Cause::Drift);
-            warn!(?at, %error, "tempo phase correction awaits a lane");
+        if self.mode == SyncMode::On {
+            return Ok(None);
         }
+        self.enter_sync(out)
+    }
+
+    fn synced(&self) -> bool {
+        self.mode == SyncMode::On
     }
 }

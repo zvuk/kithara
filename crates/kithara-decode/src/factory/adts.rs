@@ -1,4 +1,4 @@
-use std::io::{self, Read, Seek, SeekFrom};
+use std::io::{self, ErrorKind, Read, Seek, SeekFrom};
 
 use kithara_bufpool::HasPool;
 use kithara_platform::{sync::Arc, time::Duration as WallDuration};
@@ -68,7 +68,6 @@ pub(in crate::factory) fn track_with_profile(
                 detail: "unsupported AAC SBR output rate",
             },
         )?)?;
-    // ADTS carries the LC core; HLS CODECS supplies the SBR/PS object type.
     let asc = (object_type << 27)
         | (frequency << 23)
         | (channels << 19)
@@ -158,6 +157,14 @@ pub(crate) struct AdtsFraming {
 }
 
 impl AdtsFraming {
+    const OUT_OF_RANGE: Error = Error::SeekError(SeekErrorKind::OutOfRange);
+
+    fn next_timestamp(&self) -> Result<Timestamp> {
+        self.next_timestamp
+            .checked_add(Duration::from(1024_u64))
+            .ok_or(Error::DecodeError("ADTS timestamp overflow"))
+    }
+
     pub(crate) fn open(
         stream: MediaSourceStream<'static>,
         start: WallDuration,
@@ -190,16 +197,6 @@ impl AdtsFraming {
         })
     }
 
-    const OUT_OF_RANGE: Error = Error::SeekError(SeekErrorKind::OutOfRange);
-
-    fn read_error(error: io::Error) -> Error {
-        if error.kind() == io::ErrorKind::UnexpectedEof {
-            Error::DecodeError("truncated ADTS frame or ID3 tag")
-        } else {
-            Error::IoError(error)
-        }
-    }
-
     fn payload_length(&mut self) -> Result<Option<usize>> {
         if let Some(length) = self.pending_payload.take() {
             return Ok(Some(length));
@@ -208,7 +205,7 @@ impl AdtsFraming {
             let mut header = [0; 7];
             header[0] = match self.reader.read_u8() {
                 Ok(byte) => byte,
-                Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => return Ok(None),
+                Err(error) if error.kind() == ErrorKind::UnexpectedEof => return Ok(None),
                 Err(error) => return Err(error.into()),
             };
             ReadBytes::read_buf_exact(&mut self.reader, &mut header[1..])
@@ -251,7 +248,6 @@ impl AdtsFraming {
                 .checked_add(Duration::from(1_u64))
                 .ok_or(Self::OUT_OF_RANGE)?;
             let upper = base.calc_time(next).ok_or(Self::OUT_OF_RANGE)?;
-            // Fractional upper edges round into this bin; exact edges exclude a nanosecond.
             let exact_edge = base.calc_timestamp(upper) == Some(next);
             let time = crate::symphonia::track::time_to_duration(upper)
                 .ok_or(Self::OUT_OF_RANGE)?
@@ -285,16 +281,29 @@ impl AdtsFraming {
         Ok(())
     }
 
-    fn next_timestamp(&self) -> Result<Timestamp> {
-        self.next_timestamp
-            .checked_add(Duration::from(1024_u64))
-            .ok_or(Error::DecodeError("ADTS timestamp overflow"))
+    fn read_error(error: io::Error) -> Error {
+        if error.kind() == ErrorKind::UnexpectedEof {
+            Error::DecodeError("truncated ADTS frame or ID3 tag")
+        } else {
+            Error::IoError(error)
+        }
     }
 }
 
 impl FormatReader for AdtsFraming {
+    fn chapters(&self) -> Option<&ChapterGroup> {
+        self.external_data.chapters.as_ref()
+    }
+
     fn format_info(&self) -> &FormatInfo {
         &self.format
+    }
+
+    fn into_inner<'s>(self: Box<Self>) -> MediaSourceStream<'s>
+    where
+        Self: 's,
+    {
+        self.reader
     }
 
     fn media_info(&self) -> &MediaInfo {
@@ -306,14 +315,6 @@ impl FormatReader for AdtsFraming {
             .metadata
             .get_or_insert_default()
             .metadata()
-    }
-
-    fn chapters(&self) -> Option<&ChapterGroup> {
-        self.external_data.chapters.as_ref()
-    }
-
-    fn tracks(&self) -> &[Track] {
-        &self.tracks
     }
 
     fn next_packet(&mut self) -> Result<Option<Packet>> {
@@ -361,16 +362,12 @@ impl FormatReader for AdtsFraming {
         })
     }
 
-    fn into_inner<'s>(self: Box<Self>) -> MediaSourceStream<'s>
-    where
-        Self: 's,
-    {
-        self.reader
+    fn tracks(&self) -> &[Track] {
+        &self.tracks
     }
 }
 
-#[cfg(test)]
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use std::{assert_matches, io::Cursor, sync::atomic::AtomicU64};
 

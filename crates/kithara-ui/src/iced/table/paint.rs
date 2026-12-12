@@ -208,6 +208,13 @@ pub(super) struct TableConfig {
 }
 
 impl TableState {
+    pub(super) fn carried(&self, path: &str, index: usize) -> Option<Carried> {
+        if self.path != path {
+            return None;
+        }
+        self.face.as_ref()?.carried(index)
+    }
+
     /// The key is the three things [`TablePaint::commands`] reads, named whole
     /// so that a skin field the drawing starts reading cannot be left out of
     /// it.
@@ -300,13 +307,6 @@ impl TableState {
         self.horizontal.set_viewport(size.width);
         self.vertical
             .set_viewport((size.height - config.body_inset).max(0.0));
-    }
-
-    pub(super) fn carried(&self, path: &str, index: usize) -> Option<Carried> {
-        if self.path != path {
-            return None;
-        }
-        self.face.as_ref()?.carried(index)
     }
 
     pub(super) fn sync(

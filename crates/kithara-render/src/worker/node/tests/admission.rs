@@ -1,20 +1,14 @@
 use std::task::{Context, Waker};
 
 use futures::channel::oneshot;
-#[cfg(all(feature = "stretch-signalsmith", not(target_arch = "wasm32")))]
-use kithara_command::{ChannelConfig, channel};
 use kithara_command::{Outcome, Publication, PublicationState, Rejection};
 use kithara_platform::sync::mpsc;
 use kithara_signal::AudioChunkInfo;
 use kithara_sync::SpeedCurve;
-#[cfg(all(feature = "stretch-signalsmith", not(target_arch = "wasm32")))]
-use kithara_warp::{Pitch, Warp, WarpConfig, WarpControls};
 use num_traits::ToPrimitive;
 
 use super::*;
 use crate::{LaneFrame, PcmReceiver, dispatcher::LaneTask};
-#[cfg(all(feature = "stretch-signalsmith", not(target_arch = "wasm32")))]
-use crate::{LaneSetup, WarpSource, mock::PacketRing};
 
 pub(super) type Node = DecoderNode<ScriptedSource, TestPools>;
 
@@ -567,151 +561,6 @@ async fn a_full_lane_keeps_a_due_proposal_until_it_renders(#[case] publish: bool
     assert!(peer_lane.receipts().next().is_none());
 }
 
-#[cfg(all(feature = "stretch-signalsmith", not(target_arch = "wasm32")))]
-pub(super) fn native_node() -> (Node, PcmReceiver, Sender<LaneProtocol>) {
-    let spec = AudioSpec::stereo(NonZeroU32::new(8_000).expect("sample rate"));
-    let pools = pools();
-    let (sender, inbox) = channel(ChannelConfig::builder().targets(1).build());
-    let config = WarpConfig::builder()
-        .speed(0.6)
-        .render_quantum_frames(NonZeroUsize::new(512).expect("worker quantum"))
-        .controls(WarpControls::builder().pitch(Pitch::HELD).build())
-        .build();
-    let source = WarpSource::new(
-        source_at(spec),
-        Warp::new((), &config).renderer(spec, pools.clone()),
-        spec,
-        pools.clone(),
-        LaneSetup {
-            inbox,
-            preload_chunks: NonZeroUsize::MIN,
-            declick: crate::consts::DEFAULT_DECLICK,
-        },
-    );
-    let (receiver, producer) = PacketRing::new(spec, Duration::from_secs(1), 1).into_ends();
-    (
-        DecoderNode::new(
-            source,
-            producer,
-            None,
-            AudioChunkInfo {
-                spec,
-                ..Default::default()
-            },
-            None,
-            pools,
-            None,
-        ),
-        receiver,
-        sender,
-    )
-}
-
-#[cfg(all(feature = "stretch-signalsmith", not(target_arch = "wasm32")))]
-#[kithara::test(tokio)]
-#[case::published(true)]
-#[case::owner_delayed(false)]
-async fn shared_native_keylock_admission_keeps_the_produced_prefix_and_refill(
-    #[case] publish: bool,
-) {
-    let (mut owner, participants) =
-        Publication::new(NonZeroUsize::new(2).expect("two native workers"));
-    let mut fixtures = Vec::new();
-    let mut target = None;
-    for participant in participants {
-        let (mut node, mut receiver, mut sender) = native_node();
-        let prefix = capture(&mut node, &mut receiver, 1024);
-        let latency = u64::try_from(node.engine_latency().get()).expect("native output latency");
-        let boundary = at(node.source.cursor().frame + latency + 2048);
-        assert_eq!(*target.get_or_insert(boundary), boundary);
-        let seq = sender
-            .propose(boundary, speed(0.8), participant)
-            .expect("native proposal");
-        node.synchronize()
-            .expect("validate with live native output retained");
-        fixtures.push((node, receiver, sender, seq, prefix));
-    }
-    let target = target.expect("common native boundary");
-    assert_eq!(owner.state(), PublicationState::Ready);
-    let through = target.frame + 1024;
-    let (mut control, mut control_rx, _control_sender) = native_node();
-    let control = capture(&mut control, &mut control_rx, through);
-    let timed_control = if publish {
-        let (mut reference, mut receiver, mut sender) = native_node();
-        let seq = sender
-            .send(When::At(target), speed(0.8))
-            .expect("existing timed path");
-        let output = capture(&mut reference, &mut receiver, through);
-        let receipt = sender.receipts().next().expect("timed control applied");
-        assert_eq!(receipt.seq(), seq);
-        assert!(matches!(receipt.outcome(), Outcome::Applied { at, .. } if *at == target));
-        Some(samples(&output, through))
-    } else {
-        None
-    };
-    if publish {
-        owner
-            .publish()
-            .expect("both native workers protected the boundary");
-    } else {
-        let (node, receiver, _, _, output) = &mut fixtures[0];
-        output.extend(capture(node, receiver, target.frame));
-        assert_eq!(
-            owner.state(),
-            PublicationState::Aborted,
-            "expiry precedes native output beyond T"
-        );
-        node.synchronize()
-            .expect("native worker expires instead of waiting");
-        assert_eq!(owner.publish(), Err(PublicationState::Aborted));
-    }
-    for (mut node, mut receiver, mut sender, seq, mut output) in fixtures {
-        let protected = output.last().map_or(0, |chunk| {
-            chunk.meta.lane_frame + u64::from(chunk.meta.frames)
-        });
-        output.extend(capture(&mut node, &mut receiver, through));
-        let unchanged = if publish { protected } else { through };
-        if let Some(expected) = &timed_control {
-            assert_eq!(
-                samples(&output, through),
-                *expected,
-                "shared acceptance renders the same PCM as the existing timed path"
-            );
-        }
-        assert_eq!(
-            samples(&output, unchanged),
-            samples(&control, unchanged),
-            "produced native PCM is immutable"
-        );
-        let mut next = 0;
-        for chunk in output {
-            assert_eq!(
-                chunk.meta.lane_frame, next,
-                "native coverage stays continuous"
-            );
-            next += u64::from(chunk.meta.frames);
-            let changed = publish && chunk.meta.lane_frame >= target.frame;
-            if publish && !changed {
-                assert!(next <= target.frame, "native PCM splits at T");
-            }
-            assert_eq!(
-                chunk.meta.render_revision,
-                if changed { seq.get() } else { 0 }
-            );
-        }
-        let receipt = sender.receipts().next().expect("native terminal receipt");
-        assert_eq!(receipt.seq(), seq);
-        if publish {
-            assert!(matches!(receipt.outcome(), Outcome::Applied { at, .. } if *at == target));
-        } else {
-            assert!(matches!(
-                receipt.outcome(),
-                Outcome::Rejected(Rejection::Aborted)
-            ));
-        }
-    }
-}
-
 #[kithara::test(tokio)]
 #[case::before_acceptance(false)]
 #[case::after_acceptance(true)]
@@ -768,4 +617,157 @@ async fn finite_eof_returns_a_proposal_whose_frame_cannot_be_reached(#[case] pub
         ));
     }
     assert!(sender.receipts().next().is_none());
+}
+
+#[cfg(all(feature = "stretch-signalsmith", not(target_arch = "wasm32")))]
+pub(super) mod native {
+    use kithara_command::{ChannelConfig, channel};
+    use kithara_warp::{Pitch, Warp, WarpConfig, WarpControls};
+
+    use super::*;
+    use crate::{LaneSetup, WarpSource, mock::PacketRing};
+
+    pub(crate) fn native_node() -> (Node, PcmReceiver, Sender<LaneProtocol>) {
+        let spec = AudioSpec::stereo(NonZeroU32::new(8_000).expect("sample rate"));
+        let pools = pools();
+        let (sender, inbox) = channel(ChannelConfig::builder().targets(1).build());
+        let config = WarpConfig::builder()
+            .speed(0.6)
+            .render_quantum_frames(NonZeroUsize::new(512).expect("worker quantum"))
+            .controls(WarpControls::builder().pitch(Pitch::HELD).build())
+            .build();
+        let source = WarpSource::new(
+            source_at(spec),
+            Warp::new((), &config).renderer(spec, pools.clone()),
+            spec,
+            pools.clone(),
+            LaneSetup {
+                inbox,
+                preload_chunks: NonZeroUsize::MIN,
+                declick: crate::consts::DEFAULT_DECLICK,
+            },
+        );
+        let (receiver, producer) = PacketRing::new(spec, Duration::from_secs(1), 1).into_ends();
+        (
+            DecoderNode::new(
+                source,
+                producer,
+                None,
+                AudioChunkInfo {
+                    spec,
+                    ..Default::default()
+                },
+                None,
+                pools,
+                None,
+            ),
+            receiver,
+            sender,
+        )
+    }
+
+    #[kithara::test(tokio)]
+    #[case::published(true)]
+    #[case::owner_delayed(false)]
+    async fn shared_native_keylock_admission_keeps_the_produced_prefix_and_refill(
+        #[case] publish: bool,
+    ) {
+        let (mut owner, participants) =
+            Publication::new(NonZeroUsize::new(2).expect("two native workers"));
+        let mut fixtures = Vec::new();
+        let mut target = None;
+        for participant in participants {
+            let (mut node, mut receiver, mut sender) = native_node();
+            let prefix = capture(&mut node, &mut receiver, 1024);
+            let latency =
+                u64::try_from(node.engine_latency().get()).expect("native output latency");
+            let boundary = at(node.source.cursor().frame + latency + 2048);
+            assert_eq!(*target.get_or_insert(boundary), boundary);
+            let seq = sender
+                .propose(boundary, speed(0.8), participant)
+                .expect("native proposal");
+            node.synchronize()
+                .expect("validate with live native output retained");
+            fixtures.push((node, receiver, sender, seq, prefix));
+        }
+        let target = target.expect("common native boundary");
+        assert_eq!(owner.state(), PublicationState::Ready);
+        let through = target.frame + 1024;
+        let (mut control, mut control_rx, _control_sender) = native_node();
+        let control = capture(&mut control, &mut control_rx, through);
+        let timed_control = if publish {
+            let (mut reference, mut receiver, mut sender) = native_node();
+            let seq = sender
+                .send(When::At(target), speed(0.8))
+                .expect("existing timed path");
+            let output = capture(&mut reference, &mut receiver, through);
+            let receipt = sender.receipts().next().expect("timed control applied");
+            assert_eq!(receipt.seq(), seq);
+            assert!(matches!(receipt.outcome(), Outcome::Applied { at, .. } if *at == target));
+            Some(samples(&output, through))
+        } else {
+            None
+        };
+        if publish {
+            owner
+                .publish()
+                .expect("both native workers protected the boundary");
+        } else {
+            let (node, receiver, _, _, output) = &mut fixtures[0];
+            output.extend(capture(node, receiver, target.frame));
+            assert_eq!(
+                owner.state(),
+                PublicationState::Aborted,
+                "expiry precedes native output beyond T"
+            );
+            node.synchronize()
+                .expect("native worker expires instead of waiting");
+            assert_eq!(owner.publish(), Err(PublicationState::Aborted));
+        }
+        for (mut node, mut receiver, mut sender, seq, mut output) in fixtures {
+            let protected = output.last().map_or(0, |chunk| {
+                chunk.meta.lane_frame + u64::from(chunk.meta.frames)
+            });
+            output.extend(capture(&mut node, &mut receiver, through));
+            let unchanged = if publish { protected } else { through };
+            if let Some(expected) = &timed_control {
+                assert_eq!(
+                    samples(&output, through),
+                    *expected,
+                    "shared acceptance renders the same PCM as the existing timed path"
+                );
+            }
+            assert_eq!(
+                samples(&output, unchanged),
+                samples(&control, unchanged),
+                "produced native PCM is immutable"
+            );
+            let mut next = 0;
+            for chunk in output {
+                assert_eq!(
+                    chunk.meta.lane_frame, next,
+                    "native coverage stays continuous"
+                );
+                next += u64::from(chunk.meta.frames);
+                let changed = publish && chunk.meta.lane_frame >= target.frame;
+                if publish && !changed {
+                    assert!(next <= target.frame, "native PCM splits at T");
+                }
+                assert_eq!(
+                    chunk.meta.render_revision,
+                    if changed { seq.get() } else { 0 }
+                );
+            }
+            let receipt = sender.receipts().next().expect("native terminal receipt");
+            assert_eq!(receipt.seq(), seq);
+            if publish {
+                assert!(matches!(receipt.outcome(), Outcome::Applied { at, .. } if *at == target));
+            } else {
+                assert!(matches!(
+                    receipt.outcome(),
+                    Outcome::Rejected(Rejection::Aborted)
+                ));
+            }
+        }
+    }
 }

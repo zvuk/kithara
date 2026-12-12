@@ -2,6 +2,7 @@ use std::task::Waker;
 
 use kithara_command::{Live, ScopeId, Seq};
 use kithara_effects::DeckEffect;
+use kithara_events::EventBus;
 use kithara_play::{HostedDeck, PlayError};
 use kithara_render::{
     bridge::{DeckEvents, DeckMixSettings, DeckProtocol, DeckSnapshot},
@@ -22,7 +23,7 @@ pub(crate) struct Deck<S, D: ?Sized> {
     pub(crate) mix: Live<DeckMixSettings, DeckProtocol>,
     pub(crate) snapshot: Output<DeckSnapshot>,
     pub(crate) suspended_at: Option<u64>,
-    pub(crate) session_bus: kithara_events::EventBus,
+    pub(crate) session_bus: EventBus,
     marker: std::marker::PhantomData<fn() -> S>,
 }
 
@@ -38,7 +39,7 @@ impl<S, D: ?Sized + HostedDeck<S>> Deck<S, D> {
         let (ends, inputs) = MixerInputs::new(scope, config, effects);
         let session_bus = deck
             .resource_prep()
-            .map_or_else(kithara_events::EventBus::default, |prep| prep.bus.clone());
+            .map_or_else(EventBus::default, |prep| prep.bus.clone());
         (
             Self {
                 deck,

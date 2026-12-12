@@ -13,14 +13,14 @@ use super::{
 };
 use crate::{Pitch, Warp, WarpConfig, WarpControls, WarpControlsChange, consts, test_pools::pools};
 
-const CUE_BEAT: f64 = 4.0;
-
 #[kithara::hang_watchdog]
 fn entered_renderer(
     host_rate: NonZeroU32,
     backend: StretchKind,
     keylock: bool,
 ) -> (WarpRenderer, u64, u64) {
+    const CUE_BEAT: f64 = 4.0;
+
     let config = WarpConfig::builder()
         .backend(backend)
         .maybe_controls(keylock.then_some(WarpControls::builder().pitch(Pitch::HELD).build()))

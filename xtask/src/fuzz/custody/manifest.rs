@@ -465,6 +465,7 @@ mod tests {
                 exit_code: Some(1),
                 notes: Vec::new(),
                 findings: vec![finding.to_string_lossy().into_owned()],
+                diagnostics: Vec::new(),
             },
         )
         .expect("outcome");
@@ -535,16 +536,30 @@ mod tests {
             verify(&envelope, &sealed.manifest).expect_err("a changed byte is not evidence");
         assert!(format!("{error:#}").contains("checksum"), "{error:#}");
         fs::remove_file(&finding).expect("remove");
-        assert!(verify(&envelope, &sealed.manifest).is_err());
+        let missing =
+            verify(&envelope, &sealed.manifest).expect_err("a missing finding still verified");
+        assert!(
+            format!("{missing:#}").contains("crash-abc")
+                || format!("{missing:#}").contains("inspecting"),
+            "{missing:#}"
+        );
+        assert_eq!(
+            sealed.manifest.outcome.classification,
+            Classification::Crash,
+            "a missing member must not erase the target's own status"
+        );
+        fs::write(&finding, b"kithara-fuzz-custody-failure").expect("restore");
 
         let mut value: serde_json::Value =
             serde_json::from_slice(&fs::read(&custody.path).expect("bytes")).expect("json");
         value["manifest"]["command"] = serde_json::json!("rm -rf /");
+        let checksum = record::canonical_json_sha256(&value["manifest"]).expect("checksum");
+        value["manifest_checksum"] = serde_json::json!(checksum);
         let injected = root.join("injected.json");
-        fs::write(&injected, serde_json::to_vec(&value).expect("json")).expect("write");
+        record::write_pretty(&injected, &value).expect("re-seal injected manifest");
         assert!(
             read(&injected).is_err(),
-            "metadata is data, never a command"
+            "re-sealed metadata is data, never a command"
         );
 
         let mut bumped = sealed.manifest.clone();
@@ -557,7 +572,12 @@ mod tests {
         let mut raw: serde_json::Value =
             serde_json::from_slice(&fs::read(&invocation).expect("bytes")).expect("json");
         raw["record"]["command"] = serde_json::json!("rm -rf /");
-        fs::write(&invocation, serde_json::to_vec(&raw).expect("json")).expect("write");
-        assert!(record::read(&invocation).is_err());
+        let record_checksum = record::canonical_json_sha256(&raw["record"]).expect("checksum");
+        raw["record_checksum"] = serde_json::json!(record_checksum);
+        record::write_pretty(&invocation, &raw).expect("re-seal injected record");
+        assert!(
+            record::read(&invocation).is_err(),
+            "re-sealed record metadata is data, never a command"
+        );
     }
 }

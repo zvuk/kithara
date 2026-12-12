@@ -11,10 +11,31 @@ where
     S: HasPool<u8> + HasPool<f32> + Send + Sync + 'static,
     F: TrackFactory,
 {
-    fn sync(&mut self, on: bool, out: &mut Outbox<'_>) -> Result<Option<Seq>, PlayError> {
-        let sent = sync_tracks(self.tracks_mut(), on, out)?;
-        self.factory_mut().set_synced(on);
-        Ok(sent)
+    fn grid(&mut self, answer: GridAnswer, out: &mut Outbox<'_>) {
+        for track in self.tracks_mut() {
+            track.grid(answer.clone(), out);
+        }
+    }
+
+    fn lane_room(&self) -> usize {
+        self.tracks_active()
+            .filter(|track| track.synced())
+            .map(LinkedPlayer::lane_room)
+            .min()
+            .unwrap_or(usize::MAX)
+    }
+
+    fn lead(&self, delivery: FrameCount) -> Option<FrameCount> {
+        self.tracks_active()
+            .filter_map(|track| track.lead(delivery))
+            .max()
+    }
+
+    fn realign(&mut self, trajectory: &TempoTrajectory, at: SessionFrame, out: &mut Outbox<'_>) {
+        self.factory_mut().set_trajectory(trajectory);
+        for track in self.tracks_mut() {
+            track.realign(trajectory, at, out);
+        }
     }
 
     fn retime(
@@ -29,40 +50,19 @@ where
         }
     }
 
-    fn grid(&mut self, answer: GridAnswer, out: &mut Outbox<'_>) {
-        for track in self.tracks_mut() {
-            track.grid(answer.clone(), out);
-        }
+    fn scope_parts(&self) -> usize {
+        self.tracks_active().map(LinkedPlayer::scope_parts).sum()
+    }
+
+    fn sync(&mut self, on: bool, out: &mut Outbox<'_>) -> Result<Option<Seq>, PlayError> {
+        let sent = sync_tracks(self.tracks_mut(), on, out)?;
+        self.factory_mut().set_synced(on);
+        Ok(sent)
     }
 
     delegate::delegate! {
         to self.factory() {
             fn synced(&self) -> bool;
-        }
-    }
-
-    fn lead(&self, delivery: FrameCount) -> Option<FrameCount> {
-        self.tracks_active()
-            .filter_map(|track| track.lead(delivery))
-            .max()
-    }
-
-    fn lane_room(&self) -> usize {
-        self.tracks_active()
-            .filter(|track| track.synced())
-            .map(LinkedPlayer::lane_room)
-            .min()
-            .unwrap_or(usize::MAX)
-    }
-
-    fn scope_parts(&self) -> usize {
-        self.tracks_active().map(LinkedPlayer::scope_parts).sum()
-    }
-
-    fn realign(&mut self, trajectory: &TempoTrajectory, at: SessionFrame, out: &mut Outbox<'_>) {
-        self.factory_mut().set_trajectory(trajectory);
-        for track in self.tracks_mut() {
-            track.realign(trajectory, at, out);
         }
     }
 }

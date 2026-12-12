@@ -9,7 +9,7 @@ use kithara_bufpool::{HasPool, PoolError, PoolRegion};
 use kithara_decode::{
     DecodeError, DecodeResult, Decoder, DecoderChunkOutcome,
     DecoderFactory as BackendDecoderFactory, DecoderSeekOutcome, GaplessMode, LandingClock,
-    delay::EncoderDelays,
+    PrepareWait, delay::EncoderDelays,
 };
 use kithara_events::DeferredBus;
 use kithara_platform::{sync::Arc, time::Duration};
@@ -74,28 +74,6 @@ impl DecoderFactory {
         }
     }
 
-    pub(crate) fn create(
-        &self,
-        reader: OpenedReader,
-        media_info: Option<MediaInfo>,
-        host_rate: Option<NonZeroU32>,
-    ) -> Result<Box<dyn Decoder>, DecodeError> {
-        let control = reader.control();
-        let variant = media_info
-            .as_ref()
-            .and_then(|info| info.variant_index)
-            .unwrap_or(0) as usize;
-        let mut decoder = (self.builder)(reader, media_info, host_rate)?;
-        self.encoder_delays.resolve(
-            &mut *decoder,
-            variant,
-            self.variants.as_deref(),
-            &control,
-            |reader, info| (self.builder)(reader, Some(info.clone()), None),
-        )?;
-        Ok(decoder)
-    }
-
     pub(crate) fn build_generation(
         &self,
         reader: OpenedReader,
@@ -119,19 +97,12 @@ impl DecoderFactory {
                 generation.notify_seek();
                 let position = DecodeResult::from(target)?;
                 let outcome = match target {
-                    ResumeTarget::Render(_) => generation.seek_with_wait(
-                        position,
-                        gapless_mode,
-                        true,
-                        kithara_decode::PrepareWait::Wait,
-                    ),
-                    ResumeTarget::Position(_) | ResumeTarget::Source(_) => generation
-                        .seek_with_wait(
-                            position,
-                            gapless_mode,
-                            false,
-                            kithara_decode::PrepareWait::Wait,
-                        ),
+                    ResumeTarget::Render(_) => {
+                        generation.seek_with_wait(position, gapless_mode, true, PrepareWait::Wait)
+                    }
+                    ResumeTarget::Position(_) | ResumeTarget::Source(_) => {
+                        generation.seek_with_wait(position, gapless_mode, false, PrepareWait::Wait)
+                    }
                 }?;
                 match outcome {
                     DecoderSeekOutcome::Landed { .. } | DecoderSeekOutcome::Pending(_) => {
@@ -154,6 +125,28 @@ impl DecoderFactory {
                 detail: "decoder factory panicked",
             }
         })?
+    }
+
+    pub(crate) fn create(
+        &self,
+        reader: OpenedReader,
+        media_info: Option<MediaInfo>,
+        host_rate: Option<NonZeroU32>,
+    ) -> Result<Box<dyn Decoder>, DecodeError> {
+        let control = reader.control();
+        let variant = media_info
+            .as_ref()
+            .and_then(|info| info.variant_index)
+            .unwrap_or(0) as usize;
+        let mut decoder = (self.builder)(reader, media_info, host_rate)?;
+        self.encoder_delays.resolve(
+            &mut *decoder,
+            variant,
+            self.variants.as_deref(),
+            &control,
+            |reader, info| (self.builder)(reader, Some(info.clone()), None),
+        )?;
+        Ok(decoder)
     }
 
     pub(crate) fn reader_profile(
@@ -211,10 +204,6 @@ pub(crate) enum DecodeAction {
 }
 
 impl ActiveDecode {
-    pub(crate) fn release_input(&mut self) -> kithara_decode::InputState {
-        self.active.decoder_mut().release_input()
-    }
-
     pub(crate) fn new<S>(
         active: DecoderGeneration,
         gapless_mode: GaplessMode,
@@ -238,34 +227,9 @@ impl ActiveDecode {
         })
     }
 
-    pub(crate) fn seal_visible_origin(&mut self) {
-        self.active.seal_visible_origin(self.gapless_mode);
-    }
-
-    delegate::delegate! {
-        to self.active {
-            #[call(finish)]
-            pub(crate) fn finish_active(&mut self) -> DecodeResult<()>;
-            pub(crate) fn mark_source_exhausted(&mut self);
-        }
-        to self.output {
-            pub(crate) const fn stats(&self) -> (u64, u64);
-            pub(crate) fn track(
-                &mut self,
-                chunk: &AudioChunk,
-                emit: Option<&DeferredBus<AudioLaneEvent>>,
-            );
-        }
-        to self.blender {
-            #[expr(crate::SourceDiscontinuity::new(self.discontinuity_revision, $))]
-            #[call(spec)]
-            pub(crate) fn discontinuity(&self) -> crate::SourceDiscontinuity;
-            #[call(spec)]
-            pub(crate) fn output_spec(&self) -> AudioSpec;
-            #[cfg(test)]
-            #[call(is_steady)]
-            pub(crate) fn blender_is_steady(&self) -> bool;
-        }
+    /// Content zero of the active generation under this pipeline's gapless mode.
+    pub(crate) fn media_origin(&self) -> Option<Duration> {
+        self.active.content_origin(self.gapless_mode)
     }
 
     pub(crate) fn next_chunk(&mut self, stream_position: u64) -> DecodeResult<DecoderChunkOutcome> {
@@ -360,6 +324,32 @@ impl ActiveDecode {
         self.next_output_inner(cursor, physical_duration, false, emit)
     }
 
+    pub(crate) fn notify_seek(&mut self) -> Option<DecoderGeneration> {
+        self.active.notify_seek();
+        self.reset();
+        self.discard_incoming()
+    }
+
+    /// A landing that restarted the decoder's output clock re-decodes PCM no
+    /// earlier pass produced at the same output frame, so it opens a new
+    /// source revision.
+    const fn observe_landing(&mut self, outcome: &DecoderSeekOutcome) {
+        if let DecoderSeekOutcome::Landed {
+            clock: LandingClock::Restarted,
+            ..
+        } = outcome
+        {
+            self.discontinuity_revision = self.discontinuity_revision.wrapping_add(1);
+        }
+    }
+
+    fn outgoing_holdback_is_active(&self) -> bool {
+        let Some(IncomingDecode::Priming { generation, .. }) = self.incoming.as_ref() else {
+            return false;
+        };
+        self.blender.is_steady() && self.active.spec() == generation.spec()
+    }
+
     pub(crate) fn prepare_deferred(
         &mut self,
         prepare_input: bool,
@@ -378,19 +368,6 @@ impl ActiveDecode {
                 .map_err(DecodeError::backend)?;
         }
         result
-    }
-
-    /// A landing that restarted the decoder's output clock re-decodes PCM no
-    /// earlier pass produced at the same output frame, so it opens a new
-    /// source revision.
-    fn observe_landing(&mut self, outcome: &DecoderSeekOutcome) {
-        if let DecoderSeekOutcome::Landed {
-            clock: LandingClock::Restarted,
-            ..
-        } = outcome
-        {
-            self.discontinuity_revision = self.discontinuity_revision.wrapping_add(1);
-        }
     }
 
     pub(crate) fn prepare_incoming_profile(&mut self, profile: AudioSpec) {
@@ -433,6 +410,10 @@ impl ActiveDecode {
         error
     }
 
+    pub(crate) fn release_input(&mut self) -> kithara_decode::InputState {
+        self.active.decoder_mut().release_input()
+    }
+
     pub(crate) fn replace_active(&mut self, active: DecoderGeneration) -> DecoderGeneration {
         self.discontinuity_revision = self.discontinuity_revision.wrapping_add(1);
         self.blender.replace_active(active.spec());
@@ -444,22 +425,8 @@ impl ActiveDecode {
         self.blender.reset();
     }
 
-    fn outgoing_holdback_is_active(&self) -> bool {
-        let Some(IncomingDecode::Priming { generation, .. }) = self.incoming.as_ref() else {
-            return false;
-        };
-        self.blender.is_steady() && self.active.spec() == generation.spec()
-    }
-
-    pub(crate) fn notify_seek(&mut self) -> Option<DecoderGeneration> {
-        self.active.notify_seek();
-        self.reset();
-        self.discard_incoming()
-    }
-
-    /// Content zero of the active generation under this pipeline's gapless mode.
-    pub(crate) fn media_origin(&self) -> Option<Duration> {
-        self.active.content_origin(self.gapless_mode)
+    pub(crate) fn seal_visible_origin(&mut self) {
+        self.active.seal_visible_origin(self.gapless_mode);
     }
 
     pub(crate) fn seek(&mut self, position: Duration) -> DecodeResult<DecoderSeekOutcome> {
@@ -505,12 +472,38 @@ impl ActiveDecode {
         outcome
     }
 
-    pub(crate) fn take_stage_error(&mut self) -> Option<DecodeError> {
+    pub(crate) const fn take_stage_error(&mut self) -> Option<DecodeError> {
         self.stage_error.take()
     }
 
     pub(crate) fn update_len(&self, len: u64) {
         self.active.decoder().update_byte_len(len);
+    }
+
+    delegate::delegate! {
+        to self.active {
+            #[call(finish)]
+            pub(crate) fn finish_active(&mut self) -> DecodeResult<()>;
+            pub(crate) const fn mark_source_exhausted(&mut self);
+        }
+        to self.output {
+            pub(crate) const fn stats(&self) -> (u64, u64);
+            pub(crate) fn track(
+                &mut self,
+                chunk: &AudioChunk,
+                emit: Option<&DeferredBus<AudioLaneEvent>>,
+            );
+        }
+        to self.blender {
+            #[expr(crate::SourceDiscontinuity::new(self.discontinuity_revision, $))]
+            #[call(spec)]
+            pub(crate) const fn discontinuity(&self) -> crate::SourceDiscontinuity;
+            #[call(spec)]
+            pub(crate) const fn output_spec(&self) -> AudioSpec;
+            #[cfg(test)]
+            #[call(is_steady)]
+            pub(crate) fn blender_is_steady(&self) -> bool;
+        }
     }
 }
 

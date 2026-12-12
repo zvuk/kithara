@@ -60,29 +60,6 @@ pub(crate) struct SegmentSlotState {
 }
 
 impl SegmentSlotState {
-    /// Forget the acquire failures: the resource opened, so whatever was in
-    /// the way is gone and the next obstruction starts its own budget.
-    pub(crate) fn clear_acquire_failures(&self) {
-        self.acquire_failures.store(0, Ordering::Release);
-    }
-
-    fn flags(&self) -> SlotFlags {
-        SlotFlags::from_bits_truncate(self.flags.load(Ordering::Acquire))
-    }
-
-    /// True while a parked read needs the current in-flight fetch's bytes.
-    pub(crate) fn is_reader_demanded(&self) -> bool {
-        self.is_downloading() && self.reader_demand.load(Ordering::Acquire)
-    }
-
-    pub(crate) fn mark_failed(&self) {
-        self.settle(SlotFlags::FAILED);
-    }
-
-    pub(crate) fn mark_unpublished(&self) {
-        self.settle(SlotFlags::UNPUBLISHED);
-    }
-
     /// A newer live window either keeps the resource available for publication or expires it.
     pub(crate) fn apply_publication(&self, advertised: bool) -> bool {
         let next = if advertised {
@@ -101,22 +78,19 @@ impl SegmentSlotState {
             && advertised
     }
 
-    /// Settle `Loaded`, unless an eviction reached the slot while its fetch
-    /// was in flight: those bytes are gone, so the slot lands `Missing`.
-    /// Returns whether it landed `Loaded`.
-    pub(crate) fn mark_loaded(&self) -> bool {
-        let (Ok(prior) | Err(prior)) =
-            self.flags
-                .fetch_update(Ordering::AcqRel, Ordering::Acquire, |bits| {
-                    let next = if SlotFlags::from_bits_truncate(bits).contains(SlotFlags::EVICTED) {
-                        SlotFlags::empty()
-                    } else {
-                        SlotFlags::LOADED
-                    };
-                    Some(next.bits())
-                });
-        self.reader_demand.store(false, Ordering::Release);
-        !SlotFlags::from_bits_truncate(prior).contains(SlotFlags::EVICTED)
+    /// Forget the acquire failures: the resource opened, so whatever was in
+    /// the way is gone and the next obstruction starts its own budget.
+    pub(crate) fn clear_acquire_failures(&self) {
+        self.acquire_failures.store(0, Ordering::Release);
+    }
+
+    fn flags(&self) -> SlotFlags {
+        SlotFlags::from_bits_truncate(self.flags.load(Ordering::Acquire))
+    }
+
+    /// True while a parked read needs the current in-flight fetch's bytes.
+    pub(crate) fn is_reader_demanded(&self) -> bool {
+        self.is_downloading() && self.reader_demand.load(Ordering::Acquire)
     }
 
     /// The store dropped this slot's bytes. A settled slot returns to `Missing`;
@@ -138,6 +112,28 @@ impl SegmentSlotState {
             });
     }
 
+    pub(crate) fn mark_failed(&self) {
+        self.settle(SlotFlags::FAILED);
+    }
+
+    /// Settle `Loaded`, unless an eviction reached the slot while its fetch
+    /// was in flight: those bytes are gone, so the slot lands `Missing`.
+    /// Returns whether it landed `Loaded`.
+    pub(crate) fn mark_loaded(&self) -> bool {
+        let (Ok(prior) | Err(prior)) =
+            self.flags
+                .fetch_update(Ordering::AcqRel, Ordering::Acquire, |bits| {
+                    let next = if SlotFlags::from_bits_truncate(bits).contains(SlotFlags::EVICTED) {
+                        SlotFlags::empty()
+                    } else {
+                        SlotFlags::LOADED
+                    };
+                    Some(next.bits())
+                });
+        self.reader_demand.store(false, Ordering::Release);
+        !SlotFlags::from_bits_truncate(prior).contains(SlotFlags::EVICTED)
+    }
+
     pub(crate) fn mark_missing(&self) {
         self.settle(SlotFlags::empty());
     }
@@ -147,6 +143,10 @@ impl SegmentSlotState {
     pub(crate) fn mark_slow(&self) {
         self.flags
             .fetch_or(SlotFlags::SLOW.bits(), Ordering::AcqRel);
+    }
+
+    pub(crate) fn mark_unpublished(&self) {
+        self.settle(SlotFlags::UNPUBLISHED);
     }
 
     pub(crate) fn missing() -> Arc<Self> {

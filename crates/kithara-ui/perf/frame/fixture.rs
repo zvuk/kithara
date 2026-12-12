@@ -16,6 +16,7 @@ use kithara_ui::{
     source::{MemResolver, UiConfig},
     view,
 };
+use num_traits::cast::AsPrimitive;
 
 use crate::scenarios::consts;
 
@@ -79,18 +80,14 @@ impl Reads for CensusReads {
         static WAVE: LazyLock<Vec<WaveBucket>> = LazyLock::new(|| {
             (0..4_000_u32)
                 .map(|i| {
-                    let idx = num_traits::cast::AsPrimitive::<f32>::as_(i);
+                    let idx = AsPrimitive::<f32>::as_(i);
                     let side = [
                         (idx * 0.043).sin().mul_add(0.35, 0.55),
                         (idx * 0.113).cos().mul_add(0.30, 0.45),
                         (idx * 0.157).sin().mul_add(0.25, 0.4),
                         (idx * 0.237).sin().mul_add(0.25, 0.35),
                     ]
-                    .map(|value| {
-                        num_traits::cast::AsPrimitive::<u8>::as_(
-                            (value.clamp(0.0, 1.0) * 255.0).round(),
-                        )
-                    });
+                    .map(|value| AsPrimitive::<u8>::as_((value.clamp(0.0, 1.0) * 255.0).round()));
                     WaveBucket {
                         left: side,
                         right: side,
@@ -101,13 +98,13 @@ impl Reads for CensusReads {
 
         static BEATS: LazyLock<Vec<f32>> = LazyLock::new(|| {
             (1..256_u32)
-                .map(|i| num_traits::cast::AsPrimitive::<f32>::as_(i) / 256.0)
+                .map(|i| AsPrimitive::<f32>::as_(i) / 256.0)
                 .collect()
         });
 
         static DOWNBEATS: LazyLock<Vec<f32>> = LazyLock::new(|| {
             (1..64_u32)
-                .map(|i| num_traits::cast::AsPrimitive::<f32>::as_(i) / 64.0)
+                .map(|i| AsPrimitive::<f32>::as_(i) / 64.0)
                 .collect()
         });
 

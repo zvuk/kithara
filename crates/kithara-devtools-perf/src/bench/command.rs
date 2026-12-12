@@ -2,7 +2,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fmt::Write as _,
     fs::{self, File},
-    io::{self, Read, Write},
+    io::{self, Error, Read, Write},
     path::{Component, Path},
     process::{Command, Output, Stdio},
     thread,
@@ -14,6 +14,7 @@ use kithara_devtools_context::{Ctx, verdict::ChildFailure};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use tempfile::Builder;
+use toml::Value;
 
 use super::{
     case::Case,
@@ -95,7 +96,6 @@ impl Request {
     }
 }
 
-const PREFLIGHT_ENV: &str = "BENCH_PREFLIGHT";
 pub(super) const PREFLIGHT_STRIP: &str = "CARGO_PROFILE_BENCH_STRIP";
 const PREFLIGHT_BINARY_DIR: &str = if cfg!(target_os = "macos") {
     "mach-o"
@@ -124,6 +124,81 @@ struct Collection {
 }
 
 impl Preflight {
+    fn collect(
+        self,
+        ctx: &Ctx,
+        sources: &Sources,
+        binaries: [&Binary; 2],
+        digest: &str,
+        results: &Path,
+        log: &mut Log,
+    ) -> Result<()> {
+        let mut checks = Vec::new();
+        let mut collections: Vec<_> = self.collections.iter().collect();
+        collections.sort_by_key(|(_, collection)| collection.expected_base_ids.is_none());
+        for (name, collection) in collections {
+            let arms = collection
+                .expected_base_ids
+                .iter()
+                .zip(collection.base_cases.iter())
+                .map(|(ids, cases)| ("base", ids, cases, binaries[0]))
+                .chain(std::iter::once((
+                    "head",
+                    &collection.expected_head_ids,
+                    &collection.cases,
+                    binaries[1],
+                )));
+            for (arm, expected, cases, binary) in arms {
+                let directory = results.join(name).join(arm);
+                fs::create_dir(&directory)?;
+                let (listed, output) = binary.ids(&collection.filter, &directory, log)?;
+                fs::write(directory.join("list.txt"), output)?;
+                let admitted: Vec<_> = cases.iter().map(Case::admitted).collect();
+                fs::write(
+                    directory.join("cases.json"),
+                    serde_json::to_vec_pretty(&admitted)?,
+                )?;
+                let expected = expected.iter().cloned().collect();
+                checks.push((
+                    collection.filter.as_str(),
+                    directory,
+                    binary,
+                    expected,
+                    listed,
+                ));
+            }
+        }
+        for (_, directory, _, expected, listed) in &checks {
+            check_ids(expected, &listed.iter().cloned().collect())
+                .with_context(|| format!("preflight inventory {}", directory.display()))?;
+        }
+        for (filter, directory, binary, _, listed) in checks {
+            let output = binary.test(filter, &directory, log)?;
+            fs::write(directory.join("test.txt"), &output)?;
+            let callbacks = callback_ids(&output)
+                .with_context(|| format!("preflight callbacks {}", directory.display()))?;
+            ensure!(
+                listed == callbacks,
+                "preflight callbacks {} differ from inventory order; listed {listed:?}, ran {callbacks:?}",
+                directory.display()
+            );
+            ensure_no_criterion_results(&directory)?;
+        }
+
+        let binary_dir = results.join(PREFLIGHT_BINARY_DIR);
+        let mut provenance = build_provenance(ctx, sources, digest, log)?;
+        for (arm, binary) in ["base", "head"].into_iter().zip(binaries) {
+            let hash = binary.retain(&binary_dir.join(arm))?;
+            writeln!(provenance, "{arm} {PREFLIGHT_BINARY_FORMAT} SHA-256 {hash}")?;
+        }
+        log.line(provenance.trim_end())?;
+        fs::write(results.join("provenance.txt"), provenance)?;
+        log.line(&format!(
+            "Untimed benchmark preflight evidence: {}",
+            results.display()
+        ))
+    }
+
     pub(super) fn parse(request: &Request, input: &str, measure: bool) -> Result<Self> {
         ensure!(
             !measure,
@@ -210,81 +285,6 @@ impl Preflight {
         }
         Ok(declaration)
     }
-
-    fn collect(
-        self,
-        ctx: &Ctx,
-        sources: &Sources,
-        binaries: [&Binary; 2],
-        digest: &str,
-        results: &Path,
-        log: &mut Log,
-    ) -> Result<()> {
-        let mut checks = Vec::new();
-        let mut collections: Vec<_> = self.collections.iter().collect();
-        collections.sort_by_key(|(_, collection)| collection.expected_base_ids.is_none());
-        for (name, collection) in collections {
-            let arms = collection
-                .expected_base_ids
-                .iter()
-                .zip(collection.base_cases.iter())
-                .map(|(ids, cases)| ("base", ids, cases, binaries[0]))
-                .chain(std::iter::once((
-                    "head",
-                    &collection.expected_head_ids,
-                    &collection.cases,
-                    binaries[1],
-                )));
-            for (arm, expected, cases, binary) in arms {
-                let directory = results.join(name).join(arm);
-                fs::create_dir(&directory)?;
-                let (listed, output) = binary.ids(&collection.filter, &directory, log)?;
-                fs::write(directory.join("list.txt"), output)?;
-                let admitted: Vec<_> = cases.iter().map(Case::admitted).collect();
-                fs::write(
-                    directory.join("cases.json"),
-                    serde_json::to_vec_pretty(&admitted)?,
-                )?;
-                let expected = expected.iter().cloned().collect();
-                checks.push((
-                    collection.filter.as_str(),
-                    directory,
-                    binary,
-                    expected,
-                    listed,
-                ));
-            }
-        }
-        for (_, directory, _, expected, listed) in &checks {
-            check_ids(expected, &listed.iter().cloned().collect())
-                .with_context(|| format!("preflight inventory {}", directory.display()))?;
-        }
-        for (filter, directory, binary, _, listed) in checks {
-            let output = binary.test(filter, &directory, log)?;
-            fs::write(directory.join("test.txt"), &output)?;
-            let callbacks = callback_ids(&output)
-                .with_context(|| format!("preflight callbacks {}", directory.display()))?;
-            ensure!(
-                listed == callbacks,
-                "preflight callbacks {} differ from inventory order; listed {listed:?}, ran {callbacks:?}",
-                directory.display()
-            );
-            ensure_no_criterion_results(&directory)?;
-        }
-
-        let binary_dir = results.join(PREFLIGHT_BINARY_DIR);
-        let mut provenance = build_provenance(ctx, sources, digest, log)?;
-        for (arm, binary) in ["base", "head"].into_iter().zip(binaries) {
-            let hash = binary.retain(&binary_dir.join(arm))?;
-            writeln!(provenance, "{arm} {PREFLIGHT_BINARY_FORMAT} SHA-256 {hash}")?;
-        }
-        log.line(provenance.trim_end())?;
-        fs::write(results.join("provenance.txt"), provenance)?;
-        log.line(&format!(
-            "Untimed benchmark preflight evidence: {}",
-            results.display()
-        ))
-    }
 }
 
 fn validate_cases(name: &str, cases: &[Case], expected_ids: &[String]) -> Result<()> {
@@ -361,26 +361,26 @@ impl Deployment {
     }
 }
 
-fn resolve_macos_gitlab_job(ci: &toml::Value) -> Result<String> {
+fn resolve_macos_gitlab_job(ci: &Value) -> Result<String> {
     let lanes = ci
         .get("lanes")
-        .and_then(toml::Value::as_table)
+        .and_then(Value::as_table)
         .context("configure ext.ci.lanes for benchmark dispatch")?;
     let macos_lanes: Vec<&str> = lanes
         .iter()
         .filter_map(|(name, lane)| {
             let role = lane.get("role")?.as_str()?;
             let os_is_macos_only = match lane.get("os")? {
-                toml::Value::String(os) => os == "macos",
-                toml::Value::Array(list) => list.len() == 1 && list[0].as_str() == Some("macos"),
+                Value::String(os) => os == "macos",
+                Value::Array(list) => list.len() == 1 && list[0].as_str() == Some("macos"),
                 _ => false,
             };
             let runs_bench_ci = lane.get("steps")?.as_array()?.iter().any(|step| {
                 step.get("args")
-                    .and_then(toml::Value::as_array)
+                    .and_then(Value::as_array)
                     .is_some_and(|args| {
                         args.iter()
-                            .filter_map(toml::Value::as_str)
+                            .filter_map(Value::as_str)
                             .eq(["perf", "bench", "ci"])
                     })
             });
@@ -395,7 +395,7 @@ fn resolve_macos_gitlab_job(ci: &toml::Value) -> Result<String> {
     let bindings = ci
         .get("planning")
         .and_then(|planning| planning.get("bindings"))
-        .and_then(toml::Value::as_table)
+        .and_then(Value::as_table)
         .context("configure ext.ci.planning.bindings for benchmark dispatch")?;
     let jobs: Vec<&str> = bindings
         .iter()
@@ -416,6 +416,8 @@ fn resolve_macos_gitlab_job(ci: &toml::Value) -> Result<String> {
 }
 
 pub(crate) fn run(args: &BenchArgs, ctx: &Ctx) -> Result<()> {
+    const PREFLIGHT_ENV: &str = "BENCH_PREFLIGHT";
+
     if let BenchCommand::Build(request) | BenchCommand::Run(request) | BenchCommand::Ci(request) =
         &args.command
     {
@@ -468,6 +470,19 @@ pub(crate) fn run(args: &BenchArgs, ctx: &Ctx) -> Result<()> {
 pub(super) struct Log(File);
 
 impl Log {
+    /// Run `command` and hand back its outcome, including a failing one, so a
+    /// caller that must retain every attempt can record the failure instead of
+    /// losing the run.
+    pub(super) fn attempt(&mut self, command: &mut Command, json: bool) -> Result<Output> {
+        self.line(&format!("$ {command:?}"))?;
+        let output = stream_output(command, &mut self.0).context("start benchmark command")?;
+        if !json || !output.status.success() {
+            io::stdout().write_all(&output.stdout)?;
+            self.0.write_all(&output.stdout)?;
+        }
+        Ok(output)
+    }
+
     pub(super) fn create(path: &Path) -> Result<Self> {
         Ok(Self(File::create(path)?))
     }
@@ -493,19 +508,6 @@ impl Log {
         }
         Ok(())
     }
-
-    /// Run `command` and hand back its outcome, including a failing one, so a
-    /// caller that must retain every attempt can record the failure instead of
-    /// losing the run.
-    pub(super) fn attempt(&mut self, command: &mut Command, json: bool) -> Result<Output> {
-        self.line(&format!("$ {command:?}"))?;
-        let output = stream_output(command, &mut self.0).context("start benchmark command")?;
-        if !json || !output.status.success() {
-            io::stdout().write_all(&output.stdout)?;
-            self.0.write_all(&output.stdout)?;
-        }
-        Ok(output)
-    }
 }
 
 /// Runs `command` while teeing its stderr to this process's stderr and the
@@ -524,15 +526,11 @@ fn stream_output(command: &mut Command, log: &mut File) -> io::Result<Output> {
     let mut child = command.spawn()?;
     let mut stdout = child.stdout.take().expect("benchmark stdout is piped");
     let mut child_stderr = child.stderr.take().expect("benchmark stderr is piped");
-    // Drain stdout on its own thread so the child is never blocked on a full
-    // stdout pipe while we read stderr.
     let stdout_thread = thread::spawn(move || {
         let mut collected = Vec::new();
         stdout.read_to_end(&mut collected).map(|_| collected)
     });
 
-    // Tee stderr, preserving the first I/O error instead of returning early,
-    // so the child is still reaped and the reader joined on every exit.
     let mut stderr_collected = Vec::new();
     let mut primary_error = None;
     let mut buffer = [0_u8; 4096];
@@ -564,7 +562,7 @@ fn stream_output(command: &mut Command, log: &mut File) -> io::Result<Output> {
         Ok(Err(error)) => (Vec::new(), Some(error)),
         Err(_) => (
             Vec::new(),
-            Some(io::Error::other("benchmark stdout reader panicked")),
+            Some(Error::other("benchmark stdout reader panicked")),
         ),
     };
     let (status, wait_error) = match child.wait() {

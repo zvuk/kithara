@@ -1,9 +1,3 @@
-//! Immutable encoded-media seeds for bounded input fuzzing.
-//!
-//! Every seed is a committed file under `seeds/encoded-media`, embedded here so
-//! bytes cannot drift from the record naming them. Valid-seed frame bounds and
-//! PCM digests come from an offline decode outside the product decoder.
-
 use std::path::{Path, PathBuf};
 
 use kithara_stream::ContainerFormat;

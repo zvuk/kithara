@@ -8,8 +8,85 @@ use super::generation::{
 };
 
 impl DecoderGeneration {
+    pub(crate) fn copy_staged_frames(
+        &self,
+        spec: AudioSpec,
+        start: u64,
+        frames: u64,
+        output: &mut [f32],
+    ) -> bool {
+        let channels = usize::from(spec.channels());
+        let Ok(frame_count) = usize::try_from(frames) else {
+            return false;
+        };
+        let Some(sample_count) = frame_count.checked_mul(channels) else {
+            return false;
+        };
+        if channels == 0 || output.len() != sample_count || !self.staged_covers(spec, start, frames)
+        {
+            return false;
+        }
+        let Some(end) = start.checked_add(frames) else {
+            return false;
+        };
+        let mut written = 0usize;
+        for chunk in &self.staged {
+            let Some((chunk_start, chunk_end)) = chunk_range(chunk, spec) else {
+                return false;
+            };
+            let copy_start = chunk_start.max(start);
+            let copy_end = chunk_end.min(end);
+            if copy_start >= copy_end {
+                continue;
+            }
+            let Some(source_start) = usize::try_from(copy_start - chunk_start)
+                .ok()
+                .and_then(|frame| frame.checked_mul(channels))
+            else {
+                return false;
+            };
+            let Some(copy_samples) = usize::try_from(copy_end - copy_start)
+                .ok()
+                .and_then(|frame| frame.checked_mul(channels))
+            else {
+                return false;
+            };
+            let Some(source_end) = source_start.checked_add(copy_samples) else {
+                return false;
+            };
+            let Some(output_end) = written.checked_add(copy_samples) else {
+                return false;
+            };
+            let (Some(source), Some(destination)) = (
+                chunk.samples.get(source_start..source_end),
+                output.get_mut(written..output_end),
+            ) else {
+                return false;
+            };
+            destination.copy_from_slice(source);
+            written = output_end;
+        }
+        written == output.len()
+    }
+
     fn drain_holdback(&mut self) -> StageResult {
         self.pump_holdback(None)
+    }
+
+    #[kithara::hang_watchdog]
+    pub(crate) fn finish_staging(&mut self) -> DecodeResult<()> {
+        self.finish()?;
+        while let Some(chunk) = self.gapless.next() {
+            hang_tick!();
+            self.observe_visible_origin(&chunk);
+            self.staged.push_back(chunk);
+            hang_reset!();
+        }
+        Ok(())
+    }
+
+    pub(crate) fn has_output(&self) -> bool {
+        !self.staged.is_empty() || self.gapless.has_output()
     }
 
     fn holdback_progress(&self, cut: Option<u64>) -> StageProgress {
@@ -45,6 +122,11 @@ impl DecoderGeneration {
             StageResult::NeedMore => StageOutput::Output(None),
             StageResult::Invalid(failure) => StageOutput::Invalid(*failure),
         }
+    }
+
+    pub(crate) fn pop_staged(&mut self) -> Option<AudioChunk> {
+        self.holdback = None;
+        self.staged.pop_front()
     }
 
     pub(crate) fn prepare_holdback(&mut self, spec: AudioSpec, join_frames: u64) -> StageResult {
@@ -155,123 +237,6 @@ impl DecoderGeneration {
         None
     }
 
-    fn validate_staged_holdback(&mut self, holdback: Holdback) -> Option<StageFailure> {
-        #[cfg(test)]
-        self.record_staged_scan();
-
-        let mut staged_end = None;
-        let mut invalid = None;
-        for (index, chunk) in self.staged.iter().enumerate() {
-            let Some((start, end)) = chunk_range(chunk, holdback.spec) else {
-                let detail = if chunk.spec() == holdback.spec {
-                    "invalid PCM metadata in transition holdback"
-                } else {
-                    "mixed PCM spec in transition holdback"
-                };
-                invalid = Some((index, detail));
-                break;
-            };
-            if index >= holdback.slots {
-                invalid = Some((index, "transition holdback capacity exceeded"));
-                break;
-            }
-            if staged_end.is_some_and(|expected| expected != start) {
-                invalid = Some((index, "discontinuous PCM in transition holdback"));
-                break;
-            }
-            staged_end = Some(end);
-        }
-        if let Some((index, detail)) = invalid {
-            return self
-                .staged
-                .remove(index)
-                .map(|chunk| stage_failure(chunk, detail));
-        }
-        None
-    }
-
-    pub(crate) fn copy_staged_frames(
-        &self,
-        spec: AudioSpec,
-        start: u64,
-        frames: u64,
-        output: &mut [f32],
-    ) -> bool {
-        let channels = usize::from(spec.channels());
-        let Ok(frame_count) = usize::try_from(frames) else {
-            return false;
-        };
-        let Some(sample_count) = frame_count.checked_mul(channels) else {
-            return false;
-        };
-        if channels == 0 || output.len() != sample_count || !self.staged_covers(spec, start, frames)
-        {
-            return false;
-        }
-        let Some(end) = start.checked_add(frames) else {
-            return false;
-        };
-        let mut written = 0usize;
-        for chunk in &self.staged {
-            let Some((chunk_start, chunk_end)) = chunk_range(chunk, spec) else {
-                return false;
-            };
-            let copy_start = chunk_start.max(start);
-            let copy_end = chunk_end.min(end);
-            if copy_start >= copy_end {
-                continue;
-            }
-            let Some(source_start) = usize::try_from(copy_start - chunk_start)
-                .ok()
-                .and_then(|frame| frame.checked_mul(channels))
-            else {
-                return false;
-            };
-            let Some(copy_samples) = usize::try_from(copy_end - copy_start)
-                .ok()
-                .and_then(|frame| frame.checked_mul(channels))
-            else {
-                return false;
-            };
-            let Some(source_end) = source_start.checked_add(copy_samples) else {
-                return false;
-            };
-            let Some(output_end) = written.checked_add(copy_samples) else {
-                return false;
-            };
-            let (Some(source), Some(destination)) = (
-                chunk.samples.get(source_start..source_end),
-                output.get_mut(written..output_end),
-            ) else {
-                return false;
-            };
-            destination.copy_from_slice(source);
-            written = output_end;
-        }
-        written == output.len()
-    }
-
-    #[kithara::hang_watchdog]
-    pub(crate) fn finish_staging(&mut self) -> DecodeResult<()> {
-        self.finish()?;
-        while let Some(chunk) = self.gapless.next() {
-            hang_tick!();
-            self.observe_visible_origin(&chunk);
-            self.staged.push_back(chunk);
-            hang_reset!();
-        }
-        Ok(())
-    }
-
-    pub(crate) fn has_output(&self) -> bool {
-        !self.staged.is_empty() || self.gapless.has_output()
-    }
-
-    pub(crate) fn pop_staged(&mut self) -> Option<AudioChunk> {
-        self.holdback = None;
-        self.staged.pop_front()
-    }
-
     pub(crate) fn push_staged_front(&mut self, chunk: AudioChunk) {
         self.holdback = None;
         self.staged.push_front(chunk);
@@ -315,5 +280,40 @@ impl DecoderGeneration {
             end = next_end;
         }
         Some((start, end, spec))
+    }
+
+    fn validate_staged_holdback(&mut self, holdback: Holdback) -> Option<StageFailure> {
+        #[cfg(test)]
+        self.record_staged_scan();
+
+        let mut staged_end = None;
+        let mut invalid = None;
+        for (index, chunk) in self.staged.iter().enumerate() {
+            let Some((start, end)) = chunk_range(chunk, holdback.spec) else {
+                let detail = if chunk.spec() == holdback.spec {
+                    "invalid PCM metadata in transition holdback"
+                } else {
+                    "mixed PCM spec in transition holdback"
+                };
+                invalid = Some((index, detail));
+                break;
+            };
+            if index >= holdback.slots {
+                invalid = Some((index, "transition holdback capacity exceeded"));
+                break;
+            }
+            if staged_end.is_some_and(|expected| expected != start) {
+                invalid = Some((index, "discontinuous PCM in transition holdback"));
+                break;
+            }
+            staged_end = Some(end);
+        }
+        if let Some((index, detail)) = invalid {
+            return self
+                .staged
+                .remove(index)
+                .map(|chunk| stage_failure(chunk, detail));
+        }
+        None
     }
 }

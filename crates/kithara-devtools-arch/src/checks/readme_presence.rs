@@ -215,14 +215,6 @@ mod tests {
     use super::*;
     use crate::config::ArchConfig;
 
-    const VALID_README: &str = "\
-# demo-tests
-
-Integration tests for the demo subject across 44.1 kHz fixtures live in [`tests`](tests).
-
-Run this package with `just test run -p demo-tests` to verify the full subject contract without compiling unrelated domains.
-";
-
     fn write_test_crate_workspace(root: &Path, readme: Option<&str>) {
         let crate_dir = root.join("tests/crates/demo");
         fs::create_dir_all(crate_dir.join("src")).expect("create test crate src");
@@ -259,6 +251,14 @@ Run this package with `just test run -p demo-tests` to verify the full subject c
 
     #[test]
     fn removing_test_crate_readme_fails_check() {
+        const VALID_README: &str = "\
+# demo-tests
+
+Integration tests for the demo subject across 44.1 kHz fixtures live in [`tests`](tests).
+
+Run this package with `just test run -p demo-tests` to verify the full subject contract without compiling unrelated domains.
+";
+
         let temp = tempdir().expect("tempdir");
         write_test_crate_workspace(temp.path(), Some(VALID_README));
         let config = ArchConfig::default();

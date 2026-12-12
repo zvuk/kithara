@@ -1,7 +1,15 @@
 #![forbid(unsafe_code)]
 
 use criterion::{BatchSize, BenchmarkId, Criterion, Throughput};
-use kithara_dsp::fade::{self, FadeCurve};
+use kithara_dsp::{
+    envelope::AttackRelease,
+    fade::{self, FadeCurve},
+    filter::Fir,
+    routes::{
+        add, affine, attack_release, fir_begin_block, fir_magnitude, fir_process,
+        multiply_in_place, scale_add, scale_in_place, sub,
+    },
+};
 use num_traits::ToPrimitive;
 
 mod consts {
@@ -232,7 +240,7 @@ fn detector(c: &mut Criterion) {
                 .into_iter()
                 .map(|sample| sample * amplitude)
                 .collect();
-            let detector = kithara_dsp::filter::Fir::<17, 7, 1, 9>::new([[0.125; 17]; 7]);
+            let detector = Fir::<17, 7, 1, 9>::new([[0.125; 17]; 7]);
             let mut output = vec![0.0; frames];
             group.bench_function(BenchmarkId::new(label, format!("size_{frames}")), |b| {
                 b.iter_batched_ref(
@@ -262,7 +270,7 @@ fn envelope(c: &mut Criterion) {
         group.throughput(Throughput::Elements(
             u64::try_from(frames).expect("frame count fits u64"),
         ));
-        let envelope = kithara_dsp::envelope::AttackRelease::new(0.999_583_4);
+        let envelope = AttackRelease::new(0.999_583_4);
         let targets: Vec<f32> = [1.0, 0.25, 0.8, 0.99]
             .into_iter()
             .cycle()
@@ -278,7 +286,7 @@ fn envelope(c: &mut Criterion) {
                 BatchSize::SmallInput,
             );
         });
-        for (name, kernel) in kithara_dsp::routes::attack_release::routes() {
+        for (name, kernel) in attack_release::routes() {
             group.bench_function(
                 BenchmarkId::new("route", format!("{name}_size_{frames}")),
                 |b| {
@@ -308,7 +316,7 @@ fn routed_vector_fade(c: &mut Criterion) {
         ));
         let samples = tone(size);
         let gains = vec![0.7_f32; size];
-        for (name, kernel) in kithara_dsp::routes::scale_in_place::routes() {
+        for (name, kernel) in scale_in_place::routes() {
             group.bench_function(
                 BenchmarkId::new("scale_in_place", format!("{name}_{size}")),
                 |b| {
@@ -320,7 +328,7 @@ fn routed_vector_fade(c: &mut Criterion) {
                 },
             );
         }
-        for (name, kernel) in kithara_dsp::routes::affine::routes() {
+        for (name, kernel) in affine::routes() {
             group.bench_function(BenchmarkId::new("affine", format!("{name}_{size}")), |b| {
                 b.iter_batched_ref(
                     || samples.clone(),
@@ -329,7 +337,7 @@ fn routed_vector_fade(c: &mut Criterion) {
                 );
             });
         }
-        for (name, kernel) in kithara_dsp::routes::sub::routes() {
+        for (name, kernel) in sub::routes() {
             group.bench_function(BenchmarkId::new("sub", format!("{name}_{size}")), |b| {
                 b.iter_batched_ref(
                     || samples.clone(),
@@ -338,7 +346,7 @@ fn routed_vector_fade(c: &mut Criterion) {
                 );
             });
         }
-        for (name, kernel) in kithara_dsp::routes::scale_add::routes() {
+        for (name, kernel) in scale_add::routes() {
             group.bench_function(
                 BenchmarkId::new("scale_add", format!("{name}_{size}")),
                 |b| {
@@ -356,7 +364,7 @@ fn routed_vector_fade(c: &mut Criterion) {
                 },
             );
         }
-        for (name, kernel) in kithara_dsp::routes::add::routes() {
+        for (name, kernel) in add::routes() {
             group.bench_function(BenchmarkId::new("add", format!("{name}_{size}")), |b| {
                 b.iter_batched_ref(
                     || samples.clone(),
@@ -365,7 +373,7 @@ fn routed_vector_fade(c: &mut Criterion) {
                 );
             });
         }
-        for (name, kernel) in kithara_dsp::routes::multiply_in_place::routes() {
+        for (name, kernel) in multiply_in_place::routes() {
             group.bench_function(
                 BenchmarkId::new("multiply_in_place", format!("{name}_{size}")),
                 |b| {
@@ -394,9 +402,9 @@ fn routed_vector_fade(c: &mut Criterion) {
                 },
             );
         }
-        let detector = kithara_dsp::filter::Fir::<17, 7, 1, 9>::new([[0.125; 17]; 7]);
+        let detector = Fir::<17, 7, 1, 9>::new([[0.125; 17]; 7]);
         let mut peaks = vec![0.0_f32; size];
-        for (name, kernel) in kithara_dsp::routes::fir_begin_block::routes() {
+        for (name, kernel) in fir_begin_block::routes() {
             group.bench_function(
                 BenchmarkId::new("fir_begin_block", format!("{name}_{size}")),
                 |b| {
@@ -408,7 +416,7 @@ fn routed_vector_fade(c: &mut Criterion) {
                 },
             );
         }
-        for (name, kernel) in kithara_dsp::routes::fir_process::routes() {
+        for (name, kernel) in fir_process::routes() {
             group.bench_function(
                 BenchmarkId::new("fir_process", format!("{name}_{size}")),
                 |b| {
@@ -428,7 +436,7 @@ fn routed_vector_fade(c: &mut Criterion) {
                 },
             );
         }
-        for (name, kernel) in kithara_dsp::routes::fir_magnitude::routes() {
+        for (name, kernel) in fir_magnitude::routes() {
             group.bench_function(
                 BenchmarkId::new("fir_magnitude", format!("{name}_{size}")),
                 |b| {
@@ -711,7 +719,7 @@ fn native_product(mut prepared: ProductPrepared) -> ProductPrepared {
 }
 
 struct DetectorPrepared {
-    detector: kithara_dsp::filter::Fir<17, 7, 1, 9>,
+    detector: Fir<17, 7, 1, 9>,
     input: Vec<f32>,
     output: Vec<f32>,
 }
@@ -724,7 +732,7 @@ fn detector_prepare(index: usize) -> DetectorPrepared {
         .map(|sample| sample * amplitude)
         .collect();
     DetectorPrepared {
-        detector: kithara_dsp::filter::Fir::<17, 7, 1, 9>::new([[0.125; 17]; 7]),
+        detector: Fir::<17, 7, 1, 9>::new([[0.125; 17]; 7]),
         input,
         output: vec![0.0; frames],
     }
@@ -763,13 +771,13 @@ fn native_detector_overloaded(prepared: DetectorPrepared) -> DetectorPrepared {
 }
 
 struct EnvelopePrepared {
-    envelope: kithara_dsp::envelope::AttackRelease,
+    envelope: AttackRelease,
     targets: Vec<f32>,
 }
 
 fn envelope_prepare(frames: usize) -> EnvelopePrepared {
     EnvelopePrepared {
-        envelope: kithara_dsp::envelope::AttackRelease::new(0.999_583_4),
+        envelope: AttackRelease::new(0.999_583_4),
         targets: [1.0, 0.25, 0.8, 0.99]
             .into_iter()
             .cycle()

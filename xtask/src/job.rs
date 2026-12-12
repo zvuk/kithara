@@ -1,5 +1,3 @@
-//! Which CI job this process runs as.
-
 use std::{env, process};
 
 use anyhow::{Context, Result, bail, ensure};

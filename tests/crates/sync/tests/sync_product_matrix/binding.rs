@@ -48,6 +48,13 @@ pub(super) struct GridBinding {
 }
 
 impl GridBinding {
+    pub(super) fn evidence(&self) -> serde_json::Value {
+        let mut evidence = self.projection.evidence();
+        evidence["expected_speed"] = serde_json::json!(self.expected_speed);
+        evidence["actual_speed"] = serde_json::json!(self.actual_speed);
+        evidence
+    }
+
     pub(super) fn failures(&self) -> Vec<String> {
         let mut failures = self.projection.failures();
         if self.expected_speed != self.actual_speed {
@@ -57,13 +64,6 @@ impl GridBinding {
             ));
         }
         failures
-    }
-
-    pub(super) fn evidence(&self) -> serde_json::Value {
-        let mut evidence = self.projection.evidence();
-        evidence["expected_speed"] = serde_json::json!(self.expected_speed);
-        evidence["actual_speed"] = serde_json::json!(self.actual_speed);
-        evidence
     }
 }
 
@@ -174,13 +174,6 @@ impl DeclaredSource {
         }
     }
 
-    fn grid(&mut self, rate: NonZeroU32) -> Result<&BeatGridSnapshot, String> {
-        match self.grids.entry(rate) {
-            Entry::Occupied(entry) => Ok(entry.into_mut()),
-            Entry::Vacant(entry) => Ok(entry.insert(declared_source_grid(&self.model, rate)?)),
-        }
-    }
-
     fn geometry(
         &mut self,
         rate: NonZeroU32,
@@ -193,6 +186,13 @@ impl DeclaredSource {
                 rate,
                 duration,
             )?)),
+        }
+    }
+
+    fn grid(&mut self, rate: NonZeroU32) -> Result<&BeatGridSnapshot, String> {
+        match self.grids.entry(rate) {
+            Entry::Occupied(entry) => Ok(entry.into_mut()),
+            Entry::Vacant(entry) => Ok(entry.insert(declared_source_grid(&self.model, rate)?)),
         }
     }
 }
@@ -1116,37 +1116,49 @@ fn consumed_cue_law(
 }
 
 impl AppliedCurve<'_> {
-    fn planned_input(&self) -> Result<&(Duration, f64), String> {
-        self.command
-            .planned
-            .as_ref()
-            .ok_or_else(|| "Applied law has no recorded real planned(C) input".to_owned())?
-            .as_ref()
-            .map_err(|error| format!("Applied planned(C) failed: {error}"))
+    fn check_epsilon(
+        &self,
+        previous_offset: f64,
+        offset: f64,
+        at: u64,
+        failures: &mut Vec<String>,
+    ) {
+        let command = self.command;
+        let epsilon = f64::from(LinkConfig::default().epsilon());
+        if (offset - previous_offset).abs() > epsilon {
+            failures.push(format!(
+                "Applied {:?} frame {at}: correction media-speed step {} exceeds epsilon {}",
+                command.seq,
+                (offset - previous_offset).abs(),
+                epsilon
+            ));
+        }
     }
 
-    fn owner_host<'b>(
+    fn check_partial_area(
         &self,
-        observation: &'b LinkObservation,
-    ) -> Result<&'b TempoTrajectory, String> {
+        expected: ExponentialApproach,
+        position: f64,
+        advance: f64,
+        interval: std::ops::Range<u64>,
+        host: &TempoTrajectory,
+        failures: &mut Vec<String>,
+    ) -> Result<(), String> {
         let command = self.command;
-        let rate = observation
-            .consumed_rate
-            .ok_or_else(|| "Applied law has no consumed evaluation clock".to_owned())?;
-        let host = command
-            .host_input
-            .and_then(|input| observation.owner_inputs.get(input))
-            .and_then(|input| input.trajectory.as_ref())
-            .ok_or_else(|| {
-                format!(
-                    "Applied {:?} has no real owner Host trajectory input",
-                    command.seq
-                )
-            })?;
-        if host.sample_rate() != rate {
-            return Err("owner Host trajectory and consumed law have different clocks".to_owned());
+        let frames = interval.end - interval.start;
+        let at = interval.start;
+        let rate = host.sample_rate();
+        let expected_position = position
+            + expected
+                .advance(frames.as_())
+                .ok_or_else(|| "declared partial area is not finite".to_owned())?
+                / f64::from(rate.get());
+        if ((position + advance) * f64::from(rate.get())).round()
+            != (expected_position * f64::from(rate.get())).round()
+        {
+            failures.push(format!("Applied {:?} frame {at}: partial area differs from the declared physical source frame", command.seq));
         }
-        Ok(host)
+        Ok(())
     }
 
     fn check_planned_input(
@@ -1185,94 +1197,85 @@ impl AppliedCurve<'_> {
         Ok(predecessor)
     }
 
-    fn prefix_boundaries(
+    fn correction_origin(
         &self,
+        geometry: &SourceGeometry,
         host: &TempoTrajectory,
-        horizon: SessionFrame,
-        parts: &[(u64, ExponentialApproach)],
-        offsets: &[(u64, f64)],
-        terminal: u64,
-    ) -> Result<Vec<u64>, String> {
-        let command = self.command;
-        let limit = horizon
-            .frames_since(self.at)
-            .ok_or_else(|| "executed replacement precedes Applied".to_owned())?;
-        let mut boundaries: Vec<_> = parts
-            .iter()
-            .map(|(at, _)| *at)
-            .filter(|at| *at <= limit)
-            .collect();
-        boundaries.extend(offsets.iter().map(|(at, _)| *at).filter(|at| *at <= limit));
-        if terminal <= limit {
-            boundaries.push(terminal);
-        }
-        boundaries.extend(
-            host.changes_after(self.at)
-                .filter_map(|at| at.frames_since(self.at))
-                .filter(|at| *at <= limit),
-        );
-        if let Some((_, landing)) = command.landing {
-            boundaries.push(
-                landing
-                    .frames_since(self.at)
-                    .ok_or_else(|| "Align landing precedes C".to_owned())?
-                    .min(limit),
-            );
-        }
-        boundaries.push(limit);
-        boundaries.sort_unstable();
-        boundaries.dedup();
-        Ok(boundaries)
-    }
-
-    fn source_phase(
-        model: &BeatGridModel,
-        host: &TempoTrajectory,
+        plan: &PrefixPlan,
         initial_beat: f64,
-        at: SessionFrame,
-    ) -> Result<f64, String> {
-        let (meter_origin, source_stride, host_stride) = phase_axes(model, 4)?;
-        let phase = ((initial_beat - meter_origin).rem_euclid(source_stride)
-            - f64::from(host.beat_at(at)).rem_euclid(host_stride))
-        .rem_euclid(host_stride)
-        .rem_euclid(1.0);
-        let phase = if phase > 0.5 { phase - 1.0 } else { phase };
-        Ok(phase)
+    ) -> Result<(SessionFrame, f64, f64), String> {
+        let rate = host.sample_rate();
+        let (at, beat) = match plan.origin {
+            Some(from) => (
+                frame_after(self.at, 1)?,
+                grid_beat_at(
+                    &geometry.source,
+                    media_seconds_position(
+                        plan.initial_media.as_secs_f64() + from / f64::from(rate.get()),
+                        rate,
+                    )?,
+                )?,
+            ),
+            None => (self.at, initial_beat),
+        };
+        let phase = Self::source_phase(geometry.model.as_ref(), host, beat, at)?;
+        Ok((at, beat, phase))
     }
 
-    fn terminal_offset(
+    fn interval_beat(
         &self,
         host: &TempoTrajectory,
-        source_progress: f64,
-        interval: std::ops::Range<SessionFrame>,
-        terminal: u64,
-        maximum_slope: f64,
-        failures: &mut Vec<String>,
-    ) -> Result<(u64, f64), String> {
-        let residual = source_progress - host_progress(host, interval.start, interval.end)?;
-        let length = (residual.abs() * f64::from(host.sample_rate().get()) * maximum_slope
-            / f64::from(LinkConfig::default().epsilon()))
-        .ceil()
-        .to_u64()
-        .ok_or_else(|| "declared terminal duration is unrepresentable".to_owned())?;
-        let deadline = terminal
-            .checked_add(length)
-            .ok_or_else(|| "declared correction deadline overflows".to_owned())?;
-        if length == 0 && residual != 0.0 {
-            failures.push(format!(
-                "Applied {:?} declares zero terminal duration with beat residual {}",
-                self.command.seq, residual
-            ));
-        }
-        let length: f64 = length.as_();
-        Ok((
-            deadline,
-            if length == 0.0 {
-                0.0
-            } else {
-                -residual * f64::from(host.sample_rate().get()) / length
-            },
-        ))
+        beat: f64,
+        slope: f64,
+        interval: std::ops::Range<u64>,
+        media_offset: Option<f64>,
+        beat_offset: f64,
+    ) -> Result<f64, String> {
+        let rate = host.sample_rate();
+        let frame = frame_after(self.at, interval.start)?;
+        let frames = interval.end - interval.start;
+        let next_beat = beat
+            + declared_law(
+                host,
+                frame,
+                1.0,
+                media_offset.map_or(beat_offset, |offset| offset / slope),
+            )?
+            .advance(frames.as_())
+            .ok_or_else(|| "validated prefix beat progress is not finite".to_owned())?
+                / f64::from(rate.get());
+        Ok(next_beat)
+    }
+
+    fn interval_offsets(
+        &self,
+        plan: &PrefixPlan,
+        q: Option<f64>,
+        at: u64,
+    ) -> Result<(Option<f64>, f64), String> {
+        let correcting = self.command.landing.is_none();
+        let terminal = plan.terminal;
+        let deadline = plan.deadline;
+        let media_offset = if correcting && at < terminal {
+            Some(
+                plan.offsets
+                    .iter()
+                    .rev()
+                    .find(|(starts, _)| *starts <= at)
+                    .ok_or_else(|| "head slew has no declared step".to_owned())?
+                    .1,
+            )
+        } else {
+            None
+        };
+        let beat_offset = if deadline.is_some_and(|end| at < end) && at >= terminal {
+            q.ok_or_else(|| {
+                "terminal correction began without an independently checked prefix".to_owned()
+            })?
+        } else {
+            0.0
+        };
+        Ok((media_offset, beat_offset))
     }
 
     fn nominal_opening(
@@ -1388,105 +1391,77 @@ impl AppliedCurve<'_> {
         Ok((actual != original).then(|| format!("Applied {:?} frame {original_at}: analytic law {:?} differs from declared source/Host law {:?}", command.seq, actual, original)))
     }
 
-    fn check_partial_area(
+    fn owner_host<'b>(
         &self,
-        expected: ExponentialApproach,
-        position: f64,
-        advance: f64,
-        interval: std::ops::Range<u64>,
-        host: &TempoTrajectory,
-        failures: &mut Vec<String>,
-    ) -> Result<(), String> {
+        observation: &'b LinkObservation,
+    ) -> Result<&'b TempoTrajectory, String> {
         let command = self.command;
-        let frames = interval.end - interval.start;
-        let at = interval.start;
-        let rate = host.sample_rate();
-        let expected_position = position
-            + expected
-                .advance(frames.as_())
-                .ok_or_else(|| "declared partial area is not finite".to_owned())?
-                / f64::from(rate.get());
-        if ((position + advance) * f64::from(rate.get())).round()
-            != (expected_position * f64::from(rate.get())).round()
-        {
-            failures.push(format!("Applied {:?} frame {at}: partial area differs from the declared physical source frame", command.seq));
+        let rate = observation
+            .consumed_rate
+            .ok_or_else(|| "Applied law has no consumed evaluation clock".to_owned())?;
+        let host = command
+            .host_input
+            .and_then(|input| observation.owner_inputs.get(input))
+            .and_then(|input| input.trajectory.as_ref())
+            .ok_or_else(|| {
+                format!(
+                    "Applied {:?} has no real owner Host trajectory input",
+                    command.seq
+                )
+            })?;
+        if host.sample_rate() != rate {
+            return Err("owner Host trajectory and consumed law have different clocks".to_owned());
         }
-        Ok(())
+        Ok(host)
     }
 
-    fn check_epsilon(
-        &self,
-        previous_offset: f64,
-        offset: f64,
-        at: u64,
-        failures: &mut Vec<String>,
-    ) {
-        let command = self.command;
-        let epsilon = f64::from(LinkConfig::default().epsilon());
-        if (offset - previous_offset).abs() > epsilon {
-            failures.push(format!(
-                "Applied {:?} frame {at}: correction media-speed step {} exceeds epsilon {}",
-                command.seq,
-                (offset - previous_offset).abs(),
-                epsilon
-            ));
-        }
+    fn planned_input(&self) -> Result<&(Duration, f64), String> {
+        self.command
+            .planned
+            .as_ref()
+            .ok_or_else(|| "Applied law has no recorded real planned(C) input".to_owned())?
+            .as_ref()
+            .map_err(|error| format!("Applied planned(C) failed: {error}"))
     }
 
-    fn interval_offsets(
-        &self,
-        plan: &PrefixPlan,
-        q: Option<f64>,
-        at: u64,
-    ) -> Result<(Option<f64>, f64), String> {
-        let correcting = self.command.landing.is_none();
-        let terminal = plan.terminal;
-        let deadline = plan.deadline;
-        let media_offset = if correcting && at < terminal {
-            Some(
-                plan.offsets
-                    .iter()
-                    .rev()
-                    .find(|(starts, _)| *starts <= at)
-                    .ok_or_else(|| "head slew has no declared step".to_owned())?
-                    .1,
-            )
-        } else {
-            None
-        };
-        let beat_offset = if deadline.is_some_and(|end| at < end) && at >= terminal {
-            q.ok_or_else(|| {
-                "terminal correction began without an independently checked prefix".to_owned()
-            })?
-        } else {
-            0.0
-        };
-        Ok((media_offset, beat_offset))
-    }
-
-    fn interval_beat(
+    fn prefix_boundaries(
         &self,
         host: &TempoTrajectory,
-        beat: f64,
-        slope: f64,
-        interval: std::ops::Range<u64>,
-        media_offset: Option<f64>,
-        beat_offset: f64,
-    ) -> Result<f64, String> {
-        let rate = host.sample_rate();
-        let frame = frame_after(self.at, interval.start)?;
-        let frames = interval.end - interval.start;
-        let next_beat = beat
-            + declared_law(
-                host,
-                frame,
-                1.0,
-                media_offset.map_or(beat_offset, |offset| offset / slope),
-            )?
-            .advance(frames.as_())
-            .ok_or_else(|| "validated prefix beat progress is not finite".to_owned())?
-                / f64::from(rate.get());
-        Ok(next_beat)
+        horizon: SessionFrame,
+        parts: &[(u64, ExponentialApproach)],
+        offsets: &[(u64, f64)],
+        terminal: u64,
+    ) -> Result<Vec<u64>, String> {
+        let command = self.command;
+        let limit = horizon
+            .frames_since(self.at)
+            .ok_or_else(|| "executed replacement precedes Applied".to_owned())?;
+        let mut boundaries: Vec<_> = parts
+            .iter()
+            .map(|(at, _)| *at)
+            .filter(|at| *at <= limit)
+            .collect();
+        boundaries.extend(offsets.iter().map(|(at, _)| *at).filter(|at| *at <= limit));
+        if terminal <= limit {
+            boundaries.push(terminal);
+        }
+        boundaries.extend(
+            host.changes_after(self.at)
+                .filter_map(|at| at.frames_since(self.at))
+                .filter(|at| *at <= limit),
+        );
+        if let Some((_, landing)) = command.landing {
+            boundaries.push(
+                landing
+                    .frames_since(self.at)
+                    .ok_or_else(|| "Align landing precedes C".to_owned())?
+                    .min(limit),
+            );
+        }
+        boundaries.push(limit);
+        boundaries.sort_unstable();
+        boundaries.dedup();
+        Ok(boundaries)
     }
 
     fn prefix_plan(
@@ -1588,29 +1563,198 @@ impl AppliedCurve<'_> {
         })
     }
 
-    fn correction_origin(
+    fn source_phase(
+        model: &BeatGridModel,
+        host: &TempoTrajectory,
+        initial_beat: f64,
+        at: SessionFrame,
+    ) -> Result<f64, String> {
+        let (meter_origin, source_stride, host_stride) = phase_axes(model, 4)?;
+        let phase = ((initial_beat - meter_origin).rem_euclid(source_stride)
+            - f64::from(host.beat_at(at)).rem_euclid(host_stride))
+        .rem_euclid(host_stride)
+        .rem_euclid(1.0);
+        let phase = if phase > 0.5 { phase - 1.0 } else { phase };
+        Ok(phase)
+    }
+
+    fn terminal_offset(
+        &self,
+        host: &TempoTrajectory,
+        source_progress: f64,
+        interval: std::ops::Range<SessionFrame>,
+        terminal: u64,
+        maximum_slope: f64,
+        failures: &mut Vec<String>,
+    ) -> Result<(u64, f64), String> {
+        let residual = source_progress - host_progress(host, interval.start, interval.end)?;
+        let length = (residual.abs() * f64::from(host.sample_rate().get()) * maximum_slope
+            / f64::from(LinkConfig::default().epsilon()))
+        .ceil()
+        .to_u64()
+        .ok_or_else(|| "declared terminal duration is unrepresentable".to_owned())?;
+        let deadline = terminal
+            .checked_add(length)
+            .ok_or_else(|| "declared correction deadline overflows".to_owned())?;
+        if length == 0 && residual != 0.0 {
+            failures.push(format!(
+                "Applied {:?} declares zero terminal duration with beat residual {}",
+                self.command.seq, residual
+            ));
+        }
+        let length: f64 = length.as_();
+        Ok((
+            deadline,
+            if length == 0.0 {
+                0.0
+            } else {
+                -residual * f64::from(host.sample_rate().get()) / length
+            },
+        ))
+    }
+
+    fn verify(
         &self,
         geometry: &SourceGeometry,
-        host: &TempoTrajectory,
-        plan: &PrefixPlan,
-        initial_beat: f64,
-    ) -> Result<(SessionFrame, f64, f64), String> {
-        let rate = host.sample_rate();
-        let (at, beat) = match plan.origin {
-            Some(from) => (
-                frame_after(self.at, 1)?,
-                grid_beat_at(
-                    &geometry.source,
-                    media_seconds_position(
-                        plan.initial_media.as_secs_f64() + from / f64::from(rate.get()),
-                        rate,
-                    )?,
-                )?,
-            ),
-            None => (self.at, initial_beat),
+        observation: &LinkObservation,
+        curves: &[AppliedCurve<'_>],
+        index: usize,
+        snapshot: &kithara::link::LinkedSnapshot<kithara::play::TrackSnapshot>,
+        failures: &mut Vec<String>,
+    ) -> Result<(serde_json::Value, SelectedBinding), String> {
+        let command = self.command;
+        let host = self.owner_host(observation)?;
+        let input = command
+            .input
+            .and_then(|input| observation.owner_inputs.get(input))
+            .ok_or_else(|| {
+                format!(
+                    "Applied {:?} has no typed owner operation input",
+                    command.seq
+                )
+            })?;
+        let commanded = matches!(input.kind, LinkOwnerInputKind::Retime);
+        if commanded && input.at != Some(self.at) {
+            failures.push(format!(
+                "Applied {:?} retime frame {:?} differs from its owner input {:?}",
+                command.seq, self.at, input.at
+            ));
+        }
+        let predecessor = self.check_planned_input(observation, curves, index, failures)?;
+        let mark = snapshot
+            .track
+            .mark
+            .ok_or_else(|| "published source has no consumed mark".to_owned())?;
+        let claimed_end = match snapshot.sync {
+            kithara::link::SyncStatus::On => None,
+            kithara::link::SyncStatus::Correcting { remaining } => Some(mark.session + remaining),
+            other => {
+                return Err(format!(
+                    "playing SYNC has no executed phase contract: {other:?}"
+                ));
+            }
         };
-        let phase = Self::source_phase(geometry.model.as_ref(), host, beat, at)?;
-        Ok((at, beat, phase))
+        let latest = curves.iter().rposition(|curve| curve.at <= mark.session) == Some(index);
+        let replacement = curves.get(index + 1).map(|next| next.at);
+        let horizon = if replacement.is_some_and(|next| next <= mark.session) {
+            replacement.ok_or_else(|| "replacement disappeared".to_owned())?
+        } else {
+            claimed_end.unwrap_or(mark.session).max(mark.session)
+        };
+        let bound = if latest {
+            std::ops::Bound::Included(horizon)
+        } else {
+            std::ops::Bound::Excluded(horizon)
+        };
+        let (terminal, deadline, prefix_failures, prefix_diagnostics, reference) =
+            self.verify_prefix(geometry, host, bound, predecessor, commanded)?;
+        failures.extend(prefix_failures);
+        if latest {
+            failures.extend(self.verify_end(geometry, observation, curves, snapshot, deadline)?);
+        }
+        Ok((
+            serde_json::json!({"seq": command.seq.get(), "applied": i64::from(self.at), "verified_through": i64::from(horizon), "terminal_start": terminal, "terminal_end": deadline, "host_input": command.host_input, "prefix_diagnostics": prefix_diagnostics}),
+            reference,
+        ))
+    }
+
+    fn verify_end(
+        &self,
+        geometry: &SourceGeometry,
+        observation: &LinkObservation,
+        curves: &[AppliedCurve<'_>],
+        snapshot: &kithara::link::LinkedSnapshot<kithara::play::TrackSnapshot>,
+        deadline: Option<u64>,
+    ) -> Result<Vec<String>, String> {
+        let model = geometry.model.as_ref();
+        let source = &geometry.source;
+        let command = self.command;
+        let item = command.item;
+        let host = self.owner_host(observation)?;
+        let rate = host.sample_rate();
+        let mark = snapshot
+            .track
+            .mark
+            .ok_or_else(|| "published source has no consumed mark".to_owned())?;
+        let claimed_end = match snapshot.sync {
+            kithara::link::SyncStatus::On => None,
+            kithara::link::SyncStatus::Correcting { remaining } => Some(mark.session + remaining),
+            other => {
+                return Err(format!(
+                    "playing SYNC has no executed phase contract: {other:?}"
+                ));
+            }
+        };
+        let correcting = command.landing.is_none();
+        if correcting && deadline.is_none() {
+            return Err(
+                "latest Applied correction has no independently checked terminal".to_owned(),
+            );
+        }
+        let before = command
+            .consumed
+            .ok_or_else(|| "Applied law has no consumed source anchor".to_owned())?;
+        let mut failures = Vec::new();
+        if let Some(end) = claimed_end {
+            if !correcting {
+                return Err(
+                    "Correcting refers to an Align relocation rather than a finite correction"
+                        .to_owned(),
+                );
+            }
+            if deadline
+                .map(|offset| frame_after(self.at, offset))
+                .transpose()?
+                != Some(end)
+            {
+                failures.push(format!("Correcting deadline {:?} differs from its independently declared phase correction end", end));
+            }
+        } else if deadline
+            .is_some_and(|end| frame_after(self.at, end).is_ok_and(|end| end > mark.session))
+        {
+            failures.push(format!(
+                "On is published before Applied {:?} completes its finite phase correction",
+                command.seq
+            ));
+        }
+        if let Some(deadline) = deadline {
+            let end = frame_after(self.at, deadline)?;
+            let landing = projected_media(observation, item, curves, before, end, rate)?;
+            let phase =
+                grid_beat_at(source, media_position(landing, rate)?)? - phase_axes(model, 4)?.0;
+            let host_phase = f64::from(host.beat_at(end));
+            let closed = host.frame_at(
+                SessionBeat::new(phase - (phase - host_phase).round())
+                    .map_err(|error| error.to_string())?,
+            );
+            if closed != end {
+                failures.push(format!(
+                    "finite correction ends at {:?}, declared beat phase closes at {:?}",
+                    end, closed
+                ));
+            }
+        }
+        Ok(failures)
     }
 
     fn verify_prefix(
@@ -1769,150 +1913,6 @@ impl AppliedCurve<'_> {
             plan.deadline,
             failures,
             diagnostics,
-            reference,
-        ))
-    }
-
-    fn verify_end(
-        &self,
-        geometry: &SourceGeometry,
-        observation: &LinkObservation,
-        curves: &[AppliedCurve<'_>],
-        snapshot: &kithara::link::LinkedSnapshot<kithara::play::TrackSnapshot>,
-        deadline: Option<u64>,
-    ) -> Result<Vec<String>, String> {
-        let model = geometry.model.as_ref();
-        let source = &geometry.source;
-        let command = self.command;
-        let item = command.item;
-        let host = self.owner_host(observation)?;
-        let rate = host.sample_rate();
-        let mark = snapshot
-            .track
-            .mark
-            .ok_or_else(|| "published source has no consumed mark".to_owned())?;
-        let claimed_end = match snapshot.sync {
-            kithara::link::SyncStatus::On => None,
-            kithara::link::SyncStatus::Correcting { remaining } => Some(mark.session + remaining),
-            other => {
-                return Err(format!(
-                    "playing SYNC has no executed phase contract: {other:?}"
-                ));
-            }
-        };
-        let correcting = command.landing.is_none();
-        if correcting && deadline.is_none() {
-            return Err(
-                "latest Applied correction has no independently checked terminal".to_owned(),
-            );
-        }
-        let before = command
-            .consumed
-            .ok_or_else(|| "Applied law has no consumed source anchor".to_owned())?;
-        let mut failures = Vec::new();
-        if let Some(end) = claimed_end {
-            if !correcting {
-                return Err(
-                    "Correcting refers to an Align relocation rather than a finite correction"
-                        .to_owned(),
-                );
-            }
-            if deadline
-                .map(|offset| frame_after(self.at, offset))
-                .transpose()?
-                != Some(end)
-            {
-                failures.push(format!("Correcting deadline {:?} differs from its independently declared phase correction end", end));
-            }
-        } else if deadline
-            .is_some_and(|end| frame_after(self.at, end).is_ok_and(|end| end > mark.session))
-        {
-            failures.push(format!(
-                "On is published before Applied {:?} completes its finite phase correction",
-                command.seq
-            ));
-        }
-        if let Some(deadline) = deadline {
-            let end = frame_after(self.at, deadline)?;
-            let landing = projected_media(observation, item, curves, before, end, rate)?;
-            let phase =
-                grid_beat_at(source, media_position(landing, rate)?)? - phase_axes(model, 4)?.0;
-            let host_phase = f64::from(host.beat_at(end));
-            let closed = host.frame_at(
-                SessionBeat::new(phase - (phase - host_phase).round())
-                    .map_err(|error| error.to_string())?,
-            );
-            if closed != end {
-                failures.push(format!(
-                    "finite correction ends at {:?}, declared beat phase closes at {:?}",
-                    end, closed
-                ));
-            }
-        }
-        Ok(failures)
-    }
-
-    fn verify(
-        &self,
-        geometry: &SourceGeometry,
-        observation: &LinkObservation,
-        curves: &[AppliedCurve<'_>],
-        index: usize,
-        snapshot: &kithara::link::LinkedSnapshot<kithara::play::TrackSnapshot>,
-        failures: &mut Vec<String>,
-    ) -> Result<(serde_json::Value, SelectedBinding), String> {
-        let command = self.command;
-        let host = self.owner_host(observation)?;
-        let input = command
-            .input
-            .and_then(|input| observation.owner_inputs.get(input))
-            .ok_or_else(|| {
-                format!(
-                    "Applied {:?} has no typed owner operation input",
-                    command.seq
-                )
-            })?;
-        let commanded = matches!(input.kind, LinkOwnerInputKind::Retime);
-        if commanded && input.at != Some(self.at) {
-            failures.push(format!(
-                "Applied {:?} retime frame {:?} differs from its owner input {:?}",
-                command.seq, self.at, input.at
-            ));
-        }
-        let predecessor = self.check_planned_input(observation, curves, index, failures)?;
-        let mark = snapshot
-            .track
-            .mark
-            .ok_or_else(|| "published source has no consumed mark".to_owned())?;
-        let claimed_end = match snapshot.sync {
-            kithara::link::SyncStatus::On => None,
-            kithara::link::SyncStatus::Correcting { remaining } => Some(mark.session + remaining),
-            other => {
-                return Err(format!(
-                    "playing SYNC has no executed phase contract: {other:?}"
-                ));
-            }
-        };
-        let latest = curves.iter().rposition(|curve| curve.at <= mark.session) == Some(index);
-        let replacement = curves.get(index + 1).map(|next| next.at);
-        let horizon = if replacement.is_some_and(|next| next <= mark.session) {
-            replacement.ok_or_else(|| "replacement disappeared".to_owned())?
-        } else {
-            claimed_end.unwrap_or(mark.session).max(mark.session)
-        };
-        let bound = if latest {
-            std::ops::Bound::Included(horizon)
-        } else {
-            std::ops::Bound::Excluded(horizon)
-        };
-        let (terminal, deadline, prefix_failures, prefix_diagnostics, reference) =
-            self.verify_prefix(geometry, host, bound, predecessor, commanded)?;
-        failures.extend(prefix_failures);
-        if latest {
-            failures.extend(self.verify_end(geometry, observation, curves, snapshot, deadline)?);
-        }
-        Ok((
-            serde_json::json!({"seq": command.seq.get(), "applied": i64::from(self.at), "verified_through": i64::from(horizon), "terminal_start": terminal, "terminal_end": deadline, "host_input": command.host_input, "prefix_diagnostics": prefix_diagnostics}),
             reference,
         ))
     }
@@ -2385,175 +2385,6 @@ pub(super) struct QueueLaw {
 }
 
 impl QueueLaw {
-    fn correction(
-        &self,
-        observation: &LinkObservation,
-        applied: &AppliedCurve<'_>,
-        grid: &SourceGrid,
-        media_origin: Duration,
-    ) -> Result<(SpeedCurve, u64), String> {
-        let command = applied.command;
-        if command.landing.is_some() {
-            return Err("Queue source law unexpectedly relocates after native Start".to_owned());
-        }
-        let input = command
-            .input
-            .and_then(|index| observation.owner_inputs.get(index))
-            .ok_or_else(|| "Queue applied law has no typed public operation input".to_owned())?;
-        let commanded = match input.kind {
-            LinkOwnerInputKind::Retime => true,
-            LinkOwnerInputKind::Realign | LinkOwnerInputKind::Renewal => false,
-            _ => return Err("Queue applied correction has an unexpected public cause".to_owned()),
-        };
-        if input.at != Some(applied.at) {
-            return Err("Queue correction Applied frame differs from its public cause".to_owned());
-        }
-        let host = applied.owner_host(observation)?;
-        let before = command
-            .before
-            .mark
-            .ok_or_else(|| "Queue correction has no pre-command snapshot time".to_owned())?;
-        let planned = self.planned(before, applied.at, media_origin)?;
-        if &planned != applied.planned_input()? {
-            return Err("Queue planned(C) differs from independent prior source law".to_owned());
-        }
-        let cause = if commanded {
-            SlewCause::Commanded { from: planned.1 }
-        } else {
-            SlewCause::Drift { from: planned.1 }
-        };
-        let Some(Slew::Corrects {
-            curve,
-            frames: deadline,
-            ..
-        }) = slew(
-            host,
-            grid,
-            planned.0,
-            applied.at,
-            LinkConfig::default().epsilon(),
-            cause,
-            plan_horizon(host),
-        )
-        else {
-            return Err("Queue public correction has no canonical finite law".to_owned());
-        };
-        if curve != command.curve {
-            return Err("Queue emitted correction differs from public Host/cue intent".to_owned());
-        }
-        Ok((curve, deadline))
-    }
-
-    fn span_at(&self, frame: SessionFrame) -> Result<(SessionFrame, SourceSpan), String> {
-        let index = self
-            .spans
-            .partition_point(|(at, _)| *at <= frame)
-            .checked_sub(1)
-            .ok_or_else(|| "Queue expected law precedes its native Start".to_owned())?;
-        let (at, span) = self.spans[index];
-        let offset = frame
-            .frames_since(at)
-            .ok_or_else(|| "Queue expected source axis reverses".to_owned())?;
-        if offset > span.output_frames() {
-            return Err("Queue expected source law has a coverage gap".to_owned());
-        }
-        Ok((at, span))
-    }
-
-    fn ratio_at(&self, frame: SessionFrame) -> Result<(u128, NonZeroU128), String> {
-        let (at, span) = self.span_at(frame)?;
-        span.source_ratio_at(
-            frame
-                .frames_since(at)
-                .ok_or_else(|| "Queue expected source axis reverses".to_owned())?,
-        )
-        .ok_or_else(|| "Queue expected source law has no exact coordinate".to_owned())
-    }
-
-    fn position_at(&self, frame: SessionFrame) -> Result<Duration, String> {
-        let (at, span) = self.span_at(frame)?;
-        span.position_at(
-            frame
-                .frames_since(at)
-                .ok_or_else(|| "Queue expected source axis reverses".to_owned())?,
-        )
-        .ok_or_else(|| "Queue expected source law has no media coordinate".to_owned())
-    }
-
-    fn planned(
-        &self,
-        before: SlotMark,
-        at: SessionFrame,
-        origin: Duration,
-    ) -> Result<(Duration, f64), String> {
-        if self.position_at(before.session)? != before.position {
-            return Err("Queue pre-command mark differs from independent expected PCM".to_owned());
-        }
-        let mut position = self.position_at(before.session)?.as_secs_f64();
-        let mut cursor = before.session;
-        for (index, (start, curve)) in self.curves.iter().enumerate() {
-            let stop = self
-                .curves
-                .get(index + 1)
-                .map_or(at, |(next, _)| (*next).min(at));
-            if stop <= cursor || *start > at {
-                continue;
-            }
-            position += curve_advance(
-                curve,
-                cursor
-                    .frames_since(*start)
-                    .ok_or_else(|| "Queue projection has no predecessor law".to_owned())?,
-                stop.frames_since(*start)
-                    .ok_or_else(|| "Queue projection reverses".to_owned())?,
-            )? / f64::from(self.host.sample_rate().get());
-            cursor = stop;
-            if cursor == at {
-                break;
-            }
-        }
-        if cursor != at {
-            return Err("Queue projection does not reach its command frame".to_owned());
-        }
-        let (start, curve) = self
-            .curves
-            .iter()
-            .rev()
-            .find(|(start, _)| *start <= at)
-            .ok_or_else(|| "Queue projection has no active expected law".to_owned())?;
-        let position = position - origin.as_secs_f64();
-        if position < 0.0 {
-            return Err("Queue projected media precedes its immutable origin".to_owned());
-        }
-        Ok((
-            Duration::try_from_secs_f64(position).map_err(|error| error.to_string())?,
-            curve_rate(
-                curve,
-                at.frames_since(*start)
-                    .ok_or_else(|| "Queue predecessor law reverses".to_owned())?,
-            )?,
-        ))
-    }
-
-    pub(super) fn check_status(
-        &self,
-        frame: SessionFrame,
-        claimed: Option<i64>,
-    ) -> Result<(), String> {
-        let expected = self
-            .deadlines
-            .iter()
-            .rev()
-            .find(|(at, _)| *at <= frame)
-            .and_then(|(_, end)| (frame < *end).then_some(i64::from(*end)));
-        if expected != claimed {
-            return Err(format!(
-                "Queue frame {frame:?}: published correction end {claimed:?}, public intent requires {expected:?}"
-            ));
-        }
-        Ok(())
-    }
-
     pub(super) fn check_spans(
         &self,
         actual: &[(i64, SourceSpan)],
@@ -2680,6 +2511,175 @@ impl QueueLaw {
             serde_json::json!({"exact_forward_frames": frames, "supported_source_beats": census,
             "law_basis": "declared cue, native Start, public Host trajectory and correction intent"}),
         )
+    }
+
+    pub(super) fn check_status(
+        &self,
+        frame: SessionFrame,
+        claimed: Option<i64>,
+    ) -> Result<(), String> {
+        let expected = self
+            .deadlines
+            .iter()
+            .rev()
+            .find(|(at, _)| *at <= frame)
+            .and_then(|(_, end)| (frame < *end).then_some(i64::from(*end)));
+        if expected != claimed {
+            return Err(format!(
+                "Queue frame {frame:?}: published correction end {claimed:?}, public intent requires {expected:?}"
+            ));
+        }
+        Ok(())
+    }
+
+    fn correction(
+        &self,
+        observation: &LinkObservation,
+        applied: &AppliedCurve<'_>,
+        grid: &SourceGrid,
+        media_origin: Duration,
+    ) -> Result<(SpeedCurve, u64), String> {
+        let command = applied.command;
+        if command.landing.is_some() {
+            return Err("Queue source law unexpectedly relocates after native Start".to_owned());
+        }
+        let input = command
+            .input
+            .and_then(|index| observation.owner_inputs.get(index))
+            .ok_or_else(|| "Queue applied law has no typed public operation input".to_owned())?;
+        let commanded = match input.kind {
+            LinkOwnerInputKind::Retime => true,
+            LinkOwnerInputKind::Realign | LinkOwnerInputKind::Renewal => false,
+            _ => return Err("Queue applied correction has an unexpected public cause".to_owned()),
+        };
+        if input.at != Some(applied.at) {
+            return Err("Queue correction Applied frame differs from its public cause".to_owned());
+        }
+        let host = applied.owner_host(observation)?;
+        let before = command
+            .before
+            .mark
+            .ok_or_else(|| "Queue correction has no pre-command snapshot time".to_owned())?;
+        let planned = self.planned(before, applied.at, media_origin)?;
+        if &planned != applied.planned_input()? {
+            return Err("Queue planned(C) differs from independent prior source law".to_owned());
+        }
+        let cause = if commanded {
+            SlewCause::Commanded { from: planned.1 }
+        } else {
+            SlewCause::Drift { from: planned.1 }
+        };
+        let Some(Slew::Corrects {
+            curve,
+            frames: deadline,
+            ..
+        }) = slew(
+            host,
+            grid,
+            planned.0,
+            applied.at,
+            LinkConfig::default().epsilon(),
+            cause,
+            plan_horizon(host),
+        )
+        else {
+            return Err("Queue public correction has no canonical finite law".to_owned());
+        };
+        if curve != command.curve {
+            return Err("Queue emitted correction differs from public Host/cue intent".to_owned());
+        }
+        Ok((curve, deadline))
+    }
+
+    fn planned(
+        &self,
+        before: SlotMark,
+        at: SessionFrame,
+        origin: Duration,
+    ) -> Result<(Duration, f64), String> {
+        if self.position_at(before.session)? != before.position {
+            return Err("Queue pre-command mark differs from independent expected PCM".to_owned());
+        }
+        let mut position = self.position_at(before.session)?.as_secs_f64();
+        let mut cursor = before.session;
+        for (index, (start, curve)) in self.curves.iter().enumerate() {
+            let stop = self
+                .curves
+                .get(index + 1)
+                .map_or(at, |(next, _)| (*next).min(at));
+            if stop <= cursor || *start > at {
+                continue;
+            }
+            position += curve_advance(
+                curve,
+                cursor
+                    .frames_since(*start)
+                    .ok_or_else(|| "Queue projection has no predecessor law".to_owned())?,
+                stop.frames_since(*start)
+                    .ok_or_else(|| "Queue projection reverses".to_owned())?,
+            )? / f64::from(self.host.sample_rate().get());
+            cursor = stop;
+            if cursor == at {
+                break;
+            }
+        }
+        if cursor != at {
+            return Err("Queue projection does not reach its command frame".to_owned());
+        }
+        let (start, curve) = self
+            .curves
+            .iter()
+            .rev()
+            .find(|(start, _)| *start <= at)
+            .ok_or_else(|| "Queue projection has no active expected law".to_owned())?;
+        let position = position - origin.as_secs_f64();
+        if position < 0.0 {
+            return Err("Queue projected media precedes its immutable origin".to_owned());
+        }
+        Ok((
+            Duration::try_from_secs_f64(position).map_err(|error| error.to_string())?,
+            curve_rate(
+                curve,
+                at.frames_since(*start)
+                    .ok_or_else(|| "Queue predecessor law reverses".to_owned())?,
+            )?,
+        ))
+    }
+
+    fn position_at(&self, frame: SessionFrame) -> Result<Duration, String> {
+        let (at, span) = self.span_at(frame)?;
+        span.position_at(
+            frame
+                .frames_since(at)
+                .ok_or_else(|| "Queue expected source axis reverses".to_owned())?,
+        )
+        .ok_or_else(|| "Queue expected source law has no media coordinate".to_owned())
+    }
+
+    fn ratio_at(&self, frame: SessionFrame) -> Result<(u128, NonZeroU128), String> {
+        let (at, span) = self.span_at(frame)?;
+        span.source_ratio_at(
+            frame
+                .frames_since(at)
+                .ok_or_else(|| "Queue expected source axis reverses".to_owned())?,
+        )
+        .ok_or_else(|| "Queue expected source law has no exact coordinate".to_owned())
+    }
+
+    fn span_at(&self, frame: SessionFrame) -> Result<(SessionFrame, SourceSpan), String> {
+        let index = self
+            .spans
+            .partition_point(|(at, _)| *at <= frame)
+            .checked_sub(1)
+            .ok_or_else(|| "Queue expected law precedes its native Start".to_owned())?;
+        let (at, span) = self.spans[index];
+        let offset = frame
+            .frames_since(at)
+            .ok_or_else(|| "Queue expected source axis reverses".to_owned())?;
+        if offset > span.output_frames() {
+            return Err("Queue expected source law has a coverage gap".to_owned());
+        }
+        Ok((at, span))
     }
 }
 

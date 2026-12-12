@@ -42,11 +42,6 @@ impl HostedDeck<TestPools> for EqInbox {
         self.queue.drain(pass, out);
     }
 
-    fn tick(&mut self, pass: kithara::play::DeckPass<'_>, out: &mut Outbox<'_>) {
-        self.apply_eq(out);
-        self.queue.tick(pass, out);
-    }
-
     fn settle(
         &mut self,
         receipt: TrackReceipt<'_>,
@@ -71,6 +66,11 @@ impl HostedDeck<TestPools> for EqInbox {
             }
         }
         self.queue.settle(receipt, pass, out);
+    }
+
+    fn tick(&mut self, pass: kithara::play::DeckPass<'_>, out: &mut Outbox<'_>) {
+        self.apply_eq(out);
+        self.queue.tick(pass, out);
     }
 
     delegate::delegate! {
@@ -235,6 +235,10 @@ struct Extreme {
 }
 
 impl DeckEffect for Extreme {
+    fn parameters(&self) -> &[FxParamDescriptor] {
+        &self.domain
+    }
+
     fn process(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2]) {
         for (input, output) in input.into_iter().zip(output) {
             for (input, output) in input.iter().zip(output) {
@@ -243,10 +247,6 @@ impl DeckEffect for Extreme {
                     .expect("bounded normalized gain");
             }
         }
-    }
-
-    fn parameters(&self) -> &[FxParamDescriptor] {
-        &self.domain
     }
 
     fn set(&mut self, change: FxParamChange) {
@@ -333,7 +333,7 @@ async fn session_rack_supplies_deck_slots_in_order() {
     .await;
     let gain = |value| kithara::play::DeckFxChange::Param {
         unit: 0,
-        change: FxParamChange { index: 0, value },
+        change: FxParamChange { value, index: 0 },
     };
     player
         .with_queue(move |queue| {

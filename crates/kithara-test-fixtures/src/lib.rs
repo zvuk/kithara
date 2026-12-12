@@ -1,12 +1,5 @@
 #![forbid(unsafe_code)]
 
-//! Build-time generated audio test assets.
-//!
-//! Asset declarations live in `kithara-fixture-gen`, compile only into this
-//! crate's build script, and never enter the library. Fixture providers read prepared inputs
-//! for test parameters; signal primitives also support assertions and their own
-//! tests.
-
 /// Native fixture generation is opt-in through `native-fixtures`: every native
 /// accessor reads its prepared entry from the host store, which the browser
 /// cannot reach. Portable signals and prepared inputs compile without it;

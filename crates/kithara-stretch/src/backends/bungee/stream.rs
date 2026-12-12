@@ -81,7 +81,10 @@ impl StreamCore {
         self.input.prepare_source_capacity(capacity)
     }
 
-    pub(super) fn set_source_latency_frames(&mut self, frames: usize) -> Result<(), ElasticError> {
+    pub(super) const fn set_source_latency_frames(
+        &mut self,
+        frames: usize,
+    ) -> Result<(), ElasticError> {
         if frames == 0 || frames > self.max_input_frames / 2 {
             return Err(ElasticError::EnginePreparation(
                 "Bungee reported an invalid source latency",

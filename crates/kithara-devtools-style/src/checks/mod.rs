@@ -1,10 +1,3 @@
-//! Registry of code-style checks.
-//!
-//! Style checks operate on intra-file organisation (constant locality, field
-//! and item ordering, init-expression form). They are independent from `arch`
-//! topology checks: a single file can satisfy `arch` perfectly and still trip
-//! `style` rules, and vice versa.
-
 pub(crate) mod comment_hygiene;
 pub(crate) mod const_locality;
 pub(crate) mod dead_doc_refs;

@@ -5,7 +5,9 @@ use std::{
 
 use anyhow::Result;
 use glob::Pattern;
-use syn::{Block, Fields, ImplItem, Item, ItemImpl, Pat, Signature, Stmt, Visibility};
+use syn::{
+    Block, Fields, ImplItem, Item, ItemImpl, Pat, Signature, Stmt, Visibility, visit::Visit,
+};
 
 use super::{assignments::collect_assigned_fields, literals::LiteralVisitor};
 use crate::{
@@ -95,6 +97,60 @@ struct Collector<'a> {
 }
 
 impl Collector<'_> {
+    fn inspect_fn(&mut self, signature: &Signature, block: &Block, function: FunctionScope<'_>) {
+        let scope = SourceScope {
+            declarations: self.declarations,
+            rel: self.rel,
+            inline: &self.inline,
+        };
+        let mut visitor = LiteralVisitor::new(scope, self.idx, function.owner);
+        visitor.bindings(signature, function.inherited, block);
+        if let Some(function) = function.function
+            && let Some(Stmt::Local(local)) = block.stmts.first()
+            && let Some(path) = leading_destructure_path(&local.pat)
+            && let Some(key) = visitor.resolve_path(path)
+        {
+            visitor
+                .idx
+                .destructuring_consumers
+                .entry(key)
+                .or_default()
+                .insert(function);
+        }
+        Visit::visit_block(&mut visitor, block);
+    }
+
+    fn inspect_impl(&mut self, item: &ItemImpl) {
+        if !known_attrs(&item.attrs) {
+            return;
+        }
+        let owner = self.declarations.resolve_impl(self.rel, &self.inline, item);
+        if item.trait_.is_none()
+            && let Some(key) = owner.as_ref()
+        {
+            *self.idx.impl_method_counts.entry(key.clone()).or_default() += item
+                .items
+                .iter()
+                .filter(|item| matches!(item, ImplItem::Fn(_)))
+                .count();
+        }
+        for method in &item.items {
+            if let ImplItem::Fn(method) = method
+                && known_attrs(&method.attrs)
+            {
+                self.inspect_fn(
+                    &method.sig,
+                    &method.block,
+                    FunctionScope {
+                        owner: owner.as_ref(),
+                        function: None,
+                        inherited: Some(&item.generics),
+                    },
+                );
+            }
+        }
+    }
+
     fn items(&mut self, items: &[Item]) {
         for item in items {
             match item {
@@ -151,60 +207,6 @@ impl Collector<'_> {
                 _ => {}
             }
         }
-    }
-
-    fn inspect_impl(&mut self, item: &ItemImpl) {
-        if !known_attrs(&item.attrs) {
-            return;
-        }
-        let owner = self.declarations.resolve_impl(self.rel, &self.inline, item);
-        if item.trait_.is_none()
-            && let Some(key) = owner.as_ref()
-        {
-            *self.idx.impl_method_counts.entry(key.clone()).or_default() += item
-                .items
-                .iter()
-                .filter(|item| matches!(item, ImplItem::Fn(_)))
-                .count();
-        }
-        for method in &item.items {
-            if let ImplItem::Fn(method) = method
-                && known_attrs(&method.attrs)
-            {
-                self.inspect_fn(
-                    &method.sig,
-                    &method.block,
-                    FunctionScope {
-                        owner: owner.as_ref(),
-                        function: None,
-                        inherited: Some(&item.generics),
-                    },
-                );
-            }
-        }
-    }
-
-    fn inspect_fn(&mut self, signature: &Signature, block: &Block, function: FunctionScope<'_>) {
-        let scope = SourceScope {
-            declarations: self.declarations,
-            rel: self.rel,
-            inline: &self.inline,
-        };
-        let mut visitor = LiteralVisitor::new(scope, self.idx, function.owner);
-        visitor.bindings(signature, function.inherited, block);
-        if let Some(function) = function.function
-            && let Some(Stmt::Local(local)) = block.stmts.first()
-            && let Some(path) = leading_destructure_path(&local.pat)
-            && let Some(key) = visitor.resolve_path(path)
-        {
-            visitor
-                .idx
-                .destructuring_consumers
-                .entry(key)
-                .or_default()
-                .insert(function);
-        }
-        syn::visit::Visit::visit_block(&mut visitor, block);
     }
 }
 

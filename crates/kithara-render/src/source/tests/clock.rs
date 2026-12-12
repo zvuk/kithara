@@ -1,8 +1,3 @@
-//! A decoder's source clock change ends the outgoing source by the true-EOF
-//! law and starts the incoming source at the phase its last output left.
-//! A source command during or after that cut starts the incoming source on
-//! its own entry; a control change keeps the phase.
-
 use std::num::NonZeroU64;
 
 use kithara_audio::WaitingReason;

@@ -3,7 +3,6 @@ use kithara::signal::ChannelLayout;
 
 use super::*;
 
-pub(super) const SR: u32 = 44_100;
 pub(crate) const CH: usize = 2;
 /// Nominal bar length in source frames (0.5 s at 44.1 kHz).
 pub(super) const NOMINAL: usize = 22_050;
@@ -18,6 +17,8 @@ pub(super) fn u64_of(x: usize) -> u64 {
 }
 
 pub(super) fn spec() -> AudioSpec {
+    const SR: u32 = 44_100;
+
     let Some(sample_rate) = NonZero::new(SR) else {
         panic!("test sample rate must be non-zero");
     };

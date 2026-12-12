@@ -1,5 +1,3 @@
-// Extracted and adapted by Kithara from Apache-2.0 wreq-util 3.0.0-rc.14.
-
 use std::io::{self, Write};
 
 use brotli::{CompressorWriter as BrotliEncoder, Decompressor as BrotliDecoder};
@@ -22,6 +20,10 @@ pub(super) mod consts {
 }
 
 impl CertificateCompressor for BrotliCompressor {
+    fn algorithm(&self) -> CertificateCompressionAlgorithm {
+        CertificateCompressionAlgorithm::BROTLI
+    }
+
     fn compress(&self) -> Codec {
         Codec::Pointer(|input, output| {
             let mut writer = BrotliEncoder::new(output, input.len(), 11, 32);
@@ -38,13 +40,13 @@ impl CertificateCompressor for BrotliCompressor {
             Ok(())
         })
     }
-
-    fn algorithm(&self) -> CertificateCompressionAlgorithm {
-        CertificateCompressionAlgorithm::BROTLI
-    }
 }
 
 impl CertificateCompressor for ZlibCompressor {
+    fn algorithm(&self) -> CertificateCompressionAlgorithm {
+        CertificateCompressionAlgorithm::ZLIB
+    }
+
     fn compress(&self) -> Codec {
         Codec::Pointer(|input, output| {
             let mut encoder = ZlibEncoder::new(output, Compression::default());
@@ -60,9 +62,5 @@ impl CertificateCompressor for ZlibCompressor {
             io::copy(&mut reader, output)?;
             Ok(())
         })
-    }
-
-    fn algorithm(&self) -> CertificateCompressionAlgorithm {
-        CertificateCompressionAlgorithm::ZLIB
     }
 }

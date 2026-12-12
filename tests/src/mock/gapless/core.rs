@@ -411,6 +411,20 @@ impl SyntheticPcmReader {
         }
     }
 
+    fn fill_interleaved(&mut self, output: &mut [f32]) -> usize {
+        let channels = usize::from(self.spec.channels());
+        let requested = output.len().saturating_div(channels.max(1));
+        let frames = requested.min(self.frames.len().saturating_sub(self.position_frames));
+        for frame in 0..frames {
+            let sample = self.frames[self.position_frames + frame];
+            let start = frame.saturating_mul(channels);
+            let end = start.saturating_add(channels).min(output.len());
+            output[start..end].fill(sample);
+        }
+        self.position_frames += frames;
+        frames
+    }
+
     fn fill_planar(&mut self, output: &mut [&mut [f32]]) -> usize {
         let requested = output
             .iter()
@@ -423,20 +437,6 @@ impl SyntheticPcmReader {
             for channel in output.iter_mut() {
                 channel[frame] = sample;
             }
-        }
-        self.position_frames += frames;
-        frames
-    }
-
-    fn fill_interleaved(&mut self, output: &mut [f32]) -> usize {
-        let channels = usize::from(self.spec.channels());
-        let requested = output.len().saturating_div(channels.max(1));
-        let frames = requested.min(self.frames.len().saturating_sub(self.position_frames));
-        for frame in 0..frames {
-            let sample = self.frames[self.position_frames + frame];
-            let start = frame.saturating_mul(channels);
-            let end = start.saturating_add(channels).min(output.len());
-            output[start..end].fill(sample);
         }
         self.position_frames += frames;
         frames

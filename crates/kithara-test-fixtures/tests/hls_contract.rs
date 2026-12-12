@@ -26,19 +26,6 @@ index-shq-a1.m3u8
 #EXT-X-STREAM-INF:PROGRAM-ID=1,BANDWIDTH=988758,CODECS=\"fLaC\",AVERAGE-BANDWIDTH=988758
 index-slossless-a1.m3u8
 ";
-const LONG_AAC_DURATIONS: [f64; LONG_SEGMENTS] = [
-    5.991, 6.014, 5.991, 6.014, 5.991, 5.991, 6.014, 5.991, 6.014, 5.991, 5.991, 6.014, 5.991,
-    6.014, 5.991, 5.991, 6.014, 5.991, 6.014, 5.991, 5.991, 6.014, 5.991, 6.014, 5.991, 5.991,
-    6.014, 5.991, 6.014, 5.991, 5.991, 6.014, 5.991, 6.014, 5.991, 5.991, 4.208,
-];
-const LONG_FLAC_DURATIONS: [f64; LONG_SEGMENTS] = [
-    5.956, 6.060, 5.956, 6.060, 5.956, 6.060, 5.956, 5.956, 6.060, 5.956, 6.060, 5.956, 5.956,
-    6.060, 5.956, 6.060, 5.956, 6.060, 5.956, 5.956, 6.060, 5.956, 6.060, 5.956, 6.060, 5.956,
-    5.956, 6.060, 5.956, 6.060, 5.956, 5.956, 6.060, 5.956, 6.060, 5.956, 4.220,
-];
-
-const TONES_BANDWIDTHS: [u64; 5] = [66_000, 132_000, 230_000, 392_000, 988_000];
-const TONES_CODECS: [&str; 5] = ["mp4a.40.2", "mp4a.40.2", "mp4a.40.2", "mp4a.40.2", "fLaC"];
 const TONES_LABELS: [&str; 5] = ["slq", "smq", "shq", "suhq", "slossless"];
 const TONES_SEGMENTS: usize = 10;
 
@@ -204,6 +191,17 @@ fn expected_long_variant_playlist(label: &str, encrypted: bool) -> String {
 }
 
 fn assert_long_golden(bundle: &HlsBundle, encrypted: bool) {
+    const LONG_AAC_DURATIONS: [f64; LONG_SEGMENTS] = [
+        5.991, 6.014, 5.991, 6.014, 5.991, 5.991, 6.014, 5.991, 6.014, 5.991, 5.991, 6.014, 5.991,
+        6.014, 5.991, 5.991, 6.014, 5.991, 6.014, 5.991, 5.991, 6.014, 5.991, 6.014, 5.991, 5.991,
+        6.014, 5.991, 6.014, 5.991, 5.991, 6.014, 5.991, 6.014, 5.991, 5.991, 4.208,
+    ];
+    const LONG_FLAC_DURATIONS: [f64; LONG_SEGMENTS] = [
+        5.956, 6.060, 5.956, 6.060, 5.956, 6.060, 5.956, 5.956, 6.060, 5.956, 6.060, 5.956, 5.956,
+        6.060, 5.956, 6.060, 5.956, 6.060, 5.956, 5.956, 6.060, 5.956, 6.060, 5.956, 6.060, 5.956,
+        5.956, 6.060, 5.956, 6.060, 5.956, 5.956, 6.060, 5.956, 6.060, 5.956, 4.220,
+    ];
+
     let master_text = text(bundle, bundle.master_route());
     assert_eq!(
         master_text, LONG_MASTER_GOLDEN,
@@ -320,6 +318,9 @@ fn generated_rss_bundle_keeps_the_measured_workload() {
 
 #[kithara::test(native)]
 fn generated_tones_bundle_has_five_distinct_variants_and_monotonic_ladder() {
+    const TONES_BANDWIDTHS: [u64; 5] = [66_000, 132_000, 230_000, 392_000, 988_000];
+    const TONES_CODECS: [&str; 5] = ["mp4a.40.2", "mp4a.40.2", "mp4a.40.2", "mp4a.40.2", "fLaC"];
+
     let tones = tones_plain();
     assert_bundle_with_labels(tones, false, TONES_SEGMENTS, &TONES_LABELS);
     assert!(
@@ -560,8 +561,6 @@ mod remote {
         variant_uri,
     };
 
-    const REAL_TRACK_BANDWIDTHS: [u64; 4] = [64_769, 129_439, 257_468, 808_906];
-    const REAL_TRACK_CODECS: [&str; 4] = ["mp4a.40.29", "mp4a.40.2", "mp4a.40.2", "fLaC"];
     const REAL_TRACK_SEGMENTS: usize = 23;
 
     fn aes_key_16(bundle: &HlsBundle, uri: &str) -> [u8; 16] {
@@ -578,6 +577,9 @@ mod remote {
     }
 
     fn assert_recorded_topology(bundle: &HlsBundle, encrypted: bool) {
+        const REAL_TRACK_BANDWIDTHS: [u64; 4] = [64_769, 129_439, 257_468, 808_906];
+        const REAL_TRACK_CODECS: [&str; 4] = ["mp4a.40.29", "mp4a.40.2", "mp4a.40.2", "fLaC"];
+
         let master_text = text(bundle, bundle.master_route());
         let master = MasterPlaylist::try_from(master_text.as_str()).expect("parse master");
         assert_master_ladder(&master, &REAL_TRACK_BANDWIDTHS, &REAL_TRACK_CODECS);

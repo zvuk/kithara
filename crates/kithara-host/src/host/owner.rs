@@ -113,44 +113,24 @@ pub(in crate::host) struct SessionRoot {
 }
 
 impl<S, O: HostOwner<S>> Host<S, O> {
-    /// Whether the session is driven by offline render requests.
-    #[must_use]
-    pub const fn is_offline(&self) -> bool {
-        match &self._session {
-            SessionRuntime::Realtime { .. } => false,
-            #[cfg(feature = "offline")]
-            SessionRuntime::Offline { .. } => true,
-        }
-    }
-
-    delegate::delegate! {
-        to self.root_view {
-            /// Whether the session holds no deck.
-            #[must_use]
-            pub fn is_empty(&self) -> bool;
-            /// The measured output rate and the settings' requested rate.
-            #[must_use]
-            #[call(sample_rate)]
-            pub fn output_sample_rate(&self) -> SessionSampleRate;
-        }
-    }
-
-    /// Posts an owner command and retains its answer ticket.
-    /// Ordinary answers confirm admission; Release waits for scope retirement.
-    /// Timed effects publish on executor receipts.
+    /// Posts an owner command and waits for its answer; the command names
+    /// itself if no answer comes.
     ///
     /// # Errors
-    /// Returns [`PlayError::SessionGone`] if the owner no longer accepts posts.
-    pub fn send(&self, command: O::Command) -> Result<Ticket<PlayError>, PlayError> {
-        self.dispatcher.dispatch(command).map_err(Into::into)
+    /// Returns the owner's refusal, or [`PlayError::SessionGone`] if the owner
+    /// stops or drops the post.
+    pub fn ask<C: Into<O::Command>>(&self, command: C) -> Result<(), PlayError> {
+        ask(&*self.dispatcher, command.into()).map_err(Into::into)
     }
 
-    /// A poster for tasks that hold no handle to this Host.
-    #[must_use]
-    pub fn poster(&self) -> HostPoster<O::Command> {
-        HostPoster {
-            dispatcher: Arc::clone(&self.dispatcher),
-        }
+    /// Attaches one output group to a session tap.
+    ///
+    /// # Errors
+    /// Returns [`PlayError::Session`] with [`SessionError::TapActive`] when the
+    /// tap already has a consumer, or [`SessionError::Graph`] on graph failure.
+    /// Returns [`PlayError::SessionGone`] if the owner stops or drops the post.
+    pub fn attach_outputs(&self, tap: Tap, outputs: OutputGroup) -> Result<(), PlayError> {
+        self.ask(HostCommand::AttachOutputs { tap, outputs })
     }
 
     /// Allocates a fresh identity for a deck registered through this handle.
@@ -162,14 +142,12 @@ impl<S, O: HostOwner<S>> Host<S, O> {
         DeckId::allocate().map_err(|error| SessionError::from(error).into())
     }
 
-    /// Posts an owner command and waits for its answer; the command names
-    /// itself if no answer comes.
+    /// Detaches the output group of a session tap.
     ///
     /// # Errors
-    /// Returns the owner's refusal, or [`PlayError::SessionGone`] if the owner
-    /// stops or drops the post.
-    pub fn ask<C: Into<O::Command>>(&self, command: C) -> Result<(), PlayError> {
-        ask(&*self.dispatcher, command.into()).map_err(Into::into)
+    /// Returns [`PlayError::SessionGone`] if the owner stops or drops the post.
+    pub fn detach_outputs(&self, tap: Tap) -> Result<(), PlayError> {
+        self.ask(HostCommand::DetachOutputs { tap })
     }
 
     /// Transfers a fully constructed deck, retaining only its public control handle.
@@ -197,24 +175,6 @@ impl<S, O: HostOwner<S>> Host<S, O> {
         })
     }
 
-    /// Attaches one output group to a session tap.
-    ///
-    /// # Errors
-    /// Returns [`PlayError::Session`] with [`SessionError::TapActive`] when the
-    /// tap already has a consumer, or [`SessionError::Graph`] on graph failure.
-    /// Returns [`PlayError::SessionGone`] if the owner stops or drops the post.
-    pub fn attach_outputs(&self, tap: Tap, outputs: OutputGroup) -> Result<(), PlayError> {
-        self.ask(HostCommand::AttachOutputs { tap, outputs })
-    }
-
-    /// Detaches the output group of a session tap.
-    ///
-    /// # Errors
-    /// Returns [`PlayError::SessionGone`] if the owner stops or drops the post.
-    pub fn detach_outputs(&self, tap: Tap) -> Result<(), PlayError> {
-        self.ask(HostCommand::DetachOutputs { tap })
-    }
-
     /// Restarts the owner's route while retaining its held decks.
     ///
     /// # Errors
@@ -226,11 +186,14 @@ impl<S, O: HostOwner<S>> Host<S, O> {
         self.ask(HostCommand::Restart)
     }
 
-    pub(in crate::host) fn session_root(settings: HostSettings) -> Result<SessionRoot, PlayError> {
-        let id = BeatGridId::allocate().map_err(SessionError::from)?;
-        let root = HostRoot::new(id, settings.sample_rate());
-        let view = RootView::new(&root, settings);
-        Ok(SessionRoot { id, root, view })
+    /// Whether the session is driven by offline render requests.
+    #[must_use]
+    pub const fn is_offline(&self) -> bool {
+        match &self._session {
+            SessionRuntime::Realtime { .. } => false,
+            #[cfg(feature = "offline")]
+            SessionRuntime::Offline { .. } => true,
+        }
     }
 
     pub(in crate::host) fn owner(
@@ -248,14 +211,12 @@ impl<S, O: HostOwner<S>> Host<S, O> {
         }
     }
 
-    fn validate_removal<D: DeckControl>(&self, deck: &HostOwned<D>) -> Result<(), PlayError> {
-        if deck.host_id != self.id {
-            return Err(PlayError::ForeignSession);
+    /// A poster for tasks that hold no handle to this Host.
+    #[must_use]
+    pub fn poster(&self) -> HostPoster<O::Command> {
+        HostPoster {
+            dispatcher: Arc::clone(&self.dispatcher),
         }
-        if !self.root_view.holds(deck.id()) {
-            return Err(SessionError::DeckNotFound(deck.id()).into());
-        }
-        Ok(())
     }
 
     /// Closes and releases a deck on the canonical owner thread.
@@ -274,6 +235,45 @@ impl<S, O: HostOwner<S>> Host<S, O> {
     pub fn remove<D: DeckControl>(&mut self, deck: &HostOwned<D>) -> Result<(), PlayError> {
         self.validate_removal(deck)?;
         self.ask(HostCommand::Release(deck.id()))
+    }
+
+    /// Posts an owner command and retains its answer ticket.
+    /// Ordinary answers confirm admission; Release waits for scope retirement.
+    /// Timed effects publish on executor receipts.
+    ///
+    /// # Errors
+    /// Returns [`PlayError::SessionGone`] if the owner no longer accepts posts.
+    pub fn send(&self, command: O::Command) -> Result<Ticket<PlayError>, PlayError> {
+        self.dispatcher.dispatch(command).map_err(Into::into)
+    }
+
+    pub(in crate::host) fn session_root(settings: HostSettings) -> Result<SessionRoot, PlayError> {
+        let id = BeatGridId::allocate().map_err(SessionError::from)?;
+        let root = HostRoot::new(id, settings.sample_rate());
+        let view = RootView::new(&root, settings);
+        Ok(SessionRoot { id, root, view })
+    }
+
+    fn validate_removal<D: DeckControl>(&self, deck: &HostOwned<D>) -> Result<(), PlayError> {
+        if deck.host_id != self.id {
+            return Err(PlayError::ForeignSession);
+        }
+        if !self.root_view.holds(deck.id()) {
+            return Err(SessionError::DeckNotFound(deck.id()).into());
+        }
+        Ok(())
+    }
+
+    delegate::delegate! {
+        to self.root_view {
+            /// Whether the session holds no deck.
+            #[must_use]
+            pub fn is_empty(&self) -> bool;
+            /// The measured output rate and the settings' requested rate.
+            #[must_use]
+            #[call(sample_rate)]
+            pub fn output_sample_rate(&self) -> SessionSampleRate;
+        }
     }
 }
 

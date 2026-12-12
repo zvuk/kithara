@@ -62,10 +62,6 @@ impl OwnerPosts {
         }
     }
 
-    fn take_posts<C>(mailbox: &mut HostMailbox<C>) -> Vec<Post<C, PlayError>> {
-        mailbox.drain().collect()
-    }
-
     pub(crate) fn pass<S, O: HostOwner<S>>(&mut self, owner: &mut O, tick: bool) {
         if tick && owner.clock().is_some() {
             owner.each_deck(&mut |_, deck, out, pass| deck.tick(pass, out));
@@ -97,6 +93,10 @@ impl OwnerPosts {
                 HostSettled::Settings { .. } | HostSettled::Batch { .. } => {}
             }
         }
+    }
+
+    fn take_posts<C>(mailbox: &mut HostMailbox<C>) -> Vec<Post<C, PlayError>> {
+        mailbox.drain().collect()
     }
 }
 

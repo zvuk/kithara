@@ -61,15 +61,15 @@ struct LoadProbe {
 }
 
 impl LoadProbe {
-    // Not const: on the loom lane the platform alias resolves to loom's atomic.
+    /// Not const: on the loom lane the platform alias resolves to loom's atomic.
     fn new() -> Self {
         Self {
             phase: AtomicU8::new(LOAD_WARMUP),
         }
     }
 
-    fn start_capture(&self) {
-        self.phase.store(LOAD_CAPTURE, Ordering::Release);
+    fn finish_capture(&self) -> bool {
+        self.phase.swap(LOAD_DONE, Ordering::AcqRel) == LOAD_CAPTURE_SEEN
     }
 
     fn observe_burst(&self) {
@@ -81,8 +81,8 @@ impl LoadProbe {
         );
     }
 
-    fn finish_capture(&self) -> bool {
-        self.phase.swap(LOAD_DONE, Ordering::AcqRel) == LOAD_CAPTURE_SEEN
+    fn start_capture(&self) {
+        self.phase.store(LOAD_CAPTURE, Ordering::Release);
     }
 }
 
@@ -95,27 +95,6 @@ struct BurstSource {
 }
 
 impl Source for BurstSource {
-    delegate::delegate! {
-        to self.inner {
-            fn activity(&self) -> Activity;
-            fn take_activity_writer(&mut self) -> Option<ActivityWriter>;
-            fn advance(&self, n: u64);
-            fn len(&self) -> Option<u64>;
-            fn phase_at(&self, range: Range<u64>) -> SourcePhase;
-            fn playhead_read(&self) -> Arc<dyn PlayheadRead>;
-            fn playhead_write(&self) -> Arc<dyn PlayheadWrite>;
-            fn position(&self) -> u64;
-            fn probe(&self) -> Arc<dyn SourceProbe>;
-            fn set_position(&self, pos: u64);
-            fn wait_range(
-                &mut self,
-                range: Range<u64>,
-                timeout: Option<Duration>,
-                cancel: Option<&ReaderControl>,
-            ) -> StreamResult<WaitOutcome>;
-        }
-    }
-
     /// Read the asset bytes; a probed source spins for `LOAD_BURST` on every
     /// `LOAD_INTERVAL_BLOCKS`th read.
     ///
@@ -141,6 +120,27 @@ impl Source for BurstSource {
             hang_reset!();
         }
         self.inner.read_at(offset, buf)
+    }
+
+    delegate::delegate! {
+        to self.inner {
+            fn activity(&self) -> Activity;
+            fn take_activity_writer(&mut self) -> Option<ActivityWriter>;
+            fn advance(&self, n: u64);
+            fn len(&self) -> Option<u64>;
+            fn phase_at(&self, range: Range<u64>) -> SourcePhase;
+            fn playhead_read(&self) -> Arc<dyn PlayheadRead>;
+            fn playhead_write(&self) -> Arc<dyn PlayheadWrite>;
+            fn position(&self) -> u64;
+            fn probe(&self) -> Arc<dyn SourceProbe>;
+            fn set_position(&self, pos: u64);
+            fn wait_range(
+                &mut self,
+                range: Range<u64>,
+                timeout: Option<Duration>,
+                cancel: Option<&ReaderControl>,
+            ) -> StreamResult<WaitOutcome>;
+        }
     }
 }
 

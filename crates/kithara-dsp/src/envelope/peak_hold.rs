@@ -3,12 +3,6 @@
 pub struct PeakHold;
 
 impl PeakHold {
-    /// Largest supplied peak, starting at positive zero; `NaN` values are ignored.
-    #[must_use]
-    pub fn peak(intervals: &[f32]) -> f32 {
-        intervals.iter().copied().fold(0.0_f32, f32::max)
-    }
-
     /// Link common-prefix peaks with scalar `f32::max` (NaNs/signed zeros); preserve the output tail.
     pub fn link(peaks: &[f32], output: &mut [f32]) -> usize {
         let len = peaks.len().min(output.len());
@@ -16,6 +10,12 @@ impl PeakHold {
             *output = output.max(*peak);
         }
         len
+    }
+
+    /// Largest supplied peak, starting at positive zero; `NaN` values are ignored.
+    #[must_use]
+    pub fn peak(intervals: &[f32]) -> f32 {
+        intervals.iter().copied().fold(0.0_f32, f32::max)
     }
 }
 

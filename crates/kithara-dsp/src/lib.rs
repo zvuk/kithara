@@ -1,14 +1,3 @@
-//! Allocation-free, panic-free vector DSP over planar `f32`, without implicit
-//! sanitization. Layout kernels match `fast_interleave`; strided channel-major
-//! operations need no plane-reference slices. Apple uses Accelerate; other targets
-//! select `fearless_simd` by CPU capability. `filter` supplies denormal-safe biquads,
-//! `interp` supplies fractional sampling and rate ramps, and feature-gated
-//! `spectrum` supplies Hann-windowed real FFT, complex spectral difference
-//! and autocorrelation. `delay` holds planar frame history in storage taken
-//! from the caller's buffer region. `sum_squares` reduces energy; `downmix`
-//! averages channels.
-//! Element-wise kernels (`ramp`, `div`, `affine`, `sub`, `scale_add`,
-//! `mul_add`, `add`) and `fade::gains` compose vector fades.
 #![forbid(unsafe_code)]
 #![deny(
     clippy::indexing_slicing,

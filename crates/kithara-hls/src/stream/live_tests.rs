@@ -17,8 +17,6 @@ use crate::{Hls, HlsConfig};
 
 type WindowState = (Arc<AtomicUsize>, Arc<AtomicBool>);
 type SessionState = (Arc<AtomicUsize>, Arc<AtomicUsize>, Arc<AtomicUsize>, bool);
-const MASTER: &str =
-    "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=128000,CODECS=\"mp4a.40.2\"\nradio.m3u8\n";
 
 async fn window(State((epoch, closed)): State<WindowState>) -> String {
     crate::variant::tests::live_manifest_body(
@@ -64,6 +62,9 @@ fn live_config(server: &TestHttpServer) -> HlsConfig<crate::test_pools::TestPool
 
 #[kithara::test(tokio, multi_thread, timeout(Duration::from_secs(20)))]
 async fn moving_playlist_continues_past_its_first_window_and_only_endlist_ends_it() {
+    const MASTER: &str =
+        "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=128000,CODECS=\"mp4a.40.2\"\nradio.m3u8\n";
+
     let epoch = Arc::new(AtomicUsize::new(0));
     let closed = Arc::new(AtomicBool::new(false));
     let mut app = Router::new()

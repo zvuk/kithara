@@ -103,20 +103,20 @@ impl ParameterCurve {
         })
     }
 
-    /// Session anchor retained for admission and receipts.
-    #[must_use]
-    pub(crate) fn start(&self) -> SessionFrame {
-        self.knots
-            .first()
-            .expect("preparation admits at least one knot")
-            .at
-    }
-
     /// Final exact frame, after which the last endpoint is held.
     #[must_use]
     pub(crate) fn end(&self) -> SessionFrame {
         self.knots
             .last()
+            .expect("preparation admits at least one knot")
+            .at
+    }
+
+    /// Session anchor retained for admission and receipts.
+    #[must_use]
+    pub(crate) fn start(&self) -> SessionFrame {
+        self.knots
+            .first()
             .expect("preparation admits at least one knot")
             .at
     }

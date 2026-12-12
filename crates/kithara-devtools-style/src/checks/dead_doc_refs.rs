@@ -6,6 +6,7 @@ use std::{
 use anyhow::Result;
 use glob::Pattern;
 use kithara_devtools_ratchet::{
+    ScanPolicy,
     violation::Violation,
     walker::{compile_globs, matches_any, relative_to, workspace_tracked_files},
 };
@@ -21,6 +22,10 @@ pub(crate) struct DeadDocRefs;
 impl Check<crate::config::StyleConfig> for DeadDocRefs {
     fn id(&self) -> &'static str {
         consts::ID
+    }
+
+    fn policy(&self) -> ScanPolicy {
+        ScanPolicy::Unfiltered
     }
 
     fn run(&self, ctx: &Context<'_>) -> Result<Vec<Violation>> {
@@ -48,10 +53,6 @@ impl Check<crate::config::StyleConfig> for DeadDocRefs {
         }
         violations.sort_by(|a, b| a.key.cmp(&b.key));
         Ok(violations)
-    }
-
-    fn policy(&self) -> kithara_devtools_ratchet::ScanPolicy {
-        kithara_devtools_ratchet::ScanPolicy::Unfiltered
     }
 }
 

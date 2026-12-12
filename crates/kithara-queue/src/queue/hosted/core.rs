@@ -5,10 +5,10 @@ use kithara_command::{Batch, Outcome, Receipt, Rejection, Seq, When};
 use kithara_events::{SlotId, TrackId};
 use kithara_platform::sync::Arc;
 use kithara_play::{
-    DeckEvent, DeckMixerConfig, DeckPass, DeckProtocol, DeckRefusal, DispatcherProtocol,
+    DeckEvent, DeckMixerConfig, DeckPart, DeckPass, DeckProtocol, DeckRefusal, DispatcherProtocol,
     HostedDeck, ItemRole, LoadRefusal, Outbox, OutputSnapshot, PlayError, PlayWorker,
-    PlaybackFault, Player, PlayerEvent, ResourceLoad, Settled, Track, TrackCommand, TrackFactory,
-    TrackReceipt, TrackRef, TrackStatus as PlayingStatus,
+    PlaybackFault, Player, PlayerEvent, ResourceLoad, SeekBatch, Settled, TempoBounds, Track,
+    TrackCommand, TrackFactory, TrackReceipt, TrackRef, TrackStatus as PlayingStatus,
 };
 use kithara_signal::SessionFrame;
 use tracing::warn;
@@ -41,6 +41,276 @@ where
         let result = self.apply_command(command, output, out).map_err(play_error);
         self.pump_loads(output, out);
         self.publish();
+        result
+    }
+
+    fn reject_removal(
+        &mut self,
+        seq: Seq,
+        reason: Rejection<DeckRefusal>,
+        out: &mut Outbox<'_>,
+    ) -> Settled {
+        if self
+            .target
+            .is_some_and(|target| target.reason == crate::AdvanceReason::RemovedCurrent)
+        {
+            if let Err(error) = self.abandon_removal_entry() {
+                warn!(%error, "rejected removal could not retain its neighbor");
+            }
+        } else if let Err(error) = self.cancel_target(out) {
+            warn!(%error, "rejected removal could not cancel its dependent entry");
+        }
+        Settled::Rejected {
+            seq,
+            reason: match reason {
+                Rejection::Late => Rejection::Late,
+                Rejection::Stale => Rejection::Stale,
+                Rejection::Aborted => Rejection::Aborted,
+                Rejection::Unanswered => Rejection::Unanswered,
+                Rejection::Refused(refusal) => Rejection::Refused(PlayError::Deck(refusal)),
+            },
+        }
+    }
+
+    fn settle_deck(
+        &mut self,
+        seq: Seq,
+        outcome: &Outcome<DeckProtocol>,
+        batch: &mut Batch<DeckProtocol>,
+        out: &mut Outbox<'_>,
+    ) -> Vec<(usize, Settled)> {
+        let mut outcomes: Vec<(usize, Settled)> = Vec::new();
+        for index in self
+            .active
+            .indices(|active| batch.basis.iter().any(|&(slot, _)| slot == active.slot))
+        {
+            if let Some(active) = self.active.get_mut(index) {
+                let settled = active.track.settle(
+                    TrackReceipt::Deck {
+                        seq,
+                        outcome,
+                        batch: &mut *batch,
+                    },
+                    out,
+                );
+                if let Some(super::super::types::SeekPosition::Pending {
+                    item,
+                    sent: SeekBatch::Deck(caller),
+                    segment,
+                    ..
+                }) = &mut self.held_position
+                    && *item == active.item
+                {
+                    match settled {
+                        Settled::Rejected { seq: answered, .. } if answered == *caller => {
+                            self.held_position = None;
+                        }
+                        Settled::Applied { seq: answered, .. } if answered == *caller => {
+                            *segment = batch.commands.iter().find_map(|part| match part {
+                                DeckPart::Adopt { slot, segment } if *slot == active.slot => {
+                                    Some(*segment)
+                                }
+                                _ => None,
+                            });
+                        }
+                        _ => {}
+                    }
+                }
+                outcomes.push((index, settled));
+            }
+        }
+        outcomes
+    }
+
+    fn settle_deck_receipt(
+        &mut self,
+        seq: Seq,
+        outcome: &Outcome<DeckProtocol>,
+        batch: &mut Batch<DeckProtocol>,
+        out: &mut Outbox<'_>,
+    ) -> DeckSettlement {
+        let mut removal_result = None;
+        let removal = self.target.and_then(|target| match target.continued {
+            Some(Continuation::Removal {
+                seq: removal, slot, ..
+            }) if removal == seq && batch.basis.iter().any(|&(named, _)| named == slot) => {
+                Some(slot)
+            }
+            _ => None,
+        });
+        let returned = removal.is_some_and(|slot| {
+            batch.commands.iter().any(|part| {
+                matches!(part,
+            DeckPart::Returned(kithara_play::Returned::Pcm { slot: named, .. }) if *named == slot)
+            })
+        });
+        let handover = self.settle_handover(seq, outcome, batch);
+        let outcomes = self.settle_deck(seq, outcome, batch, out);
+        if returned
+            && outcomes.iter().any(|(_, settled)| matches!(settled, Settled::Applied { seq: owned, .. } if *owned == seq))
+            && let Some(target) = &mut self.target
+            && let Some(Continuation::Removal { seq: removal, slot, applied, .. }) = &mut target.continued
+            && *removal == seq
+            && batch.basis.iter().any(|&(named, _)| named == *slot)
+        {
+            *applied = true;
+        }
+        if removal.is_some()
+            && outcomes.iter().any(|(_, settled)| matches!(settled, Settled::Rejected { seq: owned, .. } if *owned == seq))
+            && let Outcome::Rejected(reason) = outcome
+        {
+            removal_result = Some(self.reject_removal(seq, *reason, out));
+        }
+        DeckSettlement {
+            outcomes,
+            handover,
+            removal_result,
+        }
+    }
+
+    fn settle_parked(
+        &mut self,
+        index: usize,
+        receipt: Receipt<DispatcherProtocol<ResourceLoad>>,
+        out: &mut Outbox<'_>,
+    ) {
+        let Some(parked) = self.active.parked_get_mut(index) else {
+            return;
+        };
+        let id = parked.item;
+        let leaving = parked.track.snapshot().as_ref().status == PlayingStatus::Released;
+        if matches!(receipt.outcome(), Outcome::Applied { .. }) {
+            let seq = receipt.seq();
+            Self::settle_source(&mut parked.track, receipt, out);
+            parked.load = Some(LoadState::Attaching(seq));
+            let metadata = parked.track.snapshot().as_ref().metadata.clone();
+            if !leaving {
+                self.announce_loaded(id, &metadata);
+            }
+        } else {
+            self.classify_load(id, leaving, false, receipt.outcome());
+            if let Some(parked) = self.active.parked_get_mut(index) {
+                Self::settle_source(&mut parked.track, receipt, out);
+            }
+            self.active.take_parked(index);
+        }
+    }
+
+    fn settle_source(
+        track: &mut F::Track,
+        receipt: Receipt<DispatcherProtocol<ResourceLoad>>,
+        out: &mut Outbox<'_>,
+    ) -> Settled {
+        let settled = track.settle(TrackReceipt::Loaded(receipt), out);
+        while track.lane_receipt().is_some() {}
+        settled
+    }
+
+    fn settle_source_receipt(
+        &mut self,
+        receipt: Receipt<DispatcherProtocol<ResourceLoad>>,
+        output: Option<&OutputSnapshot>,
+        out: &mut Outbox<'_>,
+    ) -> Option<Vec<(usize, Settled)>> {
+        let mut outcomes: Vec<(usize, Settled)> = Vec::new();
+        let seq = receipt.seq();
+        if let Some(index) = self
+            .active
+            .position(|active| active.load == Some(LoadState::Opening(seq)))
+        {
+            let opened = matches!(receipt.outcome(), Outcome::Applied { .. });
+            let active = self.active.get(index)?;
+            let id = active.item;
+            let leaving = active.role == Role::Leaving;
+            let wanted = self.target.is_some_and(|target| target.to == id)
+                && matches!(active.role, Role::Incoming);
+            let host_can_answer_later = self.classify_load(id, leaving, wanted, receipt.outcome());
+            if let Some(active) = self.active.get_mut(index) {
+                let settled = Self::settle_source(&mut active.track, receipt, out);
+                if host_can_answer_later {
+                    if let Err(error) = self.reopen_requested_load(index, output, out) {
+                        let error = play_error(error);
+                        outcomes.push((
+                            index,
+                            Settled::Rejected {
+                                seq,
+                                reason: Rejection::Refused(error),
+                            },
+                        ));
+                    }
+                } else {
+                    if opened {
+                        self.accept_load(index, seq);
+                    }
+                    outcomes.push((index, settled));
+                }
+            }
+        } else if let Some(index) = self
+            .active
+            .parked_position(|parked| parked.load == Some(LoadState::Opening(seq)))
+        {
+            self.settle_parked(index, receipt, out);
+        } else {
+            if let Some(track) = self
+                .active
+                .tracks_mut()
+                .find(|track| track.source_request() == Some(seq))
+            {
+                Self::settle_source(track, receipt, out);
+            }
+            self.reap_released();
+        }
+        self.pump_loads(output, out);
+        Some(outcomes)
+    }
+
+    fn settle_transitions(
+        &mut self,
+        outcomes: Vec<(usize, Settled)>,
+        out: &mut Outbox<'_>,
+    ) -> Settled {
+        let mut result = Settled::Pending;
+        for (index, settled) in outcomes {
+            let loading = self
+                .active
+                .get(index)
+                .and_then(|active| active.load)
+                .map(LoadState::seq);
+            let rescheduling = self.target.and_then(|target| target.stale);
+            if let Err(error) = self.transition_settled(index, &settled, out) {
+                let seq = match settled {
+                    Settled::Applied { seq, .. } | Settled::Rejected { seq, .. } => Some(seq),
+                    Settled::Pending => None,
+                };
+                if let Some(seq) = seq {
+                    result = Settled::Rejected {
+                        seq,
+                        reason: Rejection::Refused(error),
+                    };
+                }
+                continue;
+            }
+            match &settled {
+                Settled::Applied { seq, .. } => {
+                    if !matches!(result, Settled::Rejected { .. }) && loading != Some(*seq) {
+                        result = settled;
+                    }
+                }
+                Settled::Rejected { seq, reason } => {
+                    let continued = self.target.is_some_and(|target| {
+                        target
+                            .continued
+                            .is_some_and(|continued| continued.seq() == *seq)
+                    });
+                    if !continued
+                        && (rescheduling != Some(*seq) || !matches!(reason, Rejection::Stale))
+                    {
+                        result = settled;
+                    }
+                }
+                Settled::Pending => {}
+            }
+        }
         result
     }
 
@@ -112,274 +382,6 @@ where
         result
     }
 
-    fn settle_source_receipt(
-        &mut self,
-        receipt: Receipt<DispatcherProtocol<ResourceLoad>>,
-        output: Option<&OutputSnapshot>,
-        out: &mut Outbox<'_>,
-    ) -> Option<Vec<(usize, Settled)>> {
-        let mut outcomes: Vec<(usize, Settled)> = Vec::new();
-        let seq = receipt.seq();
-        if let Some(index) = self
-            .active
-            .position(|active| active.load == Some(LoadState::Opening(seq)))
-        {
-            let opened = matches!(receipt.outcome(), Outcome::Applied { .. });
-            let active = self.active.get(index)?;
-            let id = active.item;
-            let leaving = active.role == Role::Leaving;
-            let wanted = self.target.is_some_and(|target| target.to == id)
-                && matches!(active.role, Role::Incoming);
-            let host_can_answer_later = self.classify_load(id, leaving, wanted, receipt.outcome());
-            if let Some(active) = self.active.get_mut(index) {
-                let settled = Self::settle_source(&mut active.track, receipt, out);
-                if host_can_answer_later {
-                    if let Err(error) = self.reopen_requested_load(index, output, out) {
-                        let error = play_error(error);
-                        outcomes.push((
-                            index,
-                            Settled::Rejected {
-                                seq,
-                                reason: Rejection::Refused(error),
-                            },
-                        ));
-                    }
-                } else {
-                    if opened {
-                        self.accept_load(index, seq);
-                    }
-                    outcomes.push((index, settled));
-                }
-            }
-        } else if let Some(index) = self
-            .active
-            .parked_position(|parked| parked.load == Some(LoadState::Opening(seq)))
-        {
-            self.settle_parked(index, receipt, out);
-        } else {
-            if let Some(track) = self
-                .active
-                .tracks_mut()
-                .find(|track| track.source_request() == Some(seq))
-            {
-                Self::settle_source(track, receipt, out);
-            }
-            self.reap_released();
-        }
-        self.pump_loads(output, out);
-        Some(outcomes)
-    }
-
-    fn settle_source(
-        track: &mut F::Track,
-        receipt: Receipt<DispatcherProtocol<ResourceLoad>>,
-        out: &mut Outbox<'_>,
-    ) -> Settled {
-        let settled = track.settle(TrackReceipt::Loaded(receipt), out);
-        while track.lane_receipt().is_some() {}
-        settled
-    }
-
-    fn settle_deck_receipt(
-        &mut self,
-        seq: Seq,
-        outcome: &Outcome<DeckProtocol>,
-        batch: &mut Batch<DeckProtocol>,
-        out: &mut Outbox<'_>,
-    ) -> DeckSettlement {
-        let mut removal_result = None;
-        let removal = self.target.and_then(|target| match target.continued {
-            Some(Continuation::Removal {
-                seq: removal, slot, ..
-            }) if removal == seq && batch.basis.iter().any(|&(named, _)| named == slot) => {
-                Some(slot)
-            }
-            _ => None,
-        });
-        let returned = removal.is_some_and(|slot| batch.commands.iter().any(|part| matches!(part,
-            kithara_play::DeckPart::Returned(kithara_play::Returned::Pcm { slot: named, .. }) if *named == slot)));
-        let handover = self.settle_handover(seq, outcome, batch);
-        let outcomes = self.settle_deck(seq, outcome, batch, out);
-        if returned
-            && outcomes.iter().any(|(_, settled)| matches!(settled, Settled::Applied { seq: owned, .. } if *owned == seq))
-            && let Some(target) = &mut self.target
-            && let Some(Continuation::Removal { seq: removal, slot, applied, .. }) = &mut target.continued
-            && *removal == seq
-            && batch.basis.iter().any(|&(named, _)| named == *slot)
-        {
-            *applied = true;
-        }
-        if removal.is_some()
-            && outcomes.iter().any(|(_, settled)| matches!(settled, Settled::Rejected { seq: owned, .. } if *owned == seq))
-            && let Outcome::Rejected(reason) = outcome
-        {
-            removal_result = Some(self.reject_removal(seq, *reason, out));
-        }
-        DeckSettlement {
-            outcomes,
-            handover,
-            removal_result,
-        }
-    }
-
-    fn reject_removal(
-        &mut self,
-        seq: Seq,
-        reason: Rejection<DeckRefusal>,
-        out: &mut Outbox<'_>,
-    ) -> Settled {
-        if self
-            .target
-            .is_some_and(|target| target.reason == crate::AdvanceReason::RemovedCurrent)
-        {
-            if let Err(error) = self.abandon_removal_entry() {
-                warn!(%error, "rejected removal could not retain its neighbor");
-            }
-        } else if let Err(error) = self.cancel_target(out) {
-            warn!(%error, "rejected removal could not cancel its dependent entry");
-        }
-        Settled::Rejected {
-            seq,
-            reason: match reason {
-                Rejection::Late => Rejection::Late,
-                Rejection::Stale => Rejection::Stale,
-                Rejection::Aborted => Rejection::Aborted,
-                Rejection::Unanswered => Rejection::Unanswered,
-                Rejection::Refused(refusal) => Rejection::Refused(PlayError::Deck(refusal)),
-            },
-        }
-    }
-
-    fn settle_deck(
-        &mut self,
-        seq: Seq,
-        outcome: &Outcome<DeckProtocol>,
-        batch: &mut Batch<DeckProtocol>,
-        out: &mut Outbox<'_>,
-    ) -> Vec<(usize, Settled)> {
-        let mut outcomes: Vec<(usize, Settled)> = Vec::new();
-        for index in self
-            .active
-            .indices(|active| batch.basis.iter().any(|&(slot, _)| slot == active.slot))
-        {
-            if let Some(active) = self.active.get_mut(index) {
-                let settled = active.track.settle(
-                    TrackReceipt::Deck {
-                        seq,
-                        outcome,
-                        batch: &mut *batch,
-                    },
-                    out,
-                );
-                if let Some(super::super::types::SeekPosition::Pending {
-                    item,
-                    sent: kithara_play::SeekBatch::Deck(caller),
-                    segment,
-                    ..
-                }) = &mut self.held_position
-                    && *item == active.item
-                {
-                    match settled {
-                        Settled::Rejected { seq: answered, .. } if answered == *caller => {
-                            self.held_position = None;
-                        }
-                        Settled::Applied { seq: answered, .. } if answered == *caller => {
-                            *segment = batch.commands.iter().find_map(|part| match part {
-                                kithara_play::DeckPart::Adopt { slot, segment }
-                                    if *slot == active.slot =>
-                                {
-                                    Some(*segment)
-                                }
-                                _ => None,
-                            });
-                        }
-                        _ => {}
-                    }
-                }
-                outcomes.push((index, settled));
-            }
-        }
-        outcomes
-    }
-
-    fn settle_transitions(
-        &mut self,
-        outcomes: Vec<(usize, Settled)>,
-        out: &mut Outbox<'_>,
-    ) -> Settled {
-        let mut result = Settled::Pending;
-        for (index, settled) in outcomes {
-            let loading = self
-                .active
-                .get(index)
-                .and_then(|active| active.load)
-                .map(LoadState::seq);
-            let rescheduling = self.target.and_then(|target| target.stale);
-            if let Err(error) = self.transition_settled(index, &settled, out) {
-                let seq = match settled {
-                    Settled::Applied { seq, .. } | Settled::Rejected { seq, .. } => Some(seq),
-                    Settled::Pending => None,
-                };
-                if let Some(seq) = seq {
-                    result = Settled::Rejected {
-                        seq,
-                        reason: Rejection::Refused(error),
-                    };
-                }
-                continue;
-            }
-            match &settled {
-                Settled::Applied { seq, .. } => {
-                    if !matches!(result, Settled::Rejected { .. }) && loading != Some(*seq) {
-                        result = settled;
-                    }
-                }
-                Settled::Rejected { seq, reason } => {
-                    let continued = self.target.is_some_and(|target| {
-                        target
-                            .continued
-                            .is_some_and(|continued| continued.seq() == *seq)
-                    });
-                    if !continued
-                        && (rescheduling != Some(*seq) || !matches!(reason, Rejection::Stale))
-                    {
-                        result = settled;
-                    }
-                }
-                Settled::Pending => {}
-            }
-        }
-        result
-    }
-
-    fn settle_parked(
-        &mut self,
-        index: usize,
-        receipt: Receipt<DispatcherProtocol<ResourceLoad>>,
-        out: &mut Outbox<'_>,
-    ) {
-        let Some(parked) = self.active.parked_get_mut(index) else {
-            return;
-        };
-        let id = parked.item;
-        let leaving = parked.track.snapshot().as_ref().status == PlayingStatus::Released;
-        if matches!(receipt.outcome(), Outcome::Applied { .. }) {
-            let seq = receipt.seq();
-            Self::settle_source(&mut parked.track, receipt, out);
-            parked.load = Some(LoadState::Attaching(seq));
-            let metadata = parked.track.snapshot().as_ref().metadata.clone();
-            if !leaving {
-                self.announce_loaded(id, &metadata);
-            }
-        } else {
-            self.classify_load(id, leaving, false, receipt.outcome());
-            if let Some(parked) = self.active.parked_get_mut(index) {
-                Self::settle_source(&mut parked.track, receipt, out);
-            }
-            self.active.take_parked(index);
-        }
-    }
-
     pub(super) fn tick_with_output(
         &mut self,
         now: SessionFrame,
@@ -427,48 +429,10 @@ where
         }
     }
 
-    fn tempo_bounds(&self, pass: DeckPass<'_>) -> kithara_play::TempoBounds {
-        let mut bounds = kithara_play::TempoBounds::empty_at(pass.earliest());
-        for track in self.tracks_active() {
-            bounds.include(track.tempo_bounds(pass));
-        }
-        bounds
-    }
-
-    fn prepare_tempo(
-        &mut self,
-        proposal: &mut kithara_play::TempoProposal<'_>,
-        out: &mut Outbox<'_>,
-    ) -> Result<(), PlayError> {
-        for track in self.tracks_mut() {
-            track.prepare_tempo(proposal, out)?;
-        }
+    fn close(&mut self, out: &mut Outbox<'_>) -> Result<(), PlayError> {
+        self.close_tracks(out)?;
+        self.publish();
         Ok(())
-    }
-
-    fn wants_output(&self) -> bool {
-        self.target.is_some()
-            || self.pending_handover.is_some()
-            || self.active.tracks().any(Track::wants_output)
-            || self.initial_load_pending()
-    }
-
-    fn mixer_config(&self) -> DeckMixerConfig {
-        self.config.mixer
-    }
-
-    delegate::delegate! {
-        to self.config.prep {
-            #[expr($.map(|prep| &prep.worker))]
-            #[call(as_ref)]
-            fn worker(&self) -> Option<&PlayWorker<S>>;
-            #[call(as_ref)]
-            fn resource_prep(&self) -> Option<&kithara_play::ResourcePrep<S>>;
-        }
-        to self.mailbox {
-            fn hold(&mut self, waker: Waker);
-            fn release(&mut self);
-        }
     }
 
     #[kithara_test_utils::kithara::hang_watchdog]
@@ -493,9 +457,32 @@ where
         }
     }
 
+    fn mixer_config(&self) -> DeckMixerConfig {
+        self.config.mixer
+    }
+
+    fn prepare_tempo(
+        &mut self,
+        proposal: &mut kithara_play::TempoProposal<'_>,
+        out: &mut Outbox<'_>,
+    ) -> Result<(), PlayError> {
+        for track in self.tracks_mut() {
+            track.prepare_tempo(proposal, out)?;
+        }
+        Ok(())
+    }
+
     fn settle(&mut self, receipt: TrackReceipt<'_>, pass: DeckPass<'_>, out: &mut Outbox<'_>) {
         self.accept_host_pass(pass, out);
         self.settle_with_output(receipt, Some(pass.output), out);
+    }
+
+    fn tempo_bounds(&self, pass: DeckPass<'_>) -> TempoBounds {
+        let mut bounds = TempoBounds::empty_at(pass.earliest());
+        for track in self.tracks_active() {
+            bounds.include(track.tempo_bounds(pass));
+        }
+        bounds
     }
 
     fn tick(&mut self, pass: DeckPass<'_>, out: &mut Outbox<'_>) {
@@ -503,10 +490,25 @@ where
         self.tick_with_output(pass.now, Some(pass.output), out);
     }
 
-    fn close(&mut self, out: &mut Outbox<'_>) -> Result<(), PlayError> {
-        self.close_tracks(out)?;
-        self.publish();
-        Ok(())
+    fn wants_output(&self) -> bool {
+        self.target.is_some()
+            || self.pending_handover.is_some()
+            || self.active.tracks().any(Track::wants_output)
+            || self.initial_load_pending()
+    }
+
+    delegate::delegate! {
+        to self.config.prep {
+            #[expr($.map(|prep| &prep.worker))]
+            #[call(as_ref)]
+            fn worker(&self) -> Option<&PlayWorker<S>>;
+            #[call(as_ref)]
+            fn resource_prep(&self) -> Option<&kithara_play::ResourcePrep<S>>;
+        }
+        to self.mailbox {
+            fn hold(&mut self, waker: Waker);
+            fn release(&mut self);
+        }
     }
 }
 
@@ -552,43 +554,6 @@ where
         }
     }
 
-    fn set_host_rate(&mut self, rate: NonZeroU32, out: &mut Outbox<'_>) -> Result<(), PlayError> {
-        let loaded = self.active.tracks().filter(|track| {
-            matches!(
-                track.snapshot().as_ref().status,
-                PlayingStatus::Loaded
-                    | PlayingStatus::Playing { .. }
-                    | PlayingStatus::Paused { .. }
-                    | PlayingStatus::Faded { .. }
-                    | PlayingStatus::Ended { .. }
-            )
-        });
-        let mut attached = 0;
-        for track in loaded {
-            let snapshot = track.snapshot();
-            attached += usize::from(snapshot.as_ref().attached);
-            if snapshot.as_ref().lane_room == 0 {
-                return Err(PlayError::Full("lane"));
-            }
-        }
-        if out.deck_available() < attached {
-            return Err(PlayError::Full("deck"));
-        }
-        for track in self.active.tracks_mut() {
-            if matches!(
-                track.snapshot().as_ref().status,
-                PlayingStatus::Loaded
-                    | PlayingStatus::Playing { .. }
-                    | PlayingStatus::Paused { .. }
-                    | PlayingStatus::Faded { .. }
-                    | PlayingStatus::Ended { .. }
-            ) {
-                track.apply(TrackCommand::SetHostRate { rate }, out)?;
-            }
-        }
-        Ok(())
-    }
-
     fn classify_load(
         &mut self,
         id: TrackId,
@@ -629,6 +594,37 @@ where
             });
         }
         host_can_answer_later
+    }
+
+    fn item_ended(
+        &mut self,
+        slot: kithara_play::Slot,
+        at: SessionFrame,
+        output: Option<&OutputSnapshot>,
+        out: &mut Outbox<'_>,
+    ) {
+        let Some(active) = self.active.iter().find(|active| active.slot == slot) else {
+            return;
+        };
+        if !matches!(active.track.snapshot().as_ref().status, PlayingStatus::Ended { at: ended_at } if ended_at == at)
+        {
+            return;
+        }
+        if let Some(item) = self.item_role(slot) {
+            self.bus.publish(PlayerEvent::ItemDidPlayToEnd { item });
+        }
+        let current = self.active.iter().any(|active| {
+            active.slot == slot && active.role == Role::Current && self.current == Some(active.item)
+        });
+        if current
+            && self.config.action_at_item_end == ActionAtItemEnd::Pause
+            && let Err(error) = self.transport(TrackCommand::Pause { at: When::Next }, out)
+        {
+            warn!(%error, "queue could not pause its ended track");
+        }
+        if current && let Err(error) = self.tick_deadlines(at, output, out) {
+            warn!(%error, "queue could not settle its ended track");
+        }
     }
 
     pub(super) fn item_event(
@@ -696,56 +692,6 @@ where
         }
     }
 
-    fn item_ended(
-        &mut self,
-        slot: kithara_play::Slot,
-        at: SessionFrame,
-        output: Option<&OutputSnapshot>,
-        out: &mut Outbox<'_>,
-    ) {
-        let Some(active) = self.active.iter().find(|active| active.slot == slot) else {
-            return;
-        };
-        if !matches!(active.track.snapshot().as_ref().status, PlayingStatus::Ended { at: ended_at } if ended_at == at)
-        {
-            return;
-        }
-        if let Some(item) = self.item_role(slot) {
-            self.bus.publish(PlayerEvent::ItemDidPlayToEnd { item });
-        }
-        let current = self.active.iter().any(|active| {
-            active.slot == slot && active.role == Role::Current && self.current == Some(active.item)
-        });
-        if current
-            && self.config.action_at_item_end == ActionAtItemEnd::Pause
-            && let Err(error) = self.transport(TrackCommand::Pause { at: When::Next }, out)
-        {
-            warn!(%error, "queue could not pause its ended track");
-        }
-        if current && let Err(error) = self.tick_deadlines(at, output, out) {
-            warn!(%error, "queue could not settle its ended track");
-        }
-    }
-
-    fn item_role(&self, slot: kithara_play::Slot) -> Option<ItemRole> {
-        let active = self.active.iter().find(|active| active.slot == slot)?;
-        let record = self
-            .tracks
-            .records()
-            .iter()
-            .find(|record| record.id == active.item)?;
-        let track = TrackRef::new(
-            active.item,
-            SlotId::new(u64::from(slot.get())),
-            Arc::from(record.source.uri().unwrap_or_default()),
-        );
-        Some(match active.role {
-            Role::Current => ItemRole::Leading(track),
-            Role::Outgoing => ItemRole::Outgoing(track),
-            _ => ItemRole::Background(track),
-        })
-    }
-
     fn item_failed(
         &mut self,
         id: TrackId,
@@ -782,6 +728,62 @@ where
                 Err(error) => warn!(%error, "queue could not advance after source failure"),
             }
         }
+    }
+
+    fn item_role(&self, slot: kithara_play::Slot) -> Option<ItemRole> {
+        let active = self.active.iter().find(|active| active.slot == slot)?;
+        let record = self
+            .tracks
+            .records()
+            .iter()
+            .find(|record| record.id == active.item)?;
+        let track = TrackRef::new(
+            active.item,
+            SlotId::new(u64::from(slot.get())),
+            Arc::from(record.source.uri().unwrap_or_default()),
+        );
+        Some(match active.role {
+            Role::Current => ItemRole::Leading(track),
+            Role::Outgoing => ItemRole::Outgoing(track),
+            _ => ItemRole::Background(track),
+        })
+    }
+
+    fn set_host_rate(&mut self, rate: NonZeroU32, out: &mut Outbox<'_>) -> Result<(), PlayError> {
+        let loaded = self.active.tracks().filter(|track| {
+            matches!(
+                track.snapshot().as_ref().status,
+                PlayingStatus::Loaded
+                    | PlayingStatus::Playing { .. }
+                    | PlayingStatus::Paused { .. }
+                    | PlayingStatus::Faded { .. }
+                    | PlayingStatus::Ended { .. }
+            )
+        });
+        let mut attached = 0;
+        for track in loaded {
+            let snapshot = track.snapshot();
+            attached += usize::from(snapshot.as_ref().attached);
+            if snapshot.as_ref().lane_room == 0 {
+                return Err(PlayError::Full("lane"));
+            }
+        }
+        if out.deck_available() < attached {
+            return Err(PlayError::Full("deck"));
+        }
+        for track in self.active.tracks_mut() {
+            if matches!(
+                track.snapshot().as_ref().status,
+                PlayingStatus::Loaded
+                    | PlayingStatus::Playing { .. }
+                    | PlayingStatus::Paused { .. }
+                    | PlayingStatus::Faded { .. }
+                    | PlayingStatus::Ended { .. }
+            ) {
+                track.apply(TrackCommand::SetHostRate { rate }, out)?;
+            }
+        }
+        Ok(())
     }
 }
 

@@ -114,31 +114,6 @@ impl Default for MenuState {
 }
 
 impl MenuState {
-    /// Answers one write the application menu declares. A window, module or
-    /// layout is named by the scope the menu row filled in.
-    pub(crate) fn write(&mut self, id: &str, scope: Scope<'_>, value: &WriteValue) {
-        if *value != WriteValue::Trigger {
-            return;
-        }
-        let window = scope.get("window").and_then(row_index);
-        let module = scope.get("module").and_then(module_index_of);
-        let layout = scope.get("layout").and_then(row_index);
-        match (id, window, module, layout) {
-            ("ui.window.open", ..) => self.open_window(),
-            ("ui.window.focus", Some(index), ..) => self.focus(index),
-            ("ui.window.cycle_display", Some(index), ..) => self.cycle_display(index),
-            ("ui.window.close", Some(index), ..) => self.close(index),
-            ("ui.module.toggle", _, Some(index), _) => self.toggle_module(index),
-            ("ui.layout.apply", .., Some(index)) => self.apply_layout(index),
-            ("ui.prefs.toggle_wave_follow", ..) => self.wave_follow = !self.wave_follow,
-            ("ui.prefs.toggle_autogain", ..) => self.autogain = !self.autogain,
-            ("ui.prefs.toggle_mono", ..) => self.mono = !self.mono,
-            ("ui.set.toggle_record", ..) => self.recording = !self.recording,
-            ("ui.set.toggle_cast", ..) => self.casting = !self.casting,
-            _ => {}
-        }
-    }
-
     fn apply_layout(&mut self, index: usize) {
         if index >= consts::LAYOUTS.len() {
             return;
@@ -273,6 +248,31 @@ impl MenuState {
         self.windows[active].modules[index] = !self.windows[active].modules[index];
         self.rebuild();
     }
+
+    /// Answers one write the application menu declares. A window, module or
+    /// layout is named by the scope the menu row filled in.
+    pub(crate) fn write(&mut self, id: &str, scope: Scope<'_>, value: &WriteValue) {
+        if *value != WriteValue::Trigger {
+            return;
+        }
+        let window = scope.get("window").and_then(row_index);
+        let module = scope.get("module").and_then(module_index_of);
+        let layout = scope.get("layout").and_then(row_index);
+        match (id, window, module, layout) {
+            ("ui.window.open", ..) => self.open_window(),
+            ("ui.window.focus", Some(index), ..) => self.focus(index),
+            ("ui.window.cycle_display", Some(index), ..) => self.cycle_display(index),
+            ("ui.window.close", Some(index), ..) => self.close(index),
+            ("ui.module.toggle", _, Some(index), _) => self.toggle_module(index),
+            ("ui.layout.apply", .., Some(index)) => self.apply_layout(index),
+            ("ui.prefs.toggle_wave_follow", ..) => self.wave_follow = !self.wave_follow,
+            ("ui.prefs.toggle_autogain", ..) => self.autogain = !self.autogain,
+            ("ui.prefs.toggle_mono", ..) => self.mono = !self.mono,
+            ("ui.set.toggle_record", ..) => self.recording = !self.recording,
+            ("ui.set.toggle_cast", ..) => self.casting = !self.casting,
+            _ => {}
+        }
+    }
 }
 
 pub(crate) struct ContextState {
@@ -290,23 +290,6 @@ impl Default for ContextState {
 }
 
 impl ContextState {
-    pub(crate) fn write(&mut self, id: &str, scope: Scope<'_>, value: &WriteValue) {
-        let Some(row) = scope
-            .get("row")
-            .and_then(row_index)
-            .filter(|row| *row < consts::TRACKS.len())
-        else {
-            return;
-        };
-        match (id, value, scope.get("deck")) {
-            ("gallery.menu.select", WriteValue::Trigger, _) => self.selected = row,
-            ("gallery.menu.load", WriteValue::Trigger, Some("a")) => self.run(row, "DECK A"),
-            ("gallery.menu.load", WriteValue::Trigger, Some("b")) => self.run(row, "DECK B"),
-            ("gallery.menu.queue", WriteValue::Trigger, _) => self.run(row, "TO QUEUE"),
-            _ => {}
-        }
-    }
-
     pub(crate) fn get(&self, endpoint: &str) -> Option<ReadValue<'_>> {
         if endpoint == "gallery.menu.action" {
             return Some(ReadValue::Text(&self.action));
@@ -327,6 +310,23 @@ impl ContextState {
     fn run(&mut self, row: usize, label: &str) {
         let track = row + 1;
         self.action = format!("{label} · {track}");
+    }
+
+    pub(crate) fn write(&mut self, id: &str, scope: Scope<'_>, value: &WriteValue) {
+        let Some(row) = scope
+            .get("row")
+            .and_then(row_index)
+            .filter(|row| *row < consts::TRACKS.len())
+        else {
+            return;
+        };
+        match (id, value, scope.get("deck")) {
+            ("gallery.menu.select", WriteValue::Trigger, _) => self.selected = row,
+            ("gallery.menu.load", WriteValue::Trigger, Some("a")) => self.run(row, "DECK A"),
+            ("gallery.menu.load", WriteValue::Trigger, Some("b")) => self.run(row, "DECK B"),
+            ("gallery.menu.queue", WriteValue::Trigger, _) => self.run(row, "TO QUEUE"),
+            _ => {}
+        }
     }
 }
 

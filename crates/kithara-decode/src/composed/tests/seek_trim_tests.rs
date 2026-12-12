@@ -169,9 +169,8 @@ impl Demuxer for PreparedTrimDemuxer {
         None
     }
 
-    fn prepare_frame(&mut self) -> DecodeResult<()> {
-        self.prepared = true;
-        Ok(())
+    fn input_state(&self) -> crate::InputState {
+        crate::InputState::Busy
     }
 
     fn next_frame(&mut self) -> DecodeResult<DemuxOutcome<'_>> {
@@ -187,12 +186,9 @@ impl Demuxer for PreparedTrimDemuxer {
         }
     }
 
-    fn input_state(&self) -> crate::InputState {
-        crate::InputState::Busy
-    }
-
-    fn track_info(&self) -> &TrackInfo {
-        self.inner.track_info()
+    fn prepare_frame(&mut self) -> DecodeResult<()> {
+        self.prepared = true;
+        Ok(())
     }
 
     fn seek(
@@ -202,6 +198,10 @@ impl Demuxer for PreparedTrimDemuxer {
     ) -> DecodeResult<crate::demuxer::DemuxSeekOutcome> {
         self.prepared = false;
         self.inner.seek(pos, priming)
+    }
+
+    fn track_info(&self) -> &TrackInfo {
+        self.inner.track_info()
     }
 }
 

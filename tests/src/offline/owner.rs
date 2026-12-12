@@ -27,6 +27,38 @@ mod inline {
     }
 
     impl<T: 'static> InlineOwner<T> {
+        pub(in crate::offline) async fn call<R, F>(&self, job: F) -> R
+        where
+            F: FnOnce(&mut T) -> R,
+        {
+            job(&mut self.value.lock())
+        }
+
+        pub(in crate::offline) async fn close(self) {
+            let Self {
+                value,
+                controls,
+                done,
+            } = self;
+            drop(controls);
+            let _ = done.await;
+            drop(value);
+        }
+
+        pub(in crate::offline) async fn run<R, F>(&self, job: F) -> R
+        where
+            F: FnOnce() -> R + Send + 'static,
+            R: Send + 'static,
+        {
+            let (reply_tx, reply_rx) = oneshot::channel();
+            self.controls
+                .send(Box::new(move || {
+                    let _ = reply_tx.send(job());
+                }))
+                .expect("offline control worker is alive");
+            reply_rx.await.expect("offline control call completes")
+        }
+
         pub(in crate::offline) async fn spawn<E, I>(_name: &'static str, init: I) -> Result<Self, E>
         where
             I: FnOnce() -> Result<T, E>,
@@ -48,38 +80,6 @@ mod inline {
                 controls,
                 done,
             })
-        }
-
-        pub(in crate::offline) async fn call<R, F>(&self, job: F) -> R
-        where
-            F: FnOnce(&mut T) -> R,
-        {
-            job(&mut self.value.lock())
-        }
-
-        pub(in crate::offline) async fn run<R, F>(&self, job: F) -> R
-        where
-            F: FnOnce() -> R + Send + 'static,
-            R: Send + 'static,
-        {
-            let (reply_tx, reply_rx) = oneshot::channel();
-            self.controls
-                .send(Box::new(move || {
-                    let _ = reply_tx.send(job());
-                }))
-                .expect("offline control worker is alive");
-            reply_rx.await.expect("offline control call completes")
-        }
-
-        pub(in crate::offline) async fn close(self) {
-            let Self {
-                value,
-                controls,
-                done,
-            } = self;
-            drop(controls);
-            let _ = done.await;
-            drop(value);
         }
     }
 }

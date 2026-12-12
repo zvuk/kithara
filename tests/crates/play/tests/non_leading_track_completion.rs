@@ -1,13 +1,5 @@
 #![cfg(not(target_arch = "wasm32"))]
 
-//! Completion events are published for whichever track in the player's
-//! arena reached EOF or failed, not for the one being heard:
-//! `PlayerImpl::process_notifications` walks every active slot, and a slot
-//! holds more than one track. An orphaned slot decoding ahead, or the
-//! outgoing half of a crossfade, reaches its own end while the current
-//! track has minutes left. The player names the role in `item`; only
-//! `ItemRole::Leading` may advance the queue.
-
 use kithara::{
     audio::{DecodeErrorKind, TrackFailureKind},
     events::{EventReceiver, SlotId, TrackId},

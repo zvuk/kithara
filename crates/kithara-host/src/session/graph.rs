@@ -171,8 +171,6 @@ pub(crate) fn idle<T, S>(state: &mut SessionState<T, S>) -> Result<(), SessionEr
         .publish_unavailable(stamp, axis.sample_rate(), generation.epoch());
     state.reserved_session_grid = Some(generation);
     state.iteration_clock = None;
-    // The stream's axis ends here: what the owner staged for it goes to the
-    // transport first, which refuses its frames along with the axis.
     state.publish_staged();
     state.stream = None;
     #[cfg(target_arch = "wasm32")]

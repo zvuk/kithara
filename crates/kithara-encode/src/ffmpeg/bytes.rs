@@ -9,7 +9,11 @@ use ffmpeg::{
     format::{self as av_format, context::Output, flag::Flags as FormatFlags},
 };
 use ffmpeg_next as ffmpeg;
-use ffmpeg_next::filter::Graph;
+use ffmpeg_next::{
+    filter::Graph,
+    format::{Sample, sample::Type},
+};
+use kithara_stream::AudioCodec;
 
 use super::{
     build_direct_filter, ensure_ffmpeg_initialized, find_encoder,
@@ -28,7 +32,7 @@ struct EncodeTarget {
     mime: &'static str,
     codec: Id,
     bit_rate: Option<usize>,
-    sample_format: Option<ffmpeg::format::Sample>,
+    sample_format: Option<Sample>,
 }
 
 impl EncodeTarget {
@@ -59,9 +63,7 @@ impl EncodeTarget {
                 ext: "flac",
                 mime: "audio/flac",
                 bit_rate: None,
-                sample_format: Some(ffmpeg::format::Sample::I16(
-                    ffmpeg::format::sample::Type::Packed,
-                )),
+                sample_format: Some(Sample::I16(Type::Packed)),
                 option_pairs: &[("compression_level", "5")],
             },
             BytesEncodeTarget::Aac => Self {
@@ -85,9 +87,7 @@ impl EncodeTarget {
                 ext: "m4a",
                 mime: "audio/mp4",
                 bit_rate: None,
-                sample_format: Some(ffmpeg::format::Sample::I16(
-                    ffmpeg::format::sample::Type::Planar,
-                )),
+                sample_format: Some(Sample::I16(Type::Planar)),
                 option_pairs: &[],
             },
             BytesEncodeTarget::Flac24 => Self {
@@ -95,9 +95,7 @@ impl EncodeTarget {
                 ext: "flac",
                 mime: "audio/flac",
                 bit_rate: None,
-                sample_format: Some(ffmpeg::format::Sample::I32(
-                    ffmpeg::format::sample::Type::Packed,
-                )),
+                sample_format: Some(Sample::I32(Type::Packed)),
                 option_pairs: &[("compression_level", "5")],
             },
             BytesEncodeTarget::Vorbis => Self {
@@ -140,9 +138,7 @@ impl EncodeTarget {
                 option_pairs: &[],
             },
             BytesEncodeTarget::Ape => {
-                return Err(EncodeError::UnsupportedCodec(
-                    kithara_stream::AudioCodec::Ape,
-                ));
+                return Err(EncodeError::UnsupportedCodec(AudioCodec::Ape));
             }
         };
 

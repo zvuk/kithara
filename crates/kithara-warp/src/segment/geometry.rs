@@ -107,35 +107,6 @@ impl MapSegment {
         Self::with_beats(start, end, start_beat, end_beat, facts)
     }
 
-    fn with_beats(
-        start: BeatMarker,
-        end: BeatMarker,
-        start_beat: Beat,
-        end_beat: Beat,
-        facts: SegmentFacts,
-    ) -> Result<Self, SegmentError> {
-        if start.position.kind() != end.position.kind() {
-            return Err(SegmentError::MixedAxes);
-        }
-        if start.position.partial_cmp(&end.position) != Some(Ordering::Less) {
-            return Err(SegmentError::NonIncreasingPosition);
-        }
-        if start_beat >= end_beat {
-            return Err(SegmentError::NonIncreasingBeat);
-        }
-        Ok(Self {
-            start_beat,
-            end_beat,
-            facts,
-            start_position: start.position,
-            end_position: end.position,
-            start_evidence: start.evidence,
-            end_evidence: end.evidence,
-            start_uncertainty: start.uncertainty,
-            end_uncertainty: end.uncertainty,
-        })
-    }
-
     pub(crate) fn beat_at(
         &self,
         position: MapPosition,
@@ -236,6 +207,35 @@ impl MapSegment {
         }
         self.tempo(axis)
             .map(|tempo| (tempo, self.facts.evidence, self.facts.uncertainty))
+    }
+
+    fn with_beats(
+        start: BeatMarker,
+        end: BeatMarker,
+        start_beat: Beat,
+        end_beat: Beat,
+        facts: SegmentFacts,
+    ) -> Result<Self, SegmentError> {
+        if start.position.kind() != end.position.kind() {
+            return Err(SegmentError::MixedAxes);
+        }
+        if start.position.partial_cmp(&end.position) != Some(Ordering::Less) {
+            return Err(SegmentError::NonIncreasingPosition);
+        }
+        if start_beat >= end_beat {
+            return Err(SegmentError::NonIncreasingBeat);
+        }
+        Ok(Self {
+            start_beat,
+            end_beat,
+            facts,
+            start_position: start.position,
+            end_position: end.position,
+            start_evidence: start.evidence,
+            end_evidence: end.evidence,
+            start_uncertainty: start.uncertainty,
+            end_uncertainty: end.uncertainty,
+        })
     }
 }
 

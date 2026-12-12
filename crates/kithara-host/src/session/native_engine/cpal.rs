@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use firewheel::{
     ActivateInfo,
     cpal::cpal::{
-        self, Device, FromSample, SampleFormat, SizedSample, StreamConfig,
+        self, Device, ErrorKind, FromSample, SampleFormat, SizedSample, StreamConfig,
         traits::{DeviceTrait, StreamTrait},
     },
 };
@@ -94,7 +94,6 @@ impl CpalStream {
             drop(processor);
             return Err("native processor installation is still occupied".into());
         }
-        // Register native USDT probes off the realtime callback path before audio starts.
         probe::register_probes();
         self.stream.play().map_err(|error| error.to_string())?;
         Ok(self.into())
@@ -144,6 +143,19 @@ impl OutputCallbackScope {
         ]
     }
 
+    #[inline]
+    fn emit_begin(&mut self, frames: u64) -> u64 {
+        let [a0, a1, a2, a3, a4, a5] = self.begin_args(frames);
+        probe::fire_5(a0, a1, a2, a3, a4, a5);
+        a2
+    }
+
+    #[inline]
+    fn emit_end(self, seq: u64, frames: u64, subchunks: u64, outcome: CallbackOutcome) {
+        let [a0, a1, a2, a3, a4, a5] = self.end_args(seq, frames, subchunks, outcome);
+        probe::fire_5(a0, a1, a2, a3, a4, a5);
+    }
+
     const fn end_args(
         self,
         seq: u64,
@@ -169,19 +181,6 @@ impl OutputCallbackScope {
     fn frames_for_samples(self, samples: usize) -> u64 {
         u64::try_from(samples.checked_div(usize::from(self.channels)).unwrap_or(0))
             .unwrap_or(u64::MAX)
-    }
-
-    #[inline]
-    fn emit_begin(&mut self, frames: u64) -> u64 {
-        let [a0, a1, a2, a3, a4, a5] = self.begin_args(frames);
-        probe::fire_5(a0, a1, a2, a3, a4, a5);
-        a2
-    }
-
-    #[inline]
-    fn emit_end(self, seq: u64, frames: u64, subchunks: u64, outcome: CallbackOutcome) {
-        let [a0, a1, a2, a3, a4, a5] = self.end_args(seq, frames, subchunks, outcome);
-        probe::fire_5(a0, a1, a2, a3, a4, a5);
     }
 }
 
@@ -257,9 +256,6 @@ impl ConvertedOutput {
             for (dst, sample) in chunk.iter_mut().zip(scratch.iter()) {
                 *dst = T::from_sample_(*sample);
             }
-            // Counted after the conversion, so the published count is evidence
-            // that this chunk's samples reached the device buffer before the
-            // end record closed the invocation.
             subchunks = subchunks.saturating_add(1);
         }
         self.scope.emit_end(
@@ -299,12 +295,12 @@ enum StreamErrorCode {
     BackendError = 4,
 }
 
-const fn error_kind_code(kind: cpal::ErrorKind) -> StreamErrorCode {
+const fn error_kind_code(kind: ErrorKind) -> StreamErrorCode {
     match kind {
-        cpal::ErrorKind::DeviceNotAvailable => StreamErrorCode::DeviceNotAvailable,
-        cpal::ErrorKind::StreamInvalidated => StreamErrorCode::StreamInvalidated,
-        cpal::ErrorKind::Xrun => StreamErrorCode::Xrun,
-        cpal::ErrorKind::BackendError => StreamErrorCode::BackendError,
+        ErrorKind::DeviceNotAvailable => StreamErrorCode::DeviceNotAvailable,
+        ErrorKind::StreamInvalidated => StreamErrorCode::StreamInvalidated,
+        ErrorKind::Xrun => StreamErrorCode::Xrun,
+        ErrorKind::BackendError => StreamErrorCode::BackendError,
         _ => StreamErrorCode::Other,
     }
 }
@@ -330,7 +326,7 @@ where
     }
     match pause() {
         Ok(()) => Ok(true),
-        Err(error) if error.kind() == cpal::ErrorKind::UnsupportedOperation => {
+        Err(error) if error.kind() == ErrorKind::UnsupportedOperation => {
             *supported = false;
             Ok(false)
         }
@@ -396,7 +392,7 @@ mod tests {
         let mut supported = true;
         assert_eq!(
             pause_if_supported(&mut supported, || Err(
-                cpal::ErrorKind::UnsupportedOperation.into()
+                ErrorKind::UnsupportedOperation.into()
             )),
             Ok(false)
         );
@@ -411,10 +407,8 @@ mod tests {
     fn a_failed_pause_is_reported_and_keeps_pausing_enabled() {
         let mut supported = true;
         assert!(
-            pause_if_supported(&mut supported, || Err(
-                cpal::ErrorKind::DeviceNotAvailable.into()
-            ))
-            .is_err()
+            pause_if_supported(&mut supported, || Err(ErrorKind::DeviceNotAvailable.into()))
+                .is_err()
         );
         assert!(supported);
     }
@@ -454,9 +448,9 @@ mod tests {
         );
     }
 
-    // A sentinel buffer proves the trailing 116-frame chunk was converted before
-    // the invocation closed; the end record counts converted chunks, so an early
-    // end record would publish 3 instead of 4 (`rtsan-admit` reads that count).
+    /// A sentinel buffer proves the trailing 116-frame chunk was converted before
+    /// the invocation closed; the end record counts converted chunks, so an early
+    /// end record would publish 3 instead of 4 (`rtsan-admit` reads that count).
     #[kithara::test]
     fn converted_output_converts_a_trailing_partial_chunk_before_its_end_record() {
         probe::register_probes();
@@ -483,8 +477,8 @@ mod tests {
         );
     }
 
-    // A registered emitter that runs no device invocation publishes no begin or
-    // end record, so an enabled-emitter admission has nothing to admit.
+    /// A registered emitter that runs no device invocation publishes no begin or
+    /// end record, so an enabled-emitter admission has nothing to admit.
     #[kithara::test]
     fn a_registered_emitter_publishes_no_record_without_an_invocation() {
         probe::register_probes();
@@ -516,8 +510,8 @@ mod tests {
         assert_ne!(flags & consts::CALLBACK_FLAG_INFERRED_UNDERFLOW, 0);
         assert_eq!(
             (
-                error_kind_code(cpal::ErrorKind::Xrun) as u64,
-                error_kind_code(cpal::ErrorKind::Other) as u64
+                error_kind_code(ErrorKind::Xrun) as u64,
+                error_kind_code(ErrorKind::Other) as u64
             ),
             (StreamErrorCode::Xrun as u64, StreamErrorCode::Other as u64)
         );

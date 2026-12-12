@@ -103,12 +103,12 @@ pub(crate) enum TransferError {
 }
 
 pub(crate) trait TransferObserver {
-    fn on_budget_expired(&self, _requests_started: u64, _retained_bytes: u64) {}
-    fn on_request(&self, _sequence: u64, _offset: u64, _remaining: Duration) {}
-    fn on_response_timeout(&self, _sequence: u64, _offset: u64) {}
-    fn on_response_status(&self, _sequence: u64, _offset: u64, _status: StatusCode) {}
     fn on_body(&self, _sequence: u64, _offset: u64, _retained_bytes: usize, _complete: bool) {}
+    fn on_budget_expired(&self, _requests_started: u64, _retained_bytes: u64) {}
     fn on_failure(&self, _requests_started: u64, _retained_bytes: usize) {}
+    fn on_request(&self, _sequence: u64, _offset: u64, _remaining: Duration) {}
+    fn on_response_status(&self, _sequence: u64, _offset: u64, _status: StatusCode) {}
+    fn on_response_timeout(&self, _sequence: u64, _offset: u64) {}
 }
 
 pub(crate) struct TransferRequest<'a> {

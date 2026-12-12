@@ -4,26 +4,9 @@ use super::PlayerResource;
 use crate::worker::PcmPacket;
 
 impl PlayerResource {
-    delegate::delegate! {
-        to self.receiver.as_ref() {
-            #[must_use]
-            pub fn spec(&self) -> AudioSpec;
-        }
-    }
-
-    /// Immutable next-producer metadata, independent of the consumed raw mark.
-    #[must_use]
-    pub fn next_chunk_info(&self) -> Option<AudioChunkInfo> {
-        self.receiver.next_chunk_info()
-    }
-
     #[must_use]
     pub fn decoded_frontier(&self) -> f64 {
         self.receiver.decoded_frontier().as_secs_f64()
-    }
-
-    pub(super) fn segment(&self) -> SegmentId {
-        self.lane.segment
     }
 
     pub(crate) fn frames_until_boundary(&self) -> Option<usize> {
@@ -36,6 +19,23 @@ impl PlayerResource {
                 Some(chunk.frames().saturating_sub(offset))
             }
             PcmPacket::Chunk(_) | PcmPacket::Failed { .. } => None,
+        }
+    }
+
+    /// Immutable next-producer metadata, independent of the consumed raw mark.
+    #[must_use]
+    pub fn next_chunk_info(&self) -> Option<AudioChunkInfo> {
+        self.receiver.next_chunk_info()
+    }
+
+    pub(super) fn segment(&self) -> SegmentId {
+        self.lane.segment
+    }
+
+    delegate::delegate! {
+        to self.receiver.as_ref() {
+            #[must_use]
+            pub fn spec(&self) -> AudioSpec;
         }
     }
 }

@@ -17,7 +17,7 @@ use kithara::{
     warp::WarpConfigPatch,
     worker::{DispatcherConfigPatch, WorkerConfigPatch},
 };
-use serde::Deserialize;
+use serde::{Deserialize, de::Error};
 use serde_yaml_ng::Value;
 
 use crate::{config::AppConfigPatch, pools::PoolsSection};
@@ -90,19 +90,19 @@ impl<'de> Deserialize<'de> for Audio {
             .remove("preload_chunks")
             .map(serde_yaml_ng::from_value)
             .transpose()
-            .map_err(serde::de::Error::custom)?;
+            .map_err(Error::custom)?;
         let audio_buffer_chunks = fields
             .remove("audio_buffer_chunks")
             .map(serde_yaml_ng::from_value)
             .transpose()
-            .map_err(serde::de::Error::custom)?;
+            .map_err(Error::custom)?;
         let pipeline = serde_yaml_ng::from_value(Value::Mapping(
             fields
                 .into_iter()
                 .map(|(key, value)| (Value::String(key), value))
                 .collect(),
         ))
-        .map_err(serde::de::Error::custom)?;
+        .map_err(Error::custom)?;
         Ok(Self {
             pipeline,
             preload_chunks,

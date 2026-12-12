@@ -54,6 +54,10 @@ impl EqLayout {
         }
     }
 
+    fn update_sample_rate(&mut self, sample_rate: NonZeroU32) {
+        self.channels.update_sample_rate(sample_rate.get());
+    }
+
     delegate::delegate! {
         to self.channels {
             /// Number of bands prepared in this layout.
@@ -65,10 +69,6 @@ impl EqLayout {
             fn set_kill(&mut self, band: usize, on: bool);
             fn clear_kills(&mut self);
         }
-    }
-
-    fn update_sample_rate(&mut self, sample_rate: NonZeroU32) {
-        self.channels.update_sample_rate(sample_rate.get());
     }
 }
 
@@ -123,29 +123,109 @@ impl StereoEq {
         }
     }
 
-    /// A stereo EQ sounding `layout` immediately, without an initial crossover.
+    /// Whether a settled sounding layout contains the requested band.
     #[must_use]
-    pub fn with_layout<S>(
-        config: &EqConfig<S>,
-        sample_rate: NonZeroU32,
-        mut layout: Box<EqLayout>,
-    ) -> Self {
-        layout.update_sample_rate(sample_rate);
-        Self {
-            active: Some(layout),
-            ..Self::new(config, sample_rate)
+    pub fn accepts_gain_program(&self, band: usize) -> bool {
+        !matches!(self.update, Some(LayoutUpdate::Pending(_)))
+            && self.crossover.has_settled()
+            && self
+                .active
+                .as_ref()
+                .is_some_and(|layout| band < layout.band_count())
+    }
+
+    /// Crosses over to a waiting layout once the crossover in progress settled.
+    fn advance(&mut self) {
+        if !self.crossover.has_settled() {
+            return;
+        }
+        match self.update.take() {
+            Some(LayoutUpdate::Pending(incoming)) => {
+                self.update = self.retiring.take().map(LayoutUpdate::Retired);
+                self.retiring = self.active.replace(incoming);
+                self.crossover.set_mix(Mix::FULLY_DRY, FadeCurve::Linear);
+                self.crossover.reset_to_target();
+                self.crossover.set_mix(Mix::FULLY_WET, FadeCurve::Linear);
+            }
+            update => self.update = update,
         }
     }
 
-    /// Takes `layout`, retuned to this EQ's rate, to cross over to once the crossover in
-    /// progress settles, and hands back the layout it displaces: one still waiting, or the one
-    /// the last crossover retired. Nothing it held is freed here.
-    pub fn take_layout(&mut self, mut layout: Box<EqLayout>) -> Option<Box<EqLayout>> {
-        layout.update_sample_rate(self.sample_rate);
-        layout.clear_kills();
-        self.update
-            .replace(LayoutUpdate::Pending(layout))
-            .map(LayoutUpdate::into_inner)
+    /// Apply gain values for silent frames without advancing filter or crossover history.
+    /// # Errors
+    /// Refuses a nonempty row whose length differs from `frames`, before mutation.
+    pub fn advance_gains<G: AsRef<[f64]>>(
+        &mut self,
+        gains: &[G],
+        frames: usize,
+    ) -> Result<(), GainShapeError> {
+        if validate_gains(gains, frames)?
+            && let Some(active) = self.active.as_deref_mut()
+        {
+            for frame in 0..frames {
+                active.apply_gains(gains, frame);
+            }
+        }
+        Ok(())
+    }
+
+    /// The number of bands in the layout that receives commands.
+    #[must_use]
+    pub fn band_count(&self) -> usize {
+        self.target_layout().map_or(0, EqLayout::band_count)
+    }
+
+    /// Whether kill is engaged for `band` in the same layout as [`Self::target_gain`].
+    #[must_use]
+    pub fn killed(&self, band: usize) -> Option<bool> {
+        self.target_layout()?.killed(band)
+    }
+
+    /// Runs both channels through the sounding layout in place, crossing over from the layout
+    /// it replaced until the crossover settles.
+    pub fn process(&mut self, left: &mut [f32], right: &mut [f32]) {
+        self.process_gains(left, right, &[] as &[&[f64]]);
+    }
+
+    fn process_gains(&mut self, left: &mut [f32], right: &mut [f32], gains: &[impl AsRef<[f64]>]) {
+        self.advance();
+        if let Some(active) = self.active.as_deref_mut() {
+            render_stereo(
+                active,
+                self.retiring.as_deref_mut(),
+                &mut self.crossover,
+                left,
+                right,
+                gains,
+            );
+        }
+    }
+
+    /// Apply one prepared dB row per band; an empty row leaves that band under manual control.
+    /// # Errors
+    /// Refuses a nonempty row whose length differs from the common channel prefix, before mutation.
+    pub fn process_with_gains<G: AsRef<[f64]>>(
+        &mut self,
+        left: &mut [f32],
+        right: &mut [f32],
+        gains: &[G],
+    ) -> Result<(), GainShapeError> {
+        if validate_gains(gains, left.len().min(right.len()))? {
+            self.process_gains(left, right, gains);
+        } else {
+            self.process(left, right);
+        }
+        Ok(())
+    }
+
+    /// Returns every addressed band to neutral gain with kill off.
+    pub fn reset_gains(&mut self) {
+        if let Some(layout) = self.target_layout_mut() {
+            for band in 0..layout.band_count() {
+                layout.set_gain(band, GainDb::DEFAULT);
+                layout.set_kill(band, false);
+            }
+        }
     }
 
     /// Ramps `band` to `gain_db` on the layout a gain speaks of: the one waiting to be crossed
@@ -163,32 +243,21 @@ impl StereoEq {
         }
     }
 
-    /// Returns every addressed band to neutral gain with kill off.
-    pub fn reset_gains(&mut self) {
-        if let Some(layout) = self.target_layout_mut() {
-            for band in 0..layout.band_count() {
-                layout.set_gain(band, GainDb::DEFAULT);
-                layout.set_kill(band, false);
-            }
-        }
+    /// Takes `layout`, retuned to this EQ's rate, to cross over to once the crossover in
+    /// progress settles, and hands back the layout it displaces: one still waiting, or the one
+    /// the last crossover retired. Nothing it held is freed here.
+    pub fn take_layout(&mut self, mut layout: Box<EqLayout>) -> Option<Box<EqLayout>> {
+        layout.update_sample_rate(self.sample_rate);
+        layout.clear_kills();
+        self.update
+            .replace(LayoutUpdate::Pending(layout))
+            .map(LayoutUpdate::into_inner)
     }
 
     /// Target gain of `band` in the layout that receives commands.
     #[must_use]
     pub fn target_gain(&self, band: usize) -> Option<GainDb> {
         self.target_layout()?.target_gain(band)
-    }
-
-    /// Whether kill is engaged for `band` in the same layout as [`Self::target_gain`].
-    #[must_use]
-    pub fn killed(&self, band: usize) -> Option<bool> {
-        self.target_layout()?.killed(band)
-    }
-
-    /// The number of bands in the layout that receives commands.
-    #[must_use]
-    pub fn band_count(&self) -> usize {
-        self.target_layout().map_or(0, EqLayout::band_count)
     }
 
     fn target_layout(&self) -> Option<&EqLayout> {
@@ -204,17 +273,6 @@ impl StereoEq {
             Some(LayoutUpdate::Pending(layout)) => Some(layout.as_mut()),
             _ => self.active.as_deref_mut(),
         }
-    }
-
-    /// Whether a settled sounding layout contains the requested band.
-    #[must_use]
-    pub fn accepts_gain_program(&self, band: usize) -> bool {
-        !matches!(self.update, Some(LayoutUpdate::Pending(_)))
-            && self.crossover.has_settled()
-            && self
-                .active
-                .as_ref()
-                .is_some_and(|layout| band < layout.band_count())
     }
 
     /// Retunes every layout this EQ holds, and its crossover, to `sample_rate`.
@@ -236,75 +294,17 @@ impl StereoEq {
         }
     }
 
-    /// Runs both channels through the sounding layout in place, crossing over from the layout
-    /// it replaced until the crossover settles.
-    pub fn process(&mut self, left: &mut [f32], right: &mut [f32]) {
-        self.process_gains(left, right, &[] as &[&[f64]]);
-    }
-
-    /// Apply one prepared dB row per band; an empty row leaves that band under manual control.
-    /// # Errors
-    /// Refuses a nonempty row whose length differs from the common channel prefix, before mutation.
-    pub fn process_with_gains<G: AsRef<[f64]>>(
-        &mut self,
-        left: &mut [f32],
-        right: &mut [f32],
-        gains: &[G],
-    ) -> Result<(), GainShapeError> {
-        if validate_gains(gains, left.len().min(right.len()))? {
-            self.process_gains(left, right, gains);
-        } else {
-            self.process(left, right);
-        }
-        Ok(())
-    }
-
-    /// Apply gain values for silent frames without advancing filter or crossover history.
-    /// # Errors
-    /// Refuses a nonempty row whose length differs from `frames`, before mutation.
-    pub fn advance_gains<G: AsRef<[f64]>>(
-        &mut self,
-        gains: &[G],
-        frames: usize,
-    ) -> Result<(), GainShapeError> {
-        if validate_gains(gains, frames)?
-            && let Some(active) = self.active.as_deref_mut()
-        {
-            for frame in 0..frames {
-                active.apply_gains(gains, frame);
-            }
-        }
-        Ok(())
-    }
-
-    fn process_gains(&mut self, left: &mut [f32], right: &mut [f32], gains: &[impl AsRef<[f64]>]) {
-        self.advance();
-        if let Some(active) = self.active.as_deref_mut() {
-            render_stereo(
-                active,
-                self.retiring.as_deref_mut(),
-                &mut self.crossover,
-                left,
-                right,
-                gains,
-            );
-        }
-    }
-
-    /// Crosses over to a waiting layout once the crossover in progress settled.
-    fn advance(&mut self) {
-        if !self.crossover.has_settled() {
-            return;
-        }
-        match self.update.take() {
-            Some(LayoutUpdate::Pending(incoming)) => {
-                self.update = self.retiring.take().map(LayoutUpdate::Retired);
-                self.retiring = self.active.replace(incoming);
-                self.crossover.set_mix(Mix::FULLY_DRY, FadeCurve::Linear);
-                self.crossover.reset_to_target();
-                self.crossover.set_mix(Mix::FULLY_WET, FadeCurve::Linear);
-            }
-            update => self.update = update,
+    /// A stereo EQ sounding `layout` immediately, without an initial crossover.
+    #[must_use]
+    pub fn with_layout<S>(
+        config: &EqConfig<S>,
+        sample_rate: NonZeroU32,
+        mut layout: Box<EqLayout>,
+    ) -> Self {
+        layout.update_sample_rate(sample_rate);
+        Self {
+            active: Some(layout),
+            ..Self::new(config, sample_rate)
         }
     }
 }

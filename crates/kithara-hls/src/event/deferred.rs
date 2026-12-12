@@ -33,10 +33,6 @@ impl HlsEvents {
         self.pending.enqueue(Observation::Event(event));
     }
 
-    pub(crate) fn reader_seek(&self, source: Arc<dyn ByteMap>, from: u64, to: u64) {
-        self.pending.enqueue(Observation::Seek { source, from, to });
-    }
-
     pub(crate) fn flush(&self) {
         self.pending.flush_map(|observation| match observation {
             Observation::Event(event) => event,
@@ -58,5 +54,9 @@ impl HlsEvents {
                 }
             }
         });
+    }
+
+    pub(crate) fn reader_seek(&self, source: Arc<dyn ByteMap>, from: u64, to: u64) {
+        self.pending.enqueue(Observation::Seek { source, from, to });
     }
 }

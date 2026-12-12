@@ -7,15 +7,6 @@ use anyhow::{Result, bail};
 use quote::ToTokens as _;
 use syn::{Attribute, Expr, Item, Lit, Meta, Token, punctuated::Punctuated};
 
-/// `cfg` keys that may hold several values in one build; every other keyed
-/// atom (`target_os`, `target_arch`, ...) has exactly one value per build.
-const MULTI_VALUED_KEYS: &[&str] = &[
-    "feature",
-    "target_feature",
-    "target_family",
-    "target_has_atomic",
-];
-
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) struct Atom {
     key: String,
@@ -124,6 +115,15 @@ impl Predicate {
         atoms: &[Atom],
         enabled: &mut BTreeSet<Atom>,
     ) -> bool {
+        /// `cfg` keys that may hold several values in one build; every other keyed
+        /// atom (`target_os`, `target_arch`, ...) has exactly one value per build.
+        const MULTI_VALUED_KEYS: &[&str] = &[
+            "feature",
+            "target_feature",
+            "target_family",
+            "target_has_atomic",
+        ];
+
         let Some((atom, remaining)) = atoms.split_first() else {
             return left.evaluate(enabled) && right.evaluate(enabled);
         };

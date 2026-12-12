@@ -56,16 +56,6 @@ impl PlanQueue {
         }
     }
 
-    pub(in crate::variant) fn lock(&self) -> PlanGuard<'_> {
-        let state = self.state.lock();
-        PlanGuard {
-            state,
-            revision: &self.revision,
-            init_planned: &self.init_planned,
-            segments_planned: self.segments_planned.load(),
-        }
-    }
-
     pub(in crate::variant) fn advance_window(&self, window: Range<u32>) {
         let mut state = self.state.lock();
         let previous_end = {
@@ -91,6 +81,16 @@ impl PlanQueue {
         }
         let displaced = self.segments_planned.swap(Arc::new(members));
         state.retired.retire(displaced);
+    }
+
+    pub(in crate::variant) fn lock(&self) -> PlanGuard<'_> {
+        let state = self.state.lock();
+        PlanGuard {
+            state,
+            revision: &self.revision,
+            init_planned: &self.init_planned,
+            segments_planned: self.segments_planned.load(),
+        }
     }
 
     fn mark(
@@ -160,17 +160,6 @@ impl PlanGuard<'_> {
         planned.map(|planned| (planned, PlanRevision(self.revision.load(Ordering::Relaxed))))
     }
 
-    #[cfg(test)]
-    pub(in crate::variant) fn push_back(&mut self, planned: PlannedFetch) {
-        self.state.queue.push_back(planned);
-        PlanQueue::mark(self.init_planned, &self.segments_planned, planned, true);
-    }
-
-    pub(in crate::variant) fn push_front(&mut self, planned: PlannedFetch) {
-        self.state.queue.push_front(planned);
-        PlanQueue::mark(self.init_planned, &self.segments_planned, planned, true);
-    }
-
     /// Promote reader demand without superseding the plan or preceding its init.
     pub(in crate::variant) fn prioritize_segment(&mut self, segment: u32) {
         let planned = PlannedFetch::Segment(segment);
@@ -184,6 +173,17 @@ impl PlanGuard<'_> {
         }
         let at = usize::from(self.state.queue.front() == Some(&PlannedFetch::Init));
         self.state.queue.insert(at, planned);
+        PlanQueue::mark(self.init_planned, &self.segments_planned, planned, true);
+    }
+
+    #[cfg(test)]
+    pub(in crate::variant) fn push_back(&mut self, planned: PlannedFetch) {
+        self.state.queue.push_back(planned);
+        PlanQueue::mark(self.init_planned, &self.segments_planned, planned, true);
+    }
+
+    pub(in crate::variant) fn push_front(&mut self, planned: PlannedFetch) {
+        self.state.queue.push_front(planned);
         PlanQueue::mark(self.init_planned, &self.segments_planned, planned, true);
     }
 

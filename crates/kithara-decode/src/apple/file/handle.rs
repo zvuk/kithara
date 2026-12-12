@@ -153,8 +153,8 @@ impl AppleAudioFile {
     where
         S: HasPool<u8>,
     {
-        // A header has four fixed bytes, up to seven counter bytes, four optional size/rate
-        // bytes and a CRC. The native body scan and its next-header probe need this headroom.
+        /// A header has four fixed bytes, up to seven counter bytes, four optional size/rate
+        /// bytes and a CRC. The native body scan and its next-header probe need this headroom.
         const MAX_FRAME_HEADER_BYTES: usize = 16;
         let upper_bound: UInt32 = handle
             .get_property(AUDIO_FILE_PROPERTY_PACKET_SIZE_UPPER_BOUND)

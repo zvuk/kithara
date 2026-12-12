@@ -88,19 +88,6 @@ where
         }
     }
 
-    pub(crate) fn inactive(
-        cancel: CancelToken,
-        signal: SizeSignal,
-        variant_index: usize,
-        variant: Arc<HlsVariant<S>>,
-        head_end: Option<Duration>,
-    ) -> Self {
-        let mut session = Self::active(cancel, signal, variant_index, variant, 0);
-        *session.active.get_mut() = false;
-        session.readiness = SessionReadiness::Inactive { head_end };
-        session
-    }
-
     pub(crate) fn advance(&self, bytes: u64) {
         let position = self.projected_position();
         self.advance_from(position, bytes);
@@ -136,35 +123,6 @@ where
         budget: usize,
     ) -> Vec<FetchCmd> {
         self.dispatch_capped(ctx, budget, None)
-    }
-
-    pub(crate) fn dispatch_head(
-        &self,
-        ctx: &crate::variant::PlanCtx<S>,
-        budget: usize,
-    ) -> Vec<FetchCmd> {
-        if matches!(
-            self.readiness,
-            SessionReadiness::Inactive { head_end: None }
-        ) && self.variant.has_init()
-            && (self.variant.init_size() == 0 || self.position() < self.variant.init_size())
-        {
-            return self.dispatch_capped(ctx, budget, Some(PlannedFetch::Init));
-        }
-        let segment = self
-            .variant
-            .demand_segment_at_offset(self.position())
-            .unwrap_or(0);
-        let end = match self.readiness {
-            SessionReadiness::Inactive {
-                head_end: Some(end),
-            } => self
-                .variant
-                .segment_index_at_time(end.saturating_sub(Duration::from_nanos(1)))
-                .map_or(segment, |head| head.max(segment)),
-            _ => segment,
-        };
-        self.dispatch_capped(ctx, budget, Some(PlannedFetch::Segment(end)))
     }
 
     fn dispatch_capped(
@@ -210,6 +168,35 @@ where
         self.dispatch_capped(ctx, budget, cap)
     }
 
+    pub(crate) fn dispatch_head(
+        &self,
+        ctx: &crate::variant::PlanCtx<S>,
+        budget: usize,
+    ) -> Vec<FetchCmd> {
+        if matches!(
+            self.readiness,
+            SessionReadiness::Inactive { head_end: None }
+        ) && self.variant.has_init()
+            && (self.variant.init_size() == 0 || self.position() < self.variant.init_size())
+        {
+            return self.dispatch_capped(ctx, budget, Some(PlannedFetch::Init));
+        }
+        let segment = self
+            .variant
+            .demand_segment_at_offset(self.position())
+            .unwrap_or(0);
+        let end = match self.readiness {
+            SessionReadiness::Inactive {
+                head_end: Some(end),
+            } => self
+                .variant
+                .segment_index_at_time(end.saturating_sub(Duration::from_nanos(1)))
+                .map_or(segment, |head| head.max(segment)),
+            _ => segment,
+        };
+        self.dispatch_capped(ctx, budget, Some(PlannedFetch::Segment(end)))
+    }
+
     /// Fetches for the audible session while a variant transition is building.
     ///
     /// Capped at the owed window, so the outgoing look-ahead cannot hold
@@ -234,26 +221,17 @@ where
         )
     }
 
-    fn owed_segment_end(&self, latch: Duration) -> Option<u32> {
-        let read_end = self
-            .variant
-            .demand_segment_at_offset(self.projected_position().byte)
-            .map(|seg_idx| seg_idx.saturating_add(1));
-        let latch_end = self
-            .variant
-            .segment_index_at_time(latch)
-            .map(|seg_idx| seg_idx.saturating_add(1));
-        let wait_end = self
-            .variant
-            .read_wait_end()
-            .and_then(|end| self.find_at_offset(end.saturating_sub(1)))
-            .map(|(seg_idx, _, _)| seg_idx);
-        [read_end, latch_end, wait_end].into_iter().flatten().max()
-    }
-
-    pub(crate) fn take_retired_lookahead(&self, latch: Duration) -> Vec<CancelToken> {
-        self.cancel
-            .take_retired_lookahead(self.owed_segment_end(latch))
+    pub(crate) fn inactive(
+        cancel: CancelToken,
+        signal: SizeSignal,
+        variant_index: usize,
+        variant: Arc<HlsVariant<S>>,
+        head_end: Option<Duration>,
+    ) -> Self {
+        let mut session = Self::active(cancel, signal, variant_index, variant, 0);
+        *session.active.get_mut() = false;
+        session.readiness = SessionReadiness::Inactive { head_end };
+        session
     }
 
     pub(crate) fn incoming(
@@ -293,6 +271,27 @@ where
         }
     }
 
+    pub(crate) fn new_reader_control(&self) -> ReaderControl {
+        ReaderControl::new(Some(self.cancel.root.clone()))
+    }
+
+    fn owed_segment_end(&self, latch: Duration) -> Option<u32> {
+        let read_end = self
+            .variant
+            .demand_segment_at_offset(self.projected_position().byte)
+            .map(|seg_idx| seg_idx.saturating_add(1));
+        let latch_end = self
+            .variant
+            .segment_index_at_time(latch)
+            .map(|seg_idx| seg_idx.saturating_add(1));
+        let wait_end = self
+            .variant
+            .read_wait_end()
+            .and_then(|end| self.find_at_offset(end.saturating_sub(1)))
+            .map(|(seg_idx, _, _)| seg_idx);
+        [read_end, latch_end, wait_end].into_iter().flatten().max()
+    }
+
     pub(crate) fn position(&self) -> u64 {
         self.projected_position().byte
     }
@@ -316,10 +315,6 @@ where
         self.set_position(anchor.byte_offset);
         self.arm_peer();
         Ok(Some(anchor))
-    }
-
-    pub(crate) fn new_reader_control(&self) -> ReaderControl {
-        ReaderControl::new(Some(self.cancel.root.clone()))
     }
 
     pub(super) fn projected_position(&self) -> SessionPosition {
@@ -365,6 +360,11 @@ where
     pub(crate) fn take_prefetch_resume(&self) -> bool {
         self.variant
             .take_prefetch_resume_at(self.position.load(Ordering::SeqCst))
+    }
+
+    pub(crate) fn take_retired_lookahead(&self, latch: Duration) -> Vec<CancelToken> {
+        self.cancel
+            .take_retired_lookahead(self.owed_segment_end(latch))
     }
 
     pub(crate) fn variant(&self) -> Arc<HlsVariant<S>> {

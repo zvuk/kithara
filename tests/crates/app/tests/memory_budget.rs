@@ -1,12 +1,3 @@
-//! What each subsystem of the desktop composition root holds on the heap.
-//!
-//! The application's own footprint is dominated by the GPU renderer and, in a
-//! debug build, by its code and symbols — neither of which a test process can
-//! stand in for. What this pins is the half a test *can* own: the non-GUI
-//! composition root, built exactly the way `kithara-app`'s `main` builds it,
-//! with a budget per subsystem so a regression names the subsystem that grew
-//! rather than a single total that says only "more".
-
 use kithara::{
     assets::StorageBackend,
     download::{Downloader, DownloaderConfig},

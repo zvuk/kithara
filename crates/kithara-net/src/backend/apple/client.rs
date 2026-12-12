@@ -42,6 +42,21 @@ impl Transport {
         }
     }
 
+    fn response(response: AppleStreamResponse, url: &Url) -> Result<Response<HttpBody>, NetError> {
+        let Some(status) = response.status else {
+            response.cancel();
+            return Err(NetError::Network(format!(
+                "NSURLSession returned a non-HTTP response for {url}"
+            )));
+        };
+        let mut head = Response::builder().status(status);
+        for (name, value) in response.headers.iter() {
+            head = head.header(name, value);
+        }
+        head.body(external_body(ByteStream::from(response).into_inner()))
+            .map_err(|error| NetError::Network(error.to_string()))
+    }
+
     #[kithara::flash(io)]
     async fn send(&self, request: Request<Bytes>) -> Result<Response<HttpBody>, NetError> {
         let (parts, body) = request.into_parts();
@@ -78,21 +93,6 @@ impl Transport {
         let request = AppleRequest::new(&url, method, None, Some(headers), body, accept_encoding)?;
         let response = self.session.stream(request, self.cancel.clone()).await?;
         Self::response(response, &url)
-    }
-
-    fn response(response: AppleStreamResponse, url: &Url) -> Result<Response<HttpBody>, NetError> {
-        let Some(status) = response.status else {
-            response.cancel();
-            return Err(NetError::Network(format!(
-                "NSURLSession returned a non-HTTP response for {url}"
-            )));
-        };
-        let mut head = Response::builder().status(status);
-        for (name, value) in response.headers.iter() {
-            head = head.header(name, value);
-        }
-        head.body(external_body(ByteStream::from(response).into_inner()))
-            .map_err(|error| NetError::Network(error.to_string()))
     }
 }
 

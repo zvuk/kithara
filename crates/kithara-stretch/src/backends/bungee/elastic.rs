@@ -51,8 +51,6 @@ impl BungeeElastic {
     where
         S: HasPool<f32>,
     {
-        // One grain hop per probe fills the pipeline grain by grain; a longer
-        // probe only renders more grains of silence to the same latency.
         let probe_frames = config
             .max_source_frames()
             .min(config.max_output_frames())
@@ -168,7 +166,7 @@ impl BungeeElastic {
         }
     }
 
-    fn reset_rate(&mut self) {
+    const fn reset_rate(&mut self) {
         self.last_request = None;
         self.rate_age_frames = 0;
         self.tail_remaining = None;

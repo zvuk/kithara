@@ -125,11 +125,6 @@ impl<C: LiveConfig, P: Protocol> Live<C, P> {
         Ok(seq)
     }
 
-    /// Records a checked change carried by a batch the owner built and sent itself.
-    pub fn track(&mut self, seq: Seq, when: When<P::Clock>, change: C::Change) {
-        self.in_flight.push_back((seq, when, change));
-    }
-
     /// Settles the copy of the change `receipt` answers: an applied change
     /// moves into the configuration and a rejected one is dropped. Returns the
     /// copy either way, or `None` when the batch carried no change of this
@@ -148,6 +143,11 @@ impl<C: LiveConfig, P: Protocol> Live<C, P> {
             self.config.apply_change(change);
         }
         Some(SettledChange { change, when })
+    }
+
+    /// Records a checked change carried by a batch the owner built and sent itself.
+    pub fn track(&mut self, seq: Seq, when: When<P::Clock>, change: C::Change) {
+        self.in_flight.push_back((seq, when, change));
     }
 }
 

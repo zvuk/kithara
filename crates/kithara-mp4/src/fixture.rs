@@ -1,10 +1,3 @@
-//! Synthetic fragmented-mp4 bytes the walk tests read.
-//!
-//! Hand-built rather than muxed: the walks under test are the only thing
-//! that should have to parse these bytes, and a fixture that needs an
-//! encoder would drag a codec graph into a crate whose whole point is not
-//! having one.
-
 use std::{
     io,
     io::Error,

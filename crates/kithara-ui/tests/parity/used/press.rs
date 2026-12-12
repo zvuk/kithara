@@ -1,12 +1,3 @@
-//! What the two hosts do with one and the same press.
-//!
-//! The rest of this module compares the boxes a document is laid out into. A
-//! press is a second thing the two owe each other and neither the rect corpus
-//! nor a photograph can see: the hosts route it through machinery with nothing
-//! in common, one against boxes read out of a tree it keeps and the other by
-//! letting iced walk a tree it rebuilt, and a press that reaches a different
-//! control on one host than on the other draws exactly the same picture.
-
 use kithara_test_utils::kithara;
 use kithara_ui::{
     app::{App, Config, Ui},

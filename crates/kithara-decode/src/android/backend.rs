@@ -1,5 +1,3 @@
-//! How the platform owner's types reach decode's own vocabulary.
-
 use kithara_android::{AndroidBackendError, media::OutputFormat};
 use kithara_signal::AudioSpec;
 use kithara_stream::AudioCodec;

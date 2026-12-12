@@ -240,6 +240,19 @@ impl FormatReader for MpaReader<'_> {
 }
 
 impl<'s> MpaReader<'s> {
+    fn coarse_seek_index(&self) -> Option<MpegSeekIndex> {
+        if let Some(index) = self.seek_index {
+            return Some(index);
+        }
+        let byte_len = self.reader.byte_len()?;
+        let len = byte_len.checked_sub(self.first_packet_pos)?;
+        (len > 0).then_some(MpegSeekIndex {
+            start: self.first_packet_pos,
+            len,
+            toc: None,
+        })
+    }
+
     /// Reads a packet into caller-provided bounded storage.
     ///
     /// # Errors
@@ -317,19 +330,6 @@ impl<'s> MpaReader<'s> {
         }
 
         Ok(())
-    }
-
-    fn coarse_seek_index(&self) -> Option<MpegSeekIndex> {
-        if let Some(index) = self.seek_index {
-            return Some(index);
-        }
-        let byte_len = self.reader.byte_len()?;
-        let len = byte_len.checked_sub(self.first_packet_pos)?;
-        (len > 0).then_some(MpegSeekIndex {
-            start: self.first_packet_pos,
-            len,
-            toc: None,
-        })
     }
 
     fn preseek_coarse(
@@ -628,7 +628,6 @@ impl<'s> MpaReader<'s> {
             }
         }
 
-        // Layer III decoder priming exists even without an encoder trim tag.
         if matches!(header.layer, MpegLayer::Layer3) && track.delay.unwrap_or(0) == 0 {
             let delay = consts::LAME_LAYOUT_DECODER_DELAY;
             track.with_delay(delay);
@@ -820,7 +819,7 @@ struct PendingSeek {
 }
 
 impl PendingSeek {
-    fn remember(&mut self, frame: FramePos) {
+    const fn remember(&mut self, frame: FramePos) {
         self.frames[self.n_parsed & consts::REF_FRAMES_MASK] = frame;
         self.n_parsed += 1;
     }

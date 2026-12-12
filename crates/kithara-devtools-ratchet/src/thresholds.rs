@@ -4,16 +4,33 @@ use std::{collections::BTreeSet, fs, path::Path};
 
 use anyhow::{Context as _, Result, ensure};
 use serde::de::DeserializeOwned;
+use toml::{Table, Value};
 
 use crate::{Check, CheckConfig, CheckContext, Namespace, ScanPolicy, violation::Violation};
 
 /// Raw per-check configuration, owned once by a namespace run.
 #[derive(Debug, Default)]
 pub struct Thresholds {
-    table: toml::Table,
+    table: Table,
 }
 
 impl Thresholds {
+    /// Deserialize only the built-in sections into their typed family config.
+    ///
+    /// # Errors
+    /// Returns an error for invalid built-in fields.
+    pub fn built_ins<C: DeserializeOwned>(&self, ids: &[&str]) -> Result<C> {
+        let table = self
+            .table
+            .iter()
+            .filter(|(id, _)| ids.contains(&id.as_str()))
+            .map(|(id, value)| (id.clone(), value.clone()))
+            .collect();
+        Value::Table(table)
+            .try_into()
+            .context("parse built-in thresholds")
+    }
+
     /// Load and validate every top-level ID before any check executes.
     ///
     /// # Errors
@@ -35,9 +52,9 @@ impl Thresholds {
             ensure!(known.insert(id), "duplicate check id `{id}`");
         }
         let table = match fs::read_to_string(path) {
-            Ok(text) => toml::from_str::<toml::Table>(&text)
+            Ok(text) => toml::from_str::<Table>(&text)
                 .with_context(|| format!("parse {}", path.display()))?,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => toml::Table::new(),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Table::new(),
             Err(error) => return Err(error).with_context(|| format!("read {}", path.display())),
         };
         for id in table.keys() {
@@ -59,25 +76,9 @@ impl Thresholds {
         self.table
             .get(id)
             .cloned()
-            .unwrap_or_else(|| toml::Value::Table(toml::Table::new()))
+            .unwrap_or_else(|| Value::Table(Table::new()))
             .try_into()
             .with_context(|| format!("parse thresholds for `{id}`"))
-    }
-
-    /// Deserialize only the built-in sections into their typed family config.
-    ///
-    /// # Errors
-    /// Returns an error for invalid built-in fields.
-    pub fn built_ins<C: DeserializeOwned>(&self, ids: &[&str]) -> Result<C> {
-        let table = self
-            .table
-            .iter()
-            .filter(|(id, _)| ids.contains(&id.as_str()))
-            .map(|(id, value)| (id.clone(), value.clone()))
-            .collect();
-        toml::Value::Table(table)
-            .try_into()
-            .context("parse built-in thresholds")
     }
 }
 
@@ -88,6 +89,14 @@ struct PluginCheck<'a> {
 }
 
 impl<C: CheckConfig> Check<C> for PluginCheck<'_> {
+    fn fix(&self, ctx: &CheckContext<'_, C>, apply: bool) -> Result<crate::fix::FixOutcome> {
+        self.check.fix(&ctx.with_config(self.thresholds), apply)
+    }
+
+    fn run(&self, ctx: &CheckContext<'_, C>) -> Result<Vec<Violation>> {
+        self.check.run(&ctx.with_config(self.thresholds))
+    }
+
     delegate::delegate! {
         to self.check {
             fn id(&self) -> &'static str;
@@ -96,14 +105,6 @@ impl<C: CheckConfig> Check<C> for PluginCheck<'_> {
             fn autofix_hint(&self, namespace: Namespace) -> Option<String>;
             fn is_fixable(&self) -> bool;
         }
-    }
-
-    fn run(&self, ctx: &CheckContext<'_, C>) -> Result<Vec<Violation>> {
-        self.check.run(&ctx.with_config(self.thresholds))
-    }
-
-    fn fix(&self, ctx: &CheckContext<'_, C>, apply: bool) -> Result<crate::fix::FixOutcome> {
-        self.check.fix(&ctx.with_config(self.thresholds), apply)
     }
 }
 

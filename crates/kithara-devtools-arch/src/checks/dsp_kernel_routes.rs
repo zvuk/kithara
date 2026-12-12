@@ -14,12 +14,13 @@ use kithara_devtools_ratchet::{
 use proc_macro2::{Delimiter, TokenStream, TokenTree};
 use quote::ToTokens;
 use syn::{
-    Arm, Attribute, Expr, ExprCall, ExprMethodCall, ExprPath, Ident, ImplItem, Item, LitBool,
-    LitStr, Meta, Path as SynPath, Stmt, Token, parenthesized,
+    Arm, Attribute, Error, Expr, ExprCall, ExprMethodCall, ExprPath, Ident, ImplItem, Item, Lit,
+    LitBool, LitStr, Meta, Path as SynPath, PathArguments, Stmt, Token, parenthesized,
     parse::{Parse, ParseStream, Parser as _, discouraged::Speculative},
     parse_file, parse2,
     punctuated::Punctuated,
     spanned::Spanned,
+    token::Paren,
     visit::{self, Visit},
 };
 
@@ -284,17 +285,17 @@ struct SrcIncludeVisitor {
 }
 
 impl<'ast> Visit<'ast> for SrcIncludeVisitor {
+    fn visit_attribute(&mut self, attr: &'ast Attribute) {
+        check_meta_for_src_path(&attr.meta, &mut self.lines);
+        visit::visit_attribute(self, attr);
+    }
+
     fn visit_macro(&mut self, mac: &'ast syn::Macro) {
         if path_is(&mac.path, "include") && stream_points_to_src(&mac.tokens) {
             self.lines.insert(mac.path.span().start().line);
         }
         scan_macro_stream_for_src_includes(&mac.tokens, &mut self.lines);
         visit::visit_macro(self, mac);
-    }
-
-    fn visit_attribute(&mut self, attr: &'ast Attribute) {
-        check_meta_for_src_path(&attr.meta, &mut self.lines);
-        visit::visit_attribute(self, attr);
     }
 }
 
@@ -416,7 +417,7 @@ impl Parse for Cfg {
             return Ok(Self::Bool(input.parse::<LitBool>()?.value));
         }
         let key: Ident = input.parse()?;
-        if input.peek(syn::token::Paren) {
+        if input.peek(Paren) {
             let content;
             parenthesized!(content in input);
             let args: Cfgs = Punctuated::<Self, Token![,]>::parse_terminated(&content)?
@@ -427,9 +428,9 @@ impl Parse for Cfg {
                 "any" => Ok(Self::Any(args)),
                 "not" => match <[Self; 1]>::try_from(args) {
                     Ok([inner]) => Ok(Self::Not(Box::new(inner))),
-                    Err(_) => Err(syn::Error::new(key.span(), "expected one arg in `not`")),
+                    Err(_) => Err(Error::new(key.span(), "expected one arg in `not`")),
                 },
-                _ => Err(syn::Error::new(key.span(), "unsupported cfg predicate")),
+                _ => Err(Error::new(key.span(), "unsupported cfg predicate")),
             };
         }
         if input.peek(Token![=]) {
@@ -783,40 +784,6 @@ impl CallGraph {
         id
     }
 
-    fn register_named_node(&mut self, name: &str, ctx: FileCtx<'_>, cfgs: &[Cfg]) -> usize {
-        let id = self.new_node(ctx, cfgs, None);
-        self.by_name
-            .entry(qualified(ctx.owner.unwrap_or(ctx.scope), name))
-            .or_default()
-            .push(id);
-        id
-    }
-
-    fn resolve(&self, from: usize, name: &str) -> &[usize] {
-        let node = &self.nodes[from];
-        if !name.contains("::") {
-            let mut at = Some(from);
-            while let Some(id) = at {
-                if let Some(local) = self.nodes[id].local_children.get(name) {
-                    return local;
-                }
-                at = self.nodes[id].parent;
-            }
-        }
-        let key = if let Some(method) = name.strip_prefix("Self::") {
-            let Some(owner) = &node.owner else {
-                return &[];
-            };
-            format!("{owner}::{method}")
-        } else {
-            qualified(&node.scope, name)
-        };
-        self.by_name
-            .get(&key)
-            .map(Vec::as_slice)
-            .unwrap_or_default()
-    }
-
     fn reachable_routes(&self, roots: &[(usize, Cfgs)], test_build: Option<bool>) -> StrSet {
         let mut wl = ReachWorklist {
             reach: vec![None; self.nodes.len()],
@@ -870,6 +837,40 @@ impl CallGraph {
         }
         out
     }
+
+    fn register_named_node(&mut self, name: &str, ctx: FileCtx<'_>, cfgs: &[Cfg]) -> usize {
+        let id = self.new_node(ctx, cfgs, None);
+        self.by_name
+            .entry(qualified(ctx.owner.unwrap_or(ctx.scope), name))
+            .or_default()
+            .push(id);
+        id
+    }
+
+    fn resolve(&self, from: usize, name: &str) -> &[usize] {
+        let node = &self.nodes[from];
+        if !name.contains("::") {
+            let mut at = Some(from);
+            while let Some(id) = at {
+                if let Some(local) = self.nodes[id].local_children.get(name) {
+                    return local;
+                }
+                at = self.nodes[id].parent;
+            }
+        }
+        let key = if let Some(method) = name.strip_prefix("Self::") {
+            let Some(owner) = &node.owner else {
+                return &[];
+            };
+            format!("{owner}::{method}")
+        } else {
+            qualified(&node.scope, name)
+        };
+        self.by_name
+            .get(&key)
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+    }
 }
 
 struct BodyVisitor<'a> {
@@ -883,12 +884,12 @@ struct BodyVisitor<'a> {
 }
 
 impl<'ast> Visit<'ast> for BodyVisitor<'_> {
-    fn visit_expr(&mut self, expr: &'ast Expr) {
-        self.with_attrs(expr_attrs(expr), |this| visit::visit_expr(this, expr));
-    }
-
     fn visit_arm(&mut self, arm: &'ast Arm) {
         self.with_attrs(&arm.attrs, |this| visit::visit_arm(this, arm));
+    }
+
+    fn visit_expr(&mut self, expr: &'ast Expr) {
+        self.with_attrs(expr_attrs(expr), |this| visit::visit_expr(this, expr));
     }
 
     fn visit_expr_call(&mut self, call: &'ast ExprCall) {
@@ -904,6 +905,13 @@ impl<'ast> Visit<'ast> for BodyVisitor<'_> {
         visit::visit_expr_call(self, call);
     }
 
+    fn visit_expr_method_call(&mut self, call: &'ast ExprMethodCall) {
+        if matches!(&*call.receiver, Expr::Path(p) if p.path.is_ident("self")) {
+            self.add_ref(&format!("Self::{}", call.method));
+        }
+        visit::visit_expr_method_call(self, call);
+    }
+
     fn visit_expr_path(&mut self, expr_path: &'ast ExprPath) {
         let name = if expr_path.qself.is_some() {
             compact_tokens(expr_path)
@@ -912,13 +920,6 @@ impl<'ast> Visit<'ast> for BodyVisitor<'_> {
         };
         self.add_ref(&name);
         visit::visit_expr_path(self, expr_path);
-    }
-
-    fn visit_expr_method_call(&mut self, call: &'ast ExprMethodCall) {
-        if matches!(&*call.receiver, Expr::Path(p) if p.path.is_ident("self")) {
-            self.add_ref(&format!("Self::{}", call.method));
-        }
-        visit::visit_expr_method_call(self, call);
     }
 
     fn visit_macro(&mut self, mac: &'ast syn::Macro) {
@@ -984,6 +985,16 @@ impl BodyVisitor<'_> {
             .insert((name.to_owned(), site));
     }
 
+    fn visit_local_item(&mut self, item: &Item) {
+        match item {
+            Item::Fn(f) => self.with_local_child(&f.sig.ident, |t| t.visit_block(&f.block)),
+            Item::Const(c) => self.with_local_child(&c.ident, |t| t.visit_expr(&c.expr)),
+            Item::Static(s) => self.with_local_child(&s.ident, |t| t.visit_expr(&s.expr)),
+            Item::Macro(m) => self.visit_macro(&m.mac),
+            _ => {}
+        }
+    }
+
     fn with_attrs(&mut self, attrs: &[Attribute], f: impl FnOnce(&mut Self)) {
         let saved = self.cfgs.len();
         self.cfgs.extend(extract_cfg_predicates(attrs));
@@ -1010,16 +1021,6 @@ impl BodyVisitor<'_> {
         let prev = std::mem::replace(&mut self.current, child_id);
         f(self);
         self.current = prev;
-    }
-
-    fn visit_local_item(&mut self, item: &Item) {
-        match item {
-            Item::Fn(f) => self.with_local_child(&f.sig.ident, |t| t.visit_block(&f.block)),
-            Item::Const(c) => self.with_local_child(&c.ident, |t| t.visit_expr(&c.expr)),
-            Item::Static(s) => self.with_local_child(&s.ident, |t| t.visit_expr(&s.expr)),
-            Item::Macro(m) => self.visit_macro(&m.mac),
-            _ => {}
-        }
     }
 }
 
@@ -1089,7 +1090,7 @@ fn compact_tokens(value: &impl ToTokens) -> String {
 fn path_name(path: &SynPath) -> String {
     let mut path = path.clone();
     if let Some(last) = path.segments.last_mut() {
-        last.arguments = syn::PathArguments::None;
+        last.arguments = PathArguments::None;
     }
     compact_tokens(&path)
 }
@@ -1146,7 +1147,7 @@ fn collect_meta_paths(meta: &Meta, prefix: &mut Cfgs, out: &mut Vec<(Cfgs, Strin
     if meta.path().is_ident("path")
         && let Meta::NameValue(nv) = meta
         && let Expr::Lit(expr_lit) = &nv.value
-        && let syn::Lit::Str(lit) = &expr_lit.lit
+        && let Lit::Str(lit) = &expr_lit.lit
     {
         out.push((prefix.clone(), lit.value()));
         return;
@@ -1255,14 +1256,6 @@ struct CoverageCollector {
 }
 
 impl CoverageCollector {
-    fn is_parity(&self) -> bool {
-        self.parity_scope.is_some()
-    }
-
-    fn test_build(&self) -> Option<bool> {
-        self.is_parity().then_some(true)
-    }
-
     fn body_visitor<'a>(
         &'a mut self,
         base: FileCtx<'a>,
@@ -1281,125 +1274,8 @@ impl CoverageCollector {
         }
     }
 
-    fn visit_root(
-        &mut self,
-        path: &Path,
-        mod_dir: &Path,
-        root_dir: &Path,
-        in_test: bool,
-    ) -> Result<()> {
-        let ctx = FileCtx {
-            path,
-            mod_dir,
-            root_dir,
-            is_root: true,
-            in_test,
-            scope: "",
-            owner: None,
-        };
-        self.visit_file(ctx, &[])
-    }
-
-    fn visit_file(&mut self, ctx: FileCtx<'_>, inherited_cfgs: &[Cfg]) -> Result<()> {
-        let Ok(canon) = ctx.path.canonicalize() else {
-            return Ok(());
-        };
-        if let Some((canon_ws, route_dir)) = &self.parity_scope {
-            let rel = normalize_rel(&relative_to(canon_ws, &canon).to_string_lossy());
-            if rel.starts_with(route_dir.as_str()) {
-                return Ok(());
-            }
-        }
-        if self.active_files.contains(&canon) {
-            return Ok(());
-        }
-        let Ok(file) = parse_file(&fs::read_to_string(&canon)?) else {
-            return Ok(());
-        };
-        let cfgs = combined_cfgs(inherited_cfgs, &file.attrs);
-        if !cfg_is_satisfiable(&cfgs, self.test_build()) {
-            return Ok(());
-        }
-        let in_test = ctx.in_test || (self.is_parity() && attrs_are_test_only(&file.attrs));
-        self.active_files.push(canon.clone());
-        let file_ctx = FileCtx {
-            path: &canon,
-            in_test,
-            ..ctx
-        };
-        self.register_items(&file.items, file_ctx, &cfgs)?;
-        self.active_files.pop();
-        Ok(())
-    }
-
-    fn register_items(
-        &mut self,
-        items: &[Item],
-        ctx: FileCtx<'_>,
-        inherited_cfgs: &[Cfg],
-    ) -> Result<()> {
-        for item in items {
-            let cfgs = combined_cfgs(inherited_cfgs, item_attrs(item));
-            if !cfg_is_satisfiable(&cfgs, self.test_build()) {
-                continue;
-            }
-            let in_test = ctx.in_test || (self.is_parity() && item_is_test_only(item));
-            let sub = FileCtx { in_test, ..ctx };
-            match item {
-                Item::Mod(m) => self.register_mod(m, sub, &cfgs)?,
-                Item::Macro(m) => {
-                    if let Some(p) = resolve_include(sub, &m.mac) {
-                        self.visit_file(FileCtx { path: &p, ..sub }, &cfgs)?;
-                    } else if !self.is_parity() {
-                        self.register_macro(sub, &m.mac, &cfgs);
-                    }
-                }
-                Item::Fn(f) if in_test => {
-                    self.register_fn_node(sub, (&f.sig.ident, &f.attrs, &f.block), &cfgs, true);
-                }
-                Item::Impl(i) => self.register_impl(sub, i, &cfgs),
-                Item::Const(c) if in_test => {
-                    self.register_expr_node(sub, &c.ident, &c.expr, &cfgs);
-                }
-                Item::Static(s) if in_test => {
-                    self.register_expr_node(sub, &s.ident, &s.expr, &cfgs);
-                }
-                _ => {}
-            }
-        }
-        Ok(())
-    }
-
-    fn register_mod(&mut self, m: &syn::ItemMod, ctx: FileCtx<'_>, cfgs: &[Cfg]) -> Result<()> {
-        let scope = qualified(ctx.scope, &m.ident.to_string());
-        let ctx = FileCtx {
-            scope: &scope,
-            owner: None,
-            ..ctx
-        };
-        for (rel, b_cfgs) in mod_path_branches(&m.attrs, cfgs, self.test_build()) {
-            if let Some((_, inner)) = &m.content {
-                let d = ctx.mod_dir.join(rel.unwrap_or_else(|| m.ident.to_string()));
-                let sub = FileCtx {
-                    mod_dir: &d,
-                    is_root: false,
-                    ..ctx
-                };
-                self.register_items(inner, sub, &b_cfgs)?;
-            } else if let Some((p, d)) = rel.map_or_else(
-                || resolve_default_mod_path(ctx, &m.ident),
-                |r| resolve_explicit_mod_path(ctx, &r),
-            ) {
-                let sub = FileCtx {
-                    path: &p,
-                    mod_dir: &d,
-                    is_root: false,
-                    ..ctx
-                };
-                self.visit_file(sub, &b_cfgs)?;
-            }
-        }
-        Ok(())
+    fn is_parity(&self) -> bool {
+        self.parity_scope.is_some()
     }
 
     fn register_expr_node(&mut self, ctx: FileCtx<'_>, ident: &Ident, expr: &Expr, cfgs: &[Cfg]) {
@@ -1485,6 +1361,44 @@ impl CoverageCollector {
         }
     }
 
+    fn register_items(
+        &mut self,
+        items: &[Item],
+        ctx: FileCtx<'_>,
+        inherited_cfgs: &[Cfg],
+    ) -> Result<()> {
+        for item in items {
+            let cfgs = combined_cfgs(inherited_cfgs, item_attrs(item));
+            if !cfg_is_satisfiable(&cfgs, self.test_build()) {
+                continue;
+            }
+            let in_test = ctx.in_test || (self.is_parity() && item_is_test_only(item));
+            let sub = FileCtx { in_test, ..ctx };
+            match item {
+                Item::Mod(m) => self.register_mod(m, sub, &cfgs)?,
+                Item::Macro(m) => {
+                    if let Some(p) = resolve_include(sub, &m.mac) {
+                        self.visit_file(FileCtx { path: &p, ..sub }, &cfgs)?;
+                    } else if !self.is_parity() {
+                        self.register_macro(sub, &m.mac, &cfgs);
+                    }
+                }
+                Item::Fn(f) if in_test => {
+                    self.register_fn_node(sub, (&f.sig.ident, &f.attrs, &f.block), &cfgs, true);
+                }
+                Item::Impl(i) => self.register_impl(sub, i, &cfgs),
+                Item::Const(c) if in_test => {
+                    self.register_expr_node(sub, &c.ident, &c.expr, &cfgs);
+                }
+                Item::Static(s) if in_test => {
+                    self.register_expr_node(sub, &s.ident, &s.expr, &cfgs);
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
     fn register_macro(&mut self, ctx: FileCtx<'_>, mac: &syn::Macro, cfgs: &[Cfg]) {
         let Some(last) = mac.path.segments.last() else {
             return;
@@ -1533,6 +1447,38 @@ impl CoverageCollector {
         }
     }
 
+    fn register_mod(&mut self, m: &syn::ItemMod, ctx: FileCtx<'_>, cfgs: &[Cfg]) -> Result<()> {
+        let scope = qualified(ctx.scope, &m.ident.to_string());
+        let ctx = FileCtx {
+            scope: &scope,
+            owner: None,
+            ..ctx
+        };
+        for (rel, b_cfgs) in mod_path_branches(&m.attrs, cfgs, self.test_build()) {
+            if let Some((_, inner)) = &m.content {
+                let d = ctx.mod_dir.join(rel.unwrap_or_else(|| m.ident.to_string()));
+                let sub = FileCtx {
+                    mod_dir: &d,
+                    is_root: false,
+                    ..ctx
+                };
+                self.register_items(inner, sub, &b_cfgs)?;
+            } else if let Some((p, d)) = rel.map_or_else(
+                || resolve_default_mod_path(ctx, &m.ident),
+                |r| resolve_explicit_mod_path(ctx, &r),
+            ) {
+                let sub = FileCtx {
+                    path: &p,
+                    mod_dir: &d,
+                    is_root: false,
+                    ..ctx
+                };
+                self.visit_file(sub, &b_cfgs)?;
+            }
+        }
+        Ok(())
+    }
+
     fn resolve_bench_roots(&mut self) -> Vec<(usize, Cfgs)> {
         for (pairs, map) in [
             (&self.criterion_mains, &self.criterion_groups),
@@ -1558,6 +1504,61 @@ impl CoverageCollector {
             }
         }
         self.roots.clone()
+    }
+
+    fn test_build(&self) -> Option<bool> {
+        self.is_parity().then_some(true)
+    }
+
+    fn visit_file(&mut self, ctx: FileCtx<'_>, inherited_cfgs: &[Cfg]) -> Result<()> {
+        let Ok(canon) = ctx.path.canonicalize() else {
+            return Ok(());
+        };
+        if let Some((canon_ws, route_dir)) = &self.parity_scope {
+            let rel = normalize_rel(&relative_to(canon_ws, &canon).to_string_lossy());
+            if rel.starts_with(route_dir.as_str()) {
+                return Ok(());
+            }
+        }
+        if self.active_files.contains(&canon) {
+            return Ok(());
+        }
+        let Ok(file) = parse_file(&fs::read_to_string(&canon)?) else {
+            return Ok(());
+        };
+        let cfgs = combined_cfgs(inherited_cfgs, &file.attrs);
+        if !cfg_is_satisfiable(&cfgs, self.test_build()) {
+            return Ok(());
+        }
+        let in_test = ctx.in_test || (self.is_parity() && attrs_are_test_only(&file.attrs));
+        self.active_files.push(canon.clone());
+        let file_ctx = FileCtx {
+            path: &canon,
+            in_test,
+            ..ctx
+        };
+        self.register_items(&file.items, file_ctx, &cfgs)?;
+        self.active_files.pop();
+        Ok(())
+    }
+
+    fn visit_root(
+        &mut self,
+        path: &Path,
+        mod_dir: &Path,
+        root_dir: &Path,
+        in_test: bool,
+    ) -> Result<()> {
+        let ctx = FileCtx {
+            path,
+            mod_dir,
+            root_dir,
+            is_root: true,
+            in_test,
+            scope: "",
+            owner: None,
+        };
+        self.visit_file(ctx, &[])
     }
 }
 
@@ -1728,13 +1729,14 @@ mod tests {
     const P_ALL: &str = "#[test]\nfn parity() { let _ = (table::ramp::routes(), table::first_quiet::routes(), table::fft_dft::routes()); }";
     const B_ALL: &str = "fn b() { let _ = (dsp::routes::ramp::routes(), dsp::routes::first_quiet::routes(), dsp::routes::fft_dft::routes()); }\ncriterion_group!(benches, b);\ncriterion_main!(benches);";
     const B_SRC_INC: &str = "include!(\"../src/internal.rs\");\nfn bench_rows() { let _ = dsp::routes::ramp::routes(); }\ncriterion_group!(benches, bench_rows);\ncriterion_main!(benches);";
-    const TABLE_RS: &str = concat!(
-        "macro_rules! v { ($($m:tt)*) => { crate::route::routes! { $($m)* ramp(o: &mut [f32]) -> usize { simd: crate::r; entry: crate::r; targets: [Simd, Simd, Simd]; } } }; }\n",
-        "macro_rules! d { ($($m:tt)*) => { crate::route::dispatch_routes! { $($m)* first_quiet[P](p: &[P]) -> usize => (p: &[&[f32]]) -> usize { simd: crate::q; entry: crate::q; targets: [Simd, Simd, Simd]; } } }; }\n",
-        "mod s { macro_rules! t { ($($m:tt)*) => { crate::route::type_routes! { $($m)* fft_dft { runner: crate::R; kernel: fn(&mut crate::R); entry: crate::R::e; targets: [Platform, Simd, Simd]; } } }; } }\n",
-    );
 
     fn ws(prod: &str, t: &str, b: &str, extra: &[(&str, &str)]) -> Result<TempDir> {
+        const TABLE_RS: &str = concat!(
+            "macro_rules! v { ($($m:tt)*) => { crate::route::routes! { $($m)* ramp(o: &mut [f32]) -> usize { simd: crate::r; entry: crate::r; targets: [Simd, Simd, Simd]; } } }; }\n",
+            "macro_rules! d { ($($m:tt)*) => { crate::route::dispatch_routes! { $($m)* first_quiet[P](p: &[P]) -> usize => (p: &[&[f32]]) -> usize { simd: crate::q; entry: crate::q; targets: [Simd, Simd, Simd]; } } }; }\n",
+            "mod s { macro_rules! t { ($($m:tt)*) => { crate::route::type_routes! { $($m)* fft_dft { runner: crate::R; kernel: fn(&mut crate::R); entry: crate::R::e; targets: [Platform, Simd, Simd]; } } }; } }\n",
+        );
+
         let dir = tempdir()?;
         let root = dir.path();
         let ws_toml = "[workspace]\nmembers=[\"crates/dsp\"]\nresolver=\"2\"\n";

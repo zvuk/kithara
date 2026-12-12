@@ -52,6 +52,10 @@ impl Entry {
         }
     }
 
+    pub(super) fn has_terminal_publication(&self) -> bool {
+        matches!(self.stage, Stage::Ended(_) | Stage::Failed(_)) && self.tx.borrow().is_some()
+    }
+
     /// Publish what this track holds. A pass result is accepted only when it
     /// outranks the one already published.
     pub(crate) fn offer(&mut self, progress: AnalysisProgress) -> bool {
@@ -66,6 +70,10 @@ impl Entry {
         self.held = Some(progress);
         self.republish();
         true
+    }
+
+    const fn pass_failed(&self) -> bool {
+        matches!(self.stage, Stage::Failed(_))
     }
 
     pub(crate) fn point_at(
@@ -86,20 +94,6 @@ impl Entry {
         }
     }
 
-    pub(super) fn has_terminal_publication(&self) -> bool {
-        matches!(self.stage, Stage::Ended(_) | Stage::Failed(_)) && self.tx.borrow().is_some()
-    }
-
-    delegate::delegate! {
-        to self.tx {
-            pub(crate) fn subscribe(&self) -> watch::Receiver<Option<TrackArtifacts>>;
-            #[call(receiver_count)]
-            #[expr($ > 0)]
-            pub(crate) fn is_held(&self) -> bool;
-            pub(super) fn closed(&self) -> impl Future<Output = ()>;
-        }
-    }
-
     /// Publish what the track holds: its pass result, or its failed pass.
     pub(crate) fn republish(&self) {
         let analysis = self
@@ -110,10 +104,6 @@ impl Entry {
         let published =
             (analysis.is_some() || failed).then(|| TrackArtifacts::new(analysis, failed));
         self.tx.send_replace(published);
-    }
-
-    const fn pass_failed(&self) -> bool {
-        matches!(self.stage, Stage::Failed(_))
     }
 
     pub(crate) fn set_stage(&mut self, stage: Stage) {
@@ -129,5 +119,15 @@ impl Entry {
             .as_ref()
             .filter(|progress| progress.analysis().source_sample_rate() == axis)
             .cloned()
+    }
+
+    delegate::delegate! {
+        to self.tx {
+            pub(crate) fn subscribe(&self) -> watch::Receiver<Option<TrackArtifacts>>;
+            #[call(receiver_count)]
+            #[expr($ > 0)]
+            pub(crate) fn is_held(&self) -> bool;
+            pub(super) fn closed(&self) -> impl Future<Output = ()>;
+        }
     }
 }

@@ -35,7 +35,7 @@ fn tone(lanes: &[bool], peak_dbfs: f64, frames: usize) -> Vec<f32> {
         .round()
         .to_i16()
         .expect("level fits 16 bits");
-    let wave = Wave::Sine { hz: 1_000.0, peak };
+    let wave = Wave::Sine { peak, hz: 1_000.0 };
     (0..frames)
         .flat_map(|frame| {
             let sample = f32::from(wave.sample(frame, RATE)) / 32_768.0;

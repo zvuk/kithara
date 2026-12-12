@@ -1,6 +1,6 @@
 use proc_macro2::TokenStream as TokenStream2;
 use quote::{format_ident, quote};
-use syn::{Attribute, Error, Expr, FnArg, Ident, ItemFn, Meta, Pat, Token, ext::IdentExt};
+use syn::{Attribute, Error, Expr, FnArg, Ident, ItemFn, Meta, Pat, Token, Type, ext::IdentExt};
 
 pub(crate) enum ParamKind {
     Case,
@@ -17,12 +17,6 @@ pub(crate) struct Preamble {
 }
 
 impl Preamble {
-    pub(crate) fn with_body(&self, statements: &[syn::Stmt]) -> Self {
-        let mut preamble = self.clone();
-        preamble.body.extend(quote! { #(#statements)* });
-        preamble
-    }
-
     pub(crate) fn scoped(&self, enter_runtime: bool) -> TokenStream2 {
         let Some((bindings, values)) = &self.owners else {
             return TokenStream2::new();
@@ -35,10 +29,16 @@ impl Preamble {
             let #bindings = #values;
         }
     }
+
+    pub(crate) fn with_body(&self, statements: &[syn::Stmt]) -> Self {
+        let mut preamble = self.clone();
+        preamble.body.extend(quote! { #(#statements)* });
+        preamble
+    }
 }
 
 pub(crate) struct ParamInfo {
-    pub(crate) ty: Box<syn::Type>,
+    pub(crate) ty: Box<Type>,
     pub(crate) name: Ident,
     pub(crate) mutability: Option<Token![mut]>,
     pub(crate) kind: ParamKind,
@@ -59,7 +59,9 @@ pub(crate) fn extract_params(func: &ItemFn) -> syn::Result<Vec<ParamInfo>> {
             let Pat::Ident(pi) = &*pt.pat else {
                 return None;
             };
-            let kind = if let Some(attr) = pt.attrs.iter().find(|attr| attr.path().is_ident("by_ref")) {
+            let kind = if let Some(attr) =
+                pt.attrs.iter().find(|attr| attr.path().is_ident("by_ref"))
+            {
                 if !matches!(attr.meta, Meta::Path(_)) {
                     return Some(Err(Error::new_spanned(attr, "expected #[by_ref]")));
                 }
@@ -69,7 +71,8 @@ pub(crate) fn extract_params(func: &ItemFn) -> syn::Result<Vec<ParamInfo>> {
                         "#[by_ref] requires a synchronous fixture, not a case or future",
                     )));
                 }
-                if !matches!(&*pt.ty, syn::Type::Reference(reference) if reference.mutability.is_none()) {
+                if !matches!(&*pt.ty, Type::Reference(reference) if reference.mutability.is_none())
+                {
                     return Some(Err(Error::new_spanned(
                         &pt.ty,
                         "#[by_ref] requires a shared reference type",
@@ -145,7 +148,7 @@ pub(crate) fn make_preamble(params: &[ParamInfo], case_values: Option<&[Expr]>) 
                 stmts.push(quote! { let #mutability #name: #ty = #fn_name(); });
             }
             ParamKind::BorrowedFixture => {
-                let syn::Type::Reference(reference) = &**ty else {
+                let Type::Reference(reference) = &**ty else {
                     unreachable!("borrowed fixture types are validated during extraction");
                 };
                 let owner = format_ident!("__kithara_fixture_{}", name.unraw());

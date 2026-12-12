@@ -68,6 +68,14 @@ impl ByteMap for FakeSegmented {
         self.segments.last().map(|segment| segment.byte_range.end)
     }
 
+    fn poll_segment_at_byte(&self, byte: u64) -> Poll<Option<SegmentDescriptor>> {
+        if self.publishing.load(Ordering::Acquire) {
+            Poll::Pending
+        } else {
+            Poll::Ready(self.segment_at_byte(byte))
+        }
+    }
+
     fn segment_after_byte(&self, byte_offset: u64) -> Option<SegmentDescriptor> {
         self.retained()
             .find(|desc| desc.byte_range.start >= byte_offset)
@@ -78,14 +86,6 @@ impl ByteMap for FakeSegmented {
         self.retained()
             .find(|segment| segment.byte_range.contains(&byte))
             .cloned()
-    }
-
-    fn poll_segment_at_byte(&self, byte: u64) -> Poll<Option<SegmentDescriptor>> {
-        if self.publishing.load(Ordering::Acquire) {
-            Poll::Pending
-        } else {
-            Poll::Ready(self.segment_at_byte(byte))
-        }
     }
 
     fn segment_at_index(&self, segment_index: u32) -> Option<SegmentDescriptor> {

@@ -1,13 +1,6 @@
 #![cfg(not(target_arch = "wasm32"))]
 #![forbid(unsafe_code)]
 
-//! The two `resource_regressions` cases that read a real remote stream instead
-//! or the prepared catalogue snapshot: one through `Resource` directly, one through the full
-//! player and queue flow the GUI uses. Their local mirrors stay in
-//! `resource_regressions.rs`; remote MP3 cases need the internet, and `zvq.me` URLs
-//! need the corporate VPN on top.
-//!
-//! Compiled only into `network_manual`, which needs the `network-manual` feature.
 use std::num::NonZeroUsize;
 
 use kithara::{

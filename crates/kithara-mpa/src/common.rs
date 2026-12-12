@@ -89,7 +89,7 @@ pub(crate) struct FrameHeader {
 
 impl FrameHeader {
     /// Returns the codec ID for the frame.
-    pub(crate) fn codec(&self) -> AudioCodecId {
+    pub(crate) const fn codec(&self) -> AudioCodecId {
         match self.layer {
             MpegLayer::Layer1 => CODEC_ID_MP1,
             MpegLayer::Layer2 => CODEC_ID_MP2,
@@ -119,7 +119,7 @@ impl FrameHeader {
 
     /// Returns the number of granules in the frame.
     #[inline(always)]
-    pub(crate) fn n_granules(&self) -> u16 {
+    pub(crate) const fn n_granules(&self) -> u16 {
         const MPEG1_GRANULES: u16 = 2;
 
         match self.version {
@@ -129,7 +129,7 @@ impl FrameHeader {
     }
 
     /// Returns the number of per-channel audio samples in the MPEG frame.
-    pub(crate) fn num_frames(&self) -> u16 {
+    pub(crate) const fn num_frames(&self) -> u16 {
         const LAYER1_SAMPLES: u16 = 384;
         const LAYER2_SAMPLES: u16 = 1152;
         const LAYER3_SAMPLES_PER_GRANULE: u16 = 576;
@@ -143,7 +143,7 @@ impl FrameHeader {
 
     /// Get the side information length.
     #[inline(always)]
-    pub(crate) fn side_info_len(&self) -> usize {
+    pub(crate) const fn side_info_len(&self) -> usize {
         const MPEG1_MONO_SIDE_INFO_LEN: usize = 17;
         const MPEG1_STEREO_SIDE_INFO_LEN: usize = 32;
         const MPEG2_MONO_SIDE_INFO_LEN: usize = 9;

@@ -38,9 +38,6 @@ const ECHO: usize = 2048;
 const LEAD: usize = 4096;
 /// Frames a take renders.
 const TAKE: usize = 16_384;
-/// Frames a crossfade take renders: the first track's second, the queue's
-/// crossfade at its end, and the echo of that crossfade.
-const CROSSFADE_TAKE: usize = 49_152;
 /// The frame a partitioned take turns its unit dry, inside a callback.
 const DRY_AT: usize = LEAD + 1000 + 37;
 /// The frame it turns the unit wet again, long after the dry ramp settled.
@@ -55,16 +52,16 @@ pub(super) const FLOOR: f32 = 1e-6;
 pub(super) struct Curve(pub(super) fn(f32) -> f32);
 
 impl DeckEffect for Curve {
+    fn parameters(&self) -> &[FxParamDescriptor] {
+        &[]
+    }
+
     fn process(&mut self, input: [&[f32]; 2], wet: [&mut [f32]; 2]) {
         for (input, wet) in input.into_iter().zip(wet) {
             for (sample, out) in input.iter().zip(wet) {
                 *out = (self.0)(*sample);
             }
         }
-    }
-
-    fn parameters(&self) -> &[FxParamDescriptor] {
-        &[]
     }
 
     fn set(&mut self, _: FxParamChange) {}
@@ -108,6 +105,10 @@ impl Echo {
 }
 
 impl DeckEffect for Echo {
+    fn parameters(&self) -> &[FxParamDescriptor] {
+        &[]
+    }
+
     fn process(&mut self, [left, right]: [&[f32]; 2], [wet_left, wet_right]: [&mut [f32]; 2]) {
         if let Some(heard) = &self.heard {
             heard.lock().extend_from_slice(left);
@@ -125,10 +126,6 @@ impl DeckEffect for Echo {
         }
     }
 
-    fn parameters(&self) -> &[FxParamDescriptor] {
-        &[]
-    }
-
     fn set(&mut self, _: FxParamChange) {}
 
     fn tail_exhausted(&self) -> bool {
@@ -144,6 +141,10 @@ impl DeckEffect for Echo {
 struct Clock(f32);
 
 impl DeckEffect for Clock {
+    fn parameters(&self) -> &[FxParamDescriptor] {
+        &[]
+    }
+
     fn process(&mut self, _: [&[f32]; 2], [wet_left, wet_right]: [&mut [f32]; 2]) {
         /// One frame of count, exact in an `f32` far beyond any take.
         const TICK: f32 = 1.0 / 65_536.0;
@@ -152,10 +153,6 @@ impl DeckEffect for Clock {
             self.0 += TICK;
             (*left, *right) = (self.0, self.0);
         }
-    }
-
-    fn parameters(&self) -> &[FxParamDescriptor] {
-        &[]
     }
 
     fn set(&mut self, _: FxParamChange) {}
@@ -556,6 +553,10 @@ async fn deck_fx_one_state_across_queue_crossfade() {
 /// of the first, and captures what the deck sounded from its first block,
 /// built with `fx`, every unit open fully wet before it plays.
 async fn crossfade_take(fx: Vec<FxSlot>) -> Vec<f32> {
+    /// Frames a crossfade take renders: the first track's second, the queue's
+    /// crossfade at its end, and the echo of that crossfade.
+    const CROSSFADE_TAKE: usize = 49_152;
+
     let units = fx.len();
     let harness = deck(fx, DeckMixSettings::default()).await;
     if units > 0 {
@@ -960,6 +961,10 @@ impl ParameterGain {
 }
 
 impl DeckEffect for ParameterGain {
+    fn parameters(&self) -> &[FxParamDescriptor] {
+        &self.parameters
+    }
+
     fn process(&mut self, input: [&[f32]; 2], wet: [&mut [f32]; 2]) {
         for (input, wet) in input.into_iter().zip(wet) {
             for (sample, out) in input.iter().zip(wet) {
@@ -968,10 +973,6 @@ impl DeckEffect for ParameterGain {
                     .expect("bounded gain output fits f32");
             }
         }
-    }
-
-    fn parameters(&self) -> &[FxParamDescriptor] {
-        &self.parameters
     }
 
     fn set(&mut self, change: FxParamChange) {

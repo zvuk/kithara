@@ -526,13 +526,13 @@ struct Counted<'a> {
 }
 
 impl SourceResolver for Counted<'_> {
-    fn fills(&self) -> Vec<&Fill> {
-        self.inner.fills()
-    }
-
     fn bytes(&self, base: Option<&SourceUri>, rel: &str) -> Result<LoadedBytes, UiDocError> {
         self.loads.set(self.loads.get() + 1);
         self.inner.bytes(base, rel)
+    }
+
+    fn fills(&self) -> Vec<&Fill> {
+        self.inner.fills()
     }
 
     fn load(&self, base: Option<&SourceUri>, rel: &str) -> Result<LoadedSource, UiDocError> {
@@ -1499,9 +1499,15 @@ fn a_menu_whose_anchor_stands_aside_takes_no_box() {
     });
 }
 
-/// A banner that measures its room. Both branches hold the same title, so
-/// both tag its path; the wide branch sets it after a 60-wide gutter.
-const ADAPTIVE_TITLE: &str = r#"Adaptive(id: "banner", measure: Width, size: (w: Fill, h: Fill),
+/// A path both branches of an adaptive block hold names the control of the
+/// branch the room reaches, whichever of them was mounted last.
+#[kithara::test]
+#[case::narrow(120, 0.0)]
+#[case::wide(240, 60.0)]
+fn a_path_two_branches_share_follows_the_branch_that_stands(#[case] width: u32, #[case] x: f32) {
+    /// A banner that measures its room. Both branches hold the same title, so
+    /// both tag its path; the wide branch sets it after a 60-wide gutter.
+    const ADAPTIVE_TITLE: &str = r#"Adaptive(id: "banner", measure: Width, size: (w: Fill, h: Fill),
     base: Row(size: (w: Fill, h: Fill), gap: 0.0, pad: 0.0, children: [
         Text(id: "title", size: (w: Fixed(80.0), h: Fixed(20.0)), style: MicroLabel, label: "TITLE"),
     ]),
@@ -1510,12 +1516,6 @@ const ADAPTIVE_TITLE: &str = r#"Adaptive(id: "banner", measure: Width, size: (w:
         Text(id: "title", size: (w: Fixed(80.0), h: Fixed(20.0)), style: MicroLabel, label: "TITLE"),
     ]))])"#;
 
-/// A path both branches of an adaptive block hold names the control of the
-/// branch the room reaches, whichever of them was mounted last.
-#[kithara::test]
-#[case::narrow(120, 0.0)]
-#[case::wide(240, 60.0)]
-fn a_path_two_branches_share_follows_the_branch_that_stands(#[case] width: u32, #[case] x: f32) {
     let endpoints = menu_endpoints();
     let resolver = one_control(ADAPTIVE_TITLE);
     let ui = Ui::new(
@@ -2173,12 +2173,12 @@ fn carry_document() -> MemResolver {
     resolver
 }
 
-const CARRY_WINDOW: (u32, u32) = (400, 200);
-const PICK_UP: Pt = Pt { x: 60.0, y: 60.0 };
 const BARE: Pt = Pt { x: 350.0, y: 150.0 };
 
 /// Mounts the carrying fixture and hands it to the check.
 fn with_carry(check: impl FnOnce(Ui<'_, Carry>)) {
+    const CARRY_WINDOW: (u32, u32) = (400, 200);
+
     let endpoints = carry_endpoints();
     let resolver = carry_document();
     let ui = Ui::new(
@@ -2196,6 +2196,8 @@ fn with_carry(check: impl FnOnce(Ui<'_, Carry>)) {
 }
 
 fn pick_up(ui: &mut Ui<'_, Carry>) {
+    const PICK_UP: Pt = Pt { x: 60.0, y: 60.0 };
+
     ui.input(press(PICK_UP, PointerPhase::Move));
     ui.input(press(PICK_UP, PointerPhase::Down));
     for at in [Pt { x: 64.0, y: 62.0 }, Pt { x: 150.0, y: 80.0 }] {
@@ -3374,16 +3376,16 @@ impl<'a> Counting<'a> {
 }
 
 impl SourceResolver for Counting<'_> {
+    fn load(&self, base: Option<&SourceUri>, rel: &str) -> Result<LoadedSource, UiDocError> {
+        self.loads.set(self.loads.get() + 1);
+        self.inner.load(base, rel)
+    }
+
     delegate::delegate! {
         to self.inner {
             fn fills(&self) -> Vec<&Fill>;
             fn bytes(&self, base: Option<&SourceUri>, rel: &str) -> Result<LoadedBytes, UiDocError>;
         }
-    }
-
-    fn load(&self, base: Option<&SourceUri>, rel: &str) -> Result<LoadedSource, UiDocError> {
-        self.loads.set(self.loads.get() + 1);
-        self.inner.load(base, rel)
     }
 }
 

@@ -30,7 +30,6 @@ use kithara_test_utils::{TestTempDir, temp_dir};
 /// The whole body must have landed before the bar is judged. Wide enough to
 /// hold the 3 MB fixture, so the transfer is never capped mid-way.
 const LOOK_AHEAD_BYTES: u64 = 8 * 1024 * 1024;
-const MIN_TRANSFERRED_FRACTION_PERCENT: u64 = 90;
 /// The buffered window only exists once a slot is playing, so the track has to
 /// be started. Duration must be the settled value before it can be compared
 /// against: an early estimate leaves `buffered ~= duration`, which clears the
@@ -75,6 +74,8 @@ async fn wait_for_playing_settled_duration(
 
 #[kithara::test(tokio, multi_thread, timeout(Duration::from_secs(60)))]
 async fn progressive_download_fills_the_buffer_bar(tone_mp3: &'static [u8], temp_dir: TestTempDir) {
+    const MIN_TRANSFERRED_FRACTION_PERCENT: u64 = 90;
+
     let helper = TestServerHelper::new().await;
     let handle = helper.register_behavior(FixtureBehavior {
         content: Content::StaticBytes {

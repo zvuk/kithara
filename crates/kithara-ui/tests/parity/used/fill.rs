@@ -41,11 +41,6 @@ const PICKER: &str = r#"(schema: "kithara.module", version: 1, id: "rack", chrom
             ]),
     ]))"#;
 
-const BOTH: &str = r#"(schema: "kithara.module", version: 1, id: "rack", chrome: Plain,
-    parameters: ["deck"],
-    root: Slot(id: "items", from: "items", each: Include(source: "item.kmodule.ron"),
-        select: Model(id: "fixture.page")))"#;
-
 fn boxed(shows: &str) -> String {
     format!(
         r#"(schema: "kithara.module", version: 1, id: "rack", chrome: Plain,
@@ -68,10 +63,6 @@ const ITEM: &str = r#"(schema: "kithara.module", version: 1, id: "item", chrome:
     root: Optional(id: "frame", hidden: Model(id: "fixture.hidden", with: { "source": "$key" }),
         child: Slot(id: "content", size: Some((w: Fill, h: Fill)))))"#;
 
-const BARE_ITEM: &str = r#"(schema: "kithara.module", version: 1, id: "item", chrome: Plain,
-    parameters: ["deck", "key", "source"],
-    root: Spacer(id: "frame", size: Some((w: Fill, h: Fill))))"#;
-
 fn filling(endpoint: &str) -> String {
     format!(
         r#"(schema: "kithara.module", version: 1, id: "press-page", chrome: Plain,
@@ -87,27 +78,9 @@ const SOURCED: &str = r#"(schema: "kithara.module", version: 1, id: "sourced-pag
     root: Pressable(id: "press", press: Command(id: "fixture.sourced", with: { "source": "$source" }),
         child: Spacer(id: "press-face", size: Some((w: Fill, h: Fill)))))"#;
 
-const KEYED_ITEM: &str = r#"(schema: "kithara.module", version: 1, id: "item", chrome: Plain,
-    parameters: ["key"],
-    root: Optional(id: "frame", hidden: Model(id: "fixture.hidden", with: { "source": "$key" }),
-        child: Slot(id: "content", size: Some((w: Fill, h: Fill)))))"#;
-
-const KEYED: &str = r#"(schema: "kithara.module", version: 1, id: "keyed-page", chrome: Plain,
-    parameters: ["key"],
-    root: Pressable(id: "press", press: Command(id: "fixture.sourced", with: { "source": "$key" }),
-        child: Spacer(id: "press-face", size: Some((w: Fill, h: Fill)))))"#;
-
 const ONE: &str = r#"(schema: "kithara.layout", version: 1, id: "page",
     root: Module(instance: "demo", source: "rack.kmodule.ron", with: { "deck": "a" },
         size: (w: Fill, h: Fill)))"#;
-
-const TWO: &str = r#"(schema: "kithara.layout", version: 1, id: "page",
-    root: Split(axis: Horizontal, children: [
-        (weight: 1.0, node: Module(instance: "left", source: "rack.kmodule.ron",
-            with: { "deck": "a" }, size: (w: Fill, h: Fill))),
-        (weight: 1.0, node: Module(instance: "right", source: "rack.kmodule.ron",
-            with: { "deck": "b" }, size: (w: Fill, h: Fill))),
-    ]))"#;
 
 fn documents(layout: &str, item: &str, fills: &[(&str, &str)]) -> MemResolver {
     documents_in(RACK, layout, item, fills)
@@ -290,7 +263,6 @@ fn assert_both(
 }
 
 const CENTRE: Pt = Pt { x: 200.0, y: 100.0 };
-const LEFT: Pt = Pt { x: 100.0, y: 100.0 };
 const RIGHT: Pt = Pt { x: 300.0, y: 100.0 };
 const TOP: Pt = Pt { x: 200.0, y: 50.0 };
 const BOTTOM: Pt = Pt { x: 200.0, y: 150.0 };
@@ -379,6 +351,15 @@ fn a_collection_with_no_fills_draws_the_default() {
 
 #[kithara::test]
 fn a_module_included_twice_draws_its_fill_per_instance() {
+    const TWO: &str = r#"(schema: "kithara.layout", version: 1, id: "page",
+    root: Split(axis: Horizontal, children: [
+        (weight: 1.0, node: Module(instance: "left", source: "rack.kmodule.ron",
+            with: { "deck": "a" }, size: (w: Fill, h: Fill))),
+        (weight: 1.0, node: Module(instance: "right", source: "rack.kmodule.ron",
+            with: { "deck": "b" }, size: (w: Fill, h: Fill))),
+    ]))"#;
+    const LEFT: Pt = Pt { x: 100.0, y: 100.0 };
+
     let resolver = documents(TWO, ITEM, &[("alpha", "fixture.press")]);
 
     assert_both(
@@ -505,6 +486,11 @@ fn a_selection_needs_the_room_of_its_largest_fill() {
 
 #[kithara::test]
 fn a_slot_with_both_each_and_select_fails_loading() {
+    const BOTH: &str = r#"(schema: "kithara.module", version: 1, id: "rack", chrome: Plain,
+    parameters: ["deck"],
+    root: Slot(id: "items", from: "items", each: Include(source: "item.kmodule.ron"),
+        select: Model(id: "fixture.page")))"#;
+
     let resolver = documents_in(BOTH, ONE, ITEM, &[("alpha", "fixture.press")]);
 
     for (host, error) in ["retained", "immediate"]
@@ -578,6 +564,15 @@ fn a_fill_receives_only_the_parameters_it_declares() {
 
 #[kithara::test]
 fn a_template_receives_only_the_parameters_it_declares() {
+    const KEYED_ITEM: &str = r#"(schema: "kithara.module", version: 1, id: "item", chrome: Plain,
+    parameters: ["key"],
+    root: Optional(id: "frame", hidden: Model(id: "fixture.hidden", with: { "source": "$key" }),
+        child: Slot(id: "content", size: Some((w: Fill, h: Fill)))))"#;
+    const KEYED: &str = r#"(schema: "kithara.module", version: 1, id: "keyed-page", chrome: Plain,
+    parameters: ["key"],
+    root: Pressable(id: "press", press: Command(id: "fixture.sourced", with: { "source": "$key" }),
+        child: Spacer(id: "press-face", size: Some((w: Fill, h: Fill)))))"#;
+
     let mut resolver = documents(ONE, KEYED_ITEM, &[]);
     let origin = SourceUri("keyed.kmodule.ron".to_owned());
     let document = FillDocument::parse(KEYED, origin)
@@ -910,6 +905,10 @@ fn turning_a_selection_keeps_its_screen() {
 /// value and its fill.
 #[kithara::test]
 fn a_fill_that_cannot_stand_fails_loading_naming_why() {
+    const BARE_ITEM: &str = r#"(schema: "kithara.module", version: 1, id: "item", chrome: Plain,
+    parameters: ["deck", "key", "source"],
+    root: Spacer(id: "frame", size: Some((w: Fill, h: Fill))))"#;
+
     let pressing = [("alpha", "fixture.press"), ("beta", "fixture.press")];
     let cases = [
         (

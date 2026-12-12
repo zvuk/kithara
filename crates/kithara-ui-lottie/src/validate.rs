@@ -1,5 +1,3 @@
-//! Bounded admission before Velato discards unsupported authored features.
-
 use std::collections::BTreeMap;
 
 use kithara_ui_draw::MAX_STOPS;

@@ -1,9 +1,3 @@
-//! Contract for `AssetStore::subscribe_eviction`: a per-`asset_root`
-//! eviction fanout, modelled on the demand subscription. A subscriber
-//! receives every `ResourceKey` evicted under its `asset_root`; keys
-//! under a different `asset_root` are not delivered to it; dropping the
-//! returned guard deregisters, so no further keys arrive.
-
 mod support;
 
 use std::num::NonZeroUsize;

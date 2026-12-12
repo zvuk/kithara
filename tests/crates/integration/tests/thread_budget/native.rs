@@ -29,6 +29,49 @@ enum Command {
 }
 
 impl ThreadBudget {
+    /// Enforce the sampled peak and wait for native thread and TLS teardown.
+    pub(super) fn finish(self, growth: usize) {
+        info!(
+            before = self.before,
+            current = thread_count(),
+            growth,
+            "native thread budget draining"
+        );
+        let deadline = WallInstant::now() + QUIESCE_WATCHDOG;
+        loop {
+            let current = thread_count();
+            if current <= self.before {
+                break;
+            }
+            assert!(
+                WallInstant::now() < deadline,
+                "native threads did not exit: before={}, current={current}",
+                self.before
+            );
+            thread_sleep(Duration::from_millis(1));
+        }
+        let (before, peak, after) = self.stop();
+        info!(before, peak, after, growth, "native thread budget");
+        assert!(
+            peak <= before + growth,
+            "native thread budget exceeded: before={before}, peak={peak}, growth={growth}"
+        );
+        assert!(
+            after <= before,
+            "native threads leaked: before={before}, after={after}"
+        );
+    }
+
+    pub(super) fn observe(&self) {
+        let (done, sampled) = mpsc::channel();
+        self.stop
+            .send(Command::Sample(done))
+            .expect("request native thread sample");
+        sampled
+            .recv_timeout(Duration::from_secs(2))
+            .expect("native thread sample must complete");
+    }
+
     /// Sample native threads while the budgeted owners are alive.
     pub(super) fn start() -> Self {
         let (stop, stopped) = mpsc::channel();
@@ -61,49 +104,6 @@ impl ThreadBudget {
             stop,
             monitor,
         }
-    }
-
-    pub(super) fn observe(&self) {
-        let (done, sampled) = mpsc::channel();
-        self.stop
-            .send(Command::Sample(done))
-            .expect("request native thread sample");
-        sampled
-            .recv_timeout(Duration::from_secs(2))
-            .expect("native thread sample must complete");
-    }
-
-    /// Enforce the sampled peak and wait for native thread and TLS teardown.
-    pub(super) fn finish(self, growth: usize) {
-        info!(
-            before = self.before,
-            current = thread_count(),
-            growth,
-            "native thread budget draining"
-        );
-        let deadline = WallInstant::now() + QUIESCE_WATCHDOG;
-        loop {
-            let current = thread_count();
-            if current <= self.before {
-                break;
-            }
-            assert!(
-                WallInstant::now() < deadline,
-                "native threads did not exit: before={}, current={current}",
-                self.before
-            );
-            thread_sleep(Duration::from_millis(1));
-        }
-        let (before, peak, after) = self.stop();
-        info!(before, peak, after, growth, "native thread budget");
-        assert!(
-            peak <= before + growth,
-            "native thread budget exceeded: before={before}, peak={peak}, growth={growth}"
-        );
-        assert!(
-            after <= before,
-            "native threads leaked: before={before}, after={after}"
-        );
     }
 
     pub(super) fn stop(self) -> (usize, usize, usize) {

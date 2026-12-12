@@ -71,6 +71,43 @@ pub fn resolve(test: &TestCommandConfig, choice: &LaneChoice<'_>) -> Result<Reso
 }
 
 impl ResolvedLane {
+    /// The cargo arguments the lane's typed options derive. `profile_flag` is
+    /// the one flag the runners spell differently: nextest takes the Cargo
+    /// profile as `--cargo-profile` and hands it to `cargo test` as
+    /// `--profile`. A caller that selects packages drops the workspace
+    /// selection.
+    pub(super) fn cargo_args(&self, profile_flag: &str, caller_selects: bool) -> Vec<String> {
+        let mut args = Vec::new();
+        if matches!(&self.runner, TestRunner::Cargo(cargo) if cargo.doc) {
+            args.push("--doc".to_owned());
+        }
+        if self.cargo.workspace && !caller_selects {
+            args.push("--workspace".to_owned());
+            for package in &self.cargo.exclude {
+                args.extend(["--exclude".to_owned(), package.clone()]);
+            }
+        }
+        for package in &self.cargo.packages {
+            args.extend(["-p".to_owned(), package.clone()]);
+        }
+        if let Some(profile) = &self.cargo.profile {
+            args.extend([profile_flag.to_owned(), profile.clone()]);
+        }
+        if self.cargo.lib {
+            args.push("--lib".to_owned());
+        }
+        for bin in &self.cargo.bins {
+            args.extend(["--bin".to_owned(), bin.clone()]);
+        }
+        for test in &self.cargo.tests {
+            args.extend(["--test".to_owned(), test.clone()]);
+        }
+        if !self.features.is_empty() {
+            args.extend(["--features".to_owned(), self.features.join(",")]);
+        }
+        args
+    }
+
     /// The lane's command for `action`, with the caller's arguments placed by
     /// three rules. A `cargo test` lane that names its own Cargo profile keeps
     /// it, because `cargo test` refuses a second `--profile`. A caller
@@ -161,43 +198,6 @@ impl ResolvedLane {
             None => filterset,
         });
         Ok(self)
-    }
-
-    /// The cargo arguments the lane's typed options derive. `profile_flag` is
-    /// the one flag the runners spell differently: nextest takes the Cargo
-    /// profile as `--cargo-profile` and hands it to `cargo test` as
-    /// `--profile`. A caller that selects packages drops the workspace
-    /// selection.
-    pub(super) fn cargo_args(&self, profile_flag: &str, caller_selects: bool) -> Vec<String> {
-        let mut args = Vec::new();
-        if matches!(&self.runner, TestRunner::Cargo(cargo) if cargo.doc) {
-            args.push("--doc".to_owned());
-        }
-        if self.cargo.workspace && !caller_selects {
-            args.push("--workspace".to_owned());
-            for package in &self.cargo.exclude {
-                args.extend(["--exclude".to_owned(), package.clone()]);
-            }
-        }
-        for package in &self.cargo.packages {
-            args.extend(["-p".to_owned(), package.clone()]);
-        }
-        if let Some(profile) = &self.cargo.profile {
-            args.extend([profile_flag.to_owned(), profile.clone()]);
-        }
-        if self.cargo.lib {
-            args.push("--lib".to_owned());
-        }
-        for bin in &self.cargo.bins {
-            args.extend(["--bin".to_owned(), bin.clone()]);
-        }
-        for test in &self.cargo.tests {
-            args.extend(["--test".to_owned(), test.clone()]);
-        }
-        if !self.features.is_empty() {
-            args.extend(["--features".to_owned(), self.features.join(",")]);
-        }
-        args
     }
 
     /// A recorded runner has to be one a lane could resolve to.

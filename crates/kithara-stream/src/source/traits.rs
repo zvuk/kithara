@@ -57,11 +57,6 @@ pub struct SourceSeekAnchor {
 /// (e.g., progress tracking, segment index updates).
 #[kithara::mock(api = SourceMock)]
 pub trait Source: Send + MaybeSync + 'static {
-    /// Source-owned cancellation parent for independent decoder readers.
-    fn cancel_token(&self) -> Option<CancelToken> {
-        None
-    }
-
     /// Current ABR handle for runtime mode/bandwidth control.
     ///
     /// Adaptive sources (HLS) return the peer's `AbrHandle` so callers —
@@ -74,9 +69,6 @@ pub trait Source: Send + MaybeSync + 'static {
     /// Narrow handle to the playback-activity flag.
     fn activity(&self) -> Activity;
 
-    /// Transfer the single publisher to the owning audio chain.
-    fn take_activity_writer(&mut self) -> Option<ActivityWriter>;
-
     /// Advance the byte cursor by `n` bytes after a successful read.
     fn advance(&self, n: u64);
 
@@ -87,6 +79,11 @@ pub trait Source: Send + MaybeSync + 'static {
     /// table — independent of the byte cursor passed to the decoder
     /// through `Read + Seek`. Default `None` for non-segmented sources.
     fn byte_map(&self) -> Option<Arc<dyn ByteMap>> {
+        None
+    }
+
+    /// Source-owned cancellation parent for independent decoder readers.
+    fn cancel_token(&self) -> Option<CancelToken> {
         None
     }
 
@@ -184,6 +181,9 @@ pub trait Source: Send + MaybeSync + 'static {
     /// always resident (local files, mocks), where the worker never underruns
     /// on a download.
     fn set_worker_wake(&self, _wake: Arc<dyn WorkerWake>) {}
+
+    /// Transfer the single publisher to the owning audio chain.
+    fn take_activity_writer(&mut self) -> Option<ActivityWriter>;
 
     /// Build a fresh reader-side event-sink instance.
     ///

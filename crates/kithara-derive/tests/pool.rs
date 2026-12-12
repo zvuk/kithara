@@ -14,15 +14,6 @@ use kithara_devtools_context::cargo::{ExecutableLayout, executable_layout};
 use kithara_test_utils::{TestTempDir, kithara};
 use serde::Deserialize;
 
-const PROBE_SOURCE: &str = "\
-struct PoolSlot<K>(core::marker::PhantomData<K>);
-
-#[derive(kithara_derive::Pool)]
-pub struct ProbePools {
-    bytes: PoolSlot<u8>,
-}
-";
-
 #[derive(Deserialize)]
 struct UnitFingerprint {
     compile_kind: u64,
@@ -209,6 +200,15 @@ fn check_probe(
 }
 
 fn assert_compile_failures(probes: &[(&str, &str, &str)]) {
+    const PROBE_SOURCE: &str = "\
+struct PoolSlot<K>(core::marker::PhantomData<K>);
+
+#[derive(kithara_derive::Pool)]
+pub struct ProbePools {
+    bytes: PoolSlot<u8>,
+}
+";
+
     let rustc = rustc_executable();
     let dylib = derive_proc_macro_library();
     let temp = TestTempDir::new();

@@ -120,10 +120,6 @@ impl Node {
         }
     }
 
-    fn declares_entry(&self) -> bool {
-        self.detent.as_ref().is_some_and(Detent::declares_entry)
-    }
-
     /// Offers the input to the grip a placement carries, answering whether
     /// the grip took it.
     fn carry_spot(&mut self, ctx: &mut EventCtx<'_>, input: Input<'_>, hit: &Hit) -> bool {
@@ -137,6 +133,22 @@ impl Node {
     pub(crate) fn child_spot(ctx: &mut LayoutCtx<'_>, child: &mut WidgetPod<Self>) -> Option<Pt> {
         let (node, _raw) = ctx.get_raw_mut(child);
         node.spot_at()
+    }
+
+    fn declares_entry(&self) -> bool {
+        self.detent.as_ref().is_some_and(Detent::declares_entry)
+    }
+
+    /// Offers a key to the number field this flow has open.
+    fn detent_text_input(&mut self, ctx: &mut EventCtx<'_>, input: Input<'_>) -> bool {
+        let size = ctx.size();
+        self.detent
+            .as_mut()
+            .filter(|detent| detent.surface.editing())
+            .is_some_and(|detent| {
+                let area = own_box(size);
+                detent.step(ctx, input, &Hit::new(None, area))
+            })
     }
 
     fn engine_text_input(&self, ctx: &mut EventCtx<'_>, input: Input<'_>) -> bool {
@@ -154,6 +166,13 @@ impl Node {
             ctx.set_handled();
         }
         captured
+    }
+
+    pub(crate) const fn face(&self) -> Face {
+        Face {
+            background: self.background,
+            frame: self.frame,
+        }
     }
 
     /// The colour this node writes its text in right now, where it writes any.
@@ -320,6 +339,10 @@ impl Node {
         Some((input, hit))
     }
 
+    pub(crate) fn refresh(&mut self, ctx: Ctx<'_, '_>) -> bool {
+        self.layout.leaf().is_some_and(|leaf| leaf.refresh(ctx))
+    }
+
     /// A pose with no inverse leaves no point of this node's picture under
     /// the pointer, so the leaf is handed none. A gesture it was holding ends
     /// as cancelled, the one thing it can still be told truthfully.
@@ -344,22 +367,6 @@ impl Node {
         self.leaf_input(ctx, &cancel, input, Hit::new(None, area));
     }
 
-    pub(crate) fn refresh(&mut self, ctx: Ctx<'_, '_>) -> bool {
-        self.layout.leaf().is_some_and(|leaf| leaf.refresh(ctx))
-    }
-
-    /// Offers a key to the number field this flow has open.
-    fn detent_text_input(&mut self, ctx: &mut EventCtx<'_>, input: Input<'_>) -> bool {
-        let size = ctx.size();
-        self.detent
-            .as_mut()
-            .filter(|detent| detent.surface.editing())
-            .is_some_and(|detent| {
-                let area = own_box(size);
-                detent.step(ctx, input, &Hit::new(None, area))
-            })
-    }
-
     fn route_text_input(&mut self, ctx: &mut EventCtx<'_>, input: Input<'_>) {
         if self.detent_text_input(ctx, input) || self.leaf_text_input(ctx, input) {
             return;
@@ -379,17 +386,31 @@ impl Node {
         }
     }
 
-    pub(crate) const fn face(&self) -> Face {
-        Face {
-            background: self.background,
-            frame: self.frame,
-        }
-    }
-
     /// Keeps the two faces this flow chooses between, so the flag can be read
     /// again into a tree already standing.
     pub(crate) const fn set_faces(&mut self, faces: Faces) {
         self.lit = Some(faces);
+    }
+
+    /// Shows the value an engine just published for this node's control, without
+    /// waiting for the rebuild that follows the gesture.
+    pub(crate) fn show_live(&mut self, value: &ReadValue<'_>) -> bool {
+        if let Some(detent) = &mut self.detent {
+            detent.show(value);
+        }
+        self.layout.leaf().is_some_and(|leaf| leaf.set_read(value))
+    }
+
+    /// Offers the input to the stepping surface this flow declares, answering
+    /// whether the surface took it.
+    fn step_surface(&mut self, ctx: &mut EventCtx<'_>, input: Input<'_>, hit: &Hit) -> bool {
+        self.detent
+            .as_mut()
+            .is_some_and(|detent| detent.step(ctx, input, hit))
+    }
+
+    pub(crate) fn text_size(&mut self) -> Option<Size> {
+        self.layout.leaf().and_then(Leaf::text_size)
     }
 
     pub(crate) fn tint_background(&mut self, color: Rgba, on: bool) -> bool {
@@ -409,27 +430,6 @@ impl Node {
         self.layout
             .leaf()
             .is_some_and(|leaf| leaf.tint_text(role, color, on, active_uses_base))
-    }
-
-    /// Shows the value an engine just published for this node's control, without
-    /// waiting for the rebuild that follows the gesture.
-    pub(crate) fn show_live(&mut self, value: &ReadValue<'_>) -> bool {
-        if let Some(detent) = &mut self.detent {
-            detent.show(value);
-        }
-        self.layout.leaf().is_some_and(|leaf| leaf.set_read(value))
-    }
-
-    pub(crate) fn text_size(&mut self) -> Option<Size> {
-        self.layout.leaf().and_then(Leaf::text_size)
-    }
-
-    /// Offers the input to the stepping surface this flow declares, answering
-    /// whether the surface took it.
-    fn step_surface(&mut self, ctx: &mut EventCtx<'_>, input: Input<'_>, hit: &Hit) -> bool {
-        self.detent
-            .as_mut()
-            .is_some_and(|detent| detent.step(ctx, input, hit))
     }
 }
 
@@ -539,11 +539,6 @@ impl Node {
         moved
     }
 
-    /// What this node runs when it is pressed.
-    pub(crate) fn set_primary(&mut self, primary: Box<dyn Fn() -> HostAction>) {
-        self.primary = Some(primary);
-    }
-
     /// The stepping surface this flow is asked to carry over itself.
     pub(crate) fn set_detent(&mut self, detent: Detent) {
         self.detent = Some(detent);
@@ -551,6 +546,11 @@ impl Node {
 
     pub(crate) fn set_engine(&mut self, engine: Rc<HostedEngine>) {
         self.engine = Some(engine);
+    }
+
+    /// What this node runs when it is pressed.
+    pub(crate) fn set_primary(&mut self, primary: Box<dyn Fn() -> HostAction>) {
+        self.primary = Some(primary);
     }
 
     /// Which of this node's corners are the window's own, and how far they are

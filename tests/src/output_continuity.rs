@@ -40,13 +40,13 @@ pub struct OutputGapStats {
 
 impl OutputGapStats {
     #[must_use]
-    pub fn block_duration_for(block_frames: usize, sample_rate: u32) -> Duration {
-        Duration::from_secs_f64(block_frames as f64 / f64::from(sample_rate))
+    pub fn block_budget(&self) -> Duration {
+        Self::block_duration_for(self.block_frames, self.sample_rate)
     }
 
     #[must_use]
-    pub fn block_budget(&self) -> Duration {
-        Self::block_duration_for(self.block_frames, self.sample_rate)
+    pub fn block_duration_for(block_frames: usize, sample_rate: u32) -> Duration {
+        Duration::from_secs_f64(block_frames as f64 / f64::from(sample_rate))
     }
 }
 

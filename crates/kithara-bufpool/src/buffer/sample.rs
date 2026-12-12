@@ -29,7 +29,7 @@ impl AsMut<[f32]> for SampleBuffer {
 }
 
 impl SampleBuffer {
-    pub(crate) fn new(inner: OwnedBuffer<8, Vec<f32>, false>) -> Self {
+    pub(crate) const fn new(inner: OwnedBuffer<8, Vec<f32>, false>) -> Self {
         Self(inner)
     }
 

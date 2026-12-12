@@ -5,6 +5,7 @@ use kithara_play::{
     Bound, Outbox, PlayError, Player, TrackCommand, TrackFactory, TrackStatus as PlayingStatus,
 };
 use kithara_signal::SessionFrame;
+use kithara_test_utils::kithara;
 
 use super::super::{
     Queue, Transition,
@@ -19,38 +20,30 @@ where
     S: HasPool<u8> + HasPool<f32> + Send + Sync + 'static,
     F: TrackFactory,
 {
-    /// Step 6: outgoing tracks keep their original tails until RT stops them.
-    pub(in crate::queue) fn release_tails(
-        &mut self,
-        out: &mut Outbox<'_>,
-    ) -> Result<(), PlayError> {
-        let ended = self.active.indices(|active| {
-            active.role == Role::Outgoing
-                && !matches!(
-                    active.track.snapshot().as_ref().status,
-                    PlayingStatus::Playing { .. }
-                )
-        });
-        for index in ended {
-            self.release_track(index, out)?;
+    pub(in crate::queue) fn cancel_auto(&mut self, out: &mut Outbox<'_>) -> Result<(), QueueError> {
+        if self.target.is_some_and(|target| target.auto) {
+            self.cancel_target(out)?;
         }
+        for index in self.active.indices(|active| active.role == Role::Preloaded) {
+            let id = self.active.get(index).ok_or(PlayError::NoActiveSlot)?.item;
+            self.release_track(index, out)?;
+            self.tracks.set_status(id, TrackStatus::Consumed);
+        }
+        self.reap_released();
         Ok(())
     }
 
-    /// A seat exchanging the current receiver: it waits for its own receipt
-    /// before `target` can be released.
-    pub(in crate::queue) fn seat_in_flight(&self, target: Target) -> bool {
-        target.seated()
-            && self
-                .active_current_index()
-                .and_then(|index| self.active.get(index))
-                .is_some_and(|current| {
-                    current.track.snapshot().as_ref().status != PlayingStatus::Released
-                        && self
-                            .incoming_index(target.to)
-                            .and_then(|index| self.active.get(index))
-                            .is_some_and(|incoming| current.slot == incoming.slot)
-                })
+    pub(in crate::queue) fn cancel_repeat(
+        &mut self,
+        out: &mut Outbox<'_>,
+    ) -> Result<(), PlayError> {
+        let index = self.active_current_index().ok_or(PlayError::NoActiveSlot)?;
+        self.active
+            .get_mut(index)
+            .ok_or(PlayError::NoActiveSlot)?
+            .track
+            .apply(TrackCommand::Supersede, out)?;
+        Ok(())
     }
 
     pub(in crate::queue) fn cancel_target(
@@ -69,39 +62,6 @@ where
         if !repeat {
             self.reap_released();
         }
-        Ok(())
-    }
-
-    /// Releases what `target` holds and records the items the queue no longer
-    /// carries, leaving the armed target alone.
-    pub(in crate::queue) fn retire_replaced(
-        &mut self,
-        target: Target,
-        out: &mut Outbox<'_>,
-    ) -> Result<(), PlayError> {
-        let consumed = target.auto
-            && self
-                .incoming_index(target.to)
-                .is_some_and(|index| !self.active.is_replacement(index))
-            || target.reason == AdvanceReason::InitialLoad
-                && self.tracks.status(target.to) == Some(&TrackStatus::Loaded);
-        if target.repeat.is_some() {
-            self.cancel_repeat(out)?;
-            return Ok(());
-        }
-        let incoming = self.incoming_index(target.to);
-        if let Some(index) = incoming {
-            if target.chained {
-                self.active
-                    .get_mut(index)
-                    .ok_or(PlayError::NoActiveSlot)?
-                    .track
-                    .apply(TrackCommand::Pause { at: When::Next }, out)?;
-            } else {
-                self.release_track(index, out)?;
-            }
-        }
-        self.cancel_target_record(target, incoming.is_some(), consumed);
         Ok(())
     }
 
@@ -127,79 +87,48 @@ where
         }
     }
 
-    pub(in crate::queue) fn cancel_auto(&mut self, out: &mut Outbox<'_>) -> Result<(), QueueError> {
-        if self.target.is_some_and(|target| target.auto) {
-            self.cancel_target(out)?;
-        }
-        for index in self.active.indices(|active| active.role == Role::Preloaded) {
-            let id = self.active.get(index).ok_or(PlayError::NoActiveSlot)?.item;
-            self.release_track(index, out)?;
-            self.tracks.set_status(id, TrackStatus::Consumed);
-        }
-        self.reap_released();
-        Ok(())
-    }
-
-    pub(in crate::queue) fn withdraw_auto(
-        &mut self,
-        out: &mut Outbox<'_>,
-    ) -> Result<(), QueueError> {
-        if self.target.is_some_and(|target| target.auto) {
-            self.withdraw_transition(out)?;
-        }
-        Ok(())
-    }
-
-    /// A Stop supersedes B's slot basis; only Stale allows the new entry.
-    pub(in crate::queue) fn withdraw_transition(
-        &mut self,
-        out: &mut Outbox<'_>,
-    ) -> Result<(), QueueError> {
-        let Some(target) = self.target.filter(|target| target.stale.is_none()) else {
-            return Ok(());
-        };
-        let Some(index) = self.incoming_index(target.to) else {
-            return Ok(());
-        };
-        if let Some(pending) = self
-            .pending_handover
-            .filter(|pending| pending.item == target.to)
-        {
-            let pause_seq = self
-                .active
-                .get_mut(index)
-                .ok_or(PlayError::NoActiveSlot)?
-                .track
-                .apply(TrackCommand::Pause { at: When::Next }, out)?;
-            kithara_test_utils::kithara::probe_event!(
-                handover_withdrawal_submitted,
-                pending_seq = pending.seq.get(),
-                pause_seq = pause_seq.map(Seq::get),
-                chained = target.chained
-            );
-            tracing::debug!(
-                pending_seq = pending.seq.get(),
-                ?pause_seq,
-                chained = target.chained,
-                "queue handover withdrawal submitted"
-            );
-            self.target.as_mut().ok_or(PlayError::NotReady)?.stale = Some(pending.seq);
-        } else {
-            let settings = target.transition.settings(self.config.settings.crossfade());
-            self.target.as_mut().ok_or(PlayError::NotReady)?.settings = settings;
-        }
-        Ok(())
-    }
-
     pub(in crate::queue) fn incoming_index(&self, id: TrackId) -> Option<usize> {
         self.active
             .position(|active| active.item == id && matches!(active.role, Role::Incoming))
     }
 
-    pub(in crate::queue) fn single_slot_repeat(&self, id: TrackId) -> bool {
-        self.config.mixer.slots().get() == 1
-            && self.navigation.repeat_mode() == RepeatMode::One
-            && self.current == Some(id)
+    pub(in crate::queue) fn loaded_tracks(
+        &mut self,
+        out: &mut Outbox<'_>,
+    ) -> Result<(), PlayError> {
+        let ready = self.active.indices(|active| {
+            matches!(active.load, Some(LoadState::Attaching(_)))
+                && matches!(
+                    active.track.snapshot().as_ref().status,
+                    PlayingStatus::Loaded | PlayingStatus::Paused { .. }
+                )
+        });
+        for index in ready {
+            if self.finish_load(index)? {
+                self.enter_armed(out)?;
+            } else {
+                self.cancel_target(out).map_err(play_error)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Step 6: outgoing tracks keep their original tails until RT stops them.
+    pub(in crate::queue) fn release_tails(
+        &mut self,
+        out: &mut Outbox<'_>,
+    ) -> Result<(), PlayError> {
+        let ended = self.active.indices(|active| {
+            active.role == Role::Outgoing
+                && !matches!(
+                    active.track.snapshot().as_ref().status,
+                    PlayingStatus::Playing { .. }
+                )
+        });
+        for index in ended {
+            self.release_track(index, out)?;
+        }
+        Ok(())
     }
 
     pub(in crate::queue) fn repeat_one(
@@ -245,36 +174,108 @@ where
             })
     }
 
-    pub(in crate::queue) fn cancel_repeat(
+    /// Releases what `target` holds and records the items the queue no longer
+    /// carries, leaving the armed target alone.
+    pub(in crate::queue) fn retire_replaced(
         &mut self,
+        target: Target,
         out: &mut Outbox<'_>,
     ) -> Result<(), PlayError> {
-        let index = self.active_current_index().ok_or(PlayError::NoActiveSlot)?;
-        self.active
-            .get_mut(index)
-            .ok_or(PlayError::NoActiveSlot)?
-            .track
-            .apply(TrackCommand::Supersede, out)?;
+        let consumed = target.auto
+            && self
+                .incoming_index(target.to)
+                .is_some_and(|index| !self.active.is_replacement(index))
+            || target.reason == AdvanceReason::InitialLoad
+                && self.tracks.status(target.to) == Some(&TrackStatus::Loaded);
+        if target.repeat.is_some() {
+            self.cancel_repeat(out)?;
+            return Ok(());
+        }
+        let incoming = self.incoming_index(target.to);
+        if let Some(index) = incoming {
+            if target.chained {
+                self.active
+                    .get_mut(index)
+                    .ok_or(PlayError::NoActiveSlot)?
+                    .track
+                    .apply(TrackCommand::Pause { at: When::Next }, out)?;
+            } else {
+                self.release_track(index, out)?;
+            }
+        }
+        self.cancel_target_record(target, incoming.is_some(), consumed);
         Ok(())
     }
 
-    pub(in crate::queue) fn loaded_tracks(
+    /// A seat exchanging the current receiver: it waits for its own receipt
+    /// before `target` can be released.
+    pub(in crate::queue) fn seat_in_flight(&self, target: Target) -> bool {
+        target.seated()
+            && self
+                .active_current_index()
+                .and_then(|index| self.active.get(index))
+                .is_some_and(|current| {
+                    current.track.snapshot().as_ref().status != PlayingStatus::Released
+                        && self
+                            .incoming_index(target.to)
+                            .and_then(|index| self.active.get(index))
+                            .is_some_and(|incoming| current.slot == incoming.slot)
+                })
+    }
+
+    pub(in crate::queue) fn single_slot_repeat(&self, id: TrackId) -> bool {
+        self.config.mixer.slots().get() == 1
+            && self.navigation.repeat_mode() == RepeatMode::One
+            && self.current == Some(id)
+    }
+
+    pub(in crate::queue) fn withdraw_auto(
         &mut self,
         out: &mut Outbox<'_>,
-    ) -> Result<(), PlayError> {
-        let ready = self.active.indices(|active| {
-            matches!(active.load, Some(LoadState::Attaching(_)))
-                && matches!(
-                    active.track.snapshot().as_ref().status,
-                    PlayingStatus::Loaded | PlayingStatus::Paused { .. }
-                )
-        });
-        for index in ready {
-            if self.finish_load(index)? {
-                self.enter_armed(out)?;
-            } else {
-                self.cancel_target(out).map_err(play_error)?;
-            }
+    ) -> Result<(), QueueError> {
+        if self.target.is_some_and(|target| target.auto) {
+            self.withdraw_transition(out)?;
+        }
+        Ok(())
+    }
+
+    /// A Stop supersedes B's slot basis; only Stale allows the new entry.
+    pub(in crate::queue) fn withdraw_transition(
+        &mut self,
+        out: &mut Outbox<'_>,
+    ) -> Result<(), QueueError> {
+        let Some(target) = self.target.filter(|target| target.stale.is_none()) else {
+            return Ok(());
+        };
+        let Some(index) = self.incoming_index(target.to) else {
+            return Ok(());
+        };
+        if let Some(pending) = self
+            .pending_handover
+            .filter(|pending| pending.item == target.to)
+        {
+            let pause_seq = self
+                .active
+                .get_mut(index)
+                .ok_or(PlayError::NoActiveSlot)?
+                .track
+                .apply(TrackCommand::Pause { at: When::Next }, out)?;
+            kithara::probe_event!(
+                handover_withdrawal_submitted,
+                pending_seq = pending.seq.get(),
+                pause_seq = pause_seq.map(Seq::get),
+                chained = target.chained
+            );
+            tracing::debug!(
+                pending_seq = pending.seq.get(),
+                ?pause_seq,
+                chained = target.chained,
+                "queue handover withdrawal submitted"
+            );
+            self.target.as_mut().ok_or(PlayError::NotReady)?.stale = Some(pending.seq);
+        } else {
+            let settings = target.transition.settings(self.config.settings.crossfade());
+            self.target.as_mut().ok_or(PlayError::NotReady)?.settings = settings;
         }
         Ok(())
     }

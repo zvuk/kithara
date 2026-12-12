@@ -18,7 +18,6 @@ use symphonia::core::{
 
 use crate::consts;
 
-#[cfg(not(target_arch = "wasm32"))]
 mod flac {
     use symphonia::{
         core::{
@@ -272,24 +271,6 @@ struct SourceControl {
 }
 
 impl SourceControl {
-    fn make_seekable(&self) {
-        lock(&self.state).seekable = true;
-    }
-
-    fn block_after(&self, offset: usize) {
-        self.arm_after(offset, usize::MAX);
-        lock(&self.state).interrupt_kind = ErrorKind::WouldBlock;
-    }
-
-    fn release(&self) {
-        lock(&self.state).interrupts_remaining = 0;
-        self.input.notify();
-    }
-
-    fn seek_attempts(&self) -> Vec<(SeekFrom, Option<ErrorKind>)> {
-        lock(&self.state).seeks.clone()
-    }
-
     fn arm_after(&self, offset: usize, count: usize) {
         let mut state = lock(&self.state);
         let interrupt_at = state.pos.saturating_add(offset);
@@ -306,6 +287,24 @@ impl SourceControl {
         );
         state.interrupt_at = Some(pos);
         state.interrupts_remaining = count;
+    }
+
+    fn block_after(&self, offset: usize) {
+        self.arm_after(offset, usize::MAX);
+        lock(&self.state).interrupt_kind = ErrorKind::WouldBlock;
+    }
+
+    fn make_seekable(&self) {
+        lock(&self.state).seekable = true;
+    }
+
+    fn release(&self) {
+        lock(&self.state).interrupts_remaining = 0;
+        self.input.notify();
+    }
+
+    fn seek_attempts(&self) -> Vec<(SeekFrom, Option<ErrorKind>)> {
+        lock(&self.state).seeks.clone()
     }
 }
 
@@ -744,7 +743,6 @@ fn mpa_seek_preserves_packet_position(mpeg_eight: &'static [u8]) {
     assert_eq!(packets.data(), expected.data.as_ref());
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 mod wav {
     use std::io::Cursor;
 
@@ -1218,7 +1216,7 @@ mod wav {
 
     #[kithara::test]
     fn wav_adpcm_physical_eof_uses_only_complete_encoded_blocks() {
-        // One zero IMA block encodes nine mono frames; the header declares two blocks.
+        /// One zero IMA block encodes nine mono frames; the header declares two blocks.
         const WAV: &[u8] = b"RIFF\x44\0\0\0WAVEfmt \x14\0\0\0\
             \x11\0\x01\0\x80\xbb\0\0\xaa\xa6\0\0\x08\0\x04\0\x02\0\x09\0\
             fact\x04\0\0\0\x12\0\0\0data\x10\0\0\0\0\0\0\0\0\0\0\0";

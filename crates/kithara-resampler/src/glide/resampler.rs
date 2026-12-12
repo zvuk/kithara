@@ -59,7 +59,7 @@ impl GlideResampler {
             .is_some_and(|ratio| (ratio - 1.0).abs() <= self.options.passthrough_tolerance)
     }
 
-    fn output_ratio(&self) -> f64 {
+    const fn output_ratio(&self) -> f64 {
         self.ramp.current().min(self.ramp.target())
     }
 

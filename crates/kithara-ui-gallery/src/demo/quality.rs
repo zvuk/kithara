@@ -44,25 +44,6 @@ impl Default for QualityState {
 }
 
 impl QualityState {
-    /// Answers the pick of one variant, or of the automatic choice.
-    pub fn write(&mut self, id: &str, scope: Scope<'_>, value: &WriteValue) {
-        if !matches!(
-            (id, value),
-            ("deck.stream.select_variant", WriteValue::Trigger)
-        ) {
-            return;
-        }
-        match scope.get("variant") {
-            Some("auto") => self.select(None),
-            Some(variant) => {
-                if let Some(slot) = index(variant).filter(|slot| *slot < consts::VARIANTS.len()) {
-                    self.select(Some(slot));
-                }
-            }
-            None => {}
-        }
-    }
-
     fn active(&self, variant: &str) -> Option<bool> {
         if variant == "auto" {
             return Some(self.auto);
@@ -112,6 +93,25 @@ impl QualityState {
 
     fn text(variant: &str) -> Option<&'static QualityVariant> {
         consts::VARIANTS.get(index(variant)?)
+    }
+
+    /// Answers the pick of one variant, or of the automatic choice.
+    pub fn write(&mut self, id: &str, scope: Scope<'_>, value: &WriteValue) {
+        if !matches!(
+            (id, value),
+            ("deck.stream.select_variant", WriteValue::Trigger)
+        ) {
+            return;
+        }
+        match scope.get("variant") {
+            Some("auto") => self.select(None),
+            Some(variant) => {
+                if let Some(slot) = index(variant).filter(|slot| *slot < consts::VARIANTS.len()) {
+                    self.select(Some(slot));
+                }
+            }
+            None => {}
+        }
     }
 }
 

@@ -27,10 +27,6 @@ where
     type Command = QueueCommand<S>;
     type Snapshot = QueueSnapshot<S>;
 
-    fn entry(&self, bound: Bound) -> Option<SessionFrame> {
-        self.current_track().and_then(|track| track.entry(bound))
-    }
-
     fn apply(
         &mut self,
         command: Self::Command,
@@ -40,17 +36,21 @@ where
         self.apply_with_output(command, output.as_ref(), out)
     }
 
+    fn entry(&self, bound: Bound) -> Option<SessionFrame> {
+        self.current_track().and_then(|track| track.entry(bound))
+    }
+
     fn settle(&mut self, receipt: TrackReceipt<'_>, out: &mut Outbox<'_>) -> Settled {
         let output = out.pass().map(|pass| *pass.output);
         self.settle_with_output(receipt, output.as_ref(), out)
     }
 
+    fn snapshot(&self) -> Self::Snapshot {
+        QueueSnapshot::clone(&self.view.read())
+    }
+
     fn tick(&mut self, now: SessionFrame, out: &mut Outbox<'_>) {
         let output = out.pass().map(|pass| *pass.output);
         self.tick_with_output(now, output.as_ref(), out);
-    }
-
-    fn snapshot(&self) -> Self::Snapshot {
-        QueueSnapshot::clone(&self.view.read())
     }
 }

@@ -3,7 +3,7 @@ use std::collections::BTreeSet;
 use anyhow::{Context as _, Result};
 use kithara_devtools_context::common::scope::packages_in_scope;
 use kithara_devtools_ratchet::{ScanPolicy, violation::Violation, walker::relative_to};
-use syn::{Item, Stmt, visit::Visit};
+use syn::{Expr, Item, Stmt, visit::Visit};
 
 use super::{Check, Context};
 use crate::config::ArchConfig;
@@ -107,9 +107,7 @@ fn main_problem(statements: &[Stmt]) -> Option<&'static str> {
 fn is_directive(statement: &Stmt) -> bool {
     let (attributes, invocation) = match statement {
         Stmt::Macro(statement) => (statement.attrs.as_slice(), &statement.mac),
-        Stmt::Expr(syn::Expr::Macro(expression), None) => {
-            (expression.attrs.as_slice(), &expression.mac)
-        }
+        Stmt::Expr(Expr::Macro(expression), None) => (expression.attrs.as_slice(), &expression.mac),
         _ => return false,
     };
     if attributes
@@ -150,6 +148,8 @@ struct Exit {
 }
 
 impl<'ast> Visit<'ast> for Exit {
+    fn visit_expr_closure(&mut self, _: &'ast syn::ExprClosure) {}
+
     fn visit_expr_return(&mut self, _: &'ast syn::ExprReturn) {
         self.found = true;
     }
@@ -157,8 +157,6 @@ impl<'ast> Visit<'ast> for Exit {
     fn visit_expr_try(&mut self, _: &'ast syn::ExprTry) {
         self.found = true;
     }
-
-    fn visit_expr_closure(&mut self, _: &'ast syn::ExprClosure) {}
 
     fn visit_item(&mut self, _: &'ast Item) {}
 }

@@ -78,6 +78,16 @@ impl Asset {
         }
     }
 
+    fn ensure_available(&self) -> Result<(), AssetError> {
+        if let Some(reason) = self.entry.unavailable {
+            return Err(AssetError::Unavailable {
+                reason,
+                name: self.entry.name,
+            });
+        }
+        Ok(())
+    }
+
     /// Manifest record this handle points at: name, id, path, content type.
     #[must_use]
     pub const fn entry(&self) -> &'static AssetEntry {
@@ -103,52 +113,6 @@ impl Asset {
             Source::Embedded(_) => None,
             Source::OnDisk(_) => Some(self.store_path().unwrap_or_else(|error| panic!("{error}"))),
         }
-    }
-
-    /// Readable store path without populating the fixture's in-memory byte cache.
-    ///
-    /// An HTTP origin still materializes a missing store record.
-    /// Embedded assets have no filesystem path and return `None`.
-    ///
-    /// # Errors
-    /// Returns an error for unavailable assets, invalid store configuration,
-    /// or a store entry that is unreadable or is not a regular file.
-    pub fn try_path(&self) -> Result<Option<PathBuf>, AssetError> {
-        self.ensure_available()?;
-        match self.source {
-            Source::Embedded(_) => Ok(None),
-            Source::OnDisk(_) => {
-                let path = self.store_path()?;
-                File::open(&path)
-                    .and_then(|file| file.metadata())
-                    .and_then(|metadata| {
-                        if metadata.is_file() {
-                            Ok(())
-                        } else {
-                            Err(std::io::Error::new(
-                                std::io::ErrorKind::InvalidData,
-                                "fixture path is not a regular file",
-                            ))
-                        }
-                    })
-                    .map_err(|source| AssetError::Read {
-                        source,
-                        path: path.clone(),
-                        name: self.entry.name,
-                    })?;
-                Ok(Some(path))
-            }
-        }
-    }
-
-    fn ensure_available(&self) -> Result<(), AssetError> {
-        if let Some(reason) = self.entry.unavailable {
-            return Err(AssetError::Unavailable {
-                reason,
-                name: self.entry.name,
-            });
-        }
-        Ok(())
     }
 
     fn store_path(&self) -> Result<PathBuf, AssetError> {
@@ -188,6 +152,42 @@ impl Asset {
                     name: self.entry.name,
                 })?;
                 Ok(cell.get_or_init(|| loaded))
+            }
+        }
+    }
+
+    /// Readable store path without populating the fixture's in-memory byte cache.
+    ///
+    /// An HTTP origin still materializes a missing store record.
+    /// Embedded assets have no filesystem path and return `None`.
+    ///
+    /// # Errors
+    /// Returns an error for unavailable assets, invalid store configuration,
+    /// or a store entry that is unreadable or is not a regular file.
+    pub fn try_path(&self) -> Result<Option<PathBuf>, AssetError> {
+        self.ensure_available()?;
+        match self.source {
+            Source::Embedded(_) => Ok(None),
+            Source::OnDisk(_) => {
+                let path = self.store_path()?;
+                File::open(&path)
+                    .and_then(|file| file.metadata())
+                    .and_then(|metadata| {
+                        if metadata.is_file() {
+                            Ok(())
+                        } else {
+                            Err(std::io::Error::new(
+                                std::io::ErrorKind::InvalidData,
+                                "fixture path is not a regular file",
+                            ))
+                        }
+                    })
+                    .map_err(|source| AssetError::Read {
+                        source,
+                        path: path.clone(),
+                        name: self.entry.name,
+                    })?;
+                Ok(Some(path))
             }
         }
     }

@@ -41,29 +41,6 @@ impl From<&[Mp4EditListEntry]> for TrackEdit {
 }
 
 impl TrackEdit {
-    pub(crate) fn media_origin(self, media: Mp4MediaTiming) -> Option<Duration> {
-        match self {
-            Self::Identity => Some(Duration::ZERO),
-            Self::Offset { media_time, .. } => duration(media_time, media.timescale),
-            Self::Unsupported => None,
-        }
-    }
-
-    #[cfg(feature = "symphonia")]
-    pub(crate) fn presented_end(
-        self,
-        media: Mp4MediaTiming,
-        movie_timescale: Option<u32>,
-    ) -> Option<Duration> {
-        match self {
-            Self::Identity => {
-                duration(media.duration, media.timescale).filter(|end| !end.is_zero())
-            }
-            Self::Offset { segment, .. } => duration(segment?.get(), movie_timescale?),
-            Self::Unsupported => None,
-        }
-    }
-
     /// Leading and trailing frames the edit trims at `sample_rate`.
     pub(crate) fn gapless(
         self,
@@ -91,6 +68,29 @@ impl TrackEdit {
             leading_frames: leading,
             trailing_frames: trailing,
         })
+    }
+
+    pub(crate) fn media_origin(self, media: Mp4MediaTiming) -> Option<Duration> {
+        match self {
+            Self::Identity => Some(Duration::ZERO),
+            Self::Offset { media_time, .. } => duration(media_time, media.timescale),
+            Self::Unsupported => None,
+        }
+    }
+
+    #[cfg(feature = "symphonia")]
+    pub(crate) fn presented_end(
+        self,
+        media: Mp4MediaTiming,
+        movie_timescale: Option<u32>,
+    ) -> Option<Duration> {
+        match self {
+            Self::Identity => {
+                duration(media.duration, media.timescale).filter(|end| !end.is_zero())
+            }
+            Self::Offset { segment, .. } => duration(segment?.get(), movie_timescale?),
+            Self::Unsupported => None,
+        }
     }
 }
 

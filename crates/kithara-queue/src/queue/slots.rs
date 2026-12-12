@@ -1,5 +1,3 @@
-//! The tracks a queue holds on its mixer, staged, and in the background.
-
 use kithara_command::Seq;
 use kithara_events::TrackId;
 use kithara_play::{DeckSnapshot, Slot};
@@ -70,6 +68,37 @@ impl<T> Slots<T> {
         }
     }
 
+    pub(super) fn activate_replacement(&mut self, index: usize) {
+        if !self.is_replacement(index) {
+            return;
+        }
+        {
+            let replacement = self.staged.remove(index - self.active.len());
+            self.fades[usize::from(replacement.slot.get())] = None;
+            if let Some(victim) = self
+                .active
+                .iter_mut()
+                .find(|active| active.slot == replacement.slot)
+            {
+                *victim = replacement;
+            } else {
+                self.active.push(replacement);
+            }
+        }
+    }
+
+    pub(super) fn clear_fade(&mut self, slot: Slot) {
+        self.fades[usize::from(slot.get())] = None;
+    }
+
+    fn fade_end(&self, slot: Slot) -> Option<SessionFrame> {
+        self.fades.get(usize::from(slot.get())).copied().flatten()
+    }
+
+    pub(super) fn fade_out(&mut self, slot: Slot, end: SessionFrame) {
+        self.fades[usize::from(slot.get())] = Some(end);
+    }
+
     /// The lowest slot no active or staged track holds.
     pub(super) fn free_slot(&self) -> Option<Slot> {
         (0..self.capacity)
@@ -79,6 +108,59 @@ impl<T> Slots<T> {
             })
             .and_then(|index| u16::try_from(index).ok())
             .map(Slot::new)
+    }
+
+    pub(super) fn get(&self, index: usize) -> Option<&Active<T>> {
+        if index >= self.active.len() {
+            self.staged.get(index - self.active.len())
+        } else {
+            self.active.get(index)
+        }
+    }
+
+    pub(super) fn get_mut(&mut self, index: usize) -> Option<&mut Active<T>> {
+        if index >= self.active.len() {
+            self.staged.get_mut(index - self.active.len())
+        } else {
+            self.active.get_mut(index)
+        }
+    }
+
+    /// Indices of the tracks `find` picks, in slot-assignment order.
+    pub(super) fn indices(&self, find: impl Fn(&Active<T>) -> bool) -> Vec<usize> {
+        self.iter()
+            .enumerate()
+            .filter(|(_, active)| find(active))
+            .map(|(index, _)| index)
+            .collect()
+    }
+
+    pub(super) fn is_replacement(&self, index: usize) -> bool {
+        index >= self.active.len() && index < self.len()
+    }
+
+    pub(super) fn iter(&self) -> impl Iterator<Item = &Active<T>> {
+        self.active.iter().chain(self.staged.iter())
+    }
+
+    pub(super) fn iter_mut(&mut self) -> impl Iterator<Item = &mut Active<T>> {
+        self.active.iter_mut().chain(self.staged.iter_mut())
+    }
+
+    pub(super) fn len(&self) -> usize {
+        self.active.len() + self.staged.len()
+    }
+
+    pub(super) fn parked_position(&self, find: impl Fn(&Parked<T>) -> bool) -> Option<usize> {
+        self.parked.iter().position(find)
+    }
+
+    pub(super) fn position(&self, find: impl Fn(&Active<T>) -> bool) -> Option<usize> {
+        self.iter().position(find)
+    }
+
+    pub(super) fn push(&mut self, active: Active<T>) {
+        self.active.push(active);
     }
 
     /// Prefer a slot held only by staged leaving receivers, then the quietest
@@ -116,45 +198,6 @@ impl<T> Slots<T> {
             .map(|(index, _)| index)
     }
 
-    pub(super) fn push(&mut self, active: Active<T>) {
-        self.active.push(active);
-    }
-
-    pub(super) fn stage(&mut self, replacement: Active<T>) {
-        debug_assert!(self.replacement_index().is_none());
-        self.staged.push(replacement);
-    }
-
-    pub(super) fn is_replacement(&self, index: usize) -> bool {
-        index >= self.active.len() && index < self.len()
-    }
-
-    pub(super) fn replacement_index(&self) -> Option<usize> {
-        self.staged
-            .iter()
-            .position(|active| active.role != Role::Leaving)
-            .map(|index| self.active.len() + index)
-    }
-
-    pub(super) fn activate_replacement(&mut self, index: usize) {
-        if !self.is_replacement(index) {
-            return;
-        }
-        {
-            let replacement = self.staged.remove(index - self.active.len());
-            self.fades[usize::from(replacement.slot.get())] = None;
-            if let Some(victim) = self
-                .active
-                .iter_mut()
-                .find(|active| active.slot == replacement.slot)
-            {
-                *victim = replacement;
-            } else {
-                self.active.push(replacement);
-            }
-        }
-    }
-
     pub(super) fn remove(&mut self, index: usize) -> Active<T> {
         if index >= self.active.len() {
             return self.staged.remove(index - self.active.len());
@@ -164,57 +207,30 @@ impl<T> Slots<T> {
         active
     }
 
-    pub(super) fn fade_out(&mut self, slot: Slot, end: SessionFrame) {
-        self.fades[usize::from(slot.get())] = Some(end);
+    pub(super) fn replacement_index(&self) -> Option<usize> {
+        self.staged
+            .iter()
+            .position(|active| active.role != Role::Leaving)
+            .map(|index| self.active.len() + index)
     }
 
-    pub(super) fn clear_fade(&mut self, slot: Slot) {
-        self.fades[usize::from(slot.get())] = None;
+    pub(super) fn stage(&mut self, replacement: Active<T>) {
+        debug_assert!(self.replacement_index().is_none());
+        self.staged.push(replacement);
     }
 
-    fn fade_end(&self, slot: Slot) -> Option<SessionFrame> {
-        self.fades.get(usize::from(slot.get())).copied().flatten()
-    }
-
-    pub(super) fn position(&self, find: impl Fn(&Active<T>) -> bool) -> Option<usize> {
-        self.iter().position(find)
-    }
-
-    pub(super) fn get(&self, index: usize) -> Option<&Active<T>> {
-        if index >= self.active.len() {
-            self.staged.get(index - self.active.len())
-        } else {
-            self.active.get(index)
-        }
-    }
-
-    pub(super) fn get_mut(&mut self, index: usize) -> Option<&mut Active<T>> {
-        if index >= self.active.len() {
-            self.staged.get_mut(index - self.active.len())
-        } else {
-            self.active.get_mut(index)
-        }
-    }
-
-    pub(super) fn iter(&self) -> impl Iterator<Item = &Active<T>> {
-        self.active.iter().chain(self.staged.iter())
-    }
-
-    pub(super) fn iter_mut(&mut self) -> impl Iterator<Item = &mut Active<T>> {
-        self.active.iter_mut().chain(self.staged.iter_mut())
-    }
-
-    /// Indices of the tracks `find` picks, in slot-assignment order.
-    pub(super) fn indices(&self, find: impl Fn(&Active<T>) -> bool) -> Vec<usize> {
+    pub(super) fn tracks(&self) -> impl Iterator<Item = &T> {
         self.iter()
-            .enumerate()
-            .filter(|(_, active)| find(active))
-            .map(|(index, _)| index)
-            .collect()
+            .map(|active| &active.track)
+            .chain(self.parked_iter().map(|parked| &parked.track))
     }
 
-    pub(super) fn len(&self) -> usize {
-        self.active.len() + self.staged.len()
+    pub(super) fn tracks_mut(&mut self) -> impl Iterator<Item = &mut T> {
+        self.active
+            .iter_mut()
+            .chain(self.staged.iter_mut())
+            .map(|active| &mut active.track)
+            .chain(self.parked.iter_mut().map(|parked| &mut parked.track))
     }
 
     delegate::delegate! {
@@ -232,24 +248,6 @@ impl<T> Slots<T> {
             #[call(iter_mut)]
             pub(super) fn parked_iter_mut(&mut self) -> impl Iterator<Item = &mut Parked<T>>;
         }
-    }
-
-    pub(super) fn parked_position(&self, find: impl Fn(&Parked<T>) -> bool) -> Option<usize> {
-        self.parked.iter().position(find)
-    }
-
-    pub(super) fn tracks(&self) -> impl Iterator<Item = &T> {
-        self.iter()
-            .map(|active| &active.track)
-            .chain(self.parked_iter().map(|parked| &parked.track))
-    }
-
-    pub(super) fn tracks_mut(&mut self) -> impl Iterator<Item = &mut T> {
-        self.active
-            .iter_mut()
-            .chain(self.staged.iter_mut())
-            .map(|active| &mut active.track)
-            .chain(self.parked.iter_mut().map(|parked| &mut parked.track))
     }
 }
 

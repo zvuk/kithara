@@ -11,13 +11,13 @@ struct Endpoint {
 }
 
 impl Endpoint {
+    const COLUMN: &[&str] = &["source", "column"];
     const DECK: &[&str] = &["deck"];
     const EQ_MODE: &[&str] = &["deck", "bands"];
     const GLOBAL: &[&str] = &[];
     const LAYOUT: &[&str] = &["layout"];
     const MODULE: &[&str] = &["module"];
     const SOURCE: &[&str] = &["source"];
-    const COLUMN: &[&str] = &["source", "column"];
     const VARIANT: &[&str] = &["deck", "variant"];
     const WINDOW: &[&str] = &["window"];
 

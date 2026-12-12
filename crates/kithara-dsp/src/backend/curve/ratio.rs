@@ -45,7 +45,6 @@ pub(in crate::backend) fn ratio_kernel<S: Simd>(
     let advance = S::u64s::splat(simd, width.saturating_mul(offsets.len()).as_());
     let mut batches = output.chunks_exact_mut(width.saturating_mul(offsets.len()));
     for batch in &mut batches {
-        // Independent vectors overlap conversion and division latency.
         let [a, b, c, d] = offsets.map(ratio);
         let (out_a, rest) = batch.split_at_mut(width);
         let (out_b, rest) = rest.split_at_mut(width);

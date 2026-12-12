@@ -1,11 +1,3 @@
-//! Debug-build ceiling on live heap bytes.
-//!
-//! The first allocation that carries the process past the ceiling prints the
-//! stack that crossed it and aborts, so an unbounded allocator is caught at
-//! its own call site instead of when the machine runs out of memory. A release
-//! build installs nothing: `main` registers [`Ceiling`] as the global
-//! allocator only under `debug_assertions`, so the counters below never run.
-
 use std::{
     alloc::{GlobalAlloc, Layout, System},
     backtrace::Backtrace,

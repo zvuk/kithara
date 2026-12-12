@@ -13,11 +13,6 @@ impl<S> HlsVariant<S>
 where
     S: HasPool<u8> + Send + Sync + 'static,
 {
-    pub(crate) fn published_reader_segment(&self, byte: u64) -> Option<u32> {
-        self.layout
-            .published(|| self.demand_segment_at_offset(byte))
-    }
-
     /// Segment that owns fetch demand for `byte_offset`.
     ///
     /// `find_at_offset` is intentionally media-only: bytes inside an fMP4 init
@@ -38,41 +33,6 @@ where
     pub(crate) fn descriptor(&self, idx: usize) -> Option<SegmentDescriptor> {
         self.layout
             .try_published(|| self.descriptor_published(idx, self.seek.alias.load()))
-    }
-
-    #[kithara::probe(idx)]
-    fn descriptor_published(
-        &self,
-        idx: usize,
-        alias: Option<AliasSnapshot>,
-    ) -> Option<SegmentDescriptor> {
-        let catalogue = self.segments();
-        let entry = catalogue.segment(idx)?.as_media()?;
-        let seg_idx_u32 = u32::try_from(idx).ok()?;
-        let byte_offset = match alias {
-            Some(alias)
-                if seg_idx_u32 == alias.segment
-                    || (seg_idx_u32 > alias.segment
-                        && !needs_exact_byte_sizes(self.profile.codec, self.profile.container)) =>
-            {
-                let catalogue = self.segments();
-                let prefix = catalogue.segment_range(usize::try_from(alias.segment).ok()?..idx)?;
-                prefix.iter().try_fold(alias.anchor, |offset, segment| {
-                    offset.checked_add(segment.len())
-                })?
-            }
-            _ => self.layout.natural_offset(idx)?,
-        };
-        let size = self.segment_size(idx)?;
-        Some(
-            SegmentDescriptor::builder()
-                .byte_range(byte_offset..byte_offset + size)
-                .decode_time(entry.decode_time())
-                .duration(entry.duration())
-                .segment_index(seg_idx_u32)
-                .variant_index(self.variant)
-                .build(),
-        )
     }
 
     #[kithara::probe(variant = self.variant as u64, byte)]
@@ -122,6 +82,41 @@ where
             .try_published(|| self.descriptor(self.index_at_time(t)?))
     }
 
+    #[kithara::probe(idx)]
+    fn descriptor_published(
+        &self,
+        idx: usize,
+        alias: Option<AliasSnapshot>,
+    ) -> Option<SegmentDescriptor> {
+        let catalogue = self.segments();
+        let entry = catalogue.segment(idx)?.as_media()?;
+        let seg_idx_u32 = u32::try_from(idx).ok()?;
+        let byte_offset = match alias {
+            Some(alias)
+                if seg_idx_u32 == alias.segment
+                    || (seg_idx_u32 > alias.segment
+                        && !needs_exact_byte_sizes(self.profile.codec, self.profile.container)) =>
+            {
+                let catalogue = self.segments();
+                let prefix = catalogue.segment_range(usize::try_from(alias.segment).ok()?..idx)?;
+                prefix.iter().try_fold(alias.anchor, |offset, segment| {
+                    offset.checked_add(segment.len())
+                })?
+            }
+            _ => self.layout.natural_offset(idx)?,
+        };
+        let size = self.segment_size(idx)?;
+        Some(
+            SegmentDescriptor::builder()
+                .byte_range(byte_offset..byte_offset + size)
+                .decode_time(entry.decode_time())
+                .duration(entry.duration())
+                .segment_index(seg_idx_u32)
+                .variant_index(self.variant)
+                .build(),
+        )
+    }
+
     /// Header byte range for format-change resync; delegates to
     /// [`Self::header_byte_range`] under the `Source` trait's name.
     pub(crate) fn format_change_segment_range(&self) -> StreamResult<Range<u64>> {
@@ -167,34 +162,39 @@ where
         }
         Some(range)
     }
+
+    pub(crate) fn published_reader_segment(&self, byte: u64) -> Option<u32> {
+        self.layout
+            .published(|| self.demand_segment_at_offset(byte))
+    }
 }
 
 impl<S> ByteMap for HlsVariant<S>
 where
     S: HasPool<u8> + Send + Sync + 'static,
 {
-    fn segment_at_index(&self, index: u32) -> Option<SegmentDescriptor> {
-        self.layout.published(|| self.descriptor(index as usize))
-    }
-
-    fn segment_at_byte(&self, byte: u64) -> Option<SegmentDescriptor> {
-        self.layout.published(|| self.descriptor_at_byte(byte))
-    }
-
-    fn segment_at_time(&self, time: Duration) -> Option<SegmentDescriptor> {
-        self.layout.published(|| self.descriptor_at_time(time))
-    }
-
-    fn segment_after_byte(&self, byte: u64) -> Option<SegmentDescriptor> {
-        self.layout.published(|| self.descriptor_after_byte(byte))
-    }
-
     fn poll_segment_at_byte(&self, byte: u64) -> Poll<Option<SegmentDescriptor>> {
         self.layout.poll_published(|| self.descriptor_at_byte(byte))
     }
 
     fn poll_segment_at_time(&self, time: Duration) -> Poll<Option<SegmentDescriptor>> {
         self.layout.poll_published(|| self.descriptor_at_time(time))
+    }
+
+    fn segment_after_byte(&self, byte: u64) -> Option<SegmentDescriptor> {
+        self.layout.published(|| self.descriptor_after_byte(byte))
+    }
+
+    fn segment_at_byte(&self, byte: u64) -> Option<SegmentDescriptor> {
+        self.layout.published(|| self.descriptor_at_byte(byte))
+    }
+
+    fn segment_at_index(&self, index: u32) -> Option<SegmentDescriptor> {
+        self.layout.published(|| self.descriptor(index as usize))
+    }
+
+    fn segment_at_time(&self, time: Duration) -> Option<SegmentDescriptor> {
+        self.layout.published(|| self.descriptor_at_time(time))
     }
 
     delegate::delegate! {
