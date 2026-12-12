@@ -110,10 +110,19 @@ fn health_report_name(config: &HealthConfig) -> Result<&str> {
 /// The assessment's own headline, read from the manifest it publishes for
 /// exactly this purpose. The document behind it is far too long for a step
 /// summary, so this says where it is rather than carrying it.
+///
+/// The downloaded artifact keeps the uploader's `quality-assessment-{run}-{attempt}`
+/// name and packs Quality Lab manifests beside the assessment. Those share the
+/// commit, so the manifest has to sit in a directory named `quality-assessment`.
 fn assessment(artifacts: &Path, revision: &str) -> Result<String> {
     let Some(manifest) = find(artifacts, &|path| {
         named(path, consts::ASSESSMENT_MANIFEST)
-            && under(path, consts::ASSESSMENT_DIRECTORY)
+            && path.components().any(|component| {
+                component
+                    .as_os_str()
+                    .to_str()
+                    .is_some_and(|found| found == consts::ASSESSMENT_DIRECTORY)
+            })
             && at_revision(path, revision)
     })?
     else {
@@ -696,6 +705,38 @@ mod tests {
             error.to_string().contains("ambiguous report artifacts"),
             "{error:#}"
         );
+    }
+
+    /// The weekly artifact download is rooted at `quality-assessment-{run}-{attempt}`
+    /// and holds Quality Lab tool manifests beside the assessment tree. Those
+    /// tool manifests share the commit, so a prefix match on the download root
+    /// reports them as two assessments.
+    #[test]
+    fn assessment_reads_its_own_manifest_beside_quality_lab_manifests() {
+        let temp = tempdir().expect("directory");
+        let root = temp.path().join("quality-assessment-48859735473-1");
+        let revision = "cc0d32bb5373";
+        let full = "cc0d32bb5373460584d45d88d8a2f6bf108aef8a";
+        for tool in ["cargo-crap", "cargo-dupes"] {
+            write(
+                &root.join(format!("quality-lab/{full}/{tool}/manifest.json")),
+                &format!(r#"{{"tool":"{tool}","revision":"{full}","profile":"scheduled"}}"#),
+            );
+        }
+        write(
+            &root.join(format!(
+                "quality-assessment/{revision}/product-deep/manifest.json"
+            )),
+            r#"{"verdict":"investigate","status":"complete","scope":"workspace","profile":"product","depth":"deep","revision":"cc0d32bb5373"}"#,
+        );
+
+        let report = assessment(temp.path(), revision).expect("assessment section");
+
+        assert!(report.contains("Verdict: investigate"), "{report}");
+        assert!(report.contains("Profile: product"), "{report}");
+        assert!(report.contains("Depth: deep"), "{report}");
+        assert!(report.contains("Revision: cc0d32bb5373"), "{report}");
+        assert!(!report.contains(full), "{report}");
     }
 
     #[test]
