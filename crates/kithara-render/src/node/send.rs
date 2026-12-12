@@ -1,0 +1,303 @@
+use firewheel::{
+    StreamInfo,
+    channel_config::{ChannelConfig, ChannelCount},
+    node::{
+        AudioNode, AudioNodeInfo, AudioNodeProcessor, ConstructProcessorContext, EmptyConfig,
+        NodeError, ProcBuffers, ProcExtra, ProcInfo, ProcStreamCtx, ProcessStatus,
+    },
+};
+use kithara_effects::DeckEffect;
+use kithara_platform::sync::Mutex;
+use kithara_test_utils::kithara;
+
+use crate::consts::MIN_STEREO;
+
+/// A slot's shared SEND: one effect hearing the sum of the decks' sends and
+/// returning its wet signal alone.
+pub struct SendNode {
+    effect: Mutex<Option<Box<dyn DeckEffect>>>,
+}
+
+impl SendNode {
+    /// A node that runs `effect`, prepared off the audio thread, for the
+    /// session's lifetime.
+    #[must_use]
+    pub fn new(effect: Box<dyn DeckEffect>) -> Self {
+        Self {
+            effect: Mutex::new(Some(effect)),
+        }
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("the send effect has already been taken")]
+struct EffectTaken;
+
+impl AudioNode for SendNode {
+    type Configuration = EmptyConfig;
+
+    fn construct_processor(
+        &self,
+        _config: &Self::Configuration,
+        cx: ConstructProcessorContext,
+    ) -> Result<impl AudioNodeProcessor, NodeError> {
+        let mut effect = self
+            .effect
+            .lock()
+            .take()
+            .ok_or_else(|| NodeError(Box::new(EffectTaken)))?;
+        effect.update_sample_rate(cx.stream_info.sample_rate);
+        Ok(SendProcessor { effect })
+    }
+
+    fn info(&self, _config: &Self::Configuration) -> Result<AudioNodeInfo, NodeError> {
+        Ok(AudioNodeInfo::new()
+            .debug_name("FxSend")
+            .channel_config(ChannelConfig {
+                num_inputs: ChannelCount::STEREO,
+                num_outputs: ChannelCount::STEREO,
+            }))
+    }
+}
+
+pub(crate) struct SendProcessor {
+    effect: Box<dyn DeckEffect>,
+}
+
+impl SendProcessor {
+    /// Run the effect on `inputs` into `outputs`, unless the inputs are
+    /// `silent` and the effect holds no tail; answers whether it ran.
+    pub(crate) fn run(
+        &mut self,
+        silent: bool,
+        inputs: &[&[f32]],
+        outputs: &mut [&mut [f32]],
+        frames: usize,
+    ) -> bool {
+        if silent && self.effect.tail_exhausted() {
+            return false;
+        }
+        let ([left, right, ..], [wet_left, wet_right, ..]) = (inputs, outputs) else {
+            return false;
+        };
+        self.effect.process(
+            [&left[..frames], &right[..frames]],
+            [&mut wet_left[..frames], &mut wet_right[..frames]],
+        );
+        true
+    }
+}
+
+impl AudioNodeProcessor for SendProcessor {
+    fn new_stream(&mut self, info: &StreamInfo, _context: &mut ProcStreamCtx) {
+        self.effect.update_sample_rate(info.sample_rate);
+    }
+
+    #[kithara::rtsan_forbid_blocking]
+    fn process(
+        &mut self,
+        info: &ProcInfo,
+        buffers: ProcBuffers,
+        _extra: &mut ProcExtra,
+    ) -> ProcessStatus {
+        let silent = info.in_silence_mask.all_channels_silent(MIN_STEREO);
+        if self.run(silent, buffers.inputs, buffers.outputs, info.frames) {
+            ProcessStatus::OutputsModified
+        } else {
+            ProcessStatus::ClearAllOutputs
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::num::NonZeroU32;
+
+    use firewheel::{ActivateInfo, FirewheelConfig, FirewheelContext};
+    use kithara_effects::{FxParamChange, FxParamDescriptor, reverb::ReverbConfig};
+    use kithara_platform::sync::Arc;
+
+    use super::*;
+    use crate::rt::test_effects::{Scaled, feedback_delay, heard, prepare};
+
+    /// Its wet signal is its input `line.len()` frames late; it counts its
+    /// calls and records each sample rate it is tuned to.
+    struct Echo {
+        line: Vec<f32>,
+        cursor: usize,
+        calls: Arc<Mutex<usize>>,
+        rates: Arc<Mutex<Vec<u32>>>,
+    }
+
+    impl Echo {
+        fn boxed(
+            delay: usize,
+            calls: &Arc<Mutex<usize>>,
+            rates: &Arc<Mutex<Vec<u32>>>,
+        ) -> Box<dyn DeckEffect> {
+            Box::new(Self {
+                line: vec![0.0; delay],
+                cursor: 0,
+                calls: Arc::clone(calls),
+                rates: Arc::clone(rates),
+            })
+        }
+    }
+
+    impl DeckEffect for Echo {
+        fn parameters(&self) -> &[FxParamDescriptor] {
+            &[]
+        }
+
+        fn process(&mut self, [left, right]: [&[f32]; 2], wet: [&mut [f32]; 2]) {
+            *self.calls.lock() += 1;
+            let [wet_left, wet_right] = wet;
+            for frame in 0..left.len() {
+                let late = std::mem::replace(&mut self.line[self.cursor], left[frame]);
+                self.cursor = (self.cursor + 1) % self.line.len();
+                wet_left[frame] = late;
+                wet_right[frame] = late + right[frame] - left[frame];
+            }
+        }
+
+        fn set(&mut self, _: FxParamChange) {}
+
+        fn tail_exhausted(&self) -> bool {
+            self.line.iter().all(|sample| *sample == 0.0)
+        }
+
+        fn update_sample_rate(&mut self, sample_rate: NonZeroU32) {
+            self.rates.lock().push(sample_rate.get());
+        }
+    }
+
+    const FRAMES: usize = 64;
+
+    /// One pass of `processor` over `input` on both channels; answers the
+    /// left wet signal, or `None` when the effect did not run.
+    fn run(processor: &mut SendProcessor, input: &[f32]) -> Option<Vec<f32>> {
+        let silent = input.iter().all(|sample| *sample == 0.0);
+        let mut wet = [vec![0.0; input.len()], vec![0.0; input.len()]];
+        let [left, right] = &mut wet;
+        processor
+            .run(
+                silent,
+                &[input, input],
+                &mut [&mut left[..], &mut right[..]],
+                input.len(),
+            )
+            .then(|| wet[0].clone())
+    }
+
+    #[kithara::test]
+    fn the_send_returns_its_wet_signal_alone_and_rings_out_after_its_inputs_close() {
+        const DELAY: usize = 10;
+        let calls = Arc::new(Mutex::new(0));
+        let mut processor = SendProcessor {
+            effect: Echo::boxed(DELAY, &calls, &Arc::new(Mutex::new(Vec::new()))),
+        };
+        let mut impulse = vec![0.0; FRAMES];
+        impulse[0] = 1.0;
+        let wet = run(&mut processor, &impulse[..4]).expect("a fed send runs");
+        assert_eq!(wet, [0.0; 4], "no dry copy of the input returns");
+        let silence = [0.0; FRAMES];
+        let tail = run(&mut processor, &silence[..DELAY]).expect("the tail rings on");
+        assert_eq!(
+            tail[DELAY - 4],
+            1.0,
+            "the echo returns with the inputs closed"
+        );
+        assert!(
+            run(&mut processor, &silence).is_none(),
+            "a spent tail with silent inputs does not run"
+        );
+        assert_eq!(*calls.lock(), 2, "the idle send never calls its effect");
+    }
+
+    #[kithara::test]
+    fn an_idle_send_never_calls_its_effect() {
+        let heard = heard();
+        let mut processor = SendProcessor {
+            effect: Scaled::boxed(1.0, &heard),
+        };
+        assert!(run(&mut processor, &[0.0; FRAMES]).is_none());
+        assert!(heard.lock().is_empty());
+    }
+
+    /// The sends of two decks summed as the graph sums them.
+    fn deck_sends(frame: usize, a: f32, b: f32) -> f32 {
+        let signal = |frame: usize, rate: f32| {
+            (f32::from(u16::try_from(frame % 97).expect("small")) * rate).sin()
+        };
+        signal(frame, 0.11) * a + signal(frame, 0.37) * b
+    }
+
+    #[kithara::test]
+    #[case::echo(Echo::boxed(31, &Arc::new(Mutex::new(0)), &Arc::new(Mutex::new(Vec::new()))), Echo::boxed(31, &Arc::new(Mutex::new(0)), &Arc::new(Mutex::new(Vec::new()))))]
+    #[case::feedback_delay(feedback_delay(31, 0.5), feedback_delay(31, 0.5))]
+    #[case::reverb(prepare(&ReverbConfig::default()), prepare(&ReverbConfig::default()))]
+    fn one_deck_switching_away_keeps_the_shared_history(
+        #[case] effect: Box<dyn DeckEffect>,
+        #[case] mut reference: Box<dyn DeckEffect>,
+    ) {
+        const BLOCKS: usize = 128;
+        let mut processor = SendProcessor { effect };
+        let mut heard = Vec::new();
+        for block in 0..BLOCKS {
+            // Deck A sends at 0.8 for half the blocks, then leaves; B stays at 0.4.
+            let a = if block < BLOCKS / 2 { 0.8 } else { 0.0 };
+            let input: Vec<f32> = (0..FRAMES)
+                .map(|frame| deck_sends(block * FRAMES + frame, a, 0.4))
+                .collect();
+            let wet = run(&mut processor, &input).expect("B keeps the send fed");
+            let mut expected = [vec![0.0; FRAMES], vec![0.0; FRAMES]];
+            let [left, right] = &mut expected;
+            reference.process([&input, &input], [&mut left[..], &mut right[..]]);
+            assert_eq!(
+                wet.iter()
+                    .map(|sample| sample.to_bits())
+                    .collect::<Vec<_>>(),
+                expected[0]
+                    .iter()
+                    .map(|sample| sample.to_bits())
+                    .collect::<Vec<_>>(),
+                "block {block}: one uninterrupted history"
+            );
+            heard.extend(wet);
+        }
+        assert!(
+            heard[BLOCKS / 2 * FRAMES..]
+                .iter()
+                .any(|sample| *sample != 0.0),
+            "B goes on sounding through the shared effect"
+        );
+    }
+
+    #[kithara::test]
+    fn the_send_effect_runs_at_the_stream_rate() {
+        let rates = Arc::new(Mutex::new(Vec::new()));
+        let node = SendNode::new(Echo::boxed(4, &Arc::new(Mutex::new(0)), &rates));
+        let mut graph = FirewheelContext::new(FirewheelConfig::default());
+        let node = graph.add_node(node, None).expect("a send node");
+        assert_eq!(
+            graph
+                .node_channel_config(node)
+                .map(|config| (config.num_inputs, config.num_outputs)),
+            Some((ChannelCount::STEREO, ChannelCount::STEREO))
+        );
+        graph
+            .connect(node, graph.graph_out_node_id(), &[(0, 0), (1, 1)], false)
+            .expect("a wet return");
+        let processor = graph
+            .activate(ActivateInfo {
+                sample_rate: NonZeroU32::new(96_000).expect("rate"),
+                max_block_frames: NonZeroU32::new(128).expect("block"),
+                num_stream_in_channels: 0,
+                num_stream_out_channels: 2,
+                input_to_output_latency_seconds: 0.0,
+            })
+            .expect("a compiled graph");
+        assert_eq!(*rates.lock(), [96_000]);
+        drop(processor);
+    }
+}

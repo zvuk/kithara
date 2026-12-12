@@ -3,6 +3,7 @@ mod core;
 mod eq_programs;
 mod filter;
 mod filter_programs;
+mod fx_sends;
 mod fx_units;
 mod legacy_fixture;
 mod musical_fade;

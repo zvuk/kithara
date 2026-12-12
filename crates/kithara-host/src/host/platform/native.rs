@@ -13,7 +13,7 @@ use crate::host::{
 };
 use crate::{
     HostCore, HostOwner, HostSettings,
-    host::{RealtimeStreamConfig, SessionAudioConfig},
+    host::RealtimeStreamConfig,
     session::{HostDispatcher, HostProtocol, HostRoot, RootView},
 };
 
@@ -60,7 +60,7 @@ impl<S, O: HostOwner<S>> Platform<S, O> {
         view: RootView,
         stream: RealtimeStreamConfig,
         channel_config: ScopedConfig,
-        audio: SessionAudioConfig<S>,
+        output: crate::rt::SessionOutput<S>,
         settings: Live<HostSettings, HostProtocol>,
         layer: impl FnOnce(HostCore<S, O::Deck>) -> O + MaybeSend + 'static,
     ) -> StartedPlatform<S, O>
@@ -72,7 +72,7 @@ impl<S, O: HostOwner<S>> Platform<S, O> {
             view,
             stream,
             channel_config,
-            audio,
+            output,
             settings,
             layer,
         );

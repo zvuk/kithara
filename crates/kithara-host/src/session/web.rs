@@ -13,7 +13,6 @@ use kithara_platform::{
 use crate::{
     HostCore, HostOwner, HostSettings, PlayError,
     consts::SESSION_PUMP_INTERVAL,
-    host::SessionAudioConfig,
     session::{
         decks::DeckInbox,
         protocol::{HostDispatchError, HostDispatcher, HostPostbox, not_taken},
@@ -60,7 +59,7 @@ pub(crate) fn spawn<S, O>(
     root: HostRoot,
     view: RootView,
     channel_config: ScopedConfig,
-    audio: SessionAudioConfig<S>,
+    output: crate::rt::SessionOutput<S>,
     settings: Live<HostSettings, HostProtocol>,
     layer: impl FnOnce(HostCore<S, O::Deck>) -> O + MaybeSend + 'static,
 ) -> Result<
@@ -82,7 +81,7 @@ where
         root,
         view,
         SessionBufferConfig::default(),
-        audio.output,
+        output,
         settings,
         channel_config,
         |ctx, rate, decks, previous| {
@@ -94,11 +93,7 @@ where
     session.retains_output = true;
     ensure_ctx(&mut session)?;
     let inbox: Arc<dyn DeckInbox> = route.wake.clone();
-    let state = Arc::new(Mutex::new(Some(layer(HostCore::new(
-        session,
-        audio.fx_rack,
-        inbox,
-    )))));
+    let state = Arc::new(Mutex::new(Some(layer(HostCore::new(session, inbox)))));
     let dispatcher = Arc::new(SessionClient {
         postbox,
         host: SessionHost::Local {

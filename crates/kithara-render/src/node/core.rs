@@ -16,6 +16,7 @@ use super::processor::PlayerProcessor;
 use crate::{
     OfflineDeck,
     bridge::SessionInbox,
+    consts::MIN_STEREO,
     rt::{DeckMixer, MixerInputs, OfflineProcessor, PreparedDeck, StreamShape},
 };
 
@@ -28,6 +29,9 @@ pub struct PlayerNode<S, E: SessionInbox> {
     inputs: Arc<Mutex<Option<ProcessorInputs<E>>>>,
     #[diff(skip)]
     pools: PoolRegion<S>,
+    /// The FX units, each with a send pair after the deck's main pair.
+    #[diff(skip)]
+    units: usize,
 }
 
 #[non_exhaustive]
@@ -88,6 +92,7 @@ impl<S, E: SessionInbox> PlayerNode<S, E> {
 
     fn with_inputs(inputs: ProcessorInputs<E>, pools: PoolRegion<S>) -> Self {
         Self {
+            units: inputs.mixer.fx.len(),
             pools,
             active: true,
             inputs: Arc::new(Mutex::new(Some(inputs))),
@@ -120,6 +125,10 @@ impl Error for PlayerNodePreparationError {
 #[derive(Debug, thiserror::Error)]
 #[error("the deck node is absent from this graph generation")]
 struct NodeUnavailable;
+
+#[derive(Debug, thiserror::Error)]
+#[error("{0} FX units need more send outputs than a node carries")]
+struct TooManyUnits(usize);
 
 impl<S, E: SessionInbox> PlayerNode<S, E>
 where
@@ -240,12 +249,19 @@ where
     }
 
     fn info(&self, _config: &Self::Configuration) -> Result<AudioNodeInfo, NodeError> {
+        let outputs = self
+            .units
+            .checked_add(1)
+            .and_then(|pairs| pairs.checked_mul(MIN_STEREO))
+            .and_then(|count| u32::try_from(count).ok())
+            .and_then(ChannelCount::new)
+            .ok_or_else(|| NodeError(Box::new(TooManyUnits(self.units))))?;
         Ok(AudioNodeInfo::new()
             .debug_name("Player")
             .custom_state(self.clone())
             .channel_config(ChannelConfig {
                 num_inputs: ChannelCount::ZERO,
-                num_outputs: ChannelCount::STEREO,
+                num_outputs: outputs,
             }))
     }
 }
@@ -303,6 +319,43 @@ mod tests {
             sender,
             TestInbox(inbox),
         )
+    }
+
+    #[kithara::test]
+    fn a_deck_node_carries_a_send_pair_after_its_main_pair_for_each_unit() {
+        let config = DeckMixerConfig::default();
+        let (mut sender, _inbox) = scoped_channel::<DeckProtocol, DeckProtocol>(
+            ScopedConfig::builder()
+                .scope(
+                    ChannelConfig::builder()
+                        .targets(config.slots().get())
+                        .build(),
+                )
+                .build(),
+        );
+        let scope = sender.open(config.slots().get()).expect("deck scope");
+        let heard = crate::rt::test_effects::heard();
+        let (_ends, inputs) = MixerInputs::new(
+            scope,
+            config,
+            vec![
+                crate::rt::test_effects::Scaled::boxed(1.0, &heard),
+                crate::rt::test_effects::Scaled::boxed(1.0, &heard),
+            ],
+        );
+        let mut graph = FirewheelContext::new(FirewheelConfig::default());
+        let node = graph
+            .add_node(
+                PlayerNode::<TestPools, TestInbox>::new(inputs, pools()),
+                None,
+            )
+            .expect("a deck node");
+        assert_eq!(
+            graph
+                .node_channel_config(node)
+                .map(|config| (config.num_inputs, config.num_outputs.get())),
+            Some((ChannelCount::ZERO, 6))
+        );
     }
 
     #[kithara::test]

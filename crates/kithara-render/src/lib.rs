@@ -31,7 +31,7 @@ pub use envelope::{CrossfadeEnvelope, FadeEnd};
 #[cfg(test)]
 pub(crate) use kithara_test_utils::bufpool as test_pools;
 pub use lane::{LaneApplied, LaneCommand, LaneFrame, LaneProtocol, LaneSetup, LaneTarget};
-pub use node::{PlayerNode, PlayerNodePreparationError};
+pub use node::{PlayerNode, PlayerNodePreparationError, SendNode};
 pub use offline::OfflineDeck;
 pub use priority::ServiceClass;
 pub use source::WarpSource;

@@ -50,7 +50,6 @@ where
 pub struct HostCore<S: 'static, D: ?Sized + HostedDeck<S> = dyn HostedDeck<S>> {
     pub(crate) session: SessionState<DeviceBackend, S>,
     pub(super) decks: Decks<S, D>,
-    fx_rack: crate::host::FxRack<S>,
     dispatcher: Sender<DispatcherProtocol<ResourceLoad>>,
     dispatcher_inbox: Option<kithara_command::Inbox<DispatcherProtocol<ResourceLoad>>>,
     dispatcher_task: Option<(TaskHandle, PlayWorker<S>)>,
@@ -63,15 +62,10 @@ impl<S, D: ?Sized + HostedDeck<S>> HostCore<S, D>
 where
     S: HasPool<f32> + Send + Sync + 'static,
 {
-    pub(crate) fn new(
-        session: SessionState<DeviceBackend, S>,
-        fx_rack: crate::host::FxRack<S>,
-        inbox: Arc<dyn DeckInbox>,
-    ) -> Self {
+    pub(crate) fn new(session: SessionState<DeviceBackend, S>, inbox: Arc<dyn DeckInbox>) -> Self {
         let (dispatcher, dispatcher_inbox) = channel(ChannelConfig::builder().build());
         Self {
             session,
-            fx_rack,
             decks: Decks::default(),
             dispatcher,
             dispatcher_inbox: Some(dispatcher_inbox),
@@ -157,18 +151,7 @@ where
                 || self.session.settings.config().sample_rate(),
                 |shape| shape.sample_rate,
             );
-        let effects = self
-            .fx_rack
-            .iter()
-            .map(|slot| {
-                slot.prepare(
-                    rate,
-                    crate::consts::MAX_SAMPLE_RATE,
-                    &self.session.output.pools,
-                )
-            })
-            .collect::<Result<_, _>>()?;
-        Ok(effects)
+        Ok(self.session.output.prepare_fx(rate)?)
     }
 
     fn publish_root(&self) {

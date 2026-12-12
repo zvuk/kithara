@@ -29,6 +29,8 @@ mod wire {
         HostQueueFull,
         #[error(transparent)]
         BufferGeometry(#[from] BufferGeometryError),
+        #[error(transparent)]
+        Fx(#[from] kithara_effects::FxPrepareError),
         #[error("deck {0:?} is not in this session")]
         DeckNotFound(BeatGridId),
         #[error("deck {0:?} is already in this session")]

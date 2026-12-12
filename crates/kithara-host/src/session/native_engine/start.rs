@@ -20,7 +20,7 @@ use super::{
 };
 use crate::{
     HostCore, HostOwner, HostSettings, RealtimeOutput, consts,
-    host::{RealtimeStreamConfig, SessionAudioConfig},
+    host::RealtimeStreamConfig,
     session::{context::SessionGraph, state::DeckNode},
 };
 
@@ -29,7 +29,7 @@ pub(crate) fn spawn<S, O>(
     view: RootView,
     stream: RealtimeStreamConfig,
     channel_config: kithara_command::ScopedConfig,
-    audio: SessionAudioConfig<S>,
+    output: crate::rt::SessionOutput<S>,
     settings: Live<HostSettings, HostProtocol>,
     layer: impl FnOnce(HostCore<S, O::Deck>) -> O + MaybeSend + 'static,
 ) -> Arc<SessionClient<O::Command>>
@@ -73,17 +73,13 @@ where
                 max_block_frames: stream.output_block_frames,
                 declick_frames: None,
             },
-            audio.output,
+            output,
             settings,
             channel_config,
             start,
         );
         state.delivery_delay = Some(consts::SESSION_PUMP_INTERVAL);
-        engine_thread(
-            &cmd_rx,
-            mailbox,
-            layer(HostCore::new(state, audio.fx_rack, inbox)),
-        );
+        engine_thread(&cmd_rx, mailbox, layer(HostCore::new(state, inbox)));
     });
     client
 }

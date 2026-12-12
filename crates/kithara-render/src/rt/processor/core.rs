@@ -2,6 +2,7 @@ use std::{marker::PhantomData, mem::take, num::NonZeroU32, ops::Range};
 
 use firewheel::{
     StreamInfo,
+    mask::SilenceMask,
     node::{AudioNodeProcessor, ProcBuffers, ProcExtra, ProcInfo, ProcStreamCtx, ProcessStatus},
 };
 use kithara_bufpool::{HasPool, PoolRegion, SampleBuffer};
@@ -222,7 +223,7 @@ impl<E: SessionInbox> DeckMixer<E> {
         buffers: &mut ProcBuffers,
         frames: usize,
     ) -> bool {
-        for channel in buffers.outputs.iter_mut() {
+        for channel in buffers.outputs.iter_mut().take(crate::consts::MIN_STEREO) {
             channel.fill(0.0);
         }
         let mut sounded = false;
@@ -233,7 +234,7 @@ impl<E: SessionInbox> DeckMixer<E> {
                 {
                     sounded
                 } else {
-                    for channel in buffers.outputs.iter_mut() {
+                    for channel in buffers.outputs.iter_mut().take(crate::consts::MIN_STEREO) {
                         channel.fill(0.0);
                     }
                     false
@@ -496,8 +497,11 @@ impl Deck {
             &mut scratch_left[..capacity],
             &mut scratch_right[..capacity],
         ];
-        let (out_left, out_right) = buffers.outputs.split_at_mut(1);
-        let mut bus = [&mut out_left[0][..], &mut out_right[0][..]];
+        let (main, sends) = buffers.outputs.split_at_mut(crate::consts::MIN_STEREO);
+        let [out_left, out_right] = main else {
+            return Ok(false);
+        };
+        let mut bus = [&mut out_left[..], &mut out_right[..]];
         let mut sounded = false;
         for slot in self.tracks.slots() {
             let Some(track) = self.tracks.at_mut(slot) else {
@@ -541,6 +545,7 @@ impl Deck {
             start,
             range.clone(),
             [&mut left[range.clone()], &mut right[range]],
+            sends,
             sounded,
         )
     }
@@ -597,11 +602,39 @@ impl<E: SessionInbox> AudioNodeProcessor for DeckMixer<E> {
             .and_then(|session| session.scope(self.scope));
         let sounded = self.render_block(level, context.as_ref(), start, &mut buffers, info.frames);
         self.tempos = tempos;
+        let silent = self.seal_sends(buffers.outputs, info.out_silence_mask);
         if sounded {
-            ProcessStatus::OutputsModified
+            ProcessStatus::outputs_modified_with_silence_mask(silent)
         } else {
             ProcessStatus::ClearAllOutputs
         }
+    }
+}
+
+impl<E: SessionInbox> DeckMixer<E> {
+    /// Clear each send pair no unit wrote in the block, unless the graph
+    /// already holds it silent, and answer the silence of every send channel.
+    pub(crate) fn seal_sends(
+        &mut self,
+        outputs: &mut [&mut [f32]],
+        silent: SilenceMask,
+    ) -> SilenceMask {
+        let sent = self.deck.render.take_sent();
+        let mut mask = SilenceMask::NONE_SILENT;
+        for (channel, output) in outputs
+            .iter_mut()
+            .enumerate()
+            .skip(crate::consts::MIN_STEREO)
+        {
+            let unit = (channel - crate::consts::MIN_STEREO) / crate::consts::MIN_STEREO;
+            if sent & (1 << unit) == 0 {
+                if !silent.is_channel_silent(channel) {
+                    output.fill(0.0);
+                }
+                mask.set_channel(channel, true);
+            }
+        }
+        mask
     }
 }
 

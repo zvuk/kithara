@@ -71,8 +71,6 @@ struct OfflineSessionTask<S, O: HostOwner<S>> {
 pub(crate) struct OfflineTaskConfig<S> {
     #[config(skip = "applied to the offline backend")]
     pub(crate) declared_latency: Duration,
-    #[config(skip = "transferred to the host core")]
-    pub(crate) fx_rack: crate::host::FxRack<S>,
     #[config(skip = "transferred to session output")]
     pub(crate) output: SessionOutput<S>,
     #[config(skip = "transferred to session state")]
@@ -164,7 +162,6 @@ where
         declick_frames,
         declared_latency,
         output,
-        fx_rack,
         settings,
         channel_config,
     } = config;
@@ -214,7 +211,7 @@ where
         OfflineSessionTask {
             cmd_rx,
             mailbox,
-            owner: layer(HostCore::new(state, fx_rack, inbox)),
+            owner: layer(HostCore::new(state, inbox)),
             position,
             shutdown_completion: None,
             posts: OwnerPosts::new(),
