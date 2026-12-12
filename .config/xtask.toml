@@ -7596,6 +7596,7 @@ timeout_minutes = 5
 ".gitlab/ci/android.yml::android:test" = ["android-test"]
 ".gitlab/ci/apple.yml::apple:ios" = ["apple-ios"]
 ".gitlab/ci/apple.yml::apple:ios-test" = ["apple-ios-test"]
+".gitlab/ci/apple.yml::apple:ios-test-build" = ["apple-ios-test"]
 ".gitlab/ci/apple.yml::apple:lint" = ["apple-lint"]
 ".gitlab/ci/apple.yml::apple:msrv" = ["apple-msrv"]
 ".gitlab/ci/apple.yml::apple:net-units" = ["apple-net-units"]

@@ -125,6 +125,11 @@ fn execute(command: AppleCommand, process: &Process, tools: &ToolsConfig) -> Res
             }
             if let Some(formatter) = formatter {
                 let raw = absolute_bundle.with_extension("log");
+                if let Some(parent) = raw.parent() {
+                    fs::create_dir_all(parent).with_context(|| {
+                        format!("creating iOS log directory {}", parent.display())
+                    })?;
+                }
                 command = formatted_xcodebuild(process, &command, &formatter, &raw);
             }
             let label = if building {
@@ -949,6 +954,189 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn build_for_testing_keeps_a_failed_status_without_an_xctestrun() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let (process, tools) = build_only_fixture(root, false);
+        let error = execute(AppleCommand::Test { skip_build: true }, &process, &tools)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("build iOS unit suite failed (exit code 1)"),
+            "{error}"
+        );
+        assert!(!root.join("runtime-junit.xml").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn build_for_testing_keeps_a_failed_status_when_an_xctestrun_exists() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let (process, tools) = build_only_fixture(root, true);
+        let error = execute(AppleCommand::Test { skip_build: true }, &process, &tools)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("build iOS unit suite failed (exit code 1)"),
+            "{error}"
+        );
+        assert!(
+            root.join("apple/Examples/KitharaDemo/build/DerivedData/suite.xctestrun")
+                .is_file()
+        );
+        assert!(!root.join("runtime-junit.xml").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn build_for_testing_succeeds_when_the_log_directory_is_absent() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        project(root);
+        fs::create_dir_all(root.join("apple/KitharaFFIInternal.xcframework")).unwrap();
+        let formatter = root.join("formatter");
+        crate::testing::install_script(&formatter, "#!/bin/sh\ncat >/dev/null\nexit 0\n");
+        let mut vars = build_only_vars();
+        vars.insert("PROBE_XCODE_STATUS".into(), "0".into());
+        vars.insert(
+            "KITHARA_IOS_XCBEAUTIFY".into(),
+            formatter.as_os_str().to_os_string(),
+        );
+        assert!(!root.join("target/xcresult").exists());
+        let process = Process::new(root, vars);
+        let tools = build_only_tools(root);
+        execute(AppleCommand::Test { skip_build: true }, &process, &tools).unwrap();
+        assert!(root.join("target/xcresult/ios-test.log").is_file());
+        assert!(!root.join("runtime-junit.xml").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_formatter_failure_stays_a_failure_when_an_xctestrun_exists() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        project(root);
+        fs::create_dir_all(root.join("apple/KitharaFFIInternal.xcframework")).unwrap();
+        let formatter = root.join("formatter");
+        crate::testing::install_script(&formatter, "#!/bin/sh\ncat >/dev/null\nexit 3\n");
+        let mut vars = build_only_vars();
+        vars.insert("PROBE_XCODE_STATUS".into(), "0".into());
+        vars.insert("PROBE_WRITE_XCTESTRUN".into(), "1".into());
+        vars.insert(
+            "KITHARA_IOS_XCBEAUTIFY".into(),
+            formatter.as_os_str().to_os_string(),
+        );
+        let process = Process::new(root, vars);
+        let tools = build_only_tools(root);
+        let error = execute(AppleCommand::Test { skip_build: true }, &process, &tools)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("build iOS unit suite failed (exit code 3)"),
+            "{error}"
+        );
+        assert!(
+            root.join("apple/Examples/KitharaDemo/build/DerivedData/suite.xctestrun")
+                .is_file()
+        );
+        assert!(!root.join("runtime-junit.xml").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_test_run_still_fails_when_its_process_fails_with_an_xctestrun_present() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        project(root);
+        fs::create_dir_all(root.join("apple/KitharaFFIInternal.xcframework")).unwrap();
+        let mut vars = build_only_vars();
+        vars.insert(
+            "KITHARA_IOS_DESTINATION".into(),
+            "platform=iOS Simulator,id=owned".into(),
+        );
+        vars.insert(
+            "KITHARA_TEST_SERVER_URL".into(),
+            "http://127.0.0.1:1".into(),
+        );
+        vars.remove(OsStr::new("KITHARA_IOS_XCODE_ACTION"));
+        vars.insert("PROBE_WRITE_XCTESTRUN".into(), "1".into());
+        let process = Process::new(root, vars);
+        let tools = build_only_tools(root);
+        let error = execute(AppleCommand::Test { skip_build: true }, &process, &tools)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("test iOS unit suite failed (exit code 1)"),
+            "{error}"
+        );
+    }
+
+    #[cfg(unix)]
+    fn build_only_vars() -> BTreeMap<std::ffi::OsString, std::ffi::OsString> {
+        BTreeMap::from([
+            (
+                "KITHARA_IOS_XCODE_ACTION".into(),
+                "build-for-testing".into(),
+            ),
+            ("PROBE_XCODE_STATUS".into(), "1".into()),
+            ("CARGO_TARGET_DIR".into(), "".into()),
+            ("SDKROOT".into(), "".into()),
+        ])
+    }
+
+    #[cfg(unix)]
+    fn build_only_tools(root: &FsPath) -> ToolsConfig {
+        let bin = root.join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        for tool in ["just", "xcrun"] {
+            crate::testing::install_script(&bin.join(tool), "#!/bin/sh\nexit 0\n");
+        }
+        crate::testing::install_script(
+            &bin.join("xcodegen"),
+            "#!/bin/sh\nset -eu\ngrep -q 'path: ../../..' project.yml\nexit 0\n",
+        );
+        crate::testing::install_script(
+            &bin.join("xcodebuild"),
+            r#"#!/bin/sh
+set -eu
+derived=
+while [ "$#" -gt 0 ]; do
+    if [ "$1" = -derivedDataPath ]; then
+        derived=$2
+        shift
+    fi
+    shift
+done
+mkdir -p "$derived"
+if [ "${PROBE_WRITE_XCTESTRUN:-}" = 1 ]; then
+    printf 'build\n' > "$derived/suite.xctestrun"
+fi
+exit "${PROBE_XCODE_STATUS:-0}"
+"#,
+        );
+        serde_json::from_value(serde_json::json!({
+            "just": {"program": bin.join("just")},
+            "xcrun": {"program": bin.join("xcrun")},
+            "xcodegen": {"program": bin.join("xcodegen")},
+            "xcodebuild": {"program": bin.join("xcodebuild")}
+        }))
+        .unwrap()
+    }
+
+    #[cfg(unix)]
+    fn build_only_fixture(root: &FsPath, xctestrun: bool) -> (Process, ToolsConfig) {
+        project(root);
+        fs::create_dir_all(root.join("apple/KitharaFFIInternal.xcframework")).unwrap();
+        let mut vars = build_only_vars();
+        if xctestrun {
+            vars.insert("PROBE_WRITE_XCTESTRUN".into(), "1".into());
+        }
+        (Process::new(root, vars), build_only_tools(root))
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn the_swift_log_pipeline_keeps_raw_diagnostics_and_the_xcode_status() {
         let directory = tempfile::tempdir().unwrap();
         let root = directory.path();
@@ -965,6 +1153,22 @@ mod tests {
 
         assert_eq!(outcome.code(), Some(65));
         assert_eq!(fs::read_to_string(raw).unwrap(), "stdout\nstderr\n");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_swift_log_pipeline_rejects_a_tee_write_failure_after_a_successful_build() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let process = Process::new(root, BTreeMap::new());
+        let formatter = root.join("formatter");
+        crate::testing::install_script(&formatter, "#!/bin/sh\ncat >/dev/null\n");
+        let mut xcodebuild = process.command("/bin/sh");
+        xcodebuild.args(["-c", "echo build-succeeded; exit 0"]);
+        let outcome = formatted_xcodebuild(&process, &xcodebuild, &formatter, root)
+            .status()
+            .unwrap();
+        assert_eq!(outcome.code(), Some(1));
     }
 
     #[cfg(unix)]

@@ -91,6 +91,10 @@ apple:ios-test-build:
   needs:
     - job: apple:xcframework
       artifacts: true
+  # Artifact producers stay available on repeats, as apple:xcframework does.
+  # The consumer cannot run without this checkout and its archive.
+  rules:
+    - !reference [.verify-kinds, rules]
   script:
     - just ci run apple-ios-test
   artifacts:
@@ -99,6 +103,7 @@ apple:ios-test-build:
     reports:
       dotenv: .ci-artifacts/ios/clone.env
     paths:
+      - .ci-artifacts/cache/gitlab-$CI_JOB_ID-*.json
       - .ci-artifacts/ios/clone.env
 
 apple:ios-test:
