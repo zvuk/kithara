@@ -29,10 +29,12 @@ call on the push receiver, in-place `*=`, and arithmetic `+=` are not this \
 shape. A `push` whose body is proven to call a function, assign, or leave \
 early, rather than only store into `self`, is a delivery and not a collect. \
 The proof names the crate and the file's module, so the same short name in \
-another crate or module is a different type. A library and a binary in one \
-package do not share types. A file named by `#[path]` stays unresolved. A \
-`use` binds that name; a glob import does not. Inside a module, a relative \
-`a::Batch` stays unresolved. A receiver bound by that same `for`, or a \
+another crate or module is a different type. A module file belongs to the \
+crate root that declares it, so a binary module does not share a library \
+type. A file named by `#[path]`, including a nested one, stays unresolved. A \
+`use` binds that name. A glob import does not, and a short name it could \
+supply stays unresolved unless this module defines it. Inside a module, a \
+relative `a::Batch` stays unresolved. A receiver bound by that same `for`, or a \
 payload that reads the receiver, is not this shape. A `let`, `for`, closure, \
 `if let` chain, or `match` binding, including a match guard, replaces an \
 outer type of the same name, and an untyped one does not keep it. \
@@ -58,7 +60,7 @@ impl Check<crate::config::IdiomsConfig> for PureCollectLoop {
     fn run(&self, ctx: &Context<'_>) -> Result<Vec<Violation>> {
         let diagnostic = ctx.scan.rs_files(ctx.scope)?;
         let proof = proof_paths(&diagnostic, ctx.workspace_root);
-        let path_attributed = path_attributed_files(&proof, ctx.workspace_root);
+        let mut indexes = HashMap::new();
         let mut delivering = HashSet::new();
         let mut stores = HashSet::new();
         let mut fields = HashMap::new();
@@ -69,7 +71,7 @@ impl Check<crate::config::IdiomsConfig> for PureCollectLoop {
             let Ok(file) = syn::parse_file(&source) else {
                 continue;
             };
-            let place = FilePlace::from_path(path, ctx.workspace_root, &path_attributed);
+            let place = place_for(path, ctx.workspace_root, &mut indexes);
             index_file(&file, &place, &mut delivering, &mut stores, &mut fields);
         }
         let mut violations = Vec::new();
@@ -89,9 +91,8 @@ impl Check<crate::config::IdiomsConfig> for PureCollectLoop {
                 suppress: &suppress,
                 delivering: &delivering,
                 fields: &fields,
-                place: FilePlace::from_path(path, ctx.workspace_root, &path_attributed),
-                imports: Vec::new(),
-                ambiguous: Vec::new(),
+                place: place_for(path, ctx.workspace_root, &mut indexes),
+                facts: Vec::new(),
                 modules: Vec::new(),
                 scopes: Vec::new(),
                 out: &mut violations,
@@ -108,9 +109,8 @@ struct CollectVisitor<'a> {
     delivering: &'a HashSet<String>,
     fields: &'a HashMap<String, HashMap<String, String>>,
     place: FilePlace,
-    /// Imports of the file module, then of each inline `mod`.
-    imports: Vec<HashMap<String, String>>,
-    ambiguous: Vec<HashSet<String>>,
+    /// Imports and local names of the file module, then of each inline `mod`.
+    facts: Vec<ModuleFacts>,
     /// Inline `mod` stack above the file's module path.
     modules: Vec<String>,
     /// `None` is a binding whose type is not written down. It hides an outer
@@ -122,12 +122,10 @@ struct CollectVisitor<'a> {
 
 impl Visit<'_> for CollectVisitor<'_> {
     fn visit_file(&mut self, file: &syn::File) {
-        let (imports, ambiguous) = module_imports(&file.items, &self.place, &self.modules);
-        self.imports.push(imports);
-        self.ambiguous.push(ambiguous);
+        self.facts
+            .push(module_facts(&file.items, &self.place, &self.modules));
         visit::visit_file(self, file);
-        self.ambiguous.pop();
-        self.imports.pop();
+        self.facts.pop();
     }
 
     fn visit_item_fn(&mut self, item: &syn::ItemFn) {
@@ -154,12 +152,10 @@ impl Visit<'_> for CollectVisitor<'_> {
             Some((_, items)) => items.as_slice(),
             None => &[],
         };
-        let (imports, ambiguous) = module_imports(nested, &self.place, &self.modules);
-        self.imports.push(imports);
-        self.ambiguous.push(ambiguous);
+        self.facts
+            .push(module_facts(nested, &self.place, &self.modules));
         visit::visit_item_mod(self, item);
-        self.ambiguous.pop();
-        self.imports.pop();
+        self.facts.pop();
         self.modules.pop();
     }
 
@@ -331,11 +327,24 @@ impl CollectVisitor<'_> {
     }
 
     fn names(&self) -> NameScope<'_> {
+        let (imports, ambiguous, defined, has_glob) = self.facts.last().map_or_else(
+            || (empty_map(), empty_set(), empty_set(), false),
+            |facts| {
+                (
+                    &facts.imports,
+                    &facts.ambiguous,
+                    &facts.defined,
+                    facts.has_glob,
+                )
+            },
+        );
         NameScope {
+            imports,
+            ambiguous,
+            defined,
+            has_glob,
             place: &self.place,
             inline: &self.modules,
-            imports: self.imports.last().unwrap_or_else(|| empty_map()),
-            ambiguous: self.ambiguous.last().unwrap_or_else(|| empty_set()),
         }
     }
 
@@ -737,14 +746,16 @@ fn index_items(
     stores: &mut HashSet<String>,
     fields: &mut HashMap<String, HashMap<String, String>>,
 ) {
-    let (imports, ambiguous) = module_imports(items, place, inline);
+    let facts = module_facts(items, place, inline);
     let mut nested = Vec::new();
     {
         let names = NameScope {
             place,
             inline,
-            imports: &imports,
-            ambiguous: &ambiguous,
+            imports: &facts.imports,
+            ambiguous: &facts.ambiguous,
+            defined: &facts.defined,
+            has_glob: facts.has_glob,
         };
         for item in items {
             match item {
@@ -921,19 +932,16 @@ impl FilePlace {
         }
     }
 
-    /// The module is `src` relative to the nearest `Cargo.toml`:
-    /// `registry/slots.rs` is `registry::slots`. A library and a binary in the
-    /// same package are different crates. A file named by `#[path]` stays
-    /// unresolved instead of taking its filesystem module.
-    fn from_path(path: &Path, workspace: &Path, path_attributed: &HashSet<PathBuf>) -> Self {
+    /// Identity comes from the crate root that declares the file. `#[path]`
+    /// targets and files no root declares stay unresolved.
+    fn from_path(path: &Path, workspace: &Path, index: &ModuleIndex) -> Self {
         let absolute = absolute_path(path, workspace);
-        if path_attributed.contains(&absolute) {
-            return Self {
-                crate_name: format!("path:{}", absolute.to_string_lossy().replace('\\', "/")),
-                file_modules: Vec::new(),
-                path_attributed: true,
-            };
+        if index.unresolved.contains(&absolute) {
+            return Self::unresolved(&absolute);
         }
+        let Some(owned) = index.owners.get(&absolute) else {
+            return Self::unresolved(&absolute);
+        };
         let Some(root) = crate_root(&absolute) else {
             return Self::fixture();
         };
@@ -945,11 +953,18 @@ impl FilePlace {
             .unwrap_or(root.as_path())
             .to_string_lossy()
             .replace('\\', "/");
-        let (target, file_modules) = compilation_target(&root, &absolute);
         Self {
-            crate_name: format!("{package}::{target}"),
-            file_modules,
+            crate_name: format!("{package}::{}", owned.target),
+            file_modules: owned.modules.clone(),
             path_attributed: false,
+        }
+    }
+
+    fn unresolved(absolute: &Path) -> Self {
+        Self {
+            crate_name: format!("path:{}", absolute.to_string_lossy().replace('\\', "/")),
+            file_modules: Vec::new(),
+            path_attributed: true,
         }
     }
 
@@ -988,6 +1003,8 @@ struct NameScope<'a> {
     inline: &'a [String],
     imports: &'a HashMap<String, String>,
     ambiguous: &'a HashSet<String>,
+    defined: &'a HashSet<String>,
+    has_glob: bool,
 }
 
 impl NameScope<'_> {
@@ -1026,6 +1043,12 @@ impl NameScope<'_> {
                 }
                 if let Some(imported) = self.imports.get(name) {
                     return Some(imported.clone());
+                }
+                if self.defined.contains(name) {
+                    return Some(self.local(name));
+                }
+                if self.has_glob {
+                    return None;
                 }
                 Some(self.local(name))
             }
@@ -1128,6 +1151,59 @@ fn assigns(op: BinOp) -> bool {
             | BinOp::ShlAssign(_)
             | BinOp::ShrAssign(_)
     )
+}
+
+struct ModuleFacts {
+    imports: HashMap<String, String>,
+    ambiguous: HashSet<String>,
+    defined: HashSet<String>,
+    has_glob: bool,
+}
+
+fn module_facts(items: &[Item], place: &FilePlace, inline: &[String]) -> ModuleFacts {
+    let (imports, ambiguous) = module_imports(items, place, inline);
+    ModuleFacts {
+        imports,
+        ambiguous,
+        defined: defined_names(items),
+        has_glob: has_glob_import(items),
+    }
+}
+
+fn defined_names(items: &[Item]) -> HashSet<String> {
+    let mut names = HashSet::new();
+    for item in items {
+        let name = match item {
+            Item::Struct(item) => Some(item.ident.to_string()),
+            Item::Enum(item) => Some(item.ident.to_string()),
+            Item::Union(item) => Some(item.ident.to_string()),
+            Item::Type(item) => Some(item.ident.to_string()),
+            Item::Trait(item) => Some(item.ident.to_string()),
+            _ => None,
+        };
+        if let Some(name) = name {
+            names.insert(name);
+        }
+    }
+    names
+}
+
+fn has_glob_import(items: &[Item]) -> bool {
+    items.iter().any(|item| {
+        let Item::Use(item_use) = item else {
+            return false;
+        };
+        use_tree_has_glob(&item_use.tree)
+    })
+}
+
+fn use_tree_has_glob(tree: &UseTree) -> bool {
+    match tree {
+        UseTree::Glob(_) => true,
+        UseTree::Path(path) => use_tree_has_glob(&path.tree),
+        UseTree::Group(group) => group.items.iter().any(use_tree_has_glob),
+        UseTree::Name(_) | UseTree::Rename(_) => false,
+    }
 }
 
 fn module_imports(
@@ -1324,97 +1400,173 @@ fn crate_root(file: &Path) -> Option<PathBuf> {
     }
 }
 
-fn compilation_target(crate_root: &Path, file: &Path) -> (String, Vec<String>) {
+#[derive(Clone, PartialEq, Eq)]
+struct OwnedModule {
+    target: String,
+    modules: Vec<String>,
+}
+
+#[derive(Default)]
+struct ModuleIndex {
+    owners: HashMap<PathBuf, OwnedModule>,
+    unresolved: HashSet<PathBuf>,
+}
+
+impl ModuleIndex {
+    fn claim(&mut self, path: PathBuf, owned: OwnedModule) -> bool {
+        if self.unresolved.contains(&path) {
+            return false;
+        }
+        match self.owners.get(&path) {
+            Some(existing) if existing == &owned => false,
+            Some(_) => {
+                self.owners.remove(&path);
+                self.unresolved.insert(path);
+                false
+            }
+            None => {
+                self.owners.insert(path, owned);
+                true
+            }
+        }
+    }
+
+    fn mark_unresolved(&mut self, path: PathBuf) {
+        self.owners.remove(&path);
+        self.unresolved.insert(path);
+    }
+}
+
+fn place_for(
+    path: &Path,
+    workspace: &Path,
+    indexes: &mut HashMap<PathBuf, ModuleIndex>,
+) -> FilePlace {
+    let absolute = absolute_path(path, workspace);
+    let Some(root) = crate_root(&absolute) else {
+        return FilePlace::unresolved(&absolute);
+    };
+    if !indexes.contains_key(&root) {
+        let built = index_package(&root);
+        indexes.insert(root.clone(), built);
+    }
+    let Some(index) = indexes.get(&root) else {
+        return FilePlace::unresolved(&absolute);
+    };
+    FilePlace::from_path(path, workspace, index)
+}
+
+/// Files reached from `src/lib.rs`, `src/main.rs`, and `src/bin`. A `#[path]`
+/// target is unresolved. Its path is relative to the enclosing module directory,
+/// so an inline `mod outer` resolves `#[path = "batch.rs"]` under `outer/`.
+fn index_package(crate_root: &Path) -> ModuleIndex {
+    let mut index = ModuleIndex::default();
     let src = crate_root.join("src");
-    let Ok(rel) = file.strip_prefix(&src) else {
-        return ("lib".to_string(), Vec::new());
+    if src.join("lib.rs").is_file() {
+        walk_module_file(&src.join("lib.rs"), "lib", &[], &mut index);
+    }
+    if src.join("main.rs").is_file() {
+        walk_module_file(&src.join("main.rs"), "bin", &[], &mut index);
+    }
+    let Ok(entries) = fs::read_dir(src.join("bin")) else {
+        return index;
     };
-    let mut mods: Vec<String> = rel
-        .components()
-        .filter_map(|component| component.as_os_str().to_str().map(str::to_string))
-        .collect();
-    if mods.first().is_some_and(|name| name == "bin") {
-        mods.remove(0);
-        return bin_target(mods);
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().is_some_and(|ext| ext == "rs") {
+            let Some(name) = path.file_stem().and_then(|stem| stem.to_str()) else {
+                continue;
+            };
+            walk_module_file(&path, &format!("bin::{name}"), &[], &mut index);
+        } else if path.is_dir() && path.join("main.rs").is_file() {
+            let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+                continue;
+            };
+            walk_module_file(
+                &path.join("main.rs"),
+                &format!("bin::{name}"),
+                &[],
+                &mut index,
+            );
+        }
     }
-    if !src.join("lib.rs").is_file() && is_binary_crate(&src) {
-        strip_module_file(&mut mods);
-        return ("bin".to_string(), mods);
-    }
-    if mods.len() == 1 && mods[0] == "main.rs" {
-        return ("bin".to_string(), Vec::new());
-    }
-    strip_module_file(&mut mods);
-    ("lib".to_string(), mods)
+    index
 }
 
-fn is_binary_crate(src: &Path) -> bool {
-    src.join("main.rs").is_file() || src.join("bin").is_dir()
-}
-
-fn bin_target(mut rest: Vec<String>) -> (String, Vec<String>) {
-    let Some(head) = rest.first().cloned() else {
-        return ("bin".to_string(), Vec::new());
+fn walk_module_file(file: &Path, target: &str, modules: &[String], index: &mut ModuleIndex) {
+    let absolute = canonical_file(file);
+    let owned = OwnedModule {
+        target: target.to_string(),
+        modules: modules.to_vec(),
     };
-    if rest.len() == 1 {
-        let stem = module_name(&head);
-        return (format!("bin::{stem}"), Vec::new());
+    if !index.claim(absolute.clone(), owned) {
+        return;
     }
-    let name = module_name(&head);
-    rest.remove(0);
-    if rest.last().is_some_and(|file| file == "main.rs") && rest.len() == 1 {
-        return (format!("bin::{name}"), Vec::new());
-    }
-    strip_module_file(&mut rest);
-    (format!("bin::{name}"), rest)
-}
-
-fn module_name(file: &str) -> String {
-    file.strip_suffix(".rs").unwrap_or(file).to_string()
-}
-
-fn strip_module_file(mods: &mut Vec<String>) {
-    let Some(last) = mods.last_mut() else {
+    let Ok(source) = fs::read_to_string(&absolute) else {
         return;
     };
-    if last == "mod.rs" || last == "lib.rs" || last == "main.rs" {
-        mods.pop();
-    } else if let Some(stem) = last.strip_suffix(".rs") {
-        *last = stem.to_string();
-    }
+    let Ok(parsed) = syn::parse_file(&source) else {
+        return;
+    };
+    let mod_dir = if modules.is_empty() {
+        absolute.parent().unwrap_or(&absolute).to_path_buf()
+    } else {
+        module_dir(&absolute)
+    };
+    walk_items(&parsed.items, &mod_dir, target, modules, index);
 }
 
-fn path_attributed_files(files: &[PathBuf], workspace: &Path) -> HashSet<PathBuf> {
-    let mut out = HashSet::new();
-    for path in files {
-        let absolute = absolute_path(path, workspace);
-        let Ok(source) = fs::read_to_string(&absolute) else {
-            continue;
-        };
-        let Ok(file) = syn::parse_file(&source) else {
-            continue;
-        };
-        collect_path_targets(&file.items, &absolute, &mut out);
-    }
-    out
-}
-
-fn collect_path_targets(items: &[Item], file: &Path, out: &mut HashSet<PathBuf>) {
+fn walk_items(
+    items: &[Item],
+    mod_dir: &Path,
+    target: &str,
+    modules: &[String],
+    index: &mut ModuleIndex,
+) {
     for item in items {
         let Item::Mod(module) = item else {
             continue;
         };
-        if let Some(target) = path_attribute_target(&module.attrs, file) {
-            out.insert(absolute_path(&target, file.parent().unwrap_or(file)));
+        let name = module.ident.to_string();
+        if let Some(relative) = path_attribute(&module.attrs) {
+            index.mark_unresolved(canonical_file(&mod_dir.join(relative)));
         }
-        if let Some((_, nested)) = &module.content {
-            collect_path_targets(nested, file, out);
+        if let Some((_, content)) = &module.content {
+            let mut child_modules = modules.to_vec();
+            child_modules.push(name.clone());
+            walk_items(content, &mod_dir.join(&name), target, &child_modules, index);
+            continue;
         }
+        if path_attribute(&module.attrs).is_some() {
+            continue;
+        }
+        let Some(child) = resolve_mod_file(mod_dir, &name) else {
+            continue;
+        };
+        let mut child_modules = modules.to_vec();
+        child_modules.push(name);
+        walk_module_file(&child, target, &child_modules, index);
     }
 }
 
-fn path_attribute_target(attrs: &[syn::Attribute], file: &Path) -> Option<PathBuf> {
-    let dir = file.parent()?;
+fn module_dir(file: &Path) -> PathBuf {
+    let parent = file.parent().unwrap_or(file);
+    match file.file_name().and_then(|name| name.to_str()) {
+        Some("mod.rs") => parent.to_path_buf(),
+        _ => parent.join(file.file_stem().unwrap_or_default()),
+    }
+}
+
+fn resolve_mod_file(mod_dir: &Path, name: &str) -> Option<PathBuf> {
+    let file = mod_dir.join(format!("{name}.rs"));
+    if file.is_file() {
+        return Some(file);
+    }
+    let module = mod_dir.join(name).join("mod.rs");
+    module.is_file().then_some(module)
+}
+
+fn path_attribute(attrs: &[syn::Attribute]) -> Option<String> {
     for attr in attrs {
         let syn::Meta::NameValue(name) = &attr.meta else {
             continue;
@@ -1428,9 +1580,13 @@ fn path_attribute_target(attrs: &[syn::Attribute], file: &Path) -> Option<PathBu
         let syn::Lit::Str(value) = &literal.lit else {
             continue;
         };
-        return Some(dir.join(value.value()));
+        return Some(value.value());
     }
     None
+}
+
+fn canonical_file(path: &Path) -> PathBuf {
+    path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
 }
 
 #[cfg(test)]
@@ -1466,8 +1622,7 @@ mod tests {
             delivering: &delivering,
             fields: &fields,
             place: place.clone(),
-            imports: Vec::new(),
-            ambiguous: Vec::new(),
+            facts: Vec::new(),
             modules: Vec::new(),
             scopes: Vec::new(),
             out: &mut out,
@@ -1558,10 +1713,10 @@ fn field(xs: &[u8], batch: &mut Batch) {
         let workspace = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
         let batch_path = workspace.join("crates/kithara-download/src/batch.rs");
         let slots_path = workspace.join("crates/kithara-download/src/registry/slots.rs");
-        let files = [batch_path.clone(), slots_path.clone()];
-        let attributed = path_attributed_files(&files, &workspace);
-        let batch_place = FilePlace::from_path(&batch_path, &workspace, &attributed);
-        let slots_place = FilePlace::from_path(&slots_path, &workspace, &attributed);
+        let root = crate_root(&batch_path).expect("download crate");
+        let index = index_package(&root);
+        let batch_place = FilePlace::from_path(&batch_path, &workspace, &index);
+        let slots_place = FilePlace::from_path(&slots_path, &workspace, &index);
         let key = batch_place.local(&[], "CancelledBatch");
         let batch = fs::read_to_string(&batch_path).expect("batch.rs");
         let slots = fs::read_to_string(&slots_path).expect("slots.rs");
@@ -1995,10 +2150,9 @@ fn f(xs: &[u8], out: &mut Batch) {
         let bin_path = src.join("main.rs");
         fs::write(&lib_path, lib).unwrap();
         fs::write(&bin_path, bin).unwrap();
-        let files = [lib_path.clone(), bin_path.clone()];
-        let attributed = path_attributed_files(&files, &workspace.0);
-        let lib_place = FilePlace::from_path(&lib_path, &workspace.0, &attributed);
-        let bin_place = FilePlace::from_path(&bin_path, &workspace.0, &attributed);
+        let index = index_package(&workspace.0.join("demo"));
+        let lib_place = FilePlace::from_path(&lib_path, &workspace.0, &index);
+        let bin_place = FilePlace::from_path(&bin_path, &workspace.0, &index);
         assert!(
             lib_place.crate_name.ends_with("::lib"),
             "{}",
@@ -2051,10 +2205,9 @@ fn f(xs: &[u8], out: &mut batch::Batch) {
         let batch_path = src.join("batch.rs");
         fs::write(&batch_path, batch).unwrap();
         fs::write(&lib_path, guessed).unwrap();
-        let files = [lib_path.clone(), batch_path.clone()];
-        let attributed = path_attributed_files(&files, &workspace.0);
-        let lib_place = FilePlace::from_path(&lib_path, &workspace.0, &attributed);
-        let batch_place = FilePlace::from_path(&batch_path, &workspace.0, &attributed);
+        let index = index_package(&workspace.0.join("demo"));
+        let lib_place = FilePlace::from_path(&lib_path, &workspace.0, &index);
+        let batch_place = FilePlace::from_path(&batch_path, &workspace.0, &index);
         assert!(batch_place.path_attributed);
         let flagged = judge(
             &lib_place,
@@ -2063,15 +2216,219 @@ fn f(xs: &[u8], out: &mut batch::Batch) {
         );
         assert_eq!(flagged.len(), 1, "{flagged:?}");
 
-        let none = HashSet::new();
-        let lib_place = FilePlace::from_path(&lib_path, &workspace.0, &none);
-        let batch_place = FilePlace::from_path(&batch_path, &workspace.0, &none);
+        fs::write(&lib_path, conventional).unwrap();
+        let index = index_package(&workspace.0.join("demo"));
+        let lib_place = FilePlace::from_path(&lib_path, &workspace.0, &index);
+        let batch_place = FilePlace::from_path(&batch_path, &workspace.0, &index);
         let clean = judge(
             &lib_place,
             &[(batch_place, batch), (lib_place.clone(), conventional)],
             conventional,
         );
         assert!(clean.is_empty(), "{clean:?}");
+    }
+
+    #[test]
+    fn a_binary_module_does_not_inherit_the_library_inline_module() {
+        for (root, target, worker_file) in [
+            ("main.rs", "bin", "worker.rs"),
+            ("bin/runner.rs", "bin::runner", "bin/worker/mod.rs"),
+            ("bin/runner/main.rs", "bin::runner", "bin/runner/worker.rs"),
+        ] {
+            let workspace = temp_workspace("worker");
+            let src = workspace.0.join("demo/src");
+            fs::create_dir_all(&src).expect("temp crate");
+            fs::write(
+                workspace.0.join("demo/Cargo.toml"),
+                "[package]\nname = \"demo\"\nversion = \"0.0.0\"\nedition = \"2024\"\n",
+            )
+            .expect("manifest");
+            let lib = "\
+mod worker {
+    pub struct Batch;
+    impl Batch {
+        pub fn push(&mut self, entry: u8) { deliver(entry); }
+    }
+    pub fn deliver(_: u8) {}
+}
+";
+            let bin = "mod worker;\nfn main() {}\n";
+            let worker = "\
+type Batch = Vec<u8>;
+pub fn f(xs: &[u8], out: &mut Batch) {
+    for x in xs { out.push(*x); }
+}
+";
+            let lib_path = src.join("lib.rs");
+            let bin_path = src.join(root);
+            let worker_path = src.join(worker_file);
+            fs::create_dir_all(bin_path.parent().unwrap()).unwrap();
+            fs::create_dir_all(worker_path.parent().unwrap()).unwrap();
+            fs::write(&lib_path, lib).unwrap();
+            fs::write(&bin_path, bin).unwrap();
+            fs::write(&worker_path, worker).unwrap();
+            let index = index_package(&workspace.0.join("demo"));
+            let lib_place = FilePlace::from_path(&lib_path, &workspace.0, &index);
+            let worker_place = FilePlace::from_path(&worker_path, &workspace.0, &index);
+            assert!(
+                worker_place.crate_name.ends_with(&format!("::{target}")),
+                "{}",
+                worker_place.crate_name
+            );
+            assert_eq!(worker_place.file_modules, ["worker"]);
+            let out = judge(
+                &worker_place,
+                &[(lib_place, lib), (worker_place.clone(), worker)],
+                worker,
+            );
+            assert_eq!(out.len(), 1, "{out:?}");
+            let delivery = "\
+struct Batch;
+impl Batch {
+    fn push(&mut self, entry: u8) { deliver(entry); }
+}
+fn deliver(_: u8) {}
+fn f(xs: &[u8], out: &mut Batch) {
+    for x in xs { out.push(*x); }
+}
+";
+            let clean = judge(&worker_place, &[(worker_place.clone(), delivery)], delivery);
+            assert!(clean.is_empty(), "{clean:?}");
+        }
+    }
+
+    #[test]
+    fn a_nested_path_attribute_does_not_grant_the_module_directory_name() {
+        let workspace = temp_workspace("nested-path");
+        let src = workspace.0.join("demo/src");
+        fs::create_dir_all(src.join("outer")).expect("temp crate");
+        fs::write(
+            workspace.0.join("demo/Cargo.toml"),
+            "[package]\nname = \"demo\"\nversion = \"0.0.0\"\nedition = \"2024\"\n",
+        )
+        .expect("manifest");
+        let lib = "\
+mod outer {
+    #[path = \"batch.rs\"]
+    mod real;
+}
+fn f(xs: &[u8], out: &mut outer::batch::Batch) {
+    for x in xs { out.push(*x); }
+}
+";
+        let batch = "\
+pub struct Batch;
+impl Batch {
+    pub fn push(&mut self, entry: u8) { deliver(entry); }
+}
+pub fn deliver(_: u8) {}
+";
+        let lib_path = src.join("lib.rs");
+        let nested = src.join("outer/batch.rs");
+        let decoy = src.join("batch.rs");
+        fs::write(&lib_path, lib).unwrap();
+        fs::write(&nested, batch).unwrap();
+        fs::write(&decoy, "fn decoy() {}\n").unwrap();
+        let index = index_package(&workspace.0.join("demo"));
+        let lib_place = FilePlace::from_path(&lib_path, &workspace.0, &index);
+        let nested_place = FilePlace::from_path(&nested, &workspace.0, &index);
+        let decoy_place = FilePlace::from_path(&decoy, &workspace.0, &index);
+        assert!(
+            nested_place.path_attributed,
+            "nested target stays unresolved"
+        );
+        assert!(
+            decoy_place.path_attributed,
+            "the file next to lib.rs is not the nested target"
+        );
+        let out = judge(
+            &lib_place,
+            &[(lib_place.clone(), lib), (nested_place, batch)],
+            lib,
+        );
+        assert_eq!(out.len(), 1, "{out:?}");
+    }
+
+    #[test]
+    fn a_nested_mod_file_keeps_the_declared_path() {
+        let workspace = temp_workspace("nested-mod");
+        let src = workspace.0.join("demo/src");
+        fs::create_dir_all(src.join("outer")).expect("temp crate");
+        fs::write(
+            workspace.0.join("demo/Cargo.toml"),
+            "[package]\nname = \"demo\"\nversion = \"0.0.0\"\nedition = \"2024\"\n",
+        )
+        .expect("manifest");
+        let lib = "\
+mod outer {
+    mod batch;
+}
+fn f(xs: &[u8], out: &mut outer::batch::Batch) {
+    for x in xs { out.push(*x); }
+}
+";
+        let batch = "\
+pub struct Batch;
+impl Batch {
+    pub fn push(&mut self, entry: u8) { deliver(entry); }
+}
+pub fn deliver(_: u8) {}
+";
+        let lib_path = src.join("lib.rs");
+        let nested = src.join("outer/batch.rs");
+        fs::write(&lib_path, lib).unwrap();
+        fs::write(&nested, batch).unwrap();
+        let index = index_package(&workspace.0.join("demo"));
+        let lib_place = FilePlace::from_path(&lib_path, &workspace.0, &index);
+        let nested_place = FilePlace::from_path(&nested, &workspace.0, &index);
+        assert!(!nested_place.path_attributed);
+        assert_eq!(nested_place.file_modules, ["outer", "batch"]);
+        let out = judge(
+            &lib_place,
+            &[(lib_place.clone(), lib), (nested_place, batch)],
+            lib,
+        );
+        assert!(out.is_empty(), "{out:?}");
+    }
+
+    #[test]
+    fn a_glob_imported_name_does_not_inherit_a_local_delivery() {
+        let src = "\
+mod prelude {
+    pub type Batch = Vec<u8>;
+}
+use prelude::*;
+trait Push {
+    fn push(&mut self, entry: u8);
+}
+impl Push for Batch {
+    fn push(&mut self, entry: u8) { deliver(entry); }
+}
+fn deliver(_: u8) {}
+fn f(xs: &[u8], out: &mut Batch) {
+    for x in xs { out.push(*x); }
+}
+";
+        assert_eq!(messages(src).len(), 1);
+    }
+
+    #[test]
+    fn a_local_type_still_wins_over_a_glob() {
+        let src = "\
+mod prelude {
+    pub type Other = u8;
+}
+use prelude::*;
+struct Batch;
+impl Batch {
+    fn push(&mut self, entry: u8) { deliver(entry); }
+}
+fn deliver(_: u8) {}
+fn f(xs: &[u8], out: &mut Batch) {
+    for x in xs { out.push(*x); }
+}
+";
+        assert!(messages(src).is_empty());
     }
 
     #[test]
