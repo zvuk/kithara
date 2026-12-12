@@ -68,6 +68,16 @@ impl GitlabConfig {
             .filter_map(Value::as_str)
     }
 
+    /// Top-level names whose value is a job or a template. `include` is a list.
+    fn mapping_names(&self) -> impl Iterator<Item = &str> {
+        self.documents.iter().flat_map(|document| {
+            mapping(document, "a GitLab pipeline file")
+                .iter()
+                .filter(|(_, value)| value.is_mapping())
+                .filter_map(|(name, _)| name.as_str())
+        })
+    }
+
     /// Every job that runs a declared lane, as (job name, lane name). The
     /// Windows host carries no `just`, so it reaches xtask through cargo, and
     /// the Linux pool runs the command GitHub runs; every spelling names the
@@ -1558,7 +1568,6 @@ fn dispatch_does_not_reserve_the_host_while_children_run() {
     }
     let config = GitlabConfig::load(&workspace_root());
     for job in [
-        "apple:net-units",
         "apple:test",
         "apple:test-flash-off",
         "apple:ios-test",
@@ -1579,6 +1588,430 @@ fn dispatch_does_not_reserve_the_host_while_children_run() {
             "{job} must keep building beside the measured suites"
         );
     }
+}
+
+const MAC_HOST_GROUP: &str = "kithara-mac-measured";
+const MAC_LANE_GROUP: &str = "kithara-suite-$CI_JOB_NAME_SLUG";
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum MacLease {
+    /// Audio, the simulator, or Safari. GitLab holds this for the whole job.
+    Host,
+    /// One group per job name. Network units compile here, off the host lease.
+    OwnLane,
+    /// Builds and lint. They already overlap a measured suite.
+    Open,
+}
+
+/// Network units compile off the host lease; audio, simulator, and Safari stay on it.
+///
+/// `apple:net-units` is `test run` with the Apple HTTP backend. It takes
+/// `.measured`, so two runs of that suite still exclude each other, and it
+/// does not take `.measured-on-mac`. The four runtime jobs stay on that
+/// group. Their scripts are still one `just ci run` of the lane: the lane
+/// repeats a build into the job's own target directory, and nothing in the
+/// pipeline hands those jobs a fail-closed bundle. A warm directory is not
+/// that bundle, so compilation of those four remains inside the lease.
+#[test]
+fn network_units_compile_outside_the_mac_host_lease() {
+    let root = workspace_root();
+    let config = GitlabConfig::load(&root);
+    let catalog = lane_catalog(&root);
+    let scheduled = config.lane_jobs();
+    assert_eq!(
+        resource_group(&config, ".measured").as_deref(),
+        Some(MAC_LANE_GROUP)
+    );
+    assert_eq!(
+        resource_group(&config, ".measured-on-mac").as_deref(),
+        Some(MAC_HOST_GROUP)
+    );
+
+    let apple_jobs: BTreeSet<&str> = config
+        .mapping_names()
+        .filter(|name| name.starts_with("apple:"))
+        .collect();
+    let mut host = BTreeSet::new();
+    let mut own = BTreeSet::new();
+    let mut open = BTreeSet::new();
+    for job in &apple_jobs {
+        match mac_lease(&config, job, lane_of(&scheduled, job), &catalog) {
+            MacLease::Host => {
+                host.insert(*job);
+            }
+            MacLease::OwnLane => {
+                own.insert(*job);
+            }
+            MacLease::Open => {
+                open.insert(*job);
+            }
+        }
+    }
+    assert_eq!(
+        host,
+        BTreeSet::from([
+            "apple:ios-test",
+            "apple:safari",
+            "apple:test",
+            "apple:test-flash-off",
+        ])
+    );
+    assert_eq!(own, BTreeSet::from(["apple:net-units"]));
+    assert_eq!(
+        open,
+        BTreeSet::from([
+            "apple:ios",
+            "apple:lint",
+            "apple:msrv",
+            "apple:pr-tests",
+            "apple:swift-test",
+            "apple:xcframework",
+        ])
+    );
+    let mut classified = host.clone();
+    classified.extend(own.iter().copied());
+    classified.extend(open.iter().copied());
+    assert_eq!(
+        classified, apple_jobs,
+        "every Apple job has one lease class"
+    );
+
+    for job in &apple_jobs {
+        let class = mac_lease(&config, job, lane_of(&scheduled, job), &catalog);
+        let group = resource_group(&config, job);
+        match class {
+            MacLease::Host => assert_eq!(group.as_deref(), Some(MAC_HOST_GROUP), "{job}"),
+            MacLease::OwnLane => assert_eq!(group.as_deref(), Some(MAC_LANE_GROUP), "{job}"),
+            MacLease::Open => assert!(group.is_none(), "{job} holds {group:?}"),
+        }
+        let parents = config.extends(job);
+        assert!(
+            !(parents.contains(&".measured") && parents.contains(&".measured-on-mac")),
+            "{job} names both lease templates"
+        );
+    }
+    let holders: BTreeSet<&str> = config
+        .mapping_names()
+        .filter(|job| {
+            !job.starts_with('.') && resource_group(&config, job).as_deref() == Some(MAC_HOST_GROUP)
+        })
+        .collect();
+    assert_eq!(holders, host, "only the runtime suites take the host lease");
+    assert_host_lease_parents(&config, &host);
+    assert_net_units_keep_their_lane(&config, &catalog);
+    assert_audio_suites_compile_under_the_lease(&config, &catalog, &scheduled);
+    assert_simulator_suite_compiles_under_the_lease(&config, &catalog, &scheduled);
+}
+
+fn assert_host_lease_parents(config: &GitlabConfig, host: &BTreeSet<&str>) {
+    for job in host {
+        let parents = config.extends(job);
+        assert!(parents.contains(&".measured-on-mac"), "{job}");
+        assert!(!parents.contains(&".measured"), "{job}");
+    }
+    assert_eq!(
+        job_tags(config, "apple:ios-test"),
+        ["kithara-apple-device".to_owned()]
+    );
+    for job in ["apple:test", "apple:test-flash-off", "apple:safari"] {
+        assert_eq!(job_tags(config, job), ["kithara-macos".to_owned()], "{job}");
+    }
+}
+
+fn assert_net_units_keep_their_lane(config: &GitlabConfig, catalog: &toml::Table) {
+    assert_eq!(
+        config.extends("apple:net-units").as_slice(),
+        [
+            ".apple-job",
+            ".judged",
+            ".measured",
+            ".rules-verify-and-branch",
+        ]
+        .as_slice()
+    );
+    assert_eq!(
+        job_tags(config, "apple:net-units"),
+        ["kithara-macos".to_owned()]
+    );
+    assert_eq!(
+        config
+            .effective_value("apple:net-units", "stage")
+            .and_then(|stage| stage.as_str().map(str::to_owned)),
+        Some("apple".to_owned())
+    );
+    assert_eq!(
+        config.effective_value("apple:net-units", "allow_failure"),
+        Some(Value::Bool(true))
+    );
+    assert_eq!(
+        config.rules_owner("apple:net-units").as_deref(),
+        Some(".rules-verify-and-branch")
+    );
+    assert_eq!(
+        config.definition("apple:net-units")["artifacts"]["reports"]["junit"].as_str(),
+        Some(".ci-artifacts/junit/apple-net-units.xml")
+    );
+    assert_eq!(
+        script_lines(config, "apple:net-units"),
+        ["just ci run apple-net-units"]
+    );
+    assert_eq!(
+        joined_args(&argument_sets(&catalog["apple-net-units"])),
+        [concat!(
+            "test run --net-backend=apple --narrow=package(=kithara-net) ",
+            "--selection-output=.ci-artifacts/junit/apple-net-units.selection.json ",
+            "--flash=on --no-block=on --profile ci"
+        )]
+    );
+    assert_eq!(
+        catalog["apple-net-units"]["steps"][0]["env"]["KITHARA_HANG_DUMP_DIR"].as_str(),
+        Some("{root}/.ci-artifacts/hang")
+    );
+    assert!(
+        suite_producers(config, "apple:net-units").is_empty(),
+        "network units have no bundle to execute; the job compiles them"
+    );
+}
+
+fn assert_audio_suites_compile_under_the_lease(
+    config: &GitlabConfig,
+    catalog: &toml::Table,
+    scheduled: &[(String, String)],
+) {
+    for (job, flash) in [
+        ("apple:test", "--flash=on"),
+        ("apple:test-flash-off", "--flash=off"),
+    ] {
+        let lane = lane_of(scheduled, job).unwrap_or_else(|| panic!("`{job}` runs no lane"));
+        let sets = argument_sets(&catalog[lane]);
+        assert!(executes_suite(&sets), "{job} runs the suite");
+        assert!(
+            sets.iter()
+                .all(|args| !args.iter().any(|arg| arg == "--no-run")),
+            "{job} is not a build-only producer"
+        );
+        let audio: Vec<_> = sets
+            .iter()
+            .filter(|args| args.iter().any(|arg| arg == "--platform=apple"))
+            .collect();
+        assert!(
+            !audio.is_empty(),
+            "{job} must keep the Apple audio platform"
+        );
+        assert!(
+            audio.iter().all(|args| args.iter().any(|arg| arg == flash)),
+            "{job} must keep its clock profile"
+        );
+        assert!(
+            audio.iter().all(|args| args
+                .windows(2)
+                .any(|pair| pair[0] == "--profile" && pair[1] == "ci")),
+            "{job} must keep the ci profile"
+        );
+        assert!(
+            suite_producers(config, job).is_empty(),
+            "{job} compiles inside the host lease"
+        );
+        assert_eq!(
+            script_lines(config, job),
+            vec![format!("just ci run {lane}")]
+        );
+        assert_eq!(
+            scheduled.iter().filter(|(_, name)| name == lane).count(),
+            1,
+            "{lane} has one job, so compile and execute share the lease"
+        );
+    }
+}
+
+fn assert_simulator_suite_compiles_under_the_lease(
+    config: &GitlabConfig,
+    catalog: &toml::Table,
+    scheduled: &[(String, String)],
+) {
+    assert_eq!(
+        script_lines(config, "apple:ios-test"),
+        ["just ci run apple-ios-test"]
+    );
+    assert_eq!(
+        needed(config, "apple:ios-test"),
+        [("apple:xcframework".to_owned(), true)]
+    );
+    assert_eq!(
+        script_lines(config, "apple:xcframework"),
+        ["just ci run apple-xcframework"]
+    );
+    let framework = argument_sets(&catalog["apple-xcframework"]);
+    assert!(
+        !executes_suite(&framework),
+        "the framework producer is not the simulator suite"
+    );
+    assert_eq!(
+        joined_args(&framework),
+        ["platform apple xcframework --profile debug"]
+    );
+    assert!(resource_group(config, "apple:xcframework").is_none());
+    assert_eq!(
+        scheduled
+            .iter()
+            .filter(|(_, lane)| lane == "apple-ios-test")
+            .count(),
+        1,
+        "simulator compile and execute share the leased job"
+    );
+}
+
+fn resource_group(config: &GitlabConfig, job: &str) -> Option<String> {
+    config.effective_value(job, "resource_group").map(|value| {
+        value
+            .as_str()
+            .unwrap_or_else(|| panic!("`{job}` resource_group is not a string"))
+            .to_owned()
+    })
+}
+
+fn lane_of<'a>(jobs: &'a [(String, String)], job: &str) -> Option<&'a str> {
+    let mut matches = jobs
+        .iter()
+        .filter(|(name, _)| name == job)
+        .map(|(_, lane)| lane.as_str());
+    let lane = matches.next()?;
+    assert!(matches.next().is_none(), "`{job}` runs more than one lane");
+    Some(lane)
+}
+
+fn mac_lease(
+    config: &GitlabConfig,
+    job: &str,
+    lane: Option<&str>,
+    catalog: &toml::Table,
+) -> MacLease {
+    if let Some(declared) = lane.and_then(|name| catalog.get(name)) {
+        if capabilities(declared).contains("browser-safari") {
+            return MacLease::Host;
+        }
+        let sets = argument_sets(declared);
+        let audio = sets
+            .iter()
+            .any(|args| args.iter().any(|arg| arg == "--platform=apple"));
+        let network = sets
+            .iter()
+            .any(|args| args.iter().any(|arg| arg == "--net-backend=apple"));
+        if audio {
+            return MacLease::Host;
+        }
+        if network {
+            return MacLease::OwnLane;
+        }
+    } else if lane == Some("apple-ios-test")
+        && config.extends(job).contains(&".apple-device-job")
+        && script_lines(config, job) == ["just ci run apple-ios-test"]
+    {
+        return MacLease::Host;
+    }
+    MacLease::Open
+}
+
+fn capabilities(lane: &toml::Value) -> BTreeSet<String> {
+    lane.get("semantics")
+        .and_then(|semantics| semantics.get("capabilities"))
+        .and_then(toml::Value::as_array)
+        .map(|values| {
+            values
+                .iter()
+                .filter_map(toml::Value::as_str)
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn argument_sets(lane: &toml::Value) -> Vec<Vec<String>> {
+    let steps = lane
+        .get("steps")
+        .and_then(toml::Value::as_array)
+        .unwrap_or_else(|| panic!("a lane declares no steps"));
+    let mut sets = Vec::new();
+    for step in steps {
+        if let Some(args) = step.get("args").and_then(toml::Value::as_array) {
+            sets.push(arg_strings(args));
+        }
+        if let Some(by_kind) = step.get("args_by_kind").and_then(toml::Value::as_table) {
+            for args in by_kind.values() {
+                let args = args
+                    .as_array()
+                    .unwrap_or_else(|| panic!("args_by_kind is not a list"));
+                sets.push(arg_strings(args));
+            }
+        }
+    }
+    sets
+}
+
+fn arg_strings(args: &[toml::Value]) -> Vec<String> {
+    args.iter()
+        .map(|arg| {
+            arg.as_str()
+                .unwrap_or_else(|| panic!("a lane argument is not a string"))
+                .to_owned()
+        })
+        .collect()
+}
+
+fn joined_args(sets: &[Vec<String>]) -> Vec<String> {
+    sets.iter().map(|args| args.join(" ")).collect()
+}
+
+fn executes_suite(sets: &[Vec<String>]) -> bool {
+    sets.iter()
+        .any(|args| args.len() >= 2 && args[0] == "test" && args[1] == "run")
+}
+
+fn script_lines(config: &GitlabConfig, job: &str) -> Vec<String> {
+    config
+        .definition(job)
+        .get("script")
+        .and_then(Value::as_sequence)
+        .unwrap_or_else(|| panic!("`{job}` has no script"))
+        .iter()
+        .map(|line| {
+            line.as_str()
+                .unwrap_or_else(|| panic!("`{job}` has a non-string script line"))
+                .to_owned()
+        })
+        .collect()
+}
+
+fn needed(config: &GitlabConfig, job: &str) -> Vec<(String, bool)> {
+    let Some(needs) = config
+        .definition(job)
+        .get("needs")
+        .and_then(Value::as_sequence)
+    else {
+        return Vec::new();
+    };
+    needs
+        .iter()
+        .map(|need| {
+            let name = need
+                .get("job")
+                .and_then(Value::as_str)
+                .unwrap_or_else(|| panic!("`{job}` has a need with no job"))
+                .to_owned();
+            let artifacts = need
+                .get("artifacts")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            (name, artifacts)
+        })
+        .collect()
+}
+
+fn suite_producers(config: &GitlabConfig, job: &str) -> Vec<(String, bool)> {
+    needed(config, job)
+        .into_iter()
+        .filter(|(name, _)| name != "apple:pr-tests")
+        .collect()
 }
 
 /// A run names platforms, or a release version, in the variables it is started
