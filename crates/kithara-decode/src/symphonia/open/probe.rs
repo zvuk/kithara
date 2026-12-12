@@ -28,18 +28,15 @@ pub(crate) struct ReaderBootstrap {
 
 /// Create a format reader directly from a known container format.
 ///
-/// Seek is disabled during reader construction for streaming-friendly
-/// formats (all headers at the start) so readers that otherwise probe
-/// the tail of the stream — `IsoMp4Reader` for fMP4, `WavReader` —
-/// don't stall an HLS source. Seek is re-enabled unconditionally once
-/// the reader is built so subsequent decode/seek operations work.
-///
-/// MPEG audio, MP4 and Ogg require seek during construction: MPEG estimates
-/// duration from the source length and bitrate when no Xing/VBRI header exists.
-/// Ogg reads the terminal
-/// granule position to establish the track duration. MP4's `moov` atom lives at the tail of
-/// the file, so the reader must seek to it during construction. This is
-/// safe because standard-MP4 consumers pass a fully materialised source.
+/// Seek is disabled while a streaming-friendly reader is built, because its
+/// headers are at the start. `IsoMp4Reader` (fMP4) and `WavReader` would
+/// otherwise probe the tail and stall an HLS source. Seek is re-enabled
+/// unconditionally once the reader is built, so later decode and seek work.
+/// MPEG audio, MP4, and Ogg still require seek during construction: MPEG
+/// estimates duration from the source length and bitrate with no Xing/VBRI
+/// header, Ogg reads the terminal granule to establish the track duration, and
+/// MP4 must seek to the `moov` atom at the tail. That seek is safe because
+/// standard-MP4 consumers pass a fully materialised source.
 pub(crate) fn new_direct<R>(
     source: R,
     config: &SymphoniaConfig,

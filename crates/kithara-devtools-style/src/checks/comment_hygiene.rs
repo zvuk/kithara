@@ -575,67 +575,77 @@ fn detect_size(
     comments: &[&Comment],
     out: &mut Vec<Violation>,
 ) {
-    let blocks = group_blocks(comments);
-    for block in blocks {
-        let lines = block.line_end - block.line_start + 1;
-        let (limit, suffix, label) = match (block.kind, block.doc_style) {
-            (_, DocStyle::Outer | DocStyle::Inner) => {
-                (cfg.doc_block_max_lines, "size:doc", "doc-comment block")
-            }
-            (CommentKind::Line, DocStyle::None) => {
-                (cfg.inline_max_lines, "size:inline", "inline `//` block")
-            }
-            (CommentKind::Block, DocStyle::None) => {
-                (cfg.inline_max_lines, "size:inline", "inline `/* */` block")
-            }
+    for run in comment_runs(comments) {
+        let doc = matches!(run[0].doc_style, DocStyle::Outer | DocStyle::Inner);
+        let (lines, limit, suffix, label) = if doc {
+            (
+                prose_lines(&run),
+                cfg.doc_block_max_lines,
+                "size:doc",
+                "doc-comment prose",
+            )
+        } else {
+            let lines = run
+                .iter()
+                .map(|comment| comment.line_end - comment.line_start + 1)
+                .sum();
+            (
+                lines,
+                cfg.inline_max_lines,
+                "size:inline",
+                "inline comment block",
+            )
         };
         if lines > limit {
-            let key = format!("{rel}:{}:{suffix}", block.line_start);
-            let msg = format!(
-                "{label} spans {lines} lines (limit {limit}); shorten or move long contracts \
-                 to the owning crate `README.md`"
-            );
+            let key = format!("{rel}:{}:{suffix}", run[0].line_start);
+            let msg = if doc {
+                format!(
+                    "{label} spans {lines} lines (limit {limit}); fenced examples are not counted. \
+                     Shorten the prose or move the contract to the owning crate `README.md`"
+                )
+            } else {
+                format!(
+                    "{label} spans {lines} lines (limit {limit}); a `SAFETY:` note stays within \
+                     four lines"
+                )
+            };
             out.push(Violation::deny(consts::ID, key, msg));
         }
     }
 }
 
-#[derive(Clone, Copy, Debug)]
-struct Block {
-    kind: CommentKind,
-    doc_style: DocStyle,
-    line_end: usize,
-    line_start: usize,
-}
-
-fn group_blocks(comments: &[&Comment]) -> Vec<Block> {
-    let mut blocks: Vec<Block> = Vec::new();
-    for c in comments {
-        if c.kind == CommentKind::Block {
-            blocks.push(Block {
-                kind: c.kind,
-                doc_style: c.doc_style,
-                line_start: c.line_start,
-                line_end: c.line_end,
-            });
-            continue;
+/// Prose lines in a doc run. A balanced fenced example does not count. An
+/// unclosed fence counts as the whole run, so a missing closer cannot hide prose.
+fn prose_lines(run: &[&Comment]) -> usize {
+    let mut in_fence = false;
+    let mut prose = 0usize;
+    for comment in run {
+        let body_lines: Vec<&str> = if comment.body_trimmed.contains('\n') {
+            comment.body_trimmed.lines().collect()
+        } else if comment.line_end > comment.line_start {
+            let mut lines = vec![comment.body_trimmed.as_str()];
+            lines.resize(comment.line_end - comment.line_start + 1, "");
+            lines
+        } else {
+            vec![comment.body_trimmed.as_str()]
+        };
+        for line in body_lines {
+            if line.trim().starts_with("```") {
+                in_fence = !in_fence;
+                continue;
+            }
+            if !in_fence {
+                prose += 1;
+            }
         }
-        if let Some(last) = blocks.last_mut()
-            && last.kind == CommentKind::Line
-            && last.doc_style == c.doc_style
-            && c.line_start == last.line_end + 1
-        {
-            last.line_end = c.line_end;
-            continue;
-        }
-        blocks.push(Block {
-            kind: c.kind,
-            doc_style: c.doc_style,
-            line_start: c.line_start,
-            line_end: c.line_end,
-        });
     }
-    blocks
+    if in_fence {
+        run.iter()
+            .map(|comment| comment.line_end - comment.line_start + 1)
+            .sum()
+    } else {
+        prose
+    }
 }
 
 /// Start lines of everything that can carry a doc comment. A statement cannot,
@@ -800,7 +810,7 @@ fn size_remove_edits(cfg: &CommentHygieneConfig, src: &str, comments: &[&Comment
         if run[0].kind != CommentKind::Line || run[0].doc_style != DocStyle::Inner {
             continue;
         }
-        if run.len() <= cfg.doc_block_max_lines {
+        if prose_lines(&run) <= cfg.doc_block_max_lines {
             continue;
         }
         edits.extend(
@@ -1152,7 +1162,7 @@ mod tests {
 
     #[test]
     fn size_doc_block_too_long() {
-        let src = doc_lines("///", 25, "struct S;\n");
+        let src = doc_lines("///", 13, "struct S;\n");
         let vs: Vec<_> = run_all(&src)
             .into_iter()
             .filter(|v| v.key.contains(":size:doc"))
@@ -1163,7 +1173,7 @@ mod tests {
 
     #[test]
     fn size_doc_block_at_limit_ok() {
-        let src = doc_lines("///", 24, "struct S;\n");
+        let src = doc_lines("///", 12, "struct S;\n");
         let vs: Vec<_> = run_all(&src)
             .into_iter()
             .filter(|v| v.key.contains(":size:"))
@@ -1173,13 +1183,13 @@ mod tests {
 
     #[test]
     fn fix_deletes_an_oversized_file_header_whole() {
-        let src = doc_lines("//!", 25, "fn f() {}\n");
+        let src = doc_lines("//!", 13, "fn f() {}\n");
         assert_eq!(fixed(&src).as_deref(), Some("fn f() {}\n"));
     }
 
     #[test]
     fn fix_leaves_an_oversized_item_doc_for_manual_review() {
-        let src = doc_lines("///", 25, "struct S;\n");
+        let src = doc_lines("///", 13, "struct S;\n");
         assert!(fixed(&src).is_none());
         assert!(
             run_all(&src).iter().any(|v| v.key.contains(":size:doc")),
@@ -1189,8 +1199,31 @@ mod tests {
 
     #[test]
     fn fix_keeps_a_file_header_at_the_limit() {
-        let src = doc_lines("//!", 24, "fn f() {}\n");
+        let src = doc_lines("//!", 12, "fn f() {}\n");
         assert!(fixed(&src).is_none());
+    }
+
+    #[test]
+    fn a_fenced_example_does_not_count_toward_the_prose_cap() {
+        let mut src = String::from("/// intro\n/// ```\n");
+        for i in 0..20 {
+            src.push_str(&format!("/// code {i}\n"));
+        }
+        src.push_str("/// ```\n/// outro\nstruct S;\n");
+        assert!(
+            run_all(&src).iter().all(|v| !v.key.contains(":size:doc")),
+            "fenced lines are not prose"
+        );
+    }
+
+    #[test]
+    fn thirteen_prose_lines_fail_around_a_fence() {
+        let mut src = doc_lines("///", 13, "");
+        src.push_str("/// ```\n/// hidden\n/// ```\nstruct S;\n");
+        assert!(
+            run_all(&src).iter().any(|v| v.key.contains(":size:doc")),
+            "prose over a dozen lines is still a deny"
+        );
     }
 
     #[test]

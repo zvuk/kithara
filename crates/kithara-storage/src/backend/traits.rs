@@ -72,14 +72,11 @@ pub trait DriverIo: Send + Sync + 'static {
 
     /// Schedule dirty mapped bytes in the final prefix for writeback and drop
     /// every handle this driver holds on its own path. `None` covers all mapped
-    /// bytes; the caller owns durability synchronization and any later truncation.
-    ///
-    /// A publisher that replaces the file underneath this driver — the
-    /// atomic-chunked rename, the whole-payload atomic write — calls this
-    /// first. Windows refuses to resize, rename, or replace a file while a
-    /// mapping of it is alive, so a driver that keeps one open makes the
-    /// publication that follows fail outright. The driver reopens on its own at the next commit or
-    /// write.
+    /// bytes; the caller owns durability and any later truncation. A publisher
+    /// that replaces the file — the atomic-chunked rename, the whole-payload
+    /// atomic write — calls this first. Windows refuses to resize, rename, or
+    /// replace a file while a mapping is alive, so an open mapping makes that
+    /// publication fail outright. The driver reopens at the next commit or write.
     ///
     /// # Errors
     ///

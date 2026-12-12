@@ -4,18 +4,16 @@ use kithara_bufpool::{HasPool, PoolError, PoolRegion, SampleBuffer};
 
 /// Running minimum of each gain target and the `len - 1` targets before it.
 ///
-/// Targets come from a peak detector and are never `NaN`. Each window yields its oldest
-/// smallest target, so ties, including `-0.0` against `0.0`, keep the older target and
-/// `len == 1` is the identity. History before the first target and after
-/// [`reset`](Self::reset) or [`set_len`](Self::set_len) is unity, so the first `len - 1`
-/// outputs are at most 1.0.
-///
-/// Storage for the older targets of the longest window, its capacity, is taken once from
-/// the caller's region by [`new`](Self::new); [`set_len`](Self::set_len) picks any length
-/// up to it without touching the region. Targets run in blocks of `len - 1`: the slots
-/// ahead of the current block's position hold the previous block's minimums from each slot
-/// to its end, and a full block folds once from its end, so a call with `n` targets folds
-/// fewer than `n + len` stored ones.
+/// Targets come from a peak detector and are never `NaN`. Each window yields its
+/// oldest smallest target, so ties, including `-0.0` against `0.0`, keep the older
+/// target, and `len == 1` is the identity. History before the first target and after
+/// [`reset`](Self::reset) or [`set_len`](Self::set_len) is unity, so the first
+/// `len - 1` outputs are at most 1.0. Capacity for the longest window is taken once
+/// from the caller's region by [`new`](Self::new); [`set_len`](Self::set_len) picks
+/// any length up to it without touching the region. Targets run in blocks of
+/// `len - 1`: slots ahead of the current position hold the previous block's minimums
+/// to its end, and a full block folds once from its end, so `n` targets fold fewer
+/// than `n + len` stored ones.
 pub struct MinimumWindow {
     /// The current block's targets, then the previous block's minimums to its end, in the
     /// first `span` slots.

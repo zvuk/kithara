@@ -87,9 +87,11 @@ let session = Session::new(SessionConfig {
   not, and a comment inside a function body almost always means the body wanted
   a named function.
 - Documentation earns its place by being dense. A doc block runs to a dozen
-  lines at most; past that it is a document, and a document belongs in the
-  owning crate `README.md`. No banner or separator comments, and no comment
-  block at the top of a file.
+  lines of prose at most; past that it is a document, and a document belongs
+  in the owning crate `README.md`. Lines inside a balanced fenced example do
+  not count toward that dozen. A `SAFETY:` note is machine markup and stays
+  within four lines. No banner or separator comments, and no comment block at
+  the top of a file.
 - An invariant is pinned by a test, not by a paragraph: a test fails when the
   invariant breaks, and a paragraph silently starts lying. Only what neither the
   code shape nor a test can carry belongs in the owning crate wiki page, and

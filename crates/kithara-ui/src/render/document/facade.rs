@@ -81,9 +81,7 @@ where
         } => {
             let mut branches: Vec<H::Output> = Vec::with_capacity(steps.len() + 1);
             branches.push(compiled(base, ctx, host));
-            for (_, node) in steps {
-                branches.push(compiled(node, ctx, host));
-            }
+            branches.extend(steps.iter().map(|(_, node)| compiled(node, ctx, host)));
             host.measured(
                 Measured {
                     axis: *axis,
@@ -327,9 +325,9 @@ where
         Some(axis) => {
             let mut branches: Vec<H::Output> = Vec::with_capacity(steps.len() + 1);
             branches.push(expanded(base, &address.child(0), branch, ctx, host));
-            for (index, (_, node)) in steps.iter().enumerate() {
-                branches.push(expanded(node, &address.child(index + 1), branch, ctx, host));
-            }
+            branches.extend(steps.iter().enumerate().map(|(index, (_, node))| {
+                expanded(node, &address.child(index + 1), branch, ctx, host)
+            }));
             host.measured(
                 Measured {
                     axis,

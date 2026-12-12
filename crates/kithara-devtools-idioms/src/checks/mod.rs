@@ -27,6 +27,7 @@ pub(crate) mod derivable_variants;
 pub(crate) mod guard_cascade;
 pub(crate) mod loop_allocation;
 pub(crate) mod no_passthrough_builder;
+pub(crate) mod pure_collect_loop;
 mod registry;
 pub(crate) mod retry_fallback;
 pub(crate) mod thin_wrapper_economy;

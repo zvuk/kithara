@@ -1,0 +1,925 @@
+use std::collections::{HashMap, HashSet};
+
+use anyhow::Result;
+use kithara_devtools_ratchet::{suppress::Suppressions, violation::Violation, walker::relative_to};
+use syn::{
+    BinOp, Block, Expr, ExprBinary, ExprField, ExprMethodCall, Fields, FnArg, ImplItem, Item,
+    ItemImpl, Local, Pat, Signature, Stmt, Type,
+    spanned::Spanned,
+    visit::{self, Visit},
+};
+
+use super::{Check, Context};
+
+pub(crate) mod consts {
+    pub(crate) const ID: &str = "pure_collect_loop";
+
+    pub(super) const EXPLANATION: &str = "\
+A `for` body that only pushes or extends one element into a path is \
+`filter`/`map`/`collect` or `extend`. An `if` whose condition is a comparison \
+or a predicate on that element (`is_empty`, `is_some`, `is_none`, `is_ok`, \
+`is_err`, `contains`, `starts_with`, `ends_with`), and whose body is only that \
+push, is the filter. A counted repeat, an `if let`, a mutating or destination \
+read, a call on the push receiver, in-place `*=`, and arithmetic `+=` are not \
+this shape. A `push` whose body is proven to call a function, assign, or leave \
+early, rather than only store into `self`, is a delivery and not a collect. \
+`extend`, `push_str`, and a `push` that only stores, including `Vec::push`, \
+stay collects. `.find(..).is_some()` stays with Clippy `search_is_some`, which \
+is already deny.";
+}
+
+pub(crate) struct PureCollectLoop;
+
+impl Check<crate::config::IdiomsConfig> for PureCollectLoop {
+    /// A `push` is a delivery only when its body, which may live in another
+    /// file of the same scan, calls out instead of only storing into `self`.
+    fn caches_by_file(&self) -> bool {
+        false
+    }
+
+    fn id(&self) -> &'static str {
+        consts::ID
+    }
+
+    fn run(&self, ctx: &Context<'_>) -> Result<Vec<Violation>> {
+        let paths = ctx.scan.rs_files(ctx.scope)?;
+        let mut delivering = HashSet::new();
+        let mut stores = HashSet::new();
+        let mut fields = HashMap::new();
+        for path in paths.iter() {
+            let Some(source) = ctx.scan.source(path) else {
+                continue;
+            };
+            let Ok(file) = syn::parse_file(&source) else {
+                continue;
+            };
+            index_file(&file, &mut delivering, &mut stores, &mut fields);
+        }
+        let mut violations = Vec::new();
+        for path in paths.iter() {
+            let Some(source) = ctx.scan.source(path) else {
+                continue;
+            };
+            let Ok(file) = syn::parse_file(&source) else {
+                continue;
+            };
+            let rel = relative_to(ctx.workspace_root, path)
+                .to_string_lossy()
+                .replace('\\', "/");
+            let suppress = Suppressions::parse(&source);
+            let mut visitor = CollectVisitor {
+                rel: &rel,
+                suppress: &suppress,
+                delivering: &delivering,
+                fields: &fields,
+                scopes: Vec::new(),
+                out: &mut violations,
+            };
+            visitor.visit_file(&file);
+        }
+        violations.sort_by(|a, b| a.key.cmp(&b.key));
+        Ok(violations)
+    }
+}
+
+struct CollectVisitor<'a> {
+    suppress: &'a Suppressions,
+    delivering: &'a HashSet<String>,
+    fields: &'a HashMap<String, HashMap<String, String>>,
+    scopes: Vec<HashMap<String, String>>,
+    out: &'a mut Vec<Violation>,
+    rel: &'a str,
+}
+
+impl Visit<'_> for CollectVisitor<'_> {
+    fn visit_item_fn(&mut self, item: &syn::ItemFn) {
+        self.bind_signature(&item.sig);
+        visit::visit_item_fn(self, item);
+        self.scopes.pop();
+    }
+
+    fn visit_impl_item_fn(&mut self, item: &syn::ImplItemFn) {
+        self.bind_signature(&item.sig);
+        visit::visit_impl_item_fn(self, item);
+        self.scopes.pop();
+    }
+
+    fn visit_trait_item_fn(&mut self, item: &syn::TraitItemFn) {
+        self.bind_signature(&item.sig);
+        visit::visit_trait_item_fn(self, item);
+        self.scopes.pop();
+    }
+
+    fn visit_block(&mut self, block: &Block) {
+        self.scopes.push(HashMap::new());
+        visit::visit_block(self, block);
+        self.scopes.pop();
+    }
+
+    fn visit_local(&mut self, local: &Local) {
+        visit::visit_local(self, local);
+        let Some((ident, name)) = binding_type(&local.pat) else {
+            return;
+        };
+        if let Some(scope) = self.scopes.last_mut() {
+            scope.insert(ident, name);
+        }
+    }
+
+    fn visit_expr_for_loop(&mut self, expr: &syn::ExprForLoop) {
+        if !effectful(&expr.expr)
+            && let Some(message) = self.pure_collect_body(&expr.pat, &expr.body)
+        {
+            let line = expr.span().start().line;
+            if !self.suppress.is_suppressed(line, consts::ID) {
+                let key = format!("{}:{line}:pure_collect", self.rel);
+                self.out.push(
+                    Violation::deny(consts::ID, key, message)
+                        .with_explanation(consts::EXPLANATION.into()),
+                );
+            }
+        }
+        visit::visit_expr_for_loop(self, expr);
+    }
+}
+
+impl CollectVisitor<'_> {
+    fn bind_signature(&mut self, sig: &Signature) {
+        let mut bound = HashMap::new();
+        for input in &sig.inputs {
+            let FnArg::Typed(pat_ty) = input else {
+                continue;
+            };
+            let Pat::Ident(ident) = &*pat_ty.pat else {
+                continue;
+            };
+            let Some(name) = type_name(&pat_ty.ty) else {
+                continue;
+            };
+            bound.insert(ident.ident.to_string(), name);
+        }
+        self.scopes.push(bound);
+    }
+
+    fn pure_collect_body(&self, pat: &Pat, body: &Block) -> Option<&'static str> {
+        let idents = pat_idents(pat);
+        if idents.is_empty() {
+            return None;
+        }
+        let [stmt] = body.stmts.as_slice() else {
+            return None;
+        };
+        let Stmt::Expr(expr, _) = stmt else {
+            return None;
+        };
+        match expr {
+            Expr::MethodCall(call) => {
+                let (receiver, payload) = collect_call(call)?;
+                if self.proven_delivery(call, &receiver) || !expr_uses(payload, &idents) {
+                    return None;
+                }
+                Some(
+                    "loop body only pushes or extends a collection; use `map`/`collect` or `extend`",
+                )
+            }
+            Expr::If(expr_if) if expr_if.else_branch.is_none() => {
+                let [Stmt::Expr(Expr::MethodCall(call), _)] = expr_if.then_branch.stmts.as_slice()
+                else {
+                    return None;
+                };
+                let (receiver, payload) = collect_call(call)?;
+                if self.proven_delivery(call, &receiver)
+                    || !expr_uses(payload, &idents)
+                    || !pure_filter(&expr_if.cond, &idents, &receiver)
+                {
+                    return None;
+                }
+                Some("loop body only filters into a push; use `filter`/`map`/`collect`")
+            }
+            _ => None,
+        }
+    }
+
+    /// `push` is a delivery only when the receiver type resolves to an inherent
+    /// or trait `push` whose body calls out, assigns, or leaves early. `extend`
+    /// and `push_str` are not this exception. An unresolved receiver stays a collect.
+    fn proven_delivery(&self, call: &ExprMethodCall, receiver: &[String]) -> bool {
+        call.method == "push"
+            && self
+                .receiver_type(receiver)
+                .is_some_and(|name| self.delivering.contains(&name))
+    }
+
+    fn receiver_type(&self, receiver: &[String]) -> Option<String> {
+        let (root, fields) = receiver.split_first()?;
+        let mut current = self.lookup(root)?.to_string();
+        for field in fields {
+            current = self.fields.get(&current)?.get(field)?.clone();
+        }
+        Some(current)
+    }
+
+    fn lookup(&self, ident: &str) -> Option<&str> {
+        self.scopes
+            .iter()
+            .rev()
+            .find_map(|scope| scope.get(ident).map(String::as_str))
+    }
+}
+
+fn pure_filter(cond: &Expr, idents: &[String], receiver: &[String]) -> bool {
+    expr_uses(cond, idents)
+        && !effectful(cond)
+        && !contains_let(cond)
+        && !mutating_call(cond)
+        && !mentions_receiver(cond, receiver)
+        && only_predicates(cond)
+}
+
+fn collect_call(call: &ExprMethodCall) -> Option<(Vec<String>, &Expr)> {
+    let name = call.method.to_string();
+    if !matches!(name.as_str(), "push" | "extend" | "push_str") || call.args.len() != 1 {
+        return None;
+    }
+    let receiver = access_chain(&call.receiver)?;
+    if receiver.is_empty() || effectful(&call.args[0]) {
+        return None;
+    }
+    Some((receiver, &call.args[0]))
+}
+
+fn access_chain(expr: &Expr) -> Option<Vec<String>> {
+    match expr {
+        Expr::Path(path) => Some(
+            path.path
+                .segments
+                .iter()
+                .map(|segment| segment.ident.to_string())
+                .collect(),
+        ),
+        Expr::Field(ExprField { base, member, .. }) => {
+            let mut chain = access_chain(base)?;
+            match member {
+                syn::Member::Named(name) => chain.push(name.to_string()),
+                syn::Member::Unnamed(index) => chain.push(index.index.to_string()),
+            }
+            Some(chain)
+        }
+        Expr::Reference(inner) => access_chain(&inner.expr),
+        Expr::Paren(inner) => access_chain(&inner.expr),
+        Expr::Unary(inner) => access_chain(&inner.expr),
+        _ => None,
+    }
+}
+
+fn pat_idents(pat: &Pat) -> Vec<String> {
+    let mut idents = Vec::new();
+    collect_pat_idents(pat, &mut idents);
+    idents
+}
+
+fn collect_pat_idents(pat: &Pat, idents: &mut Vec<String>) {
+    match pat {
+        Pat::Ident(ident) if ident.ident != "_" => {
+            idents.push(ident.ident.to_string());
+            if let Some((_, sub)) = &ident.subpat {
+                collect_pat_idents(sub, idents);
+            }
+        }
+        Pat::Reference(inner) => collect_pat_idents(&inner.pat, idents),
+        Pat::Tuple(tuple) => {
+            for element in &tuple.elems {
+                collect_pat_idents(element, idents);
+            }
+        }
+        Pat::TupleStruct(tuple) => {
+            for element in &tuple.elems {
+                collect_pat_idents(element, idents);
+            }
+        }
+        Pat::Slice(slice) => {
+            for element in &slice.elems {
+                collect_pat_idents(element, idents);
+            }
+        }
+        Pat::Struct(fields) => {
+            for field in &fields.fields {
+                collect_pat_idents(&field.pat, idents);
+            }
+        }
+        Pat::Type(typed) => collect_pat_idents(&typed.pat, idents),
+        Pat::Or(or) => {
+            for case in &or.cases {
+                collect_pat_idents(case, idents);
+            }
+        }
+        Pat::Paren(inner) => collect_pat_idents(&inner.pat, idents),
+        _ => {}
+    }
+}
+
+fn expr_uses(expr: &Expr, idents: &[String]) -> bool {
+    struct Uses<'a> {
+        idents: &'a [String],
+        hit: bool,
+    }
+
+    impl Visit<'_> for Uses<'_> {
+        fn visit_path(&mut self, path: &syn::Path) {
+            if path.segments.first().is_some_and(|segment| {
+                self.idents
+                    .iter()
+                    .any(|ident| ident == &segment.ident.to_string())
+            }) {
+                self.hit = true;
+            }
+            visit::visit_path(self, path);
+        }
+    }
+    let mut uses = Uses { idents, hit: false };
+    uses.visit_expr(expr);
+    uses.hit
+}
+
+fn contains_let(expr: &Expr) -> bool {
+    struct Lets(bool);
+
+    impl Visit<'_> for Lets {
+        fn visit_expr_let(&mut self, _: &syn::ExprLet) {
+            self.0 = true;
+        }
+    }
+    let mut lets = Lets(false);
+    lets.visit_expr(expr);
+    lets.0
+}
+
+fn mutating_call(expr: &Expr) -> bool {
+    struct Calls(bool);
+
+    impl Visit<'_> for Calls {
+        fn visit_expr_method_call(&mut self, call: &ExprMethodCall) {
+            if matches!(
+                call.method.to_string().as_str(),
+                "append"
+                    | "clear"
+                    | "drain"
+                    | "entry"
+                    | "extend"
+                    | "get_mut"
+                    | "insert"
+                    | "or_insert"
+                    | "pop"
+                    | "push"
+                    | "push_str"
+                    | "remove"
+                    | "retain"
+                    | "send"
+                    | "swap_remove"
+                    | "take"
+                    | "truncate"
+                    | "try_send"
+                    | "write"
+            ) {
+                self.0 = true;
+                return;
+            }
+            visit::visit_expr_method_call(self, call);
+        }
+    }
+    let mut calls = Calls(false);
+    calls.visit_expr(expr);
+    calls.0
+}
+
+fn only_predicates(expr: &Expr) -> bool {
+    struct Pred(bool);
+
+    impl Visit<'_> for Pred {
+        fn visit_expr_method_call(&mut self, call: &ExprMethodCall) {
+            if !matches!(
+                call.method.to_string().as_str(),
+                "contains"
+                    | "ends_with"
+                    | "is_empty"
+                    | "is_err"
+                    | "is_none"
+                    | "is_ok"
+                    | "is_some"
+                    | "starts_with"
+            ) {
+                self.0 = true;
+                return;
+            }
+            visit::visit_expr_method_call(self, call);
+        }
+    }
+
+    let mut pred = Pred(false);
+    pred.visit_expr(expr);
+    !pred.0
+}
+
+fn mentions_receiver(expr: &Expr, receiver: &[String]) -> bool {
+    struct Mention<'a> {
+        receiver: &'a [String],
+        hit: bool,
+    }
+
+    impl Visit<'_> for Mention<'_> {
+        fn visit_expr(&mut self, expr: &Expr) {
+            if let Some(chain) = access_chain(expr)
+                && chain.len() >= self.receiver.len()
+                && chain.starts_with(self.receiver)
+            {
+                self.hit = true;
+            }
+            if !self.hit {
+                visit::visit_expr(self, expr);
+            }
+        }
+    }
+    let mut mention = Mention {
+        receiver,
+        hit: false,
+    };
+    mention.visit_expr(expr);
+    mention.hit
+}
+
+fn effectful(expr: &Expr) -> bool {
+    struct Effects(bool);
+
+    impl Visit<'_> for Effects {
+        fn visit_expr_assign(&mut self, _: &syn::ExprAssign) {
+            self.0 = true;
+        }
+
+        fn visit_expr_await(&mut self, _: &syn::ExprAwait) {
+            self.0 = true;
+        }
+
+        fn visit_expr_binary(&mut self, expr: &ExprBinary) {
+            if matches!(
+                expr.op,
+                BinOp::AddAssign(_)
+                    | BinOp::SubAssign(_)
+                    | BinOp::MulAssign(_)
+                    | BinOp::DivAssign(_)
+                    | BinOp::RemAssign(_)
+                    | BinOp::BitOrAssign(_)
+                    | BinOp::BitAndAssign(_)
+                    | BinOp::BitXorAssign(_)
+                    | BinOp::ShlAssign(_)
+                    | BinOp::ShrAssign(_)
+            ) {
+                self.0 = true;
+                return;
+            }
+            visit::visit_expr_binary(self, expr);
+        }
+
+        fn visit_expr_break(&mut self, _: &syn::ExprBreak) {
+            self.0 = true;
+        }
+
+        fn visit_expr_continue(&mut self, _: &syn::ExprContinue) {
+            self.0 = true;
+        }
+
+        fn visit_expr_return(&mut self, _: &syn::ExprReturn) {
+            self.0 = true;
+        }
+
+        fn visit_expr_try(&mut self, _: &syn::ExprTry) {
+            self.0 = true;
+        }
+
+        fn visit_expr_yield(&mut self, _: &syn::ExprYield) {
+            self.0 = true;
+        }
+
+        fn visit_macro(&mut self, _: &syn::Macro) {
+            self.0 = true;
+        }
+    }
+    let mut effects = Effects(false);
+    effects.visit_expr(expr);
+    effects.0
+}
+
+fn index_file(
+    file: &syn::File,
+    delivering: &mut HashSet<String>,
+    stores: &mut HashSet<String>,
+    fields: &mut HashMap<String, HashMap<String, String>>,
+) {
+    index_items(&file.items, delivering, stores, fields);
+}
+
+fn index_items(
+    items: &[Item],
+    delivering: &mut HashSet<String>,
+    stores: &mut HashSet<String>,
+    fields: &mut HashMap<String, HashMap<String, String>>,
+) {
+    for item in items {
+        match item {
+            Item::Struct(item) => {
+                fields
+                    .entry(item.ident.to_string())
+                    .or_insert_with(|| field_types(&item.fields));
+            }
+            Item::Impl(item) => note_push(item, delivering, stores),
+            Item::Mod(item) => {
+                if let Some((_, nested)) = &item.content {
+                    index_items(nested, delivering, stores, fields);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn field_types(fields: &Fields) -> HashMap<String, String> {
+    let mut map = HashMap::new();
+    match fields {
+        Fields::Named(named) => {
+            for field in &named.named {
+                if let Some(ident) = &field.ident
+                    && let Some(ty) = type_name(&field.ty)
+                {
+                    map.insert(ident.to_string(), ty);
+                }
+            }
+        }
+        Fields::Unnamed(unnamed) => {
+            for (index, field) in unnamed.unnamed.iter().enumerate() {
+                if let Some(ty) = type_name(&field.ty) {
+                    map.insert(index.to_string(), ty);
+                }
+            }
+        }
+        Fields::Unit => {}
+    }
+    map
+}
+
+fn note_push(item: &ItemImpl, delivering: &mut HashSet<String>, stores: &mut HashSet<String>) {
+    let Some(name) = type_name(&item.self_ty) else {
+        return;
+    };
+    let mut saw_push = false;
+    let mut delivers = false;
+    let mut stores_only = false;
+    for member in &item.items {
+        let ImplItem::Fn(fun) = member else {
+            continue;
+        };
+        if fun.sig.ident != "push" || fun.sig.receiver().is_none() {
+            continue;
+        }
+        saw_push = true;
+        if delivers_block(&fun.block) {
+            delivers = true;
+        } else {
+            stores_only = true;
+        }
+    }
+    if !saw_push {
+        return;
+    }
+    if stores_only {
+        delivering.remove(&name);
+        stores.insert(name);
+        return;
+    }
+    if delivers && !stores.contains(&name) {
+        delivering.insert(name);
+    }
+}
+
+fn binding_type(pat: &Pat) -> Option<(String, String)> {
+    let Pat::Type(typed) = pat else {
+        return None;
+    };
+    let Pat::Ident(ident) = &*typed.pat else {
+        return None;
+    };
+    let name = type_name(&typed.ty)?;
+    Some((ident.ident.to_string(), name))
+}
+
+fn type_name(ty: &Type) -> Option<String> {
+    match ty {
+        Type::Reference(inner) => type_name(&inner.elem),
+        Type::Paren(inner) => type_name(&inner.elem),
+        Type::Group(inner) => type_name(&inner.elem),
+        Type::Path(path) => path
+            .path
+            .segments
+            .last()
+            .map(|segment| segment.ident.to_string()),
+        _ => None,
+    }
+}
+
+fn delivers_block(block: &Block) -> bool {
+    block.stmts.iter().any(|stmt| match stmt {
+        Stmt::Expr(expr, _) => delivers_expr(expr),
+        Stmt::Local(local) => local
+            .init
+            .as_ref()
+            .is_some_and(|init| delivers_expr(&init.expr)),
+        Stmt::Item(_) | Stmt::Macro(_) => false,
+    })
+}
+
+/// A delivery is a function call, assignment, or early exit outside the arguments
+/// of a store into `self`. Calls used only to compute the stored value stay stores.
+fn delivers_expr(expr: &Expr) -> bool {
+    match expr {
+        Expr::Call(_)
+        | Expr::Assign(_)
+        | Expr::Await(_)
+        | Expr::Return(_)
+        | Expr::Yield(_)
+        | Expr::Break(_)
+        | Expr::Continue(_) => true,
+        Expr::Binary(expr) if assigns(expr.op) => true,
+        Expr::MethodCall(call) if receiver_is_self(&call.receiver) && is_insert(&call.method) => {
+            false
+        }
+        Expr::Try(expr) => delivers_expr(&expr.expr),
+        Expr::If(expr) => {
+            delivers_expr(&expr.cond)
+                || delivers_block(&expr.then_branch)
+                || expr
+                    .else_branch
+                    .as_ref()
+                    .is_some_and(|(_, else_expr)| delivers_expr(else_expr))
+        }
+        Expr::Block(expr) => delivers_block(&expr.block),
+        Expr::Match(expr) => {
+            delivers_expr(&expr.expr) || expr.arms.iter().any(|arm| delivers_expr(&arm.body))
+        }
+        Expr::Unsafe(expr) => delivers_block(&expr.block),
+        Expr::Loop(expr) => delivers_block(&expr.body),
+        Expr::ForLoop(expr) => delivers_expr(&expr.expr) || delivers_block(&expr.body),
+        Expr::While(expr) => delivers_expr(&expr.cond) || delivers_block(&expr.body),
+        Expr::Reference(expr) => delivers_expr(&expr.expr),
+        Expr::Paren(expr) => delivers_expr(&expr.expr),
+        Expr::Group(expr) => delivers_expr(&expr.expr),
+        Expr::Unary(expr) => delivers_expr(&expr.expr),
+        _ => false,
+    }
+}
+
+fn is_insert(name: &syn::Ident) -> bool {
+    matches!(name.to_string().as_str(), "push" | "extend" | "push_str")
+}
+
+fn receiver_is_self(expr: &Expr) -> bool {
+    match expr {
+        Expr::Path(path) => path.path.is_ident("self"),
+        Expr::Field(field) => receiver_is_self(&field.base),
+        Expr::Reference(inner) => receiver_is_self(&inner.expr),
+        Expr::Paren(inner) => receiver_is_self(&inner.expr),
+        Expr::Group(inner) => receiver_is_self(&inner.expr),
+        Expr::Unary(inner) => receiver_is_self(&inner.expr),
+        _ => false,
+    }
+}
+
+fn assigns(op: BinOp) -> bool {
+    matches!(
+        op,
+        BinOp::AddAssign(_)
+            | BinOp::SubAssign(_)
+            | BinOp::MulAssign(_)
+            | BinOp::DivAssign(_)
+            | BinOp::RemAssign(_)
+            | BinOp::BitOrAssign(_)
+            | BinOp::BitAndAssign(_)
+            | BinOp::BitXorAssign(_)
+            | BinOp::ShlAssign(_)
+            | BinOp::ShrAssign(_)
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use kithara_devtools_ratchet::{baseline::Baseline, violation::Severity};
+
+    use super::*;
+
+    fn check(src: &str) -> Vec<Violation> {
+        let file = syn::parse_file(src).expect("fixture parses");
+        let mut delivering = HashSet::new();
+        let mut stores = HashSet::new();
+        let mut fields = HashMap::new();
+        index_file(&file, &mut delivering, &mut stores, &mut fields);
+        let suppress = Suppressions::parse(src);
+        let mut out = Vec::new();
+        CollectVisitor {
+            rel: "fixture.rs",
+            suppress: &suppress,
+            delivering: &delivering,
+            fields: &fields,
+            scopes: Vec::new(),
+            out: &mut out,
+        }
+        .visit_file(&file);
+        out
+    }
+
+    fn messages(src: &str) -> Vec<String> {
+        check(src)
+            .into_iter()
+            .map(|violation| violation.message)
+            .collect()
+    }
+
+    #[test]
+    fn a_push_loop_is_a_deny_and_an_empty_baseline_fails() {
+        let src = "fn f(xs: &[u8]) -> Vec<u8> {\n    let mut out = Vec::new();\n    for x in xs { out.push(*x); }\n    out\n}\n";
+        let out = check(src);
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].severity, Severity::Deny);
+        assert!(
+            Baseline::default().diff(&out).has_failures(),
+            "a new deny fails an empty baseline"
+        );
+    }
+
+    #[test]
+    fn a_delivering_push_is_not_a_collect_and_vec_push_and_extend_still_are() {
+        let src = "\
+struct Batch(Vec<u8>);
+impl Batch {
+    fn push(&mut self, entry: u8) {
+        if entry == 0 {
+            self.0.push(entry);
+        } else {
+            deliver(entry);
+        }
+    }
+}
+fn deliver(_: u8) {}
+fn cancelled(items: &[u8], batch: &mut Batch) {
+    for entry in items {
+        batch.push(*entry);
+    }
+}
+fn stored(xs: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for x in xs {
+        out.push(*x);
+    }
+    out
+}
+fn extended(xs: &[Vec<u8>], mut out: Vec<u8>) {
+    for x in xs {
+        out.extend(x.clone());
+    }
+}
+fn field(xs: &[u8], batch: &mut Batch) {
+    for x in xs {
+        batch.0.push(*x);
+    }
+}
+";
+        assert_eq!(messages(src).len(), 3);
+    }
+
+    #[test]
+    fn the_real_cancelled_batch_is_indexed_as_a_delivery() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../kithara-download/src");
+        let batch = std::fs::read_to_string(root.join("batch.rs")).expect("batch.rs");
+        let slots = std::fs::read_to_string(root.join("registry/slots.rs")).expect("slots.rs");
+        let batch_file = syn::parse_file(&batch).expect("batch.rs parses");
+        let mut delivering = HashSet::new();
+        let mut stores = HashSet::new();
+        let mut fields = HashMap::new();
+        index_file(&batch_file, &mut delivering, &mut stores, &mut fields);
+        assert!(
+            delivering.contains("CancelledBatch"),
+            "delivering={delivering:?} stores={stores:?}"
+        );
+        let slots_file = syn::parse_file(&slots).expect("slots.rs parses");
+        let suppress = Suppressions::parse(&slots);
+        let mut out = Vec::new();
+        CollectVisitor {
+            rel: "slots.rs",
+            suppress: &suppress,
+            delivering: &delivering,
+            fields: &fields,
+            scopes: Vec::new(),
+            out: &mut out,
+        }
+        .visit_file(&slots_file);
+        assert!(out.is_empty(), "real slots loop stayed a collect: {out:?}");
+    }
+
+    #[test]
+    fn a_push_that_only_stores_into_self_stays_a_collect() {
+        let src = "\
+struct Wrap(Vec<u8>);
+impl Wrap {
+    fn push(&mut self, value: u8) {
+        self.0.push(value);
+    }
+}
+fn f(xs: &[u8], out: &mut Wrap) {
+    for x in xs {
+        out.push(*x);
+    }
+}
+";
+        assert_eq!(messages(src).len(), 1);
+    }
+
+    #[test]
+    fn filter_push_is_a_collect() {
+        let src = "fn f(xs: &[u8]) {\n    let mut out = Vec::new();\n    for x in xs { if *x > 0 { out.push(*x); } }\n}\n";
+        assert_eq!(messages(src).len(), 1);
+    }
+
+    #[test]
+    fn extend_of_a_path_is_a_collect() {
+        let src = "fn f(xs: &[Vec<u8>], mut out: Vec<u8>) {\n    for x in xs { out.extend(x.clone()); }\n}\n";
+        assert_eq!(messages(src).len(), 1);
+    }
+
+    #[test]
+    fn in_place_scale_is_not_a_sum() {
+        let src = "fn f(samples: &mut [f32], gain: f32) {\n    for sample in samples.iter_mut() { *sample *= gain; }\n}\n";
+        assert!(messages(src).is_empty());
+    }
+
+    #[test]
+    fn arithmetic_add_assign_is_not_a_collect() {
+        let src = "fn f(xs: &[u32]) -> u32 {\n    let mut sum = 0;\n    for x in xs { sum += *x; }\n    sum\n}\n";
+        assert!(messages(src).is_empty());
+    }
+
+    #[test]
+    fn a_flag_write_is_not_a_collect() {
+        let src = "fn f(xs: &[u8]) -> bool {\n    let mut found = false;\n    for x in xs { if *x == 0 { found = true; } }\n    found\n}\n";
+        assert!(messages(src).is_empty());
+    }
+
+    #[test]
+    fn an_extra_statement_is_not_a_pure_collect() {
+        let src = "fn f(xs: &[u8]) {\n    let mut out = Vec::new();\n    for x in xs { out.push(*x); log(*x); }\n}\n";
+        assert!(messages(src).is_empty());
+    }
+
+    #[test]
+    fn await_in_the_pushed_value_is_not_pure() {
+        let src = "async fn f(xs: &[u8]) {\n    let mut out = Vec::new();\n    for x in xs { out.push(load(*x).await); }\n}\n";
+        assert!(messages(src).is_empty());
+    }
+
+    #[test]
+    fn a_counted_repeat_is_not_a_collect() {
+        let src = "fn f(encoded: &mut String, n: usize) {\n    for _ in 0..n { encoded.push_str(\"~2e\"); }\n}\n";
+        assert!(messages(src).is_empty());
+    }
+
+    #[test]
+    fn if_let_remove_is_not_a_filter() {
+        let src = "fn f(keys: &[u8], map: &mut std::collections::HashMap<u8, u8>, woken: &mut Vec<u8>) {\n    for key in keys { if let Some(entry) = map.remove(key) { woken.push(entry); } }\n}\n";
+        assert!(messages(src).is_empty());
+    }
+
+    #[test]
+    fn an_insert_predicate_is_not_a_filter() {
+        let src = "fn f(rows: &[String]) {\n    let mut known = std::collections::HashSet::new();\n    let mut out = Vec::new();\n    for row in rows { if known.insert(row.clone()) { out.push(row.clone()); } }\n}\n";
+        assert!(messages(src).is_empty());
+    }
+
+    #[test]
+    fn is_empty_is_a_filter() {
+        let src = "fn f(rows: &[String]) {\n    let mut out = Vec::new();\n    for row in rows { if row.is_empty() { out.push(row.clone()); } }\n}\n";
+        assert_eq!(messages(src).len(), 1);
+    }
+
+    #[test]
+    fn a_latch_call_is_not_a_filter() {
+        let src = "fn f(blocks: &[bool]) {\n    let mut changed = Vec::new();\n    for block in blocks { if block.shown() && block.latch() { changed.push(*block); } }\n}\n";
+        assert!(messages(src).is_empty());
+    }
+
+    #[test]
+    fn an_entry_extend_is_not_a_path_collect() {
+        let src = "fn f(map: &mut std::collections::BTreeMap<String, Vec<u8>>, items: Vec<(String, u8)>) {\n    for (key, value) in items { map.entry(key).or_default().push(value); }\n}\n";
+        assert!(messages(src).is_empty());
+    }
+
+    #[test]
+    fn a_dedup_against_the_destination_is_not_a_filter() {
+        let src = "fn f(slots: &[u8]) {\n    let mut basis = Vec::new();\n    for slot in slots { if !basis.iter().any(|named| named == slot) { basis.push(*slot); } }\n}\n";
+        assert!(messages(src).is_empty());
+    }
+}
