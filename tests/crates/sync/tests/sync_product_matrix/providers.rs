@@ -10,71 +10,6 @@ pub(crate) const TECHNO_BREAKBEAT_PROVIDER: Provider = Provider::Rhythm(TECHNO_B
 pub(crate) const CROSS_STYLE_PROVIDER: Provider = Provider::Rhythm(CROSS_STYLE);
 
 impl Provider {
-    #[cfg(not(target_os = "android"))]
-    pub(super) fn control_reference(
-        self,
-        deck: usize,
-    ) -> Option<kithara_test_fixtures::asset::Asset> {
-        use kithara_test_fixtures::assets::{
-            by_name, rhythm_wav_deck_a_120bpm_48k, rhythm_wav_deck_b_120bpm_48k,
-            rhythm_wav_deck_c_120bpm_48k, rhythm_wav_deck_d_120bpm_48k,
-        };
-        match self {
-            Self::Synthetic => Some([
-                rhythm_wav_deck_a_120bpm_48k,
-                rhythm_wav_deck_b_120bpm_48k,
-                rhythm_wav_deck_c_120bpm_48k,
-                rhythm_wav_deck_d_120bpm_48k,
-            ][deck % 4]()),
-            Self::Rhythm(names) => {
-                Some(by_name(names[deck % names.len()]).expect("declared score reference"))
-            }
-            Self::HlsSame(_) => Some(rhythm_wav_deck_a_120bpm_48k()),
-            Self::Library(names) => match names[deck % names.len()] {
-                "library_flac_48k_zvuk_48087747" | "library_flac_48k_zvuk_158047584" => Some(
-                    by_name(names[deck % names.len()])
-                        .expect("declared lossless library reference"),
-                ),
-                _ => None,
-            },
-            _ => None,
-        }
-    }
-
-    pub(crate) fn wrong_control_reference(
-        self,
-        deck: usize,
-    ) -> kithara_test_fixtures::asset::Asset {
-        use kithara_test_fixtures::assets::{
-            rhythm_wav_deck_a_120bpm_48k, rhythm_wav_deck_d_120bpm_48k,
-        };
-        if matches!(self, Self::Synthetic) && deck % 4 == 3 {
-            rhythm_wav_deck_a_120bpm_48k()
-        } else {
-            rhythm_wav_deck_d_120bpm_48k()
-        }
-    }
-
-    pub(crate) const fn has_score_markers(self) -> bool {
-        matches!(self, Self::Rhythm(_))
-    }
-
-    /// Whether `decks` decks load distinct fixture signals so one mixed capture
-    /// separates every deck by signal without soloing.
-    pub(crate) fn has_distinct_deck_signals(self, decks: usize) -> bool {
-        if decks <= 1 {
-            return true;
-        }
-        match self {
-            Self::Synthetic => decks <= 4,
-            Self::Mp3Distinct | Self::HlsMp3(_) => decks <= 2,
-            Self::Rhythm(names) | Self::Library(names) => {
-                decks <= names.len() && (0..decks).all(|i| !names[..i].contains(&names[i]))
-            }
-            Self::HlsSame(_) | Self::Mp3Same | Self::Sweep => false,
-        }
-    }
-
     /// The beat grid deck `deck`'s track was rendered or analysed on.
     pub(crate) fn beat_grid(self, deck: usize) -> Arc<BeatGridModel> {
         match self {
@@ -117,8 +52,73 @@ impl Provider {
         }
     }
 
+    #[cfg(not(target_os = "android"))]
+    pub(super) fn control_reference(
+        self,
+        deck: usize,
+    ) -> Option<kithara_test_fixtures::asset::Asset> {
+        use kithara_test_fixtures::assets::{
+            by_name, rhythm_wav_deck_a_120bpm_48k, rhythm_wav_deck_b_120bpm_48k,
+            rhythm_wav_deck_c_120bpm_48k, rhythm_wav_deck_d_120bpm_48k,
+        };
+        match self {
+            Self::Synthetic => Some([
+                rhythm_wav_deck_a_120bpm_48k,
+                rhythm_wav_deck_b_120bpm_48k,
+                rhythm_wav_deck_c_120bpm_48k,
+                rhythm_wav_deck_d_120bpm_48k,
+            ][deck % 4]()),
+            Self::Rhythm(names) => {
+                Some(by_name(names[deck % names.len()]).expect("declared score reference"))
+            }
+            Self::HlsSame(_) => Some(rhythm_wav_deck_a_120bpm_48k()),
+            Self::Library(names) => match names[deck % names.len()] {
+                "library_flac_48k_zvuk_48087747" | "library_flac_48k_zvuk_158047584" => Some(
+                    by_name(names[deck % names.len()])
+                        .expect("declared lossless library reference"),
+                ),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// Whether `decks` decks load distinct fixture signals so one mixed capture
+    /// separates every deck by signal without soloing.
+    pub(crate) fn has_distinct_deck_signals(self, decks: usize) -> bool {
+        if decks <= 1 {
+            return true;
+        }
+        match self {
+            Self::Synthetic => decks <= 4,
+            Self::Mp3Distinct | Self::HlsMp3(_) => decks <= 2,
+            Self::Rhythm(names) | Self::Library(names) => {
+                decks <= names.len() && (0..decks).all(|i| !names[..i].contains(&names[i]))
+            }
+            Self::HlsSame(_) | Self::Mp3Same | Self::Sweep => false,
+        }
+    }
+
+    pub(crate) const fn has_score_markers(self) -> bool {
+        matches!(self, Self::Rhythm(_))
+    }
+
     pub(crate) fn start_seconds(self, start: Start, grid: &BeatGridModel) -> f64 {
         start.seconds(matches!(self, Self::Library(_)).then_some(grid))
+    }
+
+    pub(crate) fn wrong_control_reference(
+        self,
+        deck: usize,
+    ) -> kithara_test_fixtures::asset::Asset {
+        use kithara_test_fixtures::assets::{
+            rhythm_wav_deck_a_120bpm_48k, rhythm_wav_deck_d_120bpm_48k,
+        };
+        if matches!(self, Self::Synthetic) && deck % 4 == 3 {
+            rhythm_wav_deck_a_120bpm_48k()
+        } else {
+            rhythm_wav_deck_d_120bpm_48k()
+        }
     }
 }
 
@@ -130,16 +130,13 @@ pub(crate) struct PreparedSources {
 }
 
 impl PreparedSources {
-    delegate::delegate! {
-        to self {
-            #[field(provider)]
-            pub(crate) const fn provider(&self) -> Provider;
-        }
-    }
-
     pub(crate) fn beat_grid(&self, deck: usize) -> Arc<BeatGridModel> {
         let grids = self.grids();
         grids[deck % grids.len()].clone()
+    }
+
+    pub(super) fn grids(&self) -> &[Arc<BeatGridModel>] {
+        self.grids.get_or_init(|| self.provider.beat_grids())
     }
 
     pub(crate) fn start_seconds(&self, deck: usize, start: Start) -> f64 {
@@ -148,8 +145,11 @@ impl PreparedSources {
             .start_seconds(start, &grids[deck % grids.len()])
     }
 
-    pub(super) fn grids(&self) -> &[Arc<BeatGridModel>] {
-        self.grids.get_or_init(|| self.provider.beat_grids())
+    delegate::delegate! {
+        to self {
+            #[field(provider)]
+            pub(crate) const fn provider(&self) -> Provider;
+        }
     }
 }
 

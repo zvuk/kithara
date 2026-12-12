@@ -60,6 +60,19 @@ impl<S: 'static, H: HostOwner<S>> LinkedHost<S, H> {
 }
 
 impl<S: 'static, H: HostOwner<S, Deck = LinkedHostDeck<S>>> LinkedHost<S, H> {
+    fn lead(&mut self, delivery: FrameCount) -> FrameCount {
+        let mut lead = delivery;
+        self.inner.each_deck(&mut |_id, deck, _out, _pass| {
+            if let LinkedHostDeck::Linked(deck) = deck
+                && deck.synced()
+                && let Some(lane) = deck.lead(delivery)
+            {
+                lead = lead.max(lane);
+            }
+        });
+        lead
+    }
+
     fn observe_axis(&mut self) {
         let Some(transport) = self.inner.transport() else {
             return;
@@ -77,19 +90,6 @@ impl<S: 'static, H: HostOwner<S, Deck = LinkedHostDeck<S>>> LinkedHost<S, H> {
                 }
             });
         }
-    }
-
-    fn lead(&mut self, delivery: FrameCount) -> FrameCount {
-        let mut lead = delivery;
-        self.inner.each_deck(&mut |_id, deck, _out, _pass| {
-            if let LinkedHostDeck::Linked(deck) = deck
-                && deck.synced()
-                && let Some(lane) = deck.lead(delivery)
-            {
-                lead = lead.max(lane);
-            }
-        });
-        lead
     }
 
     /// Runs `visit` on a linked member; an ordinary member refuses the named command.
@@ -168,6 +168,11 @@ impl<S: 'static, H: HostOwner<S, Deck = LinkedHostDeck<S>>> HostOwner<S> for Lin
         }
     }
 
+    fn begin_pass(&mut self) {
+        self.inner.begin_pass();
+        self.observe_axis();
+    }
+
     fn register(&mut self, id: DeckId, deck: Box<Self::Deck>) -> Result<(), PlayError> {
         let linked = matches!(&*deck, LinkedHostDeck::Linked(_));
         self.inner.register(id, deck)?;
@@ -179,6 +184,13 @@ impl<S: 'static, H: HostOwner<S, Deck = LinkedHostDeck<S>>> HostOwner<S> for Lin
                 deck.retime(pass.planned_tempo, &[pass.now], out);
             }
         })
+    }
+
+    fn release_id(command: &Self::Command) -> Option<DeckId> {
+        match command {
+            LinkedHostCommand::Host(HostCommand::Release(deck)) => Some(*deck),
+            _ => None,
+        }
     }
 
     delegate::delegate! {
@@ -205,18 +217,6 @@ impl<S: 'static, H: HostOwner<S, Deck = LinkedHostDeck<S>>> HostOwner<S> for Lin
             fn transport(&mut self) -> Option<SessionTransportSnapshot>;
             fn host_room(&self) -> usize;
             fn pass(&mut self) -> Vec<HostSettled>;
-        }
-    }
-
-    fn begin_pass(&mut self) {
-        self.inner.begin_pass();
-        self.observe_axis();
-    }
-
-    fn release_id(command: &Self::Command) -> Option<DeckId> {
-        match command {
-            LinkedHostCommand::Host(HostCommand::Release(deck)) => Some(*deck),
-            _ => None,
         }
     }
 }

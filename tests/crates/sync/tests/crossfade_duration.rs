@@ -69,6 +69,12 @@ impl DeckControl for CapturedQueue {
 }
 
 impl HostedDeck<TestPools> for CapturedQueue {
+    fn drain(&mut self, pass: DeckPass<'_>, out: &mut Outbox<'_>) {
+        let before = out.deck_available();
+        self.inner.drain(pass, out);
+        self.record_queued(before, out.deck_available());
+    }
+
     fn settle(&mut self, receipt: TrackReceipt<'_>, pass: DeckPass<'_>, out: &mut Outbox<'_>) {
         match &receipt {
             TrackReceipt::Deck {
@@ -102,12 +108,6 @@ impl HostedDeck<TestPools> for CapturedQueue {
         }
         let before = out.deck_available();
         self.inner.settle(receipt, pass, out);
-        self.record_queued(before, out.deck_available());
-    }
-
-    fn drain(&mut self, pass: DeckPass<'_>, out: &mut Outbox<'_>) {
-        let before = out.deck_available();
-        self.inner.drain(pass, out);
         self.record_queued(before, out.deck_available());
     }
 

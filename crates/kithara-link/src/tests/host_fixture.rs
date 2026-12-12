@@ -46,20 +46,20 @@ pub(super) struct Observation {
 pub(super) struct Probe(Arc<Mutex<Observation>>);
 
 impl Probe {
-    pub(super) fn read<R>(&self, read: impl FnOnce(&mut Observation) -> R) -> R {
-        read(&mut self.0.lock().expect("deck observation lock"))
-    }
-
-    pub(super) fn trajectory(&self) -> TempoTrajectory {
-        self.read(|observation| observation.planned.clone())
-    }
-
     pub(super) fn clear(&self) {
         self.read(|observation| observation.trajectories.clear());
     }
 
+    pub(super) fn read<R>(&self, read: impl FnOnce(&mut Observation) -> R) -> R {
+        read(&mut self.0.lock().expect("deck observation lock"))
+    }
+
     pub(super) fn send(&self, command: TrackCommand) {
         self.read(|observation| observation.commands.push(command));
+    }
+
+    pub(super) fn trajectory(&self) -> TempoTrajectory {
+        self.read(|observation| observation.planned.clone())
     }
 }
 
@@ -82,22 +82,6 @@ impl HostedDeck<TestPools> for ObservedDeck {
         HostedDeck::accept_tempo(&mut self.inner, trajectory);
     }
 
-    fn wants_output(&self) -> bool {
-        HostedDeck::wants_output(&self.inner)
-    }
-
-    delegate::delegate! {
-        to self.inner {
-            fn tempo_bounds(&self, pass: DeckPass<'_>) -> kithara_play::TempoBounds;
-            fn prepare_tempo(&mut self, proposal: &mut kithara_play::TempoProposal<'_>, out: &mut Outbox<'_>) -> Result<(), PlayError>;
-            fn worker(&self) -> Option<&PlayWorker<TestPools>>;
-            fn mixer_config(&self) -> DeckMixerConfig;
-            fn close(&mut self, out: &mut Outbox<'_>) -> Result<(), PlayError>;
-            fn hold(&mut self, waker: Waker);
-            fn release(&mut self);
-        }
-    }
-
     fn drain(&mut self, pass: DeckPass<'_>, out: &mut Outbox<'_>) {
         for command in self
             .probe
@@ -118,13 +102,45 @@ impl HostedDeck<TestPools> for ObservedDeck {
         HostedDeck::tick(&mut self.inner, pass, out);
         self.publish();
     }
+
+    fn wants_output(&self) -> bool {
+        HostedDeck::wants_output(&self.inner)
+    }
+
+    delegate::delegate! {
+        to self.inner {
+            fn tempo_bounds(&self, pass: DeckPass<'_>) -> kithara_play::TempoBounds;
+            fn prepare_tempo(&mut self, proposal: &mut kithara_play::TempoProposal<'_>, out: &mut Outbox<'_>) -> Result<(), PlayError>;
+            fn worker(&self) -> Option<&PlayWorker<TestPools>>;
+            fn mixer_config(&self) -> DeckMixerConfig;
+            fn close(&mut self, out: &mut Outbox<'_>) -> Result<(), PlayError>;
+            fn hold(&mut self, waker: Waker);
+            fn release(&mut self);
+        }
+    }
 }
 
 impl LinkedDeck<TestPools> for ObservedDeck {
-    fn sync(&mut self, on: bool, out: &mut Outbox<'_>) -> Result<Option<Seq>, PlayError> {
-        let sent = LinkedPlayer::sync(&mut self.inner, on, out);
+    fn grid(&mut self, answer: GridAnswer, out: &mut Outbox<'_>) {
+        LinkedPlayer::grid(&mut self.inner, answer, out);
         self.publish();
-        sent
+    }
+
+    fn lane_room(&self) -> usize {
+        LinkedPlayer::lane_room(&self.inner)
+    }
+
+    fn lead(&self, delivery: FrameCount) -> Option<FrameCount> {
+        LinkedPlayer::lead(&self.inner, delivery)
+    }
+
+    fn realign(&mut self, trajectory: &TempoTrajectory, at: SessionFrame, out: &mut Outbox<'_>) {
+        self.probe.read(|observation| {
+            observation.planned.clone_from(trajectory);
+            observation.trajectories.push((at, trajectory.clone()));
+        });
+        LinkedPlayer::realign(&mut self.inner, trajectory, at, out);
+        self.publish();
     }
 
     fn retime(
@@ -143,34 +159,18 @@ impl LinkedDeck<TestPools> for ObservedDeck {
         self.publish();
     }
 
-    fn grid(&mut self, answer: GridAnswer, out: &mut Outbox<'_>) {
-        LinkedPlayer::grid(&mut self.inner, answer, out);
-        self.publish();
-    }
-
-    fn synced(&self) -> bool {
-        LinkedPlayer::synced(&self.inner)
-    }
-
-    fn lead(&self, delivery: FrameCount) -> Option<FrameCount> {
-        LinkedPlayer::lead(&self.inner, delivery)
-    }
-
-    fn lane_room(&self) -> usize {
-        LinkedPlayer::lane_room(&self.inner)
-    }
-
     fn scope_parts(&self) -> usize {
         LinkedPlayer::scope_parts(&self.inner)
     }
 
-    fn realign(&mut self, trajectory: &TempoTrajectory, at: SessionFrame, out: &mut Outbox<'_>) {
-        self.probe.read(|observation| {
-            observation.planned.clone_from(trajectory);
-            observation.trajectories.push((at, trajectory.clone()));
-        });
-        LinkedPlayer::realign(&mut self.inner, trajectory, at, out);
+    fn sync(&mut self, on: bool, out: &mut Outbox<'_>) -> Result<Option<Seq>, PlayError> {
+        let sent = LinkedPlayer::sync(&mut self.inner, on, out);
         self.publish();
+        sent
+    }
+
+    fn synced(&self) -> bool {
+        LinkedPlayer::synced(&self.inner)
     }
 }
 
@@ -192,8 +192,19 @@ pub(super) struct HostScript {
 pub(super) struct HostControl(Arc<Mutex<HostScript>>);
 
 impl HostControl {
-    pub(super) fn edit<R>(&self, edit: impl FnOnce(&mut HostScript) -> R) -> R {
-        edit(&mut self.0.lock().expect("Host script lock"))
+    pub(super) fn answer(
+        &self,
+        seq: Seq,
+        bpm: f64,
+        outcome: Result<SessionFrame, Rejection<PlayError>>,
+    ) {
+        self.edit(|script| {
+            script.answers.push(HostSettled::Settings {
+                seq,
+                change: HostSettingsChange::Tempo(Tempo::new(bpm).expect("receipt tempo")),
+                outcome,
+            });
+        });
     }
 
     pub(super) fn at(&self, now: i64) {
@@ -232,25 +243,14 @@ impl HostControl {
         self.at(frame);
     }
 
+    pub(super) fn edit<R>(&self, edit: impl FnOnce(&mut HostScript) -> R) -> R {
+        edit(&mut self.0.lock().expect("Host script lock"))
+    }
+
     /// Takes the step on `frame` off the accepted map, as the Host does for a
     /// tempo it refuses.
     pub(super) fn unplan(&self, frame: i64) {
         self.edit(|script| script.planned.withdraw(SessionFrame::new(frame)));
-    }
-
-    pub(super) fn answer(
-        &self,
-        seq: Seq,
-        bpm: f64,
-        outcome: Result<SessionFrame, Rejection<PlayError>>,
-    ) {
-        self.edit(|script| {
-            script.answers.push(HostSettled::Settings {
-                seq,
-                change: HostSettingsChange::Tempo(Tempo::new(bpm).expect("receipt tempo")),
-                outcome,
-            });
-        });
     }
 }
 
@@ -270,18 +270,18 @@ impl HostSettingsExec<()> for ScriptedHost {
     type At = When<SessionFrame>;
     type Output = Result<Option<Seq>, PlayError>;
 
-    fn exec_sample_rate(
+    fn exec_live(
         &mut self,
-        _value: NonZeroU32,
+        _change: HostSettingsChange,
         _at: Self::At,
         _cx: &mut (),
     ) -> Self::Output {
         Ok(None)
     }
 
-    fn exec_live(
+    fn exec_sample_rate(
         &mut self,
-        _change: HostSettingsChange,
+        _value: NonZeroU32,
         _at: Self::At,
         _cx: &mut (),
     ) -> Self::Output {
@@ -362,10 +362,6 @@ impl HostOwner<TestPools> for ScriptedHost {
     type Command = HostCommand<LinkedHostDeck<TestPools>>;
     type Deck = LinkedHostDeck<TestPools>;
 
-    fn poll_output(&mut self) -> std::task::Poll<Result<(), PlayError>> {
-        std::task::Poll::Ready(Ok(()))
-    }
-
     fn apply(&mut self, command: Self::Command) -> Result<Option<Seq>, PlayError> {
         match command {
             HostCommand::Register { id, deck } => self.register(id, deck).map(|()| None),
@@ -374,13 +370,10 @@ impl HostOwner<TestPools> for ScriptedHost {
         }
     }
 
-    fn register(&mut self, id: DeckId, deck: Box<Self::Deck>) -> Result<(), PlayError> {
-        self.decks.push(Registered {
-            id,
-            deck,
-            rig: Rig::new(0),
-        });
-        Ok(())
+    fn begin_pass(&mut self) {}
+
+    fn clock(&self) -> Option<PassClock> {
+        self.control.edit(|script| script.clock)
     }
 
     fn each_deck(
@@ -397,6 +390,55 @@ impl HostOwner<TestPools> for ScriptedHost {
                 .rig
                 .run_pass(|out, pass| visit(record.id, &mut record.deck, out, pass));
         }
+    }
+
+    fn host_room(&self) -> usize {
+        self.control.edit(|script| script.room)
+    }
+
+    fn pass(&mut self) -> Vec<HostSettled> {
+        let planned = self.control.edit(|script| script.planned.clone());
+        self.each_deck(&mut |_, member, _, _| HostedDeck::accept_tempo(member, &planned));
+        self.control
+            .edit(|script| std::mem::take(&mut script.answers))
+    }
+
+    fn poll_output(&mut self) -> std::task::Poll<Result<(), PlayError>> {
+        std::task::Poll::Ready(Ok(()))
+    }
+
+    fn prepare_offline(&mut self) -> Result<(), PlayError> {
+        Ok(())
+    }
+
+    fn register(&mut self, id: DeckId, deck: Box<Self::Deck>) -> Result<(), PlayError> {
+        self.decks.push(Registered {
+            id,
+            deck,
+            rig: Rig::new(0),
+        });
+        Ok(())
+    }
+
+    fn release_id(_command: &Self::Command) -> Option<DeckId> {
+        None
+    }
+
+    fn render_offline(
+        &mut self,
+        _position: u64,
+        _frames: usize,
+        _output: &mut [f32],
+    ) -> Result<(), PlayError> {
+        panic!("owner contracts do not render")
+    }
+
+    fn require_continuous_output(&mut self) {
+        self.control.edit(|script| script.continuous_output = true);
+    }
+
+    fn transport(&mut self) -> Option<SessionTransportSnapshot> {
+        self.control.edit(|script| script.transport)
     }
 
     fn with_deck(
@@ -417,48 +459,6 @@ impl HostOwner<TestPools> for ScriptedHost {
             .rig
             .run_pass(|out, pass| visit(&mut record.deck, out, pass));
         Ok(())
-    }
-
-    fn require_continuous_output(&mut self) {
-        self.control.edit(|script| script.continuous_output = true);
-    }
-
-    fn clock(&self) -> Option<PassClock> {
-        self.control.edit(|script| script.clock)
-    }
-
-    fn transport(&mut self) -> Option<SessionTransportSnapshot> {
-        self.control.edit(|script| script.transport)
-    }
-
-    fn host_room(&self) -> usize {
-        self.control.edit(|script| script.room)
-    }
-
-    fn begin_pass(&mut self) {}
-
-    fn prepare_offline(&mut self) -> Result<(), PlayError> {
-        Ok(())
-    }
-
-    fn render_offline(
-        &mut self,
-        _position: u64,
-        _frames: usize,
-        _output: &mut [f32],
-    ) -> Result<(), PlayError> {
-        panic!("owner contracts do not render")
-    }
-
-    fn release_id(_command: &Self::Command) -> Option<DeckId> {
-        None
-    }
-
-    fn pass(&mut self) -> Vec<HostSettled> {
-        let planned = self.control.edit(|script| script.planned.clone());
-        self.each_deck(&mut |_, member, _, _| HostedDeck::accept_tempo(member, &planned));
-        self.control
-            .edit(|script| std::mem::take(&mut script.answers))
     }
 }
 

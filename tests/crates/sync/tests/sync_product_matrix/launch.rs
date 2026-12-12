@@ -19,11 +19,9 @@ use kithara_test_utils::wait_until;
 use super::{consumed::Capture, imports::*};
 
 const RATE: u32 = 44_100;
-const SEATED: usize = 2048;
 const FIRST: usize = 4096;
 const WARM: usize = FIRST + 512;
 const START: usize = WARM + 4096 + 17;
-const TEMPO_AT: usize = WARM + 2048 + 23;
 const END: usize = START + 512;
 
 fn frame(value: usize) -> SessionFrame {
@@ -183,68 +181,10 @@ impl Fixture {
         item
     }
 
-    #[kithara::flash(io)]
-    #[kithara_test_utils::kithara::hang_watchdog(ctx = String)]
-    async fn play(&self, deck: usize, at: When<SessionFrame>) {
-        let ticket = self.decks[deck]
-            .control()
-            .post(QueueCommand::Play { at })
-            .expect("post public Play");
-        hang_tick!(format!("admit deck {deck} at {at:?}"));
-        let deadline = Instant::now() + __hang_detector.remaining();
-        let answer = spawn_blocking(move || ticket.wait_until(deadline))
-            .await
-            .expect("owner admission joins");
-        assert!(matches!(answer, Ok(Ok(()))), "public Play is admitted");
-    }
-
-    #[kithara_test_utils::kithara::hang_watchdog]
-    async fn post(
-        &self,
-        command: QueueCommand<TestPools>,
-    ) -> Result<(), Refused<kithara::queue::QueueError>> {
-        let control = self.decks[0].control().clone();
-        let remaining = __hang_detector.remaining();
-        self.host
-            .run(move || {
-                control
-                    .post(command)
-                    .expect("post public Queue command")
-                    .wait_until(Instant::now() + remaining)
-                    .ok()
-                    .expect("Queue admission answers")
-            })
-            .await
-    }
-
-    async fn close(self) {
-        drop(self.decks);
-        self.host.close().await;
-    }
-
-    async fn warm(&mut self, base: usize) {
-        let prepared = usize::try_from(self.host.position()).expect("prepared cursor");
-        let silent = self.host.render(base + SEATED - prepared).await;
-        assert!(silent.iter().all(|sample| *sample == 0.0));
-        self.host.run(|| ()).await;
-        for (deck, item) in self.decks.iter().zip(&self.items) {
-            assert_eq!(deck.control().current().map(|entry| entry.id), Some(*item));
-        }
-        self.play(0, When::At(frame(base + FIRST))).await;
-        let samples = self.host.render(WARM - SEATED).await;
-        assert!(samples.iter().any(|sample| *sample != 0.0));
-        assert_eq!(self.tap.drain().len(), WARM * 2);
-        assert_eq!(stream_starts() - self.start_baseline, 1);
-        let incumbent =
-            Capture::for_track(u64::from(self.items[0]), RATE).expect("incumbent consumed source");
-        assert_eq!(
-            incumbent.first_frame(),
-            Some(i64::from(frame(base + FIRST)))
-        );
-    }
-
     #[kithara_test_utils::kithara::hang_watchdog(ctx = String)]
     async fn capture(mut self, block: usize) -> Take {
+        const TEMPO_AT: usize = WARM + 2048 + 23;
+
         let axis = self.host.session_grid().await.axis();
         self.host
             .send(HostCommand::Configure(
@@ -304,6 +244,68 @@ impl Fixture {
         };
         Self::close(self).await;
         take
+    }
+
+    async fn close(self) {
+        drop(self.decks);
+        self.host.close().await;
+    }
+
+    #[kithara::flash(io)]
+    #[kithara_test_utils::kithara::hang_watchdog(ctx = String)]
+    async fn play(&self, deck: usize, at: When<SessionFrame>) {
+        let ticket = self.decks[deck]
+            .control()
+            .post(QueueCommand::Play { at })
+            .expect("post public Play");
+        hang_tick!(format!("admit deck {deck} at {at:?}"));
+        let deadline = Instant::now() + __hang_detector.remaining();
+        let answer = spawn_blocking(move || ticket.wait_until(deadline))
+            .await
+            .expect("owner admission joins");
+        assert!(matches!(answer, Ok(Ok(()))), "public Play is admitted");
+    }
+
+    #[kithara_test_utils::kithara::hang_watchdog]
+    async fn post(
+        &self,
+        command: QueueCommand<TestPools>,
+    ) -> Result<(), Refused<kithara::queue::QueueError>> {
+        let control = self.decks[0].control().clone();
+        let remaining = __hang_detector.remaining();
+        self.host
+            .run(move || {
+                control
+                    .post(command)
+                    .expect("post public Queue command")
+                    .wait_until(Instant::now() + remaining)
+                    .ok()
+                    .expect("Queue admission answers")
+            })
+            .await
+    }
+
+    async fn warm(&mut self, base: usize) {
+        const SEATED: usize = 2048;
+
+        let prepared = usize::try_from(self.host.position()).expect("prepared cursor");
+        let silent = self.host.render(base + SEATED - prepared).await;
+        assert!(silent.iter().all(|sample| *sample == 0.0));
+        self.host.run(|| ()).await;
+        for (deck, item) in self.decks.iter().zip(&self.items) {
+            assert_eq!(deck.control().current().map(|entry| entry.id), Some(*item));
+        }
+        self.play(0, When::At(frame(base + FIRST))).await;
+        let samples = self.host.render(WARM - SEATED).await;
+        assert!(samples.iter().any(|sample| *sample != 0.0));
+        assert_eq!(self.tap.drain().len(), WARM * 2);
+        assert_eq!(stream_starts() - self.start_baseline, 1);
+        let incumbent =
+            Capture::for_track(u64::from(self.items[0]), RATE).expect("incumbent consumed source");
+        assert_eq!(
+            incumbent.first_frame(),
+            Some(i64::from(frame(base + FIRST)))
+        );
     }
 }
 
@@ -507,7 +509,6 @@ async fn loading_candidates_and_a_distant_append_preserve_the_sounding_queue() {
 /// Session bars at 120 BPM in 4/4 on the 44.1 kHz fixture axis, numbered from one.
 const BAR_32: usize = 2_734_200;
 const BAR_33: usize = 2_822_400;
-const BAR_34: usize = 2_910_600;
 const BAR_35: usize = 2_998_800;
 const BAR_CAPTURE_END: usize = BAR_35 + 512;
 
@@ -532,6 +533,8 @@ async fn render_partitioned(fixture: &Fixture, frames: usize, block: usize) {
 #[kithara::flash(io)]
 #[kithara_test_utils::kithara::hang_watchdog(ctx = String)]
 async fn same_queue_take(launch: bool, block: usize) -> QueueLaunchTake {
+    const BAR_34: usize = 2_910_600;
+
     let (take, closing) = {
         let mut fixture = Fixture::new(1, BAR_32..BAR_CAPTURE_END, 1024).await;
         fixture.warm(BAR_32).await;

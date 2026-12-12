@@ -23,12 +23,9 @@ use kithara_test_utils::{TestTempDir, temp_dir};
 const SAMPLE_RATE: u32 = 44_100;
 const BLOCK_FRAMES: usize = 512;
 const SEGMENT_COUNT: usize = 3;
-const SEGMENT_DURATION_SECS: f64 = 4.0;
 const FINAL_SEGMENT: usize = SEGMENT_COUNT - 1;
 const WARMUP_BLOCKS: usize = 2_048;
-const SEEK_BLOCKS: usize = 2_048;
 const MIN_WARMUP_SECS: f64 = 0.5;
-const NEAR_END_OFFSET_SECS: f64 = 0.05;
 const POSITION_TOLERANCE_SECS: f64 = 0.01;
 
 #[derive(Clone, Copy, Debug)]
@@ -89,6 +86,9 @@ async fn run_case(
     temp_dir: &TestTempDir,
     target_kind: Target,
 ) {
+    const SEEK_BLOCKS: usize = 2_048;
+    const NEAR_END_OFFSET_SECS: f64 = 0.05;
+
     let gate = helper.register_segment_gate(fixture.token(), 0, FINAL_SEGMENT);
     let pools = pools();
     let downloader = Downloader::new(
@@ -268,6 +268,8 @@ async fn end_sources() -> (TestServerHelper, [CreatedHls; 2]) {
 }
 
 async fn end_source(helper: &TestServerHelper) -> CreatedHls {
+    const SEGMENT_DURATION_SECS: f64 = 4.0;
+
     let fixture = helper
         .create_hls(
             HlsFixtureBuilder::new()
