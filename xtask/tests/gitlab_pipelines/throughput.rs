@@ -133,6 +133,7 @@ fn review_mac_jobs_are_defined_longest_chain_first() {
         DRAFT_TEST_CHECK,
         "apple:net-units",
         "apple:xcframework",
+        "apple:ios-test-build",
         "apple:ios-test",
         "apple:ios",
         "apple:test",
@@ -321,7 +322,10 @@ fn only_simulator_work_uses_the_dedicated_device_registration() {
                 .any(|tag| tag == "kithara-apple-device")
         })
         .collect();
-    assert_eq!(device, BTreeSet::from(["apple:ios-test"]));
+    assert_eq!(
+        device,
+        BTreeSet::from(["apple:ios-test", "apple:ios-test-build"])
+    );
     for job in [
         "apple:ios",
         "apple:swift-test",
