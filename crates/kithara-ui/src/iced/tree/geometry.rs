@@ -278,31 +278,6 @@ impl HostedLayout {
         }
     }
 
-    pub(super) fn pressable(path: &str, presses: Presses) -> Self {
-        Self::Pressable {
-            sized: false,
-            plan: HostedControlPlan::Activation {
-                path: path.to_owned(),
-                presses,
-            },
-            child: None,
-        }
-    }
-
-    pub(super) fn module(spec: ModuleHost<'_>) -> Self {
-        let ModuleHost {
-            instance,
-            chrome,
-            collapsed,
-            drop,
-        } = spec;
-        Self::Chrome {
-            collapsed,
-            drop: drop.map(|_| HostedControlPlan::crossing(instance)),
-            header: (chrome == ChromeStyle::Full).then(|| header_path(instance)),
-        }
-    }
-
     fn append_descriptors(&self, descriptors: &mut Vec<Descriptor>) {
         match self {
             Self::Chrome { drop, header, .. } => {
@@ -375,15 +350,6 @@ impl HostedLayout {
                     *region.action(),
                 ));
             }
-        }
-    }
-
-    pub(super) fn drop_zone(&self) -> Option<&str> {
-        match self {
-            Self::Chrome {
-                drop: Some(plan), ..
-            } => Some(plan.path()),
-            _ => None,
         }
     }
 
@@ -535,6 +501,29 @@ impl HostedLayout {
         descriptors
     }
 
+    pub(super) fn drop_zone(&self) -> Option<&str> {
+        match self {
+            Self::Chrome {
+                drop: Some(plan), ..
+            } => Some(plan.path()),
+            _ => None,
+        }
+    }
+
+    pub(super) fn module(spec: ModuleHost<'_>) -> Self {
+        let ModuleHost {
+            instance,
+            chrome,
+            collapsed,
+            drop,
+        } = spec;
+        Self::Chrome {
+            collapsed,
+            drop: drop.map(|_| HostedControlPlan::crossing(instance)),
+            header: (chrome == ChromeStyle::Full).then(|| header_path(instance)),
+        }
+    }
+
     pub(super) fn picker_snapshots<'a>(
         &'a self,
         engine: &Engine,
@@ -553,6 +542,17 @@ impl HostedLayout {
         let mut pickers = Vec::new();
         self.append_pickers(&mut pickers);
         pickers
+    }
+
+    pub(super) fn pressable(path: &str, presses: Presses) -> Self {
+        Self::Pressable {
+            sized: false,
+            plan: HostedControlPlan::Activation {
+                path: path.to_owned(),
+                presses,
+            },
+            child: None,
+        }
     }
 
     pub(super) fn targets_with_engine<'a>(

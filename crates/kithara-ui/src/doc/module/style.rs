@@ -249,12 +249,6 @@ pub struct TableColumn {
 }
 
 impl TableColumn {
-    /// The slot, under the table's path, that a press on this column's
-    /// cells writes through.
-    pub(crate) fn action_slot(&self) -> String {
-        format!("action/{}", self.id)
-    }
-
     pub fn new<I, L>(id: I, label: L, style: TableColumnStyle, width: f32, flexible: bool) -> Self
     where
         I: Into<String>,
@@ -268,6 +262,12 @@ impl TableColumn {
             label: label.into(),
             write: None,
         }
+    }
+
+    /// The slot, under the table's path, that a press on this column's
+    /// cells writes through.
+    pub(crate) fn action_slot(&self) -> String {
+        format!("action/{}", self.id)
     }
 
     #[must_use]

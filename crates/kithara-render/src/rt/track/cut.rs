@@ -15,6 +15,26 @@ pub(in crate::rt) struct CutPrefix {
 }
 
 impl CutPrefix {
+    pub(super) fn check_start(
+        self,
+        chunk: &AudioChunk,
+        span: SourceSpan,
+        start: u64,
+    ) -> Result<(), ()> {
+        let info = chunk.meta;
+        let lane = info.lane_frame.checked_add(start).ok_or(())?;
+        let position = span.position_at(start).ok_or(())?;
+        if self.lane_end != lane
+            || self.raw_end != position
+            || self.source_revision != info.source_revision
+            || self.media_origin != info.media_origin
+            || self.spec != info.spec
+        {
+            return Err(());
+        }
+        Ok(())
+    }
+
     fn checked_packet(
         chunk: &AudioChunk,
         segment: SegmentId,
@@ -61,26 +81,6 @@ impl CutPrefix {
                 .ok_or(())?,
             raw_end: span.position_at(span.output_frames()).ok_or(())?,
         })
-    }
-
-    pub(super) fn check_start(
-        self,
-        chunk: &AudioChunk,
-        span: SourceSpan,
-        start: u64,
-    ) -> Result<(), ()> {
-        let info = chunk.meta;
-        let lane = info.lane_frame.checked_add(start).ok_or(())?;
-        let position = span.position_at(start).ok_or(())?;
-        if self.lane_end != lane
-            || self.raw_end != position
-            || self.source_revision != info.source_revision
-            || self.media_origin != info.media_origin
-            || self.spec != info.spec
-        {
-            return Err(());
-        }
-        Ok(())
     }
 }
 
@@ -137,6 +137,10 @@ impl PlayerTrack {
 }
 
 impl PlayerResource {
+    pub(in crate::rt) fn cut_closed(&self) -> bool {
+        self.receiver.is_closed() && self.packet.is_none()
+    }
+
     pub(in crate::rt) fn packets(&self) -> impl Iterator<Item = (&PcmPacket, usize)> {
         self.packet
             .iter()
@@ -146,10 +150,6 @@ impl PlayerResource {
 
     pub(in crate::rt) fn trim_cut(&mut self, frames: usize, budget: &mut usize) -> bool {
         matches!(self.discard(frames, budget), ReadOutcome::Full { frames: read } if read == frames)
-    }
-
-    pub(in crate::rt) fn cut_closed(&self) -> bool {
-        self.receiver.is_closed() && self.packet.is_none()
     }
 }
 

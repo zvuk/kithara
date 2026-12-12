@@ -60,40 +60,29 @@ impl<const CHANNELS: usize> FeedbackComb<CHANNELS> {
         comb
     }
 
-    pub(super) fn tap(&self, frames: f64) -> Result<Tap, DelayError> {
-        self.line.tap(frames)
-    }
-
-    pub(super) fn retime(&mut self, delay: Tap) {
-        if self.cross.is_some() {
-            self.pending = Some(delay);
-        } else if delay != self.delay {
-            self.cross = Some(Cross {
-                from: self.delay,
-                done: 0,
-            });
-            self.delay = delay;
+    fn advance(&mut self, frames: usize) {
+        let Some(cross) = &mut self.cross else {
+            return;
+        };
+        cross.done = cross.done.saturating_add(frames);
+        if cross.done >= self.cross_frames.get() {
+            self.cross = None;
+            if let Some(delay) = self.pending.take() {
+                self.retime(delay);
+            }
         }
     }
 
-    pub(super) const fn set_gain(&mut self, gain: f32) {
-        self.gain = gain;
-    }
-
-    /// Ends a running cross already beyond its new length.
-    pub(super) fn set_cross(&mut self, frames: NonZeroUsize) {
-        self.cross_frames = frames;
-        self.advance(0);
-    }
-
-    /// Replaces the prepared LP/HP design without changing filter history.
-    pub(super) fn retune(&mut self, design: SvfDesign) {
-        self.window = self
-            .line
-            .capacity()
-            .get()
-            .saturating_add(filter::decay_frames(design, f64::from(consts::COMB_FLOOR)));
-        self.design = design;
+    fn listen(&mut self, written: &[&mut [f32]]) {
+        let frames = written.first().map_or(0, |plane| plane.len());
+        self.quiet = written
+            .iter()
+            .filter_map(|plane| last_loud(plane, consts::COMB_FLOOR))
+            .max()
+            .map_or_else(
+                || self.quiet.saturating_add(frames),
+                |frame| frames.saturating_sub(frame).saturating_sub(1),
+            );
     }
 
     /// Validates every plane before advancing history or filter state.
@@ -123,21 +112,6 @@ impl<const CHANNELS: usize> FeedbackComb<CHANNELS> {
             start = end;
         }
         Ok(())
-    }
-
-    /// Whether nothing above -120 dBFS has entered the history over the
-    /// ring-out window; a fresh comb has rung out.
-    #[must_use]
-    pub(super) const fn rung_out(&self) -> bool {
-        self.quiet >= self.window
-    }
-
-    fn span(&self, rest: usize) -> usize {
-        let span = rest.min(consts::COMB_CHUNK).min(self.delay.whole());
-        self.cross.map_or(span, |cross| {
-            span.min(cross.from.whole())
-                .min(self.cross_frames.get().saturating_sub(cross.done))
-        })
     }
 
     fn render<I, O>(
@@ -181,29 +155,55 @@ impl<const CHANNELS: usize> FeedbackComb<CHANNELS> {
         Ok(())
     }
 
-    fn advance(&mut self, frames: usize) {
-        let Some(cross) = &mut self.cross else {
-            return;
-        };
-        cross.done = cross.done.saturating_add(frames);
-        if cross.done >= self.cross_frames.get() {
-            self.cross = None;
-            if let Some(delay) = self.pending.take() {
-                self.retime(delay);
-            }
+    pub(super) fn retime(&mut self, delay: Tap) {
+        if self.cross.is_some() {
+            self.pending = Some(delay);
+        } else if delay != self.delay {
+            self.cross = Some(Cross {
+                from: self.delay,
+                done: 0,
+            });
+            self.delay = delay;
         }
     }
 
-    fn listen(&mut self, written: &[&mut [f32]]) {
-        let frames = written.first().map_or(0, |plane| plane.len());
-        self.quiet = written
-            .iter()
-            .filter_map(|plane| last_loud(plane, consts::COMB_FLOOR))
-            .max()
-            .map_or_else(
-                || self.quiet.saturating_add(frames),
-                |frame| frames.saturating_sub(frame).saturating_sub(1),
-            );
+    /// Replaces the prepared LP/HP design without changing filter history.
+    pub(super) fn retune(&mut self, design: SvfDesign) {
+        self.window = self
+            .line
+            .capacity()
+            .get()
+            .saturating_add(filter::decay_frames(design, f64::from(consts::COMB_FLOOR)));
+        self.design = design;
+    }
+
+    /// Whether nothing above -120 dBFS has entered the history over the
+    /// ring-out window; a fresh comb has rung out.
+    #[must_use]
+    pub(super) const fn rung_out(&self) -> bool {
+        self.quiet >= self.window
+    }
+
+    /// Ends a running cross already beyond its new length.
+    pub(super) fn set_cross(&mut self, frames: NonZeroUsize) {
+        self.cross_frames = frames;
+        self.advance(0);
+    }
+
+    pub(super) const fn set_gain(&mut self, gain: f32) {
+        self.gain = gain;
+    }
+
+    fn span(&self, rest: usize) -> usize {
+        let span = rest.min(consts::COMB_CHUNK).min(self.delay.whole());
+        self.cross.map_or(span, |cross| {
+            span.min(cross.from.whole())
+                .min(self.cross_frames.get().saturating_sub(cross.done))
+        })
+    }
+
+    pub(super) fn tap(&self, frames: f64) -> Result<Tap, DelayError> {
+        self.line.tap(frames)
     }
 }
 

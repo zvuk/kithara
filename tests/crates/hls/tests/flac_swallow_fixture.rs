@@ -33,31 +33,14 @@ const SEGMENTS_PER_VARIANT: usize = 45;
 const VARIANT_COUNT: usize = 3;
 const TOP_VARIANT: usize = VARIANT_COUNT - 1;
 
-const OUT_RATE: u32 = 44_100;
 const BLOCK_FRAMES: usize = 512;
 const BLOCKS_PER_WINDOW: usize = 8;
 const PLAY_SECS: f64 = 18.0;
-const MIN_DELAYED_PLAYHEAD_SECS: f64 = 14.0;
 /// The committed playhead advances ~one decoded chunk (~0.1 s) per
 /// `write_playhead` event from `PlayheadWrite::advance`. A single forward step
 /// beyond this is the production
 /// swallow — the playhead leaping forward by ~one segment with no seek.
 const MAX_COMMITTED_STEP_SECS: f64 = 0.5;
-
-/// Make the HEAD-announced FLAC segment size disagree with the real `GET`
-/// body — the production zvuk CDN does this (observed 2026-05-27: HEAD
-/// `Content-Length` 622944 vs `GET` body 1128064 on `segment-1-slossless`).
-///
-/// kithara builds its byte-layout from the announced size, then the fMP4
-/// demuxer's segment cursor used to advance by the previous segment's
-/// `byte_range.end` (a byte offset). When the announced size disagrees with
-/// the real one, that byte offset re-resolves to the wrong segment and the
-/// demuxer silently skips one whole segment — the swallow.
-/// An over-estimate makes the byte-advance overshoot the next segment
-/// deterministically, without any FLAC frame straddling a truncated read
-/// (which an under-estimate would cause). The fix advances by segment index
-/// instead, so the announced/real size mismatch no longer skips segments.
-const HEAD_OVER_ESTIMATE: usize = 600_000;
 
 /// Delay the FLAC top variant's segments from this index on so the reader
 /// hits `wait_range budget exceeded` under the playback deadline — the
@@ -66,6 +49,21 @@ const DELAY_FROM_SEG: usize = 6;
 const SEGMENT_DELAY_MS: u64 = 700;
 
 fn build_fixture() -> HlsFixtureBuilder {
+    /// Make the HEAD-announced FLAC segment size disagree with the real `GET`
+    /// body — the production zvuk CDN does this (observed 2026-05-27: HEAD
+    /// `Content-Length` 622944 vs `GET` body 1128064 on `segment-1-slossless`).
+    ///
+    /// kithara builds its byte-layout from the announced size, then the fMP4
+    /// demuxer's segment cursor used to advance by the previous segment's
+    /// `byte_range.end` (a byte offset). When the announced size disagrees with
+    /// the real one, that byte offset re-resolves to the wrong segment and the
+    /// demuxer silently skips one whole segment — the swallow.
+    /// An over-estimate makes the byte-advance overshoot the next segment
+    /// deterministically, without any FLAC frame straddling a truncated read
+    /// (which an under-estimate would cause). The fix advances by segment index
+    /// instead, so the announced/real size mismatch no longer skips segments.
+    const HEAD_OVER_ESTIMATE: usize = 600_000;
+
     HlsFixtureBuilder::new()
         .variant_count(VARIANT_COUNT)
         .segments_per_variant(SEGMENTS_PER_VARIANT)
@@ -113,6 +111,9 @@ async fn flac_swallow_fixture(
     #[case] backend: DecoderBackend,
     #[future(awt)] flac_source: (TestServerHelper, Url),
 ) {
+    const OUT_RATE: u32 = 44_100;
+    const MIN_DELAYED_PLAYHEAD_SECS: f64 = 14.0;
+
     #[cfg(any(target_os = "macos", target_os = "ios"))]
     kithara_integration_tests::apple_warmup::warm_if_apple(backend);
 

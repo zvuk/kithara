@@ -42,12 +42,12 @@ impl Seek for SparseSource {
 }
 
 impl MediaSource for SparseSource {
-    fn is_seekable(&self) -> bool {
-        true
-    }
-
     fn byte_len(&self) -> Option<u64> {
         Some(self.cursor.get_ref().len() as u64)
+    }
+
+    fn is_seekable(&self) -> bool {
+        true
     }
 }
 
@@ -68,12 +68,12 @@ impl Seek for UnknownLenSource {
 }
 
 impl MediaSource for UnknownLenSource {
-    fn is_seekable(&self) -> bool {
-        true
-    }
-
     fn byte_len(&self) -> Option<u64> {
         None
+    }
+
+    fn is_seekable(&self) -> bool {
+        true
     }
 }
 

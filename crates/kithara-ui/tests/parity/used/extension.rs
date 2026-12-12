@@ -53,11 +53,6 @@ impl Extension {
         Self::padded(Size2::new(shaped.width(), shaped.height()))
     }
 
-    /// The caption's shaped size with the extension's own padding around it.
-    fn padded(shaped: Size2) -> Size2 {
-        Size2::new(shaped.w + Self::PAD * 2.0, shaped.h + Self::PAD * 2.0)
-    }
-
     fn compiled() -> CompiledUi {
         compile(
             "extension.klayout.ron",
@@ -131,6 +126,11 @@ impl Extension {
             )
         };
         drawn
+    }
+
+    /// The caption's shaped size with the extension's own padding around it.
+    fn padded(shaped: Size2) -> Size2 {
+        Size2::new(shaped.w + Self::PAD * 2.0, shaped.h + Self::PAD * 2.0)
     }
 
     /// The box the retained host measured the extension into.

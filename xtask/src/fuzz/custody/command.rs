@@ -8,7 +8,10 @@ use clap::{Args, Subcommand};
 use kithara_devtools::Ctx;
 use tracing::info;
 
-use super::manifest::{self, CollectionStatus, CustodyManifest};
+use super::{
+    acceptance,
+    manifest::{self, CollectionStatus, CustodyManifest},
+};
 use crate::fuzz::{
     consts,
     invoke::{self, Scope},
@@ -30,6 +33,8 @@ enum CustodyCommand {
     /// Check a retrieved envelope, then replay one finding it retains through
     /// the canonical target and policy resolver.
     Replay(ReplayArgs),
+    /// Prove custody end to end on the deliberate failing fixture.
+    Acceptance,
 }
 
 #[derive(Debug, Args)]
@@ -62,6 +67,7 @@ pub(crate) fn run(args: &CustodyArgs, ctx: &Ctx) -> Result<()> {
     match &args.command {
         CustodyCommand::Verify(args) => verify(&ctx.root, args).map(|_| ()),
         CustodyCommand::Replay(args) => replay(&ctx.root, args),
+        CustodyCommand::Acceptance => acceptance::run(&ctx.root),
     }
 }
 
@@ -185,82 +191,11 @@ fn bounded(options: &[String]) -> Vec<&str> {
 
 #[cfg(test)]
 mod tests {
-    use std::fs;
-
-    use tempfile::tempdir;
-
     use super::*;
-    use crate::fuzz::invoke::Classification;
-
-    fn copy_tree(from: &Path, to: &Path) -> Result<()> {
-        fs::create_dir_all(to)?;
-        for entry in fs::read_dir(from)? {
-            let entry = entry?;
-            let destination = to.join(entry.file_name());
-            if entry.file_type()?.is_dir() {
-                copy_tree(&entry.path(), &destination)?;
-            } else {
-                fs::copy(entry.path(), &destination)?;
-            }
-        }
-        Ok(())
-    }
 
     #[test]
-    #[ignore = "builds the sanitizer-instrumented control target and replays a deliberate failure"]
+    #[ignore = "the deep-fuzz lane runs this as `just test fuzz-custody acceptance`"]
     fn fuzz_custody_fresh_consumer_replay() {
-        let root = crate::testing::workspace::root();
-        let inventory = Inventory::load(&root).expect("inventory");
-        let target = inventory.target("invocation_control").expect("control");
-        let scratch = tempdir().expect("scratch");
-        let input = scratch.path().join("custody-input");
-        fs::write(&input, b"kithara-fuzz-custody-failure").expect("input");
-        let outcome =
-            invoke::run(&root, &inventory, target, &Scope::Replay { input: &input }).expect("run");
-        assert_eq!(outcome.classification, Classification::Crash);
-        let custody = manifest::collect(&root, target, &outcome).expect("collect");
-        assert_eq!(custody.collection.status, CollectionStatus::Collected);
-
-        let consumer = tempdir().expect("consumer");
-        let envelope = consumer.path().join(&target.name);
-        copy_tree(&invoke::artifacts_dir(&root, &target.name), &envelope).expect("retrieve");
-        let retrieved = envelope
-            .join(consts::RECEIPTS_DIR)
-            .join(custody.path.file_name().expect("a manifest name"));
-        let sealed = manifest::read(&retrieved).expect("read");
-        manifest::verify(&envelope, &sealed.manifest).expect("verify");
-        manifest::check_retention(&sealed.manifest, 30).expect("retention");
-        record::admit_replay(&inventory, &sealed.manifest.invocation.record).expect("admit");
-
-        let finding = sealed
-            .manifest
-            .replay
-            .findings
-            .first()
-            .expect("a retained finding");
-        let original = manifest::member_path(&envelope, finding).expect("finding");
-        let reproduced = invoke::run(
-            &root,
-            &inventory,
-            target,
-            &Scope::Replay { input: &original },
-        )
-        .expect("run");
-        assert_eq!(
-            reproduced.classification,
-            sealed.manifest.outcome.classification
-        );
-
-        let minimized = scratch.path().join("minimized");
-        fs::write(&minimized, b"k").expect("minimized");
-        let lost = invoke::run(
-            &root,
-            &inventory,
-            target,
-            &Scope::Replay { input: &minimized },
-        )
-        .expect("run");
-        assert_ne!(lost.classification, sealed.manifest.outcome.classification);
-        assert!(original.exists(), "the original finding stays retained");
+        acceptance::run(&crate::testing::workspace::root()).expect("custody acceptance");
     }
 }

@@ -1,6 +1,7 @@
 use std::num::NonZeroU128;
 
 use kithara_decode::{DecodeError, DecodeResult};
+use kithara_platform::time::Duration;
 use kithara_signal::{AudioChunkInfo, SourceSpan};
 use kithara_stream::ChunkPosition;
 
@@ -15,7 +16,7 @@ use crate::consts;
 /// Returns an error if the source coordinate is unrepresentable.
 pub fn source_lattice_position(
     info: &AudioChunkInfo,
-    position: kithara_platform::time::Duration,
+    position: Duration,
 ) -> DecodeResult<(u128, NonZeroU128)> {
     let span = info.source_geometry().ok_or_else(geometry_error)?;
     let pcm = span
@@ -71,7 +72,7 @@ pub(crate) fn normalize_geometry(info: &mut AudioChunkInfo) -> DecodeResult<Sour
     Ok(span)
 }
 
-fn geometry_error() -> DecodeError {
+const fn geometry_error() -> DecodeError {
     DecodeError::InvalidData {
         detail: "unmapped PCM has invalid source geometry",
     }

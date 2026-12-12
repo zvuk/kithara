@@ -162,6 +162,14 @@ impl HostedEngine {
         })
     }
 
+    pub(crate) fn action(&self, event: Published) -> HostAction {
+        (self.map_event)(event)
+    }
+
+    fn all(&self) -> impl Iterator<Item = &EngineTarget> {
+        self.targets.iter().map(|target| &target.item)
+    }
+
     /// Whether this engine holds the pointer, so the event is its alone.
     ///
     /// A gesture that took the pointer keeps it until it lets go, and the
@@ -172,6 +180,11 @@ impl HostedEngine {
     /// hand is over hears the event as well.
     pub(crate) fn captures_pointer(&self) -> bool {
         self.engine.borrow().captures_pointer()
+    }
+
+    pub(crate) fn carried(&self, table: &str, index: usize) -> Option<Carried> {
+        self.all()
+            .find_map(|target| target.plan.carried(table, index))
     }
 
     pub(crate) fn cursor(&self, point: Pt) -> CursorShape {
@@ -253,32 +266,6 @@ impl HostedEngine {
         }
     }
 
-    pub(crate) fn stand(&self, shown: bool) {
-        let open = self.has_open_picker();
-        let descriptors: Vec<Descriptor> = if shown {
-            self.standing()
-                .flat_map(|target| target.plan.descriptors())
-                .collect()
-        } else {
-            Vec::new()
-        };
-        self.engine.borrow_mut().reconcile(descriptors);
-        if self.has_open_picker() != open {
-            self.menu_changed.set(true);
-        }
-    }
-
-    fn all(&self) -> impl Iterator<Item = &EngineTarget> {
-        self.targets.iter().map(|target| &target.item)
-    }
-
-    fn standing(&self) -> impl Iterator<Item = &EngineTarget> {
-        self.targets
-            .iter()
-            .filter(|target| target.within.shown())
-            .map(|target| &target.item)
-    }
-
     pub(crate) fn route(&self, input: Input<'_>, point: Option<Pt>) -> Routed {
         let mut engine = self.engine.borrow_mut();
         let before = self.faces(&engine, self.pointer.get());
@@ -335,17 +322,30 @@ impl HostedEngine {
         }
     }
 
-    pub(crate) fn carried(&self, table: &str, index: usize) -> Option<Carried> {
-        self.all()
-            .find_map(|target| target.plan.carried(table, index))
-    }
-
-    pub(crate) fn action(&self, event: Published) -> HostAction {
-        (self.map_event)(event)
-    }
-
     pub(crate) fn set_menu_layer(&self, layer: WidgetId) {
         self.menu.set(Some(layer));
+    }
+
+    pub(crate) fn stand(&self, shown: bool) {
+        let open = self.has_open_picker();
+        let descriptors: Vec<Descriptor> = if shown {
+            self.standing()
+                .flat_map(|target| target.plan.descriptors())
+                .collect()
+        } else {
+            Vec::new()
+        };
+        self.engine.borrow_mut().reconcile(descriptors);
+        if self.has_open_picker() != open {
+            self.menu_changed.set(true);
+        }
+    }
+
+    fn standing(&self) -> impl Iterator<Item = &EngineTarget> {
+        self.targets
+            .iter()
+            .filter(|target| target.within.shown())
+            .map(|target| &target.item)
     }
 
     /// The layer to repaint, once, because the menu it draws has changed.

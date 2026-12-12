@@ -45,14 +45,10 @@ const SAMPLE_RATE: u32 = 44_100;
 const RESAMPLED_RENDER_RATE: u32 = 48_000;
 const CHANNELS: u16 = 2;
 const SEGMENTS: usize = 4;
-const CROSSFADE_SEGMENTS: usize = 8;
-const REAL_GEOMETRY_SEGMENTS: usize = 6;
 const SEGMENT_SECS: f64 = 2.0;
-const REAL_GEOMETRY_SEGMENT_SECS: f64 = 6.0;
 const BLOCK_FRAMES: usize = 512;
 const BLOCK_BUDGET: usize = 2_400;
 const CROSSFADE_BLOCK_BUDGET: usize = 4_500;
-const REAL_GEOMETRY_BLOCK_BUDGET: usize = 9_000;
 const WINDOW_FRAMES: usize = 64;
 const POST_ROLL_FRAMES: usize = 88_200;
 const SUSTAINED_DESCENDING_WINDOWS: usize = 3;
@@ -62,16 +58,11 @@ const PHASE_TOL_UNITS: i32 = 3;
 const TRACK_FRAME_TOLERANCE: usize = BLOCK_FRAMES * 2;
 const CROSSFADE_SECS: f32 = 5.0;
 const CROSSFADE_DURATION_WAIT_SECS: f64 = 12.0;
-const REAL_GEOMETRY_DURATION_WAIT_SECS: f64 = 30.0;
 const SEEK_OFFSET_SECS: f64 = 0.5;
-/// `SEEK_OFFSET_SECS` at `SAMPLE_RATE`: what a seek to `duration - 0.5s` leaves
-/// of track A.
-const EXPECTED_POST_SEEK_FRAMES: usize = 22_050;
 const MIN_RENDER_PEAK: f32 = 1.0e-6;
 const TONE_A_FREQ_HZ: f64 = 440.0;
 const TONE_B_FREQ_HZ: f64 = 880.0;
 const TONE_WINDOW_FRAMES: usize = 1_024;
-const TONE_MAG_FLOOR: f64 = 1.0;
 const PROVENANCE_LEVEL: f32 = 0.5;
 const LINEAR_PATH_MAX_PEAK: f32 = 0.9;
 
@@ -101,16 +92,12 @@ struct ProvenanceDumpContext<'a> {
 }
 
 trait DiagnosticContext {
-    fn onset_window(&self) -> Option<usize>;
     fn b_onset_window(&self) -> Option<usize>;
     fn dump(&self) -> String;
+    fn onset_window(&self) -> Option<usize>;
 }
 
 impl DiagnosticContext for ProvenanceDumpContext<'_> {
-    fn onset_window(&self) -> Option<usize> {
-        self.onset_window
-    }
-
     fn b_onset_window(&self) -> Option<usize> {
         self.b_onset_window
     }
@@ -137,6 +124,10 @@ impl DiagnosticContext for ProvenanceDumpContext<'_> {
                 )
             },
         )
+    }
+
+    fn onset_window(&self) -> Option<usize> {
+        self.onset_window
     }
 }
 
@@ -258,11 +249,16 @@ async fn multivariant_tracks() -> (TestServerHelper, [Url; 2]) {
 
 #[kithara::fixture]
 async fn crossfade_tracks() -> (TestServerHelper, [Url; 2]) {
+    const CROSSFADE_SEGMENTS: usize = 8;
+
     flac_pair(1, CROSSFADE_SEGMENTS, SEGMENT_SECS).await
 }
 
 #[kithara::fixture]
 async fn real_geometry_tracks() -> (TestServerHelper, [Url; 2]) {
+    const REAL_GEOMETRY_SEGMENTS: usize = 6;
+    const REAL_GEOMETRY_SEGMENT_SECS: f64 = 6.0;
+
     flac_pair(1, REAL_GEOMETRY_SEGMENTS, REAL_GEOMETRY_SEGMENT_SECS).await
 }
 
@@ -606,6 +602,9 @@ async fn natural_eof_advance_app_layer_crossfade_advance_flac_resampled_48k_real
     #[future(awt)] real_geometry_tracks: (TestServerHelper, [Url; 2]),
     temp_dir: TestTempDir,
 ) {
+    const REAL_GEOMETRY_BLOCK_BUDGET: usize = 9_000;
+    const REAL_GEOMETRY_DURATION_WAIT_SECS: f64 = 30.0;
+
     let (_server, sources) = real_geometry_tracks;
     let setup = setup_flac_queue_with_player_config(
         &sources,
@@ -835,6 +834,10 @@ async fn seek_near_end_then_eof_advance_emits_only_b_flac(
     #[future(awt)] flac_tracks: (TestServerHelper, [Url; 2]),
     temp_dir: TestTempDir,
 ) {
+    /// `SEEK_OFFSET_SECS` at `SAMPLE_RATE`: what a seek to `duration - 0.5s` leaves
+    /// of track A.
+    const EXPECTED_POST_SEEK_FRAMES: usize = 22_050;
+
     let (_server, sources) = flac_tracks;
     let observation = Arc::new(Mutex::new(LinkObservation::default()));
     let sample_rate = NonZeroU32::new(SAMPLE_RATE).expect("fixture sample rate");
@@ -2017,6 +2020,11 @@ impl RenderProgress {
         }
     }
 
+    fn has_b_postroll(&self) -> bool {
+        self.descending_seen_at
+            .is_some_and(|frame| self.rendered_frames() >= frame.saturating_add(POST_ROLL_FRAMES))
+    }
+
     fn push_block(
         &mut self,
         block: &[f32],
@@ -2075,11 +2083,6 @@ impl RenderProgress {
 
     fn rendered_frames(&self) -> usize {
         self.rendered.len() / usize::from(CHANNELS)
-    }
-
-    fn has_b_postroll(&self) -> bool {
-        self.descending_seen_at
-            .is_some_and(|frame| self.rendered_frames() >= frame.saturating_add(POST_ROLL_FRAMES))
     }
 }
 
@@ -2204,6 +2207,11 @@ impl ToneRenderProgress {
         }
     }
 
+    fn has_b_postroll(&self) -> bool {
+        self.b_seen_at
+            .is_some_and(|frame| self.rendered_frames() >= frame.saturating_add(POST_ROLL_FRAMES))
+    }
+
     fn push_block(&mut self, block: &[f32], sample_rate: u32) {
         let block_left = deinterleave_left(block, usize::from(CHANNELS));
         self.left.extend_from_slice(&block_left);
@@ -2225,11 +2233,6 @@ impl ToneRenderProgress {
 
     fn rendered_frames(&self) -> usize {
         self.left.len()
-    }
-
-    fn has_b_postroll(&self) -> bool {
-        self.b_seen_at
-            .is_some_and(|frame| self.rendered_frames() >= frame.saturating_add(POST_ROLL_FRAMES))
     }
 }
 
@@ -2285,6 +2288,8 @@ fn classify_tone_windows(left: &[f32], window: usize, sample_rate: u32) -> Vec<T
 }
 
 fn classify_tone_window(samples: &[f32], sample_rate: u32) -> ToneClass {
+    const TONE_MAG_FLOOR: f64 = 1.0;
+
     let mag_a = goertzel_magnitude(samples, TONE_A_FREQ_HZ, sample_rate);
     let mag_b = goertzel_magnitude(samples, TONE_B_FREQ_HZ, sample_rate);
     let max_mag = mag_a.max(mag_b);

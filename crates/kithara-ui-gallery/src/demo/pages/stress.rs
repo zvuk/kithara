@@ -131,18 +131,18 @@ impl StressState {
         self.last_tick = None;
     }
 
-    pub(crate) fn write(&mut self, id: &str, value: &WriteValue) {
-        if let ("bench.fader", WriteValue::Scalar(value)) = (id, value) {
-            self.fader = value.clamp(0.0, 1.0);
-        }
-    }
-
     pub(crate) fn tick(&mut self) {
         let now = Instant::now();
         if let Some(previous) = self.last_tick.replace(now) {
             self.record_frame(now.duration_since(previous).as_secs_f64() * 1_000.0);
         }
         self.push_data();
+    }
+
+    pub(crate) fn write(&mut self, id: &str, value: &WriteValue) {
+        if let ("bench.fader", WriteValue::Scalar(value)) = (id, value) {
+            self.fader = value.clamp(0.0, 1.0);
+        }
     }
 }
 

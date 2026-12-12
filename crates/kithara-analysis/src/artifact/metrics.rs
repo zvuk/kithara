@@ -38,13 +38,13 @@ impl LoudnessSummary {
     }
 
     #[must_use]
-    pub const fn true_peak_dbtp(self) -> f32 {
-        self.true_peak_dbtp
+    pub const fn lra_lu(self) -> Option<f32> {
+        self.lra_lu
     }
 
     #[must_use]
-    pub const fn lra_lu(self) -> Option<f32> {
-        self.lra_lu
+    pub const fn true_peak_dbtp(self) -> f32 {
+        self.true_peak_dbtp
     }
 }
 

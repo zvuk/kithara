@@ -1,7 +1,3 @@
-//! The reads every studio page is drawn against.
-//!
-//! One fixture answers every endpoint both hosts ask for, so the two sets
-//! differ in how they draw and never in what they were given to draw.
 use std::rc::Rc;
 
 use kithara::ui::{

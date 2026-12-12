@@ -1,5 +1,3 @@
-//! Persisted native PCM prepared with a declared audio fixture.
-
 use std::{
     io,
     io::{Error, ErrorKind, SeekFrom},

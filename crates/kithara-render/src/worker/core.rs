@@ -271,7 +271,6 @@ where
                 let pools = self.pools().clone();
                 let dispatch = tracing::dispatcher::get_default(Clone::clone);
                 let span = tracing::Span::current();
-                // Cold engine allocation must not stop service of resident lanes.
                 tracing::debug!(phase = "renderer_queued");
                 let prepared = spawn_blocking(move || {
                     tracing::dispatcher::with_default(&dispatch, || {

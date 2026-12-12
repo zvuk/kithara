@@ -12,12 +12,18 @@ use kithara_dsp::{
     curve::CurveShape,
     filter::{Biquad, Coefficients, Hertz, Response, StateVariableFilter, SvfDesign, Type},
     interp::{Interpolation, interpolate, interpolate_frame, weighted_frames},
+    routes::{
+        all_finite, biquad_cascade, cascade_process, correlate, crossfade_linear, div, fft_dft,
+        first_quiet, mul_add, multiply, multiply_squared_in_place, parameter_cubic, parameter_hold,
+        parameter_linear, ramp, sanitize, sum_squares, svf_gains, svf_process,
+    },
     spectrum::{Autocorrelation, Fft, FftLen, prediction_difference},
 };
 use kithara_signal::{AudioSpec, FrameCount, PlanarBuffer};
 use kithara_test_utils::bufpool::pools;
 use num_traits::{AsPrimitive, ToPrimitive};
 use realfft::{RealToComplex, RealToComplexEven};
+use rustfft::FftPlanner;
 
 fn loud_scalar(samples: &[f32], limit: f32) -> Option<usize> {
     samples.iter().rposition(|sample| sample.abs() > limit)
@@ -255,7 +261,7 @@ fn routed_svf(c: &mut Criterion) {
                     },
                 );
             }
-            for (name, kernel) in kithara_dsp::routes::svf_process::routes() {
+            for (name, kernel) in svf_process::routes() {
                 group.bench_function(
                     BenchmarkId::new(
                         "case",
@@ -284,7 +290,7 @@ fn routed_svf(c: &mut Criterion) {
         group.throughput(Throughput::Elements(
             u64::try_from(frames).expect("frame count fits u64"),
         ));
-        for (name, kernel) in kithara_dsp::routes::svf_gains::routes() {
+        for (name, kernel) in svf_gains::routes() {
             group.bench_function(
                 BenchmarkId::new("case", canonical_id(format!("gains/{name}_{frames}"))),
                 |b| {
@@ -411,7 +417,7 @@ fn routed_window(c: &mut Criterion) {
             u64::try_from(frames).expect("frame count fits u64"),
         ));
         let noisy = vec![f32::from_bits(1); frames];
-        for (name, kernel) in kithara_dsp::routes::sanitize::routes() {
+        for (name, kernel) in sanitize::routes() {
             group.bench_with_input(
                 BenchmarkId::new("case", canonical_id(format!("sanitize_{name}_{frames}"))),
                 &frames,
@@ -425,7 +431,7 @@ fn routed_window(c: &mut Criterion) {
             );
         }
         let finite = vec![0.25_f32; frames];
-        for (name, kernel) in kithara_dsp::routes::all_finite::routes() {
+        for (name, kernel) in all_finite::routes() {
             group.bench_with_input(
                 BenchmarkId::new("case", canonical_id(format!("all_finite_{name}_{frames}"))),
                 &frames,
@@ -435,7 +441,7 @@ fn routed_window(c: &mut Criterion) {
             );
         }
         let quiet_planes: [&[f32]; 2] = [&finite, &finite];
-        for (name, kernel) in kithara_dsp::routes::first_quiet::routes() {
+        for (name, kernel) in first_quiet::routes() {
             group.bench_with_input(
                 BenchmarkId::new("case", canonical_id(format!("first_quiet_{name}_{frames}"))),
                 &frames,
@@ -480,7 +486,7 @@ fn vector(c: &mut Criterion) {
                 b.iter(|| kithara_dsp::sum_squares(std::hint::black_box(&samples)));
             },
         );
-        for (name, kernel) in kithara_dsp::routes::sum_squares::routes() {
+        for (name, kernel) in sum_squares::routes() {
             group.bench_with_input(
                 BenchmarkId::new("case", canonical_id(format!("sum_squares_{name}_{size}"))),
                 &size,
@@ -524,8 +530,8 @@ fn curve(c: &mut Criterion) {
                     );
                 },
             );
-            let hold = kithara_dsp::routes::parameter_hold::routes();
-            let linear = kithara_dsp::routes::parameter_linear::routes();
+            let hold = parameter_hold::routes();
+            let linear = parameter_linear::routes();
             for (form, kernel) in hold
                 .filter(|_| name == "hold")
                 .chain(linear.filter(|_| name == "linear"))
@@ -548,7 +554,7 @@ fn curve(c: &mut Criterion) {
                 );
             }
             if name == "cubic" {
-                for (form, kernel) in kithara_dsp::routes::parameter_cubic::routes() {
+                for (form, kernel) in parameter_cubic::routes() {
                     group.bench_with_input(
                         BenchmarkId::new("case", canonical_id(format!("{form}_{frames}"))),
                         &positions,
@@ -694,7 +700,7 @@ fn multiply_squared(c: &mut Criterion) {
                 },
             );
         }
-        for (name, kernel) in kithara_dsp::routes::multiply_squared_in_place::routes() {
+        for (name, kernel) in multiply_squared_in_place::routes() {
             group.bench_function(
                 BenchmarkId::new("case", canonical_id(format!("route_{name}_{frames}"))),
                 |b| {
@@ -723,7 +729,7 @@ fn routed_ramp(c: &mut Criterion) {
             u64::try_from(frames).expect("frame count fits u64"),
         ));
         let mut output = vec![0.0; frames];
-        for (name, kernel) in kithara_dsp::routes::ramp::routes() {
+        for (name, kernel) in ramp::routes() {
             group.bench_function(
                 BenchmarkId::new("case", canonical_id(format!("{}_{}", name, frames))),
                 |b| {
@@ -748,7 +754,7 @@ fn routed_div(c: &mut Criterion) {
             u64::try_from(frames).expect("frame count fits u64"),
         ));
         let input = tone(frames);
-        for (name, kernel) in kithara_dsp::routes::div::routes() {
+        for (name, kernel) in div::routes() {
             group.bench_function(
                 BenchmarkId::new("case", canonical_id(format!("{}_{}", name, frames))),
                 |b| {
@@ -772,7 +778,7 @@ fn routed_mul_add(c: &mut Criterion) {
         ));
         let input = tone(frames);
         let acc = vec![0.25; frames];
-        for (name, kernel) in kithara_dsp::routes::mul_add::routes() {
+        for (name, kernel) in mul_add::routes() {
             group.bench_function(
                 BenchmarkId::new("case", canonical_id(format!("{}_{}", name, frames))),
                 |b| {
@@ -840,8 +846,7 @@ fn spectrum(c: &mut Criterion) {
             },
         );
         let window = hann(len);
-        let reference: RealToComplexEven<f32> =
-            RealToComplexEven::new(len, &mut rustfft::FftPlanner::new());
+        let reference: RealToComplexEven<f32> = RealToComplexEven::new(len, &mut FftPlanner::new());
         let mut input = reference.make_input_vec();
         let mut output = reference.make_output_vec();
         let mut scratch = reference.make_scratch_vec();
@@ -864,9 +869,8 @@ fn spectrum(c: &mut Criterion) {
             },
         );
         let fft_len = FftLen::new(len).expect("bench lengths match supported FFT sizes");
-        let mut runner = kithara_dsp::routes::fft_dft::Runner::new(fft_len, &region)
-            .expect("routed fft runner builds");
-        for (name, run) in kithara_dsp::routes::fft_dft::routes() {
+        let mut runner = fft_dft::Runner::new(fft_len, &region).expect("routed fft runner builds");
+        for (name, run) in fft_dft::routes() {
             group.bench_with_input(
                 BenchmarkId::new("case", canonical_id(format!("route_{name}_{len}"))),
                 &len,
@@ -879,7 +883,7 @@ fn spectrum(c: &mut Criterion) {
             );
         }
         let mut mul_out = vec![0.0_f32; len];
-        for (name, kernel) in kithara_dsp::routes::multiply::routes() {
+        for (name, kernel) in multiply::routes() {
             group.bench_with_input(
                 BenchmarkId::new("case", canonical_id(format!("multiply_{name}_{len}"))),
                 &len,
@@ -963,7 +967,7 @@ fn autocorrelation(c: &mut Criterion) {
                 b.iter(|| acf.process(std::hint::black_box(&frame), &mut output));
             },
         );
-        for (name, kernel) in kithara_dsp::routes::correlate::routes() {
+        for (name, kernel) in correlate::routes() {
             group.bench_with_input(
                 BenchmarkId::new("case", canonical_id(format!("correlate_{name}_{size}"))),
                 &size,
@@ -1027,19 +1031,15 @@ fn biquad(c: &mut Criterion) {
         tone(FRAMES),
         tone(FRAMES).into_iter().map(|sample| -sample).collect(),
     ];
-    for (name, run) in kithara_dsp::routes::biquad_cascade::routes() {
+    for (name, run) in biquad_cascade::routes() {
         group.bench_function(
             BenchmarkId::new("case", canonical_id(format!("route_2ch_2_{name}"))),
             |b| {
                 b.iter_batched_ref(
                     || {
                         (
-                            kithara_dsp::routes::biquad_cascade::Runner::new(
-                                consts::TWO,
-                                consts::TWO,
-                                low_pass,
-                            )
-                            .expect("routed biquad runner"),
+                            biquad_cascade::Runner::new(consts::TWO, consts::TWO, low_pass)
+                                .expect("routed biquad runner"),
                             route_template.clone(),
                         )
                     },
@@ -1056,7 +1056,7 @@ fn biquad(c: &mut Criterion) {
         );
     }
     let coeffs = [[0.5_f32, 0.25, 0.125, -0.25, 0.125]; 4];
-    for (name, kernel) in kithara_dsp::routes::cascade_process::routes() {
+    for (name, kernel) in cascade_process::routes() {
         group.bench_function(
             BenchmarkId::new("case", canonical_id(format!("cascade_process_{name}"))),
             |b| {
@@ -1228,7 +1228,7 @@ fn interp(c: &mut Criterion) {
 
 type Crossfade = fn(&[f32], &mut [f32], NonZeroUsize, usize, usize) -> usize;
 
-// The scalar audio-join law is an independent timing control.
+/// The scalar audio-join law is an independent timing control.
 fn previous_audio_crossfade(
     outgoing: &[f32],
     output: &mut [f32],
@@ -1266,7 +1266,7 @@ fn crossfade(c: &mut Criterion) {
             previous_audio_crossfade,
         ),
     ];
-    for (route_name, kernel) in kithara_dsp::routes::crossfade_linear::routes() {
+    for (route_name, kernel) in crossfade_linear::routes() {
         kernels.push((format!("crossfade_linear_{route_name}"), kernel));
     }
     for (name, kernel) in kernels {

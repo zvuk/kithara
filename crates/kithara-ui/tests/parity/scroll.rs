@@ -47,15 +47,6 @@ const WAVE_ROW_END: usize = 152;
 const ROI_X_START: usize = 176;
 const ROI_X_END: usize = 304;
 
-/// Logical vertical slice inside short (0.4-height) bars, centred on y = 80.
-const BAR_CORE_ROW_START: usize = 68;
-const BAR_CORE_ROW_END: usize = 92;
-
-/// Logical vertical slice below short (0.4-height, bottom y = 112) bars where
-/// only vertical marks (beat, cue, loop edges) appear over the background.
-const MARK_ONLY_ROW_START: usize = 120;
-const MARK_ONLY_ROW_END: usize = 148;
-
 #[derive(Clone, Copy, Debug)]
 enum HostBackend {
     Iced,
@@ -139,12 +130,12 @@ impl App for ScrollApp {
         "layout.ron"
     }
 
-    fn skin(&self) -> &Skin {
-        &self.skin
-    }
-
     fn reads<R>(&self, with: impl FnOnce(&dyn Reads) -> R) -> R {
         with(self)
+    }
+
+    fn skin(&self) -> &Skin {
+        &self.skin
     }
 
     fn update(&mut self, _: UiEvent) {}
@@ -820,6 +811,14 @@ fn scrolling_wave_marks_keep_distance_to_their_bars(
     #[case] backend: HostBackend,
     #[case] scale: u32,
 ) {
+    /// Logical vertical slice inside short (0.4-height) bars, centred on y = 80.
+    const BAR_CORE_ROW_START: usize = 68;
+    const BAR_CORE_ROW_END: usize = 92;
+    /// Logical vertical slice below short (0.4-height, bottom y = 112) bars where
+    /// only vertical marks (beat, cue, loop edges) appear over the background.
+    const MARK_ONLY_ROW_START: usize = 120;
+    const MARK_ONLY_ROW_END: usize = 148;
+
     // At position = 0.48, window = 0.42..0.54, norm_width = 0.0015.
     // Bar 340 starts at norm = 0.510 -> x_logical = (0.51 - 0.42) / 0.12 * 320 = 240.
     // Bar 348 starts at norm = 0.522 -> x_logical = 272.

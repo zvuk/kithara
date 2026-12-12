@@ -2,7 +2,7 @@ use std::{fs, process::Command};
 
 use cargo_metadata::MetadataCommand;
 use kithara_devtools_context::common::scope::Scope;
-use kithara_devtools_ratchet::scan::Scan;
+use kithara_devtools_ratchet::{SharedIndexes, scan::Scan};
 use regex::Regex;
 use serde::{
     Deserialize,
@@ -320,7 +320,7 @@ fn cargo_target_root_is_eligible_but_scoped_external_module_has_unresolved_linea
     let root_scan = Scan::new(fixture.path());
     let root_scope = Scope::new(Vec::new(), vec!["engine.rs".into()]);
     let root_context = Context {
-        indexes: &kithara_devtools_ratchet::SharedIndexes::default(),
+        indexes: &SharedIndexes::default(),
         redundant_accessors: None,
         workspace_root: fixture.path(),
         metadata: &metadata,
@@ -425,7 +425,7 @@ fn multiple_cargo_contexts_cannot_rewrite_a_shared_source() {
         );
         let scan = Scan::new(fixture.path());
         let context = Context {
-            indexes: &kithara_devtools_ratchet::SharedIndexes::default(),
+            indexes: &SharedIndexes::default(),
             redundant_accessors: None,
             workspace_root: fixture.path(),
             metadata: &metadata,
@@ -488,7 +488,7 @@ fn public_context_refuses_external_modules_and_expression_macros() {
         let scan = Scan::new(fixture.path());
         let scope = Scope::new(Vec::new(), vec!["engine.rs".into()]);
         let context = Context {
-            indexes: &kithara_devtools_ratchet::SharedIndexes::default(),
+            indexes: &SharedIndexes::default(),
             redundant_accessors: None,
             workspace_root: fixture.path(),
             metadata: &metadata,

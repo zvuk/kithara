@@ -53,14 +53,49 @@ impl Ratio {
         })
     }
 
+    pub(super) fn add(self, other: Self) -> Option<Self> {
+        if other.numerator == 0 {
+            return Some(self);
+        }
+        if self.numerator == 0 {
+            return Some(other);
+        }
+        self.combine(other, u128::checked_add)
+    }
+
     pub(super) fn at(self, denominator: NonZeroU128) -> Option<u128> {
         self.numerator
             .checked_mul(quotient(denominator.get(), self.denominator))
     }
 
-    pub(super) fn common(first: NonZeroU128, second: NonZeroU128) -> Option<NonZeroU128> {
-        let common = NonZeroU128::new(divisor(first.get(), second.get()))?;
-        NonZeroU128::new(quotient(first.get(), common).checked_mul(second.get())?)
+    /// Combines coprime fractions over their least common denominator. Only the
+    /// shared factor of the denominators can divide the combined numerator, so
+    /// the result is reduced by a divisor of that factor instead of the whole
+    /// common denominator.
+    fn combine(self, other: Self, numerator: fn(u128, u128) -> Option<u128>) -> Option<Self> {
+        let first_den = self.denominator.get();
+        let other_den = other.denominator.get();
+        if first_den.is_power_of_two() && other_den.is_power_of_two() {
+            return self.combine_dyadic(other, numerator);
+        }
+        if first_den == other_den {
+            return self.combine_same_den(other, numerator);
+        }
+        let shared = NonZeroU128::new(divisor(first_den, other_den))?;
+        let combined = numerator(
+            self.numerator.checked_mul(quotient(other_den, shared))?,
+            other.numerator.checked_mul(quotient(first_den, shared))?,
+        )?;
+        if combined == 0 {
+            return Self::new(0, NonZeroU128::MIN);
+        }
+        let reduction = NonZeroU128::new(divisor(combined, shared.get()))?;
+        Some(Self {
+            numerator: quotient(combined, reduction),
+            denominator: NonZeroU128::new(
+                quotient(first_den, shared).checked_mul(quotient(other_den, reduction))?,
+            )?,
+        })
     }
 
     fn combine_dyadic(
@@ -120,51 +155,33 @@ impl Ratio {
         })
     }
 
-    /// Combines coprime fractions over their least common denominator. Only the
-    /// shared factor of the denominators can divide the combined numerator, so
-    /// the result is reduced by a divisor of that factor instead of the whole
-    /// common denominator.
-    fn combine(self, other: Self, numerator: fn(u128, u128) -> Option<u128>) -> Option<Self> {
-        let first_den = self.denominator.get();
-        let other_den = other.denominator.get();
-        if first_den.is_power_of_two() && other_den.is_power_of_two() {
-            return self.combine_dyadic(other, numerator);
-        }
-        if first_den == other_den {
-            return self.combine_same_den(other, numerator);
-        }
-        let shared = NonZeroU128::new(divisor(first_den, other_den))?;
-        let combined = numerator(
-            self.numerator.checked_mul(quotient(other_den, shared))?,
-            other.numerator.checked_mul(quotient(first_den, shared))?,
-        )?;
-        if combined == 0 {
-            return Self::new(0, NonZeroU128::MIN);
-        }
-        let reduction = NonZeroU128::new(divisor(combined, shared.get()))?;
-        Some(Self {
-            numerator: quotient(combined, reduction),
-            denominator: NonZeroU128::new(
-                quotient(first_den, shared).checked_mul(quotient(other_den, reduction))?,
-            )?,
-        })
+    pub(super) fn common(first: NonZeroU128, second: NonZeroU128) -> Option<NonZeroU128> {
+        let common = NonZeroU128::new(divisor(first.get(), second.get()))?;
+        NonZeroU128::new(quotient(first.get(), common).checked_mul(second.get())?)
     }
 
-    pub(super) fn add(self, other: Self) -> Option<Self> {
-        if other.numerator == 0 {
-            return Some(self);
+    /// Exact order by continued-fraction terms: no cross product can overflow.
+    pub(super) fn compare(self, other: Self) -> Ordering {
+        let mut first = (self.numerator, self.denominator.get());
+        let mut second = (other.numerator, other.denominator.get());
+        let mut reversed = false;
+        loop {
+            let order = (first.0 / first.1).cmp(&(second.0 / second.1));
+            let rests = (first.0 % first.1, second.0 % second.1);
+            let order = match (order, rests) {
+                (Ordering::Equal, (0, 0)) => Ordering::Equal,
+                (Ordering::Equal, (0, _)) => Ordering::Less,
+                (Ordering::Equal, (_, 0)) => Ordering::Greater,
+                (Ordering::Equal, (rest, other_rest)) => {
+                    first = (first.1, rest);
+                    second = (second.1, other_rest);
+                    reversed = !reversed;
+                    continue;
+                }
+                (order, _) => order,
+            };
+            return if reversed { order.reverse() } else { order };
         }
-        if self.numerator == 0 {
-            return Some(other);
-        }
-        self.combine(other, u128::checked_add)
-    }
-
-    pub(super) fn sub(self, other: Self) -> Option<Self> {
-        if other.numerator == 0 {
-            return Some(self);
-        }
-        self.combine(other, u128::checked_sub)
     }
 
     pub(super) fn mul(self, other: Self) -> Option<Self> {
@@ -242,28 +259,11 @@ impl Ratio {
         u64::try_from(quotient(self.numerator, self.denominator)).ok()
     }
 
-    /// Exact order by continued-fraction terms: no cross product can overflow.
-    pub(super) fn compare(self, other: Self) -> Ordering {
-        let mut first = (self.numerator, self.denominator.get());
-        let mut second = (other.numerator, other.denominator.get());
-        let mut reversed = false;
-        loop {
-            let order = (first.0 / first.1).cmp(&(second.0 / second.1));
-            let rests = (first.0 % first.1, second.0 % second.1);
-            let order = match (order, rests) {
-                (Ordering::Equal, (0, 0)) => Ordering::Equal,
-                (Ordering::Equal, (0, _)) => Ordering::Less,
-                (Ordering::Equal, (_, 0)) => Ordering::Greater,
-                (Ordering::Equal, (rest, other_rest)) => {
-                    first = (first.1, rest);
-                    second = (second.1, other_rest);
-                    reversed = !reversed;
-                    continue;
-                }
-                (order, _) => order,
-            };
-            return if reversed { order.reverse() } else { order };
+    pub(super) fn sub(self, other: Self) -> Option<Self> {
+        if other.numerator == 0 {
+            return Some(self);
         }
+        self.combine(other, u128::checked_sub)
     }
 }
 

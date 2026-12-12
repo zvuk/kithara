@@ -242,17 +242,6 @@ fn native_replay_retains_failed_attempt_instead_of_selecting_119_good_samples() 
     assert!(output.join("run/case-000/block-00-0/attempt.json").exists());
 }
 
-#[cfg(unix)]
-#[test]
-fn native_seal_rejects_symlink_evidence_and_existing_output() {
-    let f = fixture(false);
-    let output = f.temp.path().join("sealed");
-    receipt::pack(&f.run, &output).unwrap();
-    assert!(receipt::pack(&f.run, &output).is_err());
-    std::os::unix::fs::symlink(f.run.join("declaration.json"), f.run.join("alias")).unwrap();
-    assert!(receipt::pack(&f.run, &f.temp.path().join("symlink")).is_err());
-}
-
 fn available_yuby(f: &mut Fixture, sdk: Option<&Path>) {
     f.declaration["cases"][0]["candidate"]["id"] = json!("native_decode/case/yuby");
     f.declaration["cases"][0]["candidate"]["sdk"] = sdk.map_or(
@@ -338,4 +327,19 @@ fn native_replay_keeps_direct_child_memory_separate_from_descendants_and_host() 
         memory["final_after_exit_before_reap"]["physical_footprint_bytes"],
         128
     );
+}
+
+#[cfg(unix)]
+mod native {
+    use super::*;
+
+    #[test]
+    fn native_seal_rejects_symlink_evidence_and_existing_output() {
+        let f = fixture(false);
+        let output = f.temp.path().join("sealed");
+        receipt::pack(&f.run, &output).unwrap();
+        assert!(receipt::pack(&f.run, &output).is_err());
+        std::os::unix::fs::symlink(f.run.join("declaration.json"), f.run.join("alias")).unwrap();
+        assert!(receipt::pack(&f.run, &f.temp.path().join("symlink")).is_err());
+    }
 }

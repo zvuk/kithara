@@ -46,13 +46,9 @@ use kithara_test_fixtures::assets::{rhythm_wav_house_124_aligned, rhythm_wav_tec
 
 const RATE: u32 = 48_000;
 const BLOCK: usize = 512;
-// Cover three 140 BPM bars, including the phase-aligned entry.
+/// Cover three 140 BPM bars, including the phase-aligned entry.
 const FRAMES: usize = BLOCK * 512;
 const IDENTITY: &str = "allocator_sync_fx/offline_sync2_keylock_delay";
-const TRACKS: [&str; 2] = [
-    "rhythm_wav_house_124_aligned",
-    "rhythm_wav_techno_132_aligned",
-];
 
 struct Prepared {
     runtime: Runtime,
@@ -61,6 +57,11 @@ struct Prepared {
 }
 
 fn prepare() -> Prepared {
+    const TRACKS: [&str; 2] = [
+        "rhythm_wav_house_124_aligned",
+        "rhythm_wav_techno_132_aligned",
+    ];
+
     Prepared {
         runtime: Builder::new_multi_thread()
             .worker_threads(2)
@@ -77,10 +78,6 @@ fn prepare() -> Prepared {
 }
 
 impl Prepared {
-    fn run(&self) {
-        self.runtime.block_on(self.cycle());
-    }
-
     async fn cycle(&self) {
         let pools = pools();
         let rate = NonZeroU32::new(RATE).expect("output rate");
@@ -290,6 +287,10 @@ impl Prepared {
             .await
             .expect("worker teardown joins")
             .expect("owned worker closes");
+    }
+
+    fn run(&self) {
+        self.runtime.block_on(self.cycle());
     }
 }
 

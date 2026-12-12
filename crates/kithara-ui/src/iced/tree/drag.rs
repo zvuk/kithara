@@ -7,7 +7,10 @@ use iced::{
         layout::{self, Layout},
         mouse::{self, Cursor},
         overlay, renderer,
-        widget::{self, Operation, Tree, tree::Tag},
+        widget::{
+            self, Operation, Tree,
+            tree::{State, Tag},
+        },
     },
 };
 
@@ -97,33 +100,16 @@ struct DragOverlay<'a> {
 }
 
 impl overlay::Overlay<Published, Theme, Renderer> for DragOverlay<'_> {
-    delegate::delegate! {
-        to self.overlay.as_overlay_mut() {
-            fn layout(&mut self, renderer: &Renderer, bounds: Size) -> layout::Node;
-            fn operate(
-                &mut self,
-                layout: Layout<'_>,
-                renderer: &Renderer,
-                operation: &mut dyn Operation,
-            );
-        }
-        to self.overlay.as_overlay() {
-            fn draw(
-                &self,
-                renderer: &mut Renderer,
-                theme: &Theme,
-                style: &renderer::Style,
-                layout: Layout<'_>,
-                cursor: Cursor,
-            );
-            fn mouse_interaction(
-                &self,
-                layout: Layout<'_>,
-                cursor: Cursor,
-                renderer: &Renderer,
-            ) -> mouse::Interaction;
-            fn index(&self) -> f32;
-        }
+    fn overlay<'b>(
+        &'b mut self,
+        layout: Layout<'b>,
+        renderer: &Renderer,
+    ) -> Option<overlay::Element<'b, Published, Theme, Renderer>> {
+        let overlay = self.overlay.as_overlay_mut().overlay(layout, renderer)?;
+        Some(overlay::Element::new(Box::new(DragOverlay {
+            overlay,
+            root: &mut *self.root,
+        })))
     }
 
     fn update(
@@ -153,16 +139,33 @@ impl overlay::Overlay<Published, Theme, Renderer> for DragOverlay<'_> {
         );
     }
 
-    fn overlay<'b>(
-        &'b mut self,
-        layout: Layout<'b>,
-        renderer: &Renderer,
-    ) -> Option<overlay::Element<'b, Published, Theme, Renderer>> {
-        let overlay = self.overlay.as_overlay_mut().overlay(layout, renderer)?;
-        Some(overlay::Element::new(Box::new(DragOverlay {
-            overlay,
-            root: &mut *self.root,
-        })))
+    delegate::delegate! {
+        to self.overlay.as_overlay_mut() {
+            fn layout(&mut self, renderer: &Renderer, bounds: Size) -> layout::Node;
+            fn operate(
+                &mut self,
+                layout: Layout<'_>,
+                renderer: &Renderer,
+                operation: &mut dyn Operation,
+            );
+        }
+        to self.overlay.as_overlay() {
+            fn draw(
+                &self,
+                renderer: &mut Renderer,
+                theme: &Theme,
+                style: &renderer::Style,
+                layout: Layout<'_>,
+                cursor: Cursor,
+            );
+            fn mouse_interaction(
+                &self,
+                layout: Layout<'_>,
+                cursor: Cursor,
+                renderer: &Renderer,
+            ) -> mouse::Interaction;
+            fn index(&self) -> f32;
+        }
     }
 }
 
@@ -213,48 +216,6 @@ impl IcedWidget<Published, Theme, Renderer> for DragRoot<'_> {
         tree.diff_children(std::slice::from_ref(&self.child));
     }
 
-    fn state(&self) -> widget::tree::State {
-        widget::tree::State::new(Root {
-            session: DragSession::default(),
-            ghost: DragGhost::new(None, self.skin),
-            hovered: None,
-            text: RefCell::new(None),
-        })
-    }
-
-    fn tag(&self) -> Tag {
-        Tag::of::<Root>()
-    }
-
-    fn layout(
-        &mut self,
-        tree: &mut Tree,
-        renderer: &Renderer,
-        limits: &layout::Limits,
-    ) -> layout::Node {
-        let Tree {
-            state, children, ..
-        } = tree;
-        let node = self
-            .child
-            .as_widget_mut()
-            .layout(&mut children[0], renderer, limits);
-        let root = state.downcast_mut::<Root>();
-        if root.session.hovered() != root.hovered.as_deref() {
-            root.hovered = root.session.hovered().map(str::to_owned);
-            let mut hover = Hover {
-                zone: root.hovered.as_deref(),
-            };
-            self.child.as_widget_mut().operate(
-                &mut children[0],
-                Layout::new(&node),
-                renderer,
-                &mut hover,
-            );
-        }
-        node
-    }
-
     fn draw(
         &self,
         tree: &Tree,
@@ -289,42 +250,33 @@ impl IcedWidget<Published, Theme, Renderer> for DragRoot<'_> {
         }
     }
 
-    fn update(
+    fn layout(
         &mut self,
         tree: &mut Tree,
-        event: &Event,
-        layout: Layout<'_>,
-        cursor: Cursor,
         renderer: &Renderer,
-        clipboard: &mut dyn Clipboard,
-        shell: &mut Shell<'_, Published>,
-        viewport: &Rectangle,
-    ) {
+        limits: &layout::Limits,
+    ) -> layout::Node {
         let Tree {
             state, children, ..
         } = tree;
+        let node = self
+            .child
+            .as_widget_mut()
+            .layout(&mut children[0], renderer, limits);
         let root = state.downcast_mut::<Root>();
-        if root.session.label().is_some()
-            && matches!(event, Event::Mouse(mouse::Event::CursorMoved { .. }))
-        {
-            shell.request_redraw();
+        if root.session.hovered() != root.hovered.as_deref() {
+            root.hovered = root.session.hovered().map(str::to_owned);
+            let mut hover = Hover {
+                zone: root.hovered.as_deref(),
+            };
+            self.child.as_widget_mut().operate(
+                &mut children[0],
+                Layout::new(&node),
+                renderer,
+                &mut hover,
+            );
         }
-        let child = RefCell::new((&mut self.child, &mut children[0]));
-        root.follow(
-            shell,
-            |local| {
-                let (child, tree) = &mut *child.borrow_mut();
-                child.as_widget_mut().update(
-                    tree, event, layout, cursor, renderer, clipboard, local, viewport,
-                );
-            },
-            |operation| {
-                let (child, tree) = &mut *child.borrow_mut();
-                child
-                    .as_widget_mut()
-                    .operate(tree, layout, renderer, operation);
-            },
-        );
+        node
     }
 
     fn mouse_interaction(
@@ -378,6 +330,57 @@ impl IcedWidget<Published, Theme, Renderer> for DragRoot<'_> {
             overlay,
             root: state.downcast_mut::<Root>(),
         })))
+    }
+
+    fn state(&self) -> State {
+        State::new(Root {
+            session: DragSession::default(),
+            ghost: DragGhost::new(None, self.skin),
+            hovered: None,
+            text: RefCell::new(None),
+        })
+    }
+
+    fn tag(&self) -> Tag {
+        Tag::of::<Root>()
+    }
+
+    fn update(
+        &mut self,
+        tree: &mut Tree,
+        event: &Event,
+        layout: Layout<'_>,
+        cursor: Cursor,
+        renderer: &Renderer,
+        clipboard: &mut dyn Clipboard,
+        shell: &mut Shell<'_, Published>,
+        viewport: &Rectangle,
+    ) {
+        let Tree {
+            state, children, ..
+        } = tree;
+        let root = state.downcast_mut::<Root>();
+        if root.session.label().is_some()
+            && matches!(event, Event::Mouse(mouse::Event::CursorMoved { .. }))
+        {
+            shell.request_redraw();
+        }
+        let child = RefCell::new((&mut self.child, &mut children[0]));
+        root.follow(
+            shell,
+            |local| {
+                let (child, tree) = &mut *child.borrow_mut();
+                child.as_widget_mut().update(
+                    tree, event, layout, cursor, renderer, clipboard, local, viewport,
+                );
+            },
+            |operation| {
+                let (child, tree) = &mut *child.borrow_mut();
+                child
+                    .as_widget_mut()
+                    .operate(tree, layout, renderer, operation);
+            },
+        );
     }
 
     delegate::delegate! {

@@ -1,9 +1,3 @@
-//! `cargo test` runner for `wasm32-unknown-unknown` test binaries.
-//!
-//! Generates the bindings for one binary, serves them on a loopback page and
-//! runs the tests in a headless browser over `WebDriver`, on the page or in a
-//! dedicated worker as the binary requests.
-
 mod capabilities;
 mod driver;
 mod fixture;

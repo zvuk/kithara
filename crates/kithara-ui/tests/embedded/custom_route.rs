@@ -42,9 +42,6 @@ use masonry::{
     },
 };
 
-/// How long a press is held before the probe reports it as a long press.
-const LONG_PRESS: Duration = Duration::from_millis(500);
-
 /// Inside the 40 by 40 custom widget the fixture lays out at the window's left.
 const INSIDE: (f64, f64) = (10.0, 50.0);
 /// Well clear of the custom widget.
@@ -94,6 +91,9 @@ impl CustomWidget for Presser {
     type Action = Probe;
 
     fn frame(&mut self, elapsed: Duration) -> Option<Probe> {
+        /// How long a press is held before the probe reports it as a long press.
+        const LONG_PRESS: Duration = Duration::from_millis(500);
+
         let by = self.owner?;
         self.held += elapsed;
         if self.reported || self.held < LONG_PRESS {

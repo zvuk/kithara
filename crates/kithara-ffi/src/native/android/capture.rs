@@ -9,6 +9,7 @@ use std::{
 use jni::{Env, objects::JString, sys::jint};
 use kithara::{
     assets::StorageBackend,
+    events::{EventReceiver, TrackId},
     host::{HostConfig, HostSettings},
     output::{OfflineRenderRequest, OfflineRenderer, RenderSink, RenderSinkError},
     platform::{
@@ -181,8 +182,8 @@ fn render(input: &Path, output: &Path, seconds: u32) -> Result<(), CaptureError>
 }
 
 fn wait_for_track(
-    events: &mut kithara::events::EventReceiver<QueueEvent>,
-    id: kithara::events::TrackId,
+    events: &mut EventReceiver<QueueEvent>,
+    id: TrackId,
     input: &Path,
 ) -> Result<(), CaptureError> {
     crate::FFI_RUNTIME.block_on(async {

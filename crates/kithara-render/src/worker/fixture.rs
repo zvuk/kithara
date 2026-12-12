@@ -1,3 +1,7 @@
+use kithara_command::ChannelConfig;
+use kithara_test_utils::{bufpool, bufpool::TestPools};
+use kithara_warp::{Warp, WarpConfig};
+
 #[cfg(test)]
 use super::PcmPacket;
 use super::{DecoderNode, PcmReceiver};
@@ -24,19 +28,18 @@ pub fn terminal_node<T>(
     spec: kithara_signal::AudioSpec,
     blocking: bool,
 ) -> (
-    DecoderNode<T, kithara_test_utils::bufpool::TestPools>,
+    DecoderNode<T, TestPools>,
     PcmReceiver,
     kithara_command::Sender<crate::LaneProtocol>,
 )
 where
     T: kithara_audio::AudioSource<Chunk = kithara_signal::AudioChunk>,
 {
-    let pools = kithara_test_utils::bufpool::pools();
+    let pools = bufpool::pools();
     let (receiver, producer) = super::reader::mock::packet_fixture(blocking, spec);
-    let (sender, inbox) =
-        kithara_command::channel(kithara_command::ChannelConfig::builder().build());
-    let config = kithara_warp::WarpConfig::builder().build();
-    let renderer = kithara_warp::Warp::new((), &config).renderer(spec, pools.clone());
+    let (sender, inbox) = kithara_command::channel(ChannelConfig::builder().build());
+    let config = WarpConfig::builder().build();
+    let renderer = Warp::new((), &config).renderer(spec, pools.clone());
     let warp = crate::WarpSource::new(
         source,
         renderer,

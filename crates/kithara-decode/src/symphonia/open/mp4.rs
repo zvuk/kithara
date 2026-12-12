@@ -1,10 +1,10 @@
 use std::{
-    io::{self, Cursor, Read, Seek, SeekFrom},
+    io::{self, Cursor, ErrorKind, Read, Seek, SeekFrom},
     sync::atomic::{AtomicUsize, Ordering},
 };
 
 use kithara_platform::{sync::Arc, thread};
-use kithara_stream::PendingReason;
+use kithara_stream::{ContainerFormat, NotReadyCause, PendingReason, ReaderControl};
 use kithara_test_fixtures::{SignalAsset, assets::by_name};
 use kithara_test_utils::kithara;
 use symphonia::core::io::MediaSource;
@@ -30,7 +30,7 @@ impl Read for Source {
         }
         let remaining = self.remaining.load(Ordering::Relaxed);
         if remaining == 0 {
-            return Err(io::ErrorKind::WouldBlock.into());
+            return Err(ErrorKind::WouldBlock.into());
         }
         let len = out.len().min(remaining).min(53);
         let read = self.cursor.read(&mut out[..len])?;
@@ -69,7 +69,7 @@ fn reader(
         remaining,
         reads,
         caller_reads,
-        kithara_stream::ReaderControl::new(None),
+        ReaderControl::new(None),
     )
 }
 
@@ -78,7 +78,7 @@ fn reader_for(
     remaining: Arc<AtomicUsize>,
     reads: Arc<AtomicUsize>,
     caller_reads: Arc<AtomicUsize>,
-    control: kithara_stream::ReaderControl,
+    control: ReaderControl,
 ) -> SymphoniaDemuxer {
     let asset = by_name(signal.name()).expect("signal fixture");
     let source = Source {
@@ -93,7 +93,7 @@ fn reader_for(
         super::FileOpen {
             byte_len_handle: None,
             byte_map: None,
-            container: kithara_stream::ContainerFormat::parse_extension(signal.ext()),
+            container: ContainerFormat::parse_extension(signal.ext()),
             hint: Some(signal.ext().to_owned()),
             control,
         },
@@ -140,7 +140,7 @@ fn mp4_prepared_frame_consumption_does_not_read_the_source() {
 #[kithara::hang_watchdog]
 fn packet_retry_preserves_bytes_and_timestamps_after_partial_read(#[case] signal: SignalAsset) {
     let remaining = Arc::new(AtomicUsize::new(usize::MAX));
-    let control = kithara_stream::ReaderControl::new(None);
+    let control = ReaderControl::new(None);
     let mut actual = reader_for(
         signal,
         Arc::clone(&remaining),
@@ -153,7 +153,7 @@ fn packet_retry_preserves_bytes_and_timestamps_after_partial_read(#[case] signal
         Arc::new(AtomicUsize::new(usize::MAX)),
         Arc::new(AtomicUsize::new(0)),
         Arc::new(AtomicUsize::new(0)),
-        kithara_stream::ReaderControl::new(None),
+        ReaderControl::new(None),
     );
     remaining.store(17, Ordering::Relaxed);
     let mut interrupted = false;
@@ -165,8 +165,7 @@ fn packet_retry_preserves_bytes_and_timestamps_after_partial_read(#[case] signal
             .expect("poll packet");
         let packet = match actual.next_frame_prepared().expect("packet read") {
             DemuxOutcome::Pending(
-                PendingReason::Retry
-                | PendingReason::NotReady(kithara_stream::NotReadyCause::OperationPending),
+                PendingReason::Retry | PendingReason::NotReady(NotReadyCause::OperationPending),
             ) => {
                 thread::yield_runnable();
                 continue;

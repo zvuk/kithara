@@ -104,26 +104,25 @@ impl Render {
 }
 
 impl Pending {
-    fn read(event: &ProbeEvent, render: &Render) -> Result<Self, String> {
-        let output = frame(event, "output_start")?..frame(event, "output_end")?;
-        if output.start < render.output.start
-            || output.end > render.output.end
-            || output.end <= output.start
-        {
-            return Err("consumed PCM range lies outside its real render entry".to_owned());
+    fn geometry(&mut self, event: &ProbeEvent) -> Result<bool, String> {
+        if self.identity.is_none() || self.origin.is_none() {
+            return Err("consumed geometry lost its source identity/origin".to_owned());
         }
-        Ok(Self {
-            output,
-            revision: field(event, "render_revision")?,
-            source_start: field(event, "source_start")?,
-            source_end: field(event, "source_end")?,
-            identity: None,
-            segment: None,
-            transport_revision: None,
-            origin: None,
-            words: [0; 24],
-            next: 0,
-        })
+        let part = usize::try_from(field(event, "part")?).map_err(|error| error.to_string())?;
+        if part != self.next || part >= 6 {
+            return Err(format!(
+                "missing, duplicate or reordered consumed geometry fragment {part}; expected {}",
+                self.next
+            ));
+        }
+        for (offset, name) in ["first", "second", "third", "fourth"]
+            .into_iter()
+            .enumerate()
+        {
+            self.words[part * 4 + offset] = field(event, name)?;
+        }
+        self.next += 1;
+        Ok(self.next == 6)
     }
 
     fn identity(&mut self, event: &ProbeEvent) -> Result<(), String> {
@@ -147,23 +146,6 @@ impl Pending {
             field(event, "source_revision")?,
             present == 1,
         ));
-        Ok(())
-    }
-
-    fn segment_identity(&mut self, event: &ProbeEvent) -> Result<(), String> {
-        if self.identity.is_none()
-            || self.segment.is_some()
-            || self.origin.is_some()
-            || self.next != 0
-        {
-            return Err("duplicate or misplaced consumed segment identity".to_owned());
-        }
-        let (spec, revision, present) = self
-            .identity
-            .ok_or_else(|| "consumed layout has no source identity".to_owned())?;
-        let layout = Self::layout(event, spec.channels())?;
-        self.identity = Some((AudioSpec::new(layout, spec.sample_rate), revision, present));
-        self.segment = Some(field(event, "segment")?);
         Ok(())
     }
 
@@ -205,29 +187,169 @@ impl Pending {
         Ok(())
     }
 
-    fn geometry(&mut self, event: &ProbeEvent) -> Result<bool, String> {
-        if self.identity.is_none() || self.origin.is_none() {
-            return Err("consumed geometry lost its source identity/origin".to_owned());
-        }
-        let part = usize::try_from(field(event, "part")?).map_err(|error| error.to_string())?;
-        if part != self.next || part >= 6 {
-            return Err(format!(
-                "missing, duplicate or reordered consumed geometry fragment {part}; expected {}",
-                self.next
-            ));
-        }
-        for (offset, name) in ["first", "second", "third", "fourth"]
-            .into_iter()
-            .enumerate()
+    fn read(event: &ProbeEvent, render: &Render) -> Result<Self, String> {
+        let output = frame(event, "output_start")?..frame(event, "output_end")?;
+        if output.start < render.output.start
+            || output.end > render.output.end
+            || output.end <= output.start
         {
-            self.words[part * 4 + offset] = field(event, name)?;
+            return Err("consumed PCM range lies outside its real render entry".to_owned());
         }
-        self.next += 1;
-        Ok(self.next == 6)
+        Ok(Self {
+            output,
+            revision: field(event, "render_revision")?,
+            source_start: field(event, "source_start")?,
+            source_end: field(event, "source_end")?,
+            identity: None,
+            segment: None,
+            transport_revision: None,
+            origin: None,
+            words: [0; 24],
+            next: 0,
+        })
+    }
+
+    fn segment_identity(&mut self, event: &ProbeEvent) -> Result<(), String> {
+        if self.identity.is_none()
+            || self.segment.is_some()
+            || self.origin.is_some()
+            || self.next != 0
+        {
+            return Err("duplicate or misplaced consumed segment identity".to_owned());
+        }
+        let (spec, revision, present) = self
+            .identity
+            .ok_or_else(|| "consumed layout has no source identity".to_owned())?;
+        let layout = Self::layout(event, spec.channels())?;
+        self.identity = Some((AudioSpec::new(layout, spec.sample_rate), revision, present));
+        self.segment = Some(field(event, "segment")?);
+        Ok(())
     }
 }
 
 impl Capture {
+    pub fn command_boundary(
+        &self,
+        retained: Range<i64>,
+        previous: u64,
+        revision: u64,
+        expected: i64,
+    ) -> Result<(), String> {
+        let issued = retained.start;
+        let mut first_changed = None;
+        for (start, interval) in self.covered(retained)? {
+            let start = start.max(issued);
+            let actual = interval.source.render_revision();
+            if start < expected && actual != previous {
+                return Err("consumed source law changed before the admitted lane frame".to_owned());
+            }
+            if actual == revision {
+                first_changed = Some(first_changed.map_or(start, |first: i64| first.min(start)));
+            }
+        }
+        if first_changed != Some(expected) {
+            return Err(format!(
+                "new source law first consumed at {first_changed:?}, expected {expected}"
+            ));
+        }
+        Ok(())
+    }
+
+    pub fn covered(&self, retained: Range<i64>) -> Result<BTreeMap<i64, Interval>, String> {
+        let mut selected = BTreeMap::new();
+        let mut cursor = retained.start;
+        for (&start, &interval) in self.intervals.range(..retained.end) {
+            let end = start
+                .checked_add(
+                    i64::try_from(interval.source.output_frames())
+                        .map_err(|error| error.to_string())?,
+                )
+                .ok_or_else(|| "consumed output endpoint overflows".to_owned())?;
+            if end <= retained.start {
+                continue;
+            }
+            if start > cursor || (start < cursor && cursor != retained.start) {
+                return Err(format!(
+                    "consumed PCM coverage has a gap or overlap at {cursor}; next={start}..{end}"
+                ));
+            }
+            cursor = end;
+            selected.insert(start, interval);
+        }
+        if cursor < retained.end || selected.is_empty() {
+            return Err(format!(
+                "consumed PCM witness ends at {cursor}, before retained endpoint {}",
+                retained.end
+            ));
+        }
+        Ok(selected)
+    }
+
+    fn finish(&mut self, pending: &Pending) -> Result<(), String> {
+        let source = SourceSpan::try_from(pending.words)
+            .map_err(|()| "consumed native geometry is malformed".to_owned())?;
+        let (spec, source_revision, present) = pending
+            .identity
+            .ok_or_else(|| "consumed source identity disappeared".to_owned())?;
+        let origin = pending
+            .origin
+            .ok_or_else(|| "consumed source origin disappeared".to_owned())?;
+        if source.output_frames()
+            != u64::try_from(pending.output.end - pending.output.start)
+                .map_err(|error| error.to_string())?
+            || spec.sample_rate.get() != self.sample_rate
+            || source.sample_rate().get() != self.sample_rate
+            || spec.channels() != CHANNELS
+            || !present
+            || source.render_revision() != pending.revision
+            || source.start() != pending.source_start
+            || source.end() != pending.source_end
+        {
+            return Err(
+                "consumed source lost output, revision, spec, origin or geometry custody"
+                    .to_owned(),
+            );
+        }
+        let identity = SourceIdentity {
+            spec,
+            source_revision,
+            media_origin: Some(origin),
+        };
+        if let Some((&previous, interval)) = self.intervals.last_key_value() {
+            let end = previous
+                .checked_add(
+                    i64::try_from(interval.source.output_frames())
+                        .map_err(|error| error.to_string())?,
+                )
+                .ok_or_else(|| "native consumed endpoint overflows".to_owned())?;
+            if pending.output.start < end {
+                return Err(
+                    "native consumed intervals overlap, duplicate or arrive out of order"
+                        .to_owned(),
+                );
+            }
+        }
+        let segment = pending
+            .segment
+            .ok_or_else(|| "consumed segment identity disappeared".to_owned())?;
+        if self
+            .intervals
+            .insert(
+                pending.output.start,
+                Interval {
+                    identity,
+                    segment,
+                    transport_revision: pending.transport_revision,
+                    source,
+                },
+            )
+            .is_some()
+        {
+            return Err("duplicate consumed output interval for one track".to_owned());
+        }
+        Ok(())
+    }
+
     pub fn first_frame(&self) -> Option<i64> {
         self.intervals.first_key_value().map(|(frame, _)| *frame)
     }
@@ -322,128 +444,6 @@ impl Capture {
             return Err("capture ends with missing consumed source geometry".to_owned());
         }
         Ok(capture)
-    }
-
-    fn finish(&mut self, pending: &Pending) -> Result<(), String> {
-        let source = SourceSpan::try_from(pending.words)
-            .map_err(|()| "consumed native geometry is malformed".to_owned())?;
-        let (spec, source_revision, present) = pending
-            .identity
-            .ok_or_else(|| "consumed source identity disappeared".to_owned())?;
-        let origin = pending
-            .origin
-            .ok_or_else(|| "consumed source origin disappeared".to_owned())?;
-        if source.output_frames()
-            != u64::try_from(pending.output.end - pending.output.start)
-                .map_err(|error| error.to_string())?
-            || spec.sample_rate.get() != self.sample_rate
-            || source.sample_rate().get() != self.sample_rate
-            || spec.channels() != CHANNELS
-            || !present
-            || source.render_revision() != pending.revision
-            || source.start() != pending.source_start
-            || source.end() != pending.source_end
-        {
-            return Err(
-                "consumed source lost output, revision, spec, origin or geometry custody"
-                    .to_owned(),
-            );
-        }
-        let identity = SourceIdentity {
-            spec,
-            source_revision,
-            media_origin: Some(origin),
-        };
-        if let Some((&previous, interval)) = self.intervals.last_key_value() {
-            let end = previous
-                .checked_add(
-                    i64::try_from(interval.source.output_frames())
-                        .map_err(|error| error.to_string())?,
-                )
-                .ok_or_else(|| "native consumed endpoint overflows".to_owned())?;
-            if pending.output.start < end {
-                return Err(
-                    "native consumed intervals overlap, duplicate or arrive out of order"
-                        .to_owned(),
-                );
-            }
-        }
-        let segment = pending
-            .segment
-            .ok_or_else(|| "consumed segment identity disappeared".to_owned())?;
-        if self
-            .intervals
-            .insert(
-                pending.output.start,
-                Interval {
-                    identity,
-                    segment,
-                    transport_revision: pending.transport_revision,
-                    source,
-                },
-            )
-            .is_some()
-        {
-            return Err("duplicate consumed output interval for one track".to_owned());
-        }
-        Ok(())
-    }
-
-    pub fn command_boundary(
-        &self,
-        retained: Range<i64>,
-        previous: u64,
-        revision: u64,
-        expected: i64,
-    ) -> Result<(), String> {
-        let issued = retained.start;
-        let mut first_changed = None;
-        for (start, interval) in self.covered(retained)? {
-            let start = start.max(issued);
-            let actual = interval.source.render_revision();
-            if start < expected && actual != previous {
-                return Err("consumed source law changed before the admitted lane frame".to_owned());
-            }
-            if actual == revision {
-                first_changed = Some(first_changed.map_or(start, |first: i64| first.min(start)));
-            }
-        }
-        if first_changed != Some(expected) {
-            return Err(format!(
-                "new source law first consumed at {first_changed:?}, expected {expected}"
-            ));
-        }
-        Ok(())
-    }
-
-    pub fn covered(&self, retained: Range<i64>) -> Result<BTreeMap<i64, Interval>, String> {
-        let mut selected = BTreeMap::new();
-        let mut cursor = retained.start;
-        for (&start, &interval) in self.intervals.range(..retained.end) {
-            let end = start
-                .checked_add(
-                    i64::try_from(interval.source.output_frames())
-                        .map_err(|error| error.to_string())?,
-                )
-                .ok_or_else(|| "consumed output endpoint overflows".to_owned())?;
-            if end <= retained.start {
-                continue;
-            }
-            if start > cursor || (start < cursor && cursor != retained.start) {
-                return Err(format!(
-                    "consumed PCM coverage has a gap or overlap at {cursor}; next={start}..{end}"
-                ));
-            }
-            cursor = end;
-            selected.insert(start, interval);
-        }
-        if cursor < retained.end || selected.is_empty() {
-            return Err(format!(
-                "consumed PCM witness ends at {cursor}, before retained endpoint {}",
-                retained.end
-            ));
-        }
-        Ok(selected)
     }
 
     /// Retain the exact source law while removing callback and packet boundaries.

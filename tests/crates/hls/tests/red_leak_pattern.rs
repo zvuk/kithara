@@ -27,8 +27,6 @@ use kithara_integration_tests::{
 };
 use kithara_test_utils::{TestTempDir, temp_dir};
 
-const SETTLE_BUDGET: Duration = Duration::from_secs(5);
-
 /// A peer that behaves like `HlsPeer`: `poll_next` never returns
 /// `Ready(None)` — always `Pending`.
 struct ImmortalPeer {
@@ -117,6 +115,7 @@ async fn red_hls_source_drop_leaks_peer(
     #[future(awt)] test_pattern_hls: CreatedHls,
     temp_dir: TestTempDir,
 ) -> Result<(), Box<dyn StdError + Send + Sync>> {
+    const SETTLE_BUDGET: Duration = Duration::from_secs(5);
     const ITERATIONS: usize = 10;
 
     let hls = test_pattern_hls;

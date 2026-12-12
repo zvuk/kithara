@@ -131,6 +131,12 @@ pub(super) struct Target {
 }
 
 impl Target {
+    /// Whether a replacement seat is in flight; its receipt alone applies
+    /// the requested play state.
+    pub(super) fn seated(&self) -> bool {
+        matches!(self.continued, Some(Continuation::Seat(_)))
+    }
+
     pub(super) fn set_playing(&mut self, playing: bool) {
         if self.playing != playing
             && !matches!(
@@ -141,12 +147,6 @@ impl Target {
             self.continued = None;
         }
         self.playing = playing;
-    }
-
-    /// Whether a replacement seat is in flight; its receipt alone applies
-    /// the requested play state.
-    pub(super) fn seated(&self) -> bool {
-        matches!(self.continued, Some(Continuation::Seat(_)))
     }
 }
 

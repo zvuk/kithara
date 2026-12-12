@@ -29,7 +29,6 @@ const SIZES: [usize; 19] = [
     0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 15, 16, 17, 63, 64, 66, 258, 1023, 4096,
 ];
 const OFFSETS: [usize; 2] = [0, 1];
-const STRIDES: [usize; 5] = [1, 2, 3, 6, 9];
 const RATE: u32 = 48_000;
 const UNWRITTEN: f32 = -1.0;
 /// A signaling `NaN`: a plain copy keeps its quiet bit clear.
@@ -448,6 +447,8 @@ fn downmix_pair_matches_the_scalar_mean(#[case] rows: fn() -> Vec<Pairs>) {
 
 #[kithara::test]
 fn scatter_and_gather_match_the_oracle() {
+    const STRIDES: [usize; 5] = [1, 2, 3, 6, 9];
+
     for size in SIZES {
         for step in STRIDES {
             for channel in 0..step {
@@ -652,13 +653,14 @@ mod oracle {
 /// Largest error of a cascade against the `f64` oracle, relative to the
 /// oracle's peak: −100 dB.
 const PARITY: f64 = 1.0e-5;
-const CUTOFFS: [[f64; 4]; 2] = [
-    [1_000.0, 2_000.0, 4_000.0, 8_000.0],
-    [3_000.0, 5_000.0, 7_000.0, 9_000.0],
-];
 
 /// Section coefficients per half of the stream: the second half retunes.
 fn halves(sections: usize) -> [Vec<[f32; 5]>; 2] {
+    const CUTOFFS: [[f64; 4]; 2] = [
+        [1_000.0, 2_000.0, 4_000.0, 8_000.0],
+        [3_000.0, 5_000.0, 7_000.0, 9_000.0],
+    ];
+
     CUTOFFS.map(|cutoffs| {
         cutoffs
             .iter()
@@ -1063,8 +1065,6 @@ fn sum_squares_tracks_the_f64_sum_on_every_backend(#[case] rows: fn() -> Vec<Vec
 /// Largest interpolation error against the `f64` oracle, relative to the
 /// window peak: four `f32` epsilons.
 const INTERP_PARITY: f64 = 4.768_371_582_031_25e-7;
-const INTERP_WINDOW: u16 = 257;
-const INTERP_POSITIONS: u16 = 1_000;
 const INTERP_METHODS: [Interpolation; 4] = [
     Interpolation::Linear,
     Interpolation::Quadratic,
@@ -1109,6 +1109,9 @@ fn interp_oracle(method: Interpolation, window: &[f32], position: f32) -> f64 {
 
 #[kithara::test]
 fn every_interpolation_backend_tracks_the_f64_oracle() {
+    const INTERP_WINDOW: u16 = 257;
+    const INTERP_POSITIONS: u16 = 1_000;
+
     let backends: Vec<(&str, Interp)> = route::table::interpolate::routes().collect();
     let window: Vec<f32> = signal(
         usize::from(INTERP_WINDOW).saturating_add(SPECIALS.len()),
@@ -1156,10 +1159,11 @@ fn every_interpolation_backend_tracks_the_f64_oracle() {
 /// Neighbours of opposite sign cancel in the Catmull-Rom coefficients; `f32`
 /// arithmetic there loses more than the four epsilons the contract allows.
 const CANCELLING_WINDOW: [f32; 4] = [-0.573_767_2, 0.718_489_6, -0.533_961_2, 0.338_097_85];
-const CANCELLING_POSITION: f32 = 1.947_738_2;
 
 #[kithara::test]
 fn every_interpolation_backend_rounds_once_on_a_cancelling_window() {
+    const CANCELLING_POSITION: f32 = 1.947_738_2;
+
     let backends: Vec<(&str, Interp)> = route::table::interpolate::routes().collect();
     let peak = CANCELLING_WINDOW
         .iter()
@@ -1484,14 +1488,14 @@ fn mul_add_rounds_within_one_ulp_at_every_level() {
     }
 }
 
-/// `(1 + 2^-12)*(1 + 2^-12) - (1 + 2^-11)` is exactly 2^-24, but the product
-/// rounded alone cancels to `0.0`: a kernel that rounds the product before
-/// the add loses the whole result.
-const CANCELLING_TRIPLE: [f32; 3] = [1.000_244_1, 1.000_244_1, -1.000_488_3];
-
 #[kithara::test]
 #[case::routed(vectors)]
 fn every_multiply_add_rounds_once_on_a_cancelling_triple(#[case] rows: fn() -> Vec<Vectors>) {
+    /// `(1 + 2^-12)*(1 + 2^-12) - (1 + 2^-11)` is exactly 2^-24, but the product
+    /// rounded alone cancels to `0.0`: a kernel that rounds the product before
+    /// the add loses the whole result.
+    const CANCELLING_TRIPLE: [f32; 3] = [1.000_244_1, 1.000_244_1, -1.000_488_3];
+
     let [x, y, acc] = CANCELLING_TRIPLE;
     let exact = f64::from(x).mul_add(f64::from(y), f64::from(acc));
     let assert_rounds_once = |context: &str, output: &[f32]| {
@@ -1787,13 +1791,6 @@ fn gain_ulps(curve: FadeCurve) -> usize {
     }
 }
 
-const CURVES: [FadeCurve; 4] = [
-    FadeCurve::EqualPower3dB,
-    FadeCurve::EqualPower6dB,
-    FadeCurve::SquareRoot,
-    FadeCurve::Linear,
-];
-
 #[kithara::test]
 fn in_place_product_preserves_ieee_prefixes_at_every_level() {
     type Product = fn(&mut [f32], &[f32]) -> usize;
@@ -1841,6 +1838,13 @@ type Gains = fn(FadeCurve, &[f32], &mut [f32], &mut [f32]) -> usize;
 
 #[kithara::test]
 fn fade_gains_track_the_f64_curves_at_every_level() {
+    const CURVES: [FadeCurve; 4] = [
+        FadeCurve::EqualPower3dB,
+        FadeCurve::EqualPower6dB,
+        FadeCurve::SquareRoot,
+        FadeCurve::Linear,
+    ];
+
     let fallback: Gains = |curve, positions, outgoing, incoming| dispatch!(Level::fallback(), simd => fade::gains_kernel(simd, curve, positions, outgoing, incoming));
     let positions = fade_positions();
     for (name, gains) in route::table::fade_gains::routes().chain([("fallback", fallback)]) {

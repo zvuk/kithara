@@ -42,33 +42,9 @@ impl HlsStreamBuilder {
         }
     }
 
-    /// Set the ABR variant index (default: `Manual(0)`).
-    pub const fn variant(mut self, variant: usize) -> Self {
-        self.initial_abr_mode = AbrMode::Manual(VariantIndex::new(variant));
-        self
-    }
-
     /// Override the initial ABR mode entirely.
     pub const fn abr_mode(mut self, mode: AbrMode) -> Self {
         self.initial_abr_mode = mode;
-        self
-    }
-
-    /// Use a subdirectory under `temp_dir` for the asset store.
-    pub const fn store_subdir(mut self, subdir: &'static str) -> Self {
-        self.store_subdir = Some(subdir);
-        self
-    }
-
-    /// Set the maximum number of cached assets in the store.
-    pub const fn max_assets(mut self, max_assets: usize) -> Self {
-        self.max_assets = Some(max_assets);
-        self
-    }
-
-    /// Set the maximum total bytes for cached assets in the store.
-    pub const fn max_bytes(mut self, max_bytes: u64) -> Self {
-        self.max_bytes = Some(max_bytes);
         self
     }
 
@@ -103,6 +79,30 @@ impl HlsStreamBuilder {
         Stream::<Hls<TestPools>>::new(config)
             .await
             .expect("HLS stream creation")
+    }
+
+    /// Set the maximum number of cached assets in the store.
+    pub const fn max_assets(mut self, max_assets: usize) -> Self {
+        self.max_assets = Some(max_assets);
+        self
+    }
+
+    /// Set the maximum total bytes for cached assets in the store.
+    pub const fn max_bytes(mut self, max_bytes: u64) -> Self {
+        self.max_bytes = Some(max_bytes);
+        self
+    }
+
+    /// Use a subdirectory under `temp_dir` for the asset store.
+    pub const fn store_subdir(mut self, subdir: &'static str) -> Self {
+        self.store_subdir = Some(subdir);
+        self
+    }
+
+    /// Set the ABR variant index (default: `Manual(0)`).
+    pub const fn variant(mut self, variant: usize) -> Self {
+        self.initial_abr_mode = AbrMode::Manual(VariantIndex::new(variant));
+        self
     }
 }
 

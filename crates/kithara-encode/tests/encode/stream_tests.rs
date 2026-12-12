@@ -17,11 +17,11 @@ const SAMPLE_RATE: u32 = 48_000;
 const CHANNELS: u16 = 2;
 const TONE_HZ: f64 = 440.0;
 const FRAMES: usize = 48_000;
-const PUSH_FRAMES: usize = 1_500;
-const BIT_RATE: u64 = 128_000;
-const PRIMING_SKIP_FRAMES: usize = 4_800;
 
 fn encode_stream(samples: &[f32]) -> EncodedTrack {
+    const PUSH_FRAMES: usize = 1_500;
+    const BIT_RATE: u64 = 128_000;
+
     let mut encoder = StreamEncoder::builder()
         .backend(StreamBackend::Ffmpeg)
         .sample_rate(SAMPLE_RATE)
@@ -78,6 +78,8 @@ fn decode_left_channel(bytes: Vec<u8>) -> Vec<f32> {
 
 #[kithara::test]
 fn pushed_f32_sine_survives_encode_mux_and_decode(stream_sine: Vec<f32>) {
+    const PRIMING_SKIP_FRAMES: usize = 4_800;
+
     let track = encode_stream(&stream_sine);
     assert!(
         track.access_units.len() >= FRAMES / StreamEncoder::FRAME_SAMPLES,

@@ -15,10 +15,6 @@ impl StartupSource {
     const COLLECTION: &str = "collection";
     const ID: &'static str = "startup";
 
-    pub(in crate::gui) fn registered(urls: Vec<String>) -> Registration {
-        super::listed(Self::ID, move |text| Ok(Box::new(Self::new(urls, text)?)))
-    }
-
     pub(in crate::gui) fn new(urls: Vec<String>, text: &TextDoc) -> Result<Self, UiDocError> {
         let mut tracks: Vec<Track> = Vec::with_capacity(urls.len());
         for url in urls {
@@ -38,6 +34,10 @@ impl StartupSource {
             tracks,
             listing: false,
         })
+    }
+
+    pub(in crate::gui) fn registered(urls: Vec<String>) -> Registration {
+        super::listed(Self::ID, move |text| Ok(Box::new(Self::new(urls, text)?)))
     }
 }
 
@@ -59,6 +59,13 @@ impl LibrarySource for StartupSource {
         Self::ID
     }
 
+    fn row_key(&self, row: usize) -> Option<&str> {
+        self.listing
+            .then(|| self.tracks.get(row))
+            .flatten()
+            .map(Track::url)
+    }
+
     fn rows(&self, selected: Option<&str>) -> Vec<TableRow<'_>> {
         if !self.listing {
             return Vec::new();
@@ -67,13 +74,6 @@ impl LibrarySource for StartupSource {
             .iter()
             .map(|track| track.row(selected == Some(track.url())))
             .collect()
-    }
-
-    fn row_key(&self, row: usize) -> Option<&str> {
-        self.listing
-            .then(|| self.tracks.get(row))
-            .flatten()
-            .map(Track::url)
     }
 
     fn select(&mut self, node: &str) {

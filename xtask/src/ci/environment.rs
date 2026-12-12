@@ -152,7 +152,7 @@ impl CiEnvironment {
         lane: LaneTarget<'_>,
     ) -> Result<Self> {
         config.validate()?;
-        raise_open_file_limit()?;
+        open_files::raise_limit()?;
         let project_root =
             env::var_os("CI_PROJECT_DIR").map_or_else(|| ctx.root.clone(), PathBuf::from);
         let home = env::var_os("HOME")
@@ -337,26 +337,35 @@ pub(crate) fn scratch_root() -> PathBuf {
 }
 
 #[cfg(unix)]
-fn raise_open_file_limit() -> Result<()> {
+mod open_files {
+    use anyhow::{Context, Result};
     use nix::sys::resource::{Resource, getrlimit, setrlimit};
 
-    let (soft, hard) =
-        getrlimit(Resource::RLIMIT_NOFILE).context("reading the file descriptor limit")?;
-    let target = hard.min(consts::OPEN_FILES);
-    if soft >= target {
-        return Ok(());
+    use crate::consts;
+
+    pub(super) fn raise_limit() -> Result<()> {
+        let (soft, hard) =
+            getrlimit(Resource::RLIMIT_NOFILE).context("reading the file descriptor limit")?;
+        let target = hard.min(consts::OPEN_FILES);
+        if soft >= target {
+            return Ok(());
+        }
+        setrlimit(Resource::RLIMIT_NOFILE, target, hard)
+            .context("raising the file descriptor limit")?;
+        Ok(())
     }
-    setrlimit(Resource::RLIMIT_NOFILE, target, hard)
-        .context("raising the file descriptor limit")?;
-    Ok(())
 }
 
-/// Windows hands out handles from a pool and has no per-process ceiling to
-/// lift, so the suite already gets the budget the Unix executors have to ask
-/// for.
 #[cfg(not(unix))]
-fn raise_open_file_limit() -> Result<()> {
-    Ok(())
+mod open_files {
+    use anyhow::Result;
+
+    /// Windows hands out handles from a pool and has no per-process ceiling to
+    /// lift, so the suite already gets the budget the Unix executors have to ask
+    /// for.
+    pub(super) fn raise_limit() -> Result<()> {
+        Ok(())
+    }
 }
 
 fn shared_root(config: &CiConfig, cache_group: CacheGroup) -> PathBuf {

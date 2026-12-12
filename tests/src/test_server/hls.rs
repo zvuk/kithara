@@ -1,11 +1,7 @@
 use kithara::{platform::sync::Arc, stream::AudioCodec};
-#[cfg(target_arch = "wasm32")]
-use reqwest::Client;
 use thiserror::Error;
 use url::Url;
 
-#[cfg(target_arch = "wasm32")]
-use crate::token_store::{TokenRequest, TokenResponse};
 use crate::{
     fixture_protocol::{
         DataMode, DelayRule, EncryptionRequest, HttpErrorRule, InitMode, PackagedAudioRequest,
@@ -52,12 +48,6 @@ impl CreatedHls {
         }
     }
 
-    /// The spec this fixture was created from.
-    #[must_use]
-    pub fn spec(&self) -> &HlsSpec {
-        &self.fixture.spec
-    }
-
     #[must_use]
     pub fn init_url(&self, variant: usize) -> Url {
         self.base_url
@@ -91,6 +81,12 @@ impl CreatedHls {
         self.base_url
             .join(&hls_segment_path_from_ref(&self.token, variant, segment))
             .expect("join HLS segment URL")
+    }
+
+    /// The spec this fixture was created from.
+    #[must_use]
+    pub fn spec(&self) -> &HlsSpec {
+        &self.fixture.spec
     }
 
     #[must_use]
@@ -127,6 +123,16 @@ impl HlsFixtureBuilder {
 
     fn clear_packaged_audio(&mut self) {
         self.spec.packaged_audio = None;
+    }
+
+    /// Set the `CODECS` attribute for all Legacy variant streams. Used
+    /// by fixtures that ship synthetic payloads under generic URIs
+    /// (e.g. raw PCM under `.m4s`) to signal the real container to
+    /// the HLS parser.
+    #[must_use]
+    pub fn codecs(mut self, codecs: String) -> Self {
+        self.spec.codecs = Some(codecs);
+        self
     }
 
     #[must_use]
@@ -198,16 +204,6 @@ impl HlsFixtureBuilder {
     #[must_use]
     pub const fn head_reported_segment_size(mut self, head_reported_segment_size: usize) -> Self {
         self.spec.head_reported_segment_size = Some(head_reported_segment_size);
-        self
-    }
-
-    /// Set the `CODECS` attribute for all Legacy variant streams. Used
-    /// by fixtures that ship synthetic payloads under generic URIs
-    /// (e.g. raw PCM under `.m4s`) to signal the real container to
-    /// the HLS parser.
-    #[must_use]
-    pub fn codecs(mut self, codecs: String) -> Self {
-        self.spec.codecs = Some(codecs);
         self
     }
 
@@ -327,6 +323,21 @@ impl HlsFixtureBuilder {
         self
     }
 
+    #[must_use]
+    pub fn packaged_audio_aac_he(self, sample_rate: u32, channels: u16) -> Self {
+        self.packaged_audio_signal_aac_he(sample_rate, channels, PackagedSignal::Sawtooth)
+    }
+
+    #[must_use]
+    pub fn packaged_audio_aac_he_v2(self, sample_rate: u32, channels: u16) -> Self {
+        self.packaged_audio_signal_aac_he_v2(sample_rate, channels, PackagedSignal::Sawtooth)
+    }
+
+    #[must_use]
+    pub fn packaged_audio_aac_lc(self, sample_rate: u32, channels: u16) -> Self {
+        self.packaged_audio_signal_aac_lc(sample_rate, channels, PackagedSignal::Sawtooth)
+    }
+
     /// Override the encoder bit-rate hint on the packaged-audio request set
     /// by one of the `packaged_audio_*` builders. `None` keeps the codec's
     /// default (set by `default_bit_rate`).
@@ -344,44 +355,35 @@ impl HlsFixtureBuilder {
         self
     }
 
-    #[must_use]
-    pub fn packaged_audio_aac_lc(self, sample_rate: u32, channels: u16) -> Self {
-        self.packaged_audio_signal_aac_lc(sample_rate, channels, PackagedSignal::Sawtooth)
+    /// Configure packaged audio with the given codec + payload source. The
+    /// public per-codec helpers are thin wrappers that forward to this fn
+    /// with the matching `codec` / `default_bit_rate(codec)` pair.
+    fn packaged_audio_codec_source(
+        mut self,
+        codec: AudioCodec,
+        sample_rate: u32,
+        channels: u16,
+        source: impl Into<PackagedAudioSource>,
+    ) -> Self {
+        self.set_packaged_audio(PackagedAudioRequest {
+            codec,
+            sample_rate,
+            channels,
+            timescale: Some(sample_rate),
+            bit_rate: Some(Self::default_bit_rate(codec)),
+            source: source.into(),
+            variant_overrides: Vec::new(),
+            start_frame: None,
+            encoder_delay: None,
+            trailing_delay: None,
+            gapless_encoding: crate::fixture_protocol::GaplessEncoding::None,
+        });
+        self
     }
 
     #[must_use]
     pub fn packaged_audio_flac(self, sample_rate: u32, channels: u16) -> Self {
         self.packaged_audio_signal_flac(sample_rate, channels, PackagedSignal::Sawtooth)
-    }
-
-    #[must_use]
-    pub fn packaged_audio_aac_he(self, sample_rate: u32, channels: u16) -> Self {
-        self.packaged_audio_signal_aac_he(sample_rate, channels, PackagedSignal::Sawtooth)
-    }
-
-    #[must_use]
-    pub fn packaged_audio_aac_he_v2(self, sample_rate: u32, channels: u16) -> Self {
-        self.packaged_audio_signal_aac_he_v2(sample_rate, channels, PackagedSignal::Sawtooth)
-    }
-
-    #[must_use]
-    pub fn packaged_audio_signal_aac_he(
-        self,
-        sample_rate: u32,
-        channels: u16,
-        signal: PackagedSignal,
-    ) -> Self {
-        self.packaged_audio_codec_source(AudioCodec::AacHe, sample_rate, channels, signal)
-    }
-
-    #[must_use]
-    pub fn packaged_audio_signal_aac_he_v2(
-        self,
-        sample_rate: u32,
-        channels: u16,
-        signal: PackagedSignal,
-    ) -> Self {
-        self.packaged_audio_codec_source(AudioCodec::AacHeV2, sample_rate, channels, signal)
     }
 
     #[must_use]
@@ -402,6 +404,26 @@ impl HlsFixtureBuilder {
         patterns: Vec<PcmPattern>,
     ) -> Self {
         self.packaged_audio_codec_source(AudioCodec::Flac, sample_rate, channels, patterns)
+    }
+
+    #[must_use]
+    pub fn packaged_audio_signal_aac_he(
+        self,
+        sample_rate: u32,
+        channels: u16,
+        signal: PackagedSignal,
+    ) -> Self {
+        self.packaged_audio_codec_source(AudioCodec::AacHe, sample_rate, channels, signal)
+    }
+
+    #[must_use]
+    pub fn packaged_audio_signal_aac_he_v2(
+        self,
+        sample_rate: u32,
+        channels: u16,
+        signal: PackagedSignal,
+    ) -> Self {
+        self.packaged_audio_codec_source(AudioCodec::AacHeV2, sample_rate, channels, signal)
     }
 
     #[must_use]
@@ -466,32 +488,6 @@ impl HlsFixtureBuilder {
         self.spec.packaged_audio = Some(packaged_audio);
     }
 
-    /// Configure packaged audio with the given codec + payload source. The
-    /// public per-codec helpers are thin wrappers that forward to this fn
-    /// with the matching `codec` / `default_bit_rate(codec)` pair.
-    fn packaged_audio_codec_source(
-        mut self,
-        codec: AudioCodec,
-        sample_rate: u32,
-        channels: u16,
-        source: impl Into<PackagedAudioSource>,
-    ) -> Self {
-        self.set_packaged_audio(PackagedAudioRequest {
-            codec,
-            sample_rate,
-            channels,
-            timescale: Some(sample_rate),
-            bit_rate: Some(Self::default_bit_rate(codec)),
-            source: source.into(),
-            variant_overrides: Vec::new(),
-            start_frame: None,
-            encoder_delay: None,
-            trailing_delay: None,
-            gapless_encoding: crate::fixture_protocol::GaplessEncoding::None,
-        });
-        self
-    }
-
     #[must_use]
     pub fn variant_bandwidths(mut self, variant_bandwidths: Vec<u64>) -> Self {
         self.spec.variant_bandwidths = Some(variant_bandwidths);
@@ -511,30 +507,43 @@ impl Default for HlsFixtureBuilder {
     }
 }
 
+/// Browser-only token registration: the wasm fixture server asks the native
+/// test server for the token its HLS routes hand out.
 #[cfg(target_arch = "wasm32")]
-pub(crate) async fn post_token(
-    base_url: &Url,
-    request: &TokenRequest,
-) -> Result<String, CreateHlsError> {
-    let body = serde_json::to_vec(request).expect("token request must serialize");
-    let response = Client::new()
-        .post(
-            base_url
-                .join("/token")
-                .expect("join token registration URL"),
-        )
-        .header("content-type", "application/json")
-        .body(body)
-        .send()
-        .await
-        .map_err(CreateHlsError::Request)?
-        .error_for_status()
-        .map_err(CreateHlsError::Response)?;
-    let text = response.text().await.map_err(CreateHlsError::Response)?;
-    serde_json::from_str::<TokenResponse>(&text)
-        .map(|response| response.token)
-        .map_err(CreateHlsError::Parse)
+mod wasm {
+    use reqwest::Client;
+    use url::Url;
+
+    use super::CreateHlsError;
+    use crate::token_store::{TokenRequest, TokenResponse};
+
+    pub(crate) async fn post_token(
+        base_url: &Url,
+        request: &TokenRequest,
+    ) -> Result<String, CreateHlsError> {
+        let body = serde_json::to_vec(request).expect("token request must serialize");
+        let response = Client::new()
+            .post(
+                base_url
+                    .join("/token")
+                    .expect("join token registration URL"),
+            )
+            .header("content-type", "application/json")
+            .body(body)
+            .send()
+            .await
+            .map_err(CreateHlsError::Request)?
+            .error_for_status()
+            .map_err(CreateHlsError::Response)?;
+        let text = response.text().await.map_err(CreateHlsError::Response)?;
+        serde_json::from_str::<TokenResponse>(&text)
+            .map(|response| response.token)
+            .map_err(CreateHlsError::Parse)
+    }
 }
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) use wasm::post_token;
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {

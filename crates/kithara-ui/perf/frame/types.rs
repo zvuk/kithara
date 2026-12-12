@@ -21,10 +21,10 @@ pub(crate) enum Step {
 }
 
 impl Interaction {
-    const START: (f32, f32) = (0.25, 0.25);
-    const MIDDLE: (f32, f32) = (0.5, 0.5);
     const END: (f32, f32) = (0.75, 0.75);
     const LEADING: (f32, f32) = (0.2, 0.5);
+    const MIDDLE: (f32, f32) = (0.5, 0.5);
+    const START: (f32, f32) = (0.25, 0.25);
 
     pub(crate) fn steps(self, rect: Rect) -> Vec<Step> {
         let at = |fraction| Step::Move(inside(rect, fraction));

@@ -47,10 +47,6 @@ struct DecoderDeps<B, S> {
 }
 
 impl<B: Default + ResamplerBackend, S> DecoderDeps<B, S> {
-    fn resampler_config(&self, rate: Option<NonZeroU32>) -> Option<DecoderResamplerConfig<B>> {
-        self.decoder.build_resampler_config(rate)
-    }
-
     fn publish_initial_events(
         &self,
         bus: &EventBus,
@@ -89,6 +85,10 @@ impl<B: Default + ResamplerBackend, S> DecoderDeps<B, S> {
         {
             bus.publish(event);
         }
+    }
+
+    fn resampler_config(&self, rate: Option<NonZeroU32>) -> Option<DecoderResamplerConfig<B>> {
+        self.decoder.build_resampler_config(rate)
     }
 }
 

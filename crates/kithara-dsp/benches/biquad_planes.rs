@@ -3,7 +3,10 @@
 use std::num::NonZeroUsize;
 
 use criterion::{BatchSize, BenchmarkId, Criterion, Throughput};
-use kithara_dsp::filter::{Biquad, Coefficients, Hertz, Type};
+use kithara_dsp::{
+    filter::{Biquad, Coefficients, Hertz, Type},
+    routes::biquad_window,
+};
 use num_traits::ToPrimitive;
 
 const PLANES: NonZeroUsize = NonZeroUsize::MIN.saturating_add(7);
@@ -222,7 +225,7 @@ fn bench_windows(c: &mut Criterion) {
                 BatchSize::SmallInput,
             );
         });
-        for (name, kernel) in kithara_dsp::routes::biquad_window::routes() {
+        for (name, kernel) in biquad_window::routes() {
             group.bench_function(BenchmarkId::new(format!("routes_{name}"), frames), |b| {
                 b.iter_batched_ref(
                     || packed.clone(),

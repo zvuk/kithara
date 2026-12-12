@@ -1,8 +1,3 @@
-//! Flash-side sync primitives: re-import stubs where flash adds no semantics
-//! (`Mutex`/`RwLock` — bounded critical sections stay flash-blind by
-//! contract), flash-aware primitives where it does (`Condvar`, `Notify`,
-//! `mpsc`).
-
 pub(crate) mod condvar;
 pub mod mpsc;
 pub(crate) mod mutex;

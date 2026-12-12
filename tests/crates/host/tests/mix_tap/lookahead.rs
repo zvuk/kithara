@@ -1,10 +1,3 @@
-//! The session limiter's lookahead, seen through the master tap.
-//!
-//! The deck plays the 4 410-frame half-scale constant, below the default
-//! ceiling, so the limiter keeps every sample's bits and the takes differ only
-//! by the delay. Under the realtime sanitizer the same case runs the delayed
-//! limiter on the audio callback.
-
 use std::num::NonZeroU32;
 
 use kithara::{

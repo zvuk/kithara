@@ -328,7 +328,7 @@ mod tests {
         assert_eq!(got.coverage(), want.coverage());
     }
 
-    // Test-only writer for the frozen v9 layout, used to measure the same fixture.
+    /// Test-only writer for the frozen v9 layout, used to measure the same fixture.
     fn legacy_v9(analysis: &TrackAnalysis) -> Vec<u8> {
         use kithara_signal::CoverageWrite;
         let mut bytes = Vec::new();

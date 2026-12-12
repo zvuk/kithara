@@ -35,6 +35,16 @@ struct SourceRequest {
 }
 
 impl Segment {
+    pub(super) fn answer_request(
+        &mut self,
+        seq: Seq,
+        verdict: Result<(), Rejection<TrackFailureKind>>,
+    ) {
+        if let Some(request) = self.request.as_mut().filter(|request| request.seq == seq) {
+            request.verdict = Some(verdict);
+        }
+    }
+
     pub(super) fn issued(id: SegmentId, origin: Option<Position>, speed: f32) -> Self {
         Self {
             id,
@@ -46,19 +56,10 @@ impl Segment {
         }
     }
 
-    pub(super) fn with_request(mut self, seq: Seq) -> Self {
-        self.request = Some(SourceRequest { seq, verdict: None });
-        self
-    }
-
-    pub(super) fn answer_request(
-        &mut self,
-        seq: Seq,
-        verdict: Result<(), Rejection<TrackFailureKind>>,
-    ) {
-        if let Some(request) = self.request.as_mut().filter(|request| request.seq == seq) {
-            request.verdict = Some(verdict);
-        }
+    /// Records the lane's readiness report; a report for another segment
+    /// leaves this one unready.
+    pub(super) fn report_ready(&mut self, ready: SegmentId) {
+        self.ready = ready == self.id;
     }
 
     pub(super) fn request_seq(&self) -> Option<Seq> {
@@ -69,10 +70,9 @@ impl Segment {
         self.request.and_then(|request| request.verdict)
     }
 
-    /// Records the lane's readiness report; a report for another segment
-    /// leaves this one unready.
-    pub(super) fn report_ready(&mut self, ready: SegmentId) {
-        self.ready = ready == self.id;
+    pub(super) fn with_request(mut self, seq: Seq) -> Self {
+        self.request = Some(SourceRequest { seq, verdict: None });
+        self
     }
 }
 
@@ -101,30 +101,9 @@ pub(super) struct Adoptions {
 }
 
 impl Adoptions {
-    pub(super) fn take(&mut self, seq: Seq) -> Option<Adoption> {
-        let index = self.inflight.iter().position(|adopt| adopt.seq == seq)?;
-        Some(self.inflight.remove(index))
-    }
-
     /// A deck adoption of `segment` is in flight.
     pub(super) fn adopts(&self, segment: SegmentId) -> bool {
         self.inflight.iter().any(|adopt| adopt.segment == segment)
-    }
-
-    pub(super) fn includes(&self, seq: Seq) -> bool {
-        self.inflight.iter().any(|adopt| adopt.seq == seq)
-    }
-
-    delegate::delegate! {
-        to self.inflight {
-            /// A cancelled repeat is still in flight; lane commands wait for it.
-            #[expr($.any(|adopt| adopt.cancelled))]
-            #[call(iter)]
-            pub(super) fn cancelling(&self) -> bool;
-            #[expr($.any(|adopt| adopt.parked.is_some()))]
-            #[call(iter)]
-            pub(super) fn parking(&self) -> bool;
-        }
     }
 
     pub(super) fn cancel_parked(&mut self) {
@@ -138,5 +117,26 @@ impl Adoptions {
     pub(super) fn clear(&mut self) {
         self.inflight.clear();
         self.newest_epoch = None;
+    }
+
+    pub(super) fn includes(&self, seq: Seq) -> bool {
+        self.inflight.iter().any(|adopt| adopt.seq == seq)
+    }
+
+    pub(super) fn take(&mut self, seq: Seq) -> Option<Adoption> {
+        let index = self.inflight.iter().position(|adopt| adopt.seq == seq)?;
+        Some(self.inflight.remove(index))
+    }
+
+    delegate::delegate! {
+        to self.inflight {
+            /// A cancelled repeat is still in flight; lane commands wait for it.
+            #[expr($.any(|adopt| adopt.cancelled))]
+            #[call(iter)]
+            pub(super) fn cancelling(&self) -> bool;
+            #[expr($.any(|adopt| adopt.parked.is_some()))]
+            #[call(iter)]
+            pub(super) fn parking(&self) -> bool;
+        }
     }
 }

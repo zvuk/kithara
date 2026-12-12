@@ -1,9 +1,12 @@
 use std::{
-    env, fs, io,
+    env, fs,
+    fs::OpenOptions,
+    io::ErrorKind,
     path::{Path, PathBuf},
     process::{self, Command},
 };
 
+use fs4::FileExt;
 use sha2::{Digest, Sha256};
 
 /// Where a fetched model lands, so a rebuild does not fetch it again.
@@ -135,7 +138,7 @@ fn model_lock(cache: &Path, path: &Path) -> Option<fs::File> {
         return None;
     }
     let lock_path = path.with_extension("onnx.lock");
-    let lock = match fs::OpenOptions::new()
+    let lock = match OpenOptions::new()
         .create(true)
         .truncate(false)
         .write(true)
@@ -147,7 +150,7 @@ fn model_lock(cache: &Path, path: &Path) -> Option<fs::File> {
             return None;
         }
     };
-    if let Err(err) = fs4::FileExt::lock(&lock) {
+    if let Err(err) = FileExt::lock(&lock) {
         println!("cargo::error=cannot lock {}: {err}", lock_path.display());
         return None;
     }
@@ -238,7 +241,7 @@ fn materialize(source: &Path, bytes: &[u8]) -> bool {
     match fs::read(&output) {
         Ok(current) if current == bytes => return true,
         Ok(_) => {}
-        Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+        Err(err) if err.kind() == ErrorKind::NotFound => {}
         Err(err) => {
             println!("cargo::error=cannot read {}: {err}", output.display());
             return false;

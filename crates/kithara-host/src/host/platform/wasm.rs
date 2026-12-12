@@ -28,6 +28,28 @@ type StartedPlatform<S, O> = (
 );
 
 impl<S, O: HostOwner<S>> Platform<S, O> {
+    #[cfg(feature = "offline")]
+    pub(in crate::host) fn offline(
+        config: HostConfig<S>,
+        root: HostRoot,
+        view: RootView,
+        layer: impl FnOnce(HostCore<S, O::Deck>) -> O + MaybeSend + 'static,
+    ) -> Result<StartedOffline<S, O>, PlayError>
+    where
+        S: HasPool<f32> + Send + Sync + 'static,
+    {
+        let (dispatcher, runtime) = OfflineRuntime::new(config, root, view, layer)?;
+        Ok((
+            dispatcher,
+            Self {
+                web_state: None,
+                web_route: None,
+                marker: PhantomData,
+            },
+            runtime,
+        ))
+    }
+
     pub(in crate::host) fn realtime(
         root: HostRoot,
         view: RootView,
@@ -54,28 +76,6 @@ impl<S, O: HostOwner<S>> Platform<S, O> {
                 web_route: Some(route),
                 marker: PhantomData,
             },
-        ))
-    }
-
-    #[cfg(feature = "offline")]
-    pub(in crate::host) fn offline(
-        config: HostConfig<S>,
-        root: HostRoot,
-        view: RootView,
-        layer: impl FnOnce(HostCore<S, O::Deck>) -> O + MaybeSend + 'static,
-    ) -> Result<StartedOffline<S, O>, PlayError>
-    where
-        S: HasPool<f32> + Send + Sync + 'static,
-    {
-        let (dispatcher, runtime) = OfflineRuntime::new(config, root, view, layer)?;
-        Ok((
-            dispatcher,
-            Self {
-                web_state: None,
-                web_route: None,
-                marker: PhantomData,
-            },
-            runtime,
         ))
     }
 }
@@ -211,18 +211,6 @@ mod tests {
     }
 
     impl HostedDeck<TestPools> for DeckProbe {
-        fn wants_output(&self) -> bool {
-            true
-        }
-
-        fn worker(&self) -> Option<&PlayWorker<TestPools>> {
-            Some(&self.worker)
-        }
-
-        fn mixer_config(&self) -> DeckMixerConfig {
-            DeckMixerConfig::default()
-        }
-
         fn close(&mut self, _out: &mut Outbox<'_>) -> Result<(), PlayError> {
             self.close.result()?;
             self.detach.result()
@@ -236,12 +224,12 @@ mod tests {
             *self.waker.lock() = Some(waker);
         }
 
-        fn release(&mut self) {
-            self.waker.lock().take();
+        fn mixer_config(&self) -> DeckMixerConfig {
+            DeckMixerConfig::default()
         }
 
-        fn tick(&mut self, _pass: DeckPass<'_>, _out: &mut Outbox<'_>) {
-            self.ticks.fetch_add(1, Ordering::SeqCst);
+        fn release(&mut self) {
+            self.waker.lock().take();
         }
 
         fn settle(
@@ -250,6 +238,18 @@ mod tests {
             _pass: DeckPass<'_>,
             _out: &mut Outbox<'_>,
         ) {
+        }
+
+        fn tick(&mut self, _pass: DeckPass<'_>, _out: &mut Outbox<'_>) {
+            self.ticks.fetch_add(1, Ordering::SeqCst);
+        }
+
+        fn wants_output(&self) -> bool {
+            true
+        }
+
+        fn worker(&self) -> Option<&PlayWorker<TestPools>> {
+            Some(&self.worker)
         }
     }
 

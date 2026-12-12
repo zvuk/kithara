@@ -113,8 +113,6 @@ impl<P: Protocol> Sender<P> {
     /// Receipts that arrived since the last call, in the order the executor
     /// answered them. Each one returns a credit to the sender.
     pub fn receipts(&mut self) -> impl Iterator<Item = Receipt<P>> {
-        // A wake spends the registration; hold the owner again before reading,
-        // so a receipt that lands after the last read wakes it once more.
         if let Some(holder) = &self.holder {
             self.answered.register(holder);
         }

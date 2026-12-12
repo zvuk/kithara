@@ -29,11 +29,6 @@ unsafe extern "C" {
     fn AudioConverterDispose(in_audio_converter: AudioConverterRef) -> i32;
 }
 
-const K_AUDIO_FORMAT_MPEG4_AAC: u32 = u32::from_be_bytes(*b"aac ");
-const K_AUDIO_FORMAT_LINEAR_PCM: u32 = u32::from_be_bytes(*b"lpcm");
-const K_AUDIO_FORMAT_FLAG_IS_FLOAT: u32 = 1 << 0;
-const K_AUDIO_FORMAT_FLAG_IS_PACKED: u32 = 1 << 3;
-
 /// Sugar over [`ensure_apple_decoder_warm`] that is a no-op for
 /// non-Apple backends. Lets parameterised tests call the warm-up
 /// unconditionally:
@@ -52,6 +47,11 @@ pub fn warm_if_apple(backend: kithara::decode::DecoderBackend) {
 /// disposing a throw-away AAC `AudioConverter`. Safe to call from any
 /// test; subsequent invocations are no-ops (`std::sync::Once`).
 pub fn ensure_apple_decoder_warm() {
+    const K_AUDIO_FORMAT_MPEG4_AAC: u32 = u32::from_be_bytes(*b"aac ");
+    const K_AUDIO_FORMAT_LINEAR_PCM: u32 = u32::from_be_bytes(*b"lpcm");
+    const K_AUDIO_FORMAT_FLAG_IS_FLOAT: u32 = 1 << 0;
+    const K_AUDIO_FORMAT_FLAG_IS_PACKED: u32 = 1 << 3;
+
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {
         let input = AudioStreamBasicDescription {

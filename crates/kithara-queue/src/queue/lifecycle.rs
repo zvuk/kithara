@@ -426,8 +426,6 @@ where
                 self.release_track(index, out)?;
                 self.reap_released();
             }
-            // A source change continues inside its own slot; another sounding
-            // slot cannot receive the continuation.
             let victim = if self.tracks.is_changing_source(id) {
                 self.active_current_index()
             } else {

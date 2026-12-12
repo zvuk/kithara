@@ -305,7 +305,7 @@ pub(super) const fn is_slow_tick(elapsed: Duration, threshold: Duration) -> bool
     elapsed.as_nanos() > threshold.as_nanos()
 }
 
-fn best_result(current: TickResult, next: TickResult) -> TickResult {
+const fn best_result(current: TickResult, next: TickResult) -> TickResult {
     match (current, next) {
         (TickResult::Progress, _) | (_, TickResult::Progress) => TickResult::Progress,
         (TickResult::Waiting, _) | (_, TickResult::Waiting) => TickResult::Waiting,
@@ -369,8 +369,6 @@ fn wait_for_backpressure(
     report: &PassReport,
     poll_interval: Duration,
 ) {
-    // A pass where every live task waits on its sink has nothing to do before
-    // the soonest recheck; a waiting task keeps the wait budget.
     let deadline = if report.waiting_tasks == 0 && report.upstream_pending_tasks == 0 {
         budgets.wait_timeout.max(poll_interval)
     } else {

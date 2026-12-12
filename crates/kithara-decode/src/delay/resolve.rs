@@ -1,6 +1,6 @@
-use std::io;
+use std::io::{Error, ErrorKind};
 
-use kithara_stream::{MediaInfo, OpenedReader, ReaderControl, VariantControl};
+use kithara_stream::{MediaInfo, OpenedReader, PendingReason, ReaderControl, VariantControl};
 
 use super::{
     DelayHead, DelayLevel, DelayReason, DiscoveryFailure, EncoderDelay, EncoderDelays, measure,
@@ -14,42 +14,6 @@ struct Anchor {
 }
 
 impl Anchor {
-    fn read_head<F>(
-        &self,
-        source: &dyn VariantControl,
-        control: &ReaderControl,
-        open: &mut F,
-    ) -> DecodeResult<Result<DelayHead, DelayReason>>
-    where
-        F: FnMut(OpenedReader, &MediaInfo) -> DecodeResult<Box<dyn Decoder>>,
-    {
-        let mut anchor = match open_head(&self.info, source, control, open) {
-            Ok(Some(decoder)) => decoder,
-            result => {
-                check_cancel(control)?;
-                return Ok(Err(DelayReason::DiscoveryIncomplete {
-                    variant: self.index,
-                    cause: if result.is_err() {
-                        DiscoveryFailure::OpenFailed
-                    } else {
-                        DiscoveryFailure::ReaderUnavailable
-                    },
-                }));
-            }
-        };
-        let Ok(head) = acquire_head(&mut *anchor, control) else {
-            check_cancel(control)?;
-            return Ok(Err(DelayReason::DiscoveryIncomplete {
-                variant: self.index,
-                cause: DiscoveryFailure::HeadFailed,
-            }));
-        };
-        anchor.release_input();
-        drop(anchor);
-        check_cancel(control)?;
-        Ok(Ok(head))
-    }
-
     fn compare<F>(
         self,
         info: &MediaInfo,
@@ -123,80 +87,52 @@ impl Anchor {
             },
         ))
     }
-}
 
-impl EncoderDelays {
-    /// Resolve a playing decoder once, using independent source inputs.
-    /// Cached and metadata-final decisions need no PCM preparation.
-    /// A table decision waits for successfully prepared PCM before settling.
-    /// Candidate metadata is inspected sequentially; only a verified anchor and
-    /// the playing variant are decoded for comparison.
-    ///
-    /// # Errors
-    /// Propagates track cancellation and playing input failures.
-    pub fn resolve<F>(
+    fn read_head<F>(
         &self,
-        playing: &mut dyn Decoder,
-        variant: usize,
-        source: Option<&dyn VariantControl>,
+        source: &dyn VariantControl,
         control: &ReaderControl,
-        mut open: F,
-    ) -> DecodeResult<()>
+        open: &mut F,
+    ) -> DecodeResult<Result<DelayHead, DelayReason>>
     where
         F: FnMut(OpenedReader, &MediaInfo) -> DecodeResult<Box<dyn Decoder>>,
     {
+        let mut anchor = match open_head(&self.info, source, control, open) {
+            Ok(Some(decoder)) => decoder,
+            result => {
+                check_cancel(control)?;
+                return Ok(Err(DelayReason::DiscoveryIncomplete {
+                    variant: self.index,
+                    cause: if result.is_err() {
+                        DiscoveryFailure::OpenFailed
+                    } else {
+                        DiscoveryFailure::ReaderUnavailable
+                    },
+                }));
+            }
+        };
+        let Ok(head) = acquire_head(&mut *anchor, control) else {
+            check_cancel(control)?;
+            return Ok(Err(DelayReason::DiscoveryIncomplete {
+                variant: self.index,
+                cause: DiscoveryFailure::HeadFailed,
+            }));
+        };
+        anchor.release_input();
+        drop(anchor);
         check_cancel(control)?;
-        if let Some(settled) = self.get(variant) {
-            return playing.set_encoder_delay(settled);
-        }
-        let Some(initial) = playing.encoder_delay() else {
-            return Ok(());
-        };
-        if matches!(initial.level, DelayLevel::Declared | DelayLevel::Lossless) {
-            return self.apply(playing, variant, initial);
-        }
-        if self.pending_profile(variant).is_some() {
-            return Ok(());
-        }
-        let Some(source) = source else {
-            return self.use_profile(playing, variant, DelayReason::NoAnchor);
-        };
-        let Some(candidates) = source.delay_candidates() else {
-            return self.use_profile(
-                playing,
-                variant,
-                DelayReason::DiscoveryIncomplete {
-                    variant,
-                    cause: DiscoveryFailure::MetadataUnavailable,
-                },
-            );
-        };
-        let Some(info) = candidates
-            .iter()
-            .find(|info| info.variant_index.map(|index| index as usize) == Some(variant))
-            .cloned()
-        else {
-            return self.use_profile(
-                playing,
-                variant,
-                DelayReason::DiscoveryIncomplete {
-                    variant,
-                    cause: DiscoveryFailure::MetadataUnavailable,
-                },
-            );
-        };
-        let selected = self.discover_anchor(candidates, variant, source, control, &mut open)?;
-        check_cancel(control)?;
-        let anchor = match selected {
-            Ok(anchor) => anchor,
-            Err(reason) => return self.use_profile(playing, variant, reason),
-        };
-        let compared = anchor.compare(&info, source, control, &mut open)?;
-        check_cancel(control)?;
-        match compared {
-            Ok(delay) => self.apply(playing, variant, delay),
-            Err(reason) => self.use_profile(playing, variant, reason),
-        }
+        Ok(Ok(head))
+    }
+}
+
+impl EncoderDelays {
+    fn apply(
+        &self,
+        playing: &mut dyn Decoder,
+        variant: usize,
+        delay: EncoderDelay,
+    ) -> DecodeResult<()> {
+        playing.set_encoder_delay(self.settle(variant, delay))
     }
 
     fn discover_anchor<F>(
@@ -328,6 +264,79 @@ impl EncoderDelays {
         Ok(Err(incomplete.unwrap_or(DelayReason::NoAnchor)))
     }
 
+    /// Resolve a playing decoder once, using independent source inputs.
+    /// Cached and metadata-final decisions need no PCM preparation.
+    /// A table decision waits for successfully prepared PCM before settling.
+    /// Candidate metadata is inspected sequentially; only a verified anchor and
+    /// the playing variant are decoded for comparison.
+    ///
+    /// # Errors
+    /// Propagates track cancellation and playing input failures.
+    pub fn resolve<F>(
+        &self,
+        playing: &mut dyn Decoder,
+        variant: usize,
+        source: Option<&dyn VariantControl>,
+        control: &ReaderControl,
+        mut open: F,
+    ) -> DecodeResult<()>
+    where
+        F: FnMut(OpenedReader, &MediaInfo) -> DecodeResult<Box<dyn Decoder>>,
+    {
+        check_cancel(control)?;
+        if let Some(settled) = self.get(variant) {
+            return playing.set_encoder_delay(settled);
+        }
+        let Some(initial) = playing.encoder_delay() else {
+            return Ok(());
+        };
+        if matches!(initial.level, DelayLevel::Declared | DelayLevel::Lossless) {
+            return self.apply(playing, variant, initial);
+        }
+        if self.pending_profile(variant).is_some() {
+            return Ok(());
+        }
+        let Some(source) = source else {
+            return self.use_profile(playing, variant, DelayReason::NoAnchor);
+        };
+        let Some(candidates) = source.delay_candidates() else {
+            return self.use_profile(
+                playing,
+                variant,
+                DelayReason::DiscoveryIncomplete {
+                    variant,
+                    cause: DiscoveryFailure::MetadataUnavailable,
+                },
+            );
+        };
+        let Some(info) = candidates
+            .iter()
+            .find(|info| info.variant_index.map(|index| index as usize) == Some(variant))
+            .cloned()
+        else {
+            return self.use_profile(
+                playing,
+                variant,
+                DelayReason::DiscoveryIncomplete {
+                    variant,
+                    cause: DiscoveryFailure::MetadataUnavailable,
+                },
+            );
+        };
+        let selected = self.discover_anchor(candidates, variant, source, control, &mut open)?;
+        check_cancel(control)?;
+        let anchor = match selected {
+            Ok(anchor) => anchor,
+            Err(reason) => return self.use_profile(playing, variant, reason),
+        };
+        let compared = anchor.compare(&info, source, control, &mut open)?;
+        check_cancel(control)?;
+        match compared {
+            Ok(delay) => self.apply(playing, variant, delay),
+            Err(reason) => self.use_profile(playing, variant, reason),
+        }
+    }
+
     fn use_profile(
         &self,
         playing: &mut dyn Decoder,
@@ -339,15 +348,6 @@ impl EncoderDelays {
         } else {
             self.settle_prepared(playing, variant).map(|_| ())
         }
-    }
-
-    fn apply(
-        &self,
-        playing: &mut dyn Decoder,
-        variant: usize,
-        delay: EncoderDelay,
-    ) -> DecodeResult<()> {
-        playing.set_encoder_delay(self.settle(variant, delay))
     }
 }
 
@@ -370,7 +370,7 @@ where
             Some(consts::ENCODER_DELAY_HEAD_DURATION),
         )
         .map_err(|error| DecodeError::Io {
-            source: io::Error::other(error),
+            source: Error::other(error),
         })?
         .map(|reader| open(reader, info))
         .transpose()
@@ -379,8 +379,8 @@ where
 fn check_cancel(control: &ReaderControl) -> DecodeResult<()> {
     if control.cancel_token().is_cancelled() {
         return Err(DecodeError::Io {
-            source: io::Error::new(
-                io::ErrorKind::Interrupted,
+            source: Error::new(
+                ErrorKind::Interrupted,
                 "encoder delay preparation cancelled",
             ),
         });
@@ -441,8 +441,7 @@ fn acquire_head(decoder: &mut dyn Decoder, control: &ReaderControl) -> DecodeRes
                 }
             }
             DecoderChunkOutcome::Eof => return Ok(head),
-            DecoderChunkOutcome::Advanced
-            | DecoderChunkOutcome::Pending(kithara_stream::PendingReason::Retry) => {}
+            DecoderChunkOutcome::Advanced | DecoderChunkOutcome::Pending(PendingReason::Retry) => {}
             DecoderChunkOutcome::Pending(_) => {
                 return Err(DecodeError::InvalidData {
                     detail: "inactive head preparation incomplete",

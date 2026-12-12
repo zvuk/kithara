@@ -76,10 +76,6 @@ impl ViewWrites {
             .any(|target| matches!(target, Target::Endpoint(declared) if declared.key == key))
     }
 
-    pub(super) fn target(&self, path: &str, gesture: Gesture) -> Option<&Target> {
-        self.by_path.get(path)?.get(&gesture)
-    }
-
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.by_path.is_empty()
@@ -104,6 +100,10 @@ impl ViewWrites {
     pub fn standing<'a>(&'a self, view: &'a ViewState, state: &str) -> Option<&'a str> {
         let at = self.pages.get(state)?;
         Some(view.page(state).unwrap_or(&at.initial))
+    }
+
+    pub(super) fn target(&self, path: &str, gesture: Gesture) -> Option<&Target> {
+        self.by_path.get(path)?.get(&gesture)
     }
 }
 
@@ -206,73 +206,6 @@ impl Census {
         })
     }
 
-    /// Notes one binding a control reads.
-    pub(crate) fn note_read(&mut self, path: &str, binding: &BindingRef, origin: &SourceUri) {
-        if let BindingRef::Page { id, name: None } = binding {
-            self.read.insert(id.0.clone());
-        } else if let Some((state, _)) = self.view_target(path, binding, origin) {
-            self.read.insert(state);
-        }
-    }
-
-    /// The state a view or page binding names and what a write does to it.
-    fn view_target(
-        &mut self,
-        path: &str,
-        binding: &BindingRef,
-        origin: &SourceUri,
-    ) -> Option<(String, Write)> {
-        match binding {
-            BindingRef::View { id, set, .. } => Some((id.0.clone(), Write::Flag(*set))),
-            BindingRef::Page {
-                id,
-                name: Some(name),
-            } => {
-                self.named.push(Named {
-                    origin: origin.clone(),
-                    page: name.clone(),
-                    path: path.to_owned(),
-                    state: id.0.clone(),
-                });
-                Some((id.0.clone(), Write::Page(name.clone())))
-            }
-            BindingRef::Page { name: None, .. }
-            | BindingRef::Command { .. }
-            | BindingRef::Model { .. }
-            | BindingRef::Parameter { .. }
-            | BindingRef::Telemetry { .. } => None,
-        }
-    }
-
-    pub(crate) fn note_write(&mut self, path: String, binding: &BindingRef, at: WriteAt) {
-        let WriteAt {
-            gesture,
-            origin,
-            edge,
-            close,
-        } = at;
-        let target = match binding {
-            BindingRef::Command { id, with }
-            | BindingRef::Model { id, with }
-            | BindingRef::Parameter { id, with } => Target::Endpoint(Declared {
-                edge,
-                close,
-                key: scoped_key(&id.0, with),
-            }),
-            BindingRef::Telemetry { .. } => return,
-            BindingRef::View { .. } | BindingRef::Page { .. } => {
-                let Some((state, write)) = self.view_target(&path, binding, origin) else {
-                    return;
-                };
-                self.origin
-                    .entry(state.clone())
-                    .or_insert_with(|| (origin.clone(), path.clone()));
-                Target::View(state, write)
-            }
-        };
-        self.writes.entry(path).or_default().insert(gesture, target);
-    }
-
     /// Notes the pages one `Tabs` offers, which of them it showed, and that it
     /// reads the state naming which of them stands.
     pub(crate) fn note_pages(&mut self, tabs: Tabs<'_>) {
@@ -293,6 +226,15 @@ impl Census {
                 shown: tabs.shown.map(str::to_owned),
             },
         );
+    }
+
+    /// Notes one binding a control reads.
+    pub(crate) fn note_read(&mut self, path: &str, binding: &BindingRef, origin: &SourceUri) {
+        if let BindingRef::Page { id, name: None } = binding {
+            self.read.insert(id.0.clone());
+        } else if let Some((state, _)) = self.view_target(path, binding, origin) {
+            self.read.insert(state);
+        }
     }
 
     /// Notes every binding one control site carries.
@@ -352,6 +294,64 @@ impl Census {
                 Gesture::Press,
                 Target::View(id.0.clone(), Write::Flag(ViewSet::Off)),
             );
+        }
+    }
+
+    pub(crate) fn note_write(&mut self, path: String, binding: &BindingRef, at: WriteAt) {
+        let WriteAt {
+            gesture,
+            origin,
+            edge,
+            close,
+        } = at;
+        let target = match binding {
+            BindingRef::Command { id, with }
+            | BindingRef::Model { id, with }
+            | BindingRef::Parameter { id, with } => Target::Endpoint(Declared {
+                edge,
+                close,
+                key: scoped_key(&id.0, with),
+            }),
+            BindingRef::Telemetry { .. } => return,
+            BindingRef::View { .. } | BindingRef::Page { .. } => {
+                let Some((state, write)) = self.view_target(&path, binding, origin) else {
+                    return;
+                };
+                self.origin
+                    .entry(state.clone())
+                    .or_insert_with(|| (origin.clone(), path.clone()));
+                Target::View(state, write)
+            }
+        };
+        self.writes.entry(path).or_default().insert(gesture, target);
+    }
+
+    /// The state a view or page binding names and what a write does to it.
+    fn view_target(
+        &mut self,
+        path: &str,
+        binding: &BindingRef,
+        origin: &SourceUri,
+    ) -> Option<(String, Write)> {
+        match binding {
+            BindingRef::View { id, set, .. } => Some((id.0.clone(), Write::Flag(*set))),
+            BindingRef::Page {
+                id,
+                name: Some(name),
+            } => {
+                self.named.push(Named {
+                    origin: origin.clone(),
+                    page: name.clone(),
+                    path: path.to_owned(),
+                    state: id.0.clone(),
+                });
+                Some((id.0.clone(), Write::Page(name.clone())))
+            }
+            BindingRef::Page { name: None, .. }
+            | BindingRef::Command { .. }
+            | BindingRef::Model { .. }
+            | BindingRef::Parameter { .. }
+            | BindingRef::Telemetry { .. } => None,
         }
     }
 }

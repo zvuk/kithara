@@ -79,10 +79,6 @@ fn refusal(origin: SourceUri, rel: &str, error: &Error) -> UiDocError {
 }
 
 impl SourceResolver for FileResolver {
-    fn fills(&self) -> Vec<&Fill> {
-        Vec::new()
-    }
-
     fn bytes(&self, base: Option<&SourceUri>, rel: &str) -> Result<LoadedBytes, UiDocError> {
         let uri = resolve_uri(base, rel)?;
         if let Some(bytes) = self.blobs.borrow().get(&uri.0) {
@@ -99,6 +95,10 @@ impl SourceResolver for FileResolver {
             .borrow_mut()
             .insert(uri.0.clone(), Arc::clone(&bytes));
         Ok(LoadedBytes { bytes, uri })
+    }
+
+    fn fills(&self) -> Vec<&Fill> {
+        Vec::new()
     }
 
     fn load(&self, base: Option<&SourceUri>, rel: &str) -> Result<LoadedSource, UiDocError> {

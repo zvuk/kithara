@@ -60,20 +60,6 @@ impl Dft {
     /// matches the portable backend's.
     pub(crate) const WINDOW_SCALE: f32 = 0.5;
 
-    /// Every plane comes from `pools`.
-    pub(crate) fn work<S>(&self, pools: &PoolRegion<S>) -> Result<Work, PoolError>
-    where
-        S: HasPool<f32>,
-    {
-        Ok(Work {
-            input: pools.get_with_len::<f32>(self.len)?,
-            even: Plane::new(pools, self.half)?,
-            odd: Plane::new(pools, self.half)?,
-            re: Plane::new(pools, self.half)?,
-            im: Plane::new(pools, self.half)?,
-        })
-    }
-
     /// Bins `0..=N/2` of the work's frame into `re` and `im`: the Nyquist
     /// bin vDSP packs into `im[0]` moves to the last bin, and both edge bins
     /// are real.
@@ -108,6 +94,20 @@ impl Dft {
         *re_last = nyquist;
         *im_last = 0.0;
         Ok(())
+    }
+
+    /// Every plane comes from `pools`.
+    pub(crate) fn work<S>(&self, pools: &PoolRegion<S>) -> Result<Work, PoolError>
+    where
+        S: HasPool<f32>,
+    {
+        Ok(Work {
+            input: pools.get_with_len::<f32>(self.len)?,
+            even: Plane::new(pools, self.half)?,
+            odd: Plane::new(pools, self.half)?,
+            re: Plane::new(pools, self.half)?,
+            im: Plane::new(pools, self.half)?,
+        })
     }
 }
 

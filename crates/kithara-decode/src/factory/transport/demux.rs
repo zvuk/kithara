@@ -1,16 +1,19 @@
 use mpeg2ts_reader::{
     StreamType,
-    demultiplex::{self, DemuxContext, FilterChangeset, FilterRequest, PacketFilter},
+    demultiplex::{
+        DemuxContext, FilterChangeset, FilterRequest, NullPacketFilter, PacketFilter,
+        PatPacketFilter, PmtPacketFilter,
+    },
     packet::{Packet, Pid},
     pes::{ElementaryStreamConsumer, PesContents, PesHeader, PesPacketFilter},
-    psi,
+    psi::pat::PAT_PID,
 };
 
 pub(super) enum Filter {
-    Pat(demultiplex::PatPacketFilter<Context>),
-    Pmt(demultiplex::PmtPacketFilter<Context>),
+    Pat(PatPacketFilter<Context>),
+    Pmt(PmtPacketFilter<Context>),
     Audio(PesPacketFilter<Context, Audio>),
-    Ignore(demultiplex::NullPacketFilter<Context>),
+    Ignore(NullPacketFilter<Context>),
 }
 
 impl PacketFilter for Filter {
@@ -55,11 +58,6 @@ impl Default for Context {
 }
 
 impl Context {
-    pub(super) fn reset_program(&mut self) {
-        self.changes = FilterChangeset::default();
-        self.audio_pid = None;
-    }
-
     fn append(&mut self, bytes: &[u8]) {
         let end = self.payload_len + bytes.len();
         if let Some(target) = self.payload.get_mut(self.payload_len..end) {
@@ -69,24 +67,23 @@ impl Context {
             self.error = Some("MPEG-TS audio payload exceeds one packet and an ADTS prefix");
         }
     }
+
+    pub(super) fn reset_program(&mut self) {
+        self.changes = FilterChangeset::default();
+        self.audio_pid = None;
+    }
 }
 
 impl DemuxContext for Context {
     type F = Filter;
 
-    fn filter_changeset(&mut self) -> &mut FilterChangeset<Filter> {
-        &mut self.changes
-    }
-
     fn construct(&mut self, request: FilterRequest<'_, '_>) -> Filter {
         match request {
-            FilterRequest::ByPid(psi::pat::PAT_PID) => {
-                Filter::Pat(demultiplex::PatPacketFilter::default())
-            }
+            FilterRequest::ByPid(PAT_PID) => Filter::Pat(PatPacketFilter::default()),
             FilterRequest::Pmt {
                 pid,
                 program_number,
-            } => Filter::Pmt(demultiplex::PmtPacketFilter::new(pid, program_number)),
+            } => Filter::Pmt(PmtPacketFilter::new(pid, program_number)),
             FilterRequest::ByStream {
                 stream_type: StreamType::ADTS,
                 stream_info,
@@ -98,16 +95,18 @@ impl DemuxContext for Context {
                 self.audio_pid = Some(stream_info.elementary_pid());
                 Filter::Audio(PesPacketFilter::new(Audio))
             }
-            _ => Filter::Ignore(demultiplex::NullPacketFilter::default()),
+            _ => Filter::Ignore(NullPacketFilter::default()),
         }
+    }
+
+    fn filter_changeset(&mut self) -> &mut FilterChangeset<Filter> {
+        &mut self.changes
     }
 }
 
 pub(super) struct Audio;
 
 impl ElementaryStreamConsumer<Context> for Audio {
-    fn start_stream(&mut self, _context: &mut Context) {}
-
     fn begin_packet(&mut self, context: &mut Context, header: PesHeader<'_>) {
         match header.contents() {
             PesContents::Parsed(Some(contents)) => {
@@ -122,9 +121,11 @@ impl ElementaryStreamConsumer<Context> for Audio {
         context.append(payload);
     }
 
-    fn end_packet(&mut self, _context: &mut Context) {}
-
     fn continuity_error(&mut self, context: &mut Context) {
         context.error = Some("MPEG-TS audio continuity counter changed unexpectedly");
     }
+
+    fn end_packet(&mut self, _context: &mut Context) {}
+
+    fn start_stream(&mut self, _context: &mut Context) {}
 }

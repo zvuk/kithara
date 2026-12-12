@@ -36,7 +36,6 @@ use crate::{
 };
 
 const BLOCK_FRAMES: u32 = 512;
-const POST_ROLL_BLOCKS: usize = 8;
 /// Anything below this absolute amplitude (after AAC re-encode) is treated as
 /// silence. Picked low enough to ignore quantisation noise and high enough
 /// that genuine sine peaks are never classified as silence.
@@ -46,8 +45,6 @@ const GAPLESS_LEADING_TONE_HZ: f64 = 1_000.0;
 /// Tone carried by the second queued item, far enough from the first that a
 /// single analysis window tells them apart.
 const GAPLESS_TRAILING_TONE_HZ: f64 = 3_000.0;
-/// Analysis window on each side of a candidate handover frame.
-const TONE_SCAN_WINDOW: usize = BLOCK_FRAMES as usize;
 
 /// Two queued items deliver the same amount of audio and meet without a gap.
 ///
@@ -68,6 +65,16 @@ const TONE_SCAN_WINDOW: usize = BLOCK_FRAMES as usize;
 async fn seamless_queue_advance_gapless_when_crossfade_is_zero(
     #[future(awt)] gapless_sources: (TestServerHelper, [Url; 2]),
 ) {
+    /// Shortest silence run counted as a gap rather than a zero crossing.
+    ///
+    /// A sine dips below the silence threshold around every zero crossing, and how
+    /// many consecutive samples land there depends on the tone: the two items carry
+    /// different frequencies, so counting sub-threshold samples directly would
+    /// measure the tone, not the audio. Two milliseconds is far longer than any
+    /// zero crossing at these frequencies and far shorter than one render block, so
+    /// only mixer silence is ever discounted.
+    const MIN_GAP_FRAMES: usize = 64;
+
     let (server, [first_url, second_url]) = gapless_sources;
     let expected_visible_frames = crate::gapless_common::generated_aac_elst_visible_frames();
     let player_config = OfflinePlayerOptions::builder()
@@ -413,6 +420,8 @@ async fn render_until_second_item_end(
     Vec<TimedPlayerEvent>,
     Vec<(usize, Option<TrackId>, DeckSnapshot)>,
 ) {
+    const POST_ROLL_BLOCKS: usize = 8;
+
     let mut rx = queue.subscribe();
     harness
         .run(queue, move |q| q.select(first, Transition::None))
@@ -501,11 +510,6 @@ fn item_end_frame(events: &[TimedPlayerEvent], id: TrackId) -> Option<usize> {
         .map(|timed| timed.frame_end)
 }
 
-/// Frames the tone detector steps by when locating the handover. Smaller than
-/// the analysis window so the located frame is not quantised to the render
-/// block grid the delivery race lives on.
-const TONE_SCAN_STEP: usize = 64;
-
 /// Frame where the output stops carrying the first item's tone and starts
 /// carrying the second's.
 ///
@@ -515,6 +519,13 @@ const TONE_SCAN_STEP: usize = 64;
 /// one-sided detector reports the boundary about half an analysis window late,
 /// which on its own would consume the whole per-track tolerance.
 fn tone_switch_frame(left: &[f32], sample_rate: u32) -> Option<usize> {
+    /// Analysis window on each side of a candidate handover frame.
+    const TONE_SCAN_WINDOW: usize = BLOCK_FRAMES as usize;
+    /// Frames the tone detector steps by when locating the handover. Smaller than
+    /// the analysis window so the located frame is not quantised to the render
+    /// block grid the delivery race lives on.
+    const TONE_SCAN_STEP: usize = 64;
+
     let window = TONE_SCAN_WINDOW;
     let mut best_score = f64::NEG_INFINITY;
     let mut best_frame = None;
@@ -549,16 +560,6 @@ fn last_audible_frame(left: &[f32]) -> Option<usize> {
         .rposition(|sample| sample.abs() > SILENCE_THRESHOLD)
         .map(|index| index + 1)
 }
-
-/// Shortest silence run counted as a gap rather than a zero crossing.
-///
-/// A sine dips below the silence threshold around every zero crossing, and how
-/// many consecutive samples land there depends on the tone: the two items carry
-/// different frequencies, so counting sub-threshold samples directly would
-/// measure the tone, not the audio. Two milliseconds is far longer than any
-/// zero crossing at these frequencies and far shorter than one render block, so
-/// only mixer silence is ever discounted.
-const MIN_GAP_FRAMES: usize = 64;
 
 /// Frames of audio delivered in `[start..end)`: the span minus the silence the
 /// mixer emitted inside it.

@@ -13,6 +13,22 @@ pub(crate) struct Router {
 }
 
 impl Router {
+    fn broadcast_modifiers(
+        components: &mut [RetainedComponent],
+        input: Input<'_>,
+        targets: &[Target<'_>],
+        now: Instant,
+    ) {
+        for target in targets {
+            if let Some(component) = components
+                .iter_mut()
+                .find(|component| component.path() == target.path)
+            {
+                let _ = component.handle(input, &target.hit, target.index, now);
+            }
+        }
+    }
+
     pub(super) fn captures(&self, path: &str) -> bool {
         self.capture
             .as_ref()
@@ -75,6 +91,33 @@ impl Router {
         self.focus = Some(path.to_owned());
     }
 
+    fn focus_on_press(
+        &mut self,
+        components: &mut [RetainedComponent],
+        input: Input<'_>,
+        targets: &[Target<'_>],
+    ) {
+        if !matches!(
+            input,
+            Input::Pointer(pointer) if pointer.phase == PointerPhase::Down
+        ) {
+            return;
+        }
+        let focus = targets.iter().rev().find_map(|target| {
+            if !target.hit.over() {
+                return None;
+            }
+            components
+                .iter()
+                .find(|component| component.path() == target.path && component.focusable())
+                .map(|component| component.path().to_owned())
+        });
+        if self.focus != focus {
+            self.clear_focus(components);
+            self.focus = focus;
+        }
+    }
+
     pub(crate) fn focused_path(&self) -> Option<&str> {
         self.focus.as_deref()
     }
@@ -121,62 +164,6 @@ impl Router {
         None
     }
 
-    fn handle_key(
-        &self,
-        components: &mut [RetainedComponent],
-        input: Input<'_>,
-    ) -> Option<Emission> {
-        let path = self.focus.as_deref()?;
-        let component = components
-            .iter_mut()
-            .find(|component| component.path() == path && component.focusable())?;
-        let (outcome, child) = component.handle_key(input);
-        emission(component.event_path().to_owned(), child, outcome)
-    }
-
-    fn broadcast_modifiers(
-        components: &mut [RetainedComponent],
-        input: Input<'_>,
-        targets: &[Target<'_>],
-        now: Instant,
-    ) {
-        for target in targets {
-            if let Some(component) = components
-                .iter_mut()
-                .find(|component| component.path() == target.path)
-            {
-                let _ = component.handle(input, &target.hit, target.index, now);
-            }
-        }
-    }
-
-    fn focus_on_press(
-        &mut self,
-        components: &mut [RetainedComponent],
-        input: Input<'_>,
-        targets: &[Target<'_>],
-    ) {
-        if !matches!(
-            input,
-            Input::Pointer(pointer) if pointer.phase == PointerPhase::Down
-        ) {
-            return;
-        }
-        let focus = targets.iter().rev().find_map(|target| {
-            if !target.hit.over() {
-                return None;
-            }
-            components
-                .iter()
-                .find(|component| component.path() == target.path && component.focusable())
-                .map(|component| component.path().to_owned())
-        });
-        if self.focus != focus {
-            self.clear_focus(components);
-            self.focus = focus;
-        }
-    }
-
     fn handle_captured(
         &mut self,
         components: &mut [RetainedComponent],
@@ -197,6 +184,19 @@ impl Router {
             PointerOwnership::Claim | PointerOwnership::Unchanged => {}
         }
         emission(path, child, outcome)
+    }
+
+    fn handle_key(
+        &self,
+        components: &mut [RetainedComponent],
+        input: Input<'_>,
+    ) -> Option<Emission> {
+        let path = self.focus.as_deref()?;
+        let component = components
+            .iter_mut()
+            .find(|component| component.path() == path && component.focusable())?;
+        let (outcome, child) = component.handle_key(input);
+        emission(component.event_path().to_owned(), child, outcome)
     }
 
     pub(super) fn reconcile(&mut self, components: &[RetainedComponent]) {

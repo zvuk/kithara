@@ -1,9 +1,3 @@
-//! What a placement hands its host, measured where a host would see it.
-//!
-//! The point and the magnet are resolved in the neutral facade, so the one
-//! place worth testing is the argument every host receives. Neither host is
-//! involved here, which is the point - if this is right, both put it in the
-//! same place and both pull it to the same target.
 use kithara_test_utils::kithara;
 use kithara_ui::{
     builtin,

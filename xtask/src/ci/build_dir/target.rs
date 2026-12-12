@@ -120,23 +120,35 @@ fn expose_build_target(checkout: &Path, build: &Path) -> Result<()> {
                 .with_context(|| format!("reading CI target link {}", target.display()));
         }
     }
-    create_target_link(build, &target)
+    target_link::create(build, &target)
 }
 
 #[cfg(unix)]
-fn create_target_link(backing: &Path, target: &Path) -> Result<()> {
-    std::os::unix::fs::symlink(backing, target).with_context(|| {
-        format!(
-            "linking stable CI target {} to {}",
-            target.display(),
-            backing.display()
-        )
-    })
+mod target_link {
+    use std::path::Path;
+
+    use anyhow::{Context, Result};
+
+    pub(super) fn create(backing: &Path, target: &Path) -> Result<()> {
+        std::os::unix::fs::symlink(backing, target).with_context(|| {
+            format!(
+                "linking stable CI target {} to {}",
+                target.display(),
+                backing.display()
+            )
+        })
+    }
 }
 
 #[cfg(not(unix))]
-fn create_target_link(_backing: &Path, _target: &Path) -> Result<()> {
-    unreachable!("Windows keeps its build target in the checkout")
+mod target_link {
+    use std::path::Path;
+
+    use anyhow::Result;
+
+    pub(super) fn create(_backing: &Path, _target: &Path) -> Result<()> {
+        unreachable!("Windows keeps its build target in the checkout")
+    }
 }
 
 #[cfg(test)]

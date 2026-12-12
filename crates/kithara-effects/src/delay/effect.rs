@@ -69,7 +69,6 @@ impl FeedbackDelay {
             ),
         ]
         .map(|(range, unit, mapping)| {
-            // Nonzero capacity and the finite ranged bounds prove each domain valid.
             FxParamDescriptor::checked(range, unit, Some(mapping))
                 .expect("prepared parameter domain")
         });
@@ -105,6 +104,10 @@ impl FeedbackDelay {
 }
 
 impl DeckEffect for FeedbackDelay {
+    fn parameters(&self) -> &[FxParamDescriptor] {
+        &self.parameters
+    }
+
     fn process(&mut self, input: [&[f32]; 2], mut wet: [&mut [f32]; 2]) {
         let frames = input
             .iter()
@@ -112,16 +115,11 @@ impl DeckEffect for FeedbackDelay {
             .chain(wet.iter().map(|plane| plane.len()))
             .min()
             .unwrap_or(0);
-        // The stereo prefix, line-owned taps and bounded spans satisfy the comb's shape checks.
         if self.comb.process(&input, &mut wet, 0..frames).is_err() {
             for plane in &mut wet {
                 plane.fill(0.0);
             }
         }
-    }
-
-    fn parameters(&self) -> &[FxParamDescriptor] {
-        &self.parameters
     }
 
     fn set(&mut self, change: FxParamChange) {
@@ -147,13 +145,6 @@ impl DeckEffect for FeedbackDelay {
         }
     }
 
-    delegate::delegate! {
-        to self.comb {
-            #[call(rung_out)]
-            fn tail_exhausted(&self) -> bool;
-        }
-    }
-
     /// Keeps the history, the delay time in frames and the feedback, and
     /// retunes the high-pass, the cross length and the tail window to
     /// `sample_rate`; only the design cutoff saturates at the DSP ceiling.
@@ -165,6 +156,13 @@ impl DeckEffect for FeedbackDelay {
         self.sample_rate = sample_rate;
         self.comb.set_cross(cross_frames(sample_rate));
         self.tune(self.high_pass);
+    }
+
+    delegate::delegate! {
+        to self.comb {
+            #[call(rung_out)]
+            fn tail_exhausted(&self) -> bool;
+        }
     }
 }
 
@@ -178,7 +176,6 @@ fn cross_frames(sample_rate: NonZeroU32) -> NonZeroUsize {
 
 fn high_pass(sample_rate: NonZeroU32, cutoff: FeedbackHighPass) -> SvfDesign {
     let cutoff = f64::from(f32::from(cutoff)).min(SvfDesign::max_cutoff(sample_rate));
-    // The positive ranged cutoff, DSP ceiling and fixed finite Q satisfy every design check.
     SvfDesign::new(sample_rate, cutoff, FRAC_1_SQRT_2, Response::HighPass)
         .expect("bounded Butterworth design")
 }

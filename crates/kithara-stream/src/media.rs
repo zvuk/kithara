@@ -57,23 +57,6 @@ pub enum AudioCodec {
 }
 
 impl ContainerFormat {
-    /// The container named by an HTTP content type.
-    #[must_use]
-    pub fn parse_mime(mime: &str) -> Option<Self> {
-        match mime.to_ascii_lowercase().as_str() {
-            "audio/mp4" | "audio/x-m4a" => Some(Self::Mp4),
-            "audio/ogg" => Some(Self::Ogg),
-            "audio/aac" | "audio/aacp" => Some(Self::Adts),
-            "audio/mpeg" | "audio/mp3" => Some(Self::MpegAudio),
-            "audio/flac" => Some(Self::Flac),
-            "audio/wav" | "audio/wave" | "audio/x-wav" => Some(Self::Wav),
-            "audio/x-caf" => Some(Self::Caf),
-            "audio/aiff" | "audio/x-aiff" => Some(Self::Aiff),
-            "audio/ape" | "audio/x-ape" => Some(Self::Ape),
-            _ => None,
-        }
-    }
-
     /// The container a file extension names, matched case-insensitively.
     #[must_use]
     pub fn parse_extension(ext: &str) -> Option<Self> {
@@ -98,6 +81,23 @@ impl ContainerFormat {
             .iter()
             .find(|(name, _)| name.eq_ignore_ascii_case(ext))
             .map(|&(_, format)| format)
+    }
+
+    /// The container named by an HTTP content type.
+    #[must_use]
+    pub fn parse_mime(mime: &str) -> Option<Self> {
+        match mime.to_ascii_lowercase().as_str() {
+            "audio/mp4" | "audio/x-m4a" => Some(Self::Mp4),
+            "audio/ogg" => Some(Self::Ogg),
+            "audio/aac" | "audio/aacp" => Some(Self::Adts),
+            "audio/mpeg" | "audio/mp3" => Some(Self::MpegAudio),
+            "audio/flac" => Some(Self::Flac),
+            "audio/wav" | "audio/wave" | "audio/x-wav" => Some(Self::Wav),
+            "audio/x-caf" => Some(Self::Caf),
+            "audio/aiff" | "audio/x-aiff" => Some(Self::Aiff),
+            "audio/ape" | "audio/x-ape" => Some(Self::Ape),
+            _ => None,
+        }
     }
 }
 

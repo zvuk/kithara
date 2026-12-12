@@ -83,7 +83,7 @@ macro_rules! vector_routes {
                 simd: crate::filter::Crossover::split_simd;
                 scalar: crate::filter::Crossover::split_scalar;
                 entry: crate::filter::Crossover::split;
-                targets: [Simd, Simd, Simd];
+                targets: [Simd, Scalar, Simd];
             }
             sanitize(samples: &mut [f32]) -> () {
                 simd: crate::backend::simd::sanitize_kernel;

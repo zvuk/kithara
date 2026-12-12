@@ -132,7 +132,6 @@ impl AudioNodeProcessor for LimiterProcessor {
         ];
         self.limiter.process_planar(&mut channels);
 
-        // A silent input block still carries the delayed audio of a lookahead.
         if info.in_silence_mask.all_channels_silent(STEREO.get())
             && channels
                 .iter()
@@ -218,20 +217,11 @@ mod tests {
             }
         }
 
-        fn restart(&mut self, processor: &mut impl AudioNodeProcessor, sample_rate: NonZeroU32) {
-            self.info.sample_rate = sample_rate;
-            self.info.sample_rate_recip = f64::from(sample_rate.get()).recip();
-            let stream = StreamInfo {
-                sample_rate,
-                ..StreamInfo::default()
-            };
-            processor.new_stream(
-                &stream,
-                &mut ProcStreamCtx {
-                    store: &mut self.extra.store,
-                    logger: &mut self.extra.logger,
-                },
-            );
+        fn errors(&mut self) -> Vec<String> {
+            let mut errors = Vec::new();
+            self.log
+                .flush(|error| errors.push(error.to_owned()), |_debug| {});
+            errors
         }
 
         /// One stereo block through `processor`, its input silence mask set from the PCM.
@@ -258,11 +248,20 @@ mod tests {
             (status, out_left, out_right)
         }
 
-        fn errors(&mut self) -> Vec<String> {
-            let mut errors = Vec::new();
-            self.log
-                .flush(|error| errors.push(error.to_owned()), |_debug| {});
-            errors
+        fn restart(&mut self, processor: &mut impl AudioNodeProcessor, sample_rate: NonZeroU32) {
+            self.info.sample_rate = sample_rate;
+            self.info.sample_rate_recip = f64::from(sample_rate.get()).recip();
+            let stream = StreamInfo {
+                sample_rate,
+                ..StreamInfo::default()
+            };
+            processor.new_stream(
+                &stream,
+                &mut ProcStreamCtx {
+                    store: &mut self.extra.store,
+                    logger: &mut self.extra.logger,
+                },
+            );
         }
     }
 
@@ -385,10 +384,10 @@ mod tests {
 
     #[kithara::test]
     fn a_restart_takes_nothing_from_a_region_holding_exactly_the_reserve() {
-        // 0.25 ms at the highest rate, 96 kHz, trails by 24 frames: one f32 gain target each,
-        // and each delayed plane holds those frames and one 256-frame chunk. Every rate trails
-        // by less than the three blocks compared after a restart, so a restart that kept
-        // delayed audio would sound it.
+        /// 0.25 ms at the highest rate, 96 kHz, trails by 24 frames: one f32 gain target each,
+        /// and each delayed plane holds those frames and one 256-frame chunk. Every rate trails
+        /// by less than the three blocks compared after a restart, so a restart that kept
+        /// delayed audio would sound it.
         const RESERVE: usize = (24 + 2 * (24 + 256)) * size_of::<f32>();
         let max_rate = rate(96_000);
         let config = lookahead(0.25);

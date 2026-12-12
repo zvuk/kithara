@@ -164,7 +164,6 @@ impl PeakLimiter {
         }
         let prepared = config.latency_frames(max_rate);
         let window = MinimumWindow::new(NonZeroUsize::MIN.saturating_add(prepared), pools)?;
-        // A chunk is written before it is read, so a read reaches back the chunk and the latency.
         let delay = NonZeroUsize::new(prepared)
             .map(|frames| {
                 DelayLine::new(channels, frames.saturating_add(Self::CHUNK_FRAMES), pools)
@@ -240,7 +239,6 @@ impl PeakLimiter {
             std::array::from_fn(|tap| {
                 let older = phase >= phases;
                 let start = if older { 0 } else { Self::DETECTOR_HALF_WIDTH };
-                // Zero-tail FMAs still see raw future, so older bounds need finite raw support.
                 if (older && !resolved)
                     || !(start..start + 2 * Self::DETECTOR_HALF_WIDTH + 1).contains(&tap)
                 {
@@ -316,8 +314,6 @@ impl PeakLimiter {
             }
             self.window.process(linked);
             self.delay(channels, start..end);
-            // Unity targets only raise the window's minimums, so a unity first gain over a
-            // settled envelope keeps every frame of the chunk at unity.
             if !reconstruct && self.envelope.gain() == 1.0 && linked.first() == Some(&1.0) {
                 continue;
             }
@@ -333,8 +329,6 @@ impl PeakLimiter {
         let Some(delay) = self.delay.as_mut().filter(|_| self.latency > 0) else {
             return;
         };
-        // The range is written first, so one read covers it by reaching back the range and the
-        // latency: the storage holds a chunk beyond the longest latency.
         let reach = self
             .latency
             .saturating_add(range.len())
@@ -639,8 +633,8 @@ mod tests {
 
     #[kithara::test]
     fn the_lookahead_history_for_the_highest_rate_is_taken_from_the_region_once() {
-        // 5 ms at 96 kHz trails by 480 frames: one f32 gain target per frame, and each plane
-        // holds those frames and one 256-frame chunk.
+        /// 5 ms at 96 kHz trails by 480 frames: one f32 gain target per frame, and each plane
+        /// holds those frames and one 256-frame chunk.
         const BYTES: usize = (480 + 2 * (480 + 256)) * size_of::<f32>();
         let rate = NonZeroU32::new(48_000).unwrap();
         let max_rate = NonZeroU32::new(96_000).unwrap();

@@ -202,7 +202,7 @@ fn a_sync_intent_addressed_to_a_track_grid_is_rejected() {
     assert!(control.commands().is_empty());
 }
 
-// The Host approach preserves its commit beat and carries the transient area.
+/// The Host approach preserves its commit beat and carries the transient area.
 #[kithara::test]
 fn local_tempo_transaction_preserves_the_beat_at_its_commit_frame() {
     let (mut host, _) = host();
@@ -221,7 +221,7 @@ fn local_tempo_transaction_preserves_the_beat_at_its_commit_frame() {
     );
 }
 
-// Every linked observer follows the Host's same 5ms approach.
+/// Every linked observer follows the Host's same 5ms approach.
 #[kithara::test]
 fn a_local_tempo_is_approached_from_the_tempo_already_playing() {
     let (mut host, _) = host();

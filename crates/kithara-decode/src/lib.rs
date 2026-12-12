@@ -1,15 +1,6 @@
 #![deny(unsafe_code)]
 #![cfg_attr(all(test, rtsan, not(rtsan_standalone)), feature(sanitize))]
 
-//! Audio decoding through Symphonia, Apple `AudioToolbox` or Android `MediaCodec`.
-//! Use [`DecoderFactory`] to select a backend from media information.
-//!
-//! ```ignore
-//! use kithara_decode::{DecoderFactory, DecoderConfig};
-//!
-//! let decoder = DecoderFactory::create_from_media_info(source, &media_info, config)?;
-//! ```
-
 #[cfg(feature = "ape")]
 mod ape;
 #[cfg(symphonia_demuxer)]

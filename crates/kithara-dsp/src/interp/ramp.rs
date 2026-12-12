@@ -27,45 +27,6 @@ impl RateRamp {
         }
     }
 
-    /// A constant rate.
-    #[must_use]
-    pub const fn hold(rate: f64) -> Self {
-        Self {
-            from: rate,
-            to: rate,
-            frames: 0,
-        }
-    }
-
-    /// Rate of the next frame.
-    #[must_use]
-    pub const fn current(self) -> f64 {
-        self.from
-    }
-
-    /// Rate the ramp ends on.
-    #[must_use]
-    pub const fn target(self) -> f64 {
-        self.to
-    }
-
-    /// The constant rate once the ramp has finished.
-    #[must_use]
-    pub fn held(self) -> Option<f64> {
-        (self.frames == 0).then_some(self.to)
-    }
-
-    /// Cursor advance over the next `frames` frames. Runs once per position,
-    /// so it uses `*` and `+`: a scalar `mul_add` on a target without FMA is
-    /// a libm call.
-    #[must_use]
-    pub fn offset(self, frames: usize) -> f64 {
-        let frames = frames.to_f64().unwrap_or(f64::INFINITY);
-        let steps = frames.min(f64::from(self.frames));
-        let ramp = steps * self.from + self.step() * steps * (steps - 1.0) * 0.5;
-        (frames - steps) * self.to + ramp
-    }
-
     /// The rest of the ramp after `frames` frames.
     #[must_use]
     pub fn after(self, frames: usize) -> Self {
@@ -83,6 +44,39 @@ impl RateRamp {
                     )
                 },
             )
+    }
+
+    /// Rate of the next frame.
+    #[must_use]
+    pub const fn current(self) -> f64 {
+        self.from
+    }
+
+    /// The constant rate once the ramp has finished.
+    #[must_use]
+    pub fn held(self) -> Option<f64> {
+        (self.frames == 0).then_some(self.to)
+    }
+
+    /// A constant rate.
+    #[must_use]
+    pub const fn hold(rate: f64) -> Self {
+        Self {
+            from: rate,
+            to: rate,
+            frames: 0,
+        }
+    }
+
+    /// Cursor advance over the next `frames` frames. Runs once per position,
+    /// so it uses `*` and `+`: a scalar `mul_add` on a target without FMA is
+    /// a libm call.
+    #[must_use]
+    pub fn offset(self, frames: usize) -> f64 {
+        let frames = frames.to_f64().unwrap_or(f64::INFINITY);
+        let steps = frames.min(f64::from(self.frames));
+        let ramp = steps * self.from + self.step() * steps * (steps - 1.0) * 0.5;
+        (frames - steps) * self.to + ramp
     }
 
     /// Fastest rate among the next `frames` frames, and never below
@@ -112,5 +106,11 @@ impl RateRamp {
         NonZeroU32::new(self.frames).map_or(0.0, |frames| {
             (self.to - self.from) / f64::from(frames.get())
         })
+    }
+
+    /// Rate the ramp ends on.
+    #[must_use]
+    pub const fn target(self) -> f64 {
+        self.to
     }
 }

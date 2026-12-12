@@ -17,49 +17,6 @@ pub struct QueueTicker {
 }
 
 impl QueueTicker {
-    /// Spawns the ticker; the thread enters the caller's runtime like the
-    /// product app thread, so a tick may spawn loads.
-    pub fn spawn<S>(queue: QueueControl<S>, interval: Duration) -> Self
-    where
-        S: HasPool<u8> + HasPool<f32> + Send + Sync + 'static,
-    {
-        let (stop, stop_receiver) = mpsc::channel::<()>();
-        let runtime = Handle::current();
-        let thread = spawn_named("queue-ticks", move || {
-            let _runtime = runtime.enter();
-            Self::tick_until_stopped(queue, stop_receiver, interval);
-        });
-        Self {
-            stop: Some(stop),
-            thread: Some(thread),
-        }
-    }
-
-    #[kithara_test_utils::kithara::hang_watchdog(timeout = Duration::from_secs(1), ctx = String)]
-    fn tick_until_stopped<S>(queue: QueueControl<S>, stop: mpsc::Receiver<()>, interval: Duration)
-    where
-        S: HasPool<u8> + HasPool<f32> + Send + Sync + 'static,
-    {
-        loop {
-            hang_tick!("queue ticker: waiting for stop or next tick".to_owned());
-            let mut stopped = false;
-            hang_park!(|remaining| {
-                stopped = !matches!(
-                    stop.recv_timeout(Instant::now() + interval.min(remaining)),
-                    Err(RecvTimeoutError::Timeout)
-                );
-            });
-            if stopped {
-                break;
-            }
-            hang_tick!("queue ticker: settling the queue".to_owned());
-            if queue.tick().is_err() {
-                break;
-            }
-            hang_reset!();
-        }
-    }
-
     /// Whether the thread exited: the queue closed or a tick panicked.
     pub fn is_finished(&self) -> bool {
         self.thread.as_ref().is_some_and(JoinHandle::is_finished)
@@ -91,10 +48,53 @@ impl QueueTicker {
         })
     }
 
+    /// Spawns the ticker; the thread enters the caller's runtime like the
+    /// product app thread, so a tick may spawn loads.
+    pub fn spawn<S>(queue: QueueControl<S>, interval: Duration) -> Self
+    where
+        S: HasPool<u8> + HasPool<f32> + Send + Sync + 'static,
+    {
+        let (stop, stop_receiver) = mpsc::channel::<()>();
+        let runtime = Handle::current();
+        let thread = spawn_named("queue-ticks", move || {
+            let _runtime = runtime.enter();
+            Self::tick_until_stopped(queue, stop_receiver, interval);
+        });
+        Self {
+            stop: Some(stop),
+            thread: Some(thread),
+        }
+    }
+
     /// Stops ticking and waits for the thread; a tick panic fails the caller.
     pub async fn stop(&mut self) {
         if let Err(panic) = self.join().await {
             panic!("queue ticker panicked: {panic}");
+        }
+    }
+
+    #[kithara_test_utils::kithara::hang_watchdog(timeout = Duration::from_secs(1), ctx = String)]
+    fn tick_until_stopped<S>(queue: QueueControl<S>, stop: mpsc::Receiver<()>, interval: Duration)
+    where
+        S: HasPool<u8> + HasPool<f32> + Send + Sync + 'static,
+    {
+        loop {
+            hang_tick!("queue ticker: waiting for stop or next tick".to_owned());
+            let mut stopped = false;
+            hang_park!(|remaining| {
+                stopped = !matches!(
+                    stop.recv_timeout(Instant::now() + interval.min(remaining)),
+                    Err(RecvTimeoutError::Timeout)
+                );
+            });
+            if stopped {
+                break;
+            }
+            hang_tick!("queue ticker: settling the queue".to_owned());
+            if queue.tick().is_err() {
+                break;
+            }
+            hang_reset!();
         }
     }
 }

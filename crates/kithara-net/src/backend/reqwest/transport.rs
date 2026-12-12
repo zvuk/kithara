@@ -1,7 +1,7 @@
 use async_trait::async_trait;
 use bytes::Bytes;
 use futures::TryStreamExt;
-use http::{Request, Response};
+use http::{Method, Request, Response};
 use kithara_bufpool::{HasPool, PoolRegion};
 use kithara_platform::CancelToken;
 
@@ -41,7 +41,7 @@ impl Transport {
     async fn send(&self, request: Request<Bytes>) -> Result<Response<HttpBody>, NetError> {
         let (mut parts, body) = request.into_parts();
         self.policy.apply(&mut parts);
-        let has_body = parts.method == http::Method::POST || !body.is_empty();
+        let has_body = parts.method == Method::POST || !body.is_empty();
         let mut request = self.client.request(parts.method, parts.uri.to_string());
         for (name, value) in &parts.headers {
             request = request.header(name, value);

@@ -1,4 +1,3 @@
-//! The library plugins this build can mount and their registration.
 use std::{collections::BTreeMap, path::Path};
 
 use kithara::platform::CancelToken;

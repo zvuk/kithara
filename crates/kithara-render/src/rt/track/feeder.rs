@@ -85,45 +85,6 @@ impl PlayerResource {
         }
     }
 
-    /// Media zero from the same immutable PCM metadata as the current raw mark.
-    #[must_use]
-    pub const fn media_origin(&self) -> Option<Duration> {
-        match self.observed {
-            Some(info) => info.media_origin,
-            None => None,
-        }
-    }
-
-    /// Source origin from the same immutable PCM metadata as the current raw mark.
-    #[must_use]
-    pub fn visible_origin(&self) -> Option<Duration> {
-        self.observed
-            .filter(|info| info.segment == self.lane.segment)
-            .and_then(|info| info.visible_origin)
-    }
-
-    /// Observed geometry with any admitted endpoint from the same source revision.
-    #[must_use]
-    pub(crate) fn source_info(&self) -> Option<AudioChunkInfo> {
-        let mut observed = self
-            .observed
-            .filter(|info| info.segment == self.lane.segment)?;
-        if let Some(terminal) = self.receiver.terminal_info()
-            && terminal.segment == observed.segment
-            && terminal.source_revision == observed.source_revision
-        {
-            observed.media_end = terminal.media_end;
-        }
-        Some(observed)
-    }
-
-    delegate::delegate! {
-        to self.receiver {
-            pub(super) fn set_playing(&mut self, playing: bool);
-            pub(crate) fn waits_offline(&self) -> bool;
-        }
-    }
-
     pub(super) fn mark(&self, session: SessionFrame) -> Option<SlotMark> {
         self.mapped.then_some(SlotMark {
             session,
@@ -132,73 +93,12 @@ impl PlayerResource {
         })
     }
 
-    pub(super) fn select_segment(&mut self, segment: SegmentId) {
-        if self.lane.segment != segment {
-            self.lane = LaneFrame { segment, frame: 0 };
-            self.mapped = false;
-            self.eof = false;
-            self.awaiting_segment = true;
-        }
-    }
-
-    fn return_packet(&mut self) -> bool {
-        let Some(packet) = self.packet.take() else {
-            return true;
-        };
-        match self.receiver.recycle(packet) {
-            Ok(()) => {
-                self.offset = 0;
-                true
-            }
-            Err(packet) => {
-                self.packet = Some(packet);
-                kithara::probe_event!(
-                    pcm_recycle_refused,
-                    segment = self.lane.segment.get(),
-                    lane_frame = self.lane.frame,
-                    offset = self.offset
-                );
-                false
-            }
-        }
-    }
-
-    /// Does not pop the current segment while silent, and never pops a newer one.
-    pub(super) fn recycle_obsolete(&mut self, budget: &mut usize) {
-        loop {
-            if let Some(packet) = &self.packet {
-                let older = matches!(packet, PcmPacket::Chunk(chunk) if chunk.meta.segment < self.lane.segment);
-                let spent = match packet {
-                    PcmPacket::Chunk(chunk) => self.offset >= chunk.frames(),
-                    PcmPacket::Failed { .. } => true,
-                };
-                if !older && !spent {
-                    return;
-                }
-                if older {
-                    if *budget == 0 {
-                        return;
-                    }
-                    *budget -= 1;
-                }
-                if !self.return_packet() {
-                    if older {
-                        *budget += 1;
-                    }
-                    return;
-                }
-            }
-            let receiver = self.receiver.as_mut();
-            let Some(next) = receiver.peek() else {
-                return;
-            };
-            if matches!(next, PcmPacket::Failed { .. })
-                || packet_segment(next) >= self.lane.segment
-                || *budget == 0
-            {
-                return;
-            }
-            self.packet = receiver.pop();
+    /// Media zero from the same immutable PCM metadata as the current raw mark.
+    #[must_use]
+    pub const fn media_origin(&self) -> Option<Duration> {
+        match self.observed {
+            Some(info) => info.media_origin,
+            None => None,
         }
     }
 
@@ -253,6 +153,60 @@ impl PlayerResource {
         Some(self.failed.map_or(ReadOutcome::Eof, ReadOutcome::Failed))
     }
 
+    /// Does not pop the current segment while silent, and never pops a newer one.
+    pub(super) fn recycle_obsolete(&mut self, budget: &mut usize) {
+        loop {
+            if let Some(packet) = &self.packet {
+                let older = matches!(packet, PcmPacket::Chunk(chunk) if chunk.meta.segment < self.lane.segment);
+                let spent = match packet {
+                    PcmPacket::Chunk(chunk) => self.offset >= chunk.frames(),
+                    PcmPacket::Failed { .. } => true,
+                };
+                if !older && !spent {
+                    return;
+                }
+                if older {
+                    if *budget == 0 {
+                        return;
+                    }
+                    *budget -= 1;
+                }
+                if !self.return_packet() {
+                    if older {
+                        *budget += 1;
+                    }
+                    return;
+                }
+            }
+            let receiver = self.receiver.as_mut();
+            let Some(next) = receiver.peek() else {
+                return;
+            };
+            if matches!(next, PcmPacket::Failed { .. })
+                || packet_segment(next) >= self.lane.segment
+                || *budget == 0
+            {
+                return;
+            }
+            self.packet = receiver.pop();
+        }
+    }
+
+    pub(crate) fn refill(&mut self, budget: &mut usize) -> Option<&PcmReceiver> {
+        if !self.waits_offline() {
+            return None;
+        }
+        self.refresh_mark(budget);
+        if self.packet.is_some() || self.eof || self.failed.is_some() {
+            return None;
+        }
+        let receiver = self.receiver.as_ref();
+        match receiver.peek() {
+            Some(PcmPacket::Chunk(chunk)) if chunk.meta.segment != self.lane.segment => None,
+            _ => Some(receiver),
+        }
+    }
+
     pub(in crate::rt) fn refresh_mark(&mut self, budget: &mut usize) {
         self.recycle_obsolete(budget);
         let (next, offset) = match self.packet.as_ref() {
@@ -283,60 +237,70 @@ impl PlayerResource {
         }
     }
 
-    pub(crate) fn refill(&mut self, budget: &mut usize) -> Option<&PcmReceiver> {
-        if !self.waits_offline() {
-            return None;
+    fn return_packet(&mut self) -> bool {
+        let Some(packet) = self.packet.take() else {
+            return true;
+        };
+        match self.receiver.recycle(packet) {
+            Ok(()) => {
+                self.offset = 0;
+                true
+            }
+            Err(packet) => {
+                self.packet = Some(packet);
+                kithara::probe_event!(
+                    pcm_recycle_refused,
+                    segment = self.lane.segment.get(),
+                    lane_frame = self.lane.frame,
+                    offset = self.offset
+                );
+                false
+            }
         }
-        self.refresh_mark(budget);
-        if self.packet.is_some() || self.eof || self.failed.is_some() {
-            return None;
+    }
+
+    pub(super) fn select_segment(&mut self, segment: SegmentId) {
+        if self.lane.segment != segment {
+            self.lane = LaneFrame { segment, frame: 0 };
+            self.mapped = false;
+            self.eof = false;
+            self.awaiting_segment = true;
         }
-        let receiver = self.receiver.as_ref();
-        match receiver.peek() {
-            Some(PcmPacket::Chunk(chunk)) if chunk.meta.segment != self.lane.segment => None,
-            _ => Some(receiver),
+    }
+
+    /// Observed geometry with any admitted endpoint from the same source revision.
+    #[must_use]
+    pub(crate) fn source_info(&self) -> Option<AudioChunkInfo> {
+        let mut observed = self
+            .observed
+            .filter(|info| info.segment == self.lane.segment)?;
+        if let Some(terminal) = self.receiver.terminal_info()
+            && terminal.segment == observed.segment
+            && terminal.source_revision == observed.source_revision
+        {
+            observed.media_end = terminal.media_end;
+        }
+        Some(observed)
+    }
+
+    /// Source origin from the same immutable PCM metadata as the current raw mark.
+    #[must_use]
+    pub fn visible_origin(&self) -> Option<Duration> {
+        self.observed
+            .filter(|info| info.segment == self.lane.segment)
+            .and_then(|info| info.visible_origin)
+    }
+
+    delegate::delegate! {
+        to self.receiver {
+            pub(super) fn set_playing(&mut self, playing: bool);
+            pub(crate) fn waits_offline(&self) -> bool;
         }
     }
 }
 
 /// Consuming the lane FIFO: frames either go to the output or are dropped.
 impl PlayerResource {
-    pub(crate) fn read(
-        &mut self,
-        context: Option<&OutputContext>,
-        buffers: &mut [&mut [f32]],
-        range: Range<usize>,
-        budget: &mut usize,
-    ) -> ReadOutcome {
-        let [left, right, ..] = buffers else {
-            return ReadOutcome::Full { frames: 0 };
-        };
-        let requested = range
-            .len()
-            .min(left.len().saturating_sub(range.start))
-            .min(right.len().saturating_sub(range.start));
-        if requested == 0 {
-            return ReadOutcome::Full { frames: 0 };
-        }
-        left[range.start..range.start + requested].fill(0.0);
-        right[range.start..range.start + requested].fill(0.0);
-        self.consume(requested, budget, |chunk, offset, written| {
-            copy_packet(
-                chunk,
-                offset,
-                context,
-                left,
-                right,
-                range.start + written.start..range.start + written.end,
-            );
-        })
-    }
-
-    /// Consumes `frames` lane frames without playing them.
-    pub(super) fn discard(&mut self, frames: usize, budget: &mut usize) -> ReadOutcome {
-        self.consume(frames, budget, |_, _, _| {})
-    }
-
     /// Consumes up to `requested` lane frames in order, handing each packet
     /// span to `take` with its packet offset and its range within the request.
     #[kithara::hang_watchdog]
@@ -411,8 +375,6 @@ impl PlayerResource {
             } else {
                 false
             };
-            // A spent packet goes back at once: its frames leave the producer's
-            // lead within the block that used them, not the block after.
             if spent {
                 let _ = self.return_packet();
             }
@@ -423,6 +385,42 @@ impl PlayerResource {
             self.receiver.set_position(position);
         }
         ReadOutcome::Full { frames: written }
+    }
+
+    /// Consumes `frames` lane frames without playing them.
+    pub(super) fn discard(&mut self, frames: usize, budget: &mut usize) -> ReadOutcome {
+        self.consume(frames, budget, |_, _, _| {})
+    }
+
+    pub(crate) fn read(
+        &mut self,
+        context: Option<&OutputContext>,
+        buffers: &mut [&mut [f32]],
+        range: Range<usize>,
+        budget: &mut usize,
+    ) -> ReadOutcome {
+        let [left, right, ..] = buffers else {
+            return ReadOutcome::Full { frames: 0 };
+        };
+        let requested = range
+            .len()
+            .min(left.len().saturating_sub(range.start))
+            .min(right.len().saturating_sub(range.start));
+        if requested == 0 {
+            return ReadOutcome::Full { frames: 0 };
+        }
+        left[range.start..range.start + requested].fill(0.0);
+        right[range.start..range.start + requested].fill(0.0);
+        self.consume(requested, budget, |chunk, offset, written| {
+            copy_packet(
+                chunk,
+                offset,
+                context,
+                left,
+                right,
+                range.start + written.start..range.start + written.end,
+            );
+        })
     }
 }
 

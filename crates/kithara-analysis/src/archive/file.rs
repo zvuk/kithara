@@ -192,26 +192,6 @@ impl AnalysisFile {
         })
     }
 
-    /// Immutable file identity used during parse and update.
-    #[must_use]
-    pub const fn spec(&self) -> &AnalysisFileSpec {
-        &self.spec
-    }
-
-    /// Build a replacement generation with a newer complete snapshot payload.
-    /// Already-filled chunk entries remain unchanged; the single payload slot
-    /// is replaced and truncated to its new exact length.
-    ///
-    /// # Errors
-    ///
-    /// Rejects stale revisions, coverage regression, or configuration drift.
-    pub fn update(
-        &self,
-        progress: &AnalysisProgress,
-    ) -> Result<AnalysisFileUpdate, AnalysisFileError> {
-        build_update(&self.spec, Some(self), progress)
-    }
-
     fn read_index(header: &Header, bytes: &[u8]) -> Result<Vec<IndexEntry>, AnalysisFileError> {
         let index_start =
             usize::try_from(header.index_offset).map_err(|_| AnalysisFileError::Corrupt)?;
@@ -266,6 +246,26 @@ impl AnalysisFile {
             return Err(AnalysisFileError::Corrupt);
         }
         Ok(latest)
+    }
+
+    /// Immutable file identity used during parse and update.
+    #[must_use]
+    pub const fn spec(&self) -> &AnalysisFileSpec {
+        &self.spec
+    }
+
+    /// Build a replacement generation with a newer complete snapshot payload.
+    /// Already-filled chunk entries remain unchanged; the single payload slot
+    /// is replaced and truncated to its new exact length.
+    ///
+    /// # Errors
+    ///
+    /// Rejects stale revisions, coverage regression, or configuration drift.
+    pub fn update(
+        &self,
+        progress: &AnalysisProgress,
+    ) -> Result<AnalysisFileUpdate, AnalysisFileError> {
+        build_update(&self.spec, Some(self), progress)
     }
 }
 

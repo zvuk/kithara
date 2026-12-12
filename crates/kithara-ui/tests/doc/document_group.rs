@@ -1,9 +1,3 @@
-//! What a group hands its host, measured where a host would see it.
-//!
-//! A group's face is resolved in the neutral facade, so the one place worth
-//! testing is the argument every host receives. Neither host is involved here,
-//! which is the point - a role dropped in the facade is dropped for both, and
-//! a comparison between them cannot see it.
 use kithara_test_utils::kithara;
 use kithara_ui::{
     builtin,

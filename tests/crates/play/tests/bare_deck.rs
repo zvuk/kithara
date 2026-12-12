@@ -12,12 +12,13 @@ use kithara_test_fixtures::assets;
 
 const SAMPLE_RATE: u32 = 44_100;
 const BLOCK_FRAMES: usize = 512;
-/// Several times the item, so the deck renders well past its end.
-const BLOCKS: usize = 40;
 const LEVEL: f32 = 0.25;
 
 #[kithara::test(tokio, platform = all)]
 async fn a_bare_deck_keeps_its_item_past_the_end() {
+    /// Several times the item, so the deck renders well past its end.
+    const BLOCKS: usize = 40;
+
     let harness = OfflinePlayer::with_sample_rate(
         OfflinePlayerOptions::builder()
             .block_on_underrun(true)

@@ -1,7 +1,7 @@
 use proc_macro2::TokenStream;
 use syn::{
-    Attribute, Expr, Lit, LitStr, Meta, Path, Result, Type, ext::IdentExt as _,
-    meta::ParseNestedMeta, parenthesized, parse::Parser as _,
+    Attribute, Error, Expr, Ident, Lit, LitStr, Meta, Path, Result, Type, ext::IdentExt as _, meta,
+    meta::ParseNestedMeta, parenthesized, parse::Parser as _, token::Paren,
 };
 
 #[derive(Clone)]
@@ -51,20 +51,9 @@ pub(super) struct Declaration {
 }
 
 impl Declaration {
-    pub(super) fn parse(attributes: &[Attribute]) -> Result<Self> {
-        let mut declaration = Self::default();
-        for attr in attributes
-            .iter()
-            .filter(|attr| attr.path().is_ident("config"))
-        {
-            attr.parse_nested_meta(|meta| declaration.option(&meta))?;
-        }
-        Ok(declaration)
-    }
-
     pub(super) fn group(arguments: TokenStream) -> Result<Self> {
         let mut declaration = Self::default();
-        syn::meta::parser(|meta| declaration.option(&meta)).parse2(arguments)?;
+        meta::parser(|meta| declaration.option(&meta)).parse2(arguments)?;
         Ok(declaration)
     }
 
@@ -101,7 +90,7 @@ impl Declaration {
                 }
             }
             "get" => {
-                let mode = syn::Ident::parse_any.parse2(group(meta)?)?;
+                let mode = Ident::parse_any.parse2(group(meta)?)?;
                 let accessor = match mode.to_string().as_str() {
                     "ref" => Accessor::Ref,
                     "copy" => Accessor::Copy,
@@ -132,7 +121,7 @@ impl Declaration {
                 }
             }
             "live" => {
-                let live = if meta.input.peek(syn::token::Paren) {
+                let live = if meta.input.peek(Paren) {
                     let mode: Path = syn::parse2(group(meta)?)?;
                     if !mode.is_ident("owner") {
                         return Err(meta.error("expected live or live(owner)"));
@@ -166,6 +155,17 @@ impl Declaration {
         }
         Ok(())
     }
+
+    pub(super) fn parse(attributes: &[Attribute]) -> Result<Self> {
+        let mut declaration = Self::default();
+        for attr in attributes
+            .iter()
+            .filter(|attr| attr.path().is_ident("config"))
+        {
+            attr.parse_nested_meta(|meta| declaration.option(&meta))?;
+        }
+        Ok(declaration)
+    }
 }
 
 /// Nonempty arguments of one configuration option group.
@@ -180,7 +180,7 @@ pub(super) fn group(meta: &ParseNestedMeta<'_>) -> Result<TokenStream> {
 }
 
 fn parse_sdk(meta: &ParseNestedMeta<'_>) -> Result<()> {
-    if !meta.input.peek(syn::token::Paren) {
+    if !meta.input.peek(Paren) {
         return Ok(());
     }
     let content;
@@ -200,7 +200,7 @@ fn parse_sdk(meta: &ParseNestedMeta<'_>) -> Result<()> {
 
 fn parse_role(meta: &ParseNestedMeta<'_>) -> Result<Role> {
     if meta.path.is_ident("value") {
-        if !meta.input.peek(syn::token::Paren) {
+        if !meta.input.peek(Paren) {
             return Ok(Role::Value);
         }
         let content;
@@ -228,7 +228,7 @@ fn parse_role(meta: &ParseNestedMeta<'_>) -> Result<Role> {
 fn parse_wrap(group: &Path, arguments: TokenStream) -> Result<Wrap> {
     let mut default = None;
     let mut with = None;
-    syn::meta::parser(|meta| {
+    meta::parser(|meta| {
         if meta.path.is_ident("default") {
             if default.replace(meta.value()?.parse()?).is_some() {
                 return Err(meta.error("duplicate wrap default"));
@@ -244,7 +244,7 @@ fn parse_wrap(group: &Path, arguments: TokenStream) -> Result<Wrap> {
     })
     .parse2(arguments)?;
     let (Some(default), Some(with)) = (default, with) else {
-        return Err(syn::Error::new_spanned(
+        return Err(Error::new_spanned(
             group,
             "wrap requires default = expression and with = constructor",
         ));

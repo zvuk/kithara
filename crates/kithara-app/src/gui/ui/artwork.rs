@@ -1,5 +1,6 @@
 use std::{collections::hash_map::DefaultHasher, hash::Hasher, io::Cursor};
 
+use image::{ImageReader, Limits};
 use kithara::{
     platform::{
         sync::Arc,
@@ -63,8 +64,8 @@ impl Artwork {
 }
 
 fn decode(bytes: &[u8]) -> image::ImageResult<Option<Image>> {
-    let mut reader = image::ImageReader::new(Cursor::new(bytes)).with_guessed_format()?;
-    let mut limits = image::Limits::default();
+    let mut reader = ImageReader::new(Cursor::new(bytes)).with_guessed_format()?;
+    let mut limits = Limits::default();
     limits.max_alloc = Some(consts::DECODE_ALLOC_LIMIT);
     reader.limits(limits);
     let decoded = reader.decode()?;

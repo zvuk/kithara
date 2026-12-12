@@ -45,6 +45,13 @@ impl Workload {
         Self::Yuby,
     ];
 
+    pub(crate) fn available(self) -> bool {
+        matches!(
+            self,
+            Self::FactoryFile | Self::FactoryMemory | Self::DirectFile | Self::DirectMemory
+        ) || (matches!(self, Self::Apple) && cfg!(any(target_os = "macos", target_os = "ios")))
+    }
+
     pub(crate) fn id(self) -> &'static str {
         match self {
             Self::FactoryFile => "native_decode/case/factory_file",
@@ -54,13 +61,6 @@ impl Workload {
             Self::Apple => "native_decode/case/apple",
             Self::Yuby => "native_decode/case/yuby",
         }
-    }
-
-    pub(crate) fn available(self) -> bool {
-        matches!(
-            self,
-            Self::FactoryFile | Self::FactoryMemory | Self::DirectFile | Self::DirectMemory
-        ) || (matches!(self, Self::Apple) && cfg!(any(target_os = "macos", target_os = "ios")))
     }
 
     pub(crate) fn inventory(self) -> Value {

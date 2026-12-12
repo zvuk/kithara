@@ -17,7 +17,7 @@ pub struct ChorusConfig {
 #[bon]
 impl ChorusConfig {
     #[builder(builder_type(vis = "pub"), start_fn(name = builder, vis = "pub"), finish_fn(vis = "pub"))]
-    fn new(
+    const fn new(
         #[builder(default)] base_delay: BaseDelay,
         #[builder(default)] rate: Rate,
         #[builder(default)] depth: Depth,

@@ -92,6 +92,34 @@ fn check_curve(curve: &SpeedCurve) -> Result<(), ElasticError> {
 }
 
 impl Fraction {
+    pub(in crate::render) fn new(numerator: u128, denominator: u128) -> Option<Self> {
+        let common = divisor(numerator, denominator);
+        Some(Self {
+            numerator: div_u128(numerator, common)?,
+            denominator: NonZeroU128::new(div_u128(denominator, common)?)?,
+        })
+    }
+
+    pub(in crate::render) fn add(self, other: Self) -> Option<Self> {
+        let common = self.common(other)?;
+        Self::new(self.at(common)?.checked_add(other.at(common)?)?, common)
+    }
+
+    pub(in crate::render) fn as_f64(self) -> Option<f64> {
+        Some(self.numerator.to_f64()? / self.denominator.get().to_f64()?)
+    }
+
+    pub(in crate::render) fn at(self, denominator: u128) -> Option<u128> {
+        self.numerator
+            .checked_mul(div_u128(denominator, self.denominator.get())?)
+    }
+
+    pub(in crate::render) fn common(self, other: Self) -> Option<u128> {
+        let first = self.denominator.get();
+        div_u128(first, divisor(first, other.denominator.get()))?
+            .checked_mul(other.denominator.get())
+    }
+
     pub(in crate::render) fn on_lattice(self) -> Option<Self> {
         let scale = 1u128 << 32;
         let denominator = self.denominator.get();
@@ -126,12 +154,22 @@ impl Fraction {
         Self::new(numerator, scale)
     }
 
-    pub(in crate::render) fn new(numerator: u128, denominator: u128) -> Option<Self> {
-        let common = divisor(numerator, denominator);
-        Some(Self {
-            numerator: div_u128(numerator, common)?,
-            denominator: NonZeroU128::new(div_u128(denominator, common)?)?,
-        })
+    fn precise_speed(value: f64) -> Result<Self, ElasticError> {
+        check_precise_speed(value)?;
+        let bits = value.to_bits();
+        let exponent = i32::try_from((bits >> 52) & 2047)
+            .map_err(|_| ElasticError::SampleCountOverflow)?
+            - 1075;
+        let mantissa = u128::from((bits & 0x000f_ffff_ffff_ffff) | 0x0010_0000_0000_0000);
+        let (numerator, denominator) = if exponent >= 0 {
+            (mantissa.checked_shl(exponent.unsigned_abs()), Some(1))
+        } else {
+            (Some(mantissa), 1u128.checked_shl(exponent.unsigned_abs()))
+        };
+        numerator
+            .zip(denominator)
+            .and_then(|(numerator, denominator)| Self::new(numerator, denominator))
+            .ok_or(ElasticError::SampleCountOverflow)
     }
 
     pub(super) fn speed(value: f32) -> Result<Self, ElasticError> {
@@ -153,33 +191,9 @@ impl Fraction {
             .ok_or(ElasticError::SampleCountOverflow)
     }
 
-    fn precise_speed(value: f64) -> Result<Self, ElasticError> {
-        check_precise_speed(value)?;
-        let bits = value.to_bits();
-        let exponent = i32::try_from((bits >> 52) & 2047)
-            .map_err(|_| ElasticError::SampleCountOverflow)?
-            - 1075;
-        let mantissa = u128::from((bits & 0x000f_ffff_ffff_ffff) | 0x0010_0000_0000_0000);
-        let (numerator, denominator) = if exponent >= 0 {
-            (mantissa.checked_shl(exponent.unsigned_abs()), Some(1))
-        } else {
-            (Some(mantissa), 1u128.checked_shl(exponent.unsigned_abs()))
-        };
-        numerator
-            .zip(denominator)
-            .and_then(|(numerator, denominator)| Self::new(numerator, denominator))
-            .ok_or(ElasticError::SampleCountOverflow)
-    }
-
-    pub(in crate::render) fn common(self, other: Self) -> Option<u128> {
-        let first = self.denominator.get();
-        div_u128(first, divisor(first, other.denominator.get()))?
-            .checked_mul(other.denominator.get())
-    }
-
-    pub(in crate::render) fn at(self, denominator: u128) -> Option<u128> {
-        self.numerator
-            .checked_mul(div_u128(denominator, self.denominator.get())?)
+    pub(in crate::render) fn sub(self, other: Self) -> Option<Self> {
+        let common = self.common(other)?;
+        Self::new(self.at(common)?.checked_sub(other.at(common)?)?, common)
     }
 
     fn value(self) -> Result<f32, ElasticError> {
@@ -194,20 +208,6 @@ impl Fraction {
                 .ok_or(ElasticError::SampleCountOverflow)?)
         .to_f32()
         .ok_or(ElasticError::SampleCountOverflow)
-    }
-
-    pub(in crate::render) fn add(self, other: Self) -> Option<Self> {
-        let common = self.common(other)?;
-        Self::new(self.at(common)?.checked_add(other.at(common)?)?, common)
-    }
-
-    pub(in crate::render) fn sub(self, other: Self) -> Option<Self> {
-        let common = self.common(other)?;
-        Self::new(self.at(common)?.checked_sub(other.at(common)?)?, common)
-    }
-
-    pub(in crate::render) fn as_f64(self) -> Option<f64> {
-        Some(self.numerator.to_f64()? / self.denominator.get().to_f64()?)
     }
 }
 
@@ -228,10 +228,6 @@ impl Trajectory {
         }
     }
 
-    pub(in crate::render) fn requires_quanta(&self) -> bool {
-        !matches!(&self.curve, SpeedCurve::Constant(_))
-    }
-
     pub(super) fn approach_at(&self, frame: u64) -> Option<(ExponentialApproach, u64)> {
         match &self.curve {
             SpeedCurve::Approach(curve) => Some((*curve, 0)),
@@ -244,19 +240,6 @@ impl Trajectory {
                 .map(|(at, curve)| (*curve, *at)),
             _ => None,
         }
-    }
-
-    pub(in crate::render) fn passthrough_speed(&self, speed: f32) -> bool {
-        match self.approach_at(self.elapsed) {
-            Some((curve, _)) => curve.initial() == 1.0 && curve.target() == 1.0,
-            None => (speed - 1.0).abs() <= f32::EPSILON,
-        }
-    }
-
-    pub(in crate::render) fn unity_interval(&self) -> bool {
-        !matches!(&self.curve, SpeedCurve::Ramp { frames, .. } if self.elapsed < frames.get())
-            && self.passthrough_speed(1.0)
-            && self.speed().is_ok_and(|speed| speed == 1.0)
     }
 
     pub(in crate::render) fn constant_unity(&self) -> bool {
@@ -272,50 +255,47 @@ impl Trajectory {
             }
     }
 
-    pub(super) fn speed_at(&self) -> Result<Fraction, ElasticError> {
+    /// Output frames until the next step of a stepped law.
+    pub(in crate::render) fn frames_to_step(&self) -> Option<u64> {
+        let SpeedCurve::Steps(steps) = &self.curve else {
+            return None;
+        };
+        steps
+            .get(steps.partition_point(|(frame, _)| *frame <= self.elapsed))
+            .map(|(frame, _)| *frame - self.elapsed)
+    }
+
+    /// Whether the law keeps its current speed on every later output frame.
+    pub(in crate::render) fn holds_speed(&self) -> bool {
         match &self.curve {
-            SpeedCurve::Constant(speed) => Fraction::speed(*speed),
-            SpeedCurve::Approach(_) | SpeedCurve::ApproachSteps(_) => {
-                let (curve, start) =
-                    self.approach_at(self.elapsed)
-                        .ok_or(ElasticError::EnginePreparation(
-                            "analytic speed has no current segment",
-                        ))?;
-                (self.elapsed - start)
-                    .to_f64()
-                    .and_then(|elapsed| curve.rate_at(elapsed))
-                    .ok_or(ElasticError::SampleCountOverflow)
-                    .and_then(Fraction::precise_speed)
-            }
+            SpeedCurve::Constant(_) => true,
+            SpeedCurve::Steps(_) => self.frames_to_step().is_none(),
+            SpeedCurve::Ramp { frames, .. } => self.elapsed >= frames.get(),
+            SpeedCurve::Approach(_) | SpeedCurve::ApproachSteps(_) => false,
+        }
+    }
+
+    pub(in crate::render) fn output_limit<T: Ord + TryFrom<u64>>(&self, budget: T) -> T {
+        let next = match &self.curve {
             SpeedCurve::Steps(steps) => steps
-                [..steps.partition_point(|(frame, _)| *frame <= self.elapsed)]
-                .last()
-                .map_or(Ok(self.origin_speed), |(_, speed)| Fraction::speed(*speed)),
-            SpeedCurve::Ramp { to, frames } => {
-                let target = Fraction::speed(*to)?;
-                if self.elapsed >= frames.get() {
-                    return Ok(target);
-                }
-                let elapsed = self.elapsed.min(frames.get());
-                let denominator = self
-                    .origin_speed
-                    .common(target)
-                    .and_then(|common| common.checked_mul(u128::from(frames.get())))
-                    .ok_or(ElasticError::SampleCountOverflow)?;
-                let numerator = self
-                    .origin_speed
-                    .at(denominator)
-                    .and_then(|origin| origin.checked_mul(u128::from(frames.get() - elapsed)))
-                    .and_then(|origin| {
-                        target
-                            .at(denominator)
-                            .and_then(|target| target.checked_mul(u128::from(elapsed)))
-                            .and_then(|target| origin.checked_add(target))
-                    })
-                    .and_then(|total| total.checked_div(u128::from(frames.get())))
-                    .ok_or(ElasticError::SampleCountOverflow)?;
-                Fraction::new(numerator, denominator).ok_or(ElasticError::SampleCountOverflow)
-            }
+                .get(steps.partition_point(|(frame, _)| *frame <= self.elapsed))
+                .map(|(frame, _)| *frame),
+            SpeedCurve::ApproachSteps(steps) => steps
+                .get(steps.partition_point(|(frame, _)| *frame <= self.elapsed))
+                .map(|(frame, _)| *frame),
+            SpeedCurve::Ramp { frames, .. } if self.elapsed < frames.get() => Some(frames.get()),
+            _ => None,
+        };
+        match next.and_then(|next| T::try_from(next - self.elapsed).ok()) {
+            Some(next) => budget.min(next),
+            None => budget,
+        }
+    }
+
+    pub(in crate::render) fn passthrough_speed(&self, speed: f32) -> bool {
+        match self.approach_at(self.elapsed) {
+            Some((curve, _)) => curve.initial() == 1.0 && curve.target() == 1.0,
+            None => (speed - 1.0).abs() <= f32::EPSILON,
         }
     }
 
@@ -370,50 +350,70 @@ impl Trajectory {
         result
     }
 
-    pub(in crate::render) fn output_limit<T: Ord + TryFrom<u64>>(&self, budget: T) -> T {
-        let next = match &self.curve {
-            SpeedCurve::Steps(steps) => steps
-                .get(steps.partition_point(|(frame, _)| *frame <= self.elapsed))
-                .map(|(frame, _)| *frame),
-            SpeedCurve::ApproachSteps(steps) => steps
-                .get(steps.partition_point(|(frame, _)| *frame <= self.elapsed))
-                .map(|(frame, _)| *frame),
-            SpeedCurve::Ramp { frames, .. } if self.elapsed < frames.get() => Some(frames.get()),
-            _ => None,
-        };
-        match next.and_then(|next| T::try_from(next - self.elapsed).ok()) {
-            Some(next) => budget.min(next),
-            None => budget,
-        }
-    }
-
-    /// Whether the law keeps its current speed on every later output frame.
-    pub(in crate::render) fn holds_speed(&self) -> bool {
-        match &self.curve {
-            SpeedCurve::Constant(_) => true,
-            SpeedCurve::Steps(_) => self.frames_to_step().is_none(),
-            SpeedCurve::Ramp { frames, .. } => self.elapsed >= frames.get(),
-            SpeedCurve::Approach(_) | SpeedCurve::ApproachSteps(_) => false,
-        }
-    }
-
-    /// Output frames until the next step of a stepped law.
-    pub(in crate::render) fn frames_to_step(&self) -> Option<u64> {
-        let SpeedCurve::Steps(steps) = &self.curve else {
-            return None;
-        };
-        steps
-            .get(steps.partition_point(|(frame, _)| *frame <= self.elapsed))
-            .map(|(frame, _)| *frame - self.elapsed)
+    pub(in crate::render) fn requires_quanta(&self) -> bool {
+        !matches!(&self.curve, SpeedCurve::Constant(_))
     }
 
     pub(in crate::render) fn speed(&self) -> Result<f32, ElasticError> {
         self.speed_at()?.value()
     }
 
+    pub(super) fn speed_at(&self) -> Result<Fraction, ElasticError> {
+        match &self.curve {
+            SpeedCurve::Constant(speed) => Fraction::speed(*speed),
+            SpeedCurve::Approach(_) | SpeedCurve::ApproachSteps(_) => {
+                let (curve, start) =
+                    self.approach_at(self.elapsed)
+                        .ok_or(ElasticError::EnginePreparation(
+                            "analytic speed has no current segment",
+                        ))?;
+                (self.elapsed - start)
+                    .to_f64()
+                    .and_then(|elapsed| curve.rate_at(elapsed))
+                    .ok_or(ElasticError::SampleCountOverflow)
+                    .and_then(Fraction::precise_speed)
+            }
+            SpeedCurve::Steps(steps) => steps
+                [..steps.partition_point(|(frame, _)| *frame <= self.elapsed)]
+                .last()
+                .map_or(Ok(self.origin_speed), |(_, speed)| Fraction::speed(*speed)),
+            SpeedCurve::Ramp { to, frames } => {
+                let target = Fraction::speed(*to)?;
+                if self.elapsed >= frames.get() {
+                    return Ok(target);
+                }
+                let elapsed = self.elapsed.min(frames.get());
+                let denominator = self
+                    .origin_speed
+                    .common(target)
+                    .and_then(|common| common.checked_mul(u128::from(frames.get())))
+                    .ok_or(ElasticError::SampleCountOverflow)?;
+                let numerator = self
+                    .origin_speed
+                    .at(denominator)
+                    .and_then(|origin| origin.checked_mul(u128::from(frames.get() - elapsed)))
+                    .and_then(|origin| {
+                        target
+                            .at(denominator)
+                            .and_then(|target| target.checked_mul(u128::from(elapsed)))
+                            .and_then(|target| origin.checked_add(target))
+                    })
+                    .and_then(|total| total.checked_div(u128::from(frames.get())))
+                    .ok_or(ElasticError::SampleCountOverflow)?;
+                Fraction::new(numerator, denominator).ok_or(ElasticError::SampleCountOverflow)
+            }
+        }
+    }
+
     pub(in crate::render) const fn speed_bounds(&self) -> (f32, f32) {
         let _ = self.origin_speed;
         self.speed_bounds
+    }
+
+    pub(in crate::render) fn unity_interval(&self) -> bool {
+        !matches!(&self.curve, SpeedCurve::Ramp { frames, .. } if self.elapsed < frames.get())
+            && self.passthrough_speed(1.0)
+            && self.speed().is_ok_and(|speed| speed == 1.0)
     }
 }
 

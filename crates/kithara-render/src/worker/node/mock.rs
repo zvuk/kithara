@@ -35,13 +35,6 @@ impl NodeFixture {
         Self::over(PcmFixture::framed(lead), [])
     }
 
-    pub(in crate::worker::node) async fn with_steps(
-        capacity: usize,
-        steps: impl IntoIterator<Item = TrackStep<AudioChunk>>,
-    ) -> Self {
-        Self::over(PcmFixture::new(capacity, false).await, steps)
-    }
-
     fn over(
         mut fixture: PcmFixture,
         steps: impl IntoIterator<Item = TrackStep<AudioChunk>>,
@@ -87,5 +80,12 @@ impl NodeFixture {
             packet,
             source_end: None,
         });
+    }
+
+    pub(in crate::worker::node) async fn with_steps(
+        capacity: usize,
+        steps: impl IntoIterator<Item = TrackStep<AudioChunk>>,
+    ) -> Self {
+        Self::over(PcmFixture::new(capacity, false).await, steps)
     }
 }

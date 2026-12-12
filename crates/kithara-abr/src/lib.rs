@@ -1,11 +1,3 @@
-//! Adaptive Bitrate (ABR) streaming algorithm.
-//!
-//! Protocol-agnostic: provides a shared [`AbrController`] owned by the
-//! downloader, a [`trait@Abr`] trait implemented by peers that want variant
-//! switching, and an [`AbrHandle`] returned on registration.
-//!
-//! Shared event vocabulary and controller state are defined here.
-
 #![forbid(unsafe_code)]
 
 mod abr;

@@ -1,5 +1,3 @@
-//! Expansion of `#[derive(Ranged)]`.
-
 #![cfg(feature = "ranged")]
 
 #[cfg(doctest)]

@@ -1,7 +1,7 @@
 use std::io::Cursor;
 
 use kithara::{
-    decode::{DecoderBackend, DecoderChunkOutcome, DecoderConfig, DecoderFactory, GaplessTrimmer},
+    decode::{DecoderChunkOutcome, DecoderConfig, DecoderFactory, GaplessTrimmer},
     platform::time::Duration,
     resampler::NoResamplerBackend,
     stream::id3v2_tag_len,
@@ -40,11 +40,22 @@ fn sync_payload(length: usize) -> Vec<u8> {
     payload
 }
 
+#[cfg(target_os = "android")]
+fn decoder_backend() -> kithara::decode::DecoderBackend {
+    use kithara::decode::DecoderBackend;
+
+    DecoderBackend::default()
+}
+
+#[cfg(not(target_os = "android"))]
+fn decoder_backend() -> kithara::decode::DecoderBackend {
+    use kithara::decode::DecoderBackend;
+
+    DecoderBackend::Symphonia
+}
+
 fn decode_visible(bytes: Vec<u8>) -> Vec<f32> {
-    #[cfg(not(target_os = "android"))]
-    let backend = DecoderBackend::Symphonia;
-    #[cfg(target_os = "android")]
-    let backend = DecoderBackend::default();
+    let backend = decoder_backend();
     let config = DecoderConfig::<NoResamplerBackend, TestPools>::builder()
         .pools(pools())
         .backend(backend)

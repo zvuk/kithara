@@ -9,6 +9,7 @@ use anyhow::Result;
 use cargo_metadata::{Metadata, Package, TargetKind};
 use kithara_devtools_context::common::scope::Scope;
 use kithara_devtools_ratchet::{
+    ScanPolicy,
     violation::Violation,
     walker::{compile_globs, matches_any, relative_to, walk_rs_files},
 };
@@ -39,6 +40,10 @@ impl Check<crate::config::StyleConfig> for DocExamples {
         consts::ID
     }
 
+    fn policy(&self) -> ScanPolicy {
+        ScanPolicy::Unfiltered
+    }
+
     fn run(&self, ctx: &Context<'_>) -> Result<Vec<Violation>> {
         let cfg = &ctx.config.thresholds.doc_examples;
         let rs_files = workspace_rust_sources(ctx.metadata)?;
@@ -61,10 +66,6 @@ impl Check<crate::config::StyleConfig> for DocExamples {
         )?;
         violations.sort_by(|a, b| a.key.cmp(&b.key));
         Ok(violations)
-    }
-
-    fn policy(&self) -> kithara_devtools_ratchet::ScanPolicy {
-        kithara_devtools_ratchet::ScanPolicy::Unfiltered
     }
 }
 
@@ -493,25 +494,6 @@ mod tests {
             fx
         }
 
-        fn w(&self, rel: &str, s: &str) {
-            let p = self.0.path().join(rel);
-            if let Some(dir) = p.parent() {
-                fs::create_dir_all(dir).expect("mkdir");
-            }
-            fs::write(p, s).expect("write");
-        }
-
-        fn pkg(&self, dir: &str, name: &str, lib: Option<&str>, md: Option<&str>) {
-            let toml = format!("[package]\nname=\"{name}\"\nversion=\"0.1.0\"\nedition=\"2024\"\n");
-            self.w(&format!("{dir}/Cargo.toml"), &toml);
-            if let Some(src) = lib {
-                self.w(&format!("{dir}/src/lib.rs"), src);
-            }
-            if let Some(doc) = md {
-                self.w(&format!("{dir}/README.md"), doc);
-            }
-        }
-
         fn demo(lib: &str, md: Option<&str>) -> Self {
             let fx = Self::new(&["crates/demo"]);
             fx.pkg("crates/demo", "demo", Some(lib), md);
@@ -542,13 +524,32 @@ mod tests {
             out.into_iter().map(|v| v.key).collect()
         }
 
+        fn ok(&self, mds: &[&str]) {
+            let keys = self.k(mds);
+            assert!(keys.is_empty(), "{keys:?}");
+        }
+
+        fn pkg(&self, dir: &str, name: &str, lib: Option<&str>, md: Option<&str>) {
+            let toml = format!("[package]\nname=\"{name}\"\nversion=\"0.1.0\"\nedition=\"2024\"\n");
+            self.w(&format!("{dir}/Cargo.toml"), &toml);
+            if let Some(src) = lib {
+                self.w(&format!("{dir}/src/lib.rs"), src);
+            }
+            if let Some(doc) = md {
+                self.w(&format!("{dir}/README.md"), doc);
+            }
+        }
+
         fn tag(&self, md: &str, tag: &str) {
             assert_eq!(self.k(&[md]), [format!("{md}:{tag}")]);
         }
 
-        fn ok(&self, mds: &[&str]) {
-            let keys = self.k(mds);
-            assert!(keys.is_empty(), "{keys:?}");
+        fn w(&self, rel: &str, s: &str) {
+            let p = self.0.path().join(rel);
+            if let Some(dir) = p.parent() {
+                fs::create_dir_all(dir).expect("mkdir");
+            }
+            fs::write(p, s).expect("write");
         }
     }
 

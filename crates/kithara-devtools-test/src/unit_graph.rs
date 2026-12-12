@@ -64,34 +64,6 @@ pub struct GraphTarget {
 }
 
 impl UnitGraph {
-    /// Reads the pinned Cargo unit graph with the test lane's native rustc.
-    ///
-    /// # Errors
-    /// Returns Cargo diagnostics on a failed invocation or rejects a malformed graph.
-    pub fn load(lane: &ResolvedLane, root: &Path, cargo: &Path) -> Result<Self> {
-        let mut command = cargo_test_command(lane, root, cargo);
-        command
-            .arg("--locked")
-            .args(lane.cargo_args("--profile", false));
-        Self::from_command(graph_command(command))
-    }
-
-    /// Runs a rendered Cargo unit-graph command and checks its output.
-    ///
-    /// # Errors
-    /// Returns Cargo diagnostics on failure or rejects a malformed graph.
-    pub fn from_command(mut command: Command) -> Result<Self> {
-        let output = command.output().context("resolve Cargo unit graph")?;
-        if !output.status.success() {
-            return Err(ChildFailure::captured(
-                "resolve Cargo unit graph".to_owned(),
-                output.status.code(),
-                String::from_utf8_lossy(&output.stderr).into_owned(),
-            ));
-        }
-        Self::parse(&output.stdout)
-    }
-
     /// Finds the graph roots that reach the units selected by `matches`.
     pub fn affected_targets<F>(&self, mut matches: F) -> BTreeSet<GraphTarget>
     where
@@ -123,23 +95,8 @@ impl UnitGraph {
             .collect()
     }
 
-    /// Visits paths Cargo actually compiles in this configuration.
-    pub fn inputs(&self) -> impl Iterator<Item = (&str, &Path)> {
-        self.units.iter().filter_map(|unit| {
-            Some((
-                unit.pkg_id.as_str(),
-                Path::new(unit.target["src_path"].as_str()?),
-            ))
-        })
-    }
-
-    /// The targets Cargo identifies as graph roots.
-    #[must_use]
-    pub fn targets(&self) -> BTreeSet<GraphTarget> {
-        self.roots
-            .iter()
-            .filter_map(|&index| self.units[index].root_target())
-            .collect()
+    pub(super) fn all_roots(&self) -> Result<BTreeMap<String, usize>> {
+        self.selected_roots(&self.units.iter().map(|u| u.pkg_id.clone()).collect())
     }
 
     /// Finds the current roots with a different build closure from the base.
@@ -166,36 +123,6 @@ impl UnitGraph {
         Ok(changed)
     }
 
-    /// Digests each root in a way that can be compared between checkouts.
-    ///
-    /// # Errors
-    /// Returns an error when the graph cannot be hashed or the root is not an absolute path.
-    fn root_digests(
-        &self,
-        checkout: &Path,
-    ) -> Result<BTreeMap<GraphTarget, BTreeMap<String, usize>>> {
-        let location = Checkout::new(checkout)?;
-        let digests = self.digests(Some(&location))?;
-        let mut result = BTreeMap::<GraphTarget, BTreeMap<String, usize>>::new();
-        for &index in &self.roots {
-            if let Some(mut target) = self.units[index].root_target() {
-                target.package = location.package(&target.package);
-                *result
-                    .entry(target)
-                    .or_default()
-                    .entry(digests[index].clone())
-                    .or_default() += 1;
-            }
-        }
-        Ok(result)
-    }
-
-    pub(super) fn has_selected_roots(&self, packages: &BTreeSet<String>) -> bool {
-        self.roots
-            .iter()
-            .any(|&root| packages.contains(&self.units[root].pkg_id))
-    }
-
     pub(super) fn closure_packages(&self, packages: &BTreeSet<String>) -> BTreeSet<String> {
         let mut pending: Vec<_> = self
             .roots
@@ -213,6 +140,105 @@ impl UnitGraph {
             }
         }
         reached
+    }
+
+    fn digest(
+        &self,
+        index: usize,
+        digests: &mut [Option<String>],
+        pending: &mut BTreeSet<usize>,
+        checkout: Option<&Checkout<'_>>,
+    ) -> Result<String> {
+        if let Some(digest) = &digests[index] {
+            return Ok(digest.clone());
+        }
+        if !pending.insert(index) {
+            bail!("Cargo unit graph contains a dependency cycle");
+        }
+        let unit = &self.units[index];
+        let mut dependencies = Vec::new();
+        for dependency in &unit.dependencies {
+            let mut edge = dependency.properties.clone();
+            edge.insert(
+                "unit-digest".to_owned(),
+                Value::String(self.digest(dependency.index, digests, pending, checkout)?),
+            );
+            dependencies.push(serde_json::to_string(&edge)?);
+        }
+        dependencies.sort();
+        let mut value = serde_json::to_value(unit)?;
+        if let Some(checkout) = checkout {
+            value["pkg_id"] = json!(checkout.package(&unit.pkg_id));
+            if let Some(source) = unit.target["src_path"].as_str()
+                && let Ok(relative) = Path::new(source).strip_prefix(checkout.path)
+            {
+                value["target"]["src_path"] = json!(relative.to_string_lossy().replace('\\', "/"));
+            }
+        }
+        value["dependencies"] = json!(dependencies);
+        let mut features = unit.features.clone();
+        features.sort();
+        value["features"] = json!(features);
+        let digest = hex::encode(Sha256::digest(canonical(&value).to_string()));
+        pending.remove(&index);
+        digests[index] = Some(digest.clone());
+        Ok(digest)
+    }
+
+    fn digests(&self, checkout: Option<&Checkout<'_>>) -> Result<Vec<String>> {
+        let mut digests = vec![None; self.units.len()];
+        let mut pending = BTreeSet::new();
+        for index in 0..self.units.len() {
+            self.digest(index, &mut digests, &mut pending, checkout)?;
+        }
+        digests
+            .into_iter()
+            .map(|digest| digest.context("Cargo unit digest was not computed"))
+            .collect()
+    }
+
+    /// Runs a rendered Cargo unit-graph command and checks its output.
+    ///
+    /// # Errors
+    /// Returns Cargo diagnostics on failure or rejects a malformed graph.
+    pub fn from_command(mut command: Command) -> Result<Self> {
+        let output = command.output().context("resolve Cargo unit graph")?;
+        if !output.status.success() {
+            return Err(ChildFailure::captured(
+                "resolve Cargo unit graph".to_owned(),
+                output.status.code(),
+                String::from_utf8_lossy(&output.stderr).into_owned(),
+            ));
+        }
+        Self::parse(&output.stdout)
+    }
+
+    pub(super) fn has_selected_roots(&self, packages: &BTreeSet<String>) -> bool {
+        self.roots
+            .iter()
+            .any(|&root| packages.contains(&self.units[root].pkg_id))
+    }
+
+    /// Visits paths Cargo actually compiles in this configuration.
+    pub fn inputs(&self) -> impl Iterator<Item = (&str, &Path)> {
+        self.units.iter().filter_map(|unit| {
+            Some((
+                unit.pkg_id.as_str(),
+                Path::new(unit.target["src_path"].as_str()?),
+            ))
+        })
+    }
+
+    /// Reads the pinned Cargo unit graph with the test lane's native rustc.
+    ///
+    /// # Errors
+    /// Returns Cargo diagnostics on a failed invocation or rejects a malformed graph.
+    pub fn load(lane: &ResolvedLane, root: &Path, cargo: &Path) -> Result<Self> {
+        let mut command = cargo_test_command(lane, root, cargo);
+        command
+            .arg("--locked")
+            .args(lane.cargo_args("--profile", false));
+        Self::from_command(graph_command(command))
     }
 
     pub(super) fn parse(bytes: &[u8]) -> Result<Self> {
@@ -279,6 +305,30 @@ impl UnitGraph {
         Ok(graph)
     }
 
+    /// Digests each root in a way that can be compared between checkouts.
+    ///
+    /// # Errors
+    /// Returns an error when the graph cannot be hashed or the root is not an absolute path.
+    fn root_digests(
+        &self,
+        checkout: &Path,
+    ) -> Result<BTreeMap<GraphTarget, BTreeMap<String, usize>>> {
+        let location = Checkout::new(checkout)?;
+        let digests = self.digests(Some(&location))?;
+        let mut result = BTreeMap::<GraphTarget, BTreeMap<String, usize>>::new();
+        for &index in &self.roots {
+            if let Some(mut target) = self.units[index].root_target() {
+                target.package = location.package(&target.package);
+                *result
+                    .entry(target)
+                    .or_default()
+                    .entry(digests[index].clone())
+                    .or_default() += 1;
+            }
+        }
+        Ok(result)
+    }
+
     pub(super) fn selected_roots(
         &self,
         packages: &BTreeSet<String>,
@@ -296,8 +346,13 @@ impl UnitGraph {
         Ok(selected)
     }
 
-    pub(super) fn all_roots(&self) -> Result<BTreeMap<String, usize>> {
-        self.selected_roots(&self.units.iter().map(|u| u.pkg_id.clone()).collect())
+    /// The targets Cargo identifies as graph roots.
+    #[must_use]
+    pub fn targets(&self) -> BTreeSet<GraphTarget> {
+        self.roots
+            .iter()
+            .filter_map(|&index| self.units[index].root_target())
+            .collect()
     }
 
     /// Compares the graph with the native Cargo artifact stream.
@@ -367,61 +422,6 @@ impl UnitGraph {
             );
         }
         Ok(())
-    }
-
-    fn digests(&self, checkout: Option<&Checkout<'_>>) -> Result<Vec<String>> {
-        let mut digests = vec![None; self.units.len()];
-        let mut pending = BTreeSet::new();
-        for index in 0..self.units.len() {
-            self.digest(index, &mut digests, &mut pending, checkout)?;
-        }
-        digests
-            .into_iter()
-            .map(|digest| digest.context("Cargo unit digest was not computed"))
-            .collect()
-    }
-
-    fn digest(
-        &self,
-        index: usize,
-        digests: &mut [Option<String>],
-        pending: &mut BTreeSet<usize>,
-        checkout: Option<&Checkout<'_>>,
-    ) -> Result<String> {
-        if let Some(digest) = &digests[index] {
-            return Ok(digest.clone());
-        }
-        if !pending.insert(index) {
-            bail!("Cargo unit graph contains a dependency cycle");
-        }
-        let unit = &self.units[index];
-        let mut dependencies = Vec::new();
-        for dependency in &unit.dependencies {
-            let mut edge = dependency.properties.clone();
-            edge.insert(
-                "unit-digest".to_owned(),
-                Value::String(self.digest(dependency.index, digests, pending, checkout)?),
-            );
-            dependencies.push(serde_json::to_string(&edge)?);
-        }
-        dependencies.sort();
-        let mut value = serde_json::to_value(unit)?;
-        if let Some(checkout) = checkout {
-            value["pkg_id"] = json!(checkout.package(&unit.pkg_id));
-            if let Some(source) = unit.target["src_path"].as_str()
-                && let Ok(relative) = Path::new(source).strip_prefix(checkout.path)
-            {
-                value["target"]["src_path"] = json!(relative.to_string_lossy().replace('\\', "/"));
-            }
-        }
-        value["dependencies"] = json!(dependencies);
-        let mut features = unit.features.clone();
-        features.sort();
-        value["features"] = json!(features);
-        let digest = hex::encode(Sha256::digest(canonical(&value).to_string()));
-        pending.remove(&index);
-        digests[index] = Some(digest.clone());
-        Ok(digest)
     }
 }
 

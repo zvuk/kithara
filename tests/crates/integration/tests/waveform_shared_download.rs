@@ -1,10 +1,4 @@
-#![cfg(not(target_os = "android"))]
-//! End-to-end proof that a waveform analysis and a concurrent player of
-//! the same URL, sharing one app-wide `AssetStore`, cooperate on a single
-//! network download. This exercises the production
-//! `kithara_app::waveform::TrackAnalysisRunner` (open + preload + shared
-//! analysis-worker decode), not a bare `Resource`.
-#![cfg(not(target_arch = "wasm32"))]
+#![cfg(all(not(target_os = "android"), not(target_arch = "wasm32")))]
 #![forbid(unsafe_code)]
 use std::{
     num::NonZeroU32,

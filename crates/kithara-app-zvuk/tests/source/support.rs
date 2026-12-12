@@ -322,58 +322,11 @@ impl DelayedNet {
         }
     }
 
-    /// Replies to the next sign-in requests; then a 300 s session.
-    pub(super) fn sessions(&self, replies: impl IntoIterator<Item = Result<Bytes, u16>>) {
-        self.sessions
-            .lock()
-            .expect("the script is intact")
-            .extend(replies);
-    }
-
-    /// Replies to the next polls; then the code stays pending.
-    pub(super) fn polls(&self, replies: impl IntoIterator<Item = Bytes>) {
-        self.polls
-            .lock()
-            .expect("the script is intact")
-            .extend(replies);
-    }
-
     pub(super) fn autocomplete(&self, replies: impl IntoIterator<Item = Result<Bytes, u16>>) {
         self.autocomplete
             .lock()
             .expect("the autocomplete script is intact")
             .extend(replies);
-    }
-
-    pub(super) fn hold(&self, on: bool) {
-        self.holding.store(on, Ordering::SeqCst);
-    }
-
-    pub(super) fn hold_streams(&self, on: bool) {
-        self.hold_streams.store(on, Ordering::SeqCst);
-    }
-
-    pub(super) fn stream_waiting(&self) -> bool {
-        self.stream_waiting.load(Ordering::SeqCst)
-    }
-
-    pub(super) fn hold_reactions(&self, on: bool) {
-        self.hold_reactions.store(on, Ordering::SeqCst);
-    }
-
-    pub(super) fn reaction_waiting(&self) -> bool {
-        self.reaction_waiting.load(Ordering::SeqCst)
-    }
-
-    /// While on, every catalogue request but a playlist listing waits,
-    /// unlogged.
-    pub(super) fn park(&self, on: bool) {
-        self.parked.store(on, Ordering::SeqCst);
-    }
-
-    /// Leaves every logout unanswered.
-    pub(super) fn hold_logout(&self) {
-        self.logout_held.store(true, Ordering::SeqCst);
     }
 
     pub(super) fn events(&self) -> Vec<String> {
@@ -383,11 +336,27 @@ impl DelayedNet {
             .clone()
     }
 
-    pub(super) fn requests(&self) -> Vec<Request> {
-        self.requests
-            .lock()
-            .expect("the request log is intact")
-            .clone()
+    pub(super) fn hold(&self, on: bool) {
+        self.holding.store(on, Ordering::SeqCst);
+    }
+
+    /// Leaves every logout unanswered.
+    pub(super) fn hold_logout(&self) {
+        self.logout_held.store(true, Ordering::SeqCst);
+    }
+
+    pub(super) fn hold_reactions(&self, on: bool) {
+        self.hold_reactions.store(on, Ordering::SeqCst);
+    }
+
+    pub(super) fn hold_streams(&self, on: bool) {
+        self.hold_streams.store(on, Ordering::SeqCst);
+    }
+
+    /// While on, every catalogue request but a playlist listing waits,
+    /// unlogged.
+    pub(super) fn park(&self, on: bool) {
+        self.parked.store(on, Ordering::SeqCst);
     }
 
     pub(super) fn paths(&self) -> Vec<String> {
@@ -395,6 +364,14 @@ impl DelayedNet {
             .into_iter()
             .map(|request| request.path)
             .collect()
+    }
+
+    /// Replies to the next polls; then the code stays pending.
+    pub(super) fn polls(&self, replies: impl IntoIterator<Item = Bytes>) {
+        self.polls
+            .lock()
+            .expect("the script is intact")
+            .extend(replies);
     }
 
     pub(super) async fn reaches(&self, count: usize) {
@@ -417,6 +394,10 @@ impl DelayedNet {
         .expect("the catalogue logs the awaited events in time");
     }
 
+    pub(super) fn reaction_waiting(&self) -> bool {
+        self.reaction_waiting.load(Ordering::SeqCst)
+    }
+
     fn record(&self, url: &Url, headers: Option<&Headers>, body: Option<&[u8]>) {
         let device_id = body
             .and_then(|body| serde_json::from_slice::<Value>(body).ok())
@@ -432,6 +413,25 @@ impl DelayedNet {
                 device_id,
                 at: Instant::now(),
             });
+    }
+
+    pub(super) fn requests(&self) -> Vec<Request> {
+        self.requests
+            .lock()
+            .expect("the request log is intact")
+            .clone()
+    }
+
+    /// Replies to the next sign-in requests; then a 300 s session.
+    pub(super) fn sessions(&self, replies: impl IntoIterator<Item = Result<Bytes, u16>>) {
+        self.sessions
+            .lock()
+            .expect("the script is intact")
+            .extend(replies);
+    }
+
+    pub(super) fn stream_waiting(&self) -> bool {
+        self.stream_waiting.load(Ordering::SeqCst)
     }
 }
 
@@ -477,10 +477,6 @@ impl Net for DelayedNet {
 
     async fn head(&self, url: Url, headers: Option<Headers>) -> Result<Headers, NetError> {
         self.net.head(url, headers).await
-    }
-
-    async fn stream(&self, url: Url, headers: Option<Headers>) -> Result<ByteStream, NetError> {
-        self.net.stream(url, headers).await
     }
 
     async fn post_bytes(
@@ -569,6 +565,10 @@ impl Net for DelayedNet {
         }
         result
     }
+
+    async fn stream(&self, url: Url, headers: Option<Headers>) -> Result<ByteStream, NetError> {
+        self.net.stream(url, headers).await
+    }
 }
 
 #[derive(Debug, PartialEq)]
@@ -622,12 +622,14 @@ impl Linked {
         }
     }
 
-    pub(super) fn token(&self) -> Option<String> {
-        self.grant.token()
-    }
-
-    pub(super) fn stored(&self) -> Option<String> {
-        self.secrets.get("zvuk").expect("the store reads")
+    async fn granted(&self, token: Option<&str>) {
+        wait_until(
+            Duration::from_secs(6),
+            "the account grants the token",
+            || self.token().as_deref() == token,
+        )
+        .await
+        .expect("the account must reach the awaited token");
     }
 
     pub(super) fn opened(&self) -> Vec<String> {
@@ -636,6 +638,20 @@ impl Linked {
 
     pub(super) fn press(&mut self, endpoint: &str) {
         self.source.write(endpoint, &WriteValue::Trigger);
+    }
+
+    /// Cancels the plugin and returns its transport once its tasks end.
+    pub(super) async fn release(self) -> DelayedNet {
+        let Self {
+            source,
+            net,
+            cancel,
+            ..
+        } = self;
+        cancel.cancel();
+        drop(source);
+        released(&net.events).await;
+        net
     }
 
     pub(super) fn row(&self) -> Row {
@@ -673,11 +689,6 @@ impl Linked {
         .expect("the row reaches the awaited state in time");
     }
 
-    pub(super) async fn sign_out(&mut self) {
-        self.press("account_disconnect");
-        self.granted(None).await;
-    }
-
     /// Connects and has Zvuk confirm `token` at the first poll.
     pub(super) async fn sign_in(&mut self, token: &str) {
         self.net.polls([poll(Some(token))]);
@@ -685,28 +696,17 @@ impl Linked {
         self.granted(Some(token)).await;
     }
 
-    async fn granted(&self, token: Option<&str>) {
-        wait_until(
-            Duration::from_secs(6),
-            "the account grants the token",
-            || self.token().as_deref() == token,
-        )
-        .await
-        .expect("the account must reach the awaited token");
+    pub(super) async fn sign_out(&mut self) {
+        self.press("account_disconnect");
+        self.granted(None).await;
     }
 
-    /// Cancels the plugin and returns its transport once its tasks end.
-    pub(super) async fn release(self) -> DelayedNet {
-        let Self {
-            source,
-            net,
-            cancel,
-            ..
-        } = self;
-        cancel.cancel();
-        drop(source);
-        released(&net.events).await;
-        net
+    pub(super) fn stored(&self) -> Option<String> {
+        self.secrets.get("zvuk").expect("the store reads")
+    }
+
+    pub(super) fn token(&self) -> Option<String> {
+        self.grant.token()
     }
 }
 
@@ -771,12 +771,8 @@ pub(super) fn blocking(token: Option<&str>) -> (Secrets, Gate) {
 }
 
 impl CredentialStoreApi for Blocking {
-    fn vendor(&self) -> String {
-        "blocking".to_owned()
-    }
-
-    fn id(&self) -> String {
-        "blocking".to_owned()
+    fn as_any(&self) -> &dyn Any {
+        self
     }
 
     fn build(
@@ -794,11 +790,15 @@ impl CredentialStoreApi for Blocking {
         }
     }
 
-    fn as_any(&self) -> &dyn Any {
-        self
-    }
-
     fn debug_fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("Blocking")
+    }
+
+    fn id(&self) -> String {
+        "blocking".to_owned()
+    }
+
+    fn vendor(&self) -> String {
+        "blocking".to_owned()
     }
 }

@@ -10,7 +10,6 @@ pub(super) fn output_layout(
     channels: u16,
 ) -> DecodeResult<ChannelLayout> {
     Ok(match mask {
-        // FLAC defines its mono/stereo roles even when the platform omits a mask.
         OutputChannelMask::Absent if codec == AudioCodec::Flac => match channels {
             1 => ChannelLayout::MONO,
             2 => ChannelLayout::STEREO,
@@ -21,7 +20,6 @@ pub(super) fn output_layout(
         }
         OutputChannelMask::Positional(0x4) if channels == 1 => ChannelLayout::MONO,
         OutputChannelMask::Positional(bits) => {
-            // MediaFormat uses AudioFormat CHANNEL_OUT bits; PCM follows increasing bit order.
             let roles = (2..30)
                 .filter(|bit| bits & (1 << bit) != 0)
                 .map(|bit| match bit {

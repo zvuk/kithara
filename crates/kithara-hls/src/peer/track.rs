@@ -62,46 +62,6 @@ where
         }
     }
 
-    /// Reconcile under the peer's state guard. The returned work runs after
-    /// that guard drops: ABR reevaluation reads peer progress and re-locks it.
-    pub(super) fn reconcile(&mut self, cx: &mut Context<'_>) -> Option<PollOutcome<S>> {
-        self.waker = Some(cx.waker().clone());
-        let coord = Arc::clone(&self.coord);
-        if coord.cancel.is_cancelled() {
-            self.refresh = None;
-            return None;
-        }
-        let ctx = self.plan_ctx();
-        let mut seg_at_reader = self.apply_boundary_crossing(&coord, &ctx);
-        let mut refreshed = false;
-        if let Some(refresh) = self.refresh.as_mut() {
-            match refresh.poll(cx, &coord, &ctx, seg_at_reader) {
-                std::task::Poll::Pending => {}
-                std::task::Poll::Ready(Ok(RefreshProgress::Updated)) => refreshed = true,
-                std::task::Poll::Ready(Ok(RefreshProgress::Complete)) => {
-                    refreshed = true;
-                    self.refresh = None;
-                }
-                std::task::Poll::Ready(Err(error)) => {
-                    coord.fail_live_refresh(&ctx, &error);
-                    self.refresh = None;
-                }
-            }
-        }
-        if refreshed {
-            seg_at_reader = self.apply_boundary_crossing(&coord, &ctx);
-        }
-        let needs_retick = coord.reconcile_escape(seg_at_reader) || refreshed;
-        let evictions = self.drain_evictions();
-        Some(PollOutcome {
-            coord,
-            ctx,
-            evictions,
-            seg_at_reader,
-            needs_retick,
-        })
-    }
-
     /// Track the reader's segment and re-aim the plan when a seek or variant
     /// change re-keys the byte space. Exact incoming sessions own promotion.
     fn apply_boundary_crossing(&mut self, coord: &HlsCoord<S>, ctx: &PlanCtx<S>) -> u32 {
@@ -148,6 +108,46 @@ where
             look_ahead_segments: self.coord.look_ahead_segments,
             signal: self.coord.signal(),
         }
+    }
+
+    /// Reconcile under the peer's state guard. The returned work runs after
+    /// that guard drops: ABR reevaluation reads peer progress and re-locks it.
+    pub(super) fn reconcile(&mut self, cx: &mut Context<'_>) -> Option<PollOutcome<S>> {
+        self.waker = Some(cx.waker().clone());
+        let coord = Arc::clone(&self.coord);
+        if coord.cancel.is_cancelled() {
+            self.refresh = None;
+            return None;
+        }
+        let ctx = self.plan_ctx();
+        let mut seg_at_reader = self.apply_boundary_crossing(&coord, &ctx);
+        let mut refreshed = false;
+        if let Some(refresh) = self.refresh.as_mut() {
+            match refresh.poll(cx, &coord, &ctx, seg_at_reader) {
+                std::task::Poll::Pending => {}
+                std::task::Poll::Ready(Ok(RefreshProgress::Updated)) => refreshed = true,
+                std::task::Poll::Ready(Ok(RefreshProgress::Complete)) => {
+                    refreshed = true;
+                    self.refresh = None;
+                }
+                std::task::Poll::Ready(Err(error)) => {
+                    coord.fail_live_refresh(&ctx, &error);
+                    self.refresh = None;
+                }
+            }
+        }
+        if refreshed {
+            seg_at_reader = self.apply_boundary_crossing(&coord, &ctx);
+        }
+        let needs_retick = coord.reconcile_escape(seg_at_reader) || refreshed;
+        let evictions = self.drain_evictions();
+        Some(PollOutcome {
+            coord,
+            ctx,
+            evictions,
+            seg_at_reader,
+            needs_retick,
+        })
     }
 }
 

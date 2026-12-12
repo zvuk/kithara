@@ -5,7 +5,7 @@ use iced::{Size, window::Settings};
 use kithara::{
     platform::{
         sync::{Arc, Mutex},
-        tokio::sync::mpsc::UnboundedSender,
+        tokio::{runtime::Handle, sync::mpsc::UnboundedSender},
     },
     ui::{render::fonts, source::UiConfig},
 };
@@ -92,7 +92,7 @@ impl Boot {
         palette: Palette,
         snapshots: Arc<ArcSwap<EngineSnapshot>>,
         commands: UnboundedSender<Envelope>,
-        runtime: kithara::platform::tokio::runtime::Handle,
+        runtime: Handle,
         #[builder(default)] plugins: Vec<Registration>,
         #[builder(default)] chrome_hidden: bool,
         config_path: Option<&Path>,

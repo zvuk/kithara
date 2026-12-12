@@ -1,12 +1,3 @@
-//! Host and cgroup v2 pressure snapshot captured beside a hang dump.
-//!
-//! Per-thread `schedstat` only counts time spent waiting in the kernel's
-//! runqueue. A process frozen by hypervisor steal time, cgroup CPU quota
-//! throttling, or cgroup `memory.high` reclaim sleep shows near-zero runqueue
-//! wait while wall-clock jumps by seconds. Reading `/proc/stat`,
-//! `/proc/pressure/*`, and the process's cgroup v2 counters distinguishes a
-//! host-side stall from a code deadlock.
-
 use std::{
     fs,
     path::{Component, Path, PathBuf},

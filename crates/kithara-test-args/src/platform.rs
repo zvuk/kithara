@@ -4,6 +4,7 @@ use proc_macro2::Span;
 use syn::{
     Error, Ident, LitStr, Token,
     parse::{Parse, ParseStream},
+    token::{Bracket, Paren},
 };
 
 use self::TestPlatform::{Apple, Ios};
@@ -20,7 +21,7 @@ pub struct PlatformEntry {
 impl Parse for PlatformEntry {
     fn parse(input: ParseStream<'_>) -> syn::Result<Self> {
         let selector = input.parse()?;
-        let feature = if input.peek(syn::token::Paren) {
+        let feature = if input.peek(Paren) {
             if !matches!(selector, PlatformSelector::Only(_)) {
                 return Err(input.error("only a concrete platform can have a feature qualifier"));
             }
@@ -66,12 +67,12 @@ pub enum PlatformSelector {
 }
 
 impl PlatformSelector {
-    /// Keyword for the shared default selection.
-    pub const DEFAULT_NAME: &str = "default";
     /// Keyword for every platform's shared contracts.
     pub const ALL_NAME: &str = "all";
     /// Test-name prefix for every platform's shared contracts.
     pub const ALL_PREFIX: &str = "platform_all_";
+    /// Keyword for the shared default selection.
+    pub const DEFAULT_NAME: &str = "default";
     /// Keyword for an excluded platform.
     pub const NOT_NAME: &str = "not";
 
@@ -152,7 +153,7 @@ pub fn default_platforms() -> syn::Result<&'static [PlatformSelector]> {
 /// Reads one selector or a non-empty list after `platform`.
 pub(crate) fn parse_platform(input: ParseStream<'_>) -> syn::Result<Vec<PlatformEntry>> {
     input.parse::<Token![=]>()?;
-    if !input.peek(syn::token::Bracket) {
+    if !input.peek(Bracket) {
         return Ok(vec![input.parse()?]);
     }
     let content;

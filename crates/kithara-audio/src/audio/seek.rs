@@ -23,6 +23,10 @@ struct LandingSource {
 impl AudioSource for LandingSource {
     type Chunk = AudioChunk;
 
+    fn host_sample_rate(&self) -> Option<NonZeroU32> {
+        Some(self.spec.sample_rate)
+    }
+
     fn seek(&mut self, target: Duration) -> Result<SeekOutcome, crate::AudioReadError> {
         self.target = target;
         self.delivered = false;
@@ -35,10 +39,6 @@ impl AudioSource for LandingSource {
 
     fn set_host_sample_rate(&mut self, rate: NonZeroU32) {
         self.spec.sample_rate = rate;
-    }
-
-    fn host_sample_rate(&self) -> Option<NonZeroU32> {
-        Some(self.spec.sample_rate)
     }
 
     fn step_track(&mut self) -> TrackStep<AudioChunk> {

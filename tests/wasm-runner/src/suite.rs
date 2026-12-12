@@ -5,13 +5,6 @@ use std::{fs, path::Path};
 use anyhow::{Context, Result, bail};
 use wasm_bindgen_cli_support::Bindgen;
 
-/// The module name the generated bindings and the page agree on.
-const MODULE: &str = "wasm-bindgen-test";
-/// `#[wasm_bindgen_test]` exports each test under this prefix.
-const TEST_PREFIX: &str = "__wbgt_";
-/// `wasm_bindgen_test_configure!` records the requested mode here.
-const MODE_SECTION: &str = "__wasm_bindgen_test_unstable";
-
 /// Where the tests run. Only the two modes this workspace configures exist.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Mode {
@@ -63,7 +56,29 @@ pub(crate) struct Suite {
 }
 
 impl Suite {
+    pub(crate) fn exports(&self) -> Vec<&str> {
+        self.tests.iter().map(|test| test.export.as_str()).collect()
+    }
+
+    /// Generates the ES-module bindings into `dir`.
+    pub(crate) fn generate(&mut self, dir: &Path) -> Result<()> {
+        /// The module name the generated bindings and the page agree on.
+        const MODULE: &str = "wasm-bindgen-test";
+
+        let module = std::mem::take(&mut self.module);
+        Bindgen::new()
+            .web(true)?
+            .debug(true)
+            .input_module(MODULE, module)
+            .emit_start(false)
+            .generate(dir)
+            .context("generating wasm-bindgen glue")
+    }
+
     pub(crate) fn read(path: &Path, filter: &Filter) -> Result<Self> {
+        /// `wasm_bindgen_test_configure!` records the requested mode here.
+        const MODE_SECTION: &str = "__wasm_bindgen_test_unstable";
+
         let bytes = fs::read(path).with_context(|| format!("reading {}", path.display()))?;
         let mut module = walrus::ModuleConfig::new()
             .generate_dwarf(true)
@@ -79,27 +94,14 @@ impl Suite {
             module,
         })
     }
-
-    pub(crate) fn exports(&self) -> Vec<&str> {
-        self.tests.iter().map(|test| test.export.as_str()).collect()
-    }
-
-    /// Generates the ES-module bindings into `dir`.
-    pub(crate) fn generate(&mut self, dir: &Path) -> Result<()> {
-        let module = std::mem::take(&mut self.module);
-        Bindgen::new()
-            .web(true)?
-            .debug(true)
-            .input_module(MODULE, module)
-            .emit_start(false)
-            .generate(dir)
-            .context("generating wasm-bindgen glue")
-    }
 }
 
 /// Test exports look like `__wbgt_<modifiers>_<n>::<path>`; `$` among the
 /// modifiers marks an ignored test, which the harness itself reports.
 fn select<'a>(exports: impl Iterator<Item = &'a str>, filter: &Filter) -> (Vec<Test>, usize) {
+    /// `#[wasm_bindgen_test]` exports each test under this prefix.
+    const TEST_PREFIX: &str = "__wbgt_";
+
     let mut tests = Vec::new();
     let mut filtered = 0;
     for export in exports {
@@ -127,15 +129,15 @@ mod tests {
 
     use super::*;
 
-    const EXPORTS: [&str; 5] = [
-        "__wbgt_passes_0::browser::passes",
-        "__wbgt_$_ignored_1::browser::ignored",
-        "__wbgt_passes_2::browser::passes_too",
-        "__wbindgen_malloc",
-        "__wbgb_bench_0::browser::bench",
-    ];
-
     fn names(filter: &Filter) -> (Vec<String>, usize) {
+        const EXPORTS: [&str; 5] = [
+            "__wbgt_passes_0::browser::passes",
+            "__wbgt_$_ignored_1::browser::ignored",
+            "__wbgt_passes_2::browser::passes_too",
+            "__wbindgen_malloc",
+            "__wbgb_bench_0::browser::bench",
+        ];
+
         let (tests, filtered) = select(EXPORTS.into_iter(), filter);
         (tests.into_iter().map(|test| test.name).collect(), filtered)
     }

@@ -162,15 +162,6 @@ impl Engine {
         }
     }
 
-    fn step_tempo(&mut self, steps: f32) {
-        const STEP_BPM: f64 = 0.1;
-
-        let bpm = f64::from(steps).mul_add(STEP_BPM, f64::from(self.accepted_tempo));
-        if let Ok(tempo) = Tempo::new(bpm) {
-            self.set_tempo(tempo);
-        }
-    }
-
     fn shut_down(&mut self) {
         if let Some(stop) = self.broadcast.shut_down(self.session.host()) {
             let elapsed = stop.drain();
@@ -199,6 +190,15 @@ impl Engine {
             mix: *self.session.mix(),
             tempo: self.session.host().tempo(),
             applied_seq: self.applied_seq,
+        }
+    }
+
+    fn step_tempo(&mut self, steps: f32) {
+        const STEP_BPM: f64 = 0.1;
+
+        let bpm = f64::from(steps).mul_add(STEP_BPM, f64::from(self.accepted_tempo));
+        if let Ok(tempo) = Tempo::new(bpm) {
+            self.set_tempo(tempo);
         }
     }
 

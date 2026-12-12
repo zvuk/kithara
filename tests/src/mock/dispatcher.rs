@@ -82,8 +82,8 @@ where
     B: Default + ResamplerBackend,
     S: HasPool<u8> + HasPool<f32> + Send + Sync + 'static,
 {
-    type Opened = OpenedPcm;
     type Lane = DecoderNode<Audio<Stream<T>>, S>;
+    type Opened = OpenedPcm;
 
     async fn open(
         self,

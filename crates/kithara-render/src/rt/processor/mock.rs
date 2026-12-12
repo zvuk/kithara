@@ -65,36 +65,19 @@ impl SessionInbox for TestSessionInbox {
     }
 }
 
+#[derive(derive_more::Deref)]
 pub struct TestMixer {
+    #[deref]
     pub mixer: DeckMixer<TestSessionInbox>,
     pub inbox: TestSessionInbox,
 }
 
-impl std::ops::Deref for TestMixer {
-    type Target = DeckMixer<TestSessionInbox>;
-
-    fn deref(&self) -> &Self::Target {
-        &self.mixer
-    }
-}
-
+#[derive(derive_more::Deref, derive_more::DerefMut)]
 pub struct TestEnds {
     pub ring: ScopedSender<DeckProtocol, DeckProtocol>,
+    #[deref]
+    #[deref_mut]
     pub deck: DeckEnds,
-}
-
-impl std::ops::Deref for TestEnds {
-    type Target = DeckEnds;
-
-    fn deref(&self) -> &Self::Target {
-        &self.deck
-    }
-}
-
-impl std::ops::DerefMut for TestEnds {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        &mut self.deck
-    }
 }
 
 #[must_use]

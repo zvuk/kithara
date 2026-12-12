@@ -6,14 +6,8 @@ use criterion::{BenchmarkId, Criterion, Throughput};
 use kithara_dsp::delay::{DelayLine, Tap};
 use kithara_test_utils::bufpool::pools;
 
-const DELAYS: [(&str, f64); 3] = [
-    ("integer_480", 480.0),
-    ("integer_96k", 96_000.0),
-    ("fractional_96k", 96_000.5),
-];
 const CAPACITY: usize = 192_000;
 const BLOCK: usize = 256;
-const FEEDBACK: f32 = 0.5;
 
 struct Prepared {
     line: DelayLine,
@@ -40,6 +34,8 @@ fn prepare(frames: f64) -> Prepared {
 /// One stereo block of a feedback echo: read the block at the delay, feed
 /// `x + g·echo` back, in spans no longer than the delay.
 fn process(prepared: &mut Prepared) {
+    const FEEDBACK: f32 = 0.5;
+
     for (channel, plane) in prepared.planes.iter_mut().enumerate() {
         prepared
             .line
@@ -65,6 +61,12 @@ fn feedback_case(mut prepared: Prepared) -> Prepared {
 }
 
 fn criterion_benchmarks(c: &mut Criterion) {
+    const DELAYS: [(&str, f64); 3] = [
+        ("integer_480", 480.0),
+        ("integer_96k", 96_000.0),
+        ("fractional_96k", 96_000.5),
+    ];
+
     let mut group = c.benchmark_group("delay");
     group.throughput(Throughput::Elements(
         u64::try_from(2 * BLOCK).expect("block fits u64"),

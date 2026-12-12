@@ -133,6 +133,13 @@ impl DedicatedSlot {
         }
     }
 
+    /// Associate queued work's reservation with its existing join owner.
+    pub(crate) fn joined(mut self, join: Option<Arc<Join>>) -> Self {
+        debug_assert!(!self.named, "named reservation cannot carry a pool join");
+        self.join = join;
+        self
+    }
+
     /// Reserve an unnamed platform thread or ambient blocking closure: the
     /// `active` slot only (the named-thread count is not this path's resource).
     ///
@@ -145,13 +152,6 @@ impl DedicatedSlot {
             origin,
             join: None,
         }
-    }
-
-    /// Associate queued work's reservation with its existing join owner.
-    pub(crate) fn joined(mut self, join: Option<Arc<Join>>) -> Self {
-        debug_assert!(!self.named, "named reservation cannot carry a pool join");
-        self.join = join;
-        self
     }
 
     /// Reserve for a `spawn_named` pacer thread: the `active` slot AND the
@@ -247,16 +247,16 @@ pub(crate) struct HeldSlot {
 }
 
 impl HeldSlot {
-    /// Reserve a new terminal scheduling handoff after the original work's slot settled.
-    pub(in crate::flash) fn reserve() -> Self {
-        FLASH.pre_count_dedicated();
-        Self { _priv: () }
-    }
-
     /// Consume this slot while an enclosing owner serializes settlement; fire wakes afterward.
     pub(in crate::flash) fn release(self) -> WakeBatch {
         mem::forget(self);
         FLASH.release_slot()
+    }
+
+    /// Reserve a new terminal scheduling handoff after the original work's slot settled.
+    pub(in crate::flash) fn reserve() -> Self {
+        FLASH.pre_count_dedicated();
+        Self { _priv: () }
     }
 }
 
@@ -401,42 +401,6 @@ pub(crate) fn reset_credit() {
 }
 
 impl FlashInner {
-    /// Settle one unique async receipt after consume or cancellation. The
-    /// grant and entry removal share this lock with the firer, so either the
-    /// entry is removed before grant or its retained credit is returned once.
-    fn release_async_wait(&self, handle: &AsyncHandle) {
-        let mut s = self.core.lock();
-        match handle.key {
-            AsyncKey::Timed(key) => {
-                s.sched.timed.remove(&key);
-            }
-            AsyncKey::Indef(id) => {
-                s.sched.indef.remove(&id);
-            }
-            AsyncKey::Yield(id) => {
-                s.sched.yielders.remove(&id);
-            }
-        }
-        if handle.granted.load(Ordering::Acquire) {
-            match handle.task.and_then(|id| s.registry.task_diag.get_mut(&id)) {
-                Some(task) => {
-                    debug_assert!(task.grants > 0, "async grant without task credit");
-                    task.grants -= 1;
-                }
-                None => {
-                    debug_assert!(s.registry.active > 0, "async grant without retained credit");
-                    s.registry.active -= 1;
-                }
-            }
-            if let Some(id) = handle.task {
-                s.registry.remove_settled_task(id);
-            }
-        }
-        let adv = s.try_advance(&self.clock);
-        drop(s);
-        adv.fire();
-    }
-
     /// Enters one wrapped wait under `core` and returns the [`WaitGuard`] to consume
     /// once `token.wait()` returns. First-wait uncounted threads become `Parked`
     /// without decrementing `active`; their first wake adds the credit and marks
@@ -479,17 +443,6 @@ impl FlashInner {
         }
     }
 
-    /// Decrement `active` for a thread that EXITS while `Running` — the balancing
-    /// half of the bootstrap (`None -> Parked` left `active` untouched; the first
-    /// wake then `active += 1`'d it). Called from the spawn bracket after the
-    /// thread's body returns. If the credit was `Running`, drops it from `active`
-    /// and fires any advance the drop unblocks.
-    pub(in crate::flash) fn on_participant_exit(&self) {
-        if self.exit_running() {
-            self.release_slot().fire();
-        }
-    }
-
     /// Read and clear the exiting thread's credit. True when it exits
     /// `Running`: the thread is no longer a holder, but its count is still in
     /// `active`, and the caller owes its release.
@@ -509,10 +462,57 @@ impl FlashInner {
         true
     }
 
+    /// Decrement `active` for a thread that EXITS while `Running` — the balancing
+    /// half of the bootstrap (`None -> Parked` left `active` untouched; the first
+    /// wake then `active += 1`'d it). Called from the spawn bracket after the
+    /// thread's body returns. If the credit was `Running`, drops it from `active`
+    /// and fires any advance the drop unblocks.
+    pub(in crate::flash) fn on_participant_exit(&self) {
+        if self.exit_running() {
+            self.release_slot().fire();
+        }
+    }
+
     /// Reserve a dedicated pacer's slot: raw `active += 1` on the parent,
     /// before the child is scheduled (see [`DedicatedSlot`]).
     pub(in crate::flash) fn pre_count_dedicated(&self) {
         self.core.lock().registry.active += 1;
+    }
+
+    /// Settle one unique async receipt after consume or cancellation. The
+    /// grant and entry removal share this lock with the firer, so either the
+    /// entry is removed before grant or its retained credit is returned once.
+    fn release_async_wait(&self, handle: &AsyncHandle) {
+        let mut s = self.core.lock();
+        match handle.key {
+            AsyncKey::Timed(key) => {
+                s.sched.timed.remove(&key);
+            }
+            AsyncKey::Indef(id) => {
+                s.sched.indef.remove(&id);
+            }
+            AsyncKey::Yield(id) => {
+                s.sched.yielders.remove(&id);
+            }
+        }
+        if handle.granted.load(Ordering::Acquire) {
+            match handle.task.and_then(|id| s.registry.task_diag.get_mut(&id)) {
+                Some(task) => {
+                    debug_assert!(task.grants > 0, "async grant without task credit");
+                    task.grants -= 1;
+                }
+                None => {
+                    debug_assert!(s.registry.active > 0, "async grant without retained credit");
+                    s.registry.active -= 1;
+                }
+            }
+            if let Some(id) = handle.task {
+                s.registry.remove_settled_task(id);
+            }
+        }
+        let adv = s.try_advance(&self.clock);
+        drop(s);
+        adv.fire();
     }
 
     /// Return an `active` count no thread holds as credit — a reservation no

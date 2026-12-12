@@ -52,26 +52,6 @@ impl DeckTransport {
         }
     }
 
-    pub(crate) fn write(&mut self, id: &str, value: &WriteValue) {
-        match (id, value) {
-            ("deck.transport.set_cue", WriteValue::Trigger) => self.set_cue(),
-            ("deck.transport.jump_back", WriteValue::Trigger) => self.jump_bars(-1.0),
-            ("deck.transport.jump_forward", WriteValue::Trigger) => self.jump_bars(1.0),
-            ("deck.transport.toggle_loop", WriteValue::Trigger) => self.toggle_loop(),
-            ("deck.transport.toggle_play", WriteValue::Trigger) => self.playing = !self.playing,
-            ("deck.transport.toggle_reverse", WriteValue::Trigger) => self.reverse = !self.reverse,
-            ("deck.transport.seek_normalized", WriteValue::Scalar(position)) => {
-                self.seek_normalized(*position);
-            }
-            ("deck.transport.loop_start", WriteValue::Scalar(start)) => self.set_loop_start(*start),
-            ("deck.transport.loop_end", WriteValue::Scalar(end)) => self.set_loop_end(*end),
-            ("deck.view.zoom_in", WriteValue::Trigger) => self.zoom = zoom_in(self.zoom),
-            ("deck.view.zoom_out", WriteValue::Trigger) => self.zoom = zoom_out(self.zoom),
-            ("deck.view.zoom", WriteValue::Scalar(zoom)) => self.zoom = zoom_from_f64(*zoom),
-            _ => {}
-        }
-    }
-
     fn jump_bars(&mut self, bars: f64) {
         let delta = bars * Self::BEATS_PER_BAR * Self::SECS_PER_MINUTE / self.bpm;
         self.position_secs = (self.position_secs + delta).clamp(0.0, self.duration_secs);
@@ -113,6 +93,26 @@ impl DeckTransport {
         let end = ((self.position_secs + loop_secs) / self.duration_secs).min(1.0);
         self.loop_anchor = start.as_();
         self.loop_region = Some([start.as_(), end.as_()]);
+    }
+
+    pub(crate) fn write(&mut self, id: &str, value: &WriteValue) {
+        match (id, value) {
+            ("deck.transport.set_cue", WriteValue::Trigger) => self.set_cue(),
+            ("deck.transport.jump_back", WriteValue::Trigger) => self.jump_bars(-1.0),
+            ("deck.transport.jump_forward", WriteValue::Trigger) => self.jump_bars(1.0),
+            ("deck.transport.toggle_loop", WriteValue::Trigger) => self.toggle_loop(),
+            ("deck.transport.toggle_play", WriteValue::Trigger) => self.playing = !self.playing,
+            ("deck.transport.toggle_reverse", WriteValue::Trigger) => self.reverse = !self.reverse,
+            ("deck.transport.seek_normalized", WriteValue::Scalar(position)) => {
+                self.seek_normalized(*position);
+            }
+            ("deck.transport.loop_start", WriteValue::Scalar(start)) => self.set_loop_start(*start),
+            ("deck.transport.loop_end", WriteValue::Scalar(end)) => self.set_loop_end(*end),
+            ("deck.view.zoom_in", WriteValue::Trigger) => self.zoom = zoom_in(self.zoom),
+            ("deck.view.zoom_out", WriteValue::Trigger) => self.zoom = zoom_out(self.zoom),
+            ("deck.view.zoom", WriteValue::Scalar(zoom)) => self.zoom = zoom_from_f64(*zoom),
+            _ => {}
+        }
     }
 
     pub(crate) fn zoom(&self) -> f64 {

@@ -57,6 +57,24 @@ impl Dispatcher {
         self.reserve(config)?.start(factory)
     }
 
+    /// Cancel this dispatcher and wait for native thread and TLS teardown.
+    ///
+    /// Call from a non-realtime thread. Concurrent callers wait for the same exit;
+    /// a panic remains an error on every later call. Other dispatchers are unaffected.
+    ///
+    /// # Errors
+    /// Returns [`ShutdownError::CurrentThread`](crate::ShutdownError::CurrentThread) on the
+    /// scheduler itself, or [`ShutdownError::Panicked`](crate::ShutdownError::Panicked) if the
+    /// scheduler panicked or an earlier join unwound.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn shutdown_and_join(&self) -> Result<(), crate::ShutdownError> {
+        self.inner.shutdown();
+        self.inner
+            .thread
+            .as_ref()
+            .map_or(Ok(()), |thread| thread.join())
+    }
+
     pub(crate) fn start(
         config: DispatcherConfig,
         cancel: CancelToken,
@@ -134,24 +152,6 @@ impl Dispatcher {
     #[must_use]
     pub fn wake_handle(&self) -> Wake {
         self.inner.wake.clone()
-    }
-
-    /// Cancel this dispatcher and wait for native thread and TLS teardown.
-    ///
-    /// Call from a non-realtime thread. Concurrent callers wait for the same exit;
-    /// a panic remains an error on every later call. Other dispatchers are unaffected.
-    ///
-    /// # Errors
-    /// Returns [`ShutdownError::CurrentThread`](crate::ShutdownError::CurrentThread) on the
-    /// scheduler itself, or [`ShutdownError::Panicked`](crate::ShutdownError::Panicked) if the
-    /// scheduler panicked or an earlier join unwound.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub fn shutdown_and_join(&self) -> Result<(), crate::ShutdownError> {
-        self.inner.shutdown();
-        self.inner
-            .thread
-            .as_ref()
-            .map_or(Ok(()), |thread| thread.join())
     }
 
     delegate::delegate! {

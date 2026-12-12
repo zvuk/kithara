@@ -32,15 +32,12 @@ use tracing::info;
 /// The `zvuk-prod` provider and the Zvuk source's token supply the DRM
 /// keyserver headers.
 const PROD_TRACK: &str = "https://cdn-hls-slicer.zvuk.com/drm/track/125895892_2/master.m3u8";
-const TRACK_NAME: &str = "zvuk_prod_aac_to_flac_switch";
 const START_VARIANT: usize = 0;
 const OUT_RATE: u32 = 44_100;
 const BLOCK_FRAMES: usize = 512;
-const RENDER_BATCH_BLOCKS: u32 = 16;
 const PRE_SWITCH_POSITION_SECS: f64 = 2.2;
 const POST_SWITCH_MIN_GAIN_SECS: f64 = 1.0;
 const POSITION_EPS_SECS: f64 = 0.001;
-const STALL_TICK: Duration = Duration::from_millis(25);
 const MAX_STALL_TICKS: u32 = 240;
 
 #[derive(Debug, Clone, Copy)]
@@ -75,6 +72,9 @@ async fn render_until<F>(player: &mut OfflinePlayer, label: &str, mut done: F) -
 where
     F: FnMut(f64) -> bool,
 {
+    const RENDER_BATCH_BLOCKS: u32 = 16;
+    const STALL_TICK: Duration = Duration::from_millis(25);
+
     let start = player.position();
     let mut last = start;
     let mut rendered_blocks = 0u32;
@@ -124,6 +124,8 @@ where
 #[case::symphonia(DecoderBackend::Symphonia)]
 #[case::apple(platform = apple, DecoderBackend::Apple)]
 async fn zvuk_prod_aac_to_flac_switch(#[case] backend: DecoderBackend) {
+    const TRACK_NAME: &str = "zvuk_prod_aac_to_flac_switch";
+
     #[cfg(any(target_os = "macos", target_os = "ios"))]
     kithara_integration_tests::apple_warmup::warm_if_apple(backend);
 

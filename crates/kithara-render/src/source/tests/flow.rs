@@ -329,8 +329,8 @@ fn live_unity_hands_over_within_its_quantum_and_a_seek_discards_the_held_source(
         const ACTIVE_FRAMES: u32 = 4096;
         const UNITY_FRAMES: u32 = 8192;
         const HELD_FRAMES: u32 = 2048;
-        // One whole lane packet (the render quantum), so the post-seek chunk
-        // renders as itself, without a copy.
+        /// One whole lane packet (the render quantum), so the post-seek chunk
+        /// renders as itself, without a copy.
         const SENTINEL_FRAMES: u32 = 4096;
 
         let spec = AudioSpec::stereo(NonZeroU32::new(44_100).expect("test sample rate"));

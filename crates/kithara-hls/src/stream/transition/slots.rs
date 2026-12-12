@@ -79,16 +79,6 @@ where
         self.publication.load().incoming.as_ref().map(Arc::clone)
     }
 
-    pub(in crate::stream) fn reader_floor(&self, variant: usize, reader: u32) -> Option<u32> {
-        let residents = self.publication.load();
-        std::iter::once(&residents.active)
-            .chain(residents.incoming.as_ref())
-            .filter(|session| session.variant_index() == variant)
-            .filter_map(|s| s.variant().published_reader_segment(s.position()))
-            .chain((residents.active.variant_index() == variant).then_some(reader))
-            .min()
-    }
-
     /// Retain replaced snapshots until readers release them; only writers reclaim.
     fn publish(&self, state: &mut TransitionState<S>, residents: ResidentSessions<S>) {
         let displaced = self.publication.swap(Arc::new(residents));
@@ -106,6 +96,16 @@ where
         incoming: Arc<HlsSession<S>>,
     ) {
         self.publish(state, ResidentSessions::two(active, incoming));
+    }
+
+    pub(in crate::stream) fn reader_floor(&self, variant: usize, reader: u32) -> Option<u32> {
+        let residents = self.publication.load();
+        std::iter::once(&residents.active)
+            .chain(residents.incoming.as_ref())
+            .filter(|session| session.variant_index() == variant)
+            .filter_map(|s| s.variant().published_reader_segment(s.position()))
+            .chain((residents.active.variant_index() == variant).then_some(reader))
+            .min()
     }
 
     #[cfg(test)]
@@ -171,13 +171,6 @@ where
         true
     }
 
-    /// A transition changed which sessions the peer serves, so a peer parked on an
-    /// unchanged dispatch generation has to plan again. Call it with no transition
-    /// lock held: the peer's state lock has the opposite order.
-    pub(super) fn reopen_parked_peer(&self) {
-        self.signal().wake_peer();
-    }
-
     pub(crate) fn active_session(&self) -> Arc<HlsSession<S>> {
         self.sessions.active()
     }
@@ -185,37 +178,6 @@ where
     pub(in crate::stream) fn cancel_incoming_for_seek(&self) {
         let mut state = self.sessions.transition.lock();
         self.discard_incoming(&mut state, false);
-    }
-
-    /// Drops an incoming slot left by another claim or transition; the intent is
-    /// aborted only when the slot belonged to a different claim.
-    pub(super) fn discard_other_incoming(
-        &self,
-        state: &mut TransitionState<S>,
-        claim: PendingAbrDecision,
-    ) -> bool {
-        state
-            .incoming
-            .as_ref()
-            .map(|slot| slot.claim != claim)
-            .is_some_and(|abort_intent| self.discard_incoming(state, abort_intent))
-    }
-
-    /// The variant a transition switches to; a missing one aborts the claim.
-    pub(super) fn incoming_target(
-        &self,
-        transition: VariantTransition,
-        claim: PendingAbrDecision,
-    ) -> StreamResult<&Arc<HlsVariant<S>>> {
-        self.variants
-            .get(transition.incoming_variant().get())
-            .ok_or_else(|| {
-                let _ = self.abr_state.abort_pending(claim.ticket());
-                StreamError::Source(SourceError::VariantNotFound(format!(
-                    "incoming variant {}",
-                    transition.incoming_variant().get()
-                )))
-            })
     }
 
     /// The claim is still the pending one and the active variant has not moved.
@@ -257,6 +219,20 @@ where
         true
     }
 
+    /// Drops an incoming slot left by another claim or transition; the intent is
+    /// aborted only when the slot belonged to a different claim.
+    pub(super) fn discard_other_incoming(
+        &self,
+        state: &mut TransitionState<S>,
+        claim: PendingAbrDecision,
+    ) -> bool {
+        state
+            .incoming
+            .as_ref()
+            .map(|slot| slot.claim != claim)
+            .is_some_and(|abort_intent| self.discard_incoming(state, abort_intent))
+    }
+
     /// Fetches for the variant that is audible right now.
     ///
     /// While an incoming slot exists the audible session is held to its owed
@@ -284,18 +260,6 @@ where
         commands
     }
 
-    pub(in crate::stream) fn retire_outgoing_lookahead(&self, session: &HlsSession<S>) {
-        let retired = {
-            let state = self.sessions.transition.lock();
-            state.incoming.as_ref().map_or_else(Vec::new, |slot| {
-                session.take_retired_lookahead(slot.landing_time)
-            })
-        };
-        for token in retired {
-            token.cancel();
-        }
-    }
-
     /// Emit high-priority construction fetches within the peer budget so audible work cannot starve them.
     /// While the slot retains its reader, cap requests at the construction window; after transfer,
     /// serve the priming decoder's reader position.
@@ -320,6 +284,23 @@ where
 
     pub(crate) fn has_incoming(&self) -> bool {
         self.sessions.transition.lock().incoming.is_some()
+    }
+
+    /// The variant a transition switches to; a missing one aborts the claim.
+    pub(super) fn incoming_target(
+        &self,
+        transition: VariantTransition,
+        claim: PendingAbrDecision,
+    ) -> StreamResult<&Arc<HlsVariant<S>>> {
+        self.variants
+            .get(transition.incoming_variant().get())
+            .ok_or_else(|| {
+                let _ = self.abr_state.abort_pending(claim.ticket());
+                StreamError::Source(SourceError::VariantNotFound(format!(
+                    "incoming variant {}",
+                    transition.incoming_variant().get()
+                )))
+            })
     }
 
     #[kithara::probe(has_incoming = self.has_incoming())]
@@ -398,21 +379,6 @@ where
         )))
     }
 
-    #[kithara::probe(
-        active = transition.active_variant().get(),
-        incoming = transition.incoming_variant().get()
-    )]
-    pub(in crate::stream) fn promote_planned_variant(
-        &self,
-        transition: VariantTransition,
-    ) -> VariantPromotion {
-        let promotion = self.promote_incoming(transition);
-        if promotion != VariantPromotion::Deferred {
-            self.reopen_parked_peer();
-        }
-        promotion
-    }
-
     fn promote_incoming(&self, transition: VariantTransition) -> VariantPromotion {
         let mut state = self.sessions.transition.lock();
         let Some(slot) = state.incoming.as_ref() else {
@@ -473,6 +439,40 @@ where
             .notify_exact_commit(slot.claim.decision(), transition.active_variant().get());
         self.signal().fire();
         VariantPromotion::Promoted
+    }
+
+    #[kithara::probe(
+        active = transition.active_variant().get(),
+        incoming = transition.incoming_variant().get()
+    )]
+    pub(in crate::stream) fn promote_planned_variant(
+        &self,
+        transition: VariantTransition,
+    ) -> VariantPromotion {
+        let promotion = self.promote_incoming(transition);
+        if promotion != VariantPromotion::Deferred {
+            self.reopen_parked_peer();
+        }
+        promotion
+    }
+
+    /// A transition changed which sessions the peer serves, so a peer parked on an
+    /// unchanged dispatch generation has to plan again. Call it with no transition
+    /// lock held: the peer's state lock has the opposite order.
+    pub(super) fn reopen_parked_peer(&self) {
+        self.signal().wake_peer();
+    }
+
+    pub(in crate::stream) fn retire_outgoing_lookahead(&self, session: &HlsSession<S>) {
+        let retired = {
+            let state = self.sessions.transition.lock();
+            state.incoming.as_ref().map_or_else(Vec::new, |slot| {
+                session.take_retired_lookahead(slot.landing_time)
+            })
+        };
+        for token in retired {
+            token.cancel();
+        }
     }
 
     /// The reader's own consumption re-opening a deferred prefetch decision.

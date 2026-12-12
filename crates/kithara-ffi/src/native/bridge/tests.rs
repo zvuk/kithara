@@ -211,6 +211,16 @@ impl<E> PumpLog<E> {
         self.changed.notify_all();
     }
 
+    pub(crate) fn take_events(&self) -> Vec<E> {
+        std::mem::take(
+            &mut self
+                .state
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .events,
+        )
+    }
+
     pub(crate) fn wait_for_events(&self, count: usize) {
         let (state, _) = self
             .changed
@@ -237,15 +247,5 @@ impl<E> PumpLog<E> {
             )
             .unwrap_or_else(PoisonError::into_inner);
         assert!(state.released, "timed out waiting for the pump task to end");
-    }
-
-    pub(crate) fn take_events(&self) -> Vec<E> {
-        std::mem::take(
-            &mut self
-                .state
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .events,
-        )
     }
 }

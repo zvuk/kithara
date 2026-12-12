@@ -785,7 +785,6 @@ impl<S: HasPool<f32>> WarpRenderer<S> {
             self.reset_active_tail_engine()?;
         }
         let resident = self.residency.as_mut().ok_or(ElasticError::PoolCapacity)?;
-        // Terminal zero-padding has no future source context for a continuing handoff.
         resident.next_replacement.truncate(supported_samples);
         resident.finish_fold();
         Ok(())

@@ -1,10 +1,3 @@
-//! [`FlashInner`] owns the virtual clock, locked scheduler core (registry and
-//! scheduler), and real-I/O pacer; the lazy process instance is [`FLASH`].
-//! The pacer's lazy eternal thread retains its own instance through an `Arc`.
-//! Instance methods never reach for the global, so local scheduler tests and the
-//! process engine behave identically. Outside this module, [`forward`] delegates
-//! to the global; primitive-path tests and production use those forwards.
-
 /// Participant credit accounting (dedicated pacers, bridged waits, blocking
 /// pacer bracket and async waiter receipts) split out of the scheduler — see
 /// `credit.rs`.

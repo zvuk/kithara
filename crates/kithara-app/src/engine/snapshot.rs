@@ -31,6 +31,14 @@ pub(crate) struct EngineSnapshot {
 }
 
 impl EngineSnapshot {
+    pub(crate) fn deck(&self, id: DeckId) -> Option<&DeckSnapshot> {
+        self.decks.iter().find(|deck| deck.id == id)
+    }
+
+    pub(crate) fn lettered(&self, letter: &str) -> Option<&DeckSnapshot> {
+        self.decks.iter().find(|deck| deck.letter == letter)
+    }
+
     pub(crate) fn unpublished() -> Self {
         Self {
             broadcast: BroadcastPhase::default(),
@@ -41,14 +49,6 @@ impl EngineSnapshot {
             track_facts: Arc::new(BTreeMap::new()),
             applied_seq: 0,
         }
-    }
-
-    pub(crate) fn deck(&self, id: DeckId) -> Option<&DeckSnapshot> {
-        self.decks.iter().find(|deck| deck.id == id)
-    }
-
-    pub(crate) fn lettered(&self, letter: &str) -> Option<&DeckSnapshot> {
-        self.decks.iter().find(|deck| deck.letter == letter)
     }
 }
 

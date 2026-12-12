@@ -1,9 +1,3 @@
-//! What the two hosts owe each other about a modal: the scrim it lays over the
-//! whole window, the surface it centres on it, and the input it keeps.
-//!
-//! The page under the modal holds a pressable and a knob, so a press the scrim
-//! failed to take would show up as a write the page published.
-
 use iced::{Background, Color, Rectangle, Vector, advanced::renderer::Quad};
 use kithara_test_utils::kithara;
 use kithara_ui::{

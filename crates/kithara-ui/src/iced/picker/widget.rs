@@ -324,6 +324,41 @@ impl PickerState {
         self.engine.as_mut()
     }
 
+    fn reconcile(
+        &mut self,
+        path: &str,
+        item_count: usize,
+        selected: Option<usize>,
+        owner: InputOwner,
+    ) {
+        self.path = path.to_owned();
+        match owner {
+            InputOwner::Leaf => {
+                self.engine
+                    .get_or_insert_with(Engine::default)
+                    .reconcile([Descriptor::picker(path.to_owned(), item_count, selected)]);
+                self.refresh();
+            }
+            InputOwner::Engine => self.engine = None,
+        }
+    }
+
+    fn refresh(&mut self) {
+        if let Some(snapshot) = self
+            .engine
+            .as_ref()
+            .and_then(|engine| engine.picker_snapshot(&self.path))
+        {
+            self.snapshot = snapshot;
+        }
+    }
+
+    fn sync(&mut self, path: &str, snapshot: PickerSnapshot) {
+        if self.path == path {
+            self.snapshot = snapshot;
+        }
+    }
+
     /// One local picker update: translate the event, dispatch it to the local
     /// engine, refresh the cached snapshot and publish what the engine
     /// emitted.
@@ -359,41 +394,6 @@ impl PickerState {
             }
         }
         before != self.snapshot
-    }
-
-    fn reconcile(
-        &mut self,
-        path: &str,
-        item_count: usize,
-        selected: Option<usize>,
-        owner: InputOwner,
-    ) {
-        self.path = path.to_owned();
-        match owner {
-            InputOwner::Leaf => {
-                self.engine
-                    .get_or_insert_with(Engine::default)
-                    .reconcile([Descriptor::picker(path.to_owned(), item_count, selected)]);
-                self.refresh();
-            }
-            InputOwner::Engine => self.engine = None,
-        }
-    }
-
-    fn refresh(&mut self) {
-        if let Some(snapshot) = self
-            .engine
-            .as_ref()
-            .and_then(|engine| engine.picker_snapshot(&self.path))
-        {
-            self.snapshot = snapshot;
-        }
-    }
-
-    fn sync(&mut self, path: &str, snapshot: PickerSnapshot) {
-        if self.path == path {
-            self.snapshot = snapshot;
-        }
     }
 }
 

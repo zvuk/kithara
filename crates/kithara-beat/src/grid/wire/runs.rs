@@ -23,7 +23,6 @@ pub(super) struct Runs {
 
 impl<'de> Deserialize<'de> for Runs {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        // A wire sequence length is not an allocation budget.
         deserializer.deserialize_seq(Self {
             runs: Vec::new(),
             total_beats: 0,

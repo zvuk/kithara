@@ -53,17 +53,17 @@ mod host {
     }
 
     impl Preset {
-        pub(crate) fn snapshot(ctx: Ctx<'_, '_>) -> PresetData {
-            let items = &ITEMS;
-            let active = Self::active(items, ctx);
-            PresetData { items, active }
-        }
-
         pub(crate) fn active(items: &[PresetItem], ctx: Ctx<'_, '_>) -> Option<usize> {
             let Some(ReadValue::Text(name)) = ctx.get("ui.preset") else {
                 return None;
             };
             items.iter().position(|item| item.name == name)
+        }
+
+        pub(crate) fn snapshot(ctx: Ctx<'_, '_>) -> PresetData {
+            let items = &ITEMS;
+            let active = Self::active(items, ctx);
+            PresetData { items, active }
         }
     }
 

@@ -205,6 +205,179 @@ fn prime_projection_followers(
 }
 
 impl<S: HasPool<f32>> WarpRenderer<S> {
+    fn prepare_prime_source(
+        &mut self,
+        span: SourceSpan,
+        history: usize,
+        warm: usize,
+        stages: usize,
+    ) -> Result<usize, ElasticError> {
+        let lead = history
+            .checked_add(warm)
+            .ok_or(ElasticError::SampleCountOverflow)?;
+        let prefix = history
+            .checked_mul(stages)
+            .ok_or(ElasticError::SampleCountOverflow)?;
+        let future = lead
+            .checked_mul(stages)
+            .ok_or(ElasticError::SampleCountOverflow)?;
+        let from = i64::try_from(prefix)
+            .map_err(|_| ElasticError::SampleCountOverflow)?
+            .checked_neg()
+            .ok_or(ElasticError::SampleCountOverflow)?;
+        self.project_source(
+            span,
+            from,
+            prefix
+                .checked_add(future)
+                .ok_or(ElasticError::SampleCountOverflow)?,
+        )?;
+        Ok(lead)
+    }
+
+    fn prepare_projected_output(
+        &mut self,
+        span: SourceSpan,
+        lookahead: usize,
+        channels: usize,
+    ) -> Result<usize, ElasticError> {
+        let frames =
+            usize::try_from(span.output_frames()).map_err(|_| ElasticError::SampleCountOverflow)?;
+        let count = frames
+            .checked_mul(channels)
+            .ok_or(ElasticError::SampleCountOverflow)?;
+        let scratch = self.scratch.as_mut().ok_or(ElasticError::PoolCapacity)?;
+        if count > scratch.capacity() {
+            return Err(ElasticError::PoolCapacity);
+        }
+        scratch
+            .ensure_len(count)
+            .map_err(|_| ElasticError::PoolCapacity)?;
+        scratch.truncate(count);
+        self.project_source(
+            span,
+            i64::try_from(lookahead).map_err(|_| ElasticError::SampleCountOverflow)?,
+            frames,
+        )?;
+        Ok(frames)
+    }
+
+    fn prepare_projection_buffer(&mut self, frames: usize) -> Result<(), ElasticError> {
+        let channels = usize::from(self.spec.channels());
+        let count = frames
+            .checked_mul(channels)
+            .ok_or(ElasticError::SampleCountOverflow)?;
+        let pending = self
+            .pending_source
+            .as_mut()
+            .ok_or(ElasticError::PoolCapacity)?;
+        if count > pending.capacity() {
+            return Err(ElasticError::PoolCapacity);
+        }
+        pending
+            .ensure_len(count)
+            .map_err(|_| ElasticError::PoolCapacity)?;
+        Ok(())
+    }
+
+    fn prime_projected(&mut self, span: SourceSpan, stages: usize) -> Result<(), ElasticError> {
+        let latency = self
+            .engine
+            .as_ref()
+            .ok_or(ElasticError::EnginePreparation("engine is unavailable"))?
+            .capabilities()
+            .latency();
+        let history = latency.first();
+        let warm = latency.second();
+        if history == 0 || warm == 0 {
+            return Ok(());
+        }
+        let channels = usize::from(self.spec.channels());
+        let lead = self.prepare_prime_source(span, history, warm, stages)?;
+        let speed = self.mapped_frame_speed(span.start(), self.spec.sample_rate, 0)?;
+        let factors = pitch_factors(self.target_pitch(speed) / speed, stages);
+        self.apply_pitch(factors[0])?;
+        self.prime_projected_stages(stages, history, lead, channels, factors)?;
+        self.clear_pending_source();
+        self.active = true;
+        Ok(())
+    }
+
+    fn prime_projected_stages(
+        &mut self,
+        stages: usize,
+        history: usize,
+        lead: usize,
+        channels: usize,
+        factors: [f64; 3],
+    ) -> Result<(), ElasticError> {
+        let input = self
+            .pending_source
+            .as_deref()
+            .ok_or(ElasticError::PoolCapacity)?;
+        let discarded = self
+            .activation_scratch
+            .as_mut()
+            .ok_or(ElasticError::PoolCapacity)?;
+        let engine = self
+            .engine
+            .as_mut()
+            .ok_or(ElasticError::EnginePreparation("engine is unavailable"))?;
+        let projection = self.projection.as_mut().ok_or(ElasticError::PoolCapacity)?;
+        projection.stages = stages;
+        projection.feed = None;
+        projection.audible = None;
+        projection.cached_span = None;
+        let first = &mut projection.buffers[0];
+        let next = history
+            .checked_add(lead)
+            .and_then(|frames| frames.checked_mul(stages - 1))
+            .ok_or(ElasticError::SampleCountOverflow)?;
+        prime_stage(engine.as_mut(), input, first, discarded, channels, next)?;
+        prime_projection_followers(projection, discarded, channels, history + lead, factors)?;
+        Ok(())
+    }
+
+    fn project_source(
+        &mut self,
+        span: SourceSpan,
+        from: i64,
+        frames: usize,
+    ) -> Result<(), ElasticError> {
+        self.prepare_projection_buffer(frames)?;
+        let mut cursor = self.trajectory.clone();
+        cursor.advance_by(
+            span.start(),
+            self.spec.sample_rate,
+            from.max(0).unsigned_abs(),
+        )?;
+        self.residency.as_ref().ok_or(ElasticError::PoolCapacity)?;
+        let mut first = 0;
+        while first < frames {
+            let offset = from
+                .checked_add(i64::try_from(first).map_err(|_| ElasticError::SampleCountOverflow)?)
+                .ok_or(ElasticError::SampleCountOverflow)?;
+            let count = if offset < 0 {
+                usize::try_from(offset.unsigned_abs())
+                    .map_err(|_| ElasticError::SampleCountOverflow)?
+                    .min(frames - first)
+            } else {
+                cursor.output_limit(frames - first)
+            };
+            let nominal = if offset < 0 {
+                None
+            } else {
+                Some(cursor.span(span.start(), self.spec.sample_rate, count)?)
+            };
+            self.project_source_segment(span, offset, first..first + count, nominal)?;
+            if let Some(nominal) = nominal {
+                cursor.advance(nominal)?;
+            }
+            first += count;
+        }
+        Ok(())
+    }
+
     fn project_source_segment(
         &mut self,
         span: SourceSpan,
@@ -258,123 +431,6 @@ impl<S: HasPool<f32>> WarpRenderer<S> {
             position = next;
         }
         Ok(())
-    }
-
-    fn prepare_projection_buffer(&mut self, frames: usize) -> Result<(), ElasticError> {
-        let channels = usize::from(self.spec.channels());
-        let count = frames
-            .checked_mul(channels)
-            .ok_or(ElasticError::SampleCountOverflow)?;
-        let pending = self
-            .pending_source
-            .as_mut()
-            .ok_or(ElasticError::PoolCapacity)?;
-        if count > pending.capacity() {
-            return Err(ElasticError::PoolCapacity);
-        }
-        pending
-            .ensure_len(count)
-            .map_err(|_| ElasticError::PoolCapacity)?;
-        Ok(())
-    }
-
-    fn project_source(
-        &mut self,
-        span: SourceSpan,
-        from: i64,
-        frames: usize,
-    ) -> Result<(), ElasticError> {
-        self.prepare_projection_buffer(frames)?;
-        let mut cursor = self.trajectory.clone();
-        cursor.advance_by(
-            span.start(),
-            self.spec.sample_rate,
-            from.max(0).unsigned_abs(),
-        )?;
-        self.residency.as_ref().ok_or(ElasticError::PoolCapacity)?;
-        let mut first = 0;
-        while first < frames {
-            let offset = from
-                .checked_add(i64::try_from(first).map_err(|_| ElasticError::SampleCountOverflow)?)
-                .ok_or(ElasticError::SampleCountOverflow)?;
-            let count = if offset < 0 {
-                usize::try_from(offset.unsigned_abs())
-                    .map_err(|_| ElasticError::SampleCountOverflow)?
-                    .min(frames - first)
-            } else {
-                cursor.output_limit(frames - first)
-            };
-            let nominal = if offset < 0 {
-                None
-            } else {
-                Some(cursor.span(span.start(), self.spec.sample_rate, count)?)
-            };
-            self.project_source_segment(span, offset, first..first + count, nominal)?;
-            if let Some(nominal) = nominal {
-                cursor.advance(nominal)?;
-            }
-            first += count;
-        }
-        Ok(())
-    }
-
-    fn render_projected_frame(
-        &mut self,
-        speed: f64,
-        frame: usize,
-        channels: usize,
-        stages: usize,
-    ) -> Result<(), ElasticError> {
-        let factors = pitch_factors(self.target_pitch(speed) / speed, stages);
-        self.apply_pitch(factors[0])?;
-        let input = self
-            .pending_source
-            .as_deref()
-            .ok_or(ElasticError::PoolCapacity)?;
-        let input = &input[frame * channels..(frame + 1) * channels];
-        let scratch = self.scratch.as_mut().ok_or(ElasticError::PoolCapacity)?;
-        let output = &mut scratch[frame * channels..(frame + 1) * channels];
-        let engine = self
-            .engine
-            .as_mut()
-            .ok_or(ElasticError::EnginePreparation("engine is unavailable"))?;
-        process_projected_frame(
-            engine.as_mut(),
-            self.projection.as_mut(),
-            factors,
-            stages,
-            input,
-            output,
-            channels,
-        )?;
-        Ok(())
-    }
-
-    fn prepare_projected_output(
-        &mut self,
-        span: SourceSpan,
-        lookahead: usize,
-        channels: usize,
-    ) -> Result<usize, ElasticError> {
-        let frames =
-            usize::try_from(span.output_frames()).map_err(|_| ElasticError::SampleCountOverflow)?;
-        let count = frames
-            .checked_mul(channels)
-            .ok_or(ElasticError::SampleCountOverflow)?;
-        let scratch = self.scratch.as_mut().ok_or(ElasticError::PoolCapacity)?;
-        if count > scratch.capacity() {
-            return Err(ElasticError::PoolCapacity);
-        }
-        scratch
-            .ensure_len(count)
-            .map_err(|_| ElasticError::PoolCapacity)?;
-        scratch.truncate(count);
-        self.project_source(
-            span,
-            i64::try_from(lookahead).map_err(|_| ElasticError::SampleCountOverflow)?,
-            frames,
-        )?;
-        Ok(frames)
     }
 
     pub(in crate::render) fn render_projected(
@@ -431,91 +487,35 @@ impl<S: HasPool<f32>> WarpRenderer<S> {
         Ok(())
     }
 
-    fn prime_projected_stages(
+    fn render_projected_frame(
         &mut self,
-        stages: usize,
-        history: usize,
-        lead: usize,
+        speed: f64,
+        frame: usize,
         channels: usize,
-        factors: [f64; 3],
+        stages: usize,
     ) -> Result<(), ElasticError> {
+        let factors = pitch_factors(self.target_pitch(speed) / speed, stages);
+        self.apply_pitch(factors[0])?;
         let input = self
             .pending_source
             .as_deref()
             .ok_or(ElasticError::PoolCapacity)?;
-        let discarded = self
-            .activation_scratch
-            .as_mut()
-            .ok_or(ElasticError::PoolCapacity)?;
+        let input = &input[frame * channels..(frame + 1) * channels];
+        let scratch = self.scratch.as_mut().ok_or(ElasticError::PoolCapacity)?;
+        let output = &mut scratch[frame * channels..(frame + 1) * channels];
         let engine = self
             .engine
             .as_mut()
             .ok_or(ElasticError::EnginePreparation("engine is unavailable"))?;
-        let projection = self.projection.as_mut().ok_or(ElasticError::PoolCapacity)?;
-        projection.stages = stages;
-        projection.feed = None;
-        projection.audible = None;
-        projection.cached_span = None;
-        let first = &mut projection.buffers[0];
-        let next = history
-            .checked_add(lead)
-            .and_then(|frames| frames.checked_mul(stages - 1))
-            .ok_or(ElasticError::SampleCountOverflow)?;
-        prime_stage(engine.as_mut(), input, first, discarded, channels, next)?;
-        prime_projection_followers(projection, discarded, channels, history + lead, factors)?;
-        Ok(())
-    }
-
-    fn prepare_prime_source(
-        &mut self,
-        span: SourceSpan,
-        history: usize,
-        warm: usize,
-        stages: usize,
-    ) -> Result<usize, ElasticError> {
-        let lead = history
-            .checked_add(warm)
-            .ok_or(ElasticError::SampleCountOverflow)?;
-        let prefix = history
-            .checked_mul(stages)
-            .ok_or(ElasticError::SampleCountOverflow)?;
-        let future = lead
-            .checked_mul(stages)
-            .ok_or(ElasticError::SampleCountOverflow)?;
-        let from = i64::try_from(prefix)
-            .map_err(|_| ElasticError::SampleCountOverflow)?
-            .checked_neg()
-            .ok_or(ElasticError::SampleCountOverflow)?;
-        self.project_source(
-            span,
-            from,
-            prefix
-                .checked_add(future)
-                .ok_or(ElasticError::SampleCountOverflow)?,
+        process_projected_frame(
+            engine.as_mut(),
+            self.projection.as_mut(),
+            factors,
+            stages,
+            input,
+            output,
+            channels,
         )?;
-        Ok(lead)
-    }
-
-    fn prime_projected(&mut self, span: SourceSpan, stages: usize) -> Result<(), ElasticError> {
-        let latency = self
-            .engine
-            .as_ref()
-            .ok_or(ElasticError::EnginePreparation("engine is unavailable"))?
-            .capabilities()
-            .latency();
-        let history = latency.first();
-        let warm = latency.second();
-        if history == 0 || warm == 0 {
-            return Ok(());
-        }
-        let channels = usize::from(self.spec.channels());
-        let lead = self.prepare_prime_source(span, history, warm, stages)?;
-        let speed = self.mapped_frame_speed(span.start(), self.spec.sample_rate, 0)?;
-        let factors = pitch_factors(self.target_pitch(speed) / speed, stages);
-        self.apply_pitch(factors[0])?;
-        self.prime_projected_stages(stages, history, lead, channels, factors)?;
-        self.clear_pending_source();
-        self.active = true;
         Ok(())
     }
 }

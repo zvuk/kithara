@@ -17,8 +17,8 @@ fn diffuser(delay: usize, feedback: f32) -> DelayDiffuser<2> {
     DelayDiffuser::new(line, feedback).expect("stable coefficient")
 }
 
-// Freeverb-form scalar oracle: w[n] = x[n] + g*w[n-D], y[n] = w[n-D] - x[n].
-// Unbounded f64 history is independent of the production ring and span layout.
+/// Freeverb-form scalar oracle: w[n] = x[n] + g*w[n-D], y[n] = w[n-D] - x[n].
+/// Unbounded f64 history is independent of the production ring and span layout.
 fn scalar(input: &[f32], delay: usize, feedback: f32) -> Vec<f64> {
     let mut history = Vec::with_capacity(input.len());
     input

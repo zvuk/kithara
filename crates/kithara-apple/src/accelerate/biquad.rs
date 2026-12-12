@@ -120,7 +120,6 @@ impl MultichannelBiquad {
         range: Range<usize>,
     ) -> Result<(), BiquadError> {
         self.prepare(planes, range.clone())?;
-        // A fixed native call size preserves stream prefixes across caller chunks.
         for _ in range {
             let table = self.planes.as_mut_ptr();
             // SAFETY: setup is live and was created for self.channels channels.
@@ -202,8 +201,6 @@ impl MultichannelBiquad {
         let block = block
             .get_mut(channels.start * consts::SECTION..channels.end * consts::SECTION)
             .ok_or(BiquadError::Shape)?;
-        // vDSP re-arms a section even for equal coefficients, which shifts later
-        // frames; keeping retunes bit-neutral makes output independent of call pattern.
         if block
             .as_chunks::<{ consts::SECTION }>()
             .0

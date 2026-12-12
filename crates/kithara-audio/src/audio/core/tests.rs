@@ -31,6 +31,17 @@ struct StagedSource {
 impl AudioSource for StagedSource {
     type Chunk = AudioChunk;
 
+    fn host_sample_rate(&self) -> Option<NonZeroU32> {
+        Some(self.spec.sample_rate)
+    }
+
+    fn prepare_deferred(&mut self) -> Option<AudioSpec> {
+        if let Some(preparations) = &self.preparations {
+            preparations.fetch_add(1, Ordering::Relaxed);
+        }
+        None
+    }
+
     fn seek(&mut self, target: Duration) -> Result<SeekOutcome, crate::AudioReadError> {
         self.chunks.clear();
         if self.pending_seek {
@@ -49,17 +60,6 @@ impl AudioSource for StagedSource {
 
     fn set_host_sample_rate(&mut self, rate: NonZeroU32) {
         self.spec.sample_rate = rate;
-    }
-
-    fn host_sample_rate(&self) -> Option<NonZeroU32> {
-        Some(self.spec.sample_rate)
-    }
-
-    fn prepare_deferred(&mut self) -> Option<AudioSpec> {
-        if let Some(preparations) = &self.preparations {
-            preparations.fetch_add(1, Ordering::Relaxed);
-        }
-        None
     }
 
     fn step_track(&mut self) -> TrackStep<AudioChunk> {

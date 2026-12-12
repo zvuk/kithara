@@ -187,7 +187,7 @@ impl GlideEngine {
         Ok(())
     }
 
-    pub(in crate::glide) fn reset(&mut self) {
+    pub(in crate::glide) const fn reset(&mut self) {
         self.seeded = false;
         self.tuned = None;
     }

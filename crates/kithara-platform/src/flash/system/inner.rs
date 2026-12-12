@@ -64,16 +64,6 @@ impl Clock {
         }
     }
 
-    /// Count one edge a poll may observe (see [`Self::posts`]).
-    pub(in crate::flash) fn post(&self) {
-        self.posts.fetch_add(1, Ordering::SeqCst);
-    }
-
-    /// Edges counted so far: the snapshot a poll parks with.
-    pub(in crate::flash) fn posts(&self) -> u64 {
-        self.posts.load(Ordering::SeqCst)
-    }
-
     /// Manually advance the virtual clock. Additive and test-only: the
     /// production clock is driven solely by the quiescence engine, so the
     /// engine is the single clock writer. The arithmetic clock tests use this
@@ -86,6 +76,16 @@ impl Clock {
     /// Current virtual instant in nanoseconds.
     pub(in crate::flash) fn now_nanos(&self) -> u64 {
         self.nanos.load(Ordering::Acquire)
+    }
+
+    /// Count one edge a poll may observe (see [`Self::posts`]).
+    pub(in crate::flash) fn post(&self) {
+        self.posts.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// Edges counted so far: the snapshot a poll parks with.
+    pub(in crate::flash) fn posts(&self) -> u64 {
+        self.posts.load(Ordering::SeqCst)
     }
 
     /// REAL arm of `Instant::now`: `BASE_NANOS + elapsed` since the lazily

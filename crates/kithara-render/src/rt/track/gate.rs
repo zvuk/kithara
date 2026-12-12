@@ -30,35 +30,6 @@ impl TrackGate {
         }
     }
 
-    const fn level(open: bool) -> f32 {
-        if open { Self::OPEN } else { Self::SHUT }
-    }
-
-    /// Ramps the gate open or shut from the next frame it passes.
-    pub(super) fn steer(&mut self, open: bool) {
-        self.from = self.level;
-        self.target = Self::level(open);
-        self.frame = 0;
-    }
-
-    /// Moves the gate to where it is steered at once.
-    pub(super) fn snap(&mut self) {
-        self.level = self.target;
-        self.from = self.target;
-        self.frame = self.frames;
-    }
-
-    pub(super) fn update_sample_rate(&mut self, sample_rate: NonZeroU32) {
-        self.frames = FrameCount::for_seconds(self.declick.smooth_seconds, sample_rate).get();
-        self.from = self.level;
-        self.frame = 0;
-    }
-
-    /// Whether the gate has shut: nothing passes it, so its track need not be read.
-    pub(super) fn is_shut(&self) -> bool {
-        self.level == Self::SHUT && self.target == Self::SHUT
-    }
-
     /// Scales the frames of `range` in a stereo pair by the gate.
     pub(super) fn apply(&mut self, bufs: &mut [&mut [f32]], range: Range<usize>) {
         if self.level == Self::OPEN && self.target == Self::OPEN {
@@ -88,6 +59,35 @@ impl TrackGate {
             kithara_dsp::multiply_in_place(left, gains);
             kithara_dsp::multiply_in_place(right, gains);
         }
+    }
+
+    /// Whether the gate has shut: nothing passes it, so its track need not be read.
+    pub(super) fn is_shut(&self) -> bool {
+        self.level == Self::SHUT && self.target == Self::SHUT
+    }
+
+    const fn level(open: bool) -> f32 {
+        if open { Self::OPEN } else { Self::SHUT }
+    }
+
+    /// Moves the gate to where it is steered at once.
+    pub(super) fn snap(&mut self) {
+        self.level = self.target;
+        self.from = self.target;
+        self.frame = self.frames;
+    }
+
+    /// Ramps the gate open or shut from the next frame it passes.
+    pub(super) fn steer(&mut self, open: bool) {
+        self.from = self.level;
+        self.target = Self::level(open);
+        self.frame = 0;
+    }
+
+    pub(super) fn update_sample_rate(&mut self, sample_rate: NonZeroU32) {
+        self.frames = FrameCount::for_seconds(self.declick.smooth_seconds, sample_rate).get();
+        self.from = self.level;
+        self.frame = 0;
     }
 }
 

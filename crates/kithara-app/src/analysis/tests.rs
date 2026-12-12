@@ -1209,6 +1209,7 @@ async fn a_resampled_track_is_covered_from_its_first_frame(rhythm_a_short_mp3: S
 }
 
 async fn the_source_gave_everything_it_can(url: &str) {
+    const MPEG_FRAME_SAMPLES: u64 = 1152;
     const HEAD_TOLERANCE_FRAMES: u64 = 2 * MPEG_FRAME_SAMPLES;
 
     let cancel = CancelToken::root();
@@ -1258,8 +1259,6 @@ async fn the_source_gave_everything_it_can(url: &str) {
     cancel.cancel();
     host.close().await;
 }
-
-const MPEG_FRAME_SAMPLES: u64 = 1152;
 
 #[kithara::test]
 fn a_settled_pass_owes_the_key_until_its_tag_is_published() {

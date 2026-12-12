@@ -113,15 +113,6 @@ impl FromWithParams<&[VariantStream], &[MediaPlaylist]> for PlaylistState {
 }
 
 impl PlaylistState {
-    pub(crate) fn segment(&self, variant: VariantIndex, index: usize) -> Option<SegmentState> {
-        self.variants
-            .get(variant)?
-            .read()
-            .segments
-            .get(index)
-            .cloned()
-    }
-
     pub(crate) fn init_url(&self, variant: VariantIndex) -> Option<Url> {
         let lock = self.variants.get(variant)?;
         let state = lock.read();
@@ -134,6 +125,15 @@ impl PlaylistState {
         let lock = self.variants.get(variant)?;
         let state = lock.read();
         Some(state.segments.len())
+    }
+
+    pub(crate) fn segment(&self, variant: VariantIndex, index: usize) -> Option<SegmentState> {
+        self.variants
+            .get(variant)?
+            .read()
+            .segments
+            .get(index)
+            .cloned()
     }
 
     /// Total media duration across parsed variants.

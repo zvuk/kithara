@@ -28,6 +28,13 @@ impl AnalysisProgress {
         self.resume.as_ref().map(AnalysisResume::decode).transpose()
     }
 
+    pub(crate) fn validate_resume(&self) -> Result<(), BlobError> {
+        match (self.analysis.is_settled(), &self.resume) {
+            (true, None) | (false, Some(_)) => Ok(()),
+            (true, Some(_)) | (false, None) => Err(BlobError::Corrupt),
+        }
+    }
+
     delegate::delegate! {
         to self.resume {
             /// Whether this publication contains validated analyzer state that can be
@@ -40,13 +47,6 @@ impl AnalysisProgress {
             #[expr($.map(AnalysisResume::meta))]
             #[call(as_ref)]
             pub(crate) fn resume_meta(&self) -> Option<(NonZeroU64, ResumeShape)>;
-        }
-    }
-
-    pub(crate) fn validate_resume(&self) -> Result<(), BlobError> {
-        match (self.analysis.is_settled(), &self.resume) {
-            (true, None) | (false, Some(_)) => Ok(()),
-            (true, Some(_)) | (false, None) => Err(BlobError::Corrupt),
         }
     }
 }

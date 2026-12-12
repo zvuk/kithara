@@ -1,6 +1,3 @@
-//! Level measurements over rendered PCM: peak, RMS, mean magnitude, silence
-//! runs, and the left channel of an interleaved buffer.
-
 /// Copy the left channel from interleaved PCM samples.
 #[must_use]
 pub fn deinterleave_left(samples: &[f32], channels: usize) -> Vec<f32> {

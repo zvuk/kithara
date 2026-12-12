@@ -1,8 +1,3 @@
-//! What an object does to the document, measured where a host would see it.
-//!
-//! The pose is resolved in the neutral facade, so the one place worth testing
-//! is the argument every host receives: a control's transform. Neither host is
-//! involved here, which is the point — if this is right, both draw it right.
 use kithara_platform::time::Duration;
 use kithara_test_utils::kithara;
 use kithara_ui::{

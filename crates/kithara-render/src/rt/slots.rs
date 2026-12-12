@@ -27,6 +27,13 @@ impl TrackSlots {
         self.slots.get_mut(slot.index())?.as_mut()
     }
 
+    pub(crate) fn iter_mut(&mut self) -> impl Iterator<Item = (Slot, &mut PlayerTrack)> {
+        self.slots
+            .iter_mut()
+            .enumerate()
+            .filter_map(|(index, held)| Some((slot(index), held.as_mut()?)))
+    }
+
     /// Returns the track if the slot is occupied or outside the deck.
     pub(crate) fn put(&mut self, slot: Slot, track: PlayerTrack) -> Option<PlayerTrack> {
         let Some(entry) = self
@@ -53,21 +60,14 @@ impl TrackSlots {
         ControlFlow::Continue(entry.replace(track))
     }
 
-    /// Take the track out of `slot`.
-    pub(crate) fn take(&mut self, slot: Slot) -> Option<PlayerTrack> {
-        self.slots.get_mut(slot.index())?.take()
-    }
-
-    pub(crate) fn iter_mut(&mut self) -> impl Iterator<Item = (Slot, &mut PlayerTrack)> {
-        self.slots
-            .iter_mut()
-            .enumerate()
-            .filter_map(|(index, held)| Some((slot(index), held.as_mut()?)))
-    }
-
     /// Every slot, held or empty, in order.
     pub(crate) fn slots(&self) -> impl Iterator<Item = Slot> + use<> {
         (0..self.slots.len()).map(slot)
+    }
+
+    /// Take the track out of `slot`.
+    pub(crate) fn take(&mut self, slot: Slot) -> Option<PlayerTrack> {
+        self.slots.get_mut(slot.index())?.take()
     }
 }
 

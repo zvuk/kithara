@@ -18,7 +18,6 @@ use kithara_test_utils::wait_until_blocking;
 const SAMPLE_RATE: u32 = 44_100;
 const BLOCK_FRAMES: usize = 512;
 const WARMUP_BLOCKS: usize = 8;
-const CLOCK_BLOCKS: usize = 32;
 /// Wide enough for the rate-1.0 baseline to reach silence inside the window.
 /// A window that clips the baseline makes both sides saturate at the cap and
 /// the comparison below vacuous.
@@ -218,6 +217,8 @@ async fn blocks_until_silence(rate: f32) -> usize {
 
 #[kithara_test_utils::kithara::hang_watchdog(timeout = Duration::from_secs(1))]
 async fn media_advance(rate: f32) -> f64 {
+    const CLOCK_BLOCKS: usize = 32;
+
     let harness = loaded_harness(rate).await;
     let (start, source) = source_frame(&harness);
     for _ in 0..CLOCK_BLOCKS {

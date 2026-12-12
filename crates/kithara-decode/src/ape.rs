@@ -124,27 +124,13 @@ impl<S> Decoder for ApeDecoder<S>
 where
     S: HasPool<u8> + HasPool<f32> + Send + Sync + 'static,
 {
-    fn spec(&self) -> AudioSpec {
-        self.spec
-    }
-
-    fn media_origin(&self) -> Option<Duration> {
-        Some(Duration::ZERO)
-    }
-
-    fn initial_pcm_origin(&self) -> Option<crate::PcmOrigin> {
-        Some(crate::PcmOrigin::new(Duration::ZERO, Duration::ZERO))
-    }
-
     fn duration(&self) -> Option<crate::DecoderDuration> {
         Some(crate::DecoderDuration::RawLength(self.duration))
     }
 
-    fn update_byte_len(&self, _len: u64) {}
-
-    fn prepare_next_chunk(&mut self) {
-        if !self.has_prepared_result() {
-            self.prepared = Some(self.prepare_chunk());
+    fn flush_reader_signals(&mut self) {
+        if let Some(hooks) = self.runtime.hooks.as_mut() {
+            hooks.flush();
         }
     }
 
@@ -155,6 +141,14 @@ where
                 Ok(DecoderChunkOutcome::Advanced | DecoderChunkOutcome::Pending(_))
             )
         })
+    }
+
+    fn initial_pcm_origin(&self) -> Option<crate::PcmOrigin> {
+        Some(crate::PcmOrigin::new(Duration::ZERO, Duration::ZERO))
+    }
+
+    fn media_origin(&self) -> Option<Duration> {
+        Some(Duration::ZERO)
     }
 
     fn next_chunk(&mut self) -> DecodeResult<DecoderChunkOutcome> {
@@ -174,14 +168,10 @@ where
         Ok(outcome)
     }
 
-    fn flush_reader_signals(&mut self) {
-        if let Some(hooks) = self.runtime.hooks.as_mut() {
-            hooks.flush();
+    fn prepare_next_chunk(&mut self) {
+        if !self.has_prepared_result() {
+            self.prepared = Some(self.prepare_chunk());
         }
-    }
-
-    fn seek_prefix(&mut self, position: Duration) -> DecodeResult<DecoderSeekOutcome> {
-        self.seek(position)
     }
 
     fn seek(&mut self, position: Duration) -> DecodeResult<DecoderSeekOutcome> {
@@ -223,4 +213,14 @@ where
         }
         Ok(outcome)
     }
+
+    fn seek_prefix(&mut self, position: Duration) -> DecodeResult<DecoderSeekOutcome> {
+        self.seek(position)
+    }
+
+    fn spec(&self) -> AudioSpec {
+        self.spec
+    }
+
+    fn update_byte_len(&self, _len: u64) {}
 }

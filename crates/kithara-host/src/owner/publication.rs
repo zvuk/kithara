@@ -22,6 +22,29 @@ where
     S: HasPool<f32> + Send + Sync + 'static,
     D: ?Sized + HostedDeck<S>,
 {
+    pub(super) fn accept_tempo(&mut self, request: Request, mut prepared: Prepared) {
+        if !matches!(
+            prepared.decision.publish(),
+            Ok(()) | Err(PublicationState::Published)
+        ) {
+            tracing::debug!(state = ?prepared.decision.state(), "tempo not published");
+            self.retire_tempo(request, Rejection::Aborted);
+            return;
+        }
+        accept_published(&mut self.session, &request, &prepared);
+        self.adopt_tempo();
+    }
+
+    /// Gives every deck the accepted map after a published shared tempo.
+    pub(super) fn adopt_tempo(&mut self) {
+        if std::mem::take(&mut self.session.tempo_admission.adopted) {
+            self.each_deck(&mut |_, deck, out, pass| {
+                deck.accept_tempo(pass.planned_tempo);
+                deck.tick(pass, out);
+            });
+        }
+    }
+
     pub(super) fn prepare_tempo(
         &mut self,
         request: &mut Request,
@@ -101,29 +124,6 @@ where
             decision,
             placement,
         })
-    }
-
-    pub(super) fn accept_tempo(&mut self, request: Request, mut prepared: Prepared) {
-        if !matches!(
-            prepared.decision.publish(),
-            Ok(()) | Err(PublicationState::Published)
-        ) {
-            tracing::debug!(state = ?prepared.decision.state(), "tempo not published");
-            self.retire_tempo(request, Rejection::Aborted);
-            return;
-        }
-        accept_published(&mut self.session, &request, &prepared);
-        self.adopt_tempo();
-    }
-
-    /// Gives every deck the accepted map after a published shared tempo.
-    pub(super) fn adopt_tempo(&mut self) {
-        if std::mem::take(&mut self.session.tempo_admission.adopted) {
-            self.each_deck(&mut |_, deck, out, pass| {
-                deck.accept_tempo(pass.planned_tempo);
-                deck.tick(pass, out);
-            });
-        }
     }
 }
 

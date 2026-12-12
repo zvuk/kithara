@@ -1,5 +1,3 @@
-//! Immutable coefficients for the independent windowed-sinc true-peak reference.
-
 use crate::consts;
 
 /// Sixteen fractional phases, each containing 65 separate sinc and window taps.

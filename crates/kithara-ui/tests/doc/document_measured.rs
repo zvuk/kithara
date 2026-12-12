@@ -61,6 +61,14 @@ impl Host for Spy {
         mounted
     }
 
+    fn modal(
+        &mut self,
+        _modal: Modal<'_>,
+        _content: &mut dyn FnMut(&mut Self) -> Self::Output,
+    ) -> Self::Output {
+        Vec::new()
+    }
+
     fn module(&mut self, _module: Module<'_>, content: Option<Self::Output>) -> Self::Output {
         content.unwrap_or_default()
     }
@@ -76,14 +84,6 @@ impl Host for Spy {
         _content: &mut dyn FnMut(&mut Self) -> Self::Output,
     ) -> Self::Output {
         anchor
-    }
-
-    fn modal(
-        &mut self,
-        _modal: Modal<'_>,
-        _content: &mut dyn FnMut(&mut Self) -> Self::Output,
-    ) -> Self::Output {
-        Vec::new()
     }
 
     pass_through_mounts!();

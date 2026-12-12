@@ -382,7 +382,6 @@ impl PlayerImpl {
         if let Some(lane) = self.lane.release_needed() {
             match out.release(lane) {
                 Ok(seq) => self.lane.releasing(Some(seq)),
-                // Dispatcher teardown retires residents before closing its inbox.
                 Err(PlayError::Closed) => self.finish_lane(),
                 Err(error) => return Err(error),
             }

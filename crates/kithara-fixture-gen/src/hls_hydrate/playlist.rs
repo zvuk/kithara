@@ -16,14 +16,6 @@ use crate::transfer::RedactedUrl;
 pub(super) struct PlaylistOps;
 
 impl PlaylistOps {
-    pub(super) fn resolve(base: &Url, reference: &str) -> Result<Url, HydrateError> {
-        base.join(reference)
-            .map_err(|source| HydrateError::Resolve {
-                base: RedactedUrl::new(base),
-                source,
-            })
-    }
-
     pub(super) fn insert_kind(
         resources: &mut BTreeMap<Url, Kind>,
         url: &Url,
@@ -52,6 +44,34 @@ impl PlaylistOps {
             source,
         })?;
         parse(text).map_err(|source| wrap(RedactedUrl::new(url), source))
+    }
+
+    pub(super) fn parts(
+        playlist: &MediaPlaylist<'_>,
+        base: &Url,
+    ) -> Result<Vec<Part>, HydrateError> {
+        let mut parts = Vec::with_capacity(playlist.segments.num_elements() + 1);
+        let mut seen_map: Option<Url> = None;
+        let mut map_ciphers = BTreeMap::new();
+        for segment in playlist.segments.values() {
+            let media_url = validate_media_segment(segment, base)?;
+            if let Some(map_part) =
+                check_segment_map(segment, base, &mut map_ciphers, &mut seen_map)?
+            {
+                parts.push(map_part);
+            }
+            let cipher = active_segment_cipher(segment, base)?;
+            parts.push((media_url, cipher));
+        }
+        Ok(parts)
+    }
+
+    pub(super) fn resolve(base: &Url, reference: &str) -> Result<Url, HydrateError> {
+        base.join(reference)
+            .map_err(|source| HydrateError::Resolve {
+                base: RedactedUrl::new(base),
+                source,
+            })
     }
 
     pub(super) fn rewrite_master(
@@ -84,26 +104,6 @@ impl PlaylistOps {
             }
         }
         Ok(())
-    }
-
-    pub(super) fn parts(
-        playlist: &MediaPlaylist<'_>,
-        base: &Url,
-    ) -> Result<Vec<Part>, HydrateError> {
-        let mut parts = Vec::with_capacity(playlist.segments.num_elements() + 1);
-        let mut seen_map: Option<Url> = None;
-        let mut map_ciphers = BTreeMap::new();
-        for segment in playlist.segments.values() {
-            let media_url = validate_media_segment(segment, base)?;
-            if let Some(map_part) =
-                check_segment_map(segment, base, &mut map_ciphers, &mut seen_map)?
-            {
-                parts.push(map_part);
-            }
-            let cipher = active_segment_cipher(segment, base)?;
-            parts.push((media_url, cipher));
-        }
-        Ok(parts)
     }
 }
 

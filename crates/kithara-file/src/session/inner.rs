@@ -143,13 +143,6 @@ where
         inner
     }
 
-    pub(crate) fn remote_url(&self) -> &Url {
-        let FileSrc::Remote(url) = self.src() else {
-            panic!("file peer is registered only for remote sources");
-        };
-        url
-    }
-
     pub(crate) fn arm_reader_waker(self: &Arc<Self>) {
         let Some(lease) = self.resource_lease.as_ref() else {
             return;
@@ -280,6 +273,13 @@ where
             return;
         }
         self.set_terminal_state(FileTerminalState::from(&self.asset.reader.status()));
+    }
+
+    pub(crate) fn remote_url(&self) -> &Url {
+        let FileSrc::Remote(url) = self.src() else {
+            panic!("file peer is registered only for remote sources");
+        };
+        url
     }
 
     fn set_terminal_state(&self, state: FileTerminalState) {

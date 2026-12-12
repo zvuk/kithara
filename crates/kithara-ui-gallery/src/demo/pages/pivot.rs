@@ -103,27 +103,6 @@ impl Default for PivotState {
 }
 
 impl PivotState {
-    pub(crate) fn write(&mut self, id: &str, scope: Scope<'_>, value: &WriteValue) {
-        match (id, value) {
-            ("pivot.portal.select", WriteValue::Trigger) => {
-                if let Some(index) = scope
-                    .get("portal")
-                    .and_then(|portal| portal.parse::<usize>().ok())
-                    .filter(|index| *index < self.portals.len())
-                {
-                    self.select(index);
-                }
-            }
-            ("pivot.family.step", WriteValue::Trigger) => self.set_family(Family::Step),
-            ("pivot.family.leap", WriteValue::Trigger) => self.set_family(Family::Leap),
-            ("pivot.multiplier.1", WriteValue::Trigger) => self.set_multiplier(0),
-            ("pivot.multiplier.2", WriteValue::Trigger) => self.set_multiplier(1),
-            ("pivot.multiplier.4", WriteValue::Trigger) => self.set_multiplier(2),
-            ("pivot.range", WriteValue::Range(min, max)) => self.set_range(*min, *max),
-            _ => {}
-        }
-    }
-
     pub(crate) fn get(&self, endpoint: &str) -> Option<ReadValue<'_>> {
         let (id, scope) = endpoint.split_once('@').unwrap_or((endpoint, ""));
         let portal_index = scope_index(scope, "portal");
@@ -300,14 +279,14 @@ impl PivotState {
         self.rebuild_selected();
     }
 
-    fn set_multiplier(&mut self, multiplier: usize) {
-        self.multiplier = multiplier;
-        self.rebuild_selected();
-    }
-
     fn set_family(&mut self, family: Family) {
         self.family = family;
         self.rebuild(Selection::Index(0));
+    }
+
+    fn set_multiplier(&mut self, multiplier: usize) {
+        self.multiplier = multiplier;
+        self.rebuild_selected();
     }
 
     fn set_range(&mut self, min: f64, max: f64) {
@@ -337,6 +316,27 @@ impl PivotState {
                     .is_ok_and(|track_bpm| distance(track_bpm / bpm, 1.0) < 0.02)
             })
             .nth(index)
+    }
+
+    pub(crate) fn write(&mut self, id: &str, scope: Scope<'_>, value: &WriteValue) {
+        match (id, value) {
+            ("pivot.portal.select", WriteValue::Trigger) => {
+                if let Some(index) = scope
+                    .get("portal")
+                    .and_then(|portal| portal.parse::<usize>().ok())
+                    .filter(|index| *index < self.portals.len())
+                {
+                    self.select(index);
+                }
+            }
+            ("pivot.family.step", WriteValue::Trigger) => self.set_family(Family::Step),
+            ("pivot.family.leap", WriteValue::Trigger) => self.set_family(Family::Leap),
+            ("pivot.multiplier.1", WriteValue::Trigger) => self.set_multiplier(0),
+            ("pivot.multiplier.2", WriteValue::Trigger) => self.set_multiplier(1),
+            ("pivot.multiplier.4", WriteValue::Trigger) => self.set_multiplier(2),
+            ("pivot.range", WriteValue::Range(min, max)) => self.set_range(*min, *max),
+            _ => {}
+        }
     }
 }
 

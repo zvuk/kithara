@@ -26,7 +26,6 @@ use url::Url;
 
 use super::origin::{Origin, SAMPLE_RATE, TONE_HZ, assert_carries_the_tone};
 
-const SEGMENTS: u64 = 4;
 const PRIMING_SKIP_FRAMES: usize = 4_800;
 const READ_FRAMES: usize = 44_100;
 const READ_BUF_SAMPLES: usize = 4_096;
@@ -65,6 +64,8 @@ async fn assert_plays_stopped_broadcast(
     origin_tone: Vec<f32>,
     build_downloader: impl FnOnce(HttpClient) -> Downloader,
 ) {
+    const SEGMENTS: u64 = 4;
+
     let origin = Origin::start(origin_tone);
     origin.advance_to(SEGMENTS).await;
     let origin = spawn_blocking(move || {

@@ -21,8 +21,6 @@ use crate::{
     view,
 };
 
-pub(crate) const LOAD: &str = "demo.load@deck=b";
-
 pub(crate) const WIDTH: f32 = 400.0;
 pub(crate) const HEIGHT: f32 = 200.0;
 
@@ -230,19 +228,6 @@ const LISTED_IN_PLACE: &str = r#"(schema: "kithara.module", version: 1, id: "lib
         ),
     ]))"#;
 
-const LISTED_ON_A_POPOVER: &str = r#"(schema: "kithara.module", version: 1, id: "library",
-    root: Popover(
-        id: "browser",
-        open: Model(id: "library.browser_open"),
-        anchor: Spacer(id: "strip", size: (w: Fill, h: Fixed(20.0))),
-        content: Table(
-            id: "tracks",
-            size: (w: Fixed(180.0), h: Fixed(160.0)),
-            read: Model(id: "library.visible_tracks"),
-            columns: [(id: "title", label: "TITLE", style: Primary, width: 180.0)],
-        ),
-    ))"#;
-
 pub(crate) const RESIZED: &str = "library/tracks/width/title";
 pub(crate) const BORDER: (f32, f32) = (100.0, 10.0);
 pub(crate) const WIDER: (f32, f32) = (130.0, 10.0);
@@ -322,20 +307,6 @@ pub(crate) const SELECT: &str = "demo.select";
 pub(crate) const TOGGLE: &str = "demo.toggle";
 const ACTION: &str = "demo.action";
 
-const ACTION_TABLE: &str = r#"(schema: "kithara.module", version: 1, id: "app-library",
-    root: Column(gap: 0.0, pad: 0.0, size: (w: Fill, h: Fill), children: [
-        Table(
-            id: "tracks", size: (w: Fill, h: Fill),
-            read: Model(id: "library.visible_tracks"),
-            write: Command(id: "demo.select"),
-            columns: [
-                (id: "lead", label: "", style: Icon, width: 28.0,
-                    write: Command(id: "demo.action")),
-                (id: "title", label: "TITLE", style: Primary, width: 172.0, flexible: true),
-            ],
-        ),
-    ]))"#;
-
 fn tree_module(doc: TreeDoc) -> String {
     let id = if doc.engine { "app-library" } else { "library" };
     let query = if doc.query {
@@ -380,6 +351,19 @@ pub(crate) fn compiled_engine_hosted() -> CompiledUi {
 }
 
 pub(crate) fn compiled_on_a_popover() -> CompiledUi {
+    const LISTED_ON_A_POPOVER: &str = r#"(schema: "kithara.module", version: 1, id: "library",
+    root: Popover(
+        id: "browser",
+        open: Model(id: "library.browser_open"),
+        anchor: Spacer(id: "strip", size: (w: Fill, h: Fixed(20.0))),
+        content: Table(
+            id: "tracks",
+            size: (w: Fixed(180.0), h: Fixed(160.0)),
+            read: Model(id: "library.visible_tracks"),
+            columns: [(id: "title", label: "TITLE", style: Primary, width: 180.0)],
+        ),
+    ))"#;
+
     compiled_with(LISTED_ON_A_POPOVER)
 }
 
@@ -480,7 +464,7 @@ pub(crate) const AWAY: (f32, f32) = (100.0, 150.0);
 pub(crate) const ZONE: &str = "deck-b/drop";
 
 pub(crate) fn writes(ui: &CompiledUi, published: &[Published], reads: &dyn Reads) -> Vec<UiEvent> {
-    let mut view = view::ViewState::default();
+    let mut view = ViewState::default();
     published
         .iter()
         .filter(|event| matches!(event, Published::Gesture { .. }))
@@ -489,6 +473,8 @@ pub(crate) fn writes(ui: &CompiledUi, published: &[Published], reads: &dyn Reads
 }
 
 pub(crate) fn load(url: &str) -> UiEvent {
+    const LOAD: &str = "demo.load@deck=b";
+
     UiEvent::Write {
         key: LOAD.to_owned(),
         value: WriteValue::Record(source(url)),
@@ -556,6 +542,20 @@ pub(crate) fn a_row_dropped_on_a_deck_delivers_the_decks_write_with_the_rows_dra
 }
 
 pub(crate) fn table_icon_actions_capture_ids_before_the_rows_change<H: DropHost>() {
+    const ACTION_TABLE: &str = r#"(schema: "kithara.module", version: 1, id: "app-library",
+    root: Column(gap: 0.0, pad: 0.0, size: (w: Fill, h: Fill), children: [
+        Table(
+            id: "tracks", size: (w: Fill, h: Fill),
+            read: Model(id: "library.visible_tracks"),
+            write: Command(id: "demo.select"),
+            columns: [
+                (id: "lead", label: "", style: Icon, width: 28.0,
+                    write: Command(id: "demo.action")),
+                (id: "title", label: "TITLE", style: Primary, width: 172.0, flexible: true),
+            ],
+        ),
+    ]))"#;
+
     let ui = compiled_with(ACTION_TABLE);
     let reads = DropReads::new(Rows::Actions);
     let mut host = H::open(&ui, &reads);
@@ -866,3 +866,5 @@ macro_rules! drop_suite {
 }
 
 pub(crate) use drop_suite;
+
+use crate::view::ViewState;

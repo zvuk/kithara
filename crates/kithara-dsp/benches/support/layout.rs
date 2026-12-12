@@ -1,3 +1,8 @@
+use kithara_dsp::routes::layout_deinterleave;
+use kithara_dsp::routes::layout_deinterleave_major;
+use kithara_dsp::routes::layout_downmix;
+use kithara_dsp::routes::layout_interleave;
+
 #[derive(Clone, Copy)]
 enum LayoutKind {
     Interleave,
@@ -9,7 +14,7 @@ enum RoutedLayout {
     Interleave {
         input: PlanarBuffer,
         output: Vec<f32>,
-        kernel: kithara_dsp::routes::layout_interleave::Kernel,
+        kernel: layout_interleave::Kernel,
     },
     Split {
         input: Vec<f32>,
@@ -17,13 +22,13 @@ enum RoutedLayout {
         channels: NonZeroUsize,
         stride: NonZeroUsize,
         range: std::ops::Range<usize>,
-        kernel: kithara_dsp::routes::layout_deinterleave_major::Kernel,
+        kernel: layout_deinterleave_major::Kernel,
     },
     Downmix {
         input: Vec<f32>,
         output: Vec<f32>,
         channels: NonZeroUsize,
-        kernel: kithara_dsp::routes::layout_downmix::Kernel,
+        kernel: layout_downmix::Kernel,
     },
 }
 
@@ -77,7 +82,7 @@ fn prepare_routed_layout(
         LayoutKind::Interleave => RoutedLayout::Interleave {
             input: prepare_planar(&input, channels, frames),
             output: vec![0.0; input.len()],
-            kernel: kithara_dsp::routes::layout_interleave::routes()
+            kernel: layout_interleave::routes()
                 .find(|(name, _)| *name == form)
                 .expect("available route")
                 .1,
@@ -90,7 +95,7 @@ fn prepare_routed_layout(
                 channels,
                 stride,
                 range: 1..1 + frames,
-                kernel: kithara_dsp::routes::layout_deinterleave_major::routes()
+                kernel: layout_deinterleave_major::routes()
                     .find(|(name, _)| *name == form)
                     .expect("available route")
                     .1,
@@ -100,7 +105,7 @@ fn prepare_routed_layout(
             input,
             output: vec![0.0; frames],
             channels,
-            kernel: kithara_dsp::routes::layout_downmix::routes()
+            kernel: layout_downmix::routes()
                 .find(|(name, _)| *name == form)
                 .expect("available route")
                 .1,
@@ -141,13 +146,13 @@ fn routed_layout(c: &mut Criterion) {
                 (LayoutKind::Downmix, "downmix"),
             ] {
                 let names: Vec<_> = match kind {
-                    LayoutKind::Interleave => kithara_dsp::routes::layout_interleave::routes()
+                    LayoutKind::Interleave => layout_interleave::routes()
                         .map(|(name, _)| name)
                         .collect(),
-                    LayoutKind::Split => kithara_dsp::routes::layout_deinterleave_major::routes()
+                    LayoutKind::Split => layout_deinterleave_major::routes()
                         .map(|(name, _)| name)
                         .collect(),
-                    LayoutKind::Downmix => kithara_dsp::routes::layout_downmix::routes()
+                    LayoutKind::Downmix => layout_downmix::routes()
                         .map(|(name, _)| name)
                         .collect(),
                 };
@@ -170,7 +175,7 @@ fn routed_layout(c: &mut Criterion) {
         ));
         let input = vec![0.25_f32; frames * 2];
         let mut planes = [vec![0.0_f32; frames], vec![0.0_f32; frames]];
-        for (name, kernel) in kithara_dsp::routes::layout_deinterleave::routes() {
+        for (name, kernel) in layout_deinterleave::routes() {
             group.bench_function(
                 BenchmarkId::new(
                     "case",

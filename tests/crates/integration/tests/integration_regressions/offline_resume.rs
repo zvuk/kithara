@@ -54,13 +54,7 @@ const LOOK_AHEAD_BYTES: u64 = 64 * 1024;
 /// Wide enough that an outage catches several fetches mid-body, which is
 /// what a device does and what the narrow window above deliberately avoids.
 const PACED_LOOK_AHEAD_BYTES: u64 = 1024 * 1024;
-const SEGMENT_PREFIX_BYTES: usize = 3 * 1024;
-const PLAY_BEFORE_OUTAGE_SECS: f64 = 1.0;
 const MIN_RESUME_PROGRESS_SECS: f64 = 1.0;
-/// Far enough past the buffered window that the landing segment has to be
-/// fetched, which during an outage means fetched and failed.
-const SEEK_AHEAD_SECS: f64 = 30.0;
-
 struct NetworkRestore<'a>(&'a PrivateTestServer);
 
 impl Drop for NetworkRestore<'_> {
@@ -158,6 +152,10 @@ async fn playback_resumes_after_seek_during_outage(
     temp_dir: TestTempDir,
     #[future(awt)] paced_source: (PrivateTestServer, String, Vec<BehaviorHandle>),
 ) {
+    /// Far enough past the buffered window that the landing segment has to be
+    /// fetched, which during an outage means fetched and failed.
+    const SEEK_AHEAD_SECS: f64 = 30.0;
+
     let (server, url, gates) = paced_source;
     resumes_after_outage(
         temp_dir,
@@ -174,6 +172,8 @@ async fn playback_resumes_after_seek_during_outage(
 /// Hold later media bodies after their first bytes, leaving initial decoder
 /// preparation immediate and the outage ordering controlled by the test.
 fn paced_master(server: &PrivateTestServer) -> (String, Vec<BehaviorHandle>) {
+    const SEGMENT_PREFIX_BYTES: usize = 3 * 1024;
+
     const VARIANT: &str = "index-slq-a1.m3u8";
     const INITIALIZATION: &str = "init-slq-a1.mp4";
     const PLAYLIST_TYPE: Option<&'static str> = Some("application/vnd.apple.mpegurl");
@@ -291,6 +291,8 @@ async fn resumes_after_outage(
     seek_ahead: Option<f64>,
     gates: &[BehaviorHandle],
 ) {
+    const PLAY_BEFORE_OUTAGE_SECS: f64 = 1.0;
+
     let pools = pools();
     let net = NetOptions::builder()
         .inactivity_timeout(Duration::from_millis(500))

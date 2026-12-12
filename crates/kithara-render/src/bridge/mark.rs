@@ -12,6 +12,18 @@ pub struct SlotMark {
 }
 
 impl SlotMark {
+    /// Maps a playing, uninterrupted session frame onto this mark's segment.
+    #[must_use]
+    pub fn lane_at(self, session: SessionFrame) -> Option<LaneFrame> {
+        Some(LaneFrame {
+            segment: self.lane.segment,
+            frame: self
+                .lane
+                .frame
+                .checked_add(session.frames_since(self.session)?)?,
+        })
+    }
+
     /// Maps a frame on this segment back to the uninterrupted session clock.
     #[must_use]
     pub fn session_at(self, lane: LaneFrame) -> Option<SessionFrame> {
@@ -25,18 +37,6 @@ impl SlotMark {
             i64::from(self.session).checked_sub(distance)
         }?;
         Some(SessionFrame::new(frame))
-    }
-
-    /// Maps a playing, uninterrupted session frame onto this mark's segment.
-    #[must_use]
-    pub fn lane_at(self, session: SessionFrame) -> Option<LaneFrame> {
-        Some(LaneFrame {
-            segment: self.lane.segment,
-            frame: self
-                .lane
-                .frame
-                .checked_add(session.frames_since(self.session)?)?,
-        })
     }
 }
 

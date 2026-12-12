@@ -86,6 +86,25 @@ impl<'a> Flex<'a> {
         self
     }
 
+    fn mounted(
+        axis: Axis,
+        children: impl IntoIterator<Item = GroupMount<Element<'a, Published>>>,
+    ) -> Self {
+        Self::with_children(
+            axis,
+            children.into_iter().map(|child| {
+                let layout = ChildLayout {
+                    band: child.band,
+                    floats: child.floats,
+                    declared: None,
+                    main_minimum: child.minimum,
+                    main_weight: None,
+                };
+                (child.output, layout)
+            }),
+        )
+    }
+
     /// The room this flow keeps for itself around its children.
     ///
     /// The flow owns its padding rather than sitting inside a padded container,
@@ -109,25 +128,6 @@ impl<'a> Flex<'a> {
         }
 
         self
-    }
-
-    fn mounted(
-        axis: Axis,
-        children: impl IntoIterator<Item = GroupMount<Element<'a, Published>>>,
-    ) -> Self {
-        Self::with_children(
-            axis,
-            children.into_iter().map(|child| {
-                let layout = ChildLayout {
-                    band: child.band,
-                    floats: child.floats,
-                    declared: None,
-                    main_minimum: child.minimum,
-                    main_weight: None,
-                };
-                (child.output, layout)
-            }),
-        )
     }
 
     pub(super) fn row(

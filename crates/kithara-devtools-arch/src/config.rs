@@ -2,7 +2,7 @@ use std::{collections::BTreeMap, path::Path};
 
 use anyhow::Result;
 use kithara_devtools_context::common::project::load_optional_config;
-use kithara_devtools_ratchet::thresholds::Thresholds;
+use kithara_devtools_ratchet::{parse, thresholds::Thresholds};
 use serde::Deserialize;
 
 #[derive(Debug, Default, Clone)]
@@ -920,8 +920,8 @@ impl Default for RedundantAccessorsThreshold {
             ignore_deref: true,
             mutable_handle_types: default_mutable_handle_types(),
             writer_methods: default_writer_methods(),
-            wrapper_ctors: kithara_devtools_ratchet::parse::default_wrapper_ctors(),
-            expose_methods: kithara_devtools_ratchet::parse::default_expose_methods(),
+            wrapper_ctors: parse::default_wrapper_ctors(),
+            expose_methods: parse::default_expose_methods(),
         }
     }
 }

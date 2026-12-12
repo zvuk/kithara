@@ -18,15 +18,8 @@ impl Cascade {
             .map_err(filter_error)
     }
 
-    pub(crate) fn set_section(
-        &mut self,
-        section: usize,
-        planes: Range<usize>,
-        coefficients: [f32; 5],
-    ) -> Result<(), FilterError> {
-        self.0
-            .set_section(section, planes, coefficients)
-            .map_err(filter_error)
+    pub(crate) fn copy_state_from(&mut self, source: &Self) -> Result<(), FilterError> {
+        self.0.copy_state_from(&source.0).map_err(filter_error)
     }
 
     pub(crate) fn process<P: DerefMut<Target = [f32]>>(
@@ -65,8 +58,15 @@ impl Cascade {
         self.0.reset();
     }
 
-    pub(crate) fn copy_state_from(&mut self, source: &Self) -> Result<(), FilterError> {
-        self.0.copy_state_from(&source.0).map_err(filter_error)
+    pub(crate) fn set_section(
+        &mut self,
+        section: usize,
+        planes: Range<usize>,
+        coefficients: [f32; 5],
+    ) -> Result<(), FilterError> {
+        self.0
+            .set_section(section, planes, coefficients)
+            .map_err(filter_error)
     }
 }
 

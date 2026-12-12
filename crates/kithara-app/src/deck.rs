@@ -83,13 +83,13 @@ impl EqMode {
 pub(crate) struct TempoPercent(pub(crate) f32);
 
 impl TempoPercent {
-    pub(crate) fn speed(self) -> f32 {
-        1.0 + self.0 / 100.0
-    }
-
     /// The tempo of a track playing at `speed`.
     pub(crate) fn at_speed(speed: f32) -> Self {
         Self::from((speed - 1.0) * 100.0)
+    }
+
+    pub(crate) fn speed(self) -> f32 {
+        1.0 + self.0 / 100.0
     }
 }
 
@@ -113,6 +113,31 @@ pub struct DeckRecord {
 }
 
 impl DeckRecord {
+    /// `None` when the gains do not fit `current`.
+    fn eq_mode_change(&self, current: EqMode, next: EqMode) -> Option<EqModeChange> {
+        let Some(gains) = current.remap(next, &self.eq_bands) else {
+            error!(
+                deck = %self.id(),
+                ?current,
+                requested = ?next,
+                bands = self.eq_bands.len(),
+                "EQ mode state does not match its band layout"
+            );
+            return None;
+        };
+
+        Some(EqModeChange {
+            previous: current.layout(&self.eq_bands),
+            next: next.layout(&gains),
+            gains,
+        })
+    }
+
+    pub(crate) fn load(&mut self, track: &Playable, config: &AppConfig) -> Result<(), QueueError> {
+        self.catalogue
+            .load_onto(self.queue.control(), track, config)
+    }
+
     /// Registers a new queue with the Host.
     ///
     /// # Errors
@@ -174,22 +199,77 @@ impl DeckRecord {
         })
     }
 
-    delegate::delegate! {
-        to self.queue {
-            #[must_use]
-            pub fn id(&self) -> DeckId;
-            #[call(control)]
-            pub(crate) fn queue(&self) -> &AppQueueControl;
-        }
-    }
-
     pub(crate) fn refresh(&self) {
         self.controller.refresh_continuous();
     }
 
-    pub(crate) fn load(&mut self, track: &Playable, config: &AppConfig) -> Result<(), QueueError> {
-        self.catalogue
-            .load_onto(self.queue.control(), track, config)
+    /// Seeks by the queue's own duration: the UI copy lags a tick behind.
+    fn seek(&self, fraction: f64) {
+        let queue = self.queue();
+        let Some(duration) = queue.duration_seconds() else {
+            debug!(fraction, "seek dropped: the track has no duration yet");
+            return;
+        };
+
+        let target = fraction.clamp(0.0, 1.0) * duration.max(0.0);
+
+        if let Err(e) = queue.seek(target) {
+            error!("seek failed: {e:?}");
+        }
+    }
+
+    fn set_eq_gain(&mut self, band: usize, gain: GainDb) {
+        let Some(slot) = self.eq_bands.get_mut(band) else {
+            return;
+        };
+        *slot = gain;
+
+        if let Err(e) = self.queue().set_eq_gain(band, f32::from(gain)) {
+            debug!(band, db = f32::from(gain), error = ?e, "set EQ gain deferred");
+        }
+    }
+
+    /// True when the queue took `layout`.
+    fn set_eq_layout(&self, layout: &[EqBandConfig]) -> bool {
+        self.queue()
+            .set_eq_layout(layout.to_vec())
+            .inspect_err(|error| error!(deck = %self.id(), ?error, "EQ layout refused"))
+            .is_ok()
+    }
+
+    fn set_quality(&self, track: TrackId, variant: Option<usize>, config: &AppConfig) {
+        let queue = self.queue();
+        if queue.current().is_none_or(|current| current.id != track) {
+            return;
+        }
+        if self.catalogue.get(track).is_some() {
+            if let Err(error) = self.catalogue.select_quality(queue, track, variant, config) {
+                error!(%error, "source quality change refused");
+            }
+            return;
+        }
+        let handle = queue.current_abr_handle();
+        let requested = variant.map_or(AbrMode::Auto(None), AbrMode::manual);
+
+        if let Some(handle) = &handle
+            && let Err(error) = handle.set_mode(requested)
+        {
+            error!("abr mode failed: {error:?}");
+        }
+
+        let mode = handle.as_ref().and_then(AbrHandle::mode);
+        self.controller.mutate(|state| state.abr_mode = mode);
+    }
+
+    /// Keeps `tempo` only once the deck took its speed.
+    fn set_tempo(&mut self, tempo: TempoPercent) {
+        match self
+            .queue()
+            .configure_track(TrackSettingsChange::Speed(tempo.speed()))
+        {
+            Ok(()) => self.tempo = tempo,
+            Err(e) => error!(speed = tempo.speed(), error = %e, "tempo refused"),
+        }
     }
 
     /// The SYNC state the deck shows: whether the host drives the current
@@ -227,6 +307,12 @@ impl DeckRecord {
         })
     }
 
+    fn step_pitch(&self, step: PitchStep) {
+        if let Err(error) = self.queue().step_pitch(step) {
+            error!(deck = %self.id(), ?step, %error, "pitch step refused");
+        }
+    }
+
     /// Keeps the SYNC state the host accepted. Turned off, the deck takes the
     /// speed its track plays at as its tempo.
     fn sync_landed(&mut self, on: bool) {
@@ -236,99 +322,13 @@ impl DeckRecord {
         }
     }
 
-    /// Seeks by the queue's own duration: the UI copy lags a tick behind.
-    fn seek(&self, fraction: f64) {
-        let queue = self.queue();
-        let Some(duration) = queue.duration_seconds() else {
-            debug!(fraction, "seek dropped: the track has no duration yet");
-            return;
-        };
-
-        let target = fraction.clamp(0.0, 1.0) * duration.max(0.0);
-
-        if let Err(e) = queue.seek(target) {
-            error!("seek failed: {e:?}");
+    delegate::delegate! {
+        to self.queue {
+            #[must_use]
+            pub fn id(&self) -> DeckId;
+            #[call(control)]
+            pub(crate) fn queue(&self) -> &AppQueueControl;
         }
-    }
-
-    fn set_eq_gain(&mut self, band: usize, gain: GainDb) {
-        let Some(slot) = self.eq_bands.get_mut(band) else {
-            return;
-        };
-        *slot = gain;
-
-        if let Err(e) = self.queue().set_eq_gain(band, f32::from(gain)) {
-            debug!(band, db = f32::from(gain), error = ?e, "set EQ gain deferred");
-        }
-    }
-
-    /// Keeps `tempo` only once the deck took its speed.
-    fn set_tempo(&mut self, tempo: TempoPercent) {
-        match self
-            .queue()
-            .configure_track(TrackSettingsChange::Speed(tempo.speed()))
-        {
-            Ok(()) => self.tempo = tempo,
-            Err(e) => error!(speed = tempo.speed(), error = %e, "tempo refused"),
-        }
-    }
-
-    fn step_pitch(&self, step: PitchStep) {
-        if let Err(error) = self.queue().step_pitch(step) {
-            error!(deck = %self.id(), ?step, %error, "pitch step refused");
-        }
-    }
-
-    /// `None` when the gains do not fit `current`.
-    fn eq_mode_change(&self, current: EqMode, next: EqMode) -> Option<EqModeChange> {
-        let Some(gains) = current.remap(next, &self.eq_bands) else {
-            error!(
-                deck = %self.id(),
-                ?current,
-                requested = ?next,
-                bands = self.eq_bands.len(),
-                "EQ mode state does not match its band layout"
-            );
-            return None;
-        };
-
-        Some(EqModeChange {
-            previous: current.layout(&self.eq_bands),
-            next: next.layout(&gains),
-            gains,
-        })
-    }
-
-    /// True when the queue took `layout`.
-    fn set_eq_layout(&self, layout: &[EqBandConfig]) -> bool {
-        self.queue()
-            .set_eq_layout(layout.to_vec())
-            .inspect_err(|error| error!(deck = %self.id(), ?error, "EQ layout refused"))
-            .is_ok()
-    }
-
-    fn set_quality(&self, track: TrackId, variant: Option<usize>, config: &AppConfig) {
-        let queue = self.queue();
-        if queue.current().is_none_or(|current| current.id != track) {
-            return;
-        }
-        if self.catalogue.get(track).is_some() {
-            if let Err(error) = self.catalogue.select_quality(queue, track, variant, config) {
-                error!(%error, "source quality change refused");
-            }
-            return;
-        }
-        let handle = queue.current_abr_handle();
-        let requested = variant.map_or(AbrMode::Auto(None), AbrMode::manual);
-
-        if let Some(handle) = &handle
-            && let Err(error) = handle.set_mode(requested)
-        {
-            error!("abr mode failed: {error:?}");
-        }
-
-        let mode = handle.as_ref().and_then(AbrHandle::mode);
-        self.controller.mutate(|state| state.abr_mode = mode);
     }
 }
 
@@ -395,62 +395,6 @@ impl DeckSet {
         })
     }
 
-    pub(crate) fn close(&mut self) {
-        for record in self.records.drain(..) {
-            if let Err(error) = self.host.remove(&record.queue) {
-                tracing::error!(
-                    deck_id = %record.id(),
-                    ?error,
-                    "failed to remove deck during shutdown"
-                );
-            }
-        }
-    }
-
-    /// Sends each deck its level from the stored mix.
-    ///
-    /// # Errors
-    /// Returns [`QueueError`] when the mix is invalid or a deck refuses its level.
-    pub fn send_levels(&mut self) -> Result<(), QueueError> {
-        self.commit(self.mix, |record| record.strip)
-    }
-
-    /// Applies `mix` and the strips `edit` returns; stores them only when every
-    /// deck accepts.
-    ///
-    /// # Errors
-    /// Returns [`QueueError`] when the mix is invalid or a deck refuses its level.
-    fn commit(
-        &mut self,
-        mix: MixState,
-        edit: impl Fn(&DeckRecord) -> MixStrip,
-    ) -> Result<(), QueueError> {
-        for record in &self.records {
-            mix.gains(edit(record))?;
-        }
-
-        for record in &self.records {
-            let (trim, crossfader) = mix.gains(edit(record))?;
-            record
-                .queue
-                .mix(When::Next, DeckMixSettingsChange::Trim(trim))?;
-            record
-                .queue
-                .mix(When::Next, DeckMixSettingsChange::Crossfader(crossfader))?;
-        }
-
-        for record in &mut self.records {
-            record.strip = edit(record);
-        }
-
-        self.mix = mix;
-        Ok(())
-    }
-
-    pub(crate) fn record_mut(&mut self, id: DeckId) -> Option<&mut DeckRecord> {
-        self.records.iter_mut().find(|record| record.id() == id)
-    }
-
     /// Applies `cmd` to deck `id`.
     pub(crate) fn apply(&mut self, id: DeckId, cmd: DeckCmd, eq_mode: EqMode, config: &AppConfig) {
         let Some(record) = self.records.iter_mut().find(|record| record.id() == id) else {
@@ -498,28 +442,60 @@ impl DeckSet {
         }
     }
 
-    /// Waits for the host's answer; the deck keeps the change only once accepted.
-    fn toggle_sync(host: &AppHost, record: &mut DeckRecord) {
-        let deck = record.id();
-        let on = !record.shows_sync();
-        match host.ask(LinkedHostCommand::Sync { deck, on }) {
-            Ok(()) => record.sync_landed(on),
-            Err(error) => error!(%deck, on, %error, "sync refused"),
+    pub(crate) fn close(&mut self) {
+        for record in self.records.drain(..) {
+            if let Err(error) = self.host.remove(&record.queue) {
+                tracing::error!(
+                    deck_id = %record.id(),
+                    ?error,
+                    "failed to remove deck during shutdown"
+                );
+            }
         }
     }
 
-    /// Move the DJ crossfader.
+    /// Applies `mix` and the strips `edit` returns; stores them only when every
+    /// deck accepts.
     ///
     /// # Errors
     /// Returns [`QueueError`] when the mix is invalid or a deck refuses its level.
-    pub fn set_crossfader(&mut self, position: f32) -> Result<(), QueueError> {
-        self.commit(
-            MixState {
-                position,
-                ..self.mix
-            },
-            |record| record.strip,
-        )
+    fn commit(
+        &mut self,
+        mix: MixState,
+        edit: impl Fn(&DeckRecord) -> MixStrip,
+    ) -> Result<(), QueueError> {
+        for record in &self.records {
+            mix.gains(edit(record))?;
+        }
+
+        for record in &self.records {
+            let (trim, crossfader) = mix.gains(edit(record))?;
+            record
+                .queue
+                .mix(When::Next, DeckMixSettingsChange::Trim(trim))?;
+            record
+                .queue
+                .mix(When::Next, DeckMixSettingsChange::Crossfader(crossfader))?;
+        }
+
+        for record in &mut self.records {
+            record.strip = edit(record);
+        }
+
+        self.mix = mix;
+        Ok(())
+    }
+
+    pub(crate) fn record_mut(&mut self, id: DeckId) -> Option<&mut DeckRecord> {
+        self.records.iter_mut().find(|record| record.id() == id)
+    }
+
+    /// Sends each deck its level from the stored mix.
+    ///
+    /// # Errors
+    /// Returns [`QueueError`] when the mix is invalid or a deck refuses its level.
+    pub fn send_levels(&mut self) -> Result<(), QueueError> {
+        self.commit(self.mix, |record| record.strip)
     }
 
     /// Changes the authored length while preserving each deck's gain profile.
@@ -543,21 +519,18 @@ impl DeckSet {
         Ok(())
     }
 
-    /// The deck's output fader: session-input gain, never content volume.
+    /// Move the DJ crossfader.
     ///
     /// # Errors
     /// Returns [`QueueError`] when the mix is invalid or a deck refuses its level.
-    pub fn set_trim(&mut self, id: DeckId, trim: f32) -> Result<(), QueueError> {
-        self.commit(self.mix, |record| {
-            if record.id() == id {
-                MixStrip {
-                    trim,
-                    ..record.strip
-                }
-            } else {
-                record.strip
-            }
-        })
+    pub fn set_crossfader(&mut self, position: f32) -> Result<(), QueueError> {
+        self.commit(
+            MixState {
+                position,
+                ..self.mix
+            },
+            |record| record.strip,
+        )
     }
 
     /// Switches every deck to `next`, or none of them; true on success.
@@ -586,6 +559,33 @@ impl DeckSet {
         }
 
         true
+    }
+
+    /// The deck's output fader: session-input gain, never content volume.
+    ///
+    /// # Errors
+    /// Returns [`QueueError`] when the mix is invalid or a deck refuses its level.
+    pub fn set_trim(&mut self, id: DeckId, trim: f32) -> Result<(), QueueError> {
+        self.commit(self.mix, |record| {
+            if record.id() == id {
+                MixStrip {
+                    trim,
+                    ..record.strip
+                }
+            } else {
+                record.strip
+            }
+        })
+    }
+
+    /// Waits for the host's answer; the deck keeps the change only once accepted.
+    fn toggle_sync(host: &AppHost, record: &mut DeckRecord) {
+        let deck = record.id();
+        let on = !record.shows_sync();
+        match host.ask(LinkedHostCommand::Sync { deck, on }) {
+            Ok(()) => record.sync_landed(on),
+            Err(error) => error!(%deck, on, %error, "sync refused"),
+        }
     }
 }
 
@@ -740,8 +740,6 @@ mod tests {
 
     const DECK_A: f32 = 0.2;
     const DECK_B: f32 = 0.1;
-    /// The share of a bus the crossfader centre passes: -3 dB.
-    const CENTRE: f32 = std::f32::consts::FRAC_1_SQRT_2;
     const TOL: f32 = 1e-3;
 
     /// The value every sample of `block` holds, if they hold one.
@@ -761,6 +759,20 @@ mod tests {
     impl Playing {
         const BLOCK: u64 = 1024;
 
+        fn block(&mut self) -> Capture {
+            let end = self.rendered + Self::BLOCK;
+            let mut block = Capture::default();
+            crate::mock::render_into(
+                mock::host(&mut self.set),
+                self.rendered..end,
+                &self.shutdown,
+                &mut block,
+            )
+            .expect("the offline mix renders");
+            self.rendered = end;
+            block
+        }
+
         fn open(a: &str, b: &str) -> Self {
             let shutdown = CancelToken::root();
             let set = open_deck_set(&shutdown);
@@ -779,20 +791,6 @@ mod tests {
                 shutdown,
                 rendered: 0,
             }
-        }
-
-        fn block(&mut self) -> Capture {
-            let end = self.rendered + Self::BLOCK;
-            let mut block = Capture::default();
-            crate::mock::render_into(
-                mock::host(&mut self.set),
-                self.rendered..end,
-                &self.shutdown,
-                &mut block,
-            )
-            .expect("the offline mix renders");
-            self.rendered = end;
-            block
         }
 
         /// Renders until a block holds `expected`; a block holding one of
@@ -852,6 +850,9 @@ mod tests {
         constant_fifth_wav: String,
         constant_tenth_wav: String,
     ) {
+        /// The share of a bus the crossfader centre passes: -3 dB.
+        const CENTRE: f32 = std::f32::consts::FRAC_1_SQRT_2;
+
         let decks = playing(constant_fifth_wav, constant_tenth_wav).await;
         decks
             .call(|decks| {

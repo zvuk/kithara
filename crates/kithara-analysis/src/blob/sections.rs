@@ -23,6 +23,85 @@ pub(super) struct Sections {
 }
 
 impl Sections {
+    pub(super) fn read(reader: &mut Reader<'_>, rate: NonZeroU32) -> Result<Self, BlobError> {
+        let mut sections = Self::default();
+        let (
+            mut beat_tag,
+            mut wave_tag,
+            mut key_tag,
+            mut energy_tag,
+            mut loudness_tag,
+            mut bounds_tag,
+        ) = (None, None, None, None, None, None);
+        let mut seen = 0u8;
+        while reader.remaining() > 0 {
+            let id = reader.read_u8()?;
+            if !matches!(id, 1..=7) || seen & (1 << id) != 0 {
+                return Err(BlobError::Corrupt);
+            }
+            seen |= 1 << id;
+            let tag = reader.read_str()?;
+            let tag = (!tag.is_empty()).then_some(tag);
+            let len = reader.read_u32()? as usize;
+            let bytes = reader.read_slice(len)?;
+            match id {
+                1 | 7 => merge_beat_tag(&mut beat_tag, tag, seen)?,
+                2 => key_tag = tag,
+                3 => energy_tag = tag,
+                4 => loudness_tag = tag,
+                5 => bounds_tag = tag,
+                6 => wave_tag = tag,
+                _ => return Err(BlobError::Corrupt),
+            }
+            sections.read_payload(id, bytes, rate)?;
+        }
+        sections.fingerprint = AnalysisFingerprint::builder()
+            .maybe_beat(beat_tag)
+            .maybe_waveform(wave_tag)
+            .maybe_key(key_tag)
+            .maybe_energy(energy_tag)
+            .maybe_loudness(loudness_tag)
+            .maybe_bounds(bounds_tag)
+            .build();
+        Ok(sections)
+    }
+
+    fn read_grid(&mut self, bytes: &[u8]) -> Result<(), BlobError> {
+        if bytes.is_empty() {
+            return Ok(());
+        }
+        let mut grid = Reader::new(bytes);
+        self.confidence = grid.read_bool()?.then(|| grid.read_f32()).transpose()?;
+        if self
+            .confidence
+            .is_some_and(|value| !(0.0..=1.0).contains(&value))
+        {
+            return Err(BlobError::Corrupt);
+        }
+        self.grid = Some(
+            serde_json::from_slice(grid.read_slice(grid.remaining())?)
+                .map_err(|_| BlobError::Corrupt)?,
+        );
+        Ok(())
+    }
+
+    fn read_payload(&mut self, id: u8, bytes: &[u8], rate: NonZeroU32) -> Result<(), BlobError> {
+        match id {
+            1 => self.read_grid(bytes)?,
+            2 if !bytes.is_empty() => self.key = Some(read_key(bytes)?),
+            6 if !bytes.is_empty() => {
+                self.waveform = Some(Waveform::try_from(bytes).map_err(|_| BlobError::Corrupt)?);
+            }
+            3 if !bytes.is_empty() => self.energy = Some(EnergyMap::read_section(bytes, rate)?),
+            4 if !bytes.is_empty() => self.loudness = Some(LoudnessSummary::read_section(bytes)?),
+            5 if !bytes.is_empty() => self.bounds = Some(ActiveBounds::read_section(bytes)?),
+            2..=6 => {}
+            7 => self.beat = Some(read_beat(bytes)?),
+            _ => return Err(BlobError::Corrupt),
+        }
+        Ok(())
+    }
+
     pub(super) fn write(out: &mut Vec<u8>, analysis: &TrackAnalysis) -> Result<(), BlobError> {
         analysis.validate_metrics()?;
         let tags = analysis.fingerprint();
@@ -87,85 +166,6 @@ impl Sections {
                 Ok(())
             })?;
         }
-        Ok(())
-    }
-
-    pub(super) fn read(reader: &mut Reader<'_>, rate: NonZeroU32) -> Result<Self, BlobError> {
-        let mut sections = Self::default();
-        let (
-            mut beat_tag,
-            mut wave_tag,
-            mut key_tag,
-            mut energy_tag,
-            mut loudness_tag,
-            mut bounds_tag,
-        ) = (None, None, None, None, None, None);
-        let mut seen = 0u8;
-        while reader.remaining() > 0 {
-            let id = reader.read_u8()?;
-            if !matches!(id, 1..=7) || seen & (1 << id) != 0 {
-                return Err(BlobError::Corrupt);
-            }
-            seen |= 1 << id;
-            let tag = reader.read_str()?;
-            let tag = (!tag.is_empty()).then_some(tag);
-            let len = reader.read_u32()? as usize;
-            let bytes = reader.read_slice(len)?;
-            match id {
-                1 | 7 => merge_beat_tag(&mut beat_tag, tag, seen)?,
-                2 => key_tag = tag,
-                3 => energy_tag = tag,
-                4 => loudness_tag = tag,
-                5 => bounds_tag = tag,
-                6 => wave_tag = tag,
-                _ => return Err(BlobError::Corrupt),
-            }
-            sections.read_payload(id, bytes, rate)?;
-        }
-        sections.fingerprint = AnalysisFingerprint::builder()
-            .maybe_beat(beat_tag)
-            .maybe_waveform(wave_tag)
-            .maybe_key(key_tag)
-            .maybe_energy(energy_tag)
-            .maybe_loudness(loudness_tag)
-            .maybe_bounds(bounds_tag)
-            .build();
-        Ok(sections)
-    }
-
-    fn read_payload(&mut self, id: u8, bytes: &[u8], rate: NonZeroU32) -> Result<(), BlobError> {
-        match id {
-            1 => self.read_grid(bytes)?,
-            2 if !bytes.is_empty() => self.key = Some(read_key(bytes)?),
-            6 if !bytes.is_empty() => {
-                self.waveform = Some(Waveform::try_from(bytes).map_err(|_| BlobError::Corrupt)?);
-            }
-            3 if !bytes.is_empty() => self.energy = Some(EnergyMap::read_section(bytes, rate)?),
-            4 if !bytes.is_empty() => self.loudness = Some(LoudnessSummary::read_section(bytes)?),
-            5 if !bytes.is_empty() => self.bounds = Some(ActiveBounds::read_section(bytes)?),
-            2..=6 => {}
-            7 => self.beat = Some(read_beat(bytes)?),
-            _ => return Err(BlobError::Corrupt),
-        }
-        Ok(())
-    }
-
-    fn read_grid(&mut self, bytes: &[u8]) -> Result<(), BlobError> {
-        if bytes.is_empty() {
-            return Ok(());
-        }
-        let mut grid = Reader::new(bytes);
-        self.confidence = grid.read_bool()?.then(|| grid.read_f32()).transpose()?;
-        if self
-            .confidence
-            .is_some_and(|value| !(0.0..=1.0).contains(&value))
-        {
-            return Err(BlobError::Corrupt);
-        }
-        self.grid = Some(
-            serde_json::from_slice(grid.read_slice(grid.remaining())?)
-                .map_err(|_| BlobError::Corrupt)?,
-        );
         Ok(())
     }
 }

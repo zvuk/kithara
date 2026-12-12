@@ -104,7 +104,7 @@ mod platform {
     pub(super) struct Executor(Option<Handle>);
 
     impl Executor {
-        pub(super) fn bound(runtime: Handle) -> Self {
+        pub(super) const fn bound(runtime: Handle) -> Self {
             Self(Some(runtime))
         }
 

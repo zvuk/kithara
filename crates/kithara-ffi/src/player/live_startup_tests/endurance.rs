@@ -74,8 +74,8 @@ fn external_urls() -> Option<[String; 2]> {
     }
 }
 
-// LiveRadio::encoded spawns ffmpeg; WallInstant verifies 1x playback.
-// KITHARA_RADIO_URL / KITHARA_RADIO_NEXT_URL may also select external stations.
+/// `LiveRadio::encoded` spawns ffmpeg; `WallInstant` verifies 1x playback.
+/// `KITHARA_RADIO_URL` / `KITHARA_RADIO_NEXT_URL` may also select external stations.
 #[kithara::test(platform = apple, tokio, multi_thread, flash(false))]
 #[case::mpeg_ts(ContainerFormat::MpegTs, AudioCodec::AacLc, true)]
 #[case::adts(ContainerFormat::Adts, AudioCodec::AacLc, false)]

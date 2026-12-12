@@ -426,7 +426,6 @@ impl PlayerImpl {
     }
 
     fn settle_returned(&mut self, seq: Seq, batch: &Batch<DeckProtocol>, out: &mut Outbox<'_>) {
-        // A batch sent before this attachment cannot return its consumer.
         if self.seat.attachment().is_some_and(|birth| seq > birth)
             && self.status != TrackStatus::Released
             && batch.commands.iter().any(|part| {

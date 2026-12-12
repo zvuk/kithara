@@ -1,14 +1,14 @@
 use std::cell::RefCell;
 
 use kithara::{
-    host::{HostConfig, wasm},
+    host::{Host, HostConfig, wasm},
     platform::{
         sync::{Arc, Mutex, OnceLock},
         thread,
         tokio::sync::mpsc::{UnboundedSender, unbounded_channel},
     },
     play::{ResourcePrep, wasm as play_wasm},
-    queue::{QueueCommand, QueueConfig, QueueError, TrackId},
+    queue::{Queue, QueueCommand, QueueConfig, QueueError, TrackId},
 };
 use kithara_command::Ticket;
 use wasm_bindgen::JsValue;
@@ -20,8 +20,8 @@ use crate::{
     web::{analysis::AnalysisRequest, resources::ResourceBuilder},
 };
 
-pub(in crate::web) type WebHost = kithara::host::Host<FfiPools>;
-pub(in crate::web) type WebQueue = kithara::queue::Queue<FfiPools>;
+pub(in crate::web) type WebHost = Host<FfiPools>;
+pub(in crate::web) type WebQueue = Queue<FfiPools>;
 
 struct HostChannel {
     _host: WebHost,
@@ -87,6 +87,21 @@ pub(crate) struct QueueBridge {
 }
 
 impl QueueBridge {
+    pub(in crate::web) fn analysis_request(
+        &self,
+        id: TrackId,
+    ) -> Result<(UnboundedSender<AnalysisRequest>, AnalysisRequest), FfiError> {
+        let engine = self.engine()?;
+        Ok((
+            engine.analysis.clone(),
+            AnalysisRequest {
+                id,
+                request_id: crate::web::interop::next_request_id(),
+                resources: engine.resources.lock().clone(),
+            },
+        ))
+    }
+
     fn engine(&self) -> Result<&Engine, FfiError> {
         thread::assert_main_thread(concat!(module_path!(), "::engine"));
         if let Some(engine) = self.engine.get() {
@@ -123,6 +138,23 @@ impl QueueBridge {
         }))
     }
 
+    pub(crate) fn position_secs(&self) -> f64 {
+        self.queue()
+            .and_then(FfiQueueControl::position_seconds)
+            .unwrap_or(0.0)
+    }
+
+    pub(in crate::web) fn post(
+        &self,
+        command: QueueCommand<FfiPools>,
+    ) -> Result<Ticket<QueueError>, FfiError> {
+        self.queue_control()?
+            .post(command)
+            .map_err(|error| FfiError::Internal {
+                description: error.to_string(),
+            })
+    }
+
     pub(in crate::web) fn queue(&self) -> Option<&FfiQueueControl> {
         self.queue.get()
     }
@@ -137,15 +169,33 @@ impl QueueBridge {
         })
     }
 
-    pub(in crate::web) fn post(
+    pub(in crate::web) fn register_key_rule(
         &self,
-        command: QueueCommand<FfiPools>,
-    ) -> Result<Ticket<QueueError>, FfiError> {
-        self.queue_control()?
-            .post(command)
-            .map_err(|error| FfiError::Internal {
-                description: error.to_string(),
-            })
+        rule: FfiKeyRule,
+        salt: String,
+    ) -> Result<(), FfiError> {
+        self.engine()?
+            .resources
+            .lock()
+            .register_key_rule(rule, salt);
+        Ok(())
+    }
+
+    pub(in crate::web) fn set_auth_token(&self, token: String) -> Result<(), FfiError> {
+        self.engine()?.resources.lock().set_auth_token(token);
+        Ok(())
+    }
+
+    pub(in crate::web) fn source(
+        &self,
+        item: &AudioPlayerItem,
+    ) -> Result<FfiTrackSource, FfiError> {
+        let beat_grid = item.beat_grid().ok().flatten().cloned();
+        self.engine()?
+            .resources
+            .lock()
+            .source(item.url(), beat_grid)
+            .map_err(|reason| FfiError::InvalidArgument { reason })
     }
 
     delegate::delegate! {
@@ -163,55 +213,5 @@ impl QueueBridge {
             #[call(queue)]
             pub(crate) fn current_track_id(&self) -> Option<TrackId>;
         }
-    }
-
-    pub(in crate::web) fn source(
-        &self,
-        item: &AudioPlayerItem,
-    ) -> Result<FfiTrackSource, FfiError> {
-        let beat_grid = item.beat_grid().ok().flatten().cloned();
-        self.engine()?
-            .resources
-            .lock()
-            .source(item.url(), beat_grid)
-            .map_err(|reason| FfiError::InvalidArgument { reason })
-    }
-
-    pub(in crate::web) fn analysis_request(
-        &self,
-        id: TrackId,
-    ) -> Result<(UnboundedSender<AnalysisRequest>, AnalysisRequest), FfiError> {
-        let engine = self.engine()?;
-        Ok((
-            engine.analysis.clone(),
-            AnalysisRequest {
-                id,
-                request_id: crate::web::interop::next_request_id(),
-                resources: engine.resources.lock().clone(),
-            },
-        ))
-    }
-
-    pub(in crate::web) fn set_auth_token(&self, token: String) -> Result<(), FfiError> {
-        self.engine()?.resources.lock().set_auth_token(token);
-        Ok(())
-    }
-
-    pub(in crate::web) fn register_key_rule(
-        &self,
-        rule: FfiKeyRule,
-        salt: String,
-    ) -> Result<(), FfiError> {
-        self.engine()?
-            .resources
-            .lock()
-            .register_key_rule(rule, salt);
-        Ok(())
-    }
-
-    pub(crate) fn position_secs(&self) -> f64 {
-        self.queue()
-            .and_then(FfiQueueControl::position_seconds)
-            .unwrap_or(0.0)
     }
 }

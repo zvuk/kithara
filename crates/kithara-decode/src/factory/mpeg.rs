@@ -4,7 +4,7 @@ use kithara_bufpool::HasPool;
 use kithara_mpa::MpaReader;
 use kithara_platform::sync::Arc;
 use kithara_resampler::ResamplerBackend;
-use kithara_stream::{AudioCodec, ContainerFormat};
+use kithara_stream::{AudioCodec, ContainerFormat, ReaderControl};
 use symphonia_core::{
     formats::FormatOptions,
     io::{MediaSourceStream, ReadBytes},
@@ -50,7 +50,7 @@ where
     let control = config
         .reader_control
         .clone()
-        .unwrap_or_else(|| kithara_stream::ReaderControl::new(None));
+        .unwrap_or_else(|| ReaderControl::new(None));
     control.require_blocking();
     let adapter = ReadSeekAdapter::new(source, config.byte_len_handle.take(), true)
         .with_control(control.clone());

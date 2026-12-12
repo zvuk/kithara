@@ -40,6 +40,10 @@ impl Probe {
 }
 
 impl DeckEffect for Probe {
+    fn parameters(&self) -> &[FxParamDescriptor] {
+        &self.parameters
+    }
+
     fn process(&mut self, [left, right]: [&[f32]; 2], [wet_left, wet_right]: [&mut [f32]; 2]) {
         for frame in 0..left.len() {
             let late = self
@@ -50,10 +54,6 @@ impl DeckEffect for Probe {
             wet_left[frame] = late * self.gain;
             wet_right[frame] = (late + right[frame] - left[frame]) * self.gain;
         }
-    }
-
-    fn parameters(&self) -> &[FxParamDescriptor] {
-        &self.parameters
     }
 
     fn set(&mut self, change: FxParamChange) {

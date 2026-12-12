@@ -42,7 +42,7 @@ impl OfflineEncoder {
         }
     }
 
-    pub(crate) fn packaged_frame_samples(codec: AudioCodec) -> EncodeResult<usize> {
+    pub(crate) const fn packaged_frame_samples(codec: AudioCodec) -> EncodeResult<usize> {
         match codec {
             #[cfg(feature = "ffmpeg")]
             AudioCodec::AacLc => Ok(AacFFmpegEncoder::frame_samples()),

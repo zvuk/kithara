@@ -36,6 +36,153 @@ struct ThresholdRig {
 }
 
 impl ThresholdRig {
+    fn apply(&mut self, command: QueueCommand<TestPools>) {
+        self.pass(|queue, out| Player::apply(queue, command, out))
+            .expect("threshold command");
+    }
+
+    #[kithara::hang_watchdog(timeout = Duration::from_secs(1))]
+    fn observe(&mut self) {
+        use kithara_render::{Dispatched, DispatcherCommand};
+
+        self.loads.opens.drain();
+        while let Some(due) = self.loads.opens.next_due((), 1) {
+            hang_tick!();
+            if matches!(
+                due.commands().first(),
+                Some(DispatcherCommand::SetPriority(_, _))
+            ) {
+                due.apply(Dispatched::Prioritized);
+                hang_reset!();
+                continue;
+            }
+            if matches!(due.commands().first(), Some(DispatcherCommand::Release(_))) {
+                due.apply(Dispatched::Released);
+                hang_reset!();
+                continue;
+            }
+            due.defer();
+            hang_reset!();
+        }
+        if self.successor_seq.is_none()
+            && self
+                .queue
+                .active
+                .iter()
+                .map(|active| active.item)
+                .chain(self.queue.active.parked_iter().map(|parked| parked.item))
+                .any(|item| item == THRESHOLD_NEXT)
+        {
+            let (_, load) = self
+                .queue
+                .active
+                .iter()
+                .map(|active| (active.item, active.load))
+                .chain(
+                    self.queue
+                        .active
+                        .parked_iter()
+                        .map(|parked| (parked.item, parked.load)),
+                )
+                .find(|(item, _)| *item == THRESHOLD_NEXT)
+                .expect("preload request belongs to the next queue item");
+            let seq = load.expect("successor remains unadmitted").seq();
+            let due = self
+                .loads
+                .opens
+                .resume(seq, (), ())
+                .expect("preload owns its original dispatcher request");
+            assert_eq!(due.seq(), seq);
+            assert_eq!(due.commands().len(), 1, "one load per request");
+            assert!(matches!(
+                due.commands().first(),
+                Some(DispatcherCommand::Load(_))
+            ));
+            assert!(
+                self.successor_seq.is_none(),
+                "no second successor load in this playback cycle"
+            );
+            self.successor_seq = Some(seq);
+            due.defer();
+            hang_reset!();
+        }
+        if let Some(active) = self
+            .queue
+            .active
+            .iter()
+            .find(|active| active.item == THRESHOLD_NEXT)
+        {
+            assert_eq!(
+                Some(active.load.expect("successor remains unadmitted").seq()),
+                self.successor_seq
+            );
+            if self.prefetches == 0 {
+                self.prefetches += 1;
+                self.order.push("prefetch");
+            }
+        }
+        if let Some(target) = self
+            .queue
+            .target
+            .filter(|target| target.to == THRESHOLD_NEXT)
+        {
+            assert!(target.auto);
+            assert_eq!(target.reason, AdvanceReason::NaturalEof);
+            if let Some(expected) = self.target_bound {
+                assert_eq!(
+                    target.bound, expected,
+                    "handover must not be requested twice"
+                );
+            } else {
+                self.target_bound = Some(target.bound);
+                self.handovers += 1;
+                self.order.push("handover");
+            }
+        }
+    }
+
+    fn pass<Value>(
+        &mut self,
+        run: impl FnOnce(&mut Queue<TestPools>, &mut Outbox<'_>) -> Value,
+    ) -> Value {
+        let value = real_outbox(
+            &mut self.queue,
+            self.mixer.as_mut().expect("returned threshold mixer"),
+            &mut self.loads,
+            SessionFrame::new(self.frame),
+            u32::try_from(THRESHOLD_BLOCK).expect("threshold block fits u32"),
+            |queue, out| {
+                let (mix, suspended, now, delivery, output, deck) = {
+                    let pass = out.pass().expect("host pass");
+                    (
+                        pass.mix,
+                        pass.suspended,
+                        pass.now,
+                        pass.delivery,
+                        *pass.output,
+                        pass.deck.clone(),
+                    )
+                };
+                let pass = DeckPass {
+                    mix,
+                    suspended,
+                    now,
+                    delivery,
+                    deck_delivery: delivery,
+                    output: &output,
+                    deck: &deck,
+                    planned_tempo: &mock::planned_tempo(),
+                };
+                HostedDeck::tick(queue, pass, out);
+                run(queue, out)
+            },
+        );
+        if self.monitoring {
+            self.observe();
+        }
+        value
+    }
+
     #[kithara::hang_watchdog(timeout = Duration::from_secs(1))]
     async fn playing(
         worker: &Worker,
@@ -280,93 +427,6 @@ impl ThresholdRig {
         rig
     }
 
-    fn pass<Value>(
-        &mut self,
-        run: impl FnOnce(&mut Queue<TestPools>, &mut Outbox<'_>) -> Value,
-    ) -> Value {
-        let value = real_outbox(
-            &mut self.queue,
-            self.mixer.as_mut().expect("returned threshold mixer"),
-            &mut self.loads,
-            SessionFrame::new(self.frame),
-            u32::try_from(THRESHOLD_BLOCK).expect("threshold block fits u32"),
-            |queue, out| {
-                let (mix, suspended, now, delivery, output, deck) = {
-                    let pass = out.pass().expect("host pass");
-                    (
-                        pass.mix,
-                        pass.suspended,
-                        pass.now,
-                        pass.delivery,
-                        *pass.output,
-                        pass.deck.clone(),
-                    )
-                };
-                let pass = DeckPass {
-                    mix,
-                    suspended,
-                    now,
-                    delivery,
-                    deck_delivery: delivery,
-                    output: &output,
-                    deck: &deck,
-                    planned_tempo: &mock::planned_tempo(),
-                };
-                HostedDeck::tick(queue, pass, out);
-                run(queue, out)
-            },
-        );
-        if self.monitoring {
-            self.observe();
-        }
-        value
-    }
-
-    fn apply(&mut self, command: QueueCommand<TestPools>) {
-        self.pass(|queue, out| Player::apply(queue, command, out))
-            .expect("threshold command");
-    }
-
-    #[kithara::flash(io)]
-    #[kithara::hang_watchdog(timeout = Duration::from_secs(1), ctx = String)]
-    async fn seek(&mut self, position: f64) {
-        self.read(1).await;
-        let segment = self
-            .queue
-            .current_track()
-            .expect("current track")
-            .snapshot()
-            .mark
-            .expect("playing threshold track has a lane mark")
-            .lane
-            .segment;
-        let to = kithara_play::Position::try_from_secs_f64(position).expect("seek position");
-        self.apply(QueueCommand::Seek { to });
-        loop {
-            hang_tick!(format!(
-                "threshold seek to {position}: {:?}",
-                self.queue.current_track().map(Player::snapshot)
-            ));
-            self.read(1).await;
-            let snapshot = self
-                .queue
-                .current_track()
-                .expect("current track")
-                .snapshot();
-            if !snapshot.pending_lane
-                && matches!(snapshot.status, kithara_play::TrackStatus::Playing { .. })
-                && snapshot
-                    .mark
-                    .is_some_and(|mark| mark.lane.segment != segment)
-                && snapshot.position >= to
-            {
-                hang_reset!();
-                break;
-            }
-            kithara_platform::time::sleep(Duration::from_millis(1)).await;
-        }
-    }
-
     #[kithara::hang_watchdog(timeout = Duration::from_secs(1))]
     async fn read(&mut self, frames: usize) -> [Vec<f32>; 2] {
         hang_tick!();
@@ -444,103 +504,43 @@ impl ThresholdRig {
         pcm
     }
 
-    #[kithara::hang_watchdog(timeout = Duration::from_secs(1))]
-    fn observe(&mut self) {
-        use kithara_render::{Dispatched, DispatcherCommand};
-
-        self.loads.opens.drain();
-        while let Some(due) = self.loads.opens.next_due((), 1) {
-            hang_tick!();
-            if matches!(
-                due.commands().first(),
-                Some(DispatcherCommand::SetPriority(_, _))
-            ) {
-                due.apply(Dispatched::Prioritized);
-                hang_reset!();
-                continue;
-            }
-            if matches!(due.commands().first(), Some(DispatcherCommand::Release(_))) {
-                due.apply(Dispatched::Released);
-                hang_reset!();
-                continue;
-            }
-            due.defer();
-            hang_reset!();
-        }
-        if self.successor_seq.is_none()
-            && self
-                .queue
-                .active
-                .iter()
-                .map(|active| active.item)
-                .chain(self.queue.active.parked_iter().map(|parked| parked.item))
-                .any(|item| item == THRESHOLD_NEXT)
-        {
-            let (_, load) = self
-                .queue
-                .active
-                .iter()
-                .map(|active| (active.item, active.load))
-                .chain(
-                    self.queue
-                        .active
-                        .parked_iter()
-                        .map(|parked| (parked.item, parked.load)),
-                )
-                .find(|(item, _)| *item == THRESHOLD_NEXT)
-                .expect("preload request belongs to the next queue item");
-            let seq = load.expect("successor remains unadmitted").seq();
-            let due = self
-                .loads
-                .opens
-                .resume(seq, (), ())
-                .expect("preload owns its original dispatcher request");
-            assert_eq!(due.seq(), seq);
-            assert_eq!(due.commands().len(), 1, "one load per request");
-            assert!(matches!(
-                due.commands().first(),
-                Some(DispatcherCommand::Load(_))
+    #[kithara::flash(io)]
+    #[kithara::hang_watchdog(timeout = Duration::from_secs(1), ctx = String)]
+    async fn seek(&mut self, position: f64) {
+        self.read(1).await;
+        let segment = self
+            .queue
+            .current_track()
+            .expect("current track")
+            .snapshot()
+            .mark
+            .expect("playing threshold track has a lane mark")
+            .lane
+            .segment;
+        let to = kithara_play::Position::try_from_secs_f64(position).expect("seek position");
+        self.apply(QueueCommand::Seek { to });
+        loop {
+            hang_tick!(format!(
+                "threshold seek to {position}: {:?}",
+                self.queue.current_track().map(Player::snapshot)
             ));
-            assert!(
-                self.successor_seq.is_none(),
-                "no second successor load in this playback cycle"
-            );
-            self.successor_seq = Some(seq);
-            due.defer();
-            hang_reset!();
-        }
-        if let Some(active) = self
-            .queue
-            .active
-            .iter()
-            .find(|active| active.item == THRESHOLD_NEXT)
-        {
-            assert_eq!(
-                Some(active.load.expect("successor remains unadmitted").seq()),
-                self.successor_seq
-            );
-            if self.prefetches == 0 {
-                self.prefetches += 1;
-                self.order.push("prefetch");
+            self.read(1).await;
+            let snapshot = self
+                .queue
+                .current_track()
+                .expect("current track")
+                .snapshot();
+            if !snapshot.pending_lane
+                && matches!(snapshot.status, kithara_play::TrackStatus::Playing { .. })
+                && snapshot
+                    .mark
+                    .is_some_and(|mark| mark.lane.segment != segment)
+                && snapshot.position >= to
+            {
+                hang_reset!();
+                break;
             }
-        }
-        if let Some(target) = self
-            .queue
-            .target
-            .filter(|target| target.to == THRESHOLD_NEXT)
-        {
-            assert!(target.auto);
-            assert_eq!(target.reason, AdvanceReason::NaturalEof);
-            if let Some(expected) = self.target_bound {
-                assert_eq!(
-                    target.bound, expected,
-                    "handover must not be requested twice"
-                );
-            } else {
-                self.target_bound = Some(target.bound);
-                self.handovers += 1;
-                self.order.push("handover");
-            }
+            kithara_platform::time::sleep(Duration::from_millis(1)).await;
         }
     }
 

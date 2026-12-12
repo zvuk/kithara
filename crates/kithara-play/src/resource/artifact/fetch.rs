@@ -199,9 +199,6 @@ where
                     return self.fill(writer, url, headers, cancel, check).await;
                 }
                 AcquisitionResult::Joined(reader) => {
-                    // Another read is downloading this document. Its writer is
-                    // gone before this wakes, so the next acquire finds the
-                    // stored document or a fresh writer.
                     tokio::select! {
                         biased;
                         () = cancel.cancelled() => {
@@ -289,9 +286,6 @@ where
                 })?;
         let scope = CancelScope::new(cancel.cloned());
         let token = scope.token();
-        // The downloader races an imperative fetch only against its peer, so
-        // the fetch races the token here: ending it drops the peer, which
-        // aborts the transfer in flight.
         let fetch = async {
             let handle = downloader.register(
                 Arc::new(ArtifactPeer {

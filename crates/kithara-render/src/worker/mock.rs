@@ -23,21 +23,16 @@ impl PcmFixture {
         Self::with_wake(capacity, blocking, Wake::default()).await
     }
 
-    pub(crate) async fn with_wake(capacity: usize, blocking: bool, wake: Wake) -> Self {
-        let spec = AudioSpec::stereo(NonZeroU32::new(44_100).expect("test rate"));
-        let (receiver, producer) = PacketRing::with_wake(
-            spec,
-            Duration::from_secs(1),
-            capacity,
-            capacity + 2,
-            blocking,
-            wake,
-        )
-        .into_ends();
-        Self {
-            receiver: Some(receiver),
-            producer: Some(producer),
-        }
+    pub(crate) fn close(&mut self) {
+        self.producer = None;
+    }
+
+    pub(crate) fn events<E: EventSet>(&self) -> EventReceiver<E> {
+        self.producer.as_ref().expect("producer").events.subscribe()
+    }
+
+    pub(crate) fn flush(&mut self) {
+        self.producer.as_mut().expect("producer").flush();
     }
 
     /// A ring whose producer bounds its lead in render quanta, like a loaded lane.
@@ -64,14 +59,6 @@ impl PcmFixture {
         Ok(())
     }
 
-    pub(crate) fn flush(&mut self) {
-        self.producer.as_mut().expect("producer").flush();
-    }
-
-    pub(crate) fn events<E: EventSet>(&self) -> EventReceiver<E> {
-        self.producer.as_ref().expect("producer").events.subscribe()
-    }
-
     pub(crate) fn returned(&mut self) -> Option<PcmPacket> {
         self.producer
             .as_mut()
@@ -80,8 +67,21 @@ impl PcmFixture {
             .try_pop()
     }
 
-    pub(crate) fn close(&mut self) {
-        self.producer = None;
+    pub(crate) async fn with_wake(capacity: usize, blocking: bool, wake: Wake) -> Self {
+        let spec = AudioSpec::stereo(NonZeroU32::new(44_100).expect("test rate"));
+        let (receiver, producer) = PacketRing::with_wake(
+            spec,
+            Duration::from_secs(1),
+            capacity,
+            capacity + 2,
+            blocking,
+            wake,
+        )
+        .into_ends();
+        Self {
+            receiver: Some(receiver),
+            producer: Some(producer),
+        }
     }
 }
 

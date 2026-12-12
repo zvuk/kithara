@@ -45,33 +45,15 @@ impl TestPcmReader {
         )
     }
 
-    /// A reader whose track is exactly `samples`, one sample per frame.
-    #[must_use]
-    pub fn with_samples(spec: AudioSpec, samples: Vec<f32>) -> Self {
-        let total_frames = samples.len();
-        let mut reader = Self::build(spec, 0, Source::Samples(samples));
-        reader.total_frames = total_frames;
-        reader
+    const fn at_natural_end(&self) -> bool {
+        self.position_frames >= self.total_frames
     }
 
-    /// A reader of `duration_secs` of prepared little-endian `f32` PCM.
-    ///
-    /// # Panics
-    ///
-    /// Panics when `bytes` holds a partial sample or fewer samples than the
-    /// requested track.
-    #[must_use]
-    pub fn with_pcm(spec: AudioSpec, duration_secs: f64, bytes: &'static [u8]) -> Self {
-        assert!(
-            bytes.len().is_multiple_of(size_of::<f32>()),
-            "prepared PCM must contain whole samples"
-        );
-        let reader = Self::build(spec, frames_for(spec, duration_secs), Source::Bytes(bytes));
-        assert!(
-            reader.total_frames <= bytes.len() / size_of::<f32>(),
-            "prepared PCM is shorter than the requested track"
-        );
-        reader
+    fn buffering(&self) -> ReadOutcome {
+        ReadOutcome::Pending {
+            position: self.frames_to_duration(self.position_frames),
+            reason: PendingReason::Buffering,
+        }
     }
 
     fn build(spec: AudioSpec, total_frames: usize, source: Source) -> Self {
@@ -86,22 +68,6 @@ impl TestPcmReader {
             bus: EventBus::default(),
             source,
         }
-    }
-
-    fn sample_at(&self, start: usize, output_frame: usize) -> f32 {
-        match &self.source {
-            Source::Samples(samples) => samples[start + output_frame],
-            Source::Bytes(bytes) => prepared_sample(bytes, start + output_frame),
-        }
-    }
-
-    const fn at_natural_end(&self) -> bool {
-        self.position_frames >= self.total_frames
-    }
-
-    /// Output frames still renderable before the source budget runs out.
-    const fn output_frames_left(&self) -> usize {
-        self.total_frames - self.position_frames
     }
 
     /// Advance the source cursor by `output_frames`, saturating at the total
@@ -131,6 +97,11 @@ impl TestPcmReader {
             .expect("mock frame count has a duration")
     }
 
+    /// Output frames still renderable before the source budget runs out.
+    const fn output_frames_left(&self) -> usize {
+        self.total_frames - self.position_frames
+    }
+
     fn read_outcome(&self, written_frames: usize) -> ReadOutcome {
         let position = self.frames_to_duration(self.position_frames);
         NonZeroUsize::new(written_frames).map_or_else(
@@ -143,11 +114,40 @@ impl TestPcmReader {
         )
     }
 
-    fn buffering(&self) -> ReadOutcome {
-        ReadOutcome::Pending {
-            position: self.frames_to_duration(self.position_frames),
-            reason: PendingReason::Buffering,
+    fn sample_at(&self, start: usize, output_frame: usize) -> f32 {
+        match &self.source {
+            Source::Samples(samples) => samples[start + output_frame],
+            Source::Bytes(bytes) => prepared_sample(bytes, start + output_frame),
         }
+    }
+
+    /// A reader of `duration_secs` of prepared little-endian `f32` PCM.
+    ///
+    /// # Panics
+    ///
+    /// Panics when `bytes` holds a partial sample or fewer samples than the
+    /// requested track.
+    #[must_use]
+    pub fn with_pcm(spec: AudioSpec, duration_secs: f64, bytes: &'static [u8]) -> Self {
+        assert!(
+            bytes.len().is_multiple_of(size_of::<f32>()),
+            "prepared PCM must contain whole samples"
+        );
+        let reader = Self::build(spec, frames_for(spec, duration_secs), Source::Bytes(bytes));
+        assert!(
+            reader.total_frames <= bytes.len() / size_of::<f32>(),
+            "prepared PCM is shorter than the requested track"
+        );
+        reader
+    }
+
+    /// A reader whose track is exactly `samples`, one sample per frame.
+    #[must_use]
+    pub fn with_samples(spec: AudioSpec, samples: Vec<f32>) -> Self {
+        let total_frames = samples.len();
+        let mut reader = Self::build(spec, 0, Source::Samples(samples));
+        reader.total_frames = total_frames;
+        reader
     }
 }
 

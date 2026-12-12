@@ -38,6 +38,19 @@ impl Slot {
             .map_or(Ok(()), |estimator| estimator.push(pools, pcm, channels, at))
     }
 
+    pub(crate) fn restore<S>(
+        &mut self,
+        pools: &PoolRegion<S>,
+        resume: Option<KeyResume>,
+    ) -> Result<(), BlobError>
+    where
+        S: HasPool<f32>,
+    {
+        super::restore(self.0.as_mut(), resume, |estimator, resume| {
+            estimator.restore_state(pools, resume)
+        })
+    }
+
     /// The key so far. A settled pass states its extent first, so the tail
     /// frames count; an earlier extent can still grow.
     pub(crate) fn snapshot(
@@ -59,19 +72,6 @@ impl Slot {
             let mut out = Vec::new();
             estimator.write_state(&mut out);
             out
-        })
-    }
-
-    pub(crate) fn restore<S>(
-        &mut self,
-        pools: &PoolRegion<S>,
-        resume: Option<KeyResume>,
-    ) -> Result<(), BlobError>
-    where
-        S: HasPool<f32>,
-    {
-        super::restore(self.0.as_mut(), resume, |estimator, resume| {
-            estimator.restore_state(pools, resume)
         })
     }
 }

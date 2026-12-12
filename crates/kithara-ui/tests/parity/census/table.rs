@@ -254,14 +254,6 @@ pub(crate) const CONTROL_CENSUS: &[(&str, Paints, &str)] = &[
 /// when the registry it was handed does not hold the name.
 pub(crate) const CENSUS_KIND: &str = "census-extension";
 
-/// Opaque, so an empty Vello scene cannot be mistaken for ink nothing can see.
-const CENSUS_INK: Rgba = Rgba {
-    a: 1.0,
-    b: 1.0,
-    g: 1.0,
-    r: 1.0,
-};
-
 /// A registered extension that paints, so the `Custom` row answers for the
 /// mount path rather than for a widget that chose to draw nothing.
 struct CensusExtension;
@@ -280,6 +272,14 @@ impl CustomWidget for CensusExtension {
         bounds: Rect,
         skin: &CustomSkin,
     ) {
+        /// Opaque, so an empty Vello scene cannot be mistaken for ink nothing can see.
+        const CENSUS_INK: Rgba = Rgba {
+            a: 1.0,
+            b: 1.0,
+            g: 1.0,
+            r: 1.0,
+        };
+
         list.fill_rect(bounds, skin.color("ink").unwrap_or(CENSUS_INK));
     }
 }

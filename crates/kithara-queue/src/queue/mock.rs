@@ -6,6 +6,7 @@ use http::{Request, Response};
 use kithara_assets::{AcquisitionResult, AssetResource, AssetStore, StorageBackend, WriteSide};
 use kithara_audio::AudioObserverSlot;
 use kithara_command::{ScopedReceipt, Seq};
+use kithara_decode::TrackMetadata;
 use kithara_download::{Downloader, DownloaderConfig};
 use kithara_events::TrackId;
 use kithara_net::{HttpBody, HttpClient, HttpTransport, NetError, NetOptions};
@@ -15,10 +16,12 @@ use kithara_platform::{
 };
 use kithara_play::{
     DeckMixSettings, DeckMixerConfig, DeckPart, DeckPass, HostedDeck, Outbox, PlayWorker, Player,
-    ResourceConfig, ResourceLoad, ResourcePrep, ResourceSrc, TrackReceipt, mock, mock::DeckRig,
+    Position, ResourceConfig, ResourceLoad, ResourcePrep, ResourceSrc, TrackReceipt, mock,
+    mock::DeckRig,
 };
 use kithara_render::{Dispatched, DispatcherCommand, PcmPacket, mock::PacketRing};
-use kithara_signal::{AudioChunk, FrameCount, SessionFrame};
+use kithara_signal::{AudioChunk, AudioChunkInfo, AudioSpec, FrameCount, SessionFrame, SourceSpan};
+use kithara_test_fixtures::assets;
 pub(crate) use kithara_test_utils::bufpool::{TestPools, pools};
 use kithara_test_utils::{TestTempDir, bufpool::sample_buffer, kithara};
 use kithara_warp::WarpConfig;
@@ -47,7 +50,6 @@ pub(crate) fn downloader() -> Downloader {
         NoNetwork,
         CancelToken::never(),
     ));
-    #[cfg(not(target_arch = "wasm32"))]
     let config = config.runtime(kithara_platform::tokio::runtime::Handle::current());
     Downloader::new(config.build())
 }
@@ -142,7 +144,7 @@ pub(crate) fn pending_selection(
             Player::apply(
                 queue,
                 QueueCommand::Append {
-                    position: kithara_play::Position::ZERO,
+                    position: Position::ZERO,
                     id,
                     source: TrackSource::Uri(source.clone()),
                 },
@@ -182,22 +184,21 @@ pub(crate) enum FixtureSource {
 /// # Panics
 /// Panics if the fixture geometry has no source span.
 #[must_use]
-pub(crate) fn fixture_chunk() -> kithara_signal::AudioChunkInfo {
+pub(crate) fn fixture_chunk() -> AudioChunkInfo {
     let rate = mock::SAMPLE_RATE;
     let at = |frames: u64| Duration::from_nanos(frames * 1_000_000_000 / u64::from(rate.get()));
     let unit = std::num::NonZeroU128::MIN;
-    kithara_signal::AudioChunkInfo {
-        spec: kithara_signal::AudioSpec::stereo(rate),
+    AudioChunkInfo {
+        spec: AudioSpec::stereo(rate),
         end_timestamp: at(FIXTURE_QUANTUM),
         media_origin: Some(Duration::ZERO),
         media_end: Some(at(FIXTURE_FRAMES)),
         visible_origin: Some(Duration::ZERO),
         source_span: Some(
-            kithara_signal::SourceSpan::try_from((0, 1, unit, rate, FIXTURE_QUANTUM))
-                .expect("fixture source span"),
+            SourceSpan::try_from((0, 1, unit, rate, FIXTURE_QUANTUM)).expect("fixture source span"),
         ),
         frames: u32::try_from(FIXTURE_QUANTUM).expect("fixture quantum fits u32"),
-        ..kithara_signal::AudioChunkInfo::default()
+        ..AudioChunkInfo::default()
     }
 }
 
@@ -252,7 +253,7 @@ async fn decoded_fixture(
     seed_fixture(
         &store,
         &source,
-        kithara_test_fixtures::assets::fixed_constant_wav_cd_half_1024().bytes(),
+        assets::fixed_constant_wav_cd_half_1024().bytes(),
     );
     let config =
         ResourceConfig::<TestPools>::for_src(ResourceSrc::parse(&source).expect("fixture URI"))
@@ -284,7 +285,7 @@ async fn decoded_fixture(
 pub(crate) fn synthetic_loaded(
     seq: Seq,
     src: &str,
-    source: kithara_signal::AudioChunkInfo,
+    source: AudioChunkInfo,
 ) -> (
     kithara_render::Loaded<kithara_play::OpenedTrack>,
     PacketRing,
@@ -304,7 +305,7 @@ pub(crate) fn synthetic_loaded(
         src: src.into(),
         playhead: packets.playhead(),
         abr: None,
-        metadata: kithara_decode::TrackMetadata::default(),
+        metadata: TrackMetadata::default(),
     };
     (kithara_render::mock::loaded(seq, opened), packets)
 }
@@ -417,7 +418,7 @@ pub(crate) fn synthetic_request(
     queue: &Queue<TestPools>,
     rig: &mut DeckRig<TestPools>,
     seq: Seq,
-    source: kithara_signal::AudioChunkInfo,
+    source: AudioChunkInfo,
 ) -> (
     kithara_render::Loaded<kithara_play::OpenedTrack>,
     PacketRing,
@@ -585,7 +586,7 @@ pub(crate) fn queue_with_load_settings(
     seed_fixture(
         &store,
         &fixture_uri(dir.path(), "entry.wav"),
-        kithara_test_fixtures::assets::fixed_constant_wav_cd_half_1024().bytes(),
+        assets::fixed_constant_wav_cd_half_1024().bytes(),
     );
     let mut queue = Queue::new(
         QueueConfig::builder()

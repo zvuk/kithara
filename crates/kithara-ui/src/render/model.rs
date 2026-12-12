@@ -126,10 +126,38 @@ pub struct TableCell<'a> {
 
 impl<'a> TableCell<'a> {
     #[must_use]
+    pub fn action(&self) -> Option<&str> {
+        match &self.value {
+            TableValue::Icon { action, .. } => action.as_deref(),
+            _ => None,
+        }
+    }
+
+    #[must_use]
+    pub const fn badges(id: &'a str, value: &'a [Badge<'a>]) -> Self {
+        Self {
+            id,
+            value: TableValue::Badges(value),
+        }
+    }
+
+    #[must_use]
     pub const fn empty(id: &'a str) -> Self {
         Self {
             id,
             value: TableValue::Empty,
+        }
+    }
+
+    #[must_use]
+    pub const fn icon(id: &'a str, icon: IconName, active: bool) -> Self {
+        Self {
+            id,
+            value: TableValue::Icon {
+                icon,
+                active,
+                action: None,
+            },
         }
     }
 
@@ -147,14 +175,6 @@ impl<'a> TableCell<'a> {
     }
 
     #[must_use]
-    pub const fn badges(id: &'a str, value: &'a [Badge<'a>]) -> Self {
-        Self {
-            id,
-            value: TableValue::Badges(value),
-        }
-    }
-
-    #[must_use]
     pub fn text<T: Into<Cow<'a, str>>>(id: &'a str, value: T) -> Self {
         Self {
             id,
@@ -167,18 +187,6 @@ impl<'a> TableCell<'a> {
         &self.value
     }
 
-    #[must_use]
-    pub const fn icon(id: &'a str, icon: IconName, active: bool) -> Self {
-        Self {
-            id,
-            value: TableValue::Icon {
-                icon,
-                active,
-                action: None,
-            },
-        }
-    }
-
     /// Text an icon cell publishes through the document column's write when
     /// pressed. Only icon cells take a press.
     #[must_use]
@@ -187,14 +195,6 @@ impl<'a> TableCell<'a> {
             *action = Some(text.into());
         }
         self
-    }
-
-    #[must_use]
-    pub fn action(&self) -> Option<&str> {
-        match &self.value {
-            TableValue::Icon { action, .. } => action.as_deref(),
-            _ => None,
-        }
     }
 }
 
@@ -222,12 +222,6 @@ pub struct TableRow<'a> {
 
 impl<'a> TableRow<'a> {
     #[must_use]
-    pub fn with_cell(mut self, cell: TableCell<'a>) -> Self {
-        self.cells.push(cell);
-        self
-    }
-
-    #[must_use]
     pub fn new(cells: Vec<TableCell<'a>>, selected: bool) -> Self {
         Self {
             cells,
@@ -238,8 +232,8 @@ impl<'a> TableRow<'a> {
     }
 
     #[must_use]
-    pub fn muted(&self) -> bool {
-        self.muted
+    pub fn cells(&self) -> &[TableCell<'a>] {
+        &self.cells
     }
 
     #[must_use]
@@ -248,13 +242,19 @@ impl<'a> TableRow<'a> {
     }
 
     #[must_use]
-    pub fn cells(&self) -> &[TableCell<'a>] {
-        &self.cells
+    pub fn muted(&self) -> bool {
+        self.muted
     }
 
     #[must_use]
     pub fn selected(&self) -> bool {
         self.selected
+    }
+
+    #[must_use]
+    pub fn with_cell(mut self, cell: TableCell<'a>) -> Self {
+        self.cells.push(cell);
+        self
     }
 }
 

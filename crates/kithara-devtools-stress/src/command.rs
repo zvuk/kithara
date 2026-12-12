@@ -922,56 +922,6 @@ mod subject {
         validate_filter(None, "all()", &[unit]).expect("unfiltered command modes remain supported");
     }
 
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn command_mode_lifecycle_records_the_subject_build_and_revision() {
-        let temp = tempfile::tempdir().expect("tempdir");
-        let (ctx, args) = subject_fixture(temp.path());
-        for root in [&ctx.root, &args.subject_root] {
-            for arguments in [
-                vec!["init"],
-                vec!["add", "identity"],
-                vec![
-                    "-c",
-                    "user.name=Stress Test",
-                    "-c",
-                    "user.email=stress@example.invalid",
-                    "-c",
-                    "commit.gpgsign=false",
-                    "commit",
-                    "-m",
-                    "checkout identity",
-                ],
-            ] {
-                let output = Command::new("git")
-                    .args(arguments)
-                    .current_dir(root)
-                    .output()
-                    .expect("prepare checkout revision");
-                assert!(output.status.success(), "{output:?}");
-            }
-        }
-        let config = &ctx.config.stress;
-        let paths = Paths::new(
-            args.output.clone().expect("raw path").join("command"),
-            &config.artifacts,
-        );
-
-        execute_run(&args, &ctx, &|_| Ok(())).expect("run command mode lifecycle");
-
-        assert_subject_report(&paths, &ctx, &args);
-        let manifest = Manifest::read(&paths.manifest).expect("read command manifest");
-        assert_eq!(
-            Path::new(&manifest.build.target_dir),
-            args.subject_root.join(&config.build_dir)
-        );
-        assert_eq!(
-            manifest.subject.sha,
-            revision(&args.subject_root, None, "subject").expect("subject revision")
-        );
-        assert_ne!(manifest.subject.sha, manifest.controller.sha);
-    }
-
     #[test]
     #[ignore = "subprocess entrypoint"]
     fn record_subject_execution() {
@@ -981,6 +931,60 @@ mod subject {
         let record = serde_json::to_string(&[cwd.to_string_lossy().into_owned(), target, identity])
             .expect("serialize execution record");
         fs::write(cwd.join(REPORT), record).expect("write child command report");
+    }
+
+    #[cfg(target_os = "linux")]
+    mod linux {
+        use super::{assert_subject_report, subject_fixture, *};
+
+        #[test]
+        fn command_mode_lifecycle_records_the_subject_build_and_revision() {
+            let temp = tempfile::tempdir().expect("tempdir");
+            let (ctx, args) = subject_fixture(temp.path());
+            for root in [&ctx.root, &args.subject_root] {
+                for arguments in [
+                    vec!["init"],
+                    vec!["add", "identity"],
+                    vec![
+                        "-c",
+                        "user.name=Stress Test",
+                        "-c",
+                        "user.email=stress@example.invalid",
+                        "-c",
+                        "commit.gpgsign=false",
+                        "commit",
+                        "-m",
+                        "checkout identity",
+                    ],
+                ] {
+                    let output = Command::new("git")
+                        .args(arguments)
+                        .current_dir(root)
+                        .output()
+                        .expect("prepare checkout revision");
+                    assert!(output.status.success(), "{output:?}");
+                }
+            }
+            let config = &ctx.config.stress;
+            let paths = Paths::new(
+                args.output.clone().expect("raw path").join("command"),
+                &config.artifacts,
+            );
+
+            execute_run(&args, &ctx, &|_| Ok(())).expect("run command mode lifecycle");
+
+            assert_subject_report(&paths, &ctx, &args);
+            let manifest = Manifest::read(&paths.manifest).expect("read command manifest");
+            assert_eq!(
+                Path::new(&manifest.build.target_dir),
+                args.subject_root.join(&config.build_dir)
+            );
+            assert_eq!(
+                manifest.subject.sha,
+                revision(&args.subject_root, None, "subject").expect("subject revision")
+            );
+            assert_ne!(manifest.subject.sha, manifest.controller.sha);
+        }
     }
 }
 
@@ -1371,6 +1375,25 @@ struct RunInputs {
 }
 
 impl RunInputs {
+    fn spec(&self, unit: &Unit<'_>, paths: &Paths, config: &StressConfig) -> Option<StressRunSpec> {
+        match &unit.runner {
+            StressRunner::Lane(lane) => Some(StressRunSpec {
+                count: self.count,
+                inventory: paths.inventory.clone(),
+                junit: self.subject_junit.clone(),
+                config_file: self.config_file.clone(),
+                filter: self.filter.clone(),
+                test_threads: unit.test_threads.to_owned(),
+                profile: config.nextest_profile.clone(),
+                max_count: config.max_count,
+                max_test_threads: config.max_test_threads,
+                runner: lane.as_ref().clone(),
+                render: config.render.clone(),
+            }),
+            StressRunner::Command(_) => None,
+        }
+    }
+
     fn validate(args: &RunArgs, ctx: &Ctx, units: &[Unit<'_>], raw: &Path) -> Result<Self> {
         let config = &ctx.config.stress;
         let count = args.count.unwrap_or(config.default_count);
@@ -1423,25 +1446,6 @@ impl RunInputs {
             RunEnvironment::new(&paths.raw, &inputs.build, config, unit.mode)?;
         }
         Ok(inputs)
-    }
-
-    fn spec(&self, unit: &Unit<'_>, paths: &Paths, config: &StressConfig) -> Option<StressRunSpec> {
-        match &unit.runner {
-            StressRunner::Lane(lane) => Some(StressRunSpec {
-                count: self.count,
-                inventory: paths.inventory.clone(),
-                junit: self.subject_junit.clone(),
-                config_file: self.config_file.clone(),
-                filter: self.filter.clone(),
-                test_threads: unit.test_threads.to_owned(),
-                profile: config.nextest_profile.clone(),
-                max_count: config.max_count,
-                max_test_threads: config.max_test_threads,
-                runner: lane.as_ref().clone(),
-                render: config.render.clone(),
-            }),
-            StressRunner::Command(_) => None,
-        }
     }
 }
 
@@ -2467,9 +2471,6 @@ fn markdown_cell(value: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    #[cfg(unix)]
-    use std::os::unix::fs::symlink;
-
     use kithara_devtools_context::common::project::{
         ProjectConfig, StressTierConfig, TestCargoOptions, TestCargoRunner, TestCommandConfig,
         TestFlashConfig, TestLaneConfig, TestLoadConfig, TestNetBackendConfig, TestNoBlockConfig,
@@ -3481,23 +3482,6 @@ mod tests {
         assert!(error.to_string().contains("outside the raw evidence"));
     }
 
-    #[cfg(unix)]
-    #[test]
-    fn report_output_symlink_is_rejected_before_creating_inside_raw() {
-        let temp = tempfile::tempdir().expect("tempdir");
-        let raw = temp.path().join("raw");
-        let alias = temp.path().join("alias");
-        fs::create_dir(&raw).expect("create raw directory");
-        symlink(&raw, &alias).expect("create raw alias");
-        let output = alias.join("missing/report.md");
-
-        let error = ensure_report_outside_raw(&raw, &output)
-            .expect_err("symlinked raw overlap must be rejected");
-
-        assert!(error.to_string().contains("outside the raw evidence"));
-        assert!(!raw.join("missing").exists());
-    }
-
     #[test]
     fn raw_output_cannot_overlap_subject_nextest_evidence() {
         let temp = tempfile::tempdir().expect("tempdir");
@@ -3517,20 +3501,42 @@ mod tests {
     }
 
     #[cfg(unix)]
-    #[test]
-    fn raw_output_symlink_cannot_alias_subject_nextest_evidence() {
-        let temp = tempfile::tempdir().expect("tempdir");
-        let subject = temp.path().join("subject");
-        let alias = temp.path().join("alias");
-        fs::create_dir(&subject).expect("create subject");
-        symlink(&subject, &alias).expect("create subject alias");
-        let junit = subject.join("target/nextest/stress/junit.xml");
-        let raw = alias.join("target/nextest/stress/raw");
+    mod native {
+        use std::os::unix::fs::symlink;
 
-        let error = ensure_raw_outside_subject_evidence(&raw, &junit)
-            .expect_err("symlinked subject evidence overlap must be rejected");
+        use super::*;
 
-        assert!(error.to_string().contains("must not overlap"));
+        #[test]
+        fn report_output_symlink_is_rejected_before_creating_inside_raw() {
+            let temp = tempfile::tempdir().expect("tempdir");
+            let raw = temp.path().join("raw");
+            let alias = temp.path().join("alias");
+            fs::create_dir(&raw).expect("create raw directory");
+            symlink(&raw, &alias).expect("create raw alias");
+            let output = alias.join("missing/report.md");
+
+            let error = ensure_report_outside_raw(&raw, &output)
+                .expect_err("symlinked raw overlap must be rejected");
+
+            assert!(error.to_string().contains("outside the raw evidence"));
+            assert!(!raw.join("missing").exists());
+        }
+
+        #[test]
+        fn raw_output_symlink_cannot_alias_subject_nextest_evidence() {
+            let temp = tempfile::tempdir().expect("tempdir");
+            let subject = temp.path().join("subject");
+            let alias = temp.path().join("alias");
+            fs::create_dir(&subject).expect("create subject");
+            symlink(&subject, &alias).expect("create subject alias");
+            let junit = subject.join("target/nextest/stress/junit.xml");
+            let raw = alias.join("target/nextest/stress/raw");
+
+            let error = ensure_raw_outside_subject_evidence(&raw, &junit)
+                .expect_err("symlinked subject evidence overlap must be rejected");
+
+            assert!(error.to_string().contains("must not overlap"));
+        }
     }
 }
 

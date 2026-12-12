@@ -28,39 +28,17 @@ use num_traits::ToPrimitive;
 const SAMPLE_RATE: u32 = 48_000;
 const CHANNELS: usize = 2;
 const BLOCK_FRAMES: usize = 512;
-/// Source frames between two beats of the 120 BPM pulse track.
-const BEAT_FRAMES: f64 = 24_000.0;
 /// Blocks before the capture counts underruns: the ring fills after the start.
 const WARMUP_BLOCKS: usize = 48;
-/// Blocks the deck plays.
-const TOTAL_BLOCKS: usize = 844;
 /// The deck's first speed: the renderer passes the source through at unity.
 const START_SPEED: f32 = 1.0;
 /// Each change: the block it is sent before and the speed it sets. The first
 /// leaves unity, the second changes a speed already off it.
 const CHANGES: [(usize, f32); 2] = [(188, 1.07), (469, 0.94)];
-/// A beat the pulse's onset crosses: a fifth of the quieter beat's peak.
-const ONSET_LEVEL: f32 = 0.06;
-/// Frames after an onset no other onset starts: well past a 40 ms pulse and
-/// well short of the shortest beat.
-const REFRACTORY_FRAMES: usize = 12_000;
-/// Frames of a pulse its level is read over: its 40 ms.
-const PULSE_FRAMES: usize = 1_920;
-/// A downbeat pulse sounds 1.4 times louder than a beat.
-const DOWNBEAT_RATIO: f32 = 1.2;
-/// Onsets on each side a pulse is weighed against: any five consecutive
-/// onsets hold at most two downbeats, so their median is a beat.
-const NEIGHBOURS: usize = 2;
 const BEATS_PER_BAR: usize = 4;
 /// Output frames a change may take to reach the device: the ring the worker
 /// renders ahead plus one block.
 const CHANGE_REACH_FRAMES: usize = 48_000;
-/// Slack on an onset interval: the engine places a smeared attack within a
-/// few milliseconds.
-const INTERVAL_TOLERANCE: f64 = 480.0;
-/// Device level of the Host metronome over the deck, undamped.
-const METRONOME_LEVEL: f32 = 0.5;
-const NO_DUCK: f32 = 0.0;
 
 struct Onset {
     frame: usize,
@@ -75,6 +53,10 @@ struct Take {
 }
 
 fn session() -> HostConfig<TestPools> {
+    /// Device level of the Host metronome over the deck, undamped.
+    const METRONOME_LEVEL: f32 = 0.5;
+    const NO_DUCK: f32 = 0.0;
+
     HostConfig::offline(pools())
         .max_block_frames(
             NonZeroU32::new(u32::try_from(BLOCK_FRAMES).expect("block fits u32"))
@@ -158,6 +140,9 @@ async fn playing_deck(
 #[kithara::flash(true)]
 #[kithara_test_utils::kithara::hang_watchdog]
 async fn play(temp_dir: &TestTempDir, backend: StretchKind, keylock: bool) -> Take {
+    /// Blocks the deck plays.
+    const TOTAL_BLOCKS: usize = 844;
+
     let trace = usdt_trace::scope();
     let harness = playing_deck(temp_dir, backend, keylock).await;
     let queue = harness.player();
@@ -235,6 +220,19 @@ async fn play(temp_dir: &TestTempDir, backend: StretchKind, keylock: bool) -> Ta
 }
 
 fn onsets(master: &[f32]) -> Vec<Onset> {
+    /// A beat the pulse's onset crosses: a fifth of the quieter beat's peak.
+    const ONSET_LEVEL: f32 = 0.06;
+    /// Frames after an onset no other onset starts: well past a 40 ms pulse and
+    /// well short of the shortest beat.
+    const REFRACTORY_FRAMES: usize = 12_000;
+    /// Frames of a pulse its level is read over: its 40 ms.
+    const PULSE_FRAMES: usize = 1_920;
+    /// A downbeat pulse sounds 1.4 times louder than a beat.
+    const DOWNBEAT_RATIO: f32 = 1.2;
+    /// Onsets on each side a pulse is weighed against: any five consecutive
+    /// onsets hold at most two downbeats, so their median is a beat.
+    const NEIGHBOURS: usize = 2;
+
     let left: Vec<f32> = master
         .as_chunks::<CHANNELS>()
         .0
@@ -272,6 +270,9 @@ fn onsets(master: &[f32]) -> Vec<Onset> {
 }
 
 fn step(speed: f32) -> f64 {
+    /// Source frames between two beats of the 120 BPM pulse track.
+    const BEAT_FRAMES: f64 = 24_000.0;
+
     BEAT_FRAMES / f64::from(speed)
 }
 
@@ -294,6 +295,10 @@ fn settled_speed(frame: usize) -> Option<f32> {
 /// onsets off the step of their speed, an interval across a change outside
 /// the steps it joins, and a downbeat off the bar.
 fn beat_failures(onsets: &[Onset]) -> Vec<String> {
+    /// Slack on an onset interval: the engine places a smeared attack within a
+    /// few milliseconds.
+    const INTERVAL_TOLERANCE: f64 = 480.0;
+
     let mut failures = Vec::new();
     let mut speeds = vec![START_SPEED];
     speeds.extend(CHANGES.iter().map(|(_, speed)| *speed));

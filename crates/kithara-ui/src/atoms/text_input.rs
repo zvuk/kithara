@@ -23,38 +23,8 @@ impl<'a> TextInputPaint<'a> {
         Self::with_context(query.to_owned().into(), skin, &mut text)
     }
 
-    pub(crate) fn with_context(
-        query: Cow<'a, str>,
-        skin: &'a Skin,
-        text: &mut TextContext,
-    ) -> Self {
-        let role = text_role(skin);
-        let (query_run, carets) = text.shape_input(&query, role);
-        let placeholder = skin.tree_search_placeholder.as_str();
-        let placeholder_run = text.shape(placeholder, role, None);
-        let line_y = ((skin.tree.search_height - role.size) / 2.0).max(0.0);
-        let layout = TextInputLayout::new(
-            carets
-                .into_iter()
-                .map(|(index, x)| (index, skin.tree.search_padding_x + x)),
-            line_y,
-            role.size,
-            role.size,
-        );
-        Self {
-            skin,
-            placeholder,
-            placeholder_run,
-            query_run,
-            query,
-            layout,
-        }
-    }
-
-    /// The same field, showing nothing while it is empty.
-    pub(crate) const fn without_placeholder(mut self) -> Self {
-        self.placeholder = "";
-        self
+    pub(crate) fn layout(&self) -> TextInputLayout {
+        self.layout.clone()
     }
 
     pub(crate) fn paint(
@@ -116,10 +86,6 @@ impl<'a> TextInputPaint<'a> {
         list.clip(bounds, content.finish());
     }
 
-    pub(crate) fn layout(&self) -> TextInputLayout {
-        self.layout.clone()
-    }
-
     fn paint_text(
         &self,
         list: &mut DrawListBuilder,
@@ -137,6 +103,40 @@ impl<'a> TextInputPaint<'a> {
             }),
             color,
         );
+    }
+
+    pub(crate) fn with_context(
+        query: Cow<'a, str>,
+        skin: &'a Skin,
+        text: &mut TextContext,
+    ) -> Self {
+        let role = text_role(skin);
+        let (query_run, carets) = text.shape_input(&query, role);
+        let placeholder = skin.tree_search_placeholder.as_str();
+        let placeholder_run = text.shape(placeholder, role, None);
+        let line_y = ((skin.tree.search_height - role.size) / 2.0).max(0.0);
+        let layout = TextInputLayout::new(
+            carets
+                .into_iter()
+                .map(|(index, x)| (index, skin.tree.search_padding_x + x)),
+            line_y,
+            role.size,
+            role.size,
+        );
+        Self {
+            skin,
+            placeholder,
+            placeholder_run,
+            query_run,
+            query,
+            layout,
+        }
+    }
+
+    /// The same field, showing nothing while it is empty.
+    pub(crate) const fn without_placeholder(mut self) -> Self {
+        self.placeholder = "";
+        self
     }
 }
 

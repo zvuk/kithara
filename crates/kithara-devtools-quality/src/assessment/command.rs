@@ -411,71 +411,75 @@ mod tests {
     }
 
     #[cfg(unix)]
-    #[test]
-    fn closing_drift_records_broken_stability_stage_and_keeps_starting_stamp() {
-        let temp = tempdir().expect("tempdir");
-        let root = temp.path();
-        fs::write(
-            root.join("Cargo.toml"),
-            "[workspace]\nmembers = [\"demo\"]\nresolver = \"3\"\n",
-        )
-        .expect("workspace");
-        fs::create_dir_all(root.join("demo/src")).expect("demo dir");
-        fs::write(
-            root.join("demo/Cargo.toml"),
-            "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
-        )
-        .expect("demo Cargo.toml");
-        fs::write(root.join("demo/src/lib.rs"), "pub fn initial() {}\n").expect("demo lib");
-        fs::create_dir_all(root.join(".config")).expect(".config");
-        fs::write(
-            root.join(".config/xtask.toml"),
-            "[[quality.assessment.deep_stages]]\n\
-             name = \"mutate-source\"\n\
-             tools = [\"mutate-source\"]\n\
-             command = [\"sh\", \"-c\", \"printf 'pub fn added() {}\\n' >> demo/src/lib.rs\"]\n",
-        )
-        .expect("xtask.toml");
-        let ctx = Ctx::load_from_manifest(&root.join("Cargo.toml")).expect("context");
-        let start_source = collect::capture_source(&ctx).expect("starting stamp");
-        let args = AssessArgs {
-            profile: AssessmentProfile::Product,
-            depth: AssessmentDepth::Deep,
-            krate: None,
-            module: None,
-            baseline: None,
-            reuse_existing: false,
-        };
+    mod native {
+        use super::*;
 
-        let error = run(&args, &ctx).expect_err("mid-run drift must fail partial");
-        assert!(error.to_string().contains("quality assessment is partial"));
+        #[test]
+        fn closing_drift_records_broken_stability_stage_and_keeps_starting_stamp() {
+            let temp = tempdir().expect("tempdir");
+            let root = temp.path();
+            fs::write(
+                root.join("Cargo.toml"),
+                "[workspace]\nmembers = [\"demo\"]\nresolver = \"3\"\n",
+            )
+            .expect("workspace");
+            fs::create_dir_all(root.join("demo/src")).expect("demo dir");
+            fs::write(
+                root.join("demo/Cargo.toml"),
+                "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+            )
+            .expect("demo Cargo.toml");
+            fs::write(root.join("demo/src/lib.rs"), "pub fn initial() {}\n").expect("demo lib");
+            fs::create_dir_all(root.join(".config")).expect(".config");
+            fs::write(
+                root.join(".config/xtask.toml"),
+                "[[quality.assessment.deep_stages]]\n\
+                 name = \"mutate-source\"\n\
+                 tools = [\"mutate-source\"]\n\
+                 command = [\"sh\", \"-c\", \"printf 'pub fn added() {}\\n' >> demo/src/lib.rs\"]\n",
+            )
+            .expect("xtask.toml");
+            let ctx = Ctx::load_from_manifest(&root.join("Cargo.toml")).expect("context");
+            let start_source = collect::capture_source(&ctx).expect("starting stamp");
+            let args = AssessArgs {
+                profile: AssessmentProfile::Product,
+                depth: AssessmentDepth::Deep,
+                krate: None,
+                module: None,
+                baseline: None,
+                reuse_existing: false,
+            };
 
-        let output = collect::output_directory(
-            root,
-            start_source.directory(),
-            AssessmentProfile::Product,
-            AssessmentDepth::Deep,
-        );
-        let assessment: Value = serde_json::from_slice(
-            &fs::read(output.join("assessment.json")).expect("read assessment"),
-        )
-        .expect("parse assessment");
-        assert_eq!(assessment["revision"], start_source.directory());
-        assert_eq!(
-            assessment["source_identity"]["directory"],
-            start_source.directory()
-        );
-        assert!(
-            assessment["stages"]
-                .as_array()
-                .expect("stages")
-                .iter()
-                .any(|stage| {
-                    stage["name"] == "working-tree-stability" && stage["status"] == "broken"
-                })
-        );
-        let stability_log = fs::read_to_string(output.join("logs/working-tree-stability.log"))
-            .expect("stability log");
-        assert!(stability_log.contains(&format!("before: {}", start_source.directory())));
+            let error = run(&args, &ctx).expect_err("mid-run drift must fail partial");
+            assert!(error.to_string().contains("quality assessment is partial"));
+
+            let output = collect::output_directory(
+                root,
+                start_source.directory(),
+                AssessmentProfile::Product,
+                AssessmentDepth::Deep,
+            );
+            let assessment: Value = serde_json::from_slice(
+                &fs::read(output.join("assessment.json")).expect("read assessment"),
+            )
+            .expect("parse assessment");
+            assert_eq!(assessment["revision"], start_source.directory());
+            assert_eq!(
+                assessment["source_identity"]["directory"],
+                start_source.directory()
+            );
+            assert!(
+                assessment["stages"]
+                    .as_array()
+                    .expect("stages")
+                    .iter()
+                    .any(|stage| {
+                        stage["name"] == "working-tree-stability" && stage["status"] == "broken"
+                    })
+            );
+            let stability_log = fs::read_to_string(output.join("logs/working-tree-stability.log"))
+                .expect("stability log");
+            assert!(stability_log.contains(&format!("before: {}", start_source.directory())));
+        }
     }
 }

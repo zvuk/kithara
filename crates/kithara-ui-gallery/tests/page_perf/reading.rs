@@ -13,6 +13,12 @@ pub(crate) struct Reading {
 }
 
 impl Reading {
+    pub(crate) fn buckets_moved(self, after: Self) -> bool {
+        self.buckets
+            .zip(after.buckets)
+            .is_some_and(|(before, after)| before != after)
+    }
+
     pub(crate) fn of(value: ReadValue<'_>) -> Option<Self> {
         let mut hasher = DefaultHasher::new();
         let mut bucket_digest = None;
@@ -62,11 +68,5 @@ impl Reading {
             full: hasher.finish(),
             buckets: bucket_digest,
         })
-    }
-
-    pub(crate) fn buckets_moved(self, after: Self) -> bool {
-        self.buckets
-            .zip(after.buckets)
-            .is_some_and(|(before, after)| before != after)
     }
 }

@@ -1,13 +1,15 @@
 use std::{
     collections::VecDeque,
     io,
+    io::ErrorKind,
     num::{NonZeroU16, NonZeroU64},
     sync::atomic::{AtomicU64, Ordering},
 };
 
 use kithara_platform::{
-    sync::{Arc, mpsc},
+    sync::{Arc, mpsc, mpsc::TryRecvError},
     thread,
+    thread::ThreadClass,
 };
 use kithara_stream::{NotReadyCause, PendingReason, ReaderControl};
 use symphonia_core::{
@@ -213,7 +215,7 @@ impl NativePacketGeometry {
 }
 
 fn interrupted(reason: PendingReason) -> Error {
-    Error::IoError(io::Error::new(io::ErrorKind::Interrupted, reason))
+    Error::IoError(io::Error::new(ErrorKind::Interrupted, reason))
 }
 
 fn read_bytes(read: &PreparedRead) -> usize {
@@ -241,7 +243,7 @@ fn send_stop(requests: &Option<mpsc::Sender<Request>>, generation: u64) {
     }
 }
 
-fn finish_op(packets: &mut Packets, operation: Operation) {
+const fn finish_op(packets: &mut Packets, operation: Operation) {
     packets.in_flight = 0;
     packets.operation = operation;
     packets.generation = packets.generation.wrapping_add(1);
@@ -322,7 +324,7 @@ fn receive(packets: &mut Packets, wait: PrepareWait) -> Result<Option<Reply>> {
         PrepareWait::Wait => packets.completion.recv().map(Some).map_err(|_| ()),
         PrepareWait::Poll => match packets.completion.try_recv() {
             Ok(reply) => Ok(Some(reply)),
-            Err(mpsc::TryRecvError::Empty) => Ok(None),
+            Err(TryRecvError::Empty) => Ok(None),
             Err(_) => Err(()),
         },
     };
@@ -432,7 +434,7 @@ fn drain_replies(packets: &mut Packets, keep_reads: bool) -> Result<()> {
     loop {
         match packets.completion.try_recv() {
             Ok(reply) => apply_reply(packets, reply, keep_reads)?,
-            Err(mpsc::TryRecvError::Empty) => return Ok(()),
+            Err(TryRecvError::Empty) => return Ok(()),
             Err(_) => {
                 packets.in_flight = 0;
                 packets.operation = Operation::Retired;
@@ -468,7 +470,7 @@ impl Packets {
         let (completed, completion) = mpsc::channel();
         let worker_control = control.clone();
         drop(thread::spawn_named("kithara-native-parser", move || {
-            drop(thread::set_current_class(thread::ThreadClass::AudioFeed));
+            drop(thread::set_current_class(ThreadClass::AudioFeed));
             Worker {
                 reader: Some(reader),
                 geometry: native_geometry.as_ref(),
@@ -684,6 +686,30 @@ fn send_stopped(
 }
 
 impl Worker<'_> {
+    fn poll_batch_control(&mut self, generation: u64, retained_bytes: usize) -> Option<BatchStop> {
+        if self.control.is_cancelled() {
+            return Some(BatchStop::Exit);
+        }
+        loop {
+            match self.requests.try_recv() {
+                Err(TryRecvError::Empty) => break,
+                Ok(Request::Retire) | Err(_) => return Some(BatchStop::Exit),
+                Ok(Request::Stop { generation: stop }) if stop == generation => {
+                    return Some(send_stopped(self.completed, self.control, generation));
+                }
+                Ok(Request::Stop { .. }) => {}
+                Ok(other) => {
+                    self.queued = Some(other);
+                    return Some(send_stopped(self.completed, self.control, generation));
+                }
+            }
+        }
+        if retained_bytes >= NATIVE_PARSER_ENCODED_BYTE_TARGET {
+            return Some(send_stopped(self.completed, self.control, generation));
+        }
+        None
+    }
+
     fn run(mut self) {
         let mut failed = None;
         while let Some(request) = self.queued.take().or_else(|| self.requests.recv().ok()) {
@@ -721,30 +747,6 @@ impl Worker<'_> {
         }
         drop(self.completed.send(Reply::Retired));
         self.control.notify_progress();
-    }
-
-    fn poll_batch_control(&mut self, generation: u64, retained_bytes: usize) -> Option<BatchStop> {
-        if self.control.is_cancelled() {
-            return Some(BatchStop::Exit);
-        }
-        loop {
-            match self.requests.try_recv() {
-                Err(mpsc::TryRecvError::Empty) => break,
-                Ok(Request::Retire) | Err(_) => return Some(BatchStop::Exit),
-                Ok(Request::Stop { generation: stop }) if stop == generation => {
-                    return Some(send_stopped(self.completed, self.control, generation));
-                }
-                Ok(Request::Stop { .. }) => {}
-                Ok(other) => {
-                    self.queued = Some(other);
-                    return Some(send_stopped(self.completed, self.control, generation));
-                }
-            }
-        }
-        if retained_bytes >= NATIVE_PARSER_ENCODED_BYTE_TARGET {
-            return Some(send_stopped(self.completed, self.control, generation));
-        }
-        None
     }
 
     fn run_read_batch(
@@ -985,10 +987,7 @@ mod tests {
         let (read_gen, credits, retained_bytes) = next_read_gen(&requested);
         assert_eq!(credits, NATIVE_PARSER_MAX_PREPARED_PACKETS);
         assert_eq!(retained_bytes, 0);
-        assert!(matches!(
-            requested.try_recv(),
-            Err(mpsc::TryRecvError::Empty)
-        ));
+        assert!(matches!(requested.try_recv(), Err(TryRecvError::Empty)));
         control.notify();
         assert_eq!(packets.pending_reason(), pending);
         let packet = Packet::new(7, Timestamp::new(17), Duration::new(3), vec![1, 2, 3]);
@@ -1047,10 +1046,7 @@ mod tests {
                 .expect("same seek")
                 .is_none()
         );
-        assert!(matches!(
-            requested.try_recv(),
-            Err(mpsc::TryRecvError::Empty)
-        ));
+        assert!(matches!(requested.try_recv(), Err(TryRecvError::Empty)));
         let landed = SeekedTo {
             track_id: 7,
             required_ts: target,
@@ -1085,10 +1081,7 @@ mod tests {
                 .expect("completed EOF")
                 .is_none()
         );
-        assert!(matches!(
-            requested.try_recv(),
-            Err(mpsc::TryRecvError::Empty)
-        ));
+        assert!(matches!(requested.try_recv(), Err(TryRecvError::Empty)));
     }
 
     #[kithara::test]
@@ -1131,10 +1124,7 @@ mod tests {
             "healthy native work must finish without retirement"
         );
         if seeking {
-            assert!(matches!(
-                requested.try_recv(),
-                Err(mpsc::TryRecvError::Empty)
-            ));
+            assert!(matches!(requested.try_recv(), Err(TryRecvError::Empty)));
         } else {
             assert!(
                 matches!(requested.try_recv(), Ok(Request::Stop { generation }) if generation == op_gen)
@@ -1731,28 +1721,22 @@ mod tests {
                 &self.format
             }
 
+            fn into_inner<'s>(self: Box<Self>) -> MediaSourceStream<'s>
+            where
+                Self: 's,
+            {
+                MediaSourceStream::new(
+                    Box::new(io::Cursor::new(Vec::<u8>::new())),
+                    MediaSourceStreamOptions::default(),
+                )
+            }
+
             fn media_info(&self) -> &MediaInfo {
                 &self.media
             }
 
             fn metadata(&mut self) -> Metadata<'_> {
                 self.metadata.metadata()
-            }
-
-            fn seek(&mut self, _mode: SeekMode, to: SeekTo) -> Result<SeekedTo> {
-                let target = match to {
-                    SeekTo::Timestamp { ts, .. } => ts,
-                    SeekTo::Time { .. } => Timestamp::ZERO,
-                };
-                Ok(SeekedTo {
-                    track_id: 0,
-                    required_ts: target,
-                    actual_ts: target,
-                })
-            }
-
-            fn tracks(&self) -> &[Track] {
-                &self.tracks
             }
 
             fn next_packet(&mut self) -> Result<Option<Packet>> {
@@ -1776,14 +1760,20 @@ mod tests {
                 next
             }
 
-            fn into_inner<'s>(self: Box<Self>) -> MediaSourceStream<'s>
-            where
-                Self: 's,
-            {
-                MediaSourceStream::new(
-                    Box::new(io::Cursor::new(Vec::<u8>::new())),
-                    MediaSourceStreamOptions::default(),
-                )
+            fn seek(&mut self, _mode: SeekMode, to: SeekTo) -> Result<SeekedTo> {
+                let target = match to {
+                    SeekTo::Timestamp { ts, .. } => ts,
+                    SeekTo::Time { .. } => Timestamp::ZERO,
+                };
+                Ok(SeekedTo {
+                    track_id: 0,
+                    required_ts: target,
+                    actual_ts: target,
+                })
+            }
+
+            fn tracks(&self) -> &[Track] {
+                &self.tracks
             }
         }
 
@@ -2020,20 +2010,22 @@ mod tests {
                 &self.format
             }
 
+            fn into_inner<'s>(self: Box<Self>) -> MediaSourceStream<'s>
+            where
+                Self: 's,
+            {
+                MediaSourceStream::new(
+                    Box::new(Cursor::new(Vec::<u8>::new())),
+                    MediaSourceStreamOptions::default(),
+                )
+            }
+
             fn media_info(&self) -> &MediaInfo {
                 &self.media
             }
 
             fn metadata(&mut self) -> Metadata<'_> {
                 self.metadata.metadata()
-            }
-
-            fn seek(&mut self, _mode: SeekMode, _to: SeekTo) -> Result<SeekedTo> {
-                Err(Error::Unsupported("stub seek"))
-            }
-
-            fn tracks(&self) -> &[Track] {
-                &[]
             }
 
             fn next_packet(&mut self) -> Result<Option<Packet>> {
@@ -2045,14 +2037,12 @@ mod tests {
                 Ok(None)
             }
 
-            fn into_inner<'s>(self: Box<Self>) -> MediaSourceStream<'s>
-            where
-                Self: 's,
-            {
-                MediaSourceStream::new(
-                    Box::new(Cursor::new(Vec::<u8>::new())),
-                    MediaSourceStreamOptions::default(),
-                )
+            fn seek(&mut self, _mode: SeekMode, _to: SeekTo) -> Result<SeekedTo> {
+                Err(Error::Unsupported("stub seek"))
+            }
+
+            fn tracks(&self) -> &[Track] {
+                &[]
             }
         }
 

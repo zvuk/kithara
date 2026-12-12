@@ -1,5 +1,3 @@
-//! CLI planning and execution for `just test fuzz`.
-
 use std::path::PathBuf;
 
 use anyhow::{Result, ensure};

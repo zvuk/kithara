@@ -20,6 +20,7 @@ use axum::{
     routing::{get, post},
 };
 use bytes::Bytes;
+use futures::{TryStreamExt, stream};
 use keyring_core::mock::Store;
 use kithara_app_library::{Context, Environment, Playable, Secrets};
 use kithara_app_zvuk::Source;
@@ -29,7 +30,9 @@ use kithara_test_utils::{TestTempDir, kithara, off_thread::OffThread};
 use serde_json::{Value, json};
 use url::Url;
 
-use crate::{config::AppConfig, document::Config, gui::rig::Rig, mock::Capture, pools};
+use crate::{
+    config::AppConfig, document::Config, gui::rig::Rig, mock::Capture, pools, pools::PoolsSection,
+};
 
 const TOKEN: &str = "synthetic-account-token";
 const AGENT: &str = "synthetic-ios-agent";
@@ -101,7 +104,7 @@ impl<T: HttpTransport> HttpTransport for Routed<T> {
         let target = match url.host_str() {
             Some("zvuk.com") => {
                 if url.path().ends_with("/profile") {
-                    return Ok(Response::new(Box::pin(futures::stream::once(async {
+                    return Ok(Response::new(Box::pin(stream::once(async {
                         Ok(Bytes::from_static(
                             br#"{"result":{"profile":{"name":"Listener"}}}"#,
                         ))
@@ -136,7 +139,7 @@ impl<T: HttpTransport> HttpTransport for Routed<T> {
         *request.uri_mut() = target.as_str().parse().expect("fixture URI");
         let mut response = self.inner.open(request).await?;
         if target.path().ends_with(".m3u8") || target.path().contains(".m3u8/") {
-            let body = futures::TryStreamExt::try_collect::<Vec<_>>(response.into_body()).await?;
+            let body = TryStreamExt::try_collect::<Vec<_>>(response.into_body()).await?;
             let text = String::from_utf8(body.concat()).expect("playlist UTF-8");
             // Relative children retain the production origin so key policy matching stays load-bearing.
             let token = self
@@ -147,9 +150,7 @@ impl<T: HttpTransport> HttpTransport for Routed<T> {
                 .expect("the HLS fixture names its token")
                 .trim_end_matches(".m3u8");
             let text = text.replace(&format!("{token}/"), "");
-            response = Response::new(Box::pin(futures::stream::once(async {
-                Ok(Bytes::from(text))
-            })));
+            response = Response::new(Box::pin(stream::once(async { Ok(Bytes::from(text)) })));
         }
         Ok(response)
     }
@@ -329,7 +330,7 @@ sources:
         .unwrap();
         let document = Config::load(Some(&path), None).unwrap();
         let shutdown = CancelToken::root();
-        let pools = pools::build(&pools::PoolsSection::default()).unwrap();
+        let pools = pools::build(&PoolsSection::default()).unwrap();
         let net =
             HttpClient::new_with_transport(NetOptions::default(), transport, shutdown.child());
         let secrets = Secrets::new(Store::new());

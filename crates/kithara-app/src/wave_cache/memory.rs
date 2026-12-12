@@ -4,7 +4,7 @@ use std::{
 };
 
 use kithara::{
-    analysis::{AnalysisFile, AnalysisFingerprint, AnalysisProgress, AnalysisToken},
+    analysis::{AnalysisFile, AnalysisFingerprint, AnalysisProgress, AnalysisToken, TrackAnalysis},
     assets::{AssetResource, AssetResourceState, ReadSide, ResourceKey},
     bufpool::ByteBuffer,
     decode::DecodeError,
@@ -71,10 +71,7 @@ impl TrackAnalysisCache {
         }
     }
 
-    pub(crate) fn analysis(
-        &self,
-        target: &AnalysisTarget,
-    ) -> Option<&kithara::analysis::TrackAnalysis> {
+    pub(crate) fn analysis(&self, target: &AnalysisTarget) -> Option<&TrackAnalysis> {
         self.mem
             .get(target.key())?
             .iter()

@@ -1,4 +1,7 @@
 use kithara_signal::ChannelLayout;
+use kithara_dsp::routes::ratio_ramp;
+use kithara_dsp::spectrum::Spectrum;
+use realfft::num_complex::Complex;
 
 #[derive(Clone, Copy)]
 enum LastLoudImplementation {
@@ -541,7 +544,7 @@ fn native_curve_hold(mut prepared: CurvePrepared) -> CurvePrepared {
     match prepared.implementation {
         CurveImplementation::Native => prepared.shape.process(values, endpoints),
         CurveImplementation::Route(name) => {
-            curve_route(kithara_dsp::routes::parameter_hold::routes(), name)(values, endpoints);
+            curve_route(parameter_hold::routes(), name)(values, endpoints);
         }
     }
     prepared
@@ -570,7 +573,7 @@ fn native_curve_linear(mut prepared: CurvePrepared) -> CurvePrepared {
     match prepared.implementation {
         CurveImplementation::Native => prepared.shape.process(values, endpoints),
         CurveImplementation::Route(name) => {
-            curve_route(kithara_dsp::routes::parameter_linear::routes(), name)(values, endpoints);
+            curve_route(parameter_linear::routes(), name)(values, endpoints);
         }
     }
     prepared
@@ -603,7 +606,7 @@ fn native_curve_cubic(mut prepared: CurvePrepared) -> CurvePrepared {
     match prepared.implementation {
         CurveImplementation::Native => prepared.shape.process(values, endpoints),
         CurveImplementation::Route(name) => {
-            curve_route(kithara_dsp::routes::parameter_cubic::routes(), name)(
+            curve_route(parameter_cubic::routes(), name)(
                 values, endpoints, 0.2, 0.6,
             );
         }
@@ -616,36 +619,25 @@ enum RatioImplementation {
     Simd,
     Scalar,
     Entry,
-    Native,
 }
 
 struct RatioRampPrepared {
     output: Vec<f64>,
-    kernel: kithara_dsp::routes::ratio_ramp::Kernel,
+    kernel: ratio_ramp::Kernel,
+}
+
+fn ratio_ramp_route(name: &'static str) -> ratio_ramp::Kernel {
+    ratio_ramp::routes()
+        .find(|(route, _)| *route == name)
+        .expect("ratio_ramp route row")
+        .1
 }
 
 fn prepare_ratio_ramp(frames: usize, implementation: RatioImplementation) -> RatioRampPrepared {
-    let native: kithara_dsp::routes::ratio_ramp::Kernel = kithara_dsp::ratio_ramp;
     let kernel = match implementation {
-        RatioImplementation::Simd => {
-            kithara_dsp::routes::ratio_ramp::routes()
-                .next()
-                .expect("ratio route")
-                .1
-        }
-        RatioImplementation::Scalar => {
-            kithara_dsp::routes::ratio_ramp::routes()
-                .nth(1)
-                .expect("ratio route")
-                .1
-        }
-        RatioImplementation::Entry => {
-            kithara_dsp::routes::ratio_ramp::routes()
-                .nth(2)
-                .expect("ratio route")
-                .1
-        }
-        RatioImplementation::Native => native,
+        RatioImplementation::Simd => ratio_ramp_route("simd"),
+        RatioImplementation::Scalar => ratio_ramp_route("scalar"),
+        RatioImplementation::Entry => ratio_ramp_route("entry"),
     };
     RatioRampPrepared {
         output: vec![0.0; frames],
@@ -657,11 +649,9 @@ fn prepare_ratio_ramp(frames: usize, implementation: RatioImplementation) -> Rat
 #[bench::case_simd_128(args = (128_usize, RatioImplementation::Simd))]
 #[bench::case_scalar_128(args = (128_usize, RatioImplementation::Scalar))]
 #[bench::case_entry_128(args = (128_usize, RatioImplementation::Entry))]
-#[bench::case_native_128(args = (128_usize, RatioImplementation::Native))]
 #[bench::case_simd_512(args = (512_usize, RatioImplementation::Simd))]
 #[bench::case_scalar_512(args = (512_usize, RatioImplementation::Scalar))]
 #[bench::case_entry_512(args = (512_usize, RatioImplementation::Entry))]
-#[bench::case_native_512(args = (512_usize, RatioImplementation::Native))]
 fn native_ratio_ramp(mut prepared: RatioRampPrepared) -> RatioRampPrepared {
     (prepared.kernel)(
         std::hint::black_box(&mut prepared.output),
@@ -766,7 +756,7 @@ enum RouteImplementation {
 struct RampPrepared {
     input: Vec<f32>,
     output: Vec<f32>,
-    kernel: kithara_dsp::routes::ramp::Kernel,
+    kernel: ramp::Kernel,
 }
 
 fn prepare_ramp(frames: usize, implementation: RouteImplementation) -> RampPrepared {
@@ -778,7 +768,7 @@ fn prepare_ramp(frames: usize, implementation: RouteImplementation) -> RampPrepa
     RampPrepared {
         output: input.clone(),
         input,
-        kernel: kithara_dsp::routes::ramp::routes()
+        kernel: ramp::routes()
             .nth(route)
             .expect("route")
             .1,
@@ -803,7 +793,7 @@ fn native_ramp(mut prepared: RampPrepared) -> RampPrepared {
 struct DivPrepared {
     input: Vec<f32>,
     output: Vec<f32>,
-    kernel: kithara_dsp::routes::div::Kernel,
+    kernel: div::Kernel,
 }
 
 fn prepare_div(frames: usize, implementation: RouteImplementation) -> DivPrepared {
@@ -815,7 +805,7 @@ fn prepare_div(frames: usize, implementation: RouteImplementation) -> DivPrepare
     DivPrepared {
         output: input.clone(),
         input,
-        kernel: kithara_dsp::routes::div::routes()
+        kernel: div::routes()
             .nth(route)
             .expect("route")
             .1,
@@ -839,7 +829,7 @@ fn native_div(mut prepared: DivPrepared) -> DivPrepared {
 struct MulAddPrepared {
     input: Vec<f32>,
     output: Vec<f32>,
-    kernel: kithara_dsp::routes::mul_add::Kernel,
+    kernel: mul_add::Kernel,
 }
 
 fn prepare_mul_add(frames: usize, implementation: RouteImplementation) -> MulAddPrepared {
@@ -851,7 +841,7 @@ fn prepare_mul_add(frames: usize, implementation: RouteImplementation) -> MulAdd
     MulAddPrepared {
         output: vec![0.25; frames],
         input,
-        kernel: kithara_dsp::routes::mul_add::routes()
+        kernel: mul_add::routes()
             .nth(route)
             .expect("route")
             .1,
@@ -989,7 +979,7 @@ fn prepare_crossover(
         CrossoverImplementation::Entry => Some(2),
     };
     let kernel = route.map(|route| {
-        kithara_dsp::routes::crossover::routes()
+        crossover::routes()
             .nth(route)
             .expect("crossover route")
             .1
@@ -1296,15 +1286,15 @@ enum SpectrumPrepared {
     Fft {
         fft: Fft,
         frame: Vec<f32>,
-        bins: Box<kithara_dsp::spectrum::Spectrum>,
+        bins: Box<Spectrum>,
     },
     Realfft {
         reference: RealToComplexEven<f32>,
         frame: Vec<f32>,
         window: Vec<f32>,
         input: Vec<f32>,
-        output: Vec<realfft::num_complex::Complex<f32>>,
-        scratch: Vec<realfft::num_complex::Complex<f32>>,
+        output: Vec<Complex<f32>>,
+        scratch: Vec<Complex<f32>>,
     },
 }
 
@@ -1319,7 +1309,7 @@ fn prepare_spectrum(len: usize, implementation: SpectrumImplementation) -> Spect
         }
         SpectrumImplementation::Realfft => {
             let reference: RealToComplexEven<f32> =
-                RealToComplexEven::new(len, &mut rustfft::FftPlanner::new());
+                RealToComplexEven::new(len, &mut FftPlanner::new());
             SpectrumPrepared::Realfft {
                 input: reference.make_input_vec(),
                 output: reference.make_output_vec(),

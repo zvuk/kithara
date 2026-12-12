@@ -43,11 +43,6 @@ fn lane_at(frame: i64) -> LaneFrame {
 struct HeldLane(Inbox<LaneProtocol>);
 
 impl HeldLane {
-    /// Lets the lane judge its proposals, as a worker does before a block.
-    fn judge(&mut self) -> bool {
-        self.0.prepare_timed(lane_at(0), |_| Ok(()))
-    }
-
     /// Applies the next batch the lane holds at its frame, answering the
     /// track's lane: a published child, or the batch a command left for the
     /// next block.
@@ -60,6 +55,11 @@ impl HeldLane {
                 engine_latency: FrameCount::new(0),
                 ready: None,
             });
+    }
+
+    /// Lets the lane judge its proposals, as a worker does before a block.
+    fn judge(&mut self) -> bool {
+        self.0.prepare_timed(lane_at(0), |_| Ok(()))
     }
 }
 
@@ -74,35 +74,8 @@ struct Custody {
 }
 
 impl Custody {
-    async fn sounding(worker: &Worker) -> Self {
-        let (mut queue, first, second, mut deck, directory) = pending_selection(worker);
-        let seq = selected_load_seq(&queue);
-        let request = requested_load(&mut deck, seq);
-        let (loaded, _packets) = synthetic_loaded(
-            seq,
-            &fixture_uri(directory.path(), "entry.wav"),
-            fixture_chunk(),
-        );
-        let lane = HeldLane(request.inbox);
-        answer_loaded(&mut queue, &mut deck, loaded);
-        finish(&mut queue, &mut deck);
-        assert_eq!(queue.current, Some(first));
-        let mut custody = Self {
-            queue,
-            deck,
-            lane,
-            first,
-            second,
-            directory,
-        };
-        let slot = custody.slot(custody.first);
-        custody.queue.deck.mixer.slots[usize::from(slot.get())].mark = Some(SlotMark {
-            session: SessionFrame::new(0),
-            lane: lane_at(0),
-            position: Position::ZERO,
-        });
-        custody.tick(custody.first);
-        custody
+    fn apply(&mut self, command: QueueCommand<TestPools>) -> Result<Option<Seq>, PlayError> {
+        self.pass(|queue, out| Player::apply(queue, command, out))
     }
 
     async fn finish(self) {
@@ -117,13 +90,9 @@ impl Custody {
         directory.finish().await;
     }
 
-    fn slot(&self, id: TrackId) -> Slot {
-        self.queue
-            .active
-            .iter()
-            .find(|active| active.item == id)
-            .expect("the track holds a deck slot")
-            .slot
+    /// Batches the track's lane still takes.
+    fn lane_room(&mut self, id: TrackId) -> usize {
+        self.with_track(id, |track, _| track.snapshot().as_ref().lane_room)
     }
 
     fn pass<Value>(
@@ -146,39 +115,6 @@ impl Custody {
         let mut out = Outbox::new(&mut scope, &mut self.deck.dispatcher).in_pass(pass);
         self.queue.clock = out.pass().map(|pass| (pass.now, pass.delivery));
         run(&mut self.queue, &mut out)
-    }
-
-    fn apply(&mut self, command: QueueCommand<TestPools>) -> Result<Option<Seq>, PlayError> {
-        self.pass(|queue, out| Player::apply(queue, command, out))
-    }
-
-    fn with_track<Value>(
-        &mut self,
-        id: TrackId,
-        run: impl FnOnce(&mut kithara_play::PlayerImpl, &mut Outbox<'_>) -> Value,
-    ) -> Value {
-        self.pass(|queue, out| {
-            let track = queue
-                .tracks_mut()
-                .find(|track| track.snapshot().as_ref().item == id)
-                .expect("the queue holds this track");
-            run(track, out)
-        })
-    }
-
-    fn tick(&mut self, id: TrackId) {
-        self.with_track(id, |track, out| track.tick(SessionFrame::new(0), out));
-    }
-
-    /// Batches the track's lane still takes.
-    fn lane_room(&mut self, id: TrackId) -> usize {
-        self.with_track(id, |track, _| track.snapshot().as_ref().lane_room)
-    }
-
-    /// The speed a track built now inherits: an accepted child shows here
-    /// before its lane applies it.
-    fn projected_speed(&mut self, id: TrackId) -> f32 {
-        self.with_track(id, |track, _| track.projected().speed())
     }
 
     /// Loads the successor until it holds its media on the deck, ahead of the
@@ -210,6 +146,12 @@ impl Custody {
             synthetic_request(&self.queue, &mut self.deck, seq, fixture_chunk());
         answer_open(&mut self.queue, &mut self.deck, seq, loaded);
         finish(&mut self.queue, &mut self.deck);
+    }
+
+    /// The speed a track built now inherits: an accepted child shows here
+    /// before its lane applies it.
+    fn projected_speed(&mut self, id: TrackId) -> f32 {
+        self.with_track(id, |track, _| track.projected().speed())
     }
 
     /// Proposes the Host's shared tempo child on the sounding track, as its
@@ -255,6 +197,64 @@ impl Custody {
     fn release(&mut self) {
         self.lane.apply(CUSTODY);
         self.tick(self.first);
+    }
+
+    fn slot(&self, id: TrackId) -> Slot {
+        self.queue
+            .active
+            .iter()
+            .find(|active| active.item == id)
+            .expect("the track holds a deck slot")
+            .slot
+    }
+
+    async fn sounding(worker: &Worker) -> Self {
+        let (mut queue, first, second, mut deck, directory) = pending_selection(worker);
+        let seq = selected_load_seq(&queue);
+        let request = requested_load(&mut deck, seq);
+        let (loaded, _packets) = synthetic_loaded(
+            seq,
+            &fixture_uri(directory.path(), "entry.wav"),
+            fixture_chunk(),
+        );
+        let lane = HeldLane(request.inbox);
+        answer_loaded(&mut queue, &mut deck, loaded);
+        finish(&mut queue, &mut deck);
+        assert_eq!(queue.current, Some(first));
+        let mut custody = Self {
+            queue,
+            deck,
+            lane,
+            first,
+            second,
+            directory,
+        };
+        let slot = custody.slot(custody.first);
+        custody.queue.deck.mixer.slots[usize::from(slot.get())].mark = Some(SlotMark {
+            session: SessionFrame::new(0),
+            lane: lane_at(0),
+            position: Position::ZERO,
+        });
+        custody.tick(custody.first);
+        custody
+    }
+
+    fn tick(&mut self, id: TrackId) {
+        self.with_track(id, |track, out| track.tick(SessionFrame::new(0), out));
+    }
+
+    fn with_track<Value>(
+        &mut self,
+        id: TrackId,
+        run: impl FnOnce(&mut kithara_play::PlayerImpl, &mut Outbox<'_>) -> Value,
+    ) -> Value {
+        self.pass(|queue, out| {
+            let track = queue
+                .tracks_mut()
+                .find(|track| track.snapshot().as_ref().item == id)
+                .expect("the queue holds this track");
+            run(track, out)
+        })
     }
 }
 

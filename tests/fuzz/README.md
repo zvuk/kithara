@@ -72,4 +72,14 @@ printf 'kithara-fuzz-custody-failure' > "$input"
 just test fuzz --input "$input" invocation_control
 ```
 
+A single positional file is not enough to retain anything: libFuzzer runs it without the loop that writes an artifact, so the target fails and custody has no input to carry. Retaining a finding means running over a corpus directory, which is what the `deep-fuzz` lane's second step does:
+
+```sh
+just test fuzz-custody acceptance
+```
+
+That step seeds the fixture into a corpus directory under the target's artifacts, runs the bounded campaign loop so libFuzzer's own death handler writes and names the input, then retrieves the envelope in a fresh consumer, verifies it, and replays the retained finding through the canonical resolver. It refuses every state that must not become a clean verdict: a tampered or missing member, an injected key re-sealed into the manifest or the relayed record, an unknown manifest version, a record of another version or with a missing bounded option, a policy that drifted from the manifest, an expired envelope after first proving the retrieved one is within retention, and a retrieved envelope that lost its finding while the sealed crash status stays intact. A derived input that lost the predicate is not admitted as the reproducer, and the original finding stays retained.
+
+`invocation_control` stays out of the campaign, so an ordinary night never fails on that fixture; only the acceptance step runs it.
+
 Custody writes only under `tests/fuzz/artifacts`, so a branch snapshot cannot overwrite the accepted corpus, which stays the prepared one the invocation record names. Size and retention follow the declared artifact policy; GitHub's own retention default and any expiry beyond the job's are outside what the lane's tests cover.

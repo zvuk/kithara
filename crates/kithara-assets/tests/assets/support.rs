@@ -16,6 +16,14 @@ const RESOURCE_NAMESPACE: &str = "test-resource";
 pub(super) struct LiteralLayout;
 
 impl AssetLayout for LiteralLayout {
+    fn path(&self, resource: &AssetResource) -> String {
+        let AssetResource::Named { namespace, name } = resource else {
+            panic!("literal test layout requires a named resource")
+        };
+        assert_eq!(namespace, RESOURCE_NAMESPACE);
+        name.clone()
+    }
+
     fn root(&self, source: &AssetSource) -> String {
         let AssetSource::Remote {
             discriminator: Some(root),
@@ -25,14 +33,6 @@ impl AssetLayout for LiteralLayout {
             panic!("literal test layout requires an explicit root")
         };
         root.clone()
-    }
-
-    fn path(&self, resource: &AssetResource) -> String {
-        let AssetResource::Named { namespace, name } = resource else {
-            panic!("literal test layout requires a named resource")
-        };
-        assert_eq!(namespace, RESOURCE_NAMESPACE);
-        name.clone()
     }
 }
 
@@ -118,6 +118,10 @@ pub(super) mod platform {
     }
 
     impl PinsIndex {
+        pub(crate) fn load(&self) -> HashSet<String> {
+            self.inner.snapshot()
+        }
+
         pub(crate) fn open<A: Assets>(assets: &A) -> Self {
             let path = assets.root_dir().join("_index").join("pins.bin");
             if let Some(parent) = path.parent() {
@@ -126,10 +130,6 @@ pub(super) mod platform {
             Self {
                 inner: InnerPinsIndex::with_persist_at(path, pools().get::<u8>()),
             }
-        }
-
-        pub(crate) fn load(&self) -> HashSet<String> {
-            self.inner.snapshot()
         }
 
         pub(crate) fn store(&self, pins: &HashSet<String>) -> AssetsResult<()> {

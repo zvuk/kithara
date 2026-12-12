@@ -14,7 +14,6 @@ use crate::bufpool_ext::TestPools;
 const SAMPLE_RATE: u32 = 44_100;
 /// Frames in one meter window at `SAMPLE_RATE`.
 const WINDOW: usize = 1470;
-const HALF: usize = WINDOW / 2;
 
 async fn open(harness: &OfflinePlayer) -> OutputMeter<TestPools> {
     harness
@@ -34,6 +33,8 @@ async fn render(harness: &OfflinePlayer, mut frames: usize) {
 
 #[kithara::test(native, tokio, timeout(Duration::from_secs(10)), platform = all)]
 async fn readers_share_one_measurement_with_independent_poll_cursors() {
+    const HALF: usize = WINDOW / 2;
+
     let (harness, _queue) = offline_queue_fixture(SAMPLE_RATE).await;
 
     let mut first = open(&harness).await;

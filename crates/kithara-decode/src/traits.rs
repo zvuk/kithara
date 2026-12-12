@@ -212,44 +212,8 @@ pub enum InputState {
 /// decoder type is determined at runtime (e.g., based on media info).
 #[kithara::mock(api = DecoderMock)]
 pub trait Decoder: Send + 'static {
-    /// Resolved delay in the decoder's original PCM clock, with its evidence.
-    fn encoder_delay(&self) -> Option<crate::delay::EncoderDelay> {
-        None
-    }
-
     /// Prepared decoded profile, independent of container signalling.
     fn delay_profile(&self) -> Option<crate::delay::DelayProfile> {
-        None
-    }
-
-    /// Delay in successfully prepared PCM, without consuming its retained chunk.
-    fn prepared_encoder_delay(&self) -> Option<crate::delay::EncoderDelay> {
-        None
-    }
-
-    /// Install a settled track decision before exposing PCM.
-    ///
-    /// # Errors
-    /// Returns an invalid or unsupported delay projection.
-    fn set_encoder_delay(&mut self, _delay: crate::delay::EncoderDelay) -> DecodeResult<()> {
-        Err(crate::DecodeError::InvalidData {
-            detail: "decoder cannot project encoder delay",
-        })
-    }
-
-    /// Original physical PCM position and its content-comparison basis.
-    ///
-    /// Capture both at the original head, before read-ahead can change the live
-    /// gap. The basis removes only the gap already reflected in that head's
-    /// position, independent of later PTS jumps and codec gap modelling.
-    /// Wrappers retain the exact basis while projecting the physical position.
-    /// The record survives seeks; sought output cannot establish an unknown one.
-    fn initial_pcm_origin(&self) -> Option<PcmOrigin> {
-        None
-    }
-
-    /// Raw PCM coordinate of track-media zero, independent of gapless policy and seeks.
-    fn media_origin(&self) -> Option<Duration> {
         None
     }
 
@@ -257,6 +221,11 @@ pub trait Decoder: Send + 'static {
     ///
     /// Returns `None` if duration cannot be determined.
     fn duration(&self) -> Option<crate::DecoderDuration>;
+
+    /// Resolved delay in the decoder's original PCM clock, with its evidence.
+    fn encoder_delay(&self) -> Option<crate::delay::EncoderDelay> {
+        None
+    }
 
     /// Publish reader-hook events queued during decode.
     ///
@@ -273,6 +242,35 @@ pub trait Decoder: Send + 'static {
     fn gapless_profile(&self, _codec: Option<AudioCodec>) -> GaplessProfile {
         let track_info = self.track_info();
         GaplessProfile::new(self.spec(), track_info.gapless, track_info.gapless_tail)
+    }
+
+    /// Whether prepared consumption can deliver PCM, EOF, or an error without more input.
+    ///
+    /// Provisional Pending and Advanced outcomes are not ready. This observation performs no work and
+    /// leaves the retained result owned by the decoder until consumption or a seek.
+    fn has_prepared_result(&self) -> bool {
+        false
+    }
+
+    /// Original physical PCM position and its content-comparison basis.
+    ///
+    /// Capture both at the original head, before read-ahead can change the live
+    /// gap. The basis removes only the gap already reflected in that head's
+    /// position, independent of later PTS jumps and codec gap modelling.
+    /// Wrappers retain the exact basis while projecting the physical position.
+    /// The record survives seeks; sought output cannot establish an unknown one.
+    fn initial_pcm_origin(&self) -> Option<PcmOrigin> {
+        None
+    }
+
+    /// Non-mutating snapshot of whether an in-flight input operation owns the source.
+    fn input_state(&self) -> InputState {
+        InputState::Idle
+    }
+
+    /// Raw PCM coordinate of track-media zero, independent of gapless policy and seeks.
+    fn media_origin(&self) -> Option<Duration> {
+        None
     }
 
     /// Decode the next chunk of PCM data.
@@ -299,14 +297,6 @@ pub trait Decoder: Send + 'static {
         self.next_chunk()
     }
 
-    /// Whether prepared consumption can deliver PCM, EOF, or an error without more input.
-    ///
-    /// Provisional Pending and Advanced outcomes are not ready. This observation performs no work and
-    /// leaves the retained result owned by the decoder until consumption or a seek.
-    fn has_prepared_result(&self) -> bool {
-        false
-    }
-
     /// Prepare input and storage before entering a checked decode quantum.
     ///
     /// Completed PCM, EOF, and errors remain unchanged until the following decode call
@@ -317,43 +307,6 @@ pub trait Decoder: Send + 'static {
     /// Prepare with an explicit waiting policy for this call.
     fn prepare_next_chunk_with_wait(&mut self, _wait: PrepareWait) {
         self.prepare_next_chunk();
-    }
-
-    /// Non-mutating snapshot of whether an in-flight input operation owns the source.
-    fn input_state(&self) -> InputState {
-        InputState::Idle
-    }
-
-    /// Relinquish an in-flight input operation before another owner changes its cursor.
-    fn release_input(&mut self) -> InputState {
-        InputState::Idle
-    }
-
-    /// Seek to a time position.
-    ///
-    /// On success returns [`DecoderSeekOutcome::Landed`] with the
-    /// authoritative landed position (often a granule boundary near
-    /// the requested target — never assume `landed_at == pos`), or
-    /// [`DecoderSeekOutcome::PastEof`] when the target is beyond the
-    /// decoder's known duration. [`DecoderSeekOutcome::Pending`] carries no landing
-    /// coordinate; use [`Self::prepare_seek`] to continue that operation.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`crate::error::DecodeError::SeekFailed`] if seeking is not supported
-    /// or the position is invalid for reasons other than past-EOF.
-    fn seek(&mut self, pos: Duration) -> DecodeResult<DecoderSeekOutcome>;
-
-    /// Seek with an explicit front-side waiting policy.
-    ///
-    /// # Errors
-    /// Returns the errors described by [`Self::seek`].
-    fn seek_with_wait(
-        &mut self,
-        pos: Duration,
-        _wait: PrepareWait,
-    ) -> DecodeResult<DecoderSeekOutcome> {
-        self.seek(pos)
     }
 
     /// Continue an unresolved seek without starting it again.
@@ -377,6 +330,31 @@ pub trait Decoder: Send + 'static {
     ) -> DecodeResult<Option<DecoderSeekOutcome>> {
         self.prepare_seek()
     }
+
+    /// Delay in successfully prepared PCM, without consuming its retained chunk.
+    fn prepared_encoder_delay(&self) -> Option<crate::delay::EncoderDelay> {
+        None
+    }
+
+    /// Relinquish an in-flight input operation before another owner changes its cursor.
+    fn release_input(&mut self) -> InputState {
+        InputState::Idle
+    }
+
+    /// Seek to a time position.
+    ///
+    /// On success returns [`DecoderSeekOutcome::Landed`] with the
+    /// authoritative landed position (often a granule boundary near
+    /// the requested target — never assume `landed_at == pos`), or
+    /// [`DecoderSeekOutcome::PastEof`] when the target is beyond the
+    /// decoder's known duration. [`DecoderSeekOutcome::Pending`] carries no landing
+    /// coordinate; use [`Self::prepare_seek`] to continue that operation.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::error::DecodeError::SeekFailed`] if seeking is not supported
+    /// or the position is invalid for reasons other than past-EOF.
+    fn seek(&mut self, pos: Duration) -> DecodeResult<DecoderSeekOutcome>;
 
     /// Seeks while retaining the native sample at or before `pos` for later rendering.
     ///
@@ -402,6 +380,28 @@ pub trait Decoder: Send + 'static {
         _wait: PrepareWait,
     ) -> DecodeResult<DecoderSeekOutcome> {
         self.seek_prefix(pos)
+    }
+
+    /// Seek with an explicit front-side waiting policy.
+    ///
+    /// # Errors
+    /// Returns the errors described by [`Self::seek`].
+    fn seek_with_wait(
+        &mut self,
+        pos: Duration,
+        _wait: PrepareWait,
+    ) -> DecodeResult<DecoderSeekOutcome> {
+        self.seek(pos)
+    }
+
+    /// Install a settled track decision before exposing PCM.
+    ///
+    /// # Errors
+    /// Returns an invalid or unsupported delay projection.
+    fn set_encoder_delay(&mut self, _delay: crate::delay::EncoderDelay) -> DecodeResult<()> {
+        Err(crate::DecodeError::InvalidData {
+            detail: "decoder cannot project encoder delay",
+        })
     }
 
     /// Get the decoded audio output specification.

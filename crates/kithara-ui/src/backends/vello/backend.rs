@@ -60,7 +60,6 @@ fn image_data(image: &Image) -> Option<ImageData> {
     UPLOADED.with_borrow_mut(|uploaded| {
         uploaded.get(image, |rgba| ImageData {
             alpha_type: ImageAlphaType::Alpha,
-            // The upload copy must not keep the neutral cache allocation alive.
             data: Blob::from(rgba.to_vec()),
             format: ImageFormat::Rgba8,
             height: image.height(),

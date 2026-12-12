@@ -13,6 +13,14 @@ pub(super) enum Sink<'inbox, P: Protocol> {
 }
 
 impl<P: Protocol> Sink<'_, P> {
+    pub(super) fn closed(&mut self, answered: &AtomicWaker) {
+        if let Self::Scope { answers, id } = self {
+            let pushed = answers.try_push(ScopeReply::Closed(*id));
+            debug_assert!(pushed.is_ok(), "each scope reserves one Closed credit");
+            answered.wake();
+        }
+    }
+
     pub(super) fn reborrow(&mut self) -> Sink<'_, P> {
         match self {
             Self::Plain(answers) => Sink::Plain(answers),
@@ -29,13 +37,5 @@ impl<P: Protocol> Sink<'_, P> {
         };
         debug_assert!(pushed, "credits bound receipts");
         answered.wake();
-    }
-
-    pub(super) fn closed(&mut self, answered: &AtomicWaker) {
-        if let Self::Scope { answers, id } = self {
-            let pushed = answers.try_push(ScopeReply::Closed(*id));
-            debug_assert!(pushed.is_ok(), "each scope reserves one Closed credit");
-            answered.wake();
-        }
     }
 }

@@ -48,7 +48,6 @@ const SCRUB_TARGET_SECS: f64 = 216.07;
 /// latency (cold CDN cache, slow CI runner) so flakes surface as
 /// real bugs, not flake margin.
 const LOAD_BUDGET: Duration = Duration::from_secs(45);
-const WARMUP_PROBE_BUDGET: Duration = Duration::from_secs(30);
 const OUTCOME_BUDGET: Duration = Duration::from_secs(45);
 
 /// Minimum playback growth past `SCRUB_TARGET_SECS` that proves the
@@ -132,6 +131,8 @@ async fn wait_for_target(
     target: TrackId,
     chunks: &AtomicUsize,
 ) -> Result<(), String> {
+    const WARMUP_PROBE_BUDGET: Duration = Duration::from_secs(30);
+
     wait_until(WARMUP_PROBE_BUDGET, "native scrub target Playing", || {
         ctx.queue.current().is_some_and(|entry| entry.id == target)
             && chunks.load(Ordering::Relaxed) > 0
@@ -402,11 +403,11 @@ async fn rapid_scrub_does_not_silently_advance(#[case] backend: DecoderBackend) 
     let ctx = build_ctx().await;
     let warmup_chunks = Arc::new(AtomicUsize::new(0));
 
-    // Multi-track playlist that mirrors a real user session. The
-    // sentinel tracks bracket the target so any single-step queue
-    // advance (forward or backward) shows up as a `current_index`
-    // delta — without them, the queue cannot move and the bug
-    // silently disappears.
+    /// Multi-track playlist that mirrors a real user session. The
+    /// sentinel tracks bracket the target so any single-step queue
+    /// advance (forward or backward) shows up as a `current_index`
+    /// delta — without them, the queue cannot move and the bug
+    /// silently disappears.
     const SENTINEL_BEFORE: &str =
         "https://cdn-hls-slicer.zvuk.com/drm/track/180082552_1/master.m3u8";
     const SENTINEL_AFTER: &str = "https://cdn-hls-slicer.zvuk.com/drm/track/59232754_2/master.m3u8";
@@ -506,7 +507,7 @@ async fn rapid_scrub_does_not_silently_advance(#[case] backend: DecoderBackend) 
     let started_at = Instant::now();
     let mut event_log: Vec<TimedEvent> = Vec::new();
 
-    // Count decoded source output, before Warp, only through this target's observer.
+    /// Count decoded source output, before Warp, only through this target's observer.
     const MIN_NEW_CHUNKS_AFTER_SEEK: usize = 10;
 
     let outcome = observe_scrub_outcome(ScrubObservation {

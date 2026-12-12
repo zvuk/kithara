@@ -162,8 +162,6 @@ impl Plan<'_> {
             }
             Self::Lane(_) | Self::NotRequired(_) => false,
         };
-        // A draft that holds none of the required cases runs nothing, so its
-        // rest is the whole lane.
         Ok(match self {
             Self::Draft { .. } if draft_runs_nothing => Self::NotRequired(lane),
             Self::Rest { .. } if draft_runs_nothing => Self::Lane(lane),
@@ -203,7 +201,6 @@ fn plan<'a>(
     let nextest = matches!(&config.runner, TestRunner::Nextest(_));
     let held =
         scope.holds(&config.cargo) && (!nextest || scope.holds_narrow(request.narrow.as_deref()));
-    // A draft runs a Cargo suite it holds whole, so nothing of it is left.
     Ok(match (request.draft, held, nextest) {
         (true, true, _) => Plan::Draft { lane, scope },
         (true, false, _) | (false, true, false) => Plan::NotRequired(lane),

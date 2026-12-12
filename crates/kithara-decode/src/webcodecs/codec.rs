@@ -94,39 +94,65 @@ impl<S> WebCodecsCodec<S>
 where
     S: HasPool<u8>,
 {
-    fn recv_next(
-        &self,
-        mode: ReceiveMode,
-        deadline: Instant,
-        first: bool,
-    ) -> DecodeResult<Option<HostOut>> {
-        match (mode, first) {
-            (ReceiveMode::Poll, false) => match self.out.try_recv() {
-                Ok(output) => Ok(Some(output)),
-                Err(TryRecvError::Empty) => Ok(None),
-                Err(_) => Err(channel_disconnected("output")),
+    fn apply_output_spec(&mut self, spec: AudioSpec) -> DecodeResult<()> {
+        self.track_info.gapless = self
+            .declared_gapless
+            .map(|declaration| declaration.at(spec.sample_rate))
+            .transpose()?;
+        self.spec = spec;
+        Ok(())
+    }
+
+    pub(crate) fn open(
+        track: &TrackInfo,
+        gapless_enabled: bool,
+        pools: PoolRegion<S>,
+    ) -> DecodeResult<Self> {
+        let config = codec_config(track)?;
+        let declared_gapless = track.gapless.filter(|_| gapless_enabled);
+        let spec = checked_audio_spec(
+            ChannelLayout::unspecified(track.channels),
+            track.sample_rate,
+            "webcodecs.track.sample_rate",
+        )?;
+        let cmd = super::probe::host_sender()
+            .ok_or_else(|| DecodeError::backend(WebCodecsError::RuntimeNotInitialized))?;
+        let decoder_id = NEXT_DECODER_ID.fetch_add(1, Ordering::Relaxed);
+        let (reply_tx, out) = mpsc::channel();
+        cmd.send(HostCmd::Open {
+            reply_tx,
+            id: decoder_id,
+        })
+        .map_err(|_| channel_disconnected("command"))?;
+        let codec = Self {
+            pools,
+            decoder_id,
+            cmd,
+            out,
+            spec,
+            input_spec: spec,
+            input_codec: track.codec,
+            config,
+            declared_gapless,
+            generation: 0,
+            track_info: DecoderTrackInfo {
+                gapless: declared_gapless
+                    .map(|declaration| declaration.at(spec.sample_rate))
+                    .transpose()?,
+                ..DecoderTrackInfo::default()
             },
-            (ReceiveMode::Poll, true) => match self.out.recv_timeout(deadline) {
-                Ok(output) => Ok(Some(output)),
-                Err(RecvTimeoutError::Timeout) => Ok(None),
-                Err(_) => Err(channel_disconnected("output")),
-            },
-            (ReceiveMode::Drain, _) => match self.out.recv_timeout(deadline) {
-                Ok(output) => Ok(Some(output)),
-                Err(RecvTimeoutError::Timeout) => {
-                    tracing::warn!(
-                        codec = self.config.codec_string,
-                        decoder_id = self.decoder_id,
-                        generation = self.generation,
-                        "timed out draining WebCodecs flush"
-                    );
-                    Err(DecodeError::backend(WebCodecsError::FlushTimeout {
-                        generation: self.generation,
-                    }))
-                }
-                Err(_) => Err(channel_disconnected("output")),
-            },
-        }
+            decoded_pts: Duration::ZERO,
+            eof_draining: false,
+            eof_flushed: false,
+        };
+        codec.send_configure()?;
+        tracing::debug!(
+            decoder_id,
+            codec = codec.config.codec_string,
+            generation = 0,
+            "configured WebCodecs codec"
+        );
+        Ok(codec)
     }
 
     fn receive_output(&mut self, out: &mut SampleBuffer, mode: ReceiveMode) -> DecodeResult<u32> {
@@ -207,65 +233,39 @@ where
         }
     }
 
-    pub(crate) fn open(
-        track: &TrackInfo,
-        gapless_enabled: bool,
-        pools: PoolRegion<S>,
-    ) -> DecodeResult<Self> {
-        let config = codec_config(track)?;
-        let declared_gapless = track.gapless.filter(|_| gapless_enabled);
-        let spec = checked_audio_spec(
-            ChannelLayout::unspecified(track.channels),
-            track.sample_rate,
-            "webcodecs.track.sample_rate",
-        )?;
-        let cmd = super::probe::host_sender()
-            .ok_or_else(|| DecodeError::backend(WebCodecsError::RuntimeNotInitialized))?;
-        let decoder_id = NEXT_DECODER_ID.fetch_add(1, Ordering::Relaxed);
-        let (reply_tx, out) = mpsc::channel();
-        cmd.send(HostCmd::Open {
-            reply_tx,
-            id: decoder_id,
-        })
-        .map_err(|_| channel_disconnected("command"))?;
-        let codec = Self {
-            pools,
-            decoder_id,
-            cmd,
-            out,
-            spec,
-            input_spec: spec,
-            input_codec: track.codec,
-            config,
-            declared_gapless,
-            generation: 0,
-            track_info: DecoderTrackInfo {
-                gapless: declared_gapless
-                    .map(|declaration| declaration.at(spec.sample_rate))
-                    .transpose()?,
-                ..DecoderTrackInfo::default()
+    fn recv_next(
+        &self,
+        mode: ReceiveMode,
+        deadline: Instant,
+        first: bool,
+    ) -> DecodeResult<Option<HostOut>> {
+        match (mode, first) {
+            (ReceiveMode::Poll, false) => match self.out.try_recv() {
+                Ok(output) => Ok(Some(output)),
+                Err(TryRecvError::Empty) => Ok(None),
+                Err(_) => Err(channel_disconnected("output")),
             },
-            decoded_pts: Duration::ZERO,
-            eof_draining: false,
-            eof_flushed: false,
-        };
-        codec.send_configure()?;
-        tracing::debug!(
-            decoder_id,
-            codec = codec.config.codec_string,
-            generation = 0,
-            "configured WebCodecs codec"
-        );
-        Ok(codec)
-    }
-
-    fn apply_output_spec(&mut self, spec: AudioSpec) -> DecodeResult<()> {
-        self.track_info.gapless = self
-            .declared_gapless
-            .map(|declaration| declaration.at(spec.sample_rate))
-            .transpose()?;
-        self.spec = spec;
-        Ok(())
+            (ReceiveMode::Poll, true) => match self.out.recv_timeout(deadline) {
+                Ok(output) => Ok(Some(output)),
+                Err(RecvTimeoutError::Timeout) => Ok(None),
+                Err(_) => Err(channel_disconnected("output")),
+            },
+            (ReceiveMode::Drain, _) => match self.out.recv_timeout(deadline) {
+                Ok(output) => Ok(Some(output)),
+                Err(RecvTimeoutError::Timeout) => {
+                    tracing::warn!(
+                        codec = self.config.codec_string,
+                        decoder_id = self.decoder_id,
+                        generation = self.generation,
+                        "timed out draining WebCodecs flush"
+                    );
+                    Err(DecodeError::backend(WebCodecsError::FlushTimeout {
+                        generation: self.generation,
+                    }))
+                }
+                Err(_) => Err(channel_disconnected("output")),
+            },
+        }
     }
 
     fn write_pcm(&mut self, out: &mut SampleBuffer, pcm: PcmOut) -> DecodeResult<u32> {
@@ -350,6 +350,14 @@ where
             .map(|frames| crate::codec::DecodedPacket::new(frames, metadata))
     }
 
+    fn decoded_codec(&self) -> Option<AudioCodec> {
+        Some(crate::codec::decoded_profile(
+            self.input_codec,
+            self.input_spec,
+            self.spec,
+        ))
+    }
+
     fn decoded_pts(&self) -> Option<Duration> {
         Some(self.decoded_pts)
     }
@@ -375,14 +383,6 @@ where
 
     fn needs_eof_drain(&self, _source_sample_rate: u32) -> bool {
         true
-    }
-
-    fn decoded_codec(&self) -> Option<AudioCodec> {
-        Some(crate::codec::decoded_profile(
-            self.input_codec,
-            self.input_spec,
-            self.spec,
-        ))
     }
 
     fn spec(&self) -> AudioSpec {

@@ -88,31 +88,24 @@ pub(super) fn build(
 }
 
 impl Binary {
-    pub(super) fn native_artifact(&self) -> (&Path, &Path) {
-        (&self.executable, &self.target_dir)
-    }
-
-    pub(super) fn native_reuse(
-        executable: &Path,
-        target_dir: &Path,
-        root: &Path,
-        ctx: &Ctx,
+    pub(super) fn allocate(
+        &self,
+        filter: &str,
+        json: &Path,
+        markdown: &Path,
+        observations: &Path,
+        data: &Path,
         log: &mut Log,
-    ) -> Result<Self> {
-        let output = log.output(
-            cargo::rustc(ctx.config.tools.program("rustc")).args(["--print", "target-libdir"]),
-            true,
-        )?;
-        let libraries = cargo::library_path(
-            executable,
-            Path::new(String::from_utf8(output.stdout)?.trim()),
-        )?;
-        Ok(Self {
-            libraries,
-            executable: executable.to_owned(),
-            root: root.to_owned(),
-            target_dir: target_dir.to_owned(),
-        })
+    ) -> Result<Output> {
+        let mut command = self.command(data);
+        command
+            .env("KITHARA_BENCH_OBSERVATIONS", observations)
+            .args(["--allocations", "--no-baseline", "--export-json"])
+            .arg(json)
+            .arg("--export-md")
+            .arg(markdown)
+            .args(["--criterion-arg", filter]);
+        log.attempt(&mut command, false)
     }
 
     pub(super) fn command(&self, data: &Path) -> Command {
@@ -158,45 +151,6 @@ impl Binary {
         Ok((ids, output.stdout))
     }
 
-    pub(super) fn test(&self, filter: &str, data: &Path, log: &mut Log) -> Result<Vec<u8>> {
-        let output = log.output(
-            self.command(data).args([
-                "--criterion",
-                "--bench",
-                "--test",
-                "--criterion-arg",
-                filter,
-            ]),
-            false,
-        )?;
-        Ok(output.stdout)
-    }
-
-    pub(super) fn retain(&self, destination: &Path) -> Result<String> {
-        fs::copy(&self.executable, destination)?;
-        Ok(sha256(&fs::read(destination)?))
-    }
-
-    pub(super) fn allocate(
-        &self,
-        filter: &str,
-        json: &Path,
-        markdown: &Path,
-        observations: &Path,
-        data: &Path,
-        log: &mut Log,
-    ) -> Result<Output> {
-        let mut command = self.command(data);
-        command
-            .env("KITHARA_BENCH_OBSERVATIONS", observations)
-            .args(["--allocations", "--no-baseline", "--export-json"])
-            .arg(json)
-            .arg("--export-md")
-            .arg(markdown)
-            .args(["--criterion-arg", filter]);
-        log.attempt(&mut command, false)
-    }
-
     pub(super) fn measure(
         &self,
         filter: &str,
@@ -223,6 +177,52 @@ impl Binary {
             false,
         )?;
         Ok(())
+    }
+
+    pub(super) fn native_artifact(&self) -> (&Path, &Path) {
+        (&self.executable, &self.target_dir)
+    }
+
+    pub(super) fn native_reuse(
+        executable: &Path,
+        target_dir: &Path,
+        root: &Path,
+        ctx: &Ctx,
+        log: &mut Log,
+    ) -> Result<Self> {
+        let output = log.output(
+            cargo::rustc(ctx.config.tools.program("rustc")).args(["--print", "target-libdir"]),
+            true,
+        )?;
+        let libraries = cargo::library_path(
+            executable,
+            Path::new(String::from_utf8(output.stdout)?.trim()),
+        )?;
+        Ok(Self {
+            libraries,
+            executable: executable.to_owned(),
+            root: root.to_owned(),
+            target_dir: target_dir.to_owned(),
+        })
+    }
+
+    pub(super) fn retain(&self, destination: &Path) -> Result<String> {
+        fs::copy(&self.executable, destination)?;
+        Ok(sha256(&fs::read(destination)?))
+    }
+
+    pub(super) fn test(&self, filter: &str, data: &Path, log: &mut Log) -> Result<Vec<u8>> {
+        let output = log.output(
+            self.command(data).args([
+                "--criterion",
+                "--bench",
+                "--test",
+                "--criterion-arg",
+                filter,
+            ]),
+            false,
+        )?;
+        Ok(output.stdout)
     }
 }
 

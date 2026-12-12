@@ -45,6 +45,99 @@ impl TempoTrajectory {
         }
     }
 
+    /// The accepted transport law governing this frame and following frames.
+    #[must_use]
+    pub fn anchor_at(&self, frame: SessionFrame) -> SessionAnchor {
+        let index = self
+            .steps
+            .partition_point(|step| step.frame() <= frame)
+            .saturating_sub(1);
+        self.steps[index]
+    }
+
+    /// The continuous beat at a session frame.
+    ///
+    /// # Panics
+    /// Panics if the requested frame's beat is not representable on the session axis.
+    #[must_use]
+    pub fn beat_at(&self, frame: SessionFrame) -> SessionBeat {
+        match self.anchor_at(frame).beat_at(frame) {
+            Ok(beat) => beat,
+            Err(error) => panic!("session beat is not representable: {error}"),
+        }
+    }
+
+    /// Beat lines on or after `from`, while their frames are representable.
+    pub fn beats(&self, from: SessionFrame) -> impl Iterator<Item = SessionFrame> + '_ {
+        self.markers(from, 1.0)
+    }
+
+    /// Accepted target frames whose laws depend on an earlier change.
+    pub fn changes_after(&self, frame: SessionFrame) -> impl Iterator<Item = SessionFrame> + '_ {
+        self.steps
+            .iter()
+            .map(SessionAnchor::frame)
+            .filter(move |at| *at > frame)
+    }
+
+    /// Bar lines on or after `from`, while their frames are representable.
+    pub fn downbeats(&self, from: SessionFrame) -> impl Iterator<Item = SessionFrame> + '_ {
+        self.markers(from, f64::from(self.beats_per_bar.get()))
+    }
+
+    /// Retains the law active at `frame` and all later changes.
+    ///
+    /// Earlier frames are no longer preserved. The active anchor keeps its
+    /// original tempo approach, so beats, frames and tempos from `frame` on
+    /// remain unchanged. Returns whether an earlier prefix was removed.
+    pub fn fold_before(&mut self, frame: SessionFrame) -> bool {
+        let prefix = self
+            .steps
+            .partition_point(|step| step.frame() <= frame)
+            .saturating_sub(1);
+        self.steps.drain(..prefix);
+        prefix != 0
+    }
+
+    /// The session frame at a beat, rounded to the nearest output frame.
+    ///
+    /// # Panics
+    /// Panics if the requested beat lies outside the representable session axis.
+    #[must_use]
+    pub fn frame_at(&self, beat: SessionBeat) -> SessionFrame {
+        self.try_frame_at(beat)
+            .expect("session frame is not representable")
+    }
+
+    /// Changes the anchor tempo and keeps later tempo steps continuous.
+    ///
+    /// # Panics
+    /// Panics if the new anchor or its successors are not representable.
+    pub fn initial_tempo(&mut self, tempo: Tempo) {
+        let first = self.steps[0];
+        self.steps[0] = SessionAnchor::new(
+            first.frame(),
+            first.beat(),
+            tempo.beats_per_second(),
+            first.sample_rate(),
+        )
+        .unwrap_or_else(|error| panic!("initial session tempo is not representable: {error}"));
+        self.reanchor(1);
+    }
+
+    fn markers(&self, from: SessionFrame, stride: f64) -> impl Iterator<Item = SessionFrame> + '_ {
+        let first = (f64::from(self.beat_at(from)) / stride).floor() * stride;
+        std::iter::successors(Some(first), move |beat| {
+            let next = beat + stride;
+            (next.is_finite() && next > *beat).then_some(next)
+        })
+        .map_while(|value| {
+            let beat = SessionBeat::new(value).ok()?;
+            self.try_frame_at(beat)
+        })
+        .filter(move |frame| *frame >= from)
+    }
+
     /// Inserts a tempo step and reanchors later steps without changing their frames.
     ///
     /// # Errors
@@ -73,98 +166,15 @@ impl TempoTrajectory {
         Ok(())
     }
 
-    /// Removes a refused step, retaining the initial anchor and continuous beats.
-    pub fn withdraw(&mut self, frame: SessionFrame) {
-        if let Some(index) = self.steps.iter().position(|step| step.frame() == frame)
-            && index != 0
-        {
-            self.steps.remove(index);
-            self.reanchor(index);
+    fn reanchor(&mut self, from: usize) {
+        for index in from..self.steps.len() {
+            let next = self.steps[index];
+            self.steps[index] = self.steps[index - 1]
+                .retarget_tempo(next.frame(), next.target_beats_per_second())
+                .unwrap_or_else(|error| {
+                    panic!("successor session anchor is not representable: {error}")
+                });
         }
-    }
-
-    /// Retains the law active at `frame` and all later changes.
-    ///
-    /// Earlier frames are no longer preserved. The active anchor keeps its
-    /// original tempo approach, so beats, frames and tempos from `frame` on
-    /// remain unchanged. Returns whether an earlier prefix was removed.
-    pub fn fold_before(&mut self, frame: SessionFrame) -> bool {
-        let prefix = self
-            .steps
-            .partition_point(|step| step.frame() <= frame)
-            .saturating_sub(1);
-        self.steps.drain(..prefix);
-        prefix != 0
-    }
-
-    /// The continuous beat at a session frame.
-    ///
-    /// # Panics
-    /// Panics if the requested frame's beat is not representable on the session axis.
-    #[must_use]
-    pub fn beat_at(&self, frame: SessionFrame) -> SessionBeat {
-        match self.anchor_at(frame).beat_at(frame) {
-            Ok(beat) => beat,
-            Err(error) => panic!("session beat is not representable: {error}"),
-        }
-    }
-
-    /// The session frame at a beat, rounded to the nearest output frame.
-    ///
-    /// # Panics
-    /// Panics if the requested beat lies outside the representable session axis.
-    #[must_use]
-    pub fn frame_at(&self, beat: SessionBeat) -> SessionFrame {
-        self.try_frame_at(beat)
-            .expect("session frame is not representable")
-    }
-
-    /// The output frame at `beat`, or `None` outside the representable axis.
-    #[must_use]
-    pub fn try_frame_at(&self, beat: SessionBeat) -> Option<SessionFrame> {
-        let index = self
-            .steps
-            .partition_point(|step| step.beat() <= beat)
-            .saturating_sub(1);
-        self.steps[index].frame_at(beat).ok()
-    }
-
-    /// The reached tempo active on a frame.
-    ///
-    /// # Panics
-    /// Panics if the reached tempo is not representable as a `Tempo`.
-    #[must_use]
-    pub fn tempo_at(&self, frame: SessionFrame) -> Tempo {
-        Tempo::new(self.anchor_at(frame).tempo_at(frame) * 60.0)
-            .unwrap_or_else(|error| panic!("reached session tempo is not representable: {error}"))
-    }
-
-    /// The accepted transport law governing this frame and following frames.
-    #[must_use]
-    pub fn anchor_at(&self, frame: SessionFrame) -> SessionAnchor {
-        let index = self
-            .steps
-            .partition_point(|step| step.frame() <= frame)
-            .saturating_sub(1);
-        self.steps[index]
-    }
-
-    /// Accepted target frames whose laws depend on an earlier change.
-    pub fn changes_after(&self, frame: SessionFrame) -> impl Iterator<Item = SessionFrame> + '_ {
-        self.steps
-            .iter()
-            .map(SessionAnchor::frame)
-            .filter(move |at| *at > frame)
-    }
-
-    /// Bar lines on or after `from`, while their frames are representable.
-    pub fn downbeats(&self, from: SessionFrame) -> impl Iterator<Item = SessionFrame> + '_ {
-        self.markers(from, f64::from(self.beats_per_bar.get()))
-    }
-
-    /// Beat lines on or after `from`, while their frames are representable.
-    pub fn beats(&self, from: SessionFrame) -> impl Iterator<Item = SessionFrame> + '_ {
-        self.markers(from, 1.0)
     }
 
     /// Reanchors the trajectory on observed session geometry and tempo.
@@ -179,44 +189,34 @@ impl TempoTrajectory {
         self.steps[0].sample_rate()
     }
 
-    /// Changes the anchor tempo and keeps later tempo steps continuous.
+    /// The reached tempo active on a frame.
     ///
     /// # Panics
-    /// Panics if the new anchor or its successors are not representable.
-    pub fn initial_tempo(&mut self, tempo: Tempo) {
-        let first = self.steps[0];
-        self.steps[0] = SessionAnchor::new(
-            first.frame(),
-            first.beat(),
-            tempo.beats_per_second(),
-            first.sample_rate(),
-        )
-        .unwrap_or_else(|error| panic!("initial session tempo is not representable: {error}"));
-        self.reanchor(1);
+    /// Panics if the reached tempo is not representable as a `Tempo`.
+    #[must_use]
+    pub fn tempo_at(&self, frame: SessionFrame) -> Tempo {
+        Tempo::new(self.anchor_at(frame).tempo_at(frame) * 60.0)
+            .unwrap_or_else(|error| panic!("reached session tempo is not representable: {error}"))
     }
 
-    fn reanchor(&mut self, from: usize) {
-        for index in from..self.steps.len() {
-            let next = self.steps[index];
-            self.steps[index] = self.steps[index - 1]
-                .retarget_tempo(next.frame(), next.target_beats_per_second())
-                .unwrap_or_else(|error| {
-                    panic!("successor session anchor is not representable: {error}")
-                });
+    /// The output frame at `beat`, or `None` outside the representable axis.
+    #[must_use]
+    pub fn try_frame_at(&self, beat: SessionBeat) -> Option<SessionFrame> {
+        let index = self
+            .steps
+            .partition_point(|step| step.beat() <= beat)
+            .saturating_sub(1);
+        self.steps[index].frame_at(beat).ok()
+    }
+
+    /// Removes a refused step, retaining the initial anchor and continuous beats.
+    pub fn withdraw(&mut self, frame: SessionFrame) {
+        if let Some(index) = self.steps.iter().position(|step| step.frame() == frame)
+            && index != 0
+        {
+            self.steps.remove(index);
+            self.reanchor(index);
         }
-    }
-
-    fn markers(&self, from: SessionFrame, stride: f64) -> impl Iterator<Item = SessionFrame> + '_ {
-        let first = (f64::from(self.beat_at(from)) / stride).floor() * stride;
-        std::iter::successors(Some(first), move |beat| {
-            let next = beat + stride;
-            (next.is_finite() && next > *beat).then_some(next)
-        })
-        .map_while(|value| {
-            let beat = SessionBeat::new(value).ok()?;
-            self.try_frame_at(beat)
-        })
-        .filter(move |frame| *frame >= from)
     }
 }
 

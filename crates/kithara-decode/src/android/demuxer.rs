@@ -4,7 +4,7 @@ use std::{sync::atomic::AtomicU64, task::Poll};
 
 use kithara_android::media::OwnedFormat;
 use kithara_platform::{sync::Arc, time::Duration};
-use kithara_stream::{AudioCodec, ByteMap, PrerollHint, SegmentDescriptor};
+use kithara_stream::{AudioCodec, ByteMap, PendingReason, PrerollHint, SegmentDescriptor};
 
 use super::extractor::{AndroidMediaExtractor, TrackFormatInfo};
 use crate::{
@@ -52,7 +52,6 @@ impl AndroidMediaExtractorDemuxer {
             codec,
             channels,
             sample_rate,
-            // AMediaExtractor reports sample times in whole microseconds.
             packet_tick: Duration::from_micros(1),
             duration: if duration_us > 0 {
                 u64::try_from(duration_us)
@@ -93,6 +92,10 @@ impl Demuxer for AndroidMediaExtractorDemuxer {
         self.track_info.duration
     }
 
+    fn media_origin(&self) -> Option<Duration> {
+        Some(Duration::ZERO)
+    }
+
     fn next_frame(&mut self) -> DecodeResult<DemuxOutcome<'_>> {
         self.prepare_frame()?;
         self.next_frame_prepared()
@@ -108,8 +111,21 @@ impl Demuxer for AndroidMediaExtractorDemuxer {
             }),
             Some(PreparedPacket::Pending(reason)) => DemuxOutcome::Pending(reason),
             Some(PreparedPacket::Eof) => DemuxOutcome::Eof,
-            None => DemuxOutcome::Pending(kithara_stream::PendingReason::Retry),
+            None => DemuxOutcome::Pending(PendingReason::Retry),
         })
+    }
+
+    fn packet_metadata(&mut self) -> Poll<PacketMetadata> {
+        if let (Some(map), Some(PreparedPacket::Frame { pts, .. })) =
+            (&self.byte_map, &self.prepared)
+        {
+            self.segment = std::task::ready!(map.poll_segment_at_time(*pts));
+        }
+        Poll::Ready(
+            self.segment
+                .clone()
+                .map_or_else(PacketMetadata::default, PacketMetadata::from),
+        )
     }
 
     fn prepare_frame(&mut self) -> DecodeResult<()> {
@@ -167,24 +183,7 @@ impl Demuxer for AndroidMediaExtractorDemuxer {
         })
     }
 
-    fn media_origin(&self) -> Option<Duration> {
-        Some(Duration::ZERO)
-    }
-
     fn track_info(&self) -> &TrackInfo {
         &self.track_info
-    }
-
-    fn packet_metadata(&mut self) -> Poll<PacketMetadata> {
-        if let (Some(map), Some(PreparedPacket::Frame { pts, .. })) =
-            (&self.byte_map, &self.prepared)
-        {
-            self.segment = std::task::ready!(map.poll_segment_at_time(*pts));
-        }
-        Poll::Ready(
-            self.segment
-                .clone()
-                .map_or_else(PacketMetadata::default, PacketMetadata::from),
-        )
     }
 }

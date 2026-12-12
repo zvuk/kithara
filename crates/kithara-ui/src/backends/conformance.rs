@@ -1,12 +1,3 @@
-//! One clipped list, both backends, one question: does what a clip contains
-//! reach the pixels?
-//!
-//! Every other test in the crate asks a backend what it *recorded* — that a
-//! clip is in the list, that the scene balanced its layers. Both answered yes
-//! while the production renderer painted nothing inside the clip, because the
-//! headless harness rasterises through a different renderer than the
-//! application does. This module rasterises instead, through the renderer the
-//! application actually uses, and looks at a pixel.
 use std::sync::{LazyLock, Mutex};
 
 use futures_lite::future::block_on;

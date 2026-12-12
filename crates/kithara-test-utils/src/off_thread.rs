@@ -76,22 +76,6 @@ impl<T: 'static> OffThread<T> {
         }
     }
 
-    /// Wait for the owner to finish, then re-raise whatever it died of.
-    ///
-    /// The owner reports its panic on the completion signal, so the wait is
-    /// what makes the payload readable: a caller that skipped it would race
-    /// the unwind and report a closed channel every time. Resuming the payload
-    /// keeps the original message and location, so the failure names the
-    /// assertion that broke rather than the thread that was serving it.
-    /// Returns when the owner left nothing to re-raise.
-    async fn settled(&self) {
-        let done = self.done.lock().take();
-        let Some(done) = done else { return };
-        if let Ok(Some(payload)) = done.await {
-            panic::resume_unwind(payload);
-        }
-    }
-
     async fn serving<E, I, F>(name: &'static str, init: I, serve: F) -> Result<Self, E>
     where
         E: Send + 'static,
@@ -138,6 +122,22 @@ impl<T: 'static> OffThread<T> {
                 let _ = done_receiver.await;
                 Err(error)
             }
+        }
+    }
+
+    /// Wait for the owner to finish, then re-raise whatever it died of.
+    ///
+    /// The owner reports its panic on the completion signal, so the wait is
+    /// what makes the payload readable: a caller that skipped it would race
+    /// the unwind and report a closed channel every time. Resuming the payload
+    /// keeps the original message and location, so the failure names the
+    /// assertion that broke rather than the thread that was serving it.
+    /// Returns when the owner left nothing to re-raise.
+    async fn settled(&self) {
+        let done = self.done.lock().take();
+        let Some(done) = done else { return };
+        if let Ok(Some(payload)) = done.await {
+            panic::resume_unwind(payload);
         }
     }
 

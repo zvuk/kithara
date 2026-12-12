@@ -32,7 +32,7 @@ mod consts {
     pub(super) const MAX_SAMPLES: usize = 2048 * 8;
 }
 
-fn decoded_profile(info: &StreamInfo) -> CodecProfile {
+const fn decoded_profile(info: &StreamInfo) -> CodecProfile {
     if info.aacNumChannels < info.numChannels {
         CODEC_PROFILE_AAC_HE_V2
     } else if info.sampleRate > info.aacSampleRate || info.extAot == 5 {
@@ -75,7 +75,6 @@ where
         let Some(position) = output_position(kind, index, fronts, backs) else {
             return Ok(Channels::Discrete(u16::from(channels)));
         };
-        // FDK's default AAC_PCM_OUTPUT_CHANNEL_MAPPING=1 guarantees WAVE PCM order.
         if positions.intersects(position) || position.bits() <= previous {
             return decode_error("aac: output channel map violates WAVE order");
         }
@@ -85,7 +84,7 @@ where
     Ok(Channels::Positioned(positions))
 }
 
-fn front_position(index: u8, fronts: usize) -> Option<Position> {
+const fn front_position(index: u8, fronts: usize) -> Option<Position> {
     Some(match (fronts, index) {
         (1 | 3 | 5, 0) => Position::FRONT_CENTER,
         (2, 0) | (3, 1) | (5, 3) => Position::FRONT_LEFT,
@@ -206,7 +205,6 @@ fn configured_channel_count(configuration: u8, object_type: u8) -> Result<u8> {
 }
 
 fn configured_layout(config: AacStreamConfig) -> Result<Channels> {
-    // These are coded AAC configurations with FDK's WAVE output order, not count-selected roles.
     Ok(match config.channel_configuration {
         0 | 1 if config.channels == 2 => layouts::CHANNEL_LAYOUT_STEREO,
         1 => layouts::CHANNEL_LAYOUT_MONO,
@@ -334,7 +332,7 @@ impl AacDecoder {
             self.validate_metadata(config, &spec, frame_size, info.outputDelay)?;
         }
         if *self.buf.spec() != spec || self.buf.capacity() < samples_per_frame {
-            self.buf = AudioBuffer::new(spec.clone(), samples_per_frame);
+            self.buf = AudioBuffer::new(spec, samples_per_frame);
         }
         if configured {
             return Ok(frame_size);
@@ -356,26 +354,6 @@ impl AacDecoder {
             "AAC stream metadata refreshed from decoder",
         );
         Ok(frame_size)
-    }
-
-    fn validate_metadata(
-        &self,
-        config: AacStreamConfig,
-        spec: &AudioSpec,
-        frame_size: u32,
-        output_delay: u32,
-    ) -> Result<()> {
-        if config.sample_rate != self.config.sample_rate
-            || config.channels != self.config.channels
-            || config.object_type != self.config.object_type
-            || self.buf.spec().rate() != spec.rate()
-            || self.buf.num_planes() != spec.channels().count()
-            || self.codec_params.max_frames_per_packet != Some(u64::from(frame_size))
-            || self.output_delay != Some(output_delay)
-        {
-            return decode_error("aac: decoded stream geometry changed");
-        }
-        Ok(())
     }
 
     fn render_decoded(&mut self, info: &StreamInfo, draining: bool) -> Result<()> {
@@ -460,6 +438,26 @@ impl AacDecoder {
             output_delay: None,
             reset_error: None,
         })
+    }
+
+    fn validate_metadata(
+        &self,
+        config: AacStreamConfig,
+        spec: &AudioSpec,
+        frame_size: u32,
+        output_delay: u32,
+    ) -> Result<()> {
+        if config.sample_rate != self.config.sample_rate
+            || config.channels != self.config.channels
+            || config.object_type != self.config.object_type
+            || self.buf.spec().rate() != spec.rate()
+            || self.buf.num_planes() != spec.channels().count()
+            || self.codec_params.max_frames_per_packet != Some(u64::from(frame_size))
+            || self.output_delay != Some(output_delay)
+        {
+            return decode_error("aac: decoded stream geometry changed");
+        }
+        Ok(())
     }
 }
 

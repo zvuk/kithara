@@ -41,8 +41,8 @@ impl<'a> WriteSlot<'a> {
         }
     }
 
-    const fn under(mut self, child: &'static str) -> Self {
-        self.child = Some(child);
+    const fn edge(mut self, edge: Edge) -> Self {
+        self.edge = Some(edge);
         self
     }
 
@@ -51,8 +51,8 @@ impl<'a> WriteSlot<'a> {
         self
     }
 
-    const fn edge(mut self, edge: Edge) -> Self {
-        self.edge = Some(edge);
+    const fn under(mut self, child: &'static str) -> Self {
+        self.child = Some(child);
         self
     }
 }

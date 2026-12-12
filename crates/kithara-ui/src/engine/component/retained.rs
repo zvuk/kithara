@@ -201,15 +201,15 @@ impl RetainedComponent {
         }
     }
 
-    pub(in crate::engine) fn set_scroll_viewport(&mut self, area: Rect) {
-        if let Self::Scroll(component) = self {
-            component.set_viewport(area);
-        }
-    }
-
     pub(in crate::engine) fn select_all(&mut self) {
         if let Self::TextInput(component) = self {
             component.select_all();
+        }
+    }
+
+    pub(in crate::engine) fn set_scroll_viewport(&mut self, area: Rect) {
+        if let Self::Scroll(component) = self {
+            component.set_viewport(area);
         }
     }
 

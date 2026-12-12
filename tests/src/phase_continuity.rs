@@ -45,7 +45,7 @@ pub use crate::mock::PRELOAD_READY_RETRIES;
 pub use crate::mock::READ_PENDING_POLL;
 
 pub const E2E_SCAN_INTERVAL_FRAMES: u64 = SAMPLE_RATE as u64 / 8;
-// A complete AAC-LC output frame separates codec modulation from clock displacement.
+/// A complete AAC-LC output frame separates codec modulation from clock displacement.
 const E2E_PHASE_WINDOW_FRAMES: usize = 1_024;
 pub const SAFETY_END_MARGIN_FRAMES: u64 = 4096;
 

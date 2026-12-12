@@ -132,12 +132,12 @@ impl PcmOrigin {
     }
 
     #[must_use]
-    pub const fn position(self) -> Duration {
-        self.position
+    pub const fn comparison_base(self) -> Duration {
+        self.comparison_base
     }
 
     #[must_use]
-    pub const fn comparison_base(self) -> Duration {
-        self.comparison_base
+    pub const fn position(self) -> Duration {
+        self.position
     }
 }

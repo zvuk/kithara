@@ -152,7 +152,7 @@ fn path_ink(path: &Path) -> Option<Rect> {
 }
 
 /// The points a verb names, in the order it draws them.
-fn points(verb: Verb) -> [Option<Pt>; 3] {
+const fn points(verb: Verb) -> [Option<Pt>; 3] {
     match verb {
         Verb::Close => [None, None, None],
         Verb::CurveTo { first, second, to } => [Some(first), Some(second), Some(to)],
@@ -251,7 +251,7 @@ where
     verbs.into_iter().map(|verb| moved(*verb, by)).collect()
 }
 
-fn moved(verb: Verb, by: Transform) -> Verb {
+const fn moved(verb: Verb, by: Transform) -> Verb {
     match verb {
         Verb::Close => Verb::Close,
         Verb::CurveTo { first, second, to } => Verb::CurveTo {

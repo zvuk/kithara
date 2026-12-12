@@ -26,14 +26,6 @@ impl VisDeclaration {
         Some(Self { frame, rect })
     }
 
-    fn prepare(self, scale: f64, target: [u32; 2]) -> Option<PreparedDraw> {
-        let (uniforms, clipped) = self.physical_rect(scale, target)?;
-        Some(PreparedDraw {
-            uniforms,
-            scissor: scissor(clipped)?,
-        })
-    }
-
     fn physical_rect(self, scale: f64, target: [u32; 2]) -> Option<(Uniforms, [f64; 4])> {
         if !scale.is_finite() || scale <= 0.0 || target[0] == 0 || target[1] == 0 {
             return None;
@@ -68,6 +60,14 @@ impl VisDeclaration {
             return None;
         }
         Some((Uniforms::new(self.frame, origin, resolution), clipped))
+    }
+
+    fn prepare(self, scale: f64, target: [u32; 2]) -> Option<PreparedDraw> {
+        let (uniforms, clipped) = self.physical_rect(scale, target)?;
+        Some(PreparedDraw {
+            uniforms,
+            scissor: scissor(clipped)?,
+        })
     }
 }
 

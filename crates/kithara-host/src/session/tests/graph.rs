@@ -54,43 +54,24 @@ impl<T> GraphSession<T> {
         Self::with_sample_rate(Self::DEFAULT_SAMPLE_RATE, start)
     }
 
-    pub(crate) fn with_sample_rate<F>(rate: NonZeroU32, mut start: F) -> Self
-    where
-        F: FnMut(&mut SessionGraph, u32, &mut [DeckNode]) -> Result<T, String> + Send + 'static,
-    {
-        Self {
-            state: state_for(rate, move |ctx, rate, decks| {
-                start(ctx, rate, decks).map(|backend| SessionStream::Realtime { _backend: backend })
-            }),
-            scopes: Vec::new(),
-        }
+    pub(crate) fn configure(
+        &mut self,
+        change: HostSettingsChange,
+        at: When<kithara_signal::SessionFrame>,
+    ) -> Result<(), PlayError> {
+        self.state.begin_iteration();
+        self.state.exec(change, at, &mut ())?;
+        self.state
+            .channel
+            .as_mut()
+            .expect("graph channel")
+            .publish()
+            .map(|_| ())
+            .map_err(|_| PlayError::Closed)
     }
 
     pub(crate) fn ctx_mut(&mut self) -> Option<&mut SessionGraph> {
         self.state.ctx.as_mut()
-    }
-
-    pub(crate) fn tick(&mut self) -> Result<(), SessionError> {
-        self.state.begin_iteration();
-        tick_session(&mut self.state)?;
-        self.settle();
-        Ok(())
-    }
-
-    pub(crate) fn install(&mut self, id: BeatGridId, bus: EventBus) -> Result<(), PlayError> {
-        super::super::state::ensure_ctx(&mut self.state)?;
-        let config = DeckMixerConfig::default();
-        let scope = self
-            .state
-            .channel
-            .as_mut()
-            .expect("graph channel")
-            .open(config.slots().get())
-            .expect("fixture scope");
-        let (_ends, inputs) = MixerInputs::new(scope, config, Vec::new());
-        install_deck(&mut self.state, id, inputs, pools(), Some(bus))?;
-        self.scopes.push((id, scope));
-        Ok(())
     }
 
     /// Detaches `id`, moves an empty session to idle, and leaves its context
@@ -122,28 +103,28 @@ impl<T> GraphSession<T> {
         Ok(())
     }
 
+    pub(crate) fn install(&mut self, id: BeatGridId, bus: EventBus) -> Result<(), PlayError> {
+        super::super::state::ensure_ctx(&mut self.state)?;
+        let config = DeckMixerConfig::default();
+        let scope = self
+            .state
+            .channel
+            .as_mut()
+            .expect("graph channel")
+            .open(config.slots().get())
+            .expect("fixture scope");
+        let (_ends, inputs) = MixerInputs::new(scope, config, Vec::new());
+        install_deck(&mut self.state, id, inputs, pools(), Some(bus))?;
+        self.scopes.push((id, scope));
+        Ok(())
+    }
+
     pub(crate) fn remove(&mut self, id: BeatGridId) -> Result<(), PlayError> {
         self.idle_last(id)?;
         if self.scopes.is_empty() {
             drop_idle_context(&mut self.state)?;
         }
         Ok(())
-    }
-
-    pub(crate) fn configure(
-        &mut self,
-        change: HostSettingsChange,
-        at: When<kithara_signal::SessionFrame>,
-    ) -> Result<(), PlayError> {
-        self.state.begin_iteration();
-        self.state.exec(change, at, &mut ())?;
-        self.state
-            .channel
-            .as_mut()
-            .expect("graph channel")
-            .publish()
-            .map(|_| ())
-            .map_err(|_| PlayError::Closed)
     }
 
     fn settle(&mut self) {
@@ -169,6 +150,13 @@ impl<T> GraphSession<T> {
         }
     }
 
+    pub(crate) fn tick(&mut self) -> Result<(), SessionError> {
+        self.state.begin_iteration();
+        tick_session(&mut self.state)?;
+        self.settle();
+        Ok(())
+    }
+
     pub(crate) fn transport(&mut self) -> Option<SessionTransportSnapshot> {
         self.settle();
         committed_transport(&mut self.state)
@@ -176,6 +164,18 @@ impl<T> GraphSession<T> {
 
     pub(crate) fn view(&self) -> RootView {
         self.state.root_view.clone()
+    }
+
+    pub(crate) fn with_sample_rate<F>(rate: NonZeroU32, mut start: F) -> Self
+    where
+        F: FnMut(&mut SessionGraph, u32, &mut [DeckNode]) -> Result<T, String> + Send + 'static,
+    {
+        Self {
+            state: state_for(rate, move |ctx, rate, decks| {
+                start(ctx, rate, decks).map(|backend| SessionStream::Realtime { _backend: backend })
+            }),
+            scopes: Vec::new(),
+        }
     }
 }
 

@@ -21,10 +21,10 @@ pub struct AnalysisFingerprint {
 }
 
 impl AnalysisFingerprint {
-    /// Loudness weighting, gating and true-peak measurement law.
+    /// Beat backend, model, and artifact semantics.
     #[must_use]
-    pub fn loudness(&self) -> Option<&str> {
-        self.loudness.as_deref()
+    pub fn beat(&self) -> Option<&str> {
+        self.beat.as_deref()
     }
 
     /// Active-window geometry and RMS threshold.
@@ -39,21 +39,21 @@ impl AnalysisFingerprint {
         self.energy.as_deref()
     }
 
-    /// Beat backend, model, and artifact semantics.
+    /// Key estimator configuration and state version.
     #[must_use]
-    pub fn beat(&self) -> Option<&str> {
-        self.beat.as_deref()
+    pub fn key(&self) -> Option<&str> {
+        self.key.as_deref()
+    }
+
+    /// Loudness weighting, gating and true-peak measurement law.
+    #[must_use]
+    pub fn loudness(&self) -> Option<&str> {
+        self.loudness.as_deref()
     }
 
     /// Waveform analyzer configuration.
     #[must_use]
     pub fn waveform(&self) -> Option<&str> {
         self.waveform.as_deref()
-    }
-
-    /// Key estimator configuration and state version.
-    #[must_use]
-    pub fn key(&self) -> Option<&str> {
-        self.key.as_deref()
     }
 }

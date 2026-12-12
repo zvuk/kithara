@@ -42,7 +42,7 @@ pub struct RawBeatGrid {
     pub revision: u64,
 }
 
-pub(super) fn check_beat_count(count: usize) -> Result<(), BeatGridError> {
+pub(super) const fn check_beat_count(count: usize) -> Result<(), BeatGridError> {
     if count > consts::MAX_WIRE_BEATS {
         Err(BeatGridError::TooManyBeats { count })
     } else {

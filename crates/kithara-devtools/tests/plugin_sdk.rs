@@ -31,20 +31,16 @@ struct Settings {
 struct WorkspaceCheck(Arc<AtomicUsize>);
 
 impl Check for WorkspaceCheck {
-    fn id(&self) -> &'static str {
-        "workspace_policy"
-    }
-
     fn caches_by_file(&self) -> bool {
         true
     }
 
-    fn policy(&self) -> ScanPolicy {
-        ScanPolicy::Unfiltered
+    fn id(&self) -> &'static str {
+        "workspace_policy"
     }
 
-    fn validate_config(&self, config: &Thresholds) -> Result<()> {
-        config.parse::<Settings>(self.id()).map(|_| ())
+    fn policy(&self) -> ScanPolicy {
+        ScanPolicy::Unfiltered
     }
 
     fn run(&self, ctx: &CheckContext<'_>) -> Result<Vec<Violation>> {
@@ -63,6 +59,10 @@ impl Check for WorkspaceCheck {
                 Violation::deny(self.id(), rel.display().to_string(), "workspace policy")
             })
             .collect())
+    }
+
+    fn validate_config(&self, config: &Thresholds) -> Result<()> {
+        config.parse::<Settings>(self.id()).map(|_| ())
     }
 }
 
@@ -123,22 +123,6 @@ fn plugins_share_baselines_and_warm_verdicts_and_validate_before_execution() -> 
 struct FixScope;
 
 impl Check for FixScope {
-    fn id(&self) -> &'static str {
-        "fix_scope"
-    }
-
-    fn policy(&self) -> ScanPolicy {
-        ScanPolicy::WorkspaceSources
-    }
-
-    fn is_fixable(&self) -> bool {
-        true
-    }
-
-    fn run(&self, _ctx: &CheckContext<'_>) -> Result<Vec<Violation>> {
-        Ok(Vec::new())
-    }
-
     fn fix(&self, ctx: &CheckContext<'_>, apply: bool) -> Result<FixOutcome> {
         let path = ctx.workspace_root.join("tests/policy.rs");
         ensure!(
@@ -150,6 +134,22 @@ impl Check for FixScope {
             writes: 1,
             ..FixOutcome::default()
         })
+    }
+
+    fn id(&self) -> &'static str {
+        "fix_scope"
+    }
+
+    fn is_fixable(&self) -> bool {
+        true
+    }
+
+    fn policy(&self) -> ScanPolicy {
+        ScanPolicy::WorkspaceSources
+    }
+
+    fn run(&self, _ctx: &CheckContext<'_>) -> Result<Vec<Violation>> {
+        Ok(Vec::new())
     }
 }
 

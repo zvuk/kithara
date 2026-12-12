@@ -1,7 +1,7 @@
 #![forbid(unsafe_code)]
 
 use std::{
-    io::{self, ErrorKind},
+    io::{Error, ErrorKind},
     marker::PhantomData,
 };
 
@@ -192,7 +192,7 @@ where
         if err.is_cancelled() {
             HlsError::Cancelled
         } else {
-            HlsError::Assets(AssetsError::Io(io::Error::other(err)))
+            HlsError::Assets(AssetsError::Io(Error::other(err)))
         }
     })?
 }

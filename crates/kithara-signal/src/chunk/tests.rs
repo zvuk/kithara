@@ -1,14 +1,4 @@
 impl SourceSpan {
-    fn from_rational(
-        start: u128,
-        step: u128,
-        denominator: NonZeroU128,
-        sample_rate: NonZeroU32,
-        output_frames: u64,
-    ) -> Option<Self> {
-        Self::try_from((start, step, denominator, sample_rate, output_frames)).ok()
-    }
-
     fn from_ramp(
         start: u128,
         step: u128,
@@ -26,6 +16,16 @@ impl SourceSpan {
             output_frames,
         ))
         .ok()
+    }
+
+    fn from_rational(
+        start: u128,
+        step: u128,
+        denominator: NonZeroU128,
+        sample_rate: NonZeroU32,
+        output_frames: u64,
+    ) -> Option<Self> {
+        Self::try_from((start, step, denominator, sample_rate, output_frames)).ok()
     }
 }
 

@@ -2,6 +2,7 @@ use std::path::Path;
 
 use anyhow::Result;
 use kithara_devtools_ratchet::{
+    ScanPolicy,
     violation::Violation,
     walker::{compile_globs, matches_any, relative_to},
 };
@@ -20,6 +21,10 @@ impl Check<crate::config::StyleConfig> for DocSize {
         consts::ID
     }
 
+    fn policy(&self) -> ScanPolicy {
+        ScanPolicy::Unfiltered
+    }
+
     fn run(&self, ctx: &Context<'_>) -> Result<Vec<Violation>> {
         let cfg = &ctx.config.thresholds.doc_size;
         let mut violations = Vec::new();
@@ -34,10 +39,6 @@ impl Check<crate::config::StyleConfig> for DocSize {
         }
         violations.sort_by(|a, b| a.key.cmp(&b.key));
         Ok(violations)
-    }
-
-    fn policy(&self) -> kithara_devtools_ratchet::ScanPolicy {
-        kithara_devtools_ratchet::ScanPolicy::Unfiltered
     }
 }
 

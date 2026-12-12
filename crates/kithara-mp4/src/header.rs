@@ -1,5 +1,3 @@
-//! Bounded MP4/ISO-BMFF box header representation and wire parser.
-
 use crate::consts;
 
 /// Maximum wire size in bytes of an MP4 box header (extended 64-bit form).

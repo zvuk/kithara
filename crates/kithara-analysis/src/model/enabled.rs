@@ -1,6 +1,6 @@
 use kithara_bufpool::{HasPool, PoolRegion};
 use kithara_platform::sync::Arc;
-use kithara_resampler::ResamplerBackend;
+use kithara_resampler::{ResamplerBackend, ResamplerQuality};
 use sha2::{Digest, Sha256};
 use tracing::warn;
 
@@ -89,10 +89,10 @@ where
     );
     semantic.update(config.resampler_backend().name());
     semantic.update([match config.resampler_quality {
-        kithara_resampler::ResamplerQuality::Fast => 0,
-        kithara_resampler::ResamplerQuality::Normal => 1,
-        kithara_resampler::ResamplerQuality::Good => 2,
-        kithara_resampler::ResamplerQuality::High => 3,
+        ResamplerQuality::Fast => 0,
+        ResamplerQuality::Normal => 1,
+        ResamplerQuality::Good => 2,
+        ResamplerQuality::High => 3,
     }]);
     match kind {
         #[cfg(feature = "beat-nn")]

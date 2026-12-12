@@ -115,21 +115,6 @@ impl MusicalKey {
         ["10A", "3m", "B minor"],
     ];
 
-    delegate::delegate! {
-        to self {
-            /// Open Key label (`1d`..`12d` for major, `1m`..`12m` for minor) on the wheel of fifths.
-            #[must_use]
-            #[expr($[1])]
-            #[call(notation)]
-            pub const fn open_key(self) -> &'static str;
-            /// Camelot label (`1B`..`12B` for major, `1A`..`12A` for minor).
-            #[must_use]
-            #[expr($[0])]
-            #[call(notation)]
-            pub const fn camelot(self) -> &'static str;
-        }
-    }
-
     /// Parse an exact, case-sensitive Camelot label.
     ///
     /// # Errors
@@ -154,6 +139,19 @@ impl MusicalKey {
         &Self::NOTATIONS[offset + self.tonic.semitone() as usize]
     }
 
+    /// Zero-based position of this key on the Open Key wheel, from C major or A minor.
+    #[must_use]
+    pub const fn open_key_index(self) -> usize {
+        const FIFTH: usize = 7;
+        const RELATIVE_MAJOR: usize = 3;
+        let tonic = self.tonic.semitone() as usize;
+        let major = match self.mode {
+            Mode::Major => tonic,
+            Mode::Minor => tonic + RELATIVE_MAJOR,
+        };
+        FIFTH * major % 12
+    }
+
     fn parse(
         label: &str,
         select: impl Fn(&[&'static str; 3]) -> &'static str,
@@ -168,19 +166,6 @@ impl MusicalKey {
             .ok_or(KeyParseError)
     }
 
-    /// Zero-based position of this key on the Open Key wheel, from C major or A minor.
-    #[must_use]
-    pub const fn open_key_index(self) -> usize {
-        const FIFTH: usize = 7;
-        const RELATIVE_MAJOR: usize = 3;
-        let tonic = self.tonic.semitone() as usize;
-        let major = match self.mode {
-            Mode::Major => tonic,
-            Mode::Minor => tonic + RELATIVE_MAJOR,
-        };
-        FIFTH * major % 12
-    }
-
     /// This key moved by `semitones`, keeping its mode.
     #[must_use]
     pub fn transposed(self, semitones: i8) -> Self {
@@ -189,6 +174,21 @@ impl MusicalKey {
         Self {
             tonic,
             mode: self.mode,
+        }
+    }
+
+    delegate::delegate! {
+        to self {
+            /// Open Key label (`1d`..`12d` for major, `1m`..`12m` for minor) on the wheel of fifths.
+            #[must_use]
+            #[expr($[1])]
+            #[call(notation)]
+            pub const fn open_key(self) -> &'static str;
+            /// Camelot label (`1B`..`12B` for major, `1A`..`12A` for minor).
+            #[must_use]
+            #[expr($[0])]
+            #[call(notation)]
+            pub const fn camelot(self) -> &'static str;
         }
     }
 }

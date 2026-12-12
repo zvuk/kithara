@@ -11,18 +11,6 @@ impl<S> HlsVariant<S>
 where
     S: HasPool<u8> + Send + Sync + 'static,
 {
-    #[kithara::probe(variant = self.variant as u64, natural_total = self.layout.total_bytes())]
-    pub(crate) fn total_bytes(&self) -> u64 {
-        let total = self.layout.total_bytes();
-        if !needs_exact_byte_sizes(self.profile.codec, self.profile.container)
-            && let Some(alias) = self.seek.alias.load()
-            && let Some(offset) = self.layout.segment_byte_offset(alias.segment)
-        {
-            return alias.anchor.saturating_add(total.saturating_sub(offset));
-        }
-        total
-    }
-
     pub(crate) fn authoritative_len(&self) -> Option<u64> {
         self.layout.try_published(|| {
             let total = self.total_bytes();
@@ -95,15 +83,19 @@ where
         })
     }
 
+    pub(crate) fn header_is_addressable(&self) -> bool {
+        self.segments().header_is_addressable()
+    }
+
+    pub(crate) fn known_segment_count(&self) -> Option<u32> {
+        self.layout.is_complete().then(|| self.segment_end())
+    }
+
     /// Whether full-range, exact geometry has no deferred prefix and needs no layout re-mint.
     /// A live seek tail alone changes nothing, but even an already-exact size can have a parked revision.
     /// Gates seek reset and [`Self::reset_layout_to_full_range`]; locks deferred state, so off-RT only.
     pub(crate) fn layout_seek_invariant(&self) -> bool {
         self.layout.is_canonical_complete() && self.seek.deferred_prefix.lock().is_empty()
-    }
-
-    pub(crate) fn known_segment_count(&self) -> Option<u32> {
-        self.layout.is_complete().then(|| self.segment_end())
     }
 
     /// Resets under the layout's write lock so the seek tail's freeze retirement and the sizes
@@ -121,8 +113,16 @@ where
         });
     }
 
-    pub(crate) fn header_is_addressable(&self) -> bool {
-        self.segments().header_is_addressable()
+    #[kithara::probe(variant = self.variant as u64, natural_total = self.layout.total_bytes())]
+    pub(crate) fn total_bytes(&self) -> u64 {
+        let total = self.layout.total_bytes();
+        if !needs_exact_byte_sizes(self.profile.codec, self.profile.container)
+            && let Some(alias) = self.seek.alias.load()
+            && let Some(offset) = self.layout.segment_byte_offset(alias.segment)
+        {
+            return alias.anchor.saturating_add(total.saturating_sub(offset));
+        }
+        total
     }
 
     delegate::delegate! {

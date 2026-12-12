@@ -78,7 +78,7 @@ impl TryFrom<RawBeatGrid> for BeatGridModel {
 }
 
 /// Keeps wire error variants while sync owns geometric validation.
-fn geometry_error(error: TrackGridError) -> BeatGridError {
+const fn geometry_error(error: TrackGridError) -> BeatGridError {
     match error {
         TrackGridError::Bpm { bpm } => BeatGridError::Bpm { bpm },
         TrackGridError::Time { seconds } => BeatGridError::Time { seconds },

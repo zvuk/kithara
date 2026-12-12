@@ -39,17 +39,17 @@ pub struct CrossfadeEnvelope {
 }
 
 impl CrossfadeEnvelope {
+    /// The admitted musical `(start, end)` beat interval, or `None` for seconds.
+    #[must_use]
+    pub fn beats(&self) -> Option<(SessionBeat, SessionBeat)> {
+        self.interval.map(|interval| (interval.start, interval.end))
+    }
+
     pub(crate) const fn physical(settings: CrossfadeSettings) -> Self {
         Self {
             settings,
             interval: None,
         }
-    }
-
-    /// The admitted musical `(start, end)` beat interval, or `None` for seconds.
-    #[must_use]
-    pub fn beats(&self) -> Option<(SessionBeat, SessionBeat)> {
-        self.interval.map(|interval| (interval.start, interval.end))
     }
 
     pub(crate) fn rebase_at(

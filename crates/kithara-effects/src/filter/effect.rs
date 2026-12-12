@@ -49,10 +49,35 @@ impl FilterEffect {
         }
     }
 
-    /// The knob value the filter currently runs at.
-    #[must_use]
-    pub fn knob(&self) -> f64 {
-        self.knob.current_value()
+    /// Advance a manual glide while an exhausted filter has no audio input.
+    pub fn advance(&mut self, frames: usize) {
+        for _ in 0..frames {
+            if self.knob.has_settled() {
+                break;
+            }
+            self.knob.next_smoothed();
+            self.knob.settle();
+        }
+        let side = self
+            .settings
+            .response(self.rate, self.knob.current_value())
+            .map(|(kind, _)| kind);
+        self.stage.enter(side);
+    }
+
+    fn check_planes<P: DerefMut<Target = [f32]>>(
+        planes: &[P],
+        range: &Range<usize>,
+    ) -> Result<(), FilterError> {
+        if planes.len() == consts::STEREO.get()
+            && planes
+                .iter()
+                .all(|plane| plane.get(range.clone()).is_some())
+        {
+            Ok(())
+        } else {
+            Err(FilterError::Shape)
+        }
     }
 
     /// Glide to a manual knob target from the current knob value.
@@ -68,13 +93,10 @@ impl FilterEffect {
         self.knob.set_value(target);
     }
 
-    /// Retune at a new rate without allocating or resetting history; the knob
-    /// map recomputes its cutoffs for that rate.
-    pub fn update_sample_rate(&mut self, rate: NonZeroU32) {
-        if rate != self.rate {
-            self.knob.update_sample_rate(rate);
-            self.rate = rate;
-        }
+    /// The knob value the filter currently runs at.
+    #[must_use]
+    pub fn knob(&self) -> f64 {
+        self.knob.current_value()
     }
 
     /// Filter a validated range of every plane in place under the manual knob.
@@ -140,43 +162,6 @@ impl FilterEffect {
         Ok(())
     }
 
-    fn check_planes<P: DerefMut<Target = [f32]>>(
-        planes: &[P],
-        range: &Range<usize>,
-    ) -> Result<(), FilterError> {
-        if planes.len() == consts::STEREO.get()
-            && planes
-                .iter()
-                .all(|plane| plane.get(range.clone()).is_some())
-        {
-            Ok(())
-        } else {
-            Err(FilterError::Shape)
-        }
-    }
-
-    /// Advance a manual glide while an exhausted filter has no audio input.
-    pub fn advance(&mut self, frames: usize) {
-        for _ in 0..frames {
-            if self.knob.has_settled() {
-                break;
-            }
-            self.knob.next_smoothed();
-            self.knob.settle();
-        }
-        let side = self
-            .settings
-            .response(self.rate, self.knob.current_value())
-            .map(|(kind, _)| kind);
-        self.stage.enter(side);
-    }
-
-    /// Whether the filter holds no history: at the center, or after reset or a quiet tail.
-    #[must_use]
-    pub fn tail_exhausted(&self) -> bool {
-        self.stage.side.is_none() || self.stage.filter.is_reset()
-    }
-
     /// Clear filter history and finish the current manual glide.
     pub fn reset(&mut self) {
         self.knob.reset_to_target();
@@ -185,6 +170,21 @@ impl FilterEffect {
             .settings
             .response(self.rate, self.knob.current_value())
             .map(|(kind, _)| kind);
+    }
+
+    /// Whether the filter holds no history: at the center, or after reset or a quiet tail.
+    #[must_use]
+    pub fn tail_exhausted(&self) -> bool {
+        self.stage.side.is_none() || self.stage.filter.is_reset()
+    }
+
+    /// Retune at a new rate without allocating or resetting history; the knob
+    /// map recomputes its cutoffs for that rate.
+    pub fn update_sample_rate(&mut self, rate: NonZeroU32) {
+        if rate != self.rate {
+            self.knob.update_sample_rate(rate);
+            self.rate = rate;
+        }
     }
 }
 

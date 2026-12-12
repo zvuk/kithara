@@ -177,24 +177,6 @@ where
             .map_err(QueueError::from)
     }
 
-    /// The open of `id` from `source`, its decoder reaching `observer`, and
-    /// the load that owns its token. The cover read and the slow-transfer
-    /// watch start beside it.
-    pub(crate) fn start(
-        &self,
-        id: TrackId,
-        source: TrackSource<S>,
-        observer: Box<dyn AudioObserver>,
-        output: &OutputSnapshot,
-    ) -> Result<(ResourceLoad, TrackLoad), QueueError> {
-        let (config, item) = self.prepare_source(id, source, output, observer)?;
-        let load = TrackLoad::new(&config)?;
-        let runtime = self.runtime.as_ref().ok_or(QueueError::NoRuntime)?;
-        self.read_cover(runtime, id, &config, &load);
-        self.watch_for_slow_transfer(runtime, id, &config, &load);
-        Ok((item, load))
-    }
-
     /// Read the track's cover beside its audio, over the load's transport and
     /// the track's token, and report it to the queue, which places it while
     /// that token lives. The audio never waits for the cover, and a cover
@@ -226,6 +208,24 @@ where
                 Err(error) => warn!(?id, %error, "the track's cover never arrived"),
             }
         }));
+    }
+
+    /// The open of `id` from `source`, its decoder reaching `observer`, and
+    /// the load that owns its token. The cover read and the slow-transfer
+    /// watch start beside it.
+    pub(crate) fn start(
+        &self,
+        id: TrackId,
+        source: TrackSource<S>,
+        observer: Box<dyn AudioObserver>,
+        output: &OutputSnapshot,
+    ) -> Result<(ResourceLoad, TrackLoad), QueueError> {
+        let (config, item) = self.prepare_source(id, source, output, observer)?;
+        let load = TrackLoad::new(&config)?;
+        let runtime = self.runtime.as_ref().ok_or(QueueError::NoRuntime)?;
+        self.read_cover(runtime, id, &config, &load);
+        self.watch_for_slow_transfer(runtime, id, &config, &load);
+        Ok((item, load))
     }
 
     /// Watch the load's bus for its first slow transfer. The watch

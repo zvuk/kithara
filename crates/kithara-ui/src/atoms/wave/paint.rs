@@ -111,19 +111,6 @@ impl WavePaint<'_> {
         matches!(self.style, WaveStyle::Hero)
     }
 
-    pub(crate) fn paint_with_strips(
-        &self,
-        list: &mut DrawListBuilder,
-        text: &mut TextContext,
-        bounds: Rect,
-        show_overlay: bool,
-        scale: f32,
-        strips: &mut WaveStrips,
-    ) {
-        self.paint_wave_with_strips(list, text, bounds, scale, strips);
-        self.paint_foreground(list, text, bounds, show_overlay);
-    }
-
     #[cfg(test)]
     pub(crate) fn paint(
         &self,
@@ -257,6 +244,19 @@ impl WavePaint<'_> {
             strips.clear();
         }
         border(list, bounds, self.metrics.frame, self.border);
+    }
+
+    pub(crate) fn paint_with_strips(
+        &self,
+        list: &mut DrawListBuilder,
+        text: &mut TextContext,
+        bounds: Rect,
+        show_overlay: bool,
+        scale: f32,
+        strips: &mut WaveStrips,
+    ) {
+        self.paint_wave_with_strips(list, text, bounds, scale, strips);
+        self.paint_foreground(list, text, bounds, show_overlay);
     }
 }
 

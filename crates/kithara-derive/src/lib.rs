@@ -1,8 +1,3 @@
-//! `kithara-derive` — the derive macros shared by Kithara's production crates.
-//!
-//! `lib.rs` holds only the `#[proc_macro_derive]` entry points Rust requires in
-//! a crate root and delegates to the module that owns each expansion.
-
 mod config;
 #[macro_use]
 mod entrypoints;

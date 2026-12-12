@@ -1,34 +1,3 @@
-//! What a page draws when its clock is held, and when its clock runs.
-//!
-//! A window redraws a page whenever anything wakes it, and a still page has to
-//! come out the same every time: two different pictures of one moment cannot be
-//! told apart from a page that moved, so the cheapest oracle there is — did the
-//! picture change — would be measuring the host rather than the page.
-//!
-//! The two questions are one instrument used both ways round, and neither is
-//! worth anything without the other: a page held at one moment must draw the
-//! same picture twice, and a page whose document declares motion must draw a
-//! different one once its clock has run. Without the second, a host that drew
-//! nothing at all would pass the first.
-//!
-//! Each host is asked at the last artefact this toolkit owns, and the two are
-//! not the same artefact. The immediate host is read back as pixels: what it
-//! hands wgpu comes out of the texture the same bytes every time, so a pixel
-//! that differs is something drawn differently. The retained host is read as the
-//! scene it hands Vello, because past that point the bytes stop being ours —
-//! measured here, one unchanged scene rasterises to as many as six different
-//! pixels from one call to the next, so pixels would report the engine's own
-//! noise as the page moving.
-//!
-//! That choice of artefact decides which host answers which question. Both
-//! answer the still one. Only the immediate host answers the moving one, because
-//! a scene cannot: the visualiser page moves in a native pass that never enters
-//! one. The retained host's answer to that lives in the walk beside this, asked
-//! of its loop instead of its picture.
-//!
-//! Neither uses the software backend the walk settles its own question on: a
-//! page of plain controls comes out of that one blank but for its title, so a
-//! picture taken there answers nothing about a page.
 use kithara_platform::time::Duration;
 use kithara_test_utils::kithara;
 

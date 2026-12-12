@@ -64,7 +64,6 @@ impl TransportAudio {
                 .source
                 .read(&mut self.packet[self.filled..])
                 .map_err(|error| {
-                    // ADTS treats UnexpectedEof as EOS; a failed TS read must remain an error.
                     if error.kind() == io::ErrorKind::UnexpectedEof {
                         io::Error::new(io::ErrorKind::InvalidData, error)
                     } else {
@@ -124,7 +123,6 @@ impl TransportAudio {
             .filter(|segment| end <= segment.byte_range.end)
             .ok_or_else(|| Self::invalid_data("MPEG-TS packet has no source segment"))?;
         if self.segment.is_some() {
-            // PES continuity belongs to one TS segment; ADTS framing spans the byte stream.
             self.context.reset_program();
             self.demux = Demultiplex::new(&mut self.context);
         }
@@ -189,8 +187,7 @@ impl MediaSource for TransportAudio {
     }
 }
 
-#[cfg(test)]
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use std::io::{self, Cursor, ErrorKind, Read, Seek, SeekFrom};
 

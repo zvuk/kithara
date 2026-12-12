@@ -1,4 +1,5 @@
 use kithara::platform::thread::set_wasm_shim_name;
+use tracing::Level;
 use tracing_log::LogTracer;
 use tracing_wasm::WASMLayerConfigBuilder;
 use wasm_bindgen::{JsValue, prelude::wasm_bindgen};
@@ -37,11 +38,11 @@ pub fn setup() -> Result<(), JsValue> {
 /// audio-graph dump — reaches the browser console on the page and on every
 /// worker, which is what a CI lane log collects megabytes of. A verbose build
 /// opts back in at compile time.
-fn web_log_level() -> tracing::Level {
+fn web_log_level() -> Level {
     match option_env!("KITHARA_WEB_LOG") {
-        Some("trace") => tracing::Level::TRACE,
-        Some("debug") => tracing::Level::DEBUG,
-        _ => tracing::Level::INFO,
+        Some("trace") => Level::TRACE,
+        Some("debug") => Level::DEBUG,
+        _ => Level::INFO,
     }
 }
 

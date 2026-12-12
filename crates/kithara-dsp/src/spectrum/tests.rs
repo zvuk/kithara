@@ -8,17 +8,11 @@ use num_traits::ToPrimitive;
 
 use super::{Autocorrelation, Fft, FftLen, Spectrum, SpectrumError, fft::hann, oracle};
 
-const VALID: [usize; 9] = [16, 32, 48, 64, 80, 240, 1024, 3072, 4096];
-const INVALID: [usize; 10] = [0, 1, 2, 8, 12, 17, 24, 40, 112, 144];
 const LENGTHS: [usize; 7] = [16, 48, 80, 240, 1024, 3072, 4096];
 const FRAME: usize = 1024;
-const SHORT: usize = 700;
 const UNWRITTEN: f32 = -1.0;
-/// The coefficient of the window novelty tabulated for itself.
-const NOVELTY_A0: f32 = 0.5;
 /// The periodicity window of beat's period stage.
 const LAGS: usize = 512;
-const SHORT_LAGS: usize = 300;
 
 fn fft(len: usize) -> Fft {
     Fft::new(FftLen::new(len).expect("the test lengths are FFT lengths"))
@@ -44,6 +38,9 @@ fn windowed(frame: &[f32], len: FftLen) -> Vec<f32> {
 
 #[kithara::test]
 fn fft_lengths_are_the_real_dft_lengths_vdsp_builds() {
+    const VALID: [usize; 9] = [16, 32, 48, 64, 80, 240, 1024, 3072, 4096];
+    const INVALID: [usize; 10] = [0, 1, 2, 8, 12, 17, 24, 40, 112, 144];
+
     for len in VALID {
         let fft_len = FftLen::new(len).expect("a valid FFT length");
         assert_eq!(fft_len.get(), len);
@@ -57,6 +54,9 @@ fn fft_lengths_are_the_real_dft_lengths_vdsp_builds() {
 
 #[kithara::test]
 fn the_window_is_the_hann_window_novelty_tabulated() {
+    /// The coefficient of the window novelty tabulated for itself.
+    const NOVELTY_A0: f32 = 0.5;
+
     let len = FftLen::new(FRAME).expect("a valid FFT length");
     let step = TAU / 1023.0_f32;
     let expected: Vec<u32> = (0..1024_u16)
@@ -111,6 +111,8 @@ fn dc_and_nyquist_bins_are_real() {
 
 #[kithara::test]
 fn a_short_frame_is_the_zero_padded_frame() {
+    const SHORT: usize = 700;
+
     let fft = fft(FRAME);
     let short = oracle::mix(SHORT);
     let padded: Vec<f32> = short
@@ -200,6 +202,8 @@ fn autocorrelation() -> Autocorrelation {
 /// one cut to `N`, and a reused instance forgets the frame before.
 #[kithara::test]
 fn autocorrelation_tracks_the_unbiased_f64_estimate() {
+    const SHORT_LAGS: usize = 300;
+
     let mut acf = autocorrelation();
     let long = oracle::mix(LAGS.saturating_mul(2));
     let frames = [

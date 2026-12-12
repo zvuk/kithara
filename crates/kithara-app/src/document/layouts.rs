@@ -47,7 +47,6 @@ impl DrmIdentityLayout {
                     .any(|domain| domain_matches(domain, host))
             })
         })?;
-        // The layout hashes this discriminator; no cipher bytes become a path.
         Some(self.query.root(&AssetSource::Remote {
             url: url.clone(),
             discriminator: Some(format!(
@@ -64,7 +63,6 @@ impl DrmIdentityLayout {
 impl AssetLayout for DrmIdentityLayout {
     fn path(&self, resource: &AssetResource) -> String {
         let path = self.query.path(resource);
-        // A key URL may be hosted outside the source domain.
         if let AssetResource::Url(url) = resource
             && let Some(identity) = self.identity(url, None)
         {

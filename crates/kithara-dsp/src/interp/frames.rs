@@ -65,7 +65,6 @@ pub fn weighted_frames(
     if offsets.is_empty() || offsets.len() != weights.len() {
         return Err(InterpError::InvalidShape);
     }
-    // Equal view lengths prevent later channels from refusing after the first write.
     for (samples, total) in samples.windows(window_len).zip(output) {
         let mut sum = 0.0;
         for (&offset, &weight) in offsets.iter().zip(weights) {

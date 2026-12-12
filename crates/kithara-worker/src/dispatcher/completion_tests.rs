@@ -98,17 +98,17 @@ struct JoinSelf {
 }
 
 impl Task for JoinSelf {
+    fn on_cancel(&mut self) {
+        self.completed
+            .send(self.dispatcher.shutdown_and_join())
+            .expect("self-join result receiver");
+    }
+
     fn tick(&mut self) -> TickResult {
         if let Some(ready) = self.ready.take() {
             ready.send(()).expect("task ready receiver");
         }
         TickResult::Waiting
-    }
-
-    fn on_cancel(&mut self) {
-        self.completed
-            .send(self.dispatcher.shutdown_and_join())
-            .expect("self-join result receiver");
     }
 }
 

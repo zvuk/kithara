@@ -111,38 +111,6 @@ where
     S: HasPool<u8> + HasPool<f32> + Send + Sync + 'static,
     F: TrackFactory,
 {
-    pub(super) fn validate_command(&self, command: &QueueCommand<S>) -> Result<(), QueueError> {
-        self.ensure_open()?;
-        if let QueueCommand::Select { transition, .. } = command {
-            transition
-                .settings(self.config.settings.crossfade())
-                .validate()
-                .map_err(PlayError::from)?;
-        }
-        if let QueueCommand::Append { id, .. }
-        | QueueCommand::Insert { id, .. }
-        | QueueCommand::ReplaceAt { id, .. } = command
-            && self.tracks.records().iter().any(|entry| entry.id == *id)
-        {
-            return Err(QueueError::DuplicateTrackId(*id));
-        }
-        let id = match command {
-            QueueCommand::Select { id, .. }
-            | QueueCommand::ReplaceSource { id, .. }
-            | QueueCommand::Remove(id) => Some(*id),
-            QueueCommand::Insert { after, .. } => *after,
-            _ => None,
-        };
-        if let Some(id) = id {
-            self.tracks
-                .records()
-                .iter()
-                .find(|record| record.id == id)
-                .ok_or(QueueError::UnknownTrackId(id))?;
-        }
-        Ok(())
-    }
-
     pub(super) fn apply_command(
         &mut self,
         command: QueueCommand<S>,
@@ -233,6 +201,38 @@ where
             }
         }
     }
+
+    pub(super) fn validate_command(&self, command: &QueueCommand<S>) -> Result<(), QueueError> {
+        self.ensure_open()?;
+        if let QueueCommand::Select { transition, .. } = command {
+            transition
+                .settings(self.config.settings.crossfade())
+                .validate()
+                .map_err(PlayError::from)?;
+        }
+        if let QueueCommand::Append { id, .. }
+        | QueueCommand::Insert { id, .. }
+        | QueueCommand::ReplaceAt { id, .. } = command
+            && self.tracks.records().iter().any(|entry| entry.id == *id)
+        {
+            return Err(QueueError::DuplicateTrackId(*id));
+        }
+        let id = match command {
+            QueueCommand::Select { id, .. }
+            | QueueCommand::ReplaceSource { id, .. }
+            | QueueCommand::Remove(id) => Some(*id),
+            QueueCommand::Insert { after, .. } => *after,
+            _ => None,
+        };
+        if let Some(id) = id {
+            self.tracks
+                .records()
+                .iter()
+                .find(|record| record.id == id)
+                .ok_or(QueueError::UnknownTrackId(id))?;
+        }
+        Ok(())
+    }
 }
 
 impl<S, F> Queue<S, F>
@@ -288,33 +288,6 @@ where
         }
     }
 
-    fn insert_after(
-        &mut self,
-        id: TrackId,
-        source: TrackSource<S>,
-        after: Option<TrackId>,
-        output: Option<&OutputSnapshot>,
-        out: &mut Outbox<'_>,
-    ) -> Result<Option<Seq>, QueueError> {
-        let index = match after {
-            Some(after) => {
-                self.tracks
-                    .records()
-                    .iter()
-                    .position(|record| record.id == after)
-                    .ok_or(QueueError::UnknownTrackId(after))?
-                    + 1
-            }
-            None => 0,
-        };
-        self.insert_entry(id, source, Position::ZERO, Placement::At(index));
-        if after == self.current && self.current.is_some() {
-            self.cancel_auto(out)?;
-        }
-        self.arm_initial_load(output, out);
-        Ok(None)
-    }
-
     fn apply_queue_settings(
         &mut self,
         command: QueueCommand<S>,
@@ -360,6 +333,33 @@ where
         }
     }
 
+    fn insert_after(
+        &mut self,
+        id: TrackId,
+        source: TrackSource<S>,
+        after: Option<TrackId>,
+        output: Option<&OutputSnapshot>,
+        out: &mut Outbox<'_>,
+    ) -> Result<Option<Seq>, QueueError> {
+        let index = match after {
+            Some(after) => {
+                self.tracks
+                    .records()
+                    .iter()
+                    .position(|record| record.id == after)
+                    .ok_or(QueueError::UnknownTrackId(after))?
+                    + 1
+            }
+            None => 0,
+        };
+        self.insert_entry(id, source, Position::ZERO, Placement::At(index));
+        if after == self.current && self.current.is_some() {
+            self.cancel_auto(out)?;
+        }
+        self.arm_initial_load(output, out);
+        Ok(None)
+    }
+
     fn set_repeat_mode(
         &mut self,
         mode: RepeatMode,
@@ -382,213 +382,6 @@ where
     S: HasPool<u8> + HasPool<f32> + Send + Sync + 'static,
     F: TrackFactory,
 {
-    fn pause_at(
-        &mut self,
-        at: When<SessionFrame>,
-        out: &mut Outbox<'_>,
-    ) -> Result<Option<Seq>, QueueError> {
-        if let Some(target) = self.target.as_mut().filter(|target| target.seated()) {
-            target.set_playing(false);
-            return Ok(None);
-        }
-        let changing = self.target.is_some_and(|target| {
-            target.playing
-                && self.current == Some(target.to)
-                && self.tracks.is_changing_source(target.to)
-        });
-        if !changing && self.active_current_index().is_none() && self.target.is_some() {
-            self.withdraw_transition(out)?;
-            self.target
-                .as_mut()
-                .ok_or(PlayError::NotReady)?
-                .set_playing(false);
-            return self.enter_armed(out).map_err(Into::into);
-        }
-        // The sounding track takes its stop before the queue drops what it
-        // armed: a refusal leaves everything armed.
-        let sent = self.transport(TrackCommand::Pause { at }, out)?;
-        if changing {
-            self.cancel_target(out)?;
-        }
-        if let Some(target) = self.target.as_mut().filter(|target| !target.auto) {
-            target.set_playing(false);
-        }
-        self.cancel_auto(out)?;
-        Ok(sent)
-    }
-
-    fn play_at(
-        &mut self,
-        at: When<SessionFrame>,
-        output: Option<&OutputSnapshot>,
-        out: &mut Outbox<'_>,
-    ) -> Result<Option<Seq>, QueueError> {
-        if let Some(target) = self.target.as_mut().filter(|target| target.seated()) {
-            target.set_playing(true);
-            return Ok(None);
-        }
-        let requested = self
-            .target
-            .filter(|target| !target.auto)
-            .map(|target| (target.to, target.transition))
-            .or_else(|| self.current.map(|id| (id, Transition::None)));
-        if let Some((id, transition)) = requested
-            && self
-                .tracks
-                .records()
-                .iter()
-                .any(|record| record.id == id && matches!(record.status, TrackStatus::Failed(_)))
-        {
-            return self.request_transition(
-                TransitionRequest {
-                    id,
-                    transition,
-                    at: When::Next,
-                    reason: AdvanceReason::UserSelect,
-                    auto: false,
-                    playing: true,
-                },
-                output,
-                out,
-            );
-        }
-        if self.active_current_index().is_some() {
-            // The sounding track takes its start before the armed transition
-            // is told to play: a refusal leaves the transition as it was.
-            let sent = self.transport(TrackCommand::Play { at }, out)?;
-            if let Some(target) = self.target.as_mut().filter(|target| !target.auto) {
-                target.set_playing(true);
-            }
-            if let Some(id) = self.current {
-                self.tracks.set_status(id, TrackStatus::Consumed);
-            }
-            Ok(sent)
-        } else if self.target.is_some() {
-            self.target
-                .as_mut()
-                .ok_or(PlayError::NotReady)?
-                .set_playing(true);
-            self.enter_armed(out).map_err(Into::into)
-        } else {
-            self.next_target(
-                Transition::None,
-                AdvanceReason::InitialLoad,
-                When::Next,
-                true,
-                output,
-                out,
-            )
-        }
-    }
-
-    fn configure_queue(
-        &mut self,
-        change: QueueSettingsChange,
-        at: When<SessionFrame>,
-        out: &mut Outbox<'_>,
-    ) -> Result<Option<Seq>, QueueError> {
-        if matches!(at, When::At(_)) {
-            return Err(PlayError::Untimed.into());
-        }
-        let change = match change {
-            QueueSettingsChange::Crossfade(settings) => {
-                QueueSettingsChange::Crossfade(settings.validate().map_err(PlayError::from)?)
-            }
-            change @ QueueSettingsChange::Gapless(_) => change,
-        };
-        self.config.settings.apply_change(change);
-        if let QueueSettingsChange::Crossfade(settings) = change {
-            self.announce(QueueEvent::CrossfadeSettingsChanged { settings });
-        }
-        self.withdraw_transition(out)?;
-        Ok(None)
-    }
-
-    pub(super) fn transport(
-        &mut self,
-        command: TrackCommand,
-        out: &mut Outbox<'_>,
-    ) -> Result<Option<Seq>, PlayError> {
-        let index = self.active_current_index().ok_or(PlayError::NoActiveSlot)?;
-        self.active
-            .get_mut(index)
-            .ok_or(PlayError::NoActiveSlot)?
-            .track
-            .apply(command, out)
-    }
-
-    fn step_pitch(
-        &mut self,
-        step: PitchStep,
-        out: &mut Outbox<'_>,
-    ) -> Result<Option<Seq>, QueueError> {
-        let Some(controls) = self.config.warp_controls() else {
-            return if matches!(step, PitchStep::Keylock(_)) {
-                Err(PlayError::NotReady.into())
-            } else {
-                Ok(None)
-            };
-        };
-        let pitch = controls.pitch();
-        let stepped = pitch.step(step);
-        if stepped == pitch {
-            return Ok(None);
-        }
-        self.configure_tracks(WarpControlsChange::Pitch(stepped).into(), When::Next, out)
-    }
-
-    fn configure_tracks(
-        &mut self,
-        change: TrackSettingsChange,
-        at: When<SessionFrame>,
-        out: &mut Outbox<'_>,
-    ) -> Result<Option<Seq>, QueueError> {
-        let change = TrackSettings::check(change)?;
-        let receivers: Vec<_> = self
-            .active
-            .indices(|active| active.role != Role::Leaving)
-            .into_iter()
-            .map(|index| {
-                let sounding = self.active.get(index).is_some_and(|active| {
-                    matches!(
-                        active.track.snapshot().as_ref().status,
-                        PlayingStatus::Playing { .. }
-                    )
-                });
-                (index, if sounding { at } else { When::Next })
-            })
-            .collect();
-        if matches!(at, When::At(_)) && !receivers.iter().any(|(_, when)| *when == at) {
-            return Err(PlayError::Untimed.into());
-        }
-        let current = self.active_current_index();
-        let (deck_cost, moves_current) =
-            self.admit_track_settings(change, &receivers, current, out)?;
-        let withdraw = matches!(change, TrackSettingsChange::Speed(_))
-            && moves_current
-            && self.target.is_some_and(|target| {
-                target.auto
-                    && target.stale.is_none()
-                    && target.repeat.is_none()
-                    && self
-                        .pending_handover
-                        .is_some_and(|pending| pending.item == target.to)
-                    && self
-                        .incoming_index(target.to)
-                        .and_then(|index| self.active.get(index))
-                        .is_some_and(|active| matches!(active.role, Role::Incoming))
-            });
-        if deck_cost + usize::from(withdraw) > out.deck_available() {
-            return Err(PlayError::Full("deck").into());
-        }
-        let moved = self.apply_track_settings(change, receivers, current, out)?;
-        self.config.track.apply_change(change);
-        if withdraw && moved {
-            self.withdraw_auto(out)?;
-        }
-        Ok(None)
-    }
-
     fn admit_track_settings(
         &mut self,
         change: TrackSettingsChange,
@@ -647,6 +440,176 @@ where
         Ok(moved)
     }
 
+    fn configure_queue(
+        &mut self,
+        change: QueueSettingsChange,
+        at: When<SessionFrame>,
+        out: &mut Outbox<'_>,
+    ) -> Result<Option<Seq>, QueueError> {
+        if matches!(at, When::At(_)) {
+            return Err(PlayError::Untimed.into());
+        }
+        let change = match change {
+            QueueSettingsChange::Crossfade(settings) => {
+                QueueSettingsChange::Crossfade(settings.validate().map_err(PlayError::from)?)
+            }
+            change @ QueueSettingsChange::Gapless(_) => change,
+        };
+        self.config.settings.apply_change(change);
+        if let QueueSettingsChange::Crossfade(settings) = change {
+            self.announce(QueueEvent::CrossfadeSettingsChanged { settings });
+        }
+        self.withdraw_transition(out)?;
+        Ok(None)
+    }
+
+    fn configure_tracks(
+        &mut self,
+        change: TrackSettingsChange,
+        at: When<SessionFrame>,
+        out: &mut Outbox<'_>,
+    ) -> Result<Option<Seq>, QueueError> {
+        let change = TrackSettings::check(change)?;
+        let receivers: Vec<_> = self
+            .active
+            .indices(|active| active.role != Role::Leaving)
+            .into_iter()
+            .map(|index| {
+                let sounding = self.active.get(index).is_some_and(|active| {
+                    matches!(
+                        active.track.snapshot().as_ref().status,
+                        PlayingStatus::Playing { .. }
+                    )
+                });
+                (index, if sounding { at } else { When::Next })
+            })
+            .collect();
+        if matches!(at, When::At(_)) && !receivers.iter().any(|(_, when)| *when == at) {
+            return Err(PlayError::Untimed.into());
+        }
+        let current = self.active_current_index();
+        let (deck_cost, moves_current) =
+            self.admit_track_settings(change, &receivers, current, out)?;
+        let withdraw = matches!(change, TrackSettingsChange::Speed(_))
+            && moves_current
+            && self.target.is_some_and(|target| {
+                target.auto
+                    && target.stale.is_none()
+                    && target.repeat.is_none()
+                    && self
+                        .pending_handover
+                        .is_some_and(|pending| pending.item == target.to)
+                    && self
+                        .incoming_index(target.to)
+                        .and_then(|index| self.active.get(index))
+                        .is_some_and(|active| matches!(active.role, Role::Incoming))
+            });
+        if deck_cost + usize::from(withdraw) > out.deck_available() {
+            return Err(PlayError::Full("deck").into());
+        }
+        let moved = self.apply_track_settings(change, receivers, current, out)?;
+        self.config.track.apply_change(change);
+        if withdraw && moved {
+            self.withdraw_auto(out)?;
+        }
+        Ok(None)
+    }
+
+    fn pause_at(
+        &mut self,
+        at: When<SessionFrame>,
+        out: &mut Outbox<'_>,
+    ) -> Result<Option<Seq>, QueueError> {
+        if let Some(target) = self.target.as_mut().filter(|target| target.seated()) {
+            target.set_playing(false);
+            return Ok(None);
+        }
+        let changing = self.target.is_some_and(|target| {
+            target.playing
+                && self.current == Some(target.to)
+                && self.tracks.is_changing_source(target.to)
+        });
+        if !changing && self.active_current_index().is_none() && self.target.is_some() {
+            self.withdraw_transition(out)?;
+            self.target
+                .as_mut()
+                .ok_or(PlayError::NotReady)?
+                .set_playing(false);
+            return self.enter_armed(out).map_err(Into::into);
+        }
+        let sent = self.transport(TrackCommand::Pause { at }, out)?;
+        if changing {
+            self.cancel_target(out)?;
+        }
+        if let Some(target) = self.target.as_mut().filter(|target| !target.auto) {
+            target.set_playing(false);
+        }
+        self.cancel_auto(out)?;
+        Ok(sent)
+    }
+
+    fn play_at(
+        &mut self,
+        at: When<SessionFrame>,
+        output: Option<&OutputSnapshot>,
+        out: &mut Outbox<'_>,
+    ) -> Result<Option<Seq>, QueueError> {
+        if let Some(target) = self.target.as_mut().filter(|target| target.seated()) {
+            target.set_playing(true);
+            return Ok(None);
+        }
+        let requested = self
+            .target
+            .filter(|target| !target.auto)
+            .map(|target| (target.to, target.transition))
+            .or_else(|| self.current.map(|id| (id, Transition::None)));
+        if let Some((id, transition)) = requested
+            && self
+                .tracks
+                .records()
+                .iter()
+                .any(|record| record.id == id && matches!(record.status, TrackStatus::Failed(_)))
+        {
+            return self.request_transition(
+                TransitionRequest {
+                    id,
+                    transition,
+                    at: When::Next,
+                    reason: AdvanceReason::UserSelect,
+                    auto: false,
+                    playing: true,
+                },
+                output,
+                out,
+            );
+        }
+        if self.active_current_index().is_some() {
+            let sent = self.transport(TrackCommand::Play { at }, out)?;
+            if let Some(target) = self.target.as_mut().filter(|target| !target.auto) {
+                target.set_playing(true);
+            }
+            if let Some(id) = self.current {
+                self.tracks.set_status(id, TrackStatus::Consumed);
+            }
+            Ok(sent)
+        } else if self.target.is_some() {
+            self.target
+                .as_mut()
+                .ok_or(PlayError::NotReady)?
+                .set_playing(true);
+            self.enter_armed(out).map_err(Into::into)
+        } else {
+            self.next_target(
+                Transition::None,
+                AdvanceReason::InitialLoad,
+                When::Next,
+                true,
+                output,
+                out,
+            )
+        }
+    }
+
     fn set_eq_gain(
         &self,
         band: usize,
@@ -676,6 +639,39 @@ where
         let prep = self.config.prep.as_ref().ok_or(PlayError::NotReady)?;
         out.eq_layout(prep.worker.pools(), bands, self.config.mixer.sample_rate())
     }
+
+    fn step_pitch(
+        &mut self,
+        step: PitchStep,
+        out: &mut Outbox<'_>,
+    ) -> Result<Option<Seq>, QueueError> {
+        let Some(controls) = self.config.warp_controls() else {
+            return if matches!(step, PitchStep::Keylock(_)) {
+                Err(PlayError::NotReady.into())
+            } else {
+                Ok(None)
+            };
+        };
+        let pitch = controls.pitch();
+        let stepped = pitch.step(step);
+        if stepped == pitch {
+            return Ok(None);
+        }
+        self.configure_tracks(WarpControlsChange::Pitch(stepped).into(), When::Next, out)
+    }
+
+    pub(super) fn transport(
+        &mut self,
+        command: TrackCommand,
+        out: &mut Outbox<'_>,
+    ) -> Result<Option<Seq>, PlayError> {
+        let index = self.active_current_index().ok_or(PlayError::NoActiveSlot)?;
+        self.active
+            .get_mut(index)
+            .ok_or(PlayError::NoActiveSlot)?
+            .track
+            .apply(command, out)
+    }
 }
 
 impl<S, F> Queue<S, F>
@@ -683,6 +679,17 @@ where
     S: HasPool<u8> + HasPool<f32> + Send + Sync + 'static,
     F: TrackFactory,
 {
+    pub(super) fn holds_position(track: &F::Track, to: Position) -> bool {
+        let snapshot = track.snapshot();
+        let snapshot = snapshot.as_ref();
+        !snapshot.pending_lane
+            && snapshot.position == to
+            && matches!(
+                snapshot.status,
+                PlayingStatus::Loading | PlayingStatus::Loaded | PlayingStatus::Paused { .. }
+            )
+    }
+
     pub(super) fn seek_to(
         &mut self,
         to: Position,
@@ -750,17 +757,6 @@ where
             self.cancel_target(out)?;
         }
         Ok(())
-    }
-
-    pub(super) fn holds_position(track: &F::Track, to: Position) -> bool {
-        let snapshot = track.snapshot();
-        let snapshot = snapshot.as_ref();
-        !snapshot.pending_lane
-            && snapshot.position == to
-            && matches!(
-                snapshot.status,
-                PlayingStatus::Loading | PlayingStatus::Loaded | PlayingStatus::Paused { .. }
-            )
     }
 }
 

@@ -1,5 +1,3 @@
-//! Android device selection and ownership of emulator processes and reverse ports.
-
 use std::{
     env,
     fmt::Write as _,

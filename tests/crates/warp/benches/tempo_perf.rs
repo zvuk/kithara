@@ -13,8 +13,6 @@ use kithara::{
 use kithara_integration_tests::bufpool_ext::{Pools, pools, sample_buffer};
 use num_traits::ToPrimitive;
 
-const QUANTUM: usize = 512;
-const UPDATE_FRAMES: usize = 882;
 const WARM_FRAMES: usize = 44_100;
 const MEASURED_FRAMES: usize = 529_200;
 const DECKS: usize = 2;
@@ -146,6 +144,9 @@ fn prepare_tempo(index: usize) -> TempoWork {
 }
 
 fn run_tempo(work: &mut TempoWork) {
+    const QUANTUM: usize = 512;
+    const UPDATE_FRAMES: usize = 882;
+
     let motion = work.motion;
     let pools = &work.pools;
     let renderers = &mut work.renderers;
