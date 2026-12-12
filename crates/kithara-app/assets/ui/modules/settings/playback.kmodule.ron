@@ -1,0 +1,42 @@
+(
+    schema: "kithara.module",
+    version: 1,
+    id: "settings-playback",
+    chrome: Plain,
+    item: { "title": "@settings.playback", "icon": "Clock" },
+    root: Column(
+        id: "rows",
+        size: (w: Fill, h: Shrink),
+        gap: 0.0,
+        children: [
+            Row(
+                id: "crossfade",
+                size: (w: Fill, h: Fixed(36.0)),
+                gap: 8.0,
+                pad_x: 16.0,
+                frame: (top: false, right: false, bottom: true, left: false),
+                frame_color: LineInner,
+                children: [
+                    Text(id: "crossfade-label", style: Body, color: TextDim, label: "@settings.crossfade"),
+                    Spacer(id: "crossfade-gap", size: Some((w: Fill, h: Fill))),
+                    Column(
+                        id: "crossfade-value",
+                        size: (w: Fixed(64.0), h: Fill),
+                        write: Parameter(id: "mix.crossfade_duration_value"),
+                        entry: Telemetry(id: "mix.crossfade_duration_text"),
+                        children: [
+                            Text(id: "value", style: Telemetry, read: Telemetry(id: "mix.crossfade_duration_text")),
+                        ],
+                    ),
+                    Segmented(
+                        id: "crossfade-unit",
+                        items: ["@settings.crossfade.bars", "@settings.crossfade.seconds"],
+                        read: Telemetry(id: "mix.crossfade_duration_unit_index"),
+                        write: Command(id: "mix.crossfade_duration_unit"),
+                        size: (w: Fixed(128.0), h: Fixed(26.0)),
+                    ),
+                ],
+            ),
+        ],
+    ),
+)

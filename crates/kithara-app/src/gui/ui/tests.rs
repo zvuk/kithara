@@ -237,6 +237,59 @@ fn documents_compile_against_the_registry() {
     }
 }
 
+#[kithara::test]
+fn the_mixer_is_channels_and_the_crossfader_without_a_fade_row() {
+    for layout in LAYOUTS {
+        let ui = compile_ui(layout).unwrap();
+        let bindings = controls(&ui);
+        let has_xfade = bindings.iter().any(|(path, _)| *path == "mixer/xfade");
+        match layout {
+            DeckLayout::Dual => assert!(has_xfade, "{layout:?}: the crossfader stands"),
+            DeckLayout::Single => assert!(
+                !has_xfade,
+                "{layout:?}: a single-deck mixer has no crossfader: {bindings:?}"
+            ),
+        }
+        assert!(
+            bindings
+                .iter()
+                .all(|(path, _)| !path.starts_with("mixer/fade")),
+            "{layout:?}: no mixer fade row remains: {bindings:?}"
+        );
+        assert!(
+            bindings
+                .iter()
+                .filter(|(path, _)| path.starts_with("mixer/"))
+                .all(|(_, keys)| keys
+                    .iter()
+                    .all(|key| !key.starts_with("mix.crossfade_duration"))),
+            "{layout:?}: no mixer control binds the fade endpoints"
+        );
+    }
+}
+
+#[kithara::test]
+fn the_settings_playback_section_binds_the_crossfade_value_and_unit() {
+    let ui = compile_ui(DeckLayout::Dual).unwrap();
+    let bindings = controls(&ui);
+    let unit = bindings
+        .iter()
+        .find(|(path, _)| *path == "bar/settings/detail/settings-playback/crossfade-unit")
+        .unwrap_or_else(|| panic!("the playback unit control stands: {bindings:?}"));
+    assert_eq!(
+        unit.1,
+        [
+            "mix.crossfade_duration_unit_index",
+            "mix.crossfade_duration_unit"
+        ]
+    );
+    let value = bindings
+        .iter()
+        .find(|(path, _)| *path == "bar/settings/detail/settings-playback/crossfade-value")
+        .unwrap_or_else(|| panic!("the crossfade value stands: {bindings:?}"));
+    assert_eq!(value.1, ["mix.crossfade_duration_value"]);
+}
+
 fn instances<'a>(ui: &'a CompiledUi, node: &'a CompiledNode) -> Vec<&'a str> {
     let mut out = Vec::new();
     let mut stack = vec![node];
