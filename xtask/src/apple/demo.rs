@@ -56,10 +56,30 @@ fn execute(command: AppleCommand, process: &Process, tools: &ToolsConfig) -> Res
             )
         }
         AppleCommand::Test { skip_build } => {
-            let destination = ios_destination(process, tools)?;
-            let server = test_server(process)?;
+            let action = xcode_action(process)?;
+            let building = action == "build-for-testing";
+            let destination = if building
+                && process
+                    .environment_var("KITHARA_IOS_DESTINATION")
+                    .is_none_or(|value| value.is_empty())
+            {
+                "generic/platform=iOS Simulator".to_owned()
+            } else {
+                ios_destination(process, tools)?
+            };
+            let server = if building {
+                None
+            } else {
+                Some(test_server(process)?)
+            };
             prepare(skip_build, process, tools)?;
             let derived = prepare_derived_data(process)?;
+            if action == "test-without-building" && !xctestrun_present(derived.path())? {
+                bail!(
+                    "test-without-building found no xctestrun under {}; refusing to compile",
+                    derived.path().display()
+                );
+            }
             let formatter = process
                 .environment_path("KITHARA_IOS_XCBEAUTIFY")
                 .filter(|path| !path.as_os_str().is_empty());
@@ -71,11 +91,13 @@ fn execute(command: AppleCommand, process: &Process, tools: &ToolsConfig) -> Res
                 .unwrap_or_else(|| FsPath::new("target/xcresult"));
             let bundle = results.join(consts::IOS_RESULT_BUNDLE);
             let absolute_bundle = process.root().join(&bundle);
-            if absolute_bundle.exists() {
+            if !building && absolute_bundle.exists() {
                 fs::remove_dir_all(&absolute_bundle)
                     .context("remove previous iOS result bundle")?;
             }
-            fs::create_dir_all(process.root().join(results))?;
+            if !building {
+                fs::create_dir_all(process.root().join(results))?;
+            }
             let mut command = xcodebuild(
                 process,
                 tools,
@@ -83,19 +105,39 @@ fn execute(command: AppleCommand, process: &Process, tools: &ToolsConfig) -> Res
                 &destination,
                 derived.path(),
             );
-            command
-                .args(["test", "-resultBundlePath"])
-                .arg(bundle)
-                .args(["ARCHS=arm64", "SWIFT_ENABLE_EXPLICIT_MODULES=NO"])
-                .env("TEST_RUNNER_KITHARA_TEST_SERVER_URL", server);
-            if owned_results.is_some() {
-                command.args(["-parallel-testing-enabled", "NO"]);
+            if building {
+                command.args([
+                    "build-for-testing",
+                    "ARCHS=arm64",
+                    "SWIFT_ENABLE_EXPLICIT_MODULES=NO",
+                ]);
+            } else {
+                command
+                    .args([action, "-resultBundlePath"])
+                    .arg(&bundle)
+                    .args(["ARCHS=arm64", "SWIFT_ENABLE_EXPLICIT_MODULES=NO"]);
+                if let Some(server) = server {
+                    command.env("TEST_RUNNER_KITHARA_TEST_SERVER_URL", server);
+                }
+                if owned_results.is_some() {
+                    command.args(["-parallel-testing-enabled", "NO"]);
+                }
             }
             if let Some(formatter) = formatter {
                 let raw = absolute_bundle.with_extension("log");
+                if let Some(parent) = raw.parent() {
+                    fs::create_dir_all(parent).with_context(|| {
+                        format!("creating iOS log directory {}", parent.display())
+                    })?;
+                }
                 command = formatted_xcodebuild(process, &command, &formatter, &raw);
             }
-            process.run_command(&mut command, "test iOS unit suite")
+            let label = if building {
+                "build iOS unit suite"
+            } else {
+                "test iOS unit suite"
+            };
+            process.run_command(&mut command, label)
         }
         AppleCommand::IntegrationRegressions {
             name,
@@ -308,8 +350,8 @@ fn derived_data_layout(process: &Process) -> DerivedDataLayout {
     }
 }
 
-#[cfg(test)]
-pub(super) fn derived_data_path(process: &Process) -> PathBuf {
+/// Canonical Xcode build root for this job, without creating or resetting it.
+pub(crate) fn derived_data_path(process: &Process) -> PathBuf {
     derived_data_layout(process).path
 }
 
@@ -428,6 +470,41 @@ fn write_marker_atomically(derived: &FsPath, marker: &FsPath, expected: &str) ->
         )
     })?;
     Ok(())
+}
+
+fn xcode_action(process: &Process) -> Result<&'static str> {
+    match process
+        .environment_var("KITHARA_IOS_XCODE_ACTION")
+        .and_then(|value| value.into_string().ok())
+        .as_deref()
+    {
+        None | Some("") | Some("test") => Ok("test"),
+        Some("build-for-testing") => Ok("build-for-testing"),
+        Some("test-without-building") => Ok("test-without-building"),
+        Some(other) => {
+            bail!("KITHARA_IOS_XCODE_ACTION `{other}` is not a build or test action")
+        }
+    }
+}
+
+fn xctestrun_present(root: &FsPath) -> Result<bool> {
+    fn walk(dir: &FsPath, depth: usize) -> Result<bool> {
+        if depth > 8 || !dir.is_dir() {
+            return Ok(false);
+        }
+        for entry in fs::read_dir(dir).with_context(|| format!("reading {}", dir.display()))? {
+            let entry = entry?;
+            let path = entry.path();
+            if path.extension().and_then(|ext| ext.to_str()) == Some("xctestrun") {
+                return Ok(true);
+            }
+            if entry.file_type()?.is_dir() && walk(&path, depth + 1)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+    walk(root, 0)
 }
 
 fn xcodebuild(
@@ -877,6 +954,189 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn build_for_testing_keeps_a_failed_status_without_an_xctestrun() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let (process, tools) = build_only_fixture(root, false);
+        let error = execute(AppleCommand::Test { skip_build: true }, &process, &tools)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("build iOS unit suite failed (exit code 1)"),
+            "{error}"
+        );
+        assert!(!root.join("runtime-junit.xml").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn build_for_testing_keeps_a_failed_status_when_an_xctestrun_exists() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let (process, tools) = build_only_fixture(root, true);
+        let error = execute(AppleCommand::Test { skip_build: true }, &process, &tools)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("build iOS unit suite failed (exit code 1)"),
+            "{error}"
+        );
+        assert!(
+            root.join("apple/Examples/KitharaDemo/build/DerivedData/suite.xctestrun")
+                .is_file()
+        );
+        assert!(!root.join("runtime-junit.xml").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn build_for_testing_succeeds_when_the_log_directory_is_absent() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        project(root);
+        fs::create_dir_all(root.join("apple/KitharaFFIInternal.xcframework")).unwrap();
+        let formatter = root.join("formatter");
+        crate::testing::install_script(&formatter, "#!/bin/sh\ncat >/dev/null\nexit 0\n");
+        let mut vars = build_only_vars();
+        vars.insert("PROBE_XCODE_STATUS".into(), "0".into());
+        vars.insert(
+            "KITHARA_IOS_XCBEAUTIFY".into(),
+            formatter.as_os_str().to_os_string(),
+        );
+        assert!(!root.join("target/xcresult").exists());
+        let process = Process::new(root, vars);
+        let tools = build_only_tools(root);
+        execute(AppleCommand::Test { skip_build: true }, &process, &tools).unwrap();
+        assert!(root.join("target/xcresult/ios-test.log").is_file());
+        assert!(!root.join("runtime-junit.xml").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_formatter_failure_stays_a_failure_when_an_xctestrun_exists() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        project(root);
+        fs::create_dir_all(root.join("apple/KitharaFFIInternal.xcframework")).unwrap();
+        let formatter = root.join("formatter");
+        crate::testing::install_script(&formatter, "#!/bin/sh\ncat >/dev/null\nexit 3\n");
+        let mut vars = build_only_vars();
+        vars.insert("PROBE_XCODE_STATUS".into(), "0".into());
+        vars.insert("PROBE_WRITE_XCTESTRUN".into(), "1".into());
+        vars.insert(
+            "KITHARA_IOS_XCBEAUTIFY".into(),
+            formatter.as_os_str().to_os_string(),
+        );
+        let process = Process::new(root, vars);
+        let tools = build_only_tools(root);
+        let error = execute(AppleCommand::Test { skip_build: true }, &process, &tools)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("build iOS unit suite failed (exit code 3)"),
+            "{error}"
+        );
+        assert!(
+            root.join("apple/Examples/KitharaDemo/build/DerivedData/suite.xctestrun")
+                .is_file()
+        );
+        assert!(!root.join("runtime-junit.xml").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_test_run_still_fails_when_its_process_fails_with_an_xctestrun_present() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        project(root);
+        fs::create_dir_all(root.join("apple/KitharaFFIInternal.xcframework")).unwrap();
+        let mut vars = build_only_vars();
+        vars.insert(
+            "KITHARA_IOS_DESTINATION".into(),
+            "platform=iOS Simulator,id=owned".into(),
+        );
+        vars.insert(
+            "KITHARA_TEST_SERVER_URL".into(),
+            "http://127.0.0.1:1".into(),
+        );
+        vars.remove(OsStr::new("KITHARA_IOS_XCODE_ACTION"));
+        vars.insert("PROBE_WRITE_XCTESTRUN".into(), "1".into());
+        let process = Process::new(root, vars);
+        let tools = build_only_tools(root);
+        let error = execute(AppleCommand::Test { skip_build: true }, &process, &tools)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("test iOS unit suite failed (exit code 1)"),
+            "{error}"
+        );
+    }
+
+    #[cfg(unix)]
+    fn build_only_vars() -> BTreeMap<std::ffi::OsString, std::ffi::OsString> {
+        BTreeMap::from([
+            (
+                "KITHARA_IOS_XCODE_ACTION".into(),
+                "build-for-testing".into(),
+            ),
+            ("PROBE_XCODE_STATUS".into(), "1".into()),
+            ("CARGO_TARGET_DIR".into(), "".into()),
+            ("SDKROOT".into(), "".into()),
+        ])
+    }
+
+    #[cfg(unix)]
+    fn build_only_tools(root: &FsPath) -> ToolsConfig {
+        let bin = root.join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        for tool in ["just", "xcrun"] {
+            crate::testing::install_script(&bin.join(tool), "#!/bin/sh\nexit 0\n");
+        }
+        crate::testing::install_script(
+            &bin.join("xcodegen"),
+            "#!/bin/sh\nset -eu\ngrep -q 'path: ../../..' project.yml\nexit 0\n",
+        );
+        crate::testing::install_script(
+            &bin.join("xcodebuild"),
+            r#"#!/bin/sh
+set -eu
+derived=
+while [ "$#" -gt 0 ]; do
+    if [ "$1" = -derivedDataPath ]; then
+        derived=$2
+        shift
+    fi
+    shift
+done
+mkdir -p "$derived"
+if [ "${PROBE_WRITE_XCTESTRUN:-}" = 1 ]; then
+    printf 'build\n' > "$derived/suite.xctestrun"
+fi
+exit "${PROBE_XCODE_STATUS:-0}"
+"#,
+        );
+        serde_json::from_value(serde_json::json!({
+            "just": {"program": bin.join("just")},
+            "xcrun": {"program": bin.join("xcrun")},
+            "xcodegen": {"program": bin.join("xcodegen")},
+            "xcodebuild": {"program": bin.join("xcodebuild")}
+        }))
+        .unwrap()
+    }
+
+    #[cfg(unix)]
+    fn build_only_fixture(root: &FsPath, xctestrun: bool) -> (Process, ToolsConfig) {
+        project(root);
+        fs::create_dir_all(root.join("apple/KitharaFFIInternal.xcframework")).unwrap();
+        let mut vars = build_only_vars();
+        if xctestrun {
+            vars.insert("PROBE_WRITE_XCTESTRUN".into(), "1".into());
+        }
+        (Process::new(root, vars), build_only_tools(root))
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn the_swift_log_pipeline_keeps_raw_diagnostics_and_the_xcode_status() {
         let directory = tempfile::tempdir().unwrap();
         let root = directory.path();
@@ -893,6 +1153,22 @@ mod tests {
 
         assert_eq!(outcome.code(), Some(65));
         assert_eq!(fs::read_to_string(raw).unwrap(), "stdout\nstderr\n");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_swift_log_pipeline_rejects_a_tee_write_failure_after_a_successful_build() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let process = Process::new(root, BTreeMap::new());
+        let formatter = root.join("formatter");
+        crate::testing::install_script(&formatter, "#!/bin/sh\ncat >/dev/null\n");
+        let mut xcodebuild = process.command("/bin/sh");
+        xcodebuild.args(["-c", "echo build-succeeded; exit 0"]);
+        let outcome = formatted_xcodebuild(&process, &xcodebuild, &formatter, root)
+            .status()
+            .unwrap();
+        assert_eq!(outcome.code(), Some(1));
     }
 
     #[cfg(unix)]

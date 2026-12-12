@@ -125,8 +125,27 @@ reserves against the new base with a new ref.
 A pipeline is judged on the child the dispatch stage triggers, never its parent,
 which reports `success` over a cancelled child. Divergence is fail-closed and
 opens one deduplicated GitLab incident. A rejection is recorded for the exact
-head and base pair and refused on sight; `ci bridge retry` is the only route to
-a rejudgement.
+head and base pair and refused on sight; `ci bridge retry` reopens that exact key
+for a rejudgement.
+
+`ci bridge readmit --config <config> --github-sha <head> --base-sha <expected-base>`
+explicitly admits a settled head on the current synchronized default-branch
+base. The base argument is an assertion, not a selectable checkout: both
+configured branches must already name it. An unsynchronized GitHub update must
+first pass normal bridge synchronization and its import trust check. The
+operator action holds the same reconciliation lock through observation and
+the ledger transaction. It neither creates a pipeline nor publishes success.
+The next normal tick applies source-CI, trust, draft-selection and merge guards.
+
+Old receipts stay unchanged. A new key starts without a pipeline, merge tree,
+selection, repeats or carried proof, even after a passed draft on an old base.
+An existing current key is returned unchanged, including a terminal verdict;
+use exact-key `retry` when deliberately retrying that verdict. Any older
+`Testing` entry blocks re-admission, including one without a pipeline ID:
+pipeline creation may have happened before attachment was recorded. Such an
+entry needs normal owner recovery; `readmit` never cancels or moves it.
+Rolling back the binary preserves the ledger format and both old and newly
+reserved keys; it does not undo a reservation or a pipeline already started.
 
 A stopped run is not a verdict. A queue emptied by hand, an auto-cancel or a
 runner taken down leaves the branch unverified rather than rejected, so the

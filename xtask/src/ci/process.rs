@@ -181,6 +181,17 @@ impl Process {
         self.command_in(program, "")
     }
 
+    /// Keep a command owner's argv/environment while supplying this job's context.
+    pub(crate) fn configured_command(&self, mut command: Command) -> Command {
+        command.current_dir(&self.root);
+        for (name, value) in &self.vars {
+            if !command.get_envs().any(|(key, _)| key == name) {
+                command.env(name, value);
+            }
+        }
+        command
+    }
+
     /// Where the builds this process runs leave their output. A lane that runs
     /// a binary it just built has to look where Cargo was told to write it:
     /// wherever the executor named, or the checkout's `target` when it named
@@ -196,6 +207,16 @@ impl Process {
             .get(OsStr::new(name))
             .cloned()
             .or_else(|| env::var_os(name))
+    }
+
+    /// A variable this job was given. A recording stays inside the variables
+    /// it was given; a host job also sees the runner environment.
+    pub(crate) fn job_var(&self, name: &str) -> Option<OsString> {
+        if self.is_recording() {
+            self.vars.get(OsStr::new(name)).cloned()
+        } else {
+            self.environment_var(name)
+        }
     }
 
     pub(crate) fn environment_path(&self, name: &str) -> Option<PathBuf> {
@@ -704,6 +725,39 @@ mod tests {
     }
 
     #[test]
+    fn configured_commands_preserve_owner_arguments_and_environment() {
+        let process = Process::new(
+            FsPath::new("/checkout"),
+            BTreeMap::from([
+                ("CARGO_TARGET_DIR".into(), "job-target".into()),
+                ("NEXTEST_PROFILE".into(), "job-profile".into()),
+                ("SDKROOT".into(), "job-sdk".into()),
+            ]),
+        );
+        let mut command = Command::new("cargo-nextest");
+        command
+            .args(["nextest", "run"])
+            .env("NEXTEST_PROFILE", "owner-clock")
+            .env_remove("SDKROOT");
+        let command = process.configured_command(command);
+        assert_eq!(command.get_current_dir(), Some(FsPath::new("/checkout")));
+        assert_eq!(
+            command.get_args().collect::<Vec<_>>(),
+            [OsStr::new("nextest"), OsStr::new("run")]
+        );
+        let env: BTreeMap<_, _> = command.get_envs().collect();
+        assert_eq!(
+            env[OsStr::new("CARGO_TARGET_DIR")],
+            Some(OsStr::new("job-target"))
+        );
+        assert_eq!(
+            env[OsStr::new("NEXTEST_PROFILE")],
+            Some(OsStr::new("owner-clock"))
+        );
+        assert_eq!(env[OsStr::new("SDKROOT")], None);
+    }
+
+    #[test]
     fn ensure_accepts_only_an_explicitly_classified_state() {
         let process = Process::new(FsPath::new("."), BTreeMap::new());
         let script = if cfg!(windows) {
@@ -760,6 +814,37 @@ mod tests {
         let home = cargo_home(|name| environment.get(name).map(PathBuf::from));
 
         assert_eq!(home, Some(PathBuf::from("/cache/cargo")));
+    }
+
+    #[test]
+    fn recordings_isolate_job_context_from_executor() {
+        const CHILD: &str = "KITHARA_RECORDING_ENV_CHILD";
+        if env::var_os(CHILD).is_some() {
+            let recording = Process::recording(FsPath::new("."), Recording::default());
+            assert_eq!(recording.job_var("GIT_CLONE_PATH"), None);
+            let explicit = Process::recording(
+                FsPath::new("."),
+                Recording::default().with_env("GIT_CLONE_PATH", "owned"),
+            );
+            assert_eq!(explicit.job_var("GIT_CLONE_PATH"), Some("owned".into()));
+            let live = Process::new(FsPath::new("."), BTreeMap::new());
+            assert_eq!(
+                live.job_var("GIT_CLONE_PATH"),
+                Some("executor-checkout".into())
+            );
+            return;
+        }
+        let status = Command::new(env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "ci::process::tests::recordings_isolate_job_context_from_executor",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .env("GIT_CLONE_PATH", "executor-checkout")
+            .status()
+            .unwrap();
+        assert!(status.success());
     }
 
     /// One tool asked two questions needs two answers: `xcrun` both creates a

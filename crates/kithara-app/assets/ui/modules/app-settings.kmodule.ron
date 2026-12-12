@@ -104,7 +104,6 @@
                                         from: "sections",
                                         select: Page(id: "/settings-section"),
                                         size: (w: Fill, h: Shrink),
-                                        default: [Spacer(id: "unfilled", size: Some((w: Fill, h: Fill)))],
                                     ),
                                 ),
                                 Row(

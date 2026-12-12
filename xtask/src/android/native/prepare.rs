@@ -275,7 +275,7 @@ impl Prepared {
             &batch.evidence.join("binaries.json"),
             &self.evidence.join("cargo-metadata.json"),
             &runner,
-        );
+        )?;
         command
             .current_dir(&self.root)
             .envs(&self.environment)
@@ -303,17 +303,14 @@ fn inventory_nextest_command(
     binaries_metadata: &Path,
     cargo_metadata: &Path,
     runner: &str,
-) -> Command {
+) -> Result<Command> {
+    let verb = match action {
+        NextestAction::List => "list",
+        NextestAction::Run => "run",
+        NextestAction::Archive => bail!("an existing Android inventory cannot create an archive"),
+    };
     let mut command = Command::new("cargo");
-    command.args([
-        "nextest",
-        match action {
-            NextestAction::List => "list",
-            NextestAction::Run => "run",
-        },
-        "--profile",
-        "android",
-    ]);
+    command.args(["nextest", verb, "--profile", "android"]);
     command
         .arg("--binaries-metadata")
         .arg(binaries_metadata)
@@ -321,7 +318,7 @@ fn inventory_nextest_command(
         .arg(cargo_metadata)
         .arg("--config")
         .arg(format!("target.{target}.runner={runner}"));
-    command
+    Ok(command)
 }
 
 /// Inventory nextest writes the profile store under the workspace `target`
@@ -438,7 +435,8 @@ mod tests {
                 binaries,
                 cargo_metadata,
                 runner,
-            );
+            )
+            .unwrap();
             assert_eq!(command.get_program().to_string_lossy(), "cargo");
             assert_eq!(
                 args_of(&command),
@@ -456,6 +454,16 @@ mod tests {
                 ]
             );
         }
+        assert!(
+            inventory_nextest_command(
+                NextestAction::Archive,
+                "aarch64-linux-android",
+                binaries,
+                cargo_metadata,
+                runner
+            )
+            .is_err()
+        );
     }
 
     #[test]
