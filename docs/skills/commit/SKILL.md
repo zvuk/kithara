@@ -42,7 +42,7 @@ just lint fast
 ```
 
 - `just lint fast` already runs `just fmt check`, `just check clippy`, `ast-grep`, `typos`, `arch`, and `style`.
-- Mechanical lint fixes use `just lint fix`. Inspect the diff, then re-run `just lint fast`.
+- Mechanical lint fixes use `just lint fix <path>`. The path is required. Inspect the diff, then re-run `just lint fast`.
 - If formatting fails on its own, run `just fmt`, review the diff, and re-run `just lint fast`.
 - `just fmt` formats only. The commit hook runs `just lint fast` and does not rewrite files or push.
 - Fix newly introduced errors rather than suppressing lints before committing.

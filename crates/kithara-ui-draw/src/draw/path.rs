@@ -55,8 +55,13 @@ impl PoolPath {
     }
 
     pub(super) fn extend(&mut self, verbs: impl IntoIterator<Item = Verb>) {
-        for verb in verbs {
-            self.verbs.push(verb);
+        match &mut self.verbs {
+            Buffer::Owned(values) => values.extend(verbs),
+            Buffer::Pooled(guard) => {
+                if let Err(error) = guard.try_extend(verbs) {
+                    panic!("draw buffer growth failed: {error}");
+                }
+            }
         }
     }
 

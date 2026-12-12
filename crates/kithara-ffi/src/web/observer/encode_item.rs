@@ -18,10 +18,7 @@ pub(crate) fn encode_item_event(event: &FfiItemEvent) -> JsValue {
         }
         FfiItemEvent::LoadedRangesChanged { ranges } => {
             set_str(&obj, KIND, "LoadedRangesChanged");
-            let arr = Array::new();
-            for range in ranges {
-                arr.push(&range_to_js(range));
-            }
+            let arr: Array = ranges.iter().map(range_to_js).collect();
             let _ = Reflect::set(&obj, &JsValue::from_str("ranges"), &arr);
         }
         FfiItemEvent::StatusChanged { status } => {
@@ -30,10 +27,7 @@ pub(crate) fn encode_item_event(event: &FfiItemEvent) -> JsValue {
         }
         FfiItemEvent::VariantsDiscovered { variants } => {
             set_str(&obj, KIND, "VariantsDiscovered");
-            let arr = Array::new();
-            for variant in variants {
-                arr.push(&variant_to_js(variant));
-            }
+            let arr: Array = variants.iter().map(variant_to_js).collect();
             let _ = Reflect::set(&obj, &JsValue::from_str("variants"), &arr);
         }
         FfiItemEvent::VariantSelected { variant } => {

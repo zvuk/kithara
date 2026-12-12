@@ -263,11 +263,11 @@ pub(crate) struct CommentHygieneConfig {
     /// removes it like any other prose.
     #[serde(default = "default_prose_markers")]
     pub(crate) prose_markers: Vec<String>,
-    /// Maximum number of consecutive lines a `///` or `//!` doc-block may
-    /// span before flagging `size:doc`. The cap sits above the longest block
-    /// already in the tree, so existing contracts stay, and a longer one
-    /// fails the gate. `--fix` deletes oversized `//!` headers whole;
-    /// oversized outer `///` stays report-only.
+    /// Maximum prose lines in a `///` or `//!` doc block before flagging
+    /// `size:doc`. A balanced fenced example does not count. The dozen-line
+    /// cap is the guide's contract, not a ceiling set above the current tree.
+    /// `--fix` deletes oversized `//!` headers whole; oversized outer `///`
+    /// stays report-only.
     #[serde(default = "default_doc_block_max_lines")]
     pub(crate) doc_block_max_lines: usize,
     /// Maximum number of consecutive lines a whitelisted inline `//` block
@@ -294,7 +294,7 @@ const fn default_inline_max_lines() -> usize {
 }
 
 const fn default_doc_block_max_lines() -> usize {
-    24
+    12
 }
 
 fn default_allowed_inline_markers() -> Vec<String> {
@@ -527,13 +527,13 @@ shorthand_first = false
     }
 
     #[test]
-    fn workspace_style_policy_keeps_field_order_off_and_doc_caps_above_the_tree() {
+    fn workspace_style_policy_reports_field_order_and_caps_doc_prose_at_a_dozen() {
         let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../../.config/style/thresholds.toml");
         let text = std::fs::read_to_string(&path).expect("read style thresholds");
         let thresholds: ThresholdsConfig = toml::from_str(&text).expect("parse style thresholds");
-        assert!(!thresholds.struct_field_order.enabled);
-        assert_eq!(thresholds.comment_hygiene.doc_block_max_lines, 24);
+        assert!(thresholds.struct_field_order.enabled);
+        assert_eq!(thresholds.comment_hygiene.doc_block_max_lines, 12);
         assert_eq!(thresholds.comment_hygiene.inline_max_lines, 4);
     }
 }

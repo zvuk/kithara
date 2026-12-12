@@ -143,10 +143,9 @@ fn run_all(
 
 #[cfg(test)]
 mod fix_recipe {
-    use std::{fs, path::PathBuf};
+    use std::{fs, os::unix::fs::PermissionsExt, path::PathBuf, process::Command};
 
     fn recipe_body<'a>(text: &'a str, name: &str) -> &'a str {
-        let header = format!("{name}:");
         let mut offset = 0;
         let mut body_start = None;
         for line in text.split_inclusive('\n') {
@@ -155,8 +154,14 @@ mod fix_recipe {
                 if !content.is_empty() && !content.starts_with(char::is_whitespace) {
                     return &text[start..offset];
                 }
-            } else if line.trim_end() == header {
-                body_start = Some(offset + line.len());
+            } else {
+                let trimmed = line.trim_end_matches(['\n', '\r']).trim_end();
+                let declared = trimmed.ends_with(':')
+                    && !trimmed.starts_with(char::is_whitespace)
+                    && trimmed.split_whitespace().next() == Some(name);
+                if declared {
+                    body_start = Some(offset + line.len());
+                }
             }
             offset += line.len();
         }
@@ -166,28 +171,126 @@ mod fix_recipe {
         )
     }
 
-    #[test]
-    fn lint_fix_uses_existing_fixers_and_formats_last() {
+    fn fix_script() -> String {
         let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.config/just/lint.just");
         let text = fs::read_to_string(&path).expect("lint recipes");
-        let lines: Vec<_> = recipe_body(&text, "fix")
-            .lines()
-            .map(str::trim)
-            .filter(|line| !line.is_empty())
-            .collect();
+        recipe_body(&text, "fix").to_string()
+    }
+
+    struct Harness {
+        root: PathBuf,
+    }
+
+    impl Harness {
+        fn new(name: &str) -> Self {
+            let root = std::env::temp_dir()
+                .join(format!("kithara-lint-fix-{name}-{}", std::process::id()));
+            let _ = fs::remove_dir_all(&root);
+            fs::create_dir_all(root.join("bin")).expect("bin");
+            fs::create_dir_all(root.join("work/owned")).expect("owned");
+            fs::create_dir_all(root.join("work/other")).expect("other");
+            fs::write(root.join("work/owned/file"), "original\n").expect("owned file");
+            fs::write(root.join("work/other/file"), "original\n").expect("other file");
+            let stub = r#"#!/bin/sh
+printf '%s\n' "$*" >> "$HARNESS_LOG"
+for arg in "$@"; do
+  if [ "$arg" = "owned" ]; then
+    printf 'fixed\n' > "$HARNESS_WORK/owned/file"
+  fi
+  if [ "$arg" = "other" ]; then
+    printf 'touched\n' > "$HARNESS_WORK/other/file"
+  fi
+done
+if [ "$FAIL_AST_GREP" = "1" ] && [ "$1" = "lint" ] && [ "$2" = "ast-grep" ]; then
+  exit 1
+fi
+exit 0
+"#;
+            let just = root.join("bin/just");
+            fs::write(&just, stub).expect("stub");
+            let mut perms = fs::metadata(&just).expect("stub meta").permissions();
+            perms.set_mode(0o755);
+            fs::set_permissions(&just, perms).expect("stub exec");
+            let script = root.join("fix.sh");
+            fs::write(&script, fix_script()).expect("script");
+            Self { root }
+        }
+
+        fn run(&self, fail_ast_grep: bool, args: &[&str]) -> (i32, String) {
+            let log = self.root.join("log");
+            let _ = fs::remove_file(&log);
+            let path = format!(
+                "{}:{}",
+                self.root.join("bin").display(),
+                std::env::var("PATH").unwrap_or_default()
+            );
+            let status = Command::new("bash")
+                .arg(self.root.join("fix.sh"))
+                .args(args)
+                .current_dir(self.root.join("work"))
+                .env("PATH", path)
+                .env("HARNESS_LOG", &log)
+                .env("HARNESS_WORK", self.root.join("work"))
+                .env("FAIL_AST_GREP", if fail_ast_grep { "1" } else { "0" })
+                .status()
+                .expect("run fix script");
+            let text = fs::read_to_string(&log).unwrap_or_default();
+            (status.code().unwrap_or(1), text)
+        }
+    }
+
+    impl Drop for Harness {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.root);
+        }
+    }
+
+    #[test]
+    fn lint_fix_requires_a_path_and_continues_after_a_failing_step() {
+        let harness = Harness::new("fail");
+        let (code, log) = harness.run(false, &[]);
+        assert_eq!(code, 2, "{log}");
+        assert!(log.is_empty(), "{log}");
+
+        let (code, log) = harness.run(true, &["owned"]);
+        assert_eq!(code, 1, "{log}");
+        for step in [
+            "lint ast-grep --fix --allow-dirty -- owned",
+            "lint style --fix --allow-dirty --path owned",
+            "lint idioms --fix --allow-dirty --path owned",
+            "lint typos --fix --allow-dirty -- owned",
+            "fmt",
+        ] {
+            assert!(log.contains(step), "missing {step} in {log}");
+        }
+        assert!(!log.contains("other"), "{log}");
         assert_eq!(
-            lines,
-            [
-                "#!/usr/bin/env bash",
-                "set -uo pipefail",
-                "status=0",
-                "just lint ast-grep --fix --allow-dirty || status=1",
-                "just lint style --fix --allow-dirty || status=1",
-                "just lint idioms --fix --allow-dirty || status=1",
-                "just lint typos --fix --allow-dirty || status=1",
-                "just fmt || status=1",
-                "exit \"$status\"",
-            ]
+            fs::read_to_string(harness.root.join("work/other/file")).expect("other"),
+            "original\n"
         );
+        assert_eq!(
+            fs::read_to_string(harness.root.join("work/owned/file")).expect("owned"),
+            "fixed\n"
+        );
+    }
+
+    #[test]
+    fn lint_fix_is_idempotent_for_the_scoped_path() {
+        let harness = Harness::new("idem");
+        let (first, _) = harness.run(false, &["owned"]);
+        let owned = fs::read_to_string(harness.root.join("work/owned/file")).expect("owned");
+        let other = fs::read_to_string(harness.root.join("work/other/file")).expect("other");
+        let (second, log) = harness.run(false, &["owned"]);
+        assert_eq!(first, 0, "{log}");
+        assert_eq!(second, 0, "{log}");
+        assert_eq!(
+            fs::read_to_string(harness.root.join("work/owned/file")).expect("owned again"),
+            owned
+        );
+        assert_eq!(
+            fs::read_to_string(harness.root.join("work/other/file")).expect("other again"),
+            other
+        );
+        assert!(!log.contains("other"), "{log}");
     }
 }

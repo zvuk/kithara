@@ -219,9 +219,11 @@ impl RestatedLaw {
                 let (began, approach) = steps[entered];
                 self.steps
                     .push((offset, resumed(approach, elapsed - began)?));
-                for &(at, approach) in &steps[entered + 1..] {
-                    self.steps.push((offset + (at - elapsed), approach));
-                }
+                self.steps.extend(
+                    steps[entered + 1..]
+                        .iter()
+                        .map(|&(at, approach)| (offset + (at - elapsed), approach)),
+                );
             }
             SpeedCurve::Steps(steps) => {
                 self.constant = None;

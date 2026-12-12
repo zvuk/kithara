@@ -7,7 +7,7 @@ use super::{
     derivable_enum_str, derivable_error, derivable_event, derivable_from, derivable_getter,
     derivable_into_probe_arg, derivable_mirror, derivable_patch, derivable_phase, derivable_ranged,
     derivable_serialize, derivable_skin_walk, derivable_variants, guard_cascade, loop_allocation,
-    no_passthrough_builder, retry_fallback, thin_wrapper_economy,
+    no_passthrough_builder, pure_collect_loop, retry_fallback, thin_wrapper_economy,
 };
 
 pub(crate) type Context<'a> = kithara_devtools_ratchet::CheckContext<'a, IdiomsConfig>;
@@ -42,6 +42,7 @@ pub(crate) fn registry<'a>() -> Vec<Box<dyn Check<IdiomsConfig> + 'a>> {
         Box::new(derivable_enum_str::DerivableEnumStr),
         Box::new(derivable_variants::DerivableVariants),
         Box::new(loop_allocation::LoopAllocation),
+        Box::new(pure_collect_loop::PureCollectLoop),
         Box::new(arc_mutex_collection::ArcMutexCollection),
         Box::new(await_under_guard::AwaitUnderGuard),
         Box::new(retry_fallback::RetryFallback),
@@ -55,9 +56,13 @@ mod removed_rules {
     use super::registry;
 
     #[test]
-    fn subjective_idiom_warnings_are_not_registered() {
+    fn pure_collect_loop_is_registered_and_old_heuristics_stay_out() {
         let ids: Vec<_> = registry().into_iter().map(|check| check.id()).collect();
-        for removed in [
+        assert!(
+            ids.contains(&"pure_collect_loop"),
+            "pure push/extend collect must stay registered"
+        );
+        for absent in [
             "accumulator_loops",
             "box_concrete_type",
             "const_group_enum_shape",
@@ -71,8 +76,8 @@ mod removed_rules {
             "pointwise_loop",
         ] {
             assert!(
-                ids.iter().all(|id| *id != removed),
-                "{removed} is a removed style warning"
+                ids.iter().all(|id| *id != absent),
+                "{absent} is not the pure-collect predicate"
             );
         }
     }

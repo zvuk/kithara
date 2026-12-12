@@ -1,20 +1,15 @@
 /// Names every built-in control once, and builds its configuration.
 ///
-/// The single place that maps a document variant to the file that owns it, so
-/// teaching the toolkit a control is one file and one arm rather than an edit
-/// in every table that has ever met one.
-///
-/// Each arm names the fields the control's size reads, then the fields only a
-/// host reads, then how a host mounts it: `painted` for a control that draws
-/// itself and nothing more, `apply` for one with its own mount. A control whose
-/// host reads more than its size gives a second record for the host to mount;
-/// the host pattern names every field, so a new one cannot reach the document
-/// without a host deciding what it means.
-///
-/// A macro rather than one generic function because each caller brings its own
-/// bound: `controls!(spec, with)` asks the size half only and compiles without
-/// any host, and `controls!(host: spec, with)` asks the host half. The list of
-/// controls is still written exactly once, here.
+/// The one map from a document variant to the file that owns it, so teaching a
+/// control is one file and one arm, not an edit in every table. Each arm names
+/// the fields the size reads, then the fields only a host reads, then the mount:
+/// `painted` draws itself and nothing more, `apply` has its own mount. A control
+/// whose host reads more than its size gives a second record for the host; the
+/// host pattern names every field, so a new field cannot reach the document
+/// until a host decides what it means. A macro, not one generic, because each
+/// caller brings its own bound: `controls!(spec, with)` asks only the size half
+/// and compiles with no host, and `controls!(host: spec, with)` asks the host
+/// half. The list is written once, here.
 macro_rules! controls {
     (@list $side:ident $args:tt) => {
         $crate::mount::controls!(@$side $args

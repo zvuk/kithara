@@ -199,13 +199,13 @@ impl HostedControlPlan<MasonryHostedState> {
                     .and_then(|engine| engine.picker_snapshot(path))
                     .is_some_and(|snapshot| snapshot.open)
                 {
-                    for region in picker_hits(anchor, *item_height, items.len()) {
-                        targets.push(Target::item(
-                            path,
-                            Hit::new(point, region.area()),
-                            *region.action(),
-                        ));
-                    }
+                    targets.extend(
+                        picker_hits(anchor, *item_height, items.len())
+                            .into_iter()
+                            .map(|region| {
+                                Target::item(path, Hit::new(point, region.area()), *region.action())
+                            }),
+                    );
                 }
             }
             Self::Search(plan) => targets.push(Target::new(
