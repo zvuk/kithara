@@ -1,5 +1,3 @@
-//! Nextest's resolved case selection for native device batches.
-
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},

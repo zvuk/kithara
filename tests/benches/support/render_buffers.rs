@@ -116,6 +116,16 @@ impl DeckFixture {
         }
     }
 
+    fn applied(&mut self, seq: Seq, at: i64) {
+        let receipts: Vec<_> = std::iter::from_fn(|| self.ends.ring.receipt()).collect();
+        assert!(receipts.iter().any(|receipt| matches!(receipt,
+            ScopedReceipt::Scope(_, reply) if reply.seq() == seq && matches!(reply.outcome(), Outcome::Applied { at: frame, .. } if *frame == SessionFrame::new(at)))));
+    }
+
+    fn command(&mut self, commands: Vec<DeckPart>) -> Seq {
+        send(&mut self.ends, When::Next, commands)
+    }
+
     fn pcm(&mut self, shapes: &[(SegmentId, usize, f32)]) -> Box<PcmReceiver> {
         let mut ring = PacketRing::new(spec(), Duration::from_secs(1), 8);
         for &(segment, frames, value) in shapes {
@@ -130,16 +140,6 @@ impl DeckFixture {
         let receiver = Box::new(ring.receiver.take().expect("receiver"));
         self._packets.push(ring);
         receiver
-    }
-
-    fn command(&mut self, commands: Vec<DeckPart>) -> Seq {
-        send(&mut self.ends, When::Next, commands)
-    }
-
-    fn applied(&mut self, seq: Seq, at: i64) {
-        let receipts: Vec<_> = std::iter::from_fn(|| self.ends.ring.receipt()).collect();
-        assert!(receipts.iter().any(|receipt| matches!(receipt,
-            ScopedReceipt::Scope(_, reply) if reply.seq() == seq && matches!(reply.outcome(), Outcome::Applied { at: frame, .. } if *frame == SessionFrame::new(at)))));
     }
 
     pub(crate) fn render(&mut self, frames: usize) -> [Vec<f32>; 2] {

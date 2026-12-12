@@ -1,6 +1,3 @@
-//! Output meter readers. The queue owner counts them and keeps one render
-//! activation while any reader is open.
-
 use kithara_bufpool::HasPool;
 use kithara_command::Seq;
 use kithara_play::{Outbox, OutputMeterReport, TrackFactory};
@@ -25,24 +22,6 @@ impl<S> OutputMeter<S>
 where
     S: HasPool<u8> + Send + Sync + 'static,
 {
-    /// Linear absolute peaks, left then right, of the latest complete window
-    /// this reader has yet to poll.
-    pub fn poll(&mut self) -> Option<[f32; 2]> {
-        let report = self.current()?;
-        let window = (report.activation, report.sequence);
-        if self.polled == Some(window) {
-            return None;
-        }
-        self.polled = Some(window);
-        Some(report.peaks)
-    }
-
-    /// Linear absolute peaks, left then right, of the latest complete window.
-    #[must_use]
-    pub fn latest(&self) -> Option<[f32; 2]> {
-        self.current().map(|report| report.peaks)
-    }
-
     /// Retires this reader; later reads return `None`.
     pub fn close(&mut self) {
         let Some(control) = self.control.take() else {
@@ -62,6 +41,24 @@ where
             return None;
         }
         control.output_window()
+    }
+
+    /// Linear absolute peaks, left then right, of the latest complete window.
+    #[must_use]
+    pub fn latest(&self) -> Option<[f32; 2]> {
+        self.current().map(|report| report.peaks)
+    }
+
+    /// Linear absolute peaks, left then right, of the latest complete window
+    /// this reader has yet to poll.
+    pub fn poll(&mut self) -> Option<[f32; 2]> {
+        let report = self.current()?;
+        let window = (report.activation, report.sequence);
+        if self.polled == Some(window) {
+            return None;
+        }
+        self.polled = Some(window);
+        Some(report.peaks)
     }
 }
 
@@ -109,22 +106,6 @@ where
     S: HasPool<u8> + HasPool<f32> + Send + Sync + 'static,
     F: TrackFactory,
 {
-    pub(super) fn register_output_meter(
-        &mut self,
-        registration: &Registration,
-        out: &mut Outbox<'_>,
-    ) {
-        if registration.opens {
-            self.meters.open += 1;
-        } else {
-            self.meters.open = self.meters.open.saturating_sub(1);
-            if self.meters.open == 0 {
-                self.deck.meter_activation = None;
-            }
-        }
-        self.reconcile_output_meter(out);
-    }
-
     /// Starts a fresh activation for open readers, or stops the deck measuring
     /// once none remain. A full deck inbox leaves the change to a later pass.
     pub(super) fn reconcile_output_meter(&mut self, out: &mut Outbox<'_>) {
@@ -142,5 +123,21 @@ where
                 tracing::debug!(%error, enable, "output meter change waits for a later pass");
             }
         }
+    }
+
+    pub(super) fn register_output_meter(
+        &mut self,
+        registration: &Registration,
+        out: &mut Outbox<'_>,
+    ) {
+        if registration.opens {
+            self.meters.open += 1;
+        } else {
+            self.meters.open = self.meters.open.saturating_sub(1);
+            if self.meters.open == 0 {
+                self.deck.meter_activation = None;
+            }
+        }
+        self.reconcile_output_meter(out);
     }
 }

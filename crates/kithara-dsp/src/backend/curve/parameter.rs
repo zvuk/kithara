@@ -162,6 +162,27 @@ impl Segment {
     }
 
     #[inline(always)]
+    fn blend(self, progress: f64) -> f64 {
+        if self.wide {
+            self.left * (1.0 - progress) + self.right * progress
+        } else {
+            self.left + (self.right - self.left) * progress
+        }
+    }
+
+    #[inline(always)]
+    fn blend_vector<S: Simd>(self, simd: S, progress: S::f64s) -> S::f64s {
+        let origin = S::f64s::splat(simd, self.left);
+        if self.wide {
+            let one = S::f64s::splat(simd, 1.0);
+            let end = S::f64s::splat(simd, self.right);
+            origin.mul(one.sub(progress)).add(end.mul(progress))
+        } else {
+            origin.add(S::f64s::splat(simd, self.right - self.left).mul(progress))
+        }
+    }
+
+    #[inline(always)]
     fn value(self, time: f64) -> f64 {
         if time >= 1.0 {
             return self.right;
@@ -183,15 +204,6 @@ impl Segment {
                     self.blend(progress)
                 }
             }
-        }
-    }
-
-    #[inline(always)]
-    fn blend(self, progress: f64) -> f64 {
-        if self.wide {
-            self.left * (1.0 - progress) + self.right * progress
-        } else {
-            self.left + (self.right - self.left) * progress
         }
     }
 
@@ -227,17 +239,5 @@ impl Segment {
             }
         };
         time.simd_ge(one).select(end, value)
-    }
-
-    #[inline(always)]
-    fn blend_vector<S: Simd>(self, simd: S, progress: S::f64s) -> S::f64s {
-        let origin = S::f64s::splat(simd, self.left);
-        if self.wide {
-            let one = S::f64s::splat(simd, 1.0);
-            let end = S::f64s::splat(simd, self.right);
-            origin.mul(one.sub(progress)).add(end.mul(progress))
-        } else {
-            origin.add(S::f64s::splat(simd, self.right - self.left).mul(progress))
-        }
     }
 }

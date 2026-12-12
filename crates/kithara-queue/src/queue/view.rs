@@ -117,18 +117,18 @@ where
         })))
     }
 
-    pub(super) fn read(&self) -> Arc<QueueSnapshot<S>> {
-        self.0.load_full()
+    pub(super) fn attach_observer(&self, id: TrackId, observer: Box<dyn AudioObserver>) {
+        if let Some(row) = self.0.load().rows.iter().find(|row| row.entry.id == id) {
+            row.observer.attach(observer);
+        }
     }
 
     pub(super) fn publish(&self, snapshot: QueueSnapshot<S>) {
         self.0.store(Arc::new(snapshot));
     }
 
-    pub(super) fn attach_observer(&self, id: TrackId, observer: Box<dyn AudioObserver>) {
-        if let Some(row) = self.0.load().rows.iter().find(|row| row.entry.id == id) {
-            row.observer.attach(observer);
-        }
+    pub(super) fn read(&self) -> Arc<QueueSnapshot<S>> {
+        self.0.load_full()
     }
 }
 
@@ -137,13 +137,18 @@ where
     S: HasPool<u8> + Send + Sync + 'static,
     F: TrackFactory,
 {
-    /// The transition target, or the track navigation advances to.
-    fn upcoming(&mut self) -> Option<TrackId> {
-        self.target.map(|target| target.to).or_else(|| {
-            let ids = self.selectable_ids();
-            let wrap = self.navigation.repeat_mode() == RepeatMode::All;
-            self.navigation.next(&ids, self.current, true, wrap)
-        })
+    #[must_use]
+    pub fn current(&self) -> Option<TrackEntry> {
+        self.track(self.current?)
+    }
+
+    #[must_use]
+    pub fn current_index(&self) -> Option<usize> {
+        let id = self.current?;
+        self.tracks
+            .records()
+            .iter()
+            .position(|record| record.id == id)
     }
 
     pub(super) fn queue_snapshot(&mut self) -> QueueSnapshot<S> {
@@ -207,17 +212,8 @@ where
     }
 
     #[must_use]
-    pub fn current(&self) -> Option<TrackEntry> {
-        self.track(self.current?)
-    }
-
-    #[must_use]
-    pub fn current_index(&self) -> Option<usize> {
-        let id = self.current?;
-        self.tracks
-            .records()
-            .iter()
-            .position(|record| record.id == id)
+    pub fn subscribe<E: EventSet>(&self) -> EventReceiver<E> {
+        self.bus.subscribe()
     }
 
     #[must_use]
@@ -238,9 +234,13 @@ where
             .collect()
     }
 
-    #[must_use]
-    pub fn subscribe<E: EventSet>(&self) -> EventReceiver<E> {
-        self.bus.subscribe()
+    /// The transition target, or the track navigation advances to.
+    fn upcoming(&mut self) -> Option<TrackId> {
+        self.target.map(|target| target.to).or_else(|| {
+            let ids = self.selectable_ids();
+            let wrap = self.navigation.repeat_mode() == RepeatMode::All;
+            self.navigation.next(&ids, self.current, true, wrap)
+        })
     }
 }
 
@@ -248,6 +248,40 @@ impl<S> QueueControl<S>
 where
     S: HasPool<u8> + Send + Sync + 'static,
 {
+    /// Renderer controls confirmed on the shown track, absent before a track opens.
+    #[must_use]
+    pub fn applied_controls(&self) -> Option<WarpControls> {
+        self.view
+            .read()
+            .track
+            .as_ref()
+            .filter(|track| {
+                matches!(
+                    track.status,
+                    PlayingStatus::Loaded
+                        | PlayingStatus::Playing { .. }
+                        | PlayingStatus::Paused { .. }
+                        | PlayingStatus::Faded { .. }
+                        | PlayingStatus::Ended { .. }
+                )
+            })
+            .map(|track| track.controls)
+    }
+
+    pub fn attach_observer<O: AudioObserver>(&self, id: TrackId, observer: O) {
+        self.view.attach_observer(id, Box::new(observer));
+    }
+
+    #[must_use]
+    pub fn bus(&self) -> &kithara_events::EventBus {
+        &self.bus
+    }
+
+    #[must_use]
+    pub fn crossfade_settings(&self) -> kithara_play::CrossfadeSettings {
+        self.view.read().settings.crossfade()
+    }
+
     #[must_use]
     pub fn current(&self) -> Option<TrackEntry> {
         let snapshot = self.view.read();
@@ -260,17 +294,146 @@ where
     }
 
     #[must_use]
+    pub fn current_abr_handle(&self) -> Option<kithara_abr::AbrHandle> {
+        self.view
+            .read()
+            .track
+            .as_ref()
+            .and_then(|track| track.abr.clone())
+    }
+
+    #[must_use]
     pub fn current_index(&self) -> Option<usize> {
         let snapshot = self.view.read();
         let id = snapshot.current?;
         snapshot.rows.iter().position(|row| row.entry.id == id)
     }
 
-    /// The track the queue enters next: its transition target, or the one
-    /// navigation advances to.
     #[must_use]
-    pub fn upcoming(&self) -> Option<TrackId> {
-        self.view.read().upcoming
+    pub fn current_variant(&self) -> Option<kithara_abr::VariantInfo> {
+        self.current_abr_handle()?.current_variant()
+    }
+
+    /// Confirmed playback speed for the shown track, or the initial
+    /// configured speed before a track opens.
+    #[must_use]
+    pub fn default_rate(&self) -> f32 {
+        let snapshot = self.view.read();
+        snapshot
+            .track
+            .as_ref()
+            .map_or_else(|| snapshot.initial.speed(), |track| track.speed)
+    }
+
+    #[must_use]
+    pub fn duration_seconds(&self) -> Option<f64> {
+        let snapshot = self.view.read();
+        snapshot
+            .track
+            .as_ref()
+            .and_then(|track| track.duration.map(|duration| duration.as_secs_f64()))
+    }
+
+    /// Whether the host's tempo drives the current track; `None` with no track.
+    #[must_use]
+    pub fn follows_host(&self) -> Option<bool> {
+        self.view.read().follows_host
+    }
+
+    #[must_use]
+    pub fn is_playing(&self) -> bool {
+        let snapshot = self.view.read();
+        !snapshot.deck.suspended
+            && snapshot
+                .track
+                .as_ref()
+                .is_some_and(|track| matches!(track.status, PlayingStatus::Playing { .. }))
+    }
+
+    /// Mix settings applied by the deck's last receipt.
+    #[must_use]
+    pub fn mix_settings(&self) -> DeckMixSettings {
+        self.view.read().deck.mix
+    }
+
+    /// Latest complete window from the current meter activation.
+    pub(super) fn output_window(&self) -> Option<kithara_play::OutputMeterReport> {
+        let view = self.view.read();
+        let report = view.deck.mixer.output_meter?;
+        (!view.deck.suspended && view.deck.meter_activation == Some(report.activation))
+            .then_some(report)
+    }
+
+    #[must_use]
+    pub fn playback_view(&self) -> PlaybackView {
+        let snapshot = self.view.read();
+        let Some(track) = &snapshot.track else {
+            return PlaybackView {
+                position: snapshot
+                    .held_position
+                    .map(|position| position.as_secs_f64()),
+                ..PlaybackView::default()
+            };
+        };
+        PlaybackView {
+            buffered: snapshot
+                .slot
+                .map(|slot| slot.frontier.max(track.cached.as_secs_f64())),
+            duration: track.duration.map(|duration| duration.as_secs_f64()),
+            position: Some(track.position.as_secs_f64()),
+            playing: !snapshot.deck.suspended
+                && matches!(track.status, PlayingStatus::Playing { .. }),
+        }
+    }
+
+    /// Current queue transport position, in seconds. Held and pending seeks
+    /// report their target; otherwise the position comes from confirmed render.
+    #[must_use]
+    pub fn position_seconds(&self) -> Option<f64> {
+        let snapshot = self.view.read();
+        snapshot
+            .track
+            .as_ref()
+            .map(|track| track.position.as_secs_f64())
+            .or_else(|| {
+                snapshot
+                    .held_position
+                    .map(|position| position.as_secs_f64())
+            })
+    }
+
+    /// Target playback speed for the shown track, including accepted
+    /// in-flight rate changes before the audio thread confirms them.
+    #[must_use]
+    pub fn projected_rate(&self) -> f32 {
+        self.view.read().projected_rate
+    }
+
+    #[must_use]
+    pub fn status(&self) -> PlayerStatus {
+        let snapshot = self.view.read();
+        if snapshot.current.is_some_and(|id| {
+            snapshot
+                .rows
+                .iter()
+                .any(|row| row.entry.id == id && matches!(row.entry.status, TrackStatus::Failed(_)))
+        }) {
+            PlayerStatus::Failed
+        } else if snapshot.track.as_ref().is_some_and(|track| {
+            !matches!(
+                track.status,
+                PlayingStatus::Idle | PlayingStatus::Loading | PlayingStatus::Released
+            )
+        }) {
+            PlayerStatus::ReadyToPlay
+        } else {
+            PlayerStatus::Unknown
+        }
+    }
+
+    #[must_use]
+    pub fn subscribe<E: EventSet>(&self) -> EventReceiver<E> {
+        self.bus.subscribe()
     }
 
     #[must_use]
@@ -283,14 +446,21 @@ where
             .map(|row| row.entry.clone())
     }
 
+    /// Returns duration only when the published track matches `id`.
     #[must_use]
-    pub fn tracks(&self) -> Vec<TrackEntry> {
-        self.view
-            .read()
-            .rows
-            .iter()
-            .map(|row| row.entry.clone())
-            .collect()
+    pub fn track_duration_seconds(&self, id: TrackId) -> Option<f64> {
+        let snapshot = self.view.read();
+        snapshot
+            .track
+            .as_ref()
+            .filter(|track| track.item == id)
+            .and_then(|track| track.duration.map(|duration| duration.as_secs_f64()))
+    }
+
+    /// Settings inherited by this deck's active and later tracks.
+    #[must_use]
+    pub fn track_settings(&self) -> TrackSettings {
+        self.view.read().initial
     }
 
     #[must_use]
@@ -303,18 +473,27 @@ where
             .map(|row| row.source.clone())
     }
 
-    pub fn attach_observer<O: AudioObserver>(&self, id: TrackId, observer: O) {
-        self.view.attach_observer(id, Box::new(observer));
+    #[must_use]
+    pub fn tracks(&self) -> Vec<TrackEntry> {
+        self.view
+            .read()
+            .rows
+            .iter()
+            .map(|row| row.entry.clone())
+            .collect()
     }
 
+    /// The track the queue enters next: its transition target, or the one
+    /// navigation advances to.
     #[must_use]
-    pub fn subscribe<E: EventSet>(&self) -> EventReceiver<E> {
-        self.bus.subscribe()
+    pub fn upcoming(&self) -> Option<TrackId> {
+        self.view.read().upcoming
     }
 
+    /// Renderer controls available on this deck's fixed backend.
     #[must_use]
-    pub fn bus(&self) -> &kithara_events::EventBus {
-        &self.bus
+    pub fn warp_controls(&self) -> Option<WarpControls> {
+        self.view.read().controls
     }
 
     delegate::delegate! {
@@ -377,185 +556,6 @@ where
             #[must_use]
             #[call(killed)]
             pub fn eq_killed(&self, band: usize) -> Option<bool>;
-        }
-    }
-
-    #[must_use]
-    pub fn crossfade_settings(&self) -> kithara_play::CrossfadeSettings {
-        self.view.read().settings.crossfade()
-    }
-
-    #[must_use]
-    pub fn is_playing(&self) -> bool {
-        let snapshot = self.view.read();
-        !snapshot.deck.suspended
-            && snapshot
-                .track
-                .as_ref()
-                .is_some_and(|track| matches!(track.status, PlayingStatus::Playing { .. }))
-    }
-
-    /// Whether the host's tempo drives the current track; `None` with no track.
-    #[must_use]
-    pub fn follows_host(&self) -> Option<bool> {
-        self.view.read().follows_host
-    }
-
-    /// Confirmed playback speed for the shown track, or the initial
-    /// configured speed before a track opens.
-    #[must_use]
-    pub fn default_rate(&self) -> f32 {
-        let snapshot = self.view.read();
-        snapshot
-            .track
-            .as_ref()
-            .map_or_else(|| snapshot.initial.speed(), |track| track.speed)
-    }
-
-    /// Target playback speed for the shown track, including accepted
-    /// in-flight rate changes before the audio thread confirms them.
-    #[must_use]
-    pub fn projected_rate(&self) -> f32 {
-        self.view.read().projected_rate
-    }
-
-    /// Settings inherited by this deck's active and later tracks.
-    #[must_use]
-    pub fn track_settings(&self) -> TrackSettings {
-        self.view.read().initial
-    }
-
-    /// Renderer controls available on this deck's fixed backend.
-    #[must_use]
-    pub fn warp_controls(&self) -> Option<WarpControls> {
-        self.view.read().controls
-    }
-
-    /// Renderer controls confirmed on the shown track, absent before a track opens.
-    #[must_use]
-    pub fn applied_controls(&self) -> Option<WarpControls> {
-        self.view
-            .read()
-            .track
-            .as_ref()
-            .filter(|track| {
-                matches!(
-                    track.status,
-                    PlayingStatus::Loaded
-                        | PlayingStatus::Playing { .. }
-                        | PlayingStatus::Paused { .. }
-                        | PlayingStatus::Faded { .. }
-                        | PlayingStatus::Ended { .. }
-                )
-            })
-            .map(|track| track.controls)
-    }
-
-    /// Mix settings applied by the deck's last receipt.
-    #[must_use]
-    pub fn mix_settings(&self) -> DeckMixSettings {
-        self.view.read().deck.mix
-    }
-
-    /// Latest complete window from the current meter activation.
-    pub(super) fn output_window(&self) -> Option<kithara_play::OutputMeterReport> {
-        let view = self.view.read();
-        let report = view.deck.mixer.output_meter?;
-        (!view.deck.suspended && view.deck.meter_activation == Some(report.activation))
-            .then_some(report)
-    }
-
-    /// Current queue transport position, in seconds. Held and pending seeks
-    /// report their target; otherwise the position comes from confirmed render.
-    #[must_use]
-    pub fn position_seconds(&self) -> Option<f64> {
-        let snapshot = self.view.read();
-        snapshot
-            .track
-            .as_ref()
-            .map(|track| track.position.as_secs_f64())
-            .or_else(|| {
-                snapshot
-                    .held_position
-                    .map(|position| position.as_secs_f64())
-            })
-    }
-
-    #[must_use]
-    pub fn duration_seconds(&self) -> Option<f64> {
-        let snapshot = self.view.read();
-        snapshot
-            .track
-            .as_ref()
-            .and_then(|track| track.duration.map(|duration| duration.as_secs_f64()))
-    }
-
-    /// Returns duration only when the published track matches `id`.
-    #[must_use]
-    pub fn track_duration_seconds(&self, id: TrackId) -> Option<f64> {
-        let snapshot = self.view.read();
-        snapshot
-            .track
-            .as_ref()
-            .filter(|track| track.item == id)
-            .and_then(|track| track.duration.map(|duration| duration.as_secs_f64()))
-    }
-
-    #[must_use]
-    pub fn status(&self) -> PlayerStatus {
-        let snapshot = self.view.read();
-        if snapshot.current.is_some_and(|id| {
-            snapshot
-                .rows
-                .iter()
-                .any(|row| row.entry.id == id && matches!(row.entry.status, TrackStatus::Failed(_)))
-        }) {
-            PlayerStatus::Failed
-        } else if snapshot.track.as_ref().is_some_and(|track| {
-            !matches!(
-                track.status,
-                PlayingStatus::Idle | PlayingStatus::Loading | PlayingStatus::Released
-            )
-        }) {
-            PlayerStatus::ReadyToPlay
-        } else {
-            PlayerStatus::Unknown
-        }
-    }
-
-    #[must_use]
-    pub fn current_abr_handle(&self) -> Option<kithara_abr::AbrHandle> {
-        self.view
-            .read()
-            .track
-            .as_ref()
-            .and_then(|track| track.abr.clone())
-    }
-
-    #[must_use]
-    pub fn current_variant(&self) -> Option<kithara_abr::VariantInfo> {
-        self.current_abr_handle()?.current_variant()
-    }
-
-    #[must_use]
-    pub fn playback_view(&self) -> PlaybackView {
-        let snapshot = self.view.read();
-        let Some(track) = &snapshot.track else {
-            return PlaybackView {
-                position: snapshot
-                    .held_position
-                    .map(|position| position.as_secs_f64()),
-                ..PlaybackView::default()
-            };
-        };
-        PlaybackView {
-            buffered: snapshot
-                .slot
-                .map(|slot| slot.frontier.max(track.cached.as_secs_f64())),
-            duration: track.duration.map(|duration| duration.as_secs_f64()),
-            position: Some(track.position.as_secs_f64()),
-            playing: !snapshot.deck.suspended
-                && matches!(track.status, PlayingStatus::Playing { .. }),
         }
     }
 }

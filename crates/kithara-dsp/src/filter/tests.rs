@@ -12,14 +12,6 @@ use super::{
 const RATE: f64 = 48_000.0;
 const Q: f64 = std::f64::consts::FRAC_1_SQRT_2;
 const TWO: NonZeroUsize = NonZeroUsize::MIN.saturating_add(1);
-/// RBJ cookbook low-pass at 1 kHz, 48 kHz, `Q = 1/√2`, computed in `f64`.
-const REFERENCE: [f64; 5] = [
-    0.003_916_126_660_547_383,
-    0.007_832_253_321_094_766,
-    0.003_916_126_660_547_383,
-    -1.815_341_082_704_568,
-    0.831_005_589_346_757_6,
-];
 /// A settled filter matches the long-run steady state this closely.
 const SETTLED: f32 = 1.0e-6;
 
@@ -62,6 +54,15 @@ fn bits(planes: &[Vec<f32>]) -> Vec<Vec<u32>> {
 
 #[kithara::test]
 fn low_pass_matches_the_cookbook_reference() {
+    /// RBJ cookbook low-pass at 1 kHz, 48 kHz, `Q = 1/√2`, computed in `f64`.
+    const REFERENCE: [f64; 5] = [
+        0.003_916_126_660_547_383,
+        0.007_832_253_321_094_766,
+        0.003_916_126_660_547_383,
+        -1.815_341_082_704_568,
+        0.831_005_589_346_757_6,
+    ];
+
     let Coefficients { a1, a2, b0, b1, b2 } = low_pass(1_000.0);
     for (actual, expected) in [b0, b1, b2, a1, a2].into_iter().zip(REFERENCE) {
         assert!(

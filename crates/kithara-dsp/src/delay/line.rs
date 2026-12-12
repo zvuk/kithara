@@ -45,12 +45,6 @@ pub struct Tap {
 }
 
 impl Tap {
-    /// Whole frames of the delay; also the longest span it reads.
-    #[must_use]
-    pub const fn whole(self) -> usize {
-        self.whole
-    }
-
     /// Oldest frame the tap touches: the whole delay, or one past it when a
     /// fraction reaches the older neighbour.
     fn reach(self) -> usize {
@@ -59,6 +53,12 @@ impl Tap {
         } else {
             self.whole.wrapping_add(1)
         }
+    }
+
+    /// Whole frames of the delay; also the longest span it reads.
+    #[must_use]
+    pub const fn whole(self) -> usize {
+        self.whole
     }
 }
 
@@ -85,9 +85,16 @@ impl DelayLine {
         })
     }
 
-    #[must_use]
-    pub const fn channels(&self) -> NonZeroUsize {
-        self.channels
+    /// Slot of the frame written `delay` frames before the next write, for
+    /// `delay` in `1..=capacity + 1`.
+    fn behind(&self, delay: usize) -> usize {
+        let capacity = self.capacity.get();
+        wrap(
+            self.cursor
+                .wrapping_add(capacity.wrapping_mul(2))
+                .wrapping_sub(delay),
+            capacity,
+        )
     }
 
     /// Longest readable delay in frames.
@@ -96,21 +103,17 @@ impl DelayLine {
         self.capacity
     }
 
-    /// A position `frames` behind the next write.
-    ///
-    /// # Errors
-    /// [`DelayError::OutOfRange`] unless `frames` lies in
-    /// `1..=`[`capacity`](Self::capacity); `NaN` and infinities lie outside.
-    pub fn tap(&self, frames: f64) -> Result<Tap, DelayError> {
-        let capacity = self.capacity.get().to_f64().unwrap_or(0.0);
-        if !(1.0..=capacity).contains(&frames) {
-            return Err(DelayError::OutOfRange);
-        }
-        let whole = frames.floor();
-        Ok(Tap {
-            whole: whole.to_usize().ok_or(DelayError::OutOfRange)?,
-            fraction: (frames - whole).to_f32().ok_or(DelayError::OutOfRange)?,
-        })
+    #[must_use]
+    pub const fn channels(&self) -> NonZeroUsize {
+        self.channels
+    }
+
+    fn plane(&self, channel: usize) -> Result<&[f32], DelayError> {
+        let capacity = self.capacity.get();
+        let start = channel.checked_mul(capacity).ok_or(DelayError::Shape)?;
+        self.samples
+            .get(start..start.wrapping_add(capacity))
+            .ok_or(DelayError::Shape)
     }
 
     /// Fills `output` with `channel` at `tap`, starting at the next write.
@@ -171,6 +174,29 @@ impl DelayLine {
         Ok(())
     }
 
+    /// Returns every frame to silence without allocating.
+    pub fn reset(&mut self) {
+        self.samples.fill(0.0);
+        self.cursor = 0;
+    }
+
+    /// A position `frames` behind the next write.
+    ///
+    /// # Errors
+    /// [`DelayError::OutOfRange`] unless `frames` lies in
+    /// `1..=`[`capacity`](Self::capacity); `NaN` and infinities lie outside.
+    pub fn tap(&self, frames: f64) -> Result<Tap, DelayError> {
+        let capacity = self.capacity.get().to_f64().unwrap_or(0.0);
+        if !(1.0..=capacity).contains(&frames) {
+            return Err(DelayError::OutOfRange);
+        }
+        let whole = frames.floor();
+        Ok(Tap {
+            whole: whole.to_usize().ok_or(DelayError::OutOfRange)?,
+            fraction: (frames - whole).to_f32().ok_or(DelayError::OutOfRange)?,
+        })
+    }
+
     /// Appends `range` of every plane as the newest frames and advances the
     /// cursor by its length; a range longer than the capacity keeps its last
     /// `capacity` frames. Draining is a write of silent planes.
@@ -211,32 +237,6 @@ impl DelayLine {
         }
         self.cursor = wrap(cursor.wrapping_add(kept), capacity);
         Ok(())
-    }
-
-    /// Returns every frame to silence without allocating.
-    pub fn reset(&mut self) {
-        self.samples.fill(0.0);
-        self.cursor = 0;
-    }
-
-    fn plane(&self, channel: usize) -> Result<&[f32], DelayError> {
-        let capacity = self.capacity.get();
-        let start = channel.checked_mul(capacity).ok_or(DelayError::Shape)?;
-        self.samples
-            .get(start..start.wrapping_add(capacity))
-            .ok_or(DelayError::Shape)
-    }
-
-    /// Slot of the frame written `delay` frames before the next write, for
-    /// `delay` in `1..=capacity + 1`.
-    fn behind(&self, delay: usize) -> usize {
-        let capacity = self.capacity.get();
-        wrap(
-            self.cursor
-                .wrapping_add(capacity.wrapping_mul(2))
-                .wrapping_sub(delay),
-            capacity,
-        )
     }
 }
 

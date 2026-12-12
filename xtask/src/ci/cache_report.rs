@@ -1,5 +1,3 @@
-//! Bounded compiler-cache evidence shared by bootstrap and the full CLI.
-
 use std::{
     ffi::OsString,
     fs,

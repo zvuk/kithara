@@ -7,6 +7,8 @@ use kithara_dsp::{
 };
 use kithara_test_fixtures::portable;
 use kithara_test_utils::kithara_platform::time::Duration;
+use kithara_dsp::routes::crossover;
+use kithara_dsp::routes::crossover::Kernel;
 
 const RATE: f32 = 48_000.0;
 /// Peak below which the crossover treats a sample as silent; the quiet-noise
@@ -87,6 +89,21 @@ impl Scalar {
         }
     }
 
+    #[inline(always)]
+    fn filter_sample(&mut self, mut high: f32) {
+        let (high_band, lower) = self.frame.split_last_mut().expect("legacy high band");
+        for (split, low) in self.splits.iter_mut().zip(lower) {
+            *low = split.low[0].run(high);
+            *low = split.low[1].run(*low);
+            high = split.high[0].run(high);
+            high = split.high[1].run(high);
+            for section in &mut split.allpass {
+                *low = section.run(*low);
+            }
+        }
+        *high_band = high;
+    }
+
     fn sum<P: Deref<Target = [f32]>>(&mut self, samples: &mut [f32], gains: &[P]) {
         let count = samples.len();
         for (chunk, start) in samples
@@ -113,21 +130,6 @@ impl Scalar {
                 });
         }
     }
-
-    #[inline(always)]
-    fn filter_sample(&mut self, mut high: f32) {
-        let (high_band, lower) = self.frame.split_last_mut().expect("legacy high band");
-        for (split, low) in self.splits.iter_mut().zip(lower) {
-            *low = split.low[0].run(high);
-            *low = split.low[1].run(*low);
-            high = split.high[0].run(high);
-            high = split.high[1].run(high);
-            for section in &mut split.allpass {
-                *low = section.run(*low);
-            }
-        }
-        *high_band = high;
-    }
 }
 
 struct Frame([Scalar; 2]);
@@ -149,7 +151,7 @@ impl Frame {
     }
 }
 
-type SplitKernel = kithara_dsp::routes::crossover::Kernel;
+type SplitKernel = Kernel;
 
 struct Svf {
     filter: Crossover,
@@ -290,7 +292,7 @@ pub(crate) fn bench(c: &mut Criterion) {
                         );
                     },
                 );
-                for (name, kernel) in kithara_dsp::routes::crossover::routes() {
+                for (name, kernel) in crossover::routes() {
                     let mut svf = Svf::new(&frequencies, frames);
                     group.bench_function(
                         BenchmarkId::new(

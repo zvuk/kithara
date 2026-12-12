@@ -7,6 +7,7 @@ use super::{gain, validate};
 use crate::{
     backend::{
         crossover,
+        crossover::Split,
         route::{route, table},
     },
     filter::FilterError,
@@ -17,7 +18,7 @@ use crate::{
 pub struct Crossover {
     channels: NonZeroUsize,
     frequencies: Box<[Hertz<f64>]>,
-    splits: Box<[crossover::Split]>,
+    splits: Box<[Split]>,
     prepared: Box<[f64]>,
 }
 
@@ -44,7 +45,7 @@ impl Crossover {
                 .iter()
                 .enumerate()
                 .map(|(index, gain)| {
-                    crossover::Split::new(
+                    Split::new(
                         channels,
                         *gain,
                         designs.iter().copied().skip(index.saturating_add(1)),
@@ -55,12 +56,27 @@ impl Crossover {
         })
     }
 
+    /// Clears every section's history without allocation or coefficient changes.
+    pub fn reset(&mut self) {
+        for split in &mut self.splits {
+            split.reset();
+        }
+    }
+
     /// Writes channel-major ascending bands over the common prefix of `input` and `bands`.
     /// For each channel `ch`, band `b` is written at `bands[ch][b * frames .. (b + 1) * frames]`.
     /// Missing channels or `frames == 0` is a no-op with state untouched; extra channels and
     /// trailing samples stay untouched.
     pub fn split(&mut self, input: &[&[f32]], bands: &mut [&mut [f32]]) -> usize {
         route!(table::crossover => (self, input, bands))
+    }
+
+    pub(crate) fn split_scalar(
+        filter: &mut Self,
+        input: &[&[f32]],
+        bands: &mut [&mut [f32]],
+    ) -> usize {
+        filter.split_with(input, bands, crossover::process_scalar)
     }
 
     pub(crate) fn split_simd<S: Simd>(
@@ -74,20 +90,12 @@ impl Crossover {
         })
     }
 
-    pub(crate) fn split_scalar(
-        filter: &mut Self,
-        input: &[&[f32]],
-        bands: &mut [&mut [f32]],
-    ) -> usize {
-        filter.split_with(input, bands, crossover::process_scalar)
-    }
-
     #[inline(always)]
     fn split_with(
         &mut self,
         input: &[&[f32]],
         bands: &mut [&mut [f32]],
-        process: impl FnOnce(&mut [crossover::Split], &[&[f32]], &mut [&mut [f32]], usize),
+        process: impl FnOnce(&mut [Split], &[&[f32]], &mut [&mut [f32]], usize),
     ) -> usize {
         let Some(input) = input.get(..self.channels.get()) else {
             return 0;
@@ -105,13 +113,6 @@ impl Crossover {
         }
         process(&mut self.splits, input, bands, frames);
         frames
-    }
-
-    /// Clears every section's history without allocation or coefficient changes.
-    pub fn reset(&mut self) {
-        for split in &mut self.splits {
-            split.reset();
-        }
     }
 
     /// Atomically retunes every section, clearing history without allocation.

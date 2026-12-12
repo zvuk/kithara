@@ -8,7 +8,7 @@ pub(crate) struct Split<'a, I> {
 }
 
 impl<'a, I: ExactSizeIterator> Split<'a, I> {
-    pub(super) fn frames(&self) -> usize {
+    pub(super) const fn frames(&self) -> usize {
         self.range.end.saturating_sub(self.range.start)
     }
 
