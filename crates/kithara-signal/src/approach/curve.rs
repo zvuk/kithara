@@ -39,68 +39,6 @@ impl ExponentialApproach {
         })
     }
 
-    /// The same course entered `elapsed` units later.
-    ///
-    /// A course that holds one rate still carries its phase: the phase anchors
-    /// the rounded advance lattice, so a resumed course lands on the source
-    /// coordinates of the original course frame for frame.
-    #[must_use]
-    pub fn resumed(self, elapsed: u64) -> Option<Self> {
-        Some(Self {
-            phase: self.phase.checked_add(elapsed)?,
-            ..self
-        })
-    }
-
-    /// The units of the course already elapsed when this approach begins.
-    #[must_use]
-    pub fn phase(self) -> u64 {
-        self.phase
-    }
-
-    /// The course from its own beginning.
-    #[must_use]
-    pub(crate) fn course(self) -> Self {
-        Self { phase: 0, ..self }
-    }
-
-    /// The rate at the beginning of the course.
-    #[must_use]
-    pub fn initial(self) -> f64 {
-        self.initial.into_inner()
-    }
-
-    /// The limiting rate, or the immediate rate for a zero time constant.
-    #[must_use]
-    pub fn target(self) -> f64 {
-        self.target.into_inner()
-    }
-
-    /// The time constant in the units used by elapsed inputs.
-    #[must_use]
-    pub fn time_constant(self) -> f64 {
-        self.time_constant.into_inner()
-    }
-
-    /// The instantaneous rate at a finite nonnegative elapsed time.
-    #[must_use]
-    pub fn rate_at(self, elapsed: f64) -> Option<f64> {
-        if !elapsed.is_finite() || elapsed < 0.0 {
-            return None;
-        }
-        let elapsed = elapsed + self.phase.to_f64()?;
-        let rate = if self.time_constant() == 0.0 {
-            self.target()
-        } else if self.initial() < self.target() {
-            self.initial()
-                - (self.target() - self.initial()) * (-elapsed / self.time_constant()).exp_m1()
-        } else {
-            self.target()
-                + (self.initial() - self.target()) * (-elapsed / self.time_constant()).exp()
-        };
-        (rate.is_finite() && rate > 0.0).then_some(rate)
-    }
-
     /// The integrated advance from zero through a finite nonnegative time.
     #[must_use]
     pub fn advance(self, elapsed: f64) -> Option<f64> {
@@ -137,19 +75,54 @@ impl ExponentialApproach {
         (advance.is_finite() && advance >= 0.0).then_some(advance)
     }
 
-    /// The bounded signed contribution beyond the target's linear advance.
-    pub(crate) fn transient_advance(self, elapsed: f64) -> Option<f64> {
+    /// The course from its own beginning.
+    #[must_use]
+    pub(crate) const fn course(self) -> Self {
+        Self { phase: 0, ..self }
+    }
+
+    /// The rate at the beginning of the course.
+    #[must_use]
+    pub fn initial(self) -> f64 {
+        self.initial.into_inner()
+    }
+
+    /// The units of the course already elapsed when this approach begins.
+    #[must_use]
+    pub fn phase(self) -> u64 {
+        self.phase
+    }
+
+    /// The instantaneous rate at a finite nonnegative elapsed time.
+    #[must_use]
+    pub fn rate_at(self, elapsed: f64) -> Option<f64> {
         if !elapsed.is_finite() || elapsed < 0.0 {
             return None;
         }
-        let advance =
-            if elapsed == 0.0 || self.time_constant() == 0.0 || self.initial() == self.target() {
-                0.0
-            } else {
-                (self.initial() - self.target())
-                    * (-self.time_constant() * (-elapsed / self.time_constant()).exp_m1())
-            };
-        advance.is_finite().then_some(advance)
+        let elapsed = elapsed + self.phase.to_f64()?;
+        let rate = if self.time_constant() == 0.0 {
+            self.target()
+        } else if self.initial() < self.target() {
+            self.initial()
+                - (self.target() - self.initial()) * (-elapsed / self.time_constant()).exp_m1()
+        } else {
+            self.target()
+                + (self.initial() - self.target()) * (-elapsed / self.time_constant()).exp()
+        };
+        (rate.is_finite() && rate > 0.0).then_some(rate)
+    }
+
+    /// The same course entered `elapsed` units later.
+    ///
+    /// A course that holds one rate still carries its phase: the phase anchors
+    /// the rounded advance lattice, so a resumed course lands on the source
+    /// coordinates of the original course frame for frame.
+    #[must_use]
+    pub fn resumed(self, elapsed: u64) -> Option<Self> {
+        Some(Self {
+            phase: self.phase.checked_add(elapsed)?,
+            ..self
+        })
     }
 
     /// Scales both rates by a finite positive factor, preserving the time axis.
@@ -166,5 +139,32 @@ impl ExponentialApproach {
                 self.time_constant(),
             )?
         })
+    }
+
+    /// The limiting rate, or the immediate rate for a zero time constant.
+    #[must_use]
+    pub fn target(self) -> f64 {
+        self.target.into_inner()
+    }
+
+    /// The time constant in the units used by elapsed inputs.
+    #[must_use]
+    pub fn time_constant(self) -> f64 {
+        self.time_constant.into_inner()
+    }
+
+    /// The bounded signed contribution beyond the target's linear advance.
+    pub(crate) fn transient_advance(self, elapsed: f64) -> Option<f64> {
+        if !elapsed.is_finite() || elapsed < 0.0 {
+            return None;
+        }
+        let advance =
+            if elapsed == 0.0 || self.time_constant() == 0.0 || self.initial() == self.target() {
+                0.0
+            } else {
+                (self.initial() - self.target())
+                    * (-self.time_constant() * (-elapsed / self.time_constant()).exp_m1())
+            };
+        advance.is_finite().then_some(advance)
     }
 }

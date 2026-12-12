@@ -28,15 +28,15 @@ pub struct Publication(Arc<Decision>);
 pub struct PublicationGuard(Arc<Decision>);
 
 impl PublicationGuard {
+    /// Aborts preparation if publication has not won.
+    pub fn abort(&self) {
+        self.0.abort();
+    }
+
     /// The shared decision as this member sees it now.
     #[must_use]
     pub fn state(&self) -> PublicationState {
         Decision::state(self.0.remaining.load(Ordering::SeqCst))
-    }
-
-    /// Aborts preparation if publication has not won.
-    pub fn abort(&self) {
-        self.0.abort();
     }
 
     /// Withdraws the decision unless publication already won.
@@ -77,21 +77,8 @@ pub(crate) struct Decision {
 }
 
 impl Decision {
-    pub(crate) fn is_published(&self) -> bool {
-        self.remaining.load(Ordering::SeqCst) == Self::PUBLISHED
-    }
-
-    const PUBLISHED: usize = usize::MAX;
     const ABORTED: usize = usize::MAX - 1;
-
-    fn state(value: usize) -> PublicationState {
-        match value {
-            Self::PUBLISHED => PublicationState::Published,
-            Self::ABORTED => PublicationState::Aborted,
-            0 => PublicationState::Ready,
-            _ => PublicationState::Preparing,
-        }
-    }
+    const PUBLISHED: usize = usize::MAX;
 
     fn abort(&self) -> bool {
         self.abort_notifying(true)
@@ -116,6 +103,19 @@ impl Decision {
             }
         }
         current == Self::ABORTED
+    }
+
+    pub(crate) fn is_published(&self) -> bool {
+        self.remaining.load(Ordering::SeqCst) == Self::PUBLISHED
+    }
+
+    fn state(value: usize) -> PublicationState {
+        match value {
+            Self::PUBLISHED => PublicationState::Published,
+            Self::ABORTED => PublicationState::Aborted,
+            0 => PublicationState::Ready,
+            _ => PublicationState::Preparing,
+        }
     }
 }
 
@@ -145,43 +145,12 @@ impl Publication {
         (Self(decision), participants)
     }
 
-    /// Admission state, independent of the participants' applied receipts.
-    #[must_use]
-    pub fn state(&self) -> PublicationState {
-        Decision::state(self.0.remaining.load(Ordering::SeqCst))
-    }
-
     /// Waits for readiness or a terminal decision; no worker waits for this owner.
     pub fn poll_ready(&self, cx: &mut Context<'_>) -> Poll<PublicationState> {
         self.0.ready.register(cx.waker());
         match self.state() {
             PublicationState::Preparing => Poll::Pending,
             state => Poll::Ready(state),
-        }
-    }
-
-    /// Accepts in advance: the last vote publishes without another owner turn.
-    /// Expiry or refusal that wins the CAS first still aborts the decision.
-    ///
-    /// # Errors
-    /// Returns the current state when expiry or refusal already won.
-    pub fn publish_when_ready(&mut self) -> Result<(), PublicationState> {
-        self.0.authorized.store(true, Ordering::SeqCst);
-        match self.publish() {
-            Ok(()) | Err(PublicationState::Preparing | PublicationState::Published) => Ok(()),
-            Err(state) => Err(state),
-        }
-    }
-
-    /// Withdraws an unpublished decision. A publication that already won stays.
-    ///
-    /// # Errors
-    /// Returns [`PublicationState::Published`] when publication won the CAS.
-    pub fn withdraw(&mut self) -> Result<(), PublicationState> {
-        if self.0.abort() {
-            Ok(())
-        } else {
-            Err(self.state())
         }
     }
 
@@ -197,6 +166,37 @@ impl Publication {
             .map(|_| ())
             .map_err(Decision::state)
     }
+
+    /// Accepts in advance: the last vote publishes without another owner turn.
+    /// Expiry or refusal that wins the CAS first still aborts the decision.
+    ///
+    /// # Errors
+    /// Returns the current state when expiry or refusal already won.
+    pub fn publish_when_ready(&mut self) -> Result<(), PublicationState> {
+        self.0.authorized.store(true, Ordering::SeqCst);
+        match self.publish() {
+            Ok(()) | Err(PublicationState::Preparing | PublicationState::Published) => Ok(()),
+            Err(state) => Err(state),
+        }
+    }
+
+    /// Admission state, independent of the participants' applied receipts.
+    #[must_use]
+    pub fn state(&self) -> PublicationState {
+        Decision::state(self.0.remaining.load(Ordering::SeqCst))
+    }
+
+    /// Withdraws an unpublished decision. A publication that already won stays.
+    ///
+    /// # Errors
+    /// Returns [`PublicationState::Published`] when publication won the CAS.
+    pub fn withdraw(&mut self) -> Result<(), PublicationState> {
+        if self.0.abort() {
+            Ok(())
+        } else {
+            Err(self.state())
+        }
+    }
 }
 
 impl Drop for Publication {
@@ -206,21 +206,14 @@ impl Drop for Publication {
 }
 
 impl Participant {
-    /// A callback safety vote observed by the existing owner pump; it invokes no waker.
-    #[must_use]
-    pub fn without_notifications(mut self) -> Self {
-        self.notify = false;
-        self
+    pub(crate) fn abort(&self) -> bool {
+        self.decision.abort_notifying(self.notify)
     }
 
     /// Observes and can cancel this proposal without duplicating its vote.
     #[must_use]
     pub fn guard(&self) -> PublicationGuard {
         PublicationGuard(Arc::clone(&self.decision))
-    }
-
-    pub(crate) fn state(&self) -> PublicationState {
-        Decision::state(self.decision.remaining.load(Ordering::SeqCst))
     }
 
     pub(crate) fn prepare(&mut self) {
@@ -255,8 +248,15 @@ impl Participant {
         }
     }
 
-    pub(crate) fn abort(&self) -> bool {
-        self.decision.abort_notifying(self.notify)
+    pub(crate) fn state(&self) -> PublicationState {
+        Decision::state(self.decision.remaining.load(Ordering::SeqCst))
+    }
+
+    /// A callback safety vote observed by the existing owner pump; it invokes no waker.
+    #[must_use]
+    pub fn without_notifications(mut self) -> Self {
+        self.notify = false;
+        self
     }
 }
 

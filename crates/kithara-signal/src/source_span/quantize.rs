@@ -53,7 +53,7 @@ pub(super) fn decode_positive_dyadic(value: f64) -> Option<(u128, u32)> {
 
 /// Rounds dyadic `numerator / 2^den_bits` to the nearest Q32 lattice point,
 /// breaking exact midpoints upward.
-pub(super) fn nearest_q32_dyadic(numerator: u128, den_bits: u32) -> Option<u128> {
+pub(super) const fn nearest_q32_dyadic(numerator: u128, den_bits: u32) -> Option<u128> {
     if den_bits <= consts::Q32_SHIFT {
         let shift = consts::Q32_SHIFT - den_bits;
         if numerator.leading_zeros() < shift {
@@ -67,7 +67,7 @@ pub(super) fn nearest_q32_dyadic(numerator: u128, den_bits: u32) -> Option<u128>
     }
 }
 
-fn apply_sign(first: u128, second: u128, sign: TransientSign) -> Option<u128> {
+const fn apply_sign(first: u128, second: u128, sign: TransientSign) -> Option<u128> {
     match sign {
         TransientSign::Add => first.checked_add(second),
         TransientSign::Subtract => first.checked_sub(second),

@@ -26,8 +26,6 @@ use tracing_subscriber::{Layer, layer::Context as LayerContext};
 use wasm_bindgen_test::wasm_bindgen_test;
 
 const HOT_ITERS: usize = 2_000;
-const ONCE_CELLS: usize = 500;
-const MPSC_ITEMS: usize = 16;
 
 fn init_main_thread() {
     assert!(thread::is_main_thread(), "must run on browser main thread");
@@ -443,6 +441,8 @@ async fn stress_watch_main_thread_and_worker_sender() {
 
 #[wasm_bindgen_test]
 async fn once_lock_worker_initialization_stress() {
+    const ONCE_CELLS: usize = 500;
+
     init_main_thread();
     let cells: Arc<Vec<OnceLock<usize>>> =
         Arc::new((0..ONCE_CELLS).map(|_| OnceLock::new()).collect());
@@ -513,6 +513,8 @@ async fn cancelled_mpsc_receives_preserve_the_next_value_and_drain_on_close() {
 
 #[wasm_bindgen_test]
 async fn stress_mpsc_semaphore_and_once_cell_across_main_and_worker() {
+    const MPSC_ITEMS: usize = 16;
+
     init_main_thread();
     let (tx, mut rx) = mpsc::channel::<usize>(4);
     let (utx, mut urx) = mpsc::unbounded_channel::<usize>();

@@ -3,6 +3,7 @@ use std::path::Path;
 use anyhow::Result;
 use glob::Pattern;
 use kithara_devtools_ratchet::{
+    ScanPolicy,
     violation::Violation,
     walker::{compile_globs, matches_any, relative_to},
 };
@@ -18,6 +19,10 @@ pub(crate) struct NonEnglishText;
 impl Check<crate::config::StyleConfig> for NonEnglishText {
     fn id(&self) -> &'static str {
         consts::ID
+    }
+
+    fn policy(&self) -> ScanPolicy {
+        ScanPolicy::Unfiltered
     }
 
     fn run(&self, ctx: &Context<'_>) -> Result<Vec<Violation>> {
@@ -38,10 +43,6 @@ impl Check<crate::config::StyleConfig> for NonEnglishText {
         }
         violations.sort_by(|a, b| a.key.cmp(&b.key));
         Ok(violations)
-    }
-
-    fn policy(&self) -> kithara_devtools_ratchet::ScanPolicy {
-        kithara_devtools_ratchet::ScanPolicy::Unfiltered
     }
 }
 

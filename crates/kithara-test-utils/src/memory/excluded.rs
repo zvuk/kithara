@@ -260,7 +260,7 @@ impl ExcludedSet {
         self.cap = new_cap;
     }
 
-    pub(super) fn hash_slot(addr: usize, mask: usize) -> usize {
+    pub(super) const fn hash_slot(addr: usize, mask: usize) -> usize {
         let mut mixed = addr.wrapping_shr(Self::ALIGN_SHIFT);
         mixed ^= mixed.wrapping_shr(Self::MIX_SHIFT);
         mixed = mixed.wrapping_mul(Self::MIX_MUL);
@@ -345,7 +345,7 @@ impl ExcludedSet {
         true
     }
 
-    fn slots(&self) -> &[usize] {
+    const fn slots(&self) -> &[usize] {
         if self.heap_ptr.is_null() {
             &self.inline
         } else {
@@ -354,7 +354,7 @@ impl ExcludedSet {
         }
     }
 
-    fn slots_mut(&mut self) -> &mut [usize] {
+    const fn slots_mut(&mut self) -> &mut [usize] {
         if self.heap_ptr.is_null() {
             &mut self.inline
         } else {

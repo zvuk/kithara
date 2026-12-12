@@ -5,6 +5,7 @@ use std::{
 
 use anyhow::Result;
 use kithara_devtools_ratchet::{
+    ScanPolicy,
     violation::Violation,
     walker::{relative_to, walk_rs_files},
 };
@@ -27,6 +28,10 @@ impl Check<crate::config::StyleConfig> for SplitModule {
         consts::ID
     }
 
+    fn policy(&self) -> ScanPolicy {
+        ScanPolicy::Unfiltered
+    }
+
     fn run(&self, ctx: &Context<'_>) -> Result<Vec<Violation>> {
         let files = ctx.scan.text_files(ctx.scope)?;
         let crate_roots: HashSet<&Path> = ctx
@@ -41,10 +46,6 @@ impl Check<crate::config::StyleConfig> for SplitModule {
             &crate_roots,
             files.iter().map(PathBuf::as_path),
         )
-    }
-
-    fn policy(&self) -> kithara_devtools_ratchet::ScanPolicy {
-        kithara_devtools_ratchet::ScanPolicy::Unfiltered
     }
 }
 

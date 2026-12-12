@@ -100,13 +100,6 @@ impl<C: HangDump> HangDetector<C> {
         }
     }
 
-    fn deadline(&mut self) -> Instant {
-        self.started_real.get_or_insert_with(WallInstant::now);
-        *self
-            .deadline
-            .get_or_insert_with(|| Instant::now() + self.timeout)
-    }
-
     fn active_deadline(&mut self) -> Instant {
         if let Some(recovery) = self.recovery_deadline {
             return recovery;
@@ -114,12 +107,11 @@ impl<C: HangDump> HangDetector<C> {
         self.deadline()
     }
 
-    /// What the real clock did while the virtual deadline ran out.
-    fn real_clock_verdict(&self) -> &'static str {
-        self.started_real
-            .map_or("real clock never started", |started| {
-                clock::real_clock_verdict(started, self.timeout)
-            })
+    fn deadline(&mut self) -> Instant {
+        self.started_real.get_or_insert_with(WallInstant::now);
+        *self
+            .deadline
+            .get_or_insert_with(|| Instant::now() + self.timeout)
     }
 
     /// Human-readable account of the stall: where it stuck, where it last made
@@ -152,6 +144,14 @@ impl<C: HangDump> HangDetector<C> {
         }
         // The imminent watchdog panic is already documented by this dump.
         super::panic_dump::suppress_next_panic_dump();
+    }
+
+    /// What the real clock did while the virtual deadline ran out.
+    fn real_clock_verdict(&self) -> &'static str {
+        self.started_real
+            .map_or("real clock never started", |started| {
+                clock::real_clock_verdict(started, self.timeout)
+            })
     }
 
     /// Liveness budget left before the deadline, on the current (real or

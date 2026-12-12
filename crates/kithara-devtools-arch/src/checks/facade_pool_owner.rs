@@ -3,7 +3,7 @@ use std::{collections::BTreeSet, fs, path::Path};
 use anyhow::{Context as _, Result};
 use kithara_devtools_context::common::scope::packages_in_scope;
 use kithara_devtools_ratchet::violation::Violation;
-use toml::Value;
+use toml::{Value, map::Map};
 
 use super::{Check, Context};
 
@@ -90,7 +90,7 @@ fn workspace_dependencies(workspace_root: &Path) -> Result<Value> {
         .get("workspace")
         .and_then(|workspace| workspace.get("dependencies"))
         .cloned()
-        .unwrap_or_else(|| Value::Table(toml::map::Map::new())))
+        .unwrap_or_else(|| Value::Table(Map::new())))
 }
 
 /// The packages a manifest names, in every scope the resolver reads.

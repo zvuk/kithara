@@ -132,13 +132,8 @@ impl Hasher for KeyHasher {
     }
 
     #[inline]
-    fn write_u8(&mut self, value: u8) {
-        self.mix(u64::from(value));
-    }
-
-    #[inline]
-    fn write_u64(&mut self, value: u64) {
-        self.mix(value);
+    fn write_i128(&mut self, value: i128) {
+        self.write_u128(value.cast_unsigned());
     }
 
     #[inline]
@@ -155,8 +150,13 @@ impl Hasher for KeyHasher {
     }
 
     #[inline]
-    fn write_i128(&mut self, value: i128) {
-        self.write_u128(value.cast_unsigned());
+    fn write_u64(&mut self, value: u64) {
+        self.mix(value);
+    }
+
+    #[inline]
+    fn write_u8(&mut self, value: u8) {
+        self.mix(u64::from(value));
     }
 
     #[inline]
@@ -455,49 +455,6 @@ impl CapturedEvent {
         }
     }
 
-    fn push_span(&mut self, name: &'static str, fields: Arc<str>, span_key: u64) {
-        self.key.write(name.as_bytes());
-        self.key.write_u64(span_key);
-        if let Some(overflow) = self.overflow_spans.as_mut() {
-            overflow.push((name, fields));
-        } else if let Err(err) = self.spans.try_push((name, fields)) {
-            let mut overflow = Vec::with_capacity(self.spans.len() + 1);
-            overflow.extend(self.spans.drain(..));
-            overflow.push(err.element());
-            self.overflow_spans = Some(overflow);
-        }
-    }
-
-    fn push_field(&mut self, name: &'static str, value: RawValue) {
-        let field = RecordedField { name, value };
-        if let Some(overflow) = self.overflow_fields.as_mut() {
-            overflow.push(field);
-        } else if self.fields.try_push(field).is_err() {
-            let mut overflow = Vec::with_capacity(self.fields.len() + 1);
-            overflow.extend(self.fields.drain(..));
-            overflow.push(field);
-            self.overflow_fields = Some(overflow);
-        }
-    }
-
-    fn push_bounded_text(&mut self, text: &str) -> (u16, u16, bool) {
-        let start = u16::try_from(self.text.len()).unwrap_or(u16::MAX);
-        let room = consts::MAX_CAPTURE_BYTES.saturating_sub(self.text.len());
-        let truncated = if text.len() <= room {
-            self.text.push_str(text);
-            false
-        } else {
-            let mut end = room;
-            while !text.is_char_boundary(end) {
-                end -= 1;
-            }
-            self.text.push_str(&text[..end]);
-            true
-        };
-        let end = u16::try_from(self.text.len()).unwrap_or(u16::MAX);
-        (start, end, truncated)
-    }
-
     fn into_entry(mut self, key: u64, order: u64, at_ns: u128) -> Entry {
         let spans = if let Some(overflow) = self.overflow_spans {
             SpansStore::Many(overflow.into_boxed_slice())
@@ -532,6 +489,49 @@ impl CapturedEvent {
             spans,
             fields,
             text,
+        }
+    }
+
+    fn push_bounded_text(&mut self, text: &str) -> (u16, u16, bool) {
+        let start = u16::try_from(self.text.len()).unwrap_or(u16::MAX);
+        let room = consts::MAX_CAPTURE_BYTES.saturating_sub(self.text.len());
+        let truncated = if text.len() <= room {
+            self.text.push_str(text);
+            false
+        } else {
+            let mut end = room;
+            while !text.is_char_boundary(end) {
+                end -= 1;
+            }
+            self.text.push_str(&text[..end]);
+            true
+        };
+        let end = u16::try_from(self.text.len()).unwrap_or(u16::MAX);
+        (start, end, truncated)
+    }
+
+    fn push_field(&mut self, name: &'static str, value: RawValue) {
+        let field = RecordedField { name, value };
+        if let Some(overflow) = self.overflow_fields.as_mut() {
+            overflow.push(field);
+        } else if self.fields.try_push(field).is_err() {
+            let mut overflow = Vec::with_capacity(self.fields.len() + 1);
+            overflow.extend(self.fields.drain(..));
+            overflow.push(field);
+            self.overflow_fields = Some(overflow);
+        }
+    }
+
+    fn push_span(&mut self, name: &'static str, fields: Arc<str>, span_key: u64) {
+        self.key.write(name.as_bytes());
+        self.key.write_u64(span_key);
+        if let Some(overflow) = self.overflow_spans.as_mut() {
+            overflow.push((name, fields));
+        } else if let Err(err) = self.spans.try_push((name, fields)) {
+            let mut overflow = Vec::with_capacity(self.spans.len() + 1);
+            overflow.extend(self.spans.drain(..));
+            overflow.push(err.element());
+            self.overflow_spans = Some(overflow);
         }
     }
 }
@@ -699,6 +699,13 @@ struct LineWriter {
 }
 
 impl LineWriter {
+    fn finish(mut self) -> ArrayString<{ consts::MAX_EVENT_BYTES + '\u{2026}'.len_utf8() }> {
+        if self.truncated {
+            self.line.push('\u{2026}');
+        }
+        self.line
+    }
+
     fn push_line(&mut self, text: &str) {
         if self.truncated {
             return;
@@ -714,13 +721,6 @@ impl LineWriter {
         }
         self.line.push_str(&text[..end]);
         self.truncated = true;
-    }
-
-    fn finish(mut self) -> ArrayString<{ consts::MAX_EVENT_BYTES + '\u{2026}'.len_utf8() }> {
-        if self.truncated {
-            self.line.push('\u{2026}');
-        }
-        self.line
     }
 }
 
@@ -771,6 +771,32 @@ impl<S> Layer<S> for RingLayer
 where
     S: Subscriber + for<'lookup> LookupSpan<'lookup>,
 {
+    fn on_event(&self, event: &Event<'_>, ctx: Context<'_, S>) {
+        let meta = event.metadata();
+        let Some(lane) = classify(meta) else {
+            return;
+        };
+        let at_ns = self.started.elapsed().as_nanos();
+        let _ = THREAD_RECORDER.try_with(|recorder| {
+            let thread_lane = recorder.lane(lane);
+            let mut captured = CapturedEvent::new(meta, thread_lane.info.header_key);
+            if let Some(scope) = ctx.event_scope(event) {
+                for span in scope.from_root() {
+                    let extensions = span.extensions();
+                    if let Some(fields) = extensions.get::<SpanFields>() {
+                        captured.push_span(
+                            span.name(),
+                            Arc::clone(&fields.cached),
+                            fields.key.finish(),
+                        );
+                    }
+                }
+            }
+            event.record(&mut RawFieldVisitor(&mut captured));
+            lock(&thread_lane.ring).record(captured, at_ns);
+        });
+    }
+
     fn on_new_span(&self, attrs: &Attributes<'_>, id: &Id, ctx: Context<'_, S>) {
         let Some(span) = ctx.span(id) else {
             return;
@@ -801,112 +827,29 @@ where
             span.cached = Arc::from(span.fields.fields.as_str());
         }
     }
-
-    fn on_event(&self, event: &Event<'_>, ctx: Context<'_, S>) {
-        let meta = event.metadata();
-        let Some(lane) = classify(meta) else {
-            return;
-        };
-        let at_ns = self.started.elapsed().as_nanos();
-        let _ = THREAD_RECORDER.try_with(|recorder| {
-            let thread_lane = recorder.lane(lane);
-            let mut captured = CapturedEvent::new(meta, thread_lane.info.header_key);
-            if let Some(scope) = ctx.event_scope(event) {
-                for span in scope.from_root() {
-                    let extensions = span.extensions();
-                    if let Some(fields) = extensions.get::<SpanFields>() {
-                        captured.push_span(
-                            span.name(),
-                            Arc::clone(&fields.cached),
-                            fields.key.finish(),
-                        );
-                    }
-                }
-            }
-            event.record(&mut RawFieldVisitor(&mut captured));
-            lock(&thread_lane.ring).record(captured, at_ns);
-        });
-    }
 }
 
 struct RawFieldVisitor<'a>(&'a mut CapturedEvent);
 
 impl RawFieldVisitor<'_> {
-    fn should_hash(field: &Field) -> bool {
-        !consts::FOLD_COUNTERS.contains(&field.name())
-    }
-
     fn hash_field_header(&mut self, field: &Field, tag: u8) {
         self.0.key.write(field.name().as_bytes());
         self.0.key.write_u8(0xff);
         self.0.key.write_u8(tag);
     }
+
+    fn should_hash(field: &Field) -> bool {
+        !consts::FOLD_COUNTERS.contains(&field.name())
+    }
 }
 
 impl Visit for RawFieldVisitor<'_> {
-    fn record_f64(&mut self, field: &Field, value: f64) {
-        if Self::should_hash(field) {
-            self.hash_field_header(field, consts::TAG_F64);
-            self.0.key.write_u64(value.to_bits());
-        }
-        self.0.push_field(field.name(), RawValue::F64(value));
-    }
-
-    fn record_i64(&mut self, field: &Field, value: i64) {
-        if Self::should_hash(field) {
-            self.hash_field_header(field, consts::TAG_I64);
-            self.0.key.write_i64(value);
-        }
-        self.0.push_field(field.name(), RawValue::I64(value));
-    }
-
-    fn record_u64(&mut self, field: &Field, value: u64) {
-        if Self::should_hash(field) {
-            self.hash_field_header(field, consts::TAG_U64);
-            self.0.key.write_u64(value);
-        }
-        self.0.push_field(field.name(), RawValue::U64(value));
-    }
-
-    fn record_i128(&mut self, field: &Field, value: i128) {
-        if Self::should_hash(field) {
-            self.hash_field_header(field, consts::TAG_I128);
-            self.0.key.write_i128(value);
-        }
-        self.0.push_field(field.name(), RawValue::I128(value));
-    }
-
-    fn record_u128(&mut self, field: &Field, value: u128) {
-        if Self::should_hash(field) {
-            self.hash_field_header(field, consts::TAG_U128);
-            self.0.key.write_u128(value);
-        }
-        self.0.push_field(field.name(), RawValue::U128(value));
-    }
-
     fn record_bool(&mut self, field: &Field, value: bool) {
         if Self::should_hash(field) {
             self.hash_field_header(field, consts::TAG_BOOL);
             self.0.key.write_u8(u8::from(value));
         }
         self.0.push_field(field.name(), RawValue::Bool(value));
-    }
-
-    fn record_str(&mut self, field: &Field, value: &str) {
-        if Self::should_hash(field) {
-            self.hash_field_header(field, consts::TAG_STR);
-            self.0.key.write_usize(value.len());
-            self.0.key.write(value.as_bytes());
-        }
-        let (start, end, truncated) = self.0.push_bounded_text(value);
-        self.0.push_field(
-            field.name(),
-            RawValue::Str {
-                start,
-                end,
-                truncated,
-            },
-        );
     }
 
     fn record_debug(&mut self, field: &Field, value: &dyn fmt::Debug) {
@@ -934,6 +877,63 @@ impl Visit for RawFieldVisitor<'_> {
                 truncated,
             },
         );
+    }
+
+    fn record_f64(&mut self, field: &Field, value: f64) {
+        if Self::should_hash(field) {
+            self.hash_field_header(field, consts::TAG_F64);
+            self.0.key.write_u64(value.to_bits());
+        }
+        self.0.push_field(field.name(), RawValue::F64(value));
+    }
+
+    fn record_i128(&mut self, field: &Field, value: i128) {
+        if Self::should_hash(field) {
+            self.hash_field_header(field, consts::TAG_I128);
+            self.0.key.write_i128(value);
+        }
+        self.0.push_field(field.name(), RawValue::I128(value));
+    }
+
+    fn record_i64(&mut self, field: &Field, value: i64) {
+        if Self::should_hash(field) {
+            self.hash_field_header(field, consts::TAG_I64);
+            self.0.key.write_i64(value);
+        }
+        self.0.push_field(field.name(), RawValue::I64(value));
+    }
+
+    fn record_str(&mut self, field: &Field, value: &str) {
+        if Self::should_hash(field) {
+            self.hash_field_header(field, consts::TAG_STR);
+            self.0.key.write_usize(value.len());
+            self.0.key.write(value.as_bytes());
+        }
+        let (start, end, truncated) = self.0.push_bounded_text(value);
+        self.0.push_field(
+            field.name(),
+            RawValue::Str {
+                start,
+                end,
+                truncated,
+            },
+        );
+    }
+
+    fn record_u128(&mut self, field: &Field, value: u128) {
+        if Self::should_hash(field) {
+            self.hash_field_header(field, consts::TAG_U128);
+            self.0.key.write_u128(value);
+        }
+        self.0.push_field(field.name(), RawValue::U128(value));
+    }
+
+    fn record_u64(&mut self, field: &Field, value: u64) {
+        if Self::should_hash(field) {
+            self.hash_field_header(field, consts::TAG_U64);
+            self.0.key.write_u64(value);
+        }
+        self.0.push_field(field.name(), RawValue::U64(value));
     }
 }
 
@@ -1065,6 +1065,13 @@ mod tests {
     }
 
     impl ReferenceEventText {
+        fn finish(mut self) -> (String, u64) {
+            if self.truncated {
+                self.line.push('\u{2026}');
+            }
+            (self.line.to_string(), self.key.finish())
+        }
+
         fn push_line(&mut self, text: &str) {
             if self.truncated {
                 return;
@@ -1080,13 +1087,6 @@ mod tests {
             }
             self.line.push_str(&text[..end]);
             self.truncated = true;
-        }
-
-        fn finish(mut self) -> (String, u64) {
-            if self.truncated {
-                self.line.push('\u{2026}');
-            }
-            (self.line.to_string(), self.key.finish())
         }
     }
 
@@ -1188,32 +1188,6 @@ mod tests {
     where
         S: Subscriber + for<'lookup> LookupSpan<'lookup>,
     {
-        fn on_new_span(&self, attrs: &Attributes<'_>, id: &Id, ctx: Context<'_, S>) {
-            let Some(span) = ctx.span(id) else {
-                return;
-            };
-            let mut fields = FormattedFields::<Self>::new(String::new());
-            if self.format_fields(fields.as_writer(), attrs).is_ok() {
-                let mut key = DefaultHasher::new();
-                fields.fields.hash(&mut key);
-                fields.fields = clamp(fields.fields);
-                span.extensions_mut()
-                    .insert(ReferenceSpanFields { fields, key });
-            }
-        }
-
-        fn on_record(&self, id: &Id, values: &Record<'_>, ctx: Context<'_, S>) {
-            let Some(span) = ctx.span(id) else {
-                return;
-            };
-            let mut extensions = span.extensions_mut();
-            if let Some(span) = extensions.get_mut::<ReferenceSpanFields>() {
-                let _ = self.add_fields(&mut span.fields, values);
-                span.fields.fields.hash(&mut span.key);
-                span.fields.fields = clamp(std::mem::take(&mut span.fields.fields));
-            }
-        }
-
         fn on_event(&self, event: &Event<'_>, ctx: Context<'_, S>) {
             let meta = event.metadata();
             let Some(lane) = classify(meta) else {
@@ -1251,6 +1225,32 @@ mod tests {
                 super::Lane::Probe => &self.probes,
             };
             Self::record(ring, &line, key, 0);
+        }
+
+        fn on_new_span(&self, attrs: &Attributes<'_>, id: &Id, ctx: Context<'_, S>) {
+            let Some(span) = ctx.span(id) else {
+                return;
+            };
+            let mut fields = FormattedFields::<Self>::new(String::new());
+            if self.format_fields(fields.as_writer(), attrs).is_ok() {
+                let mut key = DefaultHasher::new();
+                fields.fields.hash(&mut key);
+                fields.fields = clamp(fields.fields);
+                span.extensions_mut()
+                    .insert(ReferenceSpanFields { fields, key });
+            }
+        }
+
+        fn on_record(&self, id: &Id, values: &Record<'_>, ctx: Context<'_, S>) {
+            let Some(span) = ctx.span(id) else {
+                return;
+            };
+            let mut extensions = span.extensions_mut();
+            if let Some(span) = extensions.get_mut::<ReferenceSpanFields>() {
+                let _ = self.add_fields(&mut span.fields, values);
+                span.fields.fields.hash(&mut span.key);
+                span.fields.fields = clamp(std::mem::take(&mut span.fields.fields));
+            }
         }
     }
 

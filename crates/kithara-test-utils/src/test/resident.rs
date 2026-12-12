@@ -1,6 +1,11 @@
 //! Residency of the test binary's code before a time budget starts.
 
-use std::{fs, io, path::Path, sync::Once};
+use std::{
+    fs, io,
+    io::{Error, ErrorKind},
+    path::Path,
+    sync::Once,
+};
 
 /// Pages every executable mapping of the running test binary into memory,
 /// once per process, and returns when they are resident.
@@ -35,7 +40,7 @@ fn populate_executable_mappings() -> io::Result<()> {
             )
         };
         if status != 0 {
-            return Err(io::Error::last_os_error());
+            return Err(Error::last_os_error());
         }
     }
     Ok(())
@@ -59,17 +64,17 @@ fn executable_ranges(maps: &str, binary: &Path) -> io::Result<Vec<(usize, usize)
         ranges.push((parse(start)?, parse(end)?));
     }
     if ranges.is_empty() {
-        return Err(io::Error::new(
-            io::ErrorKind::NotFound,
+        return Err(Error::new(
+            ErrorKind::NotFound,
             format!("no executable mapping of {binary} in /proc/self/maps"),
         ));
     }
     Ok(ranges)
 }
 
-fn malformed(line: &str) -> io::Error {
-    io::Error::new(
-        io::ErrorKind::InvalidData,
+fn malformed(line: &str) -> Error {
+    Error::new(
+        ErrorKind::InvalidData,
         format!("unreadable /proc/self/maps line: {line}"),
     )
 }

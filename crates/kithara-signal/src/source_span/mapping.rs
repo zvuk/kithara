@@ -17,16 +17,15 @@ pub(super) struct Rational {
 }
 
 impl Rational {
-    fn step_at(self, frame: u64) -> Option<u128> {
-        let change = self
-            .step_change
-            .unsigned_abs()
-            .checked_mul(u128::from(frame))?;
-        if self.step_change < 0 {
-            self.step.checked_sub(change)
-        } else {
-            self.step.checked_add(change)
+    fn followed_by(self, next: Self, frames: u64) -> Option<Self> {
+        if self.step_at(frames)? != next.step
+            || self.step_change != next.step_change
+            || self.denominator != next.denominator
+            || self.numerator_at(frames)? != next.numerator
+        {
+            return None;
         }
+        Some(self)
     }
 
     fn numerator_at(self, frame: u64) -> Option<u128> {
@@ -53,22 +52,15 @@ impl Rational {
         })
     }
 
-    fn followed_by(self, next: Self, frames: u64) -> Option<Self> {
-        if self.step_at(frames)? != next.step
-            || self.step_change != next.step_change
-            || self.denominator != next.denominator
-            || self.numerator_at(frames)? != next.numerator
-        {
-            return None;
-        }
-        Some(self)
-    }
-
-    fn transformed_step_change(self, magnitude: u128) -> Option<i128> {
-        if self.step_change < 0 && magnitude != 0 {
-            Some(-i128::try_from(magnitude - 1).ok()? - 1)
+    fn step_at(self, frame: u64) -> Option<u128> {
+        let change = self
+            .step_change
+            .unsigned_abs()
+            .checked_mul(u128::from(frame))?;
+        if self.step_change < 0 {
+            self.step.checked_sub(change)
         } else {
-            i128::try_from(magnitude).ok()
+            self.step.checked_add(change)
         }
     }
 
@@ -90,9 +82,29 @@ impl Rational {
             step_change,
         })
     }
+
+    fn transformed_step_change(self, magnitude: u128) -> Option<i128> {
+        if self.step_change < 0 && magnitude != 0 {
+            Some(-i128::try_from(magnitude - 1).ok()? - 1)
+        } else {
+            i128::try_from(magnitude).ok()
+        }
+    }
 }
 
 impl Mapping {
+    pub(super) fn followed_by(self, next: Self, frames: u64) -> Option<Self> {
+        match (self, next) {
+            (Self::Rational(mapping), Self::Rational(next)) => {
+                Some(Self::Rational(mapping.followed_by(next, frames)?))
+            }
+            (Self::Approach(mapping), Self::Approach(next)) => {
+                Some(Self::Approach(mapping.followed_by(next, frames)?))
+            }
+            _ => None,
+        }
+    }
+
     pub(super) fn ratio_at(self, frame: u64) -> Option<Ratio> {
         match self {
             Self::Rational(mapping) => {
@@ -100,17 +112,6 @@ impl Mapping {
             }
             Self::Approach(mapping) => mapping.ratio_at(frame),
         }
-    }
-
-    pub(super) fn validate(self, frames: u64) -> Option<()> {
-        if let Self::Rational(mapping) = self
-            && frames > 0
-        {
-            mapping.step_at(frames - 1)?;
-        }
-        self.ratio_at(0)?.source_frame()?;
-        self.ratio_at(frames)?.source_frame()?;
-        Some(())
     }
 
     pub(super) fn sliced(self, start: u64, frames: u64) -> Option<Self> {
@@ -127,15 +128,14 @@ impl Mapping {
         }
     }
 
-    pub(super) fn followed_by(self, next: Self, frames: u64) -> Option<Self> {
-        match (self, next) {
-            (Self::Rational(mapping), Self::Rational(next)) => {
-                Some(Self::Rational(mapping.followed_by(next, frames)?))
-            }
-            (Self::Approach(mapping), Self::Approach(next)) => {
-                Some(Self::Approach(mapping.followed_by(next, frames)?))
-            }
-            _ => None,
+    pub(super) fn validate(self, frames: u64) -> Option<()> {
+        if let Self::Rational(mapping) = self
+            && frames > 0
+        {
+            mapping.step_at(frames - 1)?;
         }
+        self.ratio_at(0)?.source_frame()?;
+        self.ratio_at(frames)?.source_frame()?;
+        Some(())
     }
 }

@@ -7,7 +7,7 @@ use kithara_devtools_ratchet::{
     walker::{compile_globs, matches_any, relative_to},
 };
 use proc_macro2::{Delimiter, TokenStream, TokenTree};
-use syn::{Meta, spanned::Spanned, visit::Visit};
+use syn::{Meta, spanned::Spanned, visit, visit::Visit};
 
 use super::{Check, Context};
 
@@ -125,13 +125,13 @@ impl<'ast> Visit<'ast> for CfgCounter {
     fn visit_file(&mut self, file: &'ast syn::File) {
         if !attrs_are_test_only(&file.attrs) {
             collect_cfg_test_ranges(&file.items, &mut self.test_ranges);
-            syn::visit::visit_file(self, file);
+            visit::visit_file(self, file);
         }
     }
 
     fn visit_item(&mut self, item: &'ast syn::Item) {
         if !item_is_test_only(item) {
-            syn::visit::visit_item(self, item);
+            visit::visit_item(self, item);
         }
     }
 
@@ -145,7 +145,7 @@ impl<'ast> Visit<'ast> for CfgCounter {
 
     fn visit_item_use(&mut self, item: &'ast syn::ItemUse) {
         if matches!(item.vis, syn::Visibility::Inherited) {
-            syn::visit::visit_item_use(self, item);
+            visit::visit_item_use(self, item);
         }
     }
 

@@ -9,8 +9,8 @@ use kithara_platform::{CancelToken, sync::Arc, time::Duration};
 use kithara_storage::{ResourceStatus, StorageError, WaitOutcome};
 use kithara_stream::{
     Activity, ActivityWriter, ByteMap, MediaInfo, NotReadyCause, PendingReason, PlayheadRead,
-    PlayheadWrite, ReadOutcome, SegmentDescriptor, SourceError as StreamSourceError, SourcePhase,
-    SourceProbe, StreamError, StreamResult, WorkerWake,
+    PlayheadWrite, ReadOutcome, ReaderControl, SegmentDescriptor, SourceError as StreamSourceError,
+    SourcePhase, SourceProbe, StreamError, StreamResult, WorkerWake,
 };
 use tracing::trace;
 
@@ -202,20 +202,6 @@ impl<S> FileInner<S>
 where
     S: HasPool<u8> + Send + Sync + 'static,
 {
-    pub(super) fn refresh_cached(&self) {
-        self.source.coord.publish_cached(|cursor, total| {
-            self.asset
-                .reader
-                .next_gap(cursor, total)
-                .map_or(total, |gap| gap.start)
-        });
-    }
-
-    fn set_position(&self, pos: u64) {
-        self.source.coord.set_position(pos);
-        self.refresh_cached();
-    }
-
     pub(crate) fn known_len(&self) -> Option<u64> {
         self.source
             .coord
@@ -260,6 +246,20 @@ where
             return None;
         }
         Some(range.start..range.end.min(total))
+    }
+
+    pub(super) fn refresh_cached(&self) {
+        self.source.coord.publish_cached(|cursor, total| {
+            self.asset
+                .reader
+                .next_gap(cursor, total)
+                .map_or(total, |gap| gap.start)
+        });
+    }
+
+    fn set_position(&self, pos: u64) {
+        self.source.coord.set_position(pos);
+        self.refresh_cached();
     }
 }
 
@@ -312,12 +312,12 @@ impl<S> kithara_stream::Source for FileSource<S>
 where
     S: HasPool<u8> + Send + Sync + 'static,
 {
-    fn cancel_token(&self) -> Option<CancelToken> {
-        Some(self.inner.source.cancel.clone())
-    }
-
     fn byte_map(&self) -> Option<Arc<dyn ByteMap>> {
         file_byte_map(&self.inner)
+    }
+
+    fn cancel_token(&self) -> Option<CancelToken> {
+        Some(self.inner.source.cancel.clone())
     }
 
     fn media_info(&self) -> Option<MediaInfo> {
@@ -375,7 +375,7 @@ where
         &mut self,
         range: Range<u64>,
         timeout: Option<Duration>,
-        cancel: Option<&kithara_stream::ReaderControl>,
+        cancel: Option<&ReaderControl>,
     ) -> StreamResult<WaitOutcome> {
         self.ensure_not_cancelled()?;
         if timeout.is_some() {
@@ -408,7 +408,7 @@ where
         if let Some(control) = cancel {
             control.set_pending(PendingReason::NotReady(NotReadyCause::WaitBudgetExhausted));
         }
-        let reader_cancel = cancel.map(kithara_stream::ReaderControl::cancel_token);
+        let reader_cancel = cancel.map(ReaderControl::cancel_token);
         let result = self
             .inner
             .asset

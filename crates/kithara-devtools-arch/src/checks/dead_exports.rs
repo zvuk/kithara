@@ -15,7 +15,7 @@ use kithara_devtools_ratchet::{
 use proc_macro2::{TokenStream, TokenTree};
 use quote::ToTokens;
 use syn::{
-    Attribute, Expr, Fields, FnArg, Ident, ImplItem, Item, ItemStruct, ItemUse, Local, Member,
+    Attribute, Expr, Fields, FnArg, Ident, ImplItem, Item, ItemStruct, ItemUse, Lit, Local, Member,
     Meta, Pat, Type, UseGroup, UsePath, UseTree, Visibility,
     punctuated::Punctuated,
     spanned::Spanned,
@@ -959,25 +959,6 @@ impl RefCollector<'_> {
         }
     }
 
-    /// Record every identifier inside a token stream (macro body or attribute
-    /// args). `syn` does not parse these — `assert_eq!(x.foo())`,
-    /// `tracing::info!(bar)`, `#[builder(default = BAZ)]` — so without this a
-    /// reference that only appears there is invisible and the symbol looks
-    /// dead. Over-recording here is safe: it can only suppress a flag, never
-    /// cause a false deletion.
-    fn record_tokens(&mut self, ts: &TokenStream) {
-        if self.qualified_only {
-            return;
-        }
-        for tree in ts.clone() {
-            match tree {
-                TokenTree::Ident(id) => self.record(id.to_string()),
-                TokenTree::Group(g) => self.record_tokens(&g.stream()),
-                _ => {}
-            }
-        }
-    }
-
     fn record_serde_paths(&mut self, attribute: &Attribute) {
         if !attribute.path().is_ident("serde") {
             return;
@@ -1012,7 +993,7 @@ impl RefCollector<'_> {
             let Expr::Lit(literal) = value.value else {
                 continue;
             };
-            let syn::Lit::Str(path) = literal.lit else {
+            let Lit::Str(path) = literal.lit else {
                 continue;
             };
             if ["from", "try_from", "into"]
@@ -1024,6 +1005,25 @@ impl RefCollector<'_> {
                 }
             } else if let Ok(path) = path.parse::<syn::Path>() {
                 self.visit_path(&path);
+            }
+        }
+    }
+
+    /// Record every identifier inside a token stream (macro body or attribute
+    /// args). `syn` does not parse these — `assert_eq!(x.foo())`,
+    /// `tracing::info!(bar)`, `#[builder(default = BAZ)]` — so without this a
+    /// reference that only appears there is invisible and the symbol looks
+    /// dead. Over-recording here is safe: it can only suppress a flag, never
+    /// cause a false deletion.
+    fn record_tokens(&mut self, ts: &TokenStream) {
+        if self.qualified_only {
+            return;
+        }
+        for tree in ts.clone() {
+            match tree {
+                TokenTree::Ident(id) => self.record(id.to_string()),
+                TokenTree::Group(g) => self.record_tokens(&g.stream()),
+                _ => {}
             }
         }
     }

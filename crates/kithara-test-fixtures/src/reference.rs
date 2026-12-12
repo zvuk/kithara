@@ -1,6 +1,7 @@
-//! Prepared fixture PCM and independent audio references.
-
-use std::io;
+use std::{
+    io,
+    io::{Cursor, Error, ErrorKind},
+};
 
 pub use kithara_fixture_media::reference::{AudioReference, AudioReferenceHeader};
 
@@ -59,11 +60,11 @@ where
     F: FnOnce(AudioReferenceHeader) -> io::Result<std::ops::Range<u64>>,
 {
     let reference = lookup(prefix, asset)?;
-    if let Some(path) = reference.try_path().map_err(io::Error::other)? {
+    if let Some(path) = reference.try_path().map_err(Error::other)? {
         let mut file = std::fs::File::open(path)?;
         AudioReference::from_reader_range(&mut file, select)
     } else {
-        let mut cursor = io::Cursor::new(reference.try_bytes().map_err(io::Error::other)?);
+        let mut cursor = Cursor::new(reference.try_bytes().map_err(Error::other)?);
         AudioReference::from_reader_range(&mut cursor, select)
     }
 }
@@ -71,8 +72,8 @@ where
 fn lookup(prefix: &str, asset: &Asset) -> io::Result<Asset> {
     let name = format!("{prefix}_{}", asset.entry().name);
     by_name(&name).ok_or_else(|| {
-        io::Error::new(
-            io::ErrorKind::NotFound,
+        Error::new(
+            ErrorKind::NotFound,
             format!("no prepared {prefix} PCM for {}", asset.entry().name),
         )
     })
@@ -80,7 +81,7 @@ fn lookup(prefix: &str, asset: &Asset) -> io::Result<Asset> {
 
 fn read(prefix: &str, asset: &Asset) -> io::Result<AudioReference> {
     let reference = lookup(prefix, asset)?;
-    AudioReference::from_bytes(reference.try_bytes().map_err(io::Error::other)?)
+    AudioReference::from_bytes(reference.try_bytes().map_err(Error::other)?)
 }
 
 /// The prepared three-second native source window used by MP3 clock checks.

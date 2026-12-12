@@ -31,6 +31,19 @@ pub(super) struct TestRequest {
 }
 
 impl TestRequest {
+    fn expect_tests(&mut self, value: Option<&str>) -> Result<()> {
+        if self.expected_tests.is_some() {
+            bail!("--expected-tests may be supplied only once");
+        }
+        match value {
+            Some(path) if !path.trim().is_empty() => {
+                self.expected_tests = Some(PathBuf::from(path));
+                Ok(())
+            }
+            _ => bail!("--expected-tests needs a path to an exact identity TSV"),
+        }
+    }
+
     pub(super) fn parse(args: &[String]) -> Result<Self> {
         let mut request = Self {
             lanes: Vec::new(),
@@ -174,19 +187,6 @@ impl TestRequest {
             .context("--selection-output needs a path")?;
         self.selection_output = Some(PathBuf::from(path));
         Ok(())
-    }
-
-    fn expect_tests(&mut self, value: Option<&str>) -> Result<()> {
-        if self.expected_tests.is_some() {
-            bail!("--expected-tests may be supplied only once");
-        }
-        match value {
-            Some(path) if !path.trim().is_empty() => {
-                self.expected_tests = Some(PathBuf::from(path));
-                Ok(())
-            }
-            _ => bail!("--expected-tests needs a path to an exact identity TSV"),
-        }
     }
 
     fn validate_expected_selection(&self) -> Result<()> {
