@@ -171,7 +171,7 @@ fn fill_channel_delays(
     }
     let _ = sine_f64(angles, delays);
     for delay in delays {
-        let unipolar = 0.5f64.mul_add(*delay, 0.5);
-        *delay = f64::mul_add(depth_frames, unipolar, base_frames);
+        let unipolar = 0.5 + 0.5 * *delay;
+        *delay = base_frames + depth_frames * unipolar;
     }
 }

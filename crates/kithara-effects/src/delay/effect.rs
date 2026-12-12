@@ -94,7 +94,7 @@ impl FeedbackDelay {
 
     /// Requested cutoff, retained when the design saturates at a lower rate.
     #[must_use]
-    pub const fn high_pass(&self) -> FeedbackHighPass {
+    pub fn high_pass(&self) -> FeedbackHighPass {
         self.high_pass
     }
 

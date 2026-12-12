@@ -301,7 +301,7 @@ impl Reverb {
 
     /// Prepared native domains in decay, damping and width order.
     #[must_use]
-    pub const fn parameters(&self) -> &[FxParamDescriptor] {
+    pub fn parameters(&self) -> &[FxParamDescriptor] {
         &self.parameters
     }
 
@@ -484,7 +484,7 @@ impl Reverb {
 
     /// Whether the bound since the latest input or active Decay change has elapsed.
     #[must_use]
-    pub const fn tail_exhausted(&self) -> bool {
+    pub fn tail_exhausted(&self) -> bool {
         self.tail_age >= self.tail_bound
     }
 }

@@ -62,7 +62,7 @@ impl EqLayout {
         to self.channels {
             /// Number of bands prepared in this layout.
             #[must_use]
-            pub const fn band_count(&self) -> usize;
+            pub fn band_count(&self) -> usize;
             fn killed(&self, band: usize) -> Option<bool>;
             fn target_gain(&self, band: usize) -> Option<GainDb>;
             fn set_gain(&mut self, band: usize, gain_db: GainDb);

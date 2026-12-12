@@ -63,19 +63,19 @@ impl FxParamDescriptor {
 
     /// Continuous interpolation, or no mapping for integral steps.
     #[must_use]
-    pub const fn mapping(&self) -> Option<FxParamMapping> {
+    pub fn mapping(&self) -> Option<FxParamMapping> {
         self.mapping
     }
 
     /// The inclusive domain in native units.
     #[must_use]
-    pub const fn range(&self) -> &RangeInclusive<f64> {
+    pub fn range(&self) -> &RangeInclusive<f64> {
         &self.range
     }
 
     /// The parameter's native unit.
     #[must_use]
-    pub const fn unit(&self) -> FxParamUnit {
+    pub fn unit(&self) -> FxParamUnit {
         self.unit
     }
 }

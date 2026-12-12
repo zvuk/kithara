@@ -95,7 +95,7 @@ impl Chorus {
 
     /// Prepared native domains in base delay, rate, depth and stereo phase order.
     #[must_use]
-    pub const fn parameters(&self) -> &[FxParamDescriptor] {
+    pub fn parameters(&self) -> &[FxParamDescriptor] {
         &self.parameters
     }
 
@@ -233,7 +233,7 @@ impl Chorus {
 
     /// Whether the delayed tail has completely drained since the last loud input.
     #[must_use]
-    pub const fn tail_exhausted(&self) -> bool {
+    pub fn tail_exhausted(&self) -> bool {
         self.tail_age >= self.geometry.tail_bound
     }
 }
