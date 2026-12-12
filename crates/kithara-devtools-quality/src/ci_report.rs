@@ -110,10 +110,19 @@ fn health_report_name(config: &HealthConfig) -> Result<&str> {
 /// The assessment's own headline, read from the manifest it publishes for
 /// exactly this purpose. The document behind it is far too long for a step
 /// summary, so this says where it is rather than carrying it.
+///
+/// The downloaded artifact keeps the uploader's `quality-assessment-{run}-{attempt}`
+/// name and packs Quality Lab manifests beside the assessment. Those share the
+/// commit, so the manifest has to sit in a directory named `quality-assessment`.
 fn assessment(artifacts: &Path, revision: &str) -> Result<String> {
     let Some(manifest) = find(artifacts, &|path| {
         named(path, consts::ASSESSMENT_MANIFEST)
-            && under(path, consts::ASSESSMENT_DIRECTORY)
+            && path.components().any(|component| {
+                component
+                    .as_os_str()
+                    .to_str()
+                    .is_some_and(|found| found == consts::ASSESSMENT_DIRECTORY)
+            })
             && at_revision(path, revision)
     })?
     else {
@@ -254,10 +263,16 @@ fn health(artifacts: &Path, report_name: &str) -> Result<String> {
 }
 
 fn coverage_risk(artifacts: &Path, rows: usize, revision: &str) -> Result<String> {
+    // The assessment download is named `quality-assessment-{run}-{attempt}` and
+    // bundles the Quality Lab tree the coverage-risk lane also publishes.
+    // `under` matches that prefix, so the bundled report is not this section.
     let Some(report) = find(artifacts, &|path| {
         named(path, consts::CRAP_REPORT)
             && parent_named(path, consts::CRAP_DIRECTORY)
             && at_revision(path, revision)
+            && path
+                .strip_prefix(artifacts)
+                .is_ok_and(|relative| !under(relative, consts::ASSESSMENT_DIRECTORY))
     })?
     else {
         return Ok(missing("Coverage risk (CRAP)", "coverage-risk"));
@@ -527,6 +542,32 @@ mod tests {
         assert!(report.contains("coverage-risk` artifact"));
     }
 
+    /// Weekly assessment downloads are named `quality-assessment-{run}-{attempt}`
+    /// and include the Quality Lab tree the coverage-risk lane also publishes.
+    #[test]
+    fn coverage_risk_ignores_the_report_bundled_in_the_assessment_artifact() {
+        let temp = tempdir().expect("directory");
+        let revision = "cc0d32bb5373";
+        let full = "cc0d32bb5373460584d45d88d8a2f6bf108aef8a";
+        write(
+            &temp.path().join(format!(
+                "quality-assessment-48859735473-1/quality-lab/{full}/cargo-crap/report.md"
+            )),
+            "bundled assessment copy\n",
+        );
+        write(
+            &temp.path().join(format!(
+                "coverage-risk-48859735473-1/target/quality-lab/{full}/cargo-crap/report.md"
+            )),
+            "| parse | 12 |\n",
+        );
+
+        let report = coverage_risk(temp.path(), 10, revision).expect("coverage-risk section");
+
+        assert!(report.contains("| parse | 12 |"), "{report}");
+        assert!(!report.contains("bundled assessment copy"), "{report}");
+    }
+
     #[test]
     fn coverage_risk_section_reads_only_the_crap_report() {
         let temp = tempdir().expect("tempdir");
@@ -535,6 +576,20 @@ mod tests {
         let report = coverage_risk(temp.path(), 10, "rev").expect("coverage-risk section");
 
         assert!(report.contains("No `coverage-risk` artifact"));
+    }
+
+    #[test]
+    fn coverage_risk_selection_ignores_parent_directory_name() {
+        let temp = tempdir().expect("tempdir");
+        let artifacts = temp.path().join("quality-assessment-review/artifacts");
+        write(
+            &artifacts.join("quality-lab/rev/cargo-crap/report.md"),
+            "| parse | 12 |\n",
+        );
+
+        let report = coverage_risk(&artifacts, 10, "rev").expect("coverage-risk section");
+
+        assert!(report.contains("| parse | 12 |"), "{report}");
     }
 
     #[test]
@@ -696,6 +751,38 @@ mod tests {
             error.to_string().contains("ambiguous report artifacts"),
             "{error:#}"
         );
+    }
+
+    /// The weekly artifact download is rooted at `quality-assessment-{run}-{attempt}`
+    /// and holds Quality Lab tool manifests beside the assessment tree. Those
+    /// tool manifests share the commit, so a prefix match on the download root
+    /// reports them as two assessments.
+    #[test]
+    fn assessment_reads_its_own_manifest_beside_quality_lab_manifests() {
+        let temp = tempdir().expect("directory");
+        let root = temp.path().join("quality-assessment-48859735473-1");
+        let revision = "cc0d32bb5373";
+        let full = "cc0d32bb5373460584d45d88d8a2f6bf108aef8a";
+        for tool in ["cargo-crap", "cargo-dupes"] {
+            write(
+                &root.join(format!("quality-lab/{full}/{tool}/manifest.json")),
+                &format!(r#"{{"tool":"{tool}","revision":"{full}","profile":"scheduled"}}"#),
+            );
+        }
+        write(
+            &root.join(format!(
+                "quality-assessment/{revision}/product-deep/manifest.json"
+            )),
+            r#"{"verdict":"investigate","status":"complete","scope":"workspace","profile":"product","depth":"deep","revision":"cc0d32bb5373"}"#,
+        );
+
+        let report = assessment(temp.path(), revision).expect("assessment section");
+
+        assert!(report.contains("Verdict: investigate"), "{report}");
+        assert!(report.contains("Profile: product"), "{report}");
+        assert!(report.contains("Depth: deep"), "{report}");
+        assert!(report.contains("Revision: cc0d32bb5373"), "{report}");
+        assert!(!report.contains(full), "{report}");
     }
 
     #[test]
