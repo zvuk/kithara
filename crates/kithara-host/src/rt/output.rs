@@ -36,6 +36,11 @@ impl<S> SessionOutput<S> {
         }
     }
 
+    /// The number of rack slots.
+    pub(crate) fn fx_slots(&self) -> usize {
+        self.fx_rack.len()
+    }
+
     /// One processor per rack slot, in slot order, prepared at `rate` with
     /// storage for every rate a session serves.
     pub(crate) fn prepare_fx(

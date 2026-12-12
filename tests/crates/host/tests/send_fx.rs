@@ -5,7 +5,8 @@ use std::num::NonZeroU32;
 
 use kithara::{
     effects::{DeckEffect, FxParamChange, FxParamDescriptor},
-    play::{DeckFxChange, RouteKnob},
+    host::{HostConfig, HostSettings},
+    play::{DeckFxChange, RouteKnob, SessionDuckingMode},
     queue::{Queue, QueueConfig, QueueControl, Transition},
 };
 use kithara_command::When;
@@ -99,8 +100,9 @@ impl DeckEffect for Loud {
 /// One frame of count, exact in an `f32` far beyond any take.
 const TICK: f32 = 1.0 / 65_536.0;
 
-/// Its wet signal counts the frames it has run, so a reset, a missed frame or
-/// a second instance shows in the slope of the output.
+/// Its left wet signal counts the frames it has run, so a reset, a missed
+/// frame or a second instance shows in the slope of the output; its right wet
+/// signal is the left input it hears.
 #[derive(Default)]
 struct Clock(f32);
 
@@ -109,10 +111,10 @@ impl DeckEffect for Clock {
         &[]
     }
 
-    fn process(&mut self, _: [&[f32]; 2], [wet_left, wet_right]: [&mut [f32]; 2]) {
-        for (left, right) in wet_left.iter_mut().zip(wet_right) {
+    fn process(&mut self, [input, _]: [&[f32]; 2], [wet_left, wet_right]: [&mut [f32]; 2]) {
+        for ((left, right), heard) in wet_left.iter_mut().zip(wet_right).zip(input) {
             self.0 += TICK;
-            (*left, *right) = (self.0, self.0);
+            (*left, *right) = (self.0, *heard);
         }
     }
 
@@ -127,13 +129,24 @@ impl DeckEffect for Clock {
 
 /// A deck blocking on underrun with `rack` that plays the constant.
 async fn constant_deck(rack: Vec<FxSlot>) -> OfflinePlayer {
+    ducked_deck(rack, SessionDuckingMode::default()).await
+}
+
+/// A constant deck with `rack` on a session ducked by `ducking`.
+async fn ducked_deck(rack: Vec<FxSlot>, ducking: SessionDuckingMode) -> OfflinePlayer {
+    let settings = HostSettings::builder()
+        .sample_rate(NonZeroU32::new(SAMPLE_RATE).expect("sample rate"))
+        .ducking(ducking)
+        .build();
     play_source(
-        OfflinePlayer::with_fx_rack(
-            rack,
+        OfflinePlayer::with_options(
             OfflinePlayerOptions::builder()
                 .block_on_underrun(true)
                 .build(),
-            SAMPLE_RATE,
+            HostConfig::offline(kithara_test_utils::bufpool::pools())
+                .fx_rack(rack)
+                .settings(settings)
+                .build(),
         )
         .await,
         asset_source(&assets::fixed_constant_wav_cd_fifth_1323000()).into(),
@@ -153,24 +166,18 @@ fn left(take: &[f32]) -> Vec<f32> {
     take.iter().step_by(2).copied().collect()
 }
 
+/// The right channel of an interleaved take.
+fn right(take: &[f32]) -> Vec<f32> {
+    take.iter().skip(1).step_by(2).copied().collect()
+}
+
 /// After a deck sending to a delay closes its fader, its main output is gone
 /// while the delayed return still sounds in the master; once the delay has
 /// returned all it held, the master falls silent.
 #[kithara::test(tokio, platform = all)]
 async fn the_send_tail_sounds_in_the_master_after_the_deck_fader_closes() {
-    const DELAY: usize = 8192;
-    let take = |route: RouteKnob| async move {
-        let harness = constant_deck(vec![Late::slot(DELAY)]).await;
-        set_fx(&harness, route_to(0, route)).await;
-        let _ = render_blocks(&harness, 2 * DELAY / 512).await;
-        harness.set_volume(0.0).await.expect("the fader closes");
-        let closed = left(&render_blocks(&harness, 2 * DELAY / 512).await);
-        assert_eq!(harness.metrics().underruns(), 0);
-        harness.close().await;
-        closed
-    };
-    let dry = take(RouteKnob::DEFAULT).await;
-    let sent = take(RouteKnob::MIN).await;
+    let dry = closed_take(RouteKnob::DEFAULT, SessionDuckingMode::default()).await;
+    let sent = closed_take(RouteKnob::MIN, SessionDuckingMode::default()).await;
     // A fader settles well inside a delay: from then the dry deck is silent.
     let settled = DELAY / 2;
     assert!(
@@ -187,6 +194,42 @@ async fn the_send_tail_sounds_in_the_master_after_the_deck_fader_closes() {
         sent[DELAY + settled..].iter().all(|sample| *sample == 0.0),
         "the return ends once the send has nothing left"
     );
+}
+
+/// The master gain scales the return: a ducked session hears the tail of a
+/// closed deck by the same share as an open one.
+#[kithara::test(tokio, platform = all)]
+async fn the_master_gain_scales_the_send_return() {
+    let open = closed_take(RouteKnob::MIN, SessionDuckingMode::default()).await;
+    let ducked = closed_take(RouteKnob::MIN, SessionDuckingMode::Hard).await;
+    let window = DELAY / 2..DELAY - 512;
+    let share = ducked[window.start] / open[window.start];
+    assert!(
+        share > 0.0 && share < 0.5,
+        "the ducked master lowers the return, kept {share}"
+    );
+    for frame in window {
+        assert!(
+            (ducked[frame] - share * open[frame]).abs() <= 1e-5,
+            "frame {frame}: the return is scaled by the master gain alone"
+        );
+    }
+}
+
+/// The frames a [`Late`] slot holds back.
+const DELAY: usize = 8192;
+
+/// The left channel of a constant deck sending at `route` to a [`Late`] slot,
+/// on a session ducked by `ducking`, from the moment its fader closes.
+async fn closed_take(route: RouteKnob, ducking: SessionDuckingMode) -> Vec<f32> {
+    let harness = ducked_deck(vec![Late::slot(DELAY)], ducking).await;
+    set_fx(&harness, route_to(0, route)).await;
+    let _ = render_blocks(&harness, 2 * DELAY / 512).await;
+    harness.set_volume(0.0).await.expect("the fader closes");
+    let closed = left(&render_blocks(&harness, 2 * DELAY / 512).await);
+    assert_eq!(harness.metrics().underruns(), 0);
+    harness.close().await;
+    closed
 }
 
 /// The return joins the mix before the limiter: a loud return is held under
@@ -259,15 +302,25 @@ async fn one_deck_leaving_the_shared_send_keeps_it_running_for_the_other() {
         .await
         .expect("the second deck sends");
     let _ = render_blocks(&harness, 8).await;
+    let both = render_blocks(&harness, 4).await;
     set_fx(&harness, route_to(0, RouteKnob::DEFAULT)).await;
-    let take = left(&render_blocks(&harness, 8).await);
+    let after = render_blocks(&harness, 8).await;
     assert_eq!(harness.metrics().underruns(), 0);
     drop(owned);
     harness.close().await;
+    // The right channel is the two decks' mains plus what the send hears.
+    let heard = |take: &[f32]| right(take).into_iter().map(|sample| sample - 2.0 * LEVEL);
     assert!(
-        take.iter().all(|sample| *sample > 2.0 * LEVEL),
-        "both decks and the count sound"
+        heard(&both).all(|sample| (sample - 1.5 * LEVEL).abs() <= 1e-4),
+        "the send hears both decks summed"
     );
+    assert!(
+        heard(&after)
+            .skip(512)
+            .all(|sample| (sample - 0.5 * LEVEL).abs() <= 1e-4),
+        "the send goes on hearing the deck that stayed"
+    );
+    let take = left(&after);
     for (frame, pair) in take.windows(2).enumerate() {
         let slope = pair[1] - pair[0];
         assert!(

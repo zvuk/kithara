@@ -31,6 +31,8 @@ mod wire {
         BufferGeometry(#[from] BufferGeometryError),
         #[error(transparent)]
         Fx(#[from] kithara_effects::FxPrepareError),
+        #[error("{slots} FX slots exceed the {max} a deck node carries")]
+        FxRack { slots: usize, max: usize },
         #[error("deck {0:?} is not in this session")]
         DeckNotFound(BeatGridId),
         #[error("deck {0:?} is already in this session")]

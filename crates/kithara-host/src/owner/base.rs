@@ -139,8 +139,17 @@ where
     }
 
     /// Prepares one processor per rack slot for a deck attaching now, at the
-    /// rate the output runs at, or the configured rate before it starts.
+    /// rate the output runs at, or the configured rate before it starts. A
+    /// rack wider than a deck node carries is refused before anything opens.
     fn prepare_deck_fx(&self) -> Result<Vec<Box<dyn DeckEffect>>, PlayError> {
+        let slots = self.session.output.fx_slots();
+        if slots > crate::rt::MAX_FX_UNITS {
+            return Err(SessionError::FxRack {
+                slots,
+                max: crate::rt::MAX_FX_UNITS,
+            }
+            .into());
+        }
         let rate = self
             .session
             .root_view

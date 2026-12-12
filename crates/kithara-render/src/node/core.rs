@@ -1,7 +1,7 @@
 use std::error::Error;
 
 use firewheel::{
-    channel_config::{ChannelConfig, ChannelCount},
+    channel_config::{ChannelConfig, ChannelCount, MAX_CHANNELS},
     diff::{Diff, Patch, PatchError},
     event::ParamData,
     node::{
@@ -19,6 +19,10 @@ use crate::{
     consts::MIN_STEREO,
     rt::{DeckMixer, MixerInputs, OfflineProcessor, PreparedDeck, StreamShape},
 };
+
+/// The most FX units one deck node carries: its main pair and a send pair
+/// for each unit fill at most the widest node.
+pub const MAX_FX_UNITS: usize = MAX_CHANNELS / MIN_STEREO - 1;
 
 /// A deck node whose processor borrows its commands from the Host's session store.
 #[derive(Diff)]

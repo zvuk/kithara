@@ -1,5 +1,5 @@
 pub(crate) use kithara_effects::node::LimiterNode;
-pub(crate) use kithara_render::{PlayerNode, SendNode};
+pub(crate) use kithara_render::{MAX_FX_UNITS, PlayerNode, SendNode};
 
 mod master;
 mod metronome;
