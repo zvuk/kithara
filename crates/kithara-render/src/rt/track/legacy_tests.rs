@@ -40,23 +40,12 @@ enum ReadOutcomeScenario {
     Finished,
 }
 
+#[derive(derive_more::Deref, derive_more::DerefMut)]
 struct Fixture {
+    #[deref]
+    #[deref_mut]
     track: PlayerTrack,
     packets: PacketRing,
-}
-
-impl std::ops::Deref for Fixture {
-    type Target = PlayerTrack;
-
-    fn deref(&self) -> &Self::Target {
-        &self.track
-    }
-}
-
-impl std::ops::DerefMut for Fixture {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        &mut self.track
-    }
 }
 
 fn spec() -> AudioSpec {

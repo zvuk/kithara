@@ -24,14 +24,6 @@ struct Slots {
 }
 
 impl Slots {
-    const fn fx_start(self) -> usize {
-        DeckParameter::eq_index(self.bands)
-    }
-
-    const fn params_start(self) -> usize {
-        DeckParameter::eq_index(self.bands) + self.units
-    }
-
     const fn count(self) -> usize {
         self.params_start() + self.units * self.params
     }
@@ -40,13 +32,8 @@ impl Slots {
         index >= DeckParameter::EQ_START && index < self.fx_start()
     }
 
-    fn route(self, unit: usize) -> Option<usize> {
-        (unit < self.units).then(|| self.fx_start() + unit)
-    }
-
-    fn param(self, unit: usize, index: usize) -> Option<usize> {
-        (unit < self.units && index < self.params)
-            .then(|| self.params_start() + unit * self.params + index)
+    const fn fx_start(self) -> usize {
+        DeckParameter::eq_index(self.bands)
     }
 
     fn of(self, parameter: DeckParameter) -> Option<usize> {
@@ -66,6 +53,19 @@ impl Slots {
             } => self.param(unit, index),
             fixed => fixed.fixed(),
         }
+    }
+
+    fn param(self, unit: usize, index: usize) -> Option<usize> {
+        (unit < self.units && index < self.params)
+            .then(|| self.params_start() + unit * self.params + index)
+    }
+
+    const fn params_start(self) -> usize {
+        DeckParameter::eq_index(self.bands) + self.units
+    }
+
+    fn route(self, unit: usize) -> Option<usize> {
+        (unit < self.units).then(|| self.fx_start() + unit)
     }
 }
 
@@ -113,17 +113,10 @@ impl DeckPrograms {
         }
     }
 
-    pub(in crate::rt) fn has_seq(&self, seq: Seq) -> bool {
+    pub(in crate::rt) fn any_applied(&self) -> bool {
         self.fields
             .iter()
-            .any(|field| field.program.active() == Some(seq))
-    }
-
-    pub(in crate::rt) fn owner(&self, parameter: DeckParameter) -> Option<Seq> {
-        self.slots
-            .of(parameter)
-            .and_then(|index| self.fields.get(index))
-            .and_then(|field| field.program.applied())
+            .any(|field| field.program.applied().is_some())
     }
 
     pub(in crate::rt) fn begin(&mut self, parameter: DeckParameter, seq: Seq) {
@@ -136,69 +129,23 @@ impl DeckPrograms {
         }
     }
 
-    pub(in crate::rt) fn write_curve(
-        &mut self,
-        index: usize,
-        curve: &ParameterCurve,
-        at: SessionFrame,
-        frames: usize,
-    ) {
-        if let (Some(field), Some(values)) =
-            (self.fields.get_mut(index), self.values.get_mut(index))
-            && frames <= values.capacity()
-        {
-            values.resize(frames, 0.0);
-            field.write(curve, at, values);
-        }
-    }
-
-    pub(in crate::rt) fn write(
-        &mut self,
-        level: &LevelInbox<'_, DeckProtocol>,
-        at: SessionFrame,
-        frames: usize,
-    ) {
-        for index in 0..self.fields.len() {
-            let seq = self
-                .fields
-                .get(index)
-                .and_then(|field| field.program.active());
-            if let Some(curve) = seq
-                .and_then(|seq| level.committed(seq))
-                .and_then(|commands| program_in(self.slots, commands, index))
-                .map(DeckProgram::curve)
-            {
-                self.write_curve(index, curve, at, frames);
-            } else if let Some(values) = self.values.get_mut(index) {
-                values.clear();
-            }
-        }
-    }
-
-    pub(in crate::rt) fn any_applied(&self) -> bool {
-        self.fields
-            .iter()
-            .any(|field| field.program.applied().is_some())
-    }
-
-    pub(in crate::rt) fn values(&self, index: usize, frames: usize) -> Option<&[f64]> {
-        self.values
-            .get(index)
-            .filter(|values| !values.is_empty())
-            .and_then(|values| values.get(..frames))
-    }
-
     pub(in crate::rt) fn eq_values(&self) -> &[Vec<f64>] {
         self.values
             .get(DeckParameter::EQ_START..self.slots.fx_start())
             .unwrap_or_default()
     }
 
-    /// The route a program prepared for `unit` over the next `frames` frames.
-    pub(in crate::rt) fn route_values(&self, unit: usize, frames: usize) -> Option<&[f64]> {
+    pub(in crate::rt) fn has_seq(&self, seq: Seq) -> bool {
+        self.fields
+            .iter()
+            .any(|field| field.program.active() == Some(seq))
+    }
+
+    pub(in crate::rt) fn owner(&self, parameter: DeckParameter) -> Option<Seq> {
         self.slots
-            .route(unit)
-            .and_then(|index| self.values(index, frames))
+            .of(parameter)
+            .and_then(|index| self.fields.get(index))
+            .and_then(|field| field.program.applied())
     }
 
     /// The value a program prepared for effect parameter `index` of `unit`
@@ -256,6 +203,59 @@ impl DeckPrograms {
             }
         }
     }
+
+    /// The route a program prepared for `unit` over the next `frames` frames.
+    pub(in crate::rt) fn route_values(&self, unit: usize, frames: usize) -> Option<&[f64]> {
+        self.slots
+            .route(unit)
+            .and_then(|index| self.values(index, frames))
+    }
+
+    pub(in crate::rt) fn values(&self, index: usize, frames: usize) -> Option<&[f64]> {
+        self.values
+            .get(index)
+            .filter(|values| !values.is_empty())
+            .and_then(|values| values.get(..frames))
+    }
+
+    pub(in crate::rt) fn write(
+        &mut self,
+        level: &LevelInbox<'_, DeckProtocol>,
+        at: SessionFrame,
+        frames: usize,
+    ) {
+        for index in 0..self.fields.len() {
+            let seq = self
+                .fields
+                .get(index)
+                .and_then(|field| field.program.active());
+            if let Some(curve) = seq
+                .and_then(|seq| level.committed(seq))
+                .and_then(|commands| program_in(self.slots, commands, index))
+                .map(DeckProgram::curve)
+            {
+                self.write_curve(index, curve, at, frames);
+            } else if let Some(values) = self.values.get_mut(index) {
+                values.clear();
+            }
+        }
+    }
+
+    pub(in crate::rt) fn write_curve(
+        &mut self,
+        index: usize,
+        curve: &ParameterCurve,
+        at: SessionFrame,
+        frames: usize,
+    ) {
+        if let (Some(field), Some(values)) =
+            (self.fields.get_mut(index), self.values.get_mut(index))
+            && frames <= values.capacity()
+        {
+            values.resize(frames, 0.0);
+            field.write(curve, at, values);
+        }
+    }
 }
 
 fn program_in(slots: Slots, commands: &[DeckPart], index: usize) -> Option<&DeckProgram> {
@@ -292,92 +292,74 @@ fn cancels(slots: Slots, part: &DeckPart, index: usize) -> bool {
 }
 
 impl Deck {
-    pub(in crate::rt) fn validate_programs(
-        &self,
-        commands: &[DeckPart],
-    ) -> Result<(), DeckRefusal> {
-        let bands = self.programs.eq_values().len();
-        let slots = self.programs.slots;
-        let mut layout_changes = false;
-        for part in commands {
-            if let DeckPart::Eq(DeckEqChange::Layout(layout)) = part {
-                if layout.band_count() > bands {
-                    return Err(DeckRefusal::EqLayoutCapacity);
-                }
-                layout_changes = true;
-            }
-        }
-        for (index, part) in commands.iter().enumerate() {
-            if let DeckPart::Eq(DeckEqChange::Kill { band, layout, .. }) = *part {
-                self.validate_eq_kill(band, layout, layout_changes)?;
-            }
-            let DeckPart::Program {
-                epoch,
-                authority,
-                program,
-            } = part
-            else {
+    pub(in crate::rt) fn cancel_program_epoch(&mut self, level: &mut LevelInbox<'_, DeckProtocol>) {
+        for index in 0..self.programs.fields.len() {
+            let Some(field) = self.programs.fields.get_mut(index) else {
                 continue;
             };
-            let parameter = program.parameter();
-            if self.epoch != Some(*epoch) {
-                return Err(DeckRefusal::AxisRestarted);
-            }
-            let unavailable = DeckRefusal::ParameterUnavailable { parameter };
-            let slot = slots.of(parameter).ok_or(unavailable)?;
-            let field = self.programs.fields.get(slot).ok_or(unavailable)?;
-            self.validate_program_scope(program, layout_changes)?;
-            if *authority != field.authority
-                || commands.iter().any(|part| {
-                    !matches!(part, DeckPart::Program { .. }) && cancels(slots, part, slot)
-                })
-                || commands
-                    .get(..index)
-                    .is_some_and(|prefix| prefix.iter().any(|part| cancels(slots, part, slot)))
-            {
-                return Err(DeckRefusal::ParameterOutdated { parameter });
+            let previous = field.program.active();
+            field.program = ProgramState::Manual;
+            if let Some(seq) = previous {
+                self.complete_output(level, seq);
             }
         }
-        Ok(())
     }
 
-    /// Check that a band or unit program names the layout the deck holds.
-    fn validate_program_scope(
-        &self,
-        program: &DeckProgram,
-        layout_changes: bool,
-    ) -> Result<(), DeckRefusal> {
-        let parameter = program.parameter();
-        let unavailable = DeckRefusal::ParameterUnavailable { parameter };
-        match parameter {
-            DeckParameter::EqBand { band, layout } => {
-                self.validate_eq_revision(band, layout, layout_changes)?;
-                if !self.render.accepts_eq_program(band) {
-                    return Err(unavailable);
-                }
+    pub(in crate::rt) fn finish_programs(
+        &mut self,
+        level: &mut LevelInbox<'_, DeckProtocol>,
+        at: SessionFrame,
+    ) {
+        for index in 0..self.programs.fields.len() {
+            let Some(field) = self.programs.fields.get_mut(index) else {
+                continue;
+            };
+            let Some(seq) = field.program.active() else {
+                continue;
+            };
+            let ended = level
+                .committed(seq)
+                .and_then(|commands| program_in(self.programs.slots, commands, index))
+                .is_some_and(|program| at >= program.end());
+            if ended {
+                field.program = ProgramState::Held(seq);
+                self.complete_output(level, seq);
             }
-            DeckParameter::Fx { unit, target } => {
-                if unit >= self.render.fx_units() {
-                    return Err(unavailable);
-                }
-                if let FxTarget::Param(index) = target {
-                    let range = program.curve().value_range();
-                    let takes = self
-                        .render
-                        .fx_param(unit, index)
-                        .filter(|descriptor| descriptor.mapping().is_some())
-                        .is_some_and(|descriptor| {
-                            descriptor.range().contains(range.start())
-                                && descriptor.range().contains(range.end())
-                        });
-                    if !takes {
-                        return Err(unavailable);
-                    }
-                }
-            }
-            _ => {}
         }
-        Ok(())
+    }
+
+    pub(in crate::rt) fn interrupt_programs(
+        &mut self,
+        due: &mut Due<'_, DeckProtocol>,
+        part: &DeckPart,
+    ) {
+        for index in 0..self.programs.fields.len() {
+            if !cancels(self.programs.slots, part, index) {
+                continue;
+            }
+            let Some(field) = self.programs.fields.get_mut(index) else {
+                continue;
+            };
+            let previous = field.program.active();
+            field.program = ProgramState::Manual;
+            if !matches!(part, DeckPart::Program { .. }) {
+                field.authority = Some(due.seq());
+            }
+            if let Some(seq) = previous
+                && due
+                    .committed_mut(seq)
+                    .is_some_and(|commands| self.output_finished(commands, seq))
+            {
+                due.complete(seq, ());
+            }
+        }
+        if let DeckPart::Eq(DeckEqChange::Layout(_)) = part {
+            self.programs.layout = Some(due.seq());
+            let eq = DeckParameter::EQ_START..self.programs.slots.fx_start();
+            if let Some(fields) = self.programs.fields.get_mut(eq) {
+                fields.fill(ParameterState::default());
+            }
+        }
     }
 
     fn validate_eq_kill(
@@ -427,73 +409,91 @@ impl Deck {
         Ok(())
     }
 
-    pub(in crate::rt) fn interrupt_programs(
-        &mut self,
-        due: &mut Due<'_, DeckProtocol>,
-        part: &DeckPart,
-    ) {
-        for index in 0..self.programs.fields.len() {
-            if !cancels(self.programs.slots, part, index) {
-                continue;
+    /// Check that a band or unit program names the layout the deck holds.
+    fn validate_program_scope(
+        &self,
+        program: &DeckProgram,
+        layout_changes: bool,
+    ) -> Result<(), DeckRefusal> {
+        let parameter = program.parameter();
+        let unavailable = DeckRefusal::ParameterUnavailable { parameter };
+        match parameter {
+            DeckParameter::EqBand { band, layout } => {
+                self.validate_eq_revision(band, layout, layout_changes)?;
+                if !self.render.accepts_eq_program(band) {
+                    return Err(unavailable);
+                }
             }
-            let Some(field) = self.programs.fields.get_mut(index) else {
+            DeckParameter::Fx { unit, target } => {
+                if unit >= self.render.fx_units() {
+                    return Err(unavailable);
+                }
+                if let FxTarget::Param(index) = target {
+                    let range = program.curve().value_range();
+                    let takes = self
+                        .render
+                        .fx_param(unit, index)
+                        .filter(|descriptor| descriptor.mapping().is_some())
+                        .is_some_and(|descriptor| {
+                            descriptor.range().contains(range.start())
+                                && descriptor.range().contains(range.end())
+                        });
+                    if !takes {
+                        return Err(unavailable);
+                    }
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    pub(in crate::rt) fn validate_programs(
+        &self,
+        commands: &[DeckPart],
+    ) -> Result<(), DeckRefusal> {
+        let bands = self.programs.eq_values().len();
+        let slots = self.programs.slots;
+        let mut layout_changes = false;
+        for part in commands {
+            if let DeckPart::Eq(DeckEqChange::Layout(layout)) = part {
+                if layout.band_count() > bands {
+                    return Err(DeckRefusal::EqLayoutCapacity);
+                }
+                layout_changes = true;
+            }
+        }
+        for (index, part) in commands.iter().enumerate() {
+            if let DeckPart::Eq(DeckEqChange::Kill { band, layout, .. }) = *part {
+                self.validate_eq_kill(band, layout, layout_changes)?;
+            }
+            let DeckPart::Program {
+                epoch,
+                authority,
+                program,
+            } = part
+            else {
                 continue;
             };
-            let previous = field.program.active();
-            field.program = ProgramState::Manual;
-            if !matches!(part, DeckPart::Program { .. }) {
-                field.authority = Some(due.seq());
+            let parameter = program.parameter();
+            if self.epoch != Some(*epoch) {
+                return Err(DeckRefusal::AxisRestarted);
             }
-            if let Some(seq) = previous
-                && due
-                    .committed_mut(seq)
-                    .is_some_and(|commands| self.output_finished(commands, seq))
+            let unavailable = DeckRefusal::ParameterUnavailable { parameter };
+            let slot = slots.of(parameter).ok_or(unavailable)?;
+            let field = self.programs.fields.get(slot).ok_or(unavailable)?;
+            self.validate_program_scope(program, layout_changes)?;
+            if *authority != field.authority
+                || commands.iter().any(|part| {
+                    !matches!(part, DeckPart::Program { .. }) && cancels(slots, part, slot)
+                })
+                || commands
+                    .get(..index)
+                    .is_some_and(|prefix| prefix.iter().any(|part| cancels(slots, part, slot)))
             {
-                due.complete(seq, ());
+                return Err(DeckRefusal::ParameterOutdated { parameter });
             }
         }
-        if let DeckPart::Eq(DeckEqChange::Layout(_)) = part {
-            self.programs.layout = Some(due.seq());
-            let eq = DeckParameter::EQ_START..self.programs.slots.fx_start();
-            if let Some(fields) = self.programs.fields.get_mut(eq) {
-                fields.fill(ParameterState::default());
-            }
-        }
-    }
-
-    pub(in crate::rt) fn finish_programs(
-        &mut self,
-        level: &mut LevelInbox<'_, DeckProtocol>,
-        at: SessionFrame,
-    ) {
-        for index in 0..self.programs.fields.len() {
-            let Some(field) = self.programs.fields.get_mut(index) else {
-                continue;
-            };
-            let Some(seq) = field.program.active() else {
-                continue;
-            };
-            let ended = level
-                .committed(seq)
-                .and_then(|commands| program_in(self.programs.slots, commands, index))
-                .is_some_and(|program| at >= program.end());
-            if ended {
-                field.program = ProgramState::Held(seq);
-                self.complete_output(level, seq);
-            }
-        }
-    }
-
-    pub(in crate::rt) fn cancel_program_epoch(&mut self, level: &mut LevelInbox<'_, DeckProtocol>) {
-        for index in 0..self.programs.fields.len() {
-            let Some(field) = self.programs.fields.get_mut(index) else {
-                continue;
-            };
-            let previous = field.program.active();
-            field.program = ProgramState::Manual;
-            if let Some(seq) = previous {
-                self.complete_output(level, seq);
-            }
-        }
+        Ok(())
     }
 }

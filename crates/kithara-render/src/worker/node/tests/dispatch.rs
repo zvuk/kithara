@@ -26,8 +26,8 @@ struct Gated {
 }
 
 impl Open for Gated {
-    type Opened = ();
     type Lane = Self;
+    type Opened = ();
 
     async fn open(self, _: Duration, _: LaneStart, _: Inbox<LaneProtocol>) -> OpenResult<(), Self> {
         Ok(((), self, FrameCount::new(0)))
@@ -45,9 +45,13 @@ impl LaneTask for Gated {
 }
 
 impl Task for Gated {
-    delegate::delegate! {
-        to self.node {
-            fn priority(&self) -> Option<kithara_worker::Priority>;
+    fn recycle(&mut self) {
+        self.node.recycle();
+        if let Some(reached) = self.reached.take() {
+            reached
+                .send(self.node.source.cursor())
+                .expect("report maintenance");
+            self.release.recv().expect("release real dispatcher tick");
         }
     }
 
@@ -60,13 +64,9 @@ impl Task for Gated {
         result
     }
 
-    fn recycle(&mut self) {
-        self.node.recycle();
-        if let Some(reached) = self.reached.take() {
-            reached
-                .send(self.node.source.cursor())
-                .expect("report maintenance");
-            self.release.recv().expect("release real dispatcher tick");
+    delegate::delegate! {
+        to self.node {
+            fn priority(&self) -> Option<kithara_worker::Priority>;
         }
     }
 }

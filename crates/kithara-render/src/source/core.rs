@@ -85,85 +85,6 @@ where
         }
     }
 
-    delegate::delegate! {
-        to self.lane {
-            /// Current segment-relative output frame.
-            #[must_use]
-            pub const fn cursor(&self) -> LaneFrame;
-            /// Exact source position represented by the lane output cursor, when established.
-            #[must_use]
-            pub const fn position(&self) -> Option<Duration>;
-            /// Checks the first PCM against its pending lane entry before publication.
-            pub(crate) fn check_admission(&self, meta: &AudioChunkInfo) -> Result<(), TrackFailureKind>;
-            pub(crate) fn reject_preparation(&mut self, failure: TrackFailureKind);
-            /// Records successful admission of the current segment's chunk.
-            pub fn admitted(&mut self);
-            pub(crate) fn upstream_parked(&mut self);
-            pub(crate) fn finish_preload(&mut self);
-            /// Whether admission has made the current segment ready for playback.
-            #[must_use]
-            pub fn is_preloaded(&self) -> bool;
-            /// Registers the owning task's wake for lane command arrivals.
-            pub fn poll_commands(&mut self, context: &mut Context<'_>) -> Poll<()>;
-        }
-    }
-
-    /// Exact output latency of the prepared engine.
-    #[must_use]
-    pub fn engine_latency(&self) -> FrameCount {
-        self.warp.engine_latency()
-    }
-
-    /// Output frames of this lane's Jump ramp at its current sample rate.
-    #[must_use]
-    pub fn declick_frames(&self) -> FrameCount {
-        self.lane.declick_frames(self.spec.sample_rate)
-    }
-
-    /// Executes commands at the output cursor before producing more samples,
-    /// then shows the renderer the speed law the next timed batch brings.
-    /// Returns whether a command reset the decoded source.
-    ///
-    /// `rendering` says whether the source produces after this service.
-    ///
-    /// # Errors
-    /// Returns the source's seek classification or a render failure.
-    pub fn service_commands(&mut self, rendering: bool) -> Result<bool, TrackFailureKind> {
-        self.warp.prepare(self.spec);
-        if self.quantum_failed || self.terminal_failure.is_some() {
-            self.lane
-                .reject_preparation(self.terminal_failure.unwrap_or(TrackFailureKind::Render));
-        }
-        let accepting = matches!(self.drain_state, DrainState::Open)
-            && self.clock_change().is_none()
-            && self.terminal_failure.is_none()
-            && !self.quantum_failed
-            && self.warp.accepts_input();
-        let changed = self.lane.execute_due(
-            &mut self.source,
-            &mut self.warp,
-            self.spec,
-            accepting,
-            rendering,
-        )?;
-        let ahead = self.lane.anticipate_speed(&mut self.warp)?;
-        if changed == LaneChange::Source {
-            self.discard_staged_input();
-            self.drain_state = DrainState::Open;
-            self.discontinuity = self.source.discontinuity();
-            self.spec = self.discontinuity.map_or(self.spec, |stamp| *stamp.spec());
-        } else if changed == LaneChange::Controls || ahead {
-            self.prepared_frames = None;
-            self.warp.discard_quantum();
-        }
-        self.prepare_renderers(self.spec);
-        Ok(changed == LaneChange::Source)
-    }
-
-    fn fail(&mut self, failure: TrackFailureKind) -> TrackStep<AudioChunk> {
-        TrackStep::Failed(*self.terminal_failure.get_or_insert(failure))
-    }
-
     fn clear_staging(&mut self) {
         if let Some(input) = self.render_input.as_mut() {
             input.clear();
@@ -172,10 +93,26 @@ where
         self.prepared_frames = None;
     }
 
+    /// Output frames of this lane's Jump ramp at its current sample rate.
+    #[must_use]
+    pub fn declick_frames(&self) -> FrameCount {
+        self.lane.declick_frames(self.spec.sample_rate)
+    }
+
     fn discard_staged_input(&mut self) {
         self.retire_pending_input();
         self.clear_staging();
         self.quantum_failed = false;
+    }
+
+    /// Exact output latency of the prepared engine.
+    #[must_use]
+    pub fn engine_latency(&self) -> FrameCount {
+        self.warp.engine_latency()
+    }
+
+    fn fail(&mut self, failure: TrackFailureKind) -> TrackStep<AudioChunk> {
+        TrackStep::Failed(*self.terminal_failure.get_or_insert(failure))
     }
 
     pub(super) fn prepare_staging(&mut self) {
@@ -256,6 +193,69 @@ where
         }
         self.retired_input = Some(pending.chunk);
     }
+
+    /// Executes commands at the output cursor before producing more samples,
+    /// then shows the renderer the speed law the next timed batch brings.
+    /// Returns whether a command reset the decoded source.
+    ///
+    /// `rendering` says whether the source produces after this service.
+    ///
+    /// # Errors
+    /// Returns the source's seek classification or a render failure.
+    pub fn service_commands(&mut self, rendering: bool) -> Result<bool, TrackFailureKind> {
+        self.warp.prepare(self.spec);
+        if self.quantum_failed || self.terminal_failure.is_some() {
+            self.lane
+                .reject_preparation(self.terminal_failure.unwrap_or(TrackFailureKind::Render));
+        }
+        let accepting = matches!(self.drain_state, DrainState::Open)
+            && self.clock_change().is_none()
+            && self.terminal_failure.is_none()
+            && !self.quantum_failed
+            && self.warp.accepts_input();
+        let changed = self.lane.execute_due(
+            &mut self.source,
+            &mut self.warp,
+            self.spec,
+            accepting,
+            rendering,
+        )?;
+        let ahead = self.lane.anticipate_speed(&mut self.warp)?;
+        if changed == LaneChange::Source {
+            self.discard_staged_input();
+            self.drain_state = DrainState::Open;
+            self.discontinuity = self.source.discontinuity();
+            self.spec = self.discontinuity.map_or(self.spec, |stamp| *stamp.spec());
+        } else if changed == LaneChange::Controls || ahead {
+            self.prepared_frames = None;
+            self.warp.discard_quantum();
+        }
+        self.prepare_renderers(self.spec);
+        Ok(changed == LaneChange::Source)
+    }
+
+    delegate::delegate! {
+        to self.lane {
+            /// Current segment-relative output frame.
+            #[must_use]
+            pub const fn cursor(&self) -> LaneFrame;
+            /// Exact source position represented by the lane output cursor, when established.
+            #[must_use]
+            pub const fn position(&self) -> Option<Duration>;
+            /// Checks the first PCM against its pending lane entry before publication.
+            pub(crate) fn check_admission(&self, meta: &AudioChunkInfo) -> Result<(), TrackFailureKind>;
+            pub(crate) fn reject_preparation(&mut self, failure: TrackFailureKind);
+            /// Records successful admission of the current segment's chunk.
+            pub fn admitted(&mut self);
+            pub(crate) fn upstream_parked(&mut self);
+            pub(crate) fn finish_preload(&mut self);
+            /// Whether admission has made the current segment ready for playback.
+            #[must_use]
+            pub fn is_preloaded(&self) -> bool;
+            /// Registers the owning task's wake for lane command arrivals.
+            pub fn poll_commands(&mut self, context: &mut Context<'_>) -> Poll<()>;
+        }
+    }
 }
 
 impl<T, S> WarpSource<T, S>
@@ -263,32 +263,6 @@ where
     T: AudioSource<Chunk = AudioChunk>,
     S: HasPool<f32>,
 {
-    fn step_buffered(&mut self) -> Option<TrackStep<AudioChunk>> {
-        if matches!(self.drain_state, DrainState::Exhausted) {
-            return Some(TrackStep::Eof);
-        }
-        if let Some(step) = self.drain_step() {
-            return Some(step);
-        }
-        if let Some(step) = self.render_whole_pending() {
-            return Some(step);
-        }
-        if let Some(step) = self.render_full_quantum() {
-            return Some(step);
-        }
-        if self.pending_input.is_some() {
-            if self.prepared_frames.is_none() {
-                return Some(TrackStep::Blocked(WaitingReason::Waiting));
-            }
-            self.stage_pending();
-            return Some(
-                self.render_full_quantum()
-                    .unwrap_or(TrackStep::StateChanged),
-            );
-        }
-        None
-    }
-
     fn accept_source_chunk(&mut self, mut data: AudioChunk) -> TrackStep<AudioChunk> {
         let channels = usize::from(data.spec().channels());
         if channels == 0 || !data.samples.len().is_multiple_of(channels) {
@@ -329,32 +303,25 @@ where
         TrackStep::StateChanged
     }
 
-    fn step_source(&mut self) -> TrackStep<AudioChunk> {
-        match self.source.step_track() {
-            TrackStep::Produced(Fetch::Data { data, .. }) => self.accept_source_chunk(data),
-            TrackStep::Produced(Fetch::Failure { failure }) | TrackStep::Failed(failure) => {
-                self.fail(failure)
-            }
-            TrackStep::Eof | TrackStep::Produced(Fetch::NaturalEof) => {
-                self.begin_drain();
-                let frames = self.staged_frames();
-                if frames == 0 {
-                    TrackStep::StateChanged
-                } else {
-                    let Some(frames) = self.warp.prepare_terminal_quantum(frames) else {
-                        self.quantum_failed = true;
-                        return self.fail(TrackFailureKind::Render);
-                    };
-                    self.prepared_frames = Some(frames.get());
-                    self.render_staged(frames.get())
-                }
-            }
-            TrackStep::StateChanged => {
-                self.sync_discontinuity();
-                TrackStep::StateChanged
-            }
-            TrackStep::Blocked(reason) => TrackStep::Blocked(reason),
-        }
+    fn affine_span_meta(
+        original: AudioChunkInfo,
+        offset: u64,
+        frames: u32,
+    ) -> Option<AudioChunkInfo> {
+        let mut meta = original;
+        meta.frame_offset = original.frame_offset.checked_add(offset)?;
+        meta.timestamp = original
+            .timestamp
+            .checked_add(original.spec.duration_for(offset).ok()?)?;
+        meta.frames = frames;
+        meta.end_timestamp = meta
+            .timestamp
+            .checked_add(original.spec.duration_for(u64::from(frames)).ok()?)?;
+        meta.source_byte_offset = None;
+        meta.source_bytes = 0;
+        meta.end_of_track = original.end_of_track
+            && offset.checked_add(u64::from(frames))? == u64::from(original.frames);
+        Some(meta)
     }
 
     fn span_meta(original: AudioChunkInfo, offset: usize, frames: usize) -> Option<AudioChunkInfo> {
@@ -375,27 +342,6 @@ where
             return Some(meta);
         }
         Self::affine_span_meta(meta, offset, frames)
-    }
-
-    fn affine_span_meta(
-        original: AudioChunkInfo,
-        offset: u64,
-        frames: u32,
-    ) -> Option<AudioChunkInfo> {
-        let mut meta = original;
-        meta.frame_offset = original.frame_offset.checked_add(offset)?;
-        meta.timestamp = original
-            .timestamp
-            .checked_add(original.spec.duration_for(offset).ok()?)?;
-        meta.frames = frames;
-        meta.end_timestamp = meta
-            .timestamp
-            .checked_add(original.spec.duration_for(u64::from(frames)).ok()?)?;
-        meta.source_byte_offset = None;
-        meta.source_bytes = 0;
-        meta.end_of_track = original.end_of_track
-            && offset.checked_add(u64::from(frames))? == u64::from(original.frames);
-        Some(meta)
     }
 
     pub(super) fn stage_pending(&mut self) -> bool {
@@ -498,6 +444,60 @@ where
         let channels = usize::from(self.spec.channels().max(1));
         self.render_input.as_ref().map_or(0, |input| input.len()) / channels
     }
+
+    fn step_buffered(&mut self) -> Option<TrackStep<AudioChunk>> {
+        if matches!(self.drain_state, DrainState::Exhausted) {
+            return Some(TrackStep::Eof);
+        }
+        if let Some(step) = self.drain_step() {
+            return Some(step);
+        }
+        if let Some(step) = self.render_whole_pending() {
+            return Some(step);
+        }
+        if let Some(step) = self.render_full_quantum() {
+            return Some(step);
+        }
+        if self.pending_input.is_some() {
+            if self.prepared_frames.is_none() {
+                return Some(TrackStep::Blocked(WaitingReason::Waiting));
+            }
+            self.stage_pending();
+            return Some(
+                self.render_full_quantum()
+                    .unwrap_or(TrackStep::StateChanged),
+            );
+        }
+        None
+    }
+
+    fn step_source(&mut self) -> TrackStep<AudioChunk> {
+        match self.source.step_track() {
+            TrackStep::Produced(Fetch::Data { data, .. }) => self.accept_source_chunk(data),
+            TrackStep::Produced(Fetch::Failure { failure }) | TrackStep::Failed(failure) => {
+                self.fail(failure)
+            }
+            TrackStep::Eof | TrackStep::Produced(Fetch::NaturalEof) => {
+                self.begin_drain();
+                let frames = self.staged_frames();
+                if frames == 0 {
+                    TrackStep::StateChanged
+                } else {
+                    let Some(frames) = self.warp.prepare_terminal_quantum(frames) else {
+                        self.quantum_failed = true;
+                        return self.fail(TrackFailureKind::Render);
+                    };
+                    self.prepared_frames = Some(frames.get());
+                    self.render_staged(frames.get())
+                }
+            }
+            TrackStep::StateChanged => {
+                self.sync_discontinuity();
+                TrackStep::StateChanged
+            }
+            TrackStep::Blocked(reason) => TrackStep::Blocked(reason),
+        }
+    }
 }
 
 impl<T, S> WarpSource<T, S>
@@ -508,6 +508,22 @@ where
     fn begin_drain(&mut self) {
         self.lane.abort_proposals();
         self.drain_state = DrainState::Warp;
+    }
+
+    /// The decoder's stamp when it changes the source clock from the adopted one.
+    fn clock_change(&self) -> Option<SourceDiscontinuity> {
+        self.source
+            .discontinuity()
+            .filter(|next| self.discontinuity.is_none_or(|adopted| adopted != *next))
+    }
+
+    fn commit_quantum(&mut self) -> Result<bool, WarpRenderError> {
+        let changed = self.lane.commit_quantum(&mut self.warp)?;
+        if changed {
+            self.prepared_frames = None;
+            self.warp.discard_quantum();
+        }
+        Ok(changed)
     }
 
     fn drain_step(&mut self) -> Option<TrackStep<AudioChunk>> {
@@ -543,16 +559,6 @@ where
         None
     }
 
-    fn fetch(&mut self, data: AudioChunk) -> Option<Fetch<AudioChunk>> {
-        let Some(span) = data.meta.source_span else {
-            self.quantum_failed = true;
-            return None;
-        };
-        let source_end = SourceEnd::new(span.end(), span.sample_rate())
-            .with_mapping_revision(span.mapping_revision());
-        self.emit_output(data, Some(source_end))
-    }
-
     pub(super) fn emit_output(
         &mut self,
         mut output: AudioChunk,
@@ -571,6 +577,16 @@ where
             Some(end) => Fetch::rendered(output, end),
             None => Fetch::data(output),
         })
+    }
+
+    fn fetch(&mut self, data: AudioChunk) -> Option<Fetch<AudioChunk>> {
+        let Some(span) = data.meta.source_span else {
+            self.quantum_failed = true;
+            return None;
+        };
+        let source_end = SourceEnd::new(span.end(), span.sample_rate())
+            .with_mapping_revision(span.mapping_revision());
+        self.emit_output(data, Some(source_end))
     }
 
     /// Plans a numeric source window at the lane cursor, bounded by its schedule.
@@ -621,15 +637,6 @@ where
             self.drain_state = DrainState::LiveWarp;
         }
         ControlFlow::Continue(output.and_then(|output| self.fetch(output)))
-    }
-
-    fn commit_quantum(&mut self) -> Result<bool, WarpRenderError> {
-        let changed = self.lane.commit_quantum(&mut self.warp)?;
-        if changed {
-            self.prepared_frames = None;
-            self.warp.discard_quantum();
-        }
-        Ok(changed)
     }
 
     fn render_source_quantum(&mut self, chunk: AudioChunk) -> Option<Fetch<AudioChunk>> {
@@ -750,13 +757,6 @@ where
         self.warp.reset();
     }
 
-    /// The decoder's stamp when it changes the source clock from the adopted one.
-    fn clock_change(&self) -> Option<SourceDiscontinuity> {
-        self.source
-            .discontinuity()
-            .filter(|next| self.discontinuity.is_none_or(|adopted| adopted != *next))
-    }
-
     /// Drains the outgoing source to its physical end, one bounded packet per
     /// step, before adopting the decoder's source clock change; the incoming
     /// revision starts at the phase the outgoing tail leaves past that end.
@@ -871,30 +871,13 @@ where
 {
     type Chunk = AudioChunk;
 
+    fn discontinuity(&self) -> Option<SourceDiscontinuity> {
+        self.discontinuity
+    }
+
     fn finish_segment(&mut self) {
         self.lane.finish_segment();
         self.source.finish_segment();
-    }
-
-    delegate::delegate! {
-        to self.source {
-            fn commit_source_end(&mut self, source_end: SourceEnd, meta: AudioChunkInfo);
-            fn seek(&mut self, position: Duration) -> Result<SeekOutcome, AudioReadError>;
-            fn seek_for_render(&mut self, position: Duration) -> Result<SeekOutcome, AudioReadError>;
-            fn set_host_sample_rate(&mut self, rate: NonZeroU32);
-            fn host_sample_rate(&self) -> Option<NonZeroU32>;
-            fn media_origin(&self) -> Option<Duration>;
-            fn visible_origin(&self) -> Option<Duration>;
-            fn media_end(&self) -> Option<Duration>;
-            fn retire_chunk(&self, chunk: AudioChunk);
-            fn finish_deferred(&mut self);
-            fn warm_up(&mut self);
-            fn native_pcm_basis(&self) -> Option<AudioChunkInfo>;
-        }
-    }
-
-    fn discontinuity(&self) -> Option<SourceDiscontinuity> {
-        self.discontinuity
     }
 
     fn prepare_deferred(&mut self) -> Option<AudioSpec> {
@@ -943,6 +926,23 @@ where
         }
 
         self.step_source()
+    }
+
+    delegate::delegate! {
+        to self.source {
+            fn commit_source_end(&mut self, source_end: SourceEnd, meta: AudioChunkInfo);
+            fn seek(&mut self, position: Duration) -> Result<SeekOutcome, AudioReadError>;
+            fn seek_for_render(&mut self, position: Duration) -> Result<SeekOutcome, AudioReadError>;
+            fn set_host_sample_rate(&mut self, rate: NonZeroU32);
+            fn host_sample_rate(&self) -> Option<NonZeroU32>;
+            fn media_origin(&self) -> Option<Duration>;
+            fn visible_origin(&self) -> Option<Duration>;
+            fn media_end(&self) -> Option<Duration>;
+            fn retire_chunk(&self, chunk: AudioChunk);
+            fn finish_deferred(&mut self);
+            fn warm_up(&mut self);
+            fn native_pcm_basis(&self) -> Option<AudioChunkInfo>;
+        }
     }
 }
 

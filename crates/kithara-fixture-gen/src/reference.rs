@@ -4,7 +4,11 @@ use std::{
 };
 
 use kithara_fixture_media::reference::AudioReference;
-use kithara_platform::tokio::process::Command;
+use kithara_platform::{
+    flash, time,
+    time::Duration,
+    tokio::{process::Command, runtime::Builder},
+};
 
 #[cfg(any(feature = "packaged", feature = "signal"))]
 pub(crate) fn transport(input: &[u8], ext: &str) -> Vec<u8> {
@@ -72,7 +76,7 @@ pub(crate) fn prepare(inputs: &[&[u8]], ext: &str) -> Vec<u8> {
         .unwrap_or_else(|error| panic!("reference FFprobe metadata: {error}"));
     let streams = metadata["streams"]
         .as_array()
-        .unwrap_or_else(|| panic!("reference has no audio streams"));
+        .expect("reference has no audio streams");
     let [stream] = streams.as_slice() else {
         panic!("reference must have exactly one audio stream");
     };
@@ -80,12 +84,12 @@ pub(crate) fn prepare(inputs: &[&[u8]], ext: &str) -> Vec<u8> {
         .as_str()
         .and_then(|rate| rate.parse().ok())
         .filter(|rate| *rate > 0)
-        .unwrap_or_else(|| panic!("reference has no native sample rate"));
+        .expect("reference has no native sample rate");
     let channels = stream["channels"]
         .as_u64()
         .and_then(|channels| u16::try_from(channels).ok())
         .filter(|channels| *channels > 0)
-        .unwrap_or_else(|| panic!("reference has no native channel count"));
+        .expect("reference has no native channel count");
     let decoded = output(
         Command::new("ffmpeg")
             .args([
@@ -168,19 +172,16 @@ fn without_leading_id3v2(mut input: &[u8]) -> &[u8] {
 }
 
 fn output(command: &mut Command) -> std::process::Output {
-    let runtime = kithara_platform::tokio::runtime::Builder::new_current_thread()
+    let runtime = Builder::new_current_thread()
         .enable_all()
         .build()
         .unwrap_or_else(|error| panic!("reference process runtime: {error}"));
-    let _io = kithara_platform::flash::real_io();
+    let _io = flash::real_io();
     runtime.block_on(async {
-        kithara_platform::time::timeout(
-            kithara_platform::time::Duration::from_secs(30),
-            command.kill_on_drop(true).output(),
-        )
-        .await
-        .unwrap_or_else(|error| panic!("reference media process exceeded 30 seconds: {error}"))
-        .unwrap_or_else(|error| panic!("reference media process failed: {error}"))
+        time::timeout(Duration::from_secs(30), command.kill_on_drop(true).output())
+            .await
+            .unwrap_or_else(|error| panic!("reference media process exceeded 30 seconds: {error}"))
+            .unwrap_or_else(|error| panic!("reference media process failed: {error}"))
     })
 }
 

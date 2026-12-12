@@ -10,7 +10,6 @@ use kithara_config::{Config, path_from_env};
 use kithara_test_utils::kithara;
 
 const PATH_VARIABLE: &str = "KITHARA_CONFIG_ENV_PATH_TEST";
-const CHILD_VARIABLE: &str = "KITHARA_CONFIG_ENV_PATH_CHILD";
 
 #[derive(Config)]
 #[config(fields(value, get(ref)))]
@@ -26,6 +25,8 @@ struct EnvironmentSettings {
 #[case::path(Some(OsString::from("configured/runtime")))]
 #[case::native_path(Some(native_path()))]
 fn an_environment_source_constructs_retained_settings(#[case] value: Option<OsString>) {
+    const CHILD_VARIABLE: &str = "KITHARA_CONFIG_ENV_PATH_CHILD";
+
     if env::var_os(CHILD_VARIABLE).is_none() {
         let current_thread = thread::current();
         let name = current_thread.name().expect("harness test name");

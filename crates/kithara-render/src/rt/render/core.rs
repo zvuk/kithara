@@ -9,6 +9,7 @@ use kithara_effects::{
     eq::{EqConfig, EqError, EqLayout, GainShapeError, StereoEq, generate_log_spaced_bands},
     filter::{FilterEffect, FilterKnob},
 };
+use kithara_signal::FaderValue;
 use num_traits::cast::AsPrimitive;
 
 use super::fx::{FxBuffers, FxUnit};
@@ -97,13 +98,119 @@ impl RenderPass {
         })
     }
 
-    /// Whether this is the first range the deck renders; every ramp moves to its target.
-    pub(crate) fn take_priming(&mut self) -> bool {
-        let priming = std::mem::take(&mut self.priming);
-        if priming {
-            self.idle();
+    /// Move programs and the knob glide across frames that sounded nothing.
+    /// The filter holds no history then, so a program's last position is taken at once.
+    pub(in crate::rt) fn advance(
+        &mut self,
+        frames: usize,
+        programs: &DeckPrograms,
+    ) -> Result<(), GainShapeError> {
+        self.prepare_output(Some(programs));
+        for index in [
+            DeckParameter::TRIM,
+            DeckParameter::VOLUME,
+            DeckParameter::CROSSFADER,
+        ] {
+            if let Some(value) = programs.values(index, frames).and_then(<[f64]>::last) {
+                let value: f32 = value.as_();
+                match index {
+                    DeckParameter::TRIM => {
+                        self.trim_value = value;
+                        self.trim.set_value(value);
+                        self.trim.reset_to_target();
+                    }
+                    DeckParameter::VOLUME => self
+                        .mix
+                        .apply_change(DeckMixSettingsChange::Volume(value.into())),
+                    _ => {
+                        if let Some(value) = CrossfaderGain::checked(value) {
+                            self.mix
+                                .apply_change(DeckMixSettingsChange::Crossfader(value));
+                        }
+                    }
+                }
+            }
         }
-        priming
+        self.eq.advance_gains(programs.eq_values(), frames)?;
+        for (index, unit) in self.units.iter_mut().enumerate() {
+            unit.advance(programs, index, frames);
+        }
+        let knobs = programs.values(DeckParameter::FILTER, frames);
+        if let Some(value) = knobs.and_then(<[f64]>::last) {
+            if let Some(knob) = FilterKnob::checked(*value) {
+                self.filter.configure(knob);
+                self.filter.reset();
+            }
+        } else {
+            self.filter.advance(frames);
+        }
+        Ok(())
+    }
+
+    #[must_use]
+    pub(crate) fn control_values(&self) -> [f64; DeckParameter::CHANNELS] {
+        [
+            f64::from(self.trim_value),
+            f64::from(f32::from(self.mix.volume())),
+            f64::from(f32::from(self.mix.crossfader())),
+        ]
+    }
+
+    /// Whether the filter or an effect, open or closed, still holds a tail.
+    pub(in crate::rt) fn has_tail(&self) -> bool {
+        !self.filter.tail_exhausted() || self.units.iter().any(FxUnit::has_tail)
+    }
+
+    pub(crate) fn idle(&mut self) {
+        self.trim.reset_to_target();
+        self.trim_value = self.trim.target_value();
+        self.output.reset_to_target();
+        self.output_current = self.output.target_value();
+    }
+
+    /// Program entry snaps the remainder to manual targets; release folds held factors.
+    fn prepare_output(&mut self, programs: Option<&DeckPrograms>) {
+        let mut owners = [None; DeckParameter::CHANNELS];
+        for (index, parameter) in [
+            (DeckParameter::VOLUME, DeckParameter::Volume),
+            (DeckParameter::CROSSFADER, DeckParameter::Crossfader),
+        ] {
+            owners[index] = programs.and_then(|programs| programs.owner(parameter));
+        }
+        let target = output_target(self.mix, owners);
+        let entering = owners
+            .iter()
+            .zip(&self.output_owners)
+            .any(|(new, old)| new.is_some() && new != old);
+        if entering {
+            self.output.set_value(target);
+            self.output.reset_to_target();
+            self.output_current = target;
+        } else {
+            for index in [DeckParameter::VOLUME, DeckParameter::CROSSFADER] {
+                if owners[index].is_none() {
+                    self.release_output(index);
+                }
+            }
+        }
+        self.output.set_value(target);
+        self.output_owners = owners;
+    }
+
+    fn release_output(&mut self, index: usize) {
+        if self.output_owners[index].take().is_none() {
+            return;
+        }
+        let (volume, cross) = if index == DeckParameter::VOLUME {
+            (f32::from(self.mix.volume()), 1.0)
+        } else {
+            (1.0, f32::from(self.mix.crossfader()))
+        };
+        let mut current = [self.output_current];
+        kithara_dsp::multiply_squared_in_place(&mut current, &[volume], &[cross]);
+        self.output.set_value(current[0]);
+        self.output.reset_to_target();
+        self.output_current = current[0];
     }
 
     /// Pass a stereo chunk through the chain under its prepared controls.
@@ -184,65 +291,41 @@ impl RenderPass {
         Ok(())
     }
 
-    /// Move programs and the knob glide across frames that sounded nothing.
-    /// The filter holds no history then, so a program's last position is taken at once.
-    pub(in crate::rt) fn advance(
-        &mut self,
-        frames: usize,
-        programs: &DeckPrograms,
-    ) -> Result<(), GainShapeError> {
-        self.prepare_output(Some(programs));
-        for index in [
-            DeckParameter::TRIM,
-            DeckParameter::VOLUME,
-            DeckParameter::CROSSFADER,
-        ] {
-            if let Some(value) = programs.values(index, frames).and_then(<[f64]>::last) {
-                let value: f32 = value.as_();
-                match index {
-                    DeckParameter::TRIM => {
-                        self.trim_value = value;
-                        self.trim.set_value(value);
-                        self.trim.reset_to_target();
-                    }
-                    DeckParameter::VOLUME => self
-                        .mix
-                        .apply_change(DeckMixSettingsChange::Volume(value.into())),
-                    _ => {
-                        if let Some(value) = CrossfaderGain::checked(value) {
-                            self.mix
-                                .apply_change(DeckMixSettingsChange::Crossfader(value));
-                        }
-                    }
-                }
-            }
+    pub(crate) fn set_mix(&mut self, change: DeckMixSettingsChange) {
+        match change {
+            DeckMixSettingsChange::Volume(_) => self.release_output(DeckParameter::VOLUME),
+            DeckMixSettingsChange::Crossfader(_) => self.release_output(DeckParameter::CROSSFADER),
+            _ => {}
         }
-        self.eq.advance_gains(programs.eq_values(), frames)?;
-        for (index, unit) in self.units.iter_mut().enumerate() {
-            unit.advance(programs, index, frames);
+        self.mix.apply_change(change);
+        match change {
+            DeckMixSettingsChange::Trim(value) => self.trim.set_value(f32::from(value)),
+            DeckMixSettingsChange::Filter(value) => self.set_filter_knob(value),
+            _ => {}
         }
-        let knobs = programs.values(DeckParameter::FILTER, frames);
-        if let Some(value) = knobs.and_then(<[f64]>::last) {
-            if let Some(knob) = FilterKnob::checked(*value) {
-                self.filter.configure(knob);
-                self.filter.reset();
-            }
-        } else {
-            self.filter.advance(frames);
-        }
-        Ok(())
+        self.output
+            .set_value(output_target(self.mix, self.output_owners));
     }
 
-    pub(crate) fn idle(&mut self) {
-        self.trim.reset_to_target();
-        self.trim_value = self.trim.target_value();
-        self.output.reset_to_target();
-        self.output_current = self.output.target_value();
+    /// Whether this is the first range the deck renders; every ramp moves to its target.
+    pub(crate) fn take_priming(&mut self) -> bool {
+        let priming = std::mem::take(&mut self.priming);
+        if priming {
+            self.idle();
+        }
+        priming
     }
 
-    /// Whether the filter or an effect, open or closed, still holds a tail.
-    pub(in crate::rt) fn has_tail(&self) -> bool {
-        !self.filter.tail_exhausted() || self.units.iter().any(FxUnit::has_tail)
+    /// Retune the deck's chain, with every effect its units hold, to
+    /// `sample_rate`. A ramp in flight goes on toward its target at the new rate.
+    pub(crate) fn update_sample_rate(&mut self, sample_rate: NonZeroU32) {
+        retune(&mut self.trim, sample_rate);
+        retune(&mut self.output, sample_rate);
+        for unit in &mut self.units {
+            unit.update_sample_rate(sample_rate);
+        }
+        self.eq.update_sample_rate(sample_rate);
+        self.filter.update_sample_rate(sample_rate);
     }
 
     delegate::delegate! {
@@ -275,96 +358,12 @@ impl RenderPass {
             pub(crate) fn filter_knob(&self) -> f64;
         }
     }
-
-    /// Retune the deck's chain, with every effect its units hold, to
-    /// `sample_rate`. A ramp in flight goes on toward its target at the new rate.
-    pub(crate) fn update_sample_rate(&mut self, sample_rate: NonZeroU32) {
-        retune(&mut self.trim, sample_rate);
-        retune(&mut self.output, sample_rate);
-        for unit in &mut self.units {
-            unit.update_sample_rate(sample_rate);
-        }
-        self.eq.update_sample_rate(sample_rate);
-        self.filter.update_sample_rate(sample_rate);
-    }
-
-    pub(crate) fn set_mix(&mut self, change: DeckMixSettingsChange) {
-        match change {
-            DeckMixSettingsChange::Volume(_) => self.release_output(DeckParameter::VOLUME),
-            DeckMixSettingsChange::Crossfader(_) => self.release_output(DeckParameter::CROSSFADER),
-            _ => {}
-        }
-        self.mix.apply_change(change);
-        match change {
-            DeckMixSettingsChange::Trim(value) => self.trim.set_value(f32::from(value)),
-            DeckMixSettingsChange::Filter(value) => self.set_filter_knob(value),
-            _ => {}
-        }
-        self.output
-            .set_value(output_target(self.mix, self.output_owners));
-    }
-
-    #[must_use]
-    pub(crate) fn control_values(&self) -> [f64; DeckParameter::CHANNELS] {
-        [
-            f64::from(self.trim_value),
-            f64::from(f32::from(self.mix.volume())),
-            f64::from(f32::from(self.mix.crossfader())),
-        ]
-    }
-
-    fn release_output(&mut self, index: usize) {
-        if self.output_owners[index].take().is_none() {
-            return;
-        }
-        let (volume, cross) = if index == DeckParameter::VOLUME {
-            (f32::from(self.mix.volume()), 1.0)
-        } else {
-            (1.0, f32::from(self.mix.crossfader()))
-        };
-        let mut current = [self.output_current];
-        kithara_dsp::multiply_squared_in_place(&mut current, &[volume], &[cross]);
-        self.output.set_value(current[0]);
-        self.output.reset_to_target();
-        self.output_current = current[0];
-    }
-
-    /// Program entry snaps the remainder to manual targets; release folds held factors.
-    fn prepare_output(&mut self, programs: Option<&DeckPrograms>) {
-        let mut owners = [None; DeckParameter::CHANNELS];
-        for (index, parameter) in [
-            (DeckParameter::VOLUME, DeckParameter::Volume),
-            (DeckParameter::CROSSFADER, DeckParameter::Crossfader),
-        ] {
-            owners[index] = programs.and_then(|programs| programs.owner(parameter));
-        }
-        let target = output_target(self.mix, owners);
-        let entering = owners
-            .iter()
-            .zip(&self.output_owners)
-            .any(|(new, old)| new.is_some() && new != old);
-        if entering {
-            self.output.set_value(target);
-            self.output.reset_to_target();
-            self.output_current = target;
-        } else {
-            for index in [DeckParameter::VOLUME, DeckParameter::CROSSFADER] {
-                if owners[index].is_none() {
-                    self.release_output(index);
-                }
-            }
-        }
-        self.output.set_value(target);
-        self.output_owners = owners;
-    }
 }
 
 fn output_target(mix: DeckMixSettings, owners: [Option<Seq>; DeckParameter::CHANNELS]) -> f32 {
     let mut remainder = mix;
     if owners[DeckParameter::VOLUME].is_some() {
-        remainder.apply_change(DeckMixSettingsChange::Volume(
-            kithara_signal::FaderValue::DEFAULT,
-        ));
+        remainder.apply_change(DeckMixSettingsChange::Volume(FaderValue::DEFAULT));
     }
     if owners[DeckParameter::CROSSFADER].is_some() {
         remainder.apply_change(DeckMixSettingsChange::Crossfader(CrossfaderGain::DEFAULT));
@@ -522,14 +521,14 @@ mod tests {
     struct Tuned(Arc<Mutex<Vec<u32>>>, f32);
 
     impl DeckEffect for Tuned {
+        fn parameters(&self) -> &[FxParamDescriptor] {
+            &[]
+        }
+
         fn process(&mut self, _: [&[f32]; 2], wet: [&mut [f32]; 2]) {
             for wet in wet {
                 wet.fill(self.1);
             }
-        }
-
-        fn parameters(&self) -> &[FxParamDescriptor] {
-            &[]
         }
 
         fn set(&mut self, _: FxParamChange) {}
@@ -616,7 +615,7 @@ mod tests {
             DeckMixerConfig::builder().eq_bands(0).build(),
         )
         .expect("chain");
-        let volume = kithara_signal::FaderValue::checked(0.5).expect("volume");
+        let volume = FaderValue::checked(0.5).expect("volume");
         let crossfader = CrossfaderGain::checked(0.5).expect("crossfader");
         let mix = DeckMixSettings::builder()
             .volume(volume)

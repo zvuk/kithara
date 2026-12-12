@@ -19,6 +19,11 @@ mod inner {
             }
         }
 
+        pub(crate) fn store(&self, key: &str, ext: &str, bytes: &[u8]) -> io::Result<String> {
+            let id = store::asset_id(self.asset_id, key);
+            self.write_entry(&id, ext, bytes)
+        }
+
         fn write_entry(&self, id: &str, ext: &str, bytes: &[u8]) -> io::Result<String> {
             if !store::has_entry(self.namespace, id, ext) {
                 let _lock = store::lock_entry(self.namespace, id)?;
@@ -27,11 +32,6 @@ mod inner {
                 }
             }
             Ok(format!("{id}.{ext}"))
-        }
-
-        pub(crate) fn store(&self, key: &str, ext: &str, bytes: &[u8]) -> io::Result<String> {
-            let id = store::asset_id(self.asset_id, key);
-            self.write_entry(&id, ext, bytes)
         }
     }
 
@@ -42,6 +42,10 @@ mod inner {
         use crate::store;
 
         impl super::BuildContext<'_> {
+            pub(crate) fn read(&self, file: &str) -> io::Result<Vec<u8>> {
+                fs::read(self.namespace.join(file))
+            }
+
             pub(crate) fn store_content(
                 &self,
                 key: &str,
@@ -50,10 +54,6 @@ mod inner {
             ) -> io::Result<String> {
                 let id = store::formatted_asset_id(self.asset_id, key, bytes);
                 self.write_entry(&id, ext, bytes)
-            }
-
-            pub(crate) fn read(&self, file: &str) -> io::Result<Vec<u8>> {
-                fs::read(self.namespace.join(file))
             }
         }
     }

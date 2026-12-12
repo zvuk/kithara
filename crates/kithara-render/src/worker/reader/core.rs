@@ -74,6 +74,17 @@ impl PcmProducer {
         )
     }
 
+    pub(in crate::worker) fn flush(&mut self) {
+        if std::mem::take(&mut self.output_pending) {
+            self.events.publish(AudioEvent::OutputAvailable);
+        }
+    }
+
+    /// A whole quantum no longer fits the lead.
+    pub(in crate::worker) fn is_full(&self) -> bool {
+        self.forward.is_full() || !self.lead.admits_quantum(self.forward.occupied_len())
+    }
+
     /// Admit one packet into the lead, or hand it back while the lead or the
     /// ring is full.
     pub(in crate::worker) fn push(&mut self, packet: PcmPacket) -> Result<(), PcmPacket> {
@@ -94,21 +105,10 @@ impl PcmProducer {
         Some(packet)
     }
 
-    /// A whole quantum no longer fits the lead.
-    pub(in crate::worker) fn is_full(&self) -> bool {
-        self.forward.is_full() || !self.lead.admits_quantum(self.forward.occupied_len())
-    }
-
     pub(in crate::worker) fn signal(&mut self) {
         self.output_pending = true;
         if let Some(ready) = &self.ready.0 {
             ready.signal();
-        }
-    }
-
-    pub(in crate::worker) fn flush(&mut self) {
-        if std::mem::take(&mut self.output_pending) {
-            self.events.publish(AudioEvent::OutputAvailable);
         }
     }
 }
@@ -128,23 +128,20 @@ pub struct PcmReceiver {
 
 impl PcmReceiver {
     #[must_use]
-    pub const fn spec(&self) -> AudioSpec {
-        self.spec
+    pub fn decoded_frontier(&self) -> Duration {
+        match self.forward.last() {
+            Some(PcmPacket::Chunk(chunk)) => chunk
+                .meta
+                .source_span
+                .and_then(|span| span.position_at(span.output_frames()))
+                .unwrap_or(self.frontier),
+            _ => self.frontier,
+        }
     }
 
-    delegate::delegate! {
-        to self {
-            /// Raw coordinate of track-media zero from the next immutable PCM packet.
-            #[must_use]
-            #[expr($?.media_origin)]
-            #[call(next_chunk_info)]
-            pub fn media_origin(&self) -> Option<Duration>;
-            /// Original visible source position published by the decoded-source owner.
-            #[must_use]
-            #[expr($?.visible_origin)]
-            #[call(next_chunk_info)]
-            pub fn visible_origin(&self) -> Option<Duration>;
-        }
+    #[must_use]
+    pub fn is_closed(&self) -> bool {
+        !self.forward.write_is_held() && self.forward.try_peek().is_none()
     }
 
     /// Immutable metadata of the next admitted producer packet.
@@ -158,6 +155,37 @@ impl PcmReceiver {
 
     pub(crate) fn packets(&self) -> impl Iterator<Item = &PcmPacket> {
         self.forward.iter()
+    }
+
+    #[must_use]
+    pub fn peek(&self) -> Option<&PcmPacket> {
+        let packet = self.forward.try_peek();
+        if packet.is_none() {
+            self.request_refill();
+        }
+        packet
+    }
+
+    /// Try to take one packet without waiting, regardless of blocking policy.
+    pub fn pop(&mut self) -> Option<PcmPacket> {
+        let packet = self.take_packet();
+        self.request_refill();
+        packet
+    }
+
+    #[must_use]
+    pub const fn position(&self) -> Duration {
+        self.position
+    }
+
+    /// Return a packet for off-RT reclamation, retaining it on a full ring.
+    ///
+    /// # Errors
+    /// Returns the original packet when the reverse ring is full.
+    pub fn recycle(&mut self, packet: PcmPacket) -> Result<(), PcmPacket> {
+        let result = self.reverse.try_push(packet);
+        self.wake.defer();
+        result
     }
 
     /// Advance a private incoming cursor without losing custody on the audio thread.
@@ -174,28 +202,8 @@ impl PcmReceiver {
         true
     }
 
-    pub(crate) fn terminal_info(&self) -> Option<kithara_signal::AudioChunkInfo> {
-        let PcmPacket::Chunk(chunk) = self.forward.last()? else {
-            return None;
-        };
-        chunk.meta.end_of_track.then_some(chunk.meta)
-    }
-
-    #[must_use]
-    pub const fn position(&self) -> Duration {
-        self.position
-    }
-
-    #[must_use]
-    pub fn decoded_frontier(&self) -> Duration {
-        match self.forward.last() {
-            Some(PcmPacket::Chunk(chunk)) => chunk
-                .meta
-                .source_span
-                .and_then(|span| span.position_at(span.output_frames()))
-                .unwrap_or(self.frontier),
-            _ => self.frontier,
-        }
+    pub(crate) fn request_refill(&self) {
+        self.wake.defer();
     }
 
     /// Publish transport activity through the ring's deferred wake path.
@@ -210,23 +218,8 @@ impl PcmReceiver {
     }
 
     #[must_use]
-    pub fn peek(&self) -> Option<&PcmPacket> {
-        let packet = self.forward.try_peek();
-        if packet.is_none() {
-            self.request_refill();
-        }
-        packet
-    }
-
-    pub(crate) fn waits_offline(&self) -> bool {
-        self.ready.is_some()
-    }
-
-    /// Try to take one packet without waiting, regardless of blocking policy.
-    pub fn pop(&mut self) -> Option<PcmPacket> {
-        let packet = self.take_packet();
-        self.request_refill();
-        packet
+    pub const fn spec(&self) -> AudioSpec {
+        self.spec
     }
 
     fn take_packet(&mut self) -> Option<PcmPacket> {
@@ -244,23 +237,30 @@ impl PcmReceiver {
         packet
     }
 
-    #[must_use]
-    pub fn is_closed(&self) -> bool {
-        !self.forward.write_is_held() && self.forward.try_peek().is_none()
+    pub(crate) fn terminal_info(&self) -> Option<kithara_signal::AudioChunkInfo> {
+        let PcmPacket::Chunk(chunk) = self.forward.last()? else {
+            return None;
+        };
+        chunk.meta.end_of_track.then_some(chunk.meta)
     }
 
-    /// Return a packet for off-RT reclamation, retaining it on a full ring.
-    ///
-    /// # Errors
-    /// Returns the original packet when the reverse ring is full.
-    pub fn recycle(&mut self, packet: PcmPacket) -> Result<(), PcmPacket> {
-        let result = self.reverse.try_push(packet);
-        self.wake.defer();
-        result
+    pub(crate) fn waits_offline(&self) -> bool {
+        self.ready.is_some()
     }
 
-    pub(crate) fn request_refill(&self) {
-        self.wake.defer();
+    delegate::delegate! {
+        to self {
+            /// Raw coordinate of track-media zero from the next immutable PCM packet.
+            #[must_use]
+            #[expr($?.media_origin)]
+            #[call(next_chunk_info)]
+            pub fn media_origin(&self) -> Option<Duration>;
+            /// Original visible source position published by the decoded-source owner.
+            #[must_use]
+            #[expr($?.visible_origin)]
+            #[call(next_chunk_info)]
+            pub fn visible_origin(&self) -> Option<Duration>;
+        }
     }
 }
 

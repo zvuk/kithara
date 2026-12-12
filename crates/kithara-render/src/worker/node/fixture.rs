@@ -113,12 +113,12 @@ impl AudioSource for ScriptedSource {
         self.commits.lock().push(end);
     }
 
-    fn native_pcm_basis(&self) -> Option<AudioChunkInfo> {
-        self.native_pcm_basis
-    }
-
     fn host_sample_rate(&self) -> Option<NonZeroU32> {
         None
+    }
+
+    fn native_pcm_basis(&self) -> Option<AudioChunkInfo> {
+        self.native_pcm_basis
     }
 
     fn seek(&mut self, target: Duration) -> Result<SeekOutcome, kithara_audio::AudioReadError> {
@@ -135,10 +135,6 @@ impl AudioSource for ScriptedSource {
         self.seek(target)
     }
 
-    fn visible_origin(&self) -> Option<Duration> {
-        self.native_pcm_basis.and_then(|basis| basis.visible_origin)
-    }
-
     fn set_host_sample_rate(&mut self, _rate: NonZeroU32) {}
 
     fn step_track(&mut self) -> TrackStep<AudioChunk> {
@@ -147,5 +143,9 @@ impl AudioSource for ScriptedSource {
             self.native_pcm_basis = Some(data.meta);
         }
         step
+    }
+
+    fn visible_origin(&self) -> Option<Duration> {
+        self.native_pcm_basis.and_then(|basis| basis.visible_origin)
     }
 }

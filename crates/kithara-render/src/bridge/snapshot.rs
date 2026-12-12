@@ -139,22 +139,6 @@ pub struct ParameterSnapshot {
 }
 
 impl ParameterSnapshot {
-    /// The applied value, or none before an effect parameter's first delivery.
-    #[must_use]
-    pub fn value(&self) -> Option<f64> {
-        self.value
-    }
-
-    #[must_use]
-    pub fn program(&self) -> Option<Seq> {
-        self.program
-    }
-
-    #[must_use]
-    pub fn authority(&self) -> Option<Seq> {
-        self.authority
-    }
-
     pub(crate) const fn new(
         value: Option<f64>,
         program: Option<Seq>,
@@ -165,6 +149,22 @@ impl ParameterSnapshot {
             program,
             authority,
         }
+    }
+
+    #[must_use]
+    pub fn authority(&self) -> Option<Seq> {
+        self.authority
+    }
+
+    #[must_use]
+    pub fn program(&self) -> Option<Seq> {
+        self.program
+    }
+
+    /// The applied value, or none before an effect parameter's first delivery.
+    #[must_use]
+    pub fn value(&self) -> Option<f64> {
+        self.value
     }
 }
 
@@ -245,8 +245,13 @@ pub(crate) struct EqBandSnapshot {
 
 impl EqSnapshot {
     #[must_use]
-    pub fn layout(&self) -> Option<LayoutRevision> {
-        self.layout
+    pub fn authority(&self, band: usize) -> Option<Seq> {
+        let record = self.band(band)?;
+        record.authority
+    }
+
+    fn band(&self, band: usize) -> Option<&EqBandSnapshot> {
+        self.bands.get(band).filter(|_| band < self.active)
     }
 
     #[must_use]
@@ -268,19 +273,14 @@ impl EqSnapshot {
     }
 
     #[must_use]
-    pub fn program(&self, band: usize) -> Option<Seq> {
-        let record = self.band(band)?;
-        record.program
+    pub fn layout(&self) -> Option<LayoutRevision> {
+        self.layout
     }
 
     #[must_use]
-    pub fn authority(&self, band: usize) -> Option<Seq> {
+    pub fn program(&self, band: usize) -> Option<Seq> {
         let record = self.band(band)?;
-        record.authority
-    }
-
-    fn band(&self, band: usize) -> Option<&EqBandSnapshot> {
-        self.bands.get(band).filter(|_| band < self.active)
+        record.program
     }
 
     pub(crate) fn publish_program(
@@ -295,12 +295,12 @@ impl EqSnapshot {
         }
     }
 
-    pub(crate) fn set_layout(&mut self, layout: Option<LayoutRevision>) {
-        self.layout = layout;
-    }
-
     pub(crate) fn set_active(&mut self, active: usize) {
         self.active = active;
+    }
+
+    pub(crate) fn set_layout(&mut self, layout: Option<LayoutRevision>) {
+        self.layout = layout;
     }
 }
 

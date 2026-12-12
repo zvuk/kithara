@@ -9,8 +9,9 @@ use std::{
 };
 
 use futures::{FutureExt, StreamExt, future::LocalBoxFuture, stream::FuturesUnordered};
+use kithara_audio::TrackFailureKind;
 use kithara_command::{Inbox, Protocol, Seq};
-use kithara_platform::{time::Duration, tokio::runtime::Handle};
+use kithara_platform::{sync::Arc, time::Duration, tokio::runtime::Handle};
 use kithara_signal::FrameCount;
 use kithara_sync::SpeedCurve;
 use kithara_warp::WarpControls;
@@ -100,8 +101,8 @@ pub type OpenResult<O, L> = Result<(O, L, FrameCount), LoadRefusal>;
 
 /// One source open yielding its receiver and its actual worker-owned lane.
 pub trait Open: Debug {
-    type Opened: Debug;
     type Lane;
+    type Opened: Debug;
 
     fn open(
         self,
@@ -113,7 +114,6 @@ pub trait Open: Debug {
 
 /// Mutable lane state accessed only by the dispatcher that owns the task.
 pub trait LaneTask: Task {
-    fn set_priority(&mut self, class: ServiceClass);
     fn poll_commands(&mut self, cx: &mut Context<'_>) -> Poll<()>;
 
     /// Whether the lane holds its preload.
@@ -123,6 +123,8 @@ pub trait LaneTask: Task {
     /// Returns the refusal that ended the load: its cancellation or the
     /// source error it hit while preloading.
     fn preload_status(&mut self) -> Result<bool, LoadRefusal>;
+
+    fn set_priority(&mut self, class: ServiceClass);
 }
 
 #[derive(Debug)]
@@ -166,9 +168,10 @@ impl<I: Open> DispatchState<I>
 where
     I::Lane: LaneTask,
 {
-    fn remove_lane(&mut self, index: usize, refusal: LoadRefusal) {
-        let pending = Self::retire_resident(self.lanes.remove(index));
-        self.refuse_admission(pending, refusal);
+    fn cancel_lanes(&mut self) {
+        while !self.lanes.is_empty() {
+            self.remove_lane(self.lanes.len() - 1, LoadRefusal::Cancelled);
+        }
     }
 
     fn refuse_admission(&mut self, seq: Option<Seq>, refusal: LoadRefusal) {
@@ -177,6 +180,11 @@ where
         {
             due.refuse(refusal);
         }
+    }
+
+    fn remove_lane(&mut self, index: usize, refusal: LoadRefusal) {
+        let pending = Self::retire_resident(self.lanes.remove(index));
+        self.refuse_admission(pending, refusal);
     }
 
     fn retire_resident(mut resident: Resident<I::Opened, I::Lane>) -> Option<Seq> {
@@ -189,12 +197,6 @@ where
             tracing::error!(?lane, "render lane panicked during cleanup");
         }
         pending
-    }
-
-    fn cancel_lanes(&mut self) {
-        while !self.lanes.is_empty() {
-            self.remove_lane(self.lanes.len() - 1, LoadRefusal::Cancelled);
-        }
     }
 }
 
@@ -225,39 +227,15 @@ where
         }
     }
 
-    fn poll_openings(&mut self, cx: &mut Context<'_>) -> bool {
-        let mut progress = false;
-        while let Poll::Ready(Some((seq, lane, class, result))) = self.opening.poll_next_unpin(cx) {
-            progress = true;
-            if class != ServiceClass::Idle {
-                self.playing_opens = self.playing_opens.saturating_sub(1);
-            }
-            match result {
-                Ok((opened, task, engine_latency)) => {
-                    let index = self.lanes.len();
-                    self.lanes.push(Resident {
-                        id: lane,
-                        class,
-                        task,
-                        admission: Some((seq, opened, engine_latency)),
-                    });
-                    let prepared = catch_unwind(AssertUnwindSafe(|| {
-                        let task = &mut self.lanes[index].task;
-                        task.set_priority(class);
-                        task.warm_up();
-                    }));
-                    if prepared.is_err() {
-                        tracing::error!(?lane, "render lane panicked during preparation");
-                        self.remove_lane(
-                            index,
-                            LoadRefusal::Source(kithara_audio::TrackFailureKind::Render),
-                        );
-                    }
-                }
-                Err(refusal) => self.refuse_admission(Some(seq), refusal),
-            }
+    /// Soonest recheck of the resident lanes; a lane without its own keeps
+    /// the dispatcher's configured poll interval.
+    fn backpressure_recheck(&self) -> Option<Duration> {
+        let mut soonest: Option<Duration> = None;
+        for resident in &self.lanes {
+            let lane = resident.task.backpressure_recheck()?;
+            soonest = Some(soonest.map_or(lane, |soonest| soonest.min(lane)));
         }
-        progress
+        soonest
     }
 
     fn poll(&mut self, cx: &mut Context<'_>, runtime_ready: bool) -> Poll<()> {
@@ -324,7 +302,7 @@ where
                             .await
                             .unwrap_or_else(|_| {
                                 tracing::error!(?lane, "source open panicked");
-                                Err(LoadRefusal::Source(kithara_audio::TrackFailureKind::Render))
+                                Err(LoadRefusal::Source(TrackFailureKind::Render))
                             });
                             tracing::debug!(
                                 opened = result.is_ok(),
@@ -393,10 +371,7 @@ where
             }));
             let Ok((result, preload)) = visited else {
                 tracing::error!(lane = ?resident.id, "render lane panicked");
-                self.remove_lane(
-                    index,
-                    LoadRefusal::Source(kithara_audio::TrackFailureKind::Render),
-                );
+                self.remove_lane(index, LoadRefusal::Source(TrackFailureKind::Render));
                 progress = true;
                 continue;
             };
@@ -439,22 +414,43 @@ where
         }
     }
 
+    fn poll_openings(&mut self, cx: &mut Context<'_>) -> bool {
+        let mut progress = false;
+        while let Poll::Ready(Some((seq, lane, class, result))) = self.opening.poll_next_unpin(cx) {
+            progress = true;
+            if class != ServiceClass::Idle {
+                self.playing_opens = self.playing_opens.saturating_sub(1);
+            }
+            match result {
+                Ok((opened, task, engine_latency)) => {
+                    let index = self.lanes.len();
+                    self.lanes.push(Resident {
+                        id: lane,
+                        class,
+                        task,
+                        admission: Some((seq, opened, engine_latency)),
+                    });
+                    let prepared = catch_unwind(AssertUnwindSafe(|| {
+                        let task = &mut self.lanes[index].task;
+                        task.set_priority(class);
+                        task.warm_up();
+                    }));
+                    if prepared.is_err() {
+                        tracing::error!(?lane, "render lane panicked during preparation");
+                        self.remove_lane(index, LoadRefusal::Source(TrackFailureKind::Render));
+                    }
+                }
+                Err(refusal) => self.refuse_admission(Some(seq), refusal),
+            }
+        }
+        progress
+    }
+
     fn priority(&self) -> Option<Priority> {
         self.lanes
             .iter()
             .filter_map(|resident| resident.task.priority())
             .max()
-    }
-
-    /// Soonest recheck of the resident lanes; a lane without its own keeps
-    /// the dispatcher's configured poll interval.
-    fn backpressure_recheck(&self) -> Option<Duration> {
-        let mut soonest: Option<Duration> = None;
-        for resident in &self.lanes {
-            let lane = resident.task.backpressure_recheck()?;
-            soonest = Some(soonest.map_or(lane, |soonest| soonest.min(lane)));
-        }
-        soonest
     }
 }
 
@@ -493,7 +489,7 @@ where
     ) -> Self {
         Self {
             dispatcher: DispatchState::new(inbox, capacity),
-            waker: Waker::from(kithara_platform::sync::Arc::new(StreamWake::new(wake))),
+            waker: Waker::from(Arc::new(StreamWake::new(wake))),
             runtime,
         }
     }
@@ -505,15 +501,6 @@ where
     I::Opened: 'static,
     I::Lane: LaneTask,
 {
-    delegate::delegate! {
-        to self.dispatcher {
-            fn priority(&self) -> Option<Priority>;
-            fn backpressure_recheck(&self) -> Option<Duration>;
-            #[call(cancel_lanes)]
-            fn on_cancel(&mut self);
-        }
-    }
-
     fn tick(&mut self) -> TickResult {
         #[cfg(not(target_arch = "wasm32"))]
         let _runtime = self.runtime.as_ref().map(Handle::enter);
@@ -523,6 +510,15 @@ where
             TickResult::Done
         } else {
             self.dispatcher.outcome
+        }
+    }
+
+    delegate::delegate! {
+        to self.dispatcher {
+            fn priority(&self) -> Option<Priority>;
+            fn backpressure_recheck(&self) -> Option<Duration>;
+            #[call(cancel_lanes)]
+            fn on_cancel(&mut self);
         }
     }
 }
@@ -575,20 +571,20 @@ mod tests {
     }
 
     impl LaneTask for TestLane {
+        fn poll_commands(&mut self, _cx: &mut Context<'_>) -> Poll<()> {
+            Poll::Pending
+        }
+
         fn preload_status(&mut self) -> Result<bool, LoadRefusal> {
             Ok(self.ready)
         }
 
         fn set_priority(&mut self, _class: ServiceClass) {}
-
-        fn poll_commands(&mut self, _cx: &mut Context<'_>) -> Poll<()> {
-            Poll::Pending
-        }
     }
 
     impl Open for Gate {
-        type Opened = u32;
         type Lane = TestLane;
+        type Opened = u32;
 
         async fn open(
             self,
@@ -968,6 +964,10 @@ mod tests {
         impl kithara_audio::AudioSource for ExternalSource {
             type Chunk = kithara_signal::AudioChunk;
 
+            fn host_sample_rate(&self) -> Option<std::num::NonZeroU32> {
+                None
+            }
+
             fn seek(
                 &mut self,
                 target: Duration,
@@ -979,10 +979,6 @@ mod tests {
             }
 
             fn set_host_sample_rate(&mut self, _rate: std::num::NonZeroU32) {}
-
-            fn host_sample_rate(&self) -> Option<std::num::NonZeroU32> {
-                None
-            }
 
             fn step_track(&mut self) -> kithara_audio::TrackStep<Self::Chunk> {
                 if self.input.try_recv().is_ok() {
@@ -1002,8 +998,8 @@ mod tests {
         }
 
         impl Open for ExternalSource {
-            type Opened = crate::PcmReceiver;
             type Lane = crate::DecoderNode<Self, crate::test_pools::TestPools>;
+            type Opened = crate::PcmReceiver;
 
             async fn open(
                 self,

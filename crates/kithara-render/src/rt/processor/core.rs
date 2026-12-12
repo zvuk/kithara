@@ -96,42 +96,6 @@ impl<E: SessionInbox> DeckMixer<E> {
         Ok(Self::assemble(inputs, prepared))
     }
 
-    pub(crate) fn prepare<S>(
-        inputs: &MixerInputs,
-        shape: StreamShape,
-        pools: &PoolRegion<S>,
-    ) -> Result<PreparedDeck, EqError>
-    where
-        S: HasPool<f32>,
-    {
-        let config = inputs.config;
-        let slots = config.slots();
-        let capacity = usize::try_from(shape.max_block_frames.get()).unwrap_or(usize::MAX);
-        let tail_frames = FrameCount::new(
-            config
-                .declick_frames(shape.sample_rate)
-                .get()
-                .max(config.evict_fade().get()),
-        );
-        Ok(PreparedDeck {
-            shape,
-            tempos: Vec::with_capacity(capacity.saturating_add(1)),
-            tails: (0..slots.get())
-                .map(|_| SlotTail::new(pools, tail_frames))
-                .collect::<Result<Vec<_>, _>>()?,
-            scratch: [
-                pools.get_with_len::<f32>(capacity)?,
-                pools.get_with_len::<f32>(capacity)?,
-            ],
-            render: RenderPass::new(pools, shape, config)?,
-            programs: DeckPrograms::new(inputs.scope, config.eq_bands(), &inputs.fx, capacity),
-            tracks: TrackSlots::new(slots),
-            armed: vec![None; slots.get()],
-            held: vec![None; slots.get()],
-            recycle: vec![0; slots.get()],
-        })
-    }
-
     pub(crate) fn assemble(inputs: MixerInputs, prepared: PreparedDeck) -> Self {
         let shape = prepared.shape;
         let MixerInputs {
@@ -176,17 +140,78 @@ impl<E: SessionInbox> DeckMixer<E> {
         }
     }
 
-    pub(crate) fn update_sample_rate(&mut self, rate: NonZeroU32) {
-        self.deck.update_host_sample_rate(rate);
+    pub(crate) fn prepare<S>(
+        inputs: &MixerInputs,
+        shape: StreamShape,
+        pools: &PoolRegion<S>,
+    ) -> Result<PreparedDeck, EqError>
+    where
+        S: HasPool<f32>,
+    {
+        let config = inputs.config;
+        let slots = config.slots();
+        let capacity = usize::try_from(shape.max_block_frames.get()).unwrap_or(usize::MAX);
+        let tail_frames = FrameCount::new(
+            config
+                .declick_frames(shape.sample_rate)
+                .get()
+                .max(config.evict_fade().get()),
+        );
+        Ok(PreparedDeck {
+            shape,
+            tempos: Vec::with_capacity(capacity.saturating_add(1)),
+            tails: (0..slots.get())
+                .map(|_| SlotTail::new(pools, tail_frames))
+                .collect::<Result<Vec<_>, _>>()?,
+            scratch: [
+                pools.get_with_len::<f32>(capacity)?,
+                pools.get_with_len::<f32>(capacity)?,
+            ],
+            render: RenderPass::new(pools, shape, config)?,
+            programs: DeckPrograms::new(inputs.scope, config.eq_bands(), &inputs.fx, capacity),
+            tracks: TrackSlots::new(slots),
+            armed: vec![None; slots.get()],
+            held: vec![None; slots.get()],
+            recycle: vec![0; slots.get()],
+        })
     }
 
-    #[must_use]
-    pub fn track(&self, slot: Slot) -> Option<&PlayerTrack> {
-        if self.retired {
-            None
-        } else {
-            self.deck.tracks.at(slot)
+    pub(super) fn publish(&mut self, at: SessionFrame) {
+        let snapshot = self.snapshot.input_buffer_mut();
+        for (entry, slot) in snapshot.slots.iter_mut().zip(self.deck.tracks.slots()) {
+            *entry = if self.retired {
+                SlotSnapshot::default()
+            } else {
+                self.deck
+                    .tracks
+                    .at(slot)
+                    .map_or_else(SlotSnapshot::default, |track| {
+                        slot_snapshot(track, at, self.deck.epoch)
+                    })
+            };
         }
+        snapshot.at = at;
+        snapshot.sample_rate = self.deck.sample_rate.get();
+        snapshot.blocks = self.blocks;
+        snapshot.metrics = self.deck.metrics.snapshot();
+        snapshot.output_meter = self.deck.output_meter.report;
+        let active = self.deck.render.eq_bands();
+        for (band, record) in snapshot.eq.bands_mut().iter_mut().enumerate().take(active) {
+            if let Some(gain) = self.deck.render.eq_target_gain(band) {
+                record.gain = gain;
+            }
+            record.killed = self.deck.render.eq_killed(band).unwrap_or(false);
+        }
+        snapshot.eq.set_active(active);
+        self.deck.programs.publish(
+            snapshot,
+            if self.retired { None } else { self.deck.epoch },
+            self.deck.render.control_values(),
+            self.deck.render.filter_knob(),
+            self.deck.render.fx_routes(),
+            |unit, index| self.deck.render.fx_delivered(unit, index),
+        );
+        self.snapshot.publish();
     }
 
     pub(super) fn render_block(
@@ -332,42 +357,17 @@ impl<E: SessionInbox> DeckMixer<E> {
         Ok(sounded)
     }
 
-    pub(super) fn publish(&mut self, at: SessionFrame) {
-        let snapshot = self.snapshot.input_buffer_mut();
-        for (entry, slot) in snapshot.slots.iter_mut().zip(self.deck.tracks.slots()) {
-            *entry = if self.retired {
-                SlotSnapshot::default()
-            } else {
-                self.deck
-                    .tracks
-                    .at(slot)
-                    .map_or_else(SlotSnapshot::default, |track| {
-                        slot_snapshot(track, at, self.deck.epoch)
-                    })
-            };
+    #[must_use]
+    pub fn track(&self, slot: Slot) -> Option<&PlayerTrack> {
+        if self.retired {
+            None
+        } else {
+            self.deck.tracks.at(slot)
         }
-        snapshot.at = at;
-        snapshot.sample_rate = self.deck.sample_rate.get();
-        snapshot.blocks = self.blocks;
-        snapshot.metrics = self.deck.metrics.snapshot();
-        snapshot.output_meter = self.deck.output_meter.report;
-        let active = self.deck.render.eq_bands();
-        for (band, record) in snapshot.eq.bands_mut().iter_mut().enumerate().take(active) {
-            if let Some(gain) = self.deck.render.eq_target_gain(band) {
-                record.gain = gain;
-            }
-            record.killed = self.deck.render.eq_killed(band).unwrap_or(false);
-        }
-        snapshot.eq.set_active(active);
-        self.deck.programs.publish(
-            snapshot,
-            if self.retired { None } else { self.deck.epoch },
-            self.deck.render.control_values(),
-            self.deck.render.filter_knob(),
-            self.deck.render.fx_routes(),
-            |unit, index| self.deck.render.fx_delivered(unit, index),
-        );
-        self.snapshot.publish();
+    }
+
+    pub(crate) fn update_sample_rate(&mut self, rate: NonZeroU32) {
+        self.deck.update_host_sample_rate(rate);
     }
 }
 
@@ -391,13 +391,6 @@ fn slot_snapshot(
 }
 
 impl Deck {
-    pub(in crate::rt) fn finish_underrun(&mut self, slot: Slot, at: SessionFrame) {
-        if let Some(track) = self.tracks.at_mut(slot) {
-            let mut sink = RtSink::new(&mut self.events, &self.metrics, slot, at);
-            track.finish_underrun(0, &mut sink);
-        }
-    }
-
     fn advance(
         &mut self,
         range: Range<usize>,
@@ -431,6 +424,13 @@ impl Deck {
             if let Some(seq) = completed {
                 self.complete_output(level, seq);
             }
+        }
+    }
+
+    pub(in crate::rt) fn finish_underrun(&mut self, slot: Slot, at: SessionFrame) {
+        if let Some(track) = self.tracks.at_mut(slot) {
+            let mut sink = RtSink::new(&mut self.events, &self.metrics, slot, at);
+            track.finish_underrun(0, &mut sink);
         }
     }
 

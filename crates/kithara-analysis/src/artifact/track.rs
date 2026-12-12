@@ -67,24 +67,8 @@ pub struct TrackAnalysis {
 
 impl TrackAnalysis {
     #[must_use]
-    pub const fn loudness(&self) -> Option<LoudnessSummary> {
-        self.loudness
-    }
-
-    #[must_use]
     pub const fn active_bounds(&self) -> Option<ActiveBounds> {
         self.active_bounds
-    }
-
-    #[must_use]
-    pub const fn energy(&self) -> Option<&EnergyMap> {
-        self.energy.as_ref()
-    }
-
-    /// Raw source position of canonical track-media zero, when mapped.
-    #[must_use]
-    pub const fn media_origin(&self) -> Option<Duration> {
-        self.media_origin
     }
 
     #[must_use]
@@ -95,6 +79,11 @@ impl TrackAnalysis {
     #[must_use]
     pub const fn coverage(&self) -> &RangeSet<u64> {
         &self.coverage
+    }
+
+    #[must_use]
+    pub const fn energy(&self) -> Option<&EnergyMap> {
+        self.energy.as_ref()
     }
 
     /// Source length in frames, when the pass knows it.
@@ -122,13 +111,6 @@ impl TrackAnalysis {
         self.grid_confidence
     }
 
-    /// The key over the covered frames, final once the snapshot is settled;
-    /// `None` while they carry no tonal energy or no key was asked for.
-    #[must_use]
-    pub const fn key(&self) -> Option<KeyEstimate> {
-        self.key
-    }
-
     /// Whether the whole known extent sits in one covered run.
     #[must_use]
     pub fn is_complete(&self) -> bool {
@@ -143,6 +125,24 @@ impl TrackAnalysis {
     #[must_use]
     pub const fn is_settled(&self) -> bool {
         self.settled
+    }
+
+    /// The key over the covered frames, final once the snapshot is settled;
+    /// `None` while they carry no tonal energy or no key was asked for.
+    #[must_use]
+    pub const fn key(&self) -> Option<KeyEstimate> {
+        self.key
+    }
+
+    #[must_use]
+    pub const fn loudness(&self) -> Option<LoudnessSummary> {
+        self.loudness
+    }
+
+    /// Raw source position of canonical track-media zero, when mapped.
+    #[must_use]
+    pub const fn media_origin(&self) -> Option<Duration> {
+        self.media_origin
     }
 
     /// Source ranges no producer covered, derived from the coverage rather

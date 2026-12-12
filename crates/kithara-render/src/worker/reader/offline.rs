@@ -1,4 +1,7 @@
-use kithara_platform::sync::{WaitGate, Weak};
+use kithara_platform::{
+    flash,
+    sync::{WaitGate, Weak},
+};
 use kithara_signal::SegmentId;
 use kithara_test_utils::{hang::HangDetector, kithara};
 use ringbuf::traits::{Consumer, Observer};
@@ -57,7 +60,7 @@ fn wait_until(receiver: &PcmReceiver, watchdog: &mut HangDetector, available: im
             watchdog.tick();
         }
         receiver.wake.wake();
-        let _real_io = kithara_platform::flash::real_io();
+        let _real_io = flash::real_io();
         let remaining = watchdog.remaining();
         kithara::probe_event!(pcm_wait_started);
         ready.wait_timeout(since, remaining);

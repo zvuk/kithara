@@ -34,6 +34,14 @@ impl SlotTail {
         })
     }
 
+    pub(crate) fn advance(&mut self, frames: usize) {
+        self.pos = self.pos.saturating_add(frames).min(self.len);
+    }
+
+    pub(crate) fn capacity(&self) -> usize {
+        self.left.len().min(self.right.len())
+    }
+
     /// Fill the tail from `track`'s next frames, ramped from its gain down to silence.
     pub(crate) fn fill(
         &mut self,
@@ -60,8 +68,9 @@ impl SlotTail {
         self.pos = 0;
     }
 
-    pub(crate) fn advance(&mut self, frames: usize) {
-        self.pos = self.pos.saturating_add(frames).min(self.len);
+    /// Whether frames are left to mix.
+    pub(crate) const fn is_sounding(&self) -> bool {
+        self.pos < self.len
     }
 
     /// Add the tail's next frames into `range` of a stereo pair.
@@ -75,15 +84,6 @@ impl SlotTail {
         kithara_dsp::add(&self.left[from.clone()], &mut left[to.clone()]);
         kithara_dsp::add(&self.right[from], &mut right[to]);
         self.pos += frames;
-    }
-
-    /// Whether frames are left to mix.
-    pub(crate) const fn is_sounding(&self) -> bool {
-        self.pos < self.len
-    }
-
-    pub(crate) fn capacity(&self) -> usize {
-        self.left.len().min(self.right.len())
     }
 }
 

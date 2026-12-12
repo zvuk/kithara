@@ -62,46 +62,6 @@ where
     B: ResamplerBackend,
     S: HasPool<f32>,
 {
-    fn take_origins(
-        &mut self,
-        media_origin: Option<Duration>,
-        visible_origin: Option<Duration>,
-    ) -> bool {
-        if self
-            .media_origin
-            .zip(media_origin)
-            .is_some_and(|(original, offered)| original != offered)
-            || self
-                .visible_origin
-                .zip(visible_origin)
-                .is_some_and(|(original, offered)| original != offered)
-        {
-            warn!(
-                original_media_origin = ?self.media_origin,
-                original_visible_origin = ?self.visible_origin,
-                ?media_origin,
-                ?visible_origin,
-                "analysis: original source clock facts differ; range dropped"
-            );
-            return false;
-        }
-        let visible_origin = self.visible_origin.or(visible_origin);
-        #[cfg(feature = "analysis-beat")]
-        if let Some(origin) = visible_origin {
-            let Ok(frame) = AudioSpec::new(ChannelLayout::unspecified(1), self.source_sample_rate)
-                .frame_at(origin)
-            else {
-                return false;
-            };
-            if !self.beat.observe_origin(frame) {
-                return false;
-            }
-        }
-        self.media_origin = self.media_origin.or(media_origin);
-        self.visible_origin = visible_origin;
-        true
-    }
-
     pub(crate) fn analysed(&self) -> &RangeSet<u64> {
         self.beat.coverage(&self.coverage)
     }
@@ -367,6 +327,46 @@ where
             .maybe_loudness(loudness)
             .maybe_beat(beat)
             .build())
+    }
+
+    fn take_origins(
+        &mut self,
+        media_origin: Option<Duration>,
+        visible_origin: Option<Duration>,
+    ) -> bool {
+        if self
+            .media_origin
+            .zip(media_origin)
+            .is_some_and(|(original, offered)| original != offered)
+            || self
+                .visible_origin
+                .zip(visible_origin)
+                .is_some_and(|(original, offered)| original != offered)
+        {
+            warn!(
+                original_media_origin = ?self.media_origin,
+                original_visible_origin = ?self.visible_origin,
+                ?media_origin,
+                ?visible_origin,
+                "analysis: original source clock facts differ; range dropped"
+            );
+            return false;
+        }
+        let visible_origin = self.visible_origin.or(visible_origin);
+        #[cfg(feature = "analysis-beat")]
+        if let Some(origin) = visible_origin {
+            let Ok(frame) = AudioSpec::new(ChannelLayout::unspecified(1), self.source_sample_rate)
+                .frame_at(origin)
+            else {
+                return false;
+            };
+            if !self.beat.observe_origin(frame) {
+                return false;
+            }
+        }
+        self.media_origin = self.media_origin.or(media_origin);
+        self.visible_origin = visible_origin;
+        true
     }
 
     delegate::delegate! {

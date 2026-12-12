@@ -4,7 +4,10 @@ use kithara_platform::{
     time::Duration,
 };
 use kithara_storage::WaitOutcome;
-use kithara_stream::{DeferredWake, SourceError, StreamError, StreamResult, WorkerWake};
+use kithara_stream::{
+    DeferredWake, NotReadyCause, PendingReason, ReaderControl, SourceError, StreamError,
+    StreamResult, WorkerWake,
+};
 use kithara_test_utils::kithara;
 
 /// Late-bound audio-worker data-arrival wake, shared across the coord, every
@@ -97,21 +100,6 @@ impl SizeSignal {
         let _ = self.worker_wake.set(wake);
     }
 
-    /// Wake the HLS peer's `poll_next` directly from an off-RT caller. This
-    /// covers both slow-fetch escape and incoming-session readiness work. A
-    /// no-op until the peer activates.
-    pub(crate) fn wake_peer(&self) {
-        if let Some(wake) = self.peer_poll_wake.get() {
-            wake.wake();
-        }
-    }
-
-    /// Re-tick the audio worker after publishing work that it owns, without
-    /// claiming that reader bytes or readiness changed.
-    pub(crate) fn wake_worker(&self) {
-        wake_worker(&self.worker_wake);
-    }
-
     /// Off-RT blocking wait: park on the readiness gate until the caller's probe
     /// resolves (`Ready`/`Eof`/`Interrupted`) or returns a terminal error.
     /// Event-driven — every transition that can flip the probe (segment
@@ -125,7 +113,7 @@ impl SizeSignal {
     pub(crate) fn wait_range_blocking(
         &self,
         cancel: &CancelToken,
-        reader_cancel: Option<&kithara_stream::ReaderControl>,
+        reader_cancel: Option<&ReaderControl>,
         mut probe: impl FnMut() -> StreamResult<WaitOutcome>,
     ) -> StreamResult<WaitOutcome> {
         let _cancel_wake = {
@@ -138,9 +126,7 @@ impl SizeSignal {
         });
         loop {
             hang_tick!();
-            if cancel.is_cancelled()
-                || reader_cancel.is_some_and(kithara_stream::ReaderControl::is_cancelled)
-            {
+            if cancel.is_cancelled() || reader_cancel.is_some_and(ReaderControl::is_cancelled) {
                 return Ok(WaitOutcome::Interrupted);
             }
             let since = self.current();
@@ -159,8 +145,8 @@ impl SizeSignal {
                 Ok(WaitOutcome::Interrupted) => return Ok(WaitOutcome::Interrupted),
                 Err(StreamError::Source(SourceError::WaitBudgetExceeded)) => {
                     if let Some(control) = reader_cancel {
-                        control.set_pending(kithara_stream::PendingReason::NotReady(
-                            kithara_stream::NotReadyCause::WaitBudgetExhausted,
+                        control.set_pending(PendingReason::NotReady(
+                            NotReadyCause::WaitBudgetExhausted,
                         ));
                     }
                     self.wake_peer();
@@ -169,6 +155,21 @@ impl SizeSignal {
             }
             self.wait_timeout(since, Self::READER_REAIM_INTERVAL);
         }
+    }
+
+    /// Wake the HLS peer's `poll_next` directly from an off-RT caller. This
+    /// covers both slow-fetch escape and incoming-session readiness work. A
+    /// no-op until the peer activates.
+    pub(crate) fn wake_peer(&self) {
+        if let Some(wake) = self.peer_poll_wake.get() {
+            wake.wake();
+        }
+    }
+
+    /// Re-tick the audio worker after publishing work that it owns, without
+    /// claiming that reader bytes or readiness changed.
+    pub(crate) fn wake_worker(&self) {
+        wake_worker(&self.worker_wake);
     }
 
     delegate::delegate! {
