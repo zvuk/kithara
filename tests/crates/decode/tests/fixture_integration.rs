@@ -375,18 +375,18 @@ async fn test_packaged_hls_aac_and_flac_roundtrip_decode_descending_saw(
     );
 }
 
-// Decoder backend × codec matrix.
-//
-// `DecoderBackend::{Apple,Android,Symphonia}` variants are cfg-gated in
-// kithara-decode, so each backend's cases live behind a matching
-// `cfg_attr` predicate. The fn argument type stays `DecoderBackend`
-// (no string indirection) — only the cases whose backend variant is
-// compiled into this binary stay active.
-//
-// `tests/Cargo.toml` arranges the target.cfg dependency rows so that:
-//   - Symphonia is always on (kithara-decode/symphonia in [dependencies]),
-//   - Apple is on for `target_os = "macos" | "ios"`,
-//   - Android is on for `target_os = "android"`.
+/// Decoder backend × codec matrix.
+///
+/// `DecoderBackend::{Apple,Android,Symphonia}` variants are cfg-gated in
+/// kithara-decode, so each backend's cases live behind a matching
+/// `cfg_attr` predicate. The fn argument type stays `DecoderBackend`
+/// (no string indirection) — only the cases whose backend variant is
+/// compiled into this binary stay active.
+///
+/// `tests/Cargo.toml` arranges the target.cfg dependency rows so that:
+///   - Symphonia is always on (kithara-decode/symphonia in [dependencies]),
+///   - Apple is on for `target_os = "macos" | "ios"`,
+///   - Android is on for `target_os = "android"`.
 #[kithara::test(native, tokio, timeout(Duration::from_secs(10)), hang_timeout_secs(1))]
 #[case::aac_lc_symphonia(platform = not(android), "aac_lc_symphonia", AudioCodec::AacLc, DecoderBackend::Symphonia, aac_fragment().await)]
 #[case::aac_lc_default_android(platform = android, "aac_lc_default_android", AudioCodec::AacLc, DecoderBackend::default(), aac_fragment().await)]

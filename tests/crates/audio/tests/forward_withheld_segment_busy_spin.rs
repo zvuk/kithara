@@ -1,12 +1,5 @@
 #![cfg(not(target_arch = "wasm32"))]
 
-//! Regression contract for forward playback at a withheld HLS segment.
-//!
-//! The decoder must park at the real segment gate and then resume after the
-//! body arrives. Parking is measured off the `decode_step` USDT probe: a
-//! parked worker fires it only on the occasional wake, while a busy-spin fires
-//! it thousands of times over the same window.
-
 use std::{
     num::NonZeroUsize,
     sync::atomic::{AtomicBool, Ordering},

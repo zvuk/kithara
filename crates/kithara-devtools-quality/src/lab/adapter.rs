@@ -292,9 +292,9 @@ mod tests {
         assert!(error.to_string().contains("requires --lcov"));
     }
 
-    // A scheduled consumer's evidence can arrive as an empty file when a
-    // producer died mid-report. That is evidence failure, not a coverage
-    // profile of nothing.
+    /// A scheduled consumer's evidence can arrive as an empty file when a
+    /// producer died mid-report. That is evidence failure, not a coverage
+    /// profile of nothing.
     #[test]
     fn cargo_crap_rejects_an_empty_lcov() {
         let temp = tempdir().expect("tempdir");

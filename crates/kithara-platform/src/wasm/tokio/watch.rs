@@ -26,7 +26,7 @@ struct Meta {
 }
 
 struct Shared<T> {
-    // Lock order: always acquire `value` BEFORE `meta` whenever both are held.
+    /// Lock order: always acquire `value` BEFORE `meta` whenever both are held.
     value: RwLock<T>,
     meta: Mutex<Meta>,
 }

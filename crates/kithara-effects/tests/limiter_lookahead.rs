@@ -1,18 +1,5 @@
 #![forbid(unsafe_code)]
 
-//! Configured lookahead on the shared peak limiter, driven through its public owner API.
-//!
-//! Fixtures are synthetic stereo impulses at 48 kHz, so every expected frame follows from
-//! the configuration: a 5 ms lookahead is 240 frames. Thresholds are exact: delayed audio
-//! below the ceiling keeps its bits, limited audio never exceeds the ceiling, and silence
-//! stays exact silence.
-//!
-//! Axes: uneven, equal and whole caller blocks; 1 ms and 50 ms release; left and right
-//! planes at a fixed ratio for the linked gain. Coverage: an impulse below the ceiling
-//! leaves the delay once, 240 frames later; a transient over the ceiling followed by
-//! silent blocks leaves once, within the ceiling, for whole and blocked calls; a
-//! transient on the last frame of content drains once at the ceiling.
-
 use std::num::{NonZeroU32, NonZeroUsize};
 
 use kithara_effects::{Ceiling, LimiterConfig, LookaheadMs, PeakLimiter, ReleaseMs};

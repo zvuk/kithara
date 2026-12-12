@@ -1,12 +1,3 @@
-//! Reads, out of a lane's own log, what stopped it from producing evidence.
-//!
-//! A lane whose inventory or `JUnit` cannot be parsed has nothing to say about
-//! tests, so the report states the parser's complaint and stops. The parser is
-//! the last casualty, not the cause: what stopped the lane is in the log the
-//! run already collected beside the artifact it could not read. One run
-//! excluded two of its six lanes as "evidence artifact missing or invalid"
-//! while the `E0599` that kept them from compiling sat in the same directory,
-//! so the reader reconstructed by hand a cause the run had in hand.
 use std::collections::BTreeSet;
 
 use kithara_devtools_context::common::project::StressRenderBudgets;

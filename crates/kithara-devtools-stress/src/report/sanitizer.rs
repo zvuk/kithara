@@ -1,12 +1,3 @@
-//! Reads a sanitizer's own findings out of a command lane's log.
-//!
-//! A sanitizer aborts the process at the offending call, so the lane has no
-//! per-test results — but the report it prints names the violated contract, the
-//! function that violated it, and the stack that got there. Counting only exit
-//! codes throws all of that away and leaves the reader to open the log and
-//! guess. Attributing each finding to the attempt it came from turns a
-//! violation that fires intermittently into a rate, which is the same thing the
-//! per-test lanes report and the reason the lane is in a run at all.
 use std::collections::{BTreeMap, BTreeSet};
 
 use kithara_devtools_context::common::project::{StressEvidenceConfig, StressRenderBudgets};

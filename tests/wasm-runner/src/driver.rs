@@ -361,7 +361,7 @@ mod tests {
         assert_eq!(driver_arguments("--log-path='unclosed"), None);
     }
 
-    // Real loopback I/O requires the wall clock.
+    /// Real loopback I/O requires the wall clock.
     #[kithara::test(native, tokio, flash(false), timeout(Duration::from_secs(5)))]
     async fn text_since_reads_the_requested_element_and_offset() {
         let server = TestHttpServer::new(Router::new().route(

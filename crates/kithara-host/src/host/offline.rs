@@ -616,7 +616,7 @@ mod tests {
 
     #[kithara::test(native)]
     fn a_recording_under_a_lookahead_holds_its_content_the_lookahead_later() {
-        // Beat 1 at 120 BPM clicks on frame 22 050; the content holds its whole click.
+        /// Beat 1 at 120 BPM clicks on frame 22 050; the content holds its whole click.
         const CONTENT: std::ops::Range<u64> = 21_504..25_600;
         let lookahead = LimiterConfig::builder()
             .lookahead_ms(LookaheadMs::try_from(10.0).expect("limiter lookahead"))

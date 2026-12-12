@@ -14,7 +14,7 @@ use crate::driver::Browser;
 /// without it no capture is chosen.
 const NET_LOG_DIR: &str = "KITHARA_WEB_NETLOG_DIR";
 
-// Limit network traces to the five known stall fixtures: the worklet-import pair, the observer suite and both lib-test binaries.
+/// Limit network traces to the five known stall fixtures: the worklet-import pair, the observer suite and both lib-test binaries.
 const TRACED_FIXTURES: [&str; 5] = [
     "web_bootstrap-",
     "web_analysis-",

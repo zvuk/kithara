@@ -395,8 +395,6 @@ impl TransportState {
         } else if self.session_grid.epoch() > target.epoch() {
             return Err(TransportProcessError::SessionGridGenerationMismatch);
         } else {
-            // A stream that stopped on its own ended the axis already; what
-            // the owner published since still names frames on it.
             self.refuse_ended_axis()?;
         }
         let actual_stamp = self.session_grid.stamp()?;

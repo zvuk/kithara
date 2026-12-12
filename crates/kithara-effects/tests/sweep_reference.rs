@@ -99,10 +99,10 @@ fn transient(samples: &[f32]) -> (usize, f64) {
     (peak, moment / energy)
 }
 
-// Mixline c5ba7f965d21810bc39289ebe274d8ba6d1c4c78: _blend_sweep blends
-// two fixed Pedalboard endpoint filters, including _pb_process warmup.
-// Pedalboard 0.9.25 / numpy 2.5.3; target values use an independent f64 RBJ
-// moving-coefficient recurrence. Zero-phase band-RMS analysis is not this renderer.
+/// Mixline c5ba7f965d21810bc39289ebe274d8ba6d1c4c78: `_blend_sweep` blends
+/// two fixed Pedalboard endpoint filters, including `_pb_process` warmup.
+/// Pedalboard 0.9.25 / numpy 2.5.3; target values use an independent f64 RBJ
+/// moving-coefficient recurrence. Zero-phase band-RMS analysis is not this renderer.
 #[kithara::test]
 #[case(Kind::LowPass, 200.0, 800.0,
     [-0.03803016519091928, -0.31243755661981026, -3.0085296596782913, -12.300977704316743, -16.039312948646973, -28.072866590148898, -59.25390793766275],

@@ -8,7 +8,7 @@ use kithara_render::{
 use super::*;
 use crate::{CrossfadeLength::Seconds, CurveShape};
 
-// Allocation cases exclude the test flight recorder, which allocates per probe.
+/// Allocation cases exclude the test flight recorder, which allocates per probe.
 #[global_allocator]
 static ALLOCATOR: assert_no_alloc::AllocDisabler = assert_no_alloc::AllocDisabler;
 

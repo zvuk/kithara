@@ -1,9 +1,3 @@
-//! The shipped key lock chip, pressed twice in quick succession on each host.
-//!
-//! The chip declares a double click besides its press. Nothing but a real
-//! mount carries that declaration from the document to the recognizer, so the
-//! chip is pressed through raw pointer input and only what it publishes is read.
-
 use std::cell::Cell;
 
 use kithara_platform::time::Duration;

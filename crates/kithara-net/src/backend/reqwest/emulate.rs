@@ -1,5 +1,3 @@
-// Extracted and adapted by Kithara from Apache-2.0 wreq-util 3.0.0-rc.14.
-
 use wreq::{
     Emulation, Group,
     header::{ACCEPT, ACCEPT_LANGUAGE, HeaderMap, HeaderValue, USER_AGENT},

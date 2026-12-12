@@ -43,7 +43,6 @@ impl Artwork {
         let artwork = Self {
             composition: validate::parse(bytes)?,
         };
-        // Numeric smoke checks supplement whole-document structural admission.
         for phase in [0.0, 0.5, 0.999] {
             emit(
                 artwork.composition(),

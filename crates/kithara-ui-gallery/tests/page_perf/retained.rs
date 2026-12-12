@@ -27,8 +27,8 @@ use crate::{
 pub(crate) struct Retained {
     gpu: &'static Mutex<Gpu>,
     pointer_at: Pt,
-    // Ui borrows the fixture's resolver and registry. It is dropped before the
-    // fixture owner declared below.
+    /// Ui borrows the fixture's resolver and registry. It is dropped before the
+    /// fixture owner declared below.
     ui: Ui<'static, PageApp>,
     _fixture: Rc<Fixture>,
     pub(crate) scheduled: bool,

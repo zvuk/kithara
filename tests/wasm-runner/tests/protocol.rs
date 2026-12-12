@@ -1,9 +1,3 @@
-//! The runner against `wasm-bindgen-test`'s own harness in each supported mode.
-//!
-//! The fixture binaries come from `kithara-wasm-runner-fixture`; the browser
-//! lane builds them and names them in `KITHARA_WASM_RUNNER_FIXTURE_*`. A harness
-//! whose page protocol moved away from the runner's fails here first.
-
 use std::{env, process::Command};
 
 use kithara_test_utils::kithara;

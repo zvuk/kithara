@@ -36,13 +36,11 @@ pub(in crate::backend) fn prediction_kernel<S: Simd>(
         let y1 = vector(simd, previous_im.get(start..end).unwrap_or_default());
         let x2 = vector(simd, earlier_re.get(start..end).unwrap_or_default());
         let y2 = vector(simd, earlier_im.get(start..end).unwrap_or_default());
-        // A silent earlier bin turns by phase zero; a silent previous one predicts zero.
         let earlier = x2.mul_add(x2, y2.mul(y2)).sqrt();
         let known = earlier.simd_gt(zero);
         let (u, v) = (known.select(x2, one), known.select(y2, zero));
         let previous = x1.mul_add(x1, y1.mul(y1)).sqrt();
         let scale = previous.mul(known.select(earlier, one));
-        // The unit turn `c + i·s = X₁·conj(X₂) / (|X₁|·|X₂|)` keeps every product quadratic.
         let c = x1.mul_add(u, y1.mul(v)).div(scale);
         let s = y1.mul(u).sub(x1.mul(v)).div(scale);
         let audible = previous.simd_gt(zero);

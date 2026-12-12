@@ -1,8 +1,3 @@
-//! Registry of architectural checks.
-//!
-//! Each check implements `Check`. The runner iterates the registry and
-//! aggregates `Violation`s into a `Report`.
-
 pub(crate) mod arc_clone_hotspots;
 pub(crate) mod args_wrapper_struct;
 pub(crate) mod build_script_hygiene;

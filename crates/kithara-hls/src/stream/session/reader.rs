@@ -236,7 +236,6 @@ where
             let read_len = usize::try_from(read_end.saturating_sub(byte))
                 .map_or(buf.len(), |len| len.min(buf.len()));
             let buf = &mut buf[..read_len];
-            // Read may return a short prefix before the next unit's size is known.
             let range = byte..byte.saturating_add(1);
             let wait_budget = if self
                 .construction_gate

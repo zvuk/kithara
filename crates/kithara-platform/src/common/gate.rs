@@ -192,8 +192,6 @@ impl ThreadGate {
             self.backend
                 .park_timeout(deadline - now, poll.then_some(posts));
         };
-        // A post consumes only the wait it woke: one landing after the last
-        // check stays pending for the next wait.
         self.state.fetch_and(!Self::WAITING, Ordering::SeqCst);
         result
     }

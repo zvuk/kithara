@@ -1,18 +1,3 @@
-//! Whether a page covers the window it is given.
-//!
-//! The window keeps no ground of its own: it opens transparent and the host
-//! clears it to nothing, so every pixel a page shows is a pixel some document
-//! painted. Whatever the documents leave bare is not the skin's page colour —
-//! it is the desktop, showing through the application.
-//!
-//! Read on the retained host, whose rasteriser this toolkit already drives
-//! headless, and cleared to nothing rather than to the skin's page colour: the
-//! capture sets are cleared to that colour, which is exactly the colour a hole
-//! would have been painted, so a set taken there cannot see one.
-//!
-//! The claim holds for this gallery's skin, whose window corners are square. A
-//! skin that rounds them buys those corners from the desktop on purpose, and
-//! would have to be asked a shape-aware question instead of this one.
 use kithara_test_utils::kithara;
 use kithara_ui::{
     app::{Config, Ui},

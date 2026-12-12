@@ -1,21 +1,5 @@
 #![cfg(not(target_arch = "wasm32"))]
 
-//! Deterministic repro for the production "immediate-seek → silent
-//! auto-advance" bug: start an HLS track and seek into a non-final segment
-//! that is not yet fully known/delivered (the genuinely-immediate-seek
-//! condition), before the next playlist track is ever requested. The queue
-//! must NOT advance to the next track, and no terminal
-//! (`ItemDidPlayToEnd` / `ItemDidFail`) may fire for the seeked track while it
-//! is mid-seek into an in-range region.
-//!
-//! Determinism: no `sleep`, no real-time pacing. The
-//! A packaged-ladder withhold gate controls the seek-target segment's
-//! **body** (GET parked); segment-aware fMP4 deliberately does not use startup
-//! HEAD size probes. The audio graph is pulled one block at a time via the
-//! product offline Host and the queue is ticked synchronously between
-//! blocks.
-//! Auto-advance is observed as a `Queue::current_index()` change against a
-//! multi-track queue.
 use std::num::NonZeroU32;
 
 use kithara::{

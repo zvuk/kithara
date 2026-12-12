@@ -1,8 +1,3 @@
-//! The gallery's own suite: what checks the gallery rather than what runs it.
-//!
-//! The pages, the demo host and the harnesses examined here are the library
-//! the gallery binary itself opens with, so the binary is only the program and
-//! every assertion about it lives in one place.
 mod checks;
 
 use kithara_ui::{

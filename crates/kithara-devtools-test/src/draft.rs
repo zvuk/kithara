@@ -144,7 +144,6 @@ fn read_scope(root: &Path, block: Option<&str>) -> Result<(PackageGraph, PrTests
         .context("the pull request's kithara-tests block")?;
     let mut command = MetadataCommand::new();
     command.current_dir(root);
-    // Package lists need only members; a filter may query dependency edges.
     if named.filter.is_none() {
         command.no_deps();
     }

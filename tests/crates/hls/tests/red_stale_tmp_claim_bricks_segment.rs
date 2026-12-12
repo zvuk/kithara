@@ -1,27 +1,5 @@
 #![cfg(not(target_arch = "wasm32"))]
 
-//! A `<segment>.tmp` left behind by a dead writer must not brick the segment.
-//!
-//! Field incident (2026-08-20): four 1 `MiB` `.tmp` orphans from the previous
-//! day sat next to the committed segments of one variant. Playback crossed the
-//! three committed segments and died at the first orphaned one, permanently,
-//! across app restarts — no error, no event, no EOF, just silence mid-track.
-//!
-//! Two defects met there, and one test each pins them.
-//!
-//! `AtomicChunked::open` claimed the tmp with `OpenOptions::create_new`, so an
-//! orphan from a process that is long gone was indistinguishable from a live
-//! sibling writer and every open returned `StorageError::TmpClaimed` forever.
-//! The claim is now an exclusive advisory lock, which the OS releases on
-//! process death.
-//!
-//! HLS then turned that permanent error into silence: `emit_fetch_cmd` logged
-//! every acquire failure at DEBUG as "variant switch in flight", reverted the
-//! slot to `Missing`, and `dispatch_from` pushed the fetch back on the queue —
-//! so the slot stayed `planned`, `range_wait_phase` kept reporting
-//! `WaitingDemand`, `range_has_failed` stayed false, and the decode gate parked
-//! for good. Only a live-writer `TmpClaimed` requeues now; anything else
-//! settles as failed.
 use std::{
     fs,
     io::{self, Read},

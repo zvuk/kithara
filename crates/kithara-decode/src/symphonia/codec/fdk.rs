@@ -75,7 +75,6 @@ where
         let Some(position) = output_position(kind, index, fronts, backs) else {
             return Ok(Channels::Discrete(u16::from(channels)));
         };
-        // FDK's default AAC_PCM_OUTPUT_CHANNEL_MAPPING=1 guarantees WAVE PCM order.
         if positions.intersects(position) || position.bits() <= previous {
             return decode_error("aac: output channel map violates WAVE order");
         }
@@ -206,7 +205,6 @@ fn configured_channel_count(configuration: u8, object_type: u8) -> Result<u8> {
 }
 
 fn configured_layout(config: AacStreamConfig) -> Result<Channels> {
-    // These are coded AAC configurations with FDK's WAVE output order, not count-selected roles.
     Ok(match config.channel_configuration {
         0 | 1 if config.channels == 2 => layouts::CHANNEL_LAYOUT_STEREO,
         1 => layouts::CHANNEL_LAYOUT_MONO,

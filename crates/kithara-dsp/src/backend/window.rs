@@ -13,8 +13,6 @@ pub(crate) fn all_finite(samples: &[f32]) -> bool {
 
 #[inline(always)]
 pub(in crate::backend) fn all_finite_kernel<S: Simd>(simd: S, samples: &[f32]) -> bool {
-    // Four accumulators keep the max chains independent; one would serialise
-    // the scan on the max latency.
     let mut largest = [S::u32s::splat(simd, 0); 4];
     let block = S::f32s::LEN
         .checked_mul(largest.len())
@@ -31,7 +29,7 @@ pub(in crate::backend) fn all_finite_kernel<S: Simd>(simd: S, samples: &[f32]) -
         && chunks.remainder().iter().all(|sample| sample.is_finite())
 }
 
-// Keep the kernel in the DSP crate's speed-optimized codegen unit.
+/// Keep the kernel in the DSP crate's speed-optimized codegen unit.
 #[inline(never)]
 pub(crate) fn biquad_window<F>(
     samples: &mut [f32],

@@ -1,15 +1,3 @@
-//! A stand-in for a quality-lab tool, for the tests of `quality_lab::execution`.
-//!
-//! It is a real program because the code under test captures a child's stdout
-//! into a file and parses that file as the tool's report: a libtest child would
-//! frame its own stdout and the report would never parse. Every byte it writes
-//! to stdout is the report, which is why it writes bytes rather than logging.
-//!
-//! Its behaviour is a file beside its own executable, named by appending
-//! `.behaviour`: first line the version it answers `--version` with, second
-//! line the exit code for any other invocation, and the rest the report. Each
-//! test copies this program into its own directory, so nothing is shared.
-
 use std::{
     env, fs,
     io::{self, Write},

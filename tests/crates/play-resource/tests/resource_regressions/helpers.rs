@@ -149,9 +149,9 @@ pub(super) async fn open_resource(
         .unwrap_or_else(|err| panic!("resource should open for {}: {err}", url))
 }
 
-// Keep this warmup nonblocking: under full-suite load a blocking underrun arms
-// the consumer hang watchdog before the HLS producer necessarily gets scheduled.
-// The loop already drives preload and handles Pending explicitly.
+/// Keep this warmup nonblocking: under full-suite load a blocking underrun arms
+/// the consumer hang watchdog before the HLS producer necessarily gets scheduled.
+/// The loop already drives preload and handles Pending explicitly.
 #[kithara::flash(true)]
 #[kithara_test_utils::kithara::hang_watchdog(ctx = String)]
 pub(super) async fn warm_hls_worker(

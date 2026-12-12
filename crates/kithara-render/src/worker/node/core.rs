@@ -74,8 +74,6 @@ where
             self.source.reject_preparation(failure);
             return Ok(());
         }
-        // A pending packet is admitted before anything renders, so a lane that
-        // still holds one produces nothing in this service.
         if self.source.service_commands(self.pending.is_none())?
             && self.priority != ServiceClass::Idle
             && let Some(activity) = &mut self.activity
@@ -622,8 +620,8 @@ mod tests {
     async fn a_trimmed_return_releases_the_whole_packet() {
         const CHUNKS: usize = 3;
         const QUANTUM: usize = 512;
-        // Four parts fit the empty lead of `(CHUNKS + 1) * QUANTUM - 1`
-        // frames; three would if the trimmed packet kept its unread frames.
+        /// Four parts fit the empty lead of `(CHUNKS + 1) * QUANTUM - 1`
+        /// frames; three would if the trimmed packet kept its unread frames.
         const PART: usize = 448;
         let mut fixture = NodeFixture::framed(CHUNKS, QUANTUM);
         let admit = |fixture: &mut NodeFixture, frames: usize| {

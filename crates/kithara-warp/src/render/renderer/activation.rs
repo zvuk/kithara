@@ -121,8 +121,6 @@ where
         remaining: usize,
         output_limit: usize,
     ) -> Result<PreparedQuantum, ElasticError> {
-        // One lane packet, whatever the decoded chunk holds: staging fills it
-        // across chunks. Only an unquantised render follows the chunk.
         let staging = self.requires_staging();
         let packet = match self.render_quantum_frames {
             Some(quantum) => quantum.get().min(self.source_block_frames.get()),

@@ -50,8 +50,6 @@ impl Dispatch {
     where
         S: HasPool<u8> + Send + Sync + 'static,
     {
-        // The registry owns the priority queue even if capacity fell while
-        // acquisition was running. Capacity limits only new acquisitions here.
         if let Some(batch) = ready!(self.collect(cx)) {
             return Poll::Ready(Some(batch));
         }

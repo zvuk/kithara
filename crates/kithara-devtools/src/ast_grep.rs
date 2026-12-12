@@ -191,7 +191,6 @@ fn parse_into(stdout: &str, by_rule: &mut BTreeMap<String, RuleGroup>) -> Result
 }
 
 fn parse_output(output: &Output, by_rule: &mut BTreeMap<String, RuleGroup>) -> Result<()> {
-    // Exit 1 reports diagnostics; other nonzero exits are execution failures.
     if !output.status.success() && output.status.code() != Some(1) {
         bail!(
             "ast-grep failed (exit code {:?}): {}",

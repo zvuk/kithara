@@ -323,9 +323,6 @@ fn parse(value: &str) -> Result<Duration, String> {
         return Err(String::from("unsupported duration syntax"));
     }
 
-    // `fundu`'s high-level duration parser saturates at `Duration::MAX`; keep its
-    // published representation parser for syntax and convert each span with the
-    // checked arithmetic the previous configuration parser exposed.
     let mut out = Duration::ZERO;
     let mut parser = &mut ReprParserMultiple::new(&input);
     loop {

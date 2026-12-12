@@ -95,7 +95,6 @@ impl<P> Linked<P> {
 
     pub(super) fn source(&self, grid: &BeatGridModel) -> Result<SourceGrid, PlayError> {
         let rate = self.host.sample_rate();
-        // Rounded up so a beat on the measured duration stays inside the extent.
         let extent = grid
             .geometry()
             .duration()

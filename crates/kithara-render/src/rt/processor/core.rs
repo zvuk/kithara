@@ -581,7 +581,6 @@ impl<E: SessionInbox> AudioNodeProcessor for DeckMixer<E> {
             && self.deck.tails.iter().all(|tail| {
                 tail.capacity() >= self.deck.declick_frames.max(self.deck.evict_frames)
             });
-        // Distinct tempo frames cannot outnumber the prepared output frames.
         let mut tempos = take(&mut self.tempos);
         tempos.clear();
         let output = read_render_context(&extra.store, info)

@@ -1,15 +1,5 @@
 #![cfg(not(target_arch = "wasm32"))]
 
-//! A whole MPEG body fetched over HTTP must be heard as ending when it ends.
-//!
-//! The census reads a track through HLS segments, through a local FLAC file
-//! and through a whole FLAC body on a server, but never through MPEG - and
-//! MPEG is the container whose length is least reconciled with its audio: the
-//! figure comes from a Xing frame count, and encoder delay and padding sit
-//! either side of it. A queue that mistakes that seam for a track boundary
-//! cuts the track short, which is what a listener hears as a fade in the
-//! middle of one.
-
 use kithara::{
     events::TrackId,
     platform::{

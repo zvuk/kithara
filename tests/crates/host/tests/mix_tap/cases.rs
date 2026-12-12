@@ -144,7 +144,7 @@ async fn crossfade_take(cut: Option<kithara::effects::GainDb>) -> Vec<f32> {
     take
 }
 
-// Advance one callback period between reads instead of draining an offline burst.
+/// Advance one callback period between reads instead of draining an offline burst.
 #[kithara::flash(true)]
 pub(super) async fn render_effect_window(harness: &OfflinePlayer, frames: usize) -> Vec<f32> {
     use kithara::platform::time::{self, Duration};

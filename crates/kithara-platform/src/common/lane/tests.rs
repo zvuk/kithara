@@ -1,4 +1,4 @@
-// The tested API and shared driver must use the same Flash engine instance.
+/// The tested API and shared driver must use the same Flash engine instance.
 use kithara_platform as platform;
 use kithara_test_utils::kithara;
 use platform::{

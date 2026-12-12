@@ -467,8 +467,6 @@ where
         _config: &Self::Configuration,
         cx: ConstructProcessorContext,
     ) -> Result<impl AudioNodeProcessor, NodeError> {
-        // A pass writes a chunk before reading it back, so a read reaches back the chunk and
-        // the lookahead.
         let delay = NonZeroUsize::new(self.limiter.latency_frames(self.max_rate))
             .map(|frames| {
                 DelayLine::new(
@@ -548,8 +546,6 @@ impl MetronomeProcessor {
         let Some(delay) = self.delay.as_mut().filter(|_| latency > 0) else {
             return;
         };
-        // A chunk is written first, so one read covers it by reaching back the chunk and the
-        // lookahead: the storage holds a chunk beyond the longest lookahead.
         let delayed = gain
             .chunks_mut(consts::DELAY_CHUNK_FRAMES)
             .zip(click.chunks_mut(consts::DELAY_CHUNK_FRAMES))

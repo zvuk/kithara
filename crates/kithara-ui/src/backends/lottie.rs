@@ -1,10 +1,3 @@
-//! The neutral Lottie emitter against the renderer it was written from.
-//!
-//! The pairing rule an artwork's draws follow lives in a private structure
-//! inside velato, so no public call can be asked whether this reimplementation
-//! of it agrees. Pixels can: the same artwork at the same frame is painted
-//! twice into the same rasteriser, once by velato itself and once by the
-//! neutral list, and the two pictures are compared.
 use std::fmt::{self, Display, Formatter};
 
 use kithara_test_utils::kithara;

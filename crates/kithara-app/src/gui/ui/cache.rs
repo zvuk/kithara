@@ -222,7 +222,6 @@ fn format_quality(deck: &DeckSnapshot) -> String {
 
 fn format_tempo(speed: f32) -> String {
     let tenths = (f32::from(TempoPercent::at_speed(speed)) * 10.0).round();
-    // Adding zero turns a rounded -0.0 into 0.0.
     format!("{:+.1}%", tenths / 10.0 + 0.0)
 }
 

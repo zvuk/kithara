@@ -1,11 +1,3 @@
-//! Toolkit-neutral input and the recognizers that turn it into control
-//! gestures.
-//!
-//! Every host decodes its toolkit's events into [`Input`] and hands a control
-//! the event with a [`Hit`] for the box it was laid out into; the control's
-//! recognizer answers with an [`Outcome`]. The `iced` and `masonry` modules are
-//! the decoders for those two toolkits.
-
 mod cursor;
 #[cfg(feature = "iced")]
 pub mod iced;

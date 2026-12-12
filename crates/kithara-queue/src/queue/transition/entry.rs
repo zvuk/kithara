@@ -234,8 +234,6 @@ where
             Ok(load) => load,
             Err(error) => {
                 self.target = standing;
-                // A successor that still holds a track keeps its record: the
-                // refusal was its seat's, not its source's.
                 if !self.holds_a_track(id) && !self.tracks.restore_source(id) {
                     self.tracks.fail(id, &error);
                 }
@@ -248,8 +246,6 @@ where
                 Ok(sent.or(load))
             }
             Err(error) => {
-                // The refused successor keeps its seat and its media, and the
-                // armed transition stands as it did.
                 self.target = standing;
                 self.hold_refused_seat(id, standing);
                 Err(error.into())

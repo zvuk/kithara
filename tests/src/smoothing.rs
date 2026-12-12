@@ -1,10 +1,3 @@
-//! Oracles for parameter-smoothing suites: a settled, audible sine deck and
-//! the jump bounds a smoothed move may not exceed.
-//!
-//! The deck belongs to no single domain — the player suite measures a deck
-//! volume step with it and the effects suite an equaliser step — so it lives
-//! here rather than inside either.
-
 use std::num::NonZeroU32;
 
 use kithara::{

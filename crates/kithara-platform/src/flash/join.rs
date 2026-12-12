@@ -246,8 +246,6 @@ impl<T> Future for JoinHandle<T> {
             returned: false,
         });
         drop(previous);
-        // The budget is thread-local; no callback runs between this check and admission.
-        // Only a refused poll gives the cooperative queue ownership of this identity.
         let deferred = admitted
             .filter(|_| !coop::has_budget_remaining())
             .map(|registration| {

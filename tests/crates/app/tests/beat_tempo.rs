@@ -21,9 +21,9 @@ const RATE: NonZeroU32 = NonZeroU32::new(44_100).expect("fixture rate is non-zer
 const CHUNK_SECONDS: NonZeroU32 = NonZeroU32::new(16).expect("fixture chunk duration is non-zero");
 
 mod consts {
-    // Allows detector drift while rejecting the nearest wrong meter ratios.
+    /// Allows detector drift while rejecting the nearest wrong meter ratios.
     pub(super) const KNOWN_BPM_RATIO_TOLERANCE: f64 = 0.10;
-    // Allows detector quantization while requiring scalar-marker agreement.
+    /// Allows detector quantization while requiring scalar-marker agreement.
     pub(super) const MARCH_RATIO_TOLERANCE: f64 = 0.02;
     pub(super) const SECONDS_PER_MINUTE: f64 = 60.0;
 }

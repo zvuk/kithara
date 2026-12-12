@@ -1,22 +1,3 @@
-//! What a host holds once a still page has settled.
-//!
-//! A window redraws whenever anything wakes it, and a page that has not changed
-//! must cost nothing to draw again. The renderer's buffers are pooled, so the
-//! pool grows to the high-water mark of everything handed to it and keeps that
-//! memory for the life of the process: a host that rebuilds its picture every
-//! frame therefore does not look like a leak, it looks like a large constant,
-//! and no test that watches a single number over time can see it.
-//!
-//! So both questions are asked here, and neither is worth anything alone. The
-//! ceiling catches a host that was always too expensive; the growth check
-//! catches a host that pays again for a picture it already had. A defect that
-//! raises the pool by a megabyte a frame passes the ceiling on a short run and
-//! fails the growth check immediately.
-//!
-//! Each host is asked through the device itself rather than through its own
-//! counters: what a renderer reports is what it asked for, while the bulk of a
-//! frame is what the driver allocated underneath it.
-
 use kithara_test_utils::kithara;
 use kithara_ui::render::gpu;
 use kithara_ui_gallery::{capture::Shot, fixture::consts};

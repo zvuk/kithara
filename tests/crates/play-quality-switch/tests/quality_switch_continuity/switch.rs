@@ -37,7 +37,7 @@ pub(super) const SINE_HZ: f64 = 441.0;
 const SEGMENT_SECS: f64 = 0.5;
 const SEGMENTS_PER_VARIANT: usize = 16;
 const VARIANT_COUNT: usize = 3;
-// Each encoded variant can add one tail segment and has one init resource.
+/// Each encoded variant can add one tail segment and has one init resource.
 pub(super) const FIXTURE_RESOURCE_CAPACITY: usize = VARIANT_COUNT * (SEGMENTS_PER_VARIANT + 2);
 pub(super) const REQUEST_AT_SECS: f64 = 0.5;
 pub(super) const ACTIVE_SAMPLE_THRESHOLD: f32 = 1.0e-3;

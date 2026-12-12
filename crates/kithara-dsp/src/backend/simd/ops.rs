@@ -256,7 +256,6 @@ pub(in crate::backend) fn crossfade_linear_kernel<S: Simd>(
     };
     let maximum: usize = u32::MAX.as_();
     let frame_limit = maximum.wrapping_sub(S::f32s::LEN.wrapping_mul(2));
-    // Reserve padded lanes and the final advance without widening the common path.
     if first <= frame_limit
         && count <= frame_limit.wrapping_sub(first)
         && channels.get() <= maximum.wrapping_sub(S::f32s::LEN)
@@ -285,7 +284,6 @@ fn crossfade_linear_frames<S: Simd>(
         let mut gains = S::f32s::splat(simd, 0.0);
         for lane in gains.as_mut_slice() {
             if channel == channels.get() {
-                // Exact narrowing avoids wide float conversion for ordinary frame positions.
                 let position: f32 = if frame <= u32::MAX.as_() {
                     let frame: u32 = frame.as_();
                     frame.as_()
@@ -293,7 +291,6 @@ fn crossfade_linear_frames<S: Simd>(
                     frame.as_()
                 };
                 gain = position.div(denominator);
-                // Slice bounds keep the frame counter below u128::MAX.
                 frame = frame.wrapping_add(1);
                 channel = 0;
             }

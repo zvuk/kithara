@@ -1216,7 +1216,7 @@ mod wav {
 
     #[kithara::test]
     fn wav_adpcm_physical_eof_uses_only_complete_encoded_blocks() {
-        // One zero IMA block encodes nine mono frames; the header declares two blocks.
+        /// One zero IMA block encodes nine mono frames; the header declares two blocks.
         const WAV: &[u8] = b"RIFF\x44\0\0\0WAVEfmt \x14\0\0\0\
             \x11\0\x01\0\x80\xbb\0\0\xaa\xa6\0\0\x08\0\x04\0\x02\0\x09\0\
             fact\x04\0\0\0\x12\0\0\0data\x10\0\0\0\0\0\0\0\0\0\0\0";

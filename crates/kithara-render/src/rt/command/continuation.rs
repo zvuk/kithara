@@ -94,9 +94,6 @@ impl Continuation {
         let mut plan = scan_cut(packets(), segment, logical, prefix, limit)
             .map_err(|()| DeckRefusal::SourceRange { slot: self.to })?;
         if old.owed() > 0 {
-            // The outgoing reader skips its dropout before it plays again, so
-            // its mark on this frame is behind what it will sound: only PCM
-            // wholly behind that mark retires, and no cut is placed yet.
             plan.point = None;
         } else if let Some(point) = plan.point
             && !same_motion(
@@ -195,8 +192,6 @@ impl Deck {
         else {
             return;
         };
-        // The next graph turn may spend its whole block retiring stale PCM.
-        // Keep the motion window available beyond that advance.
         let window = window.get().saturating_add(frames);
         old.request_cut_window(window, request);
         match rest.first() {
@@ -301,7 +296,6 @@ impl Deck {
     ) -> PlayerTrack {
         let mut track = self.track(pcm, segment, item, seq);
         if let Some(cut) = cut.filter(|cut| cut.private == Some(slot)) {
-            // Preflight left exactly this packet at the private receiver head.
             let aligned = track.trim_cut(cut.point.offset, &mut 0);
             debug_assert!(aligned, "the validated private head cannot change");
             track.recycle_obsolete(&mut 0);

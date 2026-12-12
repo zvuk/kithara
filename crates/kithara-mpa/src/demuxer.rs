@@ -628,7 +628,6 @@ impl<'s> MpaReader<'s> {
             }
         }
 
-        // Layer III decoder priming exists even without an encoder trim tag.
         if matches!(header.layer, MpegLayer::Layer3) && track.delay.unwrap_or(0) == 0 {
             let delay = consts::LAME_LAYOUT_DECODER_DELAY;
             track.with_delay(delay);

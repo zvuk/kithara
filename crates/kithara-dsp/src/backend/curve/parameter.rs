@@ -149,7 +149,6 @@ impl Segment {
             return None;
         }
         Some(Self {
-            // Equal endpoints with distinct bits are signed zeros: hold the left one.
             shape: if left == right {
                 Progression::Hold
             } else {

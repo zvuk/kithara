@@ -1,15 +1,6 @@
 #![cfg(not(target_arch = "wasm32"))]
 #![forbid(unsafe_code)]
 
-//! The user-simulation scenarios that drive real production tracks: HE-AAC v2
-//! behind AES-128 with per-segment key signing, reached over the live CDN with
-//! the production DRM credentials and the Zvuk account token from
-//! `KITHARA_DRM_PROD_AUTH_TOKEN`. Reproduces by script what the user
-//! reproduces by hand in the GUI.
-//!
-//! Compiled only into `suite_network`, which needs the `network` feature.
-//! Everything here is on the public internet: the scenario that reached the
-//! corporate slicer moved out with the rest of what CI cannot serve.
 use kithara::{
     abr::AbrMode,
     assets::{AssetStore, FlushHub, FlushPolicy, StorageBackend},
@@ -136,10 +127,10 @@ async fn run_prod_drm_scenario(url: &str, actions: Vec<Action>) {
         .await
         .expect("append production DRM track");
 
-    // Use the same harness assertions but skip the per-track-cache
-    // bootstrap by driving the queue directly here — production
-    // tracks are auth-gated so we need the `kithara-app` source
-    // resolver, not `ResourceConfig::for_src`.
+    /// Use the same harness assertions but skip the per-track-cache
+    /// bootstrap by driving the queue directly here — production
+    /// tracks are auth-gated so we need the `kithara-app` source
+    /// resolver, not `ResourceConfig::for_src`.
     use kithara_integration_tests::user_sim::harness::{
         wait_for_loaded, wait_for_position_at_least,
     };

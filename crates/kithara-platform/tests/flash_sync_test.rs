@@ -1,7 +1,3 @@
-//! A sync `#[kithara::test]` body participates in flash the way an async body
-//! does: its synchronous work holds the virtual clock, so a deadline another
-//! participant parks on cannot pass while the body is still working. Gated on
-//! `flash` (native only).
 #![cfg(all(not(target_arch = "wasm32"), feature = "flash"))]
 
 use std::time::Instant as RealInstant;

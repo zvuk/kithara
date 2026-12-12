@@ -191,8 +191,8 @@ fn platform_cell_executes_the_accelerate_form() {
     );
 }
 
-// Generic-arm fixtures: the arm forwards the exact declared args (no implicit S). The opaque-state
-// forms take the same args as the entry; the prepared-S forms declare S in both generics and args.
+/// Generic-arm fixtures: the arm forwards the exact declared args (no implicit S). The opaque-state
+/// forms take the same args as the entry; the prepared-S forms declare S in both generics and args.
 pub(crate) mod gen_probe {
     use std::mem::{Discriminant, discriminant};
 
@@ -259,7 +259,7 @@ pub(crate) mod gen_probe {
         false
     }
 
-    // The entry obtains the prepared S via the ordinary outer dispatch once, then routes with it.
+    /// The entry obtains the prepared S via the ordinary outer dispatch once, then routes with it.
     pub(crate) fn prepared_entry<S: Simd>(prepared: S, state: &mut State<2>) -> bool {
         route!(super::prepared_probe => (prepared, state))
     }
@@ -362,7 +362,7 @@ fn generic_bool_entry_routes_to_selected_form() {
     }
 }
 
-// Prepared-S witness: entry obtains S via ordinary outer dispatch once, then routes with it.
+/// Prepared-S witness: entry obtains S via ordinary outer dispatch once, then routes with it.
 #[kithara::test]
 fn generic_prepared_s_entry_routes_to_selected_form() {
     use std::mem::discriminant;
@@ -386,8 +386,8 @@ fn generic_prepared_s_entry_routes_to_selected_form() {
     }
 }
 
-// Platform portability: Apple-aarch64 executes the real platform form; every other target
-// compiles without the platform path and selects Scalar.
+/// Platform portability: Apple-aarch64 executes the real platform form; every other target
+/// compiles without the platform path and selects Scalar.
 #[kithara::test]
 fn generic_platform_entry_routes_to_selected_form() {
     use std::mem::discriminant;
@@ -513,7 +513,7 @@ fn dispatch_generic_route_executes_selected_cell_and_exposes_routes() {
     assert_eq!(names, ["simd", "scalar", "entry"]);
 }
 
-// Sibling-access witness: a sibling module reaches the crate-private generic invoke directly.
+/// Sibling-access witness: a sibling module reaches the crate-private generic invoke directly.
 pub(crate) mod gen_bridge {
     pub(crate) fn run_prepared<S: fearless_simd::Simd>(
         prepared: S,

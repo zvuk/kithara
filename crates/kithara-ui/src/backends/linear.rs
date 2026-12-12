@@ -26,7 +26,6 @@ struct Ramp {
 
 impl Ramp {
     fn new(packed: Packed) -> Self {
-        // Iced's public Pod layout is eight RGBA16 colours, eight f16 offsets, then endpoints.
         let words: [u32; 24] = cast(packed);
         let start = [f32::from_bits(words[20]), f32::from_bits(words[21])];
         let end = [f32::from_bits(words[22]), f32::from_bits(words[23])];

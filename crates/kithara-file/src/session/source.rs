@@ -396,7 +396,6 @@ where
 
         self.update_read_demand(&range, range.end);
 
-        // Demand covers the read window; progress requires only its cursor byte.
         let range = range.start..range.end.min(range.start.saturating_add(1));
         if self.phase_at(range.clone()) == SourcePhase::Ready {
             return Ok(WaitOutcome::Ready);

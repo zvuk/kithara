@@ -68,10 +68,7 @@ fn owner_path_for(
     let facade = facade.map_err(|error| resolver_error(consts::FACADE, &error))?;
     let pool = pool.map_err(|error| resolver_error(consts::POOL, &error))?;
     match (facade, pool) {
-        // Canonical self-aliases also resolve from separate rustdoc crates.
         (Some(FoundCrate::Itself), _) => Ok(quote!(::kithara::bufpool)),
-        // The pool crate names itself through its canonical path, which the
-        // owner aliases so the same path works inside it and in its doctests.
         (_, Some(FoundCrate::Itself)) => {
             let owner = Ident::new(&crate_path(consts::POOL), Span::call_site());
             Ok(quote!(::#owner))

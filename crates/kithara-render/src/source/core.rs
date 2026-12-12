@@ -920,7 +920,6 @@ where
         if let Some(failure) = self.terminal_failure {
             return TrackStep::Failed(failure);
         }
-        // A step produces after its commands, so a due proposal is decided here.
         match self.service_commands(true) {
             Ok(true) => return TrackStep::StateChanged,
             Ok(false) => {}

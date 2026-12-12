@@ -1,9 +1,3 @@
-//! Canonical audio read pumps for the integration suite.
-//!
-//! One definition each, shared via `kithara_integration_tests::reads`. Every
-//! test that drains an `Audio<Stream<S>>` uses these instead of hand-rolling a
-//! read loop, so the read contract (finiteness checks, `Pending => yield`)
-//! lives in exactly one place.
 use kithara::{
     audio::{AudioRead, ReadOutcome},
     platform::thread,

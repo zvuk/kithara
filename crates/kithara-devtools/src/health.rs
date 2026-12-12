@@ -250,9 +250,6 @@ fn build_stages_with(resolved: &Resolved) -> Vec<Stage> {
         Stage::new(
             "semver-baseline",
             "git",
-            // The infinite depth also deepens a checkout of the tip alone down
-            // to where its branch left `main`; on a complete clone it is a
-            // plain fetch.
             &[
                 "fetch",
                 "--no-tags",

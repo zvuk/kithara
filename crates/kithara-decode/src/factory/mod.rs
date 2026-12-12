@@ -1,10 +1,3 @@
-//! Factory for creating decoders with runtime backend selection.
-//!
-//! Exactly one decoder path is taken per call — no fallback. The caller selects the
-//! backend via [`DecoderConfig::backend`]; a backend not compiled in returns
-//! `DecodeError::BackendUnavailable`, one that rejects the codec/container returns
-//! `DecodeError::UnsupportedCodec`, both terminal.
-
 #[cfg(any(
     apple_backend,
     android_backend,
