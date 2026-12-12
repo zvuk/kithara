@@ -296,23 +296,15 @@ where
         L: FnOnce(HostCore<S, O::Deck>) -> O + MaybeSend + 'static,
     {
         let channel_config = config.channel_config();
+        let session_output = config.session_output()?;
         match config {
             HostConfig::Realtime {
-                pools,
                 output,
                 output_block_frames,
                 fx_rack,
-                limiter,
-                max_sample_rate,
                 settings,
                 ..
             } => {
-                let session_output = crate::rt::SessionOutput::new(
-                    limiter,
-                    max_sample_rate,
-                    settings.sample_rate(),
-                    pools,
-                )?;
                 let settings = Live::new(settings)?;
                 let root = Self::session_root(*settings.config())?;
                 let (dispatcher, platform) = Platform::realtime(
@@ -344,7 +336,7 @@ where
             config @ HostConfig::Offline { .. } => {
                 let root = Self::session_root(config.settings())?;
                 let (dispatcher, platform, runtime) =
-                    Platform::offline(config, root.root, root.view.clone(), layer)?;
+                    Platform::offline(config, session_output, root.root, root.view.clone(), layer)?;
                 Ok(Self::owner(
                     root.id,
                     root.view,

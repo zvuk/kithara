@@ -11,7 +11,7 @@ use {
     kithara_worker::{DispatcherConfig, TaskConfig, WorkerConfig},
 };
 
-use crate::{HostSettings, consts, rt::SessionOutput};
+use crate::{HostSettings, PlayError, consts, rt::SessionOutput};
 
 /// The effects every deck gets, in signal order.
 pub(crate) type FxRack<S> = Vec<Arc<dyn FxSlot<S>>>;
@@ -177,6 +177,37 @@ impl<S> HostConfig<S> {
             #[cfg(feature = "offline")]
             Self::Offline { max_decks, .. } => *max_decks,
         }
+    }
+
+    /// The session output chain this config describes.
+    ///
+    /// # Errors
+    /// Returns [`PlayError::InvalidParameter`] for a `max_sample_rate` above the
+    /// ceiling or a starting `sample_rate` above `max_sample_rate`.
+    pub(crate) fn session_output(&self) -> Result<SessionOutput<S>, PlayError> {
+        let (pools, limiter, max_sample_rate, settings) = match self {
+            Self::Realtime {
+                pools,
+                limiter,
+                max_sample_rate,
+                settings,
+                ..
+            } => (pools, limiter, max_sample_rate, settings),
+            #[cfg(feature = "offline")]
+            Self::Offline {
+                pools,
+                limiter,
+                max_sample_rate,
+                settings,
+                ..
+            } => (pools, limiter, max_sample_rate, settings),
+        };
+        SessionOutput::new(
+            *limiter,
+            *max_sample_rate,
+            settings.sample_rate(),
+            pools.clone(),
+        )
     }
 
     /// Settings the Host starts with.
