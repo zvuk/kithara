@@ -1,10 +1,14 @@
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet},
+    fs,
+    path::{Path, PathBuf},
+};
 
 use anyhow::Result;
 use kithara_devtools_ratchet::{suppress::Suppressions, violation::Violation, walker::relative_to};
 use syn::{
     BinOp, Block, Expr, ExprBinary, ExprField, ExprMethodCall, Fields, FnArg, ImplItem, Item,
-    ItemImpl, Local, Pat, Signature, Stmt, Type,
+    ItemImpl, Local, Pat, Signature, Stmt, Type, UseTree,
     spanned::Spanned,
     visit::{self, Visit},
 };
@@ -24,9 +28,12 @@ predicate. A counted repeat, an `if let`, a mutating or destination read, a \
 call on the push receiver, in-place `*=`, and arithmetic `+=` are not this \
 shape. A `push` whose body is proven to call a function, assign, or leave \
 early, rather than only store into `self`, is a delivery and not a collect. \
-That proof uses the path and its enclosing module, so `a::Batch` is not \
-`b::Batch`. Inside a module, a relative `a::Batch` stays unresolved. An \
-untyped local hides an outer binding of the same name. \
+The proof names the crate and the file's module, so the same short name in \
+another crate or module is a different type. A `use` binds that name; a glob \
+import does not. Inside a module, a relative `a::Batch` stays unresolved. A \
+receiver bound by that same `for`, or a payload that reads the receiver, is \
+not this shape. A `let`, `for`, closure, `if let`, or `match` binding \
+replaces an outer type of the same name, and an untyped one does not keep it. \
 `extend`, `push_str`, and a `push` that only stores, including `Vec::push`, \
 stay collects. `.find(..).is_some()` stays with Clippy `search_is_some`, which \
 is already deny.";
@@ -35,8 +42,9 @@ is already deny.";
 pub(crate) struct PureCollectLoop;
 
 impl Check<crate::config::IdiomsConfig> for PureCollectLoop {
-    /// A `push` is a delivery only when its body, which may live in another
-    /// file of the same scan, calls out instead of only storing into `self`.
+    /// Delivery proof may live in another file of the same crate, so a
+    /// per-file verdict would judge `slots.rs` without `batch.rs`. `just lint
+    /// fast` and `just lint gate` do not run this check.
     fn caches_by_file(&self) -> bool {
         false
     }
@@ -46,22 +54,24 @@ impl Check<crate::config::IdiomsConfig> for PureCollectLoop {
     }
 
     fn run(&self, ctx: &Context<'_>) -> Result<Vec<Violation>> {
-        let paths = ctx.scan.rs_files(ctx.scope)?;
+        let diagnostic = ctx.scan.rs_files(ctx.scope)?;
+        let proof = proof_paths(&diagnostic, ctx.workspace_root);
         let mut delivering = HashSet::new();
         let mut stores = HashSet::new();
         let mut fields = HashMap::new();
-        for path in paths.iter() {
-            let Some(source) = ctx.scan.source(path) else {
+        for path in &proof {
+            let Some(source) = read_source(ctx, path) else {
                 continue;
             };
             let Ok(file) = syn::parse_file(&source) else {
                 continue;
             };
-            index_file(&file, &mut delivering, &mut stores, &mut fields);
+            let place = FilePlace::from_path(path, ctx.workspace_root);
+            index_file(&file, &place, &mut delivering, &mut stores, &mut fields);
         }
         let mut violations = Vec::new();
-        for path in paths.iter() {
-            let Some(source) = ctx.scan.source(path) else {
+        for path in diagnostic.iter() {
+            let Some(source) = read_source(ctx, path) else {
                 continue;
             };
             let Ok(file) = syn::parse_file(&source) else {
@@ -76,6 +86,9 @@ impl Check<crate::config::IdiomsConfig> for PureCollectLoop {
                 suppress: &suppress,
                 delivering: &delivering,
                 fields: &fields,
+                place: FilePlace::from_path(path, ctx.workspace_root),
+                imports: Vec::new(),
+                ambiguous: Vec::new(),
                 modules: Vec::new(),
                 scopes: Vec::new(),
                 out: &mut violations,
@@ -91,8 +104,11 @@ struct CollectVisitor<'a> {
     suppress: &'a Suppressions,
     delivering: &'a HashSet<String>,
     fields: &'a HashMap<String, HashMap<String, String>>,
-    /// Inline `mod` stack. A single-segment type joins this stack so `Batch`
-    /// inside `mod a` is `a::Batch`, not every other `Batch`.
+    place: FilePlace,
+    /// Imports of the file module, then of each inline `mod`.
+    imports: Vec<HashMap<String, String>>,
+    ambiguous: Vec<HashSet<String>>,
+    /// Inline `mod` stack above the file's module path.
     modules: Vec<String>,
     /// `None` is a binding whose type is not written down. It hides an outer
     /// binding of the same name instead of keeping that outer type.
@@ -102,6 +118,15 @@ struct CollectVisitor<'a> {
 }
 
 impl Visit<'_> for CollectVisitor<'_> {
+    fn visit_file(&mut self, file: &syn::File) {
+        let (imports, ambiguous) = module_imports(&file.items, &self.place, &self.modules);
+        self.imports.push(imports);
+        self.ambiguous.push(ambiguous);
+        visit::visit_file(self, file);
+        self.ambiguous.pop();
+        self.imports.pop();
+    }
+
     fn visit_item_fn(&mut self, item: &syn::ItemFn) {
         self.bind_signature(&item.sig);
         visit::visit_item_fn(self, item);
@@ -122,7 +147,16 @@ impl Visit<'_> for CollectVisitor<'_> {
 
     fn visit_item_mod(&mut self, item: &syn::ItemMod) {
         self.modules.push(item.ident.to_string());
+        let nested = match item.content.as_ref() {
+            Some((_, items)) => items.as_slice(),
+            None => &[],
+        };
+        let (imports, ambiguous) = module_imports(nested, &self.place, &self.modules);
+        self.imports.push(imports);
+        self.ambiguous.push(ambiguous);
         visit::visit_item_mod(self, item);
+        self.ambiguous.pop();
+        self.imports.pop();
         self.modules.pop();
     }
 
@@ -134,14 +168,24 @@ impl Visit<'_> for CollectVisitor<'_> {
 
     fn visit_local(&mut self, local: &Local) {
         visit::visit_local(self, local);
-        let modules = self.modules.clone();
-        let Some(scope) = self.scopes.last_mut() else {
-            return;
-        };
-        record_bindings(&local.pat, &modules, scope);
+        let mut bound = HashMap::new();
+        record_bindings(&local.pat, &self.names(), &mut bound);
+        if let Some(scope) = self.scopes.last_mut() {
+            scope.extend(bound);
+        }
+    }
+
+    fn visit_expr_closure(&mut self, expr: &syn::ExprClosure) {
+        self.scopes.push(HashMap::new());
+        self.bind_patterns(expr.inputs.iter());
+        visit::visit_expr_closure(self, expr);
+        self.scopes.pop();
     }
 
     fn visit_expr_for_loop(&mut self, expr: &syn::ExprForLoop) {
+        self.visit_expr(&expr.expr);
+        self.scopes.push(HashMap::new());
+        self.bind_patterns(std::iter::once(expr.pat.as_ref()));
         if !effectful(&expr.expr)
             && let Some(message) = self.pure_collect_body(&expr.pat, &expr.body)
         {
@@ -154,7 +198,46 @@ impl Visit<'_> for CollectVisitor<'_> {
                 );
             }
         }
-        visit::visit_expr_for_loop(self, expr);
+        self.visit_pat(&expr.pat);
+        self.visit_block(&expr.body);
+        self.scopes.pop();
+    }
+
+    fn visit_expr_if(&mut self, expr: &syn::ExprIf) {
+        if let Expr::Let(let_expr) = &*expr.cond {
+            self.visit_expr(&let_expr.expr);
+            self.scopes.push(HashMap::new());
+            self.bind_patterns(std::iter::once(let_expr.pat.as_ref()));
+            self.visit_block(&expr.then_branch);
+            self.scopes.pop();
+            if let Some((_, else_expr)) = &expr.else_branch {
+                self.visit_expr(else_expr);
+            }
+            return;
+        }
+        visit::visit_expr_if(self, expr);
+    }
+
+    fn visit_expr_match(&mut self, expr: &syn::ExprMatch) {
+        self.visit_expr(&expr.expr);
+        for arm in &expr.arms {
+            self.scopes.push(HashMap::new());
+            self.bind_patterns(std::iter::once(&arm.pat));
+            self.visit_expr(&arm.body);
+            self.scopes.pop();
+        }
+    }
+
+    fn visit_expr_while(&mut self, expr: &syn::ExprWhile) {
+        if let Expr::Let(let_expr) = &*expr.cond {
+            self.visit_expr(&let_expr.expr);
+            self.scopes.push(HashMap::new());
+            self.bind_patterns(std::iter::once(let_expr.pat.as_ref()));
+            self.visit_block(&expr.body);
+            self.scopes.pop();
+            return;
+        }
+        visit::visit_expr_while(self, expr);
     }
 }
 
@@ -165,10 +248,33 @@ impl CollectVisitor<'_> {
             let FnArg::Typed(pat_ty) = input else {
                 continue;
             };
-            let name = type_name(&pat_ty.ty, &self.modules);
-            record_typed(&pat_ty.pat, name, &self.modules, &mut bound);
+            let name = type_name(&pat_ty.ty, &self.names());
+            record_typed(&pat_ty.pat, name, &self.names(), &mut bound);
         }
         self.scopes.push(bound);
+    }
+
+    fn bind_patterns<'p>(&mut self, pats: impl Iterator<Item = &'p Pat>) {
+        let pats: Vec<&Pat> = pats.collect();
+        let mut bound = HashMap::new();
+        {
+            let names = self.names();
+            for pat in pats {
+                record_bindings(pat, &names, &mut bound);
+            }
+        }
+        if let Some(scope) = self.scopes.last_mut() {
+            scope.extend(bound);
+        }
+    }
+
+    fn names(&self) -> NameScope<'_> {
+        NameScope {
+            place: &self.place,
+            inline: &self.modules,
+            imports: self.imports.last().unwrap_or_else(|| empty_map()),
+            ambiguous: self.ambiguous.last().unwrap_or_else(|| empty_set()),
+        }
     }
 
     fn pure_collect_body(&self, pat: &Pat, body: &Block) -> Option<&'static str> {
@@ -185,7 +291,7 @@ impl CollectVisitor<'_> {
         match expr {
             Expr::MethodCall(call) => {
                 let (receiver, payload) = collect_call(call)?;
-                if self.proven_delivery(call, &receiver) || !expr_uses(payload, &idents) {
+                if skips_collect(self, &idents, &receiver, payload, call) {
                     return None;
                 }
                 Some(
@@ -198,8 +304,7 @@ impl CollectVisitor<'_> {
                     return None;
                 };
                 let (receiver, payload) = collect_call(call)?;
-                if self.proven_delivery(call, &receiver)
-                    || !expr_uses(payload, &idents)
+                if skips_collect(self, &idents, &receiver, payload, call)
                     || !pure_filter(&expr_if.cond, &idents, &receiver)
                 {
                     return None;
@@ -524,51 +629,80 @@ fn effectful(expr: &Expr) -> bool {
     effects.0
 }
 
+fn skips_collect(
+    visitor: &CollectVisitor<'_>,
+    idents: &[String],
+    receiver: &[String],
+    payload: &Expr,
+    call: &ExprMethodCall,
+) -> bool {
+    receiver
+        .first()
+        .is_some_and(|root| idents.iter().any(|ident| ident == root))
+        || mentions_receiver(payload, receiver)
+        || visitor.proven_delivery(call, receiver)
+        || !expr_uses(payload, idents)
+}
+
 fn index_file(
     file: &syn::File,
+    place: &FilePlace,
     delivering: &mut HashSet<String>,
     stores: &mut HashSet<String>,
     fields: &mut HashMap<String, HashMap<String, String>>,
 ) {
-    let mut modules = Vec::new();
-    index_items(&file.items, &mut modules, delivering, stores, fields);
+    let mut inline = Vec::new();
+    index_items(&file.items, place, &mut inline, delivering, stores, fields);
 }
 
 fn index_items(
     items: &[Item],
-    modules: &mut Vec<String>,
+    place: &FilePlace,
+    inline: &mut Vec<String>,
     delivering: &mut HashSet<String>,
     stores: &mut HashSet<String>,
     fields: &mut HashMap<String, HashMap<String, String>>,
 ) {
-    for item in items {
-        match item {
-            Item::Struct(item) => {
-                let key = join_path(modules, &[item.ident.to_string()]);
-                fields
-                    .entry(key)
-                    .or_insert_with(|| field_types(&item.fields, modules));
-            }
-            Item::Impl(item) => note_push(item, modules, delivering, stores),
-            Item::Mod(item) => {
-                if let Some((_, nested)) = &item.content {
-                    modules.push(item.ident.to_string());
-                    index_items(nested, modules, delivering, stores, fields);
-                    modules.pop();
+    let (imports, ambiguous) = module_imports(items, place, inline);
+    let mut nested = Vec::new();
+    {
+        let names = NameScope {
+            place,
+            inline,
+            imports: &imports,
+            ambiguous: &ambiguous,
+        };
+        for item in items {
+            match item {
+                Item::Struct(item) => {
+                    let key = names.local(&item.ident.to_string());
+                    let map = field_types(&item.fields, &names);
+                    fields.entry(key).or_insert(map);
                 }
+                Item::Impl(item) => note_push(item, &names, delivering, stores),
+                Item::Mod(item) => {
+                    if let Some((_, content)) = &item.content {
+                        nested.push((item.ident.to_string(), content.as_slice()));
+                    }
+                }
+                _ => {}
             }
-            _ => {}
         }
+    }
+    for (name, content) in nested {
+        inline.push(name);
+        index_items(content, place, inline, delivering, stores, fields);
+        inline.pop();
     }
 }
 
-fn field_types(fields: &Fields, modules: &[String]) -> HashMap<String, String> {
+fn field_types(fields: &Fields, names: &NameScope<'_>) -> HashMap<String, String> {
     let mut map = HashMap::new();
     match fields {
         Fields::Named(named) => {
             for field in &named.named {
                 if let Some(ident) = &field.ident
-                    && let Some(ty) = type_name(&field.ty, modules)
+                    && let Some(ty) = type_name(&field.ty, names)
                 {
                     map.insert(ident.to_string(), ty);
                 }
@@ -576,7 +710,7 @@ fn field_types(fields: &Fields, modules: &[String]) -> HashMap<String, String> {
         }
         Fields::Unnamed(unnamed) => {
             for (index, field) in unnamed.unnamed.iter().enumerate() {
-                if let Some(ty) = type_name(&field.ty, modules) {
+                if let Some(ty) = type_name(&field.ty, names) {
                     map.insert(index.to_string(), ty);
                 }
             }
@@ -588,11 +722,11 @@ fn field_types(fields: &Fields, modules: &[String]) -> HashMap<String, String> {
 
 fn note_push(
     item: &ItemImpl,
-    modules: &[String],
+    names: &NameScope<'_>,
     delivering: &mut HashSet<String>,
     stores: &mut HashSet<String>,
 ) {
-    let Some(name) = type_name(&item.self_ty, modules) else {
+    let Some(name) = type_name(&item.self_ty, names) else {
         return;
     };
     let mut saw_push = false;
@@ -625,47 +759,48 @@ fn note_push(
     }
 }
 
-fn record_bindings(pat: &Pat, modules: &[String], scope: &mut HashMap<String, Option<String>>) {
+fn record_bindings(pat: &Pat, names: &NameScope<'_>, scope: &mut HashMap<String, Option<String>>) {
     match pat {
         Pat::Type(typed) => {
-            let named = type_name(&typed.ty, modules);
-            record_typed(&typed.pat, named, modules, scope);
+            let named = type_name(&typed.ty, names);
+            record_typed(&typed.pat, named, names, scope);
         }
         Pat::Ident(ident) => {
             if ident.ident != "_" {
                 scope.insert(ident.ident.to_string(), None);
             }
             if let Some((_, sub)) = &ident.subpat {
-                record_bindings(sub, modules, scope);
+                record_bindings(sub, names, scope);
             }
         }
-        Pat::Reference(inner) => record_bindings(&inner.pat, modules, scope),
-        Pat::Paren(inner) => record_bindings(&inner.pat, modules, scope),
+        Pat::Reference(inner) => record_bindings(&inner.pat, names, scope),
+        Pat::Paren(inner) => record_bindings(&inner.pat, names, scope),
         Pat::Tuple(tuple) => {
             for element in &tuple.elems {
-                record_bindings(element, modules, scope);
+                record_bindings(element, names, scope);
             }
         }
         Pat::TupleStruct(tuple) => {
             for element in &tuple.elems {
-                record_bindings(element, modules, scope);
+                record_bindings(element, names, scope);
             }
         }
         Pat::Slice(slice) => {
             for element in &slice.elems {
-                record_bindings(element, modules, scope);
+                record_bindings(element, names, scope);
             }
         }
         Pat::Struct(fields) => {
             for field in &fields.fields {
-                record_bindings(&field.pat, modules, scope);
+                record_bindings(&field.pat, names, scope);
             }
         }
         Pat::Or(or) => {
             for case in &or.cases {
-                record_bindings(case, modules, scope);
+                record_bindings(case, names, scope);
             }
         }
+        Pat::Guard(guard) => record_bindings(&guard.pat, names, scope),
         _ => {}
     }
 }
@@ -673,7 +808,7 @@ fn record_bindings(pat: &Pat, modules: &[String], scope: &mut HashMap<String, Op
 fn record_typed(
     pat: &Pat,
     ty: Option<String>,
-    modules: &[String],
+    names: &NameScope<'_>,
     scope: &mut HashMap<String, Option<String>>,
 ) {
     match pat {
@@ -682,35 +817,108 @@ fn record_typed(
                 scope.insert(ident.ident.to_string(), ty.clone());
             }
             if let Some((_, sub)) = &ident.subpat {
-                record_bindings(sub, modules, scope);
+                record_bindings(sub, names, scope);
             }
         }
-        Pat::Reference(inner) => record_typed(&inner.pat, ty, modules, scope),
-        Pat::Paren(inner) => record_typed(&inner.pat, ty, modules, scope),
+        Pat::Reference(inner) => record_typed(&inner.pat, ty, names, scope),
+        Pat::Paren(inner) => record_typed(&inner.pat, ty, names, scope),
         Pat::Type(inner) => {
-            let named = type_name(&inner.ty, modules);
-            record_typed(&inner.pat, named, modules, scope);
+            let named = type_name(&inner.ty, names);
+            record_typed(&inner.pat, named, names, scope);
         }
-        other => record_bindings(other, modules, scope),
+        other => record_bindings(other, names, scope),
     }
 }
 
-/// A single-segment path joins the inline module stack. `self`, `super`, and
-/// `crate` walk that stack. At crate root, `a::Batch` is that path. Inside
-/// another module the same spelling can mean `b::a::Batch`, so it stays
-/// unresolved and cannot inherit a crate-root delivery.
-fn qualify(path: &syn::Path, modules: &[String]) -> Option<String> {
-    let idents: Vec<String> = path
-        .segments
-        .iter()
-        .map(|segment| segment.ident.to_string())
-        .collect();
-    let named = if path.leading_colon.is_some() {
-        idents.join("::")
-    } else {
+#[derive(Clone)]
+struct FilePlace {
+    crate_name: String,
+    file_modules: Vec<String>,
+}
+
+impl FilePlace {
+    fn fixture() -> Self {
+        Self {
+            crate_name: "fixture".to_string(),
+            file_modules: Vec::new(),
+        }
+    }
+
+    /// `#[path]` is not applied. The module is `src` relative to the nearest
+    /// `Cargo.toml`: `registry/slots.rs` is `registry::slots`.
+    fn from_path(path: &Path, workspace: &Path) -> Self {
+        let absolute = absolute_path(path, workspace);
+        let Some(root) = crate_root(&absolute) else {
+            return Self::fixture();
+        };
+        let workspace = workspace
+            .canonicalize()
+            .unwrap_or_else(|_| workspace.to_path_buf());
+        let crate_name = root
+            .strip_prefix(&workspace)
+            .unwrap_or(root.as_path())
+            .to_string_lossy()
+            .replace('\\', "/");
+        Self {
+            crate_name,
+            file_modules: file_modules(&root, &absolute),
+        }
+    }
+
+    fn prefix(&self, inline: &[String]) -> Vec<String> {
+        let mut parts = vec![self.crate_name.clone()];
+        parts.extend(self.file_modules.iter().cloned());
+        parts.extend(inline.iter().cloned());
+        parts
+    }
+
+    fn local(&self, inline: &[String], name: &str) -> String {
+        let mut parts = self.prefix(inline);
+        parts.push(name.to_string());
+        parts.join("::")
+    }
+
+    fn rooted(&self, tail: &[String]) -> String {
+        let mut parts = vec![self.crate_name.clone()];
+        parts.extend(tail.iter().cloned());
+        parts.join("::")
+    }
+
+    fn parent(&self, inline: &[String], depth: usize) -> Vec<String> {
+        let mut parts = self.prefix(inline);
+        for _ in 0..depth {
+            if parts.len() > 1 {
+                parts.pop();
+            }
+        }
+        parts
+    }
+}
+
+struct NameScope<'a> {
+    place: &'a FilePlace,
+    inline: &'a [String],
+    imports: &'a HashMap<String, String>,
+    ambiguous: &'a HashSet<String>,
+}
+
+impl NameScope<'_> {
+    fn local(&self, name: &str) -> String {
+        self.place.local(self.inline, name)
+    }
+
+    fn resolve_path(&self, path: &syn::Path) -> Option<String> {
+        let idents: Vec<String> = path
+            .segments
+            .iter()
+            .map(|segment| segment.ident.to_string())
+            .collect();
+        if path.leading_colon.is_some() {
+            return non_empty(idents.join("::"));
+        }
         match idents.first().map(String::as_str) {
-            Some("crate") => idents[1..].join("::"),
-            Some("self") => join_path(modules, &idents[1..]),
+            Some("crate") => non_empty(self.place.rooted(&idents[1..])),
+            Some("self") => non_empty(join_parts(&self.place.prefix(self.inline), &idents[1..])),
             Some("super") => {
                 let mut depth = 0usize;
                 let mut rest = idents.as_slice();
@@ -718,32 +926,32 @@ fn qualify(path: &syn::Path, modules: &[String]) -> Option<String> {
                     depth += 1;
                     rest = &rest[1..];
                 }
-                let parent = modules.len().saturating_sub(depth);
-                join_path(&modules[..parent], rest)
+                non_empty(join_parts(&self.place.parent(self.inline, depth), rest))
             }
-            _ if idents.len() == 1 => join_path(modules, &idents),
-            _ if modules.is_empty() => idents.join("::"),
-            _ => return None,
+            _ if idents.len() == 1 => {
+                let name = &idents[0];
+                if self.ambiguous.contains(name) {
+                    return None;
+                }
+                if let Some(imported) = self.imports.get(name) {
+                    return Some(imported.clone());
+                }
+                Some(self.local(name))
+            }
+            _ if self.place.file_modules.is_empty() && self.inline.is_empty() => {
+                non_empty(self.place.rooted(&idents))
+            }
+            _ => None,
         }
-    };
-    if named.is_empty() { None } else { Some(named) }
+    }
 }
 
-fn join_path(modules: &[String], rest: &[String]) -> String {
-    modules
-        .iter()
-        .chain(rest)
-        .cloned()
-        .collect::<Vec<_>>()
-        .join("::")
-}
-
-fn type_name(ty: &Type, modules: &[String]) -> Option<String> {
+fn type_name(ty: &Type, names: &NameScope<'_>) -> Option<String> {
     match ty {
-        Type::Reference(inner) => type_name(&inner.elem, modules),
-        Type::Paren(inner) => type_name(&inner.elem, modules),
-        Type::Group(inner) => type_name(&inner.elem, modules),
-        Type::Path(path) => qualify(&path.path, modules),
+        Type::Reference(inner) => type_name(&inner.elem, names),
+        Type::Paren(inner) => type_name(&inner.elem, names),
+        Type::Group(inner) => type_name(&inner.elem, names),
+        Type::Path(path) => names.resolve_path(&path.path),
         _ => None,
     }
 }
@@ -831,6 +1039,219 @@ fn assigns(op: BinOp) -> bool {
     )
 }
 
+fn module_imports(
+    items: &[Item],
+    place: &FilePlace,
+    inline: &[String],
+) -> (HashMap<String, String>, HashSet<String>) {
+    let mut imports = HashMap::new();
+    let mut ambiguous = HashSet::new();
+    for item in items {
+        if let Item::Use(item_use) = item {
+            record_use(
+                &item_use.tree,
+                &[],
+                place,
+                inline,
+                &mut imports,
+                &mut ambiguous,
+            );
+        }
+    }
+    (imports, ambiguous)
+}
+
+fn record_use(
+    tree: &UseTree,
+    base: &[String],
+    place: &FilePlace,
+    inline: &[String],
+    imports: &mut HashMap<String, String>,
+    ambiguous: &mut HashSet<String>,
+) {
+    match tree {
+        UseTree::Path(path) => {
+            let segment = path.ident.to_string();
+            let next = if segment == "super" {
+                if base.is_empty() {
+                    place.parent(inline, 1)
+                } else {
+                    let mut next = base.to_vec();
+                    if next.len() > 1 {
+                        next.pop();
+                    }
+                    next
+                }
+            } else if base.is_empty() {
+                match segment.as_str() {
+                    "crate" => vec![place.crate_name.clone()],
+                    "self" => place.prefix(inline),
+                    _ if place.file_modules.is_empty() && inline.is_empty() => {
+                        vec![place.crate_name.clone(), segment]
+                    }
+                    _ => return,
+                }
+            } else {
+                let mut next = base.to_vec();
+                next.push(segment);
+                next
+            };
+            record_use(&path.tree, &next, place, inline, imports, ambiguous);
+        }
+        UseTree::Name(name) => bind_import(
+            imports,
+            ambiguous,
+            name.ident.to_string(),
+            join_parts(base, &[name.ident.to_string()]),
+        ),
+        UseTree::Rename(rename) => bind_import(
+            imports,
+            ambiguous,
+            rename.rename.to_string(),
+            join_parts(base, &[rename.ident.to_string()]),
+        ),
+        UseTree::Group(group) => {
+            for item in &group.items {
+                record_use(item, base, place, inline, imports, ambiguous);
+            }
+        }
+        UseTree::Glob(_) => {}
+    }
+}
+
+fn bind_import(
+    imports: &mut HashMap<String, String>,
+    ambiguous: &mut HashSet<String>,
+    local: String,
+    key: String,
+) {
+    if ambiguous.contains(&local) {
+        return;
+    }
+    match imports.get(&local) {
+        Some(existing) if existing == &key => {}
+        Some(_) => {
+            imports.remove(&local);
+            ambiguous.insert(local);
+        }
+        None => {
+            imports.insert(local, key);
+        }
+    }
+}
+
+fn join_parts(prefix: &[String], rest: &[String]) -> String {
+    prefix
+        .iter()
+        .cloned()
+        .chain(rest.iter().cloned())
+        .collect::<Vec<_>>()
+        .join("::")
+}
+
+fn non_empty(named: String) -> Option<String> {
+    if named.is_empty() { None } else { Some(named) }
+}
+
+fn empty_map() -> &'static HashMap<String, String> {
+    use std::sync::OnceLock;
+    static EMPTY: OnceLock<HashMap<String, String>> = OnceLock::new();
+    EMPTY.get_or_init(HashMap::new)
+}
+
+fn empty_set() -> &'static HashSet<String> {
+    use std::sync::OnceLock;
+    static EMPTY: OnceLock<HashSet<String>> = OnceLock::new();
+    EMPTY.get_or_init(HashSet::new)
+}
+
+fn read_source(ctx: &Context<'_>, path: &Path) -> Option<String> {
+    ctx.scan
+        .source(path)
+        .map(|text| text.to_string())
+        .or_else(|| fs::read_to_string(absolute_path(path, ctx.workspace_root)).ok())
+}
+
+/// Diagnostic files are the scan's selection. Proof files are those plus every
+/// `.rs` under each selected file's crate `src/`, so one file still sees its
+/// sibling impl. Violations are emitted only for the diagnostic files.
+fn proof_paths(diagnostic: &[PathBuf], workspace: &Path) -> Vec<PathBuf> {
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for path in diagnostic {
+        let absolute = absolute_path(path, workspace);
+        if seen.insert(absolute.clone()) {
+            out.push(path.clone());
+        }
+        if let Some(root) = crate_root(&absolute) {
+            collect_rs(&root.join("src"), &mut seen, &mut out);
+        }
+    }
+    out
+}
+
+fn collect_rs(dir: &Path, seen: &mut HashSet<PathBuf>, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.file_name().is_some_and(|name| name == "target") {
+            continue;
+        }
+        if path.is_dir() {
+            collect_rs(&path, seen, out);
+            continue;
+        }
+        if path.extension().is_some_and(|ext| ext == "rs") {
+            let absolute = path.canonicalize().unwrap_or(path);
+            if seen.insert(absolute.clone()) {
+                out.push(absolute);
+            }
+        }
+    }
+}
+
+fn absolute_path(path: &Path, workspace: &Path) -> PathBuf {
+    let joined = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        workspace.join(path)
+    };
+    joined.canonicalize().unwrap_or(joined)
+}
+
+fn crate_root(file: &Path) -> Option<PathBuf> {
+    let mut dir = file.parent()?.to_path_buf();
+    loop {
+        if dir.join("Cargo.toml").is_file() {
+            return Some(dir);
+        }
+        if !dir.pop() {
+            return None;
+        }
+    }
+}
+
+fn file_modules(crate_root: &Path, file: &Path) -> Vec<String> {
+    let Ok(rel) = file.strip_prefix(crate_root.join("src")) else {
+        return Vec::new();
+    };
+    let mut mods: Vec<String> = rel
+        .components()
+        .filter_map(|component| component.as_os_str().to_str().map(str::to_string))
+        .collect();
+    let Some(last) = mods.last_mut() else {
+        return mods;
+    };
+    if last == "mod.rs" || last == "lib.rs" || last == "main.rs" {
+        mods.pop();
+    } else if let Some(stem) = last.strip_suffix(".rs") {
+        *last = stem.to_string();
+    }
+    mods
+}
+
 #[cfg(test)]
 mod tests {
     use kithara_devtools_ratchet::{baseline::Baseline, violation::Severity};
@@ -838,11 +1259,24 @@ mod tests {
     use super::*;
 
     fn check(src: &str) -> Vec<Violation> {
-        let file = syn::parse_file(src).expect("fixture parses");
+        judge(&FilePlace::fixture(), &[(FilePlace::fixture(), src)], src)
+    }
+
+    fn judge(place: &FilePlace, indexed: &[(FilePlace, &str)], src: &str) -> Vec<Violation> {
         let mut delivering = HashSet::new();
         let mut stores = HashSet::new();
         let mut fields = HashMap::new();
-        index_file(&file, &mut delivering, &mut stores, &mut fields);
+        for (indexed_place, text) in indexed {
+            let file = syn::parse_file(text).expect("indexed fixture parses");
+            index_file(
+                &file,
+                indexed_place,
+                &mut delivering,
+                &mut stores,
+                &mut fields,
+            );
+        }
+        let file = syn::parse_file(src).expect("fixture parses");
         let suppress = Suppressions::parse(src);
         let mut out = Vec::new();
         CollectVisitor {
@@ -850,6 +1284,9 @@ mod tests {
             suppress: &suppress,
             delivering: &delivering,
             fields: &fields,
+            place: place.clone(),
+            imports: Vec::new(),
+            ambiguous: Vec::new(),
             modules: Vec::new(),
             scopes: Vec::new(),
             out: &mut out,
@@ -919,32 +1356,57 @@ fn field(xs: &[u8], batch: &mut Batch) {
 
     #[test]
     fn the_real_cancelled_batch_is_indexed_as_a_delivery() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../kithara-download/src");
-        let batch = std::fs::read_to_string(root.join("batch.rs")).expect("batch.rs");
-        let slots = std::fs::read_to_string(root.join("registry/slots.rs")).expect("slots.rs");
-        let batch_file = syn::parse_file(&batch).expect("batch.rs parses");
+        let workspace = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let batch_path = workspace.join("crates/kithara-download/src/batch.rs");
+        let slots_path = workspace.join("crates/kithara-download/src/registry/slots.rs");
+        let batch_place = FilePlace::from_path(&batch_path, &workspace);
+        let slots_place = FilePlace::from_path(&slots_path, &workspace);
+        let key = batch_place.local(&[], "CancelledBatch");
+        let batch = fs::read_to_string(&batch_path).expect("batch.rs");
+        let slots = fs::read_to_string(&slots_path).expect("slots.rs");
+        let proof = proof_paths(std::slice::from_ref(&slots_path), &workspace);
+        assert!(
+            proof.iter().any(|path| path.ends_with("batch.rs")),
+            "a slots-only diagnostic still proves batch.rs: {proof:?}"
+        );
+
+        let together = judge(
+            &slots_place,
+            &[
+                (batch_place.clone(), batch.as_str()),
+                (slots_place.clone(), slots.as_str()),
+            ],
+            &slots,
+        );
+        assert!(
+            together.is_empty(),
+            "real slots loop stayed a collect: {together:?} key={key}"
+        );
+
+        let alone = judge(
+            &slots_place,
+            &[(slots_place.clone(), slots.as_str())],
+            &slots,
+        );
+        assert!(
+            !alone.is_empty(),
+            "slots without batch.rs must not inherit CancelledBatch"
+        );
         let mut delivering = HashSet::new();
         let mut stores = HashSet::new();
         let mut fields = HashMap::new();
-        index_file(&batch_file, &mut delivering, &mut stores, &mut fields);
-        assert!(
-            delivering.contains("CancelledBatch"),
-            "delivering={delivering:?} stores={stores:?}"
+        index_file(
+            &syn::parse_file(&batch).expect("batch.rs parses"),
+            &batch_place,
+            &mut delivering,
+            &mut stores,
+            &mut fields,
         );
-        let slots_file = syn::parse_file(&slots).expect("slots.rs parses");
-        let suppress = Suppressions::parse(&slots);
-        let mut out = Vec::new();
-        CollectVisitor {
-            rel: "slots.rs",
-            suppress: &suppress,
-            delivering: &delivering,
-            fields: &fields,
-            modules: Vec::new(),
-            scopes: Vec::new(),
-            out: &mut out,
-        }
-        .visit_file(&slots_file);
-        assert!(out.is_empty(), "real slots loop stayed a collect: {out:?}");
+        assert!(
+            delivering.contains(&key),
+            "delivering={delivering:?} stores={stores:?} key={key}"
+        );
+        assert!(!delivering.contains("CancelledBatch"));
     }
 
     #[test]
@@ -1160,6 +1622,114 @@ fn f(xs: &[u8], out: &mut Wrap) {
     fn an_entry_extend_is_not_a_path_collect() {
         let src = "fn f(map: &mut std::collections::BTreeMap<String, Vec<u8>>, items: Vec<(String, u8)>) {\n    for (key, value) in items { map.entry(key).or_default().push(value); }\n}\n";
         assert!(messages(src).is_empty());
+    }
+
+    #[test]
+    fn the_same_short_name_in_another_crate_does_not_share_delivery() {
+        let alpha = FilePlace {
+            crate_name: "alpha".to_string(),
+            file_modules: Vec::new(),
+        };
+        let beta = FilePlace {
+            crate_name: "beta".to_string(),
+            file_modules: Vec::new(),
+        };
+        let delivering = "\
+struct Batch;
+impl Batch {
+    fn push(&mut self, entry: u8) { deliver(entry); }
+}
+fn deliver(_: u8) {}
+";
+        let caller = "\
+fn f(xs: &[u8], out: &mut Batch) {
+    for x in xs { out.push(*x); }
+}
+";
+        let out = judge(
+            &beta,
+            &[(alpha, delivering), (beta.clone(), caller)],
+            caller,
+        );
+        assert_eq!(out.len(), 1);
+    }
+
+    #[test]
+    fn a_named_use_is_clean_only_when_the_impl_file_is_indexed() {
+        let batch_place = FilePlace {
+            crate_name: "demo".to_string(),
+            file_modules: vec!["batch".to_string()],
+        };
+        let slots_place = FilePlace {
+            crate_name: "demo".to_string(),
+            file_modules: vec!["registry".to_string(), "slots".to_string()],
+        };
+        let batch = "\
+pub struct Batch;
+impl Batch {
+    pub fn push(&mut self, entry: u8) { deliver(entry); }
+}
+pub fn deliver(_: u8) {}
+";
+        let slots = "\
+use crate::batch::Batch;
+fn cancel(items: &[u8], batch: &mut Batch) {
+    for entry in items { batch.push(*entry); }
+}
+";
+        let qualified = "\
+fn cancel(items: &[u8], batch: &mut crate::batch::Batch) {
+    for entry in items { batch.push(*entry); }
+}
+";
+        let together = judge(
+            &slots_place,
+            &[(batch_place.clone(), batch), (slots_place.clone(), slots)],
+            slots,
+        );
+        assert!(together.is_empty(), "{together:?}");
+        let alone = judge(&slots_place, &[(slots_place.clone(), slots)], slots);
+        assert_eq!(alone.len(), 1);
+        let by_path = judge(
+            &slots_place,
+            &[(batch_place, batch), (slots_place.clone(), qualified)],
+            qualified,
+        );
+        assert!(by_path.is_empty(), "{by_path:?}");
+    }
+
+    #[test]
+    fn a_loop_bound_receiver_is_not_a_collect() {
+        let src =
+            "fn f(pairs: Vec<(Vec<u8>, u8)>) {\n    for (out, x) in pairs { out.push(x); }\n}\n";
+        assert!(messages(src).is_empty());
+    }
+
+    #[test]
+    fn a_payload_that_reads_the_destination_is_not_a_collect() {
+        let src = "fn f(xs: &[u8]) {\n    let mut out = Vec::new();\n    for x in xs { out.push(out.len() + *x); }\n}\n";
+        assert!(messages(src).is_empty());
+    }
+
+    #[test]
+    fn a_shadowed_vec_does_not_inherit_an_outer_delivery() {
+        let header = "\
+struct Batch;
+impl Batch {
+    fn push(&mut self, entry: u8) { deliver(entry); }
+}
+fn deliver(_: u8) {}
+";
+        let cases = [
+            "fn f(out: &mut Batch, xs: &[u8]) {\n    for out in [Vec::<u8>::new()] {\n        for x in xs { out.push(*x); }\n    }\n}\n",
+            "fn f(out: &mut Batch, xs: &[u8]) {\n    let _ = |out: Vec<u8>| { for x in xs { out.push(x); } };\n}\n",
+            "fn f(out: &mut Batch, xs: &[u8]) {\n    if let out = Vec::<u8>::new() {\n        for x in xs { out.push(*x); }\n    }\n}\n",
+            "fn f(out: &mut Batch, xs: &[u8]) {\n    match Vec::<u8>::new() {\n        out => { for x in xs { out.push(*x); } }\n    }\n}\n",
+        ];
+        for case in cases {
+            let src = format!("{header}{case}");
+            assert_eq!(messages(&src).len(), 1, "{src}");
+        }
     }
 
     #[test]

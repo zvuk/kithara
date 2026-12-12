@@ -16,17 +16,24 @@ document near its budget still crosses it when two branches each add a line.
 `just lint fix <path>` is the one local command for humans and agents. The
 path is workspace-relative and may be repeated. Without one, the command
 refuses instead of rewriting the workspace. It runs the fixers that already
-exist on those paths, then `just fmt`, and leaves the diff to inspect. A
-step that still reports diagnostics does not skip the later fixers or
-formatting. The command exits non-zero after that full sequence when any
-step did:
+exist on those paths, then formats those same paths, and leaves the diff to
+inspect. A neighbor that was not named stays untouched. `just fmt` is still
+the whole-tree formatter and is not the last step of this command. A step
+that still reports diagnostics does not skip the later fixers or formatting.
+The command exits non-zero after that full sequence when any step did:
 
 ```
 just lint fix crates/kithara-devtools-style
 ```
 
-`just fmt` stays formatting only. The commit hook and CI run `just lint fast`
-and `just fmt check`. They do not rewrite the tree and they do not push.
+`just fmt` stays whole-tree formatting only. The commit hook and CI run
+`just lint fast` and `just fmt check`. They do not rewrite the tree and they
+do not push. `just lint fast` and `just lint gate` run `derivable_getter` and
+`derivable_delegation` only. `pure_collect_loop` runs in `just lint idioms`,
+which `just lint static` and `just lint full` include, and which the CI lint
+lane runs. A scoped format pass rewrites Rust, TOML, and JSON under the
+named path. It does not rewrite Markdown or Cargo manifests; those stay on
+`just fmt`.
 
 Every ratchet that can rewrite code does so under `--fix`. Prefer it to editing by
 hand: it applies the check's own rule mechanically, and the diff is the review. It

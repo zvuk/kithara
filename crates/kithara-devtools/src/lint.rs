@@ -200,6 +200,9 @@ for arg in "$@"; do
   if [ "$arg" = "other" ]; then
     printf 'touched\n' > "$HARNESS_WORK/other/file"
   fi
+  if [ -f "$arg" ]; then
+    printf 'formatted\n' > "$arg"
+  fi
 done
 if [ "$FAIL_AST_GREP" = "1" ] && [ "$1" = "lint" ] && [ "$2" = "ast-grep" ]; then
   exit 1
@@ -259,7 +262,7 @@ exit 0
             "lint style --fix --allow-dirty --path owned",
             "lint idioms --fix --allow-dirty --path owned",
             "lint typos --fix --allow-dirty -- owned",
-            "fmt",
+            "_xtask format --allow-dirty -- owned",
         ] {
             assert!(log.contains(step), "missing {step} in {log}");
         }
@@ -292,5 +295,26 @@ exit 0
             other
         );
         assert!(!log.contains("other"), "{log}");
+    }
+
+    #[test]
+    fn lint_fix_formats_the_given_path_and_leaves_its_neighbor() {
+        let harness = Harness::new("fmt-scope");
+        let owned = harness.root.join("work/owned/needs_fmt.rs");
+        let other = harness.root.join("work/other/needs_fmt.rs");
+        fs::write(&owned, "fn  owned( ){}\n").expect("owned rust");
+        fs::write(&other, "fn  other( ){}\n").expect("neighbor rust");
+        let (code, log) = harness.run(false, &["owned/needs_fmt.rs"]);
+        assert_eq!(code, 0, "{log}");
+        assert!(
+            log.contains("_xtask format --allow-dirty -- owned/needs_fmt.rs"),
+            "{log}"
+        );
+        assert!(!log.contains("other/needs_fmt.rs"), "{log}");
+        assert_eq!(fs::read_to_string(&owned).expect("owned"), "formatted\n");
+        assert_eq!(
+            fs::read_to_string(&other).expect("neighbor"),
+            "fn  other( ){}\n"
+        );
     }
 }

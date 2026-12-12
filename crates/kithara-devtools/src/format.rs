@@ -28,6 +28,9 @@ pub struct FormatArgs {
     /// Check formatting without modifying files.
     #[arg(long)]
     check: bool,
+    /// Format these paths instead of the whole tree.
+    #[arg(value_name = "PATH")]
+    paths: Vec<PathBuf>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, ValueEnum)]
@@ -62,10 +65,50 @@ pub(crate) fn run(args: &FormatArgs, ctx: &Ctx) -> Result<()> {
     if !args.check {
         ensure_clean_tree(&ctx.root, args.allow_dirty, "format")?;
     }
+    if !args.paths.is_empty() {
+        for path in &args.paths {
+            format_scope(&ctx.root, path, &ctx.config.tools)
+                .with_context(|| format!("format path {}", path.display()))?;
+        }
+        return Ok(());
+    }
 
     for target in selected_targets(args) {
         run_target(target, args.check, ctx)
             .with_context(|| format!("format target `{}`", target.name()))?;
+    }
+    Ok(())
+}
+
+/// Formats `path` when it is a file, or the Rust, TOML, and JSON files under
+/// it when it is a directory. Cargo manifests and Markdown stay with the
+/// whole-tree formatter.
+fn format_scope(root: &Path, path: &Path, tools: &ToolsConfig) -> Result<()> {
+    let candidate = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        root.join(path)
+    };
+    let path = fs::canonicalize(&candidate)
+        .with_context(|| format!("resolve formatting path {}", candidate.display()))?;
+    if path.is_dir() {
+        return format_dir(root, &path, tools);
+    }
+    format_path(root, &path, tools)
+}
+
+fn format_dir(root: &Path, dir: &Path, tools: &ToolsConfig) -> Result<()> {
+    for entry in fs::read_dir(dir).with_context(|| format!("read {}", dir.display()))? {
+        let entry = entry.with_context(|| format!("read {}", dir.display()))?;
+        let path = entry.path();
+        if path.file_name() == Some(OsStr::new("target")) {
+            continue;
+        }
+        if path.is_dir() {
+            format_dir(root, &path, tools)?;
+        } else {
+            format_path(root, &path, tools)?;
+        }
     }
     Ok(())
 }
@@ -585,6 +628,7 @@ mod tests {
             only: Vec::new(),
             allow_dirty: false,
             check: true,
+            paths: Vec::new(),
         };
 
         assert_eq!(
