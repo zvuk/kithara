@@ -16,7 +16,7 @@ pub struct ReverbConfig {
 #[bon]
 impl ReverbConfig {
     #[builder(builder_type(vis = "pub"), start_fn(name = builder, vis = "pub"), finish_fn(vis = "pub"))]
-    fn new(
+    const fn new(
         #[builder(default)] decay: Decay,
         #[builder(default)] damping: Damping,
         #[builder(default)] width: Width,

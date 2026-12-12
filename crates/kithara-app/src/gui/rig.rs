@@ -5,10 +5,10 @@ use iced::window::Id;
 #[cfg(feature = "broadcast")]
 use kithara::worker::{Worker, WorkerConfig};
 use kithara::{
-    host::{HostConfig, HostOwned},
+    host::{DeckId, HostConfig, HostOwned},
     platform::{
         CancelToken,
-        sync::Arc,
+        sync::{Arc, Mutex},
         thread,
         time::{Duration, Instant, WallInstant},
         tokio::{
@@ -31,7 +31,7 @@ use crate::{
     analysis::AnalysisHandle,
     broadcast::Broadcaster,
     config::{AppBroadcastConfig, AppConfig},
-    deck::{self, DeckSet, EqMode},
+    deck::{DeckSet, EqMode, mock},
     engine::{Engine, EngineSnapshot, Envelope},
     pools::{AppHost, AppQueue, AppQueueControl},
     state::{GridPost, StateController},
@@ -70,10 +70,7 @@ pub(crate) struct Rig {
     /// The device the output plays on; without one the rig renders as fast
     /// as it is asked to.
     pub(crate) device: Option<Device>,
-    states: Vec<(
-        kithara::host::DeckId,
-        Arc<kithara::platform::sync::Mutex<crate::state::UiState>>,
-    )>,
+    states: Vec<(DeckId, Arc<Mutex<crate::state::UiState>>)>,
     _runtime: Runtime,
 }
 
@@ -88,21 +85,29 @@ impl Rig {
     pub(crate) const DEVICE_BLOCK_FRAMES: NonZeroU32 =
         NonZeroU32::new(1_024).expect("nonzero block");
 
-    /// Budget for a wait that only ends once `audio` has played: a track
-    /// reaching its own end, an entry quantized to the host's bar, a
-    /// crossfade running out.
-    ///
-    /// Playing that audio IS the wait, so it is not slack inside
-    /// [`DEADLINE`](Self::DEADLINE) — a span as long as that constant leaves
-    /// the engine no time at all to answer, and the assert fires on a
-    /// deadline no run could have met. The audio carries the budget and
-    /// `DEADLINE` is what remains for the answer.
-    pub(crate) const fn playout(audio: Duration) -> Duration {
-        audio.saturating_add(Self::DEADLINE)
-    }
-
     pub(crate) fn applied_seq(&self) -> u64 {
         self.snapshots.load().applied_seq
+    }
+
+    /// Applies the commands the UI sent and returns their sequence numbers.
+    #[test_attrs::hang_watchdog(timeout = Duration::from_secs(2))]
+    pub(crate) fn apply(&mut self) -> Vec<u64> {
+        let mut applied = Vec::new();
+        let _ = __hang_detector.remaining();
+        hang_tick!();
+        while let Ok(envelope) = self.commands.try_recv() {
+            applied.push(envelope.seq);
+            self.engine.apply(envelope);
+            let remaining = __hang_detector.remaining();
+            hang_tick!();
+            assert!(
+                !remaining.is_zero(),
+                "app fixture command application exceeded its idle budget"
+            );
+            hang_reset!();
+            let _ = __hang_detector.remaining();
+        }
+        applied
     }
 
     #[test_attrs::hang_watchdog(timeout = Duration::from_secs(2))]
@@ -130,7 +135,7 @@ impl Rig {
                 );
             });
             hang_reset!();
-            crate::mock::render_host(deck::mock::host(&mut session), 0..128, &config.shutdown)
+            crate::mock::render_host(mock::host(&mut session), 0..128, &config.shutdown)
                 .expect("the initial EQ layout renders");
             hang_reset!();
         }
@@ -174,14 +179,32 @@ impl Rig {
         }
     }
 
-    /// The rig with its output played on a device at 1x.
-    pub(crate) fn on_device(mut self) -> Self {
-        self.device = Some(Device::default());
-        self
+    pub(crate) fn close_window(&mut self) {
+        assert_eq!(
+            update(&mut self.ui, Message::WindowCloseRequested).units(),
+            1
+        );
+    }
+
+    pub(crate) fn configured(
+        runtime: Runtime,
+        config: &AppConfig,
+        plugins: Vec<Registration>,
+        host: AppHost,
+    ) -> Self {
+        let analysis = AnalysisHandle::channel(watch::channel(Arc::default()).1).0;
+        Self::with_host(
+            runtime,
+            config,
+            host,
+            Broadcaster::new(idle_broadcast(config)),
+            analysis,
+            plugins,
+        )
     }
 
     /// The host id of the deck the engine published under `letter`.
-    pub(crate) fn deck(&self, letter: &str) -> kithara::host::DeckId {
+    pub(crate) fn deck(&self, letter: &str) -> DeckId {
         self.snapshots
             .load()
             .lettered(letter)
@@ -189,11 +212,13 @@ impl Rig {
             .expect("the engine publishes the deck")
     }
 
-    pub(crate) fn close_window(&mut self) {
-        assert_eq!(
-            update(&mut self.ui, Message::WindowCloseRequested).units(),
-            1
+    /// Drops a library row playing `source` on deck `deck` and applies the load.
+    pub(crate) fn drop_on(&mut self, deck: &str, source: &str) {
+        self.send(
+            &format!("deck-{deck}/drop"),
+            ControlAction::Record(test_fixture::dragged(source)),
         );
+        self.pump();
     }
 
     pub(crate) fn flag(&self, key: &str) -> bool {
@@ -212,41 +237,47 @@ impl Rig {
         assert_eq!(update(&mut self.ui, message).units(), 0);
     }
 
-    /// Applies the commands the UI sent and returns their sequence numbers.
-    #[test_attrs::hang_watchdog(timeout = Duration::from_secs(2))]
-    pub(crate) fn apply(&mut self) -> Vec<u64> {
-        let mut applied = Vec::new();
-        let _ = __hang_detector.remaining();
-        hang_tick!();
-        while let Ok(envelope) = self.commands.try_recv() {
-            applied.push(envelope.seq);
-            self.engine.apply(envelope);
-            let remaining = __hang_detector.remaining();
-            hang_tick!();
-            assert!(
-                !remaining.is_zero(),
-                "app fixture command application exceeded its idle budget"
-            );
-            hang_reset!();
-            let _ = __hang_detector.remaining();
-        }
-        applied
+    pub(crate) fn offline() -> Self {
+        Self::offline_with(|_| {})
     }
 
-    #[test_attrs::hang_watchdog(timeout = Duration::from_secs(2))]
-    pub(crate) fn pump(&mut self) -> Vec<u64> {
-        let applied = self.apply();
-        let _ = __hang_detector.remaining();
-        crate::engine::render_fixture(self, 128);
-        self.engine.tick();
-        self.engine.publish();
-        let remaining = __hang_detector.remaining();
-        hang_tick!();
-        assert!(
-            !remaining.is_zero(),
-            "app fixture render and publication exceeded its idle budget"
+    pub(crate) fn offline_with(configure: impl FnOnce(&mut AppConfig)) -> Self {
+        let (runtime, mut config) = test_fixture::runtime_and_config();
+        configure(&mut config);
+        let host = crate::pools::host(
+            HostConfig::offline(config.worker.pools().clone())
+                .max_block_frames(Self::DEVICE_BLOCK_FRAMES)
+                .build(),
+        )
+        .expect("test host");
+
+        let mut states = Vec::new();
+        let mut rig = Self::build(
+            runtime,
+            &config,
+            host,
+            Broadcaster::new(idle_broadcast(&config)),
+            AnalysisHandle::channel(watch::channel(Arc::default()).1).0,
+            Vec::new(),
+            |queue, cancel, _grids| {
+                let state = Arc::new(Mutex::new(crate::state::UiState::new(queue.control())));
+                states.push((queue.id(), Arc::clone(&state)));
+                crate::state::test_fixture::controller_on(
+                    queue.control().clone(),
+                    cancel.child(),
+                    state,
+                )
+            },
         );
-        applied
+
+        rig.states = states;
+        rig
+    }
+
+    /// The rig with its output played on a device at 1x.
+    pub(crate) fn on_device(mut self) -> Self {
+        self.device = Some(Device::default());
+        self
     }
 
     pub(crate) fn playback() -> Self {
@@ -259,11 +290,6 @@ impl Rig {
             AnalysisHandle::channel(watch::channel(Arc::default()).1).0,
             queue,
         )
-    }
-
-    /// A playback rig whose decks ask `analysis` for their tracks.
-    pub(crate) fn playback_with(analysis: AnalysisHandle) -> Self {
-        Self::playback_rig(analysis, QueueConfigPatch::default())
     }
 
     pub(super) fn playback_rig(analysis: AnalysisHandle, queue: QueueConfigPatch) -> Self {
@@ -285,31 +311,38 @@ impl Rig {
         )
     }
 
-    fn with_host(
-        runtime: Runtime,
-        config: &AppConfig,
-        host: AppHost,
-        broadcast: Broadcaster,
-        analysis: AnalysisHandle,
-        plugins: Vec<Registration>,
-    ) -> Self {
-        let decks = analysis.clone();
-        Self::build(
-            runtime,
-            config,
-            host,
-            broadcast,
-            analysis,
-            plugins,
-            move |queue, cancel, grids| {
-                StateController::new(
-                    queue.control().clone(),
-                    cancel.child(),
-                    decks.clone(),
-                    grids,
-                )
-            },
-        )
+    /// A playback rig whose decks ask `analysis` for their tracks.
+    pub(crate) fn playback_with(analysis: AnalysisHandle) -> Self {
+        Self::playback_rig(analysis, QueueConfigPatch::default())
+    }
+
+    /// Budget for a wait that only ends once `audio` has played: a track
+    /// reaching its own end, an entry quantized to the host's bar, a
+    /// crossfade running out.
+    ///
+    /// Playing that audio IS the wait, so it is not slack inside
+    /// [`DEADLINE`](Self::DEADLINE) — a span as long as that constant leaves
+    /// the engine no time at all to answer, and the assert fires on a
+    /// deadline no run could have met. The audio carries the budget and
+    /// `DEADLINE` is what remains for the answer.
+    pub(crate) const fn playout(audio: Duration) -> Duration {
+        audio.saturating_add(Self::DEADLINE)
+    }
+
+    #[test_attrs::hang_watchdog(timeout = Duration::from_secs(2))]
+    pub(crate) fn pump(&mut self) -> Vec<u64> {
+        let applied = self.apply();
+        let _ = __hang_detector.remaining();
+        crate::engine::render_fixture(self, 128);
+        self.engine.tick();
+        self.engine.publish();
+        let remaining = __hang_detector.remaining();
+        hang_tick!();
+        assert!(
+            !remaining.is_zero(),
+            "app fixture render and publication exceeded its idle budget"
+        );
+        applied
     }
 
     pub(crate) fn scalar(&self, key: &str) -> f64 {
@@ -408,69 +441,31 @@ impl Rig {
         }
     }
 
-    pub(crate) fn offline() -> Self {
-        Self::offline_with(|_| {})
-    }
-
-    pub(crate) fn offline_with(configure: impl FnOnce(&mut AppConfig)) -> Self {
-        let (runtime, mut config) = test_fixture::runtime_and_config();
-        configure(&mut config);
-        let host = crate::pools::host(
-            HostConfig::offline(config.worker.pools().clone())
-                .max_block_frames(Self::DEVICE_BLOCK_FRAMES)
-                .build(),
-        )
-        .expect("test host");
-
-        let mut states = Vec::new();
-        let mut rig = Self::build(
-            runtime,
-            &config,
-            host,
-            Broadcaster::new(idle_broadcast(&config)),
-            AnalysisHandle::channel(watch::channel(Arc::default()).1).0,
-            Vec::new(),
-            |queue, cancel, _grids| {
-                let state = Arc::new(kithara::platform::sync::Mutex::new(
-                    crate::state::UiState::new(queue.control()),
-                ));
-                states.push((queue.id(), Arc::clone(&state)));
-                crate::state::test_fixture::controller_on(
-                    queue.control().clone(),
-                    cancel.child(),
-                    state,
-                )
-            },
-        );
-
-        rig.states = states;
-        rig
-    }
-
-    pub(crate) fn configured(
+    fn with_host(
         runtime: Runtime,
         config: &AppConfig,
-        plugins: Vec<Registration>,
         host: AppHost,
+        broadcast: Broadcaster,
+        analysis: AnalysisHandle,
+        plugins: Vec<Registration>,
     ) -> Self {
-        let analysis = AnalysisHandle::channel(watch::channel(Arc::default()).1).0;
-        Self::with_host(
+        let decks = analysis.clone();
+        Self::build(
             runtime,
             config,
             host,
-            Broadcaster::new(idle_broadcast(config)),
+            broadcast,
             analysis,
             plugins,
+            move |queue, cancel, grids| {
+                StateController::new(
+                    queue.control().clone(),
+                    cancel.child(),
+                    decks.clone(),
+                    grids,
+                )
+            },
         )
-    }
-
-    /// Drops a library row playing `source` on deck `deck` and applies the load.
-    pub(crate) fn drop_on(&mut self, deck: &str, source: &str) {
-        self.send(
-            &format!("deck-{deck}/drop"),
-            ControlAction::Record(test_fixture::dragged(source)),
-        );
-        self.pump();
     }
 }
 

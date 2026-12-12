@@ -67,14 +67,6 @@ pub(in crate::gui) enum DeckLayout {
 }
 
 impl DeckLayout {
-    /// The letters of the decks a layout shows, in the order it shows them.
-    pub(in crate::gui) const fn letters(self) -> &'static [&'static str] {
-        match self {
-            Self::Single => DeckSet::LETTERS.split_at(1).0,
-            Self::Dual => &DeckSet::LETTERS,
-        }
-    }
-
     pub(in crate::gui) const fn from_decks(decks: usize) -> Option<Self> {
         match decks {
             1 => Some(Self::Single),
@@ -87,6 +79,14 @@ impl DeckLayout {
         match self {
             Self::Single => "1 DECK",
             Self::Dual => "2 DECKS",
+        }
+    }
+
+    /// The letters of the decks a layout shows, in the order it shows them.
+    pub(in crate::gui) const fn letters(self) -> &'static [&'static str] {
+        match self {
+            Self::Single => DeckSet::LETTERS.split_at(1).0,
+            Self::Dual => &DeckSet::LETTERS,
         }
     }
 }
@@ -112,12 +112,9 @@ pub(in crate::gui) struct DeckViewState {
 }
 
 impl ViewCache {
-    delegate::delegate! {
-        to self.decks {
-            #[call(get)]
-            pub(in crate::gui) fn deck(&self, letter: &str) -> Option<&DeckCache>;
-            #[call(get_mut)]
-            pub(in crate::gui) fn deck_mut(&mut self, letter: &str) -> Option<&mut DeckCache>;
+    pub(in crate::gui) fn focus(&mut self, letter: &str) {
+        if let Some(laid_out) = self.layout.letters().iter().find(|laid| **laid == letter) {
+            self.focus_deck = laid_out;
         }
     }
 
@@ -147,12 +144,6 @@ impl ViewCache {
         }
     }
 
-    pub(in crate::gui) fn focus(&mut self, letter: &str) {
-        if let Some(laid_out) = self.layout.letters().iter().find(|laid| **laid == letter) {
-            self.focus_deck = laid_out;
-        }
-    }
-
     #[cfg(test)]
     pub(in crate::gui) fn with_decks(letters: &[&'static str]) -> Self {
         let mut cache = Self::default();
@@ -162,6 +153,15 @@ impl ViewCache {
         }
 
         cache
+    }
+
+    delegate::delegate! {
+        to self.decks {
+            #[call(get)]
+            pub(in crate::gui) fn deck(&self, letter: &str) -> Option<&DeckCache>;
+            #[call(get_mut)]
+            pub(in crate::gui) fn deck_mut(&mut self, letter: &str) -> Option<&mut DeckCache>;
+        }
     }
 }
 

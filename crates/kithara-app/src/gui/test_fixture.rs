@@ -185,25 +185,6 @@ pub(super) struct Calls {
 impl Probe {
     pub(super) const ID: &'static str = "probe";
 
-    pub(super) fn registered(label: &'static str) -> (Registration, Rc<RefCell<Calls>>) {
-        let calls = Rc::new(RefCell::new(Calls::default()));
-        let told = Rc::clone(&calls);
-        let registration = super::library::listed(Self::ID, move |text| {
-            Ok(Box::new(Self::new(label, text, told)?))
-        });
-        (registration, calls)
-    }
-
-    /// A probe whose page cannot be read, for `reason`.
-    pub(super) fn unreadable(label: &'static str, reason: &'static str) -> Registration {
-        super::library::listed(Self::ID, move |text| {
-            Ok(Box::new(Self {
-                reason: Some(reason),
-                ..Self::new(label, text, Rc::default())?
-            }))
-        })
-    }
-
     fn new(label: &str, text: &TextDoc, calls: Rc<RefCell<Calls>>) -> Result<Self, UiDocError> {
         let node = |key: &str, children| BranchNode {
             children,
@@ -225,20 +206,28 @@ impl Probe {
             reason: None,
         })
     }
+
+    pub(super) fn registered(label: &'static str) -> (Registration, Rc<RefCell<Calls>>) {
+        let calls = Rc::new(RefCell::new(Calls::default()));
+        let told = Rc::clone(&calls);
+        let registration = super::library::listed(Self::ID, move |text| {
+            Ok(Box::new(Self::new(label, text, told)?))
+        });
+        (registration, calls)
+    }
+
+    /// A probe whose page cannot be read, for `reason`.
+    pub(super) fn unreadable(label: &'static str, reason: &'static str) -> Registration {
+        super::library::listed(Self::ID, move |text| {
+            Ok(Box::new(Self {
+                reason: Some(reason),
+                ..Self::new(label, text, Rc::default())?
+            }))
+        })
+    }
 }
 
 impl LibrarySource for Probe {
-    fn read(&self, endpoint: &str) -> Option<ReadValue<'_>> {
-        (endpoint == "query").then_some(ReadValue::Text(&self.query))
-    }
-
-    fn write(&mut self, endpoint: &str, value: &WriteValue) {
-        self.calls.borrow_mut().written.push(endpoint.to_owned());
-        if let ("query", WriteValue::Text(query)) = (endpoint, value) {
-            self.query.clone_from(query);
-        }
-    }
-
     fn analysis_key(&self, _row: usize) -> Option<&str> {
         None
     }
@@ -253,6 +242,10 @@ impl LibrarySource for Probe {
 
     fn id(&self) -> &str {
         self.id
+    }
+
+    fn read(&self, endpoint: &str) -> Option<ReadValue<'_>> {
+        (endpoint == "query").then_some(ReadValue::Text(&self.query))
     }
 
     fn row_key(&self, _row: usize) -> Option<&str> {
@@ -275,6 +268,13 @@ impl LibrarySource for Probe {
     }
 
     fn tick(&mut self) {}
+
+    fn write(&mut self, endpoint: &str, value: &WriteValue) {
+        self.calls.borrow_mut().written.push(endpoint.to_owned());
+        if let ("query", WriteValue::Text(query)) = (endpoint, value) {
+            self.query.clone_from(query);
+        }
+    }
 }
 
 #[cfg(feature = "masonry")]

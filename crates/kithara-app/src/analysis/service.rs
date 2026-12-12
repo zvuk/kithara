@@ -121,24 +121,6 @@ impl AnalysisService {
 }
 
 impl Owner {
-    pub(super) fn track_facts(&self) -> BTreeMap<String, TrackFacts> {
-        self.entries
-            .iter()
-            .filter_map(|entry| {
-                let analysis = self.cache.analysis(entry.target());
-                let facts = TrackFacts {
-                    bpm: analysis
-                        .and_then(TrackAnalysis::grid)
-                        .map(|grid| grid.as_raw().bpm)
-                        .filter(|bpm| bpm.is_finite() && *bpm > 0.0),
-                    key: key_of(analysis),
-                };
-                (facts != TrackFacts::default())
-                    .then(|| (entry.config().source().to_string(), facts))
-            })
-            .collect()
-    }
-
     fn entry_for(
         &mut self,
         queue: &AppQueueControl,
@@ -169,34 +151,6 @@ impl Owner {
             self.entries.len() - 1
         });
         Some((index, config))
-    }
-
-    pub(super) fn prune_entries(&mut self) {
-        for index in (0..self.entries.len()).rev() {
-            let entry = &self.entries[index];
-            if entry.is_held() || entry.queue().track_source(entry.track_id()).is_some() {
-                continue;
-            }
-            if let Some(Activity::Running(run)) = &mut self.active
-                && run.entry == index
-            {
-                run.requeue = false;
-                self.runner.clear();
-                continue;
-            }
-            self.entries.remove(index);
-            self.pending.retain(|pending| *pending != index);
-            for pending in &mut self.pending {
-                if *pending > index {
-                    *pending -= 1;
-                }
-            }
-            if let Some(Activity::Running(run)) = &mut self.active
-                && run.entry > index
-            {
-                run.entry -= 1;
-            }
-        }
     }
 
     fn handle(&mut self, request: Request) {
@@ -244,6 +198,34 @@ impl Owner {
         );
         run.requeue = true;
         self.runner.clear();
+    }
+
+    pub(super) fn prune_entries(&mut self) {
+        for index in (0..self.entries.len()).rev() {
+            let entry = &self.entries[index];
+            if entry.is_held() || entry.queue().track_source(entry.track_id()).is_some() {
+                continue;
+            }
+            if let Some(Activity::Running(run)) = &mut self.active
+                && run.entry == index
+            {
+                run.requeue = false;
+                self.runner.clear();
+                continue;
+            }
+            self.entries.remove(index);
+            self.pending.retain(|pending| *pending != index);
+            for pending in &mut self.pending {
+                if *pending > index {
+                    *pending -= 1;
+                }
+            }
+            if let Some(Activity::Running(run)) = &mut self.active
+                && run.entry > index
+            {
+                run.entry -= 1;
+            }
+        }
     }
 
     pub(super) fn pump(&mut self) {
@@ -356,6 +338,24 @@ impl Owner {
         self.schedule(index, axis);
         self.pump();
         rx
+    }
+
+    pub(super) fn track_facts(&self) -> BTreeMap<String, TrackFacts> {
+        self.entries
+            .iter()
+            .filter_map(|entry| {
+                let analysis = self.cache.analysis(entry.target());
+                let facts = TrackFacts {
+                    bpm: analysis
+                        .and_then(TrackAnalysis::grid)
+                        .map(|grid| grid.as_raw().bpm)
+                        .filter(|bpm| bpm.is_finite() && *bpm > 0.0),
+                    key: key_of(analysis),
+                };
+                (facts != TrackFacts::default())
+                    .then(|| (entry.config().source().to_string(), facts))
+            })
+            .collect()
     }
 
     pub(super) fn warm(

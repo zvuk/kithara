@@ -16,7 +16,6 @@ use crate::gui::{
     },
 };
 
-const BARS: [&str; 2] = ["bar", "micro-bar"];
 const TALL: (u32, u32) = (1280, 760);
 
 type Told = Rc<RefCell<Calls>>;
@@ -44,6 +43,8 @@ fn open(ui: &mut Ui<'_, Studio>, bar: &str) {
 }
 
 fn standing(ui: &mut Ui<'_, Studio>) -> Vec<&'static str> {
+    const BARS: [&str; 2] = ["bar", "micro-bar"];
+
     BARS.into_iter()
         .filter(|bar| laid(ui, &format!("{bar}/settings/close-icon")).is_some())
         .collect()

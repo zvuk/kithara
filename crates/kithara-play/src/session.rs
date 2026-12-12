@@ -104,6 +104,13 @@ mod binding {
             })))
         }
 
+        /// The output the session last published, rate and shape from the
+        /// same publish.
+        #[must_use]
+        pub fn get(&self) -> OutputSnapshot {
+            **self.0.load()
+        }
+
         /// The session's output changed: every deck it holds reads this from
         /// now on.
         pub fn publish(&self, sample_rate: SessionSampleRate, stream_shape: Option<StreamShape>) {
@@ -119,13 +126,6 @@ mod binding {
                 sample_rate,
                 stream_shape,
             }));
-        }
-
-        /// The output the session last published, rate and shape from the
-        /// same publish.
-        #[must_use]
-        pub fn get(&self) -> OutputSnapshot {
-            **self.0.load()
         }
     }
 

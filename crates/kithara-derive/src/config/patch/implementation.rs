@@ -1,5 +1,3 @@
-//! Expansion of `#[derive(Patch)]`.
-
 use proc_macro::TokenStream;
 use proc_macro2::TokenStream as TokenStream2;
 use quote::{format_ident, quote};
@@ -154,7 +152,7 @@ impl DocumentField<'_> {
         }
     }
 
-    fn is_fallible(&self) -> bool {
+    const fn is_fallible(&self) -> bool {
         matches!(self.merge, Merge::Nested { fallible: true })
     }
 

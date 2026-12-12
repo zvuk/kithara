@@ -27,20 +27,7 @@ use kithara_test_utils::{
 mod eq_response;
 
 const HOST_RATE: u16 = 48_000;
-const INTERMEDIATE_RATE: u16 = 44_100;
-
 const LIMITER_CEILING: f32 = 0.98;
-const LIMITER_RELEASE_MS: f32 = 50.0;
-
-const EQ_GAIN_PATHS: [(&str, GainDb); 3] = [
-    ("flat", GainDb::DEFAULT),
-    ("boosted", GainDb::MAX),
-    ("killed", GainDb::MIN),
-];
-
-const SETTLE_FRAMES: usize = 9_600;
-
-const RESAMPLE_CHUNK: usize = 1_024;
 const ROUND_TRIP_FRAMES: usize = 12_288;
 const ROUND_TRIP_EDGE: usize = 512;
 const LAG_TOLERANCE: usize = 1;
@@ -74,6 +61,8 @@ fn eq_with_bands(pools: &Pools, bands: &[EqBandConfig], rate: NonZeroU32) -> Ste
 }
 
 fn settle(eq: &mut StereoEq, spec: AudioSpec, silence: &[f32]) {
+    const SETTLE_FRAMES: usize = 9_600;
+
     let samples = &silence[..SETTLE_FRAMES * usize::from(spec.channels())];
     let _ = process_eq(eq, spec, samples);
 }
@@ -100,6 +89,8 @@ fn process_eq(eq: &mut StereoEq, spec: AudioSpec, samples: &[f32]) -> Vec<f32> {
 }
 
 fn limiter_with_ceiling(ceiling: f32) -> PeakLimiter {
+    const LIMITER_RELEASE_MS: f32 = 50.0;
+
     let rate = NonZeroU32::new(u32::from(HOST_RATE)).expect("host rate is non-zero");
     PeakLimiter::new(
         rate,
@@ -277,6 +268,12 @@ fn eq_output_stays_finite_on_pathological_input(
     dsp_silence: Vec<f32>,
     #[case] poison: f32,
 ) {
+    const EQ_GAIN_PATHS: [(&str, GainDb); 3] = [
+        ("flat", GainDb::DEFAULT),
+        ("boosted", GainDb::MAX),
+        ("killed", GainDb::MIN),
+    ];
+
     let pools = test_pools();
     let spec = host_spec(1);
     let mut violations = Vec::new();
@@ -326,6 +323,8 @@ fn limiter_output_stays_finite_on_pathological_input(dsp_tone_a220: Vec<f32>, #[
 }
 
 fn build_stage(pools: &Pools, source_rate: u16, target_rate: u16) -> impl Resampler {
+    const RESAMPLE_CHUNK: usize = 1_024;
+
     let settings = ResamplerSettings::builder()
         .channels(NonZeroUsize::MIN)
         .mode(ResamplerMode::FixedRatio {
@@ -370,6 +369,8 @@ fn run_stage(stage: &mut dyn Resampler, input: &[f32]) -> Vec<f32> {
 }
 
 fn round_trip(pools: &Pools, input: &[f32]) -> (Vec<f32>, usize) {
+    const INTERMEDIATE_RATE: u16 = 44_100;
+
     let mut down = build_stage(pools, HOST_RATE, INTERMEDIATE_RATE);
     let mut up = build_stage(pools, INTERMEDIATE_RATE, HOST_RATE);
     let intermediate = run_stage(&mut down, input);

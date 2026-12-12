@@ -26,52 +26,27 @@ use super::{
 use crate::PlayError;
 
 impl PlayerImpl {
-    pub(super) fn send_lane(
-        &mut self,
-        command: LaneCommand,
-        when: When<LaneFrame>,
-    ) -> Result<Seq, PlayError> {
-        self.send_lane_batch(vec![command], when)
-    }
-
-    pub(super) fn send_lane_batch(
-        &mut self,
-        commands: Vec<LaneCommand>,
-        when: When<LaneFrame>,
-    ) -> Result<Seq, PlayError> {
-        submit_lane_batch(
-            self,
-            Batch {
-                commands,
-                basis: Vec::new(),
-            },
-            when,
-        )
-    }
-
-    pub(super) fn send_speed_programme(
-        &mut self,
-        commands: Vec<LaneCommand>,
-        when: When<LaneFrame>,
-    ) -> Result<Seq, PlayError> {
-        let lane = self.lane.sender().ok_or(PlayError::NotReady)?;
-        let basis = vec![(LaneTarget::Speed, lane.basis(LaneTarget::Speed, when))];
-        submit_lane_batch(self, Batch { basis, commands }, when)
-    }
-
-    pub(super) fn set_speed(
-        &mut self,
-        mut speed: SpeedCurve,
-        at: When<SessionFrame>,
-        out: &mut Outbox<'_>,
-    ) -> Result<Option<Seq>, PlayError> {
-        if let SpeedCurve::Constant(speed) = speed {
-            return self.configure(TrackSettingsChange::Speed(speed), at, out);
+    fn accept_published_speed(&mut self) {
+        if !matches!(&self.lane_commands.admission, Some(SpeedAdmission::Preparing(candidate)) if candidate.decision.state() == PublicationState::Published)
+        {
+            return;
         }
-        let final_speed = check_curve(&mut speed)?;
-        speed_admission(self, at, out)?;
-        let when = self.lane_when(at, out)?;
-        self.execute_speed(speed, final_speed, when, out)
+        let Some(SpeedAdmission::Preparing(mut candidate)) = self.lane_commands.admission.take()
+        else {
+            return;
+        };
+        let when = When::At(candidate.at);
+        let batch = Batch {
+            basis: std::mem::take(&mut candidate.batch.basis),
+            commands: std::mem::take(&mut candidate.batch.commands),
+        };
+        record_lane_batch(self, candidate.seq, batch, when);
+        self.settings.track(
+            candidate.seq,
+            when,
+            TrackSettingsChange::Speed(candidate.target),
+        );
+        self.lane_commands.admission = Some(SpeedAdmission::Awaiting(candidate.seq));
     }
 
     pub(super) fn admit_speed(
@@ -94,31 +69,53 @@ impl PlayerImpl {
             .map(Some)
     }
 
-    pub(super) fn settle_lane(&mut self) {
-        self.accept_published_speed();
-        let accepting = self.lane.sender().is_some();
-        while let Some(receipt) = self.lane.receipt() {
-            self.settle_lane_receipt(&receipt, accepting);
-        }
-        if !accepting {
-            return;
-        }
-        let current = self.segment.id;
-        let adoptions = &self.adoptions;
-        self.lane_commands.retain(|operation| {
-            if !operation.applied {
-                return true;
+    /// Arbitrates that custody against an entry that is about to commit: an
+    /// unpublished candidate yields to it and can no longer publish behind it,
+    /// and a published one stands. One CAS decides the two, so the answer
+    /// holds for whatever the entry does next.
+    pub(super) fn arbitrate_custody(&mut self) -> bool {
+        self.cancel_speed();
+        self.tempo_custody()
+    }
+
+    /// Withdraws the candidate, or accepts it when its votes already published it.
+    pub(super) fn cancel_speed(&mut self) {
+        match self.lane_commands.admission.take() {
+            Some(SpeedAdmission::Preparing(candidate))
+                if candidate.decision.withdraw().is_err() =>
+            {
+                self.lane_commands.admission = Some(SpeedAdmission::Preparing(candidate));
+                self.accept_published_speed();
             }
-            let live = |segment| {
-                segment == current || adoptions.inflight.iter().any(|adoption| {
-                    adoption.segment == segment || adoption.parked.is_some_and(|(parked, _)| parked == segment)
-                })
-            };
-            live(operation.segment)
-                || matches!(operation.when, When::At(at) if live(at.segment))
-                || matches!(operation.command, LaneCommand::Segment { id, .. } | LaneCommand::SetHostRate { id, .. } if live(id))
-        });
-        self.reserved_ready();
+            Some(SpeedAdmission::Preparing(candidate)) => {
+                drop(candidate);
+                notify_lane(self);
+            }
+            accepted => self.lane_commands.admission = accepted,
+        }
+    }
+
+    pub(super) fn configure(
+        &mut self,
+        change: TrackSettingsChange,
+        at: When<SessionFrame>,
+        out: &mut Outbox<'_>,
+    ) -> Result<Option<Seq>, PlayError> {
+        match self.configuring(change, at, out)?.0 {
+            Configuring::Apply(change) => {
+                self.settings.apply(change)?;
+                Ok(None)
+            }
+            Configuring::Unchanged => Ok(None),
+            Configuring::Send(when, TrackSettingsChange::Speed(speed)) => {
+                self.execute_speed(SpeedCurve::Constant(speed), speed, when, out)
+            }
+            Configuring::Send(when, change) => {
+                let seq = self.send_lane(LaneCommand::from(change), when)?;
+                self.settings.track(seq, when, change);
+                Ok(Some(seq))
+            }
+        }
     }
 
     pub(super) fn configuring(
@@ -152,29 +149,6 @@ impl PlayerImpl {
             return Err(PlayError::Full("lane"));
         }
         Ok((Configuring::Send(when, change), Some(0)))
-    }
-
-    pub(super) fn configure(
-        &mut self,
-        change: TrackSettingsChange,
-        at: When<SessionFrame>,
-        out: &mut Outbox<'_>,
-    ) -> Result<Option<Seq>, PlayError> {
-        match self.configuring(change, at, out)?.0 {
-            Configuring::Apply(change) => {
-                self.settings.apply(change)?;
-                Ok(None)
-            }
-            Configuring::Unchanged => Ok(None),
-            Configuring::Send(when, TrackSettingsChange::Speed(speed)) => {
-                self.execute_speed(SpeedCurve::Constant(speed), speed, when, out)
-            }
-            Configuring::Send(when, change) => {
-                let seq = self.send_lane(LaneCommand::from(change), when)?;
-                self.settings.track(seq, when, change);
-                Ok(Some(seq))
-            }
-        }
     }
 
     pub(super) fn preparation_closed(&self) -> bool {
@@ -297,6 +271,81 @@ impl PlayerImpl {
         }
     }
 
+    pub(super) fn send_lane(
+        &mut self,
+        command: LaneCommand,
+        when: When<LaneFrame>,
+    ) -> Result<Seq, PlayError> {
+        self.send_lane_batch(vec![command], when)
+    }
+
+    pub(super) fn send_lane_batch(
+        &mut self,
+        commands: Vec<LaneCommand>,
+        when: When<LaneFrame>,
+    ) -> Result<Seq, PlayError> {
+        submit_lane_batch(
+            self,
+            Batch {
+                commands,
+                basis: Vec::new(),
+            },
+            when,
+        )
+    }
+
+    pub(super) fn send_speed_programme(
+        &mut self,
+        commands: Vec<LaneCommand>,
+        when: When<LaneFrame>,
+    ) -> Result<Seq, PlayError> {
+        let lane = self.lane.sender().ok_or(PlayError::NotReady)?;
+        let basis = vec![(LaneTarget::Speed, lane.basis(LaneTarget::Speed, when))];
+        submit_lane_batch(self, Batch { basis, commands }, when)
+    }
+
+    pub(super) fn set_speed(
+        &mut self,
+        mut speed: SpeedCurve,
+        at: When<SessionFrame>,
+        out: &mut Outbox<'_>,
+    ) -> Result<Option<Seq>, PlayError> {
+        if let SpeedCurve::Constant(speed) = speed {
+            return self.configure(TrackSettingsChange::Speed(speed), at, out);
+        }
+        let final_speed = check_curve(&mut speed)?;
+        speed_admission(self, at, out)?;
+        let when = self.lane_when(at, out)?;
+        self.execute_speed(speed, final_speed, when, out)
+    }
+
+    pub(super) fn settle_lane(&mut self) {
+        self.accept_published_speed();
+        let accepting = self.lane.sender().is_some();
+        while let Some(receipt) = self.lane.receipt() {
+            self.settle_lane_receipt(&receipt, accepting);
+        }
+        if !accepting {
+            return;
+        }
+        let current = self.segment.id;
+        let adoptions = &self.adoptions;
+        self.lane_commands.retain(|operation| {
+            if !operation.applied {
+                return true;
+            }
+            let live = |segment| {
+                segment == current || adoptions.inflight.iter().any(|adoption| {
+                    adoption.segment == segment || adoption.parked.is_some_and(|(parked, _)| parked == segment)
+                })
+            };
+            live(operation.segment)
+                || matches!(operation.when, When::At(at) if live(at.segment))
+                || matches!(operation.command, LaneCommand::Segment { id, .. } | LaneCommand::SetHostRate { id, .. } if live(id))
+        });
+        self.reserved_ready();
+    }
+
     /// Settles one lane receipt. A candidate its votes published since the
     /// last check is accepted first, so the receipt finds its tracked change.
     pub(super) fn settle_lane_receipt(&mut self, receipt: &Receipt<LaneProtocol>, accepting: bool) {
@@ -328,46 +377,6 @@ impl PlayerImpl {
         self.lane_commands.receipts.push_back(settled);
     }
 
-    fn accept_published_speed(&mut self) {
-        if !matches!(&self.lane_commands.admission, Some(SpeedAdmission::Preparing(candidate)) if candidate.decision.state() == PublicationState::Published)
-        {
-            return;
-        }
-        let Some(SpeedAdmission::Preparing(mut candidate)) = self.lane_commands.admission.take()
-        else {
-            return;
-        };
-        let when = When::At(candidate.at);
-        let batch = Batch {
-            basis: std::mem::take(&mut candidate.batch.basis),
-            commands: std::mem::take(&mut candidate.batch.commands),
-        };
-        record_lane_batch(self, candidate.seq, batch, when);
-        self.settings.track(
-            candidate.seq,
-            when,
-            TrackSettingsChange::Speed(candidate.target),
-        );
-        self.lane_commands.admission = Some(SpeedAdmission::Awaiting(candidate.seq));
-    }
-
-    /// Withdraws the candidate, or accepts it when its votes already published it.
-    pub(super) fn cancel_speed(&mut self) {
-        match self.lane_commands.admission.take() {
-            Some(SpeedAdmission::Preparing(candidate))
-                if candidate.decision.withdraw().is_err() =>
-            {
-                self.lane_commands.admission = Some(SpeedAdmission::Preparing(candidate));
-                self.accept_published_speed();
-            }
-            Some(SpeedAdmission::Preparing(candidate)) => {
-                drop(candidate);
-                notify_lane(self);
-            }
-            accepted => self.lane_commands.admission = accepted,
-        }
-    }
-
     pub(super) fn speed_unanswered(&self) -> bool {
         matches!(
             self.lane_commands.admission,
@@ -385,15 +394,6 @@ impl PlayerImpl {
                 Some(SpeedAdmission::Preparing(candidate))
                     if candidate.decision.state() == PublicationState::Published
             )
-    }
-
-    /// Arbitrates that custody against an entry that is about to commit: an
-    /// unpublished candidate yields to it and can no longer publish behind it,
-    /// and a published one stands. One CAS decides the two, so the answer
-    /// holds for whatever the entry does next.
-    pub(super) fn arbitrate_custody(&mut self) -> bool {
-        self.cancel_speed();
-        self.tempo_custody()
     }
 }
 

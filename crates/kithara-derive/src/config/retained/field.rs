@@ -1,8 +1,8 @@
 use proc_macro2::TokenStream;
 use quote::quote;
 use syn::{
-    Attribute, DeriveInput, Expr, Field, GenericParam, Generics, Ident, Meta, Path, Result, Token,
-    Type, ext::IdentExt as _, parse::Parser as _, punctuated::Punctuated, visit::Visit as _,
+    Attribute, DeriveInput, Error, Expr, Field, GenericParam, Generics, Ident, Meta, Path, Result,
+    Token, Type, ext::IdentExt as _, parse::Parser as _, punctuated::Punctuated, visit::Visit as _,
 };
 
 use super::{implementation::docs, live::spelled};
@@ -65,10 +65,10 @@ pub(super) fn expand<'a>(
     } = Declaration::parse(&field.attrs)?.inherit(defaults);
     let role = role
         .or_else(|| (!snapshot).then_some(Role::Skip))
-        .ok_or_else(|| syn::Error::new_spanned(field, "missing config field role"))?;
+        .ok_or_else(|| Error::new_spanned(field, "missing config field role"))?;
     validate_role(field, &role, sdk, snapshot)?;
     if !snapshot && (live.is_some() || check.is_some()) {
-        return Err(syn::Error::new_spanned(
+        return Err(Error::new_spanned(
             field,
             "construction inputs cannot declare live fields or checks",
         ));
@@ -81,18 +81,15 @@ pub(super) fn expand<'a>(
     let name = field
         .ident
         .as_ref()
-        .ok_or_else(|| syn::Error::new_spanned(field, "config requires named fields"))?;
+        .ok_or_else(|| Error::new_spanned(field, "config requires named fields"))?;
     let ty = &field.ty;
     let surface = docs(&field.attrs);
     if let Some(wrap) = wrap {
         if builder.is_some() {
-            return Err(syn::Error::new_spanned(
-                field,
-                "wrap replaces the builder group",
-            ));
+            return Err(Error::new_spanned(field, "wrap replaces the builder group"));
         }
         let Role::Projection(projection) = &role else {
-            return Err(syn::Error::new_spanned(
+            return Err(Error::new_spanned(
                 field,
                 "wrap requires value(Type, expression)",
             ));
@@ -167,7 +164,7 @@ fn construction(
         ));
     };
     if options.len() > 1 {
-        return Err(syn::Error::new_spanned(
+        return Err(Error::new_spanned(
             skip,
             "builder(skip) takes no other builder options",
         ));
@@ -176,7 +173,7 @@ fn construction(
         Meta::Path(_) => syn::parse_quote!(::core::default::Default::default()),
         Meta::NameValue(skip) => skip.value.clone(),
         Meta::List(_) => {
-            return Err(syn::Error::new_spanned(
+            return Err(Error::new_spanned(
                 skip,
                 "expected builder(skip) or builder(skip = expression)",
             ));
@@ -204,7 +201,7 @@ fn retained(
         Role::Projection(projection) => *projection,
     };
     if names_a_parameter(&ty, &owner.generics) {
-        return Err(syn::Error::new_spanned(
+        return Err(Error::new_spanned(
             ty,
             "snapshot types cannot depend on resource generics; use value(OwnedType, expression)",
         ));
@@ -217,7 +214,7 @@ fn retained(
 }
 
 fn validate_role(field: &Field, role: &Role, sdk: bool, snapshot: bool) -> Result<()> {
-    let refuse = |message: &str| Err(syn::Error::new_spanned(field, message));
+    let refuse = |message: &str| Err(Error::new_spanned(field, message));
     if sdk && !matches!(role, Role::Value | Role::Projection(_)) {
         return refuse("SDK exposure requires a value or projected value field");
     }
@@ -228,7 +225,7 @@ fn validate_role(field: &Field, role: &Role, sdk: bool, snapshot: bool) -> Resul
 }
 
 fn validate_live(field: &Field, role: &Role, live: Option<Live>, checked: bool) -> Result<()> {
-    let refuse = |message: &str| Err(syn::Error::new_spanned(field, message));
+    let refuse = |message: &str| Err(Error::new_spanned(field, message));
     if checked && !matches!(role, Role::Value) {
         return refuse("check requires a value field");
     }
@@ -246,7 +243,7 @@ fn validate_live(field: &Field, role: &Role, live: Option<Live>, checked: bool) 
 /// a raw identifier's prefix.
 fn change_variant(field: &Field) -> Result<Ident> {
     let refusal = || {
-        syn::Error::new_spanned(
+        Error::new_spanned(
             field,
             "a live field needs a name that forms a change variant",
         )

@@ -20,8 +20,6 @@ use crate::{
     evidence,
 };
 
-const DECLARATION_ENV: &str = "BENCH_QUALIFICATION";
-
 struct BuiltArm<'a> {
     name: &'static str,
     declaration: &'a Arm,
@@ -31,6 +29,8 @@ struct BuiltArm<'a> {
 }
 
 pub(in super::super) fn run(ctx: &Ctx) -> Result<()> {
+    const DECLARATION_ENV: &str = "BENCH_QUALIFICATION";
+
     let raw = std::env::var(DECLARATION_ENV)
         .context("qualification requires a frozen UTF-8 BENCH_QUALIFICATION declaration")?;
     let declaration = Declaration::parse(&raw)?;

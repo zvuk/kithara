@@ -591,10 +591,6 @@ impl ScalarTptEq {
         }
     }
 
-    fn set_gain(&mut self, band: usize, gain: GainDb) {
-        self.targets[band] = gain.linear();
-    }
-
     fn process_sample(&mut self, sample: f32) -> f32 {
         for (filter, target) in self.gains.iter_mut().zip(&self.targets) {
             filter.process(*target, self.coeff);
@@ -623,6 +619,10 @@ impl ScalarTptEq {
             .zip(&self.gains)
             .fold(0.0_f32, |acc, (band, filter)| band.mul_add(filter.z1, acc));
         kithara_signal::sanitize_sample(acc)
+    }
+
+    fn set_gain(&mut self, band: usize, gain: GainDb) {
+        self.targets[band] = gain.linear();
     }
 }
 

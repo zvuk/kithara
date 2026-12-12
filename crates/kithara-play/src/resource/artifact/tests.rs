@@ -406,6 +406,11 @@ impl Served {
         Self::serve(body, StatusCode::OK, false).await
     }
 
+    /// Wait until the first request is in.
+    async fn arrived(&self) {
+        self.arrived.opened().await;
+    }
+
     /// Serve `body`, holding the first request until [`Self::release`].
     async fn holding_first(body: Vec<u8>) -> Self {
         Self::serve(body, StatusCode::OK, true).await
@@ -452,11 +457,6 @@ impl Served {
 
     fn url(&self) -> Url {
         self.server.url("/doc")
-    }
-
-    /// Wait until the first request is in.
-    async fn arrived(&self) {
-        self.arrived.opened().await;
     }
 }
 

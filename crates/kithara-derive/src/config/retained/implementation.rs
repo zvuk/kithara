@@ -1,6 +1,8 @@
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
-use syn::{Attribute, Data, DeriveInput, Fields, Ident, Result, Visibility, ext::IdentExt as _};
+use syn::{
+    Attribute, Data, DeriveInput, Error, Fields, Ident, Result, Visibility, ext::IdentExt as _,
+};
 
 use super::{
     field::{self, Construction, Member},
@@ -93,13 +95,13 @@ impl Options {
                 || options.sdk
                 || options.values_vis.is_some())
         {
-            return Err(syn::Error::new_spanned(
+            return Err(Error::new_spanned(
                 &item.ident,
                 "construction inputs cannot declare retained defaults, checks, owner access, SDK records, or values visibility",
             ));
         }
         if (options.existing_builder || options.no_builder) && options.validate_builder {
-            return Err(syn::Error::new_spanned(
+            return Err(Error::new_spanned(
                 &item.ident,
                 "validate_builder requires a generated builder",
             ));
@@ -121,13 +123,13 @@ pub(crate) fn expand(input: TokenStream) -> Result<TokenStream> {
     let item: DeriveInput = syn::parse2(input)?;
     let options = Options::parse(&item)?;
     let Data::Struct(data) = &item.data else {
-        return Err(syn::Error::new_spanned(
+        return Err(Error::new_spanned(
             &item.ident,
             "config requires a struct with named fields",
         ));
     };
     let Fields::Named(fields) = &data.fields else {
-        return Err(syn::Error::new_spanned(
+        return Err(Error::new_spanned(
             &item.ident,
             "config requires named fields",
         ));
@@ -138,7 +140,7 @@ pub(crate) fn expand(input: TokenStream) -> Result<TokenStream> {
         .map(|field| field::expand(field, &item, !options.construction, &options.fields))
         .collect::<Result<Vec<_>>>()?;
     if options.owner_access && members.iter().all(|member| member.owner_accessor.is_none()) {
-        return Err(syn::Error::new_spanned(
+        return Err(Error::new_spanned(
             &item.ident,
             "owner_access requires a get(ref) or get(copy) accessor",
         ));
@@ -148,7 +150,7 @@ pub(crate) fn expand(input: TokenStream) -> Result<TokenStream> {
             .iter()
             .find(|member| member.owner_accessor.is_some() && member.name.unraw() == "config")
     {
-        return Err(syn::Error::new_spanned(
+        return Err(Error::new_spanned(
             member.name,
             "owner_access cannot generate a getter named config, which ConfigOwner declares",
         ));
@@ -156,7 +158,7 @@ pub(crate) fn expand(input: TokenStream) -> Result<TokenStream> {
     if !options.debug
         && let Some(member) = members.iter().find(|member| !member.debugged)
     {
-        return Err(syn::Error::new_spanned(
+        return Err(Error::new_spanned(
             member.name,
             "debug(skip) requires `#[config(debug)]` on the type",
         ));
@@ -166,7 +168,7 @@ pub(crate) fn expand(input: TokenStream) -> Result<TokenStream> {
     validate_live(&item, &members, error.is_some(), check.is_some())?;
     let fallible = options.validate_builder;
     if fallible && check.is_none() {
-        return Err(syn::Error::new_spanned(
+        return Err(Error::new_spanned(
             &item.ident,
             "validate_builder requires check(error = ...) or patch(validate = ..., error = ...)",
         ));
@@ -205,7 +207,7 @@ fn validate_live(
     whole: bool,
 ) -> Result<()> {
     if !declared && let Some(member) = members.iter().find(|member| member.check.is_some()) {
-        return Err(syn::Error::new_spanned(
+        return Err(Error::new_spanned(
             member.name,
             "check = ... requires check(error = ...) on the struct",
         ));
@@ -214,7 +216,7 @@ fn validate_live(
         return Ok(());
     }
     if whole && !declared {
-        return Err(syn::Error::new_spanned(
+        return Err(Error::new_spanned(
             &item.ident,
             "live fields require check(error = ...) instead of patch(validate = ...)",
         ));
@@ -223,13 +225,13 @@ fn validate_live(
         .iter()
         .find(|member| member.name.unraw() == "settings" || member.name.unraw() == "configure")
     {
-        return Err(syn::Error::new_spanned(
+        return Err(Error::new_spanned(
             member.name,
             "a live configuration cannot name a field settings or configure",
         ));
     }
     if !item.generics.params.is_empty() {
-        return Err(syn::Error::new_spanned(
+        return Err(Error::new_spanned(
             &item.generics,
             "live fields require a configuration without generics",
         ));
@@ -251,7 +253,7 @@ fn distinct_changes(members: &[Member<'_>]) -> Result<()> {
                 "live fields `{}` and `{}` name the same change variant `{variant}`",
                 first.name, member.name,
             );
-            return Err(syn::Error::new_spanned(member.name, message));
+            return Err(Error::new_spanned(member.name, message));
         }
         if member.nested
             && let Some((first, _)) = earlier
@@ -262,7 +264,7 @@ fn distinct_changes(members: &[Member<'_>]) -> Result<()> {
                 "nested live fields `{}` and `{}` share a type, so its change cannot name the field",
                 first.name, member.name,
             );
-            return Err(syn::Error::new_spanned(member.name, message));
+            return Err(Error::new_spanned(member.name, message));
         }
     }
     Ok(())

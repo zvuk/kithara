@@ -100,21 +100,6 @@ pub(super) struct SupervisedRunner<'a> {
 }
 
 impl SupervisedRunner<'_> {
-    pub(super) fn run_checked(&self, tag: &str, program: &str, args: &[&str]) -> Result<Vec<u8>> {
-        let stdout_path = self.log_dir.join(format!("{tag}.stdout.log"));
-        let stderr_path = self.log_dir.join(format!("{tag}.stderr.log"));
-        match self.run_captured(tag, program, args, &stdout_path, &stderr_path)? {
-            RunOutcome::Missing(msg) => bail!("{tag}: {msg}"),
-            RunOutcome::TimedOut => bail!("{tag}: {program} timed out"),
-            RunOutcome::Exited(status) if !status.success() => {
-                let stderr = fs::read_to_string(&stderr_path).unwrap_or_default();
-                bail!("{tag}: {program} ({:?}): {}", status.code(), stderr.trim());
-            }
-            RunOutcome::Exited(_) => fs::read(&stdout_path)
-                .with_context(|| format!("read {tag} stdout {}", stdout_path.display())),
-        }
-    }
-
     fn run_captured(
         &self,
         tag: &str,
@@ -137,6 +122,21 @@ impl SupervisedRunner<'_> {
             Ok(outcome) => Ok(RunOutcome::Exited(outcome.status)),
             Err(ProcessError::MissingExecutable(msg)) => Ok(RunOutcome::Missing(msg)),
             Err(ProcessError::Io(err)) => Err(err).with_context(|| format!("run {program}")),
+        }
+    }
+
+    pub(super) fn run_checked(&self, tag: &str, program: &str, args: &[&str]) -> Result<Vec<u8>> {
+        let stdout_path = self.log_dir.join(format!("{tag}.stdout.log"));
+        let stderr_path = self.log_dir.join(format!("{tag}.stderr.log"));
+        match self.run_captured(tag, program, args, &stdout_path, &stderr_path)? {
+            RunOutcome::Missing(msg) => bail!("{tag}: {msg}"),
+            RunOutcome::TimedOut => bail!("{tag}: {program} timed out"),
+            RunOutcome::Exited(status) if !status.success() => {
+                let stderr = fs::read_to_string(&stderr_path).unwrap_or_default();
+                bail!("{tag}: {program} ({:?}): {}", status.code(), stderr.trim());
+            }
+            RunOutcome::Exited(_) => fs::read(&stdout_path)
+                .with_context(|| format!("read {tag} stdout {}", stdout_path.display())),
         }
     }
 }

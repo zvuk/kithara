@@ -6,6 +6,7 @@ use std::{
 
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use crate::callback_tail::CallbackTailObservation;
 
@@ -133,7 +134,7 @@ pub(super) struct CanonicalCase {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) callback_tail: Option<CallbackTailObservation>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
-    pub(super) observations: BTreeMap<String, serde_json::Value>,
+    pub(super) observations: BTreeMap<String, Value>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
@@ -146,7 +147,7 @@ pub(super) struct Observation {
     frames: Option<FrameObservation>,
     os_memory: Option<OsMemoryObservation>,
     callback_tail: Option<CallbackTailObservation>,
-    pub(super) other: BTreeMap<String, serde_json::Value>,
+    pub(super) other: BTreeMap<String, Value>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -222,18 +223,12 @@ pub(super) struct OsMemoryObservation {
 /// The single allocator selection a process declares. A second declaration
 /// anywhere in the same case record means the artifact registered more than one
 /// allocator identity, so its evidence cannot be attributed to either.
-pub(super) fn allocator_identities(other: &BTreeMap<String, serde_json::Value>) -> Vec<String> {
+pub(super) fn allocator_identities(other: &BTreeMap<String, Value>) -> Vec<String> {
     other
         .iter()
         .filter(|(_, value)| {
-            value
-                .get("policy")
-                .and_then(serde_json::Value::as_str)
-                .is_some()
-                && value
-                    .get("inner_backend")
-                    .and_then(serde_json::Value::as_str)
-                    .is_some()
+            value.get("policy").and_then(Value::as_str).is_some()
+                && value.get("inner_backend").and_then(Value::as_str).is_some()
         })
         .map(|(name, _)| name.clone())
         .collect()
@@ -371,13 +366,6 @@ pub(super) fn read_allocation(path: &Path) -> Result<AllocationReport> {
 }
 
 impl AllocationReport {
-    pub(super) fn ids(&self) -> BTreeSet<String> {
-        self.entries
-            .iter()
-            .map(|entry| entry.identity.clone())
-            .collect()
-    }
-
     pub(super) fn canonical<'a>(
         &self,
         target: &'a str,
@@ -500,6 +488,13 @@ impl AllocationReport {
             cases,
         })
     }
+
+    pub(super) fn ids(&self) -> BTreeSet<String> {
+        self.entries
+            .iter()
+            .map(|entry| entry.identity.clone())
+            .collect()
+    }
 }
 
 #[cfg(test)]
@@ -547,7 +542,7 @@ mod tests {
             .unwrap();
         let path = path.with_file_name("canonical.json");
         canonical.write(&path).unwrap();
-        let value: serde_json::Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+        let value: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
         assert_eq!(value["mode"], "allocation");
         assert_eq!(value["allocator_policy"], "counting");
         assert_eq!(value["inner_backend"], "system");
@@ -639,7 +634,7 @@ mod tests {
     fn read_case_observations(
         path: &Path,
         identity: &str,
-        payload: &serde_json::Value,
+        payload: &Value,
         policy: AllocatorPolicy,
     ) -> BTreeMap<String, Observation> {
         fs::write(
