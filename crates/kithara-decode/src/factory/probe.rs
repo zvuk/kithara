@@ -752,8 +752,8 @@ mod tests {
         wav
     }
 
-    fn chunk(id: &[u8; 4], payload: &[u8]) -> Vec<u8> {
-        let mut out = id.to_vec();
+    fn chunk(id: [u8; 4], payload: &[u8]) -> Vec<u8> {
+        let mut out = Vec::from(id);
         let size = u32::try_from(payload.len()).expect("chunk fits u32");
         out.extend_from_slice(&size.to_le_bytes());
         out.extend_from_slice(payload);
@@ -778,9 +778,9 @@ mod tests {
             0x01, 0x00, 0x01, 0xdb, 0x44, 0xac, 0x00, 0x00, 0x88, 0x58, 0x01, 0x00, 0x02, 0x00,
             0x10, 0x00,
         ];
-        let mut body = chunk(b"fmt ", &valid);
-        body.extend_from_slice(&chunk(b"fmt ", &overflow));
-        body.extend_from_slice(&chunk(b"data", &[]));
+        let mut body = chunk(*b"fmt ", &valid);
+        body.extend_from_slice(&chunk(*b"fmt ", &overflow));
+        body.extend_from_slice(&chunk(*b"data", &[]));
         riff_wave(&body)
     }
 
@@ -802,8 +802,8 @@ mod tests {
             0x01, 0x00, 0x01, 0xdb, 0x44, 0xac, 0x00, 0x00, 0x88, 0x58, 0x01, 0x00, 0x02, 0x00,
             0x10, 0x00,
         ]);
-        let mut body = chunk(b"fmt ", &fmt);
-        body.extend_from_slice(&chunk(b"data", &[]));
+        let mut body = chunk(*b"fmt ", &fmt);
+        body.extend_from_slice(&chunk(*b"data", &[]));
         riff_wave(&body)
     }
 

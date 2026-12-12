@@ -89,9 +89,10 @@ fn configs() -> Vec<TestDecoderConfig> {
     configs
 }
 
-fn assert_invalid_data(bytes: Vec<u8>) {
+fn assert_invalid_data(bytes: &[u8]) {
     for decoder_config in configs() {
-        match DecoderFactory::create_with_probe(Cursor::new(bytes.clone()), None, decoder_config) {
+        match DecoderFactory::create_with_probe(Cursor::new(bytes.to_owned()), None, decoder_config)
+        {
             Err(DecodeError::InvalidData { .. }) => {}
             Err(err) => panic!("expected InvalidData, got Err({err:?})"),
             Ok(_) => panic!("expected InvalidData, got Ok(decoder)"),
@@ -108,8 +109,8 @@ fn riff_wave(body: &[u8]) -> Vec<u8> {
     wav
 }
 
-fn chunk(id: &[u8; 4], payload: &[u8]) -> Vec<u8> {
-    let mut out = id.to_vec();
+fn chunk(id: [u8; 4], payload: &[u8]) -> Vec<u8> {
+    let mut out = Vec::from(id);
     let size = u32::try_from(payload.len()).expect("chunk fits u32");
     out.extend_from_slice(&size.to_le_bytes());
     out.extend_from_slice(payload);
@@ -131,9 +132,9 @@ fn duplicate_fmt_wav() -> Vec<u8> {
         0x01, 0x00, 0x01, 0xdb, 0x44, 0xac, 0x00, 0x00, 0x88, 0x58, 0x01, 0x00, 0x02, 0x00, 0x10,
         0x00,
     ];
-    let mut body = chunk(b"fmt ", &valid);
-    body.extend_from_slice(&chunk(b"fmt ", &overflow));
-    body.extend_from_slice(&chunk(b"data", &[]));
+    let mut body = chunk(*b"fmt ", &valid);
+    body.extend_from_slice(&chunk(*b"fmt ", &overflow));
+    body.extend_from_slice(&chunk(*b"data", &[]));
     riff_wave(&body)
 }
 
@@ -155,60 +156,60 @@ fn oversized_extensible_fmt_wav() -> Vec<u8> {
         0x01, 0x00, 0x01, 0xdb, 0x44, 0xac, 0x00, 0x00, 0x88, 0x58, 0x01, 0x00, 0x02, 0x00, 0x10,
         0x00,
     ]);
-    let mut body = chunk(b"fmt ", &fmt);
-    body.extend_from_slice(&chunk(b"data", &[]));
+    let mut body = chunk(*b"fmt ", &fmt);
+    body.extend_from_slice(&chunk(*b"data", &[]));
     riff_wave(&body)
 }
 
 #[kithara::test]
 fn create_with_probe_rejects_fuzz_wav_fmt_overflow() {
-    assert_invalid_data(FUZZ_WAV_FMT_OVERFLOW.to_vec());
+    assert_invalid_data(FUZZ_WAV_FMT_OVERFLOW);
 }
 
 #[kithara::test]
 fn create_with_probe_rejects_fuzz_wav_bc697b0bc1b9() {
-    assert_invalid_data(FUZZ_WAV_FMT_OVERFLOW_BC697B0B.to_vec());
+    assert_invalid_data(FUZZ_WAV_FMT_OVERFLOW_BC697B0B);
 }
 
 #[kithara::test]
 fn create_with_probe_rejects_zero_channel_wav() {
-    assert_invalid_data(pcm_fmt_wav(0, 16, 2));
+    assert_invalid_data(&pcm_fmt_wav(0, 16, 2));
 }
 
 #[kithara::test]
 fn create_with_probe_rejects_pcm_bits32_frame_overflow() {
-    assert_invalid_data(pcm_fmt_wav(20_000, 32, 2));
+    assert_invalid_data(&pcm_fmt_wav(20_000, 32, 2));
 }
 
 #[kithara::test]
 fn create_with_probe_rejects_extensible_frame_overflow() {
-    assert_invalid_data(extensible_pcm_wav(40_000, 16, 0));
+    assert_invalid_data(&extensible_pcm_wav(40_000, 16, 0));
 }
 
 #[kithara::test]
 fn create_with_probe_rejects_extensible_channel_mask_shift_overflow() {
-    assert_invalid_data(extensible_pcm_wav(32, 16, 0));
-    assert_invalid_data(extensible_pcm_wav(2, 16, 0x8000_0000));
+    assert_invalid_data(&extensible_pcm_wav(32, 16, 0));
+    assert_invalid_data(&extensible_pcm_wav(2, 16, 0x8000_0000));
 }
 
 #[kithara::test]
 fn create_with_probe_rejects_invalid_pcm_bits() {
-    assert_invalid_data(pcm_fmt_wav(2, 40, 8));
+    assert_invalid_data(&pcm_fmt_wav(2, 40, 8));
 }
 
 #[kithara::test]
 fn create_with_probe_rejects_id3_prefixed_fuzz_wav_fmt_overflow() {
-    assert_invalid_data(with_empty_id3(FUZZ_WAV_FMT_OVERFLOW));
+    assert_invalid_data(&with_empty_id3(FUZZ_WAV_FMT_OVERFLOW));
 }
 
 #[kithara::test]
 fn create_with_probe_rejects_duplicate_fmt_chunk() {
-    assert_invalid_data(duplicate_fmt_wav());
+    assert_invalid_data(&duplicate_fmt_wav());
 }
 
 #[kithara::test]
 fn create_with_probe_rejects_oversized_extensible_fmt() {
-    assert_invalid_data(oversized_extensible_fmt_wav());
+    assert_invalid_data(&oversized_extensible_fmt_wav());
 }
 
 #[cfg(feature = "symphonia")]
