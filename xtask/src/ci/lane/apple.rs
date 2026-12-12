@@ -600,23 +600,13 @@ fn require_xctestrun(process: &Process) -> Result<()> {
         }
         Ok(false)
     }
-    let root = ios_build_root(process);
-    let mut roots = vec![root.join(consts::APPLE_DERIVED_DATA_DIR)];
-    if let Some(beside) = crate::ci::build_cache::apple_derived_data_beside(&root) {
-        roots.push(beside);
-    }
-    for candidate in &roots {
-        if walk(candidate, 0)? {
-            return Ok(());
-        }
+    let root = crate::apple::derived_data_path(process);
+    if walk(&root, 0)? {
+        return Ok(());
     }
     bail!(
         "iOS build-for-testing left no xctestrun under {}",
-        roots
-            .iter()
-            .map(|path| path.display().to_string())
-            .collect::<Vec<_>>()
-            .join(" or ")
+        root.display()
     )
 }
 
@@ -1060,6 +1050,87 @@ deployment-target = "17.3"
         assert_eq!(steps.last().unwrap().args, ["simctl", "delete", UUID]);
     }
 
+    #[test]
+    fn ios_receipt_checks_the_canonical_xcode_slot_not_alias_decoys() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let checkout = directory.path().join("apple-ios-test/11509903");
+        let (target, xctestrun) = ios_attempt_layout(&checkout)?;
+        let producer = ios_receipt_process(&checkout, &target);
+        let archive = super::ios_archive_path(&producer);
+        fs::create_dir_all(archive.parent().context("archive parent")?)?;
+        fs::write(&archive, "compiled archive bytes")?;
+        let consumer = assert_ios_publication(&checkout, &target, &archive)?;
+        fs::remove_file(xctestrun)?;
+        for root in [
+            target.join(crate::consts::APPLE_DERIVED_DATA_DIR),
+            crate::ci::apple_derived_data_beside(&target).context("alias sibling")?,
+        ] {
+            fs::create_dir_all(&root)?;
+            fs::write(root.join("stale.xctestrun"), "not this producer's build")?;
+        }
+        assert!(super::require_ios_build(&consumer).is_err());
+        Ok(())
+    }
+
+    fn ios_attempt_layout(checkout: &Path) -> Result<(PathBuf, PathBuf)> {
+        fs::create_dir_all(checkout)?;
+        let cache = checkout
+            .parent()
+            .context("checkout parent")?
+            .join(".kithara.target");
+        let slot = cache.join("apple-ios-test-0");
+        fs::create_dir_all(&slot)?;
+        std::os::unix::fs::symlink(&slot, cache.join("build"))?;
+        std::os::unix::fs::symlink(&slot, checkout.join("target"))?;
+        let xctestrun =
+            cache.join("apple-ios-test-0.apple-derived-data/Build/Products/suite.xctestrun");
+        fs::create_dir_all(xctestrun.parent().context("xctestrun parent")?)?;
+        fs::write(&xctestrun, "Xcode build-for-testing output")?;
+        Ok((checkout.join("../.kithara.target/build"), xctestrun))
+    }
+
+    fn ios_receipt_process(checkout: &Path, target: &Path) -> Process {
+        Process::new(
+            checkout,
+            BTreeMap::from([
+                ("CARGO_TARGET_DIR".into(), target.as_os_str().to_os_string()),
+                (
+                    "CI_COMMIT_SHA".into(),
+                    "0123456789abcdef0123456789abcdef01234567".into(),
+                ),
+            ]),
+        )
+    }
+
+    fn assert_ios_publication(checkout: &Path, target: &Path, archive: &Path) -> Result<Process> {
+        let producer = ios_receipt_process(checkout, target);
+        super::require_xctestrun(&producer)?;
+        super::publish_ios_build(&producer, archive)?;
+        let dotenv = fs::read_to_string(checkout.join(".ci-artifacts/ios/clone.env"))?;
+        let digest = hex::encode(<sha2::Sha256 as sha2::Digest>::digest(fs::read(archive)?));
+        assert_eq!(
+            dotenv,
+            format!(
+                "GIT_CLONE_PATH={}\nKITHARA_IOS_SOURCE=0123456789abcdef0123456789abcdef01234567\nKITHARA_IOS_ARCHIVE_SHA256={digest}\n",
+                checkout.canonicalize()?.display()
+            )
+        );
+        let mut vars = BTreeMap::from([
+            ("CARGO_TARGET_DIR".into(), target.as_os_str().to_os_string()),
+            (
+                "CI_COMMIT_SHA".into(),
+                "0123456789abcdef0123456789abcdef01234567".into(),
+            ),
+        ]);
+        for line in dotenv.lines() {
+            let (name, value) = line.split_once('=').context("dotenv binding")?;
+            vars.insert(name.into(), value.into());
+        }
+        let consumer = Process::new(checkout, vars);
+        super::require_ios_build(&consumer)?;
+        Ok(consumer)
+    }
+
     #[cfg(target_os = "macos")]
     #[test]
     fn ios_phase_commands_execute_the_pinned_nextest_contract() -> Result<()> {
@@ -1080,16 +1151,16 @@ deployment-target = "17.3"
         let planning = Process::new(&project, BTreeMap::new());
         let (lane, _) = super::ios_resolved_lane(&planning)?;
         let directory = nextest_phase_fixture(&project, &lane.features)?;
-        let root = directory.path();
+        let checkout = directory.path().join("checkout");
+        let root = checkout.as_path();
+        let (target, _) = ios_attempt_layout(root)?;
         let process = Process::new(
             &project,
-            BTreeMap::from([(
-                "CARGO_TARGET_DIR".into(),
-                root.join("target").into_os_string(),
-            )]),
+            BTreeMap::from([("CARGO_TARGET_DIR".into(), target.clone().into_os_string())]),
         )
         .with_toolchain(&pins.stable_toolchain);
-        let archive = root.join("ios.tar.zst");
+        let archive = super::ios_archive_path(&ios_receipt_process(root, &target));
+        fs::create_dir_all(archive.parent().context("archive parent")?)?;
         let mut invalid = super::ios_archive_command(&process, &archive)?;
         invalid.current_dir(root).arg("--no-tests=fail");
         let output = invalid.output()?;
@@ -1102,6 +1173,7 @@ deployment-target = "17.3"
         build.current_dir(root);
         phase_cli(&mut build)?;
         assert!(archive.is_file());
+        assert_ios_publication(root, &target, &archive)?;
         let runtime = [
             "--profile",
             crate::consts::IOS_NEXTEST_PROFILE,
@@ -1272,7 +1344,9 @@ deployment-target = "17.3"
     #[cfg(target_os = "macos")]
     fn nextest_phase_fixture(project: &Path, features: &[String]) -> Result<tempfile::TempDir> {
         let directory = tempfile::tempdir()?;
-        let root = directory.path();
+        let checkout = directory.path().join("checkout");
+        fs::create_dir(&checkout)?;
+        let root = checkout.as_path();
         let metadata = cargo_metadata::MetadataCommand::new()
             .current_dir(project)
             .no_deps()

@@ -350,8 +350,8 @@ fn derived_data_layout(process: &Process) -> DerivedDataLayout {
     }
 }
 
-#[cfg(test)]
-pub(super) fn derived_data_path(process: &Process) -> PathBuf {
+/// Canonical Xcode build root for this job, without creating or resetting it.
+pub(crate) fn derived_data_path(process: &Process) -> PathBuf {
     derived_data_layout(process).path
 }
 
