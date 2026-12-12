@@ -272,3 +272,22 @@ fn session_output_has_exactly_one_limiter_rebuilt_on_route_recreate() {
         "route recreate rebuilds the limiter node"
     );
 }
+
+/// A decorator that forwards a sample rate as a live change gets the session
+/// maximum a configured change gets.
+#[kithara::test]
+fn a_sample_rate_forwarded_as_a_live_change_stays_within_the_session_maximum() {
+    let mut state = test_state(start_route_loss_stream);
+    let before = state.settings.config().sample_rate();
+    let above = state.output.max_sample_rate().saturating_add(1);
+
+    let refused = state
+        .owner
+        .exec_live(HostSettingsChange::SampleRate(above), When::Next, &mut ());
+
+    assert!(
+        matches!(&refused, Err(PlayError::InvalidParameter { name, .. }) if name == "sample_rate"),
+        "{refused:?}"
+    );
+    assert_eq!(state.settings.config().sample_rate(), before);
+}
