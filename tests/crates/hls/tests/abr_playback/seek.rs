@@ -33,6 +33,8 @@ use kithara_integration_tests::{
     mixed_codec_ladder,
     mock::LaneAudio,
 };
+#[cfg(not(target_arch = "wasm32"))]
+use kithara_test_utils::cancel_token;
 use kithara_test_utils::{TestTempDir, pace};
 use url::Url;
 
@@ -533,12 +535,13 @@ impl Peer for FetchBurst {
 }
 
 /// Stream every `urls` body through `downloader` and wait until all complete.
-#[kithara_test_utils::kithara::hang_watchdog(timeout = Duration::from_secs(1))]
+#[kithara_test_utils::kithara::hang_watchdog(timeout = Duration::from_secs(1), ctx = String)]
 async fn fetch_burst(
     downloader: &Downloader,
     cancel: CancelToken,
     urls: impl Iterator<Item = Url>,
 ) {
+    let started = WallInstant::now();
     let completed = Arc::new(AtomicUsize::new(0));
     let failures = Arc::new(Mutex::new(Vec::new()));
     let cmds: Vec<_> = urls
@@ -548,10 +551,18 @@ async fn fetch_burst(
             FetchCmd::get(url)
                 .writer(Box::new(|_chunk: &[u8]| Ok(())))
                 .on_complete(Box::new(move |_bytes, _headers, error| {
+                    let failed = error.is_some();
                     if let Some(error) = error {
                         failures.lock().push(error.to_string());
                     }
-                    completed.fetch_add(1, Ordering::AcqRel);
+                    let completed = completed.fetch_add(1, Ordering::AcqRel) + 1;
+                    tracing::debug!(
+                        target: "kithara_abr_seek",
+                        completed,
+                        failed,
+                        elapsed_us = started.elapsed().as_micros(),
+                        "burst fetch completed"
+                    );
                 }))
                 .build()
         })
@@ -564,12 +575,99 @@ async fn fetch_burst(
         }),
         None,
     );
+    let mut observed = 0;
     while completed.load(Ordering::Acquire) < expected {
-        hang_tick!();
+        let current = completed.load(Ordering::Acquire);
+        hang_tick!(format!(
+            "completed={current}/{expected}; remaining={}; elapsed={:?}",
+            expected - current,
+            started.elapsed()
+        ));
+        if current != observed {
+            hang_reset!();
+            observed = current;
+        }
         time::sleep(Duration::from_millis(2)).await;
     }
     let failures = std::mem::take(&mut *failures.lock());
     assert!(failures.is_empty(), "burst fetches failed: {failures:?}");
+}
+
+// The contract compares real completion intervals with the real watchdog budget.
+#[kithara::test(
+    tokio,
+    native,
+    flash(false),
+    timeout(Duration::from_secs(5)),
+    hang_timeout_secs(3),
+    tracing("kithara_abr_seek=debug")
+)]
+#[case::advancing(true)]
+#[case::stalled(false)]
+async fn fetch_burst_tracks_completion_progress(
+    #[case] advancing: bool,
+    cancel_token: CancelToken,
+) {
+    use kithara_integration_tests::{BehaviorHandle, Content, Delivery, FixtureBehavior};
+
+    let server = TestServerHelper::new().await;
+    let fixtures: Vec<_> = (0..if advancing { 4 } else { 1 })
+        .map(|_| {
+            server.register_behavior(FixtureBehavior {
+                content: Content::StaticBytes {
+                    bytes: Arc::new(vec![1, 2]),
+                    content_type: None,
+                },
+                delivery: Delivery::Gated { after_bytes: 1 },
+            })
+        })
+        .collect();
+    let downloader = Downloader::new(
+        DownloaderConfig::for_client(TestServerHelper::shared_client(
+            NetOptions::default(),
+            cancel_token.child(),
+        ))
+        .runtime(kithara::platform::tokio::runtime::Handle::current())
+        .max_concurrent(1)
+        .build(),
+    );
+    let urls: Vec<_> = fixtures.iter().map(BehaviorHandle::url).collect();
+    let started = WallInstant::now();
+    let mut burst = kithara::platform::tokio::task::spawn(async move {
+        fetch_burst(&downloader, cancel_token, urls.into_iter()).await;
+    });
+    let result = kithara::platform::tokio::select! {
+        result = &mut burst => result,
+        () = async {
+            for fixture in &fixtures {
+                fixture.wait_until_body_pending().await;
+                if advancing {
+                    time::sleep(Duration::from_millis(350)).await;
+                    fixture.release_body();
+                }
+            }
+        } => burst.await,
+    };
+    if advancing {
+        result.expect("a burst with continuing completions must finish");
+    } else {
+        let panic = result
+            .expect_err("a burst without completions must trip its watchdog")
+            .into_panic();
+        let message = panic.downcast::<String>().expect("watchdog panic message");
+        assert!(
+            message.contains("fetch_burst` no progress for 1s"),
+            "unexpected failure: {message}"
+        );
+    }
+    assert!(started.elapsed() >= Duration::from_secs(1));
+    for fixture in fixtures {
+        assert_eq!(
+            fixture.request_count(),
+            1,
+            "the real request reached its gate"
+        );
+    }
 }
 
 struct SeekPressure {
