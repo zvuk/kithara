@@ -838,10 +838,12 @@ fn every_gitlab_suite_run_uploads_its_own_hang_dumps() {
                 step.get("args")
                     .and_then(toml::Value::as_array)
                     .is_some_and(|args| {
-                        args.iter()
-                            .take(2)
+                        let args = args
+                            .iter()
                             .filter_map(toml::Value::as_str)
-                            .eq(["test", "run"])
+                            .collect::<Vec<_>>();
+                        matches!(args.as_slice(), ["test", "run", ..])
+                            && !args.contains(&"--no-run")
                     })
             });
         for step in suites {
