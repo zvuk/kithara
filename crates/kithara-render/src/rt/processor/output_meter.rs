@@ -16,22 +16,6 @@ pub(in crate::rt) struct OutputMeter {
 }
 
 impl OutputMeter {
-    pub(in crate::rt) fn set_enabled(&mut self, enabled: bool, seq: Seq, at: SessionFrame) {
-        if self.command.is_some_and(|(previous, _)| previous > seq) {
-            return;
-        }
-        self.reset();
-        self.command = Some((seq, enabled));
-        self.started_at = enabled.then_some(at);
-    }
-
-    pub(in crate::rt) fn reset(&mut self) {
-        self.started_at = None;
-        self.frames = 0;
-        self.peaks = [0.0; 2];
-        self.report = None;
-    }
-
     pub(super) fn measure(
         &mut self,
         start: SessionFrame,
@@ -69,6 +53,22 @@ impl OutputMeter {
                 self.peaks = [0.0; 2];
             }
         }
+    }
+
+    pub(in crate::rt) fn reset(&mut self) {
+        self.started_at = None;
+        self.frames = 0;
+        self.peaks = [0.0; 2];
+        self.report = None;
+    }
+
+    pub(in crate::rt) fn set_enabled(&mut self, enabled: bool, seq: Seq, at: SessionFrame) {
+        if self.command.is_some_and(|(previous, _)| previous > seq) {
+            return;
+        }
+        self.reset();
+        self.command = Some((seq, enabled));
+        self.started_at = enabled.then_some(at);
     }
 }
 

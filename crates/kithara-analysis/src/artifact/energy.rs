@@ -75,12 +75,6 @@ impl EnergyMap {
         })
     }
 
-    /// Bands measured after the broadband channel: four or five.
-    #[must_use]
-    pub const fn bands(&self) -> usize {
-        self.bands
-    }
-
     /// Read one channel: zero is broadband, band `n` in frequency order is `1 + n`.
     /// Unmeasured bins and out-of-range channel or bin indices return `None`.
     #[must_use]
@@ -99,12 +93,15 @@ impl EnergyMap {
         Some(self.db.start + f32::from(sample) / 255.0 * (self.db.end - self.db.start))
     }
 
-    /// Whether measured bin `index` holds the source's first frame. Its first
-    /// window has no pre-roll to settle the band filters, so its band powers
-    /// are lower bounds, unlike every later bin.
+    /// Bands measured after the broadband channel: four or five.
     #[must_use]
-    pub fn is_context_limited(&self, index: usize) -> bool {
-        index == 0 && self.band_db(0, 0).is_some()
+    pub const fn bands(&self) -> usize {
+        self.bands
+    }
+
+    #[must_use]
+    pub const fn channel_layout(&self) -> Option<ChannelLayout> {
+        self.layout
     }
 
     /// Native source layout the powers describe, or `None` before any admitted range.
@@ -112,11 +109,6 @@ impl EnergyMap {
     #[must_use]
     pub const fn channels(&self) -> usize {
         self.bands + 1
-    }
-
-    #[must_use]
-    pub const fn channel_layout(&self) -> Option<ChannelLayout> {
-        self.layout
     }
 
     #[must_use]
@@ -161,6 +153,14 @@ impl EnergyMap {
                 (end > beat.at).then(|| self.mean_db_in_range(beat.at + origin..end + origin))
             })
             .collect()
+    }
+
+    /// Whether measured bin `index` holds the source's first frame. Its first
+    /// window has no pre-roll to settle the band filters, so its band powers
+    /// are lower bounds, unlike every later bin.
+    #[must_use]
+    pub fn is_context_limited(&self, index: usize) -> bool {
+        index == 0 && self.band_db(0, 0).is_some()
     }
 
     /// Average linear power over covered source time, then return one dB level per channel.

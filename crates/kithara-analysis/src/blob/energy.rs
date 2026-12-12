@@ -32,6 +32,22 @@ impl TrackAnalysis {
 }
 
 impl EnergyMap {
+    pub(crate) fn read_section(bytes: &[u8], rate: NonZeroU32) -> Result<Self, BlobError> {
+        let mut reader = Reader::new(bytes);
+        let layout = read_layout(&mut reader)?;
+        let bands = read_bands(&mut reader)?;
+        let step = NonZeroU32::new(reader.read_u32()?).ok_or(BlobError::Corrupt)?;
+        let db = reader.read_f32()?..reader.read_f32()?;
+        let count = usize::try_from(reader.read_u32()?).map_err(|_| BlobError::Corrupt)?;
+        if count > reader.remaining() / (bands + 1) {
+            return Err(BlobError::Corrupt);
+        }
+        let values = read_values(&mut reader, bands, count)?;
+        let coverage = read_ranges(&mut reader)?.into_iter().collect();
+        reader.finish()?;
+        Self::new(rate, layout, bands, step, db, values, coverage)
+    }
+
     pub(crate) fn write_section(&self, out: &mut Vec<u8>) -> Result<(), BlobError> {
         let mut writer = Writer::new(out);
         write_layout(&mut writer, self.channel_layout());
@@ -50,22 +66,6 @@ impl EnergyMap {
         }
         write_ranges(&mut writer, self.coverage().len(), self.coverage().iter());
         Ok(())
-    }
-
-    pub(crate) fn read_section(bytes: &[u8], rate: NonZeroU32) -> Result<Self, BlobError> {
-        let mut reader = Reader::new(bytes);
-        let layout = read_layout(&mut reader)?;
-        let bands = read_bands(&mut reader)?;
-        let step = NonZeroU32::new(reader.read_u32()?).ok_or(BlobError::Corrupt)?;
-        let db = reader.read_f32()?..reader.read_f32()?;
-        let count = usize::try_from(reader.read_u32()?).map_err(|_| BlobError::Corrupt)?;
-        if count > reader.remaining() / (bands + 1) {
-            return Err(BlobError::Corrupt);
-        }
-        let values = read_values(&mut reader, bands, count)?;
-        let coverage = read_ranges(&mut reader)?.into_iter().collect();
-        reader.finish()?;
-        Self::new(rate, layout, bands, step, db, values, coverage)
     }
 }
 

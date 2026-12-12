@@ -83,6 +83,10 @@ pub(in crate::source) struct RawSource {
 impl AudioSource for RawSource {
     type Chunk = AudioChunk;
 
+    fn host_sample_rate(&self) -> Option<NonZeroU32> {
+        None
+    }
+
     fn seek(&mut self, target: Duration) -> Result<SeekOutcome, AudioReadError> {
         Ok(SeekOutcome::Landed {
             target,
@@ -95,10 +99,6 @@ impl AudioSource for RawSource {
     }
 
     fn set_host_sample_rate(&mut self, _rate: NonZeroU32) {}
-
-    fn host_sample_rate(&self) -> Option<NonZeroU32> {
-        None
-    }
 
     fn step_track(&mut self) -> TrackStep<AudioChunk> {
         let Some(chunk) = self.chunks.pop_front() else {
@@ -135,8 +135,6 @@ pub(in crate::source) struct FailedSource {
 impl AudioSource for FailedSource {
     type Chunk = AudioChunk;
 
-    fn set_host_sample_rate(&mut self, _rate: NonZeroU32) {}
-
     fn host_sample_rate(&self) -> Option<NonZeroU32> {
         None
     }
@@ -147,6 +145,8 @@ impl AudioSource for FailedSource {
             landed_at: position,
         })
     }
+
+    fn set_host_sample_rate(&mut self, _rate: NonZeroU32) {}
 
     fn step_track(&mut self) -> TrackStep<AudioChunk> {
         self.chunks
@@ -165,6 +165,14 @@ pub(in crate::source) struct RevisionSource {
 impl AudioSource for RevisionSource {
     type Chunk = AudioChunk;
 
+    fn discontinuity(&self) -> Option<SourceDiscontinuity> {
+        Some(*self.discontinuity.lock())
+    }
+
+    fn host_sample_rate(&self) -> Option<NonZeroU32> {
+        None
+    }
+
     fn seek(&mut self, target: Duration) -> Result<SeekOutcome, AudioReadError> {
         Ok(SeekOutcome::Landed {
             target,
@@ -173,14 +181,6 @@ impl AudioSource for RevisionSource {
     }
 
     fn set_host_sample_rate(&mut self, _rate: NonZeroU32) {}
-
-    fn host_sample_rate(&self) -> Option<NonZeroU32> {
-        None
-    }
-
-    fn discontinuity(&self) -> Option<SourceDiscontinuity> {
-        Some(*self.discontinuity.lock())
-    }
 
     fn step_track(&mut self) -> TrackStep<AudioChunk> {
         self.chunks
@@ -199,6 +199,14 @@ pub(in crate::source) struct CountingEofSource {
 impl AudioSource for CountingEofSource {
     type Chunk = AudioChunk;
 
+    fn discontinuity(&self) -> Option<SourceDiscontinuity> {
+        *self.discontinuity.lock()
+    }
+
+    fn host_sample_rate(&self) -> Option<NonZeroU32> {
+        None
+    }
+
     fn seek(&mut self, target: Duration) -> Result<SeekOutcome, AudioReadError> {
         let revision = self
             .discontinuity
@@ -216,14 +224,6 @@ impl AudioSource for CountingEofSource {
     }
 
     fn set_host_sample_rate(&mut self, _rate: NonZeroU32) {}
-
-    fn host_sample_rate(&self) -> Option<NonZeroU32> {
-        None
-    }
-
-    fn discontinuity(&self) -> Option<SourceDiscontinuity> {
-        *self.discontinuity.lock()
-    }
 
     fn step_track(&mut self) -> TrackStep<AudioChunk> {
         self.steps.fetch_add(1, Ordering::AcqRel);

@@ -16,15 +16,6 @@ where
         self.segments().download_head()
     }
 
-    pub(crate) fn progress(&self, reader: usize) -> Option<AbrProgressSnapshot> {
-        let catalogue = self.segments();
-        Some(AbrProgressSnapshot {
-            reader_playback_time: catalogue.boundary_time(reader)?,
-            download_head_playback_time: catalogue
-                .boundary_time(catalogue.download_head() as usize)?,
-        })
-    }
-
     /// True when every fetch a rebuild from `from_seg` would enqueue is
     /// already `Loaded` — the init (if any) plus every media segment in
     /// `[from_seg, num_segments)`. In that state a rebuild only reseeds
@@ -38,6 +29,15 @@ where
         }
         let segs_len = self.segment_end();
         (from_seg..segs_len).all(|idx| self.segment_loaded(idx))
+    }
+
+    pub(crate) fn progress(&self, reader: usize) -> Option<AbrProgressSnapshot> {
+        let catalogue = self.segments();
+        Some(AbrProgressSnapshot {
+            reader_playback_time: catalogue.boundary_time(reader)?,
+            download_head_playback_time: catalogue
+                .boundary_time(catalogue.download_head() as usize)?,
+        })
     }
 
     /// A satisfied tail can be reused only when no entries remain behind its target.

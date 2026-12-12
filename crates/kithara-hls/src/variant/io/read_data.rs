@@ -130,13 +130,6 @@ where
         Ok(Self::wrap(written))
     }
 
-    fn unmapped_read(&self, range: Range<u64>, written: usize) -> StreamResult<ReadOutcome> {
-        if written == 0 && self.range_has_failed(&range) {
-            return Err(StreamError::Source(HlsError::SegmentUnavailable.into()));
-        }
-        Ok(Self::wrap(written))
-    }
-
     /// Asked only for a segment a wait found no bytes for, so the probe names
     /// the exact slot state behind a starved wait: a gap with `loaded=1` is a
     /// state/storage split, one with all-zero flags is work that fell off the
@@ -151,6 +144,13 @@ where
     )]
     pub(in crate::variant) fn segment_has_demand(&self, seg_idx: u32) -> bool {
         self.segment_downloading(seg_idx) || self.fetch_is_planned(PlannedFetch::Segment(seg_idx))
+    }
+
+    fn unmapped_read(&self, range: Range<u64>, written: usize) -> StreamResult<ReadOutcome> {
+        if written == 0 && self.range_has_failed(&range) {
+            return Err(StreamError::Source(HlsError::SegmentUnavailable.into()));
+        }
+        Ok(Self::wrap(written))
     }
 
     pub(crate) fn wait_range(

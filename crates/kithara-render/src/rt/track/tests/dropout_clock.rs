@@ -59,14 +59,6 @@ impl Rig {
         }
     }
 
-    fn push(&mut self, segment: SegmentId, lane_frame: u64, samples: &[f32]) {
-        let mut packet = chunk(segment, samples);
-        packet.meta.lane_frame = lane_frame;
-        self.fixture
-            .push(PcmPacket::Chunk(Box::new(packet)))
-            .expect("lane room");
-    }
-
     /// Renders one block and returns what the track played into its bus.
     fn block(&mut self) -> (ReadOutcome, [f32; BLOCK]) {
         let (mut producer, mut consumer) = HeapRb::<DeckEvent>::new(8).split();
@@ -95,6 +87,14 @@ impl Rig {
             self.events.push(event);
         }
         (outcome, bus_left)
+    }
+
+    fn push(&mut self, segment: SegmentId, lane_frame: u64, samples: &[f32]) {
+        let mut packet = chunk(segment, samples);
+        packet.meta.lane_frame = lane_frame;
+        self.fixture
+            .push(PcmPacket::Chunk(Box::new(packet)))
+            .expect("lane room");
     }
 
     fn starve(&mut self, blocks: usize) {

@@ -115,20 +115,8 @@ impl<S> HlsVariant<S>
 where
     S: HasPool<u8> + Send + Sync + 'static,
 {
-    pub(crate) fn is_open_live(&self) -> bool {
-        self.segments().live_playlist().is_some()
-    }
-
     pub(crate) fn announces_live_media(&self, segment: u32) -> bool {
         self.segments().announces_live_media(segment as usize)
-    }
-
-    pub(crate) fn fail_live(&self, ctx: &PlanCtx<S>) {
-        self.layout.fail_live(|| self.init_route_size());
-        for (_, segment) in self.segments().entries() {
-            segment.state().apply_publication(false);
-        }
-        ctx.signal.fire();
     }
 
     pub(crate) fn duration_if_complete(&self) -> Option<Duration> {
@@ -139,6 +127,18 @@ where
             .last()
             .and_then(|segment| segment.as_media())
             .map(|segment| segment.decode_time().saturating_add(segment.duration()))
+    }
+
+    pub(crate) fn fail_live(&self, ctx: &PlanCtx<S>) {
+        self.layout.fail_live(|| self.init_route_size());
+        for (_, segment) in self.segments().entries() {
+            segment.state().apply_publication(false);
+        }
+        ctx.signal.fire();
+    }
+
+    pub(crate) fn is_open_live(&self) -> bool {
+        self.segments().live_playlist().is_some()
     }
 
     pub(crate) fn refresh_playlist(

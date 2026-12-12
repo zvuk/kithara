@@ -14,6 +14,7 @@ use kithara_events::EventBus;
 use kithara_net::NetError;
 use kithara_platform::{CancelToken, sync::Arc};
 use kithara_storage::ResourceStatus;
+use kithara_test_utils::kithara;
 use tracing::{debug, error, warn};
 
 use crate::{
@@ -236,7 +237,7 @@ where
         }
         self.slot.mark_missing();
         let requeued = self.return_to_plan();
-        kithara_test_utils::kithara::probe_event!(segment_claim_released);
+        kithara::probe_event!(segment_claim_released);
         debug!(
             target: "kithara_hls::settle",
             planned = ?self.planned,
@@ -250,6 +251,18 @@ impl<S> DownloadClaim<S>
 where
     S: HasPool<u8> + Send + Sync + 'static,
 {
+    /// Put the fetch back on the plan and wake the peer to take it: dispatch
+    /// popped the plan entry when it sent this fetch, so a `Missing` slot
+    /// alone describes work nobody holds.
+    fn return_to_plan(&self) -> bool {
+        let requeued = self
+            .variant
+            .upgrade()
+            .is_some_and(|variant| variant.requeue_planned(self.planned, self.plan_revision));
+        self.signal.wake_peer();
+        requeued
+    }
+
     /// Land the slot `Loaded`. An eviction that overtook this settle leaves it
     /// `Missing` instead, and the fetch is owed again just as a dropped
     /// claim's is.
@@ -265,18 +278,6 @@ where
             requeued,
             "resource evicted before its fetch settled; slot returned to Missing"
         );
-    }
-
-    /// Put the fetch back on the plan and wake the peer to take it: dispatch
-    /// popped the plan entry when it sent this fetch, so a `Missing` slot
-    /// alone describes work nobody holds.
-    fn return_to_plan(&self) -> bool {
-        let requeued = self
-            .variant
-            .upgrade()
-            .is_some_and(|variant| variant.requeue_planned(self.planned, self.plan_revision));
-        self.signal.wake_peer();
-        requeued
     }
 }
 
@@ -466,7 +467,7 @@ where
         Box::new(move |chunk: &[u8]| {
             let pos = offset.fetch_add(chunk.len() as u64, Ordering::Relaxed);
             let written = raw.write_at(pos, chunk).map_err(IoError::other);
-            kithara_test_utils::kithara::probe_event!(
+            kithara::probe_event!(
                 segment_body_written,
                 offset = pos,
                 bytes = chunk.len(),

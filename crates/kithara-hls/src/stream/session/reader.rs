@@ -92,44 +92,6 @@ where
         requested_end.min(unit_end)
     }
 
-    fn wait_for_readable_range(
-        &self,
-        range: Range<u64>,
-        wait_budget: Option<Duration>,
-    ) -> io::Result<WaitOutcome> {
-        match self
-            .session
-            .wait_range(range, wait_budget, Some(&self.control))
-        {
-            Ok(WaitOutcome::Ready) => Ok(WaitOutcome::Ready),
-            Ok(WaitOutcome::Eof) => Ok(WaitOutcome::Eof),
-            Ok(WaitOutcome::Interrupted) => {
-                self.session.check_live()?;
-                if self.control.cancel_token().is_cancelled() {
-                    return Err(pending(PendingReason::SessionRetired));
-                }
-                if wait_budget.is_none() {
-                    self.session.wake_peer_for_readiness();
-                    return Ok(WaitOutcome::Interrupted);
-                }
-                Err(pending(PendingReason::NotReady(
-                    NotReadyCause::WaitInterrupted,
-                )))
-            }
-            Err(StreamError::Source(SourceError::WaitBudgetExceeded)) => {
-                if wait_budget.is_none() {
-                    self.session.wake_peer_for_readiness();
-                    return Ok(WaitOutcome::Interrupted);
-                }
-                self.session.arm_peer();
-                Err(pending(PendingReason::NotReady(
-                    NotReadyCause::WaitBudgetExhausted,
-                )))
-            }
-            Err(error) => Err(Error::other(error)),
-        }
-    }
-
     fn read_ready(
         &self,
         position: SessionPosition,
@@ -199,6 +161,44 @@ where
             ));
         }
         Ok(position)
+    }
+
+    fn wait_for_readable_range(
+        &self,
+        range: Range<u64>,
+        wait_budget: Option<Duration>,
+    ) -> io::Result<WaitOutcome> {
+        match self
+            .session
+            .wait_range(range, wait_budget, Some(&self.control))
+        {
+            Ok(WaitOutcome::Ready) => Ok(WaitOutcome::Ready),
+            Ok(WaitOutcome::Eof) => Ok(WaitOutcome::Eof),
+            Ok(WaitOutcome::Interrupted) => {
+                self.session.check_live()?;
+                if self.control.cancel_token().is_cancelled() {
+                    return Err(pending(PendingReason::SessionRetired));
+                }
+                if wait_budget.is_none() {
+                    self.session.wake_peer_for_readiness();
+                    return Ok(WaitOutcome::Interrupted);
+                }
+                Err(pending(PendingReason::NotReady(
+                    NotReadyCause::WaitInterrupted,
+                )))
+            }
+            Err(StreamError::Source(SourceError::WaitBudgetExceeded)) => {
+                if wait_budget.is_none() {
+                    self.session.wake_peer_for_readiness();
+                    return Ok(WaitOutcome::Interrupted);
+                }
+                self.session.arm_peer();
+                Err(pending(PendingReason::NotReady(
+                    NotReadyCause::WaitBudgetExhausted,
+                )))
+            }
+            Err(error) => Err(Error::other(error)),
+        }
     }
 }
 

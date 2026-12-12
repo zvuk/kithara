@@ -7,9 +7,10 @@ use super::*;
 use crate::{CrossfadeEnvelope, CrossfadeLength, PcmReceiver};
 
 const BLOCK_FRAMES: usize = 256;
-const BLOCK_U32: u32 = 256;
 
 fn musical_mixer(rate: NonZeroU32) -> (TestMixer, TestEnds) {
+    const BLOCK_U32: u32 = 256;
+
     let shape = StreamShape::new(NonZeroU32::new(BLOCK_U32).expect("block"), rate);
     let config = DeckMixerConfig::builder()
         .eq_bands(0)

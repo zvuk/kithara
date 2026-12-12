@@ -38,6 +38,32 @@ pub(crate) enum Segment {
 }
 
 impl Segment {
+    /// The media arm, or `None` for the init slot — the seam for the
+    /// media-only `decode_time` / `duration` accessors. `segments()` only ever
+    /// holds `Media` arms, so callers iterating it always get `Some`.
+    pub(crate) const fn as_media(&self) -> Option<&MediaSegment> {
+        match self {
+            Self::Init(_) => None,
+            Self::Media(s) => Some(s),
+        }
+    }
+
+    /// Whether every byte in `range` is already present on disk for this slot.
+    pub(crate) fn contains<S>(&self, scope: &AssetScope<S>, range: Range<u64>) -> bool
+    where
+        S: HasPool<u8> + Send + Sync + 'static,
+    {
+        self.resource(scope).contains(range)
+    }
+
+    /// Decryption disposition — the acquire path branches on it.
+    pub(crate) const fn content(&self) -> &SegmentContent {
+        match self {
+            Self::Init(s) => &s.content,
+            Self::Media(s) => &s.content,
+        }
+    }
+
     /// Independent acquisition state over the same immutable asset identity.
     pub(crate) fn reader_projection(&self) -> Self {
         let size = if self.size().is_exact() {
@@ -62,32 +88,6 @@ impl Segment {
                 decode_time: segment.decode_time,
                 duration: segment.duration,
             }),
-        }
-    }
-
-    /// The media arm, or `None` for the init slot — the seam for the
-    /// media-only `decode_time` / `duration` accessors. `segments()` only ever
-    /// holds `Media` arms, so callers iterating it always get `Some`.
-    pub(crate) const fn as_media(&self) -> Option<&MediaSegment> {
-        match self {
-            Self::Init(_) => None,
-            Self::Media(s) => Some(s),
-        }
-    }
-
-    /// Whether every byte in `range` is already present on disk for this slot.
-    pub(crate) fn contains<S>(&self, scope: &AssetScope<S>, range: Range<u64>) -> bool
-    where
-        S: HasPool<u8> + Send + Sync + 'static,
-    {
-        self.resource(scope).contains(range)
-    }
-
-    /// Decryption disposition — the acquire path branches on it.
-    pub(crate) const fn content(&self) -> &SegmentContent {
-        match self {
-            Self::Init(s) => &s.content,
-            Self::Media(s) => &s.content,
         }
     }
 

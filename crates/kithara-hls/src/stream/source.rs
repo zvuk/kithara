@@ -99,10 +99,6 @@ impl<S> Source for HlsSource<S>
 where
     S: HasPool<u8> + Send + Sync + 'static,
 {
-    fn cancel_token(&self) -> Option<CancelToken> {
-        Some(self.stream_scope.token())
-    }
-
     fn abr_handle(&self) -> Option<kithara_abr::AbrHandle> {
         self.peer_handle.as_ref().map(|h| h.abr().clone())
     }
@@ -130,6 +126,10 @@ where
 
     fn byte_map(&self) -> Option<Arc<dyn ByteMap>> {
         Some(Arc::clone(&self.coord) as Arc<dyn ByteMap>)
+    }
+
+    fn cancel_token(&self) -> Option<CancelToken> {
+        Some(self.stream_scope.token())
     }
 
     fn peer_wake(&self) -> Option<Arc<DeferredWake>> {

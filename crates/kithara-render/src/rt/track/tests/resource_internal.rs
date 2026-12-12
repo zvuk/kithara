@@ -135,11 +135,18 @@ struct RefillSource {
 impl AudioSource for RefillSource {
     type Chunk = kithara_signal::AudioChunk;
 
-    fn set_host_sample_rate(&mut self, _rate: NonZeroU32) {}
-
     fn host_sample_rate(&self) -> Option<NonZeroU32> {
         Some(spec().sample_rate)
     }
+
+    fn seek(&mut self, to: Duration) -> Result<SeekOutcome, AudioReadError> {
+        Ok(SeekOutcome::Landed {
+            target: to,
+            landed_at: to,
+        })
+    }
+
+    fn set_host_sample_rate(&mut self, _rate: NonZeroU32) {}
 
     fn step_track(&mut self) -> TrackStep<Self::Chunk> {
         if self.emitted == 1024 {
@@ -157,13 +164,6 @@ impl AudioSource for RefillSource {
         TrackStep::Produced(Fetch::Data {
             data: packet,
             source_end: None,
-        })
-    }
-
-    fn seek(&mut self, to: Duration) -> Result<SeekOutcome, AudioReadError> {
-        Ok(SeekOutcome::Landed {
-            target: to,
-            landed_at: to,
         })
     }
 }

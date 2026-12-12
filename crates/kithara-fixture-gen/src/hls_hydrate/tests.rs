@@ -33,8 +33,6 @@ use crate::{
     transfer::{Deadline, ResumePolicy, TransferError, TransferRequest, build_client, download},
 };
 
-const DIGEST_ABC: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
-const DIGEST_ABCDEF: &str = "bef57ec7f53a6d40beb640a780a639c83bc29ac8a9816f1fc6c5c6dcd93c4721";
 const KEY1: [u8; 16] = *b"0123456789abcdef";
 const KEY2: [u8; 16] = *b"fedcba9876543210";
 const IV1: [u8; 16] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1];
@@ -55,10 +53,6 @@ struct LoopbackServer {
 }
 
 impl LoopbackServer {
-    fn finish(mut self) -> Vec<RecordedRequest> {
-        self.close().expect("server handle").expect("server thread")
-    }
-
     fn close(&mut self) -> Option<thread::Result<Vec<RecordedRequest>>> {
         let handle = self.handle.take()?;
         self.stop.store(true, Ordering::Release);
@@ -66,9 +60,20 @@ impl LoopbackServer {
         Some(handle.join())
     }
 
-    fn url(&self, path: &str) -> Url {
-        let path = path.strip_prefix('/').unwrap_or(path);
-        Url::parse(&format!("http://{}/{path}", self.address)).expect("loopback URL")
+    fn finish(mut self) -> Vec<RecordedRequest> {
+        self.close().expect("server handle").expect("server thread")
+    }
+
+    fn serve(routes: Vec<(&'static str, u16, Vec<u8>)>) -> Self {
+        let map: HashMap<&'static str, (u16, Vec<u8>)> =
+            routes.into_iter().map(|(p, s, b)| (p, (s, b))).collect();
+        Self::spawn_raw(move |stream, path, _| match map.get(path) {
+            Some((200, body)) => write_http(stream, "200 OK", "", body),
+            Some((401, body)) => write_http(stream, "401 Unauthorized", "", body),
+            Some((500, body)) => write_http(stream, "500 Internal Server Error", "", body),
+            Some((_, body)) => write_http(stream, "404 Not Found", "", body),
+            None => write_http(stream, "404 Not Found", "", b"missing"),
+        })
     }
 
     /// Serves requests while holding sockets open unless `handler` closes them,
@@ -112,16 +117,9 @@ impl LoopbackServer {
         }
     }
 
-    fn serve(routes: Vec<(&'static str, u16, Vec<u8>)>) -> Self {
-        let map: HashMap<&'static str, (u16, Vec<u8>)> =
-            routes.into_iter().map(|(p, s, b)| (p, (s, b))).collect();
-        Self::spawn_raw(move |stream, path, _| match map.get(path) {
-            Some((200, body)) => write_http(stream, "200 OK", "", body),
-            Some((401, body)) => write_http(stream, "401 Unauthorized", "", body),
-            Some((500, body)) => write_http(stream, "500 Internal Server Error", "", body),
-            Some((_, body)) => write_http(stream, "404 Not Found", "", body),
-            None => write_http(stream, "404 Not Found", "", b"missing"),
-        })
+    fn url(&self, path: &str) -> Url {
+        let path = path.strip_prefix('/').unwrap_or(path);
+        Url::parse(&format!("http://{}/{path}", self.address)).expect("loopback URL")
     }
 
     fn vod(routes: Vec<(&'static str, Vec<u8>)>) -> Self {
@@ -381,6 +379,8 @@ fn flatten_decrypts_the_widest_variant_in_playlist_order() {
 
 #[kithara::test(native, flash(false))]
 fn remote_file_rejects_truncation_corruption_and_missing_content() {
+    const DIGEST_ABC: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+
     let srv = LoopbackServer::serve(vec![
         ("/valid", 200, b"abc".to_vec()),
         ("/short", 200, b"ab".to_vec()),
@@ -422,6 +422,8 @@ fn remote_file_recovers_after_stall_or_silence(
     #[case] rest: &'static [u8],
     #[case] mode: ReplyMode,
 ) {
+    const DIGEST_ABCDEF: &str = "bef57ec7f53a6d40beb640a780a639c83bc29ac8a9816f1fc6c5c6dcd93c4721";
+
     let srv = stalling_server(first, rest, mode);
     let bytes = fetch_verified(
         &srv.url("track"),

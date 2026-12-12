@@ -24,18 +24,18 @@ impl<S> HlsReaderRoute<S>
 where
     S: HasPool<u8> + Send + Sync + 'static,
 {
-    fn find_at_offset(&self, cursor: u64) -> Option<(u32, u64, u64)> {
-        self.map(
-            |coord| coord.find_at_offset(cursor),
-            |session| session.find_at_offset(cursor),
-        )
-    }
-
     fn byte_map(&self) -> Arc<dyn ByteMap> {
         match self {
             Self::Active(coord) => coord.active_session(),
             Self::Session(session) => Arc::clone(session) as Arc<dyn ByteMap>,
         }
+    }
+
+    fn find_at_offset(&self, cursor: u64) -> Option<(u32, u64, u64)> {
+        self.map(
+            |coord| coord.find_at_offset(cursor),
+            |session| session.find_at_offset(cursor),
+        )
     }
 
     fn len(&self) -> Option<u64> {

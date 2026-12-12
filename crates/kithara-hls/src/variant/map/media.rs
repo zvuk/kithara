@@ -50,6 +50,15 @@ where
             })
     }
 
+    /// Committed on-disk length for media segment `seg_idx` when its resource
+    /// is `Committed` with a known `final_len` — the skip-fetch guard's size
+    /// source. `None` when the index is out of range.
+    pub(in crate::variant) fn committed_final_len(&self, seg_idx: u32) -> Option<u64> {
+        self.segments()
+            .segment(seg_idx as usize)?
+            .committed_len(&self.resources.scope)
+    }
+
     fn contiguous_cached_end(&self, segments: &[Arc<Segment>]) -> Duration {
         let mut end = Duration::ZERO;
         for seg in segments {
@@ -61,19 +70,6 @@ where
             }
         }
         end
-    }
-
-    fn segment_is_cached(&self, seg: &Segment) -> bool {
-        seg.state().is_loaded() || seg.committed_len(&self.resources.scope).is_some()
-    }
-
-    /// Committed on-disk length for media segment `seg_idx` when its resource
-    /// is `Committed` with a known `final_len` — the skip-fetch guard's size
-    /// source. `None` when the index is out of range.
-    pub(in crate::variant) fn committed_final_len(&self, seg_idx: u32) -> Option<u64> {
-        self.segments()
-            .segment(seg_idx as usize)?
-            .committed_len(&self.resources.scope)
     }
 
     /// Clamped segment index whose decode-time window contains `t`, or
@@ -131,6 +127,10 @@ where
         self.segments()
             .segment(seg_idx as usize)
             .is_some_and(|s| s.state().is_failed())
+    }
+
+    fn segment_is_cached(&self, seg: &Segment) -> bool {
+        seg.state().is_loaded() || seg.committed_len(&self.resources.scope).is_some()
     }
 
     /// Whether media segment `seg_idx` is fully on disk.

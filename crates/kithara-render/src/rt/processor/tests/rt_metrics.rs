@@ -24,8 +24,6 @@ use crate::{
 
 const SAMPLE_RATE: u32 = 48_000;
 const BLOCK_FRAMES: u32 = 128;
-const CROSSFADE_SECONDS: f32 = 0.5;
-const CROSSFADE_BLOCKS: usize = 8;
 const AUDIBLE_FRACTION: f32 = 0.5;
 
 fn crossfade(duration: f32) -> CrossfadeSettings {
@@ -195,6 +193,9 @@ fn repeated_pcm_starvation_recovers_without_reloading_or_playing_again() {
 
 #[kithara::test]
 fn a_crossfade_into_a_stalled_track_underruns_instead_of_waiting(constant_half: &'static [u8]) {
+    const CROSSFADE_SECONDS: f32 = 0.5;
+    const CROSSFADE_BLOCKS: usize = 8;
+
     let (mut processor, mut control) = processor();
     let outgoing = Slot::new(0);
     attach(&mut control, outgoing, healthy_track(constant_half), false);

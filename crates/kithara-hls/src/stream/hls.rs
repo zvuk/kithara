@@ -9,9 +9,10 @@ use kithara_config::ConfigOwner;
 use kithara_download::Peer;
 use kithara_events::EventBus;
 use kithara_platform::{
-    CancelScope, CancelToken,
-    sync::{Arc, OnceLock},
+    CancelScope, CancelToken, SerialLane,
+    sync::{Arc, CondvarGate, OnceLock},
     time::Duration,
+    tokio,
     tokio::sync::mpsc,
     traits::FromWithParams,
 };
@@ -63,7 +64,7 @@ where
         let stream_scope = CancelScope::new(config.cancel.clone());
         let cancel = stream_scope.token();
         let activity_writer = ActivityWriter::new();
-        let result = kithara_platform::tokio::select! {
+        let result = tokio::select! {
             biased;
             () = cancel.cancelled() => Err(SourceError::Cancelled),
             res = async {
@@ -240,13 +241,10 @@ where
             .map_err(SourceError::from)?;
         let look_ahead_segments = effective_look_ahead_segments(&config);
 
-        let signal = SizeSignal::new(
-            Arc::new(kithara_platform::sync::CondvarGate::default()),
-            Arc::new(OnceLock::new()),
-        );
+        let signal = SizeSignal::new(Arc::new(CondvarGate::default()), Arc::new(OnceLock::new()));
         let emit = Arc::new(HlsEvents::new(bus.clone(), 256));
 
-        let lane = kithara_platform::SerialLane::default();
+        let lane = SerialLane::default();
         let plan_ctx = PlanCtx {
             lane: lane.clone(),
             config: Arc::clone(&config),

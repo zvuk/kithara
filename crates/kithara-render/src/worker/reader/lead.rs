@@ -37,9 +37,32 @@ impl PcmLead {
         }
     }
 
-    /// Forward ring slots: one per quantum of lead.
-    pub(in crate::worker) const fn slots(&self) -> usize {
-        (self.limit + 1) / self.quantum
+    /// Admit `frames` once every packet taken before the latest one is spent.
+    pub(super) fn add(&mut self, frames: usize, queued: usize) {
+        let taken = self.weights.len().saturating_sub(queued);
+        for spent in self.weights.drain(..taken.saturating_sub(1)) {
+            self.frames -= spent;
+        }
+        self.frames += frames;
+        self.weights.push_back(frames);
+        self.admitted += 1;
+    }
+
+    /// Whether `frames` more fit the lead while `queued` packets still wait in
+    /// the forward ring.
+    pub(super) fn admits(&self, frames: usize, queued: usize) -> bool {
+        let lead = self.lead(queued);
+        lead == 0 || lead.saturating_add(frames) <= self.limit
+    }
+
+    /// Whether a whole quantum more fits the lead.
+    pub(super) fn admits_quantum(&self, queued: usize) -> bool {
+        self.admits(self.quantum, queued)
+    }
+
+    /// Count one packet the reader handed back.
+    pub(super) const fn count_return(&mut self) {
+        self.returned += 1;
     }
 
     /// The lead while `queued` packets still wait in the forward ring.
@@ -54,36 +77,13 @@ impl PcmLead {
         self.frames - spent - behind
     }
 
-    /// Whether `frames` more fit the lead while `queued` packets still wait in
-    /// the forward ring.
-    pub(super) fn admits(&self, frames: usize, queued: usize) -> bool {
-        let lead = self.lead(queued);
-        lead == 0 || lead.saturating_add(frames) <= self.limit
-    }
-
-    /// Admit `frames` once every packet taken before the latest one is spent.
-    pub(super) fn add(&mut self, frames: usize, queued: usize) {
-        let taken = self.weights.len().saturating_sub(queued);
-        for spent in self.weights.drain(..taken.saturating_sub(1)) {
-            self.frames -= spent;
-        }
-        self.frames += frames;
-        self.weights.push_back(frames);
-        self.admitted += 1;
-    }
-
-    /// Whether a whole quantum more fits the lead.
-    pub(super) fn admits_quantum(&self, queued: usize) -> bool {
-        self.admits(self.quantum, queued)
-    }
-
-    /// Count one packet the reader handed back.
-    pub(super) const fn count_return(&mut self) {
-        self.returned += 1;
-    }
-
     /// The lead holds more than one quantum behind the reader's packet.
     pub(in crate::worker) const fn queues_ahead(&self) -> bool {
         self.limit > self.quantum.saturating_mul(2)
+    }
+
+    /// Forward ring slots: one per quantum of lead.
+    pub(in crate::worker) const fn slots(&self) -> usize {
+        (self.limit + 1) / self.quantum
     }
 }

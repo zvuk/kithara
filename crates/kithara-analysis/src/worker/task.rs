@@ -302,22 +302,6 @@ where
         }
     }
 
-    fn report(&mut self, result: Result<AnalysisProgress, AnalysisError>) {
-        if let Some(report) = self.report.take() {
-            report.send(result).ok();
-        }
-    }
-
-    fn report_end(&mut self, end: End, progress: Option<AnalysisProgress>) {
-        match end {
-            End::Settled => self.report(progress.ok_or(AnalysisError::Empty)),
-            End::Read(error) => self.report(Err(AnalysisError::Read(error))),
-            End::Cancelled => {
-                drop(self.report.take());
-            }
-        }
-    }
-
     fn intake(&self) -> Intake {
         self.analyzers
             .as_ref()
@@ -369,6 +353,22 @@ where
             Err(error) => {
                 self.fail(error);
                 None
+            }
+        }
+    }
+
+    fn report(&mut self, result: Result<AnalysisProgress, AnalysisError>) {
+        if let Some(report) = self.report.take() {
+            report.send(result).ok();
+        }
+    }
+
+    fn report_end(&mut self, end: End, progress: Option<AnalysisProgress>) {
+        match end {
+            End::Settled => self.report(progress.ok_or(AnalysisError::Empty)),
+            End::Read(error) => self.report(Err(AnalysisError::Read(error))),
+            End::Cancelled => {
+                drop(self.report.take());
             }
         }
     }

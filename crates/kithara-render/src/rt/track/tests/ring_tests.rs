@@ -25,12 +25,6 @@ impl RingFixture {
         }
     }
 
-    fn push(&mut self, segment: SegmentId, samples: &[f32]) {
-        self.transport
-            .push(PcmPacket::Chunk(Box::new(chunk(segment, samples))))
-            .expect("PCM ring");
-    }
-
     fn eof(&mut self, segment: SegmentId) {
         let mut terminal = chunk(segment, &[]);
         terminal.meta.end_of_track = true;
@@ -48,6 +42,12 @@ impl RingFixture {
                 },
             })
             .expect("failure ring");
+    }
+
+    fn push(&mut self, segment: SegmentId, samples: &[f32]) {
+        self.transport
+            .push(PcmPacket::Chunk(Box::new(chunk(segment, samples))))
+            .expect("PCM ring");
     }
 
     fn read(&mut self) -> (ReadOutcome, [f32; 2]) {

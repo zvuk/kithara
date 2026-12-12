@@ -128,6 +128,36 @@ impl<S> HlsVariant<S>
 where
     S: HasPool<u8> + Send + Sync + 'static,
 {
+    fn build_fetch_cmd(
+        self: &Arc<Self>,
+        ctx: &PlanCtx<S>,
+        entry: &Segment,
+        handle: FetchClaim<Downloading, S>,
+        cancel: CancelToken,
+    ) -> Option<FetchCmd> {
+        let resource_handle = entry.resource(&self.resources.scope);
+        let acquired = resource_handle.acquire(entry.content());
+        kithara::probe_event!(segment_resource_acquired, acquired = acquired.is_ok());
+        let resource = match acquired {
+            Ok(r) => {
+                entry.state().clear_acquire_failures();
+                r
+            }
+            Err(err) => {
+                self.settle_unacquirable(ctx, entry, handle, &err);
+                return None;
+            }
+        };
+        self.build_cmd(
+            resource_handle.url().clone(),
+            resource,
+            handle,
+            ctx.signal.clone(),
+            &ctx.lane,
+            cancel,
+        )
+    }
+
     #[kithara::probe(
         variant = self.variant as u64,
         budget = budget as u64,
@@ -258,18 +288,6 @@ where
         out
     }
 
-    fn prioritize_waiting_segment(&self, wait_segment: Option<u32>) {
-        if let Some(segment) = wait_segment
-            && let Some(entry) = self.segments().segment(segment as usize)
-            && !entry.state().is_loaded()
-            && !entry.state().is_failed()
-            && !entry.state().is_downloading()
-            && !entry.state().is_unpublished()
-        {
-            self.flow.queue.lock().prioritize_segment(segment);
-        }
-    }
-
     #[kithara::probe(
         segment_index = u64::from(seg_idx),
         variant = self.variant as u64
@@ -286,40 +304,22 @@ where
         self.build_fetch_cmd(ctx, entry, handle, cancel)
     }
 
-    fn build_fetch_cmd(
-        self: &Arc<Self>,
-        ctx: &PlanCtx<S>,
-        entry: &Segment,
-        handle: FetchClaim<Downloading, S>,
-        cancel: CancelToken,
-    ) -> Option<FetchCmd> {
-        let resource_handle = entry.resource(&self.resources.scope);
-        let acquired = resource_handle.acquire(entry.content());
-        kithara::probe_event!(segment_resource_acquired, acquired = acquired.is_ok());
-        let resource = match acquired {
-            Ok(r) => {
-                entry.state().clear_acquire_failures();
-                r
-            }
-            Err(err) => {
-                self.settle_unacquirable(ctx, entry, handle, &err);
-                return None;
-            }
-        };
-        self.build_cmd(
-            resource_handle.url().clone(),
-            resource,
-            handle,
-            ctx.signal.clone(),
-            &ctx.lane,
-            cancel,
-        )
-    }
-
     fn prefetch_segment_cap(&self, ctx: &PlanCtx<S>, prefetch_base: u64) -> Option<u32> {
         let window = look_ahead_segments(ctx)?;
         let base = self.descriptor_after_byte(prefetch_base)?.segment_index;
         Some(base.saturating_add(window.saturating_sub(1)))
+    }
+
+    fn prioritize_waiting_segment(&self, wait_segment: Option<u32>) {
+        if let Some(segment) = wait_segment
+            && let Some(entry) = self.segments().segment(segment as usize)
+            && !entry.state().is_loaded()
+            && !entry.state().is_failed()
+            && !entry.state().is_downloading()
+            && !entry.state().is_unpublished()
+        {
+            self.flow.queue.lock().prioritize_segment(segment);
+        }
     }
 
     fn segment_window_entry_byte(&self, ctx: &PlanCtx<S>, seg_idx: u32) -> Option<u64> {

@@ -54,6 +54,23 @@ impl EnergyResume {
         Ok(resume)
     }
 
+    fn validate(&self) -> Result<(), BlobError> {
+        if !matches!(self.bands, 4 | 5)
+            || !self.step.get().is_multiple_of(self.body.get())
+            || (!self.windows.is_empty() && !self.layout.is_some_and(EnergyMap::measures))
+            || self.windows.iter().any(|(at, frames, mean)| {
+                *frames == 0
+                    || *frames > self.body.get()
+                    || !at.is_multiple_of(u64::from(self.body.get()))
+                    || at.checked_add(u64::from(*frames)).is_none()
+                    || mean.iter().any(|value| !value.is_finite() || *value < 0.0)
+            })
+        {
+            return Err(BlobError::Corrupt);
+        }
+        Ok(())
+    }
+
     #[cfg(feature = "analysis-energy")]
     pub(crate) fn validate_snapshot(&self, analysis: &TrackAnalysis) -> Result<(), BlobError> {
         let energy = analysis.energy().ok_or(BlobError::Corrupt)?;
@@ -74,23 +91,6 @@ impl EnergyResume {
             || self.layout != energy.channel_layout()
             || self.bands != energy.bands()
             || measured != *energy.coverage()
-        {
-            return Err(BlobError::Corrupt);
-        }
-        Ok(())
-    }
-
-    fn validate(&self) -> Result<(), BlobError> {
-        if !matches!(self.bands, 4 | 5)
-            || !self.step.get().is_multiple_of(self.body.get())
-            || (!self.windows.is_empty() && !self.layout.is_some_and(EnergyMap::measures))
-            || self.windows.iter().any(|(at, frames, mean)| {
-                *frames == 0
-                    || *frames > self.body.get()
-                    || !at.is_multiple_of(u64::from(self.body.get()))
-                    || at.checked_add(u64::from(*frames)).is_none()
-                    || mean.iter().any(|value| !value.is_finite() || *value < 0.0)
-            })
         {
             return Err(BlobError::Corrupt);
         }

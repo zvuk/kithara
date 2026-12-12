@@ -1,6 +1,6 @@
 #![cfg(feature = "signal")]
 
-use std::io;
+use std::{io, io::Error};
 
 use kithara_encode::{BytesEncodeRequest, BytesEncodeTarget, EncoderFactory};
 use kithara_test_macros as kithara;
@@ -32,7 +32,7 @@ fn encode_profile(
         ("wav", "pcm_s24le", 24) => BytesEncodeTarget::Wav24,
         ("wav", "pcm_s32le", 32) => BytesEncodeTarget::Wav32,
         ("wav", "pcm_f32le", 32) => BytesEncodeTarget::WavFloat32,
-        _ => return Err(io::Error::other("unsupported signal profile")),
+        _ => return Err(Error::other("unsupported signal profile")),
     };
     let pcm = Pcm::new(rate, channels, frames, Wave::Sawtooth);
     let mut encoded = EncoderFactory::encode_bytes(&BytesEncodeRequest {
@@ -40,10 +40,10 @@ fn encode_profile(
         target,
         bit_rate: (ext == "mp3" && rate <= 24_000).then_some(64_000),
     })
-    .map_err(io::Error::other)?
+    .map_err(Error::other)?
     .bytes;
     if matches!(target, BytesEncodeTarget::Flac | BytesEncodeTarget::Flac24) {
-        try_backfill_flac_frame_count(&mut encoded, frames).map_err(io::Error::other)?;
+        try_backfill_flac_frame_count(&mut encoded, frames).map_err(Error::other)?;
     }
     Ok(encoded)
 }
@@ -159,7 +159,7 @@ fn tagged_mp3(wave_container: bool) -> io::Result<Vec<u8>> {
     if !wave_container {
         return Ok(with_id3(audio));
     }
-    let len = u32::try_from(audio.len()).map_err(io::Error::other)?;
+    let len = u32::try_from(audio.len()).map_err(Error::other)?;
     let mut wave = b"RIFF".to_vec();
     wave.extend_from_slice(&(len + 36).to_le_bytes());
     wave.extend_from_slice(b"WAVEfmt ");

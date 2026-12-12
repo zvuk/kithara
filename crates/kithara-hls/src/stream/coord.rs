@@ -138,30 +138,8 @@ where
         }
     }
 
-    pub(crate) fn fail_live_refresh(&self, ctx: &PlanCtx<S>, error: &crate::HlsError) {
-        self.emit.enqueue(HlsEvent::Error {
-            error: crate::HlsFailure::Playlist(error.to_string()),
-        });
-        self.emit.flush();
-        for variant in self.variants.iter() {
-            variant.fail_live(ctx);
-        }
-    }
-
-    pub(crate) fn dispatch_generation(&self) -> u64 {
-        self.dispatch_generation.load(Ordering::Acquire)
-    }
-
-    pub(crate) fn dispatch_inputs_changed(&self) {
-        self.dispatch_generation.fetch_add(1, Ordering::Release);
-    }
-
     pub(crate) fn activity(&self) -> Activity {
         self.activity.clone()
-    }
-
-    pub(crate) fn take_activity_writer(&self) -> Option<ActivityWriter> {
-        self.activity_writer.lock().take()
     }
 
     /// Rebuild resident readers from their own cursors after an eviction.
@@ -210,6 +188,24 @@ where
     /// still demands the segment-0 decoder probe plan.
     pub(crate) fn demand_segment_at_offset(&self, byte_offset: u64) -> Option<u32> {
         self.active().demand_segment_at_offset(byte_offset)
+    }
+
+    pub(crate) fn dispatch_generation(&self) -> u64 {
+        self.dispatch_generation.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn dispatch_inputs_changed(&self) {
+        self.dispatch_generation.fetch_add(1, Ordering::Release);
+    }
+
+    pub(crate) fn fail_live_refresh(&self, ctx: &PlanCtx<S>, error: &crate::HlsError) {
+        self.emit.enqueue(HlsEvent::Error {
+            error: crate::HlsFailure::Playlist(error.to_string()),
+        });
+        self.emit.flush();
+        for variant in self.variants.iter() {
+            variant.fail_live(ctx);
+        }
     }
 
     /// Segment lookup in the audible variant's byte space. Returns `None`
@@ -304,6 +300,33 @@ where
         }
     }
 
+    pub(crate) fn resident_reader_floor(&self, variant: usize, reader: u32) -> Option<u32> {
+        let inactive = self.inactive.current();
+        let head = inactive
+            .filter(|session| session.variant_index() == variant)
+            .and_then(|session| {
+                session
+                    .variant()
+                    .published_reader_segment(session.position())
+            });
+        self.sessions
+            .reader_floor(variant, reader)
+            .into_iter()
+            .chain(head)
+            .min()
+    }
+
+    pub(crate) fn seek_time_anchor(
+        &self,
+        position: Duration,
+    ) -> StreamResult<Option<SourceSeekAnchor>> {
+        self.prepare_for_seek();
+        let anchor = self.active_session().seek_time_anchor(position)?;
+        self.signal().fire();
+        self.signal().wake_peer();
+        Ok(anchor)
+    }
+
     /// Install the peer's `reader_advanced` wake so the `on_slow` hook can
     /// re-poll the peer when an in-flight fetch stalls past `soft_timeout`.
     /// Called once by `HlsPeer::activate`.
@@ -328,6 +351,10 @@ where
         self.signal.clone()
     }
 
+    pub(crate) fn take_activity_writer(&self) -> Option<ActivityWriter> {
+        self.activity_writer.lock().take()
+    }
+
     /// On the RT path this is a single wake-free probe that never parks. Off-RT it blocks on the
     /// readiness gate, event-driven, until the range resolves, a segment fails, or cancel fires.
     pub(crate) fn wait_range(
@@ -344,22 +371,6 @@ where
                     self.probe_range(range.clone(), Some(Duration::ZERO))
                 }),
         }
-    }
-
-    pub(crate) fn resident_reader_floor(&self, variant: usize, reader: u32) -> Option<u32> {
-        let inactive = self.inactive.current();
-        let head = inactive
-            .filter(|session| session.variant_index() == variant)
-            .and_then(|session| {
-                session
-                    .variant()
-                    .published_reader_segment(session.position())
-            });
-        self.sessions
-            .reader_floor(variant, reader)
-            .into_iter()
-            .chain(head)
-            .min()
     }
 
     delegate! {
@@ -390,17 +401,6 @@ where
         to self.active().as_ref() {
             pub(crate) fn format_change_segment_range(&self) -> StreamResult<Range<u64>>;
         }
-    }
-
-    pub(crate) fn seek_time_anchor(
-        &self,
-        position: Duration,
-    ) -> StreamResult<Option<SourceSeekAnchor>> {
-        self.prepare_for_seek();
-        let anchor = self.active_session().seek_time_anchor(position)?;
-        self.signal().fire();
-        self.signal().wake_peer();
-        Ok(anchor)
     }
 }
 
@@ -462,22 +462,8 @@ impl<S> VariantControl for HlsCoord<S>
 where
     S: HasPool<u8> + Send + Sync + 'static,
 {
-    fn delay_candidates(&self) -> Option<Vec<MediaInfo>> {
-        Some(
-            self.variants
-                .iter()
-                .map(|variant| variant.media_info())
-                .collect(),
-        )
-    }
-
-    fn open_inactive_reader(
-        &self,
-        variant: usize,
-        cancel: CancelToken,
-        head_end: Option<Duration>,
-    ) -> StreamResult<Option<OpenedReader>> {
-        self.open_delay_reader(variant, cancel, head_end)
+    fn abort_variant(&self, transition: VariantTransition) -> bool {
+        Self::abort_variant(self, transition)
     }
 
     fn bind_active_reader(&self, reader: OpenedReader) -> OpenedReader {
@@ -489,12 +475,26 @@ where
         )
     }
 
-    fn abort_variant(&self, transition: VariantTransition) -> bool {
-        Self::abort_variant(self, transition)
+    fn delay_candidates(&self) -> Option<Vec<MediaInfo>> {
+        Some(
+            self.variants
+                .iter()
+                .map(|variant| variant.media_info())
+                .collect(),
+        )
     }
 
     fn format_change_segment_range(&self) -> StreamResult<Range<u64>> {
         Self::format_change_segment_range(self)
+    }
+
+    fn open_inactive_reader(
+        &self,
+        variant: usize,
+        cancel: CancelToken,
+        head_end: Option<Duration>,
+    ) -> StreamResult<Option<OpenedReader>> {
+        self.open_delay_reader(variant, cancel, head_end)
     }
 
     fn plan_variant_reader(

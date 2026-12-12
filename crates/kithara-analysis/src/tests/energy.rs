@@ -540,7 +540,6 @@ fn equal_raw_rms_keeps_distinct_band_labels(waveform_peak_tones: [Vec<f32>; 5]) 
 }
 
 const LAYOUT_RATE: u32 = 48_000;
-const LAYOUT_AMPLITUDE: f64 = 0.25;
 
 /// Each band's LR4 crossover edges in frequency order: its high-pass edge, if
 /// any, and its low-pass edge, if any, for bands split at `edges`.
@@ -567,6 +566,8 @@ fn lr4_power(hz: f64, edge: f64, high: bool) -> f64 {
 /// Measure one mono tone per band under `params` and compare each band's
 /// interior level with the analytic response of that band's filters.
 fn assert_layout_matches_reference(params: AnalysisParams, edges: &[f64], tones: &[f64]) {
+    const LAYOUT_AMPLITUDE: f64 = 0.25;
+
     let pools = pools();
     let rate = NonZeroU32::new(LAYOUT_RATE).expect("rate");
     let builder = AnalyzerBuilder::<NoResamplerBackend, _>::new(pools.clone())
