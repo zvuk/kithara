@@ -42,8 +42,6 @@ use crate::{
     user_sim::actions::Action,
 };
 
-/// Longest a loading track may go without progress before the watchdog fires.
-const LOAD_IDLE_BUDGET: Duration = Duration::from_secs(1);
 /// Tolerance window around the seek target. The reader snaps to
 /// keyframe / segment boundaries, so an exact match is not realistic.
 pub const SEEK_TARGET_TOLERANCE_S: f64 = 1.5;
@@ -57,9 +55,6 @@ pub const NATURAL_EOF_WINDOW_S: f64 = 3.0;
 /// playhead and ticks the queue, the way an app update loop would. At
 /// 512-frame blocks and 44.1 kHz one turn carries ~0.186 s of audio.
 const RENDER_BATCH_BLOCKS: u64 = 16;
-/// How much audio past the request a `RenderFor` may render before it stops
-/// waiting for the playhead: a live engine reaches the target well inside it.
-const RENDER_OVERRUN: u64 = 2;
 /// Render turns one action may spend waiting for the state it asked for — a
 /// seek landing, a track handover, the entry warmup, a quality switch. The
 /// 8 s wall budget this replaces bought exactly 800 paced 512-frame blocks,
@@ -410,162 +405,6 @@ impl SimHarness {
         }
     }
 
-    pub const fn queue(&self) -> &QueueControl<TestPools> {
-        &self.queue
-    }
-
-    /// Issues a control call from the host owner thread, as the app would.
-    async fn run<R>(&self, f: impl FnOnce(&QueueControl<TestPools>) -> R + Send + 'static) -> R
-    where
-        R: Send + 'static,
-    {
-        let queue = self.queue.clone();
-        self.rig.queue.host().run(move || f(&queue)).await
-    }
-
-    /// One turn of the app update loop: render a batch through the product
-    /// offline renderer, then tick the queue so the playhead it publishes
-    /// reflects what the sink consumed. Returns the frames the renderer
-    /// advanced by — the queue's cached position only moves inside `tick`.
-    #[kithara::flash(io)]
-    #[kithara::hang_watchdog(timeout = Duration::from_secs(1), ctx = String)]
-    async fn render_step(&mut self) -> u64 {
-        let batch = u64::from(self.rig.queue.host().max_block_frames().get())
-            .saturating_mul(RENDER_BATCH_BLOCKS);
-        if let Some(capture) = self.capture.as_mut() {
-            let samples = usize::try_from(batch)
-                .expect("render batch frames")
-                .checked_mul(usize::from(capture.spec.channels()))
-                .expect("render batch samples");
-            capture.pcm.reserve(samples);
-        }
-        let rendered = {
-            let step = async {
-                tracing::debug!(
-                    batch,
-                    cursor = self.rig.queue.host().position(),
-                    "user simulation render batch submitted"
-                );
-                let rendered = self.rig.queue.host().render_forward(batch).await;
-                tracing::debug!(
-                    rendered,
-                    "user simulation render batch complete; queue tick submitted"
-                );
-                let _ = self.run(QueueControl::tick).await;
-                tracing::debug!("user simulation queue tick complete");
-                rendered
-            };
-            tokio::pin!(step);
-            loop {
-                hang_tick!(format!(
-                    "user simulation renders track {:?}",
-                    self.current_track_id()
-                ));
-                tokio::select! {
-                    rendered = &mut step => {
-                        hang_reset!();
-                        break rendered;
-                    }
-                    () = sleep(Duration::from_millis(100).min(__hang_detector.remaining())) => {}
-                }
-            }
-        };
-        if let Some(capture) = self.capture.as_mut() {
-            capture.drain(
-                rendered,
-                self.rig.queue.host().position(),
-                self.rig.queue.metrics(),
-                false,
-            );
-        }
-        rendered
-    }
-
-    fn mark_capture(&mut self, label: &str) {
-        if let Some(capture) = self.capture.as_mut() {
-            capture.markers.push(json!({
-                "label": label, "frame": capture.delivered,
-                "session_cursor": self.rig.queue.host().position(),
-                "track": self.queue.current().map(|track| u64::from(track.id)),
-                "position_seconds": self.queue.position_seconds(),
-            }));
-        }
-    }
-
-    /// Render turns until `done` sees the state it waits for, at most `turns`
-    /// of them. Returns whether it landed.
-    #[kithara::flash(io)]
-    #[kithara::hang_watchdog(timeout = Duration::from_secs(1), ctx = String)]
-    async fn render_until(&mut self, turns: u32, mut done: impl FnMut(&Self) -> bool) -> bool {
-        let mut observed = (self.current_track_id(), self.position(), self.is_playing());
-        for _ in 0..turns {
-            hang_tick!(format!("user simulation awaits state after {observed:?}"));
-            if done(self) {
-                hang_reset!();
-                return true;
-            }
-            self.render_step().await;
-            let progress = (self.current_track_id(), self.position(), self.is_playing());
-            if progress != observed {
-                observed = progress;
-                hang_reset!();
-            }
-        }
-        done(self)
-    }
-
-    pub fn track_id(&self, idx: usize) -> TrackId {
-        self.track_ids[idx]
-    }
-
-    delegate::delegate! {
-        to self.queue {
-            pub fn subscribe(&self) -> EventReceiver<TestEvent>;
-            fn current_abr_handle(&self) -> Option<AbrHandle>;
-            #[expr($.unwrap_or(0.0))]
-            #[call(position_seconds)]
-            fn position(&self) -> f64;
-            #[expr($.unwrap_or(0.0))]
-            #[call(duration_seconds)]
-            fn duration(&self) -> f64;
-            fn is_playing(&self) -> bool;
-            #[expr($.map(|e| e.id))]
-            #[call(current)]
-            fn current_track_id(&self) -> Option<TrackId>;
-        }
-    }
-
-    /// Start playback of the queue track at `idx`: select it, wait for
-    /// Loaded, play for `warmup` so the audio worker is past initial
-    /// pre-roll, then snapshot the codec so `SetQuality` has a baseline.
-    pub async fn enter_track(&mut self, idx: usize, warmup: Duration) {
-        self.mark_capture(&format!(
-            "enter_track({idx}) before select; warmup={warmup:?}"
-        ));
-        let id = self.track_ids[idx];
-        self.run(move |queue| queue.select(id, Transition::None))
-            .await
-            .unwrap_or_else(|e| panic!("select track {idx}: {e}"));
-
-        wait_for_loaded(&self.queue, id, Duration::from_secs(30))
-            .await
-            .unwrap_or_else(|e| panic!("enter_track[{idx}] load: {e}"));
-
-        let warmup_secs = warmup.as_secs_f64();
-        let warmed = self
-            .render_until(ACTION_TURNS, |harness| harness.position() >= warmup_secs)
-            .await;
-        assert!(
-            warmed,
-            "enter_track[{idx}] warmup: position stayed at {:.2}s below {warmup_secs:.2}s \
-             across {ACTION_TURNS} render turns",
-            self.position()
-        );
-
-        self.last_known_codec = self.current_codec();
-        self.mark_capture(&format!("enter_track({idx}) warmup complete"));
-    }
-
     /// Apply one user-simulation action and assert the four invariants
     /// from the plan. Panics on hang, on out-of-tolerance seek landing,
     /// on spurious auto-advance, and on quality-switch cross-codec
@@ -585,6 +424,24 @@ impl SimHarness {
             Action::RenderFor(d) => self.do_render_for(d).await,
         }
         self.mark_capture(&format!("{label} completed"));
+    }
+
+    /// True when the current track has reached natural EOF and the
+    /// player has stopped — there is no more audio to advance through.
+    ///
+    /// After natural EOF the player emits no further `PlaybackProgress`
+    /// (position cannot advance — correct behaviour, not a bug), so any
+    /// action that would otherwise wait for "position advanced" must
+    /// treat this state as terminal-but-fine rather than a hang. The two
+    /// signals together rule out a mid-track false positive: position
+    /// within `NATURAL_EOF_WINDOW_S` of `duration` AND the engine no
+    /// longer playing (the EOF path stops the slot once the last frame
+    /// is served). A track that is genuinely playable near the tail
+    /// still reports `is_playing() == true`, so the must-advance path
+    /// stays in force for it.
+    fn at_natural_eof(&self) -> bool {
+        let duration = self.duration();
+        duration > 0.0 && (duration - self.position()) <= NATURAL_EOF_WINDOW_S && !self.is_playing()
     }
 
     /// Wait for any in-flight seek to settle, then assert the queue is
@@ -634,22 +491,145 @@ impl SimHarness {
         variant.codecs.or(variant.container)
     }
 
-    /// True when the current track has reached natural EOF and the
-    /// player has stopped — there is no more audio to advance through.
+    async fn do_pause(&mut self) {
+        self.run(QueueControl::pause).await;
+    }
+
+    async fn do_quality_auto(&mut self) {
+        let Some(handle) = self.current_abr_handle() else {
+            return;
+        };
+        let _ = handle.set_mode(AbrMode::Auto(None));
+        // One turn of work for the mode to apply, rather than a fixed sleep
+        // that may fire before the engine reacts.
+        self.render_step().await;
+    }
+
+    /// Advance the playhead by rendering through the product offline renderer
+    /// instead of waiting out `at_least` of paced playback.
     ///
-    /// After natural EOF the player emits no further `PlaybackProgress`
-    /// (position cannot advance — correct behaviour, not a bug), so any
-    /// action that would otherwise wait for "position advanced" must
-    /// treat this state as terminal-but-fine rather than a hang. The two
-    /// signals together rule out a mid-track false positive: position
-    /// within `NATURAL_EOF_WINDOW_S` of `duration` AND the engine no
-    /// longer playing (the EOF path stops the slot once the last frame
-    /// is served). A track that is genuinely playable near the tail
-    /// still reports `is_playing() == true`, so the must-advance path
-    /// stays in force for it.
-    fn at_natural_eof(&self) -> bool {
+    /// The session blocks its reads on a producer-ring underrun, so a render
+    /// turn advances the playhead by exactly what it renders and the action
+    /// costs what the decode costs — the same under the virtual and the real
+    /// clock. A decode that stops is then a render that parks, which
+    /// `recv_outcome_blocking`'s own hang watchdog owns; what is left here is
+    /// the wall-clock oracles on the work axis: a playhead that stops
+    /// advancing across [`STAGNATION_TURNS`] turns, a playhead that ends short
+    /// of the request, and a track that flips before its end.
+    #[kithara::flash(io)]
+    #[kithara::hang_watchdog(timeout = Duration::from_secs(1), ctx = String)]
+    async fn do_render_for(&mut self, at_least: Duration) {
+        /// How much audio past the request a `RenderFor` may render before it stops
+        /// waiting for the playhead: a live engine reaches the target well inside it.
+        const RENDER_OVERRUN: u64 = 2;
+
+        let target = at_least.as_secs_f64();
+        let budget = self
+            .rig
+            .queue
+            .host()
+            .spec()
+            .await
+            .frame_at(at_least)
+            .expect("render target fits the offline timeline")
+            .saturating_mul(RENDER_OVERRUN);
+
+        let mut pre_pos = self.position();
+        let pre_track = self.current_track_id();
         let duration = self.duration();
-        duration > 0.0 && (duration - self.position()) <= NATURAL_EOF_WINDOW_S && !self.is_playing()
+        let mut rendered: u64 = 0;
+        let mut last_pos = pre_pos;
+        let mut stagnant_turns: u32 = 0;
+
+        while rendered < budget {
+            hang_tick!(format!(
+                "render for {target}: position={last_pos}, rendered={rendered}"
+            ));
+            if let Some(id) = pre_track
+                && let Some(entry) = self.queue.track(id)
+                && let TrackStatus::Failed(err) = &entry.status
+            {
+                panic!(
+                    "[RenderFor({}ms)] track Failed mid-render: {err}",
+                    at_least.as_millis()
+                );
+            }
+            let cur = self.position();
+            // Position can drop after a track switch (the new track reports
+            // from 0 once it starts producing), so rebase the baseline rather
+            // than compare against the previous track's high-water mark.
+            if cur + 1.0 < pre_pos {
+                hang_reset!();
+                pre_pos = cur;
+                last_pos = cur;
+                stagnant_turns = 0;
+            }
+            if cur > last_pos + 0.05 {
+                hang_reset!();
+                last_pos = cur;
+                stagnant_turns = 0;
+            }
+            if self.is_playing() {
+                if cur - pre_pos >= target * 0.9 {
+                    return;
+                }
+                if duration > 0.0 && (duration - cur).abs() < 0.5 {
+                    return;
+                }
+                if stagnant_turns >= STAGNATION_TURNS
+                    && cur < pre_pos + 0.1
+                    && (duration <= 0.0 || (duration - cur).abs() >= NATURAL_EOF_WINDOW_S)
+                {
+                    panic!(
+                        "[RenderFor({}ms)] SILENT HANG: position stuck at {cur:.3}s across \
+                         {STAGNATION_TURNS} render turns (pre={pre_pos:.3}s, \
+                         target_advance={target:.3}s, dur={duration:.3}s, \
+                         rendered={rendered} frames)",
+                        at_least.as_millis()
+                    );
+                }
+            }
+            rendered = rendered.saturating_add(self.render_step().await);
+            stagnant_turns = stagnant_turns.saturating_add(1);
+        }
+
+        let post = self.position();
+        let advance = post - pre_pos;
+        let reached_eof = duration > 0.0 && (duration - post).abs() < 0.5;
+        if !reached_eof && advance < target * 0.5 {
+            panic!(
+                "[RenderFor({}ms)] PARTIAL HANG: only advanced {advance:.3}s across {rendered} \
+                 rendered frames (target={target:.3}s, pre={pre_pos:.3}s, post={post:.3}s, \
+                 dur={duration:.3}s, playing={playing}, \
+                 player_status={player_status:?}, track_status={track_status:?}, \
+                 engine_load={engine_load:?})",
+                at_least.as_millis(),
+                playing = self.is_playing(),
+                player_status = self.queue.status(),
+                track_status = pre_track
+                    .and_then(|id| self.queue.track(id))
+                    .map(|entry| entry.status),
+                engine_load = self.queue.engine_load(),
+            );
+        }
+
+        if let Some(pre_id) = pre_track
+            && self.current_track_id() != Some(pre_id)
+            && advance < target - NATURAL_EOF_WINDOW_S
+        {
+            panic!(
+                "[RenderFor({}ms)] SPURIOUS AUTO-ADVANCE: track flipped from {pre_id:?} to \
+                 {:?} at position {post:.2}s after only {advance:.2}s of playback \
+                 (requested {target:.2}s). pre_status={:?}",
+                at_least.as_millis(),
+                self.current_track_id(),
+                self.queue.track(pre_id).map(|entry| entry.status),
+            );
+        }
+    }
+
+    async fn do_resume(&mut self) {
+        self.run(QueueControl::play).await;
     }
 
     async fn do_seek(&mut self, ratio: f64, near_end: bool) {
@@ -900,140 +880,159 @@ impl SimHarness {
         self.last_known_codec = self.current_codec();
     }
 
-    async fn do_quality_auto(&mut self) {
-        let Some(handle) = self.current_abr_handle() else {
-            return;
-        };
-        let _ = handle.set_mode(AbrMode::Auto(None));
-        // One turn of work for the mode to apply, rather than a fixed sleep
-        // that may fire before the engine reacts.
-        self.render_step().await;
+    /// Start playback of the queue track at `idx`: select it, wait for
+    /// Loaded, play for `warmup` so the audio worker is past initial
+    /// pre-roll, then snapshot the codec so `SetQuality` has a baseline.
+    pub async fn enter_track(&mut self, idx: usize, warmup: Duration) {
+        self.mark_capture(&format!(
+            "enter_track({idx}) before select; warmup={warmup:?}"
+        ));
+        let id = self.track_ids[idx];
+        self.run(move |queue| queue.select(id, Transition::None))
+            .await
+            .unwrap_or_else(|e| panic!("select track {idx}: {e}"));
+
+        wait_for_loaded(&self.queue, id, Duration::from_secs(30))
+            .await
+            .unwrap_or_else(|e| panic!("enter_track[{idx}] load: {e}"));
+
+        let warmup_secs = warmup.as_secs_f64();
+        let warmed = self
+            .render_until(ACTION_TURNS, |harness| harness.position() >= warmup_secs)
+            .await;
+        assert!(
+            warmed,
+            "enter_track[{idx}] warmup: position stayed at {:.2}s below {warmup_secs:.2}s \
+             across {ACTION_TURNS} render turns",
+            self.position()
+        );
+
+        self.last_known_codec = self.current_codec();
+        self.mark_capture(&format!("enter_track({idx}) warmup complete"));
     }
 
-    async fn do_pause(&mut self) {
-        self.run(QueueControl::pause).await;
+    fn mark_capture(&mut self, label: &str) {
+        if let Some(capture) = self.capture.as_mut() {
+            capture.markers.push(json!({
+                "label": label, "frame": capture.delivered,
+                "session_cursor": self.rig.queue.host().position(),
+                "track": self.queue.current().map(|track| u64::from(track.id)),
+                "position_seconds": self.queue.position_seconds(),
+            }));
+        }
     }
 
-    async fn do_resume(&mut self) {
-        self.run(QueueControl::play).await;
+    pub const fn queue(&self) -> &QueueControl<TestPools> {
+        &self.queue
     }
 
-    /// Advance the playhead by rendering through the product offline renderer
-    /// instead of waiting out `at_least` of paced playback.
-    ///
-    /// The session blocks its reads on a producer-ring underrun, so a render
-    /// turn advances the playhead by exactly what it renders and the action
-    /// costs what the decode costs — the same under the virtual and the real
-    /// clock. A decode that stops is then a render that parks, which
-    /// `recv_outcome_blocking`'s own hang watchdog owns; what is left here is
-    /// the wall-clock oracles on the work axis: a playhead that stops
-    /// advancing across [`STAGNATION_TURNS`] turns, a playhead that ends short
-    /// of the request, and a track that flips before its end.
+    /// One turn of the app update loop: render a batch through the product
+    /// offline renderer, then tick the queue so the playhead it publishes
+    /// reflects what the sink consumed. Returns the frames the renderer
+    /// advanced by — the queue's cached position only moves inside `tick`.
     #[kithara::flash(io)]
     #[kithara::hang_watchdog(timeout = Duration::from_secs(1), ctx = String)]
-    async fn do_render_for(&mut self, at_least: Duration) {
-        let target = at_least.as_secs_f64();
-        let budget = self
-            .rig
-            .queue
-            .host()
-            .spec()
-            .await
-            .frame_at(at_least)
-            .expect("render target fits the offline timeline")
-            .saturating_mul(RENDER_OVERRUN);
-
-        let mut pre_pos = self.position();
-        let pre_track = self.current_track_id();
-        let duration = self.duration();
-        let mut rendered: u64 = 0;
-        let mut last_pos = pre_pos;
-        let mut stagnant_turns: u32 = 0;
-
-        while rendered < budget {
-            hang_tick!(format!(
-                "render for {target}: position={last_pos}, rendered={rendered}"
-            ));
-            if let Some(id) = pre_track
-                && let Some(entry) = self.queue.track(id)
-                && let TrackStatus::Failed(err) = &entry.status
-            {
-                panic!(
-                    "[RenderFor({}ms)] track Failed mid-render: {err}",
-                    at_least.as_millis()
+    async fn render_step(&mut self) -> u64 {
+        let batch = u64::from(self.rig.queue.host().max_block_frames().get())
+            .saturating_mul(RENDER_BATCH_BLOCKS);
+        if let Some(capture) = self.capture.as_mut() {
+            let samples = usize::try_from(batch)
+                .expect("render batch frames")
+                .checked_mul(usize::from(capture.spec.channels()))
+                .expect("render batch samples");
+            capture.pcm.reserve(samples);
+        }
+        let rendered = {
+            let step = async {
+                tracing::debug!(
+                    batch,
+                    cursor = self.rig.queue.host().position(),
+                    "user simulation render batch submitted"
                 );
-            }
-            let cur = self.position();
-            // Position can drop after a track switch (the new track reports
-            // from 0 once it starts producing), so rebase the baseline rather
-            // than compare against the previous track's high-water mark.
-            if cur + 1.0 < pre_pos {
-                hang_reset!();
-                pre_pos = cur;
-                last_pos = cur;
-                stagnant_turns = 0;
-            }
-            if cur > last_pos + 0.05 {
-                hang_reset!();
-                last_pos = cur;
-                stagnant_turns = 0;
-            }
-            if self.is_playing() {
-                if cur - pre_pos >= target * 0.9 {
-                    return;
-                }
-                if duration > 0.0 && (duration - cur).abs() < 0.5 {
-                    return;
-                }
-                if stagnant_turns >= STAGNATION_TURNS
-                    && cur < pre_pos + 0.1
-                    && (duration <= 0.0 || (duration - cur).abs() >= NATURAL_EOF_WINDOW_S)
-                {
-                    panic!(
-                        "[RenderFor({}ms)] SILENT HANG: position stuck at {cur:.3}s across \
-                         {STAGNATION_TURNS} render turns (pre={pre_pos:.3}s, \
-                         target_advance={target:.3}s, dur={duration:.3}s, \
-                         rendered={rendered} frames)",
-                        at_least.as_millis()
-                    );
+                let rendered = self.rig.queue.host().render_forward(batch).await;
+                tracing::debug!(
+                    rendered,
+                    "user simulation render batch complete; queue tick submitted"
+                );
+                let _ = self.run(QueueControl::tick).await;
+                tracing::debug!("user simulation queue tick complete");
+                rendered
+            };
+            tokio::pin!(step);
+            loop {
+                hang_tick!(format!(
+                    "user simulation renders track {:?}",
+                    self.current_track_id()
+                ));
+                tokio::select! {
+                    rendered = &mut step => {
+                        hang_reset!();
+                        break rendered;
+                    }
+                    () = sleep(Duration::from_millis(100).min(__hang_detector.remaining())) => {}
                 }
             }
-            rendered = rendered.saturating_add(self.render_step().await);
-            stagnant_turns = stagnant_turns.saturating_add(1);
-        }
-
-        let post = self.position();
-        let advance = post - pre_pos;
-        let reached_eof = duration > 0.0 && (duration - post).abs() < 0.5;
-        if !reached_eof && advance < target * 0.5 {
-            panic!(
-                "[RenderFor({}ms)] PARTIAL HANG: only advanced {advance:.3}s across {rendered} \
-                 rendered frames (target={target:.3}s, pre={pre_pos:.3}s, post={post:.3}s, \
-                 dur={duration:.3}s, playing={playing}, \
-                 player_status={player_status:?}, track_status={track_status:?}, \
-                 engine_load={engine_load:?})",
-                at_least.as_millis(),
-                playing = self.is_playing(),
-                player_status = self.queue.status(),
-                track_status = pre_track
-                    .and_then(|id| self.queue.track(id))
-                    .map(|entry| entry.status),
-                engine_load = self.queue.engine_load(),
+        };
+        if let Some(capture) = self.capture.as_mut() {
+            capture.drain(
+                rendered,
+                self.rig.queue.host().position(),
+                self.rig.queue.metrics(),
+                false,
             );
         }
+        rendered
+    }
 
-        if let Some(pre_id) = pre_track
-            && self.current_track_id() != Some(pre_id)
-            && advance < target - NATURAL_EOF_WINDOW_S
-        {
-            panic!(
-                "[RenderFor({}ms)] SPURIOUS AUTO-ADVANCE: track flipped from {pre_id:?} to \
-                 {:?} at position {post:.2}s after only {advance:.2}s of playback \
-                 (requested {target:.2}s). pre_status={:?}",
-                at_least.as_millis(),
-                self.current_track_id(),
-                self.queue.track(pre_id).map(|entry| entry.status),
-            );
+    /// Render turns until `done` sees the state it waits for, at most `turns`
+    /// of them. Returns whether it landed.
+    #[kithara::flash(io)]
+    #[kithara::hang_watchdog(timeout = Duration::from_secs(1), ctx = String)]
+    async fn render_until(&mut self, turns: u32, mut done: impl FnMut(&Self) -> bool) -> bool {
+        let mut observed = (self.current_track_id(), self.position(), self.is_playing());
+        for _ in 0..turns {
+            hang_tick!(format!("user simulation awaits state after {observed:?}"));
+            if done(self) {
+                hang_reset!();
+                return true;
+            }
+            self.render_step().await;
+            let progress = (self.current_track_id(), self.position(), self.is_playing());
+            if progress != observed {
+                observed = progress;
+                hang_reset!();
+            }
+        }
+        done(self)
+    }
+
+    /// Issues a control call from the host owner thread, as the app would.
+    async fn run<R>(&self, f: impl FnOnce(&QueueControl<TestPools>) -> R + Send + 'static) -> R
+    where
+        R: Send + 'static,
+    {
+        let queue = self.queue.clone();
+        self.rig.queue.host().run(move || f(&queue)).await
+    }
+
+    pub fn track_id(&self, idx: usize) -> TrackId {
+        self.track_ids[idx]
+    }
+
+    delegate::delegate! {
+        to self.queue {
+            pub fn subscribe(&self) -> EventReceiver<TestEvent>;
+            fn current_abr_handle(&self) -> Option<AbrHandle>;
+            #[expr($.unwrap_or(0.0))]
+            #[call(position_seconds)]
+            fn position(&self) -> f64;
+            #[expr($.unwrap_or(0.0))]
+            #[call(duration_seconds)]
+            fn duration(&self) -> f64;
+            fn is_playing(&self) -> bool;
+            #[expr($.map(|e| e.id))]
+            #[call(current)]
+            fn current_track_id(&self) -> Option<TrackId>;
         }
     }
 }
@@ -1138,6 +1137,9 @@ pub async fn wait_for_loaded<S>(
 where
     S: HasPool<u8> + HasPool<f32> + Send + Sync + 'static,
 {
+    /// Longest a loading track may go without progress before the watchdog fires.
+    const LOAD_IDLE_BUDGET: Duration = Duration::from_secs(1);
+
     wait_for_loaded_within_idle(queue, id, deadline, LOAD_IDLE_BUDGET).await
 }
 

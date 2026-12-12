@@ -1,7 +1,7 @@
 use async_trait::async_trait;
 use bytes::{Bytes, BytesMut};
 use futures::StreamExt;
-use http::{Method, Request, Response, StatusCode};
+use http::{Method, Request, Response, StatusCode, header::InvalidHeaderValue};
 use kithara_bufpool::{HasPool, PoolRegion};
 use kithara_platform::{
     CancelToken,
@@ -93,32 +93,6 @@ pub struct RawHttp {
 }
 
 impl RawHttp {
-    fn request(
-        method: Method,
-        url: &Url,
-        body: Bytes,
-        headers: Option<Headers>,
-        encoding: AcceptEncodingPolicy,
-    ) -> Result<Request<Bytes>, NetError> {
-        let mut request = Request::builder()
-            .method(method)
-            .uri(&url[..Position::AfterQuery]);
-        if let Some(headers) = headers {
-            for (name, value) in headers
-                .iter()
-                .filter(|(name, _)| !name.eq_ignore_ascii_case("accept-encoding"))
-            {
-                request = request.header(name, value);
-            }
-        }
-        if encoding == AcceptEncodingPolicy::Identity {
-            request = request.header("Accept-Encoding", "identity");
-        }
-        request
-            .body(body)
-            .map_err(|error| NetError::Network(error.to_string()))
-    }
-
     /// Establish ONE body stream (no self-healing) for `range` (`None` = full
     /// GET). Shared by the first attempt and by the resume re-fetch — keeping
     /// it un-wrapped is what prevents the resilient wrapper recursing.
@@ -143,15 +117,39 @@ impl RawHttp {
                 range
                     .to_string()
                     .parse()
-                    .map_err(|error: http::header::InvalidHeaderValue| {
-                        NetError::Network(error.to_string())
-                    })?,
+                    .map_err(|error: InvalidHeaderValue| NetError::Network(error.to_string()))?,
             );
         }
         let resp = self
             .send_checked(req, url.clone(), accept_partial, observer)
             .await?;
         Self::response_to_stream(resp, range.as_ref(), &url)
+    }
+
+    fn request(
+        method: Method,
+        url: &Url,
+        body: Bytes,
+        headers: Option<Headers>,
+        encoding: AcceptEncodingPolicy,
+    ) -> Result<Request<Bytes>, NetError> {
+        let mut request = Request::builder()
+            .method(method)
+            .uri(&url[..Position::AfterQuery]);
+        if let Some(headers) = headers {
+            for (name, value) in headers
+                .iter()
+                .filter(|(name, _)| !name.eq_ignore_ascii_case("accept-encoding"))
+            {
+                request = request.header(name, value);
+            }
+        }
+        if encoding == AcceptEncodingPolicy::Identity {
+            request = request.header("Accept-Encoding", "identity");
+        }
+        request
+            .body(body)
+            .map_err(|error| NetError::Network(error.to_string()))
     }
 
     fn response_to_stream(
@@ -322,15 +320,6 @@ impl RetryClient<RawHttp> {
         }
     }
 
-    /// Returns a handle with a different retry policy, sharing the HTTP
-    /// transport and connection pool with this client.
-    #[must_use]
-    pub fn with_retry_policy(&self, retry_policy: RetryPolicy) -> Self {
-        let mut options = self.options().clone();
-        options.retry_policy = retry_policy;
-        self.with_options(options)
-    }
-
     fn with_options(&self, options: NetOptions) -> Self {
         let current = self.net.inner();
         let raw = RawHttp {
@@ -345,6 +334,15 @@ impl RetryClient<RawHttp> {
             connection_metrics: self.connection_metrics.clone(),
             observer: self.observer.clone(),
         }
+    }
+
+    /// Returns a handle with a different retry policy, sharing the HTTP
+    /// transport and connection pool with this client.
+    #[must_use]
+    pub fn with_retry_policy(&self, retry_policy: RetryPolicy) -> Self {
+        let mut options = self.options().clone();
+        options.retry_policy = retry_policy;
+        self.with_options(options)
     }
 
     delegate::delegate! {

@@ -62,14 +62,14 @@ pub(in crate::pipeline::source) struct IncomingFactoryGate {
 }
 
 impl IncomingFactoryGate {
+    pub(in crate::pipeline::source) fn release(self) {
+        drop(self.release);
+    }
+
     pub(in crate::pipeline::source) async fn wait_entered(&mut self) {
         (&mut self.entered)
             .await
             .expect("incoming factory must enter before lifecycle mutation");
-    }
-
-    pub(in crate::pipeline::source) fn release(self) {
-        drop(self.release);
     }
 }
 

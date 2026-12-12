@@ -5,14 +5,8 @@ use cochlea_features::{
 use serde::Serialize;
 
 const BEAT_MARKER_RATIO: f32 = 0.65;
-const BEATS_PER_BAR: usize = 4;
-const DOWNBEAT_MARKER_RATIO: f32 = 0.9;
-const MARKER_CLUSTER_MS: usize = 100;
 const ONSET_MATCH_MS: f64 = 20.0;
-const ONSET_NORMALIZATION_MS: f32 = 20.0;
-const NORMALIZED_ONSET_RMS: f32 = 20.0;
 const PERIOD_SEARCH_FRACTION: f64 = 0.05;
-const TEMPO_BANDS: [(f64, f64); 4] = [(30.0, 60.0), (60.0, 120.0), (120.0, 240.0), (240.0, 300.0)];
 const SECONDS_PER_MINUTE: f64 = 60.0;
 const TEMPO_TOLERANCE_BPM: f64 = 0.5;
 const WINDOW_MS: f64 = 5.0;
@@ -233,6 +227,8 @@ fn synchronization_failures_with(
     target_bpm: f64,
     estimate: bool,
 ) -> Vec<String> {
+    const BEATS_PER_BAR: usize = 4;
+
     assert!(channels > 0, "synchronization oracle needs a channel");
     assert!(
         sample_rate > 0,
@@ -397,6 +393,9 @@ fn refined_tempo(tempo: &TempoReport) -> Option<f64> {
 }
 
 fn onset_audio(samples: &[f32], channels: u16, sample_rate: u32) -> Audio {
+    const ONSET_NORMALIZATION_MS: f32 = 20.0;
+    const NORMALIZED_ONSET_RMS: f32 = 20.0;
+
     let mut normalized = samples.to_vec();
     let gain = 1.0 - (-1_000.0 / (ONSET_NORMALIZATION_MS * sample_rate as f32)).exp();
     let mut power = 0.0;
@@ -419,6 +418,9 @@ fn estimated_rhythm(
     channels: u16,
     sample_rate: u32,
 ) -> Option<(f64, TempoReport)> {
+    const TEMPO_BANDS: [(f64, f64); 4] =
+        [(30.0, 60.0), (60.0, 120.0), (120.0, 240.0), (240.0, 300.0)];
+
     let audio = onset_audio(samples, channels, sample_rate);
     let onsets = detect_onsets(&audio).times_ms;
     if onsets.len() < 2 {
@@ -591,6 +593,9 @@ struct RhythmCluster {
 /// before the capture look the same, and reading such a fragment as a beat moves
 /// one deck's phase by its length while a quieter deck keeps its real beat.
 fn rhythm_markers(samples: &[f32], channels: usize, sample_rate: u32) -> (Vec<usize>, Vec<usize>) {
+    const DOWNBEAT_MARKER_RATIO: f32 = 0.9;
+    const MARKER_CLUSTER_MS: usize = 100;
+
     let track_peak = samples
         .chunks_exact(channels)
         .map(|values| values.iter().map(|sample| sample.abs()).fold(0.0, f32::max))

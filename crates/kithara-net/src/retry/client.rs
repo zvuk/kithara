@@ -71,16 +71,6 @@ impl<Raw: RawNet> RetryClient<Raw> {
         self.connection_metrics.connection_count()
     }
 
-    /// Returns a handle sharing this client's transport, options and retry
-    /// policy that reports its requests to `observer`.
-    #[must_use]
-    pub fn with_observer(&self, observer: Option<Observer>) -> Self {
-        Self {
-            observer,
-            ..self.clone()
-        }
-    }
-
     /// # Errors
     ///
     /// Returns [`NetError`] on HTTP failure, timeout, or network error.
@@ -159,6 +149,16 @@ impl<Raw: RawNet> RetryClient<Raw> {
                     .stream(url.clone(), headers.clone(), observer)
             })
             .await
+    }
+
+    /// Returns a handle sharing this client's transport, options and retry
+    /// policy that reports its requests to `observer`.
+    #[must_use]
+    pub fn with_observer(&self, observer: Option<Observer>) -> Self {
+        Self {
+            observer,
+            ..self.clone()
+        }
     }
 }
 

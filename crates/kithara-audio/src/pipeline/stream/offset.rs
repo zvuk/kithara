@@ -1,4 +1,4 @@
-use std::io::{self, Read, Seek, SeekFrom};
+use std::io::{self, Error, ErrorKind, Read, Seek, SeekFrom};
 
 use delegate::delegate;
 use kithara_stream::SessionReader;
@@ -33,18 +33,12 @@ impl<R: SessionReader> Read for OffsetReader<R> {
 }
 
 impl<R: SessionReader> Seek for OffsetReader<R> {
-    fn stream_position(&mut self) -> io::Result<u64> {
-        self.shared
-            .stream_position()
-            .map(|position| position.saturating_sub(self.base_offset))
-    }
-
     /// Preserve the shared reader's blocking seek mode during an owning-thread search.
     fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
         match pos {
             SeekFrom::Start(offset) => {
                 let absolute = self.base_offset.checked_add(offset).ok_or_else(|| {
-                    io::Error::new(io::ErrorKind::InvalidInput, "decoder seek offset overflow")
+                    Error::new(ErrorKind::InvalidInput, "decoder seek offset overflow")
                 })?;
                 let real_pos = self.shared.seek(SeekFrom::Start(absolute))?;
                 Ok(real_pos.saturating_sub(self.base_offset))
@@ -58,5 +52,11 @@ impl<R: SessionReader> Seek for OffsetReader<R> {
                 Ok(real_pos.saturating_sub(self.base_offset))
             }
         }
+    }
+
+    fn stream_position(&mut self) -> io::Result<u64> {
+        self.shared
+            .stream_position()
+            .map(|position| position.saturating_sub(self.base_offset))
     }
 }
