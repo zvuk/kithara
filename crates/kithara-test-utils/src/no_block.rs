@@ -77,7 +77,7 @@ pub fn permit_poll<F: Future>(fut: F) -> PermitPoll<F> {
 #[doc(hidden)]
 #[track_caller]
 #[cfg(not(rtsan))]
-pub const fn watch<F: Future>(name: &'static str, budget_ms: u64, fut: F) -> Watched<F> {
+pub fn watch<F: Future>(name: &'static str, budget_ms: u64, fut: F) -> Watched<F> {
     kithara_platform::no_block::watch_budget(name, budget_ms, fut)
 }
 
@@ -95,7 +95,7 @@ pub fn watch<F: Future>(
 #[doc(hidden)]
 #[track_caller]
 #[cfg(not(rtsan))]
-pub const fn watch_cpu<F: Future>(name: &'static str, budget_ms: u64, fut: F) -> Watched<F> {
+pub fn watch_cpu<F: Future>(name: &'static str, budget_ms: u64, fut: F) -> Watched<F> {
     kithara_platform::no_block::watch_cpu_budget(name, budget_ms, fut)
 }
 
@@ -116,7 +116,7 @@ pub fn watch_cpu<F: Future>(
 #[doc(hidden)]
 #[track_caller]
 #[cfg(not(all(rtsan, feature = "no-block")))]
-pub const fn watch_root<F: Future>(name: &'static str, fut: F) -> Watched<F> {
+pub fn watch_root<F: Future>(name: &'static str, fut: F) -> Watched<F> {
     kithara_platform::no_block::watch_blanket(name, fut)
 }
 

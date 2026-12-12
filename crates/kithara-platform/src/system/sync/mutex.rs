@@ -8,7 +8,7 @@ pub struct Mutex<T>(ParkingLotMutex<T>);
 
 impl<T> Mutex<T> {
     #[inline]
-    pub const fn new(value: T) -> Self {
+    pub fn new(value: T) -> Self {
         Self(ParkingLotMutex::new(value))
     }
 

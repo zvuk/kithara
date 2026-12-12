@@ -22,7 +22,7 @@ pub type Participating<F> = F;
 /// counts in the engine's `active_async` while running. The `loc` spawn-site
 /// identity (used by the engine's hang dump) is unused off the sim path.
 #[inline]
-pub const fn participate<F: Future>(fut: F, _loc: &'static Location<'static>) -> Participating<F> {
+pub fn participate<F: Future>(fut: F, _loc: &'static Location<'static>) -> Participating<F> {
     fut
 }
 
@@ -43,7 +43,7 @@ pub type WithAmbient<F> = F;
 /// (e.g. the async test body) keeps its flash-eligibility across `.await`
 /// thread-hops instead of relying on a one-shot guard set on the first poll.
 #[inline]
-pub const fn with_ambient<F: Future>(_on: bool, fut: F) -> WithAmbient<F> {
+pub fn with_ambient<F: Future>(_on: bool, fut: F) -> WithAmbient<F> {
     fut
 }
 
@@ -60,7 +60,7 @@ pub struct FlashScope {
 /// `flash` it puts the current thread on real time for the guard's lifetime.
 #[inline]
 #[must_use]
-pub const fn flash_real() -> FlashScope {
+pub fn flash_real() -> FlashScope {
     FlashScope {
         _not_send: PhantomData,
     }
@@ -71,7 +71,7 @@ pub const fn flash_real() -> FlashScope {
 /// bare body. Under `flash` this is the engine's `enter_dynamic`.
 #[inline]
 #[must_use]
-pub const fn enter_dynamic(_on: bool) -> FlashScope {
+pub fn enter_dynamic(_on: bool) -> FlashScope {
     FlashScope {
         _not_send: PhantomData,
     }
@@ -86,7 +86,7 @@ pub type FlashDynamic<F> = F;
 /// passthrough (no per-poll re-assert needed when time is already real). Under
 /// `flash` this is the engine's `dynamic`.
 #[inline]
-pub const fn dynamic<F: Future>(_on: bool, fut: F) -> FlashDynamic<F> {
+pub fn dynamic<F: Future>(_on: bool, fut: F) -> FlashDynamic<F> {
     fut
 }
 
@@ -108,7 +108,7 @@ impl Future for FlashYield {
 /// Cooperative async yield. Off the sim path this always takes the real arm —
 /// the same semantics the engine build uses outside a flash-eligible test:
 /// hand control back to the scheduler once, then resolve.
-pub const fn yield_now() -> Yield {
+pub fn yield_now() -> Yield {
     Yield::Real { yielded: false }
 }
 
@@ -155,7 +155,7 @@ pub struct RealIoScope;
 /// under `flash` it paces the virtual clock to real time while held.
 #[inline]
 #[must_use]
-pub const fn real_io() -> RealIoScope {
+pub fn real_io() -> RealIoScope {
     RealIoScope
 }
 
@@ -174,7 +174,7 @@ pub struct AmbientScope {
 /// already real); under `flash` it is the engine's `ambient_scope`.
 #[inline]
 #[must_use]
-pub const fn ambient_scope(_on: bool) -> AmbientScope {
+pub fn ambient_scope(_on: bool) -> AmbientScope {
     AmbientScope {
         _not_send: PhantomData,
     }
@@ -185,7 +185,7 @@ pub const fn ambient_scope(_on: bool) -> AmbientScope {
 /// always `false` (the engine's default outside a flash test).
 #[inline]
 #[must_use]
-pub const fn ambient_snapshot() -> bool {
+pub fn ambient_snapshot() -> bool {
     false
 }
 
@@ -194,7 +194,7 @@ pub const fn ambient_snapshot() -> bool {
 /// the engine's per-test gate for the child's lifetime.
 #[inline]
 #[must_use]
-pub const fn set_ambient_for_spawn(_on: bool) -> AmbientScope {
+pub fn set_ambient_for_spawn(_on: bool) -> AmbientScope {
     AmbientScope {
         _not_send: PhantomData,
     }
@@ -202,9 +202,9 @@ pub const fn set_ambient_for_spawn(_on: bool) -> AmbientScope {
 
 /// No engine to report without the `flash` feature (or on wasm).
 #[must_use]
-pub const fn hang_dump(_context: &str) -> String {
+pub fn hang_dump(_context: &str) -> String {
     String::new()
 }
 
 /// No engine to report without the `flash` feature (or on wasm).
-pub const fn log_hang_dump(_context: &str) {}
+pub fn log_hang_dump(_context: &str) {}

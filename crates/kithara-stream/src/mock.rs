@@ -16,7 +16,7 @@ pub struct CountingWorkerWake(CallCounter);
 
 impl CountingWorkerWake {
     #[must_use]
-    pub const fn new(counter: CallCounter) -> Self {
+    pub fn new(counter: CallCounter) -> Self {
         Self(counter)
     }
 }

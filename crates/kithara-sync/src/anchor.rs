@@ -121,11 +121,7 @@ impl SessionAnchor {
             .checked_sub(i64::from(self.frame))
             .and_then(|value| value.to_f64())
             .ok_or(CoordinateError::NonFinite)?;
-        SessionBeat::new(f64::mul_add(
-            frames,
-            self.beats_per_frame(),
-            f64::from(self.beat),
-        ))
+        SessionBeat::new(f64::from(self.beat) + frames * self.beats_per_frame())
     }
 
     /// Session beats one output frame advances at this tempo.
@@ -201,7 +197,7 @@ impl SessionAnchor {
             elapsed = if next > lower && next < upper {
                 next
             } else {
-                (upper - lower).mul_add(0.5, lower)
+                lower + (upper - lower) * 0.5
             };
         }
         self.round_ramped_frame(beats, elapsed, rate)

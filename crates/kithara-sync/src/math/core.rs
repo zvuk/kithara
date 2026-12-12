@@ -409,7 +409,7 @@ pub fn entry(
         }
     };
     let frame_at = |ordinal| {
-        let beat = SessionBeat::new(f64::mul_add(ordinal, stride, offset)).ok()?;
+        let beat = SessionBeat::new(ordinal * stride + offset).ok()?;
         host.try_frame_at(beat)
     };
     let mut ordinal = ((f64::from(host.beat_at(frame)) - offset) / stride).floor();
@@ -479,7 +479,7 @@ pub fn jump_target(
     let (origin, stride) = phase_axes(host, grid, position.as_secs_f64())?;
     let phase = f64::from(host.beat_at(at)).rem_euclid(stride);
     let phase = phase + origin;
-    let earlier = f64::mul_add(((beat - phase) / stride).floor(), stride, phase);
+    let earlier = phase + ((beat - phase) / stride).floor() * stride;
     grid.nearest_media([earlier, earlier + stride], position)
 }
 

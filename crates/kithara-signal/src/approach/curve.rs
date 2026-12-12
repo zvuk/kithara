@@ -69,9 +69,8 @@ impl ExponentialApproach {
             self.target() * elapsed
         } else {
             let start = start + self.phase.to_f64()?;
-            (-start / self.time_constant())
-                .exp()
-                .mul_add(self.transient_advance(elapsed)?, self.target() * elapsed)
+            self.target() * elapsed
+                + (-start / self.time_constant()).exp() * self.transient_advance(elapsed)?
         };
         (advance.is_finite() && advance >= 0.0).then_some(advance)
     }
@@ -90,7 +89,7 @@ impl ExponentialApproach {
 
     /// The units of the course already elapsed when this approach begins.
     #[must_use]
-    pub const fn phase(self) -> u64 {
+    pub fn phase(self) -> u64 {
         self.phase
     }
 
@@ -104,11 +103,11 @@ impl ExponentialApproach {
         let rate = if self.time_constant() == 0.0 {
             self.target()
         } else if self.initial() < self.target() {
-            (self.target() - self.initial())
-                .mul_add(-(-elapsed / self.time_constant()).exp_m1(), self.initial())
+            self.initial()
+                - (self.target() - self.initial()) * (-elapsed / self.time_constant()).exp_m1()
         } else {
-            (self.initial() - self.target())
-                .mul_add((-elapsed / self.time_constant()).exp(), self.target())
+            self.target()
+                + (self.initial() - self.target()) * (-elapsed / self.time_constant()).exp()
         };
         (rate.is_finite() && rate > 0.0).then_some(rate)
     }

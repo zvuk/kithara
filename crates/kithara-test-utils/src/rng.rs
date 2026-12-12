@@ -31,7 +31,7 @@ impl Xorshift64 {
     }
 
     /// Returns `u64` in `[min, max)`.
-    pub const fn range_u64(&mut self, min: u64, max: u64) -> u64 {
+    pub fn range_u64(&mut self, min: u64, max: u64) -> u64 {
         min + self.next_u64() % (max - min)
     }
 }

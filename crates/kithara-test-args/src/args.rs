@@ -40,7 +40,7 @@ pub enum TestTimeout {
 impl TestTimeout {
     /// Returns the named budget identifier when a `TestBudget` tier was specified.
     #[must_use]
-    pub const fn budget(&self) -> Option<&Ident> {
+    pub fn budget(&self) -> Option<&Ident> {
         match self {
             Self::Budget(ident) => Some(ident),
             Self::Legacy(_) => None,
@@ -49,7 +49,7 @@ impl TestTimeout {
 
     /// Returns the legacy duration expression when an explicit duration was parsed.
     #[must_use]
-    pub const fn legacy(&self) -> Option<&Expr> {
+    pub fn legacy(&self) -> Option<&Expr> {
         match self {
             Self::Budget(_) => None,
             Self::Legacy(expr) => Some(expr),

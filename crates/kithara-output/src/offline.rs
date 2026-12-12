@@ -173,7 +173,7 @@ impl OfflineRenderError {
 
     /// Construct a sink failure with the delivered-frame count.
     #[must_use]
-    pub const fn sink(rendered_frames: u64, source: RenderSinkError) -> Self {
+    pub fn sink(rendered_frames: u64, source: RenderSinkError) -> Self {
         Self::Sink {
             rendered_frames,
             source,
