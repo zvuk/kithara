@@ -263,10 +263,14 @@ fn health(artifacts: &Path, report_name: &str) -> Result<String> {
 }
 
 fn coverage_risk(artifacts: &Path, rows: usize, revision: &str) -> Result<String> {
+    // The assessment download is named `quality-assessment-{run}-{attempt}` and
+    // bundles the Quality Lab tree the coverage-risk lane also publishes.
+    // `under` matches that prefix, so the bundled report is not this section.
     let Some(report) = find(artifacts, &|path| {
         named(path, consts::CRAP_REPORT)
             && parent_named(path, consts::CRAP_DIRECTORY)
             && at_revision(path, revision)
+            && !under(path, consts::ASSESSMENT_DIRECTORY)
     })?
     else {
         return Ok(missing("Coverage risk (CRAP)", "coverage-risk"));
@@ -534,6 +538,32 @@ mod tests {
         let report = coverage_risk(temp.path(), 1, "rev").expect("coverage-risk section");
 
         assert!(report.contains("coverage-risk` artifact"));
+    }
+
+    /// Weekly assessment downloads are named `quality-assessment-{run}-{attempt}`
+    /// and include the Quality Lab tree the coverage-risk lane also publishes.
+    #[test]
+    fn coverage_risk_ignores_the_report_bundled_in_the_assessment_artifact() {
+        let temp = tempdir().expect("directory");
+        let revision = "cc0d32bb5373";
+        let full = "cc0d32bb5373460584d45d88d8a2f6bf108aef8a";
+        write(
+            &temp.path().join(format!(
+                "quality-assessment-48859735473-1/quality-lab/{full}/cargo-crap/report.md"
+            )),
+            "bundled assessment copy\n",
+        );
+        write(
+            &temp.path().join(format!(
+                "coverage-risk-48859735473-1/target/quality-lab/{full}/cargo-crap/report.md"
+            )),
+            "| parse | 12 |\n",
+        );
+
+        let report = coverage_risk(temp.path(), 10, revision).expect("coverage-risk section");
+
+        assert!(report.contains("| parse | 12 |"), "{report}");
+        assert!(!report.contains("bundled assessment copy"), "{report}");
     }
 
     #[test]
