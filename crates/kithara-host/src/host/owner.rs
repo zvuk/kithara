@@ -285,23 +285,23 @@ where
     /// Creates a Host whose session drives the decorated base owner.
     ///
     /// # Errors
-    /// Returns [`PlayError::InvalidParameter`] for invalid settings and
-    /// [`PlayError::Session`] with [`SessionError::BeatGridIdAllocation`] when
-    /// identities are exhausted. Browser graph or stream startup failures also
-    /// return [`PlayError::Session`]; offline task reservation or startup failures
-    /// return [`PlayError::Internal`].
+    /// Returns [`PlayError::InvalidParameter`] for invalid settings, a
+    /// `max_sample_rate` above 768 kHz, or a starting `sample_rate` above
+    /// `max_sample_rate`. Returns [`PlayError::Session`] with
+    /// [`SessionError::BeatGridIdAllocation`] when identities are exhausted.
+    /// Browser graph or stream startup failures also return [`PlayError::Session`].
+    /// Offline task reservation or startup failures return [`PlayError::Internal`].
     pub fn layered<L>(config: HostConfig<S>, layer: L) -> Result<Self, PlayError>
     where
         L: FnOnce(HostCore<S, O::Deck>) -> O + MaybeSend + 'static,
     {
         let channel_config = config.channel_config();
+        let session_output = config.session_output()?;
         match config {
             HostConfig::Realtime {
-                pools,
                 output,
                 output_block_frames,
                 fx_rack,
-                limiter,
                 settings,
                 ..
             } => {
@@ -317,7 +317,7 @@ where
                     channel_config,
                     crate::host::SessionAudioConfig {
                         fx_rack,
-                        output: crate::rt::SessionOutput::new(limiter, pools),
+                        output: session_output,
                     },
                     settings,
                     layer,
@@ -336,7 +336,7 @@ where
             config @ HostConfig::Offline { .. } => {
                 let root = Self::session_root(config.settings())?;
                 let (dispatcher, platform, runtime) =
-                    Platform::offline(config, root.root, root.view.clone(), layer)?;
+                    Platform::offline(config, session_output, root.root, root.view.clone(), layer)?;
                 Ok(Self::owner(
                     root.id,
                     root.view,
@@ -355,10 +355,11 @@ where
     /// Creates a realtime or offline Host with its base owner.
     ///
     /// # Errors
-    /// Returns [`PlayError::InvalidParameter`] for invalid settings,
-    /// [`PlayError::Session`] for exhausted identities or browser startup
-    /// failures, and [`PlayError::Internal`] for offline task reservation or
-    /// startup failures.
+    /// Returns [`PlayError::InvalidParameter`] for invalid settings, a
+    /// `max_sample_rate` above 768 kHz, or a starting `sample_rate` above
+    /// `max_sample_rate`. Returns [`PlayError::Session`] for exhausted identities
+    /// or browser startup failures, and [`PlayError::Internal`] for offline task
+    /// reservation or startup failures.
     pub fn new(config: HostConfig<S>) -> Result<Self, PlayError> {
         Self::layered(config, |core| core)
     }

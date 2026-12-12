@@ -48,12 +48,17 @@ where
     });
     let inbox: Arc<dyn DeckInbox> = client.clone();
     spawn_named("host-deck-session", move || {
+        #[cfg(feature = "backend-cpal")]
+        let max_sample_rate = audio.output.max_sample_rate();
         let start = move |ctx: &mut SessionGraph, rate: u32, _decks: &mut [DeckNode], _previous| {
             match stream.output {
                 #[cfg(feature = "backend-cpal")]
-                RealtimeOutput::Device => {
-                    super::device::start_device(ctx, rate, stream.output_block_frames)
-                }
+                RealtimeOutput::Device => super::device::start_device(
+                    ctx,
+                    rate,
+                    max_sample_rate,
+                    stream.output_block_frames,
+                ),
                 #[cfg(not(feature = "backend-cpal"))]
                 RealtimeOutput::Device => {
                     Err("native device output requires the backend-cpal feature".to_owned())

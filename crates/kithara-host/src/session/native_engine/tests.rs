@@ -187,7 +187,13 @@ fn deck_session() -> (Arc<SessionClient<Command>>, JoinHandle<()>, RootView) {
             root,
             view.clone(),
             SessionBufferConfig::default(),
-            SessionOutput::new(LimiterConfig::default(), pools()),
+            SessionOutput::new(
+                LimiterConfig::default(),
+                consts::DEFAULT_MAX_SAMPLE_RATE,
+                sample_rate,
+                pools(),
+            )
+            .expect("fixture output"),
             Live::new(HostSettings::builder().sample_rate(sample_rate).build())
                 .expect("fixture settings"),
             crate::HostConfig::builder(pools()).build().channel_config(),
@@ -248,7 +254,13 @@ fn device_output_without_cpal_is_refused_without_activating_output() {
         },
         config.channel_config(),
         crate::host::SessionAudioConfig {
-            output: SessionOutput::new(LimiterConfig::default(), pools),
+            output: SessionOutput::new(
+                LimiterConfig::default(),
+                consts::DEFAULT_MAX_SAMPLE_RATE,
+                rate,
+                pools,
+            )
+            .expect("fixture output"),
             fx_rack: Vec::new(),
         },
         Live::new(HostSettings::builder().sample_rate(rate).build()).expect("settings"),

@@ -117,6 +117,7 @@ impl<T, S> HostSettingsExec<()> for SessionState<T, S> {
         if at != When::Next {
             return Err(PlayError::Untimed);
         }
+        self.output.check_sample_rate(value)?;
         self.settings.apply(HostSettingsChange::SampleRate(value))?;
         self.publish_root();
         if self.output_phase == OutputPhase::Starting {

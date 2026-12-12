@@ -1034,7 +1034,13 @@ mod tests {
     #[kithara::test]
     fn a_rejected_output_chain_leaves_none_of_its_nodes_behind() {
         let mut state = test_state(crate::session::offline::mock::start);
-        state.output = SessionOutput::new(lookahead(), pools_with_budget(0));
+        state.output = SessionOutput::new(
+            lookahead(),
+            crate::consts::DEFAULT_MAX_SAMPLE_RATE,
+            state.settings.config().sample_rate(),
+            pools_with_budget(0),
+        )
+        .expect("fixture output");
         ensure_stream_ready(&mut *state).expect("the offline stream starts");
         let nodes = |state: &TestState| -> Vec<NodeID> {
             state
@@ -1059,48 +1065,15 @@ mod tests {
         assert!(matches!(again, SessionError::Graph(_)), "{again}");
         assert_eq!(nodes(&state), before);
 
-        state.output = SessionOutput::new(lookahead(), pools());
+        state.output = SessionOutput::new(
+            lookahead(),
+            crate::consts::DEFAULT_MAX_SAMPLE_RATE,
+            state.settings.config().sample_rate(),
+            pools(),
+        )
+        .expect("fixture output");
         ensure_ctx(&mut *state).expect("a region with room installs the chain");
         render_block(&mut state, 0);
-    }
-
-    /// A device may run the stream at a rate it picks itself. The output chain
-    /// holds its lookahead for no rate above the highest a session serves, so a
-    /// faster stream is refused before the session keeps its context; the
-    /// highest rate itself is served with the whole chain.
-    #[kithara::test]
-    fn a_stream_the_device_runs_faster_than_a_session_serves_is_refused() {
-        let highest = crate::consts::MAX_SAMPLE_RATE;
-        let running_at = |device_rate: NonZeroU32| {
-            crate::session::tests::graph::state_for(
-                NonZeroU32::new(48_000).expect("fixture rate"),
-                move |ctx, _rate, _decks| {
-                    let processor = ctx
-                        .activate(ActivateInfo {
-                            sample_rate: device_rate,
-                            max_block_frames: NonZeroU32::new(512).expect("fixture block"),
-                            num_stream_in_channels: 0,
-                            num_stream_out_channels: 2,
-                            input_to_output_latency_seconds: 0.0,
-                        })
-                        .map_err(|error| error.to_string())?;
-                    Ok(SessionStream::Realtime {
-                        _backend: processor,
-                    })
-                },
-            )
-        };
-
-        let mut faster = running_at(highest.saturating_add(1));
-        let error = ensure_ctx(&mut faster).expect_err("a faster stream is refused");
-        assert!(matches!(error, SessionError::StreamStart(_)), "{error}");
-        assert!(faster.ctx.is_none());
-        assert!(faster.stream.is_none());
-
-        let mut served = running_at(highest);
-        ensure_ctx(&mut served).expect("the highest rate is served");
-        assert!(served.session_limiter_node_id.is_some());
-        assert!(served.session_metronome_node_id.is_some());
     }
 
     /// Firewheel builds the processors of nodes added to a stopped context in
@@ -1115,7 +1088,13 @@ mod tests {
         let mut state = crate::session::tests::graph::state_for(rate, |_ctx, _rate, _decks| {
             Ok(SessionStream::Realtime { _backend: () })
         });
-        state.output = SessionOutput::new(lookahead(), pools_with_budget(0));
+        state.output = SessionOutput::new(
+            lookahead(),
+            crate::consts::DEFAULT_MAX_SAMPLE_RATE,
+            state.settings.config().sample_rate(),
+            pools_with_budget(0),
+        )
+        .expect("fixture output");
         ensure_ctx(&mut state).expect("a stopped context starts without the output chain");
         assert!(state.session_output_node_id.is_none());
         let deck = DeckMixerConfig::default();
@@ -1153,7 +1132,13 @@ mod tests {
         assert!(state.session_output_node_id.is_none());
         assert_eq!(node_count(&state), stopped);
 
-        state.output = SessionOutput::new(lookahead(), pools());
+        state.output = SessionOutput::new(
+            lookahead(),
+            crate::consts::DEFAULT_MAX_SAMPLE_RATE,
+            state.settings.config().sample_rate(),
+            pools(),
+        )
+        .expect("fixture output");
         ensure_ctx(&mut state).expect("a region with room installs the chain");
         assert!(state.session_output_node_id.is_some());
         assert!(state.session_limiter_node_id.is_some());
