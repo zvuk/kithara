@@ -11,6 +11,16 @@ use super::{
 use crate::covers;
 
 impl<P: Track> Linked<P> {
+    pub(super) fn bind_continuation(&mut self, seq: Option<Seq>) {
+        if let Some(entry) = &mut self.continuation
+            && let ContinuationAdmission::Staged(to) = entry.admission
+        {
+            entry.admission = seq.map_or(ContinuationAdmission::Preparing, |seq| {
+                ContinuationAdmission::Submitted { to, seq }
+            });
+        }
+    }
+
     /// Cues the incoming source with the outgoing track's accepted speed law,
     /// so both sources move alike through the entry window.
     pub(super) fn prepare_synced_continuation(
@@ -46,16 +56,6 @@ impl<P: Track> Linked<P> {
             self.plan_end = None;
         }
         Ok(false)
-    }
-
-    pub(super) fn bind_continuation(&mut self, seq: Option<Seq>) {
-        if let Some(entry) = &mut self.continuation
-            && let ContinuationAdmission::Staged(to) = entry.admission
-        {
-            entry.admission = seq.map_or(ContinuationAdmission::Preparing, |seq| {
-                ContinuationAdmission::Submitted { to, seq }
-            });
-        }
     }
 
     pub(super) fn settle_continuation(

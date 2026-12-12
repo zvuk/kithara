@@ -1,3 +1,5 @@
+use kithara_platform::time::Duration;
+
 /// A refused tempo step or synchronization configuration.
 #[derive(Clone, Debug, PartialEq, thiserror::Error)]
 pub enum LinkError {
@@ -9,7 +11,5 @@ pub enum LinkError {
     Epsilon { epsilon: f32 },
     /// A speed plan must reach some time past its correction.
     #[error("speed plan horizon must be positive, got {horizon:?}")]
-    Horizon {
-        horizon: kithara_platform::time::Duration,
-    },
+    Horizon { horizon: Duration },
 }

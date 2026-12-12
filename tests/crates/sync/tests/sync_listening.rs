@@ -17,7 +17,6 @@ use super::sync_product_matrix::{
 
 const CAPTURE_FRAMES: usize = 48_000 * 6;
 const LOUDNESS_TOLERANCE_LU: f64 = 0.5;
-const RIDE_STEPS: usize = 32;
 /// An entry on the second beat of the first bar.
 const WEAK_BEAT: Start = Start::Bar { bar: 0, beat: 1 };
 
@@ -90,6 +89,8 @@ async fn render_mix(
     start: Start,
     target_bpm: Option<f64>,
 ) -> Capture {
+    const RIDE_STEPS: usize = 32;
+
     hang_tick!("render_mix: waiting for progress".to_owned());
     let mut harness = ProductHarness::new(case, provider, start, Audible::Mix).await;
     hang_reset!();

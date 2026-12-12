@@ -17,37 +17,39 @@ use super::{
 use crate::{covers, entry, jump_target};
 
 impl<P: Track> Linked<P> {
-    pub(super) fn synced_speed(&self, change: TrackSettingsChange) -> Result<(), PlayError> {
-        if self.synced()
-            && let TrackSettingsChange::Speed(speed) = change
-        {
-            return Err(PlayError::InvalidParameter {
-                name: "speed while synchronized".into(),
-                value: speed,
-            });
-        }
-        Ok(())
-    }
-
-    /// The frame a synchronized Play starts from: its own, or the earliest start for Next.
-    fn play_bound(
+    pub(super) fn check_synced_fade(
         &self,
         at: When<SessionFrame>,
-        out: &Outbox<'_>,
-    ) -> Result<SessionFrame, PlayError> {
-        let frame = match at {
-            When::Next => return self.earliest(out),
-            When::At(frame) => frame,
-            When::Deferred => {
-                return Err(PlayError::Internal(
-                    "a linked Play has no deferred executor moment".into(),
-                ));
+        dir: FadeDir,
+    ) -> Result<(), PlayError> {
+        if dir == FadeDir::In
+            && !matches!(
+                self.inner.snapshot().as_ref().status,
+                TrackStatus::Playing { .. }
+            )
+        {
+            let When::At(frame) = at else {
+                return Err(PlayError::Untimed);
+            };
+            let grid = self.grid.as_ref().ok_or(PlayError::NotReady)?;
+            let source = self.source(grid)?;
+            if self.inner.entry(Bound::AtOrAfter(frame)).is_none()
+                || self.inner.prepared_speed()
+                    != Some(
+                        &self
+                            .curve(
+                                &source,
+                                cue_position(self.inner.snapshot().as_ref()),
+                                frame,
+                                None,
+                            )?
+                            .0,
+                    )
+            {
+                return Err(PlayError::NotReady);
             }
-        };
-        if frame < self.earliest(out)? {
-            return Err(PlayError::Late);
         }
-        Ok(frame)
+        Ok(())
     }
 
     /// A fade out drops a waiting Play; a fade in clears a silent deck's owed correction.
@@ -89,83 +91,27 @@ impl<P: Track> Linked<P> {
         Ok(sent)
     }
 
-    pub(super) fn load_item(
+    /// The in-phase position a deck paused in place resumes on, once ready after `bound`.
+    fn in_place_target(
         &mut self,
-        item: kithara_play::ResourceLoad,
-        position: Position,
-        out: &mut Outbox<'_>,
-    ) -> Result<Option<Seq>, PlayError> {
-        let seq = self
-            .inner
-            .apply(TrackCommand::Load { item, position }, out)?;
-        self.clear_grid();
-        self.correction = None;
-        self.alignment = None;
-        self.speeds.clear();
-        self.relocation = None;
-        self.paused_in_place = false;
-        self.start = None;
-        self.continuation = None;
-        self.cue = self.synced().then_some(Cue::Beat(position));
-        self.waiting = self
-            .synced()
-            .then_some(Waiting::Load { required: position });
-        Ok(seq)
-    }
-
-    pub(super) fn seek_synced(
-        &mut self,
-        to: Position,
-        out: &mut Outbox<'_>,
-    ) -> Result<Option<SeekBatch>, PlayError> {
+        source: &SourceGrid,
+        required: Position,
+        bound: SessionFrame,
+    ) -> Result<Option<Position>, PlayError> {
         let status = self.inner.snapshot().as_ref().status;
-        if status == TrackStatus::Loading && self.cue.is_some() {
-            self.cue = Some(Cue::Beat(to));
-            if let Some(Waiting::Load { required } | Waiting::Play { required, .. }) =
-                self.waiting.as_mut()
-            {
-                *required = to;
-            }
+        if !matches!(
+            status,
+            TrackStatus::Paused { .. } | TrackStatus::Faded { .. }
+        ) || !mem::take(&mut self.paused_in_place)
+        {
             return Ok(None);
         }
-        if !matches!(status, TrackStatus::Playing { .. }) {
-            let sent = self.inner.seek(to, out)?;
-            self.withdraw_start(to);
-            if self.cue.is_some() {
-                self.cue = Some(Cue::Beat(to));
-            }
-            return Ok(sent);
-        }
-        self.seek_playing(to, out)
-    }
-
-    fn seek_playing(
-        &mut self,
-        to: Position,
-        out: &mut Outbox<'_>,
-    ) -> Result<Option<SeekBatch>, PlayError> {
-        let Some(grid) = self.grid.as_ref() else {
-            self.waiting = Some(Waiting::Seek { required: to });
-            return Ok(None);
-        };
-        let to = match place(grid, Cue::Covered(to), PastEnd::LastBeat) {
-            Placement::At(position) => position,
-            Placement::Wait => {
-                self.waiting = Some(Waiting::Seek { required: to });
-                return Ok(None);
-            }
-            Placement::Refused => {
-                warn!(?to, "the final grid holds no beat for this seek");
-                self.waiting = None;
-                self.refuse_sync(out);
-                return self.inner.seek(to, out);
-            }
-        };
-        let at = self.jump_frame(out)?;
-        let source = self.source(grid)?;
-        let sent = self.jump_to(&source, to, at, out)?;
-        self.waiting = None;
-        Ok(sent.map(SeekBatch::Lane))
+        let target = jump_target(&self.host, source, required, self.prepared(bound)?);
+        Ok(target.filter(|target| {
+            self.grid
+                .as_ref()
+                .is_some_and(|grid| covers(grid.geometry(), *target))
+        }))
     }
 
     /// Jumps to the nearest in-phase position and replaces any phase correction.
@@ -214,39 +160,28 @@ impl<P: Track> Linked<P> {
         Ok(sent)
     }
 
-    pub(super) fn check_synced_fade(
-        &self,
-        at: When<SessionFrame>,
-        dir: FadeDir,
-    ) -> Result<(), PlayError> {
-        if dir == FadeDir::In
-            && !matches!(
-                self.inner.snapshot().as_ref().status,
-                TrackStatus::Playing { .. }
-            )
-        {
-            let When::At(frame) = at else {
-                return Err(PlayError::Untimed);
-            };
-            let grid = self.grid.as_ref().ok_or(PlayError::NotReady)?;
-            let source = self.source(grid)?;
-            if self.inner.entry(Bound::AtOrAfter(frame)).is_none()
-                || self.inner.prepared_speed()
-                    != Some(
-                        &self
-                            .curve(
-                                &source,
-                                cue_position(self.inner.snapshot().as_ref()),
-                                frame,
-                                None,
-                            )?
-                            .0,
-                    )
-            {
-                return Err(PlayError::NotReady);
-            }
-        }
-        Ok(())
+    pub(super) fn load_item(
+        &mut self,
+        item: kithara_play::ResourceLoad,
+        position: Position,
+        out: &mut Outbox<'_>,
+    ) -> Result<Option<Seq>, PlayError> {
+        let seq = self
+            .inner
+            .apply(TrackCommand::Load { item, position }, out)?;
+        self.clear_grid();
+        self.correction = None;
+        self.alignment = None;
+        self.speeds.clear();
+        self.relocation = None;
+        self.paused_in_place = false;
+        self.start = None;
+        self.continuation = None;
+        self.cue = self.synced().then_some(Cue::Beat(position));
+        self.waiting = self
+            .synced()
+            .then_some(Waiting::Load { required: position });
+        Ok(seq)
     }
 
     /// A Play the grid does not cover waits, and a stopped track moves to the
@@ -273,6 +208,27 @@ impl<P: Track> Linked<P> {
             }
             Placement::At(_) | Placement::Wait => {}
         }
+    }
+
+    /// The frame a synchronized Play starts from: its own, or the earliest start for Next.
+    fn play_bound(
+        &self,
+        at: When<SessionFrame>,
+        out: &Outbox<'_>,
+    ) -> Result<SessionFrame, PlayError> {
+        let frame = match at {
+            When::Next => return self.earliest(out),
+            When::At(frame) => frame,
+            When::Deferred => {
+                return Err(PlayError::Internal(
+                    "a linked Play has no deferred executor moment".into(),
+                ));
+            }
+        };
+        if frame < self.earliest(out)? {
+            return Err(PlayError::Late);
+        }
+        Ok(frame)
     }
 
     pub(super) fn play_synced(
@@ -305,6 +261,61 @@ impl<P: Track> Linked<P> {
         let bound = self.play_bound(at, out)?;
         let source = self.source(grid)?;
         self.start_synced(&source, required, bound, at, out)
+    }
+
+    fn seek_playing(
+        &mut self,
+        to: Position,
+        out: &mut Outbox<'_>,
+    ) -> Result<Option<SeekBatch>, PlayError> {
+        let Some(grid) = self.grid.as_ref() else {
+            self.waiting = Some(Waiting::Seek { required: to });
+            return Ok(None);
+        };
+        let to = match place(grid, Cue::Covered(to), PastEnd::LastBeat) {
+            Placement::At(position) => position,
+            Placement::Wait => {
+                self.waiting = Some(Waiting::Seek { required: to });
+                return Ok(None);
+            }
+            Placement::Refused => {
+                warn!(?to, "the final grid holds no beat for this seek");
+                self.waiting = None;
+                self.refuse_sync(out);
+                return self.inner.seek(to, out);
+            }
+        };
+        let at = self.jump_frame(out)?;
+        let source = self.source(grid)?;
+        let sent = self.jump_to(&source, to, at, out)?;
+        self.waiting = None;
+        Ok(sent.map(SeekBatch::Lane))
+    }
+
+    pub(super) fn seek_synced(
+        &mut self,
+        to: Position,
+        out: &mut Outbox<'_>,
+    ) -> Result<Option<SeekBatch>, PlayError> {
+        let status = self.inner.snapshot().as_ref().status;
+        if status == TrackStatus::Loading && self.cue.is_some() {
+            self.cue = Some(Cue::Beat(to));
+            if let Some(Waiting::Load { required } | Waiting::Play { required, .. }) =
+                self.waiting.as_mut()
+            {
+                *required = to;
+            }
+            return Ok(None);
+        }
+        if !matches!(status, TrackStatus::Playing { .. }) {
+            let sent = self.inner.seek(to, out)?;
+            self.withdraw_start(to);
+            if self.cue.is_some() {
+                self.cue = Some(Cue::Beat(to));
+            }
+            return Ok(sent);
+        }
+        self.seek_playing(to, out)
     }
 
     /// Starts on the first in-phase entry from `bound`; a deck paused in place
@@ -345,26 +356,15 @@ impl<P: Track> Linked<P> {
         Ok(sent)
     }
 
-    /// The in-phase position a deck paused in place resumes on, once ready after `bound`.
-    fn in_place_target(
-        &mut self,
-        source: &SourceGrid,
-        required: Position,
-        bound: SessionFrame,
-    ) -> Result<Option<Position>, PlayError> {
-        let status = self.inner.snapshot().as_ref().status;
-        if !matches!(
-            status,
-            TrackStatus::Paused { .. } | TrackStatus::Faded { .. }
-        ) || !mem::take(&mut self.paused_in_place)
+    pub(super) fn synced_speed(&self, change: TrackSettingsChange) -> Result<(), PlayError> {
+        if self.synced()
+            && let TrackSettingsChange::Speed(speed) = change
         {
-            return Ok(None);
+            return Err(PlayError::InvalidParameter {
+                name: "speed while synchronized".into(),
+                value: speed,
+            });
         }
-        let target = jump_target(&self.host, source, required, self.prepared(bound)?);
-        Ok(target.filter(|target| {
-            self.grid
-                .as_ref()
-                .is_some_and(|grid| covers(grid.geometry(), *target))
-        }))
+        Ok(())
     }
 }

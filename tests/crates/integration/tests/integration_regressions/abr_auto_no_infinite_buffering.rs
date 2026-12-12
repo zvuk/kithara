@@ -23,10 +23,7 @@ use url::Url;
 
 const STORM_ROUNDS: usize = 10;
 const VARIANT_COUNT: usize = 3;
-const SEGMENTS_PER_VARIANT: usize = 12;
 const FIRST_SEGMENT_DELAY_MS: u64 = 2_000;
-const BANDWIDTHS: [u64; VARIANT_COUNT] = [64_000, 192_000, 512_000];
-const CAPS: [Option<u64>; VARIANT_COUNT] = [Some(96_000), Some(256_000), None];
 const READ_DEADLINE: Duration = Duration::from_secs(30);
 
 #[kithara::test(tokio, timeout(Duration::from_secs(120)))]
@@ -34,6 +31,8 @@ async fn abr_mode_storm_does_not_wedge_loading(
     cancel_token: CancelToken,
     #[future(awt)] abr_source: (TestServerHelper, Url),
 ) {
+    const CAPS: [Option<u64>; VARIANT_COUNT] = [Some(96_000), Some(256_000), None];
+
     let (helper, url) = abr_source;
     let pools = pools();
     let store = AssetStore::builder(pools.clone())
@@ -101,6 +100,9 @@ async fn abr_mode_storm_does_not_wedge_loading(
 
 #[kithara::fixture]
 async fn abr_source() -> (TestServerHelper, Url) {
+    const SEGMENTS_PER_VARIANT: usize = 12;
+    const BANDWIDTHS: [u64; VARIANT_COUNT] = [64_000, 192_000, 512_000];
+
     let helper = TestServerHelper::new().await;
     let url = helper
         .create_hls(
