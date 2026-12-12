@@ -61,8 +61,50 @@ pub(crate) fn sniff_wav_format(source: &mut BoxedSource) -> DecodeResult<(AudioC
 }
 
 fn read_wav_format(source: &mut BoxedSource) -> DecodeResult<(AudioCodec, NonZeroU16)> {
-    let range = wav_chunk_range(source, *b"fmt ")?;
-    let size = range.end - range.start;
+    let end = wav_container_end(source)?;
+    let mut found = None;
+    while source
+        .stream_position()?
+        .checked_add(8)
+        .is_some_and(|next| next <= end)
+    {
+        let mut header = [0; 8];
+        source.read_exact(&mut header)?;
+        let size = u32::from_le_bytes(
+            header[4..]
+                .try_into()
+                .map_err(|_| DecodeError::ProbeFailed)?,
+        );
+        let start = source.stream_position()?;
+        let chunk_end = start
+            .checked_add(u64::from(size))
+            .filter(|chunk_end| *chunk_end <= end)
+            .ok_or(DecodeError::ProbeFailed)?;
+        if &header[..4] == b"data" {
+            break;
+        }
+        if &header[..4] == b"fmt " {
+            if found.is_some() {
+                return Err(DecodeError::InvalidData {
+                    detail: "WAV contains a duplicate fmt chunk",
+                });
+            }
+            found = Some(read_fmt_payload(source, u64::from(size))?);
+        }
+        let Some(next) = chunk_end
+            .checked_add(u64::from(size % 2))
+            .filter(|next| *next <= end)
+        else {
+            break;
+        };
+        source.seek(SeekFrom::Start(next))?;
+    }
+    found.ok_or(DecodeError::InvalidData {
+        detail: "WAV is missing a fmt chunk",
+    })
+}
+
+fn read_fmt_payload(source: &mut BoxedSource, size: u64) -> DecodeResult<(AudioCodec, NonZeroU16)> {
     if size < 16 {
         return Err(DecodeError::ProbeFailed);
     }
@@ -77,11 +119,11 @@ fn read_wav_format(source: &mut BoxedSource) -> DecodeResult<(AudioCodec, NonZer
     let num_channels = u16::from_le_bytes([fmt[2], fmt[3]]);
     let bits_per_sample = u16::from_le_bytes([fmt[14], fmt[15]]);
     validate_wav_fmt_layout(num_channels, bits_per_sample)?;
-    let tag = u16::from_le_bytes([fmt[0], fmt[1]]);
-    let tag = if tag == 0xfffe {
+    let outer_tag = u16::from_le_bytes([fmt[0], fmt[1]]);
+    validate_wav_fmt_cb_size(outer_tag, size, &fmt)?;
+    let tag = if outer_tag == 0xfffe {
         if size < 40
             || u16::from_le_bytes([fmt[16], fmt[17]]) < 22
-            || u64::from(u16::from_le_bytes([fmt[16], fmt[17]])) + 18 > size
             || fmt[26..40] != [0, 0, 0, 0, 0x10, 0, 0x80, 0, 0, 0xaa, 0, 0x38, 0x9b, 0x71]
         {
             return Err(DecodeError::ProbeFailed);
@@ -90,7 +132,7 @@ fn read_wav_format(source: &mut BoxedSource) -> DecodeResult<(AudioCodec, NonZer
         validate_wav_extensible_channel_mask(num_channels, channel_mask)?;
         u16::from_le_bytes([fmt[24], fmt[25]])
     } else {
-        tag
+        outer_tag
     };
     validate_wav_fmt_bits(tag, bits_per_sample)?;
     let codec = match tag {
@@ -100,6 +142,23 @@ fn read_wav_format(source: &mut BoxedSource) -> DecodeResult<(AudioCodec, NonZer
         _ => return Err(DecodeError::ProbeFailed),
     };
     Ok((codec, block_align))
+}
+
+fn validate_wav_fmt_cb_size(tag: u16, size: u64, fmt: &[u8; 40]) -> DecodeResult<()> {
+    if matches!(tag, 2 | 0x11) && size < 18 {
+        return Err(DecodeError::InvalidData {
+            detail: "WAV adpcm fmt chunk is missing its extension",
+        });
+    }
+    if matches!(tag, 2 | 6 | 7 | 0x11 | 0xfffe) && size >= 18 {
+        let cb_size = u16::from_le_bytes([fmt[16], fmt[17]]);
+        if u64::from(cb_size) + 18 != size {
+            return Err(DecodeError::InvalidData {
+                detail: "WAV fmt extension length does not match chunk size",
+            });
+        }
+    }
+    Ok(())
 }
 
 fn validate_wav_fmt_layout(num_channels: u16, bits_per_sample: u16) -> DecodeResult<()> {
@@ -683,6 +742,71 @@ mod tests {
         wav
     }
 
+    fn riff_wave(body: &[u8]) -> Vec<u8> {
+        let mut wav = b"RIFF".to_vec();
+        let payload_len = body.len().saturating_add(4);
+        let riff_size = u32::try_from(payload_len).expect("WAV fits u32");
+        wav.extend_from_slice(&riff_size.to_le_bytes());
+        wav.extend_from_slice(b"WAVE");
+        wav.extend_from_slice(body);
+        wav
+    }
+
+    fn chunk(id: &[u8; 4], payload: &[u8]) -> Vec<u8> {
+        let mut out = id.to_vec();
+        let size = u32::try_from(payload.len()).expect("chunk fits u32");
+        out.extend_from_slice(&size.to_le_bytes());
+        out.extend_from_slice(payload);
+        if payload.len() % 2 == 1 {
+            out.push(0);
+        }
+        out
+    }
+
+    fn duplicate_fmt_wav() -> Vec<u8> {
+        let valid = {
+            let mut fmt = Vec::with_capacity(16);
+            fmt.extend_from_slice(&1_u16.to_le_bytes());
+            fmt.extend_from_slice(&1_u16.to_le_bytes());
+            fmt.extend_from_slice(&44_100_u32.to_le_bytes());
+            fmt.extend_from_slice(&88_200_u32.to_le_bytes());
+            fmt.extend_from_slice(&2_u16.to_le_bytes());
+            fmt.extend_from_slice(&16_u16.to_le_bytes());
+            fmt
+        };
+        let overflow = [
+            0x01, 0x00, 0x01, 0xdb, 0x44, 0xac, 0x00, 0x00, 0x88, 0x58, 0x01, 0x00, 0x02, 0x00,
+            0x10, 0x00,
+        ];
+        let mut body = chunk(b"fmt ", &valid);
+        body.extend_from_slice(&chunk(b"fmt ", &overflow));
+        body.extend_from_slice(&chunk(b"data", &[]));
+        riff_wave(&body)
+    }
+
+    fn oversized_extensible_fmt_wav() -> Vec<u8> {
+        let mut fmt = vec![0; 64];
+        fmt[..2].copy_from_slice(&0xfffe_u16.to_le_bytes());
+        fmt[2..4].copy_from_slice(&2_u16.to_le_bytes());
+        fmt[4..8].copy_from_slice(&44_100_u32.to_le_bytes());
+        fmt[12..14].copy_from_slice(&4_u16.to_le_bytes());
+        fmt[14..16].copy_from_slice(&16_u16.to_le_bytes());
+        fmt[16..18].copy_from_slice(&22_u16.to_le_bytes());
+        fmt[18..20].copy_from_slice(&16_u16.to_le_bytes());
+        fmt[20..24].copy_from_slice(&3_u32.to_le_bytes());
+        fmt[24..28].copy_from_slice(&1_u32.to_le_bytes());
+        fmt[28..40].copy_from_slice(&[0, 0, 16, 0, 128, 0, 0, 170, 0, 56, 155, 113]);
+        fmt[40..44].copy_from_slice(b"fmt ");
+        fmt[44..48].copy_from_slice(&16_u32.to_le_bytes());
+        fmt[48..64].copy_from_slice(&[
+            0x01, 0x00, 0x01, 0xdb, 0x44, 0xac, 0x00, 0x00, 0x88, 0x58, 0x01, 0x00, 0x02, 0x00,
+            0x10, 0x00,
+        ]);
+        let mut body = chunk(b"fmt ", &fmt);
+        body.extend_from_slice(&chunk(b"data", &[]));
+        riff_wave(&body)
+    }
+
     const FUZZ_WAV_FMT_OVERFLOW: &[u8] = &[
         0x52, 0x49, 0x46, 0x46, 0x24, 0x10, 0x00, 0x00, 0x57, 0x41, 0x56, 0x45, 0x66, 0x6d, 0x74,
         0x20, 0x10, 0x00, 0x00, 0x00, 0x01, 0x00, 0x01, 0xdb, 0x44, 0xac, 0x00, 0x00, 0x88, 0x58,
@@ -699,6 +823,8 @@ mod tests {
             extensible_pcm_wav(32, 16, 0),
             extensible_pcm_wav(2, 16, 0x8000_0000),
             pcm_fmt_wav(2, 40, 8),
+            duplicate_fmt_wav(),
+            oversized_extensible_fmt_wav(),
         ] {
             let mut source: BoxedSource = Box::new(Cursor::new(bytes));
             assert!(matches!(

@@ -16,7 +16,11 @@ use symphonia::{
     default::formats::{AiffReader, FlacReader, IsoMp4Reader, OggReader, WavReader},
 };
 
-use super::super::{SymphoniaConfig, adapter::ReadSeekAdapter, codec::get_probe};
+use super::super::{
+    SymphoniaConfig,
+    adapter::ReadSeekAdapter,
+    codec::{get_probe, get_probe_without_wave},
+};
 use crate::error::{DecodeError, DecodeResult};
 
 pub(crate) struct ReaderBootstrap {
@@ -147,9 +151,13 @@ where
     let meta_opts = MetadataOptions::default();
 
     tracing::debug!(hint = ?config.hint, seek_enabled, "Probing format");
-    let format_reader = get_probe()
-        .probe(&probe_hint, mss, format_opts, meta_opts)
-        .map_err(DecodeError::backend)?;
+    let format_reader = if wav_block_align.is_none() {
+        get_probe_without_wave()
+    } else {
+        get_probe()
+    }
+    .probe(&probe_hint, mss, format_opts, meta_opts)
+    .map_err(DecodeError::backend)?;
     let wav_block_align = match (format_reader.format_info().format, wav_block_align) {
         (FORMAT_ID_WAVE, Some(align)) => Some(align),
         (FORMAT_ID_WAVE, None) => {
@@ -186,7 +194,7 @@ fn create_reader_for_container(
             let mut hint = Hint::new();
             hint.with_extension("mp4");
             let meta_opts = MetadataOptions::default();
-            let format_reader = get_probe()
+            let format_reader = get_probe_without_wave()
                 .probe(&hint, mss, format_opts, meta_opts)
                 .map_err(DecodeError::backend)?;
             Ok(format_reader)

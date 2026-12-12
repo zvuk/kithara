@@ -38,24 +38,32 @@ pub(crate) fn get_codecs() -> &'static CodecRegistry {
 /// resolves exactly as it did before the fork was introduced.
 pub(crate) fn get_probe() -> &'static Probe {
     static PROBE: OnceLock<Probe> = OnceLock::new();
+    PROBE.get_or_init(|| build_probe(true))
+}
 
-    PROBE.get_or_init(|| {
-        let mut probe = Probe::new();
+pub(crate) fn get_probe_without_wave() -> &'static Probe {
+    static PROBE: OnceLock<Probe> = OnceLock::new();
+    PROBE.get_or_init(|| build_probe(false))
+}
 
-        probe.register_format::<AdtsReader<'_>>();
-        probe.register_format::<CafReader<'_>>();
-        probe.register_format::<FlacReader<'_>>();
-        probe.register_format::<IsoMp4Reader<'_>>();
-        probe.register_format::<kithara_mpa::MpaReader<'_>>();
-        probe.register_format::<AiffReader<'_>>();
+fn build_probe(include_wave: bool) -> Probe {
+    let mut probe = Probe::new();
+
+    probe.register_format::<AdtsReader<'_>>();
+    probe.register_format::<CafReader<'_>>();
+    probe.register_format::<FlacReader<'_>>();
+    probe.register_format::<IsoMp4Reader<'_>>();
+    probe.register_format::<kithara_mpa::MpaReader<'_>>();
+    probe.register_format::<AiffReader<'_>>();
+    if include_wave {
         probe.register_format::<WavReader<'_>>();
-        probe.register_format::<OggReader<'_>>();
-        probe.register_format::<MkvReader<'_>>();
+    }
+    probe.register_format::<OggReader<'_>>();
+    probe.register_format::<MkvReader<'_>>();
 
-        probe.register_metadata::<ApeReader<'_>>();
-        probe.register_metadata::<Id3v1Reader<'_>>();
-        probe.register_metadata::<Id3v2Reader<'_>>();
+    probe.register_metadata::<ApeReader<'_>>();
+    probe.register_metadata::<Id3v1Reader<'_>>();
+    probe.register_metadata::<Id3v2Reader<'_>>();
 
-        probe
-    })
+    probe
 }
