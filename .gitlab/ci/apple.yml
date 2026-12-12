@@ -72,16 +72,35 @@ apple:xcframework:
       - apple/KitharaFFIInternal.xcframework
       - apple/Sources/KitharaFFI/KitharaFFI.swift
 
-# The suite plays audio and asserts on what came back, so it takes the Mac's
-# measured group: a simulator sharing the host with another measured suite
-# reports on the load rather than on the commit.
+# Compiles the simulator suite outside `kithara-mac-measured`. The consumer
+# checks out this job's absolute path and only runs the built tests.
 #
-# It blocks rather than reports, and it runs wherever a change is judged in
-# full, quarantine included; a branch or a draft pull request is not. The
-# simulator runs on one Mac mini and nowhere else, so no other lane and no
-# other host can answer for the iOS surface: a red here that only reached the
-# verdict as a report let a change reach the default branch with the surface
-# it breaks never having run green.
+# The consumer blocks rather than reports, and it runs wherever a change is
+# judged in full, quarantine included; a branch or a draft pull request is
+# not. The simulator runs on one Mac mini and nowhere else, so no other lane
+# and no other host can answer for the iOS surface.
+apple:ios-test-build:
+  extends:
+    - .apple-device-job
+    - .rules-verify
+  stage: apple
+  timeout: 60 minutes
+  variables:
+    KITHARA_CI_PHASE: produce
+    GIT_CLONE_PATH: $CI_BUILDS_DIR/$CI_PROJECT_PATH/$CI_PIPELINE_ID/apple-ios-test/$CI_JOB_ID
+  needs:
+    - job: apple:xcframework
+      artifacts: true
+  script:
+    - just ci run apple-ios-test
+  artifacts:
+    when: always
+    expire_in: 7 days
+    reports:
+      dotenv: .ci-artifacts/ios/clone.env
+    paths:
+      - .ci-artifacts/ios/clone.env
+
 apple:ios-test:
   extends:
     - .apple-device-job
@@ -89,7 +108,12 @@ apple:ios-test:
     - .measured-on-mac
   stage: apple
   timeout: 60 minutes
+  variables:
+    KITHARA_CI_PHASE: consume
+    GIT_CLEAN_FLAGS: none
   needs:
+    - job: apple:ios-test-build
+      artifacts: true
     - job: apple:xcframework
       artifacts: true
   script:

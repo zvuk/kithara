@@ -430,6 +430,7 @@ impl<'a> RunnerManager<'a> {
                     format!("kithara-mac-mini-macos-{}", index + 1),
                     token.as_str(),
                     1,
+                    false,
                 )
             })
             .chain([
@@ -437,28 +438,36 @@ impl<'a> RunnerManager<'a> {
                     "kithara-mac-mini-android".to_owned(),
                     tokens.android.as_str(),
                     0,
+                    false,
                 ),
                 (
                     "kithara-mac-mini-release".to_owned(),
                     tokens.release.as_str(),
                     0,
+                    false,
                 ),
             ]);
         self.shell_config(self.config.host.job_concurrency - 1, registrations)
     }
 
     fn device_config(&self, token: &str) -> Result<String> {
-        self.shell_config(1, [(consts::MAC_DEVICE_DESCRIPTION.to_owned(), token, 1)])
+        self.shell_config(
+            1,
+            [(consts::MAC_DEVICE_DESCRIPTION.to_owned(), token, 1, true)],
+        )
     }
 
     fn measurement_config(&self, token: &str) -> Result<String> {
-        self.shell_config(1, [(consts::MAC_MEASURE_DESCRIPTION.to_owned(), token, 1)])
+        self.shell_config(
+            1,
+            [(consts::MAC_MEASURE_DESCRIPTION.to_owned(), token, 1, false)],
+        )
     }
 
     fn shell_config<'b>(
         &self,
         concurrency: usize,
-        registrations: impl IntoIterator<Item = (String, &'b str, usize)>,
+        registrations: impl IntoIterator<Item = (String, &'b str, usize, bool)>,
     ) -> Result<String> {
         let cargo_build_jobs = self.cargo_build_jobs_env();
         let root = self.config.host.host_root.display();
@@ -519,9 +528,14 @@ impl<'a> RunnerManager<'a> {
             ])
             .map(|(name, value)| format!(", \"{name}={value}\""))
             .collect::<String>();
-        let registrations = registrations.into_iter().map(|(name, token, limit)| {
+        let registrations = registrations.into_iter().map(|(name, token, limit, custom_build_dir)| {
+                let custom = if custom_build_dir {
+                    "  [runners.custom_build_dir]\n    enabled = true\n"
+                } else {
+                    ""
+                };
                 format!(
-                    "[[runners]]\n  name = \"{name}\"\n  url = \"{url}\"\n  token = \"{token}\"\n  limit = {limit}\n  executor = \"shell\"\n  shell = \"bash\"\n  pre_get_sources_script = {preflight}\n  builds_dir = \"{builds}/workspaces/gitlab\"\n  output_limit = 16384\n  environment = [\"CARGO_HOME={builds}/{cargo_home}\", \"KITHARA_CI_CACHE_ROOT={root}/cache\", \"KITHARA_CI_HOST_CONFIG={lane_config}\", \"KITHARA_CI_PINS={root}/services/pins.toml\", \"KITHARA_CI_HOST_BINARY={root}/toolchains/shared-bin/kithara-ci\", \"SCCACHE_SERVER_UDS=/tmp/{name}-sccache.sock\", \"{cargo_build_jobs}\"{sccache_s3}]\n\n"
+                    "[[runners]]\n  name = \"{name}\"\n  url = \"{url}\"\n  token = \"{token}\"\n  limit = {limit}\n  executor = \"shell\"\n  shell = \"bash\"\n  pre_get_sources_script = {preflight}\n  builds_dir = \"{builds}/workspaces/gitlab\"\n  output_limit = 16384\n  environment = [\"CARGO_HOME={builds}/{cargo_home}\", \"KITHARA_CI_CACHE_ROOT={root}/cache\", \"KITHARA_CI_HOST_CONFIG={lane_config}\", \"KITHARA_CI_PINS={root}/services/pins.toml\", \"KITHARA_CI_HOST_BINARY={root}/toolchains/shared-bin/kithara-ci\", \"SCCACHE_SERVER_UDS=/tmp/{name}-sccache.sock\", \"{cargo_build_jobs}\"{sccache_s3}]\n{custom}\n"
                 )
         }).collect::<String>();
         Ok(format!(
@@ -987,6 +1001,31 @@ mod tests {
                     .iter()
                     .all(|runner| runner["token"].as_str() != Some(tokens.measurement.as_str()))
             );
+        }
+    }
+
+    #[test]
+    fn only_the_device_registration_accepts_a_custom_build_dir() {
+        let config = fixture();
+        let process = Process::new(Path::new("/"), BTreeMap::new());
+        let manager = RunnerManager::new(&config, &process);
+        let tokens = tokens(&config);
+        let device: toml::Value =
+            toml::from_str(&manager.device_config(&tokens.device).unwrap()).unwrap();
+        let dedicated = &device["runners"][0];
+        assert_eq!(
+            dedicated["custom_build_dir"]["enabled"].as_bool(),
+            Some(true)
+        );
+        for text in [
+            manager.runner_config(&tokens).unwrap(),
+            manager.measurement_config(&tokens.measurement).unwrap(),
+            manager.control_config("glrt-control"),
+        ] {
+            let rendered: toml::Value = toml::from_str(&text).unwrap();
+            for runner in rendered["runners"].as_array().unwrap() {
+                assert!(runner.get("custom_build_dir").is_none());
+            }
         }
     }
 
