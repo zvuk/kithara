@@ -1,5 +1,6 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
+    path::Path,
     process::Command,
 };
 
@@ -114,11 +115,44 @@ impl ResolvedLane {
     /// filterset narrows the lane's filter instead of joining it, because
     /// nextest unions repeated `-E`. A caller package selection replaces a
     /// workspace selection, so `-p` narrows any workspace lane.
+    /// Archive creation carries the build options, not runtime test selection;
+    /// its caller supplies only archive-valid build and global arguments.
     ///
     /// # Errors
     ///
     /// Returns an error if resolving `cargo` or combining caller filters fails.
     pub fn command(&self, action: NextestAction, caller: &[String]) -> Result<Command> {
+        self.render(action, caller, true)
+    }
+
+    /// List or run an existing archive without Cargo build options.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for Cargo suites, archive creation, or invalid filters.
+    pub fn command_from_archive(
+        &self,
+        action: NextestAction,
+        archive: &Path,
+        caller: &[String],
+    ) -> Result<Command> {
+        if action == NextestAction::Archive {
+            bail!("archive creation cannot consume an archive");
+        }
+        if !matches!(self.runner, TestRunner::Nextest(_)) {
+            bail!("test lane `{}` cannot consume a nextest archive", self.lane);
+        }
+        let mut command = self.render(action, caller, false)?;
+        command.arg("--archive-file").arg(archive);
+        Ok(command)
+    }
+
+    fn render(
+        &self,
+        action: NextestAction,
+        caller: &[String],
+        with_cargo: bool,
+    ) -> Result<Command> {
         let mut command = Command::new(match &self.runner {
             TestRunner::Nextest(_) => "cargo-nextest",
             TestRunner::Cargo(_) => "cargo",
@@ -136,16 +170,21 @@ impl ResolvedLane {
                 command.arg("nextest").arg(match action {
                     NextestAction::Run => "run",
                     NextestAction::List => "list",
+                    NextestAction::Archive => "archive",
                 });
-                command.args(self.cargo_args("--cargo-profile", selects_packages(caller)));
+                if with_cargo {
+                    command.args(self.cargo_args("--cargo-profile", selects_packages(caller)));
+                }
                 if let (NextestAction::Run, Some(threads)) = (action, nextest.test_threads) {
                     command.arg("--test-threads").arg(threads.to_string());
                 }
-                if nextest.ignore_default_filter {
+                if action != NextestAction::Archive && nextest.ignore_default_filter {
                     command.arg("--ignore-default-filter");
                 }
                 let mut caller = caller.to_vec();
-                if let Some(filter) = &nextest.filter {
+                if action != NextestAction::Archive
+                    && let Some(filter) = &nextest.filter
+                {
                     let (rest, filters) = split_filters(&caller)?;
                     command.arg("-E").arg(intersect(filter, &filters));
                     caller = rest;
@@ -153,9 +192,9 @@ impl ResolvedLane {
                 command.args(caller);
             }
             TestRunner::Cargo(cargo) => {
-                if action == NextestAction::List {
+                if action != NextestAction::Run {
                     bail!(
-                        "test lane `{}` runs `cargo test`, which has no inventory to list",
+                        "test lane `{}` runs `cargo test`, which has no inventory to list or archive",
                         self.lane
                     );
                 }

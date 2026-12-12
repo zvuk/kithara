@@ -7,7 +7,12 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail, ensure};
-use kithara_devtools::{common::tools::ToolsConfig, junit::parse_junit, verdict::ChildFailure};
+use kithara_devtools::{
+    common::tools::ToolsConfig,
+    junit::parse_junit,
+    test::{NextestAction, ResolvedLane},
+    verdict::ChildFailure,
+};
 use sha2::{Digest, Sha256};
 use tracing::{info, warn};
 
@@ -472,148 +477,35 @@ fn ios_lane_args() -> Vec<String> {
         "--target",
         consts::IOS_SIMULATOR_TARGET,
         "--profile",
-        "ios",
-        "--no-tests=fail",
+        consts::IOS_NEXTEST_PROFILE,
     ]
     .into_iter()
     .map(str::to_owned)
     .collect()
 }
 
-fn ios_resolved_argv(process: &Process) -> Result<Vec<String>> {
+fn ios_resolved_lane(process: &Process) -> Result<(ResolvedLane, Vec<String>)> {
     let project = kithara_devtools::common::project::ProjectConfig::load(process.root())?;
-    let (lane, extra) = kithara_devtools::test::resolve_lane_for_workspace(
+    kithara_devtools::test::resolve_lane_for_workspace(
         &project,
         process.root(),
         &ios_lane_args(),
         kithara_test_args::discovery::test_targets_for_platform,
-    )?;
-    let command = lane.command(kithara_devtools::test::NextestAction::Run, &extra)?;
-    Ok(command
-        .get_args()
-        .map(|arg| arg.to_string_lossy().into_owned())
-        .collect())
+    )
 }
 
 fn ios_archive_command(process: &Process, archive: &Path) -> Result<Command> {
-    let mut args = ios_resolved_argv(process)?;
-    if args.first().is_none_or(|arg| arg != "nextest") || args.get(1).is_none_or(|arg| arg != "run")
-    {
-        bail!("the iOS Rust lane did not resolve to nextest run: {args:?}");
-    }
-    args[1] = "archive".to_owned();
-    args.push("--archive-file".to_owned());
-    args.push(archive.display().to_string());
-    let mut command = process.command("cargo-nextest");
-    command.args(args);
-    Ok(command)
+    let (lane, build) = ios_resolved_lane(process)?;
+    let mut command = lane.command(NextestAction::Archive, &build)?;
+    command.arg("--archive-file").arg(archive);
+    Ok(process.configured_command(command))
 }
 
 fn ios_replay_command(process: &Process, archive: &Path) -> Result<Command> {
-    let args = drop_cargo_opts(&ios_resolved_argv(process)?);
-    if args.iter().any(|arg| {
-        matches!(
-            arg.as_str(),
-            "-p" | "--package" | "--features" | "--cargo-profile" | "--target" | "--target-dir"
-        ) || arg.starts_with("--features=")
-            || arg.starts_with("--cargo-profile=")
-            || arg.starts_with("--target=")
-    }) {
-        bail!("the iOS archive replay still carries Cargo options: {args:?}");
-    }
-    if args.first().is_none_or(|arg| arg != "nextest") || args.get(1).is_none_or(|arg| arg != "run")
-    {
-        bail!("the iOS Rust replay is not nextest run: {args:?}");
-    }
-    let mut command = process.command("cargo-nextest");
-    command.args(&args);
-    command.arg("--archive-file").arg(archive);
-    Ok(command)
-}
-
-fn drop_cargo_opts(args: &[String]) -> Vec<String> {
-    let mut kept = Vec::new();
-    let mut arguments = args.iter();
-    while let Some(argument) = arguments.next() {
-        match cargo_opt(argument) {
-            CargoOpt::Keep => kept.push(argument.clone()),
-            CargoOpt::Flag | CargoOpt::Attached => {}
-            CargoOpt::Value => {
-                arguments.next();
-            }
-        }
-    }
-    kept
-}
-
-enum CargoOpt {
-    Keep,
-    Flag,
-    Value,
-    Attached,
-}
-
-fn cargo_opt(argument: &str) -> CargoOpt {
-    let (name, attached) = argument
-        .split_once('=')
-        .map_or((argument, false), |(name, _)| (name, true));
-    if matches!(
-        name,
-        "--package"
-            | "--exclude"
-            | "--bin"
-            | "--example"
-            | "--test"
-            | "--bench"
-            | "--features"
-            | "--build-jobs"
-            | "--cargo-profile"
-            | "--target"
-            | "--target-dir"
-            | "--cargo-message-format"
-    ) {
-        return if attached {
-            CargoOpt::Attached
-        } else {
-            CargoOpt::Value
-        };
-    }
-    if matches!(
-        name,
-        "--workspace"
-            | "--all"
-            | "--lib"
-            | "--bins"
-            | "--examples"
-            | "--tests"
-            | "--benches"
-            | "--all-targets"
-            | "--all-features"
-            | "--no-default-features"
-            | "--release"
-            | "--unit-graph"
-            | "--frozen"
-            | "--locked"
-            | "--offline"
-            | "--cargo-quiet"
-            | "--cargo-verbose"
-            | "--ignore-rust-version"
-            | "--future-incompat-report"
-            | "--timings"
-    ) {
-        return CargoOpt::Flag;
-    }
-    if matches!(name, "-p" | "-F" | "-Z") {
-        return if argument.len() > name.len() {
-            CargoOpt::Attached
-        } else {
-            CargoOpt::Value
-        };
-    }
-    if name == "-r" {
-        return CargoOpt::Flag;
-    }
-    CargoOpt::Keep
+    let (lane, _) = ios_resolved_lane(process)?;
+    let runtime = ["--profile", consts::IOS_NEXTEST_PROFILE, "--no-tests=fail"].map(str::to_owned);
+    let command = lane.command_from_archive(NextestAction::Run, archive, &runtime)?;
+    Ok(process.configured_command(command))
 }
 
 fn publish_ios_build(process: &Process, archive: &Path) -> Result<()> {
@@ -708,23 +600,13 @@ fn require_xctestrun(process: &Process) -> Result<()> {
         }
         Ok(false)
     }
-    let root = ios_build_root(process);
-    let mut roots = vec![root.join(consts::APPLE_DERIVED_DATA_DIR)];
-    if let Some(beside) = crate::ci::build_cache::apple_derived_data_beside(&root) {
-        roots.push(beside);
-    }
-    for candidate in &roots {
-        if walk(candidate, 0)? {
-            return Ok(());
-        }
+    let root = crate::apple::derived_data_path(process);
+    if walk(&root, 0)? {
+        return Ok(());
     }
     bail!(
         "iOS build-for-testing left no xctestrun under {}",
-        roots
-            .iter()
-            .map(|path| path.display().to_string())
-            .collect::<Vec<_>>()
-            .join(" or ")
+        root.display()
     )
 }
 
@@ -1169,38 +1051,350 @@ deployment-target = "17.3"
     }
 
     #[test]
-    fn a_replay_drops_cargo_opts_and_keeps_the_nextest_profile() {
-        let argv = [
-            "nextest",
-            "run",
-            "-p",
-            "kithara-ffi",
-            "--features",
-            "kithara/apple-net",
-            "--target",
-            "aarch64-apple-ios-sim",
-            "--cargo-profile",
-            "release",
+    fn ios_receipt_checks_the_canonical_xcode_slot_not_alias_decoys() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let checkout = directory.path().join("apple-ios-test/11509903");
+        let (target, xctestrun) = ios_attempt_layout(&checkout)?;
+        let producer = ios_receipt_process(&checkout, &target);
+        let archive = super::ios_archive_path(&producer);
+        fs::create_dir_all(archive.parent().context("archive parent")?)?;
+        fs::write(&archive, "compiled archive bytes")?;
+        let consumer = assert_ios_publication(&checkout, &target, &archive)?;
+        fs::remove_file(xctestrun)?;
+        for root in [
+            target.join(crate::consts::APPLE_DERIVED_DATA_DIR),
+            crate::ci::apple_derived_data_beside(&target).context("alias sibling")?,
+        ] {
+            fs::create_dir_all(&root)?;
+            fs::write(root.join("stale.xctestrun"), "not this producer's build")?;
+        }
+        assert!(super::require_ios_build(&consumer).is_err());
+        Ok(())
+    }
+
+    fn ios_attempt_layout(checkout: &Path) -> Result<(PathBuf, PathBuf)> {
+        fs::create_dir_all(checkout)?;
+        let cache = checkout
+            .parent()
+            .context("checkout parent")?
+            .join(".kithara.target");
+        let slot = cache.join("apple-ios-test-0");
+        fs::create_dir_all(&slot)?;
+        std::os::unix::fs::symlink(&slot, cache.join("build"))?;
+        std::os::unix::fs::symlink(&slot, checkout.join("target"))?;
+        let xctestrun =
+            cache.join("apple-ios-test-0.apple-derived-data/Build/Products/suite.xctestrun");
+        fs::create_dir_all(xctestrun.parent().context("xctestrun parent")?)?;
+        fs::write(&xctestrun, "Xcode build-for-testing output")?;
+        Ok((checkout.join("../.kithara.target/build"), xctestrun))
+    }
+
+    fn ios_receipt_process(checkout: &Path, target: &Path) -> Process {
+        Process::new(
+            checkout,
+            BTreeMap::from([
+                ("CARGO_TARGET_DIR".into(), target.as_os_str().to_os_string()),
+                (
+                    "CI_COMMIT_SHA".into(),
+                    "0123456789abcdef0123456789abcdef01234567".into(),
+                ),
+            ]),
+        )
+    }
+
+    fn assert_ios_publication(checkout: &Path, target: &Path, archive: &Path) -> Result<Process> {
+        let producer = ios_receipt_process(checkout, target);
+        super::require_xctestrun(&producer)?;
+        super::publish_ios_build(&producer, archive)?;
+        let dotenv = fs::read_to_string(checkout.join(".ci-artifacts/ios/clone.env"))?;
+        let digest = hex::encode(<sha2::Sha256 as sha2::Digest>::digest(fs::read(archive)?));
+        assert_eq!(
+            dotenv,
+            format!(
+                "GIT_CLONE_PATH={}\nKITHARA_IOS_SOURCE=0123456789abcdef0123456789abcdef01234567\nKITHARA_IOS_ARCHIVE_SHA256={digest}\n",
+                checkout.canonicalize()?.display()
+            )
+        );
+        let mut vars = BTreeMap::from([
+            ("CARGO_TARGET_DIR".into(), target.as_os_str().to_os_string()),
+            (
+                "CI_COMMIT_SHA".into(),
+                "0123456789abcdef0123456789abcdef01234567".into(),
+            ),
+        ]);
+        for line in dotenv.lines() {
+            let (name, value) = line.split_once('=').context("dotenv binding")?;
+            vars.insert(name.into(), value.into());
+        }
+        let consumer = Process::new(checkout, vars);
+        super::require_ios_build(&consumer)?;
+        Ok(consumer)
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn ios_phase_commands_execute_the_pinned_nextest_contract() -> Result<()> {
+        use kithara_devtools::test::{NextestAction, inventory_args};
+
+        let project = crate::testing::workspace::root();
+        let pins = fixture().pins;
+        let version = std::process::Command::new("cargo-nextest")
+            .args(["nextest", "--version"])
+            .output()?;
+        assert!(version.status.success());
+        assert!(
+            String::from_utf8_lossy(&version.stdout).starts_with(&format!(
+                "cargo-nextest {} ",
+                pins.cargo_tool_version("cargo-nextest")?
+            ))
+        );
+        let planning = Process::new(&project, BTreeMap::new());
+        let (lane, _) = super::ios_resolved_lane(&planning)?;
+        let directory = nextest_phase_fixture(&project, &lane.features)?;
+        let checkout = directory.path().join("checkout");
+        let root = checkout.as_path();
+        let (target, _) = ios_attempt_layout(root)?;
+        let process = Process::new(
+            &project,
+            BTreeMap::from([("CARGO_TARGET_DIR".into(), target.clone().into_os_string())]),
+        )
+        .with_toolchain(&pins.stable_toolchain);
+        let archive = super::ios_archive_path(&ios_receipt_process(root, &target));
+        fs::create_dir_all(archive.parent().context("archive parent")?)?;
+        let mut invalid = super::ios_archive_command(&process, &archive)?;
+        invalid.current_dir(root).arg("--no-tests=fail");
+        let output = invalid.output()?;
+        assert_eq!(output.status.code(), Some(2));
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("unexpected argument '--no-tests'")
+        );
+        assert!(!archive.exists());
+        let mut build = super::ios_archive_command(&process, &archive)?;
+        build.current_dir(root);
+        phase_cli(&mut build)?;
+        assert!(archive.is_file());
+        assert_ios_publication(root, &target, &archive)?;
+        let runtime = [
             "--profile",
-            "ios",
+            crate::consts::IOS_NEXTEST_PROFILE,
             "--no-tests=fail",
-            "-E",
-            "test(/(^|::)platform_(ios|all)_/)",
         ]
         .map(str::to_owned);
-        let replay = super::drop_cargo_opts(&argv);
-        assert_eq!(
-            replay,
-            [
-                "nextest",
-                "run",
-                "--profile",
-                "ios",
-                "--no-tests=fail",
-                "-E",
-                "test(/(^|::)platform_(ios|all)_/)",
-            ]
+        let mut list =
+            lane.command_from_archive(NextestAction::List, &archive, &inventory_args(&runtime)?)?;
+        list.current_dir(root)
+            .env("CARGO", "/usr/bin/false")
+            .args(["--list-type", "binaries-only"]);
+        let output = phase_cli(&mut list)?;
+        assert!(!output.stdout.is_empty());
+        assert!(
+            String::from_utf8_lossy(&output.stdout).contains(crate::consts::IOS_SIMULATOR_TARGET)
         );
+
+        assert_native_replay_contract(&process, &lane, root, &archive, &runtime)
+    }
+
+    #[cfg(target_os = "macos")]
+    fn assert_native_replay_contract(
+        process: &Process,
+        lane: &super::ResolvedLane,
+        root: &Path,
+        archive: &Path,
+        runtime: &[String],
+    ) -> Result<()> {
+        use kithara_devtools::test::NextestAction;
+        // Native fixture execution proves selection/JUnit without booting a simulator.
+        let host = std::process::Command::new("rustc").arg("-vV").output()?;
+        let host = String::from_utf8(host.stdout)?;
+        let host = host
+            .lines()
+            .find_map(|line| line.strip_prefix("host: "))
+            .context("rustc host")?;
+        let host_archive = root.join("host.tar.zst");
+        let build_args = [
+            "--target",
+            host,
+            "--profile",
+            crate::consts::IOS_NEXTEST_PROFILE,
+        ]
+        .map(str::to_owned);
+        let mut build = lane.command(NextestAction::Archive, &build_args)?;
+        build
+            .current_dir(root)
+            .env("CARGO_TARGET_DIR", root.join("target"))
+            .arg("--archive-file")
+            .arg(&host_archive);
+        phase_cli(&mut build)?;
+        let ios_replay = super::ios_replay_command(process, archive)?;
+        let mut run = super::ios_replay_command(process, &host_archive)?;
+        let ios_args = ios_replay.get_args().collect::<Vec<_>>();
+        let host_args = run.get_args().collect::<Vec<_>>();
+        assert_eq!(
+            &ios_args[..ios_args.len() - 1],
+            &host_args[..host_args.len() - 1]
+        );
+        run.current_dir(root).env("CARGO", "/usr/bin/false");
+        phase_cli(&mut run)?;
+        let xml = fs::read_to_string(root.join("target/nextest/ios/junit.xml"))?;
+        let cases = kithara_devtools::junit::parse_junit(&xml)?;
+        assert!(!cases.is_empty());
+        assert!(cases.iter().all(|case| !case.failing()
+            && (case.name.starts_with("platform_ios_") || case.name.starts_with("platform_all_"))));
+        eprintln!(
+            "Native fixture JUnit: {} executed passing cases; production iOS runtime is not qualified by this fixture",
+            cases.len()
+        );
+
+        assert_replay_selection(lane, root, &host_archive, runtime)?;
+        assert_replay_boundaries(process, lane, root, &host_archive, runtime)
+    }
+
+    #[cfg(target_os = "macos")]
+    fn assert_replay_selection(
+        lane: &super::ResolvedLane,
+        root: &Path,
+        host_archive: &Path,
+        runtime: &[String],
+    ) -> Result<()> {
+        use kithara_devtools::test::{NextestAction, inventory_args};
+        for filter in [
+            "test(=platform_ios_contract)",
+            "not test(=platform_ios_contract)",
+        ] {
+            let selected = lane.clone().filtered(filter.into())?;
+            let mut list = selected.command_from_archive(
+                NextestAction::List,
+                host_archive,
+                &inventory_args(runtime)?,
+            )?;
+            list.current_dir(root).env("CARGO", "/usr/bin/false");
+            let output = phase_cli(&mut list)?;
+            let inventory =
+                kithara_devtools::test::parse_inventory(&String::from_utf8(output.stdout)?)?;
+            assert!(!inventory.is_empty());
+            let mut run =
+                selected.command_from_archive(NextestAction::Run, host_archive, runtime)?;
+            run.current_dir(root).env("CARGO", "/usr/bin/false");
+            phase_cli(&mut run)?;
+            let xml = fs::read_to_string(root.join("target/nextest/ios/junit.xml"))?;
+            let cases = kithara_devtools::junit::parse_junit(&xml)?;
+            assert_eq!(cases.len(), inventory.len());
+            assert!(cases.iter().all(|case| !case.failing()));
+        }
+
+        Ok(())
+    }
+
+    #[cfg(target_os = "macos")]
+    fn assert_replay_boundaries(
+        process: &Process,
+        lane: &super::ResolvedLane,
+        root: &Path,
+        host_archive: &Path,
+        runtime: &[String],
+    ) -> Result<()> {
+        use kithara_devtools::test::NextestAction;
+        let empty = lane.clone().filtered("test(=not_a_fixture_case)".into())?;
+        let mut run = empty.command_from_archive(NextestAction::Run, host_archive, runtime)?;
+        run.current_dir(root);
+        let output = run.output()?;
+        assert_eq!(
+            output.status.code(),
+            Some(4),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let draft = [
+            "--profile",
+            crate::consts::IOS_NEXTEST_PROFILE,
+            "--no-tests=pass",
+        ]
+        .map(str::to_owned);
+        let mut run = empty.command_from_archive(NextestAction::Run, host_archive, &draft)?;
+        run.current_dir(root);
+        phase_cli(&mut run)?;
+
+        let mut missing = super::ios_replay_command(process, &root.join("missing.tar.zst"))?;
+        missing.current_dir(root).env("CARGO", "/usr/bin/false");
+        assert!(!missing.output()?.status.success());
+        let mut invalid = super::ios_replay_command(process, host_archive)?;
+        invalid
+            .current_dir(root)
+            .args(["--target", crate::consts::IOS_SIMULATOR_TARGET]);
+        assert_eq!(invalid.output()?.status.code(), Some(2));
+        Ok(())
+    }
+
+    #[cfg(target_os = "macos")]
+    fn phase_cli(command: &mut std::process::Command) -> Result<std::process::Output> {
+        let output = command.output()?;
+        anyhow::ensure!(
+            output.status.success(),
+            "{command:?}: {}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        eprintln!(
+            "Pinned nextest phase passed: {:?}",
+            command.get_args().collect::<Vec<_>>()
+        );
+        Ok(output)
+    }
+
+    #[cfg(target_os = "macos")]
+    fn nextest_phase_fixture(project: &Path, features: &[String]) -> Result<tempfile::TempDir> {
+        let directory = tempfile::tempdir()?;
+        let checkout = directory.path().join("checkout");
+        fs::create_dir(&checkout)?;
+        let root = checkout.as_path();
+        let metadata = cargo_metadata::MetadataCommand::new()
+            .current_dir(project)
+            .no_deps()
+            .exec()?;
+        let owners = features
+            .iter()
+            .filter_map(|feature| feature.split_once('/').map(|(owner, _)| owner))
+            .collect::<std::collections::BTreeSet<_>>();
+        let source = "#[test] fn platform_ios_contract() {}\n#[test] fn platform_all_contract() {}\n#[test] fn generic_must_not_run() { panic!(\"platform selection lost\"); }\n";
+        let mut members = Vec::new();
+        for package in metadata.workspace_packages() {
+            let name = package.name.to_string();
+            members.push(name.clone());
+            let package_root = root.join(&name);
+            fs::create_dir_all(package_root.join("src"))?;
+            fs::create_dir(package_root.join("tests"))?;
+            let features = package
+                .features
+                .keys()
+                .map(|name| (name.clone(), Vec::<String>::new()))
+                .collect::<BTreeMap<_, _>>();
+            let tests = package
+                .targets
+                .iter()
+                .filter(|target| target.kind.contains(&cargo_metadata::TargetKind::Test))
+                .map(|target| {
+                    let path = format!("tests/{}.rs", target.name);
+                    fs::write(package_root.join(&path), source)?;
+                    Ok(serde_json::json!({"name":target.name,"path":path}))
+                })
+                .collect::<Result<Vec<_>>>()?;
+            let dependencies = package.dependencies.iter().filter(|dependency| dependency.kind == cargo_metadata::DependencyKind::Normal && owners.contains(dependency.name.as_str()) && dependency.name != name)
+                .map(|dependency| (dependency.rename.as_ref().unwrap_or(&dependency.name).clone(),serde_json::json!({"package":dependency.name,"path":format!("../{}",dependency.name)})))
+                .collect::<BTreeMap<_,_>>();
+            let manifest = serde_json::json!({"package":{"name":name,"version":"0.0.0","edition":"2024"},"features":features,"test":tests,"dependencies":dependencies});
+            fs::write(package_root.join("Cargo.toml"), toml::to_string(&manifest)?)?;
+            fs::write(package_root.join("src/lib.rs"), source)?;
+        }
+        let original: toml::Value =
+            toml::from_str(&fs::read_to_string(project.join("Cargo.toml"))?)?;
+        let manifest = serde_json::json!({"workspace":{"members":members,"resolver":"2"},"profile":original["profile"]});
+        fs::write(root.join("Cargo.toml"), toml::to_string(&manifest)?)?;
+        fs::create_dir(root.join(".config"))?;
+        fs::copy(
+            project.join(".config/nextest.toml"),
+            root.join(".config/nextest.toml"),
+        )?;
+        Ok(directory)
     }
 
     #[test]
