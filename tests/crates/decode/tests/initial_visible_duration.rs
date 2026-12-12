@@ -4,8 +4,7 @@ use ::kithara::{
     assets::{AssetStore, StorageBackend},
     audio::{
         Audio, AudioConfig, AudioDecoderConfig, AudioEvent, AudioSource, ChunkOutcome,
-        DecoderBackend as ObservedBackend, DecoderChangeCause, DecoderEvent, SeekLifecycleStage,
-        SeekOutcome,
+        DecoderChangeCause, DecoderEvent, SeekLifecycleStage, SeekOutcome,
     },
     decode::{DecoderBackend, DecoderChunkOutcome, DecoderConfig, DecoderFactory, PcmOrigin},
     events::EventBus,
@@ -26,6 +25,193 @@ use kithara_integration_tests::{
 };
 use kithara_test_fixtures::SignalAsset;
 use kithara_test_utils::kithara;
+
+#[cfg(not(target_os = "android"))]
+mod native {
+    use std::{io::Cursor, num::NonZeroU32};
+
+    use ::kithara::{
+        assets::{AssetStore, StorageBackend},
+        audio::{Audio, AudioConfig, AudioDecoderConfig, ChunkOutcome},
+        decode::{DecoderBackend, DecoderChunkOutcome, DecoderConfig, DecoderFactory},
+        file::{File, FileConfig},
+        platform::{
+            sync::Arc,
+            time::Duration,
+            tokio::task::{spawn_blocking, yield_now},
+        },
+        resampler::NoResamplerBackend,
+        signal::AudioSpec,
+        stream::mock::NoopWorkerWake,
+    };
+    use kithara_integration_tests::{
+        bufpool_ext::{TestPools, pools},
+        hls_fixture::create_test_downloader,
+    };
+    use kithara_test_fixtures::SignalAsset;
+    use kithara_test_utils::kithara;
+
+    #[kithara::hang_watchdog]
+    pub(super) async fn assert_complete_aac_presentation(
+        asset: SignalAsset,
+        bytes: &[u8],
+        url: url::Url,
+    ) {
+        let spec = AudioSpec::stereo(NonZeroU32::new(44_100).expect("AAC fixture rate"));
+        let origin = spec.duration_for(1_024).expect("MP4 edit origin");
+        let endpoint = Duration::from_secs(6);
+        let fixture =
+            kithara_test_fixtures::assets::by_name(asset.name()).expect("registered AAC fixture");
+        let reference = kithara_integration_tests::pcm_oracle::prepared_native(&fixture)
+            .expect("independent native FFmpeg AAC decode");
+        assert_eq!((reference.sample_rate, reference.channels), (44_100, 2));
+        assert_eq!(reference.samples.len(), 264_600 * 2);
+
+        let decoder_bytes = bytes.to_vec();
+        let native = spawn_blocking(move || {
+            let mut decoder = DecoderFactory::create_with_probe(
+                Cursor::new(decoder_bytes),
+                Some("m4a"),
+                DecoderConfig::<NoResamplerBackend, TestPools>::builder()
+                    .backend(DecoderBackend::Symphonia)
+                    .pools(pools())
+                    .build(),
+            )
+            .expect("explicit software AAC owner");
+            assert_eq!(decoder.media_origin(), Some(origin));
+            assert_eq!(
+                decoder.duration(),
+                Some(::kithara::decode::DecoderDuration::MediaEnd(endpoint))
+            );
+            let mut native = Vec::new();
+            let mut watchdog =
+                kithara_test_utils::hang::HangDetector::<kithara_test_utils::hang::NoContext>::new(
+                    concat!(module_path!(), "::assert_complete_aac_presentation::native"),
+                    kithara_test_utils::hang::default_timeout(),
+                );
+            loop {
+                watchdog.tick_from(file!(), line!());
+                match decoder.next_chunk().expect("actual AAC native PCM") {
+                    DecoderChunkOutcome::Chunk(chunk) => {
+                        assert_eq!(
+                            spec.frame_at(chunk.meta.timestamp)
+                                .expect("native PCM coordinate"),
+                            (native.len() / 2) as u64
+                        );
+                        assert_eq!(chunk.meta.media_origin, Some(origin));
+                        assert!(chunk.samples.iter().all(|sample| sample.is_finite()));
+                        native.extend_from_slice(&chunk.samples);
+                        watchdog.reset_from(file!(), line!());
+                    }
+                    DecoderChunkOutcome::Advanced => continue,
+                    DecoderChunkOutcome::Eof => break,
+                    other @ DecoderChunkOutcome::Pending(_) => {
+                        panic!("in-memory AAC cannot wait for source data: {other:?}")
+                    }
+                }
+            }
+            native
+        })
+        .await
+        .expect("native AAC decoder task completes");
+        assert_eq!(
+            native.len(),
+            265_624 * 2,
+            "actual packet duration must exclude block padding"
+        );
+        let expected = &native[1_024 * 2..];
+        for start in [0, 132_300 - 4_096, 264_600 - 8_192] {
+            let range = start * 2..(start + 8_192) * 2;
+            let (mut dot, mut actual_energy, mut reference_energy) = (0.0_f64, 0.0_f64, 0.0_f64);
+            for (actual, reference) in expected[range.clone()]
+                .iter()
+                .zip(&reference.samples[range])
+            {
+                let (actual, reference) = (f64::from(*actual), f64::from(*reference));
+                dot += actual * reference;
+                actual_energy += actual * actual;
+                reference_energy += reference * reference;
+            }
+            let correlation = dot / (actual_energy * reference_energy).sqrt();
+            assert!(
+                correlation >= 0.999,
+                "fixed source window at{start} lost AAC content: {correlation}"
+            );
+        }
+
+        let pool = pools();
+        let file = FileConfig::for_src(url.into())
+            .downloader(create_test_downloader())
+            .store(
+                AssetStore::builder(pool.clone())
+                    .backend(StorageBackend::Memory)
+                    .build(),
+            )
+            .build();
+        let config = AudioConfig::<File<TestPools>, NoResamplerBackend>::for_stream(file)
+            .hint("m4a".to_owned())
+            .decoder(
+                AudioDecoderConfig::builder()
+                    .backend(DecoderBackend::Symphonia)
+                    .build(),
+            )
+            .build();
+        let mut audio = Audio::prepare(config, Arc::new(NoopWorkerWake), pool)
+            .await
+            .expect("visible AAC owner");
+        assert_eq!(audio.media_origin(), Some(origin));
+        assert_eq!(audio.media_end(), Some(endpoint));
+        assert_eq!(audio.visible_origin(), None);
+        assert_eq!(audio.duration(), None);
+        let mut visible = Vec::new();
+        loop {
+            hang_tick!();
+            match audio.next_chunk().expect("visible AAC PCM") {
+                ChunkOutcome::Chunk(chunk) => {
+                    if visible.is_empty() {
+                        assert!(!chunk.meta.end_of_track, "initial duration precedes EOF");
+                        assert_eq!(audio.visible_origin(), Some(origin));
+                        assert_eq!(audio.duration(), Some(endpoint));
+                    }
+                    assert_eq!(
+                        spec.frame_at(chunk.meta.timestamp)
+                            .expect("visible native coordinate"),
+                        1_024 + (visible.len() / 2) as u64
+                    );
+                    assert_eq!(chunk.meta.media_origin, Some(origin));
+                    assert_eq!(chunk.meta.media_end, Some(endpoint));
+                    visible.extend_from_slice(&chunk.samples);
+                    hang_reset!();
+                }
+                ChunkOutcome::Pending { .. } => yield_now().await,
+                ChunkOutcome::Eof { .. } => break,
+            }
+        }
+        assert_eq!(
+            visible.len(),
+            264_600 * 2,
+            "EOF must retain the complete visible AAC tail"
+        );
+        assert_eq!(
+            visible, expected,
+            "routing must preserve every independently decoded source frame"
+        );
+        assert_eq!(audio.media_end(), Some(endpoint));
+        assert_eq!(audio.duration(), Some(endpoint));
+    }
+}
+
+#[cfg(target_os = "android")]
+fn assert_observed_backend(_backend: DecoderBackend, actual: ::kithara::audio::DecoderBackend) {
+    assert_eq!(actual, ::kithara::audio::DecoderBackend::Android);
+}
+
+#[cfg(not(target_os = "android"))]
+fn assert_observed_backend(backend: DecoderBackend, actual: ::kithara::audio::DecoderBackend) {
+    if matches!(backend, DecoderBackend::Symphonia) {
+        assert_eq!(actual, ::kithara::audio::DecoderBackend::Symphonia);
+    }
+}
 
 #[kithara::test(native, tokio, timeout(Duration::from_secs(10)), hang_timeout_secs(1), platform = all)]
 #[kithara::hang_watchdog(ctx = String)]
@@ -87,7 +273,7 @@ async fn initial_visible_duration_matches_the_built_ruler_before_eof(#[case] ass
 
     #[cfg(not(target_os = "android"))]
     if asset == SignalAsset::PROFILE_M4A_AAC_44100_2CH {
-        assert_complete_aac_presentation(asset, &body, url.clone()).await;
+        native::assert_complete_aac_presentation(asset, &body, url.clone()).await;
     }
 
     let file = FileConfig::for_src(url.into())
@@ -235,152 +421,6 @@ async fn initial_visible_duration_matches_the_built_ruler_before_eof(#[case] ass
         "original visible PCM receipt");
 }
 
-#[cfg(not(target_os = "android"))]
-#[kithara::hang_watchdog]
-async fn assert_complete_aac_presentation(asset: SignalAsset, bytes: &[u8], url: url::Url) {
-    let spec = AudioSpec::stereo(NonZeroU32::new(44_100).expect("AAC fixture rate"));
-    let origin = spec.duration_for(1_024).expect("MP4 edit origin");
-    let endpoint = Duration::from_secs(6);
-    let fixture =
-        kithara_test_fixtures::assets::by_name(asset.name()).expect("registered AAC fixture");
-    let reference = kithara_integration_tests::pcm_oracle::prepared_native(&fixture)
-        .expect("independent native FFmpeg AAC decode");
-    assert_eq!((reference.sample_rate, reference.channels), (44_100, 2));
-    assert_eq!(reference.samples.len(), 264_600 * 2);
-
-    let decoder_bytes = bytes.to_vec();
-    let native = spawn_blocking(move || {
-        let mut decoder = DecoderFactory::create_with_probe(
-            Cursor::new(decoder_bytes),
-            Some("m4a"),
-            DecoderConfig::<NoResamplerBackend, TestPools>::builder()
-                .backend(DecoderBackend::Symphonia)
-                .pools(pools())
-                .build(),
-        )
-        .expect("explicit software AAC owner");
-        assert_eq!(decoder.media_origin(), Some(origin));
-        assert_eq!(
-            decoder.duration(),
-            Some(::kithara::decode::DecoderDuration::MediaEnd(endpoint))
-        );
-        let mut native = Vec::new();
-        let mut watchdog =
-            kithara_test_utils::hang::HangDetector::<kithara_test_utils::hang::NoContext>::new(
-                concat!(module_path!(), "::assert_complete_aac_presentation::native"),
-                kithara_test_utils::hang::default_timeout(),
-            );
-        loop {
-            watchdog.tick_from(file!(), line!());
-            match decoder.next_chunk().expect("actual AAC native PCM") {
-                DecoderChunkOutcome::Chunk(chunk) => {
-                    assert_eq!(
-                        spec.frame_at(chunk.meta.timestamp)
-                            .expect("native PCM coordinate"),
-                        (native.len() / 2) as u64
-                    );
-                    assert_eq!(chunk.meta.media_origin, Some(origin));
-                    assert!(chunk.samples.iter().all(|sample| sample.is_finite()));
-                    native.extend_from_slice(&chunk.samples);
-                    watchdog.reset_from(file!(), line!());
-                }
-                DecoderChunkOutcome::Advanced => continue,
-                DecoderChunkOutcome::Eof => break,
-                other @ DecoderChunkOutcome::Pending(_) => {
-                    panic!("in-memory AAC cannot wait for source data: {other:?}")
-                }
-            }
-        }
-        native
-    })
-    .await
-    .expect("native AAC decoder task completes");
-    assert_eq!(
-        native.len(),
-        265_624 * 2,
-        "actual packet duration must exclude block padding"
-    );
-    let expected = &native[1_024 * 2..];
-    for start in [0, 132_300 - 4_096, 264_600 - 8_192] {
-        let range = start * 2..(start + 8_192) * 2;
-        let (mut dot, mut actual_energy, mut reference_energy) = (0.0_f64, 0.0_f64, 0.0_f64);
-        for (actual, reference) in expected[range.clone()]
-            .iter()
-            .zip(&reference.samples[range])
-        {
-            let (actual, reference) = (f64::from(*actual), f64::from(*reference));
-            dot += actual * reference;
-            actual_energy += actual * actual;
-            reference_energy += reference * reference;
-        }
-        let correlation = dot / (actual_energy * reference_energy).sqrt();
-        assert!(
-            correlation >= 0.999,
-            "fixed source window at{start} lost AAC content: {correlation}"
-        );
-    }
-
-    let pool = pools();
-    let file = FileConfig::for_src(url.into())
-        .downloader(create_test_downloader())
-        .store(
-            AssetStore::builder(pool.clone())
-                .backend(StorageBackend::Memory)
-                .build(),
-        )
-        .build();
-    let config = AudioConfig::<File<TestPools>, NoResamplerBackend>::for_stream(file)
-        .hint("m4a".to_owned())
-        .decoder(
-            AudioDecoderConfig::builder()
-                .backend(DecoderBackend::Symphonia)
-                .build(),
-        )
-        .build();
-    let mut audio = Audio::prepare(config, Arc::new(NoopWorkerWake), pool)
-        .await
-        .expect("visible AAC owner");
-    assert_eq!(audio.media_origin(), Some(origin));
-    assert_eq!(audio.media_end(), Some(endpoint));
-    assert_eq!(audio.visible_origin(), None);
-    assert_eq!(audio.duration(), None);
-    let mut visible = Vec::new();
-    loop {
-        hang_tick!();
-        match audio.next_chunk().expect("visible AAC PCM") {
-            ChunkOutcome::Chunk(chunk) => {
-                if visible.is_empty() {
-                    assert!(!chunk.meta.end_of_track, "initial duration precedes EOF");
-                    assert_eq!(audio.visible_origin(), Some(origin));
-                    assert_eq!(audio.duration(), Some(endpoint));
-                }
-                assert_eq!(
-                    spec.frame_at(chunk.meta.timestamp)
-                        .expect("visible native coordinate"),
-                    1_024 + (visible.len() / 2) as u64
-                );
-                assert_eq!(chunk.meta.media_origin, Some(origin));
-                assert_eq!(chunk.meta.media_end, Some(endpoint));
-                visible.extend_from_slice(&chunk.samples);
-                hang_reset!();
-            }
-            ChunkOutcome::Pending { .. } => yield_now().await,
-            ChunkOutcome::Eof { .. } => break,
-        }
-    }
-    assert_eq!(
-        visible.len(),
-        264_600 * 2,
-        "EOF must retain the complete visible AAC tail"
-    );
-    assert_eq!(
-        visible, expected,
-        "routing must preserve every independently decoded source frame"
-    );
-    assert_eq!(audio.media_end(), Some(endpoint));
-    assert_eq!(audio.duration(), Some(endpoint));
-}
-
 #[kithara::test(native, tokio, timeout(Duration::from_secs(10)), hang_timeout_secs(1))]
 #[kithara::hang_watchdog(ctx = String)]
 #[case::mp3(platform = all, SignalAsset::PROFILE_MP3_LIBMP3LAME_44100_2CH,
@@ -424,12 +464,7 @@ async fn preloaded_original_pcm_preserves_its_origin_through_the_first_raw_seek(
     else {
         panic!("initial decoder must report its backend");
     };
-    #[cfg(not(target_os = "android"))]
-    if matches!(backend, DecoderBackend::Symphonia) {
-        assert_eq!(actual, ObservedBackend::Symphonia);
-    }
-    #[cfg(target_os = "android")]
-    assert_eq!(actual, ObservedBackend::Android);
+    assert_observed_backend(backend, actual);
     let mut audio_events = audio.events::<AudioEvent>();
     let reference_file = FileConfig::for_src(server.signal(asset).into())
         .downloader(create_test_downloader())
