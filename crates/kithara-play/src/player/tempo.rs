@@ -18,8 +18,8 @@ impl TempoBounds {
     #[must_use]
     pub const fn empty_at(earliest: SessionFrame) -> Self {
         Self {
-            participants: 0,
             earliest,
+            participants: 0,
             ready: true,
         }
     }

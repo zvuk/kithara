@@ -65,11 +65,11 @@ async fn create_stress_source(jitter: bool) -> (TestServerHelper, Url) {
     (helper, url)
 }
 
-/// Every segment of the stress fixture plus its init resource, so a random
-/// seek reads what an earlier one downloaded.
-const STRESS_CACHE_CAPACITY: NonZeroUsize = NonZeroUsize::new(64).unwrap();
-
 fn stress_pipeline_config(url: Url) -> (PlayWorker<TestPools>, AudioConfig<Hls<TestPools>>) {
+    /// Every segment of the stress fixture plus its init resource, so a random
+    /// seek reads what an earlier one downloaded.
+    const STRESS_CACHE_CAPACITY: NonZeroUsize = NonZeroUsize::new(64).unwrap();
+
     const EVENT_BUS_CAPACITY: usize = 4096;
     let bus = EventBus::new(EVENT_BUS_CAPACITY);
     let pools = pools();

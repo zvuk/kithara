@@ -99,12 +99,12 @@ impl Geometry {
             shortest = shortest.min(length);
             longest_comb = longest_comb.max(length);
         }
-        let rounds = (consts::REVERB_TAIL_THRESHOLD.ln()
-            / f64::from(consts::REVERB_DIFFUSION).ln())
-        .ceil()
-        .to_u64()
-        .and_then(|rounds| rounds.checked_add(1))
-        .ok_or(ReverbError::Geometry(rate))?;
+        let rounds = consts::REVERB_TAIL_THRESHOLD
+            .log(f64::from(consts::REVERB_DIFFUSION))
+            .ceil()
+            .to_u64()
+            .and_then(|rounds| rounds.checked_add(1))
+            .ok_or(ReverbError::Geometry(rate))?;
         let mut diffusers = [NonZeroUsize::MIN; consts::REVERB_DIFFUSER_LENGTHS.len()];
         let mut diffuser_tail = 0_u64;
         for (slot, reference) in diffusers.iter_mut().zip(consts::REVERB_DIFFUSER_LENGTHS) {
@@ -179,25 +179,6 @@ impl Bank {
         })
     }
 
-    fn retune(
-        &mut self,
-        rate: NonZeroU32,
-        channel: usize,
-        decay: Decay,
-    ) -> Result<Geometry, ReverbError> {
-        let geometry = Geometry::new(rate, channel)?;
-        for (comb, length) in self.combs.iter_mut().zip(geometry.combs) {
-            comb.retune(rate, length, decay)?;
-        }
-        for (diffuser, length) in self.diffusers.iter_mut().zip(geometry.diffusers) {
-            diffuser.retime(length)?;
-        }
-        self.shortest = geometry.shortest;
-        self.longest_comb = geometry.longest_comb;
-        self.diffuser_tail = geometry.diffuser_tail;
-        Ok(geometry)
-    }
-
     fn process_span(&mut self, input: &[f32], output: &mut [f32]) -> Result<(), ReverbError> {
         let len = input.len();
         let mut history = [[0.0_f32; consts::REVERB_SCRATCH]; consts::REVERB_COMBS];
@@ -231,6 +212,25 @@ impl Bank {
             diffuser.reset();
         }
         self.damping.reset();
+    }
+
+    fn retune(
+        &mut self,
+        rate: NonZeroU32,
+        channel: usize,
+        decay: Decay,
+    ) -> Result<Geometry, ReverbError> {
+        let geometry = Geometry::new(rate, channel)?;
+        for (comb, length) in self.combs.iter_mut().zip(geometry.combs) {
+            comb.retune(rate, length, decay)?;
+        }
+        for (diffuser, length) in self.diffusers.iter_mut().zip(geometry.diffusers) {
+            diffuser.retime(length)?;
+        }
+        self.shortest = geometry.shortest;
+        self.longest_comb = geometry.longest_comb;
+        self.diffuser_tail = geometry.diffuser_tail;
+        Ok(geometry)
     }
 }
 
@@ -302,60 +302,6 @@ impl Reverb {
     #[must_use]
     pub fn parameters(&self) -> &[FxParamDescriptor] {
         &self.parameters
-    }
-
-    /// Applies a native parameter from the next frame, retaining section histories.
-    ///
-    /// # Errors
-    /// Refuses undeclared indices, values outside their ranged domains or a
-    /// failed coefficient design without changing the running configuration.
-    pub fn set(&mut self, change: FxParamChange) -> Result<(), ReverbError> {
-        let invalid = || ReverbError::Parameter {
-            index: change.index,
-            value: change.value,
-        };
-        match change.index {
-            0 => self.set_decay(Decay::checked(change.value).ok_or_else(invalid)?),
-            1 => {
-                let damping = Damping::checked(change.value).ok_or_else(invalid)?;
-                let coefficient = damping_coefficient(damping).ok_or_else(invalid)?;
-                for bank in &mut self.banks {
-                    bank.damping.retune(coefficient)?;
-                }
-                Ok(())
-            }
-            2 => {
-                let width = Width::checked(change.value).ok_or_else(invalid)?;
-                self.width = f64::from(width).to_f32().ok_or_else(invalid)?;
-                Ok(())
-            }
-            _ => Err(invalid()),
-        }
-    }
-
-    fn set_decay(&mut self, decay: Decay) -> Result<(), ReverbError> {
-        if decay == self.decay {
-            return Ok(());
-        }
-        let mut coefficients = [[(0.0, 0.0); consts::REVERB_COMBS]; 2];
-        for (bank, coefficients) in self.banks.iter().zip(&mut coefficients) {
-            for (comb, coefficients) in bank.combs.iter().zip(coefficients) {
-                *coefficients = comb_gains(self.rate, comb.tap.whole(), decay)?;
-            }
-        }
-        let bound = tail_frames(self.rate, decay, &self.banks)?;
-        let active = !self.tail_exhausted();
-        for (bank, coefficients) in self.banks.iter_mut().zip(coefficients) {
-            for (comb, (feedback, input_gain)) in bank.combs.iter_mut().zip(coefficients) {
-                comb.feedback = feedback;
-                comb.input_gain = input_gain;
-            }
-        }
-        self.decay = decay;
-        self.tail_bound = bound;
-        self.tail_age = if active { 0 } else { bound };
-        self.is_decay_epoch_pending = active;
-        Ok(())
     }
 
     /// Writes the stereo wet signal, retaining history across arbitrary partitions.
@@ -440,6 +386,15 @@ impl Reverb {
         Ok(())
     }
 
+    /// Returns every section to silence while preserving its configuration.
+    pub fn reset(&mut self) {
+        for bank in &mut self.banks {
+            bank.reset();
+        }
+        self.tail_age = self.tail_bound;
+        self.is_decay_epoch_pending = false;
+    }
+
     /// Moves the running network to `sample_rate` in its prepared storage.
     ///
     /// # Errors
@@ -471,13 +426,58 @@ impl Reverb {
         Ok(())
     }
 
-    /// Returns every section to silence while preserving its configuration.
-    pub fn reset(&mut self) {
-        for bank in &mut self.banks {
-            bank.reset();
+    /// Applies a native parameter from the next frame, retaining section histories.
+    ///
+    /// # Errors
+    /// Refuses undeclared indices, values outside their ranged domains or a
+    /// failed coefficient design without changing the running configuration.
+    pub fn set(&mut self, change: FxParamChange) -> Result<(), ReverbError> {
+        let invalid = || ReverbError::Parameter {
+            index: change.index,
+            value: change.value,
+        };
+        match change.index {
+            0 => self.set_decay(Decay::checked(change.value).ok_or_else(invalid)?),
+            1 => {
+                let damping = Damping::checked(change.value).ok_or_else(invalid)?;
+                let coefficient = damping_coefficient(damping).ok_or_else(invalid)?;
+                for bank in &mut self.banks {
+                    bank.damping.retune(coefficient)?;
+                }
+                Ok(())
+            }
+            2 => {
+                let width = Width::checked(change.value).ok_or_else(invalid)?;
+                self.width = f64::from(width).to_f32().ok_or_else(invalid)?;
+                Ok(())
+            }
+            _ => Err(invalid()),
         }
-        self.tail_age = self.tail_bound;
-        self.is_decay_epoch_pending = false;
+    }
+
+    fn set_decay(&mut self, decay: Decay) -> Result<(), ReverbError> {
+        if decay == self.decay {
+            return Ok(());
+        }
+        let mut coefficients = [[(0.0, 0.0); consts::REVERB_COMBS]; 2];
+        for (bank, coefficients) in self.banks.iter().zip(&mut coefficients) {
+            for (comb, coefficients) in bank.combs.iter().zip(coefficients) {
+                *coefficients = comb_gains(self.rate, comb.tap.whole(), decay)?;
+            }
+        }
+        let bound = tail_frames(self.rate, decay, &self.banks)?;
+        let active = !self.tail_exhausted();
+        for (bank, coefficients) in self.banks.iter_mut().zip(coefficients) {
+            for (comb, (feedback, input_gain)) in bank.combs.iter_mut().zip(coefficients) {
+                comb.feedback = feedback;
+                comb.input_gain = input_gain;
+            }
+        }
+        self.decay = decay;
+        self.tail_bound = bound;
+        self.tail_age = if active { 0 } else { bound };
+        self.is_decay_epoch_pending = active;
+        Ok(())
     }
 
     /// Whether the bound since the latest input or active Decay change has elapsed.
@@ -488,6 +488,10 @@ impl Reverb {
 }
 
 impl DeckEffect for Reverb {
+    fn parameters(&self) -> &[FxParamDescriptor] {
+        Self::parameters(self)
+    }
+
     /// Silences `wet` when the planes disagree in length.
     fn process(&mut self, input: [&[f32]; 2], wet: [&mut [f32]; 2]) {
         let [left, right] = wet;
@@ -495,10 +499,6 @@ impl DeckEffect for Reverb {
             left.fill(0.0);
             right.fill(0.0);
         }
-    }
-
-    fn parameters(&self) -> &[FxParamDescriptor] {
-        Self::parameters(self)
     }
 
     /// Keeps the current value when `change` lies outside the declared domains.

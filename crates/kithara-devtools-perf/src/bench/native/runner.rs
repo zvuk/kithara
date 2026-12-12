@@ -1,4 +1,6 @@
-use std::{collections::BTreeMap, fs, io::BufReader, path::Path, process::Command, time::Instant};
+use std::{
+    collections::BTreeMap, fs, fs::File, io::BufReader, path::Path, process::Command, time::Instant,
+};
 
 use anyhow::{Context, Result, ensure};
 use cargo_metadata::{Message, MetadataCommand};
@@ -8,7 +10,7 @@ use tempfile::Builder;
 
 use super::{
     admission::{self, Record},
-    analysis::{self, Sample, Verdict},
+    analysis::{self, Role, Sample, Verdict},
     declaration::{Arm, Build, Case, Declaration, Purpose},
 };
 use crate::{
@@ -189,7 +191,7 @@ fn prepare(
                 .exec()?;
             evidence::write_json(&results.join(format!("{name}-resolve.json")), &graph)?;
             let mut units = Vec::new();
-            for message in Message::parse_stream(BufReader::new(fs::File::open(cargo)?)) {
+            for message in Message::parse_stream(BufReader::new(File::open(cargo)?)) {
                 if let Message::CompilerArtifact(a) = message? {
                     units.push(json!({"package":a.package_id,"target":a.target,"features":a.features,"profile":a.profile}));
                 }
@@ -293,7 +295,7 @@ fn run_cases(
         analysis::combine(
             &required
                 .iter()
-                .map(|(_, v)| (analysis::Role::Control, *v))
+                .map(|(_, v)| (Role::Control, *v))
                 .collect::<Vec<_>>(),
         )
     } else {

@@ -89,17 +89,17 @@ impl BrowserKind {
         }
     }
 
-    fn webdriver_binary(self, cfg: &SeleniumConfig) -> &str {
-        match self {
-            Self::Chrome => &cfg.chromedriver_path,
-            Self::Firefox => &cfg.geckodriver_path,
-        }
-    }
-
     fn name(self) -> &'static str {
         match self {
             Self::Chrome => "chrome",
             Self::Firefox => "firefox",
+        }
+    }
+
+    fn webdriver_binary(self, cfg: &SeleniumConfig) -> &str {
+        match self {
+            Self::Chrome => &cfg.chromedriver_path,
+            Self::Firefox => &cfg.geckodriver_path,
         }
     }
 }
@@ -155,6 +155,10 @@ struct PortLease {
 }
 
 impl PortLease {
+    fn release(&mut self) {
+        self.listener = None;
+    }
+
     fn reserve(pin: Option<u16>, label: &str) -> Result<Self, String> {
         let requested_port = pin.unwrap_or(0);
         let listener = TcpListener::bind(("127.0.0.1", requested_port)).map_err(|err| {
@@ -178,10 +182,6 @@ impl PortLease {
             port,
         })
     }
-
-    fn release(&mut self) {
-        self.listener = None;
-    }
 }
 
 #[derive(Debug, Clone, fieldwork::Fieldwork)]
@@ -195,8 +195,8 @@ struct Endpoints {
 }
 
 impl Endpoints {
-    fn test_server_base_url(&self) -> String {
-        format!("http://127.0.0.1:{}", self.test_server_port)
+    fn drm_url(&self) -> String {
+        format!("{}/assets/drm/master.m3u8", self.test_server_base_url())
     }
 
     fn hls_url(&self) -> String {
@@ -207,8 +207,8 @@ impl Endpoints {
         format!("{}{}", self.test_server_base_url(), consts::MP3.path())
     }
 
-    fn drm_url(&self) -> String {
-        format!("{}/assets/drm/master.m3u8", self.test_server_base_url())
+    fn test_server_base_url(&self) -> String {
+        format!("http://127.0.0.1:{}", self.test_server_port)
     }
 
     fn webdriver_status_url(&self) -> String {
@@ -316,44 +316,6 @@ struct SeleniumHarness {
 }
 
 impl SeleniumHarness {
-    async fn start(config: SeleniumConfig) -> Result<Self, String> {
-        let (mut trunk_lease, page_url) = if let Some(url) = config.page_url_override.as_ref() {
-            (None, url.clone())
-        } else {
-            let lease = PortLease::reserve(config.trunk_port, "trunk")?;
-            let page_url = format!("http://127.0.0.1:{}/", lease.port());
-            (Some(lease), page_url)
-        };
-        let (mut webdriver_lease, webdriver_url) =
-            if let Some(url) = config.webdriver_url_override.as_ref() {
-                (None, url.clone())
-            } else {
-                let lease = PortLease::reserve(config.webdriver_port, "webdriver")?;
-                let webdriver_url = format!("http://127.0.0.1:{}", lease.port());
-                (Some(lease), webdriver_url)
-            };
-        let (test_server, test_server_port) = Self::ensure_test_server(&config).await?;
-        let endpoints = Endpoints {
-            test_server_port,
-            page_url,
-            webdriver_url,
-        };
-        let mut harness = Self {
-            config,
-            endpoints,
-            _test_server: test_server,
-            trunk_server: None,
-            webdriver_server: None,
-        };
-
-        harness.ensure_trunk_server(trunk_lease.as_mut()).await?;
-        harness
-            .ensure_webdriver_server(webdriver_lease.as_mut())
-            .await?;
-
-        Ok(harness)
-    }
-
     async fn ensure_test_server(config: &SeleniumConfig) -> Result<(ChildGuard, u16), String> {
         let mut port_lease = match config.test_server_port {
             Some(port) => Some(PortLease::reserve(Some(port), "test server")?),
@@ -533,6 +495,44 @@ impl SeleniumHarness {
         session.install_boot_capture().await;
         Ok(session)
     }
+
+    async fn start(config: SeleniumConfig) -> Result<Self, String> {
+        let (mut trunk_lease, page_url) = if let Some(url) = config.page_url_override.as_ref() {
+            (None, url.clone())
+        } else {
+            let lease = PortLease::reserve(config.trunk_port, "trunk")?;
+            let page_url = format!("http://127.0.0.1:{}/", lease.port());
+            (Some(lease), page_url)
+        };
+        let (mut webdriver_lease, webdriver_url) =
+            if let Some(url) = config.webdriver_url_override.as_ref() {
+                (None, url.clone())
+            } else {
+                let lease = PortLease::reserve(config.webdriver_port, "webdriver")?;
+                let webdriver_url = format!("http://127.0.0.1:{}", lease.port());
+                (Some(lease), webdriver_url)
+            };
+        let (test_server, test_server_port) = Self::ensure_test_server(&config).await?;
+        let endpoints = Endpoints {
+            test_server_port,
+            page_url,
+            webdriver_url,
+        };
+        let mut harness = Self {
+            config,
+            endpoints,
+            _test_server: test_server,
+            trunk_server: None,
+            webdriver_server: None,
+        };
+
+        harness.ensure_trunk_server(trunk_lease.as_mut()).await?;
+        harness
+            .ensure_webdriver_server(webdriver_lease.as_mut())
+            .await?;
+
+        Ok(harness)
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -584,59 +584,142 @@ struct WasmPlayerSelenium {
 }
 
 impl WasmPlayerSelenium {
-    async fn close(self) {
-        let _ = self.driver.quit().await;
-    }
+    async fn add_track(&self, url: &str) -> Result<(), String> {
+        let snap = self.snapshot().await;
+        if snap.playlist.iter().any(|item| item.contains(url)) {
+            return Ok(());
+        }
 
-    async fn save_screenshot(&self, path: &str) {
-        let _ = self.driver.screenshot(Path::new(path)).await;
-    }
-
-    /// One navigation, as a first-time visitor makes it: the page has to
-    /// reach cross-origin isolation through its service worker on its own.
-    async fn open_player_page(&self) -> Result<(), String> {
-        self.driver
-            .goto(self.endpoints.page_url())
+        let input = self
+            .driver
+            .find(By::Id("url-input"))
             .await
-            .map_err(|err| format!("failed to open page: {err}"))?;
-        self.install_console_capture().await;
+            .map_err(|err| format!("url-input not found: {err}"))?;
+        input
+            .clear()
+            .await
+            .map_err(|err| format!("failed to clear url input: {err}"))?;
+        input
+            .send_keys(url)
+            .await
+            .map_err(|err| format!("failed to type url: {err}"))?;
+
+        let add_btn = self
+            .driver
+            .find(By::Id("add-btn"))
+            .await
+            .map_err(|err| format!("add-btn not found: {err}"))?;
+        add_btn
+            .click()
+            .await
+            .map_err(|err| format!("failed to click add button: {err}"))?;
+
         self.wait_for(
-            "player bootstrap",
+            "track added to playlist",
             self.config.wait_timeout,
             consts::CHECK_INTERVAL,
-            |snap| snap.playlist.len() >= 2 && snap.status.contains("Ready"),
+            |current| current.playlist.iter().any(|item| item.contains(url)),
         )
         .await
         .map(|_| ())
     }
 
-    /// Best-effort same-origin install, run right after `goto()`. Covers
-    /// browsers without CDP support (Firefox) and reinforces the CDP install
-    /// below; a no-op when the guard in [`consts::CONSOLE_CAPTURE_JS`] shows
-    /// it is already installed for this document.
-    async fn install_console_capture(&self) {
-        let _ = self
-            .driver
-            .execute(consts::CONSOLE_CAPTURE_JS, Vec::<Value>::new())
-            .await;
+    async fn assert_motion(
+        &self,
+        description: &str,
+        window: Duration,
+        min_pos_delta_ms: f64,
+    ) -> Result<(), String> {
+        let start = self.snapshot().await;
+        time::sleep(window).await;
+        let end = self.snapshot().await;
+
+        let pos_delta = end.pos.unwrap_or(0.0) - start.pos.unwrap_or(0.0);
+        if pos_delta >= min_pos_delta_ms {
+            return Ok(());
+        }
+
+        // A window that saw no motion is the one report that has to say why:
+        // the snapshots alone cannot tell a stalled render apart from a stalled
+        // download, and the page keeps the event log that can.
+        let logs = self.collect_browser_logs().await;
+        Err(format!(
+            "{description}: playback did not advance enough; start={start:?} end={end:?}\nbrowser logs:\n{logs}"
+        ))
     }
 
-    /// Install [`consts::CONSOLE_CAPTURE_JS`] via CDP
-    /// `Page.addScriptToEvaluateOnNewDocument` so it runs before any of the
-    /// page's own scripts, on every navigation in this session — including
-    /// the very first one. Chrome-only (CDP); Firefox relies solely on the
-    /// post-`goto()` injection in [`Self::install_console_capture`].
-    async fn install_boot_capture(&self) {
-        if self.config.browser != BrowserKind::Chrome {
-            return;
+    async fn check_playback_advancing(
+        &self,
+        duration: Duration,
+        interval: Duration,
+    ) -> Result<(bool, f64), String> {
+        let mut positions = Vec::new();
+        let steps = (duration.as_millis() / interval.as_millis()).max(2) as usize;
+
+        for _ in 0..steps {
+            time::sleep(interval).await;
+            let position = self.get_position_ms().await?;
+            if position >= 0.0 {
+                positions.push(position);
+            }
         }
-        let dev_tools = self.driver.cdp();
-        let _ = dev_tools
-            .send_raw(
-                "Page.addScriptToEvaluateOnNewDocument",
-                json!({ "source": consts::CONSOLE_CAPTURE_JS }),
+
+        if positions.len() < 2 {
+            return Ok((false, positions.last().copied().unwrap_or(-1.0)));
+        }
+
+        let advancing = positions.last().copied().unwrap_or(0.0) > positions[0] + 100.0;
+        Ok((advancing, positions.last().copied().unwrap_or(-1.0)))
+    }
+
+    async fn clear_playlist(&self) -> Result<(), String> {
+        self.driver
+            .execute(
+                "typeof clearPlaylist === 'function' \
+                 ? clearPlaylist() \
+                 : (window.playlist && (window.playlist.length = 0), \
+                    typeof renderPlaylist === 'function' && renderPlaylist());",
+                Vec::<Value>::new(),
             )
-            .await;
+            .await
+            .map_err(|err| format!("clear playlist failed: {err}"))?;
+        Ok(())
+    }
+
+    async fn click_button(&self, button_id: &str) -> Result<(), String> {
+        let button = self
+            .driver
+            .find(By::Id(button_id))
+            .await
+            .map_err(|err| format!("button '{button_id}' not found: {err}"))?;
+        button
+            .click()
+            .await
+            .map_err(|err| format!("failed to click '{button_id}': {err}"))
+    }
+
+    async fn click_playlist_item(&self, index: usize) -> Result<(), String> {
+        let items = self
+            .driver
+            .find_all(By::Css("#playlist li"))
+            .await
+            .map_err(|err| format!("failed to query playlist items: {err}"))?;
+
+        if index >= items.len() {
+            return Err(format!(
+                "playlist item {index} not found; count={}",
+                items.len()
+            ));
+        }
+
+        items[index]
+            .click()
+            .await
+            .map_err(|err| format!("failed to click playlist item #{index}: {err}"))
+    }
+
+    async fn close(self) {
+        let _ = self.driver.quit().await;
     }
 
     async fn collect_browser_logs(&self) -> String {
@@ -707,6 +790,188 @@ impl WasmPlayerSelenium {
         logs.join("\n\n")
     }
 
+    /// Count dedicated Web Workers, through `WebDriver` `BiDi`.
+    ///
+    /// Returns `(worker_count, worker_origins)` — only dedicated workers, not
+    /// service workers, shared workers or worklets. The equivalent Chrome
+    /// `DevTools` call answers this browser only; every browser this lane can
+    /// name speaks `BiDi`.
+    ///
+    /// The realm type is selected here rather than by the `type` argument of
+    /// `script.getRealms`: Firefox implements only `"window"` there and
+    /// rejects every other value as an unsupported operation, so asking the
+    /// browser to filter answers nothing in one of the two browsers this lane
+    /// names. Every realm carries its own type, and reading it is the same
+    /// answer in both.
+    async fn count_web_workers(&self) -> Result<(usize, Vec<String>), String> {
+        let bidi = self
+            .driver
+            .bidi()
+            .await
+            .map_err(|err| format!("BiDi session unavailable: {err}"))?;
+        let realms = bidi
+            .send(GetRealms {
+                context: None,
+                r#type: None,
+            })
+            .await
+            .map_err(|err| format!("BiDi script.getRealms failed: {err}"))?;
+
+        let workers: Vec<String> = realms
+            .realms
+            .into_iter()
+            .filter(|realm| realm.realm_type == consts::DEDICATED_WORKER_REALM)
+            .map(|realm| realm.origin)
+            .collect();
+
+        Ok((workers.len(), workers))
+    }
+
+    /// Like [`seek_and_verify`] but with longer timeouts and event capture for DRM.
+    async fn drm_seek_and_verify(
+        &self,
+        target_ms: f64,
+        label: &str,
+    ) -> Result<(bool, bool), String> {
+        self.driver
+            .execute(
+                "window.__player && window.__player.seek(arguments[0]);",
+                vec![json!(target_ms)],
+            )
+            .await
+            .map_err(|err| format!("seek '{label}' command failed: {err}"))?;
+
+        let low = (target_ms - 5000.0).max(0.0);
+        let high = target_ms + 15_000.0;
+        let deadline = Instant::now() + Duration::from_secs(15);
+
+        let mut seek_ok = false;
+        let mut position_samples = Vec::new();
+        while Instant::now() < deadline {
+            time::sleep(consts::POLL_INTERVAL).await;
+            let pos = self.get_position_ms().await?;
+            position_samples.push(pos);
+            if (low..=high).contains(&pos) {
+                seek_ok = true;
+                break;
+            }
+        }
+
+        if !seek_ok {
+            warn!("[drm_seek] {label}: seek NOT ok, positions={position_samples:?}");
+            return Ok((false, false));
+        }
+
+        let mut positions = Vec::new();
+        let steps = 16;
+        for _ in 0..steps {
+            time::sleep(consts::POLL_INTERVAL).await;
+            let pos = self.get_position_ms().await?;
+            positions.push(pos);
+        }
+
+        let events = self.collect_browser_logs().await;
+
+        let advancing =
+            positions.len() >= 2 && positions.last().copied().unwrap_or(0.0) > positions[0] + 100.0;
+
+        if !advancing {
+            warn!("[drm_seek] {label}: NOT advancing, positions={positions:?}\nevents:\n{events}");
+        }
+
+        Ok((true, advancing))
+    }
+
+    async fn find_track_index(&self, needle: &str) -> Result<usize, String> {
+        let snap = self.snapshot().await;
+        snap.playlist
+            .iter()
+            .position(|line| line.contains(needle))
+            .ok_or_else(|| format!("playlist entry containing '{needle}' not found: {snap:?}"))
+    }
+
+    async fn get_position_ms(&self) -> Result<f64, String> {
+        self.driver
+            .execute(
+                "return window.__player ? window.__player.currentTimeMs() : -1;",
+                Vec::<Value>::new(),
+            )
+            .await
+            .map_err(|err| format!("currentTimeMs script failed: {err}"))?
+            .convert::<f64>()
+            .map_err(|err| format!("currentTimeMs conversion failed: {err}"))
+    }
+
+    /// Install [`consts::CONSOLE_CAPTURE_JS`] via CDP
+    /// `Page.addScriptToEvaluateOnNewDocument` so it runs before any of the
+    /// page's own scripts, on every navigation in this session — including
+    /// the very first one. Chrome-only (CDP); Firefox relies solely on the
+    /// post-`goto()` injection in [`Self::install_console_capture`].
+    async fn install_boot_capture(&self) {
+        if self.config.browser != BrowserKind::Chrome {
+            return;
+        }
+        let dev_tools = self.driver.cdp();
+        let _ = dev_tools
+            .send_raw(
+                "Page.addScriptToEvaluateOnNewDocument",
+                json!({ "source": consts::CONSOLE_CAPTURE_JS }),
+            )
+            .await;
+    }
+
+    /// Best-effort same-origin install, run right after `goto()`. Covers
+    /// browsers without CDP support (Firefox) and reinforces the CDP install
+    /// below; a no-op when the guard in [`consts::CONSOLE_CAPTURE_JS`] shows
+    /// it is already installed for this document.
+    async fn install_console_capture(&self) {
+        let _ = self
+            .driver
+            .execute(consts::CONSOLE_CAPTURE_JS, Vec::<Value>::new())
+            .await;
+    }
+
+    async fn measure_source_rate(&self) -> Result<f64, String> {
+        let before = self.snapshot().await;
+        let started = Instant::now();
+        time::sleep(Duration::from_secs(3)).await;
+        let after = self.snapshot().await;
+        let callbacks = after
+            .rt_process_calls
+            .unwrap_or(0)
+            .saturating_sub(before.rt_process_calls.unwrap_or(0));
+        if callbacks == 0 {
+            return Err(format!(
+                "audio callback did not run: before={before:?}, after={after:?}"
+            ));
+        }
+        let progress = after.pos.unwrap_or(0.0) - before.pos.unwrap_or(0.0);
+        if progress <= 0.0 {
+            return Err(format!(
+                "source did not advance: before={before:?}, after={after:?}"
+            ));
+        }
+        Ok(progress / started.elapsed().as_secs_f64())
+    }
+
+    /// One navigation, as a first-time visitor makes it: the page has to
+    /// reach cross-origin isolation through its service worker on its own.
+    async fn open_player_page(&self) -> Result<(), String> {
+        self.driver
+            .goto(self.endpoints.page_url())
+            .await
+            .map_err(|err| format!("failed to open page: {err}"))?;
+        self.install_console_capture().await;
+        self.wait_for(
+            "player bootstrap",
+            self.config.wait_timeout,
+            consts::CHECK_INTERVAL,
+            |snap| snap.playlist.len() >= 2 && snap.status.contains("Ready"),
+        )
+        .await
+        .map(|_| ())
+    }
+
     async fn prepare_local_tracks(&self) -> Result<TrackIndexes, String> {
         self.open_player_page().await?;
         self.clear_playlist().await?;
@@ -722,366 +987,135 @@ impl WasmPlayerSelenium {
         Ok(TrackIndexes { drm, hls, mp3 })
     }
 
-    async fn clear_playlist(&self) -> Result<(), String> {
-        self.driver
-            .execute(
-                "typeof clearPlaylist === 'function' \
-                 ? clearPlaylist() \
-                 : (window.playlist && (window.playlist.length = 0), \
-                    typeof renderPlaylist === 'function' && renderPlaylist());",
-                Vec::<Value>::new(),
-            )
-            .await
-            .map_err(|err| format!("clear playlist failed: {err}"))?;
-        Ok(())
+    async fn run_diagnostic_suite(&self) -> Result<(), String> {
+        let tracks = self.prepare_local_tracks().await?;
+        self.scenario_crossfade(tracks).await?;
+
+        let tracks = self.prepare_local_tracks().await?;
+        self.scenario_seek_hang(tracks).await?;
+
+        let tracks = self.prepare_local_tracks().await?;
+        self.scenario_playlist_crash(tracks).await?;
+
+        let tracks = self.prepare_local_tracks().await?;
+        self.scenario_hls_playback(tracks).await?;
+
+        let tracks = self.prepare_local_tracks().await?;
+        self.scenario_drm_playback(tracks).await
     }
 
-    async fn add_track(&self, url: &str) -> Result<(), String> {
-        let snap = self.snapshot().await;
-        if snap.playlist.iter().any(|item| item.contains(url)) {
-            return Ok(());
+    async fn run_hls_log_scenario(&self) -> Result<(), String> {
+        let tracks = self.prepare_local_tracks().await?;
+        self.select_track_and_wait(tracks.hls, "HLS").await?;
+
+        for _ in 0..40 {
+            time::sleep(consts::POLL_INTERVAL).await;
         }
 
-        let input = self
-            .driver
-            .find(By::Id("url-input"))
-            .await
-            .map_err(|err| format!("url-input not found: {err}"))?;
-        input
-            .clear()
-            .await
-            .map_err(|err| format!("failed to clear url input: {err}"))?;
-        input
-            .send_keys(url)
-            .await
-            .map_err(|err| format!("failed to type url: {err}"))?;
-
-        let add_btn = self
-            .driver
-            .find(By::Id("add-btn"))
-            .await
-            .map_err(|err| format!("add-btn not found: {err}"))?;
-        add_btn
-            .click()
-            .await
-            .map_err(|err| format!("failed to click add button: {err}"))?;
-
-        self.wait_for(
-            "track added to playlist",
-            self.config.wait_timeout,
-            consts::CHECK_INTERVAL,
-            |current| current.playlist.iter().any(|item| item.contains(url)),
+        self.assert_motion(
+            "hls log scenario still advancing",
+            Duration::from_secs(3),
+            200.0,
         )
         .await
-        .map(|_| ())
     }
 
-    async fn snapshot(&self) -> Snapshot {
-        let script = r#"
-            const status = document.getElementById('status')?.textContent ?? '';
-            const items = [...document.querySelectorAll('#playlist li')];
-            const playlist = items.map((el) => el.textContent ?? '');
-            const activeIndex = items.findIndex((el) => el.classList.contains('active'));
-            const out = {
-                status,
-                playlist,
-                activeIndex: activeIndex >= 0 ? activeIndex : null,
-            };
-            if (window.__player) {
-                out.pos = window.__player.currentTimeMs();
-                out.playingRate = window.__player.playingRate();
-                out.dur = window.__durationMs ?? 0;
-                out.rtProcessCalls = window.__player.rtProcessCalls();
-                out.rtUnderruns = window.__player.rtUnderruns();
-            }
-            return out;
-        "#;
+    async fn run_playback_rate_scenario(&self) -> Result<(), String> {
+        self.open_player_page().await?;
+        self.clear_playlist().await?;
+        self.add_track(&self.endpoints.mp3_url()).await?;
+        let mp3 = self.find_track_index(consts::MP3.name()).await?;
+        self.select_track_and_wait(mp3, "rate fixture").await?;
 
-        let result = self.driver.execute(script, Vec::<Value>::new()).await;
-        match result {
-            Ok(ret) => ret.convert::<Snapshot>().unwrap_or_default(),
-            Err(_) => Snapshot::default(),
-        }
-    }
-
-    async fn wait_for<F>(
-        &self,
-        description: &str,
-        timeout: Duration,
-        interval: Duration,
-        mut condition: F,
-    ) -> Result<Snapshot, String>
-    where
-        F: FnMut(&Snapshot) -> bool,
-    {
-        let deadline = Instant::now() + timeout;
-        let mut last = Snapshot::default();
-
-        while Instant::now() < deadline {
-            last = self.snapshot().await;
-            if condition(&last) {
-                return Ok(last);
-            }
-            time::sleep(interval).await;
-        }
-
-        // A timeout alone hides why: surface what the browser actually saw
-        // (console errors, uncaught exceptions, unhandled rejections) rather
-        // than only the last polled snapshot.
-        let logs = self.collect_browser_logs().await;
-        Err(format!(
-            "timeout waiting for {description}; last_snapshot={last:?}\nbrowser logs:\n{logs}"
-        ))
-    }
-
-    async fn click_playlist_item(&self, index: usize) -> Result<(), String> {
-        let items = self
-            .driver
-            .find_all(By::Css("#playlist li"))
+        let normal = self.measure_source_rate().await?;
+        self.driver
+            .execute("window.__player.setPlayingRate(2);", Vec::<Value>::new())
             .await
-            .map_err(|err| format!("failed to query playlist items: {err}"))?;
-
-        if index >= items.len() {
+            .map_err(|err| format!("set 2x playback rate failed: {err}"))?;
+        let fast = self.measure_source_rate().await?;
+        if fast <= normal * 1.5 {
             return Err(format!(
-                "playlist item {index} not found; count={}",
-                items.len()
+                "2x target did not change rendered source progression: normal={normal:.2}, fast={fast:.2}"
             ));
         }
 
-        items[index]
-            .click()
+        self.click_button("pause-btn").await?;
+        time::sleep(Duration::from_millis(500)).await;
+        let paused = self.snapshot().await;
+        self.driver
+            .execute("window.__player.setPlayingRate(0);", Vec::<Value>::new())
             .await
-            .map_err(|err| format!("failed to click playlist item #{index}: {err}"))
-    }
-
-    async fn click_button(&self, button_id: &str) -> Result<(), String> {
-        let button = self
-            .driver
-            .find(By::Id(button_id))
-            .await
-            .map_err(|err| format!("button '{button_id}' not found: {err}"))?;
-        button
-            .click()
-            .await
-            .map_err(|err| format!("failed to click '{button_id}': {err}"))
-    }
-
-    async fn find_track_index(&self, needle: &str) -> Result<usize, String> {
-        let snap = self.snapshot().await;
-        snap.playlist
-            .iter()
-            .position(|line| line.contains(needle))
-            .ok_or_else(|| format!("playlist entry containing '{needle}' not found: {snap:?}"))
-    }
-
-    async fn select_track_and_wait(&self, index: usize, label: &str) -> Result<(), String> {
-        self.click_playlist_item(index).await?;
-
+            .map_err(|err| format!("paused target failed: {err}"))?;
         self.wait_for(
-            &format!("track {label} selected"),
+            "owner-published minimum playback speed",
             self.config.wait_timeout,
             consts::CHECK_INTERVAL,
-            |snap| snap.active_index == Some(index),
+            |current| current.playing_rate == Some(kithara::play::MIN_SPEED),
         )
         .await?;
-
-        self.click_button("play-btn").await?;
-
+        self.driver
+            .execute(
+                "window.__player.setPlayingRate(0.5); \
+                 try { window.__player.setPlayingRate(NaN); return false; } \
+                 catch (_) { return true; }",
+                Vec::<Value>::new(),
+            )
+            .await
+            .map_err(|err| format!("paused target or rejection failed: {err}"))?
+            .convert::<bool>()
+            .map_err(|err| format!("rejected rate result failed: {err}"))
+            .and_then(|rejected| {
+                if rejected {
+                    Ok(())
+                } else {
+                    Err("non-numeric playback rate was accepted".into())
+                }
+            })?;
         self.wait_for(
-            &format!("track {label} duration known"),
+            "owner-published paused half-speed target",
             self.config.wait_timeout,
             consts::CHECK_INTERVAL,
-            |snap| snap.dur.unwrap_or(0.0) > 0.0,
+            |current| current.playing_rate == Some(0.5),
         )
         .await?;
-
-        self.assert_motion(
-            &format!("{label} playback started"),
-            Duration::from_secs(4),
-            350.0,
-        )
-        .await
-    }
-
-    async fn assert_motion(
-        &self,
-        description: &str,
-        window: Duration,
-        min_pos_delta_ms: f64,
-    ) -> Result<(), String> {
-        let start = self.snapshot().await;
-        time::sleep(window).await;
-        let end = self.snapshot().await;
-
-        let pos_delta = end.pos.unwrap_or(0.0) - start.pos.unwrap_or(0.0);
-        if pos_delta >= min_pos_delta_ms {
-            return Ok(());
+        time::sleep(Duration::from_millis(500)).await;
+        let paused_after = self.snapshot().await;
+        if paused_after.pos.unwrap_or(0.0) - paused.pos.unwrap_or(0.0) > 100.0 {
+            return Err(format!(
+                "changing the paused target resumed playback: before={paused:?}, after={paused_after:?}"
+            ));
         }
-
-        // A window that saw no motion is the one report that has to say why:
-        // the snapshots alone cannot tell a stalled render apart from a stalled
-        // download, and the page keeps the event log that can.
-        let logs = self.collect_browser_logs().await;
-        Err(format!(
-            "{description}: playback did not advance enough; start={start:?} end={end:?}\nbrowser logs:\n{logs}"
-        ))
-    }
-
-    async fn wait_between_switches(&self, label: &str) -> Result<(), String> {
-        self.assert_motion(
-            &format!("{label} stable before wait"),
-            Duration::from_secs(2),
-            300.0,
-        )
-        .await?;
-
-        time::sleep(Duration::from_secs(self.config.switch_wait_seconds)).await;
-
-        self.assert_motion(
-            &format!("{label} stable after wait"),
-            Duration::from_secs(2),
-            300.0,
-        )
-        .await
-    }
-
-    async fn seek_ratio(&self, ratio: f64, tolerance_ms: f64) -> Result<f64, String> {
-        let snap = self.snapshot().await;
-        let duration_ms = snap.dur.unwrap_or(0.0);
-        if duration_ms <= 0.0 {
-            return Err(format!("cannot seek: unknown duration; snapshot={snap:?}"));
-        }
-
-        let ratio = ratio.clamp(0.0, 1.0);
-        let target = duration_ms * ratio;
-
-        self.driver
-            .execute(
-                r#"
-                    const slider = document.getElementById('seek-slider');
-                    const target = arguments[0];
-                    slider.value = String(target);
-                    slider.dispatchEvent(new Event('input', { bubbles: true }));
-                    slider.dispatchEvent(new Event('change', { bubbles: true }));
-                "#,
-                vec![json!(target)],
-            )
-            .await
-            .map_err(|err| format!("seek via slider failed: {err}"))?;
-
-        let reached_via_slider = self
-            .wait_for(
-                &format!("seek ratio {ratio:.3} via slider"),
-                Duration::from_secs(12),
-                Duration::from_millis(200),
-                |s| (s.pos.unwrap_or(0.0) - target).abs() <= tolerance_ms,
-            )
-            .await
-            .is_ok();
-        if !reached_via_slider {
-            self.driver
-                .execute(
-                    "window.__player && window.__player.seek(arguments[0]);",
-                    vec![json!(target)],
-                )
-                .await
-                .map_err(|err| format!("seek fallback failed: {err}"))?;
-
-            self.wait_for(
-                &format!("seek ratio {ratio:.3} via fallback"),
-                Duration::from_secs(30),
-                Duration::from_millis(200),
-                |s| (s.pos.unwrap_or(0.0) - target).abs() <= tolerance_ms,
-            )
-            .await?;
-        }
-
-        Ok(target)
-    }
-
-    async fn set_volume_percent(&self, percent: u8) -> Result<(), String> {
-        if percent > 100 {
-            return Err(format!("volume percent out of range: {percent}"));
-        }
-
-        let value = f64::from(percent) / 100.0;
-        self.driver
-            .execute(
-                r#"
-                    const slider = document.getElementById('volume-slider');
-                    slider.value = String(arguments[0]);
-                    slider.dispatchEvent(new Event('input', { bubbles: true }));
-                    slider.dispatchEvent(new Event('change', { bubbles: true }));
-                "#,
-                vec![json!(value)],
-            )
-            .await
-            .map_err(|err| format!("set volume failed: {err}"))?;
-
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while Instant::now() < deadline {
-            let current = self
-                .driver
-                .execute(
-                    "return window.__player ? window.__player.volume() : -1;",
-                    Vec::<Value>::new(),
-                )
-                .await
-                .map_err(|err| format!("get volume failed: {err}"))?
-                .convert::<f64>()
-                .map_err(|err| format!("volume conversion failed: {err}"))?;
-
-            if (current - value).abs() <= 0.011 {
-                return Ok(());
-            }
-            time::sleep(consts::CHECK_INTERVAL).await;
-        }
-
-        Err(format!("volume did not reach {value} in time"))
-    }
-
-    async fn seek_to_start_and_verify(&self, require_play_click: bool) -> Result<(), String> {
-        self.seek_ratio(0.0, 2000.0).await?;
-
-        if require_play_click {
-            self.click_button("play-btn").await?;
-        }
-
-        self.wait_for(
-            "position near start after seek",
-            Duration::from_secs(10),
-            consts::CHECK_INTERVAL,
-            |snap| snap.pos.unwrap_or(0.0) <= 2500.0,
-        )
-        .await?;
-
-        self.assert_motion("playback resumes from start", Duration::from_secs(3), 250.0)
-            .await
-    }
-
-    async fn stop_and_replay_verify(&self) -> Result<(), String> {
-        self.click_button("stop-btn").await?;
-
-        self.wait_for(
-            "stop state reflected",
-            Duration::from_secs(10),
-            consts::CHECK_INTERVAL,
-            |snap| snap.status.contains("Stopped") && snap.pos.unwrap_or(0.0) <= 2500.0,
-        )
-        .await?;
-
         self.click_button("play-btn").await?;
-
-        self.wait_for(
-            "play after stop starts from beginning",
-            Duration::from_secs(10),
-            consts::CHECK_INTERVAL,
-            |snap| snap.pos.unwrap_or(0.0) <= 4000.0,
-        )
-        .await?;
-
-        self.assert_motion("stop->play restart", Duration::from_secs(3), 250.0)
+        let slow = self.measure_source_rate().await?;
+        if slow >= normal * 0.75 {
+            return Err(format!(
+                "paused 0.5x target was not applied on resume: normal={normal:.2}, slow={slow:.2}"
+            ));
+        }
+        self.driver
+            .execute("window.__player.setPlayingRate(1);", Vec::<Value>::new())
             .await
+            .map_err(|err| format!("restore 1x playback rate failed: {err}"))?;
+        let restored = self.measure_source_rate().await?;
+        if restored <= slow * 1.5 {
+            return Err(format!(
+                "1x target did not restore source progression: slow={slow:.2}, restored={restored:.2}"
+            ));
+        }
+        Ok(())
+    }
+
+    async fn run_player_scenarios(&self) -> Result<(), String> {
+        let tracks = self.prepare_local_tracks().await?;
+
+        self.run_track_scenario(tracks.mp3, "MP3").await?;
+        self.run_track_scenario(tracks.hls, "HLS").await?;
+
+        self.select_track_and_wait(tracks.mp3, "MP3").await?;
+        self.wait_between_switches("MP3").await?;
+
+        self.select_track_and_wait(tracks.hls, "HLS").await?;
+        self.wait_between_switches("HLS").await
     }
 
     async fn run_track_scenario(&self, index: usize, label: &str) -> Result<(), String> {
@@ -1121,43 +1155,6 @@ impl WasmPlayerSelenium {
 
         self.seek_ratio(0.95, 15_000.0).await?;
         self.stop_and_replay_verify().await
-    }
-
-    /// Count dedicated Web Workers, through `WebDriver` `BiDi`.
-    ///
-    /// Returns `(worker_count, worker_origins)` — only dedicated workers, not
-    /// service workers, shared workers or worklets. The equivalent Chrome
-    /// `DevTools` call answers this browser only; every browser this lane can
-    /// name speaks `BiDi`.
-    ///
-    /// The realm type is selected here rather than by the `type` argument of
-    /// `script.getRealms`: Firefox implements only `"window"` there and
-    /// rejects every other value as an unsupported operation, so asking the
-    /// browser to filter answers nothing in one of the two browsers this lane
-    /// names. Every realm carries its own type, and reading it is the same
-    /// answer in both.
-    async fn count_web_workers(&self) -> Result<(usize, Vec<String>), String> {
-        let bidi = self
-            .driver
-            .bidi()
-            .await
-            .map_err(|err| format!("BiDi session unavailable: {err}"))?;
-        let realms = bidi
-            .send(GetRealms {
-                context: None,
-                r#type: None,
-            })
-            .await
-            .map_err(|err| format!("BiDi script.getRealms failed: {err}"))?;
-
-        let workers: Vec<String> = realms
-            .realms
-            .into_iter()
-            .filter(|realm| realm.realm_type == consts::DEDICATED_WORKER_REALM)
-            .map(|realm| realm.origin)
-            .collect();
-
-        Ok((workers.len(), workers))
     }
 
     /// Run the worker count scenario: verify workers are created and cleaned up
@@ -1246,249 +1243,8 @@ impl WasmPlayerSelenium {
         Ok(())
     }
 
-    async fn run_player_scenarios(&self) -> Result<(), String> {
-        let tracks = self.prepare_local_tracks().await?;
-
-        self.run_track_scenario(tracks.mp3, "MP3").await?;
-        self.run_track_scenario(tracks.hls, "HLS").await?;
-
-        self.select_track_and_wait(tracks.mp3, "MP3").await?;
-        self.wait_between_switches("MP3").await?;
-
-        self.select_track_and_wait(tracks.hls, "HLS").await?;
-        self.wait_between_switches("HLS").await
-    }
-
-    async fn run_playback_rate_scenario(&self) -> Result<(), String> {
-        self.open_player_page().await?;
-        self.clear_playlist().await?;
-        self.add_track(&self.endpoints.mp3_url()).await?;
-        let mp3 = self.find_track_index(consts::MP3.name()).await?;
-        self.select_track_and_wait(mp3, "rate fixture").await?;
-
-        let normal = self.measure_source_rate().await?;
-        self.driver
-            .execute("window.__player.setPlayingRate(2);", Vec::<Value>::new())
-            .await
-            .map_err(|err| format!("set 2x playback rate failed: {err}"))?;
-        let fast = self.measure_source_rate().await?;
-        if fast <= normal * 1.5 {
-            return Err(format!(
-                "2x target did not change rendered source progression: normal={normal:.2}, fast={fast:.2}"
-            ));
-        }
-
-        self.click_button("pause-btn").await?;
-        time::sleep(Duration::from_millis(500)).await;
-        let paused = self.snapshot().await;
-        self.driver
-            .execute("window.__player.setPlayingRate(0);", Vec::<Value>::new())
-            .await
-            .map_err(|err| format!("paused target failed: {err}"))?;
-        self.wait_for(
-            "owner-published minimum playback speed",
-            self.config.wait_timeout,
-            consts::CHECK_INTERVAL,
-            |current| current.playing_rate == Some(kithara::play::MIN_SPEED),
-        )
-        .await?;
-        self.driver
-            .execute(
-                "window.__player.setPlayingRate(0.5); \
-                 try { window.__player.setPlayingRate(NaN); return false; } \
-                 catch (_) { return true; }",
-                Vec::<Value>::new(),
-            )
-            .await
-            .map_err(|err| format!("paused target or rejection failed: {err}"))?
-            .convert::<bool>()
-            .map_err(|err| format!("rejected rate result failed: {err}"))
-            .and_then(|rejected| {
-                if rejected {
-                    Ok(())
-                } else {
-                    Err("non-numeric playback rate was accepted".into())
-                }
-            })?;
-        self.wait_for(
-            "owner-published paused half-speed target",
-            self.config.wait_timeout,
-            consts::CHECK_INTERVAL,
-            |current| current.playing_rate == Some(0.5),
-        )
-        .await?;
-        time::sleep(Duration::from_millis(500)).await;
-        let paused_after = self.snapshot().await;
-        if paused_after.pos.unwrap_or(0.0) - paused.pos.unwrap_or(0.0) > 100.0 {
-            return Err(format!(
-                "changing the paused target resumed playback: before={paused:?}, after={paused_after:?}"
-            ));
-        }
-        self.click_button("play-btn").await?;
-        let slow = self.measure_source_rate().await?;
-        if slow >= normal * 0.75 {
-            return Err(format!(
-                "paused 0.5x target was not applied on resume: normal={normal:.2}, slow={slow:.2}"
-            ));
-        }
-        self.driver
-            .execute("window.__player.setPlayingRate(1);", Vec::<Value>::new())
-            .await
-            .map_err(|err| format!("restore 1x playback rate failed: {err}"))?;
-        let restored = self.measure_source_rate().await?;
-        if restored <= slow * 1.5 {
-            return Err(format!(
-                "1x target did not restore source progression: slow={slow:.2}, restored={restored:.2}"
-            ));
-        }
-        Ok(())
-    }
-
-    async fn measure_source_rate(&self) -> Result<f64, String> {
-        let before = self.snapshot().await;
-        let started = Instant::now();
-        time::sleep(Duration::from_secs(3)).await;
-        let after = self.snapshot().await;
-        let callbacks = after
-            .rt_process_calls
-            .unwrap_or(0)
-            .saturating_sub(before.rt_process_calls.unwrap_or(0));
-        if callbacks == 0 {
-            return Err(format!(
-                "audio callback did not run: before={before:?}, after={after:?}"
-            ));
-        }
-        let progress = after.pos.unwrap_or(0.0) - before.pos.unwrap_or(0.0);
-        if progress <= 0.0 {
-            return Err(format!(
-                "source did not advance: before={before:?}, after={after:?}"
-            ));
-        }
-        Ok(progress / started.elapsed().as_secs_f64())
-    }
-
-    async fn get_position_ms(&self) -> Result<f64, String> {
-        self.driver
-            .execute(
-                "return window.__player ? window.__player.currentTimeMs() : -1;",
-                Vec::<Value>::new(),
-            )
-            .await
-            .map_err(|err| format!("currentTimeMs script failed: {err}"))?
-            .convert::<f64>()
-            .map_err(|err| format!("currentTimeMs conversion failed: {err}"))
-    }
-
-    async fn check_playback_advancing(
-        &self,
-        duration: Duration,
-        interval: Duration,
-    ) -> Result<(bool, f64), String> {
-        let mut positions = Vec::new();
-        let steps = (duration.as_millis() / interval.as_millis()).max(2) as usize;
-
-        for _ in 0..steps {
-            time::sleep(interval).await;
-            let position = self.get_position_ms().await?;
-            if position >= 0.0 {
-                positions.push(position);
-            }
-        }
-
-        if positions.len() < 2 {
-            return Ok((false, positions.last().copied().unwrap_or(-1.0)));
-        }
-
-        let advancing = positions.last().copied().unwrap_or(0.0) > positions[0] + 100.0;
-        Ok((advancing, positions.last().copied().unwrap_or(-1.0)))
-    }
-
-    async fn seek_and_verify(&self, target_ms: f64, label: &str) -> Result<(bool, bool), String> {
-        self.driver
-            .execute(
-                "window.__player && window.__player.seek(arguments[0]);",
-                vec![json!(target_ms)],
-            )
-            .await
-            .map_err(|err| format!("seek '{label}' command failed: {err}"))?;
-
-        let low = (target_ms - 5000.0).max(0.0);
-        let high = target_ms + 15_000.0;
-        let deadline = Instant::now() + Duration::from_secs(10);
-
-        let mut seek_ok = false;
-        while Instant::now() < deadline {
-            time::sleep(consts::POLL_INTERVAL).await;
-            let pos = self.get_position_ms().await?;
-            if (low..=high).contains(&pos) {
-                seek_ok = true;
-                break;
-            }
-        }
-
-        if !seek_ok {
-            return Ok((false, false));
-        }
-
-        let (playback_ok, _) = self
-            .check_playback_advancing(Duration::from_secs(3), consts::POLL_INTERVAL)
-            .await?;
-        Ok((true, playback_ok))
-    }
-
-    /// Like [`seek_and_verify`] but with longer timeouts and event capture for DRM.
-    async fn drm_seek_and_verify(
-        &self,
-        target_ms: f64,
-        label: &str,
-    ) -> Result<(bool, bool), String> {
-        self.driver
-            .execute(
-                "window.__player && window.__player.seek(arguments[0]);",
-                vec![json!(target_ms)],
-            )
-            .await
-            .map_err(|err| format!("seek '{label}' command failed: {err}"))?;
-
-        let low = (target_ms - 5000.0).max(0.0);
-        let high = target_ms + 15_000.0;
-        let deadline = Instant::now() + Duration::from_secs(15);
-
-        let mut seek_ok = false;
-        let mut position_samples = Vec::new();
-        while Instant::now() < deadline {
-            time::sleep(consts::POLL_INTERVAL).await;
-            let pos = self.get_position_ms().await?;
-            position_samples.push(pos);
-            if (low..=high).contains(&pos) {
-                seek_ok = true;
-                break;
-            }
-        }
-
-        if !seek_ok {
-            warn!("[drm_seek] {label}: seek NOT ok, positions={position_samples:?}");
-            return Ok((false, false));
-        }
-
-        let mut positions = Vec::new();
-        let steps = 16;
-        for _ in 0..steps {
-            time::sleep(consts::POLL_INTERVAL).await;
-            let pos = self.get_position_ms().await?;
-            positions.push(pos);
-        }
-
-        let events = self.collect_browser_logs().await;
-
-        let advancing =
-            positions.len() >= 2 && positions.last().copied().unwrap_or(0.0) > positions[0] + 100.0;
-
-        if !advancing {
-            warn!("[drm_seek] {label}: NOT advancing, positions={positions:?}\nevents:\n{events}");
-        }
-
-        Ok((true, advancing))
+    async fn save_screenshot(&self, path: &str) {
+        let _ = self.driver.screenshot(Path::new(path)).await;
     }
 
     async fn scenario_crossfade(&self, tracks: TrackIndexes) -> Result<(), String> {
@@ -1497,96 +1253,6 @@ impl WasmPlayerSelenium {
         time::sleep(Duration::from_secs(15)).await;
         self.assert_motion("crossfade stable", Duration::from_secs(3), 250.0)
             .await
-    }
-
-    async fn scenario_seek_hang(&self, tracks: TrackIndexes) -> Result<(), String> {
-        self.select_track_and_wait(tracks.mp3, "MP3").await?;
-
-        let (started, _) = self
-            .check_playback_advancing(Duration::from_secs(3), consts::POLL_INTERVAL)
-            .await?;
-        if !started {
-            return Err("playback did not start for MP3 seek scenario".to_string());
-        }
-
-        let plan = [
-            (50_000.0, "cycle1-fwd50"),
-            (100_000.0, "cycle1-fwd100"),
-            (12_000.0, "cycle1-bwd12"),
-            (80_000.0, "cycle2-fwd80"),
-            (5000.0, "cycle2-bwd5"),
-        ];
-
-        let mut failures = Vec::new();
-        for (target, label) in plan {
-            let (seek_ok, playback_ok) = self.seek_and_verify(target, label).await?;
-            if !(seek_ok && playback_ok) {
-                failures.push((label, seek_ok, playback_ok));
-            }
-        }
-
-        if failures.is_empty() {
-            return Ok(());
-        }
-
-        Err(format!("seek scenario failures: {failures:?}"))
-    }
-
-    async fn scenario_playlist_crash(&self, tracks: TrackIndexes) -> Result<(), String> {
-        for idx in [tracks.hls, tracks.mp3, tracks.hls] {
-            self.click_playlist_item(idx).await?;
-            time::sleep(Duration::from_millis(300)).await;
-        }
-
-        time::sleep(Duration::from_secs(5)).await;
-
-        let count = self
-            .driver
-            .execute(
-                "return document.querySelector('#playlist') ? document.querySelector('#playlist').children.length : -1;",
-                Vec::<Value>::new(),
-            )
-            .await
-            .map_err(|err| format!("playlist count script failed: {err}"))?
-            .convert::<i64>()
-            .map_err(|err| format!("playlist count conversion failed: {err}"))?;
-
-        if count <= 0 {
-            return Err(format!("playlist appears broken, children={count}"));
-        }
-
-        Ok(())
-    }
-
-    async fn scenario_hls_playback(&self, tracks: TrackIndexes) -> Result<(), String> {
-        self.select_track_and_wait(tracks.hls, "HLS").await?;
-
-        let (started, _) = self
-            .check_playback_advancing(Duration::from_secs(5), consts::POLL_INTERVAL)
-            .await?;
-        if !started {
-            return Err("hls playback did not start".to_string());
-        }
-
-        let plan = [
-            (30_000.0, "hls-fwd30"),
-            (60_000.0, "hls-fwd60"),
-            (10_000.0, "hls-bwd10"),
-        ];
-
-        let mut failures = Vec::new();
-        for (target, label) in plan {
-            let (seek_ok, playback_ok) = self.seek_and_verify(target, label).await?;
-            if !(seek_ok && playback_ok) {
-                failures.push((label, seek_ok, playback_ok));
-            }
-        }
-
-        if failures.is_empty() {
-            return Ok(());
-        }
-
-        Err(format!("hls scenario failures: {failures:?}"))
     }
 
     async fn scenario_drm_playback(&self, tracks: TrackIndexes) -> Result<(), String> {
@@ -1630,37 +1296,371 @@ impl WasmPlayerSelenium {
         Err(format!("drm scenario failures:\n{}", failures.join("\n")))
     }
 
-    async fn run_diagnostic_suite(&self) -> Result<(), String> {
-        let tracks = self.prepare_local_tracks().await?;
-        self.scenario_crossfade(tracks).await?;
-
-        let tracks = self.prepare_local_tracks().await?;
-        self.scenario_seek_hang(tracks).await?;
-
-        let tracks = self.prepare_local_tracks().await?;
-        self.scenario_playlist_crash(tracks).await?;
-
-        let tracks = self.prepare_local_tracks().await?;
-        self.scenario_hls_playback(tracks).await?;
-
-        let tracks = self.prepare_local_tracks().await?;
-        self.scenario_drm_playback(tracks).await
-    }
-
-    async fn run_hls_log_scenario(&self) -> Result<(), String> {
-        let tracks = self.prepare_local_tracks().await?;
+    async fn scenario_hls_playback(&self, tracks: TrackIndexes) -> Result<(), String> {
         self.select_track_and_wait(tracks.hls, "HLS").await?;
 
-        for _ in 0..40 {
-            time::sleep(consts::POLL_INTERVAL).await;
+        let (started, _) = self
+            .check_playback_advancing(Duration::from_secs(5), consts::POLL_INTERVAL)
+            .await?;
+        if !started {
+            return Err("hls playback did not start".to_string());
         }
 
+        let plan = [
+            (30_000.0, "hls-fwd30"),
+            (60_000.0, "hls-fwd60"),
+            (10_000.0, "hls-bwd10"),
+        ];
+
+        let mut failures = Vec::new();
+        for (target, label) in plan {
+            let (seek_ok, playback_ok) = self.seek_and_verify(target, label).await?;
+            if !(seek_ok && playback_ok) {
+                failures.push((label, seek_ok, playback_ok));
+            }
+        }
+
+        if failures.is_empty() {
+            return Ok(());
+        }
+
+        Err(format!("hls scenario failures: {failures:?}"))
+    }
+
+    async fn scenario_playlist_crash(&self, tracks: TrackIndexes) -> Result<(), String> {
+        for idx in [tracks.hls, tracks.mp3, tracks.hls] {
+            self.click_playlist_item(idx).await?;
+            time::sleep(Duration::from_millis(300)).await;
+        }
+
+        time::sleep(Duration::from_secs(5)).await;
+
+        let count = self
+            .driver
+            .execute(
+                "return document.querySelector('#playlist') ? document.querySelector('#playlist').children.length : -1;",
+                Vec::<Value>::new(),
+            )
+            .await
+            .map_err(|err| format!("playlist count script failed: {err}"))?
+            .convert::<i64>()
+            .map_err(|err| format!("playlist count conversion failed: {err}"))?;
+
+        if count <= 0 {
+            return Err(format!("playlist appears broken, children={count}"));
+        }
+
+        Ok(())
+    }
+
+    async fn scenario_seek_hang(&self, tracks: TrackIndexes) -> Result<(), String> {
+        self.select_track_and_wait(tracks.mp3, "MP3").await?;
+
+        let (started, _) = self
+            .check_playback_advancing(Duration::from_secs(3), consts::POLL_INTERVAL)
+            .await?;
+        if !started {
+            return Err("playback did not start for MP3 seek scenario".to_string());
+        }
+
+        let plan = [
+            (50_000.0, "cycle1-fwd50"),
+            (100_000.0, "cycle1-fwd100"),
+            (12_000.0, "cycle1-bwd12"),
+            (80_000.0, "cycle2-fwd80"),
+            (5000.0, "cycle2-bwd5"),
+        ];
+
+        let mut failures = Vec::new();
+        for (target, label) in plan {
+            let (seek_ok, playback_ok) = self.seek_and_verify(target, label).await?;
+            if !(seek_ok && playback_ok) {
+                failures.push((label, seek_ok, playback_ok));
+            }
+        }
+
+        if failures.is_empty() {
+            return Ok(());
+        }
+
+        Err(format!("seek scenario failures: {failures:?}"))
+    }
+
+    async fn seek_and_verify(&self, target_ms: f64, label: &str) -> Result<(bool, bool), String> {
+        self.driver
+            .execute(
+                "window.__player && window.__player.seek(arguments[0]);",
+                vec![json!(target_ms)],
+            )
+            .await
+            .map_err(|err| format!("seek '{label}' command failed: {err}"))?;
+
+        let low = (target_ms - 5000.0).max(0.0);
+        let high = target_ms + 15_000.0;
+        let deadline = Instant::now() + Duration::from_secs(10);
+
+        let mut seek_ok = false;
+        while Instant::now() < deadline {
+            time::sleep(consts::POLL_INTERVAL).await;
+            let pos = self.get_position_ms().await?;
+            if (low..=high).contains(&pos) {
+                seek_ok = true;
+                break;
+            }
+        }
+
+        if !seek_ok {
+            return Ok((false, false));
+        }
+
+        let (playback_ok, _) = self
+            .check_playback_advancing(Duration::from_secs(3), consts::POLL_INTERVAL)
+            .await?;
+        Ok((true, playback_ok))
+    }
+
+    async fn seek_ratio(&self, ratio: f64, tolerance_ms: f64) -> Result<f64, String> {
+        let snap = self.snapshot().await;
+        let duration_ms = snap.dur.unwrap_or(0.0);
+        if duration_ms <= 0.0 {
+            return Err(format!("cannot seek: unknown duration; snapshot={snap:?}"));
+        }
+
+        let ratio = ratio.clamp(0.0, 1.0);
+        let target = duration_ms * ratio;
+
+        self.driver
+            .execute(
+                r#"
+                    const slider = document.getElementById('seek-slider');
+                    const target = arguments[0];
+                    slider.value = String(target);
+                    slider.dispatchEvent(new Event('input', { bubbles: true }));
+                    slider.dispatchEvent(new Event('change', { bubbles: true }));
+                "#,
+                vec![json!(target)],
+            )
+            .await
+            .map_err(|err| format!("seek via slider failed: {err}"))?;
+
+        let reached_via_slider = self
+            .wait_for(
+                &format!("seek ratio {ratio:.3} via slider"),
+                Duration::from_secs(12),
+                Duration::from_millis(200),
+                |s| (s.pos.unwrap_or(0.0) - target).abs() <= tolerance_ms,
+            )
+            .await
+            .is_ok();
+        if !reached_via_slider {
+            self.driver
+                .execute(
+                    "window.__player && window.__player.seek(arguments[0]);",
+                    vec![json!(target)],
+                )
+                .await
+                .map_err(|err| format!("seek fallback failed: {err}"))?;
+
+            self.wait_for(
+                &format!("seek ratio {ratio:.3} via fallback"),
+                Duration::from_secs(30),
+                Duration::from_millis(200),
+                |s| (s.pos.unwrap_or(0.0) - target).abs() <= tolerance_ms,
+            )
+            .await?;
+        }
+
+        Ok(target)
+    }
+
+    async fn seek_to_start_and_verify(&self, require_play_click: bool) -> Result<(), String> {
+        self.seek_ratio(0.0, 2000.0).await?;
+
+        if require_play_click {
+            self.click_button("play-btn").await?;
+        }
+
+        self.wait_for(
+            "position near start after seek",
+            Duration::from_secs(10),
+            consts::CHECK_INTERVAL,
+            |snap| snap.pos.unwrap_or(0.0) <= 2500.0,
+        )
+        .await?;
+
+        self.assert_motion("playback resumes from start", Duration::from_secs(3), 250.0)
+            .await
+    }
+
+    async fn select_track_and_wait(&self, index: usize, label: &str) -> Result<(), String> {
+        self.click_playlist_item(index).await?;
+
+        self.wait_for(
+            &format!("track {label} selected"),
+            self.config.wait_timeout,
+            consts::CHECK_INTERVAL,
+            |snap| snap.active_index == Some(index),
+        )
+        .await?;
+
+        self.click_button("play-btn").await?;
+
+        self.wait_for(
+            &format!("track {label} duration known"),
+            self.config.wait_timeout,
+            consts::CHECK_INTERVAL,
+            |snap| snap.dur.unwrap_or(0.0) > 0.0,
+        )
+        .await?;
+
         self.assert_motion(
-            "hls log scenario still advancing",
-            Duration::from_secs(3),
-            200.0,
+            &format!("{label} playback started"),
+            Duration::from_secs(4),
+            350.0,
         )
         .await
+    }
+
+    async fn set_volume_percent(&self, percent: u8) -> Result<(), String> {
+        if percent > 100 {
+            return Err(format!("volume percent out of range: {percent}"));
+        }
+
+        let value = f64::from(percent) / 100.0;
+        self.driver
+            .execute(
+                r#"
+                    const slider = document.getElementById('volume-slider');
+                    slider.value = String(arguments[0]);
+                    slider.dispatchEvent(new Event('input', { bubbles: true }));
+                    slider.dispatchEvent(new Event('change', { bubbles: true }));
+                "#,
+                vec![json!(value)],
+            )
+            .await
+            .map_err(|err| format!("set volume failed: {err}"))?;
+
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < deadline {
+            let current = self
+                .driver
+                .execute(
+                    "return window.__player ? window.__player.volume() : -1;",
+                    Vec::<Value>::new(),
+                )
+                .await
+                .map_err(|err| format!("get volume failed: {err}"))?
+                .convert::<f64>()
+                .map_err(|err| format!("volume conversion failed: {err}"))?;
+
+            if (current - value).abs() <= 0.011 {
+                return Ok(());
+            }
+            time::sleep(consts::CHECK_INTERVAL).await;
+        }
+
+        Err(format!("volume did not reach {value} in time"))
+    }
+
+    async fn snapshot(&self) -> Snapshot {
+        let script = r#"
+            const status = document.getElementById('status')?.textContent ?? '';
+            const items = [...document.querySelectorAll('#playlist li')];
+            const playlist = items.map((el) => el.textContent ?? '');
+            const activeIndex = items.findIndex((el) => el.classList.contains('active'));
+            const out = {
+                status,
+                playlist,
+                activeIndex: activeIndex >= 0 ? activeIndex : null,
+            };
+            if (window.__player) {
+                out.pos = window.__player.currentTimeMs();
+                out.playingRate = window.__player.playingRate();
+                out.dur = window.__durationMs ?? 0;
+                out.rtProcessCalls = window.__player.rtProcessCalls();
+                out.rtUnderruns = window.__player.rtUnderruns();
+            }
+            return out;
+        "#;
+
+        let result = self.driver.execute(script, Vec::<Value>::new()).await;
+        match result {
+            Ok(ret) => ret.convert::<Snapshot>().unwrap_or_default(),
+            Err(_) => Snapshot::default(),
+        }
+    }
+
+    async fn stop_and_replay_verify(&self) -> Result<(), String> {
+        self.click_button("stop-btn").await?;
+
+        self.wait_for(
+            "stop state reflected",
+            Duration::from_secs(10),
+            consts::CHECK_INTERVAL,
+            |snap| snap.status.contains("Stopped") && snap.pos.unwrap_or(0.0) <= 2500.0,
+        )
+        .await?;
+
+        self.click_button("play-btn").await?;
+
+        self.wait_for(
+            "play after stop starts from beginning",
+            Duration::from_secs(10),
+            consts::CHECK_INTERVAL,
+            |snap| snap.pos.unwrap_or(0.0) <= 4000.0,
+        )
+        .await?;
+
+        self.assert_motion("stop->play restart", Duration::from_secs(3), 250.0)
+            .await
+    }
+
+    async fn wait_between_switches(&self, label: &str) -> Result<(), String> {
+        self.assert_motion(
+            &format!("{label} stable before wait"),
+            Duration::from_secs(2),
+            300.0,
+        )
+        .await?;
+
+        time::sleep(Duration::from_secs(self.config.switch_wait_seconds)).await;
+
+        self.assert_motion(
+            &format!("{label} stable after wait"),
+            Duration::from_secs(2),
+            300.0,
+        )
+        .await
+    }
+
+    async fn wait_for<F>(
+        &self,
+        description: &str,
+        timeout: Duration,
+        interval: Duration,
+        mut condition: F,
+    ) -> Result<Snapshot, String>
+    where
+        F: FnMut(&Snapshot) -> bool,
+    {
+        let deadline = Instant::now() + timeout;
+        let mut last = Snapshot::default();
+
+        while Instant::now() < deadline {
+            last = self.snapshot().await;
+            if condition(&last) {
+                return Ok(last);
+            }
+            time::sleep(interval).await;
+        }
+
+        // A timeout alone hides why: surface what the browser actually saw
+        // (console errors, uncaught exceptions, unhandled rejections) rather
+        // than only the last polled snapshot.
+        let logs = self.collect_browser_logs().await;
+        Err(format!(
+            "timeout waiting for {description}; last_snapshot={last:?}\nbrowser logs:\n{logs}"
+        ))
     }
 }
 

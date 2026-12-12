@@ -31,6 +31,21 @@ pub(super) struct AdmittedCase<'a> {
 }
 
 impl Case {
+    pub(super) fn admitted(&self) -> AdmittedCase<'_> {
+        AdmittedCase {
+            id: &self.id,
+            fingerprint: self.fingerprint(),
+            parameters: &self.parameters,
+            boundary: &self.boundary,
+        }
+    }
+
+    pub(super) fn fingerprint(&self) -> String {
+        let canonical = serde_json::to_vec(&(&self.id, &self.parameters, &self.boundary))
+            .expect("case declaration serialization is infallible");
+        sha256(&canonical)
+    }
+
     pub(super) fn validate(&self) -> Result<()> {
         ensure!(!self.id.trim().is_empty(), "case ID must not be empty");
         ensure!(
@@ -55,20 +70,5 @@ impl Case {
             );
         }
         Ok(())
-    }
-
-    pub(super) fn admitted(&self) -> AdmittedCase<'_> {
-        AdmittedCase {
-            id: &self.id,
-            fingerprint: self.fingerprint(),
-            parameters: &self.parameters,
-            boundary: &self.boundary,
-        }
-    }
-
-    pub(super) fn fingerprint(&self) -> String {
-        let canonical = serde_json::to_vec(&(&self.id, &self.parameters, &self.boundary))
-            .expect("case declaration serialization is infallible");
-        sha256(&canonical)
     }
 }

@@ -5,7 +5,7 @@ use kithara::{
         CancelToken,
         sync::Arc,
         time::{Duration, sleep},
-        tokio::{sync::mpsc, task},
+        tokio::{runtime::Handle, sync::mpsc, task},
     },
     play::wasm as play_wasm,
 };
@@ -42,7 +42,7 @@ pub async fn run(shutdown: CancelToken) -> Result<(), FrontendError> {
     );
 
     let document = Config::load(None, None)?;
-    let runtime = kithara::platform::tokio::runtime::Handle::try_current()?;
+    let runtime = Handle::try_current()?;
     let app = document.app();
     let mut palette = Palette::default();
     palette.apply(app.palette);

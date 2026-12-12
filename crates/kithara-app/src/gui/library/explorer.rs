@@ -57,18 +57,6 @@ impl Explorer {
     const HOME: &str = "home";
     const ID: &'static str = "explorer";
 
-    pub(in crate::gui) fn registered(
-        home: Option<PathBuf>,
-        runtime: Handle,
-    ) -> (Registration, FolderPicker) {
-        let (found, arrivals) = mpsc::unbounded_channel();
-        let picker = FolderPicker::new(found.clone(), runtime.clone());
-        let registration = super::listed(Self::ID, move |text| {
-            Ok(Box::new(Self::new(home, runtime, found, arrivals, text)?))
-        });
-        (registration, picker)
-    }
-
     fn new(
         home: Option<PathBuf>,
         runtime: Handle,
@@ -159,6 +147,18 @@ impl Explorer {
         self.nodes = nodes;
     }
 
+    pub(in crate::gui) fn registered(
+        home: Option<PathBuf>,
+        runtime: Handle,
+    ) -> (Registration, FolderPicker) {
+        let (found, arrivals) = mpsc::unbounded_channel();
+        let picker = FolderPicker::new(found.clone(), runtime.clone());
+        let registration = super::listed(Self::ID, move |text| {
+            Ok(Box::new(Self::new(home, runtime, found, arrivals, text)?))
+        });
+        (registration, picker)
+    }
+
     fn shown(&self) -> Option<&Listing> {
         self.shown
             .as_ref()
@@ -188,6 +188,13 @@ impl LibrarySource for Explorer {
         Self::ID
     }
 
+    fn row_key(&self, row: usize) -> Option<&str> {
+        match self.shown() {
+            Some(Listing::Listed(folder)) => folder.tracks.get(row).map(super::track::Track::url),
+            _ => None,
+        }
+    }
+
     fn rows(&self, selected: Option<&str>) -> Vec<TableRow<'_>> {
         match self.shown() {
             Some(Listing::Listed(folder)) => folder
@@ -196,13 +203,6 @@ impl LibrarySource for Explorer {
                 .map(|track| track.row(selected == Some(track.url())))
                 .collect(),
             _ => Vec::new(),
-        }
-    }
-
-    fn row_key(&self, row: usize) -> Option<&str> {
-        match self.shown() {
-            Some(Listing::Listed(folder)) => folder.tracks.get(row).map(super::track::Track::url),
-            _ => None,
         }
     }
 

@@ -34,26 +34,6 @@ impl TrackArtifacts {
         }
     }
 
-    delegate::delegate! {
-        to self.analysis {
-            /// The local analysis result, when a pass produced one.
-            #[call(as_ref)]
-            pub(crate) const fn analysis(&self) -> Option<&TrackAnalysis>;
-            /// The beat grid to paint and to clock against.
-            #[expr($.and_then(TrackAnalysis::grid))]
-            #[call(as_ref)]
-            pub(crate) fn grid(&self) -> Option<&BeatGridModel>;
-            /// The track's analysed key.
-            #[expr(key_of($))]
-            #[call(as_ref)]
-            pub(crate) fn key(&self) -> Option<MusicalKey>;
-            /// The waveform to draw.
-            #[expr($.and_then(TrackAnalysis::waveform))]
-            #[call(as_ref)]
-            pub(crate) fn waveform(&self) -> Option<&Waveform>;
-        }
-    }
-
     /// What this publication settles on for its track's grid.
     pub(crate) fn grid_state(&self) -> GridState<'_> {
         let refused = |reason: &str| {
@@ -81,6 +61,26 @@ impl TrackArtifacts {
             .as_ref()
             .filter(|analysis| analysis.waveform().is_some())
             .map(|analysis| ArtifactId::Analysed(analysis.token().clone(), analysis.revision()))
+    }
+
+    delegate::delegate! {
+        to self.analysis {
+            /// The local analysis result, when a pass produced one.
+            #[call(as_ref)]
+            pub(crate) const fn analysis(&self) -> Option<&TrackAnalysis>;
+            /// The beat grid to paint and to clock against.
+            #[expr($.and_then(TrackAnalysis::grid))]
+            #[call(as_ref)]
+            pub(crate) fn grid(&self) -> Option<&BeatGridModel>;
+            /// The track's analysed key.
+            #[expr(key_of($))]
+            #[call(as_ref)]
+            pub(crate) fn key(&self) -> Option<MusicalKey>;
+            /// The waveform to draw.
+            #[expr($.and_then(TrackAnalysis::waveform))]
+            #[call(as_ref)]
+            pub(crate) fn waveform(&self) -> Option<&Waveform>;
+        }
     }
 }
 

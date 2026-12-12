@@ -26,6 +26,11 @@ pub struct Catalog {
 }
 
 impl Catalog {
+    #[cfg(feature = "gui")]
+    pub(crate) fn get(&self, id: TrackId) -> Option<&Playable> {
+        self.entries.get(&id)
+    }
+
     /// Loads a catalogue track, retaining an existing resource with the same identity.
     ///
     /// # Errors
@@ -73,6 +78,11 @@ impl Catalog {
         queue.select(id, transition)
     }
 
+    #[cfg(feature = "gui")]
+    pub(crate) fn remove(&mut self, id: TrackId) {
+        self.entries.remove(&id);
+    }
+
     /// Selects an available source for the named current catalogue track.
     ///
     /// # Errors
@@ -104,16 +114,6 @@ impl Catalog {
             return Ok(());
         }
         queue.replace_source(id, resource(track, choice.source.as_str(), config))
-    }
-
-    #[cfg(feature = "gui")]
-    pub(crate) fn get(&self, id: TrackId) -> Option<&Playable> {
-        self.entries.get(&id)
-    }
-
-    #[cfg(feature = "gui")]
-    pub(crate) fn remove(&mut self, id: TrackId) {
-        self.entries.remove(&id);
     }
 }
 

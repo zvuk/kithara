@@ -102,11 +102,63 @@ impl<const CHANNELS: usize> IsolatorEq<CHANNELS> {
         })
     }
 
-    /// Runs one frame of every channel.
-    #[inline]
-    pub fn process_frame(&mut self, input: [f32; CHANNELS]) -> [f32; CHANNELS] {
-        self.process_block(input.each_ref().map(std::slice::from_ref))
-            .map(|output| output[0])
+    fn apply_routing(&mut self, input: &[&[f32]; CHANNELS], frames: usize) {
+        if self.bypass.has_settled() && self.silence.has_settled() {
+            if self.silence.first_gain_target() >= 0.99999 {
+                for plane in &mut self.output {
+                    plane[..frames].fill(0.0);
+                }
+                return;
+            }
+            if self.silence.second_gain_target() >= 0.99999 {
+                if self.bypass.first_gain_target() >= 0.99999 {
+                    for (plane, dry) in self.output.iter_mut().zip(input) {
+                        let dst = &mut plane[..frames];
+                        dst.copy_from_slice(&dry[..frames]);
+                        kithara_dsp::sanitize(dst);
+                    }
+                    return;
+                }
+                if self.bypass.second_gain_target() >= 0.99999 {
+                    for plane in &mut self.output {
+                        kithara_dsp::sanitize(&mut plane[..frames]);
+                    }
+                    return;
+                }
+            }
+        }
+        let mut scratch = [[0.0_f32]; 2];
+        for frame in 0..frames {
+            let dry = input.map(|plane| [sanitize_sample(plane[frame])]);
+            let mut wet = self
+                .output
+                .each_ref()
+                .map(|plane| [sanitize_sample(plane[frame])]);
+            let [first, second] = &mut scratch;
+            self.bypass
+                .mix_dry_into_wet(&dry, &mut wet, 0..1, 0..1, first, second);
+            self.silence.mix_dry_into_wet(
+                &[[0.0_f32]; CHANNELS],
+                &mut wet,
+                0..1,
+                0..1,
+                first,
+                second,
+            );
+            for (plane, [wet]) in self.output.iter_mut().zip(wet) {
+                plane[frame] = sanitize_sample(wet);
+            }
+        }
+    }
+
+    pub(super) fn clear_kills(&mut self) {
+        if self.gains.clear_kills() {
+            self.bypass_owner = None;
+            self.silence_owner = None;
+            self.update_mix(None);
+            self.bypass.reset_to_target();
+            self.silence.reset_to_target();
+        }
     }
 
     /// Runs the common prefix of the channel planes, at most one EQ block, and returns it.
@@ -157,53 +209,11 @@ impl<const CHANNELS: usize> IsolatorEq<CHANNELS> {
         self.output.each_mut().map(|plane| &mut plane[..frames])
     }
 
-    fn apply_routing(&mut self, input: &[&[f32]; CHANNELS], frames: usize) {
-        if self.bypass.has_settled() && self.silence.has_settled() {
-            if self.silence.first_gain_target() >= 0.99999 {
-                for plane in &mut self.output {
-                    plane[..frames].fill(0.0);
-                }
-                return;
-            }
-            if self.silence.second_gain_target() >= 0.99999 {
-                if self.bypass.first_gain_target() >= 0.99999 {
-                    for (plane, dry) in self.output.iter_mut().zip(input) {
-                        let dst = &mut plane[..frames];
-                        dst.copy_from_slice(&dry[..frames]);
-                        kithara_dsp::sanitize(dst);
-                    }
-                    return;
-                }
-                if self.bypass.second_gain_target() >= 0.99999 {
-                    for plane in &mut self.output {
-                        kithara_dsp::sanitize(&mut plane[..frames]);
-                    }
-                    return;
-                }
-            }
-        }
-        let mut scratch = [[0.0_f32]; 2];
-        for frame in 0..frames {
-            let dry = input.map(|plane| [sanitize_sample(plane[frame])]);
-            let mut wet = self
-                .output
-                .each_ref()
-                .map(|plane| [sanitize_sample(plane[frame])]);
-            let [first, second] = &mut scratch;
-            self.bypass
-                .mix_dry_into_wet(&dry, &mut wet, 0..1, 0..1, first, second);
-            self.silence.mix_dry_into_wet(
-                &[[0.0_f32]; CHANNELS],
-                &mut wet,
-                0..1,
-                0..1,
-                first,
-                second,
-            );
-            for (plane, [wet]) in self.output.iter_mut().zip(wet) {
-                plane[frame] = sanitize_sample(wet);
-            }
-        }
+    /// Runs one frame of every channel.
+    #[inline]
+    pub fn process_frame(&mut self, input: [f32; CHANNELS]) -> [f32; CHANNELS] {
+        self.process_block(input.each_ref().map(std::slice::from_ref))
+            .map(|output| output[0])
     }
 
     pub fn reset(&mut self) {
@@ -218,27 +228,6 @@ impl<const CHANNELS: usize> IsolatorEq<CHANNELS> {
         self.update_mix(None);
         self.bypass.reset_to_target();
         self.silence.reset_to_target();
-    }
-
-    pub fn set_gain(&mut self, band: usize, gain_db: GainDb) {
-        self.gains.set(band, gain_db);
-        self.update_mix(Some(RoutingOwner::Gain(band)));
-    }
-
-    pub(super) fn set_kill(&mut self, band: usize, on: bool) {
-        if self.gains.set_kill(band, on) {
-            self.update_mix(Some(RoutingOwner::Kill));
-        }
-    }
-
-    pub(super) fn clear_kills(&mut self) {
-        if self.gains.clear_kills() {
-            self.bypass_owner = None;
-            self.silence_owner = None;
-            self.update_mix(None);
-            self.bypass.reset_to_target();
-            self.silence.reset_to_target();
-        }
     }
 
     pub(crate) fn set_explicit(&mut self, band: usize, gain_db: GainDb) {
@@ -268,6 +257,17 @@ impl<const CHANNELS: usize> IsolatorEq<CHANNELS> {
         }
     }
 
+    pub fn set_gain(&mut self, band: usize, gain_db: GainDb) {
+        self.gains.set(band, gain_db);
+        self.update_mix(Some(RoutingOwner::Gain(band)));
+    }
+
+    pub(super) fn set_kill(&mut self, band: usize, on: bool) {
+        if self.gains.set_kill(band, on) {
+            self.update_mix(Some(RoutingOwner::Kill));
+        }
+    }
+
     fn update_mix(&mut self, owner: Option<RoutingOwner>) {
         let (bypass, silence) = self.gains.bypass_and_silence();
         update_route(&mut self.bypass, &mut self.bypass_owner, bypass, owner);
@@ -293,8 +293,8 @@ impl<const CHANNELS: usize> IsolatorEq<CHANNELS> {
                 .update_sample_rate(hertz(f64::from(rate.get())))
                 .unwrap_or_else(|error| panic!("validated EQ sample-rate retune: {error}"));
         } else {
-            let channels = NonZeroUsize::new(CHANNELS)
-                .unwrap_or_else(|| panic!("validated EQ channel count is non-zero"));
+            let channels =
+                NonZeroUsize::new(CHANNELS).expect("validated EQ channel count is non-zero");
             (self.filters, self.active_bands) =
                 build_crossover(channels, &self.crossover_freqs, rate.get())
                     .unwrap_or_else(|error| panic!("validated EQ crossover rebuild: {error}"));

@@ -14,11 +14,12 @@ use kithara_bufpool::{HasPool, PoolRegion};
 use kithara_command::{Inbox, Sender};
 use kithara_decode::{DecodeError, TrackMetadata};
 use kithara_events::{EventBus, EventReceiver, EventSet};
+use kithara_hls::Hls;
 use kithara_platform::{
     CancelToken, CancelWakerGuard, maybe_send::BoxFuture, sync::Arc, time::Duration,
 };
 use kithara_render::{
-    LaneProtocol, LaneStart, LoadRefusal, Open, OpenedPcm, PcmReceiver, TrackConfig,
+    LaneProtocol, LaneStart, LoadRefusal, Open, OpenedPcm, PcmReceiver, StreamWake, TrackConfig,
 };
 use kithara_signal::{AudioSpec, FrameCount};
 use tracing::warn;
@@ -56,6 +57,21 @@ pub struct Resource {
 }
 
 impl Resource {
+    /// Wraps a directly owned reader and prepares its first input off-RT.
+    #[must_use]
+    pub fn from_reader<R: AudioReader + 'static>(mut reader: R, src: Option<Arc<str>>) -> Self {
+        let bus = reader.event_bus().clone();
+        let src = src.unwrap_or_else(|| Arc::from("unknown"));
+        if let Err(error) = reader.preload() {
+            warn!(%src, %error, "resource preload failed");
+        }
+        Self {
+            src,
+            bus,
+            reader: Box::new(reader),
+        }
+    }
+
     /// Opens a decoded source for direct pulls by the dispatcher owning `wake`.
     ///
     /// # Errors
@@ -71,8 +87,7 @@ impl Resource {
     {
         let src: Arc<str> = Arc::from(config.src.to_string());
         let source_type = SourceType::detect(&config.src)?;
-        let wake: Arc<dyn kithara_stream::WorkerWake> =
-            Arc::new(kithara_render::StreamWake::new(wake));
+        let wake: Arc<dyn kithara_stream::WorkerWake> = Arc::new(StreamWake::new(wake));
         Ok(match source_type {
             SourceType::RemoteFile(_) | SourceType::LocalFile(_) => Self::from_reader(
                 Audio::prepare(config.build_file_config(None), wake, pools).await?,
@@ -83,6 +98,14 @@ impl Resource {
                 Some(src),
             ),
         })
+    }
+
+    /// Prepares input on the reader's owning thread without a producer gate.
+    ///
+    /// # Errors
+    /// Returns the reader's source or decoder failure.
+    pub async fn preload(&mut self) -> Result<(), AudioReadError> {
+        self.reader.preload()
     }
 
     /// Resolves duration and encryption metadata without attaching a lane or
@@ -102,7 +125,7 @@ impl Resource {
             SourceType::HlsStream(_) => {
                 let hls_config = config.build_hls_stream_config(pools)?;
                 let metadata =
-                    kithara_hls::Hls::probe_metadata(hls_config)
+                    Hls::probe_metadata(hls_config)
                         .await
                         .map_err(|error| DecodeError::Io {
                             source: std::io::Error::other(error),
@@ -124,29 +147,6 @@ impl Resource {
                 })
             }
         }
-    }
-
-    /// Wraps a directly owned reader and prepares its first input off-RT.
-    #[must_use]
-    pub fn from_reader<R: AudioReader + 'static>(mut reader: R, src: Option<Arc<str>>) -> Self {
-        let bus = reader.event_bus().clone();
-        let src = src.unwrap_or_else(|| Arc::from("unknown"));
-        if let Err(error) = reader.preload() {
-            warn!(%src, %error, "resource preload failed");
-        }
-        Self {
-            src,
-            bus,
-            reader: Box::new(reader),
-        }
-    }
-
-    /// Prepares input on the reader's owning thread without a producer gate.
-    ///
-    /// # Errors
-    /// Returns the reader's source or decoder failure.
-    pub async fn preload(&mut self) -> Result<(), AudioReadError> {
-        self.reader.preload()
     }
 
     /// Subscribe to unified source and decoder events.
@@ -249,6 +249,20 @@ impl Debug for ResourceLoad {
 }
 
 impl ResourceLoad {
+    fn config_geometry(
+        track: &TrackConfig,
+        rate: Option<NonZeroU32>,
+    ) -> Result<LaneGeometry, PlayError> {
+        let ring_depth = geometry(track.warp(), track.audio_buffer_chunks())?;
+        let rate = rate.ok_or_else(|| {
+            PlayError::Internal("lane geometry requires the prepared host sample rate".into())
+        })?;
+        Ok(LaneGeometry {
+            ring_depth,
+            declick: track.declick_frames(rate),
+        })
+    }
+
     /// Allocates the owner's lane sender before transferring the inbox in Load.
     pub(crate) fn lane_channel(&self) -> LaneChannel {
         (self.channel)()
@@ -311,20 +325,6 @@ impl ResourceLoad {
             geometry,
         }
     }
-
-    fn config_geometry(
-        track: &TrackConfig,
-        rate: Option<NonZeroU32>,
-    ) -> Result<LaneGeometry, PlayError> {
-        let ring_depth = geometry(track.warp(), track.audio_buffer_chunks())?;
-        let rate = rate.ok_or_else(|| {
-            PlayError::Internal("lane geometry requires the prepared host sample rate".into())
-        })?;
-        Ok(LaneGeometry {
-            ring_depth,
-            declick: track.declick_frames(rate),
-        })
-    }
 }
 
 /// The owner-facing receiver and source facts returned by a dispatcher load.
@@ -358,8 +358,8 @@ impl OpenedTrack {
 }
 
 impl Open for ResourceLoad {
-    type Opened = OpenedTrack;
     type Lane = ResourceLane;
+    type Opened = OpenedTrack;
 
     /// Opens once with cancellation and concrete pool ownership captured at construction.
     async fn open(
@@ -867,15 +867,15 @@ mod tests {
     }
 
     impl LaneTask for EofReader {
+        fn poll_commands(&mut self, _context: &mut std::task::Context<'_>) -> std::task::Poll<()> {
+            std::task::Poll::Pending
+        }
+
         fn preload_status(&mut self) -> Result<bool, LoadRefusal> {
             Ok(true)
         }
 
         fn set_priority(&mut self, _class: kithara_render::ServiceClass) {}
-
-        fn poll_commands(&mut self, _context: &mut std::task::Context<'_>) -> std::task::Poll<()> {
-            std::task::Poll::Pending
-        }
     }
 
     use crate::consts::{FILL_TICKS, RATE_RING_PACKETS};

@@ -77,6 +77,16 @@ impl FilterSettings {
         })
     }
 
+    /// Geometric interpolation from the edge (distance 0) to the extreme (distance 1).
+    fn cutoff(&self, kind: Kind, distance: f64) -> f64 {
+        let (edge, extreme) = match kind {
+            Kind::LowPass => (self.low_edge, self.low_extreme),
+            Kind::HighPass => (self.high_edge, self.high_extreme),
+        };
+        let edge = f64::from(edge);
+        edge * (f64::from(extreme) / edge).powf(distance)
+    }
+
     /// The response a knob position asks for at `rate`, `None` at the center.
     ///
     /// The cutoff never exceeds 0.45 of `rate`: near the
@@ -92,15 +102,5 @@ impl FilterSettings {
             return None;
         };
         Some((side, self.cutoff(side, knob.abs()).min(limit)))
-    }
-
-    /// Geometric interpolation from the edge (distance 0) to the extreme (distance 1).
-    fn cutoff(&self, kind: Kind, distance: f64) -> f64 {
-        let (edge, extreme) = match kind {
-            Kind::LowPass => (self.low_edge, self.low_extreme),
-            Kind::HighPass => (self.high_edge, self.high_extreme),
-        };
-        let edge = f64::from(edge);
-        edge * (f64::from(extreme) / edge).powf(distance)
     }
 }
