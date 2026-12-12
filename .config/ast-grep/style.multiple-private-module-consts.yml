@@ -6,12 +6,6 @@ message: |
   module is gated), used as `consts::A`. If they are used in a single impl,
   move them into that impl. Do not hold them as associated consts of a
   `struct Consts` or `enum Consts`: a type is not a namespace.
-
-  See xtask detector `const_group_enum_shape` for value-shape-aware
-  recommendations: sequential → enum, power-of-2 → bitflags!, sparse
-  hex → #[repr(T)] enum. The xtask detector also fires on pub /
-  pub(crate) groups (this rule fires only on private), so prefer
-  consulting it when grouping FFI constants.
 severity: error
 language: Rust
 ignores:
