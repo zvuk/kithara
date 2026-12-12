@@ -167,6 +167,7 @@ async fn deck_multiband_eq_keeps_pcm_and_settings_across_a_host_rate_change() {
     deck_eq_format_change(true).await;
 }
 
+#[cfg(not(rtsan))]
 #[kithara::test(
     tokio,
     tracing(
@@ -175,14 +176,20 @@ async fn deck_multiband_eq_keeps_pcm_and_settings_across_a_host_rate_change() {
     platform = all,
 )]
 async fn nonblocking_deck_multiband_eq_keeps_pcm_and_settings_across_a_host_rate_change() {
-    #[cfg(not(any(feature = "flash", feature = "no-block", rtsan)))]
+    #[cfg(not(any(feature = "flash", feature = "no-block")))]
     let sampling = kithara::platform::tokio::task::spawn(trace_native_feeds());
     deck_eq_format_change(false).await;
-    #[cfg(not(any(feature = "flash", feature = "no-block", rtsan)))]
+    #[cfg(not(any(feature = "flash", feature = "no-block")))]
     {
         sampling.abort();
         let _ = sampling.await;
     }
+}
+
+#[cfg(rtsan)]
+#[kithara::test(tokio, platform = all)]
+async fn nonblocking_deck_multiband_eq_keeps_pcm_and_settings_across_a_host_rate_change() {
+    deck_eq_format_change(false).await;
 }
 
 #[cfg(not(any(feature = "flash", feature = "no-block", rtsan)))]
