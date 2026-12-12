@@ -25,7 +25,8 @@ call on the push receiver, in-place `*=`, and arithmetic `+=` are not this \
 shape. A `push` whose body is proven to call a function, assign, or leave \
 early, rather than only store into `self`, is a delivery and not a collect. \
 That proof uses the path and its enclosing module, so `a::Batch` is not \
-`b::Batch`. An untyped local hides an outer binding of the same name. \
+`b::Batch`. Inside a module, a relative `a::Batch` stays unresolved. An \
+untyped local hides an outer binding of the same name. \
 `extend`, `push_str`, and a `push` that only stores, including `Vec::push`, \
 stay collects. `.find(..).is_some()` stays with Clippy `search_is_some`, which \
 is already deny.";
@@ -695,33 +696,37 @@ fn record_typed(
 }
 
 /// A single-segment path joins the inline module stack. `self`, `super`, and
-/// `crate` walk that stack. Any other multi-segment path stays as written, so
-/// `a::Batch` and `b::Batch` do not share a delivery proof.
-fn qualify(path: &syn::Path, modules: &[String]) -> String {
+/// `crate` walk that stack. At crate root, `a::Batch` is that path. Inside
+/// another module the same spelling can mean `b::a::Batch`, so it stays
+/// unresolved and cannot inherit a crate-root delivery.
+fn qualify(path: &syn::Path, modules: &[String]) -> Option<String> {
     let idents: Vec<String> = path
         .segments
         .iter()
         .map(|segment| segment.ident.to_string())
         .collect();
-    if path.leading_colon.is_some() {
-        return idents.join("::");
-    }
-    match idents.first().map(String::as_str) {
-        Some("crate") => idents[1..].join("::"),
-        Some("self") => join_path(modules, &idents[1..]),
-        Some("super") => {
-            let mut depth = 0usize;
-            let mut rest = idents.as_slice();
-            while rest.first().is_some_and(|segment| segment == "super") {
-                depth += 1;
-                rest = &rest[1..];
+    let named = if path.leading_colon.is_some() {
+        idents.join("::")
+    } else {
+        match idents.first().map(String::as_str) {
+            Some("crate") => idents[1..].join("::"),
+            Some("self") => join_path(modules, &idents[1..]),
+            Some("super") => {
+                let mut depth = 0usize;
+                let mut rest = idents.as_slice();
+                while rest.first().is_some_and(|segment| segment == "super") {
+                    depth += 1;
+                    rest = &rest[1..];
+                }
+                let parent = modules.len().saturating_sub(depth);
+                join_path(&modules[..parent], rest)
             }
-            let parent = modules.len().saturating_sub(depth);
-            join_path(&modules[..parent], rest)
+            _ if idents.len() == 1 => join_path(modules, &idents),
+            _ if modules.is_empty() => idents.join("::"),
+            _ => return None,
         }
-        _ if idents.len() == 1 => join_path(modules, &idents),
-        _ => idents.join("::"),
-    }
+    };
+    if named.is_empty() { None } else { Some(named) }
 }
 
 fn join_path(modules: &[String], rest: &[String]) -> String {
@@ -738,7 +743,7 @@ fn type_name(ty: &Type, modules: &[String]) -> Option<String> {
         Type::Reference(inner) => type_name(&inner.elem, modules),
         Type::Paren(inner) => type_name(&inner.elem, modules),
         Type::Group(inner) => type_name(&inner.elem, modules),
-        Type::Path(path) => Some(qualify(&path.path, modules)),
+        Type::Path(path) => qualify(&path.path, modules),
         _ => None,
     }
 }
@@ -1004,6 +1009,42 @@ fn uses_a(out: &mut a::Batch, xs: &[u8]) {
 }
 ";
         assert_eq!(messages(src).len(), 2);
+    }
+
+    #[test]
+    fn a_nested_relative_path_does_not_inherit_root_delivery() {
+        let src = "\
+mod a {
+    pub struct Batch;
+    impl Batch {
+        pub fn push(&mut self, entry: u8) {
+            deliver(entry);
+        }
+    }
+    pub fn deliver(_: u8) {}
+}
+mod b {
+    pub mod a {
+        pub struct Batch(Vec<u8>);
+        impl Batch {
+            pub fn push(&mut self, entry: u8) {
+                self.0.push(entry);
+            }
+        }
+    }
+    pub fn nested(out: &mut a::Batch, xs: &[u8]) {
+        for x in xs {
+            out.push(*x);
+        }
+    }
+    pub fn rooted(out: &mut crate::a::Batch, xs: &[u8]) {
+        for x in xs {
+            out.push(*x);
+        }
+    }
+}
+";
+        assert_eq!(messages(src).len(), 1);
     }
 
     #[test]
