@@ -4366,6 +4366,7 @@ mod tests {
             .push("crates/consumer/src/lib.rs".into());
         verify_open_pulls_with(&bridge, &ledger, consts::CURRENT_BASE).unwrap();
         verify_open_pulls_with(&bridge, &ledger, consts::CURRENT_BASE).unwrap();
+        assert_eq!(bridge.pull_checks.borrow().len(), 2);
         assert!(bridge.created_pipelines.borrow().is_empty());
         assert!(bridge.dispatches.borrow().is_empty());
         assert_eq!(bridge.statuses.borrow()[head].0, "success");

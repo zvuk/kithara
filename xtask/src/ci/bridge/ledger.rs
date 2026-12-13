@@ -334,7 +334,7 @@ impl Ledger {
         detail: String,
         disjoint_check: &DisjointCheck,
     ) -> Result<()> {
-        let entry = LedgerEntry {
+        let mut entry = LedgerEntry {
             state: VerificationState::Verified,
             announced: true,
             detail: Some(detail),
@@ -360,6 +360,12 @@ impl Ledger {
             {
                 bail!("verification {from} has no disjoint full-green proof");
             }
+            entry.updated_at = entry.updated_at.max(
+                prior
+                    .updated_at
+                    .checked_add(1)
+                    .context("verification timestamp overflowed")?,
+            );
             let key = ledger_key(head_sha, base_sha);
             if data.verifications.contains_key(&key) {
                 bail!("verification {key} is already open");
@@ -1191,13 +1197,22 @@ mod tests {
     fn a_pass_carried_forward_stands_on_the_new_base() {
         let directory = tempfile::tempdir().unwrap();
         let ledger = Ledger::new(directory.path()).unwrap();
-        finish_entry(&ledger, "head", "base-one", VerificationState::Verified);
+        finish_entry(&ledger, "head", "zz-old", VerificationState::Verified);
+        ledger
+            .with_locked_data(|data| {
+                data.verifications
+                    .get_mut("head:zz-old")
+                    .unwrap()
+                    .updated_at = unix_time()? + 60;
+                ledger.write(data)
+            })
+            .unwrap();
 
         ledger
             .carry_forward(
                 "head",
-                "base-one",
-                "base-two",
+                "zz-old",
+                "aa-new",
                 "untouched".into(),
                 &DisjointCheck {
                     domains_disjoint: true,
@@ -1209,21 +1224,21 @@ mod tests {
         assert_eq!(
             ledger.latest_base("head").unwrap(),
             Some(Latest {
-                base: "base-two".into(),
+                base: "aa-new".into(),
                 state: VerificationState::Verified,
                 scope: Scope::Full,
             })
         );
         assert_eq!(
-            ledger.answering_pipeline("head", "base-two").unwrap(),
+            ledger.answering_pipeline("head", "aa-new").unwrap(),
             Some(42)
         );
         assert!(
             ledger
                 .carry_forward(
                     "head",
-                    "base-one",
-                    "base-two",
+                    "zz-old",
+                    "aa-new",
                     "again".into(),
                     &DisjointCheck {
                         domains_disjoint: true,
@@ -1233,7 +1248,7 @@ mod tests {
                 .is_err(),
             "a base is carried to once"
         );
-        let retried = ledger.retry("head", "base-two").unwrap();
+        let retried = ledger.retry("head", "aa-new").unwrap();
         assert_eq!(retried.base_advance, None);
         assert_eq!(retried.carried_from, None);
     }
