@@ -1570,12 +1570,7 @@ fn dispatch_does_not_reserve_the_host_while_children_run() {
         );
     }
     let config = GitlabConfig::load(&workspace_root());
-    for job in [
-        "apple:test",
-        "apple:test-flash-off",
-        "apple:ios-test",
-        "apple:safari",
-    ] {
+    for job in ["apple:test-flash-off", "apple:safari"] {
         assert_eq!(
             config
                 .effective_value(job, "resource_group")
@@ -1585,7 +1580,15 @@ fn dispatch_does_not_reserve_the_host_while_children_run() {
             "{job} must not overlap another Apple suite measured on the Mac"
         );
     }
-    for job in ["apple:xcframework", "apple:lint", "apple:msrv"] {
+    for job in [
+        "apple:xcframework",
+        "apple:lint",
+        "apple:msrv",
+        "apple:test",
+        "apple:net-units",
+        "apple:ios-test",
+        "apple:ios-test-build",
+    ] {
         assert!(
             config.effective_value(job, "resource_group").is_none(),
             "{job} must keep building beside the measured suites"
@@ -1598,22 +1601,15 @@ const MAC_LANE_GROUP: &str = "kithara-suite-$CI_JOB_NAME_SLUG";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum MacLease {
-    /// Audio, the simulator, or Safari. GitLab holds this for the whole job.
+    /// Safari and flash-off keep their host lease for the whole job.
     Host,
-    /// One group per job name. Network units compile here, off the host lease.
-    OwnLane,
-    /// Builds and lint. They already overlap a measured suite.
+    /// General pool work can overlap across pipelines.
     Open,
 }
 
-/// Network units and the iOS build compile off the host lease; audio and Safari stay on it.
-///
-/// `apple:net-units` takes `.measured`. `apple:ios-test-build` compiles the
-/// simulator suite and does not take `.measured-on-mac`. `apple:ios-test`
-/// takes that group only to run the built suite. `apple:test`,
-/// `apple:test-flash-off`, and `apple:safari` still compile inside it.
+/// General Apple suites use runner capacity; Safari and flash-off retain their host lease.
 #[test]
-fn network_units_compile_outside_the_mac_host_lease() {
+fn general_apple_suites_run_without_a_project_wide_lease() {
     let root = workspace_root();
     let config = GitlabConfig::load(&root);
     let catalog = lane_catalog(&root);
@@ -1632,15 +1628,11 @@ fn network_units_compile_outside_the_mac_host_lease() {
         .filter(|name| name.starts_with("apple:"))
         .collect();
     let mut host = BTreeSet::new();
-    let mut own = BTreeSet::new();
     let mut open = BTreeSet::new();
     for job in &apple_jobs {
-        match mac_lease(&config, job, lane_of(&scheduled, job), &catalog) {
+        match mac_lease(job, lane_of(&scheduled, job), &catalog) {
             MacLease::Host => {
                 host.insert(*job);
-            }
-            MacLease::OwnLane => {
-                own.insert(*job);
             }
             MacLease::Open => {
                 open.insert(*job);
@@ -1649,19 +1641,16 @@ fn network_units_compile_outside_the_mac_host_lease() {
     }
     assert_eq!(
         host,
-        BTreeSet::from([
-            "apple:ios-test",
-            "apple:safari",
-            "apple:test",
-            "apple:test-flash-off",
-        ])
+        BTreeSet::from(["apple:safari", "apple:test-flash-off"])
     );
-    assert_eq!(own, BTreeSet::from(["apple:net-units"]));
     assert_eq!(
         open,
         BTreeSet::from([
             "apple:ios",
+            "apple:ios-test",
             "apple:ios-test-build",
+            "apple:net-units",
+            "apple:test",
             "apple:lint",
             "apple:msrv",
             "apple:pr-tests",
@@ -1670,7 +1659,6 @@ fn network_units_compile_outside_the_mac_host_lease() {
         ])
     );
     let mut classified = host.clone();
-    classified.extend(own.iter().copied());
     classified.extend(open.iter().copied());
     assert_eq!(
         classified, apple_jobs,
@@ -1678,11 +1666,10 @@ fn network_units_compile_outside_the_mac_host_lease() {
     );
 
     for job in &apple_jobs {
-        let class = mac_lease(&config, job, lane_of(&scheduled, job), &catalog);
+        let class = mac_lease(job, lane_of(&scheduled, job), &catalog);
         let group = resource_group(&config, job);
         match class {
             MacLease::Host => assert_eq!(group.as_deref(), Some(MAC_HOST_GROUP), "{job}"),
-            MacLease::OwnLane => assert_eq!(group.as_deref(), Some(MAC_LANE_GROUP), "{job}"),
             MacLease::Open => assert!(group.is_none(), "{job} holds {group:?}"),
         }
         let parents = config.extends(job);
@@ -1700,8 +1687,8 @@ fn network_units_compile_outside_the_mac_host_lease() {
     assert_eq!(holders, host, "only the runtime suites take the host lease");
     assert_host_lease_parents(&config, &host);
     assert_net_units_keep_their_lane(&config, &catalog);
-    assert_audio_suites_compile_under_the_lease(&config, &catalog, &scheduled);
-    assert_simulator_suite_compiles_under_the_lease(&config, &catalog, &scheduled);
+    assert_audio_suites_keep_their_execution_contract(&config, &catalog, &scheduled);
+    assert_simulator_suite_keeps_its_build_handoff(&config, &catalog, &scheduled);
 }
 
 fn assert_host_lease_parents(config: &GitlabConfig, host: &BTreeSet<&str>) {
@@ -1710,10 +1697,9 @@ fn assert_host_lease_parents(config: &GitlabConfig, host: &BTreeSet<&str>) {
         assert!(parents.contains(&".measured-on-mac"), "{job}");
         assert!(!parents.contains(&".measured"), "{job}");
     }
-    assert_eq!(
-        job_tags(config, "apple:ios-test"),
-        ["kithara-apple-device".to_owned()]
-    );
+    for job in ["apple:ios-test", "apple:ios-test-build"] {
+        assert_eq!(job_tags(config, job), ["kithara-macos".to_owned()]);
+    }
     for job in ["apple:test", "apple:test-flash-off", "apple:safari"] {
         assert_eq!(job_tags(config, job), ["kithara-macos".to_owned()], "{job}");
     }
@@ -1722,13 +1708,7 @@ fn assert_host_lease_parents(config: &GitlabConfig, host: &BTreeSet<&str>) {
 fn assert_net_units_keep_their_lane(config: &GitlabConfig, catalog: &toml::Table) {
     assert_eq!(
         config.extends("apple:net-units").as_slice(),
-        [
-            ".apple-job",
-            ".judged",
-            ".measured",
-            ".rules-verify-and-branch",
-        ]
-        .as_slice()
+        [".apple-job", ".judged", ".rules-verify-and-branch",].as_slice()
     );
     assert_eq!(
         job_tags(config, "apple:net-units"),
@@ -1774,7 +1754,7 @@ fn assert_net_units_keep_their_lane(config: &GitlabConfig, catalog: &toml::Table
     );
 }
 
-fn assert_audio_suites_compile_under_the_lease(
+fn assert_audio_suites_keep_their_execution_contract(
     config: &GitlabConfig,
     catalog: &toml::Table,
     scheduled: &[(String, String)],
@@ -1811,7 +1791,7 @@ fn assert_audio_suites_compile_under_the_lease(
         );
         assert!(
             suite_producers(config, job).is_empty(),
-            "{job} compiles inside the host lease"
+            "{job} compiles its own suite"
         );
         assert_eq!(
             script_lines(config, job),
@@ -1820,12 +1800,12 @@ fn assert_audio_suites_compile_under_the_lease(
         assert_eq!(
             scheduled.iter().filter(|(_, name)| name == lane).count(),
             1,
-            "{lane} has one job, so compile and execute share the lease"
+            "{lane} compiles and executes in one job"
         );
     }
 }
 
-fn assert_simulator_suite_compiles_under_the_lease(
+fn assert_simulator_suite_keeps_its_build_handoff(
     config: &GitlabConfig,
     catalog: &toml::Table,
     scheduled: &[(String, String)],
@@ -1899,40 +1879,16 @@ fn lane_of<'a>(jobs: &'a [(String, String)], job: &str) -> Option<&'a str> {
     Some(lane)
 }
 
-fn mac_lease(
-    config: &GitlabConfig,
-    job: &str,
-    lane: Option<&str>,
-    catalog: &toml::Table,
-) -> MacLease {
-    if let Some(declared) = lane.and_then(|name| catalog.get(name)) {
-        if capabilities(declared).contains("browser-safari") {
-            return MacLease::Host;
-        }
-        let sets = argument_sets(declared);
-        let audio = sets
-            .iter()
-            .any(|args| args.iter().any(|arg| arg == "--platform=apple"));
-        let network = sets
-            .iter()
-            .any(|args| args.iter().any(|arg| arg == "--net-backend=apple"));
-        if audio {
-            return MacLease::Host;
-        }
-        if network {
-            return MacLease::OwnLane;
-        }
-    } else if lane == Some("apple-ios-test")
-        && config.extends(job).contains(&".apple-device-job")
-        && script_lines(config, job) == ["just ci run apple-ios-test"]
+fn mac_lease(job: &str, lane: Option<&str>, catalog: &toml::Table) -> MacLease {
+    if job == "apple:test-flash-off"
+        || lane
+            .and_then(|name| catalog.get(name))
+            .is_some_and(|declared| capabilities(declared).contains("browser-safari"))
     {
-        return if config.extends(job).contains(&".measured-on-mac") {
-            MacLease::Host
-        } else {
-            MacLease::Open
-        };
+        MacLease::Host
+    } else {
+        MacLease::Open
     }
-    MacLease::Open
 }
 
 fn capabilities(lane: &toml::Value) -> BTreeSet<String> {

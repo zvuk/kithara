@@ -430,7 +430,7 @@ impl<'a> RunnerManager<'a> {
                     format!("kithara-mac-mini-macos-{}", index + 1),
                     token.as_str(),
                     1,
-                    false,
+                    true,
                 )
             })
             .chain([
@@ -1005,20 +1005,51 @@ mod tests {
     }
 
     #[test]
-    fn only_the_device_registration_accepts_a_custom_build_dir() {
-        let config = fixture();
+    fn simulator_capable_registrations_accept_a_custom_build_dir() {
+        let mut config = fixture();
+        config.host.job_concurrency = 5;
         let process = Process::new(Path::new("/"), BTreeMap::new());
         let manager = RunnerManager::new(&config, &process);
         let tokens = tokens(&config);
+
+        let general: toml::Value =
+            toml::from_str(&manager.runner_config(&tokens).unwrap()).unwrap();
+        assert_eq!(
+            general["concurrent"].as_integer(),
+            Some(config.host.job_concurrency as i64 - 1)
+        );
+        let mut macos = 0;
+        for runner in general["runners"].as_array().unwrap() {
+            let name = runner["name"].as_str().unwrap();
+            if tokens
+                .macos
+                .iter()
+                .any(|token| runner["token"].as_str() == Some(token))
+            {
+                macos += 1;
+                assert_eq!(runner["limit"].as_integer(), Some(1), "{name}");
+                assert_eq!(
+                    runner["custom_build_dir"]["enabled"].as_bool(),
+                    Some(true),
+                    "{name}"
+                );
+            } else {
+                assert_eq!(runner["limit"].as_integer(), Some(0), "{name}");
+                assert!(runner.get("custom_build_dir").is_none(), "{name}");
+            }
+        }
+        assert_eq!(macos, 4);
+
         let device: toml::Value =
             toml::from_str(&manager.device_config(&tokens.device).unwrap()).unwrap();
+        assert_eq!(device["concurrent"].as_integer(), Some(1));
         let dedicated = &device["runners"][0];
+        assert_eq!(dedicated["limit"].as_integer(), Some(1));
         assert_eq!(
             dedicated["custom_build_dir"]["enabled"].as_bool(),
             Some(true)
         );
         for text in [
-            manager.runner_config(&tokens).unwrap(),
             manager.measurement_config(&tokens.measurement).unwrap(),
             manager.control_config("glrt-control"),
         ] {
