@@ -14,6 +14,8 @@ mod loader;
 mod mix_tap;
 mod owner;
 pub mod player;
+#[cfg(feature = "link")]
+mod publication_owner;
 mod render_clock;
 #[cfg(not(target_arch = "wasm32"))]
 mod ticker;
@@ -49,6 +51,10 @@ pub use player::OfflinePlayerRender;
 pub use player::{
     NotificationKind, OfflinePlayer, OfflinePlayerOptions, offline_queue_fixture,
     offline_queue_fixture_with_options, resource_from_reader, resource_from_reader_with_src,
+};
+#[cfg(feature = "link")]
+pub use publication_owner::{
+    AdmittedTempo, PublicationLog, PublicationOwner, SettledTempo, TempoSettlement,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use ticker::QueueTicker;

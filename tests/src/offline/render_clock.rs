@@ -76,6 +76,7 @@ impl<S, O: HostOwner<S>> HostOwner<S> for RenderClock<O> {
             fn host_room(&self) -> usize;
             fn begin_pass(&mut self);
             fn pass(&mut self) -> Vec<HostSettled>;
+            fn release_open_tempo(&mut self);
         }
     }
 }

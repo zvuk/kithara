@@ -54,6 +54,7 @@ impl HostOwner<TestPools> for PreparingOwner {
             fn host_room(&self) -> usize;
             fn begin_pass(&mut self);
             fn pass(&mut self) -> Vec<crate::HostSettled>;
+            fn release_open_tempo(&mut self);
         }
     }
 }

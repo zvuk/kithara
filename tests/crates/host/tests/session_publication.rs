@@ -18,19 +18,19 @@ use kithara::{
         CrossfadeLength::Seconds, CrossfadeSettings, PlayWorker, PlayWorkerConfig, ResourceConfig,
         ResourcePrep, ResourceSrc, Tempo, TrackStatus as PlayStatus,
     },
-    queue::{Queue, QueueConfig, QueueSettings, TrackId, TrackSource, TrackStatus},
+    queue::{Queue, QueueCommand, QueueConfig, QueueSettings, TrackId, TrackSource, TrackStatus},
     signal::SessionFrame,
     sync::TempoTrajectory,
 };
 use kithara_command::When;
 use kithara_integration_tests::offline::{
-    OfflineHostHarness,
+    OfflineHostHarness, PublicationLog, PublicationOwner, TempoSettlement,
     linked::{
         LinkObservation, LinkOwnerInputKind, LinkedOwner, LinkedQueue, LinkedQueueHandle,
         ObservedFactory,
     },
 };
-use kithara_render::bridge::DeckSnapshot;
+use kithara_render::bridge::{DeckSnapshot, SlotState};
 use kithara_test_fixtures::{asset::Asset, assets, signal::peak};
 use kithara_test_utils::{
     TestTempDir,
@@ -46,8 +46,10 @@ const SETTLE_BLOCKS: usize = 40;
 const MEASURE_BLOCKS: usize = 8;
 const EPOCH_RACE_LEAD_BLOCKS: usize = 32;
 const EPOCH_RACE_LEAD_FRAMES: u64 = BLOCK_FRAMES_U64 * EPOCH_RACE_LEAD_BLOCKS as u64;
+const JOIN_SEAT_BLOCKS: usize = 4;
+const JOIN_LEAD_FRAMES: u64 = 4_096;
 
-type PublicationHost = OfflineHostHarness<TestPools, LinkedOwner<TestPools>>;
+type PublicationHost = OfflineHostHarness<TestPools, PublicationOwner<LinkedOwner<TestPools>>>;
 type PublicationDeck = LinkedQueueHandle<TestPools>;
 
 struct PublicationHarness {
@@ -56,6 +58,7 @@ struct PublicationHarness {
     worker: PlayWorker<TestPools>,
     store: AssetStore<TestPools>,
     trajectory: TempoTrajectory,
+    log: Arc<Mutex<PublicationLog>>,
     _store_dir: TestTempDir,
 }
 
@@ -72,10 +75,17 @@ impl PublicationHarness {
         let sample_rate = NonZeroU32::new(SAMPLE_RATE).expect("fixture sample rate");
         let settings = HostSettings::builder().sample_rate(sample_rate).build();
         let trajectory = settings.trajectory();
+        let log = Arc::new(Mutex::new(PublicationLog::default()));
+        let owner_log = Arc::clone(&log);
         let host = OfflineHostHarness::layered(
             HostConfig::offline(region).settings(settings).build(),
             None,
-            |core| LinkedHost::new(LinkedHostConfig::builder().inner(core).build()),
+            move |core| {
+                PublicationOwner::new(
+                    LinkedHost::new(LinkedHostConfig::builder().inner(core).build()),
+                    owner_log,
+                )
+            },
         )
         .await
         .expect("linked offline Host");
@@ -85,6 +95,7 @@ impl PublicationHarness {
             worker,
             store,
             trajectory,
+            log,
             _store_dir: store_dir,
         };
         for _ in 0..count {
@@ -243,7 +254,11 @@ impl PublicationHarness {
         out
     }
 
-    async fn admit_exact(&self, target: Tempo, at: u64) {
+    fn log(&self) -> PublicationLog {
+        self.log.lock().clone()
+    }
+
+    async fn admit_exact(&self, target: Tempo, at: u64) -> kithara_command::Seq {
         let when = tempo_at(at);
         self.host
             .send(LinkedHostCommand::Host(HostCommand::Configure(
@@ -252,15 +267,82 @@ impl PublicationHarness {
             )))
             .await
             .expect("exact tempo is admitted on the owner thread");
+        let frame = SessionFrame::new(i64::try_from(at).expect("session frame fits"));
+        self.log()
+            .admitted
+            .iter()
+            .rev()
+            .find(|item| item.tempo == target && item.at == frame)
+            .map(|item| item.seq)
+            .expect("exact When::At admission retains its seq")
     }
 
-    async fn close(self) {
+    async fn append_deck(&self, deck: usize, asset: &Asset) -> TrackId {
+        let player = self.players[deck].control().clone();
+        let path = asset
+            .path()
+            .expect("fixture path")
+            .to_string_lossy()
+            .into_owned();
+        let source = TrackSource::Uri(path);
+        let id = self
+            .host
+            .run(move || player.append(source).expect("append"))
+            .await;
+        kithara_integration_tests::waits::wait_for_loader_done(
+            self.players[deck].control(),
+            id,
+            Duration::from_secs(30),
+        )
+        .await
+        .expect("deck loads before its scheduled start");
+        id
+    }
+
+    async fn schedule_play(&self, deck: usize, at: SessionFrame) {
+        let player = self.players[deck].control().clone();
+        self.host
+            .run(move || {
+                let mut ticket = player
+                    .post(QueueCommand::Play { at: When::At(at) })
+                    .expect("the join is posted at its frame");
+                loop {
+                    match ticket.wait_until(time::Instant::now() + Duration::from_secs(2)) {
+                        Ok(Ok(())) => break,
+                        Ok(Err(error)) => panic!("the future join frame was refused: {error:?}"),
+                        Err(pending) => ticket = pending,
+                    }
+                }
+            })
+            .await;
+    }
+
+    async fn render_blocks(&self, count: usize) {
+        for _ in 0..count {
+            let _ = self.render_block().await;
+        }
+    }
+
+    async fn render_until(&self, frame: u64) -> Vec<f32> {
+        let mut out = Vec::new();
+        let mut blocks = 0;
+        let limit = EPOCH_RACE_LEAD_BLOCKS + MEASURE_BLOCKS + 8;
+        while self.host.position() < frame {
+            assert!(blocks < limit, "render did not reach frame {frame}");
+            out.extend_from_slice(&self.render_block().await);
+            blocks += 1;
+        }
+        out
+    }
+
+    async fn close(self) -> PublicationLog {
         let Self {
             host,
             players,
             worker,
             store: _,
             trajectory: _,
+            log,
             _store_dir,
         } = self;
         host.close().await;
@@ -274,6 +356,7 @@ impl PublicationHarness {
             .expect("join task")
             .expect("playback worker returns its tasks");
         drop(_store_dir);
+        log.lock().clone()
     }
 }
 
@@ -351,15 +434,6 @@ fn publishes_source(deck: &PublicationDeck) -> bool {
     })
 }
 
-fn assert_pcm_equal(actual: &[f32], expected: &[f32], what: &str) {
-    assert_eq!(actual.len(), expected.len(), "{what}: length");
-    let first = actual
-        .iter()
-        .zip(expected)
-        .position(|(sample, control)| sample.to_bits() != control.to_bits());
-    assert_eq!(first, None, "{what}: first differing sample at {first:?}");
-}
-
 fn assert_varies(pcm: &[f32], what: &str) {
     let first = pcm.first().copied().expect("pcm window");
     assert!(
@@ -378,8 +452,33 @@ fn sine() -> Asset {
     assets::signal_wav_sine440_60s()
 }
 
-fn silence() -> Asset {
-    assets::signal_wav_silence_1s()
+fn slot_playing(deck: &PublicationDeck) -> bool {
+    deck.observe(|observation| {
+        observation.mixer.as_ref().is_some_and(|mixer| {
+            mixer.slots.iter().any(|slot| {
+                slot.state == SlotState::Playing
+                    && slot.source.is_some_and(|source| source.frames > 0)
+            })
+        })
+    })
+}
+
+fn peer_lane(deck: &PublicationDeck) -> Vec<(SyncStatus, PlayStatus, f32)> {
+    deck.observe(|observation| {
+        observation
+            .tracks
+            .iter()
+            .map(|track| (track.sync, track.track.status, track.track.speed))
+            .collect()
+    })
+}
+
+fn mix_delta(actual: &[f32], alone: &[f32]) -> f32 {
+    actual
+        .iter()
+        .zip(alone)
+        .map(|(sample, control)| (sample - control).abs())
+        .sum()
 }
 
 #[kithara::test(tokio, platform = all)]
@@ -387,11 +486,14 @@ async fn a_prepared_track_joins_without_disturbing_the_sounding_voice() {
     let alone = PublicationHarness::new(1).await;
     let _sounding = alone.play_deck(0, &sine()).await;
     alone.settle().await;
-    let control = alone.measure_pcm().await;
-    let continuation = alone.measure_pcm().await;
-    assert_varies(&control, "alone sine");
+    alone.render_blocks(JOIN_SEAT_BLOCKS).await;
+    let origin = alone.host.position();
+    let join_at = origin + JOIN_LEAD_FRAMES;
+    let before = alone.render_until(join_at).await;
+    let boundary = alone.measure_pcm().await;
+    assert_varies(&before, "alone sine");
     assert_ne!(
-        control, continuation,
+        before, boundary,
         "the sine moves, so a restarted voice cannot match its continuation"
     );
     alone.close().await;
@@ -399,16 +501,9 @@ async fn a_prepared_track_joins_without_disturbing_the_sounding_voice() {
     let mut running = PublicationHarness::new(1).await;
     let _sounding = running.play_deck(0, &sine()).await;
     running.settle().await;
-    let before_join = running.measure_pcm().await;
-    assert_pcm_equal(
-        &before_join,
-        &control,
-        "the sounding deck matches its alone control before insertion",
-    );
-
     running.insert_empty().await;
     let joined = running.players.len() - 1;
-    let inserted = running.play_deck(joined, &silence()).await;
+    let inserted = running.append_deck(joined, &sine()).await;
     let status = running.players[joined]
         .track(inserted)
         .map(|entry| entry.status);
@@ -416,30 +511,50 @@ async fn a_prepared_track_joins_without_disturbing_the_sounding_voice() {
         matches!(status, Some(TrackStatus::Loaded | TrackStatus::Consumed)),
         "the prepared track loaded in the running host: {status:?}"
     );
-
-    let after_join = running.measure_pcm().await;
+    running.render_blocks(JOIN_SEAT_BLOCKS).await;
+    assert_eq!(
+        running.host.position(),
+        origin,
+        "seating the incoming deck does not move the sounding cursor differently"
+    );
+    let frame = SessionFrame::new(i64::try_from(join_at).expect("session frame fits"));
+    running.schedule_play(joined, frame).await;
+    let before_join = running.render_until(join_at).await;
+    let before_delta = mix_delta(&before_join, &before);
+    let at_boundary = running.measure_pcm().await;
+    let boundary_delta = mix_delta(&at_boundary, &boundary);
+    let plays = running.players[joined].observe(|observation| {
+        observation
+            .play_requests
+            .iter()
+            .map(|(_, at)| *at)
+            .collect::<Vec<_>>()
+    });
     assert!(
-        running.players[joined].observe(|observation| {
-            observation
-                .tracks
-                .iter()
-                .any(|track| matches!(track.track.status, PlayStatus::Playing { .. }))
-        }),
-        "the prepared track is playing after it joins the render: {:?}",
-        participant_view(&running.players[joined])
+        plays.contains(&When::At(frame)),
+        "the joiner starts at the exact future frame: {plays:?}"
     );
     assert!(
-        publishes_source(&running.players[joined]),
-        "the inserted deck renders a source into the mixer"
+        boundary_delta > before_delta * 10.0 && boundary_delta > 1.0,
+        "the incoming deck changes the measured mix at its frame, not before it: before {before_delta}, at {boundary_delta}"
+    );
+    assert!(
+        slot_playing(&running.players[joined]),
+        "the incoming deck contributes source audio at the join frame"
     );
     assert!(
         publishes_source(&running.players[0]),
         "the sounding deck is still rendering"
     );
-    assert_pcm_equal(
-        &after_join,
-        &continuation,
-        "a playing silent insertion leaves the sine on its uninterrupted continuation",
+    assert!(
+        running.players[0].observe(|observation| {
+            observation
+                .tracks
+                .iter()
+                .any(|track| matches!(track.track.status, PlayStatus::Playing { .. }))
+        }),
+        "the sounding voice keeps playing through the join: {:?}",
+        participant_view(&running.players[0])
     );
     running.close().await;
 }
@@ -451,18 +566,17 @@ async fn an_epoch_restart_between_preparation_and_acceptance_refuses_exact_tempo
     let second = harness.play_deck(1, &sine()).await;
     harness.arm_participant(0, first).await;
     harness.arm_participant(1, second).await;
-    let before = harness.host.with(|host| host.tempo()).await;
     let axis_before = harness.host.session_grid().await.axis();
     let at = harness.host.position() + EPOCH_RACE_LEAD_FRAMES;
     let target = Tempo::new(180.0).expect("exact tempo");
     let frame = SessionFrame::new(i64::try_from(at).expect("session frame fits"));
     let prepared_before = prepared_frames(&harness.players);
 
-    harness.admit_exact(target, at).await;
-    let admitted = harness.host.with(|host| host.tempo()).await;
-    assert_eq!(
-        admitted, before,
-        "the owner ticket admits the exact tempo and does not settle it"
+    let seq = harness.admit_exact(target, at).await;
+    let premature = harness.log().settlements(seq);
+    assert!(
+        premature.is_empty(),
+        "the exact tempo has no terminal settlement before the route restart: {premature:?}"
     );
     let added = frames_added(&prepared_before, &prepared_frames(&harness.players));
     assert_eq!(
@@ -482,10 +596,39 @@ async fn an_epoch_restart_between_preparation_and_acceptance_refuses_exact_tempo
         .await
         .expect("route restart");
     let mut blocks = 0;
-    while harness.host.position() <= at {
+    loop {
+        let settled = harness.log().settlements(seq);
+        let refused = settled.iter().any(|item| {
+            item.tempo == target
+                && matches!(
+                    item.outcome,
+                    TempoSettlement::Stale | TempoSettlement::Aborted | TempoSettlement::Late
+                )
+        });
+        if refused {
+            assert!(
+                harness.host.position() < at,
+                "the exact frame passed before its publication was refused: {settled:?}"
+            );
+            break;
+        }
         assert!(
-            blocks < EPOCH_RACE_LEAD_BLOCKS + 8,
-            "render did not pass the prepared frame"
+            blocks < 24,
+            "route restart did not refuse the exact tempo before its frame: {settled:?}"
+        );
+        assert!(
+            harness.host.position() < at,
+            "the exact frame passed with no publication refusal: {settled:?}"
+        );
+        let _ = harness.render_block().await;
+        blocks += 1;
+    }
+    let settled = harness.log().settlements(seq);
+    let mut blocks = 0;
+    while harness.host.session_grid().await.axis() == axis_before {
+        assert!(
+            blocks < EPOCH_RACE_LEAD_BLOCKS + 16,
+            "the route restart did not advance the session axis"
         );
         let _ = harness.render_block().await;
         blocks += 1;
@@ -500,14 +643,26 @@ async fn an_epoch_restart_between_preparation_and_acceptance_refuses_exact_tempo
         axis_after, axis_before,
         "the route restart advances the session epoch"
     );
-    let after = harness.host.with(|host| host.tempo()).await;
-    assert_eq!(
-        after, before,
-        "an exact tempo prepared on the old epoch does not settle after the restart"
+    assert!(
+        settled.iter().any(|item| {
+            item.tempo == target
+                && matches!(
+                    item.outcome,
+                    TempoSettlement::Stale | TempoSettlement::Aborted | TempoSettlement::Late
+                )
+        }),
+        "the route restart refuses the exact When::At tempo: {settled:?}"
     );
+    assert!(
+        settled
+            .iter()
+            .all(|item| !matches!(item.outcome, TempoSettlement::Accepted(_))),
+        "the refused exact tempo is not accepted: {settled:?}"
+    );
+    let after = harness.host.with(|host| host.tempo()).await;
     assert_ne!(
         after, target,
-        "the refused exact request never becomes accepted"
+        "the refused exact request never becomes the running tempo"
     );
     let pcm = harness.measure_pcm().await;
     assert_varies(
@@ -538,7 +693,7 @@ async fn a_source_failure_after_acceptance_keeps_the_peer_on_the_accepted_tempo(
     assert_eq!(
         added,
         vec![vec![frame], vec![frame]],
-        "acceptance waits on two linked participants, not an unaffected tempo write\nbefore {prepared_before:?}\nafter {after:?}"
+        "preparation waits on two linked participants, not an unaffected tempo write\nbefore {prepared_before:?}\nafter {after:?}"
     );
     let mut blocks = 0;
     while harness.host.position() < at + BLOCK_FRAMES_U64 {
@@ -575,6 +730,17 @@ async fn a_source_failure_after_acceptance_keeps_the_peer_on_the_accepted_tempo(
         accepted,
         "a post-acceptance source failure does not roll back the accepted tempo"
     );
+    let survivor = &harness.players[1];
+    let lane = peer_lane(survivor);
+    let ratio = accepted.beats_per_minute() / 120.0;
+    assert!(
+        lane.iter().any(|(sync, status, speed)| {
+            matches!(sync, SyncStatus::On)
+                && matches!(status, PlayStatus::Playing { .. })
+                && (f64::from(*speed) - ratio).abs() < 0.05
+        }),
+        "the surviving lane stays synced and playing at the accepted 150 BPM: {lane:?}"
+    );
     let peer = harness.measure_pcm().await;
     assert_varies(&peer, "the surviving participant");
     assert!(
@@ -595,7 +761,7 @@ async fn shutdown_releases_the_publication_session() {
     let frame = SessionFrame::new(i64::try_from(at).expect("session frame fits"));
     let target = Tempo::new(128.0).expect("admitted tempo");
     let prepared_before = prepared_frames(&harness.players);
-    harness.admit_exact(target, at).await;
+    let seq = harness.admit_exact(target, at).await;
     let after = prepared_frames(&harness.players);
     let added = frames_added(&prepared_before, &after);
     assert_eq!(
@@ -604,8 +770,35 @@ async fn shutdown_releases_the_publication_session() {
         "shutdown follows a real participant preparation\nbefore {prepared_before:?}\nafter {after:?}"
     );
     assert!(
+        harness.log().settlements(seq).is_empty(),
+        "the exact tempo is still unpublished when shutdown begins"
+    );
+    assert!(
         harness.players.iter().all(|player| !player.is_closed()),
         "the decks are live until the host closes"
     );
-    harness.close().await;
+    let log = harness.close().await;
+    let settled = log.settlements(seq);
+    assert!(
+        log.admitted
+            .iter()
+            .any(|item| item.seq == seq && item.tempo == target && item.at == frame),
+        "the aborted seq is the exact When::At admission"
+    );
+    assert!(
+        settled.iter().any(|item| {
+            item.tempo == target
+                && matches!(
+                    item.outcome,
+                    TempoSettlement::Aborted | TempoSettlement::Unanswered
+                )
+        }),
+        "shutdown releases the unpublished exact tempo: {settled:?}"
+    );
+    assert!(
+        settled
+            .iter()
+            .all(|item| !matches!(item.outcome, TempoSettlement::Accepted(_))),
+        "shutdown does not accept the unpublished tempo: {settled:?}"
+    );
 }

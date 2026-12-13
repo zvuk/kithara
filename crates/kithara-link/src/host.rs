@@ -217,6 +217,7 @@ impl<S: 'static, H: HostOwner<S, Deck = LinkedHostDeck<S>>> HostOwner<S> for Lin
             fn transport(&mut self) -> Option<SessionTransportSnapshot>;
             fn host_room(&self) -> usize;
             fn pass(&mut self) -> Vec<HostSettled>;
+            fn release_open_tempo(&mut self);
         }
     }
 }

@@ -64,6 +64,13 @@ pub trait HostOwner<S>:
     /// Settles executor receipts and publishes the owner snapshot.
     fn pass(&mut self) -> Vec<HostSettled>;
 
+    /// Retires tempo publications this owner has not accepted.
+    ///
+    /// Shutdown calls this before its last pass, so each open request comes
+    /// back from [`Self::pass`] as [`HostSettled::Settings`] with
+    /// [`Rejection::Aborted`].
+    fn release_open_tempo(&mut self);
+
     /// Pending during an already-started asynchronous output preparation; otherwise Ready(Ok).
     /// Ready(Err) carries the original startup refusal.
     fn poll_output(&mut self) -> Poll<Result<(), PlayError>>;

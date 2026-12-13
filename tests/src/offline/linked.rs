@@ -3,10 +3,10 @@ use std::{collections::VecDeque, num::NonZeroU32, ops::Deref, task::Waker};
 use kithara::{
     bufpool::HasPool,
     events::TrackId,
-    host::{DeckControl, DeckId, HostCore},
+    host::{DeckControl, DeckId, HostCore, HostOwner, HostRegistration},
     link::{
-        GridAnswer, LinkedFactory, LinkedHost, LinkedHostDeck, LinkedPlayer, LinkedSnapshot,
-        TempoTrajectory,
+        GridAnswer, LinkedDeck, LinkedFactory, LinkedHost, LinkedHostDeck, LinkedPlayer,
+        LinkedSnapshot, TempoTrajectory,
     },
     platform::{
         sync::{Arc, Mutex},
@@ -27,7 +27,7 @@ use kithara_render::{
     rt::DeckMixerConfig,
 };
 
-use super::OfflineHostHarness;
+use super::{OfflineHostHarness, PublicationOwner};
 
 pub type LinkedOwner<S> = LinkedHost<S, HostCore<S, LinkedHostDeck<S>>>;
 pub type LinkedQueue<S> = Queue<S, LinkedFactory<ObservedFactory>>;
@@ -1644,26 +1644,52 @@ where
         queue: LinkedQueue<S>,
         observation: Arc<Mutex<LinkObservation>>,
     ) -> Result<LinkedQueueHandle<S>, PlayError> {
-        self.with(move |host| {
-            let commands = Arc::new(Mutex::new(LinkProbes {
-                commands: Vec::new(),
-                wake: None,
-            }));
-            let deck = host.insert(ObservedQueue {
-                inner: queue,
-                preparing: None,
-                observation: observation.clone(),
-                commands: commands.clone(),
-            })?;
-            Ok(LinkedQueueHandle {
-                id: deck.id(),
-                control: deck.control().clone(),
-                observation,
-                commands,
-            })
-        })
-        .await
+        insert_linked_deck(self, queue, observation).await
     }
+}
+
+impl<S> OfflineHostHarness<S, PublicationOwner<LinkedOwner<S>>>
+where
+    S: HasPool<u8> + HasPool<f32> + Send + Sync + 'static,
+{
+    pub async fn insert_linked(
+        &self,
+        queue: LinkedQueue<S>,
+        observation: Arc<Mutex<LinkObservation>>,
+    ) -> Result<LinkedQueueHandle<S>, PlayError> {
+        insert_linked_deck(self, queue, observation).await
+    }
+}
+
+async fn insert_linked_deck<S, O>(
+    host: &OfflineHostHarness<S, O>,
+    queue: LinkedQueue<S>,
+    observation: Arc<Mutex<LinkObservation>>,
+) -> Result<LinkedQueueHandle<S>, PlayError>
+where
+    S: HasPool<u8> + HasPool<f32> + Send + Sync + 'static,
+    O: HostOwner<S, Deck = LinkedHostDeck<S>>
+        + HostRegistration<S, ObservedQueue<S>, dyn LinkedDeck<S>>,
+{
+    host.with(move |host| {
+        let commands = Arc::new(Mutex::new(LinkProbes {
+            commands: Vec::new(),
+            wake: None,
+        }));
+        let deck = host.insert(ObservedQueue {
+            inner: queue,
+            preparing: None,
+            observation: observation.clone(),
+            commands: commands.clone(),
+        })?;
+        Ok(LinkedQueueHandle {
+            id: deck.id(),
+            control: deck.control().clone(),
+            observation,
+            commands,
+        })
+    })
+    .await
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]

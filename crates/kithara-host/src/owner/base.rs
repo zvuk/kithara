@@ -481,6 +481,16 @@ where
         std::mem::take(&mut self.session.settled)
     }
 
+    fn release_open_tempo(&mut self) {
+        let pending =
+            self.session.tempo_admission.is_pending() || self.session.timeline.has_shared_pending();
+        if pending {
+            tracing::debug!("shutdown releases an unpublished tempo publication");
+        }
+        self.cancel_tempo();
+        self.session.settled.extend(self.session.timeline.abandon());
+    }
+
     fn poll_output(&mut self) -> std::task::Poll<Result<(), PlayError>> {
         if !matches!(self.session.ctx.as_ref(), Some(ctx) if ctx.output_starting()) {
             return std::task::Poll::Ready(Ok(()));
