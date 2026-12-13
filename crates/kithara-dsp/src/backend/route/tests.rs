@@ -863,8 +863,10 @@ fn every_table_kernel_declares_valid_selected_route_and_entry() {
 /// The cells a benchmark table bound, each written as the three columns
 /// `routes!` declares: Apple aarch64, `x86_64`, other.
 ///
-/// The `x86_64` column of every row is the Linux CI host table. The other two
-/// restate the cells as declared, until a table from their host binds them.
+/// The `x86_64` column of every row is the Linux CI host table. The Apple
+/// aarch64 column of `ratio_ramp` and `crossover` is bound by the both-host
+/// three-pass measurements. The other column remains unmeasured and restates
+/// the declared cell.
 #[kithara::test]
 fn measured_cells_select_their_route_on_the_target() {
     macro_rules! check_measured_cells {
