@@ -157,6 +157,12 @@ pub(crate) struct CiLaneConfig {
     /// Changed paths that schedule this lane in a narrowing pipeline. Full
     /// pipeline kinds and explicit lane requests ignore this filter.
     pub(crate) path_globs: Vec<String>,
+    /// Whether the lane reads nothing under
+    /// [`consts::CI_ORCHESTRATION_INPUTS`]. A lane that says so is left out of
+    /// a change confined to that source, which the lanes owning it verify. It
+    /// only narrows the lane's default of running on any change, so a lane
+    /// naming `path_globs` has nothing to narrow.
+    pub(crate) reads_no_orchestration: bool,
     /// A stable GitHub runner label for lanes whose persistent build cache
     /// must stay on one runner slot. Empty keeps the lane on the shared pool.
     pub(crate) github_runner: Option<String>,
@@ -256,6 +262,22 @@ impl CiLaneConfig {
         }
         Ok(false)
     }
+}
+
+/// Whether a change is confined to source that implements CI itself. An empty
+/// change is not one, so a lane still runs when nothing moved.
+pub(crate) fn orchestration_only<'a>(changed: impl IntoIterator<Item = &'a str>) -> bool {
+    let mut moved = false;
+    for path in changed {
+        if !consts::CI_ORCHESTRATION_INPUTS
+            .iter()
+            .any(|prefix| path.starts_with(prefix))
+        {
+            return false;
+        }
+        moved = true;
+    }
+    moved
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
@@ -441,6 +463,12 @@ impl CiProjectConfig {
                 bail!("ext.ci.lanes.{name} must carry a label to refuse under");
             }
             validate_path_globs(&format!("ext.ci.lanes.{name}.path_globs"), &lane.path_globs)?;
+            // The flag narrows the lane's default of running on any change. A
+            // lane that names the paths it reads has no such default, so the
+            // two together would read as a narrowing that never applies.
+            if lane.reads_no_orchestration && !lane.path_globs.is_empty() {
+                bail!("ext.ci.lanes.{name} cannot set both reads_no_orchestration and path_globs");
+            }
             if let Some(semantics) = &lane.semantics {
                 if !lane.path_globs.is_empty() && !semantics.path_globs.is_empty() {
                     bail!(
@@ -1179,6 +1207,30 @@ timeout_minutes = 30
         .expect_err("freshness is no lane's choice");
 
         assert!(format!("{error:#}").contains("freshness"), "{error:#}");
+    }
+
+    /// The flag narrows the lane's default of running on any change. A lane
+    /// that names the paths it reads has no such default, so the two cannot
+    /// be combined.
+    #[test]
+    fn the_orchestration_narrowing_needs_the_default_it_narrows() {
+        let validate = |keys: &str| {
+            KitharaExt::from_ctx(&lane_config(
+                keys,
+                r#"{ args = ["test", "run"], label = "suite" }"#,
+            ))
+            .expect("parse kithara extension")
+            .ci
+            .validate()
+        };
+        validate("reads_no_orchestration = true")
+            .expect("a lane with no path globs narrows the default it has");
+        let error = validate("reads_no_orchestration = true\npath_globs = [\"crates/**/*\"]")
+            .expect_err("a lane that names its paths has no default to narrow");
+        assert!(
+            format!("{error:#}").contains("reads_no_orchestration"),
+            "{error:#}"
+        );
     }
 
     /// An artifact comes from a checkout path or from a report `ci lane`

@@ -60,7 +60,16 @@ impl Fixture {
                 writeln!(lock, "dependencies = {dependencies:?}")?;
             }
             if name == "xtask" {
-                fs::write(package.join("src/main.rs"), "fn main() {}\n")?;
+                fs::write(
+                    package.join("src/main.rs"),
+                    "mod affected;\nmod ci;\n\nfn main() {}\n",
+                )?;
+                for (module, child) in [("affected", "attribution"), ("ci", "build_cache")] {
+                    let directory = package.join("src").join(module);
+                    fs::create_dir_all(&directory)?;
+                    fs::write(directory.join("mod.rs"), format!("mod {child};\n"))?;
+                    fs::write(directory.join(format!("{child}.rs")), "")?;
+                }
             } else {
                 fs::write(package.join("src/lib.rs"), "pub fn example() {}\n")?;
             }
@@ -101,6 +110,14 @@ impl Fixture {
     }
 
     fn plan(&self, path: &str, named: &BTreeMap<String, NamedInput>) -> Result<Vec<Planned>> {
+        self.plan_all(&[path], named)
+    }
+
+    fn plan_all(
+        &self,
+        paths: &[&str],
+        named: &BTreeMap<String, NamedInput>,
+    ) -> Result<Vec<Planned>> {
         plan_changes(
             &PlanContext {
                 root: &self.root,
@@ -110,7 +127,7 @@ impl Fixture {
                 kind: PipelineKind::Main,
                 base_renderer: None,
             },
-            &BTreeSet::from([path.to_owned()]),
+            &paths.iter().map(|path| (*path).to_owned()).collect(),
             self.catalog.clone(),
             named,
         )
@@ -136,6 +153,10 @@ cargo.tests = ["case"]
 cargo.packages = ["independent"]
 cargo.tests = ["case"]
 
+# The configuration that builds the runner itself.
+[test.lanes.tooling]
+cargo.packages = ["xtask"]
+
 [ext.ci.lanes.top]
 program = "just"
 kinds_github = ["main"]
@@ -145,6 +166,11 @@ steps = [{ args = ["test", "run", "--lane=top"] }]
 program = "just"
 kinds_github = ["main"]
 steps = [{ args = ["test", "run", "--lane=independent"] }]
+
+[ext.ci.lanes.tooling]
+program = "just"
+kinds_github = ["main"]
+steps = [{ args = ["test", "run", "--lane=tooling"] }]
 "#;
 
 fn commit_fixture(root: &Path) -> Result<String> {
@@ -162,11 +188,17 @@ fn commit_fixture(root: &Path) -> Result<String> {
 }
 
 fn assert_top_only(entries: &[Planned], expected: &str) {
-    let [independent, top] = entries else {
-        panic!("expected two fixture configurations");
+    let [independent, tooling, top] = entries else {
+        panic!("expected three fixture configurations");
     };
     assert_eq!(independent.configuration, "independent/1");
     assert!(matches!(independent.decision, Decision::Skip));
+    assert_eq!(tooling.configuration, "tooling/1");
+    assert!(
+        matches!(tooling.decision, Decision::Skip),
+        "{}",
+        tooling.reason
+    );
     assert_eq!(top.configuration, "top/1");
     assert!(matches!(top.decision, Decision::Selected), "{}", top.reason);
     assert_eq!(top.targets, ["top::test::case"]);
@@ -210,7 +242,7 @@ fn changing_the_renderer_source_requires_full_without_building_another_renderer(
         "compile_error!(\"the planner must not build the renderer\"); fn main() {}\n",
     )?;
     let entries = fixture.plan(path, &fixture.named)?;
-    assert_eq!(entries.len(), 2);
+    assert_eq!(entries.len(), 3);
     for entry in entries {
         assert!(matches!(entry.decision, Decision::Full));
         assert_eq!(entry.reason, format!("runner source changed: {path}"));
@@ -238,10 +270,15 @@ fn a_lane_configuration_change_makes_only_its_rendered_entry_full() -> Result<()
         true,
     )?;
     let entries = fixture.plan(path, &fixture.named)?;
-    let [independent, top] = entries.as_slice() else {
-        panic!("expected two configurations")
+    let [independent, tooling, top] = entries.as_slice() else {
+        panic!("expected three configurations")
     };
     assert!(matches!(independent.decision, Decision::Skip));
+    assert!(
+        matches!(tooling.decision, Decision::Skip),
+        "{}",
+        tooling.reason
+    );
     assert!(matches!(top.decision, Decision::Full));
     assert_eq!(top.reason, format!("rendered command changed: {path}"));
     Ok(())
@@ -255,7 +292,7 @@ fn a_lockfile_edit_without_a_graph_change_still_runs_declared_readers() -> Resul
         .open(fixture.root.join("Cargo.lock"))?;
     writeln!(lock, "# no package changes")?;
     let undeclared = fixture.plan("Cargo.lock", &BTreeMap::new())?;
-    assert_eq!(undeclared.len(), 2);
+    assert_eq!(undeclared.len(), 3);
     assert!(
         undeclared
             .iter()
@@ -266,12 +303,76 @@ fn a_lockfile_edit_without_a_graph_change_still_runs_declared_readers() -> Resul
 }
 
 #[test]
+fn a_change_confined_to_ci_orchestration_selects_only_the_configuration_that_builds_it()
+-> Result<()> {
+    let fixture = Fixture::new()?;
+    let path = "xtask/src/ci/build_cache.rs";
+    fs::write(fixture.root.join(path), "pub fn changed() {}\n")?;
+    let entries = fixture.plan(path, &fixture.named)?;
+    let [independent, tooling, top] = entries.as_slice() else {
+        panic!("expected three fixture configurations");
+    };
+    for entry in [independent, tooling, top] {
+        assert!(
+            !entry.reason.starts_with("runner source changed"),
+            "{}: {}",
+            entry.configuration,
+            entry.reason
+        );
+    }
+    assert!(
+        matches!(independent.decision, Decision::Skip),
+        "{}",
+        independent.reason
+    );
+    assert!(matches!(top.decision, Decision::Skip), "{}", top.reason);
+    assert!(
+        !matches!(tooling.decision, Decision::Skip),
+        "the configuration that builds the runner must still run: {}",
+        tooling.reason
+    );
+    Ok(())
+}
+
+#[test]
+fn a_change_that_mixes_orchestration_with_product_source_still_requires_full() -> Result<()> {
+    let fixture = Fixture::new()?;
+    let orchestration = "xtask/src/ci/build_cache.rs";
+    fs::write(fixture.root.join(orchestration), "pub fn changed() {}\n")?;
+    fs::write(fixture.root.join("top/src/lib.rs"), "pub fn changed() {}\n")?;
+    let entries = fixture.plan_all(&[orchestration, "top/src/lib.rs"], &fixture.named)?;
+    assert_eq!(entries.len(), 3);
+    for entry in entries {
+        assert!(matches!(entry.decision, Decision::Full));
+        assert_eq!(
+            entry.reason,
+            format!("runner source changed: {orchestration}")
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn the_planners_own_source_still_requires_full() -> Result<()> {
+    let fixture = Fixture::new()?;
+    let path = "xtask/src/affected/attribution.rs";
+    fs::write(fixture.root.join(path), "pub fn changed() {}\n")?;
+    let entries = fixture.plan(path, &fixture.named)?;
+    assert_eq!(entries.len(), 3);
+    for entry in entries {
+        assert!(matches!(entry.decision, Decision::Full));
+        assert_eq!(entry.reason, format!("runner source changed: {path}"));
+    }
+    Ok(())
+}
+
+#[test]
 fn a_module_reached_only_by_the_runner_makes_every_entry_full() -> Result<()> {
     let fixture = Fixture::new()?;
     let path = "runner-dep/src/input.rs";
     fs::write(fixture.root.join(path), "pub fn changed() {}\n")?;
     let entries = fixture.plan(path, &fixture.named)?;
-    assert_eq!(entries.len(), 2);
+    assert_eq!(entries.len(), 3);
     for entry in entries {
         assert!(matches!(entry.decision, Decision::Full));
         assert_eq!(entry.reason, format!("runner source changed: {path}"));
@@ -288,7 +389,7 @@ fn a_changed_runner_feature_makes_every_entry_full() -> Result<()> {
         .open(fixture.root.join(path))?;
     writeln!(manifest, "[features]\ndefault = [\"extra\"]\nextra = []")?;
     let entries = fixture.plan(path, &fixture.named)?;
-    assert_eq!(entries.len(), 2);
+    assert_eq!(entries.len(), 3);
     for entry in entries {
         assert!(matches!(entry.decision, Decision::Full));
         assert_eq!(entry.reason, format!("runner build graph changed: {path}"));

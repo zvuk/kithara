@@ -4589,6 +4589,9 @@ steps = [
   ], label = "crates.io publication dry run", env = { CARGO_BUILD_JOBS = "2" } },
 ]
 role = "gate"
+# The lane reads nothing under `xtask/src/ci/`: a change confined to CI's own
+# executor source is verified by the lanes that own it, not by this one.
+reads_no_orchestration = true
 kinds_gitlab = ["merge-request", "weekly"]
 kinds_github = ["main", "branch", "merge-request", "nightly"]
 timeout_minutes = 60
@@ -4792,6 +4795,7 @@ steps = [
   ], label = "WASM size check" },
 ]
 role = "gate"
+reads_no_orchestration = true
 kinds_gitlab = ["merge-request"]
 kinds_github = ["main", "branch", "merge-request"]
 timeout_minutes = 30
@@ -4858,6 +4862,7 @@ steps = [
   ], label = "RTSan tripwire", env = { KITHARA_RTSAN_BACKEND = "standalone" } },
 ]
 role = "gate"
+reads_no_orchestration = true
 kinds_gitlab = ["merge-request"]
 kinds_github = ["main", "branch", "merge-request", "nightly"]
 timeout_minutes = 120
@@ -4879,6 +4884,7 @@ steps = [
   ], label = "RTSan file playback", env = { KITHARA_RTSAN_BACKEND = "standalone" } },
 ]
 role = "gate"
+reads_no_orchestration = true
 kinds_gitlab = ["merge-request"]
 kinds_github = ["main", "branch", "merge-request", "nightly"]
 timeout_minutes = 120
@@ -4900,6 +4906,7 @@ steps = [
   ], label = "RTSan HLS playback", env = { KITHARA_RTSAN_BACKEND = "standalone" } },
 ]
 role = "gate"
+reads_no_orchestration = true
 kinds_gitlab = ["merge-request"]
 kinds_github = ["main", "branch", "merge-request", "nightly"]
 timeout_minutes = 120
@@ -5295,6 +5302,7 @@ tools = ["cargo", "just", "sccache", "kache"]
 program = "just"
 steps = [{ args = ["platform", "wasm"], label = "WASM portability check" }]
 role = "gate"
+reads_no_orchestration = true
 kinds_github = ["main", "branch", "merge-request"]
 kinds_gitlab = ["merge-request"]
 timeout_minutes = 60
@@ -5353,6 +5361,7 @@ steps = [
   ], label = "Network-manual test targets build", env = { CARGO_BUILD_JOBS = "2" } },
 ]
 role = "gate"
+reads_no_orchestration = true
 kinds_gitlab = ["merge-request"]
 kinds_github = ["main", "branch", "merge-request"]
 # The real-clock lane's budget: a build directory the host budget evicted
@@ -5476,6 +5485,7 @@ steps = [
   ], label = "Linux harness lane", env = { CARGO_BUILD_JOBS = "2", KITHARA_HANG_DUMP_DIR = "{root}/.ci-artifacts/hang" } },
 ]
 role = "gate"
+reads_no_orchestration = true
 kinds_gitlab = ["merge-request"]
 kinds_github = ["main", "nightly", "branch", "merge-request"]
 timeout_minutes = 180
@@ -5507,6 +5517,7 @@ steps = [
   ], label = "Remote fixture contracts and provider census", env = { CARGO_BUILD_JOBS = "2", KITHARA_HANG_DUMP_DIR = "{root}/.ci-artifacts/hang", RTEN_NUM_THREADS = "1" } },
 ]
 role = "gate"
+reads_no_orchestration = true
 kinds_gitlab = ["merge-request"]
 kinds_github = ["main", "nightly", "branch", "merge-request"]
 timeout_minutes = 180
@@ -5527,6 +5538,7 @@ steps = [
   ], label = "Linux broadcast lane", env = { CARGO_BUILD_JOBS = "2", KITHARA_HANG_DUMP_DIR = "{root}/.ci-artifacts/hang" } },
 ]
 role = "gate"
+reads_no_orchestration = true
 kinds_gitlab = ["merge-request"]
 kinds_github = ["main", "nightly", "branch", "merge-request"]
 timeout_minutes = 180
@@ -5549,6 +5561,7 @@ steps = [
   ], label = "Linux net-host lane", env = { CARGO_BUILD_JOBS = "2", KITHARA_HANG_DUMP_DIR = "{root}/.ci-artifacts/hang" } },
 ]
 role = "gate"
+reads_no_orchestration = true
 kinds_gitlab = ["merge-request"]
 kinds_github = ["main", "branch", "merge-request"]
 timeout_minutes = 60
@@ -5689,6 +5702,7 @@ tools = ["cargo", "just"]
 program = "just"
 steps = [{ args = ["lint", "arch"], label = "architecture checks" }]
 role = "gate"
+reads_no_orchestration = true
 kinds_gitlab = ["merge-request"]
 kinds_github = ["main", "branch", "merge-request"]
 timeout_minutes = 30
@@ -5724,6 +5738,7 @@ tools = ["cargo", "just"]
 program = "just"
 steps = [{ args = ["perf", "memory"], label = "memory budgets" }]
 role = "gate"
+reads_no_orchestration = true
 kinds_gitlab = ["merge-request"]
 kinds_github = ["main", "branch", "merge-request"]
 timeout_minutes = 60
@@ -5753,6 +5768,7 @@ steps = [
   ], label = "real-clock suite", rebuild_check = true, env = { CARGO_BUILD_JOBS = "2", KITHARA_HANG_DUMP_DIR = "{root}/.ci-artifacts/hang", KITHARA_HANG_PREKILL_SECS = "110" } },
 ]
 role = "gate"
+reads_no_orchestration = true
 kinds_gitlab = ["merge-request"]
 kinds_github = ["main", "branch", "merge-request"]
 timeout_minutes = 120
@@ -5803,6 +5819,7 @@ steps = [
   ], label = "USDT queue contracts", env = { CARGO_BUILD_JOBS = "2", KITHARA_HANG_DUMP_DIR = "{root}/.ci-artifacts/hang" } },
 ]
 role = "gate"
+reads_no_orchestration = true
 kinds_gitlab = ["merge-request"]
 kinds_github = ["main", "branch", "merge-request"]
 timeout_minutes = 60

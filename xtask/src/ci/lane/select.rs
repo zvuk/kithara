@@ -12,7 +12,7 @@ use tracing::warn;
 
 use crate::{
     ci::run::PipelineKind,
-    config::{CiLaneArtifact, CiLaneConfig, KitharaExt},
+    config::{CiLaneArtifact, CiLaneConfig, KitharaExt, orchestration_only},
     consts,
 };
 
@@ -184,9 +184,16 @@ fn is_asked_for(lane: &CiLaneConfig, name: &str, kind: &str, args: &LanesArgs) -
     if args.kind.is_full() {
         return Ok(true);
     }
-    args.changed_paths
-        .as_deref()
-        .map_or(Ok(true), |changed| lane.scheduled_by(name, changed))
+    args.changed_paths.as_deref().map_or(Ok(true), |changed| {
+        // A change confined to CI's own executor source is verified by the
+        // lanes that own it, so a lane reading none of it has nothing to
+        // say about it.
+        Ok(
+            !(lane.reads_no_orchestration
+                && orchestration_only(changed.iter().map(String::as_str)))
+                && lane.scheduled_by(name, changed)?,
+        )
+    })
 }
 
 /// Whether some full pipeline kind schedules a lane with this membership.
@@ -496,6 +503,144 @@ mod tests {
             os: vec!["linux".to_owned()],
             program: "just".to_owned(),
             ..CiLaneConfig::default()
+        }
+    }
+
+    /// A change confined to CI's own executor source is verified by the lanes
+    /// that own it. A lane reading none of that source has nothing to say
+    /// about it, and every other kind of change still schedules it.
+    #[test]
+    fn a_change_confined_to_ci_orchestration_leaves_out_the_lanes_that_read_none_of_it() {
+        let mut product = lane("gate", &["branch", "main"], &[]);
+        product.reads_no_orchestration = true;
+        let lanes = BTreeMap::from([
+            ("linux-broadcast".to_owned(), product),
+            (
+                "linux-tooling".to_owned(),
+                lane("gate", &["branch", "main"], &[]),
+            ),
+        ]);
+        let names = |asked: &LanesArgs| {
+            render(&lanes, asked)
+                .unwrap()
+                .matrix
+                .into_iter()
+                .map(|entry| entry.lane)
+                .collect::<Vec<_>>()
+        };
+        let selected = |changed: &[&str]| {
+            let mut asked = args("gate", PipelineKind::Branch, &[]);
+            asked.changed_paths = Some(changed.iter().map(|path| (*path).to_owned()).collect());
+            names(&asked)
+        };
+
+        assert_eq!(
+            selected(&["xtask/src/ci/build_cache.rs", "xtask/src/ci/lane/apple.rs"]),
+            ["linux-tooling"]
+        );
+        for changed in [
+            &["crates/kithara-broadcast/src/lib.rs"][..],
+            &[
+                "xtask/src/ci/build_cache.rs",
+                "crates/kithara-broadcast/src/lib.rs",
+            ][..],
+            // xtask source outside the executor is shared with the commands
+            // that produce a product verdict.
+            &["xtask/src/consts.rs"][..],
+            &["xtask/src/affected/attribution.rs"][..],
+            &[][..],
+        ] {
+            assert_eq!(
+                selected(changed),
+                ["linux-broadcast", "linux-tooling"],
+                "{changed:?}"
+            );
+        }
+
+        // A full kind, a name and an unreadable diff all answer before the
+        // narrowing, so none of them may lose the lane.
+        let orchestration = vec!["xtask/src/ci/build_cache.rs".to_owned()];
+        let mut full = args("gate", PipelineKind::Main, &[]);
+        full.changed_paths = Some(orchestration.clone());
+        assert_eq!(names(&full), ["linux-broadcast", "linux-tooling"]);
+        let mut named = args("gate", PipelineKind::Branch, &["linux-broadcast"]);
+        named.changed_paths = Some(orchestration.clone());
+        assert_eq!(names(&named), ["linux-broadcast"]);
+        let mut every = args("gate", PipelineKind::Branch, &["all"]);
+        every.changed_paths = Some(orchestration);
+        assert_eq!(names(&every), ["linux-broadcast", "linux-tooling"]);
+        assert_eq!(
+            names(&args("gate", PipelineKind::Branch, &[])),
+            ["linux-broadcast", "linux-tooling"]
+        );
+    }
+
+    /// A branch push that changes only CI's own executor source runs the
+    /// product suites that read none of it no more. The lanes that own that
+    /// source still run, and so does every lane a product change reaches.
+    #[test]
+    fn a_branch_push_confined_to_ci_orchestration_leaves_the_product_suites_out() {
+        let root = crate::testing::workspace::root();
+        let ext = KitharaExt::load(&root).expect("the project config parses");
+        let mut asked = args("gate", PipelineKind::Branch, &[]);
+        let mut selected = |changed: &[&str]| {
+            asked.changed_paths = Some(changed.iter().map(|path| (*path).to_owned()).collect());
+            render(&ext.ci.lanes, &asked)
+                .expect("the gate role renders")
+                .matrix
+                .into_iter()
+                .map(|entry| entry.lane)
+                .collect::<BTreeSet<_>>()
+        };
+        let product = [
+            "crates-publish",
+            "deep-rtsan-fast",
+            "deep-rtsan-file",
+            "deep-rtsan-hls",
+            "linux-arch",
+            "linux-broadcast",
+            "linux-fixtures",
+            "linux-harness",
+            "linux-net-host",
+            "linux-perf-memory",
+            "linux-test-real-clock",
+            "linux-test-simulated-clock",
+            "linux-usdt",
+            "linux-wasm",
+            "web-size",
+        ];
+
+        let orchestration =
+            selected(&["xtask/src/ci/build_cache.rs", "xtask/src/ci/lane/apple.rs"]);
+        for lane in product {
+            assert!(
+                !orchestration.contains(lane),
+                "{lane} runs for a change confined to CI's executor source"
+            );
+        }
+        assert!(
+            orchestration.contains("web-chromium"),
+            "the browser lane reads the executor's process and report: {orchestration:?}"
+        );
+        assert!(
+            orchestration.contains("linux-msrv"),
+            "`just check` typechecks the whole workspace, executor included: {orchestration:?}"
+        );
+
+        for changed in [
+            &["crates/kithara-audio/src/lib.rs"][..],
+            // xtask source the product-test path reads is not orchestration.
+            &["xtask/src/consts.rs"][..],
+            &["xtask/src/self_cache/layout.rs"][..],
+            &[
+                "xtask/src/ci/build_cache.rs",
+                "crates/kithara-audio/src/lib.rs",
+            ][..],
+        ] {
+            let reached = selected(changed);
+            for lane in product {
+                assert!(reached.contains(lane), "{lane} stops for {changed:?}");
+            }
         }
     }
 
