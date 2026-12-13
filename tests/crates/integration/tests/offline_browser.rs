@@ -62,13 +62,7 @@ async fn with_worker<R>(worker: OfflineWorker, work: impl AsyncFnOnce(&OfflineWo
     }
 }
 
-#[kithara::test(
-    tokio,
-    browser,
-    serial,
-    timeout(Duration::from_secs(10)),
-    hang_timeout_secs(1)
-)]
+#[kithara::test(tokio, browser, serial, timeout(Long), hang_timeout_secs(1))]
 async fn offline_worker_construction_waits_for_its_player() {
     let (release, gate) = oneshot::channel();
     let (built, mut completion) = oneshot::channel();
@@ -212,13 +206,7 @@ async fn render_filled_blocks(worker: &OfflineWorker, blocks: usize) -> Result<V
 }
 
 /// The offline render carries the fixture's signal, read off complete PCM blocks.
-#[kithara::test(
-    tokio,
-    browser,
-    serial,
-    timeout(Duration::from_secs(10)),
-    hang_timeout_secs(1)
-)]
+#[kithara::test(tokio, browser, serial, timeout(Long), hang_timeout_secs(1))]
 async fn offline_render_carries_fixture_signal() {
     let measured = with_playing_worker(true, async move |worker| {
         let _warmup = render_blocks(worker, WARMUP_BLOCKS).await;
@@ -242,13 +230,7 @@ async fn offline_render_carries_fixture_signal() {
     );
 }
 
-#[kithara::test(
-    tokio,
-    browser,
-    serial,
-    timeout(Duration::from_secs(10)),
-    hang_timeout_secs(1)
-)]
+#[kithara::test(tokio, browser, serial, timeout(Long), hang_timeout_secs(1))]
 async fn offline_mix_tap_mirrors_render() {
     let (rendered, tapped, drops) = with_playing_worker(false, async move |worker| {
         let _warmup = render_blocks(worker, WARMUP_BLOCKS).await;

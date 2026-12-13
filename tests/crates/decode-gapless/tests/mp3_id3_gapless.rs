@@ -2,7 +2,6 @@ use std::io::Cursor;
 
 use kithara::{
     decode::{DecoderChunkOutcome, DecoderConfig, DecoderFactory, GaplessTrimmer},
-    platform::time::Duration,
     resampler::NoResamplerBackend,
     stream::id3v2_tag_len,
 };
@@ -88,7 +87,7 @@ fn decode_visible(bytes: Vec<u8>) -> Vec<f32> {
 #[kithara::test(
     native,
     platform = [default, android],
-    timeout(Duration::from_secs(2)),
+    timeout(Long),
     hang_timeout_secs(1)
 )]
 #[case::one_small_v23("one_small_v23", id3(3, false, &sync_payload(64)))]
