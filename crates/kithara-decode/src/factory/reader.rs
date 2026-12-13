@@ -1,4 +1,7 @@
-use std::{num::NonZeroU16, sync::atomic::Ordering};
+use std::{
+    num::NonZeroU16,
+    sync::atomic::{AtomicBool, Ordering},
+};
 
 use kithara_bufpool::HasPool;
 use kithara_platform::sync::Arc;
@@ -16,6 +19,7 @@ pub(super) fn open_reader<B, S>(
     source: BoxedSource,
     config: &mut DecoderConfig<B, S>,
     block_align: Option<NonZeroU16>,
+    origin_restore: Option<Arc<AtomicBool>>,
     open: impl FnOnce(MediaSourceStream<'static>) -> DecodeResult<Box<dyn FormatReader>>,
 ) -> DecodeResult<SymphoniaDemuxer>
 where
@@ -26,8 +30,11 @@ where
         .reader_control
         .clone()
         .unwrap_or_else(|| ReaderControl::new(None));
+    if let Some(flag) = origin_restore {
+        control.track_parser_restore(flag);
+    }
     control.require_blocking();
-    let adapter = ReadSeekAdapter::new(source, config.byte_len_handle.take(), false)
+    let adapter = ReadSeekAdapter::new(source, config.byte_len_handle.take(), false)?
         .with_control(control.clone());
     let byte_len = adapter.byte_len_handle();
     let byte_pos = adapter.byte_pos_handle();

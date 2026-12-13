@@ -1,4 +1,7 @@
-use std::num::NonZeroU32;
+use std::{
+    io::{Seek, SeekFrom},
+    num::NonZeroU32,
+};
 
 use kithara_bufpool::HasPool;
 use kithara_resampler::ResamplerBackend;
@@ -110,27 +113,30 @@ fn build_apple_standalone_decoder<B, S>(
     mut source: BoxedSource,
     codec: AudioCodec,
     container: Option<ContainerFormat>,
-    config: DecoderConfig<B, S>,
+    mut config: DecoderConfig<B, S>,
 ) -> DecodeResult<Box<dyn Decoder>>
 where
     B: ResamplerBackend,
     S: HasPool<u8> + HasPool<f32> + Send + Sync + 'static,
 {
+    let entry = source.stream_position()?;
+    let contract = if container == Some(ContainerFormat::Wav) {
+        entry
+    } else {
+        0
+    };
+    let control = super::super::origin::ensure_reader_control(&mut config.reader_control);
+    let (mut source, hold) = super::super::origin::hold_contract_origin(source, contract, &control);
     let pcm_layout = super::super::probe::classic_wav_layout(&mut source, container)?;
     let probed_gapless = if config.gapless {
-        scoped_probe(&mut *source, codec, &config.pools)?
+        let probed = scoped_probe(&mut *source, codec, &config.pools);
+        source.seek(SeekFrom::Start(contract))?;
+        probed?
     } else {
+        source.seek(SeekFrom::Start(contract))?;
         None
     };
-    let open_mode = if config.byte_map.is_some() && container == Some(ContainerFormat::Wav) {
-        SourceOpenMode::Segmented(wav_container_end(&mut source)?)
-    } else if config.byte_len_handle.is_some()
-        && (codec != AudioCodec::Pcm || config.byte_map.is_some())
-    {
-        SourceOpenMode::Streaming
-    } else {
-        SourceOpenMode::Complete
-    };
+    let open_mode = standalone_open_mode(&mut source, codec, container, &config)?;
     let mut demuxer = AppleAudioFileDemuxer::open_for_with_mode_and_pool(
         source,
         codec,
@@ -149,7 +155,28 @@ where
     let mut codec_impl =
         AppleCodec::open_with_config(&output_track, config.gapless, target_output_rate)?;
     codec_impl.set_pcm_layout(pcm_layout)?;
-    finish(demuxer, codec_impl, config)
+    let decoder = finish(demuxer, codec_impl, config)?;
+    hold.commit();
+    Ok(decoder)
+}
+
+fn standalone_open_mode<B: ResamplerBackend, S>(
+    source: &mut BoxedSource,
+    codec: AudioCodec,
+    container: Option<ContainerFormat>,
+    config: &DecoderConfig<B, S>,
+) -> DecodeResult<SourceOpenMode> {
+    Ok(
+        if config.byte_map.is_some() && container == Some(ContainerFormat::Wav) {
+            SourceOpenMode::Segmented(wav_container_end(source)?)
+        } else if config.byte_len_handle.is_some()
+            && (codec != AudioCodec::Pcm || config.byte_map.is_some())
+        {
+            SourceOpenMode::Streaming
+        } else {
+            SourceOpenMode::Complete
+        },
+    )
 }
 
 fn decoder_embedded_target_output_rate<B, S>(config: &DecoderConfig<B, S>) -> Option<u32>

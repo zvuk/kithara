@@ -1,8 +1,11 @@
-use std::fmt;
+use std::{
+    fmt,
+    sync::atomic::{AtomicBool, Ordering},
+};
 
 use kithara_platform::{
     CancelScope, CancelToken,
-    sync::{Arc, CondvarGate, Notify, OnceLock},
+    sync::{Arc, CondvarGate, Mutex, Notify, OnceLock},
 };
 
 use crate::{PendingReason, WorkerWake};
@@ -19,6 +22,8 @@ struct ReaderState {
     progress: Notify,
     native: OnceLock<()>,
     wake: OnceLock<Arc<dyn WorkerWake>>,
+    parser_restore: Mutex<Option<Arc<AtomicBool>>>,
+    retired_seek: AtomicBool,
 }
 
 /// Cancellation and readiness of one opened decoder input.
@@ -50,8 +55,15 @@ impl ReaderControl {
                 progress: Notify::default(),
                 native: OnceLock::new(),
                 wake: OnceLock::new(),
+                parser_restore: Mutex::new(None),
+                retired_seek: AtomicBool::new(false),
             }),
         }
+    }
+
+    /// Let the contract-origin seek land after this reader has been cancelled.
+    pub fn begin_retired_seek(&self) {
+        self.state.retired_seek.store(true, Ordering::Release);
     }
 
     /// Retire only this reader, leaving its source and siblings live.
@@ -60,9 +72,19 @@ impl ReaderControl {
         self.notify();
     }
 
+    /// Drop a restore flag the parser never took.
+    pub fn clear_parser_restore(&self) {
+        *self.state.parser_restore.lock() = None;
+    }
+
     /// Clear a condition after source progress without manufacturing a readiness edge.
     pub fn clear_pending(&self) {
         self.state.readiness.lock().pending = None;
+    }
+
+    /// End the window in which a cancelled reader may still seek.
+    pub fn end_retired_seek(&self) {
+        self.state.retired_seek.store(false, Ordering::Release);
     }
 
     /// Native parser input always waits off-core, independently of caller preparation policy.
@@ -92,6 +114,12 @@ impl ReaderControl {
         let _ = self.state.native.set(());
     }
 
+    /// Whether a cancelled seek is the contract-origin restore.
+    #[must_use]
+    pub fn retired_seek(&self) -> bool {
+        self.state.retired_seek.load(Ordering::Acquire)
+    }
+
     /// Retain a source's typed condition without ending its parser operation.
     pub fn set_pending(&self, reason: PendingReason) {
         self.state.readiness.lock().pending = Some(reason);
@@ -101,6 +129,17 @@ impl ReaderControl {
     /// Bind the owning audio lane's completion wake before starting parser work.
     pub fn set_worker_wake(&self, wake: Arc<dyn WorkerWake>) {
         let _ = self.state.wake.set(wake);
+    }
+
+    /// Take the restore flag for the parser that owns the source.
+    #[must_use]
+    pub fn take_parser_restore(&self) -> Option<Arc<AtomicBool>> {
+        self.state.parser_restore.lock().take()
+    }
+
+    /// Remember the open's restore flag until the parser copies it.
+    pub fn track_parser_restore(&self, flag: Arc<AtomicBool>) {
+        *self.state.parser_restore.lock() = Some(flag);
     }
 
     /// Wait for a source publication or this reader's cancellation.

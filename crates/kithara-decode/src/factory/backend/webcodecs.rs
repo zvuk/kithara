@@ -63,11 +63,13 @@ mod standalone {
             ?container,
             "file-symphonia: dispatching to ComposedDecoder<SymphoniaDemuxer, WebCodecsCodec>"
         );
-        let demuxer =
+        let (demuxer, origin_hold) =
             crate::factory::software::open_file_demuxer(source, codec, container, &config)?;
         let codec_impl =
             WebCodecsCodec::open(demuxer.track_info(), config.gapless, config.pools.clone())?;
-        finish(demuxer, codec_impl, config)
+        let decoder = finish(demuxer, codec_impl, config)?;
+        origin_hold.commit();
+        Ok(decoder)
     }
 }
 

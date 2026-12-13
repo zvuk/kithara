@@ -10,4 +10,4 @@ mod timing;
 pub(crate) use core::SymphoniaCodec;
 
 pub(crate) use config::SymphoniaConfig;
-pub(super) use registry::get_probe;
+pub(super) use registry::{get_probe, get_probe_without_wave};

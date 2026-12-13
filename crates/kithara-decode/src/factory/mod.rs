@@ -11,6 +11,7 @@ mod config;
 mod inner;
 #[cfg(any(android_backend, apple_backend, feature = "symphonia"))]
 mod mpeg;
+mod origin;
 mod probe;
 #[cfg(any(
     apple_backend,

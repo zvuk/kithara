@@ -16,7 +16,11 @@ use symphonia::{
     default::formats::{AiffReader, FlacReader, IsoMp4Reader, OggReader, WavReader},
 };
 
-use super::super::{SymphoniaConfig, adapter::ReadSeekAdapter, codec::get_probe};
+use super::super::{
+    SymphoniaConfig,
+    adapter::ReadSeekAdapter,
+    codec::{get_probe, get_probe_without_wave},
+};
 use crate::error::{DecodeError, DecodeResult};
 
 pub(crate) struct ReaderBootstrap {
@@ -71,13 +75,13 @@ where
         source,
         config.byte_len_handle.as_ref().map(Arc::clone),
         seek_enabled,
-    );
+    )?;
     if let Some(control) = &config.reader_control {
         control.require_blocking();
         adapter = adapter.with_control(control.clone());
     }
     if container == ContainerFormat::Ogg {
-        adapter.resolve_byte_len();
+        adapter.resolve_byte_len()?;
     }
 
     let byte_len_handle = adapter.byte_len_handle();
@@ -117,17 +121,18 @@ where
     R: Read + Seek + Send + Sync + 'static,
 {
     let mut source: crate::traits::BoxedSource = Box::new(source);
-    let wav_block_align =
-        if crate::factory::sniff_container_from_source(&mut source) == Some(ContainerFormat::Wav) {
-            Some(crate::factory::sniff_wav_format(&mut source)?.1)
-        } else {
-            None
-        };
+    let wav_block_align = if crate::factory::sniff_container_from_source(&mut source)?
+        == Some(ContainerFormat::Wav)
+    {
+        Some(crate::factory::sniff_wav_format(&mut source)?.1)
+    } else {
+        None
+    };
     let mut adapter = ReadSeekAdapter::new(
         source,
         config.byte_len_handle.as_ref().map(Arc::clone),
         seek_enabled,
-    );
+    )?;
     if let Some(control) = &config.reader_control {
         control.require_blocking();
         adapter = adapter.with_control(control.clone());
@@ -147,9 +152,13 @@ where
     let meta_opts = MetadataOptions::default();
 
     tracing::debug!(hint = ?config.hint, seek_enabled, "Probing format");
-    let format_reader = get_probe()
-        .probe(&probe_hint, mss, format_opts, meta_opts)
-        .map_err(DecodeError::backend)?;
+    let format_reader = if wav_block_align.is_none() {
+        get_probe_without_wave()
+    } else {
+        get_probe()
+    }
+    .probe(&probe_hint, mss, format_opts, meta_opts)
+    .map_err(DecodeError::backend)?;
     let wav_block_align = match (format_reader.format_info().format, wav_block_align) {
         (FORMAT_ID_WAVE, Some(align)) => Some(align),
         (FORMAT_ID_WAVE, None) => {
@@ -186,7 +195,7 @@ fn create_reader_for_container(
             let mut hint = Hint::new();
             hint.with_extension("mp4");
             let meta_opts = MetadataOptions::default();
-            let format_reader = get_probe()
+            let format_reader = get_probe_without_wave()
                 .probe(&hint, mss, format_opts, meta_opts)
                 .map_err(DecodeError::backend)?;
             Ok(format_reader)

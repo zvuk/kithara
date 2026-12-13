@@ -10,17 +10,13 @@ use super::{
 };
 use crate::traits::{DecoderInput, InputReadOutcome};
 
-/// Rewind `source` to byte 0, run [`probe_codec_gapless`], then rewind
-/// again so the caller can hand the same source to a demuxer.
-/// Replaces three near-identical "seek → probe → seek" blocks that
-/// used to live in the Apple / Symphonia factory dispatch paths and
-/// silently swallowed seek failures.
+/// Read encoder trim from byte 0, then restore the cursor this call started at.
+/// The open owner then places the contract origin.
 ///
 /// # Errors
 ///
-/// Returns [`crate::error::DecodeError`] when the rewind seek fails —
-/// previously a `let _ = source.seek(...)` bypass would have let the
-/// demuxer read from mid-file.
+/// Returns [`crate::error::DecodeError`] when either seek fails. A failed
+/// restore seek is the error the caller observes.
 pub(crate) fn scoped_probe<S>(
     source: &mut dyn DecoderInput,
     codec: AudioCodec,
@@ -29,10 +25,40 @@ pub(crate) fn scoped_probe<S>(
 where
     S: HasPool<u8>,
 {
-    source.seek(SeekFrom::Start(0))?;
-    let info = probe_codec_gapless(codec, source, pools)?;
-    source.seek(SeekFrom::Start(0))?;
-    Ok(info)
+    let entry = source.stream_position()?;
+    let info = (|| {
+        source.seek(SeekFrom::Start(0))?;
+        probe_codec_gapless(codec, source, pools, u64::MAX)
+    })();
+    restore_entry(source, entry, info)
+}
+
+/// Read encoder trim from the current cursor through `end`, then restore that cursor.
+///
+/// # Errors
+///
+/// Returns [`crate::error::DecodeError`] when the restore seek fails.
+pub(crate) fn probe_at_cursor<S>(
+    source: &mut dyn DecoderInput,
+    codec: AudioCodec,
+    pools: &PoolRegion<S>,
+    end: u64,
+) -> crate::error::DecodeResult<Option<DeclaredGapless>>
+where
+    S: HasPool<u8>,
+{
+    let entry = source.stream_position()?;
+    let info = probe_codec_gapless(codec, source, pools, end);
+    restore_entry(source, entry, info)
+}
+
+fn restore_entry(
+    source: &mut dyn DecoderInput,
+    entry: u64,
+    info: crate::error::DecodeResult<Option<DeclaredGapless>>,
+) -> crate::error::DecodeResult<Option<DeclaredGapless>> {
+    source.seek(SeekFrom::Start(entry))?;
+    info
 }
 
 /// Probe ENCODER-side priming/padding for one codec from the underlying source. Returns
@@ -43,6 +69,7 @@ pub(crate) fn probe_codec_gapless<S>(
     codec: AudioCodec,
     source: &mut dyn DecoderInput,
     pools: &PoolRegion<S>,
+    end: u64,
 ) -> crate::error::DecodeResult<Option<DeclaredGapless>>
 where
     S: HasPool<u8>,
@@ -56,7 +83,7 @@ where
             }
         }
         AudioCodec::Mp3 => {
-            let buffer = read_mp3_probe_prefix(source, pools)?;
+            let buffer = read_mp3_probe_prefix(source, pools, end)?;
             Ok(read_lame_trim(&buffer).and_then(|trim| {
                 Some(DeclaredGapless {
                     info: GaplessInfo {
@@ -76,13 +103,14 @@ where
 fn read_mp3_probe_prefix<S>(
     source: &mut dyn DecoderInput,
     pools: &PoolRegion<S>,
+    end: u64,
 ) -> crate::error::DecodeResult<ByteBuffer>
 where
     S: HasPool<u8>,
 {
-    let mut offset = 0_u64;
+    let mut offset = source.stream_position()?;
     loop {
-        let buffer = read_probe_window(source, pools)?;
+        let buffer = read_probe_window(source, pools, end)?;
         let audio_start = skip_id3v2(&buffer);
         if buffer.len() < consts::WINDOW_BYTES
             || buffer.len().saturating_sub(audio_start) >= mp3_consts::LAME_TRIM_SPAN
@@ -96,7 +124,7 @@ where
         else {
             return Ok(buffer);
         };
-        if source.seek(SeekFrom::Start(next_offset)).is_err() {
+        if next_offset >= end || source.seek(SeekFrom::Start(next_offset)).is_err() {
             return Ok(buffer);
         }
         offset = next_offset;
@@ -111,6 +139,7 @@ mod consts {
 fn read_probe_window<S>(
     source: &mut dyn DecoderInput,
     pools: &PoolRegion<S>,
+    end: u64,
 ) -> crate::error::DecodeResult<ByteBuffer>
 where
     S: HasPool<u8>,
@@ -122,8 +151,14 @@ where
     buffer.clear();
     let mut scratch = [0u8; CHUNK_BYTES];
     while buffer.len() < WINDOW_BYTES {
+        let room = end.saturating_sub(source.stream_position()?);
+        if room == 0 {
+            break;
+        }
         let remaining = WINDOW_BYTES - buffer.len();
-        let want = remaining.min(scratch.len());
+        let want = remaining
+            .min(scratch.len())
+            .min(usize::try_from(room).unwrap_or(remaining));
         match source.try_read(&mut scratch[..want]) {
             Ok(InputReadOutcome::Bytes(n)) => {
                 buffer.try_extend_from_slice(&scratch[..n.get()])?;
@@ -164,7 +199,8 @@ mod tests {
         data.truncate(4 * 1024);
         let mut source = Cursor::new(data);
 
-        let buffer = read_mp3_probe_prefix(&mut source, &pools()).expect("BUG: read probe prefix");
+        let buffer =
+            read_mp3_probe_prefix(&mut source, &pools(), u64::MAX).expect("BUG: read probe prefix");
 
         assert_eq!(buffer.first().copied(), Some(b'I'));
         assert_eq!(buffer.len(), 4 * 1024);
@@ -177,7 +213,8 @@ mod tests {
         data.resize(consts::WINDOW_BYTES + 1024, 0);
         let mut source = Cursor::new(data);
 
-        let buffer = read_mp3_probe_prefix(&mut source, &pools()).expect("BUG: read probe prefix");
+        let buffer =
+            read_mp3_probe_prefix(&mut source, &pools(), u64::MAX).expect("BUG: read probe prefix");
 
         assert_eq!(buffer.first().copied(), Some(b'I'));
         assert_eq!(buffer.get(tag_bytes).copied(), Some(0xff));

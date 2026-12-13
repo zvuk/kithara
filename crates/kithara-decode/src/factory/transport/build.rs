@@ -35,7 +35,7 @@ where
         .clone()
         .unwrap_or_else(|| ReaderControl::new(None));
     control.require_blocking();
-    let source = ReadSeekAdapter::new(source, config.byte_len_handle.clone(), false)
+    let source = ReadSeekAdapter::new(source, config.byte_len_handle.clone(), false)?
         .with_control(control.clone());
     let byte_length = source.byte_len_handle();
     let byte_position = source.byte_pos_handle();
