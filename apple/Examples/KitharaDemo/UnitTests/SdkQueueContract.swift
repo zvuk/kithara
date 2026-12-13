@@ -1,6 +1,7 @@
 import Combine
 import Foundation
 import Kithara
+import enum KitharaFFI.FfiError
 import os
 import Testing
 
@@ -46,6 +47,122 @@ extension IntegrationRegressionsIOS {
         #expect(crossfadesAtItem[103] == 1)
         #expect(!player.synchronization.requested)
     }
+
+    @MainActor
+    @Test("SDK defaults keep a one-second crossfade and leave synchronization off")
+    func sdkDefaultsKeepSecondsCrossfadeAndLeaveSyncOff() throws {
+        let player = KitharaPlayer()
+        player.isMuted = true
+        defer { player.stop() }
+        #expect(player.crossfadeSettings == .default)
+        #expect(player.crossfadeSettings.duration == .seconds(1))
+        #expect(!player.synchronization.requested)
+        #expect(player.synchronization.tracks.isEmpty)
+        #expect(player.synchronization.keyLock == nil)
+        #expect(!player.keyLock)
+        #expect(try player.sessionTempo() == 120)
+        #expect(throws: KitharaError.self) { try CrossfadeSettings(duration: .bars(0)) }
+        let bars = try CrossfadeSettings(duration: .bars(8), curve: .linear, depth: 0.5, position: 0.25)
+        try player.setCrossfadeSettings(bars)
+        #expect(player.crossfadeSettings == bars)
+        try player.setCrossfadeSettings(.default)
+        #expect(player.crossfadeSettings == .default)
+        #expect(!player.synchronization.requested)
+    }
+
+    @MainActor
+    @Test("Bars crossfade settings stay musical when the Host tempo changes")
+    func barsCrossfadeSettingsStayMusicalWhenHostTempoChanges() async throws {
+        let bars = try CrossfadeSettings(duration: .bars(8), curve: .linear, depth: 0.5, position: 0.25)
+        let seconds = try CrossfadeSettings(duration: .seconds(5))
+        let player = KitharaPlayer(config: .init(store: AssetStore(), crossfadeSettings: bars))
+        player.isMuted = true
+        defer { player.stop() }
+        let changed = OSAllocatedUnfairLock(initialState: [CrossfadeSettings]())
+        let started = OSAllocatedUnfairLock(initialState: [CrossfadeSettings]())
+        let handovers = OSAllocatedUnfairLock(initialState: [TrackId: BarsHandover]())
+        let subscription = player.eventPublisher.receive(on: DispatchQueue.main).sink { event in
+            switch event {
+            case .crossfadeSettingsChanged(let settings):
+                changed.withLock { $0.append(settings) }
+            case .crossfadeStarted(let settings):
+                started.withLock { $0.append(settings) }
+            case .currentItemChanged(let id):
+                guard let id else { return }
+                let duration = started.withLock { $0.last?.duration }
+                handovers.withLock { $0[id] = BarsHandover(duration: duration) }
+            default:
+                break
+            }
+        }
+        defer { subscription.cancel() }
+        #expect(player.crossfadeSettings == bars)
+        #expect(!player.synchronization.requested)
+        #expect(try player.sessionTempo() == 120)
+        try player.setCrossfadeSettings(seconds)
+        #expect(player.crossfadeSettings == seconds)
+        try player.setCrossfadeSettings(bars)
+        #expect(player.crossfadeSettings == bars)
+        try #require(await contractFact {
+            changed.withLock { $0.contains(seconds) && $0.contains(bars) }
+        })
+        let source = try TestServerFixture.signal("signal_mp3_track_sine440_187s.mp3").absoluteString
+        let items = (301...303).map { KitharaPlayerItem(url: source, audioId: $0, uuid: Int64($0)) }
+        for item in items { try player.append(item) }
+        player.play()
+        try #require(await contractFact { player.currentTime > 0.1 && items[1].durationSec > 0 })
+        try player.next()
+        try #require(await contractFact {
+            handovers.withLock { $0[302] != nil } && player.currentTime > 0.1
+        })
+        #expect(handovers.withLock { $0[302]?.duration } == nil)
+        #expect(started.withLock { $0.isEmpty })
+        try player.next(transition: .crossfade)
+        try #require(await contractFact {
+            handovers.withLock { $0[303] != nil }
+                && started.withLock { $0.last } == .some(bars)
+                && player.currentTime > 0.1
+        })
+        #expect(started.withLock { $0.last?.duration } == .some(.bars(8)))
+        #expect(!player.synchronization.requested)
+        try player.setSessionTempo(60)
+        do {
+            try #require(confirmedSessionTempo(player, beatsPerMinute: 60))
+            #expect(player.crossfadeSettings == bars)
+            #expect(throws: FfiError.self) { try player.setSessionTempo(0) }
+            #expect(try player.sessionTempo() == 60)
+            #expect(player.crossfadeSettings.duration == .bars(8))
+            try player.setSessionTempo(120)
+            try #require(confirmedSessionTempo(player, beatsPerMinute: 120))
+        } catch {
+            restoreHostTempo(player)
+            throw error
+        }
+        #expect(player.crossfadeSettings.duration == .bars(8))
+    }
+}
+
+private struct BarsHandover: Sendable {
+    var duration: CrossfadeLength?
+}
+
+@MainActor
+private func confirmedSessionTempo(_ player: KitharaPlayer, beatsPerMinute: Double) -> Bool {
+    // Host tempo is process-wide. Blocking here keeps other hosted tests from observing the temporary target.
+    let deadline = ContinuousClock.now.advanced(by: .seconds(2))
+    while ContinuousClock.now < deadline {
+        if (try? player.sessionTempo()) == beatsPerMinute {
+            return true
+        }
+        Thread.sleep(forTimeInterval: 0.01)
+    }
+    return (try? player.sessionTempo()) == beatsPerMinute
+}
+
+@MainActor
+private func restoreHostTempo(_ player: KitharaPlayer) {
+    try? player.setSessionTempo(120)
+    _ = confirmedSessionTempo(player, beatsPerMinute: 120)
 }
 
 @MainActor

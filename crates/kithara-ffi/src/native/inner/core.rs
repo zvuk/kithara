@@ -11,6 +11,7 @@ use kithara::{
     queue::{QueueConfig, QueueSettings, TrackStatus},
     warp::{Pitch, WarpConfig},
 };
+use kithara_config::Configure;
 
 use super::resource::ResourceFactory;
 use crate::{
@@ -89,7 +90,7 @@ impl NativeInner {
         let action_at_item_end = action_at_item_end.try_into()?;
         let crossfade = crossfade_settings.try_into()?;
         let items = Arc::new(Mutex::new(ItemRegistry::default()));
-        let queue_owner = session::insert_with(|worker, settings| {
+        let queue_owner = session::insert_with(|worker, host| {
             let warp = player_warp();
             let track = TrackSettings::builder()
                 .controls(warp.available_controls(warp.controls()).unwrap_or_default())
@@ -98,8 +99,9 @@ impl NativeInner {
                 .worker(worker)
                 .warp(warp)
                 .cancel(cancel.child())
+                .block_on_underrun(host.is_offline())
                 .build();
-            let queue_config = QueueConfig::with_factory(factory(settings))
+            let queue_config = QueueConfig::with_factory(factory(host.settings()))
                 .mixer(
                     DeckMixerConfig::builder()
                         .eq_bands(eq_band_count as usize)
