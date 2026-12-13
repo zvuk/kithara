@@ -698,7 +698,7 @@ fn cochlea_silent_buckets(samples: &[f32]) -> usize {
     multi_thread,
     native,
     serial,
-    timeout(Duration::from_secs(8)),
+    timeout(Long),
     hang_timeout_secs(3),
     tracing(
         "kithara_audio=debug,kithara_decode=debug,kithara_hls=debug,kithara_play=debug,render_refill=trace"
@@ -769,7 +769,7 @@ async fn target_rebuild_keeps_player_output_continuous(
     multi_thread,
     native,
     serial,
-    timeout(Duration::from_secs(30)),
+    timeout(Long),
     hang_timeout_secs(3),
     tracing(
         "kithara_audio=debug,kithara_decode=debug,kithara_hls=debug,kithara_play=debug,kithara_audio::pipeline::decode::transition=trace,kithara_audio::pipeline::source::variant=trace"
@@ -871,7 +871,7 @@ async fn cold_target_variant_switch_keeps_playback_uninterrupted(
     multi_thread,
     native,
     serial,
-    timeout(Duration::from_secs(30)),
+    timeout(Long),
     hang_timeout_secs(3)
 )]
 #[case::symphonia(platform = not(android), DecoderBackend::Symphonia)]

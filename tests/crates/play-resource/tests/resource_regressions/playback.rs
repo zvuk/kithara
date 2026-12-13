@@ -107,7 +107,7 @@ async fn stress_offline_crossfade_no_gaps(
 
 /// MP3 through `ResourceConfig` (same path as kithara-app) must probe, decode,
 /// and report correct duration — with and without extension/hint.
-#[kithara::test(tokio, timeout(Duration::from_secs(15)), hang_timeout_secs(5))]
+#[kithara::test(tokio, timeout(Long), hang_timeout_secs(5))]
 #[case::with_extension_symphonia(platform = not(android), mp3_extension().await, DecoderBackend::Symphonia)]
 #[case::with_extension_apple(platform = apple, mp3_extension().await, DecoderBackend::Apple)]
 #[case::with_extension_android(platform = android, mp3_extension().await, DecoderBackend::Android)]
@@ -199,7 +199,7 @@ async fn resource_mp3_no_hint_decodes_with_duration(
 /// `live_remote_resource_decodes_with_duration` (now in
 /// `live_remote_network.rs`) but against `TestServerHelper`, so it stays in the
 /// regular suite: no VPN, no internet.
-#[kithara::test(tokio, timeout(Duration::from_secs(30)), hang_timeout_secs(10))]
+#[kithara::test(tokio, timeout(Long), hang_timeout_secs(10))]
 #[case::mp3_symphonia(platform = not(android), local_mp3().await, DecoderBackend::Symphonia)]
 #[case::mp3_apple(platform = apple, local_mp3().await, DecoderBackend::Apple)]
 #[case::mp3_android(platform = android, local_mp3().await, DecoderBackend::Android)]

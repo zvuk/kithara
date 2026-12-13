@@ -6,7 +6,7 @@ use kithara_test_fixtures::Mp3Shape;
 
 use super::*;
 
-#[kithara::test(tokio, browser, timeout(Duration::from_secs(10)), hang_timeout_secs(5))]
+#[kithara::test(tokio, browser, timeout(Long), hang_timeout_secs(5))]
 #[case::symphonia(platform = not(android), DecoderBackend::Symphonia)]
 #[case::apple(platform = apple, DecoderBackend::Apple)]
 #[case::android(platform = android, DecoderBackend::Android)]
@@ -57,7 +57,7 @@ async fn player_resource_repeated_unavailable_mp3_does_not_panic(
     );
 }
 
-#[kithara::test(tokio, browser, timeout(Duration::from_secs(10)), hang_timeout_secs(5))]
+#[kithara::test(tokio, browser, timeout(Long), hang_timeout_secs(5))]
 #[case::disk_symphonia(platform = not(android), false, DecoderBackend::Symphonia, Mp3Shape::Tagged; cfg(not(wasm)))]
 #[case::disk_symphonia_headerless(platform = not(android), false, DecoderBackend::Symphonia, Mp3Shape::Headerless; cfg(not(wasm)))]
 #[case::disk_apple(platform = apple, false, DecoderBackend::Apple, Mp3Shape::Tagged)]
@@ -103,7 +103,7 @@ async fn player_resource_mp3_reopen_same_cache_keeps_backward_seek(
     );
 }
 
-#[kithara::test(tokio, browser, timeout(Duration::from_secs(10)), hang_timeout_secs(5))]
+#[kithara::test(tokio, browser, timeout(Long), hang_timeout_secs(5))]
 #[case::disk_symphonia(platform = not(android), false, DecoderBackend::Symphonia; cfg(not(wasm)))]
 #[case::disk_apple(platform = apple, false, DecoderBackend::Apple)]
 #[case::disk_android(platform = android, false, DecoderBackend::Android)]
@@ -186,7 +186,7 @@ enum WarmupTeardown {
 
 /// Sequential HLS warmups from two isolated sessions must not poison each
 /// other. Covers three teardown modes for the first session.
-#[kithara::test(tokio, browser, timeout(Duration::from_secs(10)), hang_timeout_secs(5))]
+#[kithara::test(tokio, browser, timeout(Long), hang_timeout_secs(5))]
 #[case::shutdown_symphonia(platform = not(android), WarmupTeardown::Shutdown, DecoderBackend::Symphonia)]
 #[case::shutdown_apple(platform = apple, WarmupTeardown::Shutdown, DecoderBackend::Apple)]
 #[case::shutdown_android(platform = android, WarmupTeardown::Shutdown, DecoderBackend::Android)]
@@ -271,13 +271,7 @@ async fn sequential_hls_warmup_does_not_poison_next_ephemeral_session(
     drop(worker_b);
 }
 
-#[kithara::test(
-    tokio,
-    multi_thread,
-    browser,
-    timeout(Duration::from_secs(10)),
-    hang_timeout_secs(5)
-)]
+#[kithara::test(tokio, multi_thread, browser, timeout(Long), hang_timeout_secs(5))]
 async fn sequential_hls_stream_sessions_do_not_poison_next_ephemeral_session(
     #[future(awt)] audio_hls_pair: (CreatedHls, CreatedHls),
 ) {
@@ -298,7 +292,7 @@ async fn sequential_hls_stream_sessions_do_not_poison_next_ephemeral_session(
     assert!(second_read > 0, "second HLS stream session must read bytes");
 }
 
-#[kithara::test(tokio, native, timeout(Duration::from_secs(25)), hang_timeout_secs(3))]
+#[kithara::test(tokio, native, timeout(Long), hang_timeout_secs(3))]
 #[case::aac_symphonia(platform = not(android), AudioCodec::AacLc, DecoderBackend::Symphonia, aac_source().await)]
 #[case::aac_apple(platform = apple, AudioCodec::AacLc, DecoderBackend::Apple, aac_source().await)]
 #[case::aac_android(platform = android, AudioCodec::AacLc, DecoderBackend::Android, aac_source().await)]
@@ -428,7 +422,7 @@ async fn packaged_hls_single_variant_continuity_is_stable(
     hang_reset!();
 }
 
-#[kithara::test(tokio, browser, timeout(Duration::from_secs(10)), hang_timeout_secs(5))]
+#[kithara::test(tokio, browser, timeout(Long), hang_timeout_secs(5))]
 #[case::disk_symphonia(platform = not(android), false, DecoderBackend::Symphonia; cfg(not(wasm)))]
 #[case::disk_apple(platform = apple, false, DecoderBackend::Apple)]
 #[case::disk_android(platform = android, false, DecoderBackend::Android)]

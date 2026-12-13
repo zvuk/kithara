@@ -57,7 +57,7 @@ const GAPLESS_TRAILING_TONE_HZ: f64 = 3_000.0;
 #[kithara::test(
     native,
     tokio,
-    timeout(Duration::from_secs(30)),
+    timeout(Long),
     hang_timeout_secs(1),
     tracing("kithara_audio=debug,kithara_decode=debug,kithara_play=debug,kithara_stream=debug"),
     platform = all,
@@ -154,7 +154,7 @@ async fn seamless_queue_advance_gapless_when_crossfade_is_zero(
 #[kithara::test(
     native,
     tokio,
-    timeout(Duration::from_secs(30)),
+    timeout(Long),
     hang_timeout_secs(1),
     tracing("kithara_play=info"),
     platform = all,

@@ -48,12 +48,7 @@ fn asset_store(temp_dir: &TestTempDir, ephemeral: bool, pools: Pools) -> AssetSt
 /// decrypted catalogue snapshot; cold preparation requires production credentials.
 // flash(false): live-internet sockets are invisible to the flash engine; virtual
 // sleep/deadline would outrun the real download and fail spuriously.
-#[kithara::test(
-    tokio,
-    flash(false),
-    timeout(Duration::from_secs(30)),
-    hang_timeout_secs(10)
-)]
+#[kithara::test(tokio, flash(false), timeout(Long), hang_timeout_secs(10))]
 #[case::zvuk_160997949_mp3_symphonia(platform = not(android), "https://cdn-edge.zvq.me/track/streamhq?id=160997949", DecoderBackend::Symphonia)]
 #[case::zvuk_160997949_mp3_apple(platform = apple, "https://cdn-edge.zvq.me/track/streamhq?id=160997949", DecoderBackend::Apple)]
 #[case::zvuk_160997949_mp3_android(platform = android, "https://cdn-edge.zvq.me/track/streamhq?id=160997949", DecoderBackend::Android)]
@@ -171,12 +166,7 @@ async fn live_remote_resource_decodes_with_duration(
 /// the declared network-manual CDN route, without keyserver credentials.
 // flash(false): live-internet sockets are invisible to the flash engine; a virtual
 // 500ms pacing sleep would elapse before the real metadata fetch completes.
-#[kithara::test(
-    tokio,
-    flash(false),
-    timeout(Duration::from_secs(30)),
-    hang_timeout_secs(10)
-)]
+#[kithara::test(tokio, flash(false), timeout(Long), hang_timeout_secs(10))]
 #[case::zvuk_160997949_mp3_symphonia(platform = not(android), "https://cdn-edge.zvq.me/track/streamhq?id=160997949", DecoderBackend::Symphonia)]
 #[case::zvuk_160997949_mp3_apple(platform = apple, "https://cdn-edge.zvq.me/track/streamhq?id=160997949", DecoderBackend::Apple)]
 #[case::zvuk_160997949_mp3_android(platform = android, "https://cdn-edge.zvq.me/track/streamhq?id=160997949", DecoderBackend::Android)]
