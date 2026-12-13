@@ -7,7 +7,7 @@ use kithara::{
         delay::{DelayLevel, EncoderDelays},
     },
     hls::{AbrMode, Hls, HlsConfig},
-    platform::{time::Duration, tokio::task::spawn_blocking},
+    platform::tokio::task::spawn_blocking,
     resampler::NoResamplerBackend,
     stream::{AudioCodec, ConstructionGate, OpenedReader, ReaderControl, Stream},
 };
@@ -20,7 +20,7 @@ use kithara_integration_tests::{
     hls_fixture::create_test_downloader,
 };
 
-#[kithara::test(native, tokio, timeout(Duration::from_secs(30)), platform = not(android))]
+#[kithara::test(native, tokio, timeout(Long), platform = not(android))]
 #[case::declared(true, DecoderBackend::Symphonia)]
 #[case::undeclared(false, DecoderBackend::Symphonia)]
 #[case::declared_apple(platform = apple, true, DecoderBackend::Apple)]

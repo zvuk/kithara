@@ -260,7 +260,7 @@ async fn stress_chunk_integrity(#[future(awt)] audio_server: CreatedHls, #[case]
     .await;
 }
 
-#[kithara::test(tokio, native, timeout(Duration::from_secs(5)))]
+#[kithara::test(tokio, native, timeout(Long))]
 async fn native_delayed_segment_preserves_real_header_wait(
     #[future(awt)] audio_server: CreatedHls,
 ) {

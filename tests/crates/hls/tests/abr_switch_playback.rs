@@ -6,13 +6,7 @@ use url::Url;
 
 use super::abr_playback::{packaged, seek};
 
-#[kithara::test(
-    tokio,
-    native,
-    serial,
-    timeout(Duration::from_secs(30)),
-    hang_timeout_secs(3)
-)]
+#[kithara::test(tokio, native, serial, timeout(Long), hang_timeout_secs(3))]
 async fn abr_switch_on_production_ladder_does_not_hang(
     temp_dir: TestTempDir,
     #[future(awt)] mixed_plain: (TestServerHelper, Url),
@@ -24,7 +18,7 @@ async fn abr_switch_on_production_ladder_does_not_hang(
     tokio,
     native,
     serial,
-    timeout(Duration::from_secs(30)),
+    timeout(Long),
     hang_timeout_secs(3),
     tracing("kithara_abr=debug,kithara_audio=debug,kithara_hls=debug,kithara_stream=debug")
 )]
@@ -40,7 +34,7 @@ async fn packaged_abr_switch_keeps_player_continuity(
     tokio,
     native,
     serial,
-    timeout(Duration::from_secs(30)),
+    timeout(Long),
     hang_timeout_secs(5),
     tracing(
         "kithara_abr=debug,kithara_audio=debug,kithara_hls=debug,kithara_render=debug,kithara_stream=debug"
@@ -71,13 +65,7 @@ async fn manual_cross_codec_switch_sustains_post_switch_playback(
     packaged::manual_cross_codec_switch_sustains_post_switch_playback(temp_dir, mixed_plain).await;
 }
 
-#[kithara::test(
-    tokio,
-    native,
-    serial,
-    timeout(Duration::from_secs(30)),
-    hang_timeout_secs(5)
-)]
+#[kithara::test(tokio, native, serial, timeout(Long), hang_timeout_secs(5))]
 #[case::drm_abr_auto_sw(platform = not(android), true, true, DecoderBackend::Symphonia, mixed_encrypted().await)]
 #[case::drm_abr_auto_android(platform = android, true, true, DecoderBackend::default(), mixed_encrypted().await)]
 #[case::drm_abr_auto_hw(platform = apple, true, true, DecoderBackend::Apple, mixed_encrypted().await)]
@@ -100,13 +88,7 @@ async fn stream_continues_after_seek(
     seek::stream_continues_after_seek(temp_dir, encrypted, abr_auto, backend, prepared).await;
 }
 
-#[kithara::test(
-    tokio,
-    native,
-    serial,
-    timeout(Duration::from_secs(20)),
-    hang_timeout_secs(3)
-)]
+#[kithara::test(tokio, native, serial, timeout(Long), hang_timeout_secs(3))]
 async fn fixed_variant_on_production_ladder_plays_without_hang(
     temp_dir: TestTempDir,
     #[future(awt)] mixed_plain: (TestServerHelper, Url),
@@ -118,7 +100,7 @@ async fn fixed_variant_on_production_ladder_plays_without_hang(
     tokio,
     native,
     serial,
-    timeout(Duration::from_secs(30)),
+    timeout(Long),
     hang_timeout_secs(5),
     tracing("kithara_audio=warn,kithara_hls=warn,symphonia_format_isomp4=warn")
 )]
@@ -132,13 +114,7 @@ async fn seek_after_eof_mmap_produces_samples(
     seek::seek_after_eof_mmap_produces_samples(temp_dir, encrypted, prepared).await;
 }
 
-#[kithara::test(
-    tokio,
-    native,
-    serial,
-    timeout(Duration::from_secs(30)),
-    hang_timeout_secs(5)
-)]
+#[kithara::test(tokio, native, serial, timeout(Long), hang_timeout_secs(5))]
 async fn mp3_stream_continues_after_seek(
     temp_dir: TestTempDir,
     #[future(awt)] served_mp3: (TestServerHelper, Url),
@@ -150,7 +126,7 @@ async fn mp3_stream_continues_after_seek(
     tokio,
     native,
     serial,
-    timeout(Duration::from_secs(20)),
+    timeout(Long),
     hang_timeout_secs(3),
     tracing("kithara_abr=debug,kithara_abr_seek=debug,kithara_audio=info,kithara_hls=info")
 )]
@@ -162,7 +138,7 @@ async fn abr_frozen_during_seek_resumes_after(temp_dir: TestTempDir) {
     tokio,
     native,
     serial,
-    timeout(Duration::from_secs(20)),
+    timeout(Long),
     hang_timeout_secs(3),
     tracing("kithara_abr=debug,kithara_abr_seek=debug,kithara_audio=info,kithara_hls=info")
 )]
@@ -170,12 +146,7 @@ async fn abr_seek_reads_stay_live_while_real_work_delays_pacing(temp_dir: TestTe
     seek::abr_frozen_during_seek_resumes_after(temp_dir, true).await;
 }
 
-#[kithara::test(
-    native,
-    flash(false),
-    timeout(Duration::from_secs(20)),
-    hang_timeout_secs(3)
-)]
+#[kithara::test(native, flash(false), timeout(Long), hang_timeout_secs(3))]
 #[should_panic(expected = "no progress for 1s")]
 fn abr_pcm_read_budget_rejects_a_late_return() {
     seek::read_abr_chunk("deliberately late PCM read".to_owned(), || {

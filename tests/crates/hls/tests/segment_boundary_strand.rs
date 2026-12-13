@@ -86,7 +86,7 @@ async fn gated_audio(
 #[kithara::test(
     tokio,
     native,
-    timeout(Duration::from_secs(30)),
+    timeout(Long),
     tracing("kithara_decode=debug,kithara_hls=debug,kithara_stream=debug"),
     platform = all,
 )]

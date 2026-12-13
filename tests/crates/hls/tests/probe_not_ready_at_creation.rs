@@ -95,7 +95,7 @@ fn audio_config(
         .build()
 }
 
-#[kithara::test(tokio, native, timeout(Duration::from_secs(15)), hang_timeout_secs(10))]
+#[kithara::test(tokio, native, timeout(Long), hang_timeout_secs(10))]
 #[case::symphonia(DecoderBackend::Symphonia; cfg(not(android)))]
 #[case::android(platform = android, DecoderBackend::default())]
 async fn cold_aes_decoder_opens_with_one_shared_blocking_worker(
@@ -197,7 +197,7 @@ async fn cold_aes_decoder_opens_with_one_shared_blocking_worker(
     tokio,
     native,
     serial,
-    timeout(Duration::from_secs(30)),
+    timeout(Long),
     tracing("kithara_audio=info,kithara_hls=info,kithara_stream=info")
 )]
 async fn audio_new_is_bounded_when_first_segment_withheld(fixture_config: HlsFixtureBuilder) {
@@ -249,7 +249,7 @@ async fn audio_new_is_bounded_when_first_segment_withheld(fixture_config: HlsFix
     tokio,
     native,
     serial,
-    timeout(Duration::from_secs(30)),
+    timeout(Long),
     tracing("kithara_audio=info,kithara_hls=info,kithara_stream=info")
 )]
 async fn audio_new_succeeds_when_first_segment_released_during_probe(
