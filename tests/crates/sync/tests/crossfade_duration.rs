@@ -305,7 +305,7 @@ async fn queue_crossfade_follows_the_authored_duration(
         drop(captured);
         let offset = start - base;
         let pcm = take[offset * 2..(offset + end + 128) * 2].to_vec();
-        verify_crossfade_pcm(&pcm, bars, tempo_at, dj_crossfader);
+        verify_crossfade_pcm(&pcm, bars, tempo_at, end, dj_crossfader);
         takes.push(pcm);
         drop(member);
         host.close().await;
@@ -339,7 +339,13 @@ async fn queue_crossfade_follows_the_authored_duration(
     }
 }
 
-fn verify_crossfade_pcm(pcm: &[f32], bars: u16, tempo_at: Option<i32>, dj_crossfader: Option<f32>) {
+fn verify_crossfade_pcm(
+    pcm: &[f32],
+    bars: u16,
+    tempo_at: Option<i32>,
+    end: usize,
+    dj_crossfader: Option<f32>,
+) {
     let beat_at = |frame: f64| match tempo_at {
         Some(at) if frame > f64::from(at) => {
             let at = f64::from(at);
@@ -348,6 +354,22 @@ fn verify_crossfade_pcm(pcm: &[f32], bars: u16, tempo_at: Option<i32>, dj_crossf
         }
         _ => frame * 2.0 / 48_000.0,
     };
+    if bars > 0 {
+        let admitted = f64::from(bars) * 4.0;
+        let beat = |frame: f64| beat_at(frame) - beat_at(0.0);
+        let end_frame: f64 = end.as_();
+        let before_end = beat(end_frame - 1.0);
+        let at_end = beat(end_frame);
+        assert!(
+            before_end < admitted - 1.0e-9,
+            "frame {}: beat {before_end} is not strictly before admitted length {admitted}",
+            end - 1
+        );
+        assert!(
+            at_end >= admitted - 1.0e-9,
+            "frame {end}: beat {at_end} has not reached admitted length {admitted}"
+        );
+    }
     for (frame, stereo) in pcm.as_chunks::<2>().0.iter().enumerate() {
         let t: f64 = frame.as_();
         let beat = beat_at(t) - beat_at(0.0);
