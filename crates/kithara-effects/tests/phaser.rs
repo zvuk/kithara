@@ -202,6 +202,38 @@ fn assert_domain<T: Copy + Debug + Default + PartialEq + Into<f64>>(
 
 #[kithara::test]
 fn phaser_descriptors_are_immutable_across_rates_and_updates() {
+    // The agreed domains, stated apart from the types under test.
+    let agreed = [
+        (
+            f64::from(Rate::MIN),
+            f64::from(Rate::MAX),
+            f64::from(Rate::DEFAULT),
+        ),
+        (
+            f64::from(Depth::MIN),
+            f64::from(Depth::MAX),
+            f64::from(Depth::DEFAULT),
+        ),
+        (
+            f64::from(Center::MIN),
+            f64::from(Center::MAX),
+            f64::from(Center::DEFAULT),
+        ),
+        (
+            f64::from(PhaserFeedback::MIN),
+            f64::from(PhaserFeedback::MAX),
+            f64::from(PhaserFeedback::DEFAULT),
+        ),
+    ];
+    assert_eq!(
+        agreed,
+        [
+            (0.05, 5.0, 0.4),
+            (0.0, 1.0, 0.7),
+            (100.0, 6000.0, 1000.0),
+            (0.0, 0.85, 0.5),
+        ]
+    );
     assert_domain(Rate::MIN, Rate::MAX, Rate::DEFAULT, Rate::checked);
     assert_domain(Depth::MIN, Depth::MAX, Depth::DEFAULT, Depth::checked);
     assert_domain(Center::MIN, Center::MAX, Center::DEFAULT, Center::checked);
@@ -350,12 +382,13 @@ fn phaser_is_bit_identical_across_partitions_with_timed_depth_and_rate_changes()
         cycle_pattern(&[0.25, -0.125, 0.0, 0.5], 4096),
         cycle_pattern(&[-0.5, 0.125, 0.25, -0.5], 4096),
     ];
-    let changes = [
-        (1025, param(1, f64::from(Depth::MAX))),
-        (1537, param(0, f64::from(Rate::MAX))),
-        (2305, param(1, f64::from(Depth::MIN))),
-        (3073, param(0, f64::from(Rate::MIN))),
+    let timed = [
+        (1025, 1, f64::from(Depth::MAX)),
+        (1537, 0, f64::from(Rate::MAX)),
+        (2305, 1, f64::from(Depth::MIN)),
+        (3073, 0, f64::from(Rate::MIN)),
     ];
+    let changes = timed.map(|(at, index, value)| (at, param(index, value)));
     let whole = run_phaser(config, rate, &input, &REGULAR, &changes);
     let partitioned = run_phaser(config, rate, &input, &IRREGULAR, &changes);
     assert_stereo_bits(&whole, &partitioned);
@@ -366,6 +399,22 @@ fn phaser_is_bit_identical_across_partitions_with_timed_depth_and_rate_changes()
             || whole[1][f].to_bits() != steady[1][f].to_bits()
     });
     assert_eq!(divergence, Some(changes[0].0));
+
+    // Every change, Rate included, lands as the independent model applies it.
+    let mut reference = Reference::new(48_000, config);
+    let mut expected = [Vec::new(), Vec::new()];
+    for (frame, (&left, &right)) in input[0].iter().zip(&input[1]).enumerate() {
+        for (_, index, value) in timed.iter().filter(|(at, _, _)| *at == frame) {
+            match index {
+                0 => reference.rate = *value,
+                _ => reference.depth = *value,
+            }
+        }
+        let [left, right] = reference.frame([left, right]);
+        expected[0].push(left);
+        expected[1].push(right);
+    }
+    assert_near(&whole, &expected, "timed depth and rate changes");
 }
 
 #[kithara::test(timeout(Long))]

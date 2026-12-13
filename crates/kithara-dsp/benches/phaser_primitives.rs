@@ -2,7 +2,7 @@
 
 use std::num::NonZeroU32;
 
-use criterion::{BenchmarkId, Criterion, Throughput};
+use criterion::{BatchSize, BenchmarkId, Criterion, Throughput};
 use kithara_dsp::{filter::AllPassCascade, routes::allpass_cascade_pair};
 
 const RATE: u32 = 48_000;
@@ -65,10 +65,17 @@ fn criterion_benchmarks(c: &mut Criterion) {
             u64::try_from(frames).expect("bench frames"),
         ));
         for (route, (name, kernel)) in allpass_cascade_pair::routes().enumerate() {
-            let mut prepared = prepare(route * 2 + size);
+            // The kernel filters in place: each measured run gets fresh input
+            // prepared outside the timing, never the previous run's output.
             group.bench_function(
                 BenchmarkId::new("allpass_cascade_pair", format!("{name}_size_{frames}")),
-                |b| b.iter(|| run(&mut prepared, kernel)),
+                |b| {
+                    b.iter_batched_ref(
+                        || prepare(route * 2 + size),
+                        |prepared| run(prepared, kernel),
+                        BatchSize::SmallInput,
+                    );
+                },
             );
         }
     }
