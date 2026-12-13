@@ -435,6 +435,19 @@ fn sounds(take: &[f32]) -> bool {
     take.iter().all(|sample| sample.is_finite()) && take.iter().any(|sample| *sample != 0.0)
 }
 
+/// Frames the effect decks are called back in.
+const EFFECT_CALLBACK_FRAMES: u32 = 64;
+
+/// Frames to render after a route change before reading the signal it targets:
+/// the product's 5 ms route transition at the host's current rate, rounded up,
+/// plus a callback of margin, in whole callbacks.
+async fn route_transition_frames(harness: &OfflinePlayer) -> usize {
+    let callback = usize::try_from(EFFECT_CALLBACK_FRAMES).expect("a callback fits usize");
+    let rate = harness.host().spec().await.sample_rate.get();
+    let transition = usize::try_from(rate.div_ceil(200)).expect("a transition fits usize");
+    (transition + callback).div_ceil(callback) * callback
+}
+
 fn param(index: usize, value: f64) -> DeckFxChange {
     DeckFxChange::Param {
         unit: 0,
@@ -576,14 +589,17 @@ async fn deck_fx_chorus_open_change_retune_and_close_during_playback() {
     };
 
     let chorus = Arc::new(ChorusConfig::default());
+    let callback = usize::try_from(EFFECT_CALLBACK_FRAMES).expect("a callback fits usize");
     let harness = OfflinePlayer::with_fx_rack(
         vec![chorus],
         OfflinePlayerOptions::builder()
             .block_on_underrun(false)
-            .output_block_frames(NonZeroU32::new(64).expect("nonzero callback size"))
+            .output_block_frames(
+                NonZeroU32::new(EFFECT_CALLBACK_FRAMES).expect("nonzero callback size"),
+            )
             .warp(
                 WarpConfig::builder()
-                    .render_quantum_frames(NonZeroUsize::new(64).expect("nonzero quantum"))
+                    .render_quantum_frames(NonZeroUsize::new(callback).expect("nonzero quantum"))
                     .build(),
             )
             .build(),
@@ -642,10 +658,28 @@ async fn deck_fx_chorus_open_change_retune_and_close_during_playback() {
     underruns.checkpoint(harness.metrics(), true, "continued playback at 48 kHz");
 
     set_fx(&harness, route_to(0, RouteKnob::DEFAULT), "close the unit").await;
+    // A route change moves the INSERT's mix over a linear transition, so the
+    // window it lands in is still part wet. Settle the transition before
+    // reading the dry signal, as `close_and_assert_dry` does for the blocking
+    // decks, and keep the settle window under the finiteness check rather than
+    // discarding it.
+    let settle = render_effect_window(&harness, route_transition_frames(&harness).await).await;
+    assert!(
+        settle.iter().all(|sample| sample.is_finite()),
+        "the deck stays finite across the route transition"
+    );
     let dry_after = render_effect_window(&harness, 1024).await;
     assert!(
-        sounds(&dry_after),
-        "the deck with its unit closed keeps sounding dry"
+        dry_after.iter().all(|sample| sample.is_finite()),
+        "the deck with its unit closed stays finite"
+    );
+    // An all-zero window is the dry buffer after the ramp, which on this
+    // non-blocking deck means a short read. Report the underrun count here:
+    // the checkpoint below does not run once this assert panics.
+    assert!(
+        dry_after.iter().any(|sample| *sample != 0.0),
+        "the deck with its unit closed keeps sounding dry ({} underruns so far)",
+        harness.metrics().underruns()
     );
     underruns.checkpoint(harness.metrics(), true, "dry deck playback");
     harness.close().await;
