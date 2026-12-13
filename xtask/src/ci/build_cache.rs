@@ -392,7 +392,8 @@ fn evict_to_budget(candidates: Vec<CacheEntry>, held_bytes: u64, budget_bytes: u
 /// anything in it is removed, so a job that enters it meanwhile finds its path
 /// free and builds in a new directory instead of one being emptied under it.
 fn evict(entry: &CacheEntry) -> Result<u64> {
-    let _slot = match try_hold(&lock_beside(&entry.path))? {
+    let slot = cargo_slot(&entry.path);
+    let _slot = match try_hold(&lock_beside(&slot))? {
         Hold::Busy => {
             info!(
                 path = %entry.path.display(),
@@ -403,22 +404,13 @@ fn evict(entry: &CacheEntry) -> Result<u64> {
         Hold::Absent => None,
         Hold::Taken(lock) => Some(lock),
     };
-    let _eviction = match lease::evict(&entry.path) {
-        Ok(Some(eviction)) => eviction,
-        Ok(None) => {
-            info!(
-                path = %entry.path.display(),
-                "keeping the build directory a job took after the scan"
-            );
-            return Ok(0);
-        }
-        // Another eviction moved it aside first.
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(0),
-        Err(error) => {
-            return Err(error)
-                .with_context(|| format!("fencing build directory {}", entry.path.display()));
-        }
+    let Some(_eviction) = fence_entry(&entry.path)? else {
+        return Ok(0);
     };
+    if ios_build_is_retained(&slot)? {
+        info!(path = %entry.path.display(), "keeping the published iOS build for its consumer");
+        return Ok(0);
+    }
     let Some(_cargo) = hold_cargo_locks(&entry.path)? else {
         info!(
             path = %entry.path.display(),
@@ -444,6 +436,20 @@ fn evict(entry: &CacheEntry) -> Result<u64> {
     info!(path = %entry.path.display(), bytes = entry.size_bytes, "evicting build cache");
     remove_aside(&aside)?;
     Ok(entry.size_bytes)
+}
+
+fn fence_entry(path: &Path) -> Result<Option<lease::Eviction>> {
+    match lease::evict(path) {
+        Ok(None) => {
+            info!(path = %path.display(), "keeping the build directory a job took after the scan");
+            Ok(None)
+        }
+        Ok(eviction) => Ok(eviction),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => {
+            Err(error).with_context(|| format!("fencing build directory {}", path.display()))
+        }
+    }
 }
 
 /// The `.cargo-lock` of every profile in `entry`, held so Cargo cannot start
@@ -656,7 +662,8 @@ fn candidate_entries(target_dir: &Path, preserved_roots: &[PathBuf]) -> Result<C
 
 fn inspect_entry(path: PathBuf) -> Result<(CacheEntry, bool)> {
     let mut used = SystemTime::UNIX_EPOCH;
-    let mut held = lock_is_held(&lock_beside(&path));
+    let slot = cargo_slot(&path);
+    let mut held = lock_is_held(&lock_beside(&slot)) || ios_build_is_retained(&slot)?;
     for dir in levels(&path, consts::LEASE_DEPTH)? {
         for mark in [lease::FILE, lease::HEARTBEAT] {
             let mark = dir.join(mark);
@@ -812,6 +819,64 @@ pub(crate) fn apple_derived_data_beside(entry: &Path) -> Option<PathBuf> {
     sibling.push(".");
     sibling.push(consts::APPLE_DERIVED_DATA_DIR);
     Some(parent.join(sibling))
+}
+
+/// A sibling `DerivedData` tree belongs to the Cargo slot whose job creates it.
+/// The slot lock protects it even when Xcode creates it after the job entered
+/// the slot, and after the Swift child releases its shorter-lived lease.
+fn cargo_slot(entry: &Path) -> PathBuf {
+    let suffix = format!(".{}", consts::APPLE_DERIVED_DATA_DIR);
+    entry
+        .file_name()
+        .and_then(OsStr::to_str)
+        .and_then(|name| name.strip_suffix(&suffix))
+        .filter(|name| !name.is_empty())
+        .map_or_else(|| entry.to_path_buf(), |name| entry.with_file_name(name))
+}
+
+/// Retain a published iOS build across the producer-to-consumer queue gap.
+/// The caller holds the slot while publishing; the atomic marker survives
+/// that process and protects both Cargo outputs and their paired `DerivedData`.
+pub(crate) fn retain_ios_build(target: &Path) -> Result<()> {
+    let slot = fs::canonicalize(target)
+        .with_context(|| format!("resolve published iOS build {}", target.display()))?;
+    let marker = slot.join(consts::IOS_BUILD_RETENTION_MARKER);
+    tempfile::NamedTempFile::new_in(&slot)
+        .with_context(|| format!("stage iOS build retention in {}", slot.display()))?
+        .persist(&marker)
+        .with_context(|| format!("publish iOS build retention {}", marker.display()))?;
+    Ok(())
+}
+
+/// A successful consumer releases its published build to normal reclamation.
+/// Failed or cancelled consumers keep it for the producer artifact lifetime.
+pub(crate) fn release_ios_build(target: &Path) -> Result<()> {
+    let slot = fs::canonicalize(target)
+        .with_context(|| format!("resolve consumed iOS build {}", target.display()))?;
+    let marker = slot.join(consts::IOS_BUILD_RETENTION_MARKER);
+    still_there(fs::remove_file(&marker))
+        .with_context(|| format!("release iOS build retention {}", marker.display()))?;
+    Ok(())
+}
+
+fn ios_build_is_retained(slot: &Path) -> Result<bool> {
+    let marker = slot.join(consts::IOS_BUILD_RETENTION_MARKER);
+    let Some(metadata) = still_there(fs::symlink_metadata(&marker))
+        .with_context(|| format!("inspect iOS build retention {}", marker.display()))?
+    else {
+        return Ok(false);
+    };
+    ensure!(
+        metadata.file_type().is_file(),
+        "iOS build retention is not a regular file: {}",
+        marker.display()
+    );
+    let published = metadata
+        .modified()
+        .with_context(|| format!("read iOS build retention time {}", marker.display()))?;
+    Ok(SystemTime::now()
+        .duration_since(published)
+        .map_or(true, |age| age <= consts::IOS_BUILD_RETENTION))
 }
 
 /// `entry` and every directory below it down to `depth` levels, nearest
@@ -1430,6 +1495,122 @@ mod tests {
         assert!(!idle.exists(), "an idle slot was kept");
         assert!(root.path().join("review-lane-lint-0.lock").is_file());
         assert!(root.path().join("review-lane-lint-1.lock").is_file());
+    }
+
+    #[test]
+    fn ios_retention_keeps_published_builds_while_the_consumer_is_queued() {
+        let root = tempfile::tempdir().unwrap();
+        let slot = build_dir(root.path(), "apple-ios-test-0", 4096);
+        let derived = apple_derived_data_beside(&slot).unwrap();
+        fs::create_dir_all(&derived).unwrap();
+        fs::write(derived.join("suite.xctestrun"), b"Swift tests").unwrap();
+        fs::create_dir_all(slot.join("ios-measured")).unwrap();
+        fs::write(slot.join("ios-measured/rust.tar.zst"), b"Rust tests").unwrap();
+        fs::write(slot.join(".kithara-ios-build-retained"), b"").unwrap();
+        let idle = build_dir(root.path(), "unrelated-0", 4096);
+
+        let accounting = enforce_budget(&[root.path().to_path_buf()], 0).unwrap();
+
+        assert!(slot.join("ios-measured/rust.tar.zst").is_file());
+        assert!(derived.join("suite.xctestrun").is_file());
+        assert!(
+            !idle.exists(),
+            "unrelated stale builds must remain reclaimable"
+        );
+        assert!(accounting.protected_bytes.unwrap() > 0);
+    }
+
+    #[test]
+    fn ios_retention_rechecks_publication_after_the_eviction_scan() {
+        let root = tempfile::tempdir().unwrap();
+        let slot = build_dir(root.path(), "apple-ios-test-0", 4096);
+        let derived = apple_derived_data_beside(&slot).unwrap();
+        fs::create_dir_all(&derived).unwrap();
+        let (candidates, _) = collect(&[root.path().to_path_buf()], &[]).unwrap();
+        fs::write(slot.join(".kithara-ios-build-retained"), b"").unwrap();
+
+        for entry in candidates {
+            assert_eq!(evict(&entry).unwrap(), 0);
+        }
+
+        assert!(slot.is_dir());
+        assert!(derived.is_dir());
+    }
+
+    #[test]
+    fn ios_retention_expires_with_the_producer_artifacts() {
+        let root = tempfile::tempdir().unwrap();
+        let slot = build_dir(root.path(), "apple-ios-test-0", 4096);
+        let derived = apple_derived_data_beside(&slot).unwrap();
+        fs::create_dir_all(&derived).unwrap();
+        fs::write(derived.join("suite.xctestrun"), b"Swift tests").unwrap();
+        let marker = File::create(slot.join(".kithara-ios-build-retained")).unwrap();
+        marker.set_modified(UNIX_EPOCH).unwrap();
+
+        enforce_budget(&[root.path().to_path_buf()], 0).unwrap();
+
+        assert!(!slot.exists());
+        assert!(!derived.exists());
+    }
+
+    #[test]
+    fn ios_retention_releases_a_successfully_consumed_build() {
+        let root = tempfile::tempdir().unwrap();
+        let slot = build_dir(root.path(), "apple-ios-test-0", 4096);
+        let derived = apple_derived_data_beside(&slot).unwrap();
+        fs::create_dir_all(&derived).unwrap();
+        fs::write(derived.join("suite.xctestrun"), b"Swift tests").unwrap();
+        retain_ios_build(&slot).unwrap();
+        enforce_budget(&[root.path().to_path_buf()], 0).unwrap();
+        assert!(slot.exists(), "unconsumed builds must survive reclamation");
+        assert!(derived.exists());
+
+        release_ios_build(&slot).unwrap();
+        enforce_budget(&[root.path().to_path_buf()], 0).unwrap();
+
+        assert!(!slot.exists());
+        assert!(!derived.exists());
+    }
+
+    #[test]
+    fn ios_retention_refuses_an_unsupported_marker_type() {
+        let root = tempfile::tempdir().unwrap();
+        let slot = build_dir(root.path(), "apple-ios-test-0", 4096);
+        fs::create_dir(slot.join(".kithara-ios-build-retained")).unwrap();
+
+        assert!(enforce_budget(&[root.path().to_path_buf()], 0).is_err());
+        assert!(slot.exists());
+        let entry = entry(slot.to_str().unwrap(), 4096, 0);
+        assert!(evict(&entry).is_err());
+        assert!(slot.exists());
+    }
+
+    #[test]
+    fn ios_retention_keeps_derived_data_created_after_the_slot_was_taken() {
+        let root = tempfile::tempdir().unwrap();
+        let slot = build_dir(root.path(), "apple-ios-test-0", 4096);
+        let _owner = locked(&lock_beside(&slot));
+        let derived = apple_derived_data_beside(&slot).unwrap();
+        fs::create_dir_all(&derived).unwrap();
+        fs::write(derived.join("suite.xctestrun"), b"Swift tests").unwrap();
+
+        enforce_budget(&[root.path().to_path_buf()], 0).unwrap();
+
+        assert!(derived.join("suite.xctestrun").is_file());
+    }
+
+    #[test]
+    fn ios_retention_rechecks_the_slot_lock_before_removing_derived_data() {
+        let root = tempfile::tempdir().unwrap();
+        let slot = build_dir(root.path(), "apple-ios-test-0", 4096);
+        let derived = apple_derived_data_beside(&slot).unwrap();
+        fs::create_dir_all(&derived).unwrap();
+        let (entry, held) = inspect_entry(derived.clone()).unwrap();
+        assert!(!held);
+        let _owner = locked(&lock_beside(&slot));
+
+        assert_eq!(evict(&entry).unwrap(), 0);
+        assert!(derived.is_dir());
     }
 
     /// A build no lease names, an unleased lane's or a bootstrap of xtask, is
