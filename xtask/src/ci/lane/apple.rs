@@ -20,7 +20,7 @@ use super::{nextest, tools as job_tools};
 use crate::{
     apple::{ios_deployment_target, require_local_framework, set_simulator_bindgen_args},
     child,
-    ci::{config::CiConfig, process::Process, verdict, xcresult},
+    ci::{build_cache, config::CiConfig, process::Process, verdict, xcresult},
     consts,
     test_server::TestServer,
 };
@@ -381,7 +381,11 @@ fn ios_consume(
         nextest_bin.as_deref(),
         &cancel,
         true,
-    )
+    )?;
+    if !process.is_recording() {
+        build_cache::release_ios_build(&ios_build_root(process))?;
+    }
+    Ok(())
 }
 
 fn ios_rust_from_archive(
@@ -530,6 +534,7 @@ fn publish_ios_build(process: &Process, archive: &Path) -> Result<()> {
     if let Some(parent) = dotenv.parent() {
         fs::create_dir_all(parent).with_context(|| format!("create {}", parent.display()))?;
     }
+    build_cache::retain_ios_build(&ios_build_root(process))?;
     fs::write(
         &dotenv,
         format!(
@@ -1106,6 +1111,9 @@ deployment-target = "17.3"
         let producer = ios_receipt_process(checkout, target);
         super::require_xctestrun(&producer)?;
         super::publish_ios_build(&producer, archive)?;
+        let slot = target.canonicalize()?;
+        let cache = slot.parent().context("published iOS build root")?;
+        super::build_cache::enforce_budget(&[cache.to_path_buf()], 0)?;
         let dotenv = fs::read_to_string(checkout.join(".ci-artifacts/ios/clone.env"))?;
         let digest = hex::encode(<sha2::Sha256 as sha2::Digest>::digest(fs::read(archive)?));
         assert_eq!(
