@@ -175,6 +175,10 @@ impl GitRepo {
         added_lines(&numstat)
     }
 
+    pub(super) fn merge_tree(&self, base: &str, head: &str) -> Result<Option<String>> {
+        crate::affected::merge_tree(&self.root, base, head)
+    }
+
     /// What the default branch changed from `from` to `to`.
     pub(super) fn moved_paths(&self, from: &str, to: &str) -> Result<Vec<String>> {
         self.diff_names(&[from, to], [])
