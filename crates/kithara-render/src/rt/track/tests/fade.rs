@@ -421,6 +421,112 @@ fn tempo_spans_preserve_the_admitted_gain_law_across_partitions(
 }
 
 #[kithara::test]
+fn a_seconds_crossfade_is_invariant_to_a_tempo_step_inside_its_span() {
+    use std::num::NonZeroU16;
+
+    use kithara_signal::{OutputContext, SessionEpoch, SessionFrame};
+    use kithara_sync::{SessionBeat, Tempo, TempoStep, TempoTrajectory};
+    use kithara_warp::RenderContext;
+
+    let rate = NonZeroU32::new(1_000).expect("rate");
+    let output = OutputContext::new(
+        SessionFrame::new(0)..SessionFrame::new(10_101),
+        rate,
+        SessionEpoch::new(0),
+        None,
+    )
+    .expect("output");
+    let settings = CrossfadeSettings {
+        duration: Seconds(5.0),
+        curve: CrossfadeCurve::Linear,
+        depth: 0.7,
+        position: 0.5,
+    };
+    let envelope = crate::mock::envelope(settings);
+    let mut takes = Vec::new();
+    for step_at in [None, Some(2_000)] {
+        let mut tempo = TempoTrajectory::new(
+            TempoStep {
+                frame: SessionFrame::new(0),
+                beat: SessionBeat::default(),
+                tempo: Tempo::DEFAULT,
+            },
+            NonZeroU16::new(4).expect("meter"),
+            rate,
+        );
+        let mut anchors = vec![tempo.anchor_at(SessionFrame::new(0))];
+        if let Some(frame) = step_at {
+            tempo
+                .push(SessionFrame::new(frame), Tempo::new(60.0).expect("tempo"))
+                .expect("step");
+            anchors.push(tempo.anchor_at(SessionFrame::new(frame)));
+        }
+        let context = RenderContext::new(output.clone(), &anchors).expect("tempo spans");
+        let step = step_at.map(|frame| usize::try_from(frame).expect("frame"));
+        if let Some(step) = step {
+            assert!(step > 0 && step < 4_999);
+        }
+        assert_eq!(
+            context.next_tempo(SessionFrame::new(0)),
+            step_at.map(SessionFrame::new)
+        );
+        for block in [127, 513] {
+            let mut fade = TrackFade::default();
+            fade.fade_in(envelope, rate);
+            let mut take = Vec::new();
+            let mut saw_step = false;
+            let mut at = 0;
+            while at < 6_101 {
+                if step.is_some_and(|step| at == step) {
+                    assert!(!fade.settled());
+                    saw_step = true;
+                }
+                let frame = SessionFrame::new(at as i64);
+                fade.prepare(&context, frame);
+                let boundary = context.next_tempo(frame).map_or(6_101, |frame| {
+                    usize::try_from(i64::from(frame)).expect("frame")
+                });
+                let count = block.min(boundary - at).min(6_101 - at);
+                let mut left = vec![1.0; count];
+                let mut right = left.clone();
+                let mut out = vec![0.0; count];
+                let mut other = out.clone();
+                fade.mix_range(
+                    &mut [&mut left, &mut right],
+                    &mut [&mut out, &mut other],
+                    0..count,
+                );
+                assert_eq!(out, other);
+                take.extend(out);
+                fade.advance(count);
+                at += count;
+            }
+            assert!(fade.settled());
+            if step.is_some() {
+                assert!(saw_step);
+            }
+            for (frame, &gain) in take.iter().enumerate() {
+                let seconds: f64 = frame.as_();
+                let seconds = seconds / 1_000.0;
+                let progress = (seconds * 1_000.0 / 4_999.0).min(1.0);
+                assert!(
+                    (f64::from(gain) - progress).abs() < 1.0e-7,
+                    "frame {frame}: {gain} != {progress}"
+                );
+            }
+            let end = 4_999;
+            assert!(take[end - 1] < 1.0);
+            assert_eq!(take[end], 1.0);
+            takes.push(take);
+        }
+    }
+    assert_eq!(takes.len(), 4);
+    for take in &takes[1..] {
+        assert_eq!(take, &takes[0]);
+    }
+}
+
+#[kithara::test]
 fn pre_start_tempo_edit_rebases_both_voices_while_mid_fade_edit_keeps_interval() {
     use std::num::NonZeroU16;
 
