@@ -312,7 +312,7 @@ fn a_repeat_creates_only_the_jobs_it_names_and_what_they_read() {
 }
 
 #[test]
-fn only_simulator_work_uses_the_dedicated_device_registration() {
+fn simulator_work_uses_the_general_mac_pool() {
     let config = GitlabConfig::load(&workspace_root());
     let device: BTreeSet<&str> = jobs(&config)
         .into_iter()
@@ -322,12 +322,14 @@ fn only_simulator_work_uses_the_dedicated_device_registration() {
                 .any(|tag| tag == "kithara-apple-device")
         })
         .collect();
-    assert_eq!(
-        device,
-        BTreeSet::from(["apple:ios-test", "apple:ios-test-build"])
+    assert!(
+        device.is_empty(),
+        "simulator jobs must use the general pool"
     );
     for job in [
         "apple:ios",
+        "apple:ios-test",
+        "apple:ios-test-build",
         "apple:swift-test",
         "release:xcframework",
         "release:docs",

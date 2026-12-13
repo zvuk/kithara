@@ -20,13 +20,11 @@ apple:pr-tests:
 
 # A separate job preserves both suites' JUnit reports. Network units use the
 # Apple HTTP backend and do not play audio, drive the simulator, or hold
-# Safari, so they take `.measured` (one group per job name) and stay off
-# `.measured-on-mac`.
+# Safari, so they take no resource group.
 apple:net-units:
   extends:
     - .apple-job
     - .judged
-    - .measured
     - .rules-verify-and-branch
   needs:
     - job: apple:pr-tests
@@ -48,7 +46,7 @@ apple:net-units:
 # The framework heads the longest chain on the host: the simulator suite and
 # the device build wait for it. A runner takes the oldest pending job it may
 # run, and job ids follow this file, so the framework and the longest suite are
-# defined first and take both slots the moment a pipeline arrives.
+# defined first and start when a general registration is free.
 apple:xcframework:
   extends:
     - .apple-job
@@ -72,8 +70,9 @@ apple:xcframework:
       - apple/KitharaFFIInternal.xcframework
       - apple/Sources/KitharaFFI/KitharaFFI.swift
 
-# Compiles the simulator suite outside `kithara-mac-measured`. The consumer
-# checks out this job's absolute path and only runs the built tests.
+# Compiles the simulator suite on `.macos-job`, off `kithara-mac-measured`.
+# The consumer checks out this job's absolute path and only runs the built
+# tests, on `.macos-job` and off that group as well.
 #
 # The consumer blocks rather than reports, and it runs wherever a change is
 # judged in full, quarantine included; a branch or a draft pull request is
@@ -81,7 +80,7 @@ apple:xcframework:
 # and no other host can answer for the iOS surface.
 apple:ios-test-build:
   extends:
-    - .apple-device-job
+    - .macos-job
     - .rules-verify
   stage: apple
   timeout: 60 minutes
@@ -108,9 +107,8 @@ apple:ios-test-build:
 
 apple:ios-test:
   extends:
-    - .apple-device-job
+    - .macos-job
     - .rules-verify
-    - .measured-on-mac
   stage: apple
   timeout: 60 minutes
   variables:
@@ -147,7 +145,6 @@ apple:test:
   extends:
     - .apple-job
     - .judged
-    - .measured-on-mac
     - .rules-verify-and-branch
   needs:
     - job: apple:pr-tests
@@ -248,8 +245,8 @@ apple:swift-test:
 
 # A review runs Safari only when the change reaches what drives the browser;
 # the paths are the lane's `path_globs`. `safaridriver` holds one browser
-# session per Mac host, which the Mac's measured group (`.measured-on-mac`)
-# already serialises.
+# session per Mac host, which `.measured-on-mac` serialises together with
+# `apple:test-flash-off`.
 apple:safari:
   extends:
     - .macos-job

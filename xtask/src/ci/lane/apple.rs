@@ -186,9 +186,7 @@ fn ios_swift_tests(
         .env("KITHARA_IOS_XCBEAUTIFY", formatter)
         .env("KITHARA_LOCAL_DEV", "1")
         .env("KITHARA_TEST_SERVER_URL", server_url)
-        // The framework comes from the job that builds it. This one holds the
-        // measured group while a simulator runs, and rebuilding what another
-        // job already produced spends that window twice.
+        // The framework comes from the producer; this job only runs its suite.
         .args(["platform", "apple", "test", "--skip-build"]);
     if from_archive {
         command.env("KITHARA_IOS_XCODE_ACTION", "test-without-building");
@@ -739,15 +737,16 @@ struct Simulator<'a> {
 
 impl<'a> Simulator<'a> {
     fn create(process: &'a Process, xcrun: &'a str, name: &str, device_type: &str) -> Result<Self> {
+        let name = simulator_name(process, name)?;
         process.ensure(
             xcrun,
-            &["simctl", "delete", name],
+            &["simctl", "delete", &name],
             "delete the simulator a killed run left",
             device_absent,
         )?;
         let uuid = process.capture(
             xcrun,
-            &["simctl", "create", name, device_type],
+            &["simctl", "create", &name, device_type],
             "create the run's simulator",
         )?;
         Ok(Self {
@@ -796,6 +795,34 @@ impl<'a> Simulator<'a> {
             &["simctl", "delete", &self.uuid],
             "delete the run's simulator",
         )
+    }
+}
+
+/// A registration owns one live job per slot. Reusing its name also reaps the
+/// simulator a killed predecessor left, without touching another slot's device.
+fn simulator_name(process: &Process, base: &str) -> Result<String> {
+    match (
+        process.job_var("CI_RUNNER_ID"),
+        process.job_var("CI_CONCURRENT_ID"),
+    ) {
+        (None, None)
+            if process.job_var("GITLAB_CI").as_deref() != Some(std::ffi::OsStr::new("true")) =>
+        {
+            Ok(base.to_owned())
+        }
+        (Some(runner), Some(slot)) => {
+            let runner = runner.to_str().context("CI_RUNNER_ID is not UTF-8")?;
+            let slot = slot.to_str().context("CI_CONCURRENT_ID is not UTF-8")?;
+            ensure!(
+                !runner.is_empty()
+                    && !slot.is_empty()
+                    && runner.bytes().all(|byte| byte.is_ascii_digit())
+                    && slot.bytes().all(|byte| byte.is_ascii_digit()),
+                "the simulator needs decimal CI_RUNNER_ID and CI_CONCURRENT_ID"
+            );
+            Ok(format!("{base}-{runner}-{slot}"))
+        }
+        _ => bail!("the simulator needs both CI_RUNNER_ID and CI_CONCURRENT_ID"),
     }
 }
 
@@ -943,34 +970,6 @@ deployment-target = "17.3"
         assert_eq!(test.program, "swift");
         assert_eq!(test.args[..2], ["test", "--disable-xctest"]);
         assert_eq!(test.env["KITHARA_LOCAL_DEV"], "1");
-    }
-
-    #[test]
-    fn ios_device_exclusion_covers_the_entire_job() {
-        let apple: serde_yaml_ng::Value =
-            serde_yaml_ng::from_str(include_str!("../../../../.gitlab/ci/apple.yml")).unwrap();
-        let common: serde_yaml_ng::Value =
-            serde_yaml_ng::from_str(include_str!("../../../../.gitlab/ci/common.yml")).unwrap();
-        let extends = apple["apple:ios-test"]["extends"].as_sequence().unwrap();
-        for owner in [".apple-device-job", ".measured-on-mac"] {
-            assert!(extends.iter().any(|value| value.as_str() == Some(owner)));
-        }
-        assert_eq!(
-            common[".apple-device-job"]["tags"][0].as_str(),
-            Some("kithara-apple-device")
-        );
-        assert_eq!(
-            common[".measured-on-mac"]["resource_group"].as_str(),
-            Some("kithara-mac-measured")
-        );
-        let build = apple["apple:ios-test-build"]["extends"]
-            .as_sequence()
-            .unwrap();
-        assert!(
-            build
-                .iter()
-                .all(|value| value.as_str() != Some(".measured-on-mac"))
-        );
     }
 
     #[test]
@@ -1780,6 +1779,60 @@ exit 1
         (program, trace)
     }
 
+    #[test]
+    fn parallel_runner_slots_create_and_reap_only_their_own_simulator() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut names = std::collections::BTreeSet::new();
+        for runner in ["10395", "10612", "10898", "10902"] {
+            for slot in ["0", "1"] {
+                let expected = format!("project-lane-{runner}-{slot}");
+                assert!(names.insert(expected.clone()));
+                for _ in 0..2 {
+                    let process = Process::recording(
+                        directory.path(),
+                        Recording::default()
+                            .with_env("CI_RUNNER_ID", runner)
+                            .with_env("CI_CONCURRENT_ID", slot)
+                            .with_reply(&["xcrun", "simctl", "create"], UUID),
+                    );
+                    let simulator =
+                        Simulator::create(&process, "xcrun", "project-lane", "type").unwrap();
+                    simulator.delete().unwrap();
+                    let recorded = process.recorded().unwrap();
+                    assert_eq!(recorded.steps()[0].args, ["simctl", "delete", &expected]);
+                    assert_eq!(
+                        recorded.steps()[1].args,
+                        ["simctl", "create", &expected, "type"]
+                    );
+                    assert_eq!(recorded.steps()[2].args, ["simctl", "delete", UUID]);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn incomplete_or_invalid_runner_identity_cannot_delete_a_shared_simulator() {
+        let directory = tempfile::tempdir().unwrap();
+        for (runner, slot) in [
+            (None, None),
+            (Some("1"), None),
+            (None, Some("0")),
+            (Some(""), Some("0")),
+            (Some("1"), Some("bad")),
+        ] {
+            let mut recording = Recording::default().with_env("GITLAB_CI", "true");
+            if let Some(runner) = runner {
+                recording = recording.with_env("CI_RUNNER_ID", runner);
+            }
+            if let Some(slot) = slot {
+                recording = recording.with_env("CI_CONCURRENT_ID", slot);
+            }
+            let process = Process::recording(directory.path(), recording);
+            assert!(Simulator::create(&process, "xcrun", "project-lane", "type").is_err());
+            assert!(process.recorded().unwrap().steps().is_empty());
+        }
+    }
+
     /// No earlier run left a device, which `simctl` answers with a refusal;
     /// the run still gets a device of its own, and deletes exactly that one.
     #[test]
@@ -1791,14 +1844,15 @@ exit 1
         let simulator =
             Simulator::create(&process, program.to_str().unwrap(), "project-lane", "type").unwrap();
         let destination = simulator.destination();
+        let name = super::simulator_name(&process, "project-lane").unwrap();
         simulator.delete().unwrap();
 
         assert_eq!(destination, format!("platform=iOS Simulator,id={UUID}"));
         assert_eq!(
             fs::read_to_string(&trace).unwrap(),
             format!(
-                "simctl delete project-lane\n\
-                 simctl create project-lane type\n\
+                "simctl delete {name}\n\
+                 simctl create {name} type\n\
                  simctl delete {UUID}\n"
             )
         );
@@ -1836,7 +1890,10 @@ exit 1
         assert!(created.is_err());
         assert_eq!(
             fs::read_to_string(&trace).unwrap(),
-            "simctl delete refused-lane\n"
+            format!(
+                "simctl delete {}\n",
+                super::simulator_name(&process, "refused-lane").unwrap()
+            )
         );
     }
 }
