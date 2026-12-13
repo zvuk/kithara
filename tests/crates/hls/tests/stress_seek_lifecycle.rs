@@ -1,3 +1,5 @@
+#![cfg(not(target_arch = "wasm32"))]
+
 use std::num::NonZeroUsize;
 
 use kithara::{
@@ -17,11 +19,12 @@ use kithara_integration_tests::{
     hls_test_helpers::pin_abr_variant,
     mock::LaneAudio,
 };
-#[cfg(not(target_arch = "wasm32"))]
-use kithara_test_fixtures::hls_fixtures::{
-    hls_header_forty, hls_pcm_forty, hls_pcm_forty_descending, hls_pcm_forty_shifted,
+use kithara_test_fixtures::{
+    hls_fixtures::{
+        hls_header_forty, hls_pcm_forty, hls_pcm_forty_descending, hls_pcm_forty_shifted,
+    },
+    signal::{self, SignalDirection as Direction, detect_direction},
 };
-use kithara_test_fixtures::signal::{self, SignalDirection as Direction, detect_direction};
 use kithara_test_utils::{TestTempDir, Xorshift64};
 use num_traits::AsPrimitive;
 use tracing::{info, warn};

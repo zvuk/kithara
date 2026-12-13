@@ -1,21 +1,14 @@
 use kithara::warp::StretchKind;
-#[cfg(not(target_os = "android"))]
-use kithara_integration_tests::audio_artifact::write_audio_artifact;
 use kithara_integration_tests::cochlea::{
     CochleaReport, assert_oracle_load_bearing_with_report, time_stretch_failures,
 };
 use kithara_test_fixtures::assets::{marked_sine_wav_a440_6s, sine_wav_a440_6s};
-#[cfg(not(target_os = "android"))]
-use serde::Serialize;
 
-#[cfg(not(target_os = "android"))]
-use super::mock::{CaptureMetrics, ChannelContinuity, MarkerTiming, SineFit};
-#[cfg(target_os = "android")]
-use super::mock::{ChannelContinuity, MarkerTiming, SineFit};
 use super::mock::{
-    RealtimeCapture, assert_frame_oracle_load_bearing, first_channel, first_sample_mismatch,
-    frame_continuity, marker_timing, marker_timing_failures, measure_quiet_sine, reference_wav_pcm,
-    render_passthrough, tone_dominates, validate_capture_metrics,
+    ChannelContinuity, MarkerTiming, RealtimeCapture, SineFit, assert_frame_oracle_load_bearing,
+    first_channel, first_sample_mismatch, frame_continuity, marker_timing, marker_timing_failures,
+    measure_quiet_sine, reference_wav_pcm, render_passthrough, tone_dominates,
+    validate_capture_metrics,
 };
 use crate::consts::{
     ACTIVE_SPEED, BLOCK_FRAMES, CHANNELS, MAX_ACTIVE_STEREO_DELTA, PITCH_SHIFTED_TONE_HZ,
@@ -23,22 +16,31 @@ use crate::consts::{
 };
 
 #[cfg(not(target_os = "android"))]
-#[derive(Serialize)]
-struct ActiveStretchManifest<'a> {
-    case: &'static str,
-    backend: &'a str,
-    speed: f32,
-    sample_rate: u32,
-    channels: u16,
-    control: CaptureMetrics,
-    candidate: CaptureMetrics,
-    control_cochlea: &'a CochleaReport,
-    candidate_cochlea: &'a CochleaReport,
-    candidate_sine_fit: &'a SineFit,
-    candidate_continuity: &'a [ChannelContinuity],
-    rate_control: &'a MarkerTiming,
-    rate_candidate: &'a MarkerTiming,
-    failures: &'a [String],
+mod native {
+    pub(super) use kithara_integration_tests::audio_artifact::write_audio_artifact;
+    use kithara_integration_tests::cochlea::CochleaReport;
+    use serde::Serialize;
+
+    pub(super) use crate::mock::native::CaptureMetrics;
+    use crate::mock::{ChannelContinuity, MarkerTiming, SineFit};
+
+    #[derive(Serialize)]
+    pub(super) struct ActiveStretchManifest<'a> {
+        pub(super) case: &'static str,
+        pub(super) backend: &'a str,
+        pub(super) speed: f32,
+        pub(super) sample_rate: u32,
+        pub(super) channels: u16,
+        pub(super) control: CaptureMetrics,
+        pub(super) candidate: CaptureMetrics,
+        pub(super) control_cochlea: &'a CochleaReport,
+        pub(super) candidate_cochlea: &'a CochleaReport,
+        pub(super) candidate_sine_fit: &'a SineFit,
+        pub(super) candidate_continuity: &'a [ChannelContinuity],
+        pub(super) rate_control: &'a MarkerTiming,
+        pub(super) rate_candidate: &'a MarkerTiming,
+        pub(super) failures: &'a [String],
+    }
 }
 
 /// Renders the tone through an active stretch and checks its rate and pitch.
@@ -84,14 +86,14 @@ pub async fn run_active_stretch(
     if record_artifacts {
         let backend_label = backend.to_string().to_ascii_lowercase();
         let artifact_case = format!("no-sync-active-keylock-{backend_label}");
-        let manifest = ActiveStretchManifest {
+        let manifest = native::ActiveStretchManifest {
             case: "no-sync-active-keylock",
             backend: &backend_label,
             speed: ACTIVE_SPEED,
             sample_rate: SAMPLE_RATE,
             channels: CHANNELS,
-            control: CaptureMetrics::from(&control),
-            candidate: CaptureMetrics::from(&candidate),
+            control: native::CaptureMetrics::from(&control),
+            candidate: native::CaptureMetrics::from(&candidate),
             control_cochlea: &control_report,
             candidate_cochlea: &candidate_report,
             candidate_sine_fit: &candidate_sine_fit,
@@ -100,7 +102,7 @@ pub async fn run_active_stretch(
             rate_candidate: &rate_candidate_timing,
             failures: &failures,
         };
-        let written = write_audio_artifact(
+        let written = native::write_audio_artifact(
             &artifact_case,
             SAMPLE_RATE,
             CHANNELS,

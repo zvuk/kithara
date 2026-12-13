@@ -62,10 +62,22 @@ fn e2e(mode: AbrMode) -> Vec<(AbrMode, f64)> {
     vec![(mode, 0.0)]
 }
 
-/// Single seek, no variant change (legacy `*_1seek` coverage).
 #[cfg(any(target_os = "macos", target_os = "ios"))]
-fn one_seek() -> Vec<(AbrMode, f64)> {
-    vec![(AbrMode::manual(0), 0.0), (AbrMode::manual(0), 0.5)]
+mod apple {
+    use kithara::abr::AbrMode;
+    use kithara_integration_tests::{CreatedHls, TestServerHelper};
+
+    use super::{Codec, Fixture, phase_server};
+
+    /// Single seek, no variant change (legacy `*_1seek` coverage).
+    pub(super) fn one_seek() -> Vec<(AbrMode, f64)> {
+        vec![(AbrMode::manual(0), 0.0), (AbrMode::manual(0), 0.5)]
+    }
+
+    #[kithara::fixture]
+    pub(super) async fn he_v1_source() -> (TestServerHelper, CreatedHls) {
+        phase_server(Fixture::Single(Codec::AacHe), None, false).await
+    }
 }
 
 /// Play the lower variant through the first half, then switch to the top
@@ -321,7 +333,7 @@ async fn run_case_paced(
         false,
         multi_switch(),
         None,
-        he_v1_source().await,
+        apple::he_v1_source().await,
     )]
 #[case::sentinel_aac_he_v2_apple_eph_manual_multi(platform = apple, Fixture::Single(Codec::AacHeV2),
         DecoderBackend::Apple,
@@ -789,7 +801,7 @@ async fn phase_continuity_hls_diag_paced(
 #[case::he_v2_in_variant_seek_apple(platform = apple, Fixture::Single(Codec::AacHeV2),
         DecoderBackend::Apple,
         false,
-        one_seek(),
+        apple::one_seek(),
         he_source().await,
     )]
 async fn phase_continuity_hls_known_warmup_drift(
@@ -800,12 +812,6 @@ async fn phase_continuity_hls_known_warmup_drift(
     #[case] server: (TestServerHelper, CreatedHls),
 ) {
     run_case(fixture, backend, true, drm, scenario, server).await;
-}
-
-#[kithara::fixture]
-#[cfg(any(target_os = "macos", target_os = "ios"))]
-async fn he_v1_source() -> (TestServerHelper, CreatedHls) {
-    phase_server(Fixture::Single(Codec::AacHe), None, false).await
 }
 
 #[kithara::fixture]

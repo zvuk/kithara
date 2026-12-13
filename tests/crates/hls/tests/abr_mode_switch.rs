@@ -1,3 +1,5 @@
+#![cfg(not(target_arch = "wasm32"))]
+
 use std::{
     collections::{HashMap, HashSet},
     num::NonZeroUsize,
@@ -24,10 +26,8 @@ use kithara::{
     signal::SampleCount,
     stream::{AudioCodec, ContainerFormat, MediaInfo, Stream, StreamType},
 };
-#[cfg(not(target_arch = "wasm32"))]
-use kithara_integration_tests::SegmentGateHandle;
 use kithara_integration_tests::{
-    CreatedHls, HlsFixtureBuilder, TestServerHelper, auto,
+    CreatedHls, HlsFixtureBuilder, SegmentGateHandle, TestServerHelper, auto,
     bufpool_ext::{TestPools, pools},
     event::TestEvent,
     hls_fixture::create_test_downloader,
@@ -36,7 +36,6 @@ use kithara_integration_tests::{
     reads::blocking_audio,
     waits::wait_for_event,
 };
-#[cfg(not(target_arch = "wasm32"))]
 use kithara_test_fixtures::hls_fixtures::{hls_saw_6, hls_saw_8, hls_saw_15, hls_saw_30};
 use kithara_test_utils::{TestTempDir, pace, wait_until};
 use num_traits::AsPrimitive;
@@ -62,13 +61,11 @@ fn fixture_cache_capacity(fixtures: &[&CreatedHls]) -> NonZeroUsize {
     NonZeroUsize::new(resources).expect("fixture resources")
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 #[kithara::fixture]
 async fn retained_mixed() -> CreatedHls {
     serve(mixed_codec_ladder()).await
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn wav_ladder(data: (Vec<u8>, Vec<u8>), bandwidths: Vec<u64>) -> HlsFixtureBuilder {
     let (init, pcm) = data;
     let init = Arc::new(init);
@@ -85,7 +82,6 @@ fn wav_ladder(data: (Vec<u8>, Vec<u8>), bandwidths: Vec<u64>) -> HlsFixtureBuild
         .variant_bandwidths(bandwidths)
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 async fn serve(ladder: HlsFixtureBuilder) -> CreatedHls {
     TestServerHelper::new()
         .await
@@ -94,7 +90,6 @@ async fn serve(ladder: HlsFixtureBuilder) -> CreatedHls {
         .expect("create HLS fixture")
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 #[kithara::fixture]
 async fn stalled_boundary(hls_saw_30: (Vec<u8>, Vec<u8>)) -> (CreatedHls, SegmentGateHandle) {
     let helper = TestServerHelper::new().await;
@@ -106,7 +101,6 @@ async fn stalled_boundary(hls_saw_30: (Vec<u8>, Vec<u8>)) -> (CreatedHls, Segmen
     (hls, gate)
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 #[kithara::fixture]
 async fn shared_tracks(hls_saw_15: (Vec<u8>, Vec<u8>)) -> (CreatedHls, CreatedHls) {
     let (init, pcm) = hls_saw_15;
@@ -124,7 +118,6 @@ async fn shared_tracks(hls_saw_15: (Vec<u8>, Vec<u8>)) -> (CreatedHls, CreatedHl
     (serve(ladder.clone()).await, serve(ladder).await)
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 #[kithara::fixture]
 async fn manual_ladder(hls_saw_30: (Vec<u8>, Vec<u8>)) -> (CreatedHls, SegmentGateHandle) {
     let helper = TestServerHelper::new().await;
@@ -139,7 +132,6 @@ async fn manual_ladder(hls_saw_30: (Vec<u8>, Vec<u8>)) -> (CreatedHls, SegmentGa
     (hls, gate)
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 #[kithara::fixture]
 async fn manual_thirty_gated(hls_saw_30: (Vec<u8>, Vec<u8>)) -> (CreatedHls, SegmentGateHandle) {
     let helper = TestServerHelper::new().await;
@@ -151,19 +143,16 @@ async fn manual_thirty_gated(hls_saw_30: (Vec<u8>, Vec<u8>)) -> (CreatedHls, Seg
     (hls, gate)
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 #[kithara::fixture]
 async fn manual_six(hls_saw_6: (Vec<u8>, Vec<u8>)) -> CreatedHls {
     serve(wav_ladder(hls_saw_6, vec![5_000_000, 1_000_000])).await
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 #[kithara::fixture]
 async fn manual_eight(hls_saw_8: (Vec<u8>, Vec<u8>)) -> CreatedHls {
     serve(wav_ladder(hls_saw_8, vec![5_000_000, 1_000_000])).await
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 #[kithara::fixture]
 async fn first_boundary(hls_saw_6: (Vec<u8>, Vec<u8>)) -> CreatedHls {
     // This case needs six-second playlist durations to cross the default ABR buffer gate.
@@ -474,7 +463,6 @@ struct PhaseReadStats {
     saw_eof: bool,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 #[kithara::test(tokio)]
 async fn final_fetch_snapshot_waits_for_completion_before_owner_drop() {
     use std::{
