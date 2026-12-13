@@ -817,6 +817,7 @@ fn every_table_kernel_declares_valid_selected_route_and_entry() {
         fir_magnitude,
         svf_fixed,
         svf_process,
+        allpass_cascade_pair,
         layout_deinterleave,
         biquad_cascade,
         cascade_process,

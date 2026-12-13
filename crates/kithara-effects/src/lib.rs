@@ -13,6 +13,8 @@ pub mod filter;
 mod gain_db;
 mod limiter;
 pub mod node;
+/// Prepared stereo phaser and its ranged controls.
+pub mod phaser;
 /// Prepared stereo reverb and its ranged controls.
 pub mod reverb;
 mod slot;

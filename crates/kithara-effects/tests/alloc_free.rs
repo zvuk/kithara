@@ -8,6 +8,7 @@ use kithara_effects::{
     GainDb, LimiterConfig, LookaheadMs, PeakLimiter,
     chorus::{BaseDelay, Chorus, ChorusConfig, Depth, Rate, StereoPhase},
     eq::{EqConfig, EqLayout, StereoEq, generate_log_spaced_bands},
+    phaser::{self, Phaser, PhaserConfig},
     reverb::{Decay, Reverb, ReverbConfig, Width},
 };
 use kithara_test_utils::{bufpool::pools, kithara};
@@ -123,6 +124,60 @@ fn chorus_process_set_retune_and_tail_retirement_never_allocate() {
         assert!(chorus.tail_exhausted());
         for frames in [0, 1, 17, 513, 4096] {
             chorus
+                .process(
+                    [&silence[..frames], &silence[..frames]],
+                    [&mut left[..frames], &mut right[..frames]],
+                )
+                .unwrap();
+        }
+    });
+    assert!(
+        left.iter()
+            .chain(&right)
+            .all(|sample| sample.to_bits() == 0)
+    );
+}
+
+#[kithara::test(native)]
+fn phaser_process_set_retune_and_tail_retirement_never_allocate() {
+    let mut phaser = Phaser::new(
+        NonZeroU32::new(44_100).unwrap(),
+        NonZeroU32::new(96_000).unwrap(),
+        PhaserConfig::default(),
+    )
+    .unwrap();
+    let active_in = [0.25_f32; 513];
+    let silence = [0.0_f32; 4096];
+    let mut left = [0.0_f32; 4096];
+    let mut right = left;
+    assert_no_alloc(|| {
+        for rate in [48_000, 96_000, 1, 44_100] {
+            phaser.retune(NonZeroU32::new(rate).unwrap()).unwrap();
+        }
+        for (index, value) in [
+            (0, f64::from(phaser::Rate::MAX)),
+            (1, f64::from(phaser::Depth::MAX)),
+            (2, f64::from(phaser::Center::MAX)),
+            (3, f64::from(phaser::PhaserFeedback::MIN)),
+        ] {
+            phaser
+                .set(kithara_effects::FxParamChange { index, value })
+                .unwrap();
+        }
+        phaser
+            .process(
+                [&active_in, &active_in],
+                [&mut left[..513], &mut right[..513]],
+            )
+            .unwrap();
+        phaser.retune(NonZeroU32::new(48_000).unwrap()).unwrap();
+        while !phaser.tail_exhausted() {
+            phaser
+                .process([&silence, &silence], [&mut left, &mut right])
+                .unwrap();
+        }
+        for frames in [0, 1, 17, 513, 4096] {
+            phaser
                 .process(
                     [&silence[..frames], &silence[..frames]],
                     [&mut left[..frames], &mut right[..frames]],

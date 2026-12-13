@@ -241,6 +241,13 @@ macro_rules! dispatch_routes {
                 entry: |filter: &mut crate::filter::StateVariableFilter<2>, planes: &mut [&mut [f32]], range, cutoffs, (rate, q, response)| filter.process(planes, range, cutoffs, rate, q, response);
                 targets: [Scalar, Simd, Simd];
             }
+            allpass_cascade_pair[const CHANNELS: usize, const STAGES: usize, P: std::ops::DerefMut<Target = [f32]>](cascade: &mut crate::filter::AllPassCascade<CHANNELS, STAGES>, planes: &mut [P], range: std::ops::Range<usize>, cutoffs: [&[f64]; CHANNELS], params: (std::num::NonZeroU32, f64)) -> Result<(), crate::filter::FilterError>
+            => (cascade: &mut crate::filter::AllPassCascade<2, 6>, planes: &mut [&mut [f32]], range: std::ops::Range<usize>, cutoffs: [&[f64]; 2], params: (std::num::NonZeroU32, f64)) -> Result<(), crate::filter::FilterError> {
+                simd: crate::filter::AllPassCascade::process_simd;
+                scalar: crate::filter::AllPassCascade::process_scalar;
+                entry: |cascade: &mut crate::filter::AllPassCascade<2, 6>, planes: &mut [&mut [f32]], range, cutoffs, (rate, feedback)| cascade.process(planes, range, cutoffs, rate, feedback);
+                targets: [Scalar, Simd, Simd];
+            }
             layout_deinterleave[Vout: AsMut<[f32]>](input: &[f32], channels: std::num::NonZeroUsize, output: &mut [Vout], range: std::ops::Range<usize>) -> usize
             => (input: &[f32], channels: std::num::NonZeroUsize, output: &mut [&mut [f32]], range: std::ops::Range<usize>) -> usize {
                 simd: crate::backend::layout::api::split_kernel;

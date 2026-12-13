@@ -685,6 +685,91 @@ async fn deck_fx_chorus_open_change_retune_and_close_during_playback() {
     harness.close().await;
 }
 
+/// Opens the phaser the rack prepared, sweeps depth and feedback to both
+/// extremes, switches host sample rate to 48 kHz and closes it while the deck
+/// plays. Under the realtime sanitizer the callback must neither allocate,
+/// free, nor block.
+#[kithara::test(tokio, platform = all)]
+async fn deck_fx_phaser_open_sweep_retune_and_close_during_playback() {
+    use std::num::{NonZeroU32, NonZeroUsize};
+
+    use kithara::{
+        effects::phaser::{Depth, PhaserConfig, PhaserFeedback},
+        warp::WarpConfig,
+    };
+
+    let harness = OfflinePlayer::with_fx_rack(
+        vec![Arc::new(PhaserConfig::default())],
+        OfflinePlayerOptions::builder()
+            .block_on_underrun(false)
+            .output_block_frames(NonZeroU32::new(64).expect("nonzero callback size"))
+            .warp(
+                WarpConfig::builder()
+                    .render_quantum_frames(NonZeroUsize::new(64).expect("nonzero quantum"))
+                    .build(),
+            )
+            .build(),
+        SAMPLE_RATE,
+    )
+    .await;
+    let mut underruns = underrun::Underruns::new(&harness);
+    let harness = load_source(
+        harness,
+        asset_source(&assets::signal_wav_sine440_1s()).into(),
+    )
+    .await;
+    let _ = render_effect_window(&harness, 2048).await;
+    underruns.checkpoint(harness.metrics(), true, "initial ready playback");
+
+    set_fx(&harness, route_to(0, RouteKnob::MAX), "open the phaser").await;
+    assert!(
+        sounds(&render_effect_window(&harness, 2048).await),
+        "the open phaser outputs audio"
+    );
+
+    for (depth, feedback) in [
+        (Depth::MAX, PhaserFeedback::MAX),
+        (Depth::MIN, PhaserFeedback::MIN),
+    ] {
+        set_fx(
+            &harness,
+            vec![param(1, f64::from(depth)), param(3, f64::from(feedback))],
+            "sweep phaser depth and feedback",
+        )
+        .await;
+        assert!(
+            sounds(&render_effect_window(&harness, 1024).await),
+            "the phaser keeps sounding across parameter updates"
+        );
+    }
+
+    harness
+        .host()
+        .set_sample_rate(NonZeroU32::new(48_000).expect("nonzero target rate"))
+        .await
+        .expect("Host accepts the new rate");
+    let _ = render_effect_window(&harness, 64).await;
+    underruns.checkpoint(
+        harness.metrics(),
+        false,
+        "first 64 frames after phaser rate switch",
+    );
+    assert_eq!(harness.host().spec().await.sample_rate.get(), 48_000);
+    assert!(
+        sounds(&render_effect_window(&harness, 2048).await),
+        "the phaser continues cleanly at 48 kHz"
+    );
+    underruns.checkpoint(harness.metrics(), true, "continued playback at 48 kHz");
+
+    set_fx(&harness, route_to(0, RouteKnob::DEFAULT), "close the unit").await;
+    assert!(
+        sounds(&render_effect_window(&harness, 1024).await),
+        "the deck with its unit closed keeps sounding dry"
+    );
+    underruns.checkpoint(harness.metrics(), true, "dry deck playback");
+    harness.close().await;
+}
+
 async fn render_with_tap() -> (Vec<f32>, Vec<f32>, u64) {
     let harness = playing_harness().await;
     let mut tap = harness

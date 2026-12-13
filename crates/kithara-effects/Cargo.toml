@@ -74,6 +74,10 @@ name = "chorus"
 harness = false
 
 [[bench]]
+name = "phaser"
+harness = false
+
+[[bench]]
 name = "reverb"
 harness = false
 
