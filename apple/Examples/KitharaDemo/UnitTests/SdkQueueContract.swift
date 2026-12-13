@@ -1,6 +1,7 @@
 import Combine
 import Foundation
 import Kithara
+import enum KitharaFFI.FfiError
 import os
 import Testing
 
@@ -128,7 +129,7 @@ extension IntegrationRegressionsIOS {
         do {
             try #require(confirmedSessionTempo(player, beatsPerMinute: 60))
             #expect(player.crossfadeSettings == bars)
-            #expect(throws: KitharaError.self) { try player.setSessionTempo(0) }
+            #expect(throws: FfiError.self) { try player.setSessionTempo(0) }
             #expect(try player.sessionTempo() == 60)
             #expect(player.crossfadeSettings.duration == .bars(8))
             try player.setSessionTempo(120)

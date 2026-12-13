@@ -1131,7 +1131,8 @@ fn pull(player: &AudioPlayer, capture: &mut Capture) {
     {
         capture.error = Some("explicit Next was not reached before the render cap".to_owned());
     }
-    let (events, _) = usdt::recorded();
+    let (events, truncated) = usdt::recorded();
+    assert!(!truncated, "the prepared queue retains every USDT probe");
     match read_consumptions(
         &events,
         capture.rate,
