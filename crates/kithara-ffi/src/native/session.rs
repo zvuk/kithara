@@ -138,6 +138,32 @@ pub(crate) mod mock {
         frames: std::ops::Range<u64>,
         cancel: &CancelToken,
     ) -> Result<(), OfflineRenderError> {
+        render_with(frames, cancel, &mut Discard)
+    }
+
+    /// Same offline pull as `render`, keeping the interleaved PCM.
+    pub(crate) fn render_pcm(
+        frames: std::ops::Range<u64>,
+        cancel: &CancelToken,
+        pcm: &mut Vec<f32>,
+    ) -> Result<(), OfflineRenderError> {
+        struct Collect<'a>(&'a mut Vec<f32>);
+
+        impl RenderSink for Collect<'_> {
+            fn write(&mut self, samples: &[f32]) -> Result<(), RenderSinkError> {
+                self.0.extend_from_slice(samples);
+                Ok(())
+            }
+        }
+
+        render_with(frames, cancel, &mut Collect(pcm))
+    }
+
+    fn render_with(
+        frames: std::ops::Range<u64>,
+        cancel: &CancelToken,
+        sink: &mut dyn RenderSink,
+    ) -> Result<(), OfflineRenderError> {
         let mut slot = host()
             .try_lock()
             .expect("the process Host fixture is uncontended");
@@ -149,7 +175,7 @@ pub(crate) mod mock {
             .spec(AudioSpec::stereo(session.host.sample_rate()))
             .frames(frames)
             .build();
-        let result = session.host.render(&request, cancel, &mut Discard);
+        let result = session.host.render(&request, cancel, sink);
         drop(slot);
         result.map(|_| ())
     }
