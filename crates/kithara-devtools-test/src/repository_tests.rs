@@ -248,6 +248,59 @@ fn shipped_flash_deadline_exceptions_are_explicit() {
     }
 }
 
+/// The coverage lane runs the whole suite through llvm-cov instrumentation, so
+/// the queue matrix outgrows the deadline the uninstrumented lanes keep.
+#[test]
+fn the_instrumented_coverage_lane_keeps_its_own_queue_deadline() {
+    let shipped: toml::Value =
+        toml::from_str(&fs::read_to_string(root().join(".config/nextest.toml")).unwrap()).unwrap();
+    let queue_filter =
+        "binary_id(=kithara-sync-tests::sync) and test(/^sync_product_matrix::queue::/)";
+    let rule = shipped["profile"]
+        .get("coverage")
+        .and_then(|coverage| coverage.get("overrides"))
+        .and_then(toml::Value::as_array)
+        .and_then(|rules| {
+            rules
+                .iter()
+                .find(|rule| rule["filter"].as_str() == Some(queue_filter))
+        })
+        .unwrap_or_else(|| panic!("the instrumented lane must bound the queue matrix"));
+    assert_eq!(rule["slow-timeout"]["period"].as_str(), Some("120s"));
+    assert_eq!(
+        rule["slow-timeout"]["terminate-after"].as_integer(),
+        Some(1)
+    );
+    for profile in ["default", "ci", "flash", "fast", "stress"] {
+        let uninstrumented = shipped["profile"][profile]["overrides"]
+            .as_array()
+            .and_then(|rules| {
+                rules
+                    .iter()
+                    .find(|rule| rule["filter"].as_str() == Some(queue_filter))
+            })
+            .unwrap_or_else(|| panic!("{profile} must bound the queue matrix"));
+        assert_eq!(
+            uninstrumented["slow-timeout"]["period"].as_str(),
+            Some("30s"),
+            "{profile}"
+        );
+    }
+    // `cargo llvm-cov nextest` owns `--profile` as its Cargo profile, so the
+    // recipe selects the nextest profile through the environment.
+    let recipe = fs::read_to_string(root().join(".config/just/test.just")).unwrap();
+    let selected = recipe
+        .lines()
+        .filter(|line| {
+            line.contains("NEXTEST_PROFILE=coverage") && line.contains("cargo llvm-cov nextest")
+        })
+        .count();
+    assert_eq!(
+        selected, 3,
+        "every instrumented nextest run must select the coverage profile"
+    );
+}
+
 fn deadline_fixture() -> TempDir {
     let temp = TempDir::new().expect("isolated timeout fixture");
     fs::write(
