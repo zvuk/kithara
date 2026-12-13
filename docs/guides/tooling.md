@@ -31,7 +31,17 @@ just lint fix crates/kithara-devtools-style
 do not push. `just lint fast` and `just lint gate` run `derivable_getter` and
 `derivable_delegation` only. `pure_collect_loop` runs in `just lint idioms`,
 which `just lint static` and `just lint full` include, and which the CI lint
-lane runs. A scoped format pass rewrites Rust, TOML, and JSON under the
+lane runs. Its Deny boundary is the explicit absolute function call
+`::std::vec::Vec::push(&mut destination, value)` or
+`::std::string::String::{push,push_str}(&mut destination, value)` (also `::alloc`).
+Only these spellings, without path type arguments, match. The single-call body
+may have one pure filter condition. Method syntax such as
+`out.push(x)`, imported short names, aliases, custom types, trait calls and
+`extend` are outside this AST proof. Receiver types and method bodies are never
+used as call-target evidence. The restored accumulator checks keep reporting
+those imperative method-call shapes at Warn; all 11 restored AST checks and
+18 restored ast-grep rules retain their original warning severity.
+A scoped format pass rewrites Rust, TOML, and JSON under the
 named path. `just _xtask format --check -- <path>` checks that path and does
 not write it. The pass does not rewrite Markdown or Cargo manifests; those
 stay on `just fmt`.

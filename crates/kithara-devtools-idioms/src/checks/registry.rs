@@ -99,7 +99,7 @@ mod restored_idiom_policy {
     }
 
     /// Restored imperative-idiom checks stay registered and emit warnings.
-    /// `pure_collect_loop` stays registered, cross-file, and deny.
+    /// `pure_collect_loop` stays registered, per-file, and deny for explicit collection calls.
     #[test]
     fn restored_idioms_remain_warn_beside_pure_collect_deny() {
         let checks = registry();
@@ -124,8 +124,8 @@ mod restored_idiom_policy {
             .find(|check| check.id() == "pure_collect_loop")
             .expect("pure_collect_loop");
         assert!(
-            !pure.caches_by_file(),
-            "pure collect reads sibling files, so its verdict is not per file"
+            pure.caches_by_file(),
+            "explicit call targets require no sibling delivery proof"
         );
         assert_eq!(pure.policy(), CheckPolicy::Default);
         for check in &checks {
@@ -302,7 +302,7 @@ mod restored_idiom_policy {
                 Severity::Deny,
                 "fn f(xs: &[u8]) -> Vec<u8> {\n    \
                  let mut out = Vec::new();\n    \
-                 for x in xs { out.push(*x); }\n    \
+                 for x in xs { ::std::vec::Vec::push(&mut out, *x); }\n    \
                  out\n}\n",
             ),
         ]
