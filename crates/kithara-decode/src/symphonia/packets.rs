@@ -3,7 +3,7 @@ use std::{
     io,
     io::ErrorKind,
     num::{NonZeroU16, NonZeroU64},
-    sync::atomic::{AtomicU64, Ordering},
+    sync::atomic::{AtomicBool, AtomicU64, Ordering},
 };
 
 use kithara_platform::{
@@ -120,6 +120,8 @@ pub(super) struct Packets {
     #[field(get, vis = "pub(super)", copy)]
     byte_pos: Option<u64>,
     control: ReaderControl,
+    worker: Option<thread::JoinHandle<()>>,
+    restore: Option<Arc<AtomicBool>>,
 }
 
 struct NativePacketGeometry {
@@ -469,7 +471,8 @@ impl Packets {
         let (requests, requested) = mpsc::channel();
         let (completed, completion) = mpsc::channel();
         let worker_control = control.clone();
-        drop(thread::spawn_named("kithara-native-parser", move || {
+        let restore = control.take_parser_restore();
+        let worker = thread::spawn_named("kithara-native-parser", move || {
             drop(thread::set_current_class(ThreadClass::AudioFeed));
             Worker {
                 reader: Some(reader),
@@ -483,7 +486,7 @@ impl Packets {
                 control: &worker_control,
             }
             .run();
-        }));
+        });
         Ok(Self {
             requests: Some(requests),
             completion,
@@ -496,6 +499,8 @@ impl Packets {
             packet: None,
             byte_pos: None,
             control,
+            worker: Some(worker),
+            restore,
         })
     }
 
@@ -650,8 +655,19 @@ impl Packets {
 
 impl Drop for Packets {
     fn drop(&mut self) {
+        let restore = self
+            .restore
+            .as_ref()
+            .is_some_and(|flag| flag.load(Ordering::Acquire));
         self.control.cancel();
         drop(self.requests.take());
+        let worker = self.worker.take();
+        if restore && let Some(worker) = worker {
+            // The worker drops the reader, and with it the origin hold whose
+            // own drop seeks back. The caller of a failed open must not return
+            // before that seek has run.
+            let _ = worker.join();
+        }
     }
 }
 
@@ -928,6 +944,8 @@ mod tests {
             packet: None,
             byte_pos: None,
             control: control.clone(),
+            worker: None,
+            restore: None,
         };
         (packets, requested, completed)
     }
@@ -1967,6 +1985,187 @@ mod tests {
                     .expect("v_eof")
                     .is_none()
             );
+        }
+
+        struct SlowDropReader {
+            released: Arc<AtomicBool>,
+            format: FormatInfo,
+            media: MediaInfo,
+            metadata: MetadataLog,
+        }
+
+        impl Drop for SlowDropReader {
+            fn drop(&mut self) {
+                for _ in 0..4_000_000 {
+                    std::hint::spin_loop();
+                }
+                self.released.store(true, Ordering::Release);
+            }
+        }
+
+        impl FormatReader for SlowDropReader {
+            fn format_info(&self) -> &FormatInfo {
+                &self.format
+            }
+
+            fn media_info(&self) -> &MediaInfo {
+                &self.media
+            }
+
+            fn metadata(&mut self) -> Metadata<'_> {
+                self.metadata.metadata()
+            }
+
+            fn seek(&mut self, _mode: SeekMode, _to: SeekTo) -> Result<SeekedTo> {
+                Err(Error::Unsupported("stub seek"))
+            }
+
+            fn tracks(&self) -> &[Track] {
+                &[]
+            }
+
+            fn next_packet(&mut self) -> Result<Option<Packet>> {
+                Ok(None)
+            }
+
+            fn into_inner<'s>(self: Box<Self>) -> MediaSourceStream<'s>
+            where
+                Self: 's,
+            {
+                MediaSourceStream::new(
+                    Box::new(io::Cursor::new(Vec::<u8>::new())),
+                    MediaSourceStreamOptions::default(),
+                )
+            }
+        }
+
+        #[kithara::test(native)]
+        #[kithara::hang_watchdog]
+        fn parser_drop_releases_the_reader_before_it_returns() {
+            let released = Arc::new(AtomicBool::new(false));
+            let reader = SlowDropReader {
+                released: Arc::clone(&released),
+                format: FormatInfo {
+                    format: FORMAT_ID_MP3,
+                    short_name: "mp3",
+                    long_name: "MPEG Audio Layer 3",
+                },
+                media: MediaInfo::default(),
+                metadata: MetadataLog::default(),
+            };
+            let mut params = AudioCodecParameters::new();
+            params.for_codec(CODEC_ID_MP3);
+            let layout = PacketLayout {
+                track_id: 0,
+                params: &params,
+                wav_block_align: None,
+                byte_pos_handle: None,
+            };
+            let control = ReaderControl::new(None);
+            let restore = Arc::new(AtomicBool::new(true));
+            control.track_parser_restore(restore);
+            let packets = Packets::new(Box::new(reader), layout, control).expect("parser starts");
+            drop(packets);
+            assert!(released.load(Ordering::Acquire));
+        }
+
+        struct GatedReader {
+            entered: Arc<CondvarGate<bool>>,
+            release: Arc<CondvarGate<bool>>,
+            dropped: Arc<CondvarGate<bool>>,
+            format: FormatInfo,
+            media: MediaInfo,
+            metadata: MetadataLog,
+        }
+
+        impl Drop for GatedReader {
+            fn drop(&mut self) {
+                *self.dropped.lock() = true;
+                self.dropped.notify_all();
+            }
+        }
+
+        impl FormatReader for GatedReader {
+            fn format_info(&self) -> &FormatInfo {
+                &self.format
+            }
+
+            fn media_info(&self) -> &MediaInfo {
+                &self.media
+            }
+
+            fn metadata(&mut self) -> Metadata<'_> {
+                self.metadata.metadata()
+            }
+
+            fn seek(&mut self, _mode: SeekMode, _to: SeekTo) -> Result<SeekedTo> {
+                Err(Error::Unsupported("stub seek"))
+            }
+
+            fn tracks(&self) -> &[Track] {
+                &[]
+            }
+
+            fn next_packet(&mut self) -> Result<Option<Packet>> {
+                *self.entered.lock() = true;
+                self.entered.notify_all();
+                let mut release = self.release.lock();
+                while !*release {
+                    release = self.release.wait(release);
+                }
+                drop(release);
+                Ok(None)
+            }
+
+            fn into_inner<'s>(self: Box<Self>) -> MediaSourceStream<'s>
+            where
+                Self: 's,
+            {
+                MediaSourceStream::new(
+                    Box::new(io::Cursor::new(Vec::<u8>::new())),
+                    MediaSourceStreamOptions::default(),
+                )
+            }
+        }
+
+        #[kithara::test(native)]
+        #[kithara::hang_watchdog]
+        fn parser_drop_detaches_when_the_origin_is_already_committed() {
+            let entered = Arc::new(CondvarGate::new(false));
+            let release = Arc::new(CondvarGate::new(false));
+            let dropped = Arc::new(CondvarGate::new(false));
+            let reader = GatedReader {
+                entered: Arc::clone(&entered),
+                release: Arc::clone(&release),
+                dropped: Arc::clone(&dropped),
+                format: FormatInfo {
+                    format: FORMAT_ID_MP3,
+                    short_name: "mp3",
+                    long_name: "MPEG Audio Layer 3",
+                },
+                media: MediaInfo::default(),
+                metadata: MetadataLog::default(),
+            };
+            let mut params = AudioCodecParameters::new();
+            params.for_codec(CODEC_ID_MP3);
+            let layout = PacketLayout {
+                track_id: 0,
+                params: &params,
+                wav_block_align: None,
+                byte_pos_handle: None,
+            };
+            let control = ReaderControl::new(None);
+            let committed = Arc::new(AtomicBool::new(true));
+            control.track_parser_restore(Arc::clone(&committed));
+            let mut packets = Packets::new(Box::new(reader), layout, control).expect("parser");
+            committed.store(false, Ordering::Release);
+            let _ = packets.read(PrepareWait::Poll);
+            wait_gate(&entered);
+            drop(packets);
+            assert!(!*dropped.lock());
+            *release.lock() = true;
+            release.notify_all();
+            wait_gate(&dropped);
         }
     }
 

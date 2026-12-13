@@ -12,5 +12,5 @@ pub(crate) use info::DeclaredGapless;
 pub use info::{GaplessInfo, GaplessTailCompensation};
 pub(crate) use mp4::probe_mp4_gapless_dyn;
 #[cfg(symphonia_demuxer)]
-pub(crate) use probe::scoped_probe;
+pub(crate) use probe::{probe_at_cursor, scoped_probe};
 pub use trimmer::{GaplessOutput, GaplessTrimmer};

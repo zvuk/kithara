@@ -47,15 +47,15 @@ impl<R: Seek> ReadSeekAdapter<R> {
         mut inner: R,
         shared_handle: Option<Arc<AtomicU64>>,
         seek_enabled: bool,
-    ) -> Self {
+    ) -> io::Result<Self> {
         let has_shared_handle = shared_handle.is_some();
         let byte_len = shared_handle.unwrap_or_else(|| Arc::new(AtomicU64::new(0)));
         let seek_enabled = Arc::new(AtomicBool::new(seek_enabled));
-        if !has_shared_handle && let Some(len) = Self::probe_byte_len(&mut inner) {
+        if !has_shared_handle && let Some(len) = Self::probe_byte_len(&mut inner)? {
             byte_len.store(len, Ordering::Release);
         }
         let initial_pos = inner.stream_position().unwrap_or(0);
-        Self {
+        Ok(Self {
             byte_len,
             seek_enabled,
             inner,
@@ -65,7 +65,7 @@ impl<R: Seek> ReadSeekAdapter<R> {
             range: None,
             read_error: None,
             control: None,
-        }
+        })
     }
 
     pub(crate) fn byte_len_handle(&self) -> Arc<AtomicU64> {
@@ -76,20 +76,44 @@ impl<R: Seek> ReadSeekAdapter<R> {
         Arc::clone(&self.byte_pos)
     }
 
-    fn probe_byte_len(reader: &mut R) -> Option<u64> {
-        let current = reader.stream_position().ok()?;
-        let end = reader.seek(SeekFrom::End(0)).ok()?;
-        reader.seek(SeekFrom::Start(current)).ok()?;
-        Some(end)
+    /// Length of `reader` found by seeking to its end, with the cursor put
+    /// back. `None` leaves the length unknown with the cursor where it was; a
+    /// cursor that cannot be put back is the error.
+    fn probe_byte_len(reader: &mut R) -> io::Result<Option<u64>> {
+        let Ok(current) = reader.stream_position() else {
+            return Ok(None);
+        };
+        let Ok(end) = reader.seek(SeekFrom::End(0)) else {
+            Self::restore_entry(reader, current)?;
+            return Ok(None);
+        };
+        reader.seek(SeekFrom::Start(current))?;
+        Ok(Some(end))
+    }
+
+    /// Put `reader` back to `entry` after a failed seek. `Seek` does not
+    /// promise an untouched cursor on failure: a reader that did move is
+    /// sought back, a reader that cannot be is the error, and a reader that
+    /// did not move is left alone so a source refusing the end seek stays
+    /// openable.
+    fn restore_entry(reader: &mut R, entry: u64) -> io::Result<()> {
+        if reader
+            .stream_position()
+            .is_ok_and(|position| position == entry)
+        {
+            return Ok(());
+        }
+        reader.seek(SeekFrom::Start(entry)).map(|_| ())
     }
 
     #[cfg(feature = "symphonia")]
-    pub(crate) fn resolve_byte_len(&mut self) {
+    pub(crate) fn resolve_byte_len(&mut self) -> io::Result<()> {
         if self.byte_len.load(Ordering::Acquire) == 0
-            && let Some(len) = Self::probe_byte_len(&mut self.inner)
+            && let Some(len) = Self::probe_byte_len(&mut self.inner)?
         {
             self.byte_len.store(len, Ordering::Release);
         }
+        Ok(())
     }
 
     pub(crate) fn seek_enabled_handle(&self) -> Arc<AtomicBool> {
@@ -320,7 +344,7 @@ mod tests {
         let (origin, cached, inner, seek, expected) = data;
         let mut source = Cursor::new(vec![0; 16]);
         source.set_position(origin);
-        let mut adapter = ReadSeekAdapter::new(source, None, true);
+        let mut adapter = ReadSeekAdapter::new(source, None, true).expect("source length");
         adapter.inner.set_position(inner);
         adapter.byte_pos.store(cached, Ordering::Release);
         adapter.read_error = Some(ErrorKind::WouldBlock.into());
@@ -377,7 +401,7 @@ mod tests {
             error: Some(error),
             pending_read: None,
         };
-        let adapter = ReadSeekAdapter::new(source, None, true);
+        let adapter = ReadSeekAdapter::new(source, None, true).expect("source length");
         if controlled {
             adapter.with_control(ReaderControl::new(None))
         } else {
@@ -425,7 +449,7 @@ mod tests {
             error: None,
             pending_read: None,
         };
-        let mut adapter = ReadSeekAdapter::new(source, None, true);
+        let mut adapter = ReadSeekAdapter::new(source, None, true).expect("source length");
         if let Some(range) = range {
             adapter = adapter.with_range(range).expect("encoded source range");
         }
@@ -566,8 +590,9 @@ mod tests {
     #[kithara::test]
     fn cancelled_input_is_terminal_while_transient_interruptions_still_resume() {
         let control = ReaderControl::new(None);
-        let mut adapter =
-            ReadSeekAdapter::new(Cursor::new(vec![1, 2]), None, true).with_control(control.clone());
+        let mut adapter = ReadSeekAdapter::new(Cursor::new(vec![1, 2]), None, true)
+            .expect("source length")
+            .with_control(control.clone());
         control.cancel();
         let error = adapter.read(&mut [0; 1]).expect_err("cancelled reader");
         assert_eq!(error.kind(), ErrorKind::ConnectionAborted);
@@ -596,6 +621,7 @@ mod tests {
     #[kithara::test]
     fn ranged_input_keeps_seek_and_read_evidence_in_source_coordinates() {
         let mut adapter = ReadSeekAdapter::new(Cursor::new(vec![9, 8, 1, 2, 3, 7]), None, true)
+            .expect("source length")
             .with_range(2..5)
             .expect("bounded encoded payload");
         assert_eq!(adapter.byte_len(), Some(3));
@@ -616,7 +642,7 @@ mod tests {
     fn test_read_seek_adapter_byte_len() {
         let data = vec![0u8; 5000];
         let cursor = Cursor::new(data);
-        let adapter = ReadSeekAdapter::new(cursor, None, false);
+        let adapter = ReadSeekAdapter::new(cursor, None, false).expect("source length");
 
         assert_eq!(adapter.byte_len(), Some(5000));
         assert!(!adapter.is_seekable());
@@ -625,7 +651,8 @@ mod tests {
     #[cfg(feature = "symphonia")]
     #[kithara::test]
     fn seek_enabled_handle_turns_seeking_on() {
-        let adapter = ReadSeekAdapter::new(Cursor::new(vec![0u8; 5000]), None, false);
+        let adapter =
+            ReadSeekAdapter::new(Cursor::new(vec![0u8; 5000]), None, false).expect("source length");
 
         adapter.seek_enabled_handle().store(true, Ordering::Release);
         assert!(adapter.is_seekable());
@@ -635,7 +662,7 @@ mod tests {
     fn test_read_seek_adapter_dynamic_update() {
         let data = vec![0u8; 1000];
         let cursor = Cursor::new(data);
-        let adapter = ReadSeekAdapter::new(cursor, None, false);
+        let adapter = ReadSeekAdapter::new(cursor, None, false).expect("source length");
         let handle = adapter.byte_len_handle();
 
         handle.store(0, Ordering::Release);
@@ -649,6 +676,7 @@ mod tests {
     fn read_clears_stale_pending_on_eof_and_terminal_error() {
         let control = ReaderControl::new(None);
         let mut eof_adapter = ReadSeekAdapter::new(Cursor::new(Vec::<u8>::new()), None, true)
+            .expect("source length")
             .with_control(control.clone());
         control.set_pending(PendingReason::Retry);
         assert_eq!(eof_adapter.read(&mut [0; 4]).expect("eof read"), 0);
@@ -675,10 +703,99 @@ mod tests {
     fn published_unknown_length_stays_owned_by_the_stream() {
         let length = Arc::new(AtomicU64::new(0));
         let adapter =
-            ReadSeekAdapter::new(Cursor::new(vec![0u8; 1_000]), Some(length.clone()), false);
+            ReadSeekAdapter::new(Cursor::new(vec![0u8; 1_000]), Some(length.clone()), false)
+                .expect("source length");
         assert_eq!(adapter.byte_len(), None);
         assert_eq!(length.load(Ordering::Acquire), 0);
         length.store(2_000, Ordering::Release);
         assert_eq!(adapter.byte_len(), Some(2_000));
+    }
+
+    /// How a source answers a seek measured from its end.
+    #[derive(Clone, Copy)]
+    enum EndSeek {
+        /// Fail before the cursor moves.
+        Refused,
+        /// Move the cursor, then fail; a later seek can put it back.
+        Moved,
+        /// Move the cursor, then fail; no later seek succeeds.
+        Stranded,
+    }
+
+    struct EndSeekSource {
+        cursor: Cursor<Vec<u8>>,
+        end_seek: EndSeek,
+    }
+
+    impl Read for EndSeekSource {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            self.cursor.read(buf)
+        }
+    }
+
+    impl Seek for EndSeekSource {
+        fn seek(&mut self, position: SeekFrom) -> io::Result<u64> {
+            match (position, self.end_seek) {
+                (SeekFrom::End(_), EndSeek::Refused) => Err(Error::other("end seek refused")),
+                (SeekFrom::End(offset), _) => {
+                    self.cursor.seek(SeekFrom::End(offset))?;
+                    Err(Error::other("end seek moved and failed"))
+                }
+                (SeekFrom::Start(_), EndSeek::Stranded) => Err(Error::other("cursor stranded")),
+                _ => self.cursor.seek(position),
+            }
+        }
+    }
+
+    fn end_seek_source(end_seek: EndSeek, at: u64) -> EndSeekSource {
+        let mut cursor = Cursor::new(vec![0; 16]);
+        cursor.set_position(at);
+        EndSeekSource { cursor, end_seek }
+    }
+
+    #[kithara::test]
+    fn an_end_seek_refused_without_moving_leaves_the_cursor_and_the_length_unknown() {
+        let adapter =
+            ReadSeekAdapter::new(end_seek_source(EndSeek::Refused, 4), None, true).expect("open");
+        assert_eq!(adapter.byte_len(), None);
+        assert_eq!(adapter.origin, 4);
+        assert_eq!(adapter.inner.cursor.position(), 4);
+    }
+
+    #[kithara::test]
+    fn an_end_seek_that_moved_before_failing_puts_the_cursor_back() {
+        let adapter =
+            ReadSeekAdapter::new(end_seek_source(EndSeek::Moved, 4), None, true).expect("open");
+        assert_eq!(adapter.byte_len(), None);
+        assert_eq!(adapter.origin, 4);
+        assert_eq!(adapter.inner.cursor.position(), 4);
+    }
+
+    #[kithara::test]
+    fn an_end_seek_that_moved_and_cannot_be_undone_rejects_the_open() {
+        assert!(
+            ReadSeekAdapter::new(end_seek_source(EndSeek::Stranded, 4), None, true).is_err(),
+            "a cursor left away from the entry position must not become the origin"
+        );
+    }
+
+    #[cfg(feature = "symphonia")]
+    #[kithara::test]
+    fn a_late_length_probe_puts_a_moved_cursor_back_or_fails() {
+        let length = || Arc::new(AtomicU64::new(0));
+        let mut adapter =
+            ReadSeekAdapter::new(end_seek_source(EndSeek::Moved, 4), Some(length()), true)
+                .expect("a shared length skips the probe");
+        adapter.inner.cursor.set_position(6);
+        adapter
+            .resolve_byte_len()
+            .expect("an unknown length is not an error");
+        assert_eq!(adapter.inner.cursor.position(), 6);
+        assert_eq!(adapter.byte_len(), None);
+
+        let mut stranded =
+            ReadSeekAdapter::new(end_seek_source(EndSeek::Stranded, 4), Some(length()), true)
+                .expect("a shared length skips the probe");
+        assert!(stranded.resolve_byte_len().is_err());
     }
 }

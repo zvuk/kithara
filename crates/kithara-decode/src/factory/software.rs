@@ -1,3 +1,5 @@
+use std::io::{Seek, SeekFrom};
+
 use kithara_bufpool::HasPool;
 use kithara_platform::sync::Arc;
 use kithara_resampler::ResamplerBackend;
@@ -81,14 +83,16 @@ where
         "file-symphonia: dispatching to ComposedDecoder<SymphoniaDemuxer, SymphoniaCodec>"
     );
 
-    let demuxer = open_file_demuxer(source, codec, container, &config)?;
+    let (demuxer, origin_hold) = open_file_demuxer(source, codec, container, &config)?;
     let symphonia_config = SymphoniaConfig::builder().gapless(config.gapless).build();
     let codec_impl = if SymphoniaCodec::supports(codec) {
         SymphoniaCodec::open_with_config(demuxer.track_info(), &symphonia_config)?
     } else {
         SymphoniaCodec::open_native(&demuxer.native_params)?
     };
-    finish(demuxer, codec_impl, config)
+    let decoder = finish(demuxer, codec_impl, config)?;
+    origin_hold.commit();
+    Ok(decoder)
 }
 
 /// Opens a file through `SymphoniaDemuxer` with the container's encoder trim
@@ -100,20 +104,45 @@ pub(super) fn open_file_demuxer<B, S>(
     codec: AudioCodec,
     container: Option<ContainerFormat>,
     config: &DecoderConfig<B, S>,
-) -> DecodeResult<SymphoniaDemuxer>
+) -> DecodeResult<(SymphoniaDemuxer, super::origin::OriginHold)>
 where
     S: HasPool<u8>,
 {
-    let probed_gapless = if config.gapless && container != Some(ContainerFormat::Mp4) {
-        scoped_probe(&mut *source, codec, &config.pools)?
+    let entry = source.stream_position()?;
+    let origin = if container == Some(ContainerFormat::Wav) {
+        entry
     } else {
-        None
+        0
     };
-    let presentations = if container == Some(ContainerFormat::Mp4) {
-        crate::mp4::probe_presentations(&mut *source, &config.pools)?
-    } else {
-        Vec::new()
-    };
+    let control = config
+        .reader_control
+        .clone()
+        .unwrap_or_else(|| ReaderControl::new(None));
+    let (source, origin_hold, probed_gapless, presentations) =
+        if container == Some(ContainerFormat::Mp4) {
+            let presentations = crate::mp4::probe_presentations(&mut *source, &config.pools)?;
+            (
+                source,
+                super::origin::OriginHold::inactive(),
+                None,
+                presentations,
+            )
+        } else {
+            let (mut source, origin_hold) =
+                super::origin::hold_contract_origin(source, origin, &control);
+            let probed_gapless = if config.gapless {
+                let probed = scoped_probe(&mut *source, codec, &config.pools);
+                source.seek(SeekFrom::Start(origin))?;
+                probed?
+            } else {
+                source.seek(SeekFrom::Start(origin))?;
+                None
+            };
+            (source, origin_hold, probed_gapless, Vec::new())
+        };
+    if let Some(flag) = origin_hold.restore_flag() {
+        control.track_parser_restore(flag);
+    }
 
     let (mut demuxer, _byte_len) = SymphoniaDemuxer::open_file(
         source,
@@ -122,17 +151,14 @@ where
             hint: config.hint.clone(),
             byte_len_handle: config.byte_len_handle.clone(),
             byte_map: config.byte_map.clone(),
-            control: config
-                .reader_control
-                .clone()
-                .unwrap_or_else(|| ReaderControl::new(None)),
+            control,
         },
     )?;
     if let Some(declared) = probed_gapless {
         demuxer.set_gapless(Some(declared));
     }
     demuxer.set_mp4_presentations(presentations, config.gapless);
-    Ok(demuxer)
+    Ok((demuxer, origin_hold))
 }
 
 pub(super) fn create_segment<B, S>(
@@ -218,13 +244,14 @@ mod tests {
                 .backend(DecoderBackend::Symphonia)
                 .pools(pools())
                 .build();
-        let demuxer = super::open_file_demuxer(
+        let (demuxer, origin_hold) = super::open_file_demuxer(
             Box::new(Cursor::new(bytes)),
             AudioCodec::AacLc,
             Some(ContainerFormat::Mp4),
             &config,
         )
         .expect("the AAC M4A fixture opens through the shared file demuxer");
+        origin_hold.commit();
 
         let rate = NonZeroU32::new(44_100).expect("non-zero rate");
         let priming = AudioSpec::stereo(rate)

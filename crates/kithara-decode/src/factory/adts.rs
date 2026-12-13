@@ -93,22 +93,27 @@ where
     S: HasPool<u8> + HasPool<f32> + Send + Sync + 'static,
     C: crate::codec::FrameCodec + 'static,
 {
-    let (demuxer, extra_data) = open_adts(source, &mut config)?;
+    let (demuxer, extra_data, hold) = open_adts(source, &mut config)?;
     let mut track = crate::demuxer::Demuxer::track_info(&demuxer).clone();
     track.extra_data = extra_data.to_vec();
     let codec = open_codec(&track)?;
-    super::build::finish(demuxer, codec, config)
+    let decoder = super::build::finish(demuxer, codec, config)?;
+    hold.commit();
+    Ok(decoder)
 }
 
 fn open_adts<B, S>(
     mut source: BoxedSource,
     config: &mut DecoderConfig<B, S>,
-) -> DecodeResult<(SymphoniaDemuxer, [u8; 2])>
+) -> DecodeResult<(SymphoniaDemuxer, [u8; 2], super::origin::OriginHold)>
 where
     B: ResamplerBackend,
     S: HasPool<u8> + HasPool<f32> + Send + Sync + 'static,
 {
-    let origin = source.stream_position()?;
+    let entry = source.stream_position()?;
+    let origin = if config.byte_map.is_some() { entry } else { 0 };
+    let control = super::origin::ensure_reader_control(&mut config.reader_control);
+    let (mut source, hold) = super::origin::hold_contract_origin(source, origin, &control);
     let audio_start = skip_id3_tags(&mut source, origin)?;
     let start_time = source_start(config.byte_map.as_deref(), audio_start)?;
     let mut header = [0; 7];
@@ -116,14 +121,14 @@ where
     let config_bytes = audio_specific_config(header)?;
     source.seek(SeekFrom::Start(audio_start))?;
     let segment_source = config.byte_map.clone().map(|map| (map, audio_start));
-    let demuxer = open_reader(source, config, None, |stream| {
+    let demuxer = open_reader(source, config, None, hold.restore_flag(), |stream| {
         Ok(Box::new(
             AdtsFraming::open(stream, start_time, FormatOptions::default())
                 .map_err(DecodeError::backend)?
                 .with_source(segment_source),
         ))
     })?;
-    Ok((demuxer, config_bytes))
+    Ok((demuxer, config_bytes, hold))
 }
 
 pub(crate) fn source_start(layout: Option<&dyn ByteMap>, byte: u64) -> DecodeResult<WallDuration> {
@@ -369,7 +374,11 @@ impl FormatReader for AdtsFraming {
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
-    use std::{assert_matches, io::Cursor, sync::atomic::AtomicU64};
+    use std::{
+        assert_matches,
+        io::{self, Cursor, Read, Seek, SeekFrom},
+        sync::atomic::{AtomicBool, AtomicU64, Ordering},
+    };
 
     use kithara_platform::{sync::Arc, time::Duration};
     use kithara_resampler::NoResamplerBackend;
@@ -404,7 +413,8 @@ mod tests {
         if unknown_length {
             config.byte_len_handle = Some(Arc::new(AtomicU64::new(0)));
         }
-        let (mut demuxer, asc) = open_adts(source, &mut config).expect("exact ADTS reader");
+        let (mut demuxer, asc, hold) = open_adts(source, &mut config).expect("exact ADTS reader");
+        hold.commit();
         let rate = u64::from(demuxer.track_info().sample_rate);
         assert_eq!((asc[0] >> 3) & 0x1f, 2);
         if unknown_length {
@@ -483,8 +493,9 @@ mod tests {
         });
         let mut config: DecoderConfig<NoResamplerBackend, TestPools> =
             DecoderConfig::builder().pools(pools()).build();
-        let (mut demuxer, _) =
+        let (mut demuxer, _, hold) =
             open_adts(Box::new(Cursor::new(encoded)), &mut config).expect("ADTS first frame");
+        hold.commit();
         assert_matches!(
             demuxer.next_frame().expect("first access unit"),
             DemuxOutcome::Frame(_)
@@ -506,7 +517,8 @@ mod tests {
         let length = (usize::from(bytes[3] & 3) << 11)
             | (usize::from(bytes[4]) << 3)
             | usize::from(bytes[5] >> 5);
-        let source = ReadSeekAdapter::new(Cursor::new(bytes[..length].to_vec()), None, true);
+        let source = ReadSeekAdapter::new(Cursor::new(bytes[..length].to_vec()), None, true)
+            .expect("source length");
         let mut reader = AdtsFraming::open(
             MediaSourceStream::from(source),
             Duration::ZERO,
@@ -609,7 +621,9 @@ mod tests {
                 DecoderConfig::builder().pools(pools()).build();
             config.byte_map = Some(layout.clone());
             config.byte_len_handle = Some(length);
-            open_adts(source, &mut config).expect("native ADTS").0
+            let (demuxer, _, hold) = open_adts(source, &mut config).expect("native ADTS");
+            hold.commit();
+            demuxer
         };
         if !mapped {
             for index in opened..SEGMENTS {
@@ -645,5 +659,94 @@ mod tests {
             assert_matches!(demuxer.seek_with_wait(head, priming, crate::PrepareWait::Wait).expect("seek retained head"), DemuxSeekOutcome::Landed { landed_at, .. } if landed_at.abs_diff(head) < tolerance);
             assert_matches!(demuxer.next_frame().expect("head packet"), DemuxOutcome::Frame(frame) if frame.pts.abs_diff(head) < tolerance && frame.data == [first.to_le_bytes()[0]]);
         }
+    }
+
+    struct UnusedCodec;
+
+    impl crate::codec::FrameCodec for UnusedCodec {
+        fn decode_frame(
+            &mut self,
+            _frame: crate::demuxer::Frame<'_>,
+            _metadata: crate::demuxer::PacketMetadata,
+            _out: &mut kithara_bufpool::SampleBuffer,
+        ) -> DecodeResult<crate::codec::DecodedPacket> {
+            Err(DecodeError::InvalidData { detail: "unused" })
+        }
+
+        fn flush(&mut self) -> DecodeResult<()> {
+            Ok(())
+        }
+
+        fn spec(&self) -> kithara_signal::AudioSpec {
+            kithara_signal::AudioSpec::stereo(std::num::NonZeroU32::new(48_000).expect("rate"))
+        }
+    }
+
+    struct CancelledSeek {
+        inner: Cursor<Vec<u8>>,
+        control: kithara_stream::ReaderControl,
+        advanced: Arc<AtomicBool>,
+        landed: Arc<AtomicU64>,
+    }
+
+    impl Read for CancelledSeek {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            let read = self.inner.read(buf)?;
+            if self.inner.position() > 0 {
+                self.advanced.store(true, Ordering::Release);
+            }
+            Ok(read)
+        }
+    }
+
+    impl Seek for CancelledSeek {
+        fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
+            if self.control.is_cancelled() && !self.control.retired_seek() {
+                return Err(io::Error::new(
+                    ErrorKind::ConnectionAborted,
+                    "cancelled seek",
+                ));
+            }
+            let at = self.inner.seek(pos)?;
+            self.landed.store(at, Ordering::Release);
+            Ok(at)
+        }
+    }
+
+    impl Drop for CancelledSeek {
+        fn drop(&mut self) {
+            self.landed.store(self.inner.position(), Ordering::Release);
+        }
+    }
+
+    #[cfg(any(apple_backend, feature = "symphonia"))]
+    #[kithara::test(native)]
+    fn he_aac_v2_profile_failure_restores_the_contract_origin() {
+        let bytes = include_bytes!("../../tests/decode/fixtures/android-layout-2.aac").to_vec();
+        let control = kithara_stream::ReaderControl::new(None);
+        let advanced = Arc::new(AtomicBool::new(false));
+        let landed = Arc::new(AtomicU64::new(u64::MAX));
+        let source = Box::new(CancelledSeek {
+            inner: Cursor::new(bytes),
+            control: control.clone(),
+            advanced: Arc::clone(&advanced),
+            landed: Arc::clone(&landed),
+        });
+        let mut config: DecoderConfig<NoResamplerBackend, TestPools> =
+            DecoderConfig::builder().pools(pools()).build();
+        config.reader_control = Some(control);
+        let opened = build_adts_decoder(source, config, |track| -> DecodeResult<UnusedCodec> {
+            let _track = track_with_profile(track, AudioCodec::AacHeV2)?;
+            Err(DecodeError::InvalidData {
+                detail: "profile accepted",
+            })
+        });
+        assert!(matches!(
+            opened,
+            Err(DecodeError::InvalidData { detail })
+                if detail == "HE-AAC profile conflicts with the ADTS core"
+        ));
+        assert!(advanced.load(Ordering::Acquire));
+        assert_eq!(landed.load(Ordering::Acquire), 0);
     }
 }

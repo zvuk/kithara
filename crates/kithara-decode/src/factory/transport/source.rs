@@ -202,7 +202,10 @@ mod tests {
     use crate::{symphonia::adapter::ReadSeekAdapter, traits::BoxedSource};
 
     fn transport(source: BoxedSource) -> TransportAudio {
-        TransportAudio::new(ReadSeekAdapter::new(source, None, false), None)
+        TransportAudio::new(
+            ReadSeekAdapter::new(source, None, false).expect("source length"),
+            None,
+        )
     }
 
     fn transport_error(source: BoxedSource) -> io::Error {

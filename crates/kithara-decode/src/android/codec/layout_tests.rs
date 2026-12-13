@@ -248,6 +248,7 @@ fn channel_layout_native_flac_preserves_defined_roles(
                 assert_eq!(chunk.spec().sample_rate.get(), FIXTURE_RATE);
                 samples.extend_from_slice(&chunk.samples);
             }
+            DecoderChunkOutcome::Advanced => continue,
             DecoderChunkOutcome::Eof => break,
             DecoderChunkOutcome::Pending(reason) => panic!("resident FLAC: {reason:?}"),
         }

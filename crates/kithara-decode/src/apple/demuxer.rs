@@ -1,12 +1,13 @@
 use std::{
+    io::{Seek, SeekFrom},
     mem::size_of,
     sync::atomic::{AtomicU64, Ordering},
     task::Poll,
 };
 
 use kithara_apple::audio_toolbox::{
-    AUDIO_FORMAT_MPEG4_AAC_HE, AUDIO_FORMAT_MPEG4_AAC_HE_V2, AudioStreamPacketDescription,
-    pod_to_vec, pod_write_to_slice,
+    AUDIO_FORMAT_MPEG4_AAC_HE, AUDIO_FORMAT_MPEG4_AAC_HE_V2, AudioStreamBasicDescription,
+    AudioStreamPacketDescription, pod_to_vec, pod_write_to_slice,
 };
 use kithara_bufpool::{ByteBuffer, HasPool, PoolRegion};
 use kithara_platform::{sync::Arc, time::Duration};
@@ -146,16 +147,13 @@ impl AppleAudioFileDemuxer {
     where
         S: HasPool<u8>,
     {
-        let pcm_data_bytes = Self::pcm_data_bytes(&mut source, hint, codec, open_mode)?;
-        let file = match (open_mode, codec) {
-            (SourceOpenMode::Segmented(end), _) => {
-                AppleAudioFile::open_segmented(source, hint, end, pools)?
-            }
-            (SourceOpenMode::Streaming, AudioCodec::Flac | AudioCodec::Pcm) => {
-                AppleAudioFile::open_sized_streaming(source, hint, pools)?
-            }
-            _ => AppleAudioFile::open(source, hint, pools)?,
-        };
+        let origin = source.stream_position()?;
+        let pcm_data_bytes = Self::pcm_data_bytes(&mut source, hint, codec, open_mode);
+        source
+            .seek(SeekFrom::Start(origin))
+            .map_err(DecodeError::backend)?;
+        let pcm_data_bytes = pcm_data_bytes?;
+        let file = Self::open_file(source, origin, hint, codec, open_mode, pools)?;
         let mut asbd = file.data_format;
         Self::validate_codec(codec, asbd.format_id)?;
         let total_packets = Self::packet_count(&file, pcm_data_bytes)?;
@@ -230,20 +228,7 @@ impl AppleAudioFileDemuxer {
             gapless: None,
         };
 
-        let (cbr_batch_packets, buf_cap) = if asbd.bytes_per_packet == 0 {
-            let reported = usize::try_from(file.max_packet_size).map_err(DecodeError::backend)?;
-            let flac_bound = flac_info.map_or(0, StreamInfo::max_frame_bytes);
-            (None, reported.max(flac_bound).max(4096))
-        } else {
-            let packets = Self::CBR_BATCH_TARGET_BYTES
-                .checked_div(asbd.bytes_per_packet)
-                .map_or(1, |packets| packets.max(1));
-            let bytes = packets.saturating_mul(asbd.bytes_per_packet);
-            (
-                Some(packets),
-                usize::try_from(bytes).map_err(DecodeError::backend)?,
-            )
-        };
+        let (cbr_batch_packets, buf_cap) = Self::read_buffer_geometry(&file, &asbd, flac_info)?;
 
         Ok(Self {
             file,
@@ -259,6 +244,28 @@ impl AppleAudioFileDemuxer {
             byte_len: None,
             byte_map: None,
         })
+    }
+
+    fn open_file<S: HasPool<u8>>(
+        source: BoxedSource,
+        origin: u64,
+        hint: Option<u32>,
+        codec: AudioCodec,
+        open_mode: SourceOpenMode,
+        pools: &PoolRegion<S>,
+    ) -> DecodeResult<AppleAudioFile> {
+        match (open_mode, codec) {
+            (SourceOpenMode::Segmented(end), _) => {
+                let end = end.checked_sub(origin).ok_or(DecodeError::InvalidData {
+                    detail: "apple.audio_file: source cursor is past the end",
+                })?;
+                AppleAudioFile::open_segmented(source, hint, end, pools, origin)
+            }
+            (SourceOpenMode::Streaming, AudioCodec::Flac | AudioCodec::Pcm) => {
+                AppleAudioFile::open_sized_streaming(source, hint, pools)
+            }
+            _ => AppleAudioFile::open(source, hint, pools),
+        }
     }
 
     /// [`Self::open_for_with_mode_and_pool`] on the test pools.
@@ -341,6 +348,27 @@ impl AppleAudioFileDemuxer {
         } else {
             Ok(None)
         }
+    }
+
+    fn read_buffer_geometry(
+        file: &AppleAudioFile,
+        asbd: &AudioStreamBasicDescription,
+        flac_info: Option<StreamInfo>,
+    ) -> DecodeResult<(Option<u32>, usize)> {
+        Ok(if asbd.bytes_per_packet == 0 {
+            let reported = usize::try_from(file.max_packet_size).map_err(DecodeError::backend)?;
+            let flac_bound = flac_info.map_or(0, StreamInfo::max_frame_bytes);
+            (None, reported.max(flac_bound).max(4096))
+        } else {
+            let packets = Self::CBR_BATCH_TARGET_BYTES
+                .checked_div(asbd.bytes_per_packet)
+                .map_or(1, |packets| packets.max(1));
+            let bytes = packets.saturating_mul(asbd.bytes_per_packet);
+            (
+                Some(packets),
+                usize::try_from(bytes).map_err(DecodeError::backend)?,
+            )
+        })
     }
 
     /// Attach the shared live byte-length handle so a size-less seek can

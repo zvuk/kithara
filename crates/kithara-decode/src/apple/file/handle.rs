@@ -78,19 +78,17 @@ impl AppleAudioFile {
     /// index (FLAC) that triggers a full-file scan, so streamed sources must
     /// use [`Self::open_sized_streaming`] instead.
     pub(crate) fn open<S>(
-        source: BoxedSource,
+        mut source: BoxedSource,
         hint: Option<u32>,
         pools: &PoolRegion<S>,
     ) -> DecodeResult<Self>
     where
         S: HasPool<u8>,
     {
+        let origin = source.stream_position()?;
         let (source, end) = Self::probe_end(source)?;
-        let size = match end {
-            Some(end) => SizeMode::Snapshot(i64::try_from(end).map_err(DecodeError::backend)?),
-            None => SizeMode::Unknown,
-        };
-        Self::open_inner(source, hint, size, true, pools)
+        let size = Self::logical_size(origin, end)?;
+        Self::open_inner(source, hint, size, true, pools, origin)
     }
 
     /// `read_packet_count` and `read_max_packet_size` force a full-file scan for VBR formats with
@@ -103,13 +101,14 @@ impl AppleAudioFile {
         size: SizeMode,
         scan_packets: bool,
         pools: &PoolRegion<S>,
+        origin: u64,
     ) -> DecodeResult<Self>
     where
         S: HasPool<u8>,
     {
         let known_size = !matches!(size, SizeMode::Unknown);
         let include_size_callback = known_size || matches!(hint, None | Some(AUDIO_FILE_FLAC_TYPE));
-        let ctx = CallbackCtx::new(source, size);
+        let ctx = CallbackCtx::at_origin(source, size, origin);
         let handle =
             AudioFile::open_with_callbacks(ctx, hint, include_size_callback).map_err(|status| {
                 DecodeError::BackendStatus {
@@ -185,22 +184,17 @@ impl AppleAudioFile {
     /// The true total size enables pending reads and estimated seeks; no length uses `SizeMode::Unknown`.
     /// Never report a partial in-flight length: `AudioFile` would freeze that prefix as false EOF.
     pub(crate) fn open_sized_streaming<S>(
-        source: BoxedSource,
+        mut source: BoxedSource,
         hint: Option<u32>,
         pools: &PoolRegion<S>,
     ) -> DecodeResult<Self>
     where
         S: HasPool<u8>,
     {
-        let (mut source, end) = Self::probe_end(source)?;
-        source
-            .seek(SeekFrom::Start(0))
-            .map_err(DecodeError::backend)?;
-        let size = match end {
-            Some(end) => SizeMode::Snapshot(i64::try_from(end).map_err(DecodeError::backend)?),
-            None => SizeMode::Unknown,
-        };
-        Self::open_inner(source, hint, size, false, pools)
+        let origin = source.stream_position()?;
+        let (source, end) = Self::probe_end(source)?;
+        let size = Self::logical_size(origin, end)?;
+        Self::open_inner(source, hint, size, false, pools, origin)
     }
 
     /// Open a segmented container within its header-declared extent, without
@@ -210,12 +204,25 @@ impl AppleAudioFile {
         hint: Option<u32>,
         end: u64,
         pools: &PoolRegion<S>,
+        origin: u64,
     ) -> DecodeResult<Self>
     where
         S: HasPool<u8>,
     {
         let end = i64::try_from(end).map_err(DecodeError::backend)?;
-        Self::open_inner(source, hint, SizeMode::Snapshot(end), false, pools)
+        Self::open_inner(source, hint, SizeMode::Snapshot(end), false, pools, origin)
+    }
+
+    fn logical_size(origin: u64, end: Option<u64>) -> DecodeResult<SizeMode> {
+        Ok(match end {
+            Some(end) => {
+                let logical = end.checked_sub(origin).ok_or(DecodeError::InvalidData {
+                    detail: "apple.audio_file: source cursor is past the end",
+                })?;
+                SizeMode::Snapshot(i64::try_from(logical).map_err(DecodeError::backend)?)
+            }
+            None => SizeMode::Unknown,
+        })
     }
 
     /// Translate a packet to an absolute source byte offset.
@@ -246,23 +253,34 @@ impl AppleAudioFile {
             .ok()?;
         u64::try_from(data_offset)
             .ok()?
-            .checked_add(u64::try_from(translated.byte).ok()?)
+            .checked_add(u64::try_from(translated.byte).ok()?)?
+            .checked_add(self.handle.callbacks().origin())
     }
 
-    /// Probe the source length via a seek-to-end, restoring the cursor to the
-    /// start. `None` means the source reports no length (`ErrorKind::Unsupported`
+    /// Probe the source length via a seek-to-end. Success leaves the cursor at
+    /// absolute 0. A failed end or zero seek restores the entry cursor.
+    /// `None` means the source reports no length (`ErrorKind::Unsupported`
     /// — e.g. a chunked stream with no `Content-Length`, or a streamed source
     /// not yet committed). A streamed source reports its TRUE total here (never
     /// a partial in-flight prefix) — see [`Self::open_sized_streaming`].
     fn probe_end(mut source: BoxedSource) -> DecodeResult<(BoxedSource, Option<u64>)> {
+        let entry = source.stream_position()?;
         let end = match source.seek(SeekFrom::End(0)) {
             Ok(end) => Some(end),
             Err(err) if err.kind() == ErrorKind::Unsupported => None,
-            Err(err) => return Err(DecodeError::backend(err)),
+            Err(err) => {
+                source
+                    .seek(SeekFrom::Start(entry))
+                    .map_err(DecodeError::backend)?;
+                return Err(DecodeError::backend(err));
+            }
         };
-        source
-            .seek(SeekFrom::Start(0))
-            .map_err(DecodeError::backend)?;
+        if let Err(err) = source.seek(SeekFrom::Start(0)) {
+            source
+                .seek(SeekFrom::Start(entry))
+                .map_err(DecodeError::backend)?;
+            return Err(DecodeError::backend(err));
+        }
         Ok((source, end))
     }
 
