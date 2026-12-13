@@ -26,8 +26,9 @@ or a predicate method on that element (`is_empty`, `is_some`, `is_none`, \
 only that push, is the filter. A function call in that condition is not a \
 predicate. A counted repeat, an `if let`, a mutating or destination read, a \
 call on the push receiver, in-place `*=`, and arithmetic `+=` are not this \
-shape. A `push` whose body is proven to call a function, assign, or leave \
-early, rather than only store into `self`, is a delivery and not a collect. \
+shape. A `push` whose inherent method body is proven to call a function, \
+assign, or leave early, rather than only store into `self`, is a delivery. \
+A trait implementation alone does not prove which method is called. \
 The proof names the crate and the file's module, so the same short name in \
 another crate or module is a different type. A module file belongs to the \
 crate root that declares it, so a binary module does not share a library \
@@ -386,9 +387,9 @@ impl CollectVisitor<'_> {
         }
     }
 
-    /// `push` is a delivery only when the receiver type resolves to an inherent
-    /// or trait `push` whose body calls out, assigns, or leaves early. `extend`
-    /// and `push_str` are not this exception. An unresolved receiver stays a collect.
+    /// `push` is a delivery only with an effectful inherent method on the
+    /// receiver type. A trait implementation alone cannot identify the called
+    /// method. `extend`, `push_str`, and unresolved receivers stay collects.
     fn proven_delivery(&self, call: &ExprMethodCall, receiver: &[String]) -> bool {
         call.method == "push"
             && self
@@ -805,6 +806,8 @@ fn field_types(fields: &Fields, names: &NameScope<'_>) -> HashMap<String, String
     map
 }
 
+/// Trait implementations cannot grant delivery: inherent methods can win.
+/// Their store-only bodies still veto delivery evidence for the same type.
 fn note_push(
     item: &ItemImpl,
     names: &NameScope<'_>,
@@ -839,7 +842,7 @@ fn note_push(
         stores.insert(name);
         return;
     }
-    if delivers && !stores.contains(&name) {
+    if item.trait_.is_none() && delivers && !stores.contains(&name) {
         delivering.insert(name);
     }
 }
@@ -1892,6 +1895,53 @@ fn f(xs: &mut [u8]) {
 }
 ";
         assert!(messages(src).is_empty());
+    }
+
+    #[test]
+    fn a_trait_delivery_does_not_exempt_an_inherent_vec_push() {
+        let src = "\
+type Batch = Vec<u8>;
+trait Delivery { fn push(&mut self, value: u8); }
+impl Delivery for Batch {
+    fn push(&mut self, value: u8) { emit(value); }
+}
+fn emit(_: u8) {}
+fn collect(out: &mut Batch, xs: &[u8]) {
+    for x in xs { out.push(*x); }
+}
+";
+        let found = check(src);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0].severity, Severity::Deny);
+        assert!(Baseline::default().diff(&found).has_failures());
+        let explicit = src.replace("out.push(*x)", "Delivery::push(out, *x)");
+        assert!(check(&explicit).is_empty());
+    }
+
+    #[test]
+    fn a_storing_inherent_push_wins_over_trait_delivery_in_either_index_order() {
+        let inherent = "\
+impl Batch {
+    fn push(&mut self, value: u8) { self.0.push(value); }
+}
+";
+        let delivery = "\
+impl Delivery for Batch {
+    fn push(&mut self, value: u8) { emit(value); }
+}
+";
+        for bodies in [[inherent, delivery], [delivery, inherent]] {
+            let src = format!(
+                "struct Batch(Vec<u8>);\n\
+                 trait Delivery {{ fn push(&mut self, value: u8); }}\n\
+                 fn emit(_: u8) {{}}\n{}{}\
+                 fn collect(out: &mut Batch, xs: &[u8]) {{\n\
+                     for x in xs {{ out.push(*x); }}\n\
+                 }}\n",
+                bodies[0], bodies[1],
+            );
+            assert_eq!(messages(&src).len(), 1);
+        }
     }
 
     #[test]
