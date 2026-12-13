@@ -127,6 +127,7 @@ trait PullBridge {
     fn pull_paths(&self, base: &str, head: &str) -> Result<Vec<String>>;
     fn fetch_pull_head(&self, pull_number: u64, head_sha: &str) -> Result<()>;
     fn judged_commit(&self, base: &str, head: &str) -> Result<Judged>;
+    fn merge_tree(&self, base: &str, head: &str) -> Result<Option<String>>;
     fn tree_of(&self, commit: &str) -> Result<String>;
     fn push_gitlab(&self, commit: &str, reference: &str) -> Result<()>;
     fn dispatch_ci(&self, repository: &str, branch: &str, expected_sha: &str) -> Result<()>;
@@ -170,6 +171,7 @@ impl PullBridge for Bridge {
             fn moved_paths(&self, from: &str, to: &str) -> Result<Vec<String>>;
             fn pull_paths(&self, base: &str, head: &str) -> Result<Vec<String>>;
             fn judged_commit(&self, base: &str, head: &str) -> Result<Judged>;
+            fn merge_tree(&self, base: &str, head: &str) -> Result<Option<String>>;
             fn tree_of(&self, commit: &str) -> Result<String>;
         }
         to self.gitlab {
@@ -667,23 +669,49 @@ fn moved_base_for<B: PullBridge>(
 ) -> Result<String> {
     let from = latest.base.clone();
     let branch = &bridge.config().github_branch;
-    let (reach, moved) =
-        if latest.state == VerificationState::Verified && latest.scope == Scope::Full {
-            (MoveReach::Disjoint, None)
-        } else {
-            weigh_move(bridge, workspace, pull, &from, current)
-        };
+    let (reach, moved) = if latest.state == VerificationState::Verified
+        && ledger.answering_pipeline(&pull.head_sha, &from)?.is_none()
+    {
+        (MoveReach::Undecidable, None)
+    } else {
+        weigh_move(bridge, workspace, pull, &from, current)
+    };
+    let merge_tree = if latest.state == VerificationState::Verified && reach == MoveReach::Disjoint
+    {
+        let result = bridge
+            .fetch_pull_head(pull.number, &pull.head_sha)
+            .and_then(|()| bridge.merge_tree(current, &pull.head_sha));
+        match result {
+            Ok(tree) => tree,
+            Err(error) => {
+                warn!(%error, "could not verify merge-tree; re-verifying against the new main");
+                None
+            }
+        }
+    } else {
+        None
+    };
+    let disjoint_check = crate::affected::DisjointCheck {
+        domains_disjoint: reach == MoveReach::Disjoint,
+        merge_tree,
+    };
+    if latest.state == VerificationState::Verified {
+        info!(head_sha = %pull.head_sha, base_1 = %from, base_2 = %current,
+            disjoint_check = disjoint_check.classification(), "classified default-branch advance");
+        if disjoint_check.classification() == "RERUN_REQUIRED" {
+            bridge.report_status(
+                &pull.head_sha,
+                "pending",
+                &pending_description(branch, current, Some(&from)),
+                None,
+            )?;
+        }
+    }
     moved_base(
         current,
         latest,
         reach,
-        || {
-            bridge.fetch_pull_head(pull.number, &pull.head_sha)?;
-            Ok(matches!(
-                bridge.judged_commit(current, &pull.head_sha)?,
-                Judged::Commit(_)
-            ))
-        },
+        || Ok(disjoint_check.merge_tree.is_some()),
         || {
             let (Some(workspace), Some(moved)) = (workspace.as_ref(), moved.as_deref()) else {
                 return Ok(Repeatable::Reverify);
@@ -712,7 +740,7 @@ fn moved_base_for<B: PullBridge>(
                 "GitLab verification with {branch} {from} stands: {branch} {current} merges cleanly"
             );
             bridge.report_status(&pull.head_sha, "success", &detail, None)?;
-            ledger.carry_forward(&pull.head_sha, &from, current, detail)
+            ledger.carry_forward(&pull.head_sha, &from, current, detail, &disjoint_check)
         },
         |jobs| ledger.repeat_failed(&pull.head_sha, &from, current, jobs),
     )
@@ -975,9 +1003,18 @@ fn start_pull<B: PullBridge>(bridge: &B, ledger: &Ledger, start: StartAttempt<'_
     if let Some(tests) = pr_tests {
         ledger.record_tests(&pull.head_sha, base_sha, entry.attempt, tests)?;
     }
+    // A prior pass on this head's older base went through the base-move
+    // decision. Reaching this point means that decision required a fresh run,
+    // even if the resulting tree equals one already verified.
+    let last_pass = ledger.last_pass(&pull.head_sha, base_sha)?;
+    let verified_from = if last_pass.is_none() {
+        ledger.verified_tree(&tree)?
+    } else {
+        None
+    };
     if carry_verified_tree(
         attempt,
-        ledger.verified_tree(&tree)?,
+        verified_from,
         |sha, state, detail, url| bridge.report_status(sha, state, detail, url),
         |from, detail| ledger.carry(&pull.head_sha, base_sha, entry.attempt, from, detail),
     )? {
@@ -988,7 +1025,7 @@ fn start_pull<B: PullBridge>(bridge: &B, ledger: &Ledger, start: StartAttempt<'_
     start_verification(
         attempt,
         &discovered,
-        ledger.last_pass(&pull.head_sha, base_sha)?.as_deref(),
+        last_pass.as_deref(),
         || {
             bridge.create_pipeline(
                 &reference,
@@ -1216,9 +1253,8 @@ enum Repeatable {
 /// The base a ready head moves to when the default branch moved past its
 /// settled verdict.
 ///
-/// A full pass stands on the new base whenever the pull request still merges
-/// cleanly into it — advancing the default branch alone must not re-queue a
-/// full pipeline on an already-verified ready head. If the new base conflicts,
+/// A full pass stands on the new base only when the affected domains are
+/// disjoint and the same head merges cleanly. If the new base conflicts,
 /// the head moves to `current` without carrying forward so `start_pull` rejects
 /// it as unmergeable.
 ///
@@ -1241,14 +1277,16 @@ fn moved_base(
 ) -> Result<String> {
     match (latest.state, latest.scope) {
         (VerificationState::Verified, Scope::Full) => {
-            if merges_cleanly()? {
+            if reach == MoveReach::Disjoint && merges_cleanly()? {
                 carry_forward()?;
             }
             Ok(current.to_owned())
         }
         (VerificationState::Verified, Scope::Draft) => match reach {
             MoveReach::Disjoint => {
-                carry_forward()?;
+                if merges_cleanly()? {
+                    carry_forward()?;
+                }
                 Ok(current.to_owned())
             }
             MoveReach::Reaches | MoveReach::Undecidable => Ok(current.to_owned()),
@@ -1478,6 +1516,7 @@ fn admit_pull(
     dispatch: impl FnOnce(&str, &str, &str) -> Result<()>,
 ) -> Result<LedgerEntry> {
     if ledger.turns_ready(&pull.head_sha, base_sha, pull.scope)? {
+        // Aggregate green does not prove Ready scope; check-runs have no kind.
         dispatch_ready(pull, dispatch)?;
     }
     ledger.reserve(&pull.head_sha, base_sha, pull.scope)
@@ -3484,9 +3523,8 @@ mod tests {
         );
     }
 
-    /// A ready head that already passed full verification stands on a moved
-    /// default branch whenever the merge stays conflict-free; only a conflict
-    /// moves it without carrying forward so `start_pull` rejects it. Rejections
+    /// A passed full verification is carried only across a provably disjoint,
+    /// clean base advance. Overlaps and unreadable graphs rerun. Rejections
     /// still move only when the default-branch change reaches what failed.
     #[test]
     fn a_settled_verdict_moves_only_with_a_move_that_reaches_it() {
@@ -3535,8 +3573,8 @@ mod tests {
                 true,
                 Repeatable::Keep
             ),
-            (current.clone(), vec!["carried".to_owned()]),
-            "a full pass stands on a moved base even when shared workspace files moved, provided it merges cleanly"
+            (current.clone(), Vec::new()),
+            "shared workspace changes require a full rerun even when they merge cleanly"
         );
         assert_eq!(
             choose(
@@ -3546,8 +3584,8 @@ mod tests {
                 true,
                 Repeatable::Keep
             ),
-            (current.clone(), vec!["carried".to_owned()]),
-            "a full pass stands on a moved base without re-running when clean merge succeeds"
+            (current.clone(), Vec::new()),
+            "an unreadable graph requires a full rerun"
         );
         assert_eq!(
             choose(
@@ -3933,6 +3971,10 @@ mod tests {
         deleted_refs: RefCell<Vec<String>>,
         sweep_list_calls: Cell<usize>,
         review_size_calls: Cell<usize>,
+        moved: RefCell<Vec<String>>,
+        pull_changed: RefCell<Vec<String>>,
+        merge_clean: Cell<bool>,
+        graph_error: Cell<bool>,
         tree_counter: Cell<u64>,
         tree_per_head: RefCell<BTreeMap<String, String>>,
     }
@@ -3961,6 +4003,10 @@ mod tests {
                 deleted_refs: RefCell::new(Vec::new()),
                 sweep_list_calls: Cell::new(0),
                 review_size_calls: Cell::new(0),
+                moved: RefCell::new(Vec::new()),
+                pull_changed: RefCell::new(Vec::new()),
+                merge_clean: Cell::new(true),
+                graph_error: Cell::new(false),
                 tree_counter: Cell::new(1),
                 tree_per_head: RefCell::new(BTreeMap::new()),
             }
@@ -4030,8 +4076,32 @@ mod tests {
         }
 
         fn workspace(&self, _commit: &str) -> Result<Workspace> {
+            if self.graph_error.get() {
+                bail!("unreadable graph");
+            }
             Ok(Workspace {
-                members: Vec::new(),
+                members: vec![
+                    intersection::Member {
+                        name: "kithara-stream".into(),
+                        dir: "crates/kithara-stream".into(),
+                        dependencies: Vec::new(),
+                    },
+                    intersection::Member {
+                        name: "kithara-signal".into(),
+                        dir: "crates/kithara-signal".into(),
+                        dependencies: Vec::new(),
+                    },
+                    intersection::Member {
+                        name: "producer".into(),
+                        dir: "crates/producer".into(),
+                        dependencies: Vec::new(),
+                    },
+                    intersection::Member {
+                        name: "consumer".into(),
+                        dir: "crates/consumer".into(),
+                        dependencies: vec!["producer".into()],
+                    },
+                ],
                 tooling_paths: Vec::new(),
                 jobs: BTreeMap::new(),
                 lanes: BTreeMap::new(),
@@ -4039,11 +4109,11 @@ mod tests {
         }
 
         fn moved_paths(&self, _from: &str, _to: &str) -> Result<Vec<String>> {
-            Ok(Vec::new())
+            Ok(self.moved.borrow().clone())
         }
 
         fn pull_paths(&self, _base: &str, _head: &str) -> Result<Vec<String>> {
-            Ok(Vec::new())
+            Ok(self.pull_changed.borrow().clone())
         }
 
         fn fetch_pull_head(&self, _pull_number: u64, _head_sha: &str) -> Result<()> {
@@ -4052,6 +4122,10 @@ mod tests {
 
         fn judged_commit(&self, base: &str, head: &str) -> Result<Judged> {
             Ok(Judged::Commit(format!("{base}:{head}")))
+        }
+
+        fn merge_tree(&self, _base: &str, _head: &str) -> Result<Option<String>> {
+            Ok(self.merge_clean.get().then(|| "a".repeat(40)))
         }
 
         fn tree_of(&self, commit: &str) -> Result<String> {
@@ -4163,6 +4237,275 @@ mod tests {
             author_id,
             author: author.to_owned(),
             tests: Ok(None),
+        }
+    }
+
+    #[test]
+    fn a_green_head_reruns_when_main_changes_a_shared_input() {
+        for path in [
+            "Cargo.lock",
+            "Cargo.toml",
+            ".config/ci-pins.toml",
+            "crates/kithara-stream/src/lib.rs",
+            "crates/kithara-signal/src/lib.rs",
+            "xtask/src/affected/command.rs",
+            "README.md",
+            "crates/producer/src/lib.rs",
+        ] {
+            let directory = tempfile::tempdir().unwrap();
+            let ledger = Ledger::new(directory.path()).unwrap();
+            let bridge = green_pull(&ledger);
+            bridge.moved.borrow_mut().push(path.into());
+            bridge
+                .pull_changed
+                .borrow_mut()
+                .extend(["README.md".into(), "crates/consumer/src/lib.rs".into()]);
+
+            verify_open_pulls_with(&bridge, &ledger, consts::CURRENT_BASE).unwrap();
+
+            assert_eq!(bridge.created_pipelines.borrow().len(), 1, "{path}");
+            let entry = ledger
+                .get(consts::PULL_HEAD, consts::CURRENT_BASE)
+                .unwrap()
+                .unwrap();
+            assert_eq!(entry.state, VerificationState::Testing, "{path}");
+            assert_eq!(entry.carried_from, None);
+            assert_eq!(entry.repeats, None);
+            assert_eq!(bridge.statuses.borrow()[consts::PULL_HEAD].0, "pending");
+        }
+    }
+
+    fn green_pull(ledger: &Ledger) -> FakeBridge {
+        let bridge = FakeBridge::new(vec![super::super::command::TrustedAuthorValue::Id(1001)]);
+        let head = consts::PULL_HEAD;
+        bridge.pulls.borrow_mut().push(pull_with(
+            1,
+            head,
+            1001,
+            "owner",
+            Some("owner/repo"),
+            Some(1001),
+            true,
+        ));
+        ledger
+            .reserve(head, consts::OLDER_BASE, Scope::Full)
+            .unwrap();
+        ledger.attach(head, consts::OLDER_BASE, 1, 41).unwrap();
+        ledger
+            .record_tree(head, consts::OLDER_BASE, 1, "prior-tree")
+            .unwrap();
+        ledger
+            .finish(
+                head,
+                consts::OLDER_BASE,
+                1,
+                41,
+                VerificationState::Verified,
+                None,
+            )
+            .unwrap();
+        bridge
+    }
+
+    #[test]
+    fn a_required_rerun_removes_old_green_even_if_admission_fails() {
+        let directory = tempfile::tempdir().unwrap();
+        let ledger = Ledger::new(directory.path()).unwrap();
+        let bridge = green_pull(&ledger);
+        bridge
+            .report_status(consts::PULL_HEAD, "success", "old green", None)
+            .unwrap();
+        bridge.moved.borrow_mut().push("Cargo.lock".into());
+        bridge
+            .review_size_error
+            .set(Some("review-size read failed"));
+        verify_open_pulls_with(&bridge, &ledger, consts::CURRENT_BASE).unwrap();
+        assert_eq!(bridge.statuses.borrow()[consts::PULL_HEAD].0, "pending");
+        assert!(bridge.created_pipelines.borrow().is_empty());
+    }
+
+    #[test]
+    fn an_intersecting_advance_cannot_reuse_an_equal_verified_tree() {
+        let directory = tempfile::tempdir().unwrap();
+        let ledger = Ledger::new(directory.path()).unwrap();
+        let bridge = green_pull(&ledger);
+        bridge.moved.borrow_mut().push("Cargo.lock".into());
+        bridge
+            .tree_per_head
+            .borrow_mut()
+            .insert(consts::PULL_HEAD.into(), "prior-tree".into());
+        verify_open_pulls_with(&bridge, &ledger, consts::CURRENT_BASE).unwrap();
+        assert_eq!(bridge.created_pipelines.borrow().len(), 1);
+        let entry = ledger
+            .get(consts::PULL_HEAD, consts::CURRENT_BASE)
+            .unwrap()
+            .unwrap();
+        assert_eq!(entry.state, VerificationState::Testing);
+        assert_eq!(entry.carried_from, None);
+    }
+
+    #[test]
+    fn a_disjoint_green_head_keeps_success_and_records_exact_audit_receipt() {
+        let directory = tempfile::tempdir().unwrap();
+        let ledger = Ledger::new(directory.path()).unwrap();
+        let bridge = green_pull(&ledger);
+        let head = consts::PULL_HEAD;
+        bridge.moved.borrow_mut().push("CHANGELOG.md".into());
+        bridge
+            .pull_changed
+            .borrow_mut()
+            .push("crates/consumer/src/lib.rs".into());
+        verify_open_pulls_with(&bridge, &ledger, consts::CURRENT_BASE).unwrap();
+        verify_open_pulls_with(&bridge, &ledger, consts::CURRENT_BASE).unwrap();
+        assert_eq!(bridge.pull_checks.borrow().len(), 2);
+        assert!(bridge.created_pipelines.borrow().is_empty());
+        assert!(bridge.dispatches.borrow().is_empty());
+        assert_eq!(bridge.statuses.borrow()[head].0, "success");
+        let entry = ledger.get(head, consts::CURRENT_BASE).unwrap().unwrap();
+        let receipt = entry.base_advance.unwrap();
+        assert_eq!(receipt.head_sha, head);
+        assert_eq!(receipt.base_1, consts::OLDER_BASE);
+        assert_eq!(receipt.base_2, consts::CURRENT_BASE);
+        assert_eq!(receipt.disjoint_check.classification(), "LOW_RISK_DISJOINT");
+        assert_eq!(receipt.disjoint_check.merge_tree, Some("a".repeat(40)));
+        assert_eq!(
+            ledger
+                .answering_pipeline(head, consts::CURRENT_BASE)
+                .unwrap(),
+            Some(41)
+        );
+        assert_eq!(
+            bridge.pull_checks.borrow().last().unwrap().1,
+            GitlabTarget::Pipeline(41)
+        );
+    }
+
+    #[test]
+    fn missing_graph_or_merge_proof_requires_a_fresh_whole_scope() {
+        for graph_error in [true, false] {
+            let directory = tempfile::tempdir().unwrap();
+            let ledger = Ledger::new(directory.path()).unwrap();
+            let bridge = green_pull(&ledger);
+            bridge.graph_error.set(graph_error);
+            bridge.merge_clean.set(graph_error);
+            verify_open_pulls_with(&bridge, &ledger, consts::CURRENT_BASE).unwrap();
+            let entry = ledger
+                .get(consts::PULL_HEAD, consts::CURRENT_BASE)
+                .unwrap()
+                .unwrap();
+            assert_eq!(entry.state, VerificationState::Testing);
+            assert_eq!(entry.base_advance, None);
+            assert_eq!(entry.repeats, None);
+            assert_eq!(bridge.created_pipelines.borrow().len(), 1);
+        }
+    }
+
+    #[test]
+    fn a_missing_prior_green_starts_a_fresh_verification_on_current_base() {
+        let directory = tempfile::tempdir().unwrap();
+        let ledger = Ledger::new(directory.path()).unwrap();
+        let bridge = FakeBridge::new(vec![super::super::command::TrustedAuthorValue::Id(1001)]);
+        bridge.pulls.borrow_mut().push(pull_with(
+            1,
+            consts::PULL_HEAD,
+            1001,
+            "owner",
+            Some("owner/repo"),
+            Some(1001),
+            true,
+        ));
+        verify_open_pulls_with(&bridge, &ledger, consts::CURRENT_BASE).unwrap();
+        let entry = ledger
+            .get(consts::PULL_HEAD, consts::CURRENT_BASE)
+            .unwrap()
+            .unwrap();
+        assert_eq!(entry.state, VerificationState::Testing);
+        assert_eq!(entry.repeats, None);
+        assert_eq!(entry.base_advance, None);
+        assert_eq!(bridge.created_pipelines.borrow().len(), 1);
+    }
+
+    #[test]
+    fn a_passed_draft_still_dispatches_the_ready_github_run() {
+        let directory = tempfile::tempdir().unwrap();
+        let ledger = Ledger::new(directory.path()).unwrap();
+        let pull = ready_pull();
+        ledger
+            .reserve(&pull.head_sha, "base", Scope::Draft)
+            .unwrap();
+        ledger.attach(&pull.head_sha, "base", 1, 41).unwrap();
+        ledger
+            .finish(
+                &pull.head_sha,
+                "base",
+                1,
+                41,
+                VerificationState::Verified,
+                None,
+            )
+            .unwrap();
+        let dispatched = RefCell::new(Vec::new());
+        let entry = admit_pull(&ledger, &pull, "base", |repository, branch, sha| {
+            dispatched.borrow_mut().push((
+                repository.to_owned(),
+                branch.to_owned(),
+                sha.to_owned(),
+            ));
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(
+            dispatched.borrow().as_slice(),
+            [(
+                "fork/kithara".to_owned(),
+                "feature".to_owned(),
+                pull.head_sha.clone(),
+            )]
+        );
+        assert_eq!(entry.scope, Scope::Full);
+        assert!(matches!(
+            entry.repeats,
+            Some(super::super::ledger::Repeat::RestOfDraft { .. })
+        ));
+        admit_pull(&ledger, &pull, "base", |_, _, _| {
+            panic!("a second tick must not dispatch another ready run")
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn a_changed_head_or_base_does_not_reuse_draft_proof() {
+        for (same_head, same_base) in [(false, true), (true, false)] {
+            let directory = tempfile::tempdir().unwrap();
+            let ledger = Ledger::new(directory.path()).unwrap();
+            let mut pull = ready_pull();
+            ledger
+                .reserve(&pull.head_sha, "base", Scope::Draft)
+                .unwrap();
+            ledger.attach(&pull.head_sha, "base", 1, 41).unwrap();
+            ledger
+                .finish(
+                    &pull.head_sha,
+                    "base",
+                    1,
+                    41,
+                    VerificationState::Verified,
+                    None,
+                )
+                .unwrap();
+            if !same_head {
+                pull.head_sha = "b".repeat(40);
+            }
+            let base = if same_base { "base" } else { "new-base" };
+            let entry = admit_pull(&ledger, &pull, base, |_, _, _| {
+                panic!("a new key has no draft-to-ready transition")
+            })
+            .unwrap();
+            assert_eq!(
+                entry.repeats, None,
+                "a different key cannot reuse draft proof"
+            );
+            assert_eq!(entry.attempt, 1);
         }
     }
 

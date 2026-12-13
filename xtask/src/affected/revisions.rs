@@ -2,6 +2,29 @@ use std::{collections::BTreeSet, path::Path, process::Command};
 
 use anyhow::{Context, Result, bail};
 
+/// The tree of a clean three-way merge, without checking out or executing the head.
+pub(crate) fn merge_tree(root: &Path, base: &str, head: &str) -> Result<Option<String>> {
+    let output = Command::new("git")
+        .current_dir(root)
+        .args(["merge-tree", "--write-tree", base, head])
+        .output()
+        .context("run git merge-tree --write-tree")?;
+    let stdout =
+        String::from_utf8(output.stdout).context("git merge-tree returned non-UTF-8 output")?;
+    let tree = stdout.lines().next().unwrap_or("");
+    let valid_tree = tree.len() == 40 && tree.bytes().all(|byte| byte.is_ascii_hexdigit());
+    if valid_tree && output.status.success() && stdout.trim_end() == tree {
+        return Ok(Some(tree.to_owned()));
+    }
+    if valid_tree && output.status.code() == Some(1) {
+        return Ok(None);
+    }
+    bail!(
+        "git merge-tree could not verify the merge: {}",
+        String::from_utf8_lossy(&output.stderr).trim_end()
+    )
+}
+
 pub(super) enum BaseSource<'a> {
     Local,
     GithubBranch,
@@ -209,6 +232,33 @@ mod tests {
                 panic!("unexpected comparison: {base}: {paths:?}")
             }
         }
+    }
+
+    #[test]
+    fn merge_tree_distinguishes_clean_conflicted_and_unreadable_merges() {
+        let repo = Repo::new();
+        let root = repo.path();
+        let head = command(root, &["rev-parse", "HEAD"]).trim().to_owned();
+        command(root, &["checkout", "--quiet", &repo.base]);
+        fs::write(root.join("advance.rs"), "// independent\n").unwrap();
+        command(root, &["add", "."]);
+        command(root, &["commit", "--quiet", "-m", "disjoint advance"]);
+        let base = command(root, &["rev-parse", "HEAD"]).trim().to_owned();
+        let tree = merge_tree(root, &base, &head).unwrap().unwrap();
+        assert_eq!(command(root, &["cat-file", "-t", &tree]).trim(), "tree");
+        assert!(merge_tree(root, "missing-revision", &head).is_err());
+
+        command(root, &["checkout", "--quiet", &repo.base]);
+        fs::write(root.join("old.rs"), "// base side\n").unwrap();
+        command(root, &["add", "."]);
+        command(root, &["commit", "--quiet", "-m", "base change"]);
+        let base = command(root, &["rev-parse", "HEAD"]).trim().to_owned();
+        command(root, &["checkout", "--quiet", &repo.base]);
+        fs::write(root.join("old.rs"), "// head side\n").unwrap();
+        command(root, &["add", "."]);
+        command(root, &["commit", "--quiet", "-m", "head change"]);
+        let head = command(root, &["rev-parse", "HEAD"]).trim().to_owned();
+        assert_eq!(merge_tree(root, &base, &head).unwrap(), None);
     }
 
     #[test]

@@ -1,9 +1,10 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde_yaml_ng::Value;
 
 use super::{
-    GitlabConfig, POOL_TAG, declared_kinds, lane_catalog, mapping, rule_kinds, workspace_root, yaml,
+    EffectiveRuleDecision, GitlabConfig, POOL_TAG, assert_automatic_when, declared_kinds,
+    effective_rule_decision, lane_catalog, mapping, rule_kinds, workspace_root, yaml,
 };
 
 pub(super) const REVIEW_KINDS: [&str; 3] = ["branch", "merge-request", "quarantine"];
@@ -226,25 +227,25 @@ fn refuses_first(config: &GitlabConfig, owner: &str, target: &str, kind: &str) -
     None
 }
 
-/// A ready run skips exactly the jobs its draft already ran on the same merge
-/// tree as the very same plan: admitted in both kinds, the same arguments, no
-/// suite the draft scope narrows, and no artifacts another job reads.
-#[test]
-fn a_ready_run_skips_exactly_the_jobs_its_draft_answered_for() {
-    let root = workspace_root();
-    let config = GitlabConfig::load(&root);
-    let catalog = lane_catalog(&root);
-    let producers = artifact_producers(&config, "quarantine");
+fn carries_reuse(config: &GitlabConfig, job: &str) -> bool {
+    config
+        .rules_owner(job)
+        .is_some_and(|owner| references_rules(config, &owner, REUSE_RULES))
+}
 
-    let reused: BTreeSet<String> = jobs(&config)
+fn jobs_carrying_reuse(config: &GitlabConfig) -> BTreeSet<String> {
+    jobs(config)
         .into_iter()
-        .filter(|job| {
-            config
-                .rules_owner(job)
-                .is_some_and(|owner| references_rules(&config, &owner, REUSE_RULES))
-        })
+        .filter(|job| carries_reuse(config, job))
         .map(str::to_owned)
-        .collect();
+        .collect()
+}
+
+/// Jobs a draft already answered: automatic in both `branch` and `quarantine`,
+/// the same lane arguments, no suite the draft scope narrows, and no artifacts
+/// another job reads.
+fn jobs_the_draft_answered(config: &GitlabConfig, catalog: &toml::Table) -> BTreeSet<String> {
+    let producers = artifact_producers(config, "quarantine");
     let mut answered = BTreeSet::new();
     for (job, lane) in config.lane_jobs() {
         let Some(entry) = catalog.get(lane.as_str()) else {
@@ -258,7 +259,7 @@ fn a_ready_run_skips_exactly_the_jobs_its_draft_answered_for() {
         let owner = config.rules_owner(&job).expect("an admitted job has rules");
         let manual = ["branch", "quarantine"]
             .iter()
-            .any(|kind| manual_in(&config, &owner, kind));
+            .any(|kind| manual_in(config, &owner, kind));
         if !in_both || manual || producers.contains(&job) {
             continue;
         }
@@ -280,9 +281,81 @@ fn a_ready_run_skips_exactly_the_jobs_its_draft_answered_for() {
             answered.insert(job);
         }
     }
+    answered
+}
+
+fn quarantine_env(reused: bool) -> BTreeMap<&'static str, &'static str> {
+    let mut env = BTreeMap::from([
+        ("KITHARA_PIPELINE_KIND", "quarantine"),
+        ("KITHARA_QUARANTINE_SHA", "head"),
+        ("KITHARA_QUARANTINE_BASE_SHA", "base"),
+    ]);
+    if reused {
+        env.insert("KITHARA_QUARANTINE_REUSED", "1");
+    }
+    env
+}
+
+fn scheduled(
+    config: &GitlabConfig,
+    job: &str,
+    env: &BTreeMap<&str, &str>,
+) -> Option<EffectiveRuleDecision> {
+    effective_rule_decision(config, job, env, Some(&["README.md"]))
+}
+
+fn assert_blocking(decision: &EffectiveRuleDecision, job: &str) {
+    assert_automatic_when(decision.when.as_deref(), job);
+    assert_ne!(
+        decision.allow_failure,
+        Some(true),
+        "`{job}` must keep blocking the ready run"
+    );
+}
+
+/// A ready run skips exactly the jobs its draft already ran on the same merge
+/// tree as the very same plan: admitted in both kinds, the same arguments, no
+/// suite the draft scope narrows, and no artifacts another job reads.
+#[test]
+fn a_ready_run_skips_exactly_the_jobs_its_draft_answered_for() {
+    let root = workspace_root();
+    let config = GitlabConfig::load(&root);
+    let catalog = lane_catalog(&root);
+    let reused = jobs_carrying_reuse(&config);
+    let answered = jobs_the_draft_answered(&config, &catalog);
 
     assert!(!answered.is_empty(), "no job is answered for by its draft");
     assert_eq!(reused, answered);
+}
+
+/// A same-head green draft becoming ready sets `KITHARA_QUARANTINE_REUSED`.
+/// Jobs the draft answered are not created. The iOS jobs stay: a draft never
+/// runs them, so reuse must not drop that ready delta or stop it blocking.
+#[test]
+fn a_same_head_ready_run_reuses_draft_answered_jobs_and_still_runs_ios() {
+    let root = workspace_root();
+    let config = GitlabConfig::load(&root);
+    let catalog = lane_catalog(&root);
+    let fresh = quarantine_env(false);
+    let reused = quarantine_env(true);
+
+    for job in jobs_the_draft_answered(&config, &catalog) {
+        assert!(
+            scheduled(&config, &job, &reused).is_none(),
+            "a same-head ready run reuses `{job}`"
+        );
+    }
+
+    for job in ["apple:ios", "apple:ios-test", "apple:ios-test-build"] {
+        let decision = scheduled(&config, job, &reused)
+            .unwrap_or_else(|| panic!("reuse must not drop `{job}`"));
+        assert_blocking(&decision, job);
+        assert_eq!(
+            scheduled(&config, job, &fresh),
+            Some(decision),
+            "reuse must not change `{job}`"
+        );
+    }
 }
 
 /// A repeat of a rejected run creates the jobs it names and nothing else, so

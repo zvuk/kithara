@@ -267,9 +267,9 @@ pub(crate) const EPOCH: &str = "1970-01-01T00:00:00Z";
 /// change to one reaches every member, whichever side of a merge made it.
 pub(crate) const WORKSPACE_INPUTS: &[&str] = &["Cargo.toml", "Cargo.lock", ".cargo/"];
 
-/// Repository-wide CI and tooling paths whose movement on the default branch
-/// reaches every open pull request when deciding whether to re-verify.
+/// CI and tooling inputs that invalidate every pull request from either side.
 pub(crate) const GLOBAL_CI_INPUTS: &[&str] = &[
+    ".github/",
     ".gitlab-ci.yml",
     ".gitlab/",
     ".config/",
