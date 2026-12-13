@@ -35,7 +35,7 @@ impl PlayerObserver for Events {
     }
 }
 
-#[kithara::test(platform = apple, tokio, multi_thread, timeout(Duration::from_secs(30)))]
+#[kithara::test(platform = apple, tokio, multi_thread, timeout(Long))]
 #[case::direct(0, false)]
 #[case::zero_during_load(1, false)]
 #[case::repeated_zero_during_load(3, false)]

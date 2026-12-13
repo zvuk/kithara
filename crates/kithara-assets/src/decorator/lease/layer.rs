@@ -307,7 +307,6 @@ where
 mod tests {
     use std::{collections::HashSet, fs};
 
-    use kithara_platform::time::Duration;
     use kithara_test_utils::kithara;
 
     use super::*;
@@ -365,7 +364,7 @@ mod tests {
         );
     }
 
-    #[kithara::test(timeout(Duration::from_secs(5)))]
+    #[kithara::test(timeout(Long))]
     fn reading_a_committed_resource_does_not_write_the_pins_index() {
         let dir = tempfile::tempdir().unwrap();
         let lease = make_lease(dir.path());
@@ -387,7 +386,7 @@ mod tests {
         );
     }
 
-    #[kithara::test(timeout(Duration::from_secs(5)))]
+    #[kithara::test(timeout(Long))]
     fn reader_lease_still_guards_the_asset_against_eviction() {
         let dir = tempfile::tempdir().unwrap();
         let lease = make_lease(dir.path());
@@ -402,7 +401,7 @@ mod tests {
         );
     }
 
-    #[kithara::test(timeout(Duration::from_secs(5)))]
+    #[kithara::test(timeout(Long))]
     fn pin_persists_immediately() {
         let dir = tempfile::tempdir().unwrap();
         let lease = make_lease(dir.path());
@@ -417,7 +416,7 @@ mod tests {
         );
     }
 
-    #[kithara::test(timeout(Duration::from_secs(5)))]
+    #[kithara::test(timeout(Long))]
     fn drop_guard_eagerly_persists_unpin() {
         let dir = tempfile::tempdir().unwrap();
         let key = ResourceKey::relative(consts::TEST_ASSET_ROOT, "audio.mp3");
@@ -437,7 +436,7 @@ mod tests {
         );
     }
 
-    #[kithara::test(timeout(Duration::from_secs(5)))]
+    #[kithara::test(timeout(Long))]
     fn clone_pin_persists_immediately() {
         let dir = tempfile::tempdir().unwrap();
         let key = ResourceKey::relative(consts::TEST_ASSET_ROOT, "audio.mp3");
@@ -460,7 +459,7 @@ mod tests {
         );
     }
 
-    #[kithara::test(timeout(Duration::from_secs(5)))]
+    #[kithara::test(timeout(Long))]
     fn bypass_does_not_pin_for_absolute_key() {
         let dir = tempfile::tempdir().unwrap();
         let lease = make_lease(dir.path());
@@ -476,7 +475,7 @@ mod tests {
         );
     }
 
-    #[kithara::test(timeout(Duration::from_secs(5)))]
+    #[kithara::test(timeout(Long))]
     fn bypass_still_returns_resources() {
         let dir = tempfile::tempdir().unwrap();
         let lease = make_lease(dir.path());

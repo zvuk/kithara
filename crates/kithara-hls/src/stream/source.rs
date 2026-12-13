@@ -407,7 +407,7 @@ mod tests {
         }
     }
 
-    #[kithara::test(tokio, native, timeout(Duration::from_secs(10)))]
+    #[kithara::test(tokio, native, timeout(Long))]
     async fn teardown_releases_an_uncollected_acquisition_outside_tokio() {
         let trace = kithara_test_utils::test::usdt::scope();
         let fixture = Fixture::with_look_ahead(Fixture::SEGMENT_BYTES);
@@ -545,7 +545,7 @@ mod tests {
         assert_eq!(playhead.cached(), PlatformDuration::from_secs(8));
     }
 
-    #[kithara::test(tokio, native, timeout(Duration::from_secs(5)))]
+    #[kithara::test(tokio, native, timeout(Long))]
     async fn peer_activation_needs_no_background_executor() {
         let fixture = Fixture::with_look_ahead(Fixture::SEGMENT_BYTES);
         let peer = Arc::clone(fixture.source.hls_peer.as_ref().expect("fixture peer"));
@@ -583,7 +583,7 @@ mod tests {
         assert!(!fixture.wake.flush());
     }
 
-    #[kithara::test(tokio, native, flash(true), timeout(Duration::from_secs(10)))]
+    #[kithara::test(tokio, native, flash(true), timeout(Long))]
     async fn retained_reader_wake_precedes_an_unrelated_deadline() {
         let fixture = Fixture::with_look_ahead(Fixture::SEGMENT_BYTES);
         let peer = Arc::clone(

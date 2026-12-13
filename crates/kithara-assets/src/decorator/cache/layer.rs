@@ -583,7 +583,7 @@ where
 mod tests {
     use std::{fs, path::Path};
 
-    use kithara_platform::{CancelToken, sync::Arc, thread, time::Duration, tokio::sync::mpsc};
+    use kithara_platform::{CancelToken, sync::Arc, thread, tokio::sync::mpsc};
     use kithara_test_utils::kithara;
 
     use super::*;
@@ -743,7 +743,7 @@ mod tests {
         }
     }
 
-    #[kithara::test(timeout(Duration::from_secs(5)))]
+    #[kithara::test(timeout(Long))]
     fn cache_reads_capacity_from_its_policy_on_each_insert() {
         let dir = tempfile::tempdir().unwrap();
         let policy = MockCachePolicy::new(NonZeroUsize::new(3).unwrap(), None);
@@ -759,7 +759,7 @@ mod tests {
         assert_eq!(cached.cache.lock().len(), 1);
     }
 
-    #[kithara::test(timeout(Duration::from_secs(5)))]
+    #[kithara::test(timeout(Long))]
     fn evicts_at_custom_capacity() {
         let dir = tempfile::tempdir().unwrap();
         let cap = NonZeroUsize::new(3).unwrap();
@@ -795,7 +795,7 @@ mod tests {
         keys
     }
 
-    #[kithara::test(timeout(Duration::from_secs(5)))]
+    #[kithara::test(timeout(Long))]
     fn durable_displacement_does_not_invalidate() {
         let dir = tempfile::tempdir().unwrap();
         let disk = Arc::new(DiskAssetStore::new(dir.path(), CancelToken::never()));
@@ -826,7 +826,7 @@ mod tests {
         );
     }
 
-    #[kithara::test(timeout(Duration::from_secs(5)))]
+    #[kithara::test(timeout(Long))]
     fn volatile_displacement_invalidates() {
         let mem = Arc::new(MemAssetStore::new(
             CancelToken::never(),
@@ -853,7 +853,7 @@ mod tests {
         );
     }
 
-    #[kithara::test(timeout(Duration::from_secs(5)))]
+    #[kithara::test(timeout(Long))]
     fn an_unread_arrival_outlives_entries_read_before_it() {
         let mem = Arc::new(MemAssetStore::new(
             CancelToken::never(),
@@ -886,7 +886,7 @@ mod tests {
         drop(readers);
     }
 
-    #[kithara::test(timeout(Duration::from_secs(5)))]
+    #[kithara::test(timeout(Long))]
     fn byte_limit_is_enforced_when_retained_resource_is_released() {
         let mem = Arc::new(MemAssetStore::new(
             CancelToken::never(),
@@ -915,7 +915,7 @@ mod tests {
         drop(reader);
     }
 
-    #[kithara::test(timeout(Duration::from_secs(5)))]
+    #[kithara::test(timeout(Long))]
     fn pinned_resources_survive_eviction() {
         let dir = tempfile::tempdir().unwrap();
         let cap = NonZeroUsize::new(3).unwrap();
@@ -943,7 +943,7 @@ mod tests {
         );
     }
 
-    #[kithara::test(timeout(Duration::from_secs(5)))]
+    #[kithara::test(timeout(Long))]
     fn release_unpins_and_allows_eviction() {
         let dir = tempfile::tempdir().unwrap();
         let cap = NonZeroUsize::new(3).unwrap();
@@ -973,7 +973,7 @@ mod tests {
         );
     }
 
-    #[kithara::test(timeout(Duration::from_secs(5)))]
+    #[kithara::test(timeout(Long))]
     fn cache_hit_returns_same_resource() {
         let dir = tempfile::tempdir().unwrap();
         let cap = NonZeroUsize::new(5).unwrap();
@@ -1015,7 +1015,7 @@ mod tests {
     /// an acquire made the moment it wakes gets the stored resource after a
     /// commit and a fresh writer after a failure, never the generation that
     /// ended.
-    #[kithara::test(timeout(Duration::from_secs(5)))]
+    #[kithara::test(timeout(Long))]
     #[case::committed(true)]
     #[case::failed(false)]
     fn a_joined_reader_wakes_only_after_its_writer_lets_go(#[case] commits: bool) {
@@ -1061,7 +1061,7 @@ mod tests {
         assert!(released.as_mut().poll(&mut cx).is_ready());
     }
 
-    #[kithara::test(timeout(Duration::from_secs(5)))]
+    #[kithara::test(timeout(Long))]
     fn concurrent_opens_do_not_block_each_other() {
         let dir = tempfile::tempdir().unwrap();
         let cap = NonZeroUsize::new(5).unwrap();
@@ -1076,7 +1076,7 @@ mod tests {
         assert_eq!(&buf, b"hello");
     }
 
-    #[kithara::test(timeout(Duration::from_secs(5)))]
+    #[kithara::test(timeout(Long))]
     fn delete_asset_clears_resource_cache() {
         let dir = tempfile::tempdir().unwrap();
         let cap = NonZeroUsize::new(5).unwrap();
@@ -1092,7 +1092,7 @@ mod tests {
         assert_eq!(cached.cache.lock().len(), 0);
     }
 
-    #[kithara::test(timeout(Duration::from_secs(5)))]
+    #[kithara::test(timeout(Long))]
     fn remove_resource_clears_from_cache() {
         let dir = tempfile::tempdir().unwrap();
         let cap = NonZeroUsize::new(5).unwrap();
@@ -1112,7 +1112,7 @@ mod tests {
         assert_eq!(state, AssetResourceState::Missing);
     }
 
-    #[kithara::test(timeout(Duration::from_secs(5)))]
+    #[kithara::test(timeout(Long))]
     fn open_resource_returns_committed_entry() {
         let dir = tempfile::tempdir().unwrap();
         let cap = NonZeroUsize::new(3).unwrap();
@@ -1127,7 +1127,7 @@ mod tests {
         assert_eq!(&buf, b"hello");
     }
 
-    #[kithara::test(timeout(Duration::from_secs(5)))]
+    #[kithara::test(timeout(Long))]
     fn context_aware_caching_separates_keys() {
         let store = ContextMemStore::default();
         let cached = CachedAssets::new(Arc::new(store), NonZeroUsize::new(5).unwrap(), None, true);
@@ -1156,7 +1156,7 @@ mod tests {
         assert_eq!(&b2, b"bbb");
     }
 
-    #[kithara::test(timeout(Duration::from_secs(5)))]
+    #[kithara::test(timeout(Long))]
     fn disk_lru_keeps_committed_data_on_disk() {
         let dir = tempfile::tempdir().unwrap();
         let cap = NonZeroUsize::new(2).unwrap();
@@ -1176,7 +1176,7 @@ mod tests {
         assert_eq!(fs::read(&a_path).unwrap(), b"aaaa");
     }
 
-    #[kithara::test(timeout(Duration::from_secs(5)))]
+    #[kithara::test(timeout(Long))]
     fn open_resource_with_none_context_finds_committed() {
         let store = ContextMemStore::default();
         let cached = CachedAssets::new(Arc::new(store), NonZeroUsize::new(5).unwrap(), None, true);
@@ -1195,7 +1195,7 @@ mod tests {
         assert_eq!(&buf, b"data");
     }
 
-    #[kithara::test(timeout(Duration::from_secs(5)))]
+    #[kithara::test(timeout(Long))]
     fn concurrent_acquire_returns_same_resource() {
         let dir = tempfile::tempdir().unwrap();
         let cap = NonZeroUsize::new(5).unwrap();
@@ -1251,7 +1251,7 @@ mod tests {
         (cached, log)
     }
 
-    #[kithara::test(timeout(Duration::from_secs(5)))]
+    #[kithara::test(timeout(Long))]
     fn acquire_insertion_completes_after_publishing_without_a_held_guard() {
         let mem = Arc::new(MemAssetStore::new(
             CancelToken::never(),
@@ -1279,7 +1279,7 @@ mod tests {
         );
     }
 
-    #[kithara::test(timeout(Duration::from_secs(5)))]
+    #[kithara::test(timeout(Long))]
     fn open_insertion_notifies_displacement_before_capacity_enforcement() {
         let dir = tempfile::tempdir().unwrap();
         let disk = Arc::new(DiskAssetStore::new(dir.path(), CancelToken::never()));
@@ -1321,7 +1321,7 @@ mod tests {
         }
     }
 
-    #[kithara::test(timeout(Duration::from_secs(5)))]
+    #[kithara::test(timeout(Long))]
     fn hit_and_join_do_not_complete() {
         let mem = Arc::new(MemAssetStore::new(
             CancelToken::never(),
@@ -1380,7 +1380,7 @@ mod tests {
         );
     }
 
-    #[kithara::test(timeout(Duration::from_secs(5)))]
+    #[kithara::test(timeout(Long))]
     fn absolute_key_bypasses_cache_without_completing() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("song.mp3");
@@ -1427,7 +1427,7 @@ mod tests {
         );
     }
 
-    #[kithara::test(timeout(Duration::from_secs(5)))]
+    #[kithara::test(timeout(Long))]
     fn dead_entry_open_bypasses_cache_without_completing() {
         let dir = tempfile::tempdir().unwrap();
         let disk = Arc::new(DiskAssetStore::new(dir.path(), CancelToken::never()));

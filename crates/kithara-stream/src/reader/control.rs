@@ -238,7 +238,7 @@ mod tests {
         assert_eq!(control.pending_reason(), None);
     }
 
-    #[kithara::test(miri, flash(false), timeout(Duration::from_secs(5)))]
+    #[kithara::test(miri, flash(false), timeout(Long))]
     fn cancellation_at_park_publishes_a_guarded_readiness_edge() {
         for from_parent in [false, true] {
             let parent = CancelScope::new(None);

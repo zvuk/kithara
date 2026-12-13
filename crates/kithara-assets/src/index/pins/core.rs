@@ -215,7 +215,7 @@ mod tests {
     use super::*;
     use crate::index::persistence::{FlushHub, FlushPolicy};
 
-    #[kithara::test(timeout(Duration::from_secs(1)))]
+    #[kithara::test(timeout(Quick))]
     fn empty_index_has_no_pins() {
         let pools = crate::test_pools::pools();
         let temp_dir = tempdir().unwrap();
@@ -233,7 +233,7 @@ mod tests {
         PinsIndex::with_persist_at(path.to_path_buf(), crate::test_pools::byte_buffer(&pools))
     }
 
-    #[kithara::test(timeout(Duration::from_secs(1)))]
+    #[kithara::test(timeout(Quick))]
     fn durable_pin_persists_immediately() {
         let temp_dir = tempdir().unwrap();
         let path = temp_dir.path().join("pins.bin");
@@ -244,7 +244,7 @@ mod tests {
         assert!(path.exists(), "a durable pin must materialise pins.bin");
     }
 
-    #[kithara::test(timeout(Duration::from_secs(1)))]
+    #[kithara::test(timeout(Quick))]
     fn durable_unpin_persists_immediately() {
         let temp_dir = tempdir().unwrap();
         let path = temp_dir.path().join("pins.bin");
@@ -259,7 +259,7 @@ mod tests {
         );
     }
 
-    #[kithara::test(timeout(Duration::from_secs(1)))]
+    #[kithara::test(timeout(Quick))]
     fn local_pin_stays_off_disk() {
         let temp_dir = tempdir().unwrap();
         let path = temp_dir.path().join("pins.bin");
@@ -273,7 +273,7 @@ mod tests {
         );
     }
 
-    #[kithara::test(timeout(Duration::from_secs(1)))]
+    #[kithara::test(timeout(Quick))]
     fn local_pin_bars_eviction_like_any_other() {
         let temp_dir = tempdir().unwrap();
         let path = temp_dir.path().join("pins.bin");
@@ -287,7 +287,7 @@ mod tests {
         );
     }
 
-    #[kithara::test(timeout(Duration::from_secs(1)))]
+    #[kithara::test(timeout(Quick))]
     fn a_local_pin_alongside_a_durable_one_leaves_the_file_alone() {
         let temp_dir = tempdir().unwrap();
         let path = temp_dir.path().join("pins.bin");
@@ -305,7 +305,7 @@ mod tests {
         );
     }
 
-    #[kithara::test(timeout(Duration::from_secs(1)))]
+    #[kithara::test(timeout(Quick))]
     fn a_live_local_pin_survives_the_durable_one() {
         let temp_dir = tempdir().unwrap();
         let path = temp_dir.path().join("pins.bin");
@@ -321,7 +321,7 @@ mod tests {
         );
     }
 
-    #[kithara::test(timeout(Duration::from_secs(1)))]
+    #[kithara::test(timeout(Quick))]
     fn refcount_coalesces_repeated_pins() {
         let temp_dir = tempdir().unwrap();
         let path = temp_dir.path().join("pins.bin");
@@ -338,7 +338,7 @@ mod tests {
         assert_eq!(transitions_out, 0, "intermediate decrements stay in-memory");
     }
 
-    #[kithara::test(timeout(Duration::from_secs(1)))]
+    #[kithara::test(timeout(Quick))]
     fn concurrent_leases_keep_pin_alive() {
         let temp_dir = tempdir().unwrap();
         let path = temp_dir.path().join("pins.bin");
@@ -354,7 +354,7 @@ mod tests {
         assert!(!idx.inner.state.contains_key("playlist"));
     }
 
-    #[kithara::test(timeout(Duration::from_secs(1)))]
+    #[kithara::test(timeout(Quick))]
     fn durable_add_after_failure_must_publish_or_report_error() {
         let temp_dir = tempdir().unwrap();
         let path = temp_dir.path().join("pins.bin");
@@ -393,7 +393,7 @@ mod tests {
         );
     }
 
-    #[kithara::test(timeout(Duration::from_secs(1)))]
+    #[kithara::test(timeout(Quick))]
     fn durable_pins_persist_across_instances() {
         let temp_dir = tempdir().unwrap();
         let path = temp_dir.path().join("shared.bin");
@@ -406,7 +406,7 @@ mod tests {
         assert!(reopened.inner.state.contains_key("persistent_asset"));
     }
 
-    #[kithara::test(timeout(Duration::from_secs(1)))]
+    #[kithara::test(timeout(Quick))]
     fn local_pins_do_not_cross_instances() {
         let temp_dir = tempdir().unwrap();
         let path = temp_dir.path().join("shared.bin");
@@ -422,7 +422,7 @@ mod tests {
         );
     }
 
-    #[kithara::test(timeout(Duration::from_secs(1)))]
+    #[kithara::test(timeout(Quick))]
     fn invalid_data_is_treated_as_empty() {
         let pools = crate::test_pools::pools();
         let temp_dir = tempdir().unwrap();
@@ -433,14 +433,14 @@ mod tests {
         assert!(idx.snapshot().is_empty());
     }
 
-    #[kithara::test(timeout(Duration::from_secs(1)))]
+    #[kithara::test(timeout(Quick))]
     fn ephemeral_index_does_not_persist() {
         let idx = PinsIndex::ephemeral();
         assert!(idx.add("asset", PinDurability::Durable).unwrap());
         assert!(idx.inner.state.contains_key("asset"));
     }
 
-    #[kithara::test(timeout(Duration::from_secs(1)))]
+    #[kithara::test(timeout(Quick))]
     fn clone_shares_state() {
         let pools = crate::test_pools::pools();
         let temp_dir = tempdir().unwrap();

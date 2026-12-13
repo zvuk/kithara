@@ -9,7 +9,7 @@ use axum::{
     http::StatusCode,
     routing::get,
 };
-use kithara_platform::{sync::Arc, time::Duration, tokio::task::spawn_sync};
+use kithara_platform::{sync::Arc, tokio::task::spawn_sync};
 use kithara_stream::Stream;
 use kithara_test_utils::{TestHttpServer, kithara};
 
@@ -60,7 +60,7 @@ fn live_config(server: &TestHttpServer) -> HlsConfig<crate::test_pools::TestPool
         .build()
 }
 
-#[kithara::test(tokio, multi_thread, timeout(Duration::from_secs(20)))]
+#[kithara::test(tokio, multi_thread, timeout(Long))]
 async fn moving_playlist_continues_past_its_first_window_and_only_endlist_ends_it() {
     const MASTER: &str =
         "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=128000,CODECS=\"mp4a.40.2\"\nradio.m3u8\n";
@@ -113,7 +113,7 @@ async fn moving_playlist_continues_past_its_first_window_and_only_endlist_ends_i
     assert_eq!(count, 0);
 }
 
-#[kithara::test(tokio, multi_thread, timeout(Duration::from_secs(10)))]
+#[kithara::test(tokio, multi_thread, timeout(Long))]
 #[case::live(false)]
 #[case::vod(true)]
 async fn new_source_reuses_only_masters_backed_by_complete_cached_media(#[case] finite: bool) {

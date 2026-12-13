@@ -425,7 +425,7 @@ async fn a_failing_store_signs_out_with_its_error_and_revokes_the_new_session() 
     assert_eq!(net.requests()[2].token.as_deref(), Some(TOKEN));
 }
 
-#[kithara::test(flash(false), timeout(Duration::from_secs(2)))]
+#[kithara::test(flash(false), timeout(Long))]
 async fn cancelling_the_plugin_ends_the_account_during_a_blocked_store_read() {
     let (secrets, gate) = blocking(None);
     let linked = Linked::new(DelayedNet::new(Unimock::new(())), secrets, false);
@@ -438,7 +438,7 @@ async fn cancelling_the_plugin_ends_the_account_during_a_blocked_store_read() {
 
 /// Zvuk is asked to revoke the session while the store still deletes the
 /// token, so cancelling the plugin then cannot skip the revoke.
-#[kithara::test(flash(false), timeout(Duration::from_secs(2)))]
+#[kithara::test(flash(false), timeout(Long))]
 async fn signing_out_revokes_the_session_before_the_store_forgets_the_token() {
     let (secrets, gate) = blocking(Some(TOKEN));
     let mut linked = Linked::new(DelayedNet::new(Unimock::new(())), secrets, false);
