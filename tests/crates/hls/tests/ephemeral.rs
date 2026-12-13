@@ -1,36 +1,25 @@
+#![cfg(not(target_arch = "wasm32"))]
+
 use std::{fs, path::Path};
 
-#[cfg(not(target_arch = "wasm32"))]
-use kithara::platform::sync::Arc;
-#[cfg(not(target_arch = "wasm32"))]
-use kithara::platform::tokio::task::spawn_blocking;
 use kithara::{
     assets::{
         AcquisitionResult, AssetResource, AssetSource, AssetStore, ReadSide, StorageBackend,
         WriteSide,
     },
-    platform::{CancelToken, time::Duration},
-    play::TrackConfig,
-};
-#[cfg(not(target_arch = "wasm32"))]
-use kithara::{
     audio::{AudioConfig, AudioRead, ReadOutcome},
     hls::{AbrMode, Hls, HlsConfig},
-    play::{PlayWorker, PlayWorkerConfig},
+    platform::{CancelToken, sync::Arc, time::Duration, tokio::task::spawn_blocking},
+    play::{PlayWorker, PlayWorkerConfig, TrackConfig},
     stream::{AudioCodec, ContainerFormat, MediaInfo},
 };
-#[cfg(not(target_arch = "wasm32"))]
-use kithara_integration_tests::bufpool_ext::TestPools;
-use kithara_integration_tests::bufpool_ext::pools;
-#[cfg(not(target_arch = "wasm32"))]
-use kithara_integration_tests::hls_fixture::create_test_downloader;
-#[cfg(not(target_arch = "wasm32"))]
-use kithara_integration_tests::{CreatedHls, HlsFixtureBuilder, TestServerHelper};
-#[cfg(not(target_arch = "wasm32"))]
+use kithara_integration_tests::{
+    CreatedHls, HlsFixtureBuilder, TestServerHelper,
+    bufpool_ext::{TestPools, pools},
+    hls_fixture::create_test_downloader,
+};
 use kithara_test_fixtures::hls_fixtures::hls_sized_wav_three;
-#[cfg(not(target_arch = "wasm32"))]
 use kithara_test_utils::TestTempDir;
-#[cfg(not(target_arch = "wasm32"))]
 use tracing::info;
 use url::Url;
 
@@ -85,7 +74,6 @@ fn resource_path_follows_storage_backend(#[case] ephemeral: bool, #[case] expect
 use crate::common::test_defaults::SawWav;
 
 /// Recursively count files inside a directory tree.
-#[cfg(not(target_arch = "wasm32"))]
 fn count_files(dir: &Path) -> usize {
     let Ok(entries) = fs::read_dir(dir) else {
         return 0;

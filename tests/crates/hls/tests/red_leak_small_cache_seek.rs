@@ -84,7 +84,7 @@ async fn stable_live_thread_baseline(hls: &CreatedHls) -> usize {
 
     for _ in 0..consts::WARMUP_MAX_STREAMS {
         run_small_cache_seek_cycle(hls).await;
-        let now = live_thread_count();
+        let now = thread_probe::live_thread_count();
         if Some(now) == last {
             stable += 1;
         } else {
@@ -96,7 +96,7 @@ async fn stable_live_thread_baseline(hls: &CreatedHls) -> usize {
         }
     }
 
-    last.unwrap_or_else(live_thread_count)
+    last.unwrap_or_else(thread_probe::live_thread_count)
 }
 
 #[kithara::test(native, tokio, timeout(Duration::from_secs(30)), hang_timeout_secs(5))]
@@ -106,7 +106,7 @@ async fn red_small_cache_seek_stress_does_not_leak_threads(
     let hls = test_pattern_hls;
 
     let threads_baseline = stable_live_thread_baseline(&hls).await;
-    let names_baseline = live_thread_names();
+    let names_baseline = thread_probe::live_thread_names();
 
     for i in 0..consts::STREAM_ITERATIONS {
         // Wait until this iteration's per-stream tasks are reaped (thread count
@@ -118,8 +118,8 @@ async fn red_small_cache_seek_stress_does_not_leak_threads(
     // Final settle: wait until reaping has fully quiesced before the leak
     // assertion samples the thread count.
     wait_thread_count_quiesced(Duration::from_secs(5)).await;
-    let threads_after = live_thread_count();
-    let names_after = live_thread_names();
+    let threads_after = thread_probe::live_thread_count();
+    let names_after = thread_probe::live_thread_names();
     let growth = threads_after.saturating_sub(threads_baseline);
 
     assert!(
@@ -143,49 +143,58 @@ async fn red_small_cache_seek_stress_does_not_leak_threads(
 }
 
 #[cfg(target_os = "macos")]
-fn live_thread_count() -> usize {
+mod thread_probe {
     use std::process::Command;
-    let out = Command::new("ps")
-        .args(["-M", "-p", &std::process::id().to_string()])
-        .output()
-        .expect("ps -M succeeded");
-    String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .count()
-        .saturating_sub(1)
+
+    pub(super) fn live_thread_count() -> usize {
+        let out = Command::new("ps")
+            .args(["-M", "-p", &std::process::id().to_string()])
+            .output()
+            .expect("ps -M succeeded");
+        String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .count()
+            .saturating_sub(1)
+    }
+
+    pub(super) fn live_thread_names() -> Vec<String> {
+        Vec::new()
+    }
 }
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
-fn live_thread_count() -> usize {
-    std::fs::read_dir("/proc/self/task")
-        .expect("read process thread directory")
-        .try_fold(0, |count, entry| entry.map(|_| count + 1))
-        .expect("read process thread entries")
+mod thread_probe {
+    pub(super) fn live_thread_count() -> usize {
+        std::fs::read_dir("/proc/self/task")
+            .expect("read process thread directory")
+            .try_fold(0, |count, entry| entry.map(|_| count + 1))
+            .expect("read process thread entries")
+    }
+
+    pub(super) fn live_thread_names() -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir("/proc/self/task")
+            .expect("read process thread directory")
+            .map(|entry| {
+                let comm = entry
+                    .expect("read process thread entry")
+                    .path()
+                    .join("comm");
+                std::fs::read_to_string(comm)
+                    .map_or_else(|_| String::from("?"), |name| name.trim_end().to_owned())
+            })
+            .collect();
+        names.sort();
+        names
+    }
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "android")))]
-fn live_thread_count() -> usize {
-    0
-}
+mod thread_probe {
+    pub(super) fn live_thread_count() -> usize {
+        0
+    }
 
-#[cfg(any(target_os = "linux", target_os = "android"))]
-fn live_thread_names() -> Vec<String> {
-    let mut names: Vec<String> = std::fs::read_dir("/proc/self/task")
-        .expect("read process thread directory")
-        .map(|entry| {
-            let comm = entry
-                .expect("read process thread entry")
-                .path()
-                .join("comm");
-            std::fs::read_to_string(comm)
-                .map_or_else(|_| String::from("?"), |name| name.trim_end().to_owned())
-        })
-        .collect();
-    names.sort();
-    names
-}
-
-#[cfg(not(any(target_os = "linux", target_os = "android")))]
-fn live_thread_names() -> Vec<String> {
-    Vec::new()
+    pub(super) fn live_thread_names() -> Vec<String> {
+        Vec::new()
+    }
 }

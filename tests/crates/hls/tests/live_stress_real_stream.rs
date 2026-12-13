@@ -1,17 +1,9 @@
 use std::{
     collections::{HashMap, HashSet},
-    fs,
     num::NonZeroUsize,
-    path::Path,
     task::Poll,
 };
 
-#[cfg(target_arch = "wasm32")]
-use gloo_timers::future::TimeoutFuture;
-#[cfg(target_arch = "wasm32")]
-use kithara::platform::time;
-#[cfg(not(target_arch = "wasm32"))]
-use kithara::platform::{thread, tokio::task::spawn_blocking};
 use kithara::{
     assets::{AssetStore, StorageBackend},
     audio::{AudioConfig, AudioControl, AudioRead, AudioSession, ChunkOutcome},
@@ -25,10 +17,6 @@ use kithara::{
     signal::AudioChunk,
     stream::Stream,
 };
-#[cfg(not(target_arch = "wasm32"))]
-use kithara_integration_tests::{
-    SegmentGateHandle, mixed_codec_ladder, mixed_codec_ladder_encrypted,
-};
 use kithara_integration_tests::{
     TestServerHelper, abr_switch_trigger, auto,
     bufpool_ext::{Pools, TestPools, pools},
@@ -36,8 +24,6 @@ use kithara_integration_tests::{
     mixed_encrypted, mixed_plain,
     mock::LaneAudio,
 };
-#[cfg(not(target_arch = "wasm32"))]
-use kithara_test_utils::pace;
 use kithara_test_utils::{TestTempDir, Xorshift64, temp_dir};
 use tracing::info;
 use url::Url;
@@ -94,32 +80,6 @@ enum SeekRegression {
 
 type LiveAudio = LaneAudio<Stream<Hls<TestPools>>, TestPools>;
 
-#[cfg(not(target_arch = "wasm32"))]
-fn file_count_and_size(path: &Path) -> (u64, u64) {
-    fn walk(path: &Path, files: &mut u64, bytes: &mut u64) {
-        let Ok(entries) = fs::read_dir(path) else {
-            return;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            let Ok(meta) = entry.metadata() else {
-                continue;
-            };
-            if meta.is_dir() {
-                walk(&path, files, bytes);
-            } else if meta.is_file() {
-                *files += 1;
-                *bytes = bytes.saturating_add(meta.len());
-            }
-        }
-    }
-
-    let mut files = 0;
-    let mut bytes = 0;
-    walk(path, &mut files, &mut bytes);
-    (files, bytes)
-}
-
 fn abr_switched(audio: &LiveAudio) -> bool {
     audio
         .abr_handle()
@@ -170,156 +130,208 @@ async fn build_live_audio(
     .expect("audio creation")
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-fn warmup_until_variant_switch(audio: &mut LiveAudio, stage_prefix: &str) {
-    let stage = format!("{stage_prefix}_warmup");
-    while !abr_switched(audio) {
-        if next_chunk(audio, &stage).is_none() {
-            break;
-        }
-    }
-    assert!(
-        abr_switched(audio),
-        "ABR must switch off the initial variant during the {stage_prefix} warmup"
-    );
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn next_chunk(audio: &mut LiveAudio, stage: &str) -> Option<AudioChunk> {
-    loop {
-        if let Poll::Ready(chunk) = poll_chunk(audio, stage) {
-            return chunk;
-        }
-        // Yields to the fetch and decode workers instead of sleeping on
-        // them. Under flash a sleep here would carry the virtual clock
-        // forward by its own interval, and the clock is what the ABR
-        // estimator divides a segment's bytes by: enough of these waits
-        // inside one fetch and the ladder reads as a slow link, so the
-        // warmup below never leaves the bottom variant.
-        thread::paced_backoff(Duration::from_millis(50));
-    }
-}
-
-/// The variant and segment a chunk was decoded from.
-#[cfg(not(target_arch = "wasm32"))]
-fn chunk_key(chunk: &AudioChunk) -> (usize, usize) {
-    let variant = chunk.meta.variant_index.expect("HLS chunk has a variant");
-    let segment = chunk.meta.segment_index.expect("HLS chunk has a segment");
-    (variant, segment as usize)
-}
-
-/// Phase 1: read until ABR plays `variant`.
-#[cfg(not(target_arch = "wasm32"))]
-fn warmup_to_variant(audio: &mut LiveAudio, variant: usize, label: &str) {
-    let mut playing = None;
-    for _ in 0..consts::WARMUP_CHUNK_BUDGET {
-        let Some(chunk) = next_chunk(audio, "warmup") else {
-            break;
-        };
-        playing = chunk.meta.variant_index;
-        if playing == Some(variant) {
-            break;
-        }
-        // Warmup stands in for a listener: do not outrun the network delivering
-        // the switch, otherwise the transition races the read budget.
-        pace(
-            chunk
-                .spec()
-                .duration_for(chunk.frames() as u64)
-                .expect("chunk playback duration must be representable"),
-        );
-    }
-    assert_eq!(
-        playing,
-        Some(variant),
-        "{label} ABR must reach the top variant during the warmup"
-    );
-}
-
-/// Phase 2: a few chunks read after each seek to `seek_positions`, at least
-/// 85% of them delivered; returns the segments those chunks came from.
-#[cfg(not(target_arch = "wasm32"))]
-fn random_seek_reads(audio: &mut LiveAudio, seek_positions: &[f64]) -> HashSet<(usize, usize)> {
-    info!(
-        operations = consts::RANDOM_SEEK_OPS,
-        chunks_per_seek = consts::CHUNKS_PER_RANDOM_SEEK,
-        "Phase 2: random seek/read stress"
-    );
-    let mut random_reads = HashSet::new();
-    let mut chunks_read = 0usize;
-    for (idx, pos_secs) in seek_positions.iter().copied().enumerate() {
-        audio
-            .seek(Duration::from_secs_f64(pos_secs))
-            .expect("seek must not fail");
-        let _ = audio.preload();
-        for read_idx in 0..consts::CHUNKS_PER_RANDOM_SEEK {
-            let stage = format!("random_seek_{idx}_chunk_{read_idx}");
-            let Some(chunk) = next_chunk(audio, &stage) else {
-                break;
-            };
-            chunks_read = chunks_read.saturating_add(1);
-            random_reads.insert(chunk_key(&chunk));
-        }
-    }
-    let min_chunks_by_ops = consts::RANDOM_SEEK_OPS
-        .saturating_mul(consts::CHUNKS_PER_RANDOM_SEEK)
-        .saturating_mul(85)
-        / 100;
-    assert!(
-        chunks_read >= min_chunks_by_ops,
-        "stress read underflow: expected at least {min_chunks_by_ops} chunks (85% of seeks), got {chunks_read}"
-    );
-    random_reads
-}
-
-/// Phase 4: `chunks` reads in a row stay in one seek epoch and never step
-/// back in frames.
-#[cfg(not(target_arch = "wasm32"))]
-fn assert_sequential_read(audio: &mut LiveAudio, chunks: usize) {
-    let mut seq_epoch = None;
-    let mut seq_end_frame = None;
-    for idx in 0..chunks {
-        let stage = format!("sequential_after_burst_{idx}");
-        let chunk = next_chunk(audio, &stage)
-            .unwrap_or_else(|| panic!("sequential read stopped early at chunk {idx}"));
-        if let Some(epoch) = seq_epoch {
-            assert_eq!(
-                chunk.meta.segment.get(),
-                epoch,
-                "sequential read changed epoch unexpectedly after final seek"
-            );
-        } else {
-            seq_epoch = Some(chunk.meta.segment.get());
-        }
-        if let Some(prev_end) = seq_end_frame {
-            assert!(
-                chunk.meta.frame_offset >= prev_end,
-                "frame_offset regressed after burst seek (prev_end={}, current={})",
-                prev_end,
-                chunk.meta.frame_offset
-            );
-        }
-        seq_end_frame = Some(chunk.meta.frame_offset + chunk.frames() as u64);
-    }
-}
-
-#[cfg(target_arch = "wasm32")]
-#[kithara::flash(true)]
-async fn next_chunk(audio: &mut LiveAudio, stage: &str) -> Option<AudioChunk> {
-    loop {
-        if let Poll::Ready(chunk) = poll_chunk(audio, stage) {
-            return chunk;
-        }
-        time::sleep(Duration::from_millis(50)).await;
-    }
-}
-
 fn poll_chunk(audio: &mut LiveAudio, stage: &str) -> Poll<Option<AudioChunk>> {
     match AudioRead::next_chunk(audio) {
         Ok(ChunkOutcome::Chunk(chunk)) => Poll::Ready(Some(*chunk)),
         Ok(ChunkOutcome::Eof { .. }) => Poll::Ready(None),
         Ok(ChunkOutcome::Pending { .. }) => Poll::Pending,
         Err(e) => panic!("next_chunk decode error at stage='{stage}': {e}"),
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+mod native {
+    use std::{collections::HashSet, fs, path::Path, task::Poll};
+
+    pub(super) use kithara::platform::tokio::task::spawn_blocking;
+    use kithara::{
+        audio::AudioControl,
+        platform::{thread, time::Duration},
+        signal::AudioChunk,
+    };
+    pub(super) use kithara_integration_tests::{
+        SegmentGateHandle, mixed_codec_ladder, mixed_codec_ladder_encrypted,
+    };
+    use kithara_test_utils::pace;
+    use tracing::info;
+
+    use super::{LiveAudio, abr_switched, consts, poll_chunk};
+
+    pub(super) fn file_count_and_size(path: &Path) -> (u64, u64) {
+        fn walk(path: &Path, files: &mut u64, bytes: &mut u64) {
+            let Ok(entries) = fs::read_dir(path) else {
+                return;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                let Ok(meta) = entry.metadata() else {
+                    continue;
+                };
+                if meta.is_dir() {
+                    walk(&path, files, bytes);
+                } else if meta.is_file() {
+                    *files += 1;
+                    *bytes = bytes.saturating_add(meta.len());
+                }
+            }
+        }
+
+        let mut files = 0;
+        let mut bytes = 0;
+        walk(path, &mut files, &mut bytes);
+        (files, bytes)
+    }
+
+    pub(super) fn warmup_until_variant_switch(audio: &mut LiveAudio, stage_prefix: &str) {
+        let stage = format!("{stage_prefix}_warmup");
+        while !abr_switched(audio) {
+            if next_chunk(audio, &stage).is_none() {
+                break;
+            }
+        }
+        assert!(
+            abr_switched(audio),
+            "ABR must switch off the initial variant during the {stage_prefix} warmup"
+        );
+    }
+
+    pub(super) fn next_chunk(audio: &mut LiveAudio, stage: &str) -> Option<AudioChunk> {
+        loop {
+            if let Poll::Ready(chunk) = poll_chunk(audio, stage) {
+                return chunk;
+            }
+            // Yields to the fetch and decode workers instead of sleeping on
+            // them. Under flash a sleep here would carry the virtual clock
+            // forward by its own interval, and the clock is what the ABR
+            // estimator divides a segment's bytes by: enough of these waits
+            // inside one fetch and the ladder reads as a slow link, so the
+            // warmup below never leaves the bottom variant.
+            thread::paced_backoff(Duration::from_millis(50));
+        }
+    }
+
+    /// The variant and segment a chunk was decoded from.
+    pub(super) fn chunk_key(chunk: &AudioChunk) -> (usize, usize) {
+        let variant = chunk.meta.variant_index.expect("HLS chunk has a variant");
+        let segment = chunk.meta.segment_index.expect("HLS chunk has a segment");
+        (variant, segment as usize)
+    }
+
+    /// Phase 1: read until ABR plays `variant`.
+    pub(super) fn warmup_to_variant(audio: &mut LiveAudio, variant: usize, label: &str) {
+        let mut playing = None;
+        for _ in 0..consts::WARMUP_CHUNK_BUDGET {
+            let Some(chunk) = next_chunk(audio, "warmup") else {
+                break;
+            };
+            playing = chunk.meta.variant_index;
+            if playing == Some(variant) {
+                break;
+            }
+            // Warmup stands in for a listener: do not outrun the network delivering
+            // the switch, otherwise the transition races the read budget.
+            pace(
+                chunk
+                    .spec()
+                    .duration_for(chunk.frames() as u64)
+                    .expect("chunk playback duration must be representable"),
+            );
+        }
+        assert_eq!(
+            playing,
+            Some(variant),
+            "{label} ABR must reach the top variant during the warmup"
+        );
+    }
+
+    /// Phase 2: a few chunks read after each seek to `seek_positions`, at least
+    /// 85% of them delivered; returns the segments those chunks came from.
+    pub(super) fn random_seek_reads(
+        audio: &mut LiveAudio,
+        seek_positions: &[f64],
+    ) -> HashSet<(usize, usize)> {
+        info!(
+            operations = consts::RANDOM_SEEK_OPS,
+            chunks_per_seek = consts::CHUNKS_PER_RANDOM_SEEK,
+            "Phase 2: random seek/read stress"
+        );
+        let mut random_reads = HashSet::new();
+        let mut chunks_read = 0usize;
+        for (idx, pos_secs) in seek_positions.iter().copied().enumerate() {
+            audio
+                .seek(Duration::from_secs_f64(pos_secs))
+                .expect("seek must not fail");
+            let _ = audio.preload();
+            for read_idx in 0..consts::CHUNKS_PER_RANDOM_SEEK {
+                let stage = format!("random_seek_{idx}_chunk_{read_idx}");
+                let Some(chunk) = next_chunk(audio, &stage) else {
+                    break;
+                };
+                chunks_read = chunks_read.saturating_add(1);
+                random_reads.insert(chunk_key(&chunk));
+            }
+        }
+        let min_chunks_by_ops = consts::RANDOM_SEEK_OPS
+            .saturating_mul(consts::CHUNKS_PER_RANDOM_SEEK)
+            .saturating_mul(85)
+            / 100;
+        assert!(
+            chunks_read >= min_chunks_by_ops,
+            "stress read underflow: expected at least {min_chunks_by_ops} chunks (85% of seeks), got {chunks_read}"
+        );
+        random_reads
+    }
+
+    /// Phase 4: `chunks` reads in a row stay in one seek epoch and never step
+    /// back in frames.
+    pub(super) fn assert_sequential_read(audio: &mut LiveAudio, chunks: usize) {
+        let mut seq_epoch = None;
+        let mut seq_end_frame = None;
+        for idx in 0..chunks {
+            let stage = format!("sequential_after_burst_{idx}");
+            let chunk = next_chunk(audio, &stage)
+                .unwrap_or_else(|| panic!("sequential read stopped early at chunk {idx}"));
+            if let Some(epoch) = seq_epoch {
+                assert_eq!(
+                    chunk.meta.segment.get(),
+                    epoch,
+                    "sequential read changed epoch unexpectedly after final seek"
+                );
+            } else {
+                seq_epoch = Some(chunk.meta.segment.get());
+            }
+            if let Some(prev_end) = seq_end_frame {
+                assert!(
+                    chunk.meta.frame_offset >= prev_end,
+                    "frame_offset regressed after burst seek (prev_end={}, current={})",
+                    prev_end,
+                    chunk.meta.frame_offset
+                );
+            }
+            seq_end_frame = Some(chunk.meta.frame_offset + chunk.frames() as u64);
+        }
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+mod wasm {
+    use std::task::Poll;
+
+    use kithara::{
+        platform::time::{self, Duration},
+        signal::AudioChunk,
+    };
+
+    use super::{LiveAudio, poll_chunk};
+
+    #[kithara::flash(true)]
+    pub(super) async fn next_chunk(audio: &mut LiveAudio, stage: &str) -> Option<AudioChunk> {
+        loop {
+            if let Poll::Ready(chunk) = poll_chunk(audio, stage) {
+                return chunk;
+            }
+            time::sleep(Duration::from_millis(50)).await;
+        }
     }
 }
 
@@ -363,11 +375,11 @@ async fn live_real_drm_playback_smoke(#[future(awt)] mixed_encrypted: (TestServe
     let _ = audio.preload();
 
     #[cfg(not(target_arch = "wasm32"))]
-    let chunks_read = spawn_blocking(move || {
+    let chunks_read = native::spawn_blocking(move || {
         let _ = audio.preload();
         let mut chunks_read = 0usize;
         while chunks_read < 8 {
-            let Some(_chunk) = next_chunk(&mut audio, "drm_playback_smoke") else {
+            let Some(_chunk) = native::next_chunk(&mut audio, "drm_playback_smoke") else {
                 break;
             };
             chunks_read += 1;
@@ -382,7 +394,7 @@ async fn live_real_drm_playback_smoke(#[future(awt)] mixed_encrypted: (TestServe
     let chunks_read = {
         let mut chunks_read = 0usize;
         while chunks_read < 8 {
-            let Some(_chunk) = next_chunk(&mut audio, "drm_playback_smoke").await else {
+            let Some(_chunk) = wasm::next_chunk(&mut audio, "drm_playback_smoke").await else {
                 break;
             };
             chunks_read += 1;
@@ -461,9 +473,9 @@ async fn live_ephemeral_revisit_sequence_regression(
     let _ = audio.preload();
 
     #[cfg(not(target_arch = "wasm32"))]
-    spawn_blocking(move || {
+    native::spawn_blocking(move || {
         let _ = audio.preload();
-        warmup_until_variant_switch(&mut audio, label);
+        native::warmup_until_variant_switch(&mut audio, label);
 
         let duration_secs = audio.duration().map_or(220.0, |d| d.as_secs_f64());
         let max_seek_secs =
@@ -481,7 +493,7 @@ async fn live_ephemeral_revisit_sequence_regression(
             let _ = audio.preload();
             for read_idx in 0..consts::CHUNKS_PER_RANDOM_SEEK {
                 let stage = format!("repro_random_seek_{idx}_chunk_{read_idx}");
-                let _ = next_chunk(&mut audio, &stage)
+                let _ = native::next_chunk(&mut audio, &stage)
                     .unwrap_or_else(|| panic!("{label} random seek stopped early at idx={idx}"));
             }
         }
@@ -502,7 +514,7 @@ async fn live_ephemeral_revisit_sequence_regression(
 
         for idx in 0..consts::SEQUENTIAL_CHUNKS_AFTER_BURST {
             let stage = format!("repro_sequential_after_burst_{idx}");
-            let _ = next_chunk(&mut audio, &stage)
+            let _ = native::next_chunk(&mut audio, &stage)
                 .unwrap_or_else(|| panic!("{label} sequential read stopped early at chunk {idx}"));
         }
 
@@ -512,7 +524,7 @@ async fn live_ephemeral_revisit_sequence_regression(
                 .unwrap_or_else(|_| panic!("{label} revisit seek must not fail at idx={idx}"));
             let _ = audio.preload();
             let stage = format!("repro_revisit_{idx}");
-            let _ = next_chunk(&mut audio, &stage)
+            let _ = native::next_chunk(&mut audio, &stage)
                 .unwrap_or_else(|| panic!("{label} revisit stopped early at idx={idx}"));
         }
     })
@@ -522,7 +534,7 @@ async fn live_ephemeral_revisit_sequence_regression(
     #[cfg(target_arch = "wasm32")]
     {
         while !abr_switched(&audio) {
-            if next_chunk(&mut audio, "repro_warmup").await.is_none() {
+            if wasm::next_chunk(&mut audio, "repro_warmup").await.is_none() {
                 break;
             }
         }
@@ -547,7 +559,7 @@ async fn live_ephemeral_revisit_sequence_regression(
             let _ = audio.preload();
             for read_idx in 0..consts::CHUNKS_PER_RANDOM_SEEK {
                 let stage = format!("repro_random_seek_{idx}_chunk_{read_idx}");
-                let _ = next_chunk(&mut audio, &stage)
+                let _ = wasm::next_chunk(&mut audio, &stage)
                     .await
                     .unwrap_or_else(|| panic!("{label} random seek stopped early at idx={idx}"));
             }
@@ -569,7 +581,7 @@ async fn live_ephemeral_revisit_sequence_regression(
 
         for idx in 0..consts::SEQUENTIAL_CHUNKS_AFTER_BURST {
             let stage = format!("repro_sequential_after_burst_{idx}");
-            let _ = next_chunk(&mut audio, &stage)
+            let _ = wasm::next_chunk(&mut audio, &stage)
                 .await
                 .unwrap_or_else(|| panic!("{label} sequential read stopped early at chunk {idx}"));
         }
@@ -580,7 +592,7 @@ async fn live_ephemeral_revisit_sequence_regression(
                 .unwrap_or_else(|_| panic!("{label} revisit seek must not fail at idx={idx}"));
             let _ = audio.preload();
             let stage = format!("repro_revisit_{idx}");
-            let _ = next_chunk(&mut audio, &stage)
+            let _ = wasm::next_chunk(&mut audio, &stage)
                 .await
                 .unwrap_or_else(|| panic!("{label} revisit stopped early at idx={idx}"));
         }
@@ -610,7 +622,7 @@ async fn live_real_stream_seek_regression(
     let pools = pools();
     let worker = PlayWorker::new(PlayWorkerConfig::builder(pools.clone()).build());
     let mut audio = build_live_audio(&worker, &pools, url, 24).await;
-    spawn_blocking(move || {
+    native::spawn_blocking(move || {
         let _ = audio.preload();
         let (stage, seek_positions) = match regression {
             SeekRegression::FixedWindow => (
@@ -636,7 +648,7 @@ async fn live_real_stream_seek_regression(
                 )
             }
         };
-        warmup_until_variant_switch(&mut audio, stage);
+        native::warmup_until_variant_switch(&mut audio, stage);
 
         for (idx, pos_secs) in seek_positions.into_iter().enumerate() {
             audio
@@ -645,7 +657,7 @@ async fn live_real_stream_seek_regression(
             let _ = audio.preload();
             for read_idx in 0..consts::CHUNKS_PER_RANDOM_SEEK {
                 let read_stage = format!("{stage}_{idx}_chunk_{read_idx}");
-                let _ = next_chunk(&mut audio, &read_stage)
+                let _ = native::next_chunk(&mut audio, &read_stage)
                     .unwrap_or_else(|| panic!("{label} {stage} read stopped early at idx={idx}"));
             }
         }
@@ -695,11 +707,11 @@ async fn live_real_stream_seek_resume_native(
     .await
     .expect("audio creation");
 
-    spawn_blocking(move || {
+    native::spawn_blocking(move || {
         let _ = audio.preload();
         for warmup_idx in 0..4 {
             let stage = format!("drm_seek_warmup_{warmup_idx}");
-            let _ = next_chunk(&mut audio, &stage).expect("warmup chunk");
+            let _ = native::next_chunk(&mut audio, &stage).expect("warmup chunk");
         }
 
         for (seek_idx, seek_secs) in [30.0, 60.0, 10.0].into_iter().enumerate() {
@@ -713,7 +725,7 @@ async fn live_real_stream_seek_resume_native(
             let mut seek_applied = false;
             for chunk_idx in 0..3 {
                 let stage = format!("drm_seek_{seek_idx}_chunk_{chunk_idx}");
-                let Some(_chunk) = next_chunk(&mut audio, &stage) else {
+                let Some(_chunk) = native::next_chunk(&mut audio, &stage) else {
                     break;
                 };
                 resumed_chunks += 1;
@@ -762,9 +774,9 @@ async fn live_stress_real_stream_seek_read_cache(
 
     let server = TestServerHelper::new().await;
     let ladder = if encrypted {
-        mixed_codec_ladder_encrypted()
+        native::mixed_codec_ladder_encrypted()
     } else {
-        mixed_codec_ladder()
+        native::mixed_codec_ladder()
     };
     let created = server
         .create_hls(
@@ -775,7 +787,7 @@ async fn live_stress_real_stream_seek_read_cache(
         .await
         .expect("create the mixed-codec ladder");
     // Released gates count every segment GET the server answers.
-    let gets: HashMap<(usize, usize), SegmentGateHandle> = (0..VARIANTS)
+    let gets: HashMap<(usize, usize), native::SegmentGateHandle> = (0..VARIANTS)
         .flat_map(|variant| (0..SEGMENTS).map(move |segment| (variant, segment)))
         .map(|(variant, segment)| {
             let gate = server.register_segment_gate(created.token(), variant, segment);
@@ -823,9 +835,9 @@ async fn live_stress_real_stream_seek_read_cache(
         ephemeral,
         label, "Phase 1: warmup until the top variant plays"
     );
-    let (audio, revisited, refetched) = spawn_blocking(move || {
+    let (audio, revisited, refetched) = native::spawn_blocking(move || {
         let _ = audio.preload();
-        warmup_to_variant(&mut audio, TOP_VARIANT, label);
+        native::warmup_to_variant(&mut audio, TOP_VARIANT, label);
 
         let duration_secs = audio.duration().map_or(220.0, |d| d.as_secs_f64());
         let max_seek_secs =
@@ -835,7 +847,7 @@ async fn live_stress_real_stream_seek_read_cache(
             .map(|_| rng.range_f64(1.0, max_seek_secs))
             .collect();
 
-        let random_reads = random_seek_reads(&mut audio, &seek_positions);
+        let random_reads = native::random_seek_reads(&mut audio, &seek_positions);
 
         let fast_seek_burst = browser_usize(consts::FAST_SEEK_BURST, consts::WASM_FAST_SEEK_BURST);
         info!(seeks = fast_seek_burst, "Phase 3: fast seek burst");
@@ -862,7 +874,7 @@ async fn live_stress_real_stream_seek_read_cache(
             sequential_chunks,
             "Phase 4: sequential read after fast seeks"
         );
-        assert_sequential_read(&mut audio, sequential_chunks);
+        native::assert_sequential_read(&mut audio, sequential_chunks);
 
         let revisit_limit = browser_usize(consts::REVISIT_SEEKS, consts::WASM_REVISIT_SEEKS);
         info!(seeks = revisit_limit, "Phase 5: revisit same positions");
@@ -882,10 +894,10 @@ async fn live_stress_real_stream_seek_read_cache(
             let _ = audio.preload();
             let stage = format!("revisit_{idx}");
             for _ in 0..consts::CHUNKS_PER_RANDOM_SEEK {
-                let Some(chunk) = next_chunk(&mut audio, &stage) else {
+                let Some(chunk) = native::next_chunk(&mut audio, &stage) else {
                     break;
                 };
-                let segment = chunk_key(&chunk);
+                let segment = native::chunk_key(&chunk);
                 if random_reads.contains(&segment) {
                     revisited.insert(segment);
                 }
@@ -908,7 +920,7 @@ async fn live_stress_real_stream_seek_read_cache(
     // A memory store of 24 resources evicts during the stress, so only
     // the disk store keeps every segment it read.
     if !ephemeral {
-        let (files, bytes) = file_count_and_size(temp_dir.path());
+        let (files, bytes) = native::file_count_and_size(temp_dir.path());
         assert!(files > 0, "expected cache files on disk, found none");
         assert!(bytes > 0, "expected non-empty cache files");
         assert!(
@@ -975,10 +987,10 @@ async fn live_ephemeral_small_cache_playback(
     );
 
     #[cfg(not(target_arch = "wasm32"))]
-    let chunks_read = spawn_blocking(move || {
+    let chunks_read = native::spawn_blocking(move || {
         let _ = audio.preload();
         let mut chunks_read = 0usize;
-        while next_chunk(&mut audio, "ephemeral_small_cache").is_some() {
+        while native::next_chunk(&mut audio, "ephemeral_small_cache").is_some() {
             chunks_read += 1;
         }
         chunks_read
@@ -989,7 +1001,7 @@ async fn live_ephemeral_small_cache_playback(
     #[cfg(target_arch = "wasm32")]
     let chunks_read = {
         let mut chunks_read = 0usize;
-        while next_chunk(&mut audio, "ephemeral_small_cache")
+        while wasm::next_chunk(&mut audio, "ephemeral_small_cache")
             .await
             .is_some()
         {
@@ -1065,14 +1077,14 @@ async fn live_ephemeral_small_cache_seek_stress(
             .await
             .expect("audio creation");
         info!(label, "Warmup: reading initial chunks");
-        spawn_blocking(move || {
+        native::spawn_blocking(move || {
             let _ = audio.preload();
             for i in 0..browser_usize(
                 consts::SMALL_CACHE_WARMUP_CHUNKS,
                 consts::WASM_SMALL_CACHE_WARMUP_CHUNKS,
             ) {
                 let stage = format!("warmup_{i}");
-                if next_chunk(&mut audio, &stage).is_none() {
+                if native::next_chunk(&mut audio, &stage).is_none() {
                     break;
                 }
             }
@@ -1107,7 +1119,7 @@ async fn live_ephemeral_small_cache_seek_stress(
 
                 for chunk_idx in 0..chunks_per_seek {
                     let stage = format!("seek_{seek_idx}_chunk_{chunk_idx}");
-                    let Some(_chunk) = next_chunk(&mut audio, &stage) else {
+                    let Some(_chunk) = native::next_chunk(&mut audio, &stage) else {
                         break;
                     };
 

@@ -1,3 +1,5 @@
+#![cfg(not(target_arch = "wasm32"))]
+
 use std::num::NonZeroUsize;
 
 use kithara::{
@@ -18,9 +20,10 @@ use kithara_integration_tests::{
     mock::LaneAudio,
     usdt_trace::{self, ProbeEvent},
 };
-#[cfg(not(target_arch = "wasm32"))]
-use kithara_test_fixtures::hls_fixtures::{hls_sized_wav_forty_eight, hls_sized_wav_hundred};
-use kithara_test_fixtures::signal;
+use kithara_test_fixtures::{
+    hls_fixtures::{hls_sized_wav_forty_eight, hls_sized_wav_hundred},
+    signal,
+};
 use kithara_test_utils::{TestTempDir, Xorshift64};
 use num_traits::AsPrimitive;
 use tracing::info;
@@ -288,19 +291,16 @@ fn assert_seek_churn_steady_state(warmup: ChurnSnapshot, end: ChurnSnapshot) {
     );
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 #[kithara::fixture]
 async fn wav_hundred(hls_sized_wav_hundred: Vec<u8>) -> (TestServerHelper, CreatedHls) {
     wav_seek(hls_sized_wav_hundred, 100).await
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 #[kithara::fixture]
 async fn wav_forty_eight(hls_sized_wav_forty_eight: Vec<u8>) -> (TestServerHelper, CreatedHls) {
     wav_seek(hls_sized_wav_forty_eight, 48).await
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 async fn wav_seek(wav_data: Vec<u8>, segment_count: usize) -> (TestServerHelper, CreatedHls) {
     let helper = TestServerHelper::new().await;
     let server = helper
@@ -317,7 +317,6 @@ async fn wav_seek(wav_data: Vec<u8>, segment_count: usize) -> (TestServerHelper,
     (helper, server)
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 #[kithara::fixture]
 async fn flac_hundred() -> (TestServerHelper, CreatedHls) {
     let helper = TestServerHelper::new().await;

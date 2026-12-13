@@ -25,8 +25,6 @@ use kithara::{
     },
     warp::{Pitch, StretchKind, WarpConfig},
 };
-#[cfg(not(target_os = "android"))]
-use kithara_integration_tests::audio_artifact::write_audio_artifact;
 use kithara_integration_tests::{
     bufpool_ext::pools,
     cochlea::{
@@ -168,14 +166,39 @@ pub(super) struct RealtimeCapture {
 }
 
 #[cfg(not(target_os = "android"))]
-#[derive(Serialize, kithara_derive::Mirror)]
-#[mirror(from_ref = RealtimeCapture)]
-pub(super) struct CaptureMetrics {
-    warmup_decode_errors: u64,
-    warmup_underruns: u64,
-    decode_errors: u64,
-    underruns: u64,
-    load_observed_during_capture: bool,
+pub(super) mod native {
+    pub(super) use kithara_integration_tests::audio_artifact::write_audio_artifact;
+    use kithara_integration_tests::cochlea::CochleaReport;
+    use serde::Serialize;
+
+    use super::{RealtimeCapture, SineFit};
+
+    #[derive(Serialize, kithara_derive::Mirror)]
+    #[mirror(from_ref = RealtimeCapture)]
+    pub(crate) struct CaptureMetrics {
+        warmup_decode_errors: u64,
+        warmup_underruns: u64,
+        decode_errors: u64,
+        underruns: u64,
+        load_observed_during_capture: bool,
+    }
+
+    #[derive(Serialize)]
+    pub(super) struct PassthroughManifest<'a> {
+        pub(super) case: &'static str,
+        pub(super) backend: &'a str,
+        pub(super) sample_rate: u32,
+        pub(super) channels: u16,
+        pub(super) block_frames: usize,
+        pub(super) baseline: CaptureMetrics,
+        pub(super) unity: CaptureMetrics,
+        pub(super) unity_under_load: CaptureMetrics,
+        pub(super) baseline_source_fit: &'a SineFit,
+        pub(super) baseline_cochlea: &'a CochleaReport,
+        pub(super) unity_cochlea: &'a CochleaReport,
+        pub(super) unity_under_load_cochlea: &'a CochleaReport,
+        pub(super) failures: &'a [String],
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -206,24 +229,6 @@ pub(super) struct MarkerTiming {
     marker_frames: [usize; 2],
     marker_rms: f32,
     measured_interval_frames: usize,
-}
-
-#[cfg(not(target_os = "android"))]
-#[derive(Serialize)]
-struct PassthroughManifest<'a> {
-    case: &'static str,
-    backend: &'a str,
-    sample_rate: u32,
-    channels: u16,
-    block_frames: usize,
-    baseline: CaptureMetrics,
-    unity: CaptureMetrics,
-    unity_under_load: CaptureMetrics,
-    baseline_source_fit: &'a SineFit,
-    baseline_cochlea: &'a CochleaReport,
-    unity_cochlea: &'a CochleaReport,
-    unity_under_load_cochlea: &'a CochleaReport,
-    failures: &'a [String],
 }
 
 pub(super) fn measure_quiet_sine(samples: &[f32]) -> SineFit {
@@ -923,15 +928,15 @@ pub async fn run_no_sync_passthrough(
     #[cfg(not(target_os = "android"))]
     if record_artifacts {
         let backend_label = backend.to_string().to_ascii_lowercase();
-        let manifest = PassthroughManifest {
+        let manifest = native::PassthroughManifest {
             case: "no-sync-unity-passthrough",
             backend: &backend_label,
             sample_rate: SAMPLE_RATE,
             channels: CHANNELS,
             block_frames: BLOCK_FRAMES,
-            baseline: CaptureMetrics::from(&baseline),
-            unity: CaptureMetrics::from(&unity),
-            unity_under_load: CaptureMetrics::from(&loaded),
+            baseline: native::CaptureMetrics::from(&baseline),
+            unity: native::CaptureMetrics::from(&unity),
+            unity_under_load: native::CaptureMetrics::from(&loaded),
             baseline_source_fit: &baseline_source_fit,
             baseline_cochlea: &baseline_report,
             unity_cochlea: &unity_report,
@@ -939,7 +944,7 @@ pub async fn run_no_sync_passthrough(
             failures: &failures,
         };
         let artifact_case = format!("no-sync-unity-passthrough-{backend_label}");
-        let written = write_audio_artifact(
+        let written = native::write_audio_artifact(
             &artifact_case,
             SAMPLE_RATE,
             CHANNELS,

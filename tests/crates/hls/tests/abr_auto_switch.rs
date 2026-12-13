@@ -1,3 +1,5 @@
+#![cfg(not(target_arch = "wasm32"))]
+
 use kithara::{
     abr::AbrEvent,
     assets::{AssetStore, StorageBackend},
@@ -16,7 +18,6 @@ use kithara_integration_tests::{
     hls_fixture::create_test_downloader,
     mock::LaneAudio,
 };
-#[cfg(not(target_arch = "wasm32"))]
 use kithara_test_fixtures::hls_fixtures::{hls_header_thirty, hls_pcm_thirty};
 use kithara_test_utils::{TestTempDir, pace, temp_dir};
 use tracing::info;
