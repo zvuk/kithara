@@ -642,6 +642,11 @@ async fn deck_fx_chorus_open_change_retune_and_close_during_playback() {
     underruns.checkpoint(harness.metrics(), true, "continued playback at 48 kHz");
 
     set_fx(&harness, route_to(0, RouteKnob::DEFAULT), "close the unit").await;
+    // This deck does not block on underrun, so a route change that has not
+    // reached the callback yet leaves the window it lands in silent. Settle
+    // the transition before reading the dry signal, as `close_and_assert_dry`
+    // does for the blocking decks.
+    let _ = render_effect_window(&harness, 512).await;
     let dry_after = render_effect_window(&harness, 1024).await;
     assert!(
         sounds(&dry_after),
