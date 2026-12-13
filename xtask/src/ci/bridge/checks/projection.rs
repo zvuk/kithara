@@ -35,15 +35,6 @@ impl SourceCi {
         Self(github::observe(github, pull))
     }
 
-    pub(in crate::ci::bridge) fn passed(&self) -> bool {
-        self.0.as_ref().is_ok_and(|snapshot| {
-            snapshot.complete
-                && snapshot.statuses.iter().any(|status| {
-                    status.context == "kithara/github-ci" && status.state == "success"
-                })
-        })
-    }
-
     /// Whether the finished GitHub CI of the head is red. A run still going or
     /// one that could not be read says nothing yet.
     pub(in crate::ci::bridge) fn failed(&self) -> bool {
@@ -237,10 +228,6 @@ mod tests {
                 target_url: None,
             }))
         };
-        assert!(source("success").passed());
-        assert!(!source("failure").passed());
-        assert!(!source("pending").passed());
-        assert!(!SourceCi(Err(anyhow!("unreadable"))).passed());
         assert!(source("failure").failed());
         assert!(!source("pending").failed());
         assert!(!source("success").failed());

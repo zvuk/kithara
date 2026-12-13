@@ -798,6 +798,38 @@ mod tests {
     }
 
     #[test]
+    fn a_green_aggregate_does_not_identify_ready_scope() {
+        let mut branch = run(2, "completed", "success");
+        branch["event"] = json!("push");
+        let mut dispatched = branch.clone();
+        dispatched["event"] = json!("workflow_dispatch");
+        for (event, workflow) in [("push", branch), ("workflow_dispatch", dispatched)] {
+            for conclusion in ["success", "skipped", "neutral"] {
+                let observed = observe_values(
+                    &pull(),
+                    std::slice::from_ref(&workflow),
+                    &[job("CI required", "success"), job("UI", conclusion)],
+                    &[],
+                    &[],
+                )
+                .unwrap();
+                assert!(observed.complete, "{event} {conclusion}");
+                assert_eq!(aggregate(&observed), "success", "{event} {conclusion}");
+            }
+            let missing_ui = observe_values(
+                &pull(),
+                &[workflow],
+                &[job("CI required", "success")],
+                &[],
+                &[],
+            )
+            .unwrap();
+            assert!(missing_ui.complete, "{event} missing ui");
+            assert_eq!(aggregate(&missing_ui), "success", "{event} missing ui");
+        }
+    }
+
+    #[test]
     fn native_jobs_cannot_collide_with_external_statuses_or_provider_checks() {
         let observed = observe_values(
             &pull(),

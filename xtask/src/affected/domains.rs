@@ -52,10 +52,10 @@ pub(crate) struct Member {
 /// member that depends on it, directly or not; the move reaches the pull
 /// request when the two sets meet.
 ///
-/// A move of the CI configuration or of a workspace-wide build input reaches
-/// everything. So does a manifest change: the edges at the other revision
-/// may differ from `members`. Shared paths intersect even outside members;
-/// other paths outside members reach nothing because no member builds them.
+/// CI configuration, configured tooling and workspace-wide inputs reach
+/// everything on either side. Manifests may change graph edges. Main moves
+/// through `kithara-stream` or `kithara-signal` reach everything as shared type owners.
+/// Shared files intersect even outside members; other non-member paths reach nothing.
 pub(crate) fn reaches(
     main_changed: &[String],
     pr_changed: &[String],
@@ -84,7 +84,10 @@ pub(crate) fn reaches(
     }
     let mut pr = BTreeSet::new();
     for path in pr_changed {
-        if input(path) || path.rsplit('/').next() == Some(consts::CARGO_MANIFEST) {
+        if input(path)
+            || path.rsplit('/').next() == Some(consts::CARGO_MANIFEST)
+            || is_global_ci_input(path, tooling_paths)
+        {
             return true;
         }
         pr.extend(owner(path, members));
@@ -306,5 +309,43 @@ mod tests {
             Some("kithara-net")
         );
         assert_eq!(owner("crates/kithara-netx/a.rs", &members), Some("kithara"));
+    }
+
+    #[test]
+    fn a_pull_request_global_ci_or_tooling_input_reaches_an_unrelated_product() {
+        let tooling_paths = [Pattern::new("hooks/local/**").unwrap()];
+        let main = paths(&["crates/kithara-ui/src/lib.rs"]);
+        for changed in [
+            ".config/ci-pins.toml",
+            ".gitlab-ci.yml",
+            "justfile",
+            "clippy.toml",
+            "deny.toml",
+            "rustfmt.toml",
+            "sgconfig.yml",
+            "xtask/src/affected/domains.rs",
+            "hooks/local/pre-commit.sh",
+        ] {
+            assert!(
+                reaches(&main, &paths(&[changed]), &workspace(), &tooling_paths),
+                "{changed}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_github_workflow_reaches_an_unrelated_product_on_either_side() {
+        for (main, pull) in [
+            (".github/workflows/ci.yml", "crates/kithara-ui/src/lib.rs"),
+            (
+                "crates/kithara-audio/src/lib.rs",
+                ".github/workflows/lane.yml",
+            ),
+        ] {
+            assert!(
+                reaches(&paths(&[main]), &paths(&[pull]), &workspace(), &[]),
+                "{main} {pull}"
+            );
+        }
     }
 }

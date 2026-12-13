@@ -102,7 +102,6 @@ struct StartAttempt<'a> {
 struct VerifyOptions<'a> {
     target_sha: &'a str,
     source_failed: bool,
-    source_passed: bool,
 }
 
 trait PullBridge {
@@ -111,7 +110,7 @@ trait PullBridge {
     fn config(&self) -> &BridgeConfig;
     fn open_pull_requests(&self) -> Result<Vec<PullRequest>>;
     fn resolve_trusted_authors(&self) -> Result<TrustedAuthors>;
-    fn observe_source(&self, pull: &PullRequest) -> (bool, bool, Self::Source);
+    fn observe_source(&self, pull: &PullRequest) -> (bool, Self::Source);
     fn report_review_size(&self, pull: &PullRequest, target_sha: &str) -> Result<()>;
     fn report_status(&self, sha: &str, state: &str, detail: &str, url: Option<&str>) -> Result<()>;
 
@@ -203,9 +202,9 @@ impl PullBridge for Bridge {
         })
     }
 
-    fn observe_source(&self, pull: &PullRequest) -> (bool, bool, Self::Source) {
+    fn observe_source(&self, pull: &PullRequest) -> (bool, Self::Source) {
         let source = checks::SourceCi::observe(&self.github, pull);
-        (source.failed(), source.passed(), source)
+        (source.failed(), source)
     }
 
     fn report_review_size(&self, pull: &PullRequest, target_sha: &str) -> Result<()> {
@@ -578,7 +577,7 @@ fn judge_pull<B: PullBridge>(
         if input.trusted_shas.contains(pull.head_sha.as_str()) {
             return Ok(live_ref);
         }
-        let (_, _, source) = bridge.observe_source(pull);
+        let (_, source) = bridge.observe_source(pull);
         let reason = untrusted_reason(pull, input.trusted);
         if let Err(error) = report_untrusted_pull(bridge, pull, &reason, input.base_sha) {
             warn!(
@@ -603,7 +602,7 @@ fn judge_pull<B: PullBridge>(
         return Ok(live_ref);
     };
 
-    let (source_failed, source_passed, source) = bridge.observe_source(pull);
+    let (source_failed, source) = bridge.observe_source(pull);
     if let Err(error) = verify_pull(
         bridge,
         ledger,
@@ -612,7 +611,6 @@ fn judge_pull<B: PullBridge>(
         VerifyOptions {
             target_sha: input.base_sha,
             source_failed,
-            source_passed,
         },
     ) {
         warn!(
@@ -887,7 +885,6 @@ fn verify_pull<B: PullBridge>(
         ledger,
         pull,
         base_sha,
-        options.source_passed,
         |repository, branch, expected_sha| bridge.dispatch_ci(repository, branch, expected_sha),
     )?;
 
@@ -1516,16 +1513,11 @@ fn admit_pull(
     ledger: &Ledger,
     pull: &PullRequest,
     base_sha: &str,
-    source_passed: bool,
     dispatch: impl FnOnce(&str, &str, &str) -> Result<()>,
 ) -> Result<LedgerEntry> {
     if ledger.turns_ready(&pull.head_sha, base_sha, pull.scope)? {
-        let passed_draft = ledger.get(&pull.head_sha, base_sha)?.is_some_and(|entry| {
-            entry.state == VerificationState::Verified && entry.pipeline_id.is_some()
-        });
-        if !source_passed || !passed_draft {
-            dispatch_ready(pull, dispatch)?;
-        }
+        // Aggregate green does not prove Ready scope; check-runs have no kind.
+        dispatch_ready(pull, dispatch)?;
     }
     ledger.reserve(&pull.head_sha, base_sha, pull.scope)
 }
@@ -3152,7 +3144,7 @@ mod tests {
         assert_eq!(reported[0].3, None);
         assert!(ledger.get(&pull.head_sha, "base").unwrap().is_none());
 
-        let entry = admit_pull(&ledger, &pull, "base", false, |_, _, _| Ok(())).unwrap();
+        let entry = admit_pull(&ledger, &pull, "base", |_, _, _| Ok(())).unwrap();
         assert_eq!(entry.scope, Scope::Full);
         assert_eq!(entry.state, VerificationState::Testing);
     }
@@ -3202,7 +3194,6 @@ mod tests {
             &ledger,
             &pull,
             "base",
-            false,
             |repository, branch, expected_sha| {
                 assert_eq!(
                     ledger.get(&pull.head_sha, "base").unwrap().unwrap().scope,
@@ -3227,7 +3218,7 @@ mod tests {
                 pull.head_sha.clone(),
             )]
         );
-        let second = admit_pull(&ledger, &pull, "base", false, |_, _, _| {
+        let second = admit_pull(&ledger, &pull, "base", |_, _, _| {
             panic!("the full reservation already dispatched")
         })
         .unwrap();
@@ -3243,7 +3234,7 @@ mod tests {
             .reserve(&pull.head_sha, "base", Scope::Draft)
             .unwrap();
 
-        let admitted = admit_pull(&ledger, &pull, "base", false, |_, _, _| {
+        let admitted = admit_pull(&ledger, &pull, "base", |_, _, _| {
             Err(anyhow::anyhow!("source dispatch failed"))
         });
         assert!(admitted.is_err());
@@ -4042,8 +4033,8 @@ mod tests {
             })
         }
 
-        fn observe_source(&self, _pull: &PullRequest) -> (bool, bool, Self::Source) {
-            (self.source_failed.get(), !self.source_failed.get(), ())
+        fn observe_source(&self, _pull: &PullRequest) -> (bool, Self::Source) {
+            (self.source_failed.get(), ())
         }
 
         fn report_review_size(&self, _pull: &PullRequest, _target_sha: &str) -> Result<()> {
@@ -4435,7 +4426,7 @@ mod tests {
     }
 
     #[test]
-    fn a_passed_draft_does_not_dispatch_github_ci_again_on_ready() {
+    fn a_passed_draft_still_dispatches_the_ready_github_run() {
         let directory = tempfile::tempdir().unwrap();
         let ledger = Ledger::new(directory.path()).unwrap();
         let pull = ready_pull();
@@ -4453,24 +4444,38 @@ mod tests {
                 None,
             )
             .unwrap();
-        let entry = admit_pull(&ledger, &pull, "base", true, |_, _, _| {
-            panic!("green same-head GitHub CI must be reused")
+        let dispatched = RefCell::new(Vec::new());
+        let entry = admit_pull(&ledger, &pull, "base", |repository, branch, sha| {
+            dispatched.borrow_mut().push((
+                repository.to_owned(),
+                branch.to_owned(),
+                sha.to_owned(),
+            ));
+            Ok(())
         })
         .unwrap();
+        assert_eq!(
+            dispatched.borrow().as_slice(),
+            [(
+                "fork/kithara".to_owned(),
+                "feature".to_owned(),
+                pull.head_sha.clone(),
+            )]
+        );
         assert_eq!(entry.scope, Scope::Full);
         assert!(matches!(
             entry.repeats,
             Some(super::super::ledger::Repeat::RestOfDraft { .. })
         ));
+        admit_pull(&ledger, &pull, "base", |_, _, _| {
+            panic!("a second tick must not dispatch another ready run")
+        })
+        .unwrap();
     }
 
     #[test]
-    fn ready_reuse_needs_green_source_and_exact_head_and_base() {
-        for (source_passed, same_head, same_base) in [
-            (false, true, true),
-            (true, false, true),
-            (true, true, false),
-        ] {
+    fn a_changed_head_or_base_does_not_reuse_draft_proof() {
+        for (same_head, same_base) in [(false, true), (true, false)] {
             let directory = tempfile::tempdir().unwrap();
             let ledger = Ledger::new(directory.path()).unwrap();
             let mut pull = ready_pull();
@@ -4492,21 +4497,15 @@ mod tests {
                 pull.head_sha = "b".repeat(40);
             }
             let base = if same_base { "base" } else { "new-base" };
-            let dispatched = Cell::new(0);
-            let entry = admit_pull(&ledger, &pull, base, source_passed, |_, _, _| {
-                dispatched.set(dispatched.get() + 1);
-                Ok(())
+            let entry = admit_pull(&ledger, &pull, base, |_, _, _| {
+                panic!("a new key has no draft-to-ready transition")
             })
             .unwrap();
-            if same_head && same_base {
-                assert_eq!(dispatched.get(), 1, "missing source green still dispatches");
-            } else {
-                assert_eq!(
-                    entry.repeats, None,
-                    "a different key cannot reuse draft proof"
-                );
-                assert_eq!(entry.attempt, 1);
-            }
+            assert_eq!(
+                entry.repeats, None,
+                "a different key cannot reuse draft proof"
+            );
+            assert_eq!(entry.attempt, 1);
         }
     }
 

@@ -231,7 +231,8 @@ impl Ledger {
                 }
                 return Ok(entry.clone());
             }
-            let entry = fresh(scope)?;
+            let mut entry = fresh(scope)?;
+            entry.updated_at = admitted_updated_at(data, head_sha)?;
             data.verifications.insert(key, entry.clone());
             self.write(data)?;
             Ok(entry)
@@ -360,12 +361,7 @@ impl Ledger {
             {
                 bail!("verification {from} has no disjoint full-green proof");
             }
-            entry.updated_at = entry.updated_at.max(
-                prior
-                    .updated_at
-                    .checked_add(1)
-                    .context("verification timestamp overflowed")?,
-            );
+            entry.updated_at = advance_updated_at(entry.updated_at, prior.updated_at)?;
             let key = ledger_key(head_sha, base_sha);
             if data.verifications.contains_key(&key) {
                 bail!("verification {key} is already open");
@@ -384,7 +380,7 @@ impl Ledger {
         base_sha: &str,
         jobs: Vec<String>,
     ) -> Result<()> {
-        let entry = LedgerEntry {
+        let mut entry = LedgerEntry {
             repeats: Some(Repeat::Failed {
                 from: ledger_key(head_sha, from_base),
                 jobs,
@@ -396,6 +392,7 @@ impl Ledger {
             if data.verifications.contains_key(&key) {
                 bail!("verification {key} is already open");
             }
+            entry.updated_at = admitted_updated_at(data, head_sha)?;
             data.verifications.insert(key, entry);
             self.write(data)
         })
@@ -559,14 +556,7 @@ impl Ledger {
                 })
                 .context("a recorded head has no latest verification")?;
             let mut entry = fresh(latest.1.scope)?;
-            // Later updates must retain this ordering while the clock catches up.
-            entry.updated_at = unix_time()?.max(
-                latest
-                    .1
-                    .updated_at
-                    .checked_add(1)
-                    .context("verification timestamp overflowed")?,
-            );
+            entry.updated_at = admitted_updated_at(data, head_sha)?;
             let admitted = entry.clone();
             data.verifications.insert(key, entry);
             self.write(data)?;
@@ -786,6 +776,32 @@ fn unix_time() -> Result<u64> {
         .as_secs())
 }
 
+/// A new receipt of this head sorts after its latest receipt, even when that
+/// receipt sits ahead of the clock or its key sorts later.
+fn admitted_updated_at(data: &LedgerData, head_sha: &str) -> Result<u64> {
+    let now = unix_time()?;
+    let Some(prior) = data
+        .verifications
+        .iter()
+        .filter_map(|(key, entry)| {
+            let (head, _) = key.split_once(':')?;
+            (head == head_sha).then_some(entry.updated_at)
+        })
+        .max()
+    else {
+        return Ok(now);
+    };
+    advance_updated_at(now, prior)
+}
+
+fn advance_updated_at(now: u64, prior: u64) -> Result<u64> {
+    Ok(now.max(
+        prior
+            .checked_add(1)
+            .context("verification timestamp overflowed")?,
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -848,6 +864,27 @@ mod tests {
         ledger
             .finish(head, base, entry.attempt, 42, state, None)
             .unwrap();
+    }
+
+    fn stamp(ledger: &Ledger, head: &str, base: &str, updated_at: u64) {
+        let key = ledger_key(head, base);
+        ledger
+            .with_locked_data(|data| {
+                data.verifications.get_mut(&key).unwrap().updated_at = updated_at;
+                ledger.write(data)
+            })
+            .unwrap();
+    }
+
+    fn same_head_ahead_of_the_clock(ledger: &Ledger) -> (LedgerEntry, LedgerEntry, u64) {
+        finish_entry(ledger, "head", "zz-old", VerificationState::Rejected);
+        let ahead = unix_time().unwrap() + 60;
+        stamp(ledger, "head", "zz-old", ahead);
+        let prior = ledger.get("head", "zz-old").unwrap().unwrap();
+        finish_entry(ledger, "other", "zz-other", VerificationState::Verified);
+        stamp(ledger, "other", "zz-other", u64::MAX);
+        let unrelated = ledger.get("other", "zz-other").unwrap().unwrap();
+        (prior, unrelated, ahead)
     }
 
     #[test]
@@ -1657,6 +1694,85 @@ mod tests {
             "aa-current"
         );
         assert_eq!(ledger.get("head", "zz-old").unwrap().unwrap(), old);
+    }
+
+    #[test]
+    fn a_new_reservation_stands_on_the_new_base_when_the_clock_is_behind() {
+        let directory = tempfile::tempdir().unwrap();
+        let ledger = Ledger::new(directory.path()).unwrap();
+        let (prior, unrelated, ahead) = same_head_ahead_of_the_clock(&ledger);
+
+        let admitted = ledger.reserve("head", "aa-new", Scope::Full).unwrap();
+
+        assert_eq!(ledger.latest_base("head").unwrap().unwrap().base, "aa-new");
+        assert_eq!(admitted.state, VerificationState::Testing);
+        assert_eq!(admitted.updated_at, ahead + 1);
+        assert_eq!(
+            ledger.reserve("head", "aa-new", Scope::Full).unwrap(),
+            admitted
+        );
+        assert_eq!(
+            ledger.reserve("head", "zz-old", Scope::Full).unwrap(),
+            prior
+        );
+        assert_eq!(ledger.get("head", "zz-old").unwrap().unwrap(), prior);
+        assert_eq!(ledger.get("other", "zz-other").unwrap().unwrap(), unrelated);
+    }
+
+    #[test]
+    fn a_repeat_of_failed_jobs_stands_on_the_new_base_when_the_clock_is_behind() {
+        let directory = tempfile::tempdir().unwrap();
+        let ledger = Ledger::new(directory.path()).unwrap();
+        let (prior, unrelated, ahead) = same_head_ahead_of_the_clock(&ledger);
+
+        ledger
+            .repeat_failed("head", "zz-old", "aa-new", vec!["linux:lint".into()])
+            .unwrap();
+
+        let admitted = ledger.get("head", "aa-new").unwrap().unwrap();
+        assert_eq!(ledger.latest_base("head").unwrap().unwrap().base, "aa-new");
+        assert_eq!(admitted.state, VerificationState::Testing);
+        assert_eq!(admitted.updated_at, ahead + 1);
+        assert_eq!(
+            admitted.repeats,
+            Some(Repeat::Failed {
+                from: "head:zz-old".into(),
+                jobs: vec!["linux:lint".into()],
+            })
+        );
+        assert!(
+            ledger
+                .repeat_failed("head", "zz-old", "aa-new", Vec::new())
+                .is_err()
+        );
+        assert_eq!(ledger.get("head", "aa-new").unwrap().unwrap(), admitted);
+        assert_eq!(ledger.get("head", "zz-old").unwrap().unwrap(), prior);
+        assert_eq!(ledger.get("other", "zz-other").unwrap().unwrap(), unrelated);
+    }
+
+    #[test]
+    fn a_new_admission_rejects_a_timestamp_that_cannot_advance() {
+        let directory = tempfile::tempdir().unwrap();
+        let ledger = Ledger::new(directory.path()).unwrap();
+        finish_entry(&ledger, "head", "zz-old", VerificationState::Rejected);
+        stamp(&ledger, "head", "zz-old", u64::MAX);
+        let prior = ledger.get("head", "zz-old").unwrap().unwrap();
+
+        assert_eq!(
+            ledger.reserve("head", "zz-old", Scope::Full).unwrap(),
+            prior
+        );
+        for repeat in [false, true] {
+            let result = if repeat {
+                ledger.repeat_failed("head", "zz-old", "aa-new", vec!["linux:lint".into()])
+            } else {
+                ledger.reserve("head", "aa-new", Scope::Full).map(drop)
+            };
+            let error = result.unwrap_err().to_string();
+            assert!(error.contains("overflowed"), "{error}");
+            assert!(ledger.get("head", "aa-new").unwrap().is_none());
+        }
+        assert_eq!(ledger.get("head", "zz-old").unwrap().unwrap(), prior);
     }
 
     /// A run someone stopped is released, not recorded. The verification stays
