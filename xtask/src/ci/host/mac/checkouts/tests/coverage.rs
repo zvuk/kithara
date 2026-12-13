@@ -432,7 +432,6 @@ mod api {
     use std::{
         fs,
         path::{Path, PathBuf},
-        process::Child,
         sync::{Arc, Mutex},
         thread,
         time::{Duration, Instant},
@@ -456,15 +455,6 @@ mod api {
     struct Server {
         origin: String,
         seen: Arc<Mutex<Vec<Seen>>>,
-    }
-
-    struct Kill(Child);
-
-    impl Drop for Kill {
-        fn drop(&mut self) {
-            let _ = self.0.kill();
-            let _ = self.0.wait();
-        }
     }
 
     fn serve(respond: impl Fn(&str) -> (u16, String) + Send + 'static) -> Server {
@@ -1377,11 +1367,21 @@ mod api {
 
     #[cfg(target_os = "macos")]
     mod lsof {
-        use std::fs;
+
+        struct Kill(Child);
+
+        impl Drop for Kill {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+
+        use std::{fs, process::Child};
 
         use super::{
-            super::super::prune, Kill, OLD, TOKEN, authority, configured, pipeline_json, process,
-            serve, suite, token_file,
+            super::super::prune, OLD, TOKEN, authority, configured, pipeline_json, process, serve,
+            suite, token_file,
         };
 
         #[test]
