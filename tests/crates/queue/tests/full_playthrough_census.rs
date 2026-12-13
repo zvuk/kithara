@@ -484,8 +484,25 @@ async fn play_to_the_end(census: &Census) -> (Vec<f32>, QueueLog) {
     let mut observed = (None, None, 0, 0, false);
 
     for _ in 0..BLOCK_BUDGET {
-        let _ = census.harness.run(&census.queue, QueueControl::tick).await;
-        rendered.extend(census.harness.render(BLOCK_FRAMES).await);
+        // The tick before the block and the block itself belong to one owner
+        // turn. Posting them separately costs a second owner round trip per
+        // block, and the census's own cost is dominated by those handoffs
+        // rather than by the audio they carry. `OfflinePlayerRender::render`
+        // renders the block and publishes the queue's observations exactly as
+        // `OfflinePlayer::render` does, so the three queue ticks a block has
+        // always had - this one, the session's before the callback, and the
+        // publish after it - and the samples the oracles read are unchanged.
+        let block = census
+            .harness
+            .on_owner({
+                let control = census.queue.clone();
+                move |mut render| {
+                    let _ = control.tick();
+                    render.render(BLOCK_FRAMES)
+                }
+            })
+            .await;
+        rendered.extend(block);
 
         if let (Some(index), Some(duration)) = (
             census.queue.current_index(),
