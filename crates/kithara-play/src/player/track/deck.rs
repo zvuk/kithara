@@ -192,6 +192,11 @@ impl PlayerImpl {
             self.play = Some(at);
             return Ok(None);
         }
+        // A future start already on the deck stays current until its frame.
+        // Replacing it has to shift the slot now, or the earlier start still fires.
+        if self.pending_unapplied_start() {
+            out.supersede(self.seat()?)?;
+        }
         self.send_playback(
             at,
             vec![DeckPart::Start {
@@ -296,6 +301,18 @@ impl PlayerImpl {
             });
         }
         Ok(seq)
+    }
+
+    /// A start that has been sent and has not begun playback.
+    fn pending_unapplied_start(&self) -> bool {
+        !matches!(
+            self.status,
+            TrackStatus::Playing { .. } | TrackStatus::Faded { .. }
+        ) && self.playback_commands.iter().any(|operation| {
+            !operation.obsolete
+                && operation.seq.is_some()
+                && matches!(operation.action, Some(PlaybackAction::Start))
+        })
     }
 
     /// Sends a changed clock to the RT track the deck has already seated; a
