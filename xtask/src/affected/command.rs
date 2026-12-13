@@ -29,7 +29,7 @@ use super::{
 };
 use crate::{
     ci::{PipelineKind, planned_pins, required_pin},
-    config::{CiProjectConfig, KitharaExt},
+    config::{CiProjectConfig, KitharaExt, orchestration_only},
     consts,
 };
 
@@ -382,7 +382,12 @@ fn plan_changes(
         }
         Attribution::Changes(inputs) => inputs,
     };
-    let runner_source_changed = graphs::runner_source(&runner, &inputs);
+    // A change confined to CI's own executor source is verified by the
+    // configurations that build it. The executor starts every product suite
+    // without being part of what they compile, so forcing them full would
+    // rebuild the whole workspace for a change none of them reads.
+    let runner_source_changed = graphs::runner_source(&runner, &inputs)
+        .filter(|_| !orchestration_only(paths.iter().map(String::as_str)));
     if let Some(path) = &runner_source_changed
         && context.base_renderer.is_none()
     {

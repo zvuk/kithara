@@ -283,6 +283,13 @@ pub(crate) const GLOBAL_CI_INPUTS: &[&str] = &[
     "xtask/",
 ];
 
+/// Source that implements CI itself: the executor every lane runs under,
+/// rather than the command a lane runs. A change confined to these paths is
+/// verified by the lanes that own them, not by the product suites the executor
+/// merely starts. Everything else under `xtask/` is shared with the commands
+/// that produce a product verdict, so it stays a full run.
+pub(crate) const CI_ORCHESTRATION_INPUTS: &[&str] = &["xtask/src/ci/"];
+
 /// The file name of a package manifest.
 pub(crate) const CARGO_MANIFEST: &str = "Cargo.toml";
 
