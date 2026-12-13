@@ -161,16 +161,18 @@ coverage:
     mkdir -p "$OUTPUT_DIR"
     rm -f "$COBERTURA" "$LCOV"
     test_rc=0
-    cargo llvm-cov nextest --no-report \
+    # `cargo llvm-cov nextest` owns `--profile` (the Cargo profile), so the
+    # instrumented lane selects its nextest profile through the environment.
+    NEXTEST_PROFILE=coverage cargo llvm-cov nextest --no-report \
       --workspace --exclude kithara-fuzz \
       --features flash \
       --cargo-profile test-release || test_rc=$?
-    cargo llvm-cov nextest --no-report \
+    NEXTEST_PROFILE=coverage cargo llvm-cov nextest --no-report \
       -p kithara-ui \
       --features kithara-ui/capture \
       --cargo-profile test-release \
       --ignore-default-filter || test_rc=$?
-    cargo llvm-cov nextest --no-report \
+    NEXTEST_PROFILE=coverage cargo llvm-cov nextest --no-report \
       -p kithara-app \
       --features kithara-app/backend-cpal \
       --cargo-profile test-release \
