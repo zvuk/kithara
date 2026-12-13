@@ -24,7 +24,7 @@ use kithara::{
     signal::SessionFrame,
     sync::TempoTrajectory,
 };
-use kithara_command::{PublicationState, Rejection, When};
+use kithara_command::{PublicationGuard, PublicationState, Rejection, When};
 use kithara_integration_tests::offline::{
     OfflineHostHarness, PublicationLog, PublicationOwner,
     linked::{
@@ -339,7 +339,7 @@ impl PublicationHarness {
         out
     }
 
-    async fn close(self) -> PublicationLog {
+    async fn close(self, pending: Option<&PublicationGuard>) -> PublicationLog {
         let Self {
             host,
             players,
@@ -349,11 +349,44 @@ impl PublicationHarness {
             log,
             _store_dir,
         } = self;
+        let held_votes = pending.map(|guard| {
+            let held = held_vote_counts(&players);
+            assert!(
+                !held.is_empty() && held.iter().all(|count| *count > 0),
+                "host close starts while every held vote is still alive: {held:?}"
+            );
+            assert!(
+                fixture_observers_remain(&players),
+                "host close starts while every fixture observer still holds the publication"
+            );
+            assert_eq!(
+                guard.state(),
+                PublicationState::Preparing,
+                "the publication is still preparing when host close begins: {guard:?}"
+            );
+            (guard, held)
+        });
         host.close().await;
         assert!(
             players.iter().all(|player| player.is_closed()),
             "host close drops every linked deck mailbox"
         );
+        if let Some((guard, held)) = held_votes {
+            let still = held_vote_counts(&players);
+            assert_eq!(
+                still, held,
+                "host close leaves the held votes alive: before {held:?}, after {still:?}"
+            );
+            assert!(
+                fixture_observers_remain(&players),
+                "host close leaves the fixture observers holding the publication"
+            );
+            assert_eq!(
+                guard.state(),
+                PublicationState::Aborted,
+                "dropping the host aborts the unaccepted publication: {guard:?}"
+            );
+        }
         drop(players);
         kithara::platform::tokio::task::spawn_blocking(move || worker.shutdown_and_join())
             .await
@@ -362,6 +395,20 @@ impl PublicationHarness {
         drop(_store_dir);
         log.lock().clone()
     }
+}
+
+fn held_vote_counts(players: &[PublicationDeck]) -> Vec<usize> {
+    players
+        .iter()
+        .map(|player| player.observe(|observation| observation.held_votes.len()))
+        .collect()
+}
+
+fn fixture_observers_remain(players: &[PublicationDeck]) -> bool {
+    !players.is_empty()
+        && players
+            .iter()
+            .all(|player| player.observe(|observation| observation.publication.is_some()))
 }
 
 fn publication_grid() -> BeatGridModel {
@@ -520,7 +567,7 @@ async fn a_prepared_track_joins_without_disturbing_the_sounding_voice() {
         before, boundary,
         "the sine moves, so a restarted voice cannot match its continuation"
     );
-    alone.close().await;
+    alone.close(None).await;
 
     let mut running = PublicationHarness::new(1).await;
     let _sounding = running.play_deck(0, &sine()).await;
@@ -599,7 +646,7 @@ async fn a_prepared_track_joins_without_disturbing_the_sounding_voice() {
         "the sounding voice keeps playing through the join: {:?}",
         participant_view(&running.players[0])
     );
-    running.close().await;
+    running.close(None).await;
 }
 
 #[kithara::test(tokio, platform = all)]
@@ -718,7 +765,7 @@ async fn an_epoch_restart_between_preparation_and_acceptance_refuses_exact_tempo
         peak(&pcm) > 0.2,
         "the refused edit does not silence the participants"
     );
-    harness.close().await;
+    harness.close(None).await;
 }
 
 #[kithara::test(tokio, platform = all)]
@@ -792,7 +839,7 @@ async fn a_source_failure_after_acceptance_keeps_the_peer_on_the_accepted_tempo(
         peak(&peer) > 0.2,
         "the peer keeps sounding on the accepted plan"
     );
-    harness.close().await;
+    harness.close(None).await;
 }
 
 #[kithara::test(tokio, platform = all)]
@@ -834,12 +881,7 @@ async fn shutdown_releases_the_publication_session() {
         PublicationState::Preparing,
         "the decks are still holding an unaccepted publication"
     );
-    let log = harness.close().await;
-    assert_eq!(
-        guard.state(),
-        PublicationState::Aborted,
-        "dropping the host aborts the unaccepted publication: {guard:?}"
-    );
+    let log = harness.close(Some(&guard)).await;
     let settled = log.settlements(seq);
     assert!(
         log.admitted
@@ -848,11 +890,7 @@ async fn shutdown_releases_the_publication_session() {
         "the aborted seq is the exact When::At admission"
     );
     assert!(
-        settled.iter().all(|item| tempo_refusal(item, target)),
-        "closing the host does not accept the unpublished tempo: {settled:?}"
-    );
-    assert!(
-        settled.iter().all(|item| !tempo_accepted(item)),
-        "shutdown does not accept the unpublished tempo: {settled:?}"
+        settled.is_empty(),
+        "closing the host records no final pass for the unpublished tempo: {settled:?}"
     );
 }
