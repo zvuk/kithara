@@ -475,6 +475,26 @@ mod api {
         respond: impl Fn(&str) -> (u16, String) + Send + 'static,
         date: Option<&'static str>,
     ) -> Server {
+        serve_metadata(respond, date, |path, body| {
+            if !path.contains("/jobs?") && !path.contains("/bridges?") {
+                return None;
+            }
+            let full = serde_json::from_str::<Vec<serde_json::Value>>(body)
+                .is_ok_and(|rows| rows.len() == 100);
+            let page = path.rsplit("page=").next().unwrap().parse::<u32>().unwrap();
+            Some(if full {
+                (page + 1).to_string()
+            } else {
+                String::new()
+            })
+        })
+    }
+
+    fn serve_metadata(
+        respond: impl Fn(&str) -> (u16, String) + Send + 'static,
+        date: Option<&'static str>,
+        next_page: impl Fn(&str, &str) -> Option<String> + Send + 'static,
+    ) -> Server {
         let server = tiny_http::Server::http("127.0.0.1:0").expect("bind the fake GitLab");
         let origin = format!("http://{}", server.server_addr());
         let seen = Arc::new(Mutex::new(Vec::new()));
@@ -490,7 +510,12 @@ mod api {
                     token_ok,
                 });
                 let (status, body) = respond(&path);
+                let next = next_page(&path, &body);
                 let mut response = tiny_http::Response::from_string(body).with_status_code(status);
+                if let Some(next) = next {
+                    response
+                        .add_header(tiny_http::Header::from_bytes("X-Next-Page", next).unwrap());
+                }
                 if let Some(date) = date {
                     response.add_header(tiny_http::Header::from_bytes("Date", date).unwrap());
                 }
@@ -924,6 +949,79 @@ mod api {
                 .join("workspaces/gitlab/group/project/20")
                 .exists()
         );
+    }
+
+    #[test]
+    fn short_page_with_next_header_still_reads_the_pending_retry() {
+        let root = tempfile::tempdir().unwrap();
+        let checkout = suite(root.path(), "2379059", 11_509_416);
+        let server = serve_metadata(
+            |path| {
+                if path.contains("/jobs?") {
+                    let row = if path.ends_with("page=1") {
+                        job_json(
+                            11_509_416,
+                            "apple:ios-test-build",
+                            "failed",
+                            false,
+                            2_379_059,
+                            "failed",
+                        )
+                    } else {
+                        job_json(
+                            11_600_000,
+                            "apple:ios-test",
+                            "pending",
+                            false,
+                            2_379_059,
+                            "failed",
+                        )
+                    };
+                    return authority(&serde_json::json!([row]).to_string());
+                }
+                standard(path)
+            },
+            None,
+            |path, _| {
+                if path.contains("/jobs?") && path.ends_with("page=1") {
+                    Some("2".into())
+                } else if path.contains("/jobs?") || path.contains("/bridges?") {
+                    Some(String::new())
+                } else {
+                    None
+                }
+            },
+        );
+        let token = token_file(root.path(), TOKEN);
+        let config = configured(root.path(), &server.origin, &token, 60);
+        prune(&config, &process(root.path())).unwrap();
+        assert!(
+            paths(&server)
+                .iter()
+                .any(|path| path.contains("/jobs?") && path.ends_with("page=2"))
+        );
+        assert!(checkout.exists());
+    }
+
+    #[test]
+    fn incomplete_or_nonadvancing_pagination_keeps_the_checkout() {
+        for header in [None, Some("invalid"), Some("1"), Some("3")] {
+            let root = tempfile::tempdir().unwrap();
+            let checkout = suite(root.path(), "2379059", 11_509_416);
+            let server = serve_metadata(standard, None, move |path, _| {
+                if path.contains("/jobs?") {
+                    header.map(str::to_owned)
+                } else if path.contains("/bridges?") {
+                    Some(String::new())
+                } else {
+                    None
+                }
+            });
+            let token = token_file(root.path(), TOKEN);
+            let config = configured(root.path(), &server.origin, &token, 60);
+            prune(&config, &process(root.path())).unwrap();
+            assert!(checkout.exists());
+        }
     }
 
     #[test]

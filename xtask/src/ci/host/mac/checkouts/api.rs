@@ -86,6 +86,7 @@ pub(super) struct Gitlab {
     pub(super) deadline: Instant,
     pub(super) halted: bool,
     server_now: Option<SystemTime>,
+    next_page_header: Option<String>,
 }
 
 impl Gitlab {
@@ -108,6 +109,7 @@ impl Gitlab {
             deadline: Instant::now() + budget,
             halted: false,
             server_now: None,
+            next_page_header: None,
         };
         match api.activate() {
             Ok(()) => Ok(Some(api)),
@@ -196,13 +198,31 @@ impl Gitlab {
                     return Err(Control::Keep);
                 }
             }
-            let full = batch.len() == consts::PIPELINE_CHECKOUT_PAGE_LEN;
+            let next = self.next_inventory_page(page)?;
             collected.extend(batch);
-            if !full {
-                return Ok(collected);
+            match next {
+                Some(next) => page = next,
+                None => return Ok(collected),
             }
-            page = page.checked_add(1).ok_or(Control::Keep)?;
         }
+    }
+
+    fn next_inventory_page(&self, current: u32) -> Result<Option<u32>, Control> {
+        let Some(header) = &self.next_page_header else {
+            warn!("pipeline checkout pagination metadata missing; retaining the checkout");
+            return Err(Control::Keep);
+        };
+        if header.is_empty() {
+            return Ok(None);
+        }
+        let next = header.parse::<u32>().ok();
+        if next.is_none() || next != current.checked_add(1) {
+            warn!(
+                "pipeline checkout pagination did not advance coherently; retaining the checkout"
+            );
+            return Err(Control::Keep);
+        }
+        Ok(next)
     }
 
     fn get<T: serde::de::DeserializeOwned>(
@@ -237,6 +257,11 @@ impl Gitlab {
     ) -> Result<T, Control> {
         let status = response.status();
         self.server_now = response_clock(response.headers());
+        self.next_page_header = response
+            .headers()
+            .get("x-next-page")
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_owned);
         if status == StatusCode::NOT_FOUND {
             return Err(self.missing(scope));
         }
