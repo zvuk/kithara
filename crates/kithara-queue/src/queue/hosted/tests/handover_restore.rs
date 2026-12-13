@@ -4933,6 +4933,267 @@ async fn a_seated_paused_replacement_owns_its_slot_until_its_receipt(
     rig.finish().await;
 }
 
+#[derive(Clone, Copy)]
+enum SeatedStart {
+    Exact(i64),
+    Replacement { discarded: i64, kept: i64 },
+    Next(i64),
+    Late(i64),
+}
+
+fn queued_start(rig: &mut HandoverRig, slot: Slot) -> bool {
+    rig.deck
+        .ring
+        .publish()
+        .expect("publish transport still waiting on the seat");
+    rig.deck.inbox.drain();
+    rig.deck
+        .inbox
+        .scope(rig.deck.scope)
+        .expect("deck scope")
+        .pending_commands()
+        .any(|part| matches!(part, DeckPart::Start { slot: started, .. } if *started == slot))
+}
+
+fn start_frames(receipts: &[Receipt<DeckProtocol>], slot: Slot) -> Vec<SessionFrame> {
+    receipts
+        .iter()
+        .filter_map(|receipt| {
+            let starts = receipt.batch().commands.iter().any(
+                |part| matches!(part, DeckPart::Start { slot: started, .. } if *started == slot),
+            );
+            if !starts {
+                return None;
+            }
+            match receipt.outcome() {
+                Outcome::Applied { at, .. } => Some(*at),
+                outcome @ Outcome::Rejected(_) => {
+                    panic!("the seated replacement's start was refused: {outcome:?}")
+                }
+            }
+        })
+        .collect()
+}
+
+fn assert_replacement_playing(rig: &HandoverRig, playing: bool) {
+    let current = rig
+        .queue
+        .current_track()
+        .expect("the seated replacement is current");
+    assert_eq!(
+        matches!(
+            current.snapshot().as_ref().status,
+            PlayingStatus::Playing { .. }
+        ),
+        playing,
+        "playback follows the start retained until the seat receipt"
+    );
+}
+
+#[kithara::test(tokio)]
+#[case::exact_at(SeatedStart::Exact(1_024))]
+#[case::replacement_at(SeatedStart::Replacement { discarded: 1_024, kept: 2_048 })]
+#[case::next(SeatedStart::Next(2_048))]
+#[case::late(SeatedStart::Late(256))]
+#[kithara::hang_watchdog]
+async fn a_seated_paused_replacement_keeps_its_requested_start_until_its_receipt(
+    #[by_ref] worker_owner: &WorkerOwner,
+    #[case] start: SeatedStart,
+) {
+    let config = DeckMixerConfig::builder()
+        .slots(std::num::NonZeroUsize::new(1).expect("one mixer slot"))
+        .build();
+    let mut rig = HandoverRig::playing_with_config(
+        &worker_owner.0,
+        ["item-1.wav", "item-2.wav", "item-3.wav"],
+        config,
+    )
+    .await;
+    let id = rig.ids[0];
+    let slot = rig.slot(0);
+    rig.apply(QueueCommand::Pause { at: When::Next })
+        .expect("pause");
+    let paused = rig
+        .deck
+        .block(SessionFrame::new(256), 0.0)
+        .expect("pause block");
+    rig.settle(paused);
+    rig.queue.deck.mixer.slots[usize::from(slot.get())].state = SlotState::Stopped;
+    rig.queue.clock = Some((SessionFrame::new(384), FrameCount::new(128)));
+    let alternate = fixture_uri(rig.dir.path(), "alternate.wav");
+    seed_fixture(
+        rig.queue.config.store.as_ref().expect("fixture store"),
+        &alternate,
+        kithara_test_fixtures::assets::fixed_constant_wav_cd_half_1024().bytes(),
+    );
+    rig.apply(QueueCommand::ReplaceSource {
+        id,
+        source: alternate.into(),
+    })
+    .expect("source change");
+    rig.load(0, 64.295).await;
+    let seat = rig
+        .deck
+        .block(SessionFrame::new(512), 0.0)
+        .expect("seat block");
+    assert!(
+        seat.iter().any(|receipt| {
+            matches!(receipt.outcome(), Outcome::Applied { .. })
+                && receipt.batch().commands.iter().any(|part| {
+                    matches!(
+                        part,
+                        DeckPart::Returned(Returned::Pcm { slot: seated, .. }) if *seated == slot
+                    )
+                })
+        }),
+        "the executor seats the replacement before its receipt settles"
+    );
+    rig.queue.clock = Some((SessionFrame::new(384), FrameCount::new(128)));
+
+    let plays = match start {
+        SeatedStart::Exact(frame) | SeatedStart::Late(frame) => {
+            vec![When::At(SessionFrame::new(frame))]
+        }
+        SeatedStart::Replacement { discarded, kept } => vec![
+            When::At(SessionFrame::new(discarded)),
+            When::At(SessionFrame::new(kept)),
+        ],
+        SeatedStart::Next(discarded) => {
+            vec![When::At(SessionFrame::new(discarded)), When::Next]
+        }
+    };
+    for at in plays {
+        let sent = rig.apply(QueueCommand::Play { at });
+        if matches!(start, SeatedStart::Late(_)) {
+            assert!(
+                matches!(sent, Err(PlayError::Late)),
+                "a start behind the queue clock is refused: {sent:?}"
+            );
+        } else {
+            assert!(
+                matches!(sent, Ok(None)),
+                "the seated replacement does not start before its receipt: {sent:?}"
+            );
+        }
+    }
+
+    let bound = rig
+        .queue
+        .target
+        .map(|target| (target.bound, target.playing));
+    match start {
+        SeatedStart::Exact(frame) => assert_eq!(
+            bound,
+            Some((Some(TargetBound::At(SessionFrame::new(frame))), true)),
+            "the exact start stays on the seated target"
+        ),
+        SeatedStart::Replacement { kept, .. } => assert_eq!(
+            bound,
+            Some((Some(TargetBound::At(SessionFrame::new(kept))), true)),
+            "a later exact start replaces the one already retained"
+        ),
+        SeatedStart::Next(_) => {
+            assert!(
+                !matches!(bound, Some((Some(TargetBound::At(_)), _))),
+                "Next does not keep an earlier exact start: {bound:?}"
+            );
+            assert_eq!(bound.map(|(_, playing)| playing), Some(true));
+        }
+        SeatedStart::Late(frame) => {
+            assert_ne!(
+                bound.map(|(bound, _)| bound),
+                Some(Some(TargetBound::At(SessionFrame::new(frame)))),
+                "a refused late start is not retained"
+            );
+            assert_eq!(bound.map(|(_, playing)| playing), Some(false));
+        }
+    }
+    assert!(
+        !queued_start(&mut rig, slot),
+        "play is not sent before the seat receipt"
+    );
+
+    rig.settle(seat);
+    assert_eq!(rig.queue.current, Some(id));
+    assert!(rig.queue.target.is_none());
+    let immediate = rig
+        .deck
+        .block(SessionFrame::new(640), 0.0)
+        .expect("block after the seat receipt");
+    let immediate_starts = start_frames(&immediate, slot);
+    rig.settle(immediate);
+    match start {
+        SeatedStart::Exact(frame) => {
+            assert!(
+                immediate_starts.is_empty(),
+                "the exact start is not the next block: {immediate_starts:?}"
+            );
+            let started = rig
+                .deck
+                .block(SessionFrame::new(frame), 0.0)
+                .expect("exact start");
+            assert_eq!(
+                start_frames(&started, slot),
+                vec![SessionFrame::new(frame)],
+                "the seat receipt starts at the requested frame"
+            );
+            rig.settle(started);
+            assert_replacement_playing(&rig, true);
+        }
+        SeatedStart::Replacement { discarded, kept } => {
+            assert!(
+                immediate_starts.is_empty(),
+                "the retained start is not the next block: {immediate_starts:?}"
+            );
+            let discarded_block = rig
+                .deck
+                .block(SessionFrame::new(discarded), 0.0)
+                .expect("discarded exact frame");
+            assert!(
+                start_frames(&discarded_block, slot).is_empty(),
+                "the first exact start does not survive a replacement"
+            );
+            rig.settle(discarded_block);
+            let started = rig
+                .deck
+                .block(SessionFrame::new(kept), 0.0)
+                .expect("retained exact start");
+            assert_eq!(
+                start_frames(&started, slot),
+                vec![SessionFrame::new(kept)],
+                "the seat receipt starts at the latest exact frame"
+            );
+            rig.settle(started);
+            assert_replacement_playing(&rig, true);
+        }
+        SeatedStart::Next(discarded) => {
+            assert_eq!(
+                immediate_starts,
+                vec![SessionFrame::new(640)],
+                "Next still starts on the next block"
+            );
+            let later = rig
+                .deck
+                .block(SessionFrame::new(discarded), 0.0)
+                .expect("earlier exact frame");
+            assert!(
+                start_frames(&later, slot).is_empty(),
+                "Next does not fire the exact frame it replaced"
+            );
+            rig.settle(later);
+            assert_replacement_playing(&rig, true);
+        }
+        SeatedStart::Late(_) => {
+            assert!(
+                immediate_starts.is_empty(),
+                "a refused late start does not play the replacement: {immediate_starts:?}"
+            );
+            assert_replacement_playing(&rig, false);
+        }
+    }
+    rig.finish().await;
+}
+
 #[kithara::test(tokio)]
 #[case::paused(false)]
 #[case::playing(true)]

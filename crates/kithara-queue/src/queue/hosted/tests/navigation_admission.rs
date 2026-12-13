@@ -9,7 +9,7 @@ use kithara_events::TrackId;
 use kithara_play::{CrossfadeSettings, Position, Track, TrackCommand};
 use kithara_render::{
     LaneApplied, LaneProtocol,
-    bridge::{DeckEvent, Slot, SlotMark},
+    bridge::{DeckEvent, Fade, Slot, SlotMark},
 };
 use kithara_signal::{FrameCount, SegmentId, SessionFrame};
 use kithara_sync::SpeedCurve;
@@ -255,6 +255,54 @@ impl Custody {
                 .expect("the queue holds this track");
             run(track, out)
         })
+    }
+
+    /// Admits an exact crossfade of the preloaded successor. No tempo child is
+    /// published. The returned handover is that fade.
+    fn arm_exact_crossfade(&mut self, frame: SessionFrame) -> Seq {
+        let entered = self
+            .apply(QueueCommand::Next {
+                transition: Transition::Crossfade,
+                at: When::At(frame),
+            })
+            .expect("the future crossfade is admitted")
+            .expect("the native fade");
+        self.expect_pending_crossfade(frame, entered);
+        let successor = self.second;
+        self.pass(move |queue, _| {
+            let target = queue.target.expect("the crossfade is armed");
+            assert!(
+                target.transition == Transition::Crossfade && !target.settings.duration.is_zero(),
+                "the armed handover of {successor} is a crossfade"
+            );
+        });
+        entered
+    }
+
+    /// The manual exact crossfade `fade` is still the pending handover.
+    fn expect_pending_crossfade(&mut self, frame: SessionFrame, fade: Seq) {
+        let successor = self.second;
+        self.pass(move |queue, _| {
+            let target = queue.target.expect("the crossfade stays armed");
+            assert_eq!(
+                (
+                    target.to,
+                    target.auto,
+                    target.bound,
+                    target.stale,
+                    target.transition,
+                    queue.pending_handover.map(|pending| pending.seq),
+                ),
+                (
+                    successor,
+                    false,
+                    Some(TargetBound::At(frame)),
+                    None,
+                    Transition::Crossfade,
+                    Some(fade),
+                )
+            );
+        });
     }
 }
 
@@ -1328,6 +1376,306 @@ async fn a_refused_pause_or_seek_keeps_a_staged_source_change(
             "the refused seek keeps the staged change"
         );
         assert_eq!(queue.target.map(|target| target.to), Some(first));
+    });
+    custody.finish().await;
+}
+
+#[kithara::test(tokio)]
+#[kithara::hang_watchdog]
+async fn a_same_frame_hard_cut_replaces_a_pending_manual_crossfade(
+    #[by_ref] worker_owner: &WorkerOwner,
+) {
+    // Two items and no published tempo child. The exact crossfade is the
+    // manual handover of the successor. A hard cut at that same frame replaces
+    // it: the fade is answered stale, then the hard cut enters on that frame.
+    let mut custody = Custody::sounding(&worker_owner.0).await;
+    custody.preload();
+    let second = custody.second;
+    let frame = SessionFrame::new(4_096);
+    let fade = custody.arm_exact_crossfade(frame);
+    let fade_profile = custody
+        .pass(|queue, _| queue.target.expect("the armed crossfade").settings)
+        .admit(frame, Some(&mock::planned_tempo()))
+        .expect("the crossfade profile");
+
+    custody
+        .apply(QueueCommand::Next {
+            transition: Transition::None,
+            at: When::At(frame),
+        })
+        .expect("the same-frame hard cut replaces the pending crossfade");
+    let hard_profile = custody
+        .pass(|queue, _| {
+            let target = queue.target.expect("the successor stays the target");
+            assert_eq!(
+                (target.to, target.bound, target.stale, target.transition),
+                (
+                    second,
+                    Some(TargetBound::At(frame)),
+                    Some(fade),
+                    Transition::None,
+                )
+            );
+            assert!(target.settings.duration.is_zero());
+            assert_eq!(
+                queue.pending_handover.map(|pending| pending.seq),
+                Some(fade),
+                "the fade stays pending until the deck answers it"
+            );
+            target.settings
+        })
+        .admit(frame, Some(&mock::planned_tempo()))
+        .expect("the hard cut profile");
+
+    let withdrawn = custody
+        .deck
+        .block(SessionFrame::new(512), 0.0)
+        .expect("the withdrawal block");
+    assert!(
+        withdrawn.iter().any(|receipt| {
+            receipt.seq() == fade
+                && matches!(receipt.outcome(), Outcome::Rejected(Rejection::Stale))
+                && receipt.batch().commands.iter().any(|part| match part {
+                    DeckPart::Start {
+                        fade: Fade::Crossfade(envelope),
+                        ..
+                    }
+                    | DeckPart::Fade { envelope, .. } => envelope == &fade_profile,
+                    _ => false,
+                })
+        }),
+        "the armed crossfade is answered stale"
+    );
+    for receipt in withdrawn {
+        let seq = receipt.seq();
+        let (outcome, mut batch) = receipt.into();
+        with_outbox(&mut custody.queue, &mut custody.deck, |queue, out| {
+            Player::settle(
+                queue,
+                TrackReceipt::Deck {
+                    seq,
+                    outcome: &outcome,
+                    batch: &mut batch,
+                },
+                out,
+            );
+        });
+    }
+
+    let hard_cut = custody.pass(|queue, _| {
+        let target = queue.target.expect("the hard cut stays on its frame");
+        assert_eq!(
+            (target.to, target.bound, target.transition, target.stale),
+            (second, Some(TargetBound::At(frame)), Transition::None, None)
+        );
+        let pending = queue
+            .pending_handover
+            .expect("the hard cut is submitted after the fade goes stale");
+        assert_eq!(pending.item, second);
+        assert_ne!(pending.seq, fade);
+        pending.seq
+    });
+    let entered = custody.deck.block(frame, 0.0).expect("the hard cut block");
+    assert!(
+        entered.iter().any(|receipt| {
+            receipt.seq() == hard_cut
+                && matches!(receipt.outcome(), Outcome::Applied { at, .. } if *at == frame)
+                && receipt.batch().commands.iter().any(|part| {
+                    matches!(
+                        part,
+                        DeckPart::Start {
+                            fade: Fade::Crossfade(envelope),
+                            ..
+                        } if envelope == &hard_profile
+                    )
+                })
+        }),
+        "the replacement is a hard cut on the requested frame"
+    );
+    custody.finish().await;
+}
+
+#[kithara::test(tokio)]
+async fn a_different_frame_or_untimed_next_leaves_a_pending_manual_crossfade(
+    #[by_ref] worker_owner: &WorkerOwner,
+) {
+    let mut custody = Custody::sounding(&worker_owner.0).await;
+    custody.preload();
+    let frame = SessionFrame::new(4_096);
+    let fade = custody.arm_exact_crossfade(frame);
+
+    assert!(
+        matches!(
+            custody.apply(QueueCommand::Next {
+                transition: Transition::None,
+                at: When::At(SessionFrame::new(8_192)),
+            }),
+            Err(PlayError::NotReady)
+        ),
+        "another frame does not replace the pending crossfade"
+    );
+    custody.expect_pending_crossfade(frame, fade);
+
+    assert!(
+        matches!(
+            custody.apply(QueueCommand::Next {
+                transition: Transition::None,
+                at: When::Next,
+            }),
+            Ok(None)
+        ),
+        "an untimed next does not replace the pending crossfade"
+    );
+    custody.expect_pending_crossfade(frame, fade);
+    custody.finish().await;
+}
+
+#[kithara::test(tokio)]
+async fn a_different_item_exact_next_leaves_a_pending_manual_crossfade(
+    #[by_ref] worker_owner: &WorkerOwner,
+) {
+    let mut custody = Custody::sounding(&worker_owner.0).await;
+    custody.preload();
+    let third = TrackId::allocate();
+    let third_source = fixture_uri(custody.directory.path(), "third.wav");
+    custody
+        .apply(QueueCommand::Append {
+            id: third,
+            source: third_source.into(),
+            position: Position::ZERO,
+        })
+        .expect("the third item is queued");
+    custody.preload_id(third);
+    let frame = SessionFrame::new(4_096);
+    let fade = custody.arm_exact_crossfade(frame);
+    let third_role = custody.pass(|queue, _| {
+        let held = queue
+            .active
+            .position(|active| active.item == third)
+            .expect("the other item is on the deck");
+        queue.active.get(held).expect("the other item").role
+    });
+
+    assert!(
+        matches!(
+            custody.apply(QueueCommand::Next {
+                transition: Transition::None,
+                at: When::At(frame),
+            }),
+            Err(PlayError::NotReady)
+        ),
+        "an exact entry of another prepared item stays refused"
+    );
+    custody.expect_pending_crossfade(frame, fade);
+    custody.pass(|queue, _| {
+        let held = queue
+            .active
+            .position(|active| active.item == third)
+            .expect("the other item stays on the deck");
+        assert_eq!(
+            queue.active.get(held).expect("the other item").role,
+            third_role,
+            "the other item keeps the role it held"
+        );
+    });
+    custody.finish().await;
+}
+
+#[kithara::test(tokio)]
+async fn an_unprepared_exact_next_leaves_a_pending_manual_crossfade(
+    #[by_ref] worker_owner: &WorkerOwner,
+) {
+    let mut custody = Custody::sounding(&worker_owner.0).await;
+    custody.preload();
+    let third = TrackId::allocate();
+    let third_source = fixture_uri(custody.directory.path(), "third.wav");
+    custody
+        .apply(QueueCommand::Append {
+            id: third,
+            source: third_source.into(),
+            position: Position::ZERO,
+        })
+        .expect("the third item is queued");
+    let frame = SessionFrame::new(4_096);
+    let fade = custody.arm_exact_crossfade(frame);
+
+    assert!(
+        matches!(
+            custody.apply(QueueCommand::Next {
+                transition: Transition::None,
+                at: When::At(frame),
+            }),
+            Err(PlayError::NotReady)
+        ),
+        "an exact entry of an unprepared item stays refused"
+    );
+    custody.expect_pending_crossfade(frame, fade);
+    custody.pass(|queue, _| {
+        assert!(queue.incoming_index(third).is_none());
+        assert!(
+            queue
+                .active
+                .position(|active| active.item == third)
+                .is_none(),
+            "the unprepared item is not seated"
+        );
+    });
+    custody.finish().await;
+}
+
+#[kithara::test(tokio)]
+async fn a_late_exact_next_leaves_a_pending_manual_crossfade(#[by_ref] worker_owner: &WorkerOwner) {
+    let mut custody = Custody::sounding(&worker_owner.0).await;
+    custody.preload();
+    let frame = SessionFrame::new(4_096);
+    let fade = custody.arm_exact_crossfade(frame);
+
+    assert!(
+        matches!(
+            custody.apply(QueueCommand::Next {
+                transition: Transition::None,
+                at: When::At(SessionFrame::new(0)),
+            }),
+            Err(PlayError::Late)
+        ),
+        "a frame already passed stays late"
+    );
+    custody.expect_pending_crossfade(frame, fade);
+    custody.finish().await;
+}
+
+#[kithara::test(tokio)]
+async fn an_exact_manual_crossfade_stays_refused_while_published_tempo_custody_stands(
+    #[by_ref] worker_owner: &WorkerOwner,
+) {
+    let mut custody = Custody::sounding(&worker_owner.0).await;
+    custody.preload();
+    let second = custody.second;
+    let (mut owner, _child) = custody.propose();
+    custody.publish(&mut owner);
+    let frame = SessionFrame::new(4_096);
+
+    assert!(
+        matches!(
+            custody.apply(QueueCommand::Next {
+                transition: Transition::Crossfade,
+                at: When::At(frame),
+            }),
+            Err(PlayError::NotReady)
+        ),
+        "an exact crossfade stays refused while the tempo child is published"
+    );
+    custody.pass(|queue, _| {
+        assert!(queue.target.is_none());
+        assert!(queue.pending_handover.is_none());
+        let held = queue
+            .active
+            .position(|active| active.item == second)
+            .expect("the successor stays on the deck");
+        assert_eq!(
+            queue.active.get(held).expect("successor").role,
+            Role::Preloaded
+        );
     });
     custody.finish().await;
 }
