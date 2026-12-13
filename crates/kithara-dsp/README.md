@@ -80,6 +80,8 @@ assert_eq!(samples, [0.0, 0.5]);
 
 <tr><td><code>filter::SvfDesign</code></td><td>Checked LP/HP fixed-cutoff design and its strict cutoff ceiling; <code>StateVariableFilter::process_fixed</code> runs prepared gains without carrying policy</td></tr>
 
+<tr><td><code>filter::AllPassCascade</code></td><td>Normalized first-order all-pass stages in series per channel with output feedback and one cutoff per frame and channel; moving cutoffs never add energy, a silent residual at or below −120 dBFS clears the history, and nothing allocates</td></tr>
+
 <tr><td><code>filter::decay_frames</code></td><td>Geometric decay count from unit amplitude at the largest pole radius of a prepared SVF design</td></tr>
 
 <tr><td><code>filter::Coefficients</code></td><td>The <code>biquad</code> crate's RBJ cookbook designs (with <code>Type</code>, <code>Hertz</code> and <code>Errors</code>), re-exported as the one import path</td></tr>

@@ -86,6 +86,8 @@ assert!(left.iter().chain(&right).all(|s| s.is_finite()));
 
 <tr><td><code>chorus::Chorus</code></td><td>Bounded stereo deck chorus with ranged BaseDelay, Rate, Depth, and StereoPhase; storage reserved up to constructor maximum rate, retune preserving history</td></tr>
 
+<tr><td><code>phaser::Phaser</code></td><td>Wet stereo phaser over six DSP all-pass stages per channel with ranged Rate, Depth, Center and PhaserFeedback; a quadrature LFO sweeps two octaves either side of the center below 0.45 of the rate, retune keeps history, and the tail retires on the first silent frame whose residual energy reaches −120 dBFS</td></tr>
+
 <tr><td><code>reverb::Reverb</code></td><td>Bounded stereo deck reverb with ranged RT60 decay, damping and width; rings are reserved through the constructor's maximum rate and retune preserves their history</td></tr>
 
 <tr><td><code>GainDb</code></td><td>Band gain in dB, clamped to a fixed range</td></tr>

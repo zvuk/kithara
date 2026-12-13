@@ -76,3 +76,10 @@ pub(crate) const REVERB_TAIL_THRESHOLD: f64 = 1e-6;
 
 /// Maximum frames per chorus processing span and stack LFO scratch size.
 pub(crate) const CHORUS_CHUNK_FRAMES: usize = 128;
+
+/// All-pass stages per phaser channel.
+pub(crate) const PHASER_STAGES: usize = 6;
+/// Octaves the phaser sweeps either side of its center at full depth.
+pub(crate) const PHASER_OCTAVES: f64 = 2.0;
+/// LFO phase lead of the right phaser channel, in turns.
+pub(crate) const PHASER_STEREO_TURNS: f64 = 0.25;
