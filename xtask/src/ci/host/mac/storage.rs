@@ -149,7 +149,7 @@ fn env_text(process: &Process, name: &str) -> Option<String> {
 /// has to be `$CI_BUILDS_DIR/$CI_PROJECT_PATH/$CI_PIPELINE_ID/apple-ios-test/<job>`.
 /// A recording reads only the variables it was given, so the executor's
 /// checkout is not this job's path.
-fn admit_clone_path(process: &Process) -> Result<()> {
+pub(super) fn admit_clone_path(process: &Process) -> Result<()> {
     let Some(raw) = env_text(process, "GIT_CLONE_PATH") else {
         return Ok(());
     };

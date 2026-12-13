@@ -31,6 +31,9 @@ pub(crate) struct MacArgs {
 
 #[derive(Debug, Subcommand)]
 enum MacCommand {
+    /// Hold a consumer handoff until its lane enters the build or the job expires.
+    #[command(hide = true)]
+    HoldConsumer,
     /// Create and validate the bounded APFS volume and dedicated CI account.
     Bootstrap,
     /// Configure Xcode and install the root-owned CI service binary.
@@ -139,6 +142,7 @@ pub(crate) fn run(args: &MacArgs) -> Result<()> {
 
 fn execute(args: &MacArgs, config: &CiConfig, process: &Process) -> Result<()> {
     match &args.command {
+        MacCommand::HoldConsumer => super::consumer::serve(config, process),
         MacCommand::Bootstrap => SystemSetup::new(config, process).bootstrap(),
         MacCommand::Finish => {
             SystemSetup::new(config, process).finish()?;
@@ -190,7 +194,19 @@ fn execute(args: &MacArgs, config: &CiConfig, process: &Process) -> Result<()> {
             });
             let storage = HostStorage::new(config, process)?;
             if matches!(args.command, MacCommand::Preflight) {
-                storage.preflight()
+                let mut holder = std::process::Command::new(std::env::current_exe()?);
+                holder
+                    .args(["ci", "host", "mac", "--config"])
+                    .arg(&args.config)
+                    .arg("--pins")
+                    .arg(&args.pins)
+                    .arg("hold-consumer");
+                let owner = super::consumer::protect(config, process, &mut holder)?;
+                storage.preflight()?;
+                if let Some(owner) = owner {
+                    owner.detach();
+                }
+                Ok(())
             } else {
                 storage.cleanup()
             }
