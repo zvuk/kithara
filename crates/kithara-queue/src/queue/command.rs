@@ -14,7 +14,7 @@ use super::{
     Queue, Transition,
     slots::{LoadState, Role},
     transition::TransitionRequest,
-    types::{Placement, SeekPosition},
+    types::{Placement, SeekPosition, TargetBound},
 };
 use crate::{
     ActionAtItemEnd, AdvanceReason, PlaybackOrder, QueueError, QueueEvent, QueueRepeatMode,
@@ -554,9 +554,8 @@ where
         output: Option<&OutputSnapshot>,
         out: &mut Outbox<'_>,
     ) -> Result<Option<Seq>, QueueError> {
-        if let Some(target) = self.target.as_mut().filter(|target| target.seated()) {
-            target.set_playing(true);
-            return Ok(None);
+        if self.target.is_some_and(|target| target.seated()) {
+            return self.play_seated_at(at);
         }
         let requested = self
             .target
@@ -608,6 +607,32 @@ where
                 out,
             )
         }
+    }
+
+    /// Keeps the replacement start on its target until the seat receipt;
+    /// `Next` clears an earlier exact start without sending before that receipt.
+    fn play_seated_at(&mut self, at: When<SessionFrame>) -> Result<Option<Seq>, QueueError> {
+        match at {
+            When::At(frame) => {
+                if frame < self.earliest()? {
+                    return Err(PlayError::Late.into());
+                }
+                self.target.as_mut().ok_or(PlayError::NotReady)?.bound =
+                    Some(TargetBound::At(frame));
+            }
+            When::Next => {
+                let target = self.target.as_mut().ok_or(PlayError::NotReady)?;
+                target.bound = target
+                    .bound
+                    .filter(|bound| !matches!(bound, TargetBound::At(_)));
+            }
+            When::Deferred => return Err(PlayError::Untimed.into()),
+        }
+        self.target
+            .as_mut()
+            .ok_or(PlayError::NotReady)?
+            .set_playing(true);
+        Ok(None)
     }
 
     fn set_eq_gain(

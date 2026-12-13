@@ -206,7 +206,9 @@ where
 
     /// Rewrites the armed transition a request names again. An exact entry is
     /// admitted before the rewrite replaces anything: its refusal, or an entry
-    /// that cannot proceed now, restores the transition as it stood.
+    /// that cannot proceed now, restores the transition as it stood. Replacing
+    /// a pending manual handover at its own frame withdraws that handover
+    /// first and leaves it pending until the stale receipt.
     pub(super) fn retarget_request(
         &mut self,
         request: TransitionRequest,
@@ -228,7 +230,9 @@ where
         if matches!(at, When::At(_)) {
             self.refuse_exact_under_custody(id)?;
         }
-        if self.target.is_some_and(|target| target.auto) {
+        let replace_pending_manual =
+            matches!(at, When::At(frame) if self.same_frame_pending_manual(id, frame));
+        if self.target.is_some_and(|target| target.auto) || replace_pending_manual {
             self.withdraw_transition(out)?;
         }
         let target = self.target.as_mut().ok_or(PlayError::NotReady)?;
