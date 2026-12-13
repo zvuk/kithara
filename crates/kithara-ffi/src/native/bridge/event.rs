@@ -1271,10 +1271,10 @@ mod tests {
         // The FFI surface calls the session from the caller's thread, never
         // from a runtime worker.
         let owner = completed(spawn_blocking(move || {
-            crate::native::session::insert_with(|worker, settings| {
+            crate::native::session::insert_with(|worker, host| {
                 let prep = ResourcePrep::builder().worker(worker).build();
                 FfiQueue::new(
-                    QueueConfig::with_factory(native_pools::factory(settings))
+                    QueueConfig::with_factory(native_pools::factory(host.settings()))
                         .prep(prep)
                         .store(queue_store)
                         .build(),

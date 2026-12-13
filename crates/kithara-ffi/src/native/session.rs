@@ -1,12 +1,11 @@
 use std::sync::OnceLock;
 
 use kithara::{
-    host::{HostConfig, HostOwned, HostSettings, HostSettingsControl, RealtimeOutput},
+    host::{HostConfig, HostOwned, HostSettingsControl, RealtimeOutput},
     link::LinkedDeck,
     platform::{CancelScope, sync::Mutex},
     play::{DeckControl, PlayError, PlayWorkerConfig},
 };
-use kithara_config::Configure;
 
 use crate::{
     native::pools::FfiHost,
@@ -201,7 +200,7 @@ pub fn set_host_output(output: FfiRealtimeOutput) -> Result<(), FfiError> {
 }
 
 pub(crate) fn insert_with<P>(
-    build: impl FnOnce(FfiWorker, HostSettings) -> P,
+    build: impl FnOnce(FfiWorker, &FfiHost) -> P,
 ) -> Result<HostOwned<P>, PlayError>
 where
     P: LinkedDeck<FfiPools> + DeckControl,
@@ -209,7 +208,7 @@ where
     let mut slot = host().lock();
     let result = {
         let session = slot.active()?;
-        let player = build(session.worker.clone(), session.host.settings());
+        let player = build(session.worker.clone(), &session.host);
         let inserted = session.host.insert(player);
         let tear_down = inserted.is_err() && session.host.is_empty();
         (inserted, tear_down)
