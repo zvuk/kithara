@@ -188,7 +188,6 @@ where
             fn host_room(&self) -> usize;
             fn begin_pass(&mut self);
             fn pass(&mut self) -> Vec<kithara::host::HostSettled>;
-            fn release_open_tempo(&mut self);
         }
     }
 }

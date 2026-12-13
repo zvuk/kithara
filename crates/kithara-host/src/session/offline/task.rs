@@ -295,9 +295,6 @@ where
             hang_reset!();
         }
         self.posts.drain(&mut self.owner, &mut self.mailbox);
-        if stopped {
-            self.owner.release_open_tempo();
-        }
         if requests.is_empty() {
             self.posts.pass(&mut self.owner, false);
         }

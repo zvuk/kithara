@@ -53,9 +53,7 @@ pub use player::{
     offline_queue_fixture_with_options, resource_from_reader, resource_from_reader_with_src,
 };
 #[cfg(feature = "link")]
-pub use publication_owner::{
-    AdmittedTempo, PublicationLog, PublicationOwner, SettledTempo, TempoSettlement,
-};
+pub use publication_owner::{AdmittedTempo, PublicationLog, PublicationOwner};
 #[cfg(not(target_arch = "wasm32"))]
 pub use ticker::QueueTicker;
 pub use window::{TimedPlayerEvent, WindowStats};

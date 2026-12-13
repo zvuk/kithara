@@ -160,7 +160,6 @@ impl HostOwner<TestPools> for RigOwner {
             fn transport(&mut self) -> Option<crate::api::SessionTransportSnapshot>;
             fn begin_pass(&mut self);
             fn pass(&mut self) -> Vec<HostSettled>;
-            fn release_open_tempo(&mut self);
             fn require_continuous_output(&mut self);
             fn clock(&self) -> Option<crate::PassClock>;
             fn host_room(&self) -> usize;

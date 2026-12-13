@@ -93,9 +93,6 @@ pub(super) fn engine_thread<S, O: HostOwner<S>>(
             }
         }
         posts.drain(&mut owner, &mut mailbox);
-        if shutdown {
-            owner.release_open_tempo();
-        }
         posts.pass(&mut owner, true);
         hang_tick!("native engine pass has not completed".to_owned());
         if shutdown {

@@ -1,6 +1,9 @@
 use std::task::Waker;
 
-use kithara_command::{Batch, ChannelConfig, Inbox, Outcome, Rejection, Sender, When, channel};
+use kithara_command::{
+    Batch, ChannelConfig, Inbox, Outcome, PublicationGuard, PublicationState, Rejection, Sender,
+    When, channel,
+};
 use kithara_config::{Config, ConfigOwner};
 use kithara_play::{
     DeckPass, HostedDeck, Outbox, PlayError, PlayWorker, PlayWorkerConfig, TempoBounds,
@@ -22,6 +25,7 @@ struct Member {
     worker: PlayWorker<TestPools>,
     ready: bool,
     affected: bool,
+    guards: Vec<PublicationGuard>,
 }
 
 impl HostedDeck<TestPools> for Member {
@@ -46,6 +50,7 @@ impl HostedDeck<TestPools> for Member {
             return Ok(());
         }
         let participant = proposal.participants.pop().ok_or(PlayError::NotReady)?;
+        self.guards.push(participant.guard());
         let at = LaneFrame {
             segment: SegmentId::FIRST,
             frame: u64::try_from(i64::from(proposal.at))
@@ -96,6 +101,7 @@ fn member() -> (Member, Inbox<LaneProtocol>) {
             worker: PlayWorker::new(PlayWorkerConfig::builder(pools()).build()),
             ready: true,
             affected: true,
+            guards: Vec::new(),
         },
         inbox,
     )
@@ -820,4 +826,29 @@ fn a_refused_replacement_leaves_a_published_predecessor_accepted() {
     let answers = state.owner.pass();
     assert!(settled_ok(&answers, old, target));
     assert_eq!(applied_tempo(&state), 180.0);
+}
+
+#[kithara::test]
+fn dropping_the_owner_aborts_an_unaccepted_exact_publication() {
+    let (mut state, _lanes) = pair();
+    let seq = tempo(&mut state, 180.0, When::At(SessionFrame::new(16_384))).expect("exact");
+    assert!(state.owner.session.tempo_admission.is_pending());
+    let mut guards = Vec::new();
+    state.owner.each_deck(&mut |_, member, _, _| {
+        guards.extend(member.guards.iter().cloned());
+    });
+    assert_eq!(guards.len(), 2, "both members retained the shared decision");
+    assert!(
+        guards
+            .iter()
+            .all(|guard| guard.state() == PublicationState::Preparing),
+        "the exact publication is still preparing: {guards:?}"
+    );
+    drop(state);
+    assert!(
+        guards
+            .iter()
+            .all(|guard| guard.state() == PublicationState::Aborted),
+        "dropping the owner aborts the unaccepted publication for {seq:?}: {guards:?}"
+    );
 }

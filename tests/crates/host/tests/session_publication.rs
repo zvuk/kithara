@@ -5,7 +5,9 @@ use std::num::NonZeroU32;
 use kithara::{
     assets::{AssetStore, StorageBackend},
     beat::{BeatGridModel, BeatGridState, GridBeat, RawBeatGrid, SCHEMA_VERSION},
-    host::{HostCommand, HostConfig, HostSettings, HostSettingsChange, HostSettingsControl},
+    host::{
+        HostCommand, HostConfig, HostSettings, HostSettingsChange, HostSettingsControl, HostSettled,
+    },
     link::{
         GridAnswer, LinkedConfig, LinkedFactory, LinkedHost, LinkedHostCommand, LinkedHostConfig,
         SyncStatus,
@@ -22,9 +24,9 @@ use kithara::{
     signal::SessionFrame,
     sync::TempoTrajectory,
 };
-use kithara_command::When;
+use kithara_command::{PublicationState, Rejection, When};
 use kithara_integration_tests::offline::{
-    OfflineHostHarness, PublicationLog, PublicationOwner, TempoSettlement,
+    OfflineHostHarness, PublicationLog, PublicationOwner,
     linked::{
         LinkObservation, LinkOwnerInputKind, LinkedOwner, LinkedQueue, LinkedQueueHandle,
         ObservedFactory,
@@ -48,6 +50,8 @@ const EPOCH_RACE_LEAD_BLOCKS: usize = 32;
 const EPOCH_RACE_LEAD_FRAMES: u64 = BLOCK_FRAMES_U64 * EPOCH_RACE_LEAD_BLOCKS as u64;
 const JOIN_SEAT_BLOCKS: usize = 4;
 const JOIN_LEAD_FRAMES: u64 = 4_096;
+const PREJOIN_PEAK: f32 = 1.0e-3;
+const JOIN_PEAK: f32 = 0.05;
 
 type PublicationHost = OfflineHostHarness<TestPools, PublicationOwner<LinkedOwner<TestPools>>>;
 type PublicationDeck = LinkedQueueHandle<TestPools>;
@@ -473,12 +477,27 @@ fn peer_lane(deck: &PublicationDeck) -> Vec<(SyncStatus, PlayStatus, f32)> {
     })
 }
 
-fn mix_delta(actual: &[f32], alone: &[f32]) -> f32 {
+fn mix_peak_delta(actual: &[f32], alone: &[f32]) -> f32 {
     actual
         .iter()
         .zip(alone)
         .map(|(sample, control)| (sample - control).abs())
-        .sum()
+        .fold(0.0, f32::max)
+}
+
+fn tempo_refusal(settled: &HostSettled, target: Tempo) -> bool {
+    matches!(
+        settled,
+        HostSettled::Settings {
+            change: HostSettingsChange::Tempo(tempo),
+            outcome: Err(Rejection::Stale | Rejection::Aborted),
+            ..
+        } if *tempo == target
+    )
+}
+
+fn tempo_accepted(settled: &HostSettled) -> bool {
+    matches!(settled, HostSettled::Settings { outcome: Ok(_), .. })
 }
 
 #[kithara::test(tokio, platform = all)]
@@ -490,6 +509,11 @@ async fn a_prepared_track_joins_without_disturbing_the_sounding_voice() {
     let origin = alone.host.position();
     let join_at = origin + JOIN_LEAD_FRAMES;
     let before = alone.render_until(join_at).await;
+    assert_eq!(
+        alone.host.position(),
+        join_at,
+        "the sounding window ends on the join frame"
+    );
     let boundary = alone.measure_pcm().await;
     assert_varies(&before, "alone sine");
     assert_ne!(
@@ -520,9 +544,24 @@ async fn a_prepared_track_joins_without_disturbing_the_sounding_voice() {
     let frame = SessionFrame::new(i64::try_from(join_at).expect("session frame fits"));
     running.schedule_play(joined, frame).await;
     let before_join = running.render_until(join_at).await;
-    let before_delta = mix_delta(&before_join, &before);
+    assert_eq!(
+        running.host.position(),
+        join_at,
+        "the joined window ends on the join frame"
+    );
+    assert_eq!(
+        before_join.len(),
+        before.len(),
+        "the pre-join windows cover the same frames"
+    );
+    let before_peak = mix_peak_delta(&before_join, &before);
     let at_boundary = running.measure_pcm().await;
-    let boundary_delta = mix_delta(&at_boundary, &boundary);
+    assert_eq!(
+        at_boundary.len(),
+        boundary.len(),
+        "the boundary windows cover the same frames"
+    );
+    let boundary_peak = mix_peak_delta(&at_boundary, &boundary);
     let plays = running.players[joined].observe(|observation| {
         observation
             .play_requests
@@ -535,8 +574,12 @@ async fn a_prepared_track_joins_without_disturbing_the_sounding_voice() {
         "the joiner starts at the exact future frame: {plays:?}"
     );
     assert!(
-        boundary_delta > before_delta * 10.0 && boundary_delta > 1.0,
-        "the incoming deck changes the measured mix at its frame, not before it: before {before_delta}, at {boundary_delta}"
+        before_peak < PREJOIN_PEAK,
+        "the mix before the join frame matches the sounding voice: peak {before_peak}"
+    );
+    assert!(
+        boundary_peak > JOIN_PEAK && boundary_peak > before_peak,
+        "the incoming deck contributes at its frame: peak {boundary_peak}, before {before_peak}"
     );
     assert!(
         slot_playing(&running.players[joined]),
@@ -571,8 +614,19 @@ async fn an_epoch_restart_between_preparation_and_acceptance_refuses_exact_tempo
     let target = Tempo::new(180.0).expect("exact tempo");
     let frame = SessionFrame::new(i64::try_from(at).expect("session frame fits"));
     let prepared_before = prepared_frames(&harness.players);
+    for player in &harness.players {
+        player.hold_tempo_vote();
+    }
 
     let seq = harness.admit_exact(target, at).await;
+    let guard = harness.players[0]
+        .publication_guard()
+        .expect("a linked participant retained the publication");
+    assert_eq!(
+        guard.state(),
+        PublicationState::Preparing,
+        "the publication is still preparing before the route restart"
+    );
     let premature = harness.log().settlements(seq);
     assert!(
         premature.is_empty(),
@@ -598,13 +652,7 @@ async fn an_epoch_restart_between_preparation_and_acceptance_refuses_exact_tempo
     let mut blocks = 0;
     loop {
         let settled = harness.log().settlements(seq);
-        let refused = settled.iter().any(|item| {
-            item.tempo == target
-                && matches!(
-                    item.outcome,
-                    TempoSettlement::Stale | TempoSettlement::Aborted | TempoSettlement::Late
-                )
-        });
+        let refused = settled.iter().any(|item| tempo_refusal(item, target));
         if refused {
             assert!(
                 harness.host.position() < at,
@@ -624,6 +672,19 @@ async fn an_epoch_restart_between_preparation_and_acceptance_refuses_exact_tempo
         blocks += 1;
     }
     let settled = harness.log().settlements(seq);
+    assert!(
+        settled.iter().any(|item| tempo_refusal(item, target)),
+        "the route restart refuses the exact When::At tempo with Stale or Aborted: {settled:?}"
+    );
+    assert!(
+        settled.iter().all(|item| !tempo_accepted(item)),
+        "the refused exact tempo is not accepted: {settled:?}"
+    );
+    assert_eq!(
+        guard.state(),
+        PublicationState::Aborted,
+        "the unaccepted publication aborts when its preparation leaves the old axis: {guard:?}"
+    );
     let mut blocks = 0;
     while harness.host.session_grid().await.axis() == axis_before {
         assert!(
@@ -642,22 +703,6 @@ async fn an_epoch_restart_between_preparation_and_acceptance_refuses_exact_tempo
     assert_ne!(
         axis_after, axis_before,
         "the route restart advances the session epoch"
-    );
-    assert!(
-        settled.iter().any(|item| {
-            item.tempo == target
-                && matches!(
-                    item.outcome,
-                    TempoSettlement::Stale | TempoSettlement::Aborted | TempoSettlement::Late
-                )
-        }),
-        "the route restart refuses the exact When::At tempo: {settled:?}"
-    );
-    assert!(
-        settled
-            .iter()
-            .all(|item| !matches!(item.outcome, TempoSettlement::Accepted(_))),
-        "the refused exact tempo is not accepted: {settled:?}"
     );
     let after = harness.host.with(|host| host.tempo()).await;
     assert_ne!(
@@ -761,7 +806,18 @@ async fn shutdown_releases_the_publication_session() {
     let frame = SessionFrame::new(i64::try_from(at).expect("session frame fits"));
     let target = Tempo::new(128.0).expect("admitted tempo");
     let prepared_before = prepared_frames(&harness.players);
+    for player in &harness.players {
+        player.hold_tempo_vote();
+    }
     let seq = harness.admit_exact(target, at).await;
+    let guard = harness.players[0]
+        .publication_guard()
+        .expect("shutdown follows a held publication");
+    assert_eq!(
+        guard.state(),
+        PublicationState::Preparing,
+        "shutdown starts while the publication is still preparing"
+    );
     let after = prepared_frames(&harness.players);
     let added = frames_added(&prepared_before, &after);
     assert_eq!(
@@ -773,11 +829,17 @@ async fn shutdown_releases_the_publication_session() {
         harness.log().settlements(seq).is_empty(),
         "the exact tempo is still unpublished when shutdown begins"
     );
-    assert!(
-        harness.players.iter().all(|player| !player.is_closed()),
-        "the decks are live until the host closes"
+    assert_eq!(
+        guard.state(),
+        PublicationState::Preparing,
+        "the decks are still holding an unaccepted publication"
     );
     let log = harness.close().await;
+    assert_eq!(
+        guard.state(),
+        PublicationState::Aborted,
+        "dropping the host aborts the unaccepted publication: {guard:?}"
+    );
     let settled = log.settlements(seq);
     assert!(
         log.admitted
@@ -786,19 +848,11 @@ async fn shutdown_releases_the_publication_session() {
         "the aborted seq is the exact When::At admission"
     );
     assert!(
-        settled.iter().any(|item| {
-            item.tempo == target
-                && matches!(
-                    item.outcome,
-                    TempoSettlement::Aborted | TempoSettlement::Unanswered
-                )
-        }),
-        "shutdown releases the unpublished exact tempo: {settled:?}"
+        settled.iter().all(|item| tempo_refusal(item, target)),
+        "closing the host does not accept the unpublished tempo: {settled:?}"
     );
     assert!(
-        settled
-            .iter()
-            .all(|item| !matches!(item.outcome, TempoSettlement::Accepted(_))),
+        settled.iter().all(|item| !tempo_accepted(item)),
         "shutdown does not accept the unpublished tempo: {settled:?}"
     );
 }

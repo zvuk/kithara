@@ -372,8 +372,6 @@ impl HostOwner<TestPools> for ScriptedHost {
 
     fn begin_pass(&mut self) {}
 
-    fn release_open_tempo(&mut self) {}
-
     fn clock(&self) -> Option<PassClock> {
         self.control.edit(|script| script.clock)
     }

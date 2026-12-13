@@ -20,7 +20,7 @@ use kithara::{
     queue::{Queue, QueueCommand, QueueControl, TrackSource, Transition},
     signal::{FrameCount, SegmentId, SessionFrame},
 };
-use kithara_command::{Outcome, Rejection, Seq, When};
+use kithara_command::{Outcome, Participant, PublicationGuard, Rejection, Seq, When};
 use kithara_render::{
     LaneFrame, LoadRefusal,
     bridge::{DeckEvent, DeckPart, DeckSnapshot, SlotSnapshot, SlotState},
@@ -91,6 +91,12 @@ pub struct LinkObservation {
     pub deck: Vec<(Seq, LinkVerdict)>,
     pub ready_cues: Vec<(TrackId, Seq)>,
     pub timeline: Vec<serde_json::Value>,
+    /// Keeps the next shared tempo vote out of the lane until the test drops it.
+    pub hold_tempo_vote: bool,
+    /// The decision of a vote this harness is holding.
+    pub publication: Option<PublicationGuard>,
+    /// Votes kept out of the lane so their preparation cannot publish.
+    pub held_votes: Vec<Participant>,
 }
 
 impl LinkObservation {
@@ -492,15 +498,44 @@ impl ObservedTrack {
     }
 }
 
+fn held_vote_seq() -> Seq {
+    let (postbox, _mailbox) = kithara_command::mailbox::<(), ()>();
+    postbox
+        .post(())
+        .expect("a held tempo vote still answers the linked owner")
+        .seq()
+}
+
+fn delay_vote(observation: &Mutex<LinkObservation>, command: &mut TrackCommand) -> Option<Seq> {
+    if !observation.lock().hold_tempo_vote {
+        return None;
+    }
+    let taken = std::mem::replace(command, TrackCommand::Supersede);
+    let TrackCommand::ProposeSpeed { participant, .. } = taken else {
+        *command = taken;
+        return None;
+    };
+    let guard = participant.guard();
+    {
+        let mut observation = observation.lock();
+        observation.publication = Some(guard);
+        observation.held_votes.push(participant);
+    }
+    Some(held_vote_seq())
+}
+
 impl Player for ObservedTrack {
     type Command = TrackCommand;
     type Snapshot = TrackSnapshot;
 
     fn apply(
         &mut self,
-        command: Self::Command,
+        mut command: Self::Command,
         out: &mut Outbox<'_>,
     ) -> Result<Option<Seq>, PlayError> {
+        if let Some(seq) = delay_vote(&self.observation, &mut command) {
+            return Ok(Some(seq));
+        }
         let traced = self.trace_command(&command, out);
         let loading = matches!(command, TrackCommand::Load { .. });
         let native = self.native_seek(&command);
@@ -1004,6 +1039,21 @@ where
         read(&self.observation.lock())
     }
 
+    /// Holds the next shared tempo vote in this deck instead of handing it to the lane.
+    ///
+    /// The linked participant still plans and takes the vote. The lane never
+    /// prepares it, so the publication stays [`kithara_command::PublicationState::Preparing`]
+    /// until the owner aborts or drops it.
+    pub fn hold_tempo_vote(&self) {
+        self.observation.lock().hold_tempo_vote = true;
+    }
+
+    /// The publication decision captured while a vote is held.
+    #[must_use]
+    pub fn publication_guard(&self) -> Option<PublicationGuard> {
+        self.observation.lock().publication.clone()
+    }
+
     pub fn probe(&self, command: LinkProbeCommand<S>) {
         let wake = {
             let mut probes = self.commands.lock();
@@ -1096,7 +1146,7 @@ where
     S: HasPool<u8> + HasPool<f32> + Send + Sync + 'static,
 {
     inner: LinkedQueue<S>,
-    preparing: Option<(usize, kithara_command::PublicationGuard)>,
+    preparing: Option<(usize, PublicationGuard)>,
     observation: Arc<Mutex<LinkObservation>>,
     commands: Arc<Mutex<LinkProbes<S>>>,
 }
@@ -1431,11 +1481,7 @@ where
         proposal: &mut kithara::play::TempoProposal<'_>,
         out: &mut Outbox<'_>,
     ) -> Result<(), PlayError> {
-        if let Some(decision) = proposal
-            .participants
-            .last()
-            .map(kithara_command::Participant::guard)
-        {
+        if let Some(decision) = proposal.participants.last().map(Participant::guard) {
             let mut observation = self.observation.lock();
             let index = observation.owner_inputs.len();
             observation.owner_inputs.push(LinkOwnerInput {
