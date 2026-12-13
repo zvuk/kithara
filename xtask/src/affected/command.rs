@@ -922,7 +922,7 @@ mod tests {
                                 arguments.next();
                             }
                         }
-                        "--ignore-default-filter" | "--timings" | "--locked" => {}
+                        "--ignore-default-filter" | "--timings" | "--locked" | "--no-run" => {}
                         "--" => break,
                         _ => expected.push(argument.clone()),
                     }

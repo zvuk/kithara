@@ -363,6 +363,28 @@ mod tests {
         assert!(floating_tag("kithara-ci").is_err());
     }
 
+    /// Skill validators are baked when the toolchain image builds, and the
+    /// runner and Android images layer on that same generation. One suffix
+    /// keeps a validator pin from leaving part of the fleet on the previous
+    /// image.
+    #[test]
+    fn linux_fleet_pins_share_one_generation() {
+        fn generation(tag: &str) -> &str {
+            tag.rsplit_once(':').unwrap().1
+        }
+        let pins = &fixture().pins;
+        let toolchain = generation(&pins.linux_image);
+        for tag in [
+            pins.linux_runner_image.as_str(),
+            pins.linux_android_image.as_str(),
+            pins.linux_android_runner_image.as_str(),
+        ] {
+            assert_eq!(generation(tag), toolchain, "{tag}");
+        }
+        assert!(toolchain.starts_with("linux-"), "{toolchain}");
+        assert!(!toolchain.ends_with("latest"), "{toolchain}");
+    }
+
     #[test]
     fn dockerfile_versions_are_owned_by_typed_config() {
         let pins = &fixture().pins;
