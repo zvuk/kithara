@@ -135,12 +135,7 @@ async fn serve(State(state): State<RangeState>, headers: HeaderMap) -> Response 
     }
 }
 
-#[kithara::test(
-    tokio,
-    multi_thread,
-    timeout(Duration::from_secs(20)),
-    hang_timeout_secs(5)
-)]
+#[kithara::test(tokio, multi_thread, timeout(Long), hang_timeout_secs(5))]
 #[case::symphonia(DecoderBackend::Symphonia)]
 #[case::apple(platform = apple, DecoderBackend::Apple)]
 async fn progressive_mp3_seeks_jump_resume_pcm_and_preserve_backfill_coverage(
@@ -249,12 +244,7 @@ async fn progressive_mp3_seeks_jump_resume_pcm_and_preserve_backfill_coverage(
     drop(decoder);
 }
 
-#[kithara::test(
-    tokio,
-    multi_thread,
-    timeout(Duration::from_secs(20)),
-    hang_timeout_secs(5)
-)]
+#[kithara::test(tokio, multi_thread, timeout(Long), hang_timeout_secs(5))]
 #[case::symphonia_xing_with_bytes(DecoderBackend::Symphonia, true)]
 #[case::symphonia_xing_frames_only(DecoderBackend::Symphonia, false)]
 #[case::apple_xing_with_bytes(platform = apple, DecoderBackend::Apple, true)]

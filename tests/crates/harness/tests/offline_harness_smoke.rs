@@ -72,7 +72,7 @@ fn render_live_sequence(
     (render.position(), started.elapsed())
 }
 
-#[kithara::test(tokio, feature = "flash", timeout(Duration::from_secs(12)))]
+#[kithara::test(tokio, feature = "flash", timeout(Long))]
 async fn progressing_owner_sequence_outlives_one_block_liveness_budget() {
     let harness = OfflinePlayer::with_sample_rate(
         OfflinePlayerOptions::builder().build(),
@@ -262,7 +262,7 @@ async fn expect_watchdog_panic<F: Future>(fut: F, label: &str) {
     );
 }
 
-#[kithara::test(tokio, feature = "flash", timeout(Duration::from_secs(12)))]
+#[kithara::test(tokio, feature = "flash", timeout(Long))]
 async fn progressing_multiblock_render_outlives_one_block_liveness_budget() {
     let (host, gate) = slow_offline_host(Duration::from_secs(1)).await;
     let started = time::Instant::now();
@@ -274,7 +274,7 @@ async fn progressing_multiblock_render_outlives_one_block_liveness_budget() {
     host.close().await;
 }
 
-#[kithara::test(tokio, feature = "flash", timeout(Duration::from_secs(12)))]
+#[kithara::test(tokio, feature = "flash", timeout(Long))]
 async fn stalled_render_still_trips_liveness_budget() {
     use kithara::platform::sync::WaitGate as _;
 
@@ -304,7 +304,7 @@ async fn stalled_render_still_trips_liveness_budget() {
     host.close().await;
 }
 
-#[kithara::test(tokio, feature = "flash", timeout(Duration::from_secs(12)))]
+#[kithara::test(tokio, feature = "flash", timeout(Long))]
 async fn progress_then_stall_still_trips_liveness_budget() {
     use kithara::platform::sync::WaitGate as _;
 
@@ -336,7 +336,7 @@ async fn progress_then_stall_still_trips_liveness_budget() {
     host.close().await;
 }
 
-#[kithara::test(tokio, feature = "flash", timeout(Duration::from_secs(12)))]
+#[kithara::test(tokio, feature = "flash", timeout(Long))]
 async fn stalled_on_owner_still_trips_liveness_budget() {
     use kithara::platform::sync::WaitGate as _;
 

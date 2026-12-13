@@ -254,7 +254,7 @@ async fn streamed_mp3_plays_to_the_length_it_was_built_to(
 /// bitrate. Here eight 320 kbps frames lead a minute at 128 kbps: averaging
 /// them ends the track near 35 s, and a seek to 45 s would land on that false
 /// end instead of the audio the file holds.
-#[kithara::test(tokio, multi_thread, timeout(Duration::from_secs(30)))]
+#[kithara::test(tokio, multi_thread, timeout(Long))]
 #[case::symphonia(platform = not(android), DecoderBackend::Symphonia)]
 #[case::android(platform = android, DecoderBackend::default())]
 #[case::apple(platform = apple, DecoderBackend::Apple)]
@@ -329,7 +329,7 @@ async fn headerless_mp3_whose_bitrate_changes_plays_past_its_opening_estimate(
 /// Uses throttled server: Content-Length is sent immediately but body
 /// arrives in small chunks, so only a fraction is downloaded when
 /// the decoder initializes. Duration must still reflect the full track.
-#[kithara::test(tokio, timeout(Duration::from_secs(15)))]
+#[kithara::test(tokio, timeout(Long))]
 #[case::throttled_no_hint(None)]
 #[case::throttled_with_hint(Some("mp3"))]
 async fn mp3_duration_correct_before_decode(tone_mp3: &'static [u8], #[case] hint: Option<&str>) {

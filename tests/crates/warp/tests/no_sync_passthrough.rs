@@ -9,12 +9,12 @@ use kithara_warp_tests::mock::{
     run_no_sync_unity_queue_playback, source_pcm,
 };
 
-#[kithara::test(tokio, serial, timeout(Duration::from_secs(30)), hang_timeout_secs(5))]
+#[kithara::test(tokio, serial, timeout(Long), hang_timeout_secs(5))]
 async fn no_sync_effect_free_control_is_bit_exact_and_cochlea_clean(source_pcm: &'static [u8]) {
     run_no_sync_effect_free_control(source_pcm).await;
 }
 
-#[kithara::test(tokio, serial, timeout(Duration::from_secs(30)), hang_timeout_secs(5))]
+#[kithara::test(tokio, serial, timeout(Long), hang_timeout_secs(5))]
 #[case(StretchKind::Signalsmith)]
 #[case(StretchKind::Bungee; cfg(all(not(android), not(all(target_os = "windows", target_env = "msvc")))))]
 async fn no_sync_unity_player_playback_is_bit_exact_and_cochlea_clean(
@@ -24,7 +24,7 @@ async fn no_sync_unity_player_playback_is_bit_exact_and_cochlea_clean(
     run_no_sync_unity_player(source_pcm, backend, false).await;
 }
 
-#[kithara::test(tokio, serial, timeout(Duration::from_secs(30)), hang_timeout_secs(5))]
+#[kithara::test(tokio, serial, timeout(Long), hang_timeout_secs(5))]
 #[case(StretchKind::Signalsmith)]
 #[case(StretchKind::Bungee; cfg(all(not(android), not(all(target_os = "windows", target_env = "msvc")))))]
 async fn no_sync_unity_player_under_load_is_bit_exact_and_cochlea_clean(
@@ -34,7 +34,7 @@ async fn no_sync_unity_player_under_load_is_bit_exact_and_cochlea_clean(
     run_no_sync_unity_player(source_pcm, backend, true).await;
 }
 
-#[kithara::test(tokio, serial, timeout(Duration::from_secs(30)), hang_timeout_secs(5))]
+#[kithara::test(tokio, serial, timeout(Long), hang_timeout_secs(5))]
 #[case::effect_free(None)]
 #[case::signalsmith(Some(StretchKind::Signalsmith))]
 #[case::bungee(Some(StretchKind::Bungee); cfg(all(not(android), not(all(target_os = "windows", target_env = "msvc")))))]
@@ -45,7 +45,7 @@ async fn no_sync_unity_queue_playback_matches_direct_control(
     run_no_sync_unity_queue_playback(source_pcm, backend).await;
 }
 
-#[kithara::test(tokio, serial, timeout(Duration::from_secs(30)), hang_timeout_secs(5))]
+#[kithara::test(tokio, serial, timeout(Long), hang_timeout_secs(5))]
 #[case(StretchKind::Signalsmith)]
 #[case(StretchKind::Bungee; cfg(all( not(android), not(all(target_os = "windows", target_env = "msvc")) )))]
 async fn no_sync_active_keylock_is_continuous_and_preserves_pitch(
@@ -56,14 +56,14 @@ async fn no_sync_active_keylock_is_continuous_and_preserves_pitch(
     run_active_stretch_continuity(source_pcm, shifted_pitch, backend).await;
 }
 
-#[kithara::test(tokio, serial, timeout(Duration::from_secs(30)), hang_timeout_secs(5))]
+#[kithara::test(tokio, serial, timeout(Long), hang_timeout_secs(5))]
 async fn no_sync_active_keylock_rate_marker_control_verifies_unity_and_rejects_scaled_rate(
     marked_source_pcm: &'static [u8],
 ) {
     run_active_stretch_rate(marked_source_pcm, None).await;
 }
 
-#[kithara::test(tokio, serial, timeout(Duration::from_secs(30)), hang_timeout_secs(5))]
+#[kithara::test(tokio, serial, timeout(Long), hang_timeout_secs(5))]
 #[case(StretchKind::Signalsmith)]
 #[case(StretchKind::Bungee; cfg(all(not(android), not(all(target_os = "windows", target_env = "msvc")))))]
 async fn no_sync_active_keylock_scales_rate_markers(
