@@ -31,7 +31,7 @@ use crate::{
         dispatch::tick_session,
         graph,
         graph::tap,
-        state::{DeviceBackend, SessionState},
+        state::{DeviceBackend, OutputPhase, SessionState},
         transport::TransportState,
     },
 };
@@ -83,25 +83,7 @@ where
         }
         let result = self.close_tempo_member(id);
         if let Err(error @ PlayError::SessionGone { .. }) = result {
-            let (_, mut record) = self.decks.0.remove(index);
-            if let Some(channel) = &mut self.session.channel
-                && let Err(error) = channel.close(record.scope)
-            {
-                tracing::warn!(%error, ?id, "gone session scope could not close");
-            }
-            if let Err(error) = graph::remove_deck(&mut self.session, id) {
-                tracing::warn!(%error, ?id, "gone session deck node could not retire");
-            }
-            self.retired_dispatches.append(&mut record.dispatches);
-            record.deck.release();
-            drop(record);
-            self.session.settled.push(HostSettled::Closed { deck: id });
-            if self.decks.0.is_empty()
-                && let Err(error) = graph::idle(&mut self.session)
-            {
-                tracing::warn!(%error, "gone session could not idle");
-            }
-            self.publish_root();
+            self.retire_gone_deck(id, index);
             return Err(error);
         }
         result?;
@@ -113,14 +95,37 @@ where
             .close(record.scope)
             .map_err(|error| PlayError::Internal(error.to_string()))?;
         record.releasing = true;
-        // Shared sends ring out first: the session then idles once its output
-        // falls quiet.
-        if self.session.session_send_node_ids.is_empty()
+        // Running shared sends ring out first: the session then idles once its
+        // output falls quiet.
+        if (self.session.session_send_node_ids.is_empty()
+            || self.session.output_phase != OutputPhase::Running)
             && self.decks.0.iter().all(|(_, record)| record.releasing)
         {
             graph::idle(&mut self.session)?;
         }
         Ok(())
+    }
+
+    fn retire_gone_deck(&mut self, id: DeckId, index: usize) {
+        let (_, mut record) = self.decks.0.remove(index);
+        if let Some(channel) = &mut self.session.channel
+            && let Err(error) = channel.close(record.scope)
+        {
+            tracing::warn!(%error, ?id, "gone session scope could not close");
+        }
+        if let Err(error) = graph::remove_deck(&mut self.session, id) {
+            tracing::warn!(%error, ?id, "gone session deck node could not retire");
+        }
+        self.retired_dispatches.append(&mut record.dispatches);
+        record.deck.release();
+        drop(record);
+        self.session.settled.push(HostSettled::Closed { deck: id });
+        if self.decks.0.is_empty()
+            && let Err(error) = graph::idle(&mut self.session)
+        {
+            tracing::warn!(%error, "gone session could not idle");
+        }
+        self.publish_root();
     }
 
     fn open_deck_scope(&mut self, slots: usize) -> Result<kithara_command::ScopeId, PlayError> {
@@ -575,7 +580,7 @@ where
     }
 
     fn transport(&mut self) -> Option<crate::api::SessionTransportSnapshot> {
-        if self.session.output_phase == crate::session::state::OutputPhase::Suspended {
+        if self.session.output_phase == OutputPhase::Suspended {
             return None;
         }
         self.session

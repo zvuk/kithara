@@ -1,4 +1,9 @@
-use firewheel::mask::SilenceMask;
+use firewheel::{
+    dsp::{buffer::ConstSequentialBuffer, declick::DeclickValues},
+    log::{RealtimeLoggerConfig, realtime_logger},
+    mask::SilenceMask,
+    node::{AudioNodeProcessor, NUM_SCRATCH_BUFFERS, ProcExtra, ProcessStatus},
+};
 use kithara_signal::FaderValue;
 use num_traits::ToPrimitive;
 
@@ -397,4 +402,73 @@ fn each_unit_sends_on_its_own_pair() {
             bits(&main.iter().map(|sample| sample * 0.5).collect::<Vec<_>>())
         );
     }
+}
+
+#[kithara::test]
+fn a_short_send_output_is_rejected_without_writing_past_it() {
+    let (mut mixer, mut ends) = deck_with(&[&heard()]);
+    send(&mut ends, When::Next, dc_start(&[A]));
+    render(&mut mixer, BLOCK);
+    send(&mut ends, at(2 * BLOCK), vec![route(0, -0.65)]);
+    let mut sending = false;
+    for block in 2..5 {
+        let sent = pass(&mut mixer, block * BLOCK, BLOCK);
+        sending = sent.main[0].iter().any(|sample| *sample != 0.0)
+            && sent.sends[0].iter().flatten().any(|sample| *sample != 0.0);
+    }
+    assert!(sending, "the deck is sending when the short buffer arrives");
+
+    let start = 5 * BLOCK;
+    let frames = 64;
+    mixer.inbox.0.drain();
+    let TestMixer {
+        mixer: mut deck,
+        inbox,
+    } = mixer;
+    let mut info = proc_info();
+    info.frames = frames;
+    info.clock_samples = InstantSamples(i64::try_from(start).expect("start frame"));
+    let (logger, _logger) = realtime_logger(RealtimeLoggerConfig::default());
+    let mut store = ProcStore::with_capacity(4);
+    super::super::super::install_render_context(&mut store, 65).expect("context slot");
+    super::super::super::publish_render_context(
+        &mut store,
+        OutputContext::new(
+            frame_at(start)..frame_at(start + frames),
+            info.sample_rate,
+            SessionEpoch::new(0),
+            None,
+        )
+        .expect("output range"),
+        &[],
+    )
+    .expect("published context");
+    assert!(store.insert(inbox).is_ok(), "session inbox fits the store");
+    let mut extra = ProcExtra {
+        logger,
+        store,
+        scratch_buffers: ConstSequentialBuffer::<f32, NUM_SCRATCH_BUFFERS>::new(frames),
+        declick_values: DeclickValues::new(NonZeroU32::new(16).expect("declick")),
+    };
+    let mut main_left = vec![0.0; frames];
+    let mut main_right = vec![0.0; frames];
+    let mut send_left = vec![0.0; frames];
+    let mut send_right = vec![1.0; 8];
+    let inputs: [&[f32]; 0] = [];
+    let mut outputs = [
+        main_left.as_mut_slice(),
+        main_right.as_mut_slice(),
+        send_left.as_mut_slice(),
+        send_right.as_mut_slice(),
+    ];
+    let buffers = ProcBuffers {
+        inputs: &inputs,
+        outputs: &mut outputs,
+    };
+    let status = AudioNodeProcessor::process(&mut deck, &info, buffers, &mut extra);
+    assert!(
+        matches!(status, ProcessStatus::ClearAllOutputs),
+        "a short send channel is rejected, got {status:?}"
+    );
+    assert_eq!(send_right.len(), 8);
 }

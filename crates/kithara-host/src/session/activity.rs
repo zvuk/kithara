@@ -90,6 +90,10 @@ pub(crate) fn sync_stream_activity<T: StreamControl, S>(
     ) {
         return Ok(());
     }
+    #[cfg(feature = "offline")]
+    if matches!(state.stream, Some(SessionStream::Offline(_))) {
+        return Ok(());
+    }
     if !held
         && !state.session_send_node_ids.is_empty()
         && state.output_phase == OutputPhase::Running
@@ -98,10 +102,6 @@ pub(crate) fn sync_stream_activity<T: StreamControl, S>(
         if state.stream_activity.update(deck_demand, observed, false) == Some(true) {
             idle(state)?;
         }
-        return Ok(());
-    }
-    #[cfg(feature = "offline")]
-    if matches!(state.stream, Some(SessionStream::Offline(_))) {
         return Ok(());
     }
     let busy = deck_demand || output_required(state);

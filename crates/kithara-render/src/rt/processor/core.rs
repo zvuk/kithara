@@ -641,9 +641,5 @@ impl<E: SessionInbox> DeckMixer<E> {
 fn output_covers(buffers: &ProcBuffers, end: usize, capacity: usize) -> bool {
     end <= capacity
         && buffers.outputs.len() >= crate::consts::MIN_STEREO
-        && buffers
-            .outputs
-            .iter()
-            .take(crate::consts::MIN_STEREO)
-            .all(|channel| channel.len() >= end)
+        && buffers.outputs.iter().all(|channel| channel.len() >= end)
 }
