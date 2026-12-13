@@ -22,10 +22,10 @@ no-block = ["kithara/no-block", "kithara-integration-tests/no-block"]
 apple-fused-src = ["kithara/apple-fused-src"]
 
 [dependencies]
-kithara = { workspace = true, features = ["test", "usdt", "dsp", "link", "mock", "offline", "resample-rubato", "signal"] }
+kithara = { workspace = true, features = ["test", "usdt", "dsp", "beat", "link", "mock", "offline", "resample-rubato", "signal"] }
 kithara-command = { workspace = true }
 kithara-config = { workspace = true }
-kithara-integration-tests = { workspace = true, features = ["all"] }
+kithara-integration-tests = { workspace = true, features = ["all", "link"] }
 kithara-render = { workspace = true }
 kithara-test-fixtures = { workspace = true, default-features = false, features = ["signal"] }
 kithara-test-utils = { workspace = true, features = ["test", "usdt", "hang", "mock"] }
