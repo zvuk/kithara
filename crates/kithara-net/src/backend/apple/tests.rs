@@ -129,7 +129,7 @@ async fn collect(mut stream: crate::ByteStream) -> Result<Bytes, NetError> {
     Ok(Bytes::from(out))
 }
 
-#[kithara::test(platform = apple, tokio, timeout(Duration::from_secs(5)))]
+#[kithara::test(platform = apple, tokio, timeout(Long))]
 async fn apple_whole_body_preserves_configured_auto_decode() {
     let server = serve(|headers: HeaderMap| async move {
         assert_eq!(request_header(&headers, "accept-encoding"), Some("gzip"));
@@ -152,7 +152,7 @@ async fn apple_whole_body_preserves_configured_auto_decode() {
     assert_eq!(&body[..], PLAYLIST);
 }
 
-#[kithara::test(platform = apple, tokio, timeout(Duration::from_secs(5)))]
+#[kithara::test(platform = apple, tokio, timeout(Long))]
 async fn apple_open_ended_stream_delivers_chunks() {
     let server =
         serve(|| async { respond(StatusCode::OK, &[], unsized_body(&[b"abc", b"def"])) }).await;
@@ -166,7 +166,7 @@ async fn apple_open_ended_stream_delivers_chunks() {
     assert_eq!(&collect(stream).await.expect("body")[..], b"abcdef");
 }
 
-#[kithara::test(platform = apple, tokio, timeout(Duration::from_secs(5)))]
+#[kithara::test(platform = apple, tokio, timeout(Long))]
 async fn apple_short_body_yields_before_premature_eof_under_flash() {
     const BODY_LEN: usize = 2 * 1024 * 1024;
     const FIRST_WRITE_LEN: usize = 1024 * 1024;
@@ -241,7 +241,7 @@ async fn apple_short_body_yields_before_premature_eof_under_flash() {
     );
 }
 
-#[kithara::test(platform = apple, tokio, timeout(Duration::from_secs(5)))]
+#[kithara::test(platform = apple, tokio, timeout(Long))]
 async fn apple_stream_head_stall_times_out() {
     let server = serve(stalled_head).await;
     let url = server.url(PROBE);
@@ -255,7 +255,7 @@ async fn apple_stream_head_stall_times_out() {
     }
 }
 
-#[kithara::test(platform = apple, tokio, timeout(Duration::from_secs(5)))]
+#[kithara::test(platform = apple, tokio, timeout(Long))]
 async fn apple_stream_observes_cancellation() {
     let server = serve(stalled_head).await;
     let url = server.url(PROBE);

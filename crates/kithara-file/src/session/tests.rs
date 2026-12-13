@@ -321,7 +321,7 @@ fn file_source_phase_at_known_end_is_eof_before_active_commit() {
     assert_eq!(source.phase_at(total..total + 1), SourcePhase::Eof);
 }
 
-#[kithara::test(native, timeout(Duration::from_secs(2)))]
+#[kithara::test(native, timeout(Long))]
 fn file_source_blocking_wait_clamps_a_late_tail_at_known_eof() {
     let (reader, writer) = create_active_resource(b"head");
     let coord = make_coord();
@@ -346,7 +346,7 @@ fn file_source_blocking_wait_clamps_a_late_tail_at_known_eof() {
     let _writer = landing.join().expect("landing thread");
 }
 
-#[kithara::test(native, timeout(Duration::from_secs(2)))]
+#[kithara::test(native, timeout(Long))]
 fn file_source_blocking_wait_releases_when_only_the_cursor_byte_arrives() {
     let (reader, writer) = create_active_resource(b"head");
     let coord = make_coord();
@@ -511,7 +511,7 @@ fn file_source_probe_wait_range_clamps_read_ahead_at_known_eof() {
     assert_eq!(result.unwrap(), WaitOutcome::Ready);
 }
 
-#[kithara::test(native, timeout(Duration::from_secs(2)))]
+#[kithara::test(native, timeout(Long))]
 fn source_cancel_interrupts_blocked_wait_without_poisoning_asset() {
     let (reader, writer) = create_active_resource(b"");
     let coord = make_coord();

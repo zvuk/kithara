@@ -4,7 +4,7 @@ use kithara_assets::{
     AssetLayout, AssetLayoutRegistry, AssetResource, AssetSource, AssetStore, AssetsError,
     StorageBackend,
 };
-use kithara_platform::{sync::Arc, time::Duration};
+use kithara_platform::sync::Arc;
 use kithara_test_utils::{
     bufpool::{TestPools, pools},
     kithara,
@@ -49,7 +49,7 @@ fn store(layout: HostileLayout) -> (tempfile::TempDir, AssetStore<TestPools>) {
     (dir, store)
 }
 
-#[kithara::test(native, timeout(Duration::from_secs(5)))]
+#[kithara::test(native, timeout(Long))]
 #[case("")]
 #[case(".")]
 #[case("..")]
@@ -71,7 +71,7 @@ fn hostile_layout_root_is_rejected(#[case] hostile: &'static str) {
     assert!(matches!(err, AssetsError::InvalidKey));
 }
 
-#[kithara::test(native, timeout(Duration::from_secs(5)))]
+#[kithara::test(native, timeout(Long))]
 #[case("")]
 #[case("../escape")]
 #[case("/absolute/path")]

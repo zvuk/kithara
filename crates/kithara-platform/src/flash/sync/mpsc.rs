@@ -214,7 +214,7 @@ mod tests {
         }
     }
 
-    #[kithara::test(timeout(Duration::from_secs(2)))]
+    #[kithara::test(timeout(Long))]
     fn last_sender_disconnect_wakes_a_registered_receiver() {
         let (sender, receiver) = channel::<u8>();
         let joined = spawn_named("mpsc-disconnect", move || receiver.recv());
@@ -223,7 +223,7 @@ mod tests {
         assert!(joined.join().expect("receiver exits").is_err());
     }
 
-    #[kithara::test(timeout(Duration::from_secs(2)))]
+    #[kithara::test(timeout(Long))]
     fn queued_value_precedes_disconnect_for_a_registered_receiver() {
         let (sender, receiver) = channel();
         let joined = spawn_named("mpsc-last-value", move || receiver.recv());
@@ -233,7 +233,7 @@ mod tests {
         assert_eq!(joined.join().expect("receiver exits"), Ok(7));
     }
 
-    #[kithara::test(timeout(Duration::from_secs(2)))]
+    #[kithara::test(timeout(Long))]
     fn last_sender_disconnect_wakes_every_registered_receiver() {
         let (sender, receiver) = channel::<u8>();
         let receiver = Arc::new(receiver);

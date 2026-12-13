@@ -43,7 +43,7 @@ impl HostTransport for Paced {
     }
 }
 
-#[kithara::test(tokio, timeout(Duration::from_secs(2)))]
+#[kithara::test(tokio, timeout(Long))]
 #[case::silent_get_bytes(false)]
 #[case::silent_stream(true)]
 async fn host_inactivity_timeout_bounds_silence_not_total_time(#[case] streamed: bool) {

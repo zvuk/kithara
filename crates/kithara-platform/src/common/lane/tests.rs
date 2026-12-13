@@ -38,7 +38,7 @@ impl Hold {
     }
 }
 
-#[kithara::test(tokio, multi_thread, timeout(Duration::from_secs(10)))]
+#[kithara::test(tokio, multi_thread, timeout(Long))]
 async fn queued_jobs_run_after_the_last_handle_and_task_are_dropped() {
     let lane = SerialLane::default();
     let hold = Hold::new();
@@ -82,7 +82,7 @@ mod native {
         }
     }
 
-    #[kithara::test(native, tokio, multi_thread, timeout(Duration::from_secs(10)))]
+    #[kithara::test(native, tokio, multi_thread, timeout(Long))]
     async fn jobs_queued_behind_a_running_job_share_its_thread_in_order() {
         let lane = SerialLane::default();
         let hold = Hold::new();
@@ -119,7 +119,7 @@ mod native {
         assert_eq!(*order.lock(), ["first", "second", "third"]);
     }
 
-    #[kithara::test(native, tokio, multi_thread, timeout(Duration::from_secs(10)))]
+    #[kithara::test(native, tokio, multi_thread, timeout(Long))]
     async fn a_panicking_job_reports_and_the_lane_keeps_serving() {
         let lane = SerialLane::default();
         let hold = Hold::new();
@@ -137,7 +137,7 @@ mod native {
         assert_eq!(after.await, Ok(7));
     }
 
-    #[kithara::test(native, tokio, multi_thread, timeout(Duration::from_secs(10)))]
+    #[kithara::test(native, tokio, multi_thread, timeout(Long))]
     async fn a_discarded_result_panic_does_not_stop_queued_or_subsequent_jobs() {
         let lane = SerialLane::default();
         let hold = Hold::new();
@@ -165,7 +165,7 @@ mod native {
         assert_eq!(lane.spawn(|| 9).await, Ok(9));
     }
 
-    #[kithara::test(native, tokio, timeout(Duration::from_secs(10)))]
+    #[kithara::test(native, tokio, timeout(Long))]
     async fn an_idle_lane_accepts_jobs_from_a_non_runtime_thread() {
         let lane = SerialLane::default();
         let trace = usdt::scope();
@@ -199,7 +199,7 @@ mod native {
         assert_eq!(task.await, Ok(7));
     }
 
-    #[kithara::test(native, tokio, timeout(Duration::from_secs(10)))]
+    #[kithara::test(native, tokio, timeout(Long))]
     async fn a_bound_lane_accepts_its_first_job_outside_tokio() {
         let lane = SerialLane::new(platform::tokio::runtime::Handle::current());
         let submitter = std::thread::spawn(move || {
@@ -213,7 +213,7 @@ mod native {
         assert_eq!(task.await, Ok(7));
     }
 
-    #[kithara::test(native, tokio, timeout(Duration::from_secs(10)))]
+    #[kithara::test(native, tokio, timeout(Long))]
     async fn io_jobs_progress_while_the_runtime_blocking_worker_is_occupied() {
         let runtime = Builder::new_multi_thread()
             .worker_threads(1)
@@ -249,7 +249,7 @@ mod native {
         result.expect("dedicated runtime task");
     }
 
-    #[kithara::test(native, tokio, timeout(Duration::from_secs(10)))]
+    #[kithara::test(native, tokio, timeout(Long))]
     async fn a_stopped_owner_runtime_abandons_current_and_subsequent_jobs() {
         let runtime = Builder::new_current_thread().build().expect("runtime");
         let handle = runtime.handle().clone();

@@ -735,7 +735,7 @@ pub(super) mod tests {
         (coord, bus, ctx, abr_state, v0_slots)
     }
 
-    #[kithara::test(tokio, native, timeout(Duration::from_secs(5)))]
+    #[kithara::test(tokio, native, timeout(Long))]
     async fn segment_acquisition_runs_off_the_async_runtime_thread() {
         use std::future::poll_fn;
 
@@ -782,7 +782,7 @@ pub(super) mod tests {
         }
     }
 
-    #[kithara::test(tokio, native, timeout(Duration::from_secs(5)))]
+    #[kithara::test(tokio, native, timeout(Long))]
     async fn two_idle_hls_peers_do_not_rescan_on_shared_downloader_polls() {
         use axum::{Router, routing::get};
         use kithara_download::FetchCmd;
@@ -821,7 +821,7 @@ pub(super) mod tests {
         );
     }
 
-    #[kithara::test(tokio, native, timeout(Duration::from_secs(5)))]
+    #[kithara::test(tokio, native, timeout(Long))]
     #[case::committed(true)]
     #[case::abandoned(false)]
     async fn shared_writer_release_reopens_idle_peer(#[case] committed: bool) {
@@ -871,7 +871,7 @@ pub(super) mod tests {
         assert_eq!(scope.events_of("joined_writer_released").len(), 1);
     }
 
-    #[kithara::test(tokio, native, timeout(Duration::from_secs(5)))]
+    #[kithara::test(tokio, native, timeout(Long))]
     async fn completed_acquisition_releases_its_claim_off_runtime_on_teardown() {
         use std::task::{Context, Waker};
 
@@ -919,7 +919,7 @@ pub(super) mod tests {
         );
     }
 
-    #[kithara::test(tokio, native, timeout(Duration::from_secs(5)))]
+    #[kithara::test(tokio, native, timeout(Long))]
     #[case::capacity_exhausted(false)]
     #[case::track_cancelled(true)]
     async fn pending_acquisition_has_one_owner(#[case] cancel_track: bool) {
@@ -962,7 +962,7 @@ pub(super) mod tests {
         }
     }
 
-    #[kithara::test(tokio, native, timeout(Duration::from_secs(5)))]
+    #[kithara::test(tokio, native, timeout(Long))]
     async fn settlement_is_observed_across_an_empty_acquisition() {
         use std::{
             future::poll_fn,

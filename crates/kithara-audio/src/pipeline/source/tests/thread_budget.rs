@@ -182,7 +182,7 @@ impl Seek for GatedInput {
     }
 }
 
-#[kithara::test(native, flash(false), timeout(Duration::from_secs(10)))]
+#[kithara::test(native, flash(false), timeout(Long))]
 #[case::busy_seek_retry(true, true)]
 #[case::busy_chunk_retry(true, false)]
 #[case::idle_seek_with_stale_retry(false, true)]
@@ -337,7 +337,7 @@ fn native_retry_pass_respects_input_ownership(#[case] input_busy: bool, #[case] 
     });
 }
 
-#[kithara::test(native, flash(false), timeout(Duration::from_secs(10)))]
+#[kithara::test(native, flash(false), timeout(Long))]
 #[case::idle_zero_frame_budget(InputState::Idle)]
 #[case::busy_native_read(InputState::Busy)]
 fn zero_frame_budget_idle_pending_publishes_without_waiting_for_input(#[case] state: InputState) {
@@ -433,7 +433,7 @@ fn zero_frame_budget_idle_pending_publishes_without_waiting_for_input(#[case] st
     });
 }
 
-#[kithara::test(native, flash(false), timeout(Duration::from_secs(10)))]
+#[kithara::test(native, flash(false), timeout(Long))]
 fn abandoned_incoming_preparation_exits_without_extra_blocking_pass() {
     let runtime = Builder::new_current_thread()
         .enable_all()
@@ -534,7 +534,7 @@ fn abandoned_incoming_preparation_exits_without_extra_blocking_pass() {
     });
 }
 
-#[kithara::test(native, flash(false), timeout(Duration::from_secs(10)))]
+#[kithara::test(native, flash(false), timeout(Long))]
 #[case::resume(false, false)]
 #[case::cancel(true, false)]
 #[case::retry_cancel(true, true)]
@@ -692,7 +692,7 @@ fn incoming_packet_wait_releases_the_single_blocking_thread(
     });
 }
 
-#[kithara::test(native, flash(false), timeout(Duration::from_secs(10)))]
+#[kithara::test(native, flash(false), timeout(Long))]
 #[case::one(1)]
 #[case::four(4)]
 fn incoming_transitions_release_the_single_blocking_thread(#[case] count: usize) {
@@ -899,7 +899,7 @@ async fn wait_prepare_parked<T>(
     }
 }
 
-#[kithara::test(native, tokio, timeout(Duration::from_secs(10)))]
+#[kithara::test(native, tokio, timeout(Long))]
 async fn held_packet2_seek_replaces_retired_reader_preserving_target_and_origins() {
     const PACKET_BYTES: usize = 1_152 * 8;
 
@@ -998,7 +998,7 @@ async fn held_packet2_seek_replaces_retired_reader_preserving_target_and_origins
     assert!(in_place.samples.iter().all(|sample| *sample == 0.5));
 }
 
-#[kithara::test(native, tokio, timeout(Duration::from_secs(10)))]
+#[kithara::test(native, tokio, timeout(Long))]
 async fn incoming_ready_backlog_advances_while_later_packet_is_withheld() {
     const PACKET_BYTES: usize = 1_152 * 8;
 

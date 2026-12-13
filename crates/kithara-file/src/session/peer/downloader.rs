@@ -883,7 +883,7 @@ mod tests {
             assert!(matches!(Peer::poll_next(&peer, &mut cx, 1), Poll::Pending));
         }
 
-        #[kithara::test(native, timeout(Duration::from_secs(2)))]
+        #[kithara::test(native, timeout(Long))]
         fn inflight_clears_after_completion_settlement() {
             let (_store, _key, inner, writer) = fresh_session(None);
             let entered = Arc::new(Barrier::new(2));
@@ -919,7 +919,7 @@ mod tests {
             assert!(peer.inflight.lock().is_none());
         }
 
-        #[kithara::test(native, timeout(Duration::from_secs(2)))]
+        #[kithara::test(native, timeout(Long))]
         fn terminal_reader_wake_settles_file_before_worker_wake() {
             let (_store, _key, inner, writer) = fresh_session(None);
             let entered = Arc::new(Barrier::new(2));
@@ -1650,7 +1650,7 @@ mod tests {
             assert_eq!(source.playhead_read().cached(), Duration::from_secs(1024));
         }
 
-        #[kithara::test(native, timeout(Duration::from_secs(2)))]
+        #[kithara::test(native, timeout(Long))]
         fn concurrent_seek_and_download_refresh_do_not_publish_stale_coverage() {
             use kithara_stream::Source;
 
@@ -1715,7 +1715,7 @@ mod tests {
             );
         }
 
-        #[kithara::test(native, timeout(Duration::from_secs(2)))]
+        #[kithara::test(native, timeout(Long))]
         fn concurrent_download_write_during_seek_refresh_is_not_lost() {
             use kithara_stream::Source;
 
@@ -1824,7 +1824,7 @@ mod tests {
             assert_eq!(inner.source.coord.read_pos(), target);
         }
 
-        #[kithara::test(timeout(Duration::from_secs(2)))]
+        #[kithara::test(timeout(Long))]
         #[case::probe(Some(Duration::ZERO))]
         #[case::blocking(None)]
         fn a_readable_prefix_keeps_its_full_forward_demand(#[case] timeout: Option<Duration>) {
