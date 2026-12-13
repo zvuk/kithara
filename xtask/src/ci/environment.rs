@@ -141,6 +141,7 @@ pub(crate) struct CiEnvironment {
     /// GitHub job the report itself is captured in the job's `RUNNER_TEMP`.
     #[field(get, vis = "pub(crate)")]
     target: Target,
+    _pipeline_checkout: Option<kithara_devtools::lease::Lease>,
     vars: BTreeMap<OsString, OsString>,
 }
 
@@ -162,6 +163,10 @@ impl CiEnvironment {
         let shared_root = prepare_shared_root(config, cache_group, &home)?;
 
         let trust = CacheTrust::from_environment()?;
+        let pipeline_checkout = super::host::mac::hold_pipeline_checkout(
+            config,
+            &super::process::Process::new(&project_root, BTreeMap::new()),
+        )?;
         tracing::info!(trust = trust.as_str(), "resolved compiler-cache trust");
         let platform = format!("{}-{}", env::consts::OS, env::consts::ARCH);
         let cache_root = shared_root.join(trust.as_str()).join(&platform);
@@ -305,6 +310,7 @@ impl CiEnvironment {
             leases,
             kache,
             target,
+            _pipeline_checkout: pipeline_checkout,
             vars,
         })
     }
