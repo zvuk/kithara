@@ -8,7 +8,10 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use axum::{
     Router,
     body::Body,
-    http::{HeaderMap, StatusCode, header::CONTENT_ENCODING},
+    http::{
+        HeaderMap, StatusCode,
+        header::{CONTENT_ENCODING, RANGE},
+    },
     response::Response as AxumResponse,
     routing::{any, get},
 };
@@ -433,31 +436,38 @@ async fn a_retry_policy_handle_leaves_the_original_policy(
     );
 }
 
+/// Serves the initial stalled response to every establish (a request carrying no
+/// `Range` header) and answers resumes in order: the first is refused, the
+/// second completes, and any later one is unexpected. Counting resumes rather
+/// than raw requests keeps the refusal sequence intact when the client
+/// legitimately retries a transient establish failure, which `RetryNet` does by
+/// design and `inactivity_timeout` bounds.
 async fn refused_resume_server(always_refused: bool) -> (TestHttpServer, Arc<AtomicU32>) {
-    let requests = Arc::new(AtomicU32::new(0));
-    let seen = Arc::clone(&requests);
+    let resumes = Arc::new(AtomicU32::new(0));
+    let seen = Arc::clone(&resumes);
     let app = Router::new().route(
         "/resume",
-        get(move || {
-            let requests = Arc::clone(&seen);
+        get(move |headers: HeaderMap| {
+            let resumes = Arc::clone(&seen);
             async move {
-                let request = requests.fetch_add(1, Ordering::SeqCst);
                 let response = AxumResponse::builder();
-                if request == 0 {
-                    response
+                if !headers.contains_key(RANGE) {
+                    return response
                         .header("content-length", "6")
                         .header("content-type", "application/octet-stream")
                         .body(Body::from_stream(
                             stream::iter([Ok::<_, std::io::Error>(Bytes::from_static(b"abc"))])
                                 .chain(stream::pending()),
                         ))
-                        .expect("initial stalled response")
-                } else if always_refused || request == 1 {
+                        .expect("initial stalled response");
+                }
+                let resume = resumes.fetch_add(1, Ordering::SeqCst);
+                if always_refused || resume == 0 {
                     response
                         .status(StatusCode::SERVICE_UNAVAILABLE)
                         .body(Body::from("busy"))
                         .expect("refused resume response")
-                } else if request == 2 {
+                } else if resume == 1 {
                     response
                         .status(StatusCode::PARTIAL_CONTENT)
                         .header("content-range", "bytes 3-5/6")
@@ -473,14 +483,14 @@ async fn refused_resume_server(always_refused: bool) -> (TestHttpServer, Arc<Ato
             }
         }),
     );
-    (TestHttpServer::new(app).await, requests)
+    (TestHttpServer::new(app).await, resumes)
 }
 
 #[kithara::test(tokio, timeout(Long), hang_timeout_secs(1))]
 #[case::refused_once(false)]
 #[case::always_refused(true)]
 async fn a_refused_resume_spends_budget_and_the_body_completes(#[case] always_refused: bool) {
-    let (server, requests) = refused_resume_server(always_refused).await;
+    let (server, resumes) = refused_resume_server(always_refused).await;
     let client = HttpClient::new(
         NetOptions::builder()
             .inactivity_timeout(consts::INACTIVITY)
@@ -518,12 +528,20 @@ async fn a_refused_resume_spends_budget_and_the_body_completes(#[case] always_re
             "the resume budget wraps the last refusal: {errors:?}"
         );
         assert_eq!(errors[0].retryability(), Retryability::Fatal);
-        assert_eq!(requests.load(Ordering::SeqCst), 4);
+        assert_eq!(
+            resumes.load(Ordering::SeqCst),
+            3,
+            "the resume budget is spent"
+        );
         assert!(started.elapsed() >= consts::MIN_EXHAUSTION_DELAY);
     } else {
         assert_eq!(delivered.as_slice(), b"abcdef");
         assert!(errors.is_empty(), "the body recovers: {errors:?}");
-        assert_eq!(requests.load(Ordering::SeqCst), 3);
+        assert_eq!(
+            resumes.load(Ordering::SeqCst),
+            2,
+            "one refused resume, one completed"
+        );
     }
 }
 
