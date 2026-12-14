@@ -88,12 +88,7 @@ pub(crate) fn enforce_budget_preserving(
         protected_bytes: Some(total_bytes(&held)),
         reclaimable_bytes: Some(total_bytes(&candidates)),
     };
-    evict_to_budget(
-        candidates,
-        total_bytes(&held),
-        budget_bytes,
-        Retention::Preserve,
-    );
+    evict_to_budget(candidates, total_bytes(&held), budget_bytes);
     Ok(accounting)
 }
 
@@ -107,24 +102,19 @@ pub(crate) fn enforce_budget_preserving(
 /// shortfall is the budget: the oldest entries go until it is covered, or until
 /// nothing evictable is left and the caller reports the volume as it is.
 ///
-/// Idle caches go first. A published iOS build inside its retention window is
-/// kept while those caches cover the shortfall. Only the uncovered remainder
-/// invalidates the oldest retained builds that no live job holds; a queued
-/// consumer of one then fails closed and needs a fresh producer.
+/// Published iOS builds stay protected until their consumer releases them or
+/// their retention expires, including across the queue gap with no live lease.
+/// If reclaimable caches cannot cover the shortfall, admission must wait or fail
+/// without destroying a successful producer's handoff.
 pub(crate) fn reclaim_at_least(target_dirs: &[PathBuf], bytes_needed: u64) -> Result<()> {
     let (candidates, held) = collect(target_dirs, &[])?;
     let held_bytes = total_bytes(&held);
     let keep = total_bytes(&candidates).saturating_sub(bytes_needed);
-    let freed = evict_to_budget(
-        candidates,
-        held_bytes,
-        keep.saturating_add(held_bytes),
-        Retention::Preserve,
-    );
+    let freed = evict_to_budget(candidates, held_bytes, keep.saturating_add(held_bytes));
     let shortfall = bytes_needed.saturating_sub(freed);
     if shortfall > 0 {
         let keep = held_bytes.saturating_sub(shortfall);
-        evict_to_budget(held, 0, keep, Retention::Reclaim);
+        evict_to_budget(held, 0, keep);
     }
     Ok(())
 }
@@ -377,26 +367,12 @@ fn total_logical_bytes(entries: &[CacheEntry]) -> u64 {
         .fold(0_u64, u64::saturating_add)
 }
 
-/// Whether a still-valid iOS retention marker keeps its build.
-#[derive(Clone, Copy, Eq, PartialEq)]
-enum Retention {
-    /// Leave the build for its queued consumer.
-    Preserve,
-    /// The ordinary caches left the requested bytes uncovered.
-    Reclaim,
-}
-
 /// Evicts the oldest candidates until what is left fits `budget_bytes`.
 ///
 /// A directory that cannot be removed is that directory's problem: it is
 /// reported and the others still go. Stopping on it left the host's budget
 /// unenforced and refused every job its room for as long as it stood.
-fn evict_to_budget(
-    candidates: Vec<CacheEntry>,
-    held_bytes: u64,
-    budget_bytes: u64,
-    retention: Retention,
-) -> u64 {
+fn evict_to_budget(candidates: Vec<CacheEntry>, held_bytes: u64, budget_bytes: u64) -> u64 {
     let candidate_bytes = total_bytes(&candidates);
     let bytes_before = candidate_bytes.saturating_add(held_bytes);
     let bytes_needed = candidate_bytes.saturating_sub(budget_bytes.saturating_sub(held_bytes));
@@ -405,7 +381,7 @@ fn evict_to_budget(
         if bytes_freed >= bytes_needed {
             break;
         }
-        match evict(&entry, retention) {
+        match evict(&entry) {
             Ok(bytes) => bytes_freed = bytes_freed.saturating_add(bytes),
             Err(error) => warn!(
                 path = %entry.path.display(),
@@ -426,7 +402,7 @@ fn evict_to_budget(
 /// The entry is moved aside under the eviction's exclusive lease before
 /// anything in it is removed, so a job that enters it meanwhile finds its path
 /// free and builds in a new directory instead of one being emptied under it.
-fn evict(entry: &CacheEntry, retention: Retention) -> Result<u64> {
+fn evict(entry: &CacheEntry) -> Result<u64> {
     let slot = cargo_slot(&entry.path);
     let _slot = match try_hold(&lock_beside(&slot))? {
         Hold::Busy => {
@@ -442,8 +418,7 @@ fn evict(entry: &CacheEntry, retention: Retention) -> Result<u64> {
     let Some(_eviction) = fence_entry(&entry.path)? else {
         return Ok(0);
     };
-    let published = ios_build_is_retained(&slot)?;
-    if published && retention == Retention::Preserve {
+    if ios_build_is_retained(&slot)? {
         info!(
             path = %entry.path.display(),
             "keeping the published iOS build for its consumer"
@@ -472,20 +447,9 @@ fn evict(entry: &CacheEntry, retention: Retention) -> Result<u64> {
             aside.display()
         )
     })?;
-    record_eviction(entry, published);
+    info!(path = %entry.path.display(), bytes = entry.size_bytes, "evicting build cache");
     remove_aside(&aside)?;
     Ok(entry.size_bytes)
-}
-
-fn record_eviction(entry: &CacheEntry, published: bool) {
-    if published {
-        warn!(
-            path = %entry.path.display(),
-            "invalidating a retained iOS build; a queued consumer fails closed and needs a \
-             fresh producer"
-        );
-    }
-    info!(path = %entry.path.display(), bytes = entry.size_bytes, "evicting build cache");
 }
 
 fn fence_entry(path: &Path) -> Result<Option<lease::Eviction>> {
@@ -1590,7 +1554,7 @@ mod tests {
         fs::write(slot.join(".kithara-ios-build-retained"), b"").unwrap();
 
         for entry in candidates {
-            assert_eq!(evict(&entry, Retention::Preserve).unwrap(), 0);
+            assert_eq!(evict(&entry).unwrap(), 0);
         }
 
         assert!(slot.is_dir());
@@ -1644,7 +1608,7 @@ mod tests {
             "a malformed retention marker is kept, and it does not fail the pass"
         );
         let entry = entry(slot.to_str().unwrap(), 4096, 0);
-        assert!(evict(&entry, Retention::Preserve).is_err());
+        assert!(evict(&entry).is_err());
         assert!(slot.exists());
     }
 
@@ -1686,34 +1650,57 @@ mod tests {
         );
     }
 
-    /// The uncovered remainder takes the oldest retained build and stops.
-    /// A newer retained build, and one a live job holds, stay.
     #[test]
-    fn emergency_reclaim_takes_only_the_oldest_uncovered_retained_build() {
+    fn emergency_reclaim_preserves_the_published_producer_to_consumer_handoff() {
+        let root = tempfile::tempdir().unwrap();
+        let slot = build_dir(root.path(), "apple-ios-test-0", 4096);
+        let derived = apple_derived_data_beside(&slot).unwrap();
+        fs::create_dir_all(&derived).unwrap();
+        fs::write(derived.join("suite.xctestrun"), b"Swift tests").unwrap();
+        let producer = lease::hold(&slot).unwrap();
+        retain_ios_build(&slot).unwrap();
+        drop(producer);
+
+        // A peer preflight reclaims after the producer exits, before the
+        // consumer can acquire its preflight leases.
+        reclaim_at_least(&[root.path().to_path_buf()], u64::MAX).unwrap();
+
+        assert!(slot.join("debug/artifact").is_file());
+        assert!(derived.join("suite.xctestrun").is_file());
+
+        release_ios_build(&slot).unwrap();
+        reclaim_at_least(&[root.path().to_path_buf()], u64::MAX).unwrap();
+        assert!(!slot.exists());
+        assert!(!derived.exists());
+    }
+
+    /// Expired handoffs are reclaimable; valid publications stay protected
+    /// even when the ordinary caches leave the requested room uncovered.
+    #[test]
+    fn emergency_reclaim_removes_expired_handoffs_and_keeps_valid_ones() {
         let root = tempfile::tempdir().unwrap();
         let ordinary = build_dir(root.path(), "ordinary", 1024);
         let older = build_dir(root.path(), "z-older", 8192);
         let newer = build_dir(root.path(), "a-newer", 8192);
         let now = SystemTime::now();
-        for slot in [&older, &newer] {
-            publish_ios_build(slot, now - Duration::from_secs(60));
-        }
+        publish_ios_build(&older, now - consts::IOS_BUILD_RETENTION - consts::DAY);
+        publish_ios_build(&newer, now - Duration::from_secs(60));
         date_lease(&older, now - Duration::from_secs(50 * 60));
         date_lease(&newer, now - Duration::from_secs(5 * 60));
-        date_lease(&ordinary, now - Duration::from_secs(30));
+        date_lease(&ordinary, now - Duration::from_secs(60 * 60));
         let ordinary_bytes = inspect_entry(ordinary.clone()).unwrap().0.size_bytes;
         assert!(ordinary_bytes > 1);
 
         reclaim_at_least(&[root.path().to_path_buf()], ordinary_bytes + 1).unwrap();
 
-        assert!(!ordinary.exists(), "stale caches go before retained builds");
+        assert!(!ordinary.exists(), "older idle caches are reclaimed first");
         assert!(
             !older.exists(),
-            "the uncovered shortfall takes the oldest retained build"
+            "the uncovered shortfall takes an expired handoff"
         );
         assert!(
             newer.join("debug/artifact").is_file(),
-            "reclaim stops once the shortfall is covered"
+            "a valid handoff is never spent to cover the shortfall"
         );
     }
 
@@ -1725,7 +1712,7 @@ mod tests {
         let beating = build_dir(root.path(), "beating", 4096);
         let cargo = build_dir(root.path(), "cargo", 4096);
         let victim = build_dir(root.path(), "victim", 4096);
-        let published = SystemTime::now() - Duration::from_secs(60);
+        let published = SystemTime::now() - consts::IOS_BUILD_RETENTION - consts::DAY;
         for slot in [&slot_locked, &leased, &beating, &cargo, &victim] {
             publish_ios_build(slot, published);
         }
@@ -1742,20 +1729,20 @@ mod tests {
         assert!(cargo.join("debug/artifact").is_file());
         assert!(
             !victim.exists(),
-            "a retained build nobody holds is reclaimable once ordinary caches are gone"
+            "an expired handoff nobody holds is reclaimable"
         );
     }
 
     #[test]
     fn emergency_reclaim_rechecks_live_protections_after_the_scan() {
-        let published = SystemTime::now() - Duration::from_secs(60);
+        let published = SystemTime::now() - consts::IOS_BUILD_RETENTION - consts::DAY;
         let root = tempfile::tempdir().unwrap();
         let slot = build_dir(root.path(), "apple-ios-test-0", 4096);
         publish_ios_build(&slot, published);
         let (entry, held) = inspect_entry(slot.clone()).unwrap();
-        assert!(held);
+        assert!(!held);
         let _owner = locked(&lock_beside(&slot));
-        assert_eq!(evict(&entry, Retention::Reclaim).unwrap(), 0);
+        assert_eq!(evict(&entry).unwrap(), 0);
         assert!(slot.join("debug/artifact").is_file());
 
         let root = tempfile::tempdir().unwrap();
@@ -1763,7 +1750,7 @@ mod tests {
         publish_ios_build(&slot, published);
         let (entry, _) = inspect_entry(slot.clone()).unwrap();
         let _lease = lease::hold(&slot).unwrap();
-        assert_eq!(evict(&entry, Retention::Reclaim).unwrap(), 0);
+        assert_eq!(evict(&entry).unwrap(), 0);
         assert!(slot.join("debug/artifact").is_file());
 
         let root = tempfile::tempdir().unwrap();
@@ -1771,7 +1758,7 @@ mod tests {
         publish_ios_build(&slot, published);
         let (entry, _) = inspect_entry(slot.clone()).unwrap();
         fs::write(slot.join(lease::HEARTBEAT), b"").unwrap();
-        assert_eq!(evict(&entry, Retention::Reclaim).unwrap(), 0);
+        assert_eq!(evict(&entry).unwrap(), 0);
         assert!(slot.join("debug/artifact").is_file());
 
         let root = tempfile::tempdir().unwrap();
@@ -1779,7 +1766,7 @@ mod tests {
         publish_ios_build(&slot, published);
         let (entry, _) = inspect_entry(slot.clone()).unwrap();
         let _cargo = locked(&slot.join("debug").join(consts::CARGO_LOCK));
-        assert_eq!(evict(&entry, Retention::Reclaim).unwrap(), 0);
+        assert_eq!(evict(&entry).unwrap(), 0);
         assert!(slot.join("debug/artifact").is_file());
 
         let root = tempfile::tempdir().unwrap();
@@ -1789,9 +1776,9 @@ mod tests {
         fs::write(derived.join("suite.xctestrun"), b"Swift tests").unwrap();
         publish_ios_build(&slot, published);
         let (entry, held) = inspect_entry(derived.clone()).unwrap();
-        assert!(held);
+        assert!(!held);
         let _owner = locked(&lock_beside(&slot));
-        assert_eq!(evict(&entry, Retention::Reclaim).unwrap(), 0);
+        assert_eq!(evict(&entry).unwrap(), 0);
         assert!(derived.join("suite.xctestrun").is_file());
     }
 
@@ -1825,8 +1812,7 @@ mod tests {
         );
 
         let entry = entry(slot.to_str().unwrap(), 4096, 0);
-        assert!(evict(&entry, Retention::Preserve).is_err());
-        assert!(evict(&entry, Retention::Reclaim).is_err());
+        assert!(evict(&entry).is_err());
         assert!(slot.exists());
     }
 
@@ -1879,7 +1865,7 @@ mod tests {
         assert!(!held);
         let _owner = locked(&lock_beside(&slot));
 
-        assert_eq!(evict(&entry, Retention::Preserve).unwrap(), 0);
+        assert_eq!(evict(&entry).unwrap(), 0);
         assert!(derived.is_dir());
     }
 
@@ -2260,7 +2246,7 @@ mod tests {
 
         let job = lease::hold(&lane).unwrap();
 
-        assert_eq!(evict(&scanned[0], Retention::Preserve).unwrap(), 0);
+        assert_eq!(evict(&scanned[0]).unwrap(), 0);
         assert!(lane.join("debug/artifact").exists());
         drop(job);
     }
@@ -2285,7 +2271,7 @@ mod tests {
         let _job = lease::hold(&oldest).unwrap();
         assert!(lease::evict(&oldest).unwrap().is_none());
 
-        evict_to_budget(candidates, held_bytes, budget, Retention::Preserve);
+        evict_to_budget(candidates, held_bytes, budget);
 
         assert!(oldest.join("debug/artifact").is_file());
         assert!(
@@ -2302,7 +2288,7 @@ mod tests {
         build_dir(root.path(), "lint", 1);
         let scanned = candidate_entries(root.path(), &[]).unwrap().entries;
 
-        assert!(evict(&scanned[0], Retention::Preserve).unwrap() > 0);
+        assert!(evict(&scanned[0]).unwrap() > 0);
 
         assert_eq!(fs::read_dir(root.path()).unwrap().count(), 0);
     }

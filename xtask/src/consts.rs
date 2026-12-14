@@ -819,8 +819,8 @@ pub(crate) const IOS_ARTIFACTS_DIR: &str = ".ci-artifacts/ios";
 pub(crate) const IOS_BUILD_RETENTION_MARKER: &str = ".kithara-ios-build-retained";
 /// How long a published iOS build stays for a consumer that has not released
 /// it. A successful consumer releases the retention early. Failed, cancelled,
-/// or still-queued builds expire after two hours; emergency reclamation may
-/// invalidate retention sooner when ordinary caches cannot cover the shortfall.
+/// or still-queued builds expire after two hours. Reclamation respects this
+/// handoff even when ordinary caches cannot cover an admission shortfall.
 pub(crate) const IOS_BUILD_RETENTION: Duration = Duration::from_secs(2 * 60 * 60);
 pub(crate) const APPLE_DERIVED_DATA_DIR: &str = "apple-derived-data";
 pub(crate) const APPLE_DERIVED_DATA_ROOT_MARKER: &str = ".kithara-derived-data-root";
