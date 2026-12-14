@@ -71,6 +71,33 @@ extension IntegrationRegressionsIOS {
     }
 
     @MainActor
+    @Test("Crossfade gain pairs follow the active curve between endpoints")
+    func crossfadeGainsSampleTheActiveCurveBetweenEndpoints() throws {
+        let player = KitharaPlayer()
+        player.isMuted = true
+        defer { player.stop() }
+        try player.setCrossfadeSettings(
+            CrossfadeSettings(duration: .bars(2), curve: .linear, depth: 1.0, position: 0.5)
+        )
+        let start = try player.crossfadeGains(at: 0)
+        #expect(start.outgoing == 1.0 && start.incoming == 0.0)
+        let mid = try player.crossfadeGains(at: 0.5)
+        #expect(abs(mid.outgoing - 0.5) < 1e-4 && abs(mid.incoming - 0.5) < 1e-4)
+        let end = try player.crossfadeGains(at: 1)
+        #expect(end.outgoing == 0.0 && end.incoming == 1.0)
+        try player.setCrossfadeSettings(
+            CrossfadeSettings(duration: .bars(2), curve: .equalPower, depth: 1.0, position: 0.5)
+        )
+        let eq = try player.crossfadeGains(at: 0.5)
+        #expect(abs(eq.outgoing - 0.70710678) < 1e-3)
+        #expect(abs(eq.incoming - 0.70710678) < 1e-3)
+        #expect(abs(eq.outgoing * eq.outgoing + eq.incoming * eq.incoming - 1.0) < 1e-3)
+        #expect(throws: (any Error).self) { try player.crossfadeGains(at: -0.1) }
+        #expect(throws: (any Error).self) { try player.crossfadeGains(at: 1.1) }
+        #expect(throws: (any Error).self) { try player.crossfadeGains(at: .nan) }
+    }
+
+    @MainActor
     @Test("Bars crossfade settings stay musical when the Host tempo changes")
     func barsCrossfadeSettingsStayMusicalWhenHostTempoChanges() async throws {
         let bars = try CrossfadeSettings(duration: .bars(8), curve: .linear, depth: 0.5, position: 0.25)
@@ -78,6 +105,7 @@ extension IntegrationRegressionsIOS {
         let player = KitharaPlayer(config: .init(store: AssetStore(), crossfadeSettings: bars))
         player.isMuted = true
         defer { player.stop() }
+        defer { restoreHostTempo(player) }
         let changed = OSAllocatedUnfairLock(initialState: [CrossfadeSettings]())
         let started = OSAllocatedUnfairLock(initialState: [CrossfadeSettings]())
         let handovers = OSAllocatedUnfairLock(initialState: [TrackId: BarsHandover]())
@@ -118,6 +146,14 @@ extension IntegrationRegressionsIOS {
         #expect(handovers.withLock { $0[302]?.duration } == nil)
         #expect(started.withLock { $0.isEmpty })
         try player.next(transition: .crossfade)
+        try #require(await contractFact { started.withLock { !$0.isEmpty } })
+        #expect(started.withLock { $0.last } == .some(bars))
+        #expect(started.withLock { $0.last?.duration } == .some(.bars(8)))
+        try player.setSessionTempo(60)
+        try #require(confirmedSessionTempo(player, beatsPerMinute: 60))
+        #expect(throws: FfiError.self) { try player.setSessionTempo(0) }
+        #expect(try player.sessionTempo() == 60)
+        #expect(player.crossfadeSettings.duration == .bars(8))
         try #require(await contractFact {
             handovers.withLock { $0[303] != nil }
                 && started.withLock { $0.last } == .some(bars)
@@ -125,19 +161,8 @@ extension IntegrationRegressionsIOS {
         })
         #expect(started.withLock { $0.last?.duration } == .some(.bars(8)))
         #expect(!player.synchronization.requested)
-        try player.setSessionTempo(60)
-        do {
-            try #require(confirmedSessionTempo(player, beatsPerMinute: 60))
-            #expect(player.crossfadeSettings == bars)
-            #expect(throws: FfiError.self) { try player.setSessionTempo(0) }
-            #expect(try player.sessionTempo() == 60)
-            #expect(player.crossfadeSettings.duration == .bars(8))
-            try player.setSessionTempo(120)
-            try #require(confirmedSessionTempo(player, beatsPerMinute: 120))
-        } catch {
-            restoreHostTempo(player)
-            throw error
-        }
+        #expect(try player.sessionTempo() == 60)
+        #expect(player.crossfadeSettings == bars)
         #expect(player.crossfadeSettings.duration == .bars(8))
     }
 }

@@ -150,11 +150,15 @@ fn beat_frame(offset: u16, step: f64, rate: u32) -> usize {
     whole_frames(wire_seconds(offset, step), rate)
 }
 
-fn beat_frames(bpm: f64, rate: u32) -> Vec<usize> {
+fn beat_frames_for(bpm: f64, rate: u32, beats: u16) -> Vec<usize> {
     let step = 60.0 / bpm;
-    (0..=BEATS)
+    (0..=beats)
         .map(|offset| beat_frame(offset, step, rate))
         .collect()
+}
+
+fn beat_frames(bpm: f64, rate: u32) -> Vec<usize> {
+    beat_frames_for(bpm, rate, BEATS)
 }
 
 fn json_number(value: f64) -> String {
@@ -197,15 +201,15 @@ fn authored_sample(frame: usize, markers: &[usize], hz: f64, rate: u32) -> i16 {
     }
 }
 
-fn prepare(dir: &Path, model: &str, bpm: f64, hz: f64, rate: u32) -> Prepared {
+fn prepare_beats(dir: &Path, model: &str, bpm: f64, hz: f64, rate: u32, beats: u16) -> Prepared {
     let step = 60.0 / bpm;
-    let beat_frames = beat_frames(bpm, rate);
+    let beat_frames = beat_frames_for(bpm, rate, beats);
     let markers = beat_frames[1..beat_frames.len() - 1].to_vec();
     let end = *beat_frames
         .last()
         .expect("a prepared track has a final beat");
-    let duration = wire_seconds(BEATS, step);
-    let grid = grid_json(model, bpm, step, BEATS + 1, duration);
+    let duration = wire_seconds(beats, step);
+    let grid = grid_json(model, bpm, step, beats + 1, duration);
     let bytes = wav_from_fn(
         rate,
         u16::try_from(CHANNELS).expect("stereo"),
@@ -220,6 +224,10 @@ fn prepare(dir: &Path, model: &str, bpm: f64, hz: f64, rate: u32) -> Prepared {
         beat_frames,
         markers,
     }
+}
+
+fn prepare(dir: &Path, model: &str, bpm: f64, hz: f64, rate: u32) -> Prepared {
+    prepare_beats(dir, model, bpm, hz, rate, BEATS)
 }
 
 fn item(prepared: &Prepared) -> Arc<AudioPlayerItem> {
@@ -1864,4 +1872,325 @@ fn synced_next_crossfade_holds_source_pitch_on_the_host_lattice() {
 #[kithara::test(timeout(Heavy))]
 fn sync_off_crossfade_keeps_each_source_beat_spacing() {
     accept("sync-off", false, Advance::Automatic);
+}
+
+const MID_OVERLAP_BARS: u16 = 2;
+const MID_OVERLAP_TARGET_BPM: f64 = 60.0;
+const SHIFTED_INCOMING_60_HZ: f64 = INCOMING_HZ * (MID_OVERLAP_TARGET_BPM / INCOMING_BPM);
+const TEMPO_TEST_BEATS: u16 = 28;
+
+struct MidOverlapCapture {
+    rate: u32,
+    pcm: Vec<f32>,
+    spans: Vec<Consumption>,
+    outgoing_track: u64,
+    incoming_track: u64,
+    next_at: Option<u64>,
+    tempo_changed_at: Option<u64>,
+    handover: Option<u64>,
+    outgoing_on: Option<u64>,
+    incoming_on: Option<u64>,
+    key_lock: Option<bool>,
+    requested: bool,
+    final_tempo: f64,
+    final_duration: FfiCrossfadeLength,
+}
+
+fn setup_mid_overlap_player(rate: u32) -> (tempfile::TempDir, AudioPlayer, u64, u64) {
+    let media = tempfile::tempdir().expect("prepared media directory");
+    let outgoing = prepare_beats(
+        media.path(),
+        "outgoing-150",
+        OUTGOING_BPM,
+        OUTGOING_HZ,
+        rate,
+        TEMPO_TEST_BEATS,
+    );
+    let incoming = prepare_beats(
+        media.path(),
+        "incoming-100",
+        INCOMING_BPM,
+        INCOMING_HZ,
+        rate,
+        TEMPO_TEST_BEATS,
+    );
+
+    let player = AudioPlayer::new(FfiPlayerConfig::for_test()).expect("ordinary SDK player");
+    player.set_session_tempo(HOST_BPM).expect("set Host BPM");
+    assert_eq!(player.session_tempo().expect("read Host BPM"), HOST_BPM);
+    player
+        .set_crossfade_settings(FfiCrossfadeSettings {
+            duration: FfiCrossfadeLength::Bars(MID_OVERLAP_BARS),
+            curve: FfiCrossfadeCurve::EqualPower,
+            depth: 1.0,
+            position: 0.5,
+        })
+        .expect("set bars crossfade");
+    assert!(matches!(
+        player.crossfade_settings().duration,
+        FfiCrossfadeLength::Bars(MID_OVERLAP_BARS)
+    ));
+    player.set_sync(true).expect("enable sync");
+    player.set_key_lock(true).expect("enable key lock");
+
+    let outgoing_item = item(&outgoing);
+    let incoming_item = item(&incoming);
+    let outgoing_track = outgoing_item.track_id().as_u64();
+    let incoming_track = incoming_item.track_id().as_u64();
+    player
+        .append(Arc::clone(&outgoing_item))
+        .expect("append outgoing");
+    player
+        .append(Arc::clone(&incoming_item))
+        .expect("append incoming");
+    player
+        .select(&outgoing_item, FfiTransition::Cut)
+        .expect("select outgoing");
+    player.play();
+
+    (media, player, outgoing_track, incoming_track)
+}
+
+fn render_mid_overlap_tempo_drop() -> MidOverlapCapture {
+    crate::mock::offline();
+    let rate =
+        session::with_active(|host| Ok(host.sample_rate().get())).expect("offline host rate");
+    let (_media, player, outgoing_track, incoming_track) = setup_mid_overlap_player(rate);
+
+    let bar = host_bar_frames(rate);
+    let limit = bar.saturating_mul(12);
+    let mut pcm = Vec::new();
+    let mut cursor = 0_u64;
+    let mut loud_at = None;
+    let mut next_at = None;
+    let mut tempo_changed_at = None;
+    let mut handover = None;
+    let mut outgoing_on = None;
+    let mut incoming_on = None;
+    let mut key_lock = None;
+    let mut requested = false;
+    let mut error = None;
+
+    let trace = usdt::scope();
+    let scope = CancelScope::new(None);
+    let cancel = scope.token();
+    while cursor < limit {
+        let before = pcm.len();
+        if let Err(render_error) =
+            session::mock::render_pcm(cursor..cursor + BLOCK, &cancel, &mut pcm)
+        {
+            error = Some(render_error.to_string());
+            break;
+        }
+        let wrote = pcm.len() - before;
+        let expect = usize::try_from(BLOCK).expect("block") * CHANNELS;
+        if wrote != expect {
+            error = Some(format!("render wrote {wrote} samples, expected {expect}"));
+            break;
+        }
+        cursor += BLOCK;
+
+        let view = player.sync_snapshot();
+        requested = view.requested;
+        key_lock = view.key_lock;
+        if outgoing_on.is_none()
+            && view.tracks.iter().any(|track| {
+                track.item.as_u64() == outgoing_track && track.status == FfiSyncStatus::On
+            })
+        {
+            outgoing_on = Some(cursor);
+        }
+        if incoming_on.is_none()
+            && view.tracks.iter().any(|track| {
+                track.item.as_u64() == incoming_track && track.status == FfiSyncStatus::On
+            })
+        {
+            incoming_on = Some(cursor);
+        }
+        let start = pcm
+            .len()
+            .saturating_sub(usize::try_from(BLOCK).expect("block") * CHANNELS);
+        if loud_at.is_none() && pcm[start..].iter().any(|sample| sample.abs() > 0.05) {
+            loud_at = Some(cursor.saturating_sub(BLOCK));
+        }
+        if handover.is_none()
+            && player.current_item().map(|item| item.track_id().as_u64()) == Some(incoming_track)
+        {
+            handover = Some(cursor);
+        }
+
+        if next_at.is_none()
+            && loud_at.is_some_and(|start| cursor >= start + bar / 2)
+            && player.current_item().map(|item| item.track_id().as_u64()) == Some(outgoing_track)
+        {
+            match player.next(FfiTransition::Crossfade) {
+                Ok(()) => next_at = Some(cursor),
+                Err(next_error) => {
+                    error = Some(format!("next: {next_error}"));
+                    break;
+                }
+            }
+        }
+        if tempo_changed_at.is_none() && next_at.is_some_and(|at| cursor >= at + bar / 2) {
+            match player.set_session_tempo(MID_OVERLAP_TARGET_BPM) {
+                Ok(()) => {
+                    tempo_changed_at = Some(cursor);
+                    assert_eq!(
+                        player.session_tempo().expect("read shifted Host BPM"),
+                        MID_OVERLAP_TARGET_BPM
+                    );
+                }
+                Err(tempo_error) => {
+                    error = Some(format!("set_session_tempo: {tempo_error}"));
+                    break;
+                }
+            }
+        }
+
+        ::kithara::platform::thread::paced_backoff(Duration::from_millis(1));
+        if handover.is_some()
+            && tempo_changed_at.is_some_and(|at| cursor >= at + bar.saturating_mul(6))
+        {
+            break;
+        }
+    }
+    assert!(error.is_none(), "render stopped: {error:?}");
+
+    let (events, truncated) = usdt::recorded();
+    assert!(!truncated, "the prepared queue retains every USDT probe");
+    let spans = read_consumptions(&events, rate, &[outgoing_track, incoming_track])
+        .expect("consumed SourceSpan geometry");
+    drop(trace);
+
+    let final_tempo = player.session_tempo().expect("final Host BPM");
+    let final_duration = player.crossfade_settings().duration;
+    let _ = player.set_session_tempo(HOST_BPM);
+    drop(player);
+
+    MidOverlapCapture {
+        rate,
+        pcm,
+        spans,
+        outgoing_track,
+        incoming_track,
+        next_at,
+        tempo_changed_at,
+        handover,
+        outgoing_on,
+        incoming_on,
+        key_lock,
+        requested,
+        final_tempo,
+        final_duration,
+    }
+}
+
+fn verify_mid_overlap_tempo_drop(capture: &MidOverlapCapture) {
+    assert_eq!(capture.final_tempo, MID_OVERLAP_TARGET_BPM);
+    assert!(matches!(
+        capture.final_duration,
+        FfiCrossfadeLength::Bars(MID_OVERLAP_BARS)
+    ));
+    assert!(
+        capture.outgoing_on.is_some(),
+        "outgoing never reached SyncStatus::On"
+    );
+    assert!(
+        capture.incoming_on.is_some(),
+        "incoming never reached SyncStatus::On"
+    );
+    assert_eq!(capture.key_lock, Some(true));
+    assert!(capture.requested);
+    assert!(capture.handover.is_some(), "incoming never became current");
+    assert!(capture.next_at.is_some(), "explicit Next was not sent");
+    let tempo_at = capture
+        .tempo_changed_at
+        .expect("Host tempo was not shifted mid-overlap");
+
+    let consumed = |track| {
+        capture
+            .spans
+            .iter()
+            .filter(|span| span.track == track)
+            .map(|span| span.output_start..span.output_end)
+            .reduce(|a, b| a.start.min(b.start)..a.end.max(b.end))
+    };
+    let outgoing_range = consumed(capture.outgoing_track).expect("outgoing consumed range");
+    let incoming_range = consumed(capture.incoming_track).expect("incoming consumed range");
+    let overlap = outgoing_range.end.saturating_sub(incoming_range.start);
+    let fixed_120_overlap = host_bar_frames(capture.rate) * u64::from(MID_OVERLAP_BARS);
+    let fixed_60_overlap = fixed_120_overlap * 2;
+    assert!(
+        tempo_at >= incoming_range.start && tempo_at < outgoing_range.end,
+        "tempo drop at {tempo_at} was outside overlap {}..{}",
+        incoming_range.start,
+        outgoing_range.end
+    );
+    assert!(
+        overlap > fixed_120_overlap + host_bar_frames(capture.rate),
+        "overlap {overlap} did not stretch past fixed 120 BPM fade {fixed_120_overlap}"
+    );
+    assert!(
+        overlap < fixed_60_overlap,
+        "overlap {overlap} reached a full 60 BPM 2-bar fade {fixed_60_overlap}"
+    );
+
+    let fast_seconds = tempo_at
+        .saturating_sub(incoming_range.start)
+        .to_f64()
+        .expect("fast overlap frames")
+        / f64::from(capture.rate);
+    let slow_seconds = outgoing_range
+        .end
+        .saturating_sub(tempo_at)
+        .to_f64()
+        .expect("slow overlap frames")
+        / f64::from(capture.rate);
+    let rendered_beats = fast_seconds.mul_add(
+        HOST_BPM / 60.0,
+        slow_seconds * (MID_OVERLAP_TARGET_BPM / 60.0),
+    );
+    let expected_beats = f64::from(MID_OVERLAP_BARS * BEATS_PER_BAR);
+    assert!(
+        (rendered_beats - expected_beats).abs() <= 0.35,
+        "integrated overlap beats {rendered_beats} missed {expected_beats}"
+    );
+
+    let left = left_channel(&capture.pcm);
+    let outgoing_solo_end = usize::try_from(incoming_range.start).expect("incoming start");
+    let outgoing_solo_start = usize::try_from(outgoing_range.start).expect("outgoing start");
+    let incoming_solo_start = usize::try_from(outgoing_range.end).expect("outgoing end");
+    assert!(
+        tone_dominates(
+            &left[outgoing_solo_start..outgoing_solo_end.min(left.len())],
+            OUTGOING_HZ,
+            SHIFTED_OUTGOING_HZ,
+            capture.rate
+        ),
+        "outgoing solo lost held 440 Hz"
+    );
+    assert!(
+        tone_dominates(
+            &left[incoming_solo_start.min(left.len())..],
+            INCOMING_HZ,
+            SHIFTED_INCOMING_60_HZ,
+            capture.rate
+        ),
+        "incoming solo lost held 880 Hz to 60 BPM shift"
+    );
+    assert!(
+        tone_dominates(
+            &left[incoming_solo_start.min(left.len())..],
+            INCOMING_HZ,
+            SHIFTED_INCOMING_HZ,
+            capture.rate
+        ),
+        "incoming solo lost held 880 Hz to 120 BPM shift"
+    );
+}
+
+#[kithara::test(timeout(Heavy))]
+fn synced_bars_crossfade_follows_mid_overlap_tempo_change() {
+    let capture = render_mid_overlap_tempo_drop();
+    verify_mid_overlap_tempo_drop(&capture);
 }
