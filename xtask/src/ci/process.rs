@@ -660,6 +660,15 @@ fn output_text(output: Output, label: &str) -> Result<String> {
         .map(|text| text.trim().to_string())
 }
 
+/// The borrowed text of a path a host or bridge command takes as a text-only
+/// argument. One strict conversion owns that boundary: the borrow keeps the
+/// caller's value one command argument, and the failure names the path the
+/// platform cannot carry as text.
+pub(crate) fn path_text(path: &FsPath) -> Result<&str> {
+    path.to_str()
+        .with_context(|| format!("path is not UTF-8: {}", path.display()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -943,5 +952,36 @@ mod tests {
             .expect("a child failure");
         assert!(failure.to_string().contains("last"), "{failure}");
         assert!(!failure.to_string().contains("first"), "{failure}");
+    }
+
+    /// A text-required path keeps its spaces and stays one command argument.
+    #[test]
+    fn path_text_keeps_spaces_in_one_argument() {
+        let path = FsPath::new("/Users/ci/Library/Application Support/bridge state");
+
+        let args = ["--state", path_text(path).unwrap()];
+
+        assert_eq!(
+            args,
+            [
+                "--state",
+                "/Users/ci/Library/Application Support/bridge state"
+            ]
+        );
+    }
+
+    /// The failure keeps the diagnostic that names the offending path.
+    #[cfg(unix)]
+    #[test]
+    fn path_text_names_an_invalid_path() {
+        use std::os::unix::ffi::OsStrExt as _;
+        let path = FsPath::new(OsStr::from_bytes(b"/tmp/bridge state/\xff"));
+
+        let error = path_text(path).unwrap_err();
+
+        assert_eq!(
+            error.to_string(),
+            format!("path is not UTF-8: {}", path.display())
+        );
     }
 }

@@ -6,8 +6,8 @@ use std::{
 use anyhow::{Context, Result, bail};
 use tracing::info;
 
-use super::runners::{RunnerManager, path_text, require_macos};
-use crate::consts;
+use super::runners::{RunnerManager, require_macos};
+use crate::{ci::process::path_text, consts};
 
 pub(super) fn guest_developer_dir() -> String {
     format!(

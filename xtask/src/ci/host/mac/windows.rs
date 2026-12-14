@@ -4,10 +4,9 @@ use std::path::PathBuf;
 
 use anyhow::{Context, Result};
 
-use super::runners::path_text;
 use crate::ci::{
     config::{CiConfig, WindowsGuest},
-    process::Process,
+    process::{Process, path_text},
 };
 
 /// What the guest boots into.

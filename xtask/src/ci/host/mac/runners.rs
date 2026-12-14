@@ -12,7 +12,12 @@ use tracing::info;
 
 use super::{control, services::launchd};
 use crate::{
-    ci::{cache::client_environment, config::CiConfig, kache, process::Process},
+    ci::{
+        cache::client_environment,
+        config::CiConfig,
+        kache,
+        process::{Process, path_text},
+    },
     consts,
 };
 
@@ -805,11 +810,6 @@ pub(crate) fn write_secure(path: &Path, contents: &str) -> Result<()> {
             .with_context(|| format!("securing {}", path.display()))?;
     }
     Ok(())
-}
-
-pub(super) fn path_text(path: &Path) -> Result<&str> {
-    path.to_str()
-        .with_context(|| format!("path is not UTF-8: {}", path.display()))
 }
 
 /// Provisioning reruns, and some sources are mode `0555` (Homebrew binaries),
