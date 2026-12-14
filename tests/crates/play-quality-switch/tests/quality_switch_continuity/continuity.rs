@@ -568,7 +568,7 @@ fn the_two_baseline_oracle_still_rejects_a_click_at_the_join(
     multi_thread,
     native,
     serial,
-    timeout(Long),
+    timeout(Duration::from_secs(25)),
     hang_timeout_secs(3)
 )]
 #[case::symphonia(platform = not(android), DecoderBackend::Symphonia)]
