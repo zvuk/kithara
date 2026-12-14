@@ -5559,7 +5559,6 @@ dependencies = [
  "serde_json",
  "syn 3.0.6",
  "tempfile",
- "toml 1.1.7+spec-1.1.0",
 ]
 
 [[package]]
