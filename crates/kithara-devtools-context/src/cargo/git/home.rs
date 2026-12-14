@@ -906,159 +906,220 @@ mod tests {
     }
 
     #[cfg(unix)]
-    fn linked_repository(
-        root: &Path,
-        source: &Path,
-        kind: &str,
-    ) -> Result<(PathBuf, Vec<PathBuf>)> {
-        fs::create_dir_all(root)?;
-        let git_dir = PathBuf::from(run_git(source, &["rev-parse", "--absolute-git-dir"])?);
-        let mut stores = vec![git_dir.clone()];
-        let mut access = source.to_path_buf();
-        match kind {
-            "objects" | "object-entry" => {
-                let objects = git_dir.join("objects");
-                let entry = if kind == "objects" {
-                    objects
-                } else {
-                    run_git(source, &["repack", "-a", "-d"])?;
-                    objects.join("pack")
-                };
-                let moved = root.join("object-store");
-                fs::rename(&entry, &moved)?;
-                std::os::unix::fs::symlink(&moved, &entry)?;
-                stores.push(moved);
-            }
-            "checkout" => {
-                access = root.join("linked-checkout");
-                std::os::unix::fs::symlink(source, &access)?;
-            }
-            "git" => {
-                let moved = root.join("git-metadata");
-                fs::rename(&git_dir, &moved)?;
-                std::os::unix::fs::symlink(&moved, &git_dir)?;
-                stores[0] = moved;
-            }
-            _ => anyhow::bail!("unknown repository link layout"),
-        }
-        Ok((access, stores))
-    }
+    mod native {
+        use super::*;
 
-    #[cfg(unix)]
-    fn assert_linked_source_seed(source_kind: &str, reference_kind: Option<&str>) -> Result<()> {
-        let root = tempfile::tempdir()?;
-        let source = source_fixture(root.path())?;
-        let revision = run_git(&source, &["rev-parse", "HEAD"])?;
-        let (source, mut stores) =
-            linked_repository(&root.path().join("source-links"), &source, source_kind)?;
-        let reference = if let Some(kind) = reference_kind {
-            let reference = root.path().join("reference");
-            require_git(
-                git()
-                    .args(["clone", "--quiet", "--no-local"])
-                    .arg(&source)
-                    .arg(&reference)
-                    .output()?,
+        fn linked_repository(
+            root: &Path,
+            source: &Path,
+            kind: &str,
+        ) -> Result<(PathBuf, Vec<PathBuf>)> {
+            fs::create_dir_all(root)?;
+            let git_dir = PathBuf::from(run_git(source, &["rev-parse", "--absolute-git-dir"])?);
+            let mut stores = vec![git_dir.clone()];
+            let mut access = source.to_path_buf();
+            match kind {
+                "objects" | "object-entry" => {
+                    let objects = git_dir.join("objects");
+                    let entry = if kind == "objects" {
+                        objects
+                    } else {
+                        run_git(source, &["repack", "-a", "-d"])?;
+                        objects.join("pack")
+                    };
+                    let moved = root.join("object-store");
+                    fs::rename(&entry, &moved)?;
+                    std::os::unix::fs::symlink(&moved, &entry)?;
+                    stores.push(moved);
+                }
+                "checkout" => {
+                    access = root.join("linked-checkout");
+                    std::os::unix::fs::symlink(source, &access)?;
+                }
+                "git" => {
+                    let moved = root.join("git-metadata");
+                    fs::rename(&git_dir, &moved)?;
+                    std::os::unix::fs::symlink(&moved, &git_dir)?;
+                    stores[0] = moved;
+                }
+                _ => anyhow::bail!("unknown repository link layout"),
+            }
+            Ok((access, stores))
+        }
+
+        fn assert_linked_source_seed(
+            source_kind: &str,
+            reference_kind: Option<&str>,
+        ) -> Result<()> {
+            let root = tempfile::tempdir()?;
+            let source = source_fixture(root.path())?;
+            let revision = run_git(&source, &["rev-parse", "HEAD"])?;
+            let (source, mut stores) =
+                linked_repository(&root.path().join("source-links"), &source, source_kind)?;
+            let reference = if let Some(kind) = reference_kind {
+                let reference = root.path().join("reference");
+                require_git(
+                    git()
+                        .args(["clone", "--quiet", "--no-local"])
+                        .arg(&source)
+                        .arg(&reference)
+                        .output()?,
+                )?;
+                let (reference, reference_stores) =
+                    linked_repository(&root.path().join("reference-links"), &reference, kind)?;
+                stores.extend(reference_stores);
+                Some(reference)
+            } else {
+                None
+            };
+            let before = stores
+                .iter()
+                .map(|path| git_snapshot(path))
+                .collect::<Result<Vec<_>>>()?;
+            let url = Url::parse("https://example.invalid/reference.git")?;
+            let home = isolated_git_home(&root.path().join("shared"), || Ok(()))?;
+            let database = home.path().join("git/db").join(source_ident(&url)?);
+            clone_source(&source, &database, reference.as_deref())?;
+            assert_eq!(
+                stores
+                    .iter()
+                    .map(|path| git_snapshot(path))
+                    .collect::<Result<Vec<_>>>()?,
+                before
+            );
+            for path in stores {
+                fs::remove_dir_all(path)?;
+            }
+            let project = source_consumer(root.path(), &url, &revision)?;
+            let output = lock_git_fixture(&project, home.path(), true)?;
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            Ok(())
+        }
+
+        #[test]
+        fn symlinked_source_layouts_seed_offline() -> Result<()> {
+            for kind in ["objects", "object-entry", "checkout", "git"] {
+                assert_linked_source_seed(kind, None)?;
+            }
+            Ok(())
+        }
+
+        #[test]
+        fn symlinked_reference_combinations_seed_offline() -> Result<()> {
+            for (source, reference) in [
+                ("objects", "objects"),
+                ("object-entry", "object-entry"),
+                ("git", "checkout"),
+                ("checkout", "git"),
+            ] {
+                assert_linked_source_seed(source, Some(reference))?;
+            }
+            Ok(())
+        }
+
+        #[test]
+        fn symlinked_shared_databases_do_not_block_other_sources() -> Result<()> {
+            let root = tempfile::tempdir()?;
+            let source = source_fixture(root.path())?;
+            let revision = run_git(&source, &["rev-parse", "HEAD"])?;
+            let shared = root.path().join("shared");
+            let cached = cache_source(
+                &source,
+                &shared,
+                &Url::parse("https://example.invalid/unrelated.git")?,
             )?;
-            let (reference, reference_stores) =
-                linked_repository(&root.path().join("reference-links"), &reference, kind)?;
-            stores.extend(reference_stores);
-            Some(reference)
-        } else {
-            None
-        };
-        let before = stores
-            .iter()
-            .map(|path| git_snapshot(path))
-            .collect::<Result<Vec<_>>>()?;
-        let url = Url::parse("https://example.invalid/reference.git")?;
-        let home = isolated_git_home(&root.path().join("shared"), || Ok(()))?;
-        let database = home.path().join("git/db").join(source_ident(&url)?);
-        clone_source(&source, &database, reference.as_deref())?;
-        assert_eq!(
-            stores
+            let physical = root.path().join("cached-database");
+            fs::rename(&cached, &physical)?;
+            std::os::unix::fs::symlink(&physical, &cached)?;
+            let (_, stores) =
+                linked_repository(&root.path().join("cached-links"), &physical, "objects")?;
+            let before = git_snapshot(&shared.join("git"))?;
+            let store_before = stores
                 .iter()
                 .map(|path| git_snapshot(path))
-                .collect::<Result<Vec<_>>>()?,
-            before
-        );
-        for path in stores {
-            fs::remove_dir_all(path)?;
+                .collect::<Result<Vec<_>>>()?;
+            let home = isolated_git_home(&shared, || Ok(()))?;
+            let url = Url::parse("https://example.invalid/reference.git")?;
+            home.seed_source(&url, &revision, &source)?;
+            let project = source_consumer(root.path(), &url, &revision)?;
+            let output = lock_git_fixture(&project, home.path(), true)?;
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert_eq!(git_snapshot(&shared.join("git"))?, before);
+            assert_eq!(
+                stores
+                    .iter()
+                    .map(|path| git_snapshot(path))
+                    .collect::<Result<Vec<_>>>()?,
+                store_before
+            );
+            Ok(())
         }
-        let project = source_consumer(root.path(), &url, &revision)?;
-        let output = lock_git_fixture(&project, home.path(), true)?;
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        Ok(())
-    }
 
-    #[cfg(unix)]
-    #[test]
-    fn symlinked_source_layouts_seed_offline() -> Result<()> {
-        for kind in ["objects", "object-entry", "checkout", "git"] {
-            assert_linked_source_seed(kind, None)?;
+        fn cargo_target_directory(project: &Path, home: &Path) -> Result<PathBuf> {
+            Ok(cargo_metadata::MetadataCommand::new()
+                .current_dir(project)
+                .env("CARGO_HOME", home.as_os_str())
+                .env("CARGO_CACHE_AUTO_CLEAN_FREQUENCY", "never")
+                .env_remove("CARGO_TARGET_DIR")
+                .env_remove("CARGO_BUILD_TARGET_DIR")
+                .other_options(vec!["--offline".to_owned()])
+                .no_deps()
+                .exec()?
+                .target_directory
+                .into_std_path_buf())
         }
-        Ok(())
-    }
 
-    #[cfg(unix)]
-    #[test]
-    fn symlinked_reference_combinations_seed_offline() -> Result<()> {
-        for (source, reference) in [
-            ("objects", "objects"),
-            ("object-entry", "object-entry"),
-            ("git", "checkout"),
-            ("checkout", "git"),
-        ] {
-            assert_linked_source_seed(source, Some(reference))?;
+        #[test]
+        fn isolated_git_homes_preserve_config_anchors_and_workspace_precedence() -> Result<()> {
+            for name in ["config.toml", "config"] {
+                for symbolic in [false, true] {
+                    let root = tempfile::tempdir()?;
+                    let physical = root.path().join("physical/home");
+                    fs::create_dir_all(&physical)?;
+                    let shared = if symbolic {
+                        let logical = root.path().join("logical/home");
+                        fs::create_dir_all(logical.parent().context("logical home parent")?)?;
+                        std::os::unix::fs::symlink(&physical, &logical)?;
+                        logical
+                    } else {
+                        physical
+                    };
+                    fs::write(
+                        shared.join(name),
+                        "[build]\ntarget-dir = 'relative-target'\n",
+                    )?;
+                    let project = root.path().join("project");
+                    fs::create_dir(&project)?;
+                    fs::write(
+                        project.join("Cargo.toml"),
+                        "[package]\nname = 'home-anchor'\nversion = '0.1.0'\nedition = '2021'\n[lib]\npath = 'lib.rs'\n",
+                    )?;
+                    fs::write(project.join("lib.rs"), "")?;
+                    let private = isolated_git_home(&shared, || Ok(()))?;
+                    let baseline = cargo_target_directory(&project, &shared)?;
+                    assert!(baseline.ends_with("relative-target"));
+                    assert_eq!(cargo_target_directory(&project, private.path())?, baseline);
+
+                    fs::create_dir(project.join(".cargo"))?;
+                    fs::write(
+                        project.join(".cargo/config.toml"),
+                        "[build]\ntarget-dir = 'workspace-target'\n",
+                    )?;
+                    let baseline = cargo_target_directory(&project, &shared)?;
+                    assert!(baseline.ends_with("workspace-target"));
+                    assert_eq!(cargo_target_directory(&project, private.path())?, baseline);
+                }
+            }
+            Ok(())
         }
-        Ok(())
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn symlinked_shared_databases_do_not_block_other_sources() -> Result<()> {
-        let root = tempfile::tempdir()?;
-        let source = source_fixture(root.path())?;
-        let revision = run_git(&source, &["rev-parse", "HEAD"])?;
-        let shared = root.path().join("shared");
-        let cached = cache_source(
-            &source,
-            &shared,
-            &Url::parse("https://example.invalid/unrelated.git")?,
-        )?;
-        let physical = root.path().join("cached-database");
-        fs::rename(&cached, &physical)?;
-        std::os::unix::fs::symlink(&physical, &cached)?;
-        let (_, stores) =
-            linked_repository(&root.path().join("cached-links"), &physical, "objects")?;
-        let before = git_snapshot(&shared.join("git"))?;
-        let store_before = stores
-            .iter()
-            .map(|path| git_snapshot(path))
-            .collect::<Result<Vec<_>>>()?;
-        let home = isolated_git_home(&shared, || Ok(()))?;
-        let url = Url::parse("https://example.invalid/reference.git")?;
-        home.seed_source(&url, &revision, &source)?;
-        let project = source_consumer(root.path(), &url, &revision)?;
-        let output = lock_git_fixture(&project, home.path(), true)?;
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        assert_eq!(git_snapshot(&shared.join("git"))?, before);
-        assert_eq!(
-            stores
-                .iter()
-                .map(|path| git_snapshot(path))
-                .collect::<Result<Vec<_>>>()?,
-            store_before
-        );
-        Ok(())
     }
 
     #[test]
@@ -1696,66 +1757,6 @@ mod tests {
             fs::read_to_string(shared.join("registry/cache/kept.crate"))?,
             "cached source"
         );
-        Ok(())
-    }
-
-    #[cfg(unix)]
-    fn cargo_target_directory(project: &Path, home: &Path) -> Result<PathBuf> {
-        Ok(cargo_metadata::MetadataCommand::new()
-            .current_dir(project)
-            .env("CARGO_HOME", home.as_os_str())
-            .env("CARGO_CACHE_AUTO_CLEAN_FREQUENCY", "never")
-            .env_remove("CARGO_TARGET_DIR")
-            .env_remove("CARGO_BUILD_TARGET_DIR")
-            .other_options(vec!["--offline".to_owned()])
-            .no_deps()
-            .exec()?
-            .target_directory
-            .into_std_path_buf())
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn isolated_git_homes_preserve_config_anchors_and_workspace_precedence() -> Result<()> {
-        for name in ["config.toml", "config"] {
-            for symbolic in [false, true] {
-                let root = tempfile::tempdir()?;
-                let physical = root.path().join("physical/home");
-                fs::create_dir_all(&physical)?;
-                let shared = if symbolic {
-                    let logical = root.path().join("logical/home");
-                    fs::create_dir_all(logical.parent().context("logical home parent")?)?;
-                    std::os::unix::fs::symlink(&physical, &logical)?;
-                    logical
-                } else {
-                    physical
-                };
-                fs::write(
-                    shared.join(name),
-                    "[build]\ntarget-dir = 'relative-target'\n",
-                )?;
-                let project = root.path().join("project");
-                fs::create_dir(&project)?;
-                fs::write(
-                    project.join("Cargo.toml"),
-                    "[package]\nname = 'home-anchor'\nversion = '0.1.0'\nedition = '2021'\n[lib]\npath = 'lib.rs'\n",
-                )?;
-                fs::write(project.join("lib.rs"), "")?;
-                let private = isolated_git_home(&shared, || Ok(()))?;
-                let baseline = cargo_target_directory(&project, &shared)?;
-                assert!(baseline.ends_with("relative-target"));
-                assert_eq!(cargo_target_directory(&project, private.path())?, baseline);
-
-                fs::create_dir(project.join(".cargo"))?;
-                fs::write(
-                    project.join(".cargo/config.toml"),
-                    "[build]\ntarget-dir = 'workspace-target'\n",
-                )?;
-                let baseline = cargo_target_directory(&project, &shared)?;
-                assert!(baseline.ends_with("workspace-target"));
-                assert_eq!(cargo_target_directory(&project, private.path())?, baseline);
-            }
-        }
         Ok(())
     }
 }
