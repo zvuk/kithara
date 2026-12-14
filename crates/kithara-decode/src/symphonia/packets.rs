@@ -653,6 +653,8 @@ impl Packets {
     }
 }
 
+/// When `restore` is set, joining the worker keeps a failed open from returning
+/// before the worker's dropped reader has run the origin hold's seek-back.
 impl Drop for Packets {
     fn drop(&mut self) {
         let restore = self
@@ -663,9 +665,6 @@ impl Drop for Packets {
         drop(self.requests.take());
         let worker = self.worker.take();
         if restore && let Some(worker) = worker {
-            // The worker drops the reader, and with it the origin hold whose
-            // own drop seeks back. The caller of a failed open must not return
-            // before that seek has run.
             let _ = worker.join();
         }
     }
