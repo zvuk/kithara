@@ -694,6 +694,32 @@ fn declared_law(
     .ok_or_else(|| "declared source/Host law is not finite and playable".to_owned())
 }
 
+/// Whether a rebased applied law has drifted from the declared source/Host law.
+///
+/// The continuation arm advances the frame-0 applied law with `rate_at`, which
+/// blends in the already-scaled source domain (scale-then-blend), while the
+/// declared side re-evaluates the Host approach at the same instant and scales
+/// after (blend-then-scale). The two orderings describe the same instantaneous
+/// rate but land a few ULP apart (observed 1 ULP), so only the resampled
+/// `initial` rate is relaxed. `target`, `time_constant` and `phase` are copied
+/// rather than resampled and stay exact, still rejecting a wrong slope, offset,
+/// or course.
+fn rebased_law_differs(actual: &ExponentialApproach, declared: &ExponentialApproach) -> bool {
+    // Rates are nonnegative, where IEEE-754 `to_bits` is monotonic, so the raw
+    // bit distance counts ULP exactly. Real drift is many orders larger (the
+    // pinned mismatches shift `initial` by 0.001, about 1e12 ULP at this rate),
+    // so this band only absorbs the resampling rounding.
+    const MAX_INITIAL_ULP: u64 = 4;
+    actual.target() != declared.target()
+        || actual.time_constant() != declared.time_constant()
+        || actual.phase() != declared.phase()
+        || actual
+            .initial()
+            .to_bits()
+            .abs_diff(declared.initial().to_bits())
+            > MAX_INITIAL_ULP
+}
+
 fn slew_offsets(
     from: f64,
     base: f64,
@@ -1345,7 +1371,8 @@ impl AppliedCurve<'_> {
             .ok_or_else(|| "ordinary law has no checked prefix".to_owned())?
             .0;
         let (law_at, law) = plan.law_at(at)?;
-        let (original_at, actual) = if plan.origin.is_some() && at > 0 && law_at == 0 {
+        let rebased = plan.origin.is_some() && at > 0 && law_at == 0;
+        let (original_at, actual) = if rebased {
             let initial = law
                 .rate_at(at.as_())
                 .ok_or_else(|| "Applied initial law has no finite continued rate".to_owned())?;
@@ -1388,7 +1415,12 @@ impl AppliedCurve<'_> {
                 original_offset,
             )?,
         };
-        Ok((actual != original).then(|| format!("Applied {:?} frame {original_at}: analytic law {:?} differs from declared source/Host law {:?}", command.seq, actual, original)))
+        let differs = if rebased {
+            rebased_law_differs(&actual, &original)
+        } else {
+            actual != original
+        };
+        Ok(differs.then(|| format!("Applied {:?} frame {original_at}: analytic law {:?} differs from declared source/Host law {:?}", command.seq, actual, original)))
     }
 
     fn owner_host<'b>(
