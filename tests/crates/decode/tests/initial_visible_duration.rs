@@ -213,7 +213,7 @@ fn assert_observed_backend(backend: DecoderBackend, actual: ::kithara::audio::De
     }
 }
 
-#[kithara::test(native, tokio, timeout(Duration::from_secs(10)), hang_timeout_secs(1), platform = all)]
+#[kithara::test(native, tokio, timeout(Long), hang_timeout_secs(1), platform = all)]
 #[kithara::hang_watchdog(ctx = String)]
 #[case(SignalAsset::PROFILE_MP3_LIBMP3LAME_11025_1CH)]
 #[case(SignalAsset::PROFILE_MP3_LIBMP3LAME_22050_1CH)]
@@ -421,7 +421,7 @@ async fn initial_visible_duration_matches_the_built_ruler_before_eof(#[case] ass
         "original visible PCM receipt");
 }
 
-#[kithara::test(native, tokio, timeout(Duration::from_secs(10)), hang_timeout_secs(1))]
+#[kithara::test(native, tokio, timeout(Long), hang_timeout_secs(1))]
 #[kithara::hang_watchdog(ctx = String)]
 #[case::mp3(platform = all, SignalAsset::PROFILE_MP3_LIBMP3LAME_44100_2CH,
     DecoderBackend::default())]

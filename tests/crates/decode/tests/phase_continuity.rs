@@ -363,7 +363,7 @@ async fn local_run_case(source: (SignalAsset, TestTempDir, PathBuf), backend: De
     tokio,
     native,
     serial,
-    timeout(Duration::from_secs(25)),
+    timeout(Long),
     hang_timeout_secs(1),
     tracing("kithara_audio=debug,kithara_decode=debug,kithara_stream=debug")
 )]
@@ -383,7 +383,7 @@ async fn phase_continuity_file_local_socket_free(
     tokio,
     native,
     serial,
-    timeout(Duration::from_secs(25)),
+    timeout(Long),
     hang_timeout_secs(1),
     tracing("kithara_audio=debug,kithara_decode=debug,kithara_stream=debug")
 )]
@@ -565,7 +565,7 @@ fn write_wav_mono_f32(path: &std::path::Path, samples: &[f32], sample_rate: u32)
     tokio,
     native,
     serial,
-    timeout(Duration::from_secs(20)),
+    timeout(Long),
     hang_timeout_secs(1),
     tracing("kithara_audio=debug,kithara_decode=debug,kithara_stream=debug")
 )]
@@ -608,7 +608,7 @@ async fn listening_sources() -> [ServedSignal; 4] {
     tokio,
     native,
     serial,
-    timeout(Duration::from_secs(30)),
+    timeout(Long),
     hang_timeout_secs(1),
     tracing("kithara_audio=debug,kithara_decode=debug,kithara_stream=debug"),
     platform = all,
@@ -680,7 +680,7 @@ async fn dump_aac_for_listening(
     tokio,
     native,
     serial,
-    timeout(Duration::from_secs(30)),
+    timeout(Long),
     hang_timeout_secs(1),
     tracing("kithara_audio=debug,kithara_decode=debug,kithara_stream=debug"),
     platform = all,
@@ -768,7 +768,7 @@ async fn run_codec_compare(asset_a: ServedSignal, asset_b: ServedSignal, backend
     tokio,
     native,
     serial,
-    timeout(Duration::from_secs(30)),
+    timeout(Long),
     hang_timeout_secs(1),
     tracing("kithara_audio=debug,kithara_decode=debug,kithara_stream=debug")
 )]
@@ -861,7 +861,7 @@ async fn codec_distortion_profile(
     tokio,
     native,
     serial,
-    timeout(Duration::from_secs(25)),
+    timeout(Long),
     hang_timeout_secs(1),
     tracing("kithara_audio=debug,kithara_decode=debug,kithara_stream=debug")
 )]
@@ -1013,7 +1013,7 @@ fn first_signal_window_phase(
     tokio,
     native,
     serial,
-    timeout(Duration::from_secs(25)),
+    timeout(Long),
     hang_timeout_secs(1),
     tracing("kithara_audio=debug,kithara_decode=debug,kithara_stream=debug")
 )]
