@@ -460,9 +460,65 @@ impl<'a> HostStorage<'a> {
     }
 
     fn prune_pipeline_checkouts(&self) {
-        if let Err(error) = super::checkouts::prune(self.config, self.process) {
-            warn!(%error, "pipeline checkouts retained; continuing ordinary storage cleanup");
+        if self.config.host.pipeline_checkout_cleanup.is_some() {
+            if let Err(error) = super::checkouts::prune(self.config, self.process) {
+                warn!(%error, "pipeline checkouts retained; continuing ordinary storage cleanup");
+            }
+            return;
         }
+        if let Err(error) = self.prune_stale_pipeline_checkouts(Self::DAY) {
+            warn!(%error, "stale pipeline checkouts retained; continuing ordinary storage cleanup");
+        }
+    }
+
+    /// Fallback age-based retirement for custom GitLab pipeline checkouts
+    /// (`workspaces/gitlab/<group>/<project>/<pipeline_id>`) when
+    /// `pipeline_checkout_cleanup` is unset. Runner slots use
+    /// `workspaces/gitlab/<short_token>/<concurrent_id>/...` where the second
+    /// component is numeric, so skipping numeric second-level directories
+    /// leaves runner-managed workspaces untouched.
+    fn prune_stale_pipeline_checkouts(&self, age: Duration) -> Result<()> {
+        let gitlab_root = self.build_root.join("workspaces/gitlab");
+        if !gitlab_root.is_dir() {
+            return Ok(());
+        }
+        for group in fs::read_dir(&gitlab_root)
+            .with_context(|| format!("reading {}", gitlab_root.display()))?
+        {
+            let group_path = group?.path();
+            let group_meta = fs::symlink_metadata(&group_path)?;
+            if !group_meta.file_type().is_dir() {
+                continue;
+            }
+            for project in fs::read_dir(&group_path)
+                .with_context(|| format!("reading {}", group_path.display()))?
+            {
+                let project_path = project?.path();
+                let project_meta = fs::symlink_metadata(&project_path)?;
+                if !project_meta.file_type().is_dir() || is_numeric_dir_name(&project_path) {
+                    continue;
+                }
+                for pipeline in fs::read_dir(&project_path)
+                    .with_context(|| format!("reading {}", project_path.display()))?
+                {
+                    let pipeline_path = pipeline?.path();
+                    let pipeline_meta = fs::symlink_metadata(&pipeline_path)?;
+                    if !pipeline_meta.file_type().is_dir()
+                        || !is_numeric_dir_name(&pipeline_path)
+                        || !older_than(&pipeline_meta, age)?
+                    {
+                        continue;
+                    }
+                    if self.active(&pipeline_path) {
+                        info!(path = %pipeline_path.display(), "keeping active pipeline checkout");
+                        continue;
+                    }
+                    info!(path = %pipeline_path.display(), "removing stale pipeline checkout");
+                    self.remove_path(&pipeline_path)?;
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Record what the configured targets cost against the floor the volume
@@ -731,7 +787,7 @@ impl<'a> HostStorage<'a> {
     /// `prune_old_trees` only ever offers their children.
     fn prune_scratch_trees(&self, age: Duration) -> Result<()> {
         for trust in CacheTrust::ALL {
-            self.prune_old_trees(&self.scratch_root, trust.as_str(), age, Liveness::Age)?;
+            self.prune_old_entries(&self.scratch_root, trust.as_str(), age, Liveness::Age, true)?;
         }
         Ok(())
     }
@@ -743,6 +799,17 @@ impl<'a> HostStorage<'a> {
         age: Duration,
         liveness: Liveness,
     ) -> Result<()> {
+        self.prune_old_entries(root, relative, age, liveness, false)
+    }
+
+    fn prune_old_entries(
+        &self,
+        root: &Path,
+        relative: &str,
+        age: Duration,
+        liveness: Liveness,
+        include_files: bool,
+    ) -> Result<()> {
         let directory = root.join(relative);
         if !directory.is_dir() {
             return Ok(());
@@ -753,7 +820,7 @@ impl<'a> HostStorage<'a> {
             let entry = entry?;
             let path = entry.path();
             let metadata = fs::symlink_metadata(&path)?;
-            if !metadata.file_type().is_dir() || !older_than(&metadata, age)? {
+            if (!include_files && !metadata.file_type().is_dir()) || !older_than(&metadata, age)? {
                 continue;
             }
             if liveness == Liveness::Ask && self.active(&path) {
@@ -1360,6 +1427,12 @@ fn older_than_time(modified: SystemTime, age: Duration) -> bool {
         .duration_since(modified)
         .unwrap_or_default()
         > age
+}
+
+fn is_numeric_dir_name(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| !name.is_empty() && name.bytes().all(|byte| byte.is_ascii_digit()))
 }
 
 /// When the parts of a VM bundle were last written, newest first.
@@ -2317,6 +2390,85 @@ mod tests {
 
         assert!(checkout.join("justfile").is_file());
         assert!(checkout.join("xtask/Cargo.toml").is_file());
+    }
+
+    #[test]
+    fn cleanup_prunes_stale_pipeline_checkouts_when_api_cleanup_is_unset() {
+        let directory = tempfile::tempdir().unwrap();
+        let host_root = directory.path().join("host");
+        let build_root = directory.path().join("builds");
+        fs::create_dir_all(&host_root).unwrap();
+        fs::create_dir_all(&build_root).unwrap();
+        let mut cfg = config(&host_root);
+        cfg.host.build_root = Some(build_root.clone());
+        cfg.host.pipeline_checkout_cleanup = None;
+
+        let stale_pipeline = build_root.join("workspaces/gitlab/disrupt/kithara/2382115");
+        let fresh_pipeline = build_root.join("workspaces/gitlab/disrupt/kithara/2382590");
+        let runner_slot = build_root.join("workspaces/gitlab/runner/0/disrupt/kithara");
+        fs::create_dir_all(stale_pipeline.join("apple-ios-test/1")).unwrap();
+        fs::create_dir_all(fresh_pipeline.join("apple-ios-test/2")).unwrap();
+        fs::create_dir_all(&runner_slot).unwrap();
+        fs::File::open(&stale_pipeline)
+            .unwrap()
+            .set_times(FileTimes::new().set_modified(SystemTime::now() - 2 * HostStorage::DAY))
+            .unwrap();
+        fs::File::open(build_root.join("workspaces/gitlab/runner/0"))
+            .unwrap()
+            .set_times(FileTimes::new().set_modified(SystemTime::now() - 2 * HostStorage::DAY))
+            .unwrap();
+
+        let process = Process::new(directory.path(), BTreeMap::new());
+        let mut storage = HostStorage::for_test(&cfg, &process).unwrap();
+        storage.set_available_sequence([
+            consts::FREE_NORMAL,
+            consts::FREE_NORMAL,
+            consts::FREE_NORMAL,
+        ]);
+
+        storage.cleanup().unwrap();
+
+        assert!(!stale_pipeline.exists());
+        assert!(fresh_pipeline.exists());
+        assert!(runner_slot.exists());
+    }
+
+    #[test]
+    fn cleanup_prunes_stale_scratch_files_and_dirs() {
+        let directory = tempfile::tempdir().unwrap();
+        let cfg = config(directory.path());
+        let process = Process::new(directory.path(), BTreeMap::new());
+        let mut storage = HostStorage::for_test(&cfg, &process).unwrap();
+        let quarantine_scratch = storage.scratch_root.join("quarantine");
+        fs::create_dir_all(&quarantine_scratch).unwrap();
+
+        let stale_file = quarantine_scratch.join("stale.lock");
+        let fresh_file = quarantine_scratch.join("fresh.lock");
+        let stale_dir = quarantine_scratch.join("stale-dir");
+        fs::write(&stale_file, "").unwrap();
+        fs::write(&fresh_file, "").unwrap();
+        fs::create_dir_all(&stale_dir).unwrap();
+        let two_days_ago = SystemTime::now() - 2 * HostStorage::DAY;
+        fs::File::open(&stale_file)
+            .unwrap()
+            .set_times(FileTimes::new().set_modified(two_days_ago))
+            .unwrap();
+        fs::File::open(&stale_dir)
+            .unwrap()
+            .set_times(FileTimes::new().set_modified(two_days_ago))
+            .unwrap();
+
+        storage.set_available_sequence([
+            consts::FREE_NORMAL,
+            consts::FREE_NORMAL,
+            consts::FREE_NORMAL,
+        ]);
+
+        storage.cleanup().unwrap();
+
+        assert!(!stale_file.exists());
+        assert!(!stale_dir.exists());
+        assert!(fresh_file.exists());
     }
 
     #[test]

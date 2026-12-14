@@ -208,7 +208,7 @@ fn required_images(host: &LinuxHost, pins: &CiPins) -> Result<Vec<String>> {
 /// Both spellings of each image are kept: the pin is what a rebuild compares
 /// against, and the floating tag is what the running containers hold.
 /// The collector runs the first tag, so it must be the installed one.
-fn installed_images(host: &LinuxHost, pins: &CiPins) -> Result<Vec<String>> {
+pub(super) fn installed_images(host: &LinuxHost, pins: &CiPins) -> Result<Vec<String>> {
     let mut images = Vec::new();
     for (toolchain, runner) in flavor_images(host, pins) {
         for image in [toolchain, runner] {
