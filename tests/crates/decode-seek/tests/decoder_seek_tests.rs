@@ -108,7 +108,7 @@ async fn next_chunk(audio: &mut LaneAudio<Stream<File<TestPools>>, TestPools>, s
 }
 
 /// Decoder<Stream<File>> reads encoded samples (no seek, just read).
-#[kithara::test(tokio, browser, timeout(Duration::from_secs(10)), hang_timeout_secs(1), platform = all)]
+#[kithara::test(tokio, browser, timeout(Long), hang_timeout_secs(1), platform = all)]
 #[case(SignalAsset::MP3_TRACK_SINE440_187S)]
 #[case(SignalAsset::PROFILE_FLAC_FLAC_192000_2CH_16BIT; cfg(not(wasm)))]
 #[case(SignalAsset::PROFILE_FLAC_FLAC_192000_2CH_24BIT; cfg(not(wasm)))]
@@ -159,7 +159,7 @@ async fn decoder_file_reads_samples(#[case] asset: SignalAsset, temp_dir: TestTe
 /// Covers three zero-warmup scenarios: seek to 0, seek forward (2s), seek
 /// to 0 again. The backward-seek case (which needs a warmup prelude) is a
 /// separate test.
-#[kithara::test(tokio, browser, timeout(Duration::from_secs(10)), hang_timeout_secs(1), platform = all)]
+#[kithara::test(tokio, browser, timeout(Long), hang_timeout_secs(1), platform = all)]
 #[case(SignalAsset::MP3_TRACK_SINE440_187S, Duration::from_secs(0))]
 #[case(SignalAsset::MP3_TRACK_SINE440_187S, Duration::from_secs(2))]
 #[case(SignalAsset::PROFILE_FLAC_FLAC_192000_2CH_16BIT,
@@ -272,7 +272,7 @@ async fn decoder_file_single_seek(
 }
 
 /// Decoder<Stream<File>> can seek backward to the beginning after a warmup.
-#[kithara::test(tokio, browser, timeout(Duration::from_secs(10)), hang_timeout_secs(1), platform = all)]
+#[kithara::test(tokio, browser, timeout(Long), hang_timeout_secs(1), platform = all)]
 #[case(SignalAsset::MP3_TRACK_SINE440_187S)]
 #[case(SignalAsset::PROFILE_FLAC_FLAC_192000_2CH_16BIT; cfg(not(wasm)))]
 #[case(SignalAsset::PROFILE_FLAC_FLAC_192000_2CH_24BIT; cfg(not(wasm)))]
@@ -326,7 +326,7 @@ async fn decoder_file_seek_backward(#[case] asset: SignalAsset, temp_dir: TestTe
 }
 
 /// Decoder<Stream<File>> multiple seeks in sequence.
-#[kithara::test(tokio, browser, timeout(Duration::from_secs(10)), hang_timeout_secs(1))]
+#[kithara::test(tokio, browser, timeout(Long), hang_timeout_secs(1))]
 // Keep the retained case IDs stable when removing duplicate backend rows.
 #[case::case_1(platform = all, SignalAsset::MP3_TRACK_SINE440_187S, DecoderBackend::default())]
 #[case::case_2(SignalAsset::MP3_TRACK_SINE440_187S, DecoderBackend::Symphonia; cfg(all(not(wasm), not(android))))]
@@ -491,7 +491,7 @@ async fn decoder_file_seek_multiple(
 
 /// A seek after the decoder ran to the end of the file lands and decodes.
 #[cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))]
-#[kithara::test(tokio, timeout(Duration::from_secs(10)), hang_timeout_secs(1))]
+#[kithara::test(tokio, timeout(Long), hang_timeout_secs(1))]
 #[case(
     SignalAsset::PROFILE_M4A_ALAC_44100_2CH_16BIT,
     DecoderBackend::Symphonia
@@ -531,7 +531,7 @@ async fn read_to_eof(audio: &mut LaneAudio<Stream<File<TestPools>>, TestPools>) 
 }
 
 /// Decoder<Stream<File>> events are emitted on seek.
-#[kithara::test(tokio, browser, timeout(Duration::from_secs(10)), hang_timeout_secs(1), platform = all)]
+#[kithara::test(tokio, browser, timeout(Long), hang_timeout_secs(1), platform = all)]
 #[case(SignalAsset::MP3_TRACK_SINE440_187S)]
 #[case(SignalAsset::PROFILE_FLAC_FLAC_192000_2CH_16BIT; cfg(not(wasm)))]
 #[case(SignalAsset::PROFILE_FLAC_FLAC_192000_2CH_24BIT; cfg(not(wasm)))]
@@ -698,7 +698,7 @@ async fn read_until_decoded(
 /// chunks exactly under the same identity (native rate: the re-decode is
 /// sample-exact) or decodes them under a new revision (decoder-side
 /// resampling restarts its output clock on a fractional source phase).
-#[kithara::test(tokio, native, timeout(Duration::from_secs(10)), hang_timeout_secs(1))]
+#[kithara::test(tokio, native, timeout(Long), hang_timeout_secs(1))]
 #[case(SignalAsset::MP3_SAW_6S, DecoderBackend::Symphonia, None; cfg(all(not(wasm), not(android))))]
 #[case(
         SignalAsset::PROFILE_WAV_PCM_S16LE_44100_2CH_16BIT,

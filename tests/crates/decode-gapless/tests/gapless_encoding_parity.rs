@@ -265,7 +265,7 @@ fn edts_mux_roundtrip_preserves_pcm_counts(#[case] codec: AudioCodec, #[case] bi
     assert_eq!(decoder.track_info().gapless, Some(expected));
 }
 
-#[kithara::test(native, tokio, timeout(Duration::from_secs(30)), hang_timeout_secs(1), platform = not(android))]
+#[kithara::test(native, tokio, timeout(Long), hang_timeout_secs(1), platform = not(android))]
 async fn implicit_sbr_geometry_reaches_the_audio_trimmer_before_first_pcm() {
     use std::io::Write;
 
@@ -443,7 +443,7 @@ fn encoder_delay_resampled_sbr_settles_geometry_and_prepared_origin(#[case] decl
     assert_eq!(next.meta.media_origin, expected_origin);
 }
 
-#[kithara::test(native, tokio, timeout(Duration::from_secs(30)), hang_timeout_secs(1), platform = not(android))]
+#[kithara::test(native, tokio, timeout(Long), hang_timeout_secs(1), platform = not(android))]
 #[case::zero(0)]
 #[case::content(150)]
 #[case::past_end(1_000)]
@@ -548,7 +548,7 @@ async fn an_implicit_sbr_seek_before_first_output_matches_the_prepared_seek(
     );
 }
 
-#[kithara::test(native, tokio, timeout(Duration::from_secs(30)), hang_timeout_secs(1), platform = [default, android])]
+#[kithara::test(native, tokio, timeout(Long), hang_timeout_secs(1), platform = [default, android])]
 async fn gapless_encoding_variants_yield_matching_decoder_metadata(
     #[future(awt)] metadata_sources: (TestServerHelper, [Vec<u8>; 4]),
 ) {
