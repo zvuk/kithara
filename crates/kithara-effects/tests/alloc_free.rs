@@ -10,6 +10,7 @@ use kithara_effects::{
     eq::{EqConfig, EqLayout, StereoEq, generate_log_spaced_bands},
     phaser::{self, Phaser, PhaserConfig},
     reverb::{Decay, Reverb, ReverbConfig, Width},
+    sub_mono::{Frequency, SubMono, SubMonoConfig},
 };
 use kithara_test_utils::{bufpool::pools, kithara};
 
@@ -178,6 +179,66 @@ fn phaser_process_set_retune_and_tail_retirement_never_allocate() {
         }
         for frames in [0, 1, 17, 513, 4096] {
             phaser
+                .process(
+                    [&silence[..frames], &silence[..frames]],
+                    [&mut left[..frames], &mut right[..frames]],
+                )
+                .unwrap();
+        }
+    });
+    assert!(
+        left.iter()
+            .chain(&right)
+            .all(|sample| sample.to_bits() == 0)
+    );
+}
+
+#[kithara::test(native)]
+fn sub_mono_process_set_retune_reset_and_tail_retirement_never_allocate() {
+    let mut sub_mono = SubMono::new(
+        NonZeroU32::new(44_100).unwrap(),
+        NonZeroU32::new(96_000).unwrap(),
+        SubMonoConfig::default(),
+    )
+    .unwrap();
+    let active_left = [0.25_f32; 513];
+    let active_right = [-0.25_f32; 513];
+    let silence = [0.0_f32; 4096];
+    let mut left = [0.0_f32; 4096];
+    let mut right = left;
+    assert_no_alloc(|| {
+        for rate in [48_000, 96_000, 1, 44_100] {
+            sub_mono.retune(NonZeroU32::new(rate).unwrap()).unwrap();
+        }
+        for value in [Frequency::MIN, Frequency::DEFAULT, Frequency::MAX] {
+            sub_mono
+                .set(kithara_effects::FxParamChange {
+                    index: 0,
+                    value: f64::from(value),
+                })
+                .unwrap();
+        }
+        sub_mono
+            .process(
+                [&active_left, &active_right],
+                [&mut left[..513], &mut right[..513]],
+            )
+            .unwrap();
+        sub_mono
+            .set(kithara_effects::FxParamChange {
+                index: 0,
+                value: f64::from(Frequency::MIN),
+            })
+            .unwrap();
+        sub_mono.retune(NonZeroU32::new(48_000).unwrap()).unwrap();
+        while !sub_mono.tail_exhausted() {
+            sub_mono
+                .process([&silence, &silence], [&mut left, &mut right])
+                .unwrap();
+        }
+        sub_mono.reset();
+        for frames in [0, 1, 17, 513, 4096] {
+            sub_mono
                 .process(
                     [&silence[..frames], &silence[..frames]],
                     [&mut left[..frames], &mut right[..frames]],
