@@ -25,7 +25,12 @@
                         write: Parameter(id: "mix.crossfade_duration_value"),
                         entry: Telemetry(id: "mix.crossfade_duration_text"),
                         children: [
-                            Text(id: "value", style: Telemetry, read: Telemetry(id: "mix.crossfade_duration_text")),
+                            Scalar(
+                                id: "value",
+                                size: (w: Fill, h: Fill),
+                                framed: false,
+                                read: Parameter(id: "mix.crossfade_duration_value"),
+                            ),
                         ],
                     ),
                     Segmented(
