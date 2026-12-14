@@ -31,7 +31,7 @@ use crate::{
         dispatch::tick_session,
         graph,
         graph::tap,
-        state::{DeviceBackend, SessionState},
+        state::{DeviceBackend, OutputPhase, SessionState},
         transport::TransportState,
     },
 };
@@ -50,7 +50,6 @@ where
 pub struct HostCore<S: 'static, D: ?Sized + HostedDeck<S> = dyn HostedDeck<S>> {
     pub(crate) session: SessionState<DeviceBackend, S>,
     pub(super) decks: Decks<S, D>,
-    fx_rack: crate::host::FxRack<S>,
     dispatcher: Sender<DispatcherProtocol<ResourceLoad>>,
     dispatcher_inbox: Option<kithara_command::Inbox<DispatcherProtocol<ResourceLoad>>>,
     dispatcher_task: Option<(TaskHandle, PlayWorker<S>)>,
@@ -63,15 +62,10 @@ impl<S, D: ?Sized + HostedDeck<S>> HostCore<S, D>
 where
     S: HasPool<f32> + Send + Sync + 'static,
 {
-    pub(crate) fn new(
-        session: SessionState<DeviceBackend, S>,
-        fx_rack: crate::host::FxRack<S>,
-        inbox: Arc<dyn DeckInbox>,
-    ) -> Self {
+    pub(crate) fn new(session: SessionState<DeviceBackend, S>, inbox: Arc<dyn DeckInbox>) -> Self {
         let (dispatcher, dispatcher_inbox) = channel(ChannelConfig::builder().build());
         Self {
             session,
-            fx_rack,
             decks: Decks::default(),
             dispatcher,
             dispatcher_inbox: Some(dispatcher_inbox),
@@ -82,6 +76,7 @@ where
         }
     }
 
+    /// Closes a deck, letting shared sends drain before idling a running output.
     fn close(&mut self, id: DeckId) -> Result<(), PlayError> {
         let index = self.decks.index(id)?;
         if self.decks.0[index].1.releasing {
@@ -89,25 +84,7 @@ where
         }
         let result = self.close_tempo_member(id);
         if let Err(error @ PlayError::SessionGone { .. }) = result {
-            let (_, mut record) = self.decks.0.remove(index);
-            if let Some(channel) = &mut self.session.channel
-                && let Err(error) = channel.close(record.scope)
-            {
-                tracing::warn!(%error, ?id, "gone session scope could not close");
-            }
-            if let Err(error) = graph::remove_deck(&mut self.session, id) {
-                tracing::warn!(%error, ?id, "gone session deck node could not retire");
-            }
-            self.retired_dispatches.append(&mut record.dispatches);
-            record.deck.release();
-            drop(record);
-            self.session.settled.push(HostSettled::Closed { deck: id });
-            if self.decks.0.is_empty()
-                && let Err(error) = graph::idle(&mut self.session)
-            {
-                tracing::warn!(%error, "gone session could not idle");
-            }
-            self.publish_root();
+            self.retire_gone_deck(id, index);
             return Err(error);
         }
         result?;
@@ -119,10 +96,35 @@ where
             .close(record.scope)
             .map_err(|error| PlayError::Internal(error.to_string()))?;
         record.releasing = true;
-        if self.decks.0.iter().all(|(_, record)| record.releasing) {
+        if (self.session.session_send_node_ids.is_empty()
+            || self.session.output_phase != OutputPhase::Running)
+            && self.decks.0.iter().all(|(_, record)| record.releasing)
+        {
             graph::idle(&mut self.session)?;
         }
         Ok(())
+    }
+
+    fn retire_gone_deck(&mut self, id: DeckId, index: usize) {
+        let (_, mut record) = self.decks.0.remove(index);
+        if let Some(channel) = &mut self.session.channel
+            && let Err(error) = channel.close(record.scope)
+        {
+            tracing::warn!(%error, ?id, "gone session scope could not close");
+        }
+        if let Err(error) = graph::remove_deck(&mut self.session, id) {
+            tracing::warn!(%error, ?id, "gone session deck node could not retire");
+        }
+        self.retired_dispatches.append(&mut record.dispatches);
+        record.deck.release();
+        drop(record);
+        self.session.settled.push(HostSettled::Closed { deck: id });
+        if self.decks.0.is_empty()
+            && let Err(error) = graph::idle(&mut self.session)
+        {
+            tracing::warn!(%error, "gone session could not idle");
+        }
+        self.publish_root();
     }
 
     fn open_deck_scope(&mut self, slots: usize) -> Result<kithara_command::ScopeId, PlayError> {
@@ -145,8 +147,17 @@ where
     }
 
     /// Prepares one processor per rack slot for a deck attaching now, at the
-    /// rate the output runs at, or the configured rate before it starts.
+    /// rate the output runs at, or the configured rate before it starts. A
+    /// rack wider than a deck node carries is refused before anything opens.
     fn prepare_deck_fx(&self) -> Result<Vec<Box<dyn DeckEffect>>, PlayError> {
+        let slots = self.session.output.fx_slots();
+        if slots > crate::rt::MAX_FX_UNITS {
+            return Err(SessionError::FxRack {
+                slots,
+                max: crate::rt::MAX_FX_UNITS,
+            }
+            .into());
+        }
         let rate = self
             .session
             .root_view
@@ -157,18 +168,7 @@ where
                 || self.session.settings.config().sample_rate(),
                 |shape| shape.sample_rate,
             );
-        let effects = self
-            .fx_rack
-            .iter()
-            .map(|slot| {
-                slot.prepare(
-                    rate,
-                    crate::consts::MAX_SAMPLE_RATE,
-                    &self.session.output.pools,
-                )
-            })
-            .collect::<Result<_, _>>()?;
-        Ok(effects)
+        Ok(self.session.output.prepare_fx(rate)?)
     }
 
     fn publish_root(&self) {
@@ -457,13 +457,6 @@ where
         self.session.publish_staged();
         let root_pending =
             self.session.tempo_admission.is_pending() || self.session.timeline.has_shared_pending();
-        if self.session.stream.is_none()
-            && self.decks.0.is_empty()
-            && !root_pending
-            && let Err(error) = graph::drop_idle_context(&mut self.session)
-        {
-            tracing::warn!(%error, "empty stopped host context could not retire");
-        }
         let deck_demand = root_pending
             || !self.retired_dispatches.is_empty()
             || !self.retired_lanes.is_empty()
@@ -472,10 +465,19 @@ where
                 .0
                 .iter()
                 .any(|(_, record)| !record.dispatches.is_empty() || record.deck.wants_output());
-        if let Err(error) =
-            crate::session::activity::sync_stream_activity(&mut self.session, deck_demand)
-        {
+        if let Err(error) = crate::session::activity::sync_stream_activity(
+            &mut self.session,
+            deck_demand,
+            !self.decks.0.is_empty(),
+        ) {
             tracing::warn!(%error, "host stream activity sync failed");
+        }
+        if self.session.stream.is_none()
+            && self.decks.0.is_empty()
+            && !root_pending
+            && let Err(error) = graph::drop_idle_context(&mut self.session)
+        {
+            tracing::warn!(%error, "empty stopped host context could not retire");
         }
         self.publish_root();
         std::mem::take(&mut self.session.settled)
@@ -577,7 +579,7 @@ where
     }
 
     fn transport(&mut self) -> Option<crate::api::SessionTransportSnapshot> {
-        if self.session.output_phase == crate::session::state::OutputPhase::Suspended {
+        if self.session.output_phase == OutputPhase::Suspended {
             return None;
         }
         self.session

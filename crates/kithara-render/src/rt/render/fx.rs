@@ -4,7 +4,7 @@ use kithara_bufpool::SampleBuffer;
 use kithara_effects::{DeckEffect, FxParamChange, FxParamDescriptor};
 use num_traits::cast::AsPrimitive;
 
-use super::RenderPass;
+use super::{RenderPass, send::SendLevel};
 use crate::{
     bridge::DeckFxChange,
     consts::{FADE_CHUNK, MIN_STEREO, ROUTE_TRANSITION_MS},
@@ -22,7 +22,7 @@ pub(super) struct FxBuffers {
 /// A coefficient moving in equal linear steps from the value it last carried
 /// to its target, which it carries exactly on its last step.
 #[derive(Clone, Copy, Debug)]
-struct Ramp {
+pub(super) struct Ramp {
     from: f32,
     to: f32,
     step: usize,
@@ -30,7 +30,7 @@ struct Ramp {
 }
 
 impl Ramp {
-    const fn at(value: f32) -> Self {
+    pub(super) const fn at(value: f32) -> Self {
         Self {
             from: value,
             to: value,
@@ -40,7 +40,7 @@ impl Ramp {
     }
 
     /// The value of the next frame.
-    fn next(&mut self) -> f32 {
+    pub(super) fn next(&mut self) -> f32 {
         self.step = (self.step + 1).min(self.steps);
         self.value()
     }
@@ -52,7 +52,7 @@ impl Ramp {
     /// Head for a new target from the last carried value. An already
     /// reached target settles immediately. Repeating an in-flight target
     /// leaves the ramp as it is.
-    fn retarget(&mut self, to: f32, steps: usize) {
+    pub(super) fn retarget(&mut self, to: f32, steps: usize) {
         let from = self.value();
         if from == to {
             *self = Self::at(to);
@@ -67,7 +67,7 @@ impl Ramp {
     }
 
     /// Go on toward the target over `steps` frames from the value last carried.
-    fn retune(&mut self, steps: usize) {
+    pub(super) fn retune(&mut self, steps: usize) {
         if !self.settled() {
             *self = Self {
                 steps,
@@ -78,11 +78,16 @@ impl Ramp {
         }
     }
 
-    const fn settled(&self) -> bool {
+    pub(super) const fn settled(&self) -> bool {
         self.step >= self.steps
     }
 
-    fn value(&self) -> f32 {
+    /// Move `frames` along without carrying them.
+    pub(super) fn skip(&mut self, frames: usize) {
+        self.step = self.step.saturating_add(frames).min(self.steps);
+    }
+
+    pub(super) fn value(&self) -> f32 {
         if self.settled() {
             self.to
         } else {
@@ -103,6 +108,8 @@ pub(super) struct FxUnit {
     mix: Ramp,
     /// The factor on the effect's input: one while the INSERT is open.
     gate: Ramp,
+    /// The level the deck's post-fader output goes to the slot's send at.
+    pub(super) send: SendLevel,
     /// Frames a transition takes at the deck's sample rate.
     steps: usize,
     /// The value last delivered to each parameter the effect declares.
@@ -159,6 +166,7 @@ impl RenderPass {
                     route: 0.0,
                     mix: Ramp::at(0.0),
                     gate: Ramp::at(0.0),
+                    send: SendLevel::CLOSED,
                     steps: transition_steps(sample_rate),
                 }
             })
@@ -218,6 +226,7 @@ fn transition_steps(sample_rate: NonZeroU32) -> usize {
 impl FxUnit {
     /// Apply the last prepared values after advancing an idle block.
     pub(super) fn advance(&mut self, rows: &DeckPrograms, unit: usize, frames: usize) {
+        self.send.skip(frames);
         if let Some(value) = rows.route_values(unit, frames).and_then(<[f64]>::last) {
             self.follow(*value);
         }
@@ -293,6 +302,7 @@ impl FxUnit {
         }
         self.route = value;
         self.mix = Ramp::at(value.max(0.0).as_());
+        self.send.follow(value);
     }
 
     pub(super) fn has_tail(&self) -> bool {
@@ -401,6 +411,7 @@ impl FxUnit {
         self.route = value;
         self.gate.retarget(f32::from(opens(value)), self.steps);
         self.mix.retarget(value.max(0.0).as_(), self.steps);
+        self.send.route_to(value, self.steps);
     }
 
     fn run(
@@ -482,6 +493,7 @@ impl FxUnit {
         self.steps = transition_steps(sample_rate);
         self.mix.retune(self.steps);
         self.gate.retune(self.steps);
+        self.send.retune(self.steps);
         self.effect.update_sample_rate(sample_rate);
     }
 }

@@ -2,8 +2,7 @@ use std::num::{NonZeroU16, NonZeroU32, NonZeroUsize};
 
 use kithara_bufpool::PoolRegion;
 use kithara_command::{ChannelConfig, ScopedConfig};
-use kithara_effects::{FxSlot, LimiterConfig};
-use kithara_platform::sync::Arc;
+use kithara_effects::LimiterConfig;
 use kithara_render::rt::DeckMixerConfig;
 #[cfg(feature = "offline")]
 use {
@@ -11,16 +10,7 @@ use {
     kithara_worker::{DispatcherConfig, TaskConfig, WorkerConfig},
 };
 
-use crate::{HostSettings, consts, rt::SessionOutput};
-
-/// The effects every deck gets, in signal order.
-pub(crate) type FxRack<S> = Vec<Arc<dyn FxSlot<S>>>;
-
-/// What a session needs to build its audio path and equip attaching decks.
-pub(crate) struct SessionAudioConfig<S> {
-    pub(crate) fx_rack: FxRack<S>,
-    pub(crate) output: SessionOutput<S>,
-}
+use crate::{HostSettings, consts, rt::FxRack};
 
 /// Output backend selected for a realtime `Host` session.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]

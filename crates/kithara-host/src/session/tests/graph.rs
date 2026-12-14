@@ -201,7 +201,7 @@ where
         root,
         root_view,
         super::super::state::SessionBufferConfig::default(),
-        SessionOutput::new(LimiterConfig::default(), pools()),
+        SessionOutput::new(LimiterConfig::default(), Vec::new(), pools()),
         Live::new(settings).expect("fixture settings"),
         crate::HostConfig::builder(pools())
             .settings(settings)

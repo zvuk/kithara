@@ -43,7 +43,7 @@ mod fixture {
             root,
             root_view,
             SessionBufferConfig::default(),
-            SessionOutput::new(LimiterConfig::default(), pools()),
+            SessionOutput::new(LimiterConfig::default(), Vec::new(), pools()),
             Live::new(settings).expect("fixture settings"),
             crate::HostConfig::builder(pools())
                 .settings(settings)
@@ -116,7 +116,7 @@ mod fixture {
             let (tx, messages) = kithara_platform::sync::mpsc::channel();
             let inbox = Arc::new(Inbox(kithara_platform::sync::Mutex::new(tx)));
             Self {
-                owner: HostCore::new(state, Vec::new(), inbox),
+                owner: HostCore::new(state, inbox),
                 messages,
             }
         }
@@ -183,7 +183,7 @@ mod fixture {
         let state = session_state(start);
         let (sender, messages) = kithara_platform::sync::mpsc::channel();
         let inbox = Arc::new(Inbox(kithara_platform::sync::Mutex::new(sender)));
-        (HostCore::new(state, Vec::new(), inbox), messages)
+        (HostCore::new(state, inbox), messages)
     }
 
     pub(crate) fn mix_registration(id: BeatGridId, level: f32) -> Command {

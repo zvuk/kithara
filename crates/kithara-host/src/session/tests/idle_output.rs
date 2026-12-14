@@ -109,7 +109,7 @@ impl IdleSession {
     fn pass(&mut self) {
         self.tick().expect("session tick");
         self.publish_staged();
-        sync_stream_activity(self, false).expect("stream activity sync");
+        sync_stream_activity(self, false, true).expect("stream activity sync");
     }
 
     /// Delivers a block before each pass and reports whether the output suspended.
@@ -309,7 +309,7 @@ fn a_failed_resume_stays_in_route_recovery_until_a_new_stream_starts() {
     state.set_tempo(When::Next);
     state.tick().expect("session tick");
     state.publish_staged();
-    assert!(sync_stream_activity(&mut state.0, false).is_err());
+    assert!(sync_stream_activity(&mut state.0, false, true).is_err());
     assert_eq!(state.output_phase, OutputPhase::Starting);
     assert!(state.stream.is_none());
     assert_eq!(state.view().grid(), boundary);
@@ -325,6 +325,7 @@ fn suspension_waits_for_the_output_tail_after_the_source_is_removed() {
         LimiterConfig::builder()
             .lookahead_ms(LookaheadMs::try_from(5.0).expect("lookahead"))
             .build(),
+        Vec::new(),
         pools(),
     );
     state.add_deck();

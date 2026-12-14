@@ -56,6 +56,7 @@ where
     let installed = PlayerNode::<S, TransportState>::prepare_at(ctx, node, shape)
         .map_err(|error| SessionError::Graph(error.to_string()))
         .and_then(|()| connect_stereo(ctx, node, master, "connect deck mixer to master"))
+        .and_then(|()| connect_sends(ctx, node, &state.session_send_node_ids))
         .and_then(|()| {
             ctx.cycle_detected()
                 .map_err(|error| SessionError::Graph(error.to_string()))
@@ -209,6 +210,7 @@ pub(crate) fn drop_idle_context<T, S>(state: &mut SessionState<T, S>) -> Result<
     state.channel = None;
     state.transport_observation = None;
     state.session_output_node_id = None;
+    state.session_send_node_ids.clear();
     state.session_limiter_node_id = None;
     state.session_metronome_node_id = None;
     for tap in [crate::api::Tap::Master, crate::api::Tap::Output] {
@@ -231,6 +233,20 @@ fn connect_stereo(
         .connect(from, to, &[(0, 0), (1, 1)], false)
         .map(|_| ())
         .map_err(|err| SessionError::Graph(format!("{label} failed: {err}")))
+}
+
+/// Feed each send pair of `deck`, after its main pair, into the send of its slot.
+fn connect_sends(
+    fw_ctx: &mut SessionGraph,
+    deck: NodeID,
+    sends: &[NodeID],
+) -> Result<(), SessionError> {
+    for (pair, send) in (1_u32..).zip(sends) {
+        fw_ctx
+            .connect(deck, *send, &[(2 * pair, 0), (2 * pair + 1, 1)], false)
+            .map_err(|err| SessionError::Graph(format!("connect deck send failed: {err}")))?;
+    }
+    Ok(())
 }
 
 pub(crate) mod tap {

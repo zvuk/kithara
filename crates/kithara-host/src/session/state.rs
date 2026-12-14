@@ -34,7 +34,7 @@ use crate::{
     DeckId,
     api::Tap,
     host::HostSettings,
-    rt::{LimiterNode, MasterNode, MetronomeNode, SessionOutput},
+    rt::{LimiterNode, MasterNode, MetronomeNode, SendNode, SessionOutput},
     session::context::SessionGraph,
 };
 
@@ -270,6 +270,8 @@ pub(crate) struct SessionState<T, S> {
     pub(crate) reserved_session_grid: Option<SessionGridGeneration>,
     pub(crate) session_limiter_node_id: Option<NodeID>,
     pub(crate) session_output_node_id: Option<NodeID>,
+    /// The shared send of each FX slot, in slot order, returning into the master.
+    pub(crate) session_send_node_ids: Vec<NodeID>,
     pub(crate) stream: Option<SessionStream<T>>,
     /// The root and deck scopes of the session's command channel.
     pub(crate) channel: Option<ScopedSender<HostProtocol, DeckProtocol>>,
@@ -349,6 +351,7 @@ impl<T, S> SessionState<T, S> {
             transport_observation: None,
             taps: Taps::default(),
             session_output_node_id: None,
+            session_send_node_ids: Vec::new(),
             session_limiter_node_id: None,
             retains_output: false,
             output_phase: OutputPhase::Idle,
@@ -581,9 +584,19 @@ where
     let Some(ref mut fw_ctx) = state.ctx else {
         return Err(SessionError::NoContext);
     };
+    let rate = fw_ctx
+        .negotiated_shape()
+        .ok_or(SessionError::NoContext)?
+        .sample_rate;
+    let sends = state
+        .output
+        .prepare_fx(rate)?
+        .into_iter()
+        .map(SendNode::new)
+        .collect();
     let mut added = Vec::with_capacity(crate::consts::SESSION_OUTPUT_NODES);
-    let [session_id, limiter_id, metronome_id] =
-        match build_session_output(fw_ctx, limiter, metronome, &mut added) {
+    let ([session_id, limiter_id, metronome_id], send_ids) =
+        match build_session_output(fw_ctx, limiter, metronome, sends, &mut added) {
             Ok(nodes) => nodes,
             Err(error) => {
                 for node in added.into_iter().rev() {
@@ -598,6 +611,7 @@ where
             }
         };
     state.session_output_node_id = Some(session_id);
+    state.session_send_node_ids = send_ids;
     state.session_limiter_node_id = Some(limiter_id);
     state.session_metronome_node_id = Some(metronome_id);
     tap::install_requested(state)?;
@@ -611,19 +625,33 @@ where
 }
 
 /// Adds the output chain to `ctx`, each node recorded in `added` as it lands,
-/// connects it in order to the graph output and compiles the graph. Returns the
-/// master, limiter and metronome nodes.
+/// connects it in order to the graph output, returns each of `sends` into the
+/// master and compiles the graph. Returns the master, limiter and metronome
+/// nodes, and the send nodes in slot order.
 fn build_session_output<S>(
     ctx: &mut SessionGraph,
     limiter: LimiterNode<S>,
     metronome: MetronomeNode<S>,
+    sends: Vec<SendNode>,
     added: &mut Vec<NodeID>,
-) -> Result<[NodeID; 3], SessionError>
+) -> Result<([NodeID; 3], Vec<NodeID>), SessionError>
 where
     S: HasPool<f32> + Send + Sync + 'static,
 {
     let session_id = add_graph_node(ctx, MasterNode)?;
     added.push(session_id);
+    let send_ids = sends
+        .into_iter()
+        .map(|send| {
+            let send_id = add_graph_node(ctx, send)?;
+            added.push(send_id);
+            ctx.connect(send_id, session_id, &[(0, 0), (1, 1)], false)
+                .map_err(|err| {
+                    SessionError::Graph(format!("connect send return to master failed: {err}"))
+                })?;
+            Ok(send_id)
+        })
+        .collect::<Result<_, SessionError>>()?;
     let limiter_id = add_graph_node(ctx, limiter)?;
     added.push(limiter_id);
     let metronome_id = add_graph_node(ctx, metronome)?;
@@ -650,7 +678,7 @@ where
     ctx.update().map_err(|err| {
         SessionError::Graph(format!("session output graph update failed: {err:?}"))
     })?;
-    Ok([session_id, limiter_id, metronome_id])
+    Ok(([session_id, limiter_id, metronome_id], send_ids))
 }
 
 #[cfg(all(
@@ -1034,7 +1062,7 @@ mod tests {
     #[kithara::test]
     fn a_rejected_output_chain_leaves_none_of_its_nodes_behind() {
         let mut state = test_state(crate::session::offline::mock::start);
-        state.output = SessionOutput::new(lookahead(), pools_with_budget(0));
+        state.output = SessionOutput::new(lookahead(), Vec::new(), pools_with_budget(0));
         ensure_stream_ready(&mut *state).expect("the offline stream starts");
         let nodes = |state: &TestState| -> Vec<NodeID> {
             state
@@ -1059,7 +1087,7 @@ mod tests {
         assert!(matches!(again, SessionError::Graph(_)), "{again}");
         assert_eq!(nodes(&state), before);
 
-        state.output = SessionOutput::new(lookahead(), pools());
+        state.output = SessionOutput::new(lookahead(), Vec::new(), pools());
         ensure_ctx(&mut *state).expect("a region with room installs the chain");
         render_block(&mut state, 0);
     }
@@ -1115,7 +1143,7 @@ mod tests {
         let mut state = crate::session::tests::graph::state_for(rate, |_ctx, _rate, _decks| {
             Ok(SessionStream::Realtime { _backend: () })
         });
-        state.output = SessionOutput::new(lookahead(), pools_with_budget(0));
+        state.output = SessionOutput::new(lookahead(), Vec::new(), pools_with_budget(0));
         ensure_ctx(&mut state).expect("a stopped context starts without the output chain");
         assert!(state.session_output_node_id.is_none());
         let deck = DeckMixerConfig::default();
@@ -1153,7 +1181,7 @@ mod tests {
         assert!(state.session_output_node_id.is_none());
         assert_eq!(node_count(&state), stopped);
 
-        state.output = SessionOutput::new(lookahead(), pools());
+        state.output = SessionOutput::new(lookahead(), Vec::new(), pools());
         ensure_ctx(&mut state).expect("a region with room installs the chain");
         assert!(state.session_output_node_id.is_some());
         assert!(state.session_limiter_node_id.is_some());

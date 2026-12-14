@@ -1,7 +1,7 @@
 #![cfg(not(target_arch = "wasm32"))]
 
 use std::{
-    num::{NonZeroU32, NonZeroUsize},
+    num::{NonZeroU16, NonZeroU32, NonZeroUsize},
     task::Waker,
 };
 
@@ -142,6 +142,42 @@ async fn failed_fx_preparation_leaves_the_session_without_a_partial_deck(
         assert!(host.output_sample_rate().measured.is_none());
     })
     .await;
+    host.close().await;
+}
+
+#[kithara::test(tokio)]
+async fn a_rack_wider_than_a_deck_node_is_refused_without_holding_a_deck_scope() {
+    use kithara_integration_tests::offline::fx_slot;
+
+    let region = pools();
+    // A deck node carries at most 64 channels: its main pair and 31 send pairs.
+    let wide = 32;
+    let host = OfflineHostHarness::new(
+        HostConfig::offline(region.clone())
+            .fx_rack(
+                (0..wide)
+                    .map(|_| fx_slot(|| Box::new(crate::deck_fx::Curve(|sample| sample))))
+                    .collect(),
+            )
+            .max_decks(NonZeroU16::MIN)
+            .build(),
+    )
+    .await
+    .expect("host starts before preparing deck effects");
+    let worker = PlayWorker::new(PlayWorkerConfig::builder(region).build());
+    for _ in 0..3 {
+        let deck = Queue::new(
+            QueueConfig::builder()
+                .prep(ResourcePrep::builder().worker(worker.clone()).build())
+                .build(),
+        );
+        assert!(matches!(
+            host.insert(deck).await,
+            Err(PlayError::Session(SessionError::FxRack { slots, max: 31 }))
+                if slots == wide
+        ));
+    }
+    host.with(|host| assert!(host.is_empty())).await;
     host.close().await;
 }
 

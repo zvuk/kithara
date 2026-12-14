@@ -19,6 +19,7 @@ impl Deck {
         start: SessionFrame,
         range: Range<usize>,
         [left, right]: [&mut [f32]; 2],
+        sends: &mut [&mut [f32]],
         sourced: bool,
     ) -> Result<bool, GainShapeError> {
         let at = SessionFrame::new(
@@ -33,6 +34,8 @@ impl Deck {
                 self.render.idle();
             }
             self.render.run(left, right, programs)?;
+            self.render
+                .send_fx([left, right], sends, range.clone(), programs);
         } else {
             self.render.advance(range.len(), &self.programs)?;
             self.render.idle();

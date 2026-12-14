@@ -36,6 +36,8 @@ pub(crate) struct RenderPass {
     filter: FilterEffect,
     /// The gated input and the wet signal of the unit running now.
     pub(super) fx: FxBuffers,
+    /// The units that wrote their send pair in this block, one bit each.
+    pub(super) sent: u64,
     /// Fader times crossfader after the units, cutting their tails; programmed factors stay outside its target.
     output: SmoothedParam,
     output_current: f32,
@@ -89,6 +91,7 @@ impl RenderPass {
                 ],
             },
             filter,
+            sent: 0,
             control_buffers: [
                 pools.get_with_len::<f32>(capacity)?,
                 pools.get_with_len::<f32>(capacity)?,

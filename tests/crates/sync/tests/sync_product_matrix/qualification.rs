@@ -369,8 +369,8 @@ async fn primary_capture(
 ) -> (Vec<f32>, Vec<Audio>, Vec<KeylockReference>) {
     assert_eq!(
         inputs.len(),
-        case.decks,
-        "the session rack prepares one capture per deck"
+        case.decks + 1,
+        "the session rack prepares one capture per deck and one for the shared send"
     );
     rig.request_sync(case).await;
     let frames = CAPTURE_FRAMES;

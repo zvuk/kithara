@@ -12,31 +12,31 @@ use num_traits::ToPrimitive;
 use crate::test_pools::{Pools, TestPools, pools};
 
 /// The left input an effect has heard, in order.
-pub(super) type Heard = Arc<Mutex<Vec<f32>>>;
+pub(crate) type Heard = Arc<Mutex<Vec<f32>>>;
 
 /// Frames a route transition takes at 44.1 kHz: 5 ms, rounded up.
-pub(super) const TRANSITION: usize = 221;
+pub(crate) const TRANSITION: usize = 221;
 
-pub(super) fn heard() -> Heard {
+pub(crate) fn heard() -> Heard {
     Arc::new(Mutex::new(Vec::new()))
 }
 
 /// A memoryless effect whose wet signal is its input times `gain`; it keeps
 /// the left input it hears.
 #[derive(Clone)]
-pub(super) struct Scaled {
+pub(crate) struct Scaled {
     gain: f32,
     heard: Heard,
 }
 
-pub(super) fn prepare(slot: &dyn FxSlot<TestPools>) -> Box<dyn DeckEffect> {
+pub(crate) fn prepare(slot: &dyn FxSlot<TestPools>) -> Box<dyn DeckEffect> {
     let rate = NonZeroU32::new(44_100).expect("fixture rate");
     slot.prepare(rate, rate, &pools())
         .expect("test processor fits")
 }
 
 impl Scaled {
-    pub(super) fn boxed(gain: f32, heard: &Heard) -> Box<dyn DeckEffect> {
+    pub(crate) fn boxed(gain: f32, heard: &Heard) -> Box<dyn DeckEffect> {
         prepare(&Self {
             gain,
             heard: heard.clone(),
@@ -79,7 +79,7 @@ impl DeckEffect for Scaled {
 }
 
 /// A delay of `time` frames at 44.1 kHz feeding `feedback` of each echo back.
-pub(super) fn feedback_delay(time: usize, feedback: f32) -> Box<dyn DeckEffect> {
+pub(crate) fn feedback_delay(time: usize, feedback: f32) -> Box<dyn DeckEffect> {
     prepare(
         &FeedbackDelayConfig::builder()
             .capacity(NonZeroUsize::new(2048).expect("capacity"))
