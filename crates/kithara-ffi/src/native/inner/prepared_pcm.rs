@@ -1896,7 +1896,7 @@ struct MidOverlapCapture {
     final_duration: FfiCrossfadeLength,
 }
 
-fn setup_mid_overlap_player(rate: u32) -> (tempfile::TempDir, AudioPlayer, u64, u64) {
+fn setup_mid_overlap_player(rate: u32) -> (tempfile::TempDir, Arc<AudioPlayer>, u64, u64) {
     let media = tempfile::tempdir().expect("prepared media directory");
     let outgoing = prepare_beats(
         media.path(),
