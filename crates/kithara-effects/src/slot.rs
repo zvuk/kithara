@@ -3,12 +3,41 @@ use std::num::NonZeroU32;
 use kithara_bufpool::{PoolError, PoolRegion};
 
 use crate::{
-    DeckEffect, chorus::ChorusError, phaser::PhaserError, reverb::ReverbError,
+    DeckEffect, FxParamDescriptor, chorus::ChorusError, phaser::PhaserError, reverb::ReverbError,
     sub_mono::SubMonoError,
 };
 
-/// An immutable definition that prepares a fresh processor for each deck.
+/// One declared parameter of a rack slot: its immutable domain and initial value.
+#[derive(Clone, Debug, PartialEq, fieldwork::Fieldwork)]
+#[fieldwork(opt_in, get)]
+#[non_exhaustive]
+pub struct FxSlotParam {
+    /// The parameter's immutable native domain.
+    #[field(get)]
+    descriptor: FxParamDescriptor,
+    /// The parameter's starting value from the slot definition.
+    #[field(get, copy)]
+    initial: f64,
+}
+
+impl FxSlotParam {
+    /// Checks that `initial` belongs to `descriptor`.
+    #[must_use]
+    pub fn checked(descriptor: FxParamDescriptor, initial: f64) -> Option<Self> {
+        descriptor.contains(initial).then_some(Self {
+            descriptor,
+            initial,
+        })
+    }
+}
+
+/// An immutable definition that prepares a fresh processor for each deck and shared send.
 pub trait FxSlot<S>: Send + Sync {
+    /// Declared parameter domains and starting values of this slot, in index order.
+    fn parameters(&self) -> Vec<FxSlotParam> {
+        Vec::new()
+    }
+
     /// Prepares the processor off the audio thread using session resources.
     ///
     /// # Errors

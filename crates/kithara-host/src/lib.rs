@@ -20,8 +20,14 @@ pub use host::{
     Host, HostConfig, HostOwned, HostPoster, HostSettings, HostSettingsChange, HostSettingsControl,
     HostSettingsExec, RealtimeOutput,
 };
-pub use kithara_play::SessionSampleRate;
-pub use rt::{MetronomeConfig, MetronomeConfigChange, MetronomeConfigControl};
+pub use kithara_play::{
+    FxRackSnapshot, FxSlotChange, FxSlotParamSnapshot, FxSlotRefusal, FxSlotSnapshot,
+    SessionSampleRate,
+};
+pub use rt::{
+    FxRack, MetronomeConfig, MetronomeConfigChange, MetronomeConfigControl, PRODUCTION_FX_SLOTS,
+    production_fx_rack,
+};
 pub use session::TransportEvent;
 mod consts;
 #[cfg(all(feature = "offline", feature = "mock", not(target_arch = "wasm32")))]

@@ -1,11 +1,10 @@
 #![cfg(not(target_arch = "wasm32"))]
 use kithara::{
     self,
-    effects::FxParamChange,
     events::TrackId,
     host::Tap,
     platform::sync::Arc,
-    play::{DeckFxChange, PlayError, RouteKnob, SessionError},
+    play::{DeckFxChange, FxSlotChange, PlayError, RouteKnob, SessionError},
     queue::TrackSource,
 };
 use kithara_command::When;
@@ -448,11 +447,8 @@ async fn route_transition_frames(harness: &OfflinePlayer) -> usize {
     (transition + callback).div_ceil(callback) * callback
 }
 
-fn param(index: usize, value: f64) -> DeckFxChange {
-    DeckFxChange::Param {
-        unit: 0,
-        change: FxParamChange { index, value },
-    }
+fn param(index: usize, value: f64) -> FxSlotChange {
+    FxSlotChange::new(0, index, value)
 }
 
 async fn set_fx(harness: &OfflinePlayer, changes: Vec<DeckFxChange>, what: &str) {
@@ -460,6 +456,10 @@ async fn set_fx(harness: &OfflinePlayer, changes: Vec<DeckFxChange>, what: &str)
         .with_queue(move |queue| queue.fx(When::Next, changes))
         .await
         .expect(what);
+}
+
+async fn set_slot_fx(harness: &OfflinePlayer, changes: Vec<FxSlotChange>, what: &str) {
+    harness.host().fx(When::Next, changes).await.expect(what);
 }
 
 /// A deck blocking on underrun that plays the constant through `effect` in
@@ -512,7 +512,7 @@ async fn deck_fx_delay_open_change_retarget_and_close_during_playback() {
         "the first echo repeats the deck"
     );
 
-    set_fx(
+    set_slot_fx(
         &harness,
         vec![
             param(0, f64::from(delay_time(ECHO / 2))),
@@ -560,7 +560,7 @@ async fn deck_fx_reverb_open_change_and_close_during_playback() {
     );
 
     for (decay, damping) in [(Decay::MAX, Damping::MIN), (Decay::MIN, Damping::MAX)] {
-        set_fx(
+        set_slot_fx(
             &harness,
             vec![param(0, f64::from(decay)), param(1, f64::from(damping))],
             "change the decay and the damping",
@@ -629,7 +629,7 @@ async fn deck_fx_chorus_open_change_retune_and_close_during_playback() {
     );
 
     for (lfo_rate, depth) in [(Rate::MAX, Depth::MAX), (Rate::MIN, Depth::MIN)] {
-        set_fx(
+        set_slot_fx(
             &harness,
             vec![param(1, f64::from(lfo_rate)), param(2, f64::from(depth))],
             "change chorus rate and depth",
@@ -731,7 +731,7 @@ async fn deck_fx_phaser_open_sweep_retune_and_close_during_playback() {
         (Depth::MAX, PhaserFeedback::MAX),
         (Depth::MIN, PhaserFeedback::MIN),
     ] {
-        set_fx(
+        set_slot_fx(
             &harness,
             vec![param(1, f64::from(depth)), param(3, f64::from(feedback))],
             "sweep phaser depth and feedback",
@@ -983,4 +983,130 @@ async fn the_master_and_output_taps_run_together() {
         "the output tap carries what graph_out plays"
     );
     harness.close().await;
+}
+
+#[kithara::test(tokio, platform = all)]
+#[case::rate_48k_block_128(48_000, 128)]
+#[case::rate_48k_block_512(48_000, 512)]
+#[case::rate_192k_block_512(192_000, 512)]
+#[case::rate_768k_block_512(768_000, 512)]
+async fn production_group_fx_rack_four_sends_and_sixteen_inserts_play_retune_and_ring_out(
+    #[case] rate_hz: u32,
+    #[case] block_frames: u32,
+) {
+    use std::num::{NonZeroU32, NonZeroUsize};
+
+    use kithara::{
+        host::{HostConfig, HostSettings, PRODUCTION_FX_SLOTS, production_fx_rack},
+        play::{CurveShape, DeckParameter, DeckProgram, FxTarget, ParameterKnot, ResourcePrep},
+        queue::{Queue, QueueConfig, Transition},
+        signal::SessionFrame,
+        warp::WarpConfig,
+    };
+    use kithara_integration_tests::offline::append_source_loaded;
+    use kithara_test_utils::bufpool::pools;
+
+    let max_rate = NonZeroU32::new(rate_hz.max(192_000)).expect("max");
+    let rate = NonZeroU32::new(rate_hz).expect("rate");
+    let block = NonZeroU32::new(block_frames).expect("block");
+    let quantum = NonZeroUsize::try_from(block).expect("quantum");
+    let opts = OfflinePlayerOptions::builder()
+        .block_on_underrun(true)
+        .warp(WarpConfig::builder().render_quantum_frames(quantum).build())
+        .build();
+    let cfg = HostConfig::offline(pools())
+        .fx_rack(production_fx_rack(max_rate))
+        .max_sample_rate(max_rate)
+        .max_block_frames(block)
+        .settings(HostSettings::builder().sample_rate(rate).build())
+        .build();
+    let asset = || asset_source(&assets::fixed_constant_wav_cd_fifth_1323000());
+    let h = play_source(OfflinePlayer::with_options(opts, cfg).await, asset().into()).await;
+    let rack = h.host().fx_snapshot().await;
+    let counts: Vec<_> = rack.slots().iter().map(|s| s.params().len()).collect();
+    assert_eq!(counts, vec![3, 3, 4, 4]);
+    let deck_snap = h.deck_snapshot();
+    for unit in 0..PRODUCTION_FX_SLOTS {
+        let r = DeckParameter::Fx {
+            unit,
+            target: FxTarget::Route,
+        };
+        assert_eq!(deck_snap.parameter(r).expect("route").value(), Some(0.0));
+    }
+    let (mut extras, mut controls) = (Vec::with_capacity(3), vec![h.control().clone()]);
+    for _ in 0..3 {
+        let prep = ResourcePrep::builder().worker(h.worker().clone()).build();
+        let owned = h
+            .insert(Queue::new(QueueConfig::builder().prep(prep).build()))
+            .await;
+        let c = owned.control().clone();
+        let id = append_source_loaded(&h, &c, asset()).await;
+        h.run(&c, move |q| {
+            q.select(id, Transition::None).expect("select");
+            q.play();
+        })
+        .await;
+        controls.push(c);
+        extras.push(owned);
+    }
+
+    let send_k = RouteKnob::checked(-0.65).expect("send");
+    let ins_k = RouteKnob::checked(0.65).expect("insert");
+    let mixed = |off: usize| -> Vec<DeckFxChange> {
+        (0..PRODUCTION_FX_SLOTS)
+            .map(|unit| DeckFxChange::Route {
+                unit,
+                value: if (unit + off) % 2 == 0 { send_k } else { ins_k },
+            })
+            .collect()
+    };
+    for (idx, c) in controls.iter().enumerate() {
+        let r = mixed(idx);
+        h.run(c, move |q| q.fx(When::Next, r)).await.expect("r");
+    }
+
+    let n = usize::try_from(block_frames).expect("block");
+    let initial = h.render(8 * n).await;
+    assert!(initial.iter().all(|s| s.is_finite()) && sounds(&initial));
+
+    let s =
+        SessionFrame::new(i64::try_from(h.host().position() + u64::from(block_frames)).expect("f"));
+    let e = SessionFrame::new(i64::from(s) + i64::from(block_frames) * 4);
+    let k0 = ParameterKnot::new(s, 0.2, CurveShape::LINEAR).expect("s");
+    let k1 = ParameterKnot::new(e, 0.7, CurveShape::HOLD).expect("e");
+    let target = DeckParameter::Fx {
+        unit: 1,
+        target: FxTarget::Param(1),
+    };
+    let prog = DeckProgram::new(target, vec![k0, k1]).expect("program");
+    h.with_queue(move |q| q.deck_programs(vec![prog]))
+        .await
+        .expect("p");
+
+    let updates = vec![
+        FxSlotChange::new(0, 0, 2.4),
+        FxSlotChange::new(1, 0, 2_400.0),
+        FxSlotChange::new(1, 1, 0.55),
+        FxSlotChange::new(2, 1, 1.8),
+        FxSlotChange::new(3, 0, 1.5),
+    ];
+    set_slot_fx(&h, updates, "update all four production slots").await;
+
+    for step in 0..6 {
+        for c in &controls {
+            let r = mixed(step + 1);
+            h.run(c, move |q| q.fx(When::Next, r)).await.expect("flip");
+        }
+        let chunk = h.render(n).await;
+        assert!(chunk.iter().all(|s| s.is_finite()) && sounds(&chunk));
+    }
+
+    for c in &controls {
+        h.run(c, |q| q.set_volume(0.0)).await.expect("fader");
+    }
+    let ring_out = h.render(8 * n).await;
+    assert!(ring_out.iter().all(|s| s.is_finite()) && ring_out.iter().any(|s| s.abs() > 1e-4));
+    assert_eq!(h.metrics().underruns(), 0);
+    drop(extras);
+    h.close().await;
 }

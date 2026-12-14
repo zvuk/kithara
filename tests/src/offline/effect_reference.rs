@@ -51,6 +51,10 @@ struct CaptureSlot {
 }
 
 impl kithara::effects::FxSlot<TestPools> for CaptureSlot {
+    fn parameters(&self) -> Vec<kithara::effects::FxSlotParam> {
+        self.slot.parameters()
+    }
+
     fn prepare(
         &self,
         rate: NonZeroU32,

@@ -31,8 +31,16 @@ use crate::{
         DeckEvent, DeckProtocol, DeckSnapshot, RtMetrics, SessionInbox, Slot, SlotSnapshot,
         SlotState,
     },
-    rt::{MixerInputs, RenderPass, TrackSlots},
+    rt::{FxSlotStore, MixerInputs, RenderPass, TrackSlots, put_fx_slots, take_fx_slots},
 };
+
+#[derive(Clone, Copy)]
+pub(in crate::rt) struct BlockTurn<'a> {
+    pub(in crate::rt) context: Option<&'a RenderContext<'a>>,
+    pub(in crate::rt) fx_slots: Option<&'a FxSlotStore>,
+    pub(in crate::rt) start: SessionFrame,
+    pub(in crate::rt) frames: usize,
+}
 
 /// The realtime executor of one generation of a session's deck scope.
 pub struct DeckMixer<E: SessionInbox> {
@@ -63,6 +71,7 @@ pub(crate) struct Deck {
     pub(in crate::rt) sample_rate: NonZeroU32,
     pub(in crate::rt) declick: SmootherConfig,
     pub(in crate::rt) epoch: Option<SessionEpoch>,
+    pub(in crate::rt) fx_store_revision: u64,
     pub(in crate::rt) output_meter: OutputMeter,
 }
 
@@ -136,6 +145,7 @@ impl<E: SessionInbox> DeckMixer<E> {
                 sample_rate: shape.sample_rate,
                 declick: config.declick(),
                 epoch: None,
+                fx_store_revision: 0,
                 output_meter: OutputMeter::default(),
             },
         }
@@ -223,15 +233,37 @@ impl<E: SessionInbox> DeckMixer<E> {
         buffers: &mut ProcBuffers,
         frames: usize,
     ) -> bool {
+        self.render_block_with_fx(
+            level,
+            BlockTurn {
+                context,
+                fx_slots: None,
+                start,
+                frames,
+            },
+            buffers,
+        )
+    }
+
+    pub(super) fn render_block_with_fx(
+        &mut self,
+        level: Option<LevelInbox<'_, DeckProtocol>>,
+        turn: BlockTurn<'_>,
+        buffers: &mut ProcBuffers,
+    ) -> bool {
+        let BlockTurn {
+            context,
+            frames,
+            start,
+            ..
+        } = turn;
         for channel in buffers.outputs.iter_mut().take(crate::consts::MIN_STEREO) {
             channel.fill(0.0);
         }
         let mut sounded = false;
         if !self.retired {
             if let Some(mut level) = level {
-                sounded = if let Ok(sounded) =
-                    self.render_block_in(&mut level, context, start, buffers, frames)
-                {
+                sounded = if let Ok(sounded) = self.render_block_in(&mut level, turn, buffers) {
                     sounded
                 } else {
                     for channel in buffers.outputs.iter_mut().take(crate::consts::MIN_STEREO) {
@@ -279,15 +311,36 @@ impl<E: SessionInbox> DeckMixer<E> {
     pub(super) fn render_block_in(
         &mut self,
         level: &mut LevelInbox<'_, DeckProtocol>,
-        context: Option<&RenderContext<'_>>,
-        start: SessionFrame,
+        turn: BlockTurn<'_>,
         buffers: &mut ProcBuffers,
-        frames: usize,
     ) -> Result<bool, GainShapeError> {
+        let BlockTurn {
+            context,
+            fx_slots,
+            start,
+            frames,
+        } = turn;
         self.deck.recycle.fill(self.recycle_per_block);
         if let Some(context) = context {
             self.deck
                 .observe_output_epoch(level, context.session_epoch(), start);
+        }
+        if let Some(store) = fx_slots
+            && self.deck.fx_store_revision != store.before_revision()
+        {
+            self.deck.sync_fx_before_block(level, store);
+        }
+        let fx_dirty = fx_slots.is_some_and(|store| {
+            store.has_block_changes() || self.deck.fx_store_revision != store.revision()
+        });
+        if frames == 0
+            && let Some(store) = fx_slots
+            && fx_dirty
+        {
+            self.deck
+                .render
+                .sync_fx_slots(store, &self.deck.programs, 0);
+            self.deck.fx_store_revision = store.revision();
         }
         self.deck.arrivals(level);
         let mut sounded = false;
@@ -296,6 +349,11 @@ impl<E: SessionInbox> DeckMixer<E> {
             let at = SessionFrame::new(
                 i64::from(start).saturating_add(i64::try_from(cursor).unwrap_or(i64::MAX)),
             );
+            if let Some(store) = fx_slots
+                && store.has_block_changes()
+            {
+                self.deck.apply_fx_changes_at(level, store, cursor);
+            }
             loop {
                 let Some(due) = level.next_due(start, cursor.saturating_add(1)) else {
                     break;
@@ -327,13 +385,19 @@ impl<E: SessionInbox> DeckMixer<E> {
                 .frames_until_due(at)
                 .and_then(|count| usize::try_from(count).ok())
                 .unwrap_or(frames - cursor);
+            let fx_slot_frames = fx_slots.map_or(frames - cursor, |store| {
+                store.frames_until_change(cursor, frames)
+            });
             let span = self
                 .deck
                 .tracks
                 .iter_mut()
                 .filter_map(|(_, track)| track.frames_until_boundary(at))
                 .fold(
-                    (frames - cursor).min(command_frames).min(tempo_frames),
+                    (frames - cursor)
+                        .min(command_frames)
+                        .min(tempo_frames)
+                        .min(fx_slot_frames),
                     usize::min,
                 )
                 .max(1);
@@ -344,15 +408,18 @@ impl<E: SessionInbox> DeckMixer<E> {
                 end
             };
             sounded |= self.deck.render_range(
-                context,
-                buffers,
-                &mut self.scratch,
-                cursor..end,
-                start,
+                (context, fx_slots.map(|store| (store, fx_dirty))),
+                (buffers, &mut self.scratch),
+                (start, cursor..end),
                 level,
             )?;
             self.deck.advance(cursor..end, start, level);
             cursor = end;
+        }
+        if let Some(store) = fx_slots
+            && fx_dirty
+        {
+            self.deck.fx_store_revision = store.revision();
         }
         self.deck.maintain();
         Ok(sounded)
@@ -467,22 +534,31 @@ impl Deck {
 
     fn render_range(
         &mut self,
-        context: Option<&RenderContext<'_>>,
-        buffers: &mut ProcBuffers,
-        scratch: &mut [SampleBuffer; crate::consts::MIN_STEREO],
-        range: Range<usize>,
-        start: SessionFrame,
+        (context, fx_slots): (Option<&RenderContext<'_>>, Option<(&FxSlotStore, bool)>),
+        (buffers, scratch): (
+            &mut ProcBuffers,
+            &mut [SampleBuffer; crate::consts::MIN_STEREO],
+        ),
+        (start, range): (SessionFrame, Range<usize>),
         level: &mut LevelInbox<'_, DeckProtocol>,
     ) -> Result<bool, GainShapeError> {
         let [scratch_left, scratch_right] = scratch;
         let capacity = scratch_left.len().min(scratch_right.len());
         if context.is_none() {
+            if let Some((store, true)) = fx_slots {
+                self.render
+                    .sync_fx_slots(store, &self.programs, range.start);
+            }
             for tail in &mut self.tails {
                 tail.advance(range.len());
             }
             return Ok(false);
         }
         if !output_covers(buffers, range.end, capacity) {
+            if let Some((store, true)) = fx_slots {
+                self.render
+                    .sync_fx_slots(store, &self.programs, range.start);
+            }
             for tail in &mut self.tails {
                 tail.advance(range.len());
             }
@@ -542,11 +618,9 @@ impl Deck {
         }
         self.finish_range(
             level,
-            start,
-            range.clone(),
-            [&mut left[range.clone()], &mut right[range]],
-            sends,
-            sounded,
+            (start, range.clone()),
+            ([&mut left[range.clone()], &mut right[range]], sends),
+            (sounded, fx_slots),
         )
     }
 
@@ -596,11 +670,24 @@ impl<E: SessionInbox> AudioNodeProcessor for DeckMixer<E> {
                 (*context).clone()
             });
         let context = output.and_then(|output| RenderContext::new(output, &tempos));
+        let fx_slots = take_fx_slots(&mut extra.store);
         let level = extra
             .store
             .try_get_mut::<E>()
             .and_then(|session| session.scope(self.scope));
-        let sounded = self.render_block(level, context.as_ref(), start, &mut buffers, info.frames);
+        let sounded = self.render_block_with_fx(
+            level,
+            BlockTurn {
+                context: context.as_ref(),
+                fx_slots: fx_slots.as_ref(),
+                start,
+                frames: info.frames,
+            },
+            &mut buffers,
+        );
+        if let Some(fx_slots) = fx_slots {
+            put_fx_slots(&mut extra.store, fx_slots);
+        }
         self.tempos = tempos;
         let silent = self.seal_sends(buffers.outputs, info.out_silence_mask);
         if sounded {

@@ -25,6 +25,23 @@ pub struct FeedbackDelay {
 }
 
 impl<S: HasPool<f32>> crate::FxSlot<S> for FeedbackDelayConfig {
+    fn parameters(&self) -> Vec<crate::FxSlotParam> {
+        let domains = parameter_domains(self.capacity());
+        let values = [
+            f64::from(self.time()),
+            f64::from(f32::from(self.feedback())),
+            f64::from(f32::from(self.high_pass())),
+        ];
+        domains
+            .into_iter()
+            .zip(values)
+            .map(|(descriptor, initial)| {
+                crate::FxSlotParam::checked(descriptor, initial)
+                    .expect("validated delay config initial values fit declared domains")
+            })
+            .collect()
+    }
+
     fn prepare(
         &self,
         rate: NonZeroU32,
@@ -33,6 +50,31 @@ impl<S: HasPool<f32>> crate::FxSlot<S> for FeedbackDelayConfig {
     ) -> Result<Box<dyn DeckEffect>, crate::FxPrepareError> {
         Ok(Box::new(FeedbackDelay::new(rate, *self, pools)?))
     }
+}
+
+fn parameter_domains(capacity: NonZeroUsize) -> [FxParamDescriptor; 3] {
+    let capacity: f64 = capacity.get().as_();
+    [
+        (
+            f64::from(DelayTime::MIN)..=capacity.min(f64::from(DelayTime::MAX)),
+            FxParamUnit::Frames,
+            FxParamMapping::Linear,
+        ),
+        (
+            f64::from(f32::from(Feedback::MIN))..=f64::from(f32::from(Feedback::MAX)),
+            FxParamUnit::Ratio,
+            FxParamMapping::Linear,
+        ),
+        (
+            f64::from(f32::from(FeedbackHighPass::MIN))
+                ..=f64::from(f32::from(FeedbackHighPass::MAX)),
+            FxParamUnit::Hertz,
+            FxParamMapping::Log,
+        ),
+    ]
+    .map(|(range, unit, mapping)| {
+        FxParamDescriptor::checked(range, unit, Some(mapping)).expect("prepared parameter domain")
+    })
 }
 
 impl FeedbackDelay {
@@ -49,29 +91,7 @@ impl FeedbackDelay {
         config: FeedbackDelayConfig,
         pools: &PoolRegion<S>,
     ) -> Result<Self, PoolError> {
-        let capacity: f64 = config.capacity().get().as_();
-        let parameters = [
-            (
-                f64::from(DelayTime::MIN)..=capacity.min(f64::from(DelayTime::MAX)),
-                FxParamUnit::Frames,
-                FxParamMapping::Linear,
-            ),
-            (
-                f64::from(f32::from(Feedback::MIN))..=f64::from(f32::from(Feedback::MAX)),
-                FxParamUnit::Ratio,
-                FxParamMapping::Linear,
-            ),
-            (
-                f64::from(f32::from(FeedbackHighPass::MIN))
-                    ..=f64::from(f32::from(FeedbackHighPass::MAX)),
-                FxParamUnit::Hertz,
-                FxParamMapping::Log,
-            ),
-        ]
-        .map(|(range, unit, mapping)| {
-            FxParamDescriptor::checked(range, unit, Some(mapping))
-                .expect("prepared parameter domain")
-        });
+        let parameters = parameter_domains(config.capacity());
         let line = DelayLine::new(consts::STEREO, config.capacity(), pools)?;
         let tap = line
             .tap(f64::from(config.time()))

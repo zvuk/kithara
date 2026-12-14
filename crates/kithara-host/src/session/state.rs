@@ -12,7 +12,7 @@ use kithara_config::ConfigOwner;
 use kithara_events::EventBus;
 use kithara_output::OutputGroup;
 use kithara_platform::{sync::Arc, time::Duration};
-use kithara_play::{PlayError, SessionOutputView, SessionSampleRate, StreamShape};
+use kithara_play::{FxRackSnapshot, PlayError, SessionOutputView, SessionSampleRate, StreamShape};
 use kithara_render::bridge::DeckProtocol;
 use kithara_signal::{FrameCount, SessionEpoch, SessionFrame};
 use kithara_warp::{
@@ -28,7 +28,9 @@ use super::{
     protocol::{SessionError, StartStreamFn},
     queue::HostProtocol,
     timeline::SessionTimeline,
-    transport::{SessionGridGeneration, SessionInboxReturnNode, TransportObservation, install},
+    transport::{
+        SessionGridGeneration, SessionInboxReturnNode, TransportObservation, install, install_fx,
+    },
 };
 use crate::{
     DeckId,
@@ -112,11 +114,12 @@ impl HostRoot {
 }
 
 struct RootSnapshot {
+    grid: BeatGridSnapshot,
+    decks: Box<[BeatGridId]>,
+    fx: FxRackSnapshot,
+    settings: HostSettings,
     /// Completion fence unavailable until mailbox posts expose their ticket sequence.
     applied: Option<Seq>,
-    decks: Box<[BeatGridId]>,
-    grid: BeatGridSnapshot,
-    settings: HostSettings,
 }
 
 /// What the session last published: its decks, grid and settings, and the
@@ -131,10 +134,11 @@ impl RootView {
     pub(crate) fn new(root: &HostRoot, settings: HostSettings) -> Self {
         Self {
             root: Arc::new(ArcSwap::from_pointee(RootSnapshot {
-                applied: None,
-                settings,
-                decks: Box::default(),
                 grid: root.grid.clone(),
+                decks: Box::default(),
+                fx: FxRackSnapshot::default(),
+                settings,
+                applied: None,
             })),
             output: SessionOutputView::new(settings.sample_rate()),
         }
@@ -161,10 +165,11 @@ impl RootView {
             let snapshot = self.root.load();
             if snapshot.settings != settings || snapshot.grid != root.grid {
                 let next = RootSnapshot {
-                    applied: snapshot.applied,
-                    settings,
-                    decks: snapshot.decks.clone(),
                     grid: root.grid.clone(),
+                    decks: snapshot.decks.clone(),
+                    fx: snapshot.fx.clone(),
+                    settings,
+                    applied: snapshot.applied,
                 };
                 drop(snapshot);
                 self.root.store(Arc::new(next));
@@ -179,10 +184,27 @@ impl RootView {
             return;
         }
         let next = RootSnapshot {
-            applied: snapshot.applied,
-            decks: decks.collect(),
             grid: snapshot.grid.clone(),
+            decks: decks.collect(),
+            fx: snapshot.fx.clone(),
             settings: snapshot.settings,
+            applied: snapshot.applied,
+        };
+        drop(snapshot);
+        self.root.store(Arc::new(next));
+    }
+
+    pub(crate) fn publish_fx(&self, fx: &FxRackSnapshot) {
+        let snapshot = self.root.load();
+        if &snapshot.fx == fx {
+            return;
+        }
+        let next = RootSnapshot {
+            grid: snapshot.grid.clone(),
+            decks: snapshot.decks.clone(),
+            fx: fx.clone(),
+            settings: snapshot.settings,
+            applied: snapshot.applied,
         };
         drop(snapshot);
         self.root.store(Arc::new(next));
@@ -190,6 +212,9 @@ impl RootView {
 
     delegate::delegate! {
         to self.root {
+            #[call(load)]
+            #[expr($.fx.clone())]
+            pub(crate) fn fx_snapshot(&self) -> FxRackSnapshot;
             #[call(load)]
             #[expr($.grid.clone())]
             pub(crate) fn grid(&self) -> BeatGridSnapshot;
@@ -258,6 +283,7 @@ pub(crate) struct SessionState<T, S> {
     pub(crate) channel_config: ScopedConfig,
     pub(crate) root: HostRoot,
     pub(crate) output: SessionOutput<S>,
+    pub(crate) fx_values: FxRackSnapshot,
     pub(crate) session_metronome_node_id: Option<NodeID>,
     pub(crate) ctx: Option<SessionGraph>,
     /// Detached contexts awaiting the return of their backend processor.
@@ -332,6 +358,7 @@ impl<T, S> SessionState<T, S> {
         let grid_id = root.id();
         let mut generation = SessionGridGeneration::new(grid_id);
         generation.commit_revision(BeatGridRevision::first());
+        let fx_values = output.fx_snapshot();
         let state = Self {
             timeline: SessionTimeline::new(settings.config().trajectory()),
             tempo_admission: crate::owner::tempo::TempoAdmission::default(),
@@ -340,6 +367,7 @@ impl<T, S> SessionState<T, S> {
             requested_max_block_frames: buffers.max_block_frames,
             requested_declick_frames: buffers.declick_frames,
             output,
+            fx_values,
             session_metronome_node_id: None,
             root,
             root_view,
@@ -439,6 +467,7 @@ impl<T, S> SessionState<T, S> {
     }
 
     pub(crate) fn publish_root(&self) {
+        self.root_view.publish_fx(&self.fx_values);
         self.root_view.publish(
             &self.root,
             *self.settings.config(),
@@ -514,7 +543,11 @@ fn create_firewheel_context<T, S>(state: &mut SessionState<T, S>) -> Result<(), 
         session_grid,
         *state.settings.config(),
         state.channel_config,
-    ) {
+    )
+    .and_then(|installed| {
+        install_fx(&mut ctx, &state.fx_values, state.channel_config)?;
+        Ok(installed)
+    }) {
         Ok(transport) => transport,
         Err(error) => {
             state.reserved_session_grid = Some(session_grid);
@@ -592,7 +625,8 @@ where
         .output
         .prepare_fx(rate)?
         .into_iter()
-        .map(SendNode::new)
+        .enumerate()
+        .map(|(slot, effect)| SendNode::new(slot, effect))
         .collect();
     let mut added = Vec::with_capacity(crate::consts::SESSION_OUTPUT_NODES);
     let ([session_id, limiter_id, metronome_id], send_ids) =

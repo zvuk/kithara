@@ -479,6 +479,18 @@ where
         self.call(move |state| state.host.detach_outputs(tap)).await
     }
 
+    pub async fn fx(
+        &self,
+        at: kithara_command::When<kithara::signal::SessionFrame>,
+        changes: Vec<kithara::play::FxSlotChange>,
+    ) -> Result<(), PlayError> {
+        self.call(move |state| state.host.fx(at, changes)).await
+    }
+
+    pub async fn fx_snapshot(&self) -> kithara::play::FxRackSnapshot {
+        self.call(|state| state.host.fx_snapshot()).await
+    }
+
     pub async fn invalidate_audio_route(&self, reason: impl Into<String>) -> Result<(), PlayError> {
         let reason = reason.into();
         self.call(move |state| state.host.invalidate_audio_route(reason))
@@ -870,27 +882,42 @@ impl RenderSink for ProgressSink<'_> {
 
 pub type FxSlot = Arc<dyn kithara::effects::FxSlot<crate::bufpool_ext::TestPools>>;
 
-struct FixtureEffect<F>(F);
+struct FixtureEffect<F> {
+    params: Vec<kithara::effects::FxSlotParam>,
+    build: F,
+}
 
 impl<F> kithara::effects::FxSlot<crate::bufpool_ext::TestPools> for FixtureEffect<F>
 where
     F: Fn() -> Box<dyn kithara::effects::DeckEffect> + Send + Sync,
 {
+    fn parameters(&self) -> Vec<kithara::effects::FxSlotParam> {
+        self.params.clone()
+    }
+
     fn prepare(
         &self,
         _: NonZeroU32,
         _: NonZeroU32,
         _: &PoolRegion<crate::bufpool_ext::TestPools>,
     ) -> Result<Box<dyn kithara::effects::DeckEffect>, kithara::effects::FxPrepareError> {
-        Ok((self.0)())
+        Ok((self.build)())
     }
 }
 
-/// A fixture slot using the prepared effect's own initial parameter values.
+/// A fixture slot with no declared slot parameters.
 pub fn fx_slot(
     build: impl Fn() -> Box<dyn kithara::effects::DeckEffect> + Send + Sync + 'static,
 ) -> FxSlot {
-    Arc::new(FixtureEffect(build))
+    fx_slot_with_params(Vec::new(), build)
+}
+
+/// A fixture slot with explicit declared parameter domains and initial values.
+pub fn fx_slot_with_params(
+    params: Vec<kithara::effects::FxSlotParam>,
+    build: impl Fn() -> Box<dyn kithara::effects::DeckEffect> + Send + Sync + 'static,
+) -> FxSlot {
+    Arc::new(FixtureEffect { params, build })
 }
 
 pub struct TapProbe {

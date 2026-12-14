@@ -117,12 +117,6 @@ pub(super) struct FxUnit {
 }
 
 impl RenderPass {
-    /// Check a parameter against the effect `unit` holds.
-    pub(in crate::rt) fn accepts_fx(&self, unit: usize, change: FxParamChange) -> bool {
-        self.fx_param(unit, change.index)
-            .is_some_and(|descriptor| descriptor.contains(change.value))
-    }
-
     /// Apply `change` to its unit from the next frame.
     pub(crate) fn change_fx(&mut self, change: &DeckFxChange) {
         let Some(unit) = self.units.get_mut(change.unit()) else {
@@ -130,12 +124,6 @@ impl RenderPass {
         };
         match *change {
             DeckFxChange::Route { value, .. } => unit.route_to(f64::from(f32::from(value))),
-            DeckFxChange::Param { change: param, .. } => {
-                unit.effect.set(param);
-                if let Some(value) = unit.delivered.get_mut(param.index) {
-                    *value = Some(param.value);
-                }
-            }
         }
     }
 
@@ -198,6 +186,24 @@ impl RenderPass {
         }
     }
 
+    /// Deliver effective session slot values to every unit parameter in manual mode.
+    pub(in crate::rt) fn sync_fx_slots(
+        &mut self,
+        store: &crate::rt::FxSlotStore,
+        programs: &DeckPrograms,
+        offset: usize,
+    ) {
+        for (unit_idx, unit) in self.units.iter_mut().enumerate() {
+            for param_idx in 0..unit.delivered.len() {
+                if programs.is_manual_param(unit_idx, param_idx)
+                    && let Some(value) = store.value_at(unit_idx, param_idx, offset)
+                {
+                    unit.deliver_value(param_idx, value);
+                }
+            }
+        }
+    }
+
     delegate::delegate! {
         to self.units {
             #[call(len)]
@@ -248,16 +254,23 @@ impl FxUnit {
     /// Deliver to the effect each parameter value a program prepared for
     /// `frame` that differs from the last one delivered.
     fn deliver(&mut self, rows: &DeckPrograms, unit: usize, frame: usize, frames: usize) {
-        let effect = &mut self.effect;
-        for (index, last) in self.delivered.iter_mut().enumerate() {
+        for index in 0..self.delivered.len() {
             if let Some(&value) = rows
                 .param_values(unit, index, frames)
                 .and_then(|values| values.get(frame))
-                && Some(value.to_bits()) != last.map(f64::to_bits)
             {
-                effect.set(FxParamChange { index, value });
-                *last = Some(value);
+                self.deliver_value(index, value);
             }
+        }
+    }
+
+    /// Single delivery point writing `value` into parameter `index` when its bits changed.
+    fn deliver_value(&mut self, index: usize, value: f64) {
+        if let Some(last) = self.delivered.get_mut(index)
+            && Some(value.to_bits()) != last.map(f64::to_bits)
+        {
+            self.effect.set(FxParamChange { index, value });
+            *last = Some(value);
         }
     }
 

@@ -1,14 +1,16 @@
-use std::num::NonZeroU32;
+use std::num::{NonZeroU32, NonZeroU64};
 
-use kithara_effects::{DeckEffect, FxParamChange, FxParamDescriptor, FxParamUnit};
+use kithara_command::Seq;
+use kithara_effects::{DeckEffect, FxParamChange, FxParamDescriptor, FxParamUnit, FxSlotParam};
 use kithara_test_utils::kithara;
 use num_traits::ToPrimitive;
 
 use super::RenderPass;
 use crate::{
-    bridge::{DeckFxChange, RouteKnob},
+    bridge::{DeckFxChange, DeckProtocol, FxRackSnapshot, FxSlotChange, RouteKnob},
     rt::{
-        DeckMixerConfig,
+        DeckMixerConfig, FxSlotStore,
+        command::DeckPrograms,
         processor::StreamShape,
         test_effects::{Heard, Scaled, TRANSITION as N, feedback_delay, heard},
     },
@@ -46,6 +48,19 @@ impl Echo {
 }
 
 impl kithara_effects::FxSlot<crate::test_pools::TestPools> for EchoConfig {
+    fn parameters(&self) -> Vec<FxSlotParam> {
+        let frames = f64::from(u32::try_from(LINE - 1).expect("a test line fits u32"));
+        let descriptor = FxParamDescriptor::checked(0.0..=frames, FxParamUnit::Frames, None)
+            .expect("a stepped test domain");
+        vec![
+            FxSlotParam::checked(
+                descriptor,
+                self.delay.to_f64().expect("initial delay fits f64"),
+            )
+            .expect("initial delay fits stepped domain"),
+        ]
+    }
+
     fn prepare(
         &self,
         _: NonZeroU32,
@@ -118,21 +133,25 @@ fn pass(fx: Vec<Box<dyn DeckEffect>>) -> RenderPass {
     render
 }
 
-fn route(value: f32) -> DeckFxChange {
-    DeckFxChange::Route {
-        unit: 0,
-        value: RouteKnob::checked(value).expect("a route"),
-    }
+#[derive(Clone, Copy)]
+enum TestChange {
+    Route(DeckFxChange),
+    Slot(FxSlotChange),
 }
 
-fn delay_of(frames: usize) -> DeckFxChange {
-    DeckFxChange::Param {
+fn route(value: f32) -> TestChange {
+    TestChange::Route(DeckFxChange::Route {
         unit: 0,
-        change: FxParamChange {
-            index: 0,
-            value: frames.to_f64().expect("a frame count"),
-        },
-    }
+        value: RouteKnob::checked(value).expect("a route"),
+    })
+}
+
+fn delay_of(frames: usize) -> TestChange {
+    TestChange::Slot(FxSlotChange::new(
+        0,
+        0,
+        frames.to_f64().expect("a frame count"),
+    ))
 }
 
 /// The left output of `render` playing `input` on both channels in blocks of
@@ -141,19 +160,46 @@ fn play(
     render: &mut RenderPass,
     input: &[f32],
     blocks: &[usize],
-    changes: &[(usize, DeckFxChange)],
+    changes: &[(usize, TestChange)],
 ) -> Vec<f32> {
+    let slots: Vec<Vec<FxSlotParam>> = (0..render.fx_units())
+        .map(|u| {
+            (0..)
+                .map_while(|i| render.fx_param(u, i))
+                .map(|d| FxSlotParam::checked(d.clone(), *d.range().end()).expect("end"))
+                .collect()
+        })
+        .collect();
+    let mut store = FxSlotStore::new(&FxRackSnapshot::from_slots(slots), 16);
+    let ch = kithara_command::ChannelConfig::builder().targets(1).build();
+    let sc = kithara_command::ScopedConfig::builder().scope(ch).build();
+    let (mut sender, _inbox) = kithara_command::scoped_channel::<DeckProtocol, DeckProtocol>(sc);
+    let programs = DeckPrograms::new(sender.open(1).expect("scope"), 0, &[], BLOCK);
     let (mut left, mut right) = (input.to_vec(), input.to_vec());
     let mut sizes = blocks.iter().cycle();
     let mut pending = changes.iter().peekable();
     let mut start = 0;
+    let mut next_seq = 1_u64;
     while start < input.len() {
+        store.begin_block();
+        let mut slot_changed = false;
         while let Some((_, change)) = pending.next_if(|(at, _)| *at <= start) {
-            render.change_fx(change);
+            match change {
+                TestChange::Route(change) => render.change_fx(change),
+                TestChange::Slot(change) => {
+                    let seq = Seq::new(NonZeroU64::new(next_seq).expect("seq"));
+                    next_seq += 1;
+                    store.record_change(0, seq, *change);
+                    slot_changed = true;
+                }
+            }
         }
         let mut end = (start + sizes.next().expect("a block size")).min(input.len());
         if let Some((at, _)) = pending.peek() {
             end = end.min(*at);
+        }
+        if slot_changed {
+            render.sync_fx_slots(&store, &programs, 0);
         }
         render
             .run(&mut left[start..end], &mut right[start..end], None)
@@ -288,10 +334,10 @@ fn transitions_and_parameters_render_the_same_in_any_block_partition() {
             (700, route(0.0)),
             (
                 800,
-                DeckFxChange::Route {
+                TestChange::Route(DeckFxChange::Route {
                     unit: 1,
                     value: RouteKnob::checked(0.5).expect("a route"),
-                },
+                }),
             ),
             (900, delay_of(100)),
             (700 + N + 4, route(1.0)),

@@ -29,7 +29,7 @@ pub use limiter::{
     Ceiling, CeilingError, LimiterConfig, LimiterError, LookaheadMs, LookaheadMsError, PeakLimiter,
     ReleaseMs, ReleaseMsError,
 };
-pub use slot::{FxPrepareError, FxSlot};
+pub use slot::{FxPrepareError, FxSlot, FxSlotParam};
 mod consts;
 
 #[cfg(doctest)]

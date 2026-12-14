@@ -141,11 +141,27 @@ impl DeckPrograms {
             .any(|field| field.program.active() == Some(seq))
     }
 
+    pub(in crate::rt) fn is_manual_param(&self, unit: usize, index: usize) -> bool {
+        self.slots
+            .param(unit, index)
+            .and_then(|slot| self.fields.get(slot))
+            .is_some_and(|field| field.program.is_manual())
+    }
+
     pub(in crate::rt) fn owner(&self, parameter: DeckParameter) -> Option<Seq> {
         self.slots
             .of(parameter)
             .and_then(|index| self.fields.get(index))
             .and_then(|field| field.program.applied())
+    }
+
+    pub(in crate::rt) fn param_field_mut(
+        &mut self,
+        unit: usize,
+        index: usize,
+    ) -> Option<&mut ParameterState> {
+        let slot = self.slots.param(unit, index)?;
+        self.fields.get_mut(slot)
     }
 
     /// The value a program prepared for effect parameter `index` of `unit`
@@ -278,9 +294,6 @@ fn cancels(slots: Slots, part: &DeckPart, index: usize) -> bool {
             return slots.eq(index) && index == DeckParameter::eq_index(*band);
         }
         DeckPart::Fx(DeckFxChange::Route { unit, .. }) => return slots.route(*unit) == Some(index),
-        DeckPart::Fx(DeckFxChange::Param { unit, change }) => {
-            return slots.param(*unit, change.index) == Some(index);
-        }
         DeckPart::Program { program, .. } => return slots.of(program.parameter()) == Some(index),
         DeckPart::Mix(DeckMixSettingsChange::Trim(_)) => DeckParameter::TRIM,
         DeckPart::Mix(DeckMixSettingsChange::Volume(_)) => DeckParameter::VOLUME,
@@ -292,7 +305,31 @@ fn cancels(slots: Slots, part: &DeckPart, index: usize) -> bool {
 }
 
 impl Deck {
+    pub(in crate::rt) fn apply_fx_changes_at(
+        &mut self,
+        level: &mut LevelInbox<'_, DeckProtocol>,
+        store: &crate::rt::FxSlotStore,
+        offset: usize,
+    ) {
+        for entry in store.changes_at(offset) {
+            let Some(field) = self
+                .programs
+                .param_field_mut(entry.change.slot, entry.change.change.index)
+            else {
+                continue;
+            };
+            let previous = field.program.active();
+            field.program = ProgramState::Manual;
+            field.authority = Some(entry.seq);
+            field.seen_revision = entry.revision;
+            if let Some(seq) = previous {
+                self.complete_output(level, seq);
+            }
+        }
+    }
+
     pub(in crate::rt) fn cancel_program_epoch(&mut self, level: &mut LevelInbox<'_, DeckProtocol>) {
+        self.fx_store_revision = 0;
         for index in 0..self.programs.fields.len() {
             let Some(field) = self.programs.fields.get_mut(index) else {
                 continue;
@@ -301,6 +338,40 @@ impl Deck {
             field.program = ProgramState::Manual;
             if let Some(seq) = previous {
                 self.complete_output(level, seq);
+            }
+        }
+    }
+
+    pub(in crate::rt) fn sync_fx_before_block(
+        &mut self,
+        level: &mut LevelInbox<'_, DeckProtocol>,
+        store: &crate::rt::FxSlotStore,
+    ) {
+        let units = self.render.fx_units().min(store.slot_count());
+        for unit in 0..units {
+            let params = store.param_count(unit);
+            for index in 0..params {
+                let Some((_, authority, revision)) = store.before_param(unit, index) else {
+                    continue;
+                };
+                let Some(field) = self.programs.param_field_mut(unit, index) else {
+                    continue;
+                };
+                if field.seen_revision == revision {
+                    continue;
+                }
+                let was_initialized = field.seen_revision != 0;
+                field.seen_revision = revision;
+                if was_initialized {
+                    let previous = field.program.active();
+                    field.program = ProgramState::Manual;
+                    field.authority = authority;
+                    if let Some(seq) = previous {
+                        self.complete_output(level, seq);
+                    }
+                } else {
+                    field.authority = authority;
+                }
             }
         }
     }

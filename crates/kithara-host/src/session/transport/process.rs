@@ -3,7 +3,10 @@ use std::{iter, num::NonZeroU32, ops::Range};
 use firewheel::node::{ProcInfo, ProcStore};
 use kithara_command::{Due, LevelInbox, Protocol, ScopeId, ScopedInbox};
 use kithara_config::LiveConfig;
-use kithara_render::bridge::{DeckProtocol, DeckRefusal, SessionInbox};
+use kithara_render::{
+    bridge::{DeckProtocol, DeckRefusal, SessionInbox},
+    rt::{FxSlotStore, put_fx_slots, take_fx_slots},
+};
 use kithara_signal::{SessionEpoch, SessionFrame};
 use kithara_sync::{SessionAnchor, SessionBeat};
 use ringbuf::traits::{Consumer, Producer};
@@ -18,7 +21,10 @@ use super::{
 use crate::{
     api::{SessionTransportSnapshot, Tempo, TransportRevision},
     host::{HostSettings, HostSettingsChange},
-    session::{activity::OutputActivity, queue::HostProtocol},
+    session::{
+        activity::OutputActivity,
+        queue::{HostPart, HostProtocol},
+    },
 };
 
 #[derive(Debug)]
@@ -89,10 +95,15 @@ pub(super) fn process_transport(
     info: &ProcInfo,
     store: &mut ProcStore,
 ) -> Result<TransportFrame, TransportProcessError> {
-    let result = store
-        .try_get_mut::<TransportState>()
-        .ok_or(TransportProcessError::MissingState)?
-        .process(info);
+    let mut fx = take_fx_slots(store);
+    let result = if let Some(transport) = store.try_get_mut::<TransportState>() {
+        transport.process(info, fx.as_mut())
+    } else {
+        Err(TransportProcessError::MissingState)
+    };
+    if let Some(fx) = fx {
+        put_fx_slots(store, fx);
+    }
     publish_observation(store)?;
     result
 }
@@ -232,6 +243,7 @@ impl TransportState {
         &mut self,
         info: &ProcInfo,
         continuity: Result<(), TransportProcessError>,
+        mut fx: Option<&mut FxSlotStore>,
     ) -> Result<(), TransportProcessError> {
         let Self {
             inbox,
@@ -265,18 +277,31 @@ impl TransportState {
             match staged {
                 Ok((staged, next, grid)) => {
                     let offset = due.offset();
-                    if offset > current.offset {
-                        debug_assert!(
-                            closed.len() < closed.capacity(),
-                            "a block opens one span per batch in flight"
-                        );
-                        closed.push(*current);
+                    if due
+                        .commands()
+                        .iter()
+                        .any(|command| command.settings_change().is_some())
+                    {
+                        if offset > current.offset {
+                            debug_assert!(
+                                closed.len() < closed.capacity(),
+                                "a block opens one span per batch in flight"
+                            );
+                            closed.push(*current);
+                        }
+                        *current = Span {
+                            offset,
+                            settings: staged.settings,
+                            anchor: staged.anchor,
+                        };
                     }
-                    *current = Span {
-                        offset,
-                        settings: staged.settings,
-                        anchor: staged.anchor,
-                    };
+                    for &command in due.commands() {
+                        if let HostPart::Fx(change) = command
+                            && let Some(fx) = fx.as_deref_mut()
+                        {
+                            fx.record_change(offset, due.seq(), change);
+                        }
+                    }
                     *revision = next;
                     if let Some(grid) = grid {
                         session_grid.commit_revision(grid);
@@ -384,12 +409,19 @@ impl TransportState {
         Ok(owner)
     }
 
-    fn process(&mut self, info: &ProcInfo) -> Result<TransportFrame, TransportProcessError> {
+    fn process(
+        &mut self,
+        info: &ProcInfo,
+        mut fx: Option<&mut FxSlotStore>,
+    ) -> Result<TransportFrame, TransportProcessError> {
         self.acquire_inbox()?;
         self.inbox
             .as_mut()
             .ok_or(TransportProcessError::MissingState)?
             .drain();
+        if let Some(fx) = fx.as_deref_mut() {
+            fx.begin_block();
+        }
         self.closed.clear();
         self.current.offset = 0;
         let anchor = self.anchor_block(info);
@@ -400,7 +432,7 @@ impl TransportState {
             self.session_grid.epoch(),
             continuity,
         );
-        self.apply_due(info, continuity)?;
+        self.apply_due(info, continuity, fx)?;
         continuity?;
         let anchor = self
             .current
@@ -511,7 +543,9 @@ impl TransportState {
             retargeted: false,
         };
         for command in due.commands() {
-            let change = HostSettingsChange::from(*command);
+            let Some(change) = command.settings_change() else {
+                continue;
+            };
             match change {
                 HostSettingsChange::Tempo(tempo) => {
                     continuity?;

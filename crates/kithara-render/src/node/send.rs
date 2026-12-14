@@ -6,25 +6,30 @@ use firewheel::{
         NodeError, ProcBuffers, ProcExtra, ProcInfo, ProcStreamCtx, ProcessStatus,
     },
 };
-use kithara_effects::DeckEffect;
+use kithara_effects::{DeckEffect, FxParamChange};
 use kithara_platform::sync::Mutex;
 use kithara_test_utils::kithara;
 
-use crate::consts::MIN_STEREO;
+use crate::{
+    consts::MIN_STEREO,
+    rt::{FxSlotStore, read_fx_slots},
+};
 
 /// A slot's shared SEND: one effect hearing the sum of the decks' sends and
 /// returning its wet signal alone.
 pub struct SendNode {
     effect: Mutex<Option<Box<dyn DeckEffect>>>,
+    slot: usize,
 }
 
 impl SendNode {
-    /// A node that runs `effect`, prepared off the audio thread, for the
-    /// session's lifetime.
+    /// A node that runs `effect` for rack `slot`, prepared off the audio thread,
+    /// for the session's lifetime.
     #[must_use]
-    pub fn new(effect: Box<dyn DeckEffect>) -> Self {
+    pub fn new(slot: usize, effect: Box<dyn DeckEffect>) -> Self {
         Self {
             effect: Mutex::new(Some(effect)),
+            slot,
         }
     }
 }
@@ -47,7 +52,7 @@ impl AudioNode for SendNode {
             .take()
             .ok_or_else(|| NodeError(Box::new(EffectTaken)))?;
         effect.update_sample_rate(cx.stream_info.sample_rate);
-        Ok(SendProcessor { effect })
+        Ok(SendProcessor::with_slot(self.slot, effect))
     }
 
     fn info(&self, _config: &Self::Configuration) -> Result<AudioNodeInfo, NodeError> {
@@ -61,10 +66,39 @@ impl AudioNode for SendNode {
 }
 
 pub(crate) struct SendProcessor {
+    delivered: Box<[Option<f64>]>,
     effect: Box<dyn DeckEffect>,
+    seen_revision: u64,
+    slot: usize,
 }
 
 impl SendProcessor {
+    #[cfg(test)]
+    fn new(effect: Box<dyn DeckEffect>) -> Self {
+        Self::with_slot(0, effect)
+    }
+
+    fn with_slot(slot: usize, effect: Box<dyn DeckEffect>) -> Self {
+        let delivered = vec![None; effect.parameters().len()].into_boxed_slice();
+        Self {
+            delivered,
+            effect,
+            seen_revision: 0,
+            slot,
+        }
+    }
+
+    fn deliver_at(&mut self, store: &FxSlotStore, offset: usize) {
+        for (index, last) in self.delivered.iter_mut().enumerate() {
+            if let Some(value) = store.value_at(self.slot, index, offset)
+                && Some(value.to_bits()) != last.map(f64::to_bits)
+            {
+                self.effect.set(FxParamChange { index, value });
+                *last = Some(value);
+            }
+        }
+    }
+
     /// Run the effect on `inputs` into `outputs`, unless the inputs are
     /// `silent` and the effect holds no tail; answers whether it ran.
     pub(crate) fn run(
@@ -86,6 +120,59 @@ impl SendProcessor {
         );
         true
     }
+
+    fn run_with_store(
+        &mut self,
+        store: &FxSlotStore,
+        silent: bool,
+        (inputs, outputs): (&[&[f32]], &mut [&mut [f32]]),
+        frames: usize,
+    ) -> bool {
+        let target_revision = store.slot_revision(self.slot);
+        if frames == 0 {
+            if store.has_block_changes() || self.seen_revision != target_revision {
+                self.deliver_at(store, 0);
+                self.seen_revision = target_revision;
+            }
+            return false;
+        }
+        if !store.has_block_changes() && self.seen_revision == target_revision {
+            return self.run(silent, inputs, outputs, frames);
+        }
+        if store.next_slot_change_offset(self.slot, 0, frames) == frames {
+            self.deliver_at(store, 0);
+            self.seen_revision = target_revision;
+            return self.run(silent, inputs, outputs, frames);
+        }
+        let ([left, right, ..], [wet_left, wet_right, ..]) = (inputs, outputs) else {
+            self.deliver_at(store, frames.saturating_sub(1));
+            self.seen_revision = target_revision;
+            return false;
+        };
+        let mut cursor = 0;
+        let mut ran = false;
+        while cursor < frames {
+            self.deliver_at(store, cursor);
+            let end = store.next_slot_change_offset(self.slot, cursor, frames);
+            if !silent || !self.effect.tail_exhausted() {
+                if !ran && cursor > 0 {
+                    wet_left[..cursor].fill(0.0);
+                    wet_right[..cursor].fill(0.0);
+                }
+                self.effect.process(
+                    [&left[cursor..end], &right[cursor..end]],
+                    [&mut wet_left[cursor..end], &mut wet_right[cursor..end]],
+                );
+                ran = true;
+            } else if ran {
+                wet_left[cursor..end].fill(0.0);
+                wet_right[cursor..end].fill(0.0);
+            }
+            cursor = end;
+        }
+        self.seen_revision = target_revision;
+        ran
+    }
 }
 
 impl AudioNodeProcessor for SendProcessor {
@@ -98,10 +185,19 @@ impl AudioNodeProcessor for SendProcessor {
         &mut self,
         info: &ProcInfo,
         buffers: ProcBuffers,
-        _extra: &mut ProcExtra,
+        extra: &mut ProcExtra,
     ) -> ProcessStatus {
         let silent = info.in_silence_mask.all_channels_silent(MIN_STEREO);
-        if self.run(silent, buffers.inputs, buffers.outputs, info.frames) {
+        let ran = match read_fx_slots(&extra.store) {
+            Some(store) => self.run_with_store(
+                store,
+                silent,
+                (buffers.inputs, buffers.outputs),
+                info.frames,
+            ),
+            None => self.run(silent, buffers.inputs, buffers.outputs, info.frames),
+        };
+        if ran {
             ProcessStatus::OutputsModified
         } else {
             ProcessStatus::ClearAllOutputs
@@ -116,7 +212,9 @@ mod tests {
     use firewheel::{ActivateInfo, FirewheelConfig, FirewheelContext};
     use kithara_effects::{
         FxParamChange, FxParamDescriptor,
+        chorus::ChorusConfig,
         delay::{DelayTime, Feedback, FeedbackDelayConfig, FeedbackHighPass},
+        phaser::PhaserConfig,
         reverb::ReverbConfig,
     };
     use kithara_platform::sync::Arc;
@@ -206,9 +304,11 @@ mod tests {
     fn the_send_returns_its_wet_signal_alone_and_rings_out_after_its_inputs_close() {
         const DELAY: usize = 10;
         let calls = Arc::new(Mutex::new(0));
-        let mut processor = SendProcessor {
-            effect: Echo::boxed(DELAY, &calls, &Arc::new(Mutex::new(Vec::new()))),
-        };
+        let mut processor = SendProcessor::new(Echo::boxed(
+            DELAY,
+            &calls,
+            &Arc::new(Mutex::new(Vec::new())),
+        ));
         let mut impulse = vec![0.0; FRAMES];
         impulse[0] = 1.0;
         let wet = run(&mut processor, &impulse[..4]).expect("a fed send runs");
@@ -241,9 +341,7 @@ mod tests {
             .high_pass(FeedbackHighPass::MAX)
             .build()
             .expect("initial delay fits its capacity");
-        let mut processor = SendProcessor {
-            effect: prepare(&config),
-        };
+        let mut processor = SendProcessor::new(prepare(&config));
         let mut reference = prepare(&config);
         let mut open = vec![0.0; DELAY * 2];
         open[0] = 1.0;
@@ -324,9 +422,7 @@ mod tests {
     #[kithara::test]
     fn an_idle_send_never_calls_its_effect() {
         let heard = heard();
-        let mut processor = SendProcessor {
-            effect: Scaled::boxed(1.0, &heard),
-        };
+        let mut processor = SendProcessor::new(Scaled::boxed(1.0, &heard));
         assert!(run(&mut processor, &[0.0; FRAMES]).is_none());
         assert!(heard.lock().is_empty());
     }
@@ -343,12 +439,14 @@ mod tests {
     #[case::echo(Echo::boxed(31, &Arc::new(Mutex::new(0)), &Arc::new(Mutex::new(Vec::new()))), Echo::boxed(31, &Arc::new(Mutex::new(0)), &Arc::new(Mutex::new(Vec::new()))))]
     #[case::feedback_delay(feedback_delay(31, 0.5), feedback_delay(31, 0.5))]
     #[case::reverb(prepare(&ReverbConfig::default()), prepare(&ReverbConfig::default()))]
+    #[case::chorus(prepare(&ChorusConfig::default()), prepare(&ChorusConfig::default()))]
+    #[case::phaser(prepare(&PhaserConfig::default()), prepare(&PhaserConfig::default()))]
     fn one_deck_switching_away_keeps_the_shared_history(
         #[case] effect: Box<dyn DeckEffect>,
         #[case] mut reference: Box<dyn DeckEffect>,
     ) {
         const BLOCKS: usize = 128;
-        let mut processor = SendProcessor { effect };
+        let mut processor = SendProcessor::new(effect);
         let mut heard = Vec::new();
         for block in 0..BLOCKS {
             // Deck A sends at 0.8 for half the blocks, then leaves; B stays at 0.4.
@@ -383,7 +481,7 @@ mod tests {
     #[kithara::test]
     fn the_send_effect_runs_at_the_stream_rate() {
         let rates = Arc::new(Mutex::new(Vec::new()));
-        let node = SendNode::new(Echo::boxed(4, &Arc::new(Mutex::new(0)), &rates));
+        let node = SendNode::new(0, Echo::boxed(4, &Arc::new(Mutex::new(0)), &rates));
         let mut graph = FirewheelContext::new(FirewheelConfig::default());
         let node = graph.add_node(node, None).expect("a send node");
         assert_eq!(

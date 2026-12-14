@@ -46,6 +46,24 @@ pub struct Chorus {
 }
 
 impl<S: HasPool<f32>> crate::FxSlot<S> for ChorusConfig {
+    fn parameters(&self) -> Vec<crate::FxSlotParam> {
+        let domains = math::parameter_domains().expect("chorus parameter domains");
+        let values = [
+            f64::from(self.base_delay()),
+            f64::from(self.rate()),
+            f64::from(self.depth()),
+            f64::from(self.stereo_phase()),
+        ];
+        domains
+            .into_iter()
+            .zip(values)
+            .map(|(descriptor, initial)| {
+                crate::FxSlotParam::checked(descriptor, initial)
+                    .expect("chorus config initial values fit declared domains")
+            })
+            .collect()
+    }
+
     fn prepare(
         &self,
         rate: NonZeroU32,
