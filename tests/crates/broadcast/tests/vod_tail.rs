@@ -30,7 +30,7 @@ const PRIMING_SKIP_FRAMES: usize = 4_800;
 const READ_FRAMES: usize = 44_100;
 const READ_BUF_SAMPLES: usize = 4_096;
 
-#[kithara::test(tokio, flash(false), timeout(Duration::from_secs(60)))]
+#[kithara::test(tokio, flash(false), timeout(Heavy))]
 async fn the_production_client_plays_the_stopped_broadcast(origin_tone: Vec<f32>) {
     assert_plays_stopped_broadcast(origin_tone, |client| {
         Downloader::new(
@@ -44,7 +44,7 @@ async fn the_production_client_plays_the_stopped_broadcast(origin_tone: Vec<f32>
 
 /// Keep the current-thread Tokio downloader runtime free while synchronous
 /// reads drain segments past segment 0 on the blocking pool.
-#[kithara::test(tokio, flash(false), timeout(Duration::from_secs(60)))]
+#[kithara::test(tokio, flash(false), timeout(Heavy))]
 async fn the_production_client_plays_the_stopped_broadcast_while_tail_segments_fetch(
     origin_tone: Vec<f32>,
 ) {

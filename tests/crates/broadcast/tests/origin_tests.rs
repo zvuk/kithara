@@ -170,7 +170,7 @@ async fn stopping_leaves_a_fetchable_vod_tail(origin_tone: Vec<f32>) {
 /// A day of virtual time costs nothing on a clock that advances, and a real
 /// one has no such day to spare — so this reads the simulated clock only.
 
-#[kithara::test(tokio, timeout(Duration::from_secs(20)), feature = "flash")]
+#[kithara::test(tokio, timeout(Long), feature = "flash")]
 async fn a_live_origin_leaves_the_virtual_clock_free(origin_tone: Vec<f32>) {
     const A_DAY: Duration = Duration::from_secs(86_400);
 
