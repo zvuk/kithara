@@ -1,0 +1,69 @@
+name: Crossfade original baseline
+
+on:
+  push:
+    paths:
+      - .github/workflows/crossfade-baseline.yml
+      - .github/fixtures/crossfade_seconds_baseline.rs
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  original-seconds-only:
+    if: vars.KITHARA_RUNNER_LABELS != ''
+    runs-on: ${{ fromJSON(vars.KITHARA_RUNNER_LABELS) }}
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: candidate
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Parent of #1226: the last production tree before musical duration.
+          ref: 994e1d57af03607f675fa79d5689de34d27d4bd7
+          path: baseline
+          persist-credentials: false
+      - name: Retain source and injected test identities
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p receipt
+          git -C candidate rev-parse HEAD HEAD^{tree} > receipt/candidate.txt
+          git -C baseline rev-parse HEAD HEAD^{tree} > receipt/baseline.txt
+          sha256sum candidate/.github/fixtures/crossfade_seconds_baseline.rs > receipt/test.sha256
+          cat candidate/.github/fixtures/crossfade_seconds_baseline.rs >> baseline/crates/kithara-render/src/rt/track/tests/fade.rs
+          git -C baseline diff -- crates/kithara-render/src/rt/track/tests/fade.rs > receipt/injected-test.patch
+          test "$(git -C baseline diff --name-only | wc -l)" -eq 1
+      - name: Seconds and existing curve depth pivot controls must pass
+        working-directory: baseline
+        shell: bash
+        run: |
+          set -euo pipefail
+          just test run --lane=render --retries=0 -E '(test(rt::track::tests::fade::) | test(crossfade::tests)) & !test(original_seconds_only_fails_)' 2>&1 | tee ../receipt/controls.log
+      - name: Require both original runtime failures
+        working-directory: baseline
+        shell: bash
+        run: |
+          set -uo pipefail
+          just test run --lane=render --retries=0 -E 'test(original_seconds_only_fails_)' 2>&1 | tee ../receipt/red.log
+          status=${PIPESTATUS[0]}
+          set -e
+          test "$status" -ne 0
+          # A build failure, empty selection or infrastructure failure is not RED.
+          grep -F 'BASELINE_RED_BEAT_GAIN' ../receipt/red.log
+          grep -F 'BASELINE_RED_BEAT_ENDPOINT' ../receipt/red.log
+          grep -E 'Summary.*2 tests run:.*2 failed' ../receipt/red.log
+      - name: Current revision lint gate
+        working-directory: candidate
+        shell: bash
+        run: |
+          set -euo pipefail
+          just lint gate 2>&1 | tee ../receipt/candidate-lint-gate.log
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: crossfade-original-baseline
+          path: receipt
