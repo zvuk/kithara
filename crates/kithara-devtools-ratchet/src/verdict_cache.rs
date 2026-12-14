@@ -91,11 +91,10 @@ impl VerdictCache {
     ///
     /// A file whose kept verdict names the bytes `scan` read is not judged
     /// again. Any other file is handed to `judge` as a view of the workspace
-    /// holding that file alone, and its verdict is kept. A file that cannot
-    /// be read is judged the same way and nothing about it is kept: the check
+    /// holding that file alone, and its verdict is kept. A file that cannot be
+    /// read is judged the same way and nothing about it is kept: the check
     /// decides what an unreadable file means, as it does over a whole scope.
-    /// The store keeps the verdicts for files outside `files`, so a run over
-    /// part of the workspace leaves the rest for the next full run.
+    /// Verdicts for files outside `files` stay, so a partial run leaves the rest.
     ///
     /// # Errors
     ///

@@ -263,9 +263,6 @@ fn health(artifacts: &Path, report_name: &str) -> Result<String> {
 }
 
 fn coverage_risk(artifacts: &Path, rows: usize, revision: &str) -> Result<String> {
-    // The assessment download is named `quality-assessment-{run}-{attempt}` and
-    // bundles the Quality Lab tree the coverage-risk lane also publishes.
-    // `under` matches that prefix, so the bundled report is not this section.
     let Some(report) = find(artifacts, &|path| {
         named(path, consts::CRAP_REPORT)
             && parent_named(path, consts::CRAP_DIRECTORY)

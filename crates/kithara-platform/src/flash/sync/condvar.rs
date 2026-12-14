@@ -94,19 +94,17 @@ impl Condvar {
         }
     }
 
-    /// Timed wait using a deadline from [`Self::instant`]. Flash: register an engine waiter
-    /// (deadline = `deadline`'s
-    /// absolute virtual nanos) BEFORE releasing the domain guard, fire any
-    /// advance-due tokens, then block off-lock until the engine crosses the
-    /// deadline OR a `notify_*` signals our cvid. Native: wait out the
-    /// remaining wall-clock budget (`deadline` is virtual-`Instant` over the
-    /// real monotonic clock when flash is off) via the native deadline form —
-    /// `wait_timeout(now + remaining)` is `parking_lot`'s own `wait_for`
-    /// expansion — so the real condvar wakes on a `notify_*` or the timeout.
-    /// Re-acquire on wake; the caller re-checks its predicate (storage loops).
-    /// The engine/native entry is taken under the domain guard so a concurrent
-    /// predicate-change + notify cannot land between the caller's predicate
-    /// check and our park.
+    /// Timed wait using a deadline from [`Self::instant`]. Flash: register an
+    /// engine waiter (deadline = `deadline`'s absolute virtual nanos) BEFORE
+    /// releasing the domain guard, fire advance-due tokens, then block off-lock
+    /// until the engine crosses the deadline or a `notify_*` signals our cvid.
+    /// Native: wait out the remaining wall-clock budget (`deadline` is a
+    /// virtual `Instant` over the real monotonic clock when flash is off) via
+    /// `wait_timeout(now + remaining)`, which is `parking_lot`'s `wait_for`, so
+    /// the condvar wakes on `notify_*` or the timeout. Re-acquire on wake; the
+    /// caller re-checks its predicate. The entry is taken under the domain
+    /// guard so a concurrent predicate change and notify cannot land between
+    /// the caller's check and this park.
     #[inline]
     #[must_use]
     pub fn wait_timeout<'a, T>(

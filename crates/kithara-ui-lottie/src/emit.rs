@@ -256,17 +256,21 @@ impl Batch {
     fn paint(self, layer: &str, painted: &mut Vec<Part>) -> Result<(), LottieError> {
         for draw in self.draws.iter().rev() {
             let ink = ink(draw, layer)?;
-            for contour in self.contours.get(draw.contours.clone()).unwrap_or_default() {
-                painted.push(Part {
-                    ink,
-                    verbs: verbs(
-                        self.elements
-                            .get(contour.elements.clone())
-                            .unwrap_or_default(),
-                    ),
-                    transform: affine(contour.transform),
-                });
-            }
+            painted.extend(
+                self.contours
+                    .get(draw.contours.clone())
+                    .unwrap_or_default()
+                    .iter()
+                    .map(|contour| Part {
+                        ink,
+                        verbs: verbs(
+                            self.elements
+                                .get(contour.elements.clone())
+                                .unwrap_or_default(),
+                        ),
+                        transform: affine(contour.transform),
+                    }),
+            );
         }
         Ok(())
     }

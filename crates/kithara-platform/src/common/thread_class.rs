@@ -18,19 +18,15 @@ pub enum ThreadClass {
 /// Ask the OS to schedule the calling thread in `class`.
 ///
 /// A thread calls this for itself as it starts. `Normal` requests nothing, so
-/// it does not undo an earlier request.
-///
-/// `AudioFeed` is nice -16 on Linux and Android (Android's
-/// `THREAD_PRIORITY_AUDIO`), the user-interactive quality-of-service class on
-/// Apple platforms and the MMCSS "Audio" task on Windows. Browsers and the Miri
-/// interpreter expose no thread scheduling, so on wasm and under Miri it requests
-/// nothing.
+/// it does not undo an earlier request. `AudioFeed` is nice -16 on Linux and
+/// Android (`THREAD_PRIORITY_AUDIO`), the user-interactive quality-of-service
+/// class on Apple, and the MMCSS "Audio" task on Windows. Browsers and Miri
+/// expose no thread scheduling, so on wasm and under Miri it requests nothing.
 ///
 /// # Errors
 ///
-/// Returns the OS refusal. Linux lowers a thread's nice value only within the
-/// process's `RLIMIT_NICE` or with `CAP_SYS_NICE`; a refused thread keeps the
-/// class it had.
+/// Returns the OS refusal. Linux lowers nice only within `RLIMIT_NICE` or with
+/// `CAP_SYS_NICE`; a refused thread keeps the class it had.
 pub fn set_current_class(class: ThreadClass) -> io::Result<()> {
     match class {
         ThreadClass::Normal => Ok(()),

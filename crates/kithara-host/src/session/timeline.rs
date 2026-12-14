@@ -298,14 +298,12 @@ impl SessionTimeline {
     /// the `caller` placed again.
     ///
     /// A newer tempo takes the place of an accepted one the transport has not
-    /// reached: of the one on its frame, and of the earliest one when it is
-    /// earliest itself.
+    /// reached: the one on its frame, and the earliest one when it is earliest.
     ///
     /// # Errors
     ///
     /// [`PlayError::Late`] for a tempo at or before a step the map already
-    /// executes, and [`PlayError::Internal`] for a step the map cannot
-    /// represent.
+    /// executes, and [`PlayError::Internal`] for a step the map cannot represent.
     pub(crate) fn plan(
         &self,
         caller: Option<Seq>,

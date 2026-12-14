@@ -15,22 +15,18 @@ use crate::{
     consts,
 };
 
-/// `STAGES` normalized first-order all-pass sections in series per channel,
-/// with the previous output fed back into the input.
+/// `STAGES` normalized TPT first-order all-pass sections in series per channel, fed by
+/// `sample + feedback·prev_output`, `|feedback| < 1`.
 ///
-/// One gain `g = tan(π·fc/fs)` per channel and frame drives every stage on
-/// that channel, with `a = (1−g)/(1+g)` and `b = 2·√g/(1+g)`. A stage maps
-/// input `x` and state `s` to `y = b·s − a·x` and `s' = b·x + a·s`, the
-/// transfer `(z⁻¹ − a)/(1 − a·z⁻¹)`; since `a² + b² = 1` it keeps
+/// One gain `g = tan(π·fc/fs)` per channel and frame drives every stage,
+/// `a = (1−g)/(1+g)`, `b = 2·√g/(1+g)`: a stage maps `x, s` to `y = b·s − a·x`,
+/// `s' = b·x + a·s`, transfer `(z⁻¹ − a)/(1 − a·z⁻¹)`; `a² + b² = 1` keeps
 /// `x² + s² = y² + s'²`, so moving the cutoff on any frame never adds energy.
-/// The cascade input is the sample plus `feedback` times the previous output,
-/// `|feedback| < 1`.
 ///
-/// State is `f64`, held inline and processed in channel pairs; gains are
-/// prepared per chunk on the stack, so nothing allocates. After a frame whose
-/// input is zero on every channel, a cascade whose summed squared states and
-/// previous output stay at or below `1e-12` on every channel clears its
-/// history; from a cleared history silent frames are skipped and write zero.
+/// State is `f64`, inline in channel pairs; gains prepared per chunk on the stack,
+/// so nothing allocates. After a zero-input frame a cascade whose squared state sum
+/// and previous output stay at or below `1e-12` per channel clears its history, then
+/// skips silent frames and writes zero.
 #[derive(Debug)]
 pub struct AllPassCascade<const CHANNELS: usize, const STAGES: usize> {
     state: [[f64; CHANNELS]; STAGES],

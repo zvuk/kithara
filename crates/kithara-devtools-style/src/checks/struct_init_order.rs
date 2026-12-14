@@ -541,7 +541,7 @@ fn check_expr_struct(rel: &str, e: &ExprStruct, order: ExpectedOrder, out: &mut 
         "init `{type_name} {{ ... }}` should {rule}: \
          expected [{expected_summary}], found [{actual_summary}]"
     );
-    out.push(Violation::warn(consts::ID, key, msg));
+    out.push(Violation::deny(consts::ID, key, msg));
 }
 
 /// True iff the literal has a shorthand field and some explicit initializer
@@ -1006,6 +1006,7 @@ fn make(root: PathBuf) -> Self {
 
 #[cfg(test)]
 mod detect_tests {
+    use kithara_devtools_ratchet::{baseline::Baseline, violation::Severity};
     use syn::visit::Visit;
 
     use super::*;
@@ -1019,7 +1020,7 @@ mod detect_tests {
 
     /// Run the detection visitor over a snippet and return the keys of the
     /// violations it reports.
-    fn detect(src: &str) -> Vec<String> {
+    fn detect(src: &str) -> Vec<Violation> {
         let cfg = default_cfg();
         let file = syn::parse_file(src).unwrap_or_else(|e| panic!("parse failed: {e}\n---\n{src}"));
         let mut decls = DeclIndex::default();
@@ -1034,7 +1035,7 @@ mod detect_tests {
             self_ty: None,
         };
         v.visit_file(&file);
-        out.into_iter().map(|viol| viol.key).collect()
+        out
     }
 
     #[test]
@@ -1049,11 +1050,14 @@ fn main() {
     let _ = Foo { a, b, };
 }
 ";
+        let found = detect(src);
         assert_eq!(
-            detect(src).len(),
+            found.len(),
             1,
             "the order clippy reads must be the order the ratchet reads"
         );
+        assert_eq!(found[0].severity, Severity::Deny);
+        assert!(Baseline::default().diff(&found).has_failures());
     }
 
     #[test]

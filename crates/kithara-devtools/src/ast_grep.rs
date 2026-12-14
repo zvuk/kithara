@@ -1937,6 +1937,109 @@ impl Input {
     }
 
     #[test]
+    fn restored_warning_rules_manifest_imperative_diagnostics_and_separator_policy() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.config/ast-grep");
+        for (file, id) in [
+            (
+                "idioms.derive-setter-candidate.yml",
+                "idioms.derive-setter-candidate",
+            ),
+            (
+                "idioms.for-if-filter-shape.yml",
+                "idioms.for-if-filter-shape",
+            ),
+            ("style.bool-naming.yml", "style.bool-naming"),
+            (
+                "style.descriptive-type-lifetimes.yml",
+                "style.descriptive-type-lifetimes",
+            ),
+            ("style.narrow-pub-inputs.yml", "style.narrow-pub-inputs"),
+            (
+                "style.no-closure-in-for-header.yml",
+                "style.no-closure-in-for-header",
+            ),
+            ("style.no-magic-numbers.yml", "style.no-magic-numbers"),
+            (
+                "style.no-stale-file-header-doc.yml",
+                "style.no-stale-file-header-doc",
+            ),
+            ("style.no-trivial-method.yml", "style.no-trivial-method"),
+            (
+                "style.no-vague-type-suffix.yml",
+                "style.no-vague-type-suffix",
+            ),
+            ("style.prefer-any-is-none.yml", "style.prefer-any-is-none"),
+            ("style.prefer-any-is-some.yml", "style.prefer-any-is-some"),
+            (
+                "style.prefer-enum-over-bool-param.yml",
+                "style.prefer-enum-over-bool-param",
+            ),
+            ("style.prefer-named-fields.yml", "style.prefer-named-fields"),
+            (
+                "style.prefer-non-exhaustive-pub-type.yml",
+                "style.prefer-non-exhaustive-pub-type",
+            ),
+            ("style.prefer-try-new.yml", "style.prefer-try-new"),
+            (
+                "style.prefer-typed-let-over-turbofish.yml",
+                "style.prefer-typed-let-over-turbofish",
+            ),
+            (
+                "style.pub-primitive-spread.yml",
+                "style.pub-primitive-spread",
+            ),
+        ] {
+            let path = root.join(file);
+            assert!(path.exists(), "{file}");
+            let text = fs::read_to_string(&path).expect(file);
+            assert!(
+                text.lines().any(|line| line.trim() == format!("id: {id}")),
+                "{file} id mismatch"
+            );
+            assert!(
+                text.lines().any(|line| line.trim() == "severity: warning"),
+                "{file} must remain warning-level"
+            );
+        }
+
+        assert_eq!(
+            rule_hits(
+                "idioms.for-if-filter-shape.yml",
+                "fn walk(xs: &[Item]) { for x in xs { if x.ready { handle(x); } } }\n",
+            ),
+            1,
+        );
+        assert_eq!(
+            rule_hits(
+                "idioms.derive-setter-candidate.yml",
+                "struct Widget { flag: bool }\nimpl Widget { fn set_flag(&mut self, v: bool) { self.flag = v; } }\n",
+            ),
+            1,
+        );
+
+        let separator = fs::read_to_string(root.join("style.no-separator-comments-rs.yml"))
+            .expect("separator rule");
+        assert!(separator.contains("severity: error"));
+        assert!(separator.lines().any(|line| line.trim() == "fix: \"\""));
+        assert!(!separator.contains("plain //"));
+        assert_eq!(
+            rule_hits(
+                "style.no-separator-comments-rs.yml",
+                "fn f() {\n    // ----\n}\n",
+            ),
+            1
+        );
+        let expect_rule =
+            fs::read_to_string(root.join("style.prefer-expect.yml")).expect("expect rule");
+        assert!(
+            expect_rule
+                .lines()
+                .all(|line| !line.trim_start().starts_with("fix:")),
+            "prefer-expect must not rewrite panic payloads"
+        );
+    }
+
+    #[test]
     fn magic_number_rule_accepts_self_explanatory_math() {
         let source = r#"
 fn math(value: usize, width: f32, values: &[f32]) {
