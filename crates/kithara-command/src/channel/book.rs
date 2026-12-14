@@ -101,10 +101,12 @@ impl<P: Protocol> Book<P> {
         when: When<P::Clock>,
         skipped: Option<Seq>,
     ) -> impl Iterator<Item = &Pending<P>> {
-        let claimed = skipped
-            .and_then(|skipped| self.pending.iter().find(|pending| pending.seq == skipped))
-            .map(|pending| pending.basis.clone())
-            .unwrap_or_default();
+        let claimed = skipped.and_then(|skipped| {
+            self.pending
+                .iter()
+                .find(|pending| pending.seq == skipped)
+                .map(|pending| pending.basis.clone())
+        });
         let mut ledger = self.applied.clone();
         self.pending
             .iter()
@@ -120,10 +122,14 @@ impl<P: Protocol> Book<P> {
                 }
                 let current = pending.basis.iter().all(|&(index, expected)| {
                     let expected = match (skipped, expected) {
-                        (Some(skipped), Some(named)) if named == skipped => claimed
-                            .iter()
-                            .find(|(claimed_index, _)| *claimed_index == index)
-                            .and_then(|(_, basis)| *basis),
+                        (Some(skipped), Some(named)) if named == skipped => {
+                            claimed.as_ref().and_then(|claimed| {
+                                claimed
+                                    .iter()
+                                    .find(|(claimed_index, _)| *claimed_index == index)
+                                    .and_then(|(_, basis)| *basis)
+                            })
+                        }
                         _ => expected,
                     };
                     ledger[index] == expected

@@ -450,6 +450,17 @@ impl<'a> Outbox<'a> {
         self.group.is_some()
     }
 
+    /// The basis the open timed group will send for `slot`, after a part joins it.
+    pub(crate) fn grouped_basis(&self, slot: Slot) -> Option<Option<Seq>> {
+        self.group.as_ref().and_then(|group| {
+            group
+                .basis
+                .iter()
+                .find(|(named, _)| *named == slot)
+                .map(|(_, basis)| *basis)
+        })
+    }
+
     /// Asks the dispatcher to open `item`.
     ///
     /// # Errors

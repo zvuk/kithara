@@ -1,5 +1,7 @@
 //! Records the tempo admissions and the owner settlements a linked owner returns.
-//! The wrapper forwards every owner call unchanged and keeps the canonical
+//! The wrapper forwards owner calls except [`PublicationOwner::pass`]: while
+//! [`PublicationLog::hold_passes`] is set, `pass` returns no settlements and
+//! does not run the inner owner. Settlements it does forward stay the canonical
 //! [`HostSettled`] values.
 
 use std::num::NonZeroU32;

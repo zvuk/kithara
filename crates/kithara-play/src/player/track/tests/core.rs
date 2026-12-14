@@ -2688,6 +2688,84 @@ async fn a_timed_group_replaces_an_unstarted_exact_start() {
 }
 
 #[kithara::test]
+async fn a_mixed_timed_group_settles_a_replacement_play_with_its_fade() {
+    let mut rig = rig();
+    let (mut track, _lane) = loaded(&mut rig, A, "replace-mixed-group").await;
+    let first_at = frame(4_096);
+    let later_at = frame(8_192);
+    let first = in_pass(&mut rig, frame(0), |out| {
+        track.apply(
+            TrackCommand::Play {
+                at: When::At(first_at),
+            },
+            out,
+        )
+    })
+    .expect("the deck has room")
+    .expect("the unstarted exact play is sent");
+    let later = in_pass(&mut rig, frame(0), |out| {
+        let (sent, seq) = out
+            .together(When::At(later_at), |out| {
+                track.apply(
+                    TrackCommand::Fade {
+                        at: When::At(later_at),
+                        envelope: kithara_render::mock::envelope(CrossfadeSettings::default()),
+                        dir: FadeDir::In,
+                    },
+                    out,
+                )?;
+                track.apply(
+                    TrackCommand::Play {
+                        at: When::At(later_at),
+                    },
+                    out,
+                )
+            })
+            .unwrap_or_else(|error| panic!("a mixed group admits the replacement: {error:?}"));
+        assert!(
+            sent.is_none(),
+            "the grouped play takes the group's sequence"
+        );
+        let seq = seq.expect("the group is one batch");
+        track.finish_group(Ok(seq));
+        seq
+    });
+    let mut at_start = rig.block(first_at, 0.0);
+    let at_start = settle(&mut track, &mut rig, &mut at_start);
+    assert!(at_start.iter().any(|settled| {
+        matches!(
+            settled,
+            Settled::Rejected { seq, reason: Rejection::Stale } if *seq == first
+        )
+    }));
+    let mut started = rig.block(later_at, 0.0);
+    assert!(
+        started.iter().any(|answer| {
+            answer.seq == later
+                && matches!(answer.outcome, Outcome::Applied { .. })
+                && answer.batch.commands.iter().any(|part| {
+                    matches!(
+                        part,
+                        DeckPart::Start { slot, fade: Fade::Crossfade(_), .. } if *slot == A
+                    )
+                })
+                && answer.batch.commands.iter().any(|part| {
+                    matches!(part, DeckPart::Start { slot, fade: Fade::Declick, .. } if *slot == A)
+                })
+        }),
+        "the group applies the fade and the replacement start together"
+    );
+    let started = settle(&mut track, &mut rig, &mut started);
+    assert!(started.iter().any(|settled| {
+        matches!(settled, Settled::Applied { seq, at } if *seq == later && *at == later_at)
+    }));
+    assert_eq!(
+        track.snapshot().status,
+        TrackStatus::Playing { since: later_at }
+    );
+}
+
+#[kithara::test]
 async fn a_track_played_after_another_chains_from_its_slot() {
     let mut rig = rig();
     let (mut leading, _) = loaded(&mut rig, A, "leading").await;

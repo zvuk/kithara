@@ -15,6 +15,8 @@ pub(super) struct SpeedCandidate {
     pub(super) target: f32,
     pub(super) decision: PublicationGuard,
     pub(super) owner: Option<Publication>,
+    /// The published tempo child this candidate replaces, still awaiting its receipt.
+    pub(super) prior: Option<Seq>,
 }
 
 impl Drop for SpeedCandidate {

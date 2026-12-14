@@ -110,27 +110,44 @@ impl<P: Track> Linked<P> {
     /// Tempo admission bounds for this pass.
     ///
     /// A published child stays until its frame so a replacement can retire it,
-    /// and does not block the next vote. An in-flight vote or start still does.
+    /// and does not block the next vote. An in-flight vote, a start, or any
+    /// other pending lane command still does.
     pub(super) fn tempo_inputs(&self, pass: DeckPass<'_>) -> TempoBounds {
         let track = self.inner.snapshot();
         let sounding = self.synced()
             && self.grid.is_some()
             && matches!(track.as_ref().status, TrackStatus::Playing { .. });
-        let published_child = self.tempo.is_none()
-            && self.speeds.iter().any(|(_, operation)| {
-                matches!(
-                    operation,
-                    SpeedOperation::Correction {
-                        state: CorrectionState::Pending(_, _),
-                        ..
-                    }
-                )
-            });
-        let busy = self.tempo.is_some() || (track.as_ref().pending_lane && !published_child);
+        let busy = self.tempo.is_some() || self.inner.pending_outside_tempo();
         TempoBounds {
             participants: usize::from(sounding),
             earliest: pass.admission_frame() + self.lead(pass.delivery).unwrap_or(pass.delivery),
             ready: !sounding || (self.start.is_none() && !busy),
         }
+    }
+}
+
+#[cfg(test)]
+impl<P: Track> Linked<P> {
+    pub(crate) fn hold_published_correction(&mut self, seq: Seq) {
+        let snapshot = self.inner.snapshot();
+        let mark = snapshot
+            .as_ref()
+            .mark
+            .expect("a published correction follows a sounding mark");
+        self.tempo = None;
+        self.speeds.push((
+            seq,
+            SpeedOperation::Correction {
+                cause: Cause::Commanded,
+                state: CorrectionState::Pending(
+                    RunningCorrection {
+                        at: mark.session,
+                        frames: FrameCount::new(48),
+                        segment: mark.lane.segment,
+                    },
+                    mark,
+                ),
+            },
+        ));
     }
 }

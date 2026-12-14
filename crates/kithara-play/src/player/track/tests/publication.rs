@@ -969,6 +969,65 @@ fn cancelling_a_published_shared_speed_accepts_it() {
     );
 }
 
+#[kithara::test]
+fn a_published_tempo_child_does_not_block_its_own_replacement() {
+    let (mut track, mut inbox) = sounding();
+    let mut rig = rig();
+    let first = propose(&mut track, &mut rig);
+    prepare(&track, &mut inbox);
+    tick(&mut track, &mut rig);
+    assert!(track.speed_unanswered());
+    assert!(
+        !track.pending_outside_tempo(),
+        "the published child is the only open lane command"
+    );
+    let second = command_at_zero(
+        &mut track,
+        &mut rig,
+        TrackCommand::AdmitSpeed {
+            speed: SpeedCurve::Constant(1.5),
+            at: frame(TARGET + 50_000),
+        },
+    )
+    .expect("a later tempo replaces the published child");
+    assert_ne!(second, first);
+    assert!(track.speed_unanswered());
+    assert!(
+        track
+            .lane_commands
+            .operations()
+            .iter()
+            .any(|operation| operation.seq == first && !operation.applied)
+    );
+    assert!(matches!(
+        track.lane_commands.admission,
+        Some(crate::player::publication::SpeedAdmission::Preparing(ref candidate))
+            if candidate.seq == second && candidate.prior == Some(first)
+    ));
+}
+
+#[kithara::test]
+fn an_unrelated_lane_command_stays_outside_a_published_tempo_child() {
+    let (mut track, mut inbox) = sounding();
+    let mut rig = rig();
+    track
+        .send_lane(
+            LaneCommand::Jump {
+                to: Duration::from_secs(1),
+            },
+            When::Next,
+        )
+        .expect("seek credit");
+    let child = propose(&mut track, &mut rig);
+    prepare(&track, &mut inbox);
+    tick(&mut track, &mut rig);
+    assert!(track.snapshot().pending_lane);
+    assert!(
+        track.pending_outside_tempo(),
+        "the pending jump is not the published tempo child {child:?}"
+    );
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 mod native {
     use std::{

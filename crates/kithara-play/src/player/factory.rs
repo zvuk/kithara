@@ -70,6 +70,16 @@ pub trait Track: Player<Command = TrackCommand, Snapshot: AsRef<TrackSnapshot>> 
         false
     }
 
+    /// Whether lane work other than a published tempo child still awaits a receipt.
+    ///
+    /// The published child stays until its frame so a replacement can retire it.
+    /// A seek, align, load, or any other unapplied lane command still blocks
+    /// the next tempo vote. The default reads the coarse pending-lane flag for
+    /// tracks that do not own per-command lane state.
+    fn pending_outside_tempo(&self) -> bool {
+        self.snapshot().as_ref().pending_lane
+    }
+
     /// Takes one settled producer result in its lane clock. The driver drains these
     /// each turn, through every decorator that owns matching work.
     fn lane_receipt(&mut self) -> Option<Settled<LaneFrame>>;

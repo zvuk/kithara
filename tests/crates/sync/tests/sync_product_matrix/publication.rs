@@ -1064,7 +1064,7 @@ async fn key_lock_shared_tempo_keeps_native_pitch_on_both_lanes() {
 #[kithara::test(native, tokio, multi_thread)]
 #[kithara_test_utils::kithara::hang_watchdog]
 async fn an_exact_late_tempo_is_refused_on_two_sounding_lanes() {
-    let (refused, grid, end, expected, start_baseline, closing) = {
+    let (refused, grid, end, expected, start_baseline, axes, lanes, closing) = {
         let fixture = Fixture::new(2, 512, Readiness::SoundingSynced).await;
         let tempo = fixture.axes.tempo;
         let end = fixture.axes.end;
@@ -1073,6 +1073,16 @@ async fn an_exact_late_tempo_is_refused_on_two_sounding_lanes() {
             .configure_tempo(60.0, tempo)
             .await
             .expect_err("exact late tempo must refuse");
+        fixture.render_until(end).await;
+        let axes = fixture.axes;
+        let lanes: Vec<_> = fixture
+            .items
+            .iter()
+            .map(|item| {
+                Capture::for_track(u64::from(*item), RATE)
+                    .expect("refused session keeps each lane's source geometry")
+            })
+            .collect();
         let grid = fixture.host.session_grid().await;
         let expected: f64 = default_trajectory().beat_at(frame(end)).into();
         let start_baseline = fixture.start_baseline;
@@ -1082,6 +1092,8 @@ async fn an_exact_late_tempo_is_refused_on_two_sounding_lanes() {
             end,
             expected,
             start_baseline,
+            axes,
+            lanes,
             Fixture::close(fixture),
         )
     };
@@ -1092,20 +1104,35 @@ async fn an_exact_late_tempo_is_refused_on_two_sounding_lanes() {
     );
     assert_beat(&grid, end, expected);
     assert_eq!(starts - start_baseline, 1);
-    let control = two_sounding_take(512, None).await;
-    assert_eq!(control.onsets[0], Some(control.axes.first));
-    assert_eq!(control.onsets[1], Some(control.axes.peer));
+    for (lane, capture) in lanes.iter().enumerate() {
+        let onset = capture
+            .first_frame()
+            .map(|value| usize::try_from(value).expect("nonnegative onset"));
+        let expected_onset = if lane == 0 { axes.first } else { axes.peer };
+        assert_eq!(
+            onset,
+            Some(expected_onset),
+            "lane {lane} of the refused session keeps its own onset"
+        );
+        let spans = law_spans(capture, axes.warm..axes.end);
+        assert!(
+            activation_frame(&spans).is_none(),
+            "refused tempo must not change lane {lane}'s consumed source span: {spans:?}"
+        );
+    }
 }
 
 #[kithara::test(native, tokio, multi_thread)]
 #[kithara_test_utils::kithara::hang_watchdog]
 async fn a_late_exact_start_leaves_the_peer_sounding() {
-    let (answer, samples, start_baseline, closing) = {
+    let (answer, peer_status, peer_capture, peer, end, start_baseline, closing) = {
         let mut fixture = Fixture::new(2, 512, Readiness::Scheduled).await;
         let peer = fixture.axes.peer;
         let end = fixture.axes.end;
+        let peer_item = fixture.items[1];
         fixture.warm_two_sounding().await;
         fixture.render_until(peer + 128).await;
+        let _ = fixture.tap.drain();
         let answer = fixture
             .post(
                 1,
@@ -1115,9 +1142,24 @@ async fn a_late_exact_start_leaves_the_peer_sounding() {
             )
             .await;
         fixture.render_until(end).await;
-        let samples = fixture.tap.drain();
+        let peer_status = fixture.decks[1].observe(|observation| {
+            observation
+                .tracks
+                .iter()
+                .find_map(|track| (track.track.item == peer_item).then_some(track.track.status))
+        });
+        let peer_capture =
+            Capture::for_track(u64::from(peer_item), RATE).expect("peer source geometry");
         let start_baseline = fixture.start_baseline;
-        (answer, samples, start_baseline, Fixture::close(fixture))
+        (
+            answer,
+            peer_status,
+            peer_capture,
+            peer,
+            end,
+            start_baseline,
+            Fixture::close(fixture),
+        )
     };
     let starts = closing.await;
     assert!(
@@ -1129,9 +1171,27 @@ async fn a_late_exact_start_leaves_the_peer_sounding() {
         ),
         "exact start deadline refuses without retiming: {answer:?}"
     );
+    assert_eq!(
+        peer_status,
+        Some(TrackStatus::Playing { since: frame(peer) }),
+        "the peer stays on the start that was already sounding"
+    );
+    let before = law_spans(&peer_capture, peer..(peer + 128));
+    let after = law_spans(&peer_capture, (peer + 128)..end);
+    let revision = before.last().map(|span| span.1);
     assert!(
-        samples.iter().any(|sample| *sample != 0.0),
-        "peer lane keeps sounding after the refused exact start"
+        revision.is_some(),
+        "the peer consumed its own PCM before the refused start"
+    );
+    assert!(
+        after.iter().all(|span| Some(span.1) == revision),
+        "the refused start does not retarget the peer's source span: before={before:?} after={after:?}"
+    );
+    let positions = source_positions(&peer_capture, (peer + 128)..end.min(peer + 128 + 256));
+    assert!(positions.len() > 1, "peer PCM continues after the refusal");
+    assert!(
+        positions.last() > positions.first(),
+        "peer source position keeps advancing after the refusal"
     );
     assert_eq!(starts - start_baseline, 1);
 }

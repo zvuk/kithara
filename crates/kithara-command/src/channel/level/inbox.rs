@@ -168,12 +168,9 @@ impl<'inbox, P: Protocol> LevelInbox<'inbox, P> {
         self.docket
             .schedule
             .iter()
-            .filter(|later| {
-                P::replaces(
-                    (later.seq, later.when, &later.batch),
-                    (earlier.seq, earlier.when, &earlier.batch),
-                )
-            })
+            .chain(self.docket.parked.iter())
+            .chain(self.docket.arrived.iter())
+            .filter(|later| replaces_batch(later, earlier))
             .max_by_key(|later| later.seq)
             .map(|later| (later.seq, later.when))
     }
@@ -196,20 +193,44 @@ impl<'inbox, P: Protocol> LevelInbox<'inbox, P> {
         }
     }
 
-    /// Retires every still-scheduled batch that `later` replaces, before `later` runs.
+    /// Retires every scheduled, parked, or deferred batch that `later` replaces.
     fn retire_replaced(&mut self, later: &Sent<P>) {
-        loop {
-            let Some(earlier) = self.docket.schedule.take_if(|earlier| {
-                P::replaces(
-                    (later.seq, later.when, &later.batch),
-                    (earlier.seq, earlier.when, &earlier.batch),
-                )
-            }) else {
-                break;
-            };
+        while let Some(earlier) = self.take_replaced(later) {
             self.retarget(earlier.seq, &earlier.batch.basis, later.seq, later.when);
             self.reject(earlier, Rejection::Stale);
         }
+    }
+
+    /// Drops `sent` when a later batch replaces it, after retargeting dependents.
+    /// Returns `sent` when it is still the batch to run.
+    fn admit(&mut self, sent: Sent<P>) -> Option<Sent<P>> {
+        self.retire_replaced(&sent);
+        if let Some((later_seq, later_when)) = self.later_replacement(&sent) {
+            self.retarget(sent.seq, &sent.batch.basis, later_seq, later_when);
+            self.reject(sent, Rejection::Stale);
+            None
+        } else {
+            Some(sent)
+        }
+    }
+
+    fn take_replaced(&mut self, later: &Sent<P>) -> Option<Sent<P>> {
+        if let Some(earlier) = self
+            .docket
+            .schedule
+            .take_if(|earlier| replaces_batch(later, earlier))
+        {
+            return Some(earlier);
+        }
+        for held in [&mut self.docket.parked, &mut self.docket.arrived] {
+            if let Some(index) = held
+                .iter()
+                .position(|earlier| replaces_batch(later, earlier))
+            {
+                return Some(held.remove(index));
+            }
+        }
+        None
     }
 
     pub(in crate::channel) fn take_due(
@@ -237,12 +258,9 @@ impl<'inbox, P: Protocol> LevelInbox<'inbox, P> {
                     Rejection::Aborted
                 }
                 Some(offset) if self.docket.ledger.is_current(&sent.batch.basis) => {
-                    self.retire_replaced(&sent);
-                    if let Some((later_seq, later_when)) = self.later_replacement(&sent) {
-                        self.retarget(sent.seq, &sent.batch.basis, later_seq, later_when);
-                        self.reject(sent, Rejection::Stale);
+                    let Some(sent) = self.admit(sent) else {
                         continue;
-                    }
+                    };
                     return Some(self.due(sent, at, offset));
                 }
                 Some(_) => Rejection::Stale,
@@ -270,6 +288,7 @@ impl<'inbox, P: Protocol> LevelInbox<'inbox, P> {
             self.reject(sent, Rejection::Stale);
             return None;
         }
+        let sent = self.admit(sent)?;
         Some(self.due(sent, at, offset))
     }
 
@@ -310,6 +329,13 @@ impl<'inbox, P: Protocol> LevelInbox<'inbox, P> {
     }
 }
 
+fn replaces_batch<P: Protocol>(later: &Sent<P>, earlier: &Sent<P>) -> bool {
+    P::replaces(
+        (later.seq, later.when, &later.batch),
+        (earlier.seq, earlier.when, &earlier.batch),
+    )
+}
+
 fn retarget_batch<P: Protocol>(
     sent: &mut Sent<P>,
     earlier_seq: Seq,
@@ -324,7 +350,7 @@ fn retarget_batch<P: Protocol>(
         if *expected != Some(earlier_seq) {
             continue;
         }
-        *expected = if sent.when < later_when {
+        *expected = if (sent.when, sent.seq) < (later_when, later_seq) {
             earlier_basis
                 .iter()
                 .find(|(named, _)| named.index() == target.index())
