@@ -1317,4 +1317,77 @@ mod tests {
             ]
         );
     }
+
+    /// A selected CI affected or sandbox route that carries the encoded-media
+    /// fuzz campaign has to declare the target metadata (the target source and
+    /// its `tests/fuzz/Cargo.toml` policy manifest), the prepared seeds, the
+    /// sealed invocation record, and the prepared and working corpus paths as
+    /// inputs and keys. A pass cached from static source alone is never a
+    /// fresh campaign.
+    ///
+    /// Named affected profiles can only name packages and configurations today
+    /// (`NamedInput` denies unknown fields), so the honest pin is that the
+    /// campaign enters no such route. A follow-up that selects these inputs or
+    /// a fuzz-carrying lane has to grow that declaration with all four input
+    /// classes and grow this test to check them.
+    ///
+    /// The generic `**/Cargo.toml` profile routes manifest edits to the
+    /// config-tooling packages and carries no campaign. The campaign enters a
+    /// route through its execution inputs or a fuzz-carrying lane, which is
+    /// what this test watches.
+    #[test]
+    fn no_affected_route_carries_the_encoded_media_campaign_without_its_input_declarations()
+    -> Result<()> {
+        let root = crate::testing::workspace::root();
+        let project = ProjectConfig::load(&root)?;
+        let profiles: BTreeMap<String, NamedInput> = toml::Value::Table(project.affected.clone())
+            .try_into()
+            .context("parse affected profiles")?;
+        let lanes = KitharaExt::load(&root)?.ci.lanes;
+        let campaign_paths = [
+            "tests/fuzz/fuzz_targets/encoded_media_decode.rs",
+            "tests/fuzz/fuzz_targets",
+            "crates/kithara-test-fixtures/seeds/encoded-media",
+            "crates/kithara-test-fixtures/seeds/encoded-media/wav_pcm16_valid.wav",
+            "tests/fuzz/artifacts",
+            "tests/fuzz/artifacts/encoded_media_decode/receipts/custody.json",
+        ];
+        for (glob, input) in &profiles {
+            let pattern =
+                glob::Pattern::new(glob).with_context(|| format!("parse affected input {glob}"))?;
+            for path in campaign_paths {
+                assert!(
+                    !pattern.matches(path),
+                    "affected profile {glob} covers {path}; a route that covers it must declare \
+                     the target metadata (the target source and its tests/fuzz/Cargo.toml policy \
+                     manifest), the prepared seeds, the sealed invocation record, and the \
+                     prepared and working corpus paths as inputs and keys"
+                );
+            }
+            for id in &input.configurations {
+                let lane_name = match id.split_once('/') {
+                    Some((name, _)) => name,
+                    None => id.as_str(),
+                };
+                let lane = lanes.get(lane_name).with_context(|| {
+                    format!("affected profile {glob} references unknown configuration {id}")
+                })?;
+                let runs_campaign = lane.steps.iter().any(|step| {
+                    step.args
+                        .iter()
+                        .any(|arg| arg == "fuzz" || arg == "fuzz-custody")
+                        || step.args_by_kind.values().any(|args| {
+                            args.iter()
+                                .any(|arg| arg == "fuzz" || arg == "fuzz-custody")
+                        })
+                });
+                assert!(
+                    !runs_campaign,
+                    "affected profile {glob} configuration {id} names lane {lane_name}, which \
+                     runs the fuzz campaign"
+                );
+            }
+        }
+        Ok(())
+    }
 }
