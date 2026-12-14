@@ -20,9 +20,27 @@ pub(crate) struct Availability {
     pub(crate) final_len: Option<u64>,
     pub(crate) ranges: RangeSet<u64>,
     pub(crate) committed: bool,
+    /// Set when a writer leaves: the next discard of the uncommitted resource
+    /// keeps `ranges` instead of clearing them.
+    retained: bool,
 }
 
 impl Availability {
+    fn clear_uncommitted(&mut self) -> bool {
+        if self.committed {
+            return false;
+        }
+        if self.retained {
+            self.retained = false;
+            return false;
+        }
+        if self.ranges.is_empty() {
+            return false;
+        }
+        self.ranges.clear();
+        true
+    }
+
     fn contains(&self, range: &Range<u64>) -> bool {
         if range.start >= range.end {
             return true;
@@ -49,6 +67,22 @@ impl Availability {
         self.committed = true;
         self.final_len = Some(final_len);
         self.ranges = ranges;
+        true
+    }
+
+    /// Keep the run of bytes contiguous from `0`, no further than
+    /// `written_offset`, and let the discard of the writer that leaves keep it.
+    fn retain_prefix(&mut self, written_offset: u64) -> bool {
+        if self.committed {
+            return false;
+        }
+        let end = self
+            .ranges
+            .gaps(&(0..written_offset))
+            .next()
+            .map_or(written_offset, |gap| gap.start);
+        self.ranges.remove(end..u64::MAX);
+        self.retained = true;
         true
     }
 }
@@ -125,19 +159,14 @@ impl AvailabilityIndex {
 
     /// Drop uncommitted ranges when an active writer ends without committing.
     /// A committed entry stays intact because its canonical backing remains
-    /// readable on disk even if a reactivated rewrite is discarded.
+    /// readable on disk even if a reactivated rewrite is discarded, and so does
+    /// the prefix a writer left for a successor.
     pub(crate) fn clear_uncommitted(&self, key: &ResourceKey) {
         let (root, path) = Self::resolve_refs(key);
         let Some(entry) = self.entry(root, path) else {
             return;
         };
-        let _ = self.update(&entry, |next| {
-            if next.committed || next.ranges.is_empty() {
-                return false;
-            }
-            next.ranges.clear();
-            true
-        });
+        let _ = self.update(&entry, Availability::clear_uncommitted);
     }
 
     /// Called from the decode produce path (`phase_at` cascade): reads the
@@ -286,6 +315,18 @@ impl AvailabilityIndex {
         if dropped {
             self.inner.mark_dirty();
         }
+    }
+
+    /// Keep the bytes an uncommitted resource has contiguous from `0`, no
+    /// further than `written_offset`, for a successor that resumes the
+    /// resource from there. Everything past the first gap or the offset is
+    /// dropped, and the discard of the writer that leaves keeps what remains.
+    pub(crate) fn retain_prefix(&self, key: &ResourceKey, written_offset: u64) {
+        let (root, path) = Self::resolve_refs(key);
+        let Some(entry) = self.entry(root, path) else {
+            return;
+        };
+        let _ = self.update(&entry, |next| next.retain_prefix(written_offset));
     }
 
     /// Apply a mutation to one resource's availability, publish the result,
@@ -700,6 +741,11 @@ mod tests {
         // round-trip (it would otherwise resurrect a partial segment whose
         // `.tmp` was never renamed).
         idx1.record_write(&k3, 0..10);
+        // k4: written, then left for a successor — retained in memory, but
+        // still uncommitted, so a restart must not resurrect its tmp bytes.
+        let k4 = ResourceKey::relative("test_asset", "file4");
+        idx1.record_write(&k4, 0..10);
+        idx1.retain_prefix(&k4, 10);
 
         idx1.persist_to(&file).unwrap();
 
@@ -713,6 +759,11 @@ mod tests {
             "uncommitted partial write must not persist into the snapshot"
         );
         assert_eq!(idx2.final_len(&k3), None);
+        assert!(
+            !idx2.contains_range(&k4, 0..10),
+            "a retained prefix must not persist into the snapshot"
+        );
+        assert_eq!(idx2.final_len(&k4), None);
     }
 
     #[kithara::test(timeout(Quick))]
@@ -762,5 +813,80 @@ mod tests {
             idx.contains_range(&committed, 0..2048),
             "discarding a reactivated writer must preserve an already-committed entry"
         );
+    }
+
+    /// A writer that leaves keeps the prefix it wrote through its own
+    /// discard; the discard of whoever writes next is ordinary again.
+    #[kithara::test(timeout(Quick))]
+    fn a_retained_prefix_survives_the_discard_of_the_writer_that_left() {
+        let idx = AvailabilityIndex::new();
+        let k = ResourceKey::relative("test_asset", "left.m4s");
+        idx.record_write(&k, 0..4096);
+        idx.record_write(&k, 4096..8192);
+
+        idx.retain_prefix(&k, 4096);
+        assert!(idx.contains_range(&k, 0..4096));
+        assert!(
+            !idx.contains_range(&k, 4096..4097),
+            "ranges past the retained prefix are dropped"
+        );
+        idx.clear_uncommitted(&k);
+        assert!(
+            idx.contains_range(&k, 0..4096),
+            "the writer that left keeps its prefix recorded"
+        );
+
+        idx.record_write(&k, 4096..8192);
+        idx.clear_uncommitted(&k);
+        assert!(
+            !idx.contains_range(&k, 0..1),
+            "the discard of a successor that did not leave is ordinary"
+        );
+    }
+
+    #[kithara::test(timeout(Quick))]
+    fn a_retained_prefix_stops_at_a_gap_and_never_claims_unwritten_bytes() {
+        let idx = AvailabilityIndex::new();
+        let k = ResourceKey::relative("test_asset", "gapped.m4s");
+        idx.record_write(&k, 0..1024);
+        idx.record_write(&k, 4096..5120);
+
+        idx.retain_prefix(&k, 8192);
+
+        assert!(idx.contains_range(&k, 0..1024));
+        assert!(
+            !idx.contains_range(&k, 4096..5120),
+            "nothing past a gap is retained, however far the caller reached"
+        );
+        let retained: Vec<(u64, u64)> = idx
+            .available_ranges(&k)
+            .iter()
+            .map(|range| (range.start, range.end))
+            .collect();
+        assert_eq!(retained, [(0, 1024)]);
+        assert_eq!(idx.final_len(&k), None);
+    }
+
+    #[kithara::test(timeout(Quick))]
+    fn retaining_the_prefix_of_a_committed_resource_changes_nothing() {
+        let idx = AvailabilityIndex::new();
+        let k = ResourceKey::relative("test_asset", "committed.m4s");
+        idx.record_commit(&k, 2048);
+
+        idx.retain_prefix(&k, 1024);
+
+        assert!(idx.contains_range(&k, 0..2048));
+        assert_eq!(idx.final_len(&k), Some(2048));
+    }
+
+    #[kithara::test(timeout(Quick))]
+    fn retaining_the_prefix_of_an_unwritten_resource_creates_no_entry() {
+        let idx = AvailabilityIndex::new();
+        let k = ResourceKey::relative("test_asset", "unwritten.m4s");
+
+        idx.retain_prefix(&k, 4096);
+
+        assert!(!idx.contains_range(&k, 0..1));
+        assert_eq!(idx.final_len(&k), None);
     }
 }

@@ -164,6 +164,7 @@ where
     pub(super) fn decorate_backend<A>(
         inner: Arc<A>,
         deps: EvictDeps<S>,
+        availability: AvailabilityIndex,
         on_invalidated: Option<OnInvalidatedFn>,
         volatile: bool,
     ) -> StoreChain<A, S>
@@ -187,20 +188,23 @@ where
             on_invalidated,
             volatile,
         ));
-        LeaseAssets::with_byte_recorder(cached, cancel, byte_recorder, events, pins)
+        LeaseAssets::with_byte_recorder(cached, cancel, availability, byte_recorder, events, pins)
     }
 
     /// Open a ready-to-use asset store.
     ///
     /// The pending-resource index, eviction router, and memory-cache invalidation hook are
-    /// consumer-driven siblings of `availability`, wired here without additional observer or
-    /// decorator threading.
+    /// consumer-driven siblings of `availability`, wired here without additional observer
+    /// threading. The pending-resource index and the lease layer both take the same aggregate:
+    /// a writer that leaves retains its prefix in it.
     #[must_use]
     pub fn open(config: AssetStoreConfig<S>) -> Self {
         let config = Arc::new(config);
         let availability = AvailabilityIndex::new();
-        let pending_resources =
-            PendingResourceIndex::new(CancelScope::new(config.cancel.clone()).token());
+        let pending_resources = PendingResourceIndex::new(
+            CancelScope::new(config.cancel.clone()).token(),
+            availability.clone(),
+        );
         let transactions = ResourceTransactionIndex::default();
         let eviction = EvictionRouter::default();
         let layouts = config.layouts.clone().unwrap_or_default();
@@ -262,6 +266,7 @@ where
                 events: EvictionEvents::new(config.event_bus.clone()),
                 pins,
             },
+            availability.clone(),
             Some(on_invalidated),
             true,
         );

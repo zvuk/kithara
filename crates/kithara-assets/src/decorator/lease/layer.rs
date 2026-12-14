@@ -16,7 +16,7 @@ use crate::{
     AssetEvent,
     decorator::{Assets, ByteRecorder, CachePolicy, CachedAssets, Capabilities, ProcessCtx},
     error::AssetsResult,
-    index::{PinDurability, PinsIndex},
+    index::{AvailabilityIndex, PinDurability, PinsIndex},
     layout::ResourceKey,
     resource::{AcquisitionResult, AssetResourceState, ReadSide, RequestIdentity},
 };
@@ -62,8 +62,17 @@ impl LeaseEvents {
     }
 }
 
-/// Pin guard + removal channel + byte recorder resolved for one resource key.
-type LeaseBindings = (LeaseGuard, Option<RemoveFn>, Option<Arc<dyn ByteRecorder>>);
+/// Lease wiring every handle of one resource carries: what a writer's end
+/// publishes, removes, or retains, and what a reader needs to reopen a writer.
+#[derive(Clone)]
+pub(super) struct LeaseBinding {
+    pub(super) availability: AvailabilityIndex,
+    pub(super) byte_recorder: Option<Arc<dyn ByteRecorder>>,
+    pub(super) events: LeaseEvents,
+    pub(super) live: Option<Arc<LiveResource>>,
+    pub(super) remove: Option<RemoveFn>,
+    pub(super) resource_key: Option<ResourceKey>,
+}
 
 /// Decorator that adds "pin (lease) while handle lives" semantics on top of inner [`Assets`].
 ///
@@ -75,6 +84,8 @@ pub struct LeaseAssets<A> {
     inner: Arc<A>,
     #[debug(skip)]
     live: Arc<LiveRegistry>,
+    #[debug(skip)]
+    availability: AvailabilityIndex,
     #[debug(skip)]
     cancel: CancelToken,
     #[debug(skip)]
@@ -167,6 +178,7 @@ where
     pub(crate) fn with_byte_recorder(
         inner: Arc<A>,
         cancel: CancelToken,
+        availability: AvailabilityIndex,
         byte_recorder: Option<Arc<dyn ByteRecorder>>,
         event_bus: LeaseEvents,
         pins: PinsIndex,
@@ -174,6 +186,7 @@ where
         Self {
             byte_recorder,
             cancel,
+            availability,
             event_bus,
             inner,
             pins,
@@ -243,27 +256,36 @@ impl<A> LeaseAssets<A>
 where
     A: Assets,
 {
-    /// Resolve the pin guard + removal channel + byte recorder for `key`.
-    /// Absolute keys (and the bypass capability) yield a no-op lease.
+    /// Resolve the pin guard and lease wiring for `key`. Absolute keys (and
+    /// the bypass capability) yield a no-op lease that neither removes the
+    /// resource nor records its bytes.
     fn lease_for(
         &self,
         key: &ResourceKey,
         durability: PinDurability,
-    ) -> AssetsResult<LeaseBindings> {
+        live: Option<Arc<LiveResource>>,
+    ) -> AssetsResult<(LeaseGuard, LeaseBinding)> {
+        let mut binding = LeaseBinding {
+            availability: self.availability.clone(),
+            byte_recorder: None,
+            events: self.event_bus.clone(),
+            live,
+            remove: None,
+            resource_key: Some(key.clone()),
+        };
         let pin = (self.is_active() && !key.is_absolute())
             .then(|| key.asset_root())
             .flatten();
         let Some(asset_root) = pin else {
-            return Ok((LeaseGuard::inactive(), None, None));
+            return Ok((LeaseGuard::inactive(), binding));
         };
         let lease = self.pin(asset_root, durability)?;
-        let remove: RemoveFn = {
-            let inner = Arc::clone(&self.inner);
-            Arc::new(move |key: &ResourceKey| {
-                let _ = inner.remove_resource(key);
-            })
-        };
-        Ok((lease, Some(remove), self.byte_recorder.clone()))
+        let inner = Arc::clone(&self.inner);
+        binding.byte_recorder = self.byte_recorder.clone();
+        binding.remove = Some(Arc::new(move |key: &ResourceKey| {
+            let _ = inner.remove_resource(key);
+        }));
+        Ok((lease, binding))
     }
 
     fn wrap_reader(
@@ -272,16 +294,8 @@ where
         inner: A::ReadyRes,
     ) -> AssetsResult<LeaseReader<A::ReadyRes, LeaseGuard>> {
         let live = self.open_live_resource(key, inner.status());
-        let (lease, remove, byte_recorder) = self.lease_for(key, PinDurability::Local)?;
-        Ok(LeaseReader::new(
-            inner,
-            lease,
-            byte_recorder,
-            self.event_bus.clone(),
-            Some(live),
-            remove,
-            Some(key.clone()),
-        ))
+        let (lease, binding) = self.lease_for(key, PinDurability::Local, Some(live))?;
+        Ok(LeaseReader::new(inner, lease, binding))
     }
 
     fn wrap_writer(
@@ -290,16 +304,8 @@ where
         inner: A::ActiveRes,
     ) -> AssetsResult<LeaseWriter<A::ActiveRes, LeaseGuard>> {
         let live = self.open_live_resource(key, ResourceStatus::Active);
-        let (lease, remove, byte_recorder) = self.lease_for(key, PinDurability::Durable)?;
-        Ok(LeaseWriter::new(
-            inner,
-            lease,
-            byte_recorder,
-            self.event_bus.clone(),
-            Some(live),
-            remove,
-            Some(key.clone()),
-        ))
+        let (lease, binding) = self.lease_for(key, PinDurability::Durable, Some(live))?;
+        Ok(LeaseWriter::new(inner, lease, binding))
     }
 }
 
@@ -310,7 +316,10 @@ mod tests {
     use kithara_test_utils::kithara;
 
     use super::*;
-    use crate::{backend::DiskAssetStore, consts, layout::ResourceKey, resource::WriteSide};
+    use crate::{
+        backend::DiskAssetStore, consts, index::AvailabilityIndex, layout::ResourceKey,
+        resource::WriteSide,
+    };
 
     fn make_pins_disk(dir: &Path) -> PinsIndex {
         let pools = crate::test_pools::pools();
@@ -329,6 +338,7 @@ mod tests {
         LeaseAssets::with_byte_recorder(
             disk,
             CancelToken::never(),
+            AvailabilityIndex::new(),
             None,
             LeaseEvents::new(None),
             pins,

@@ -57,6 +57,12 @@ impl WriteSide for BaseWriter {
         Ok(BaseReader::new(self.0))
     }
 
+    /// The storage seam keeps the bytes and waives the failure stamp; the
+    /// layers above decide what the availability index retains.
+    fn leave(self, _written_offset: u64) {
+        self.0.abandon();
+    }
+
     fn raw_write_handle(&self) -> RawWriteHandle {
         let storage = self.0.clone();
         RawWriteHandle::new(move |offset, data| storage.write_at(offset, data))
