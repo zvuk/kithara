@@ -10,7 +10,7 @@ use crate::{
     ci::{
         bridge,
         config::{CiConfig, StagedToml},
-        process::Process,
+        process::{Process, path_text},
     },
     consts,
 };
@@ -673,11 +673,6 @@ fn require_macos() -> Result<()> {
         bail!("service installation supports macOS only");
     }
     Ok(())
-}
-
-fn path_text(path: &Path) -> Result<&str> {
-    path.to_str()
-        .with_context(|| format!("path is not UTF-8: {}", path.display()))
 }
 
 fn same_path(left: &Path, right: &Path) -> bool {

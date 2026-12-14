@@ -17,7 +17,10 @@ use super::{
     registration,
 };
 use crate::{
-    ci::{config::CiPins, process::Process},
+    ci::{
+        config::CiPins,
+        process::{Process, path_text},
+    },
     consts,
 };
 
@@ -803,11 +806,6 @@ fn verify_media(path: &Path, expected: &str, source: &str) -> Result<()> {
         );
     }
     Ok(())
-}
-
-fn path_text(path: &Path) -> Result<&str> {
-    path.to_str()
-        .with_context(|| format!("path is not UTF-8: {}", path.display()))
 }
 
 #[cfg(test)]

@@ -15,7 +15,7 @@ use super::{
     command::BridgeConfig,
     intersection::{Member, Workspace},
 };
-use crate::{config::KitharaExt, consts};
+use crate::{ci::process::path_text, config::KitharaExt, consts};
 
 pub(super) struct GitRepo {
     root: PathBuf,
@@ -689,11 +689,6 @@ fn collect_dep_names(
         });
         out.insert(package.to_owned());
     }
-}
-
-fn path_text(path: &Path) -> Result<&str> {
-    path.to_str()
-        .with_context(|| format!("path is not UTF-8: {}", path.display()))
 }
 
 fn git_in(tree: &Path, args: &[&str]) -> Result<Vec<u8>> {

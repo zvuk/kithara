@@ -5,9 +5,9 @@ use tracing::info;
 
 use super::{
     runner_guest::guest_developer_dir,
-    runners::{RunnerManager, Tokens, path_text, require_macos},
+    runners::{RunnerManager, Tokens, require_macos},
 };
-use crate::consts;
+use crate::{ci::process::path_text, consts};
 
 impl RunnerManager<'_> {
     pub(super) fn smoke_android(&self) -> Result<()> {

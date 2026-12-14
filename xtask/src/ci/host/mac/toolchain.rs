@@ -16,7 +16,7 @@ use crate::ci::{
     cache::client_environment,
     config::CiConfig,
     kache::{self, KacheJob},
-    process::Process,
+    process::{Process, path_text},
 };
 
 pub(super) struct ToolchainInstaller<'a> {
@@ -714,11 +714,6 @@ pub(super) fn stable_targets() -> Vec<&'static str> {
 fn toolchain_matches_pin(toolchain: &str, expected: &str) -> bool {
     !toolchain.is_empty()
         && (toolchain == expected || toolchain.starts_with(&format!("{expected}-")))
-}
-
-fn path_text(path: &Path) -> Result<&str> {
-    path.to_str()
-        .with_context(|| format!("path is not UTF-8: {}", path.display()))
 }
 
 fn require_macos() -> Result<()> {
