@@ -694,32 +694,6 @@ fn declared_law(
     .ok_or_else(|| "declared source/Host law is not finite and playable".to_owned())
 }
 
-/// Whether a rebased applied law has drifted from the declared source/Host law.
-///
-/// The continuation arm advances the frame-0 applied law with `rate_at`, which
-/// blends in the already-scaled source domain (scale-then-blend), while the
-/// declared side re-evaluates the Host approach at the same instant and scales
-/// after (blend-then-scale). The two orderings describe the same instantaneous
-/// rate but land a few ULP apart (observed 1 ULP), so only the resampled
-/// `initial` rate is relaxed. `target`, `time_constant` and `phase` are copied
-/// rather than resampled and stay exact, still rejecting a wrong slope, offset,
-/// or course.
-fn rebased_law_differs(actual: &ExponentialApproach, declared: &ExponentialApproach) -> bool {
-    // Rates are nonnegative, where IEEE-754 `to_bits` is monotonic, so the raw
-    // bit distance counts ULP exactly. Real drift is many orders larger (the
-    // pinned mismatches shift `initial` by 0.001, about 1e12 ULP at this rate),
-    // so this band only absorbs the resampling rounding.
-    const MAX_INITIAL_ULP: u64 = 4;
-    actual.target() != declared.target()
-        || actual.time_constant() != declared.time_constant()
-        || actual.phase() != declared.phase()
-        || actual
-            .initial()
-            .to_bits()
-            .abs_diff(declared.initial().to_bits())
-            > MAX_INITIAL_ULP
-}
-
 fn slew_offsets(
     from: f64,
     base: f64,
@@ -1371,56 +1345,71 @@ impl AppliedCurve<'_> {
             .ok_or_else(|| "ordinary law has no checked prefix".to_owned())?
             .0;
         let (law_at, law) = plan.law_at(at)?;
-        let rebased = plan.origin.is_some() && at > 0 && law_at == 0;
-        let (original_at, actual) = if rebased {
+        // A later frame of the opening law is that law's own `rate_at`, not a
+        // fresh `tempo_at`. The second evaluation is a different rounding and
+        // disagrees by one ULP.
+        let continued = plan.origin.is_some() && at > 0 && law_at == 0;
+        let (original_at, actual) = if continued {
+            let elapsed = at - law_at;
             let initial = law
-                .rate_at(at.as_())
+                .rate_at(elapsed.as_())
                 .ok_or_else(|| "Applied initial law has no finite continued rate".to_owned())?;
-            let continued = ExponentialApproach::new(initial, law.target(), law.time_constant())
+            let rebased = ExponentialApproach::new(initial, law.target(), law.time_constant())
                 .ok_or_else(|| "Applied initial law cannot be rebased".to_owned())?;
-            (at, continued)
+            (at, rebased)
         } else {
             (law_at, law)
         };
         let correcting = command.landing.is_none();
         let terminal = plan.terminal;
         let deadline = plan.deadline;
+        let anchor_at = if continued { law_at } else { original_at };
         let original_position = prefixes
             .iter()
-            .find_map(|(at, position)| (*at == original_at).then_some(*position))
+            .find_map(|(frame, position)| (*frame == anchor_at).then_some(*position))
             .ok_or_else(|| {
                 "ordinary law has no independently checked original source anchor".to_owned()
             })?;
         let original_slope = source_slope(source, original_position, rate)?;
-        let original_offset = if correcting && original_at < terminal {
+        let original_offset = if correcting && anchor_at < terminal {
             plan.offsets
                 .iter()
                 .rev()
-                .find(|(at, _)| *at <= original_at)
+                .find(|(frame, _)| *frame <= anchor_at)
                 .ok_or_else(|| "ordinary head law has no declared step".to_owned())?
                 .1
                 / original_slope
-        } else if deadline.is_some_and(|end| original_at < end) && original_at >= terminal {
+        } else if deadline.is_some_and(|end| anchor_at < end) && anchor_at >= terminal {
             q.ok_or_else(|| "ordinary terminal law has no independently checked prefix".to_owned())?
         } else {
             0.0
         };
-        let original = match plan.origin.filter(|_| original_at == 0) {
-            Some(from) => ExponentialApproach::new(from, from, 0.0)
-                .ok_or_else(|| "declared initial speed is not finite".to_owned())?,
-            None => declared_law(
+        let original = if continued {
+            let elapsed = at - law_at;
+            let base = declared_law(
                 host,
-                frame_after(self.at, original_at)?,
+                frame_after(self.at, law_at)?,
                 original_slope,
                 original_offset,
-            )?,
-        };
-        let differs = if rebased {
-            rebased_law_differs(&actual, &original)
+            )?;
+            let initial = base
+                .rate_at(elapsed.as_())
+                .ok_or_else(|| "declared initial law has no finite continued rate".to_owned())?;
+            ExponentialApproach::new(initial, base.target(), base.time_constant())
+                .ok_or_else(|| "declared initial law cannot be rebased".to_owned())?
         } else {
-            actual != original
+            match plan.origin.filter(|_| original_at == 0) {
+                Some(from) => ExponentialApproach::new(from, from, 0.0)
+                    .ok_or_else(|| "declared initial speed is not finite".to_owned())?,
+                None => declared_law(
+                    host,
+                    frame_after(self.at, original_at)?,
+                    original_slope,
+                    original_offset,
+                )?,
+            }
         };
-        Ok(differs.then(|| format!("Applied {:?} frame {original_at}: analytic law {:?} differs from declared source/Host law {:?}", command.seq, actual, original)))
+        Ok((actual != original).then(|| format!("Applied {:?} frame {original_at}: analytic law {:?} differs from declared source/Host law {:?}", command.seq, actual, original)))
     }
 
     fn owner_host<'b>(
