@@ -16,7 +16,7 @@ async fn row_reactions_are_in_flight_per_track_and_deduplicate_pending_commands(
                 .as_str().expect("the encoded query is text")
                 .contains(r#"addItem(id: "1000""#)))
             .returns(Ok(Bytes::from_static(
-                br#"{"data":{"collection":{"addItem":null}}"#,
+                br#"{"data":{"collection":{"addItem":null}}}"#,
             ))),
         NetMock::post_bytes
             .next_call(matching!((_, body, _) if
@@ -25,7 +25,7 @@ async fn row_reactions_are_in_flight_per_track_and_deduplicate_pending_commands(
                 .as_str().expect("the encoded query is text")
                 .contains(r#"addItem(id: "1003""#)))
             .returns(Ok(Bytes::from_static(
-                br#"{"data":{"collection":{"addItem":null}}"#,
+                br#"{"data":{"collection":{"addItem":null}}}"#,
             ))),
     )));
     let mut source = loaded_search(net.clone()).await;
@@ -80,7 +80,7 @@ async fn a_reaction_confirmed_during_a_page_load_reloads_the_page() {
         NetMock::post_bytes
             .next_call(matching!(_, _, _))
             .returns(Ok(Bytes::from_static(
-                br#"{"data":{"collection":{"addItem":null}}"#,
+                br#"{"data":{"collection":{"addItem":null}}}"#,
             ))),
         NetMock::post_bytes
             .next_call(matching!(_, _, _))

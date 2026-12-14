@@ -27,7 +27,7 @@ async fn every_row_of_a_repeated_track_gets_its_stream_and_confirmed_reaction() 
             ))),
         NetMock::post_bytes
             .next_call(matching!(_, _, _))
-            .returns(Ok(Bytes::from_static(br#"{"data":{"collection":{"addItem":null}}"#))),
+            .returns(Ok(Bytes::from_static(br#"{"data":{"collection":{"addItem":null}}}"#))),
     )));
     let mut source = loaded_search(net.clone()).await;
     assert_eq!(source.rows(None).len(), 5);
@@ -63,7 +63,7 @@ async fn unlike_on_liked_page_reloads_confirmed_collection_without_retargeting()
     let net = DelayedNet::new(Unimock::new((
         NetMock::post_bytes.next_call(matching!(_, _, _)).returns(Ok(liked_reply())),
         NetMock::post_bytes.next_call(matching!(_, _, _)).returns(Ok(stream_reply())),
-        NetMock::post_bytes.next_call(matching!((_, body, _) if serde_json::from_slice::<serde_json::Value>(body).unwrap()["query"].as_str().unwrap().contains(r#"removeItem(id: "1000""#))).returns(Ok(Bytes::from_static(br#"{"data":{"collection":{"removeItem":null}}"#))),
+        NetMock::post_bytes.next_call(matching!((_, body, _) if serde_json::from_slice::<serde_json::Value>(body).unwrap()["query"].as_str().unwrap().contains(r#"removeItem(id: "1000""#))).returns(Ok(Bytes::from_static(br#"{"data":{"collection":{"removeItem":null}}}"#))),
         NetMock::post_bytes.next_call(matching!((_, body, _) if String::from_utf8_lossy(body).contains("KitharaLiked"))).returns(Ok(Bytes::from(serde_json::to_vec(&reloaded).unwrap()))),
         NetMock::post_bytes.next_call(matching!(_, _, _)).returns(Ok(Bytes::from(serde_json::to_vec(&streams).unwrap()))),
     )));

@@ -622,7 +622,7 @@ async fn reads_and_reactions_use_their_own_transports_and_a_reaction_needs_its_c
         NetMock::post_bytes
             .next_call(matching!((_, request, _) if String::from_utf8_lossy(request).contains(r#"addItem(id: \"1000\""#)))
             .returns(Ok(Bytes::from_static(
-                br#"{"data":{"collection":{"addItem":null}}"#,
+                br#"{"data":{"collection":{"addItem":null}}}"#,
             ))),
     );
     assert!(react(like, true).await.is_ok());
@@ -630,7 +630,7 @@ async fn reads_and_reactions_use_their_own_transports_and_a_reaction_needs_its_c
         NetMock::post_bytes
             .next_call(matching!((_, request, _) if String::from_utf8_lossy(request).contains(r#"removeItem(id: \"1000\""#)))
             .returns(Ok(Bytes::from_static(
-                br#"{"data":{"collection":{"removeItem":null}}"#,
+                br#"{"data":{"collection":{"removeItem":null}}}"#,
             ))),
     );
     assert!(react(unlike, false).await.is_ok());
