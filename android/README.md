@@ -9,9 +9,11 @@
 # Kithara for Android
 
 Kotlin bindings for the Kithara audio engine: queue-based playback with seek,
-adaptive bitrate, and reactive state through `StateFlow`. Ships as
-`kithara.aar` with JNI libraries for `arm64-v8a` and `x86_64`, plus
-`kithara-okhttp.aar`, the HTTP transport over OkHttp.
+adaptive bitrate, Android OS audio-focus and route hygiene, and reactive state
+through `StateFlow`. Ships as `kithara.aar` with JNI libraries for `arm64-v8a`
+and `x86_64`, `kithara-okhttp.aar` for the OkHttp HTTP transport, and optional
+`kithara-media3.aar` for AndroidX Media3 `MediaSession` and `ForegroundService`
+integration.
 
 ## Build
 
@@ -41,10 +43,17 @@ dependencies {
 
     implementation(files("libs/kithara-okhttp.aar"))
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
+
+    implementation(files("libs/kithara-media3.aar"))
+    implementation("androidx.media3:media3-common:1.9.4")
+    implementation("androidx.media3:media3-session:1.9.4")
 }
 ```
 
-The last two lines are needed only with the OkHttp transport.
+`kithara-okhttp` is needed only with the OkHttp transport, and `kithara-media3`
+is needed only for lock-screen, Bluetooth AVRCP, notification, and
+`ForegroundService` integration. Core `kithara.aar` carries zero Media3
+dependencies.
 
 ## Quick Start
 

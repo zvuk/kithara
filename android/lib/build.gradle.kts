@@ -70,6 +70,7 @@ val exportTestFixtures by tasks.registering(Exec::class) {
 
 android {
     testOptions {
+        unitTests.isIncludeAndroidResources = true
         providers.gradleProperty("kithara.testResultsDir").orNull?.let { resultsDir = it }
         providers.gradleProperty("kithara.testReportDir").orNull?.let { reportDir = it }
     }
@@ -110,6 +111,9 @@ dependencies {
     implementation(libs.kotlinx.coroutines.core)
 
     testImplementation(libs.junit4)
+    testImplementation(libs.androidx.test.core)
+    testImplementation(libs.kotlinx.coroutines.test)
+    testImplementation(libs.robolectric)
     androidTestImplementation(project(":okhttp"))
     androidTestImplementation(libs.junit4)
     androidTestImplementation(libs.androidx.test.core)
@@ -120,7 +124,7 @@ dependencies {
 val exportReleaseAars by tasks.registering(Copy::class) {
     group = "distribution"
     description = "Copy the release AARs under stable file names."
-    dependsOn(tasks.named("assembleRelease"), ":okhttp:assembleRelease")
+    dependsOn(tasks.named("assembleRelease"), ":okhttp:assembleRelease", ":media3:assembleRelease")
 
     from(layout.buildDirectory.file("outputs/aar/lib-release.aar")) {
         rename { "kithara.aar" }
@@ -128,11 +132,36 @@ val exportReleaseAars by tasks.registering(Copy::class) {
     from(project(":okhttp").layout.buildDirectory.file("outputs/aar/okhttp-release.aar")) {
         rename { "kithara-okhttp.aar" }
     }
+    from(project(":media3").layout.buildDirectory.file("outputs/aar/media3-release.aar")) {
+        rename { "kithara-media3.aar" }
+    }
     into(releaseAarOutputDir)
 }
 
 tasks.named("preBuild") {
     dependsOn(generateKitharaFfi)
+}
+
+val verifyNoMedia3Dependencies by tasks.registering {
+    group = "verification"
+    description = "Verify core :lib runtime carries zero androidx.media3 dependencies."
+    val runtimeConfigurations = listOf("debugRuntimeClasspath", "releaseRuntimeClasspath")
+        .map { configurations.named(it) }
+    doLast {
+        for (provider in runtimeConfigurations) {
+            val config = provider.get()
+            val leaked = config.incoming.resolutionResult.allComponents
+                .mapNotNull { it.moduleVersion }
+                .filter { it.group.startsWith("androidx.media3") }
+            check(leaked.isEmpty()) {
+                "Core :lib configuration ${config.name} resolved forbidden Media3 artifacts: $leaked"
+            }
+        }
+    }
+}
+
+tasks.named("check") {
+    dependsOn(verifyNoMedia3Dependencies)
 }
 
 // The variant tasks AGP creates for the instrumentation APK do not exist yet

@@ -21,4 +21,5 @@ rootProject.name = "kithara-android"
 
 include(":lib")
 include(":okhttp")
+include(":media3")
 include(":example")
