@@ -971,8 +971,8 @@ async fn key_lock_shared_tempo_keeps_native_pitch_on_both_lanes() {
     let mut inputs: Vec<TapProbe> = input_rx.try_iter().collect();
     assert_eq!(
         inputs.len(),
-        case.decks,
-        "the session rack prepares one capture per deck"
+        case.decks + 1,
+        "the session rack prepares one capture per deck and one for the shared send"
     );
     rig.request_sync(case).await;
     for deck in &rig.decks {
@@ -1031,13 +1031,20 @@ async fn key_lock_shared_tempo_keeps_native_pitch_on_both_lanes() {
     .await
     .expect("key-lock replay joins");
     assert_eq!(expected.len(), case.decks);
-    for (deck, (expected, input)) in expected.iter().zip(inputs.iter_mut()).enumerate() {
-        let pcm = input.drain();
-        assert_eq!(
-            input.drops(),
-            0,
-            "deck {deck} pre-effect capture must not lose PCM"
-        );
+    let captured: Vec<Vec<f32>> = inputs
+        .iter_mut()
+        .filter_map(|input| {
+            let pcm = input.drain();
+            assert_eq!(input.drops(), 0, "pre-effect capture must not lose PCM");
+            pcm.iter().any(|&sample| sample != 0.0).then_some(pcm)
+        })
+        .collect();
+    assert_eq!(
+        captured.len(),
+        case.decks,
+        "the silent shared send leaves one non-silent capture per deck"
+    );
+    for (deck, (expected, pcm)) in expected.iter().zip(captured).enumerate() {
         assert_eq!(
             pcm.len(),
             capture_frames * usize::from(CHANNELS),
