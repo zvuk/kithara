@@ -1,8 +1,4 @@
-#[kithara::test(
-    browser,
-    timeout(kithara::platform::time::Duration::from_secs(5)),
-    hang_timeout_secs(1)
-)]
+#[kithara::test(browser, timeout(Long), hang_timeout_secs(1))]
 async fn executes_inside_browser_runner() {
     #[cfg(target_arch = "wasm32")]
     wasm::assert_browser_or_worker_global();
