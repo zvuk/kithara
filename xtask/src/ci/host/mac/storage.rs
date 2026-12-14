@@ -64,7 +64,6 @@ pub(super) struct HostStorage<'a> {
     scratch_root: PathBuf,
     config: &'a CiConfig,
     process: &'a Process,
-    lsof_program: PathBuf,
     /// What the volume reports as free, so a test states one world rather than
     /// a pressure and a free-space reading that can contradict each other.
     #[cfg(test)]
@@ -234,7 +233,6 @@ impl<'a> HostStorage<'a> {
             scratch_root: scratch_root(),
             config,
             process,
-            lsof_program: PathBuf::from("/usr/sbin/lsof"),
             #[cfg(test)]
             available_sequence: RefCell::new(VecDeque::new()),
         })
@@ -252,14 +250,8 @@ impl<'a> HostStorage<'a> {
             build_root,
             config,
             process,
-            lsof_program: PathBuf::from("/usr/sbin/lsof"),
             available_sequence: RefCell::new(VecDeque::new()),
         })
-    }
-
-    #[cfg(test)]
-    fn set_lsof_program(&mut self, path: PathBuf) {
-        self.lsof_program = path;
     }
 
     #[cfg(test)]
@@ -490,6 +482,16 @@ impl<'a> HostStorage<'a> {
     /// anywhere in the subtree, any `.kithara-ios-build-retained` handoff
     /// marker, any symlink, or any `lsof` failure/timeout retains the tree.
     fn prune_stale_pipeline_checkouts(&self, age: Duration) -> Result<()> {
+        self.prune_stale_pipeline_checkouts_with(age, &|path, deadline| {
+            super::checkouts::tree_is_idle(self.process, path, deadline)
+        })
+    }
+
+    fn prune_stale_pipeline_checkouts_with(
+        &self,
+        age: Duration,
+        is_idle: &dyn Fn(&Path, Instant) -> bool,
+    ) -> Result<()> {
         let gitlab_root = self.build_root.join("workspaces/gitlab");
         let Ok(root_meta) = fs::symlink_metadata(&gitlab_root) else {
             return Ok(());
@@ -527,23 +529,16 @@ impl<'a> HostStorage<'a> {
                     {
                         continue;
                     }
-                    if self.lease_directory_active(&pipeline_path.join(".kithara-ci-leases"))
-                        || self.legacy_marker_active(&pipeline_path.join(".kithara-ci-active"))
-                    {
-                        info!(path = %pipeline_path.display(), "keeping leased pipeline checkout");
-                        continue;
-                    }
-                    if !subtree_is_stale_and_unretained(&pipeline_path, age) {
+                    if self.pipeline_checkout_is_protected(&pipeline_path, age) {
                         info!(path = %pipeline_path.display(), "keeping active or retained pipeline checkout");
                         continue;
                     }
                     let deadline = Instant::now() + Duration::from_secs(15);
-                    if !super::checkouts::tree_is_idle_with(
-                        self.process,
-                        &self.lsof_program,
-                        &pipeline_path,
-                        deadline,
-                    ) {
+                    if !is_idle(&pipeline_path, deadline) {
+                        continue;
+                    }
+                    if self.pipeline_checkout_is_protected(&pipeline_path, age) {
+                        info!(path = %pipeline_path.display(), "keeping pipeline checkout published during liveness check");
                         continue;
                     }
                     let Some(name) = pipeline_path.file_name().and_then(|n| n.to_str()) else {
@@ -556,12 +551,9 @@ impl<'a> HostStorage<'a> {
                     if fs::rename(&pipeline_path, &retired).is_err() {
                         continue;
                     }
-                    if !super::checkouts::tree_is_idle_with(
-                        self.process,
-                        &self.lsof_program,
-                        &retired,
-                        Instant::now() + Duration::from_secs(15),
-                    ) {
+                    if self.pipeline_checkout_is_protected(&retired, age)
+                        || !is_idle(&retired, Instant::now() + Duration::from_secs(15))
+                    {
                         let _ = fs::rename(&retired, &pipeline_path);
                         continue;
                     }
@@ -571,6 +563,12 @@ impl<'a> HostStorage<'a> {
             }
         }
         Ok(())
+    }
+
+    fn pipeline_checkout_is_protected(&self, path: &Path, age: Duration) -> bool {
+        self.lease_directory_active(&path.join(".kithara-ci-leases"))
+            || self.legacy_marker_active(&path.join(".kithara-ci-active"))
+            || !subtree_is_stale_and_unretained(path, age)
     }
 
     /// Record what the configured targets cost against the floor the volume
@@ -1513,14 +1511,14 @@ fn subtree_is_stale_and_unretained(root: &Path, age: Duration) -> bool {
             if entry_meta.file_type().is_symlink() {
                 return false;
             }
-            if !older_than(&entry_meta, age).unwrap_or(false) {
-                return false;
-            }
             if path
                 .file_name()
                 .is_some_and(|name| name == consts::IOS_BUILD_RETENTION_MARKER)
                 && !older_than(&entry_meta, consts::IOS_BUILD_RETENTION).unwrap_or(false)
             {
+                return false;
+            }
+            if !older_than(&entry_meta, age).unwrap_or(false) {
                 return false;
             }
             if entry_meta.file_type().is_dir() {
@@ -2548,15 +2546,13 @@ mod tests {
 
         let idle_lsof = write_lsof_stub(directory.path(), "lsof-idle", 1);
         let process = Process::new(directory.path(), BTreeMap::new());
-        let mut storage = HostStorage::for_test(&cfg, &process).unwrap();
-        storage.set_lsof_program(idle_lsof);
-        storage.set_available_sequence([
-            consts::FREE_NORMAL,
-            consts::FREE_NORMAL,
-            consts::FREE_NORMAL,
-        ]);
+        let storage = HostStorage::for_test(&cfg, &process).unwrap();
 
-        storage.cleanup().unwrap();
+        storage
+            .prune_stale_pipeline_checkouts_with(HostStorage::DAY, &|path, deadline| {
+                super::super::checkouts::tree_is_idle_with(&process, &idle_lsof, path, deadline)
+            })
+            .unwrap();
 
         assert!(!stale_pipeline.exists());
         assert!(fresh_pipeline.exists());
@@ -2581,15 +2577,13 @@ mod tests {
 
         let failing_lsof = write_lsof_stub(directory.path(), "lsof-fail", 2);
         let process = Process::new(directory.path(), BTreeMap::new());
-        let mut storage = HostStorage::for_test(&cfg, &process).unwrap();
-        storage.set_lsof_program(failing_lsof);
-        storage.set_available_sequence([
-            consts::FREE_NORMAL,
-            consts::FREE_NORMAL,
-            consts::FREE_NORMAL,
-        ]);
+        let storage = HostStorage::for_test(&cfg, &process).unwrap();
 
-        storage.cleanup().unwrap();
+        storage
+            .prune_stale_pipeline_checkouts_with(HostStorage::DAY, &|path, deadline| {
+                super::super::checkouts::tree_is_idle_with(&process, &failing_lsof, path, deadline)
+            })
+            .unwrap();
 
         assert!(stale_pipeline.exists());
     }
@@ -2609,25 +2603,57 @@ mod tests {
         let pipeline = build_root.join("workspaces/gitlab/disrupt/kithara/2382115");
         let job_dir = pipeline.join("apple-ios-test/1");
         fs::create_dir_all(&job_dir).unwrap();
+        let marker = job_dir.join(consts::IOS_BUILD_RETENTION_MARKER);
+        fs::write(&marker, "").unwrap();
         let two_days_ago = SystemTime::now() - 2 * HostStorage::DAY;
         age_tree(&pipeline, two_days_ago);
-        fs::write(job_dir.join(consts::IOS_BUILD_RETENTION_MARKER), "").unwrap();
-        fs::File::open(&pipeline)
+        let one_hour_ago = SystemTime::now() - Duration::from_secs(60 * 60);
+        fs::File::open(&marker)
             .unwrap()
-            .set_times(FileTimes::new().set_modified(two_days_ago))
+            .set_times(FileTimes::new().set_modified(one_hour_ago))
             .unwrap();
 
         let idle_lsof = write_lsof_stub(directory.path(), "lsof-idle", 1);
         let process = Process::new(directory.path(), BTreeMap::new());
-        let mut storage = HostStorage::for_test(&cfg, &process).unwrap();
-        storage.set_lsof_program(idle_lsof);
-        storage.set_available_sequence([
-            consts::FREE_NORMAL,
-            consts::FREE_NORMAL,
-            consts::FREE_NORMAL,
-        ]);
+        let storage = HostStorage::for_test(&cfg, &process).unwrap();
 
-        storage.cleanup().unwrap();
+        storage
+            .prune_stale_pipeline_checkouts_with(Duration::from_secs(30 * 60), &|path, deadline| {
+                super::super::checkouts::tree_is_idle_with(&process, &idle_lsof, path, deadline)
+            })
+            .unwrap();
+
+        assert!(pipeline.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cleanup_retains_pipeline_checkout_published_during_lsof_probe() {
+        let directory = tempfile::tempdir().unwrap();
+        let host_root = directory.path().join("host");
+        let build_root = directory.path().join("builds");
+        fs::create_dir_all(&host_root).unwrap();
+        fs::create_dir_all(&build_root).unwrap();
+        let mut cfg = config(&host_root);
+        cfg.host.build_root = Some(build_root.clone());
+        cfg.host.pipeline_checkout_cleanup = None;
+
+        let pipeline = build_root.join("workspaces/gitlab/disrupt/kithara/2382115");
+        let job_dir = pipeline.join("apple-ios-test/1");
+        fs::create_dir_all(&job_dir).unwrap();
+        age_tree(&pipeline, SystemTime::now() - 2 * HostStorage::DAY);
+
+        let process = Process::new(directory.path(), BTreeMap::new());
+        let storage = HostStorage::for_test(&cfg, &process).unwrap();
+
+        storage
+            .prune_stale_pipeline_checkouts_with(HostStorage::DAY, &|path, _| {
+                let leases = path.join(".kithara-ci-leases");
+                fs::create_dir_all(&leases).unwrap();
+                fs::write(leases.join("producer"), "").unwrap();
+                true
+            })
+            .unwrap();
 
         assert!(pipeline.exists());
     }

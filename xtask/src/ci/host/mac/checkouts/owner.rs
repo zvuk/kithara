@@ -220,7 +220,11 @@ fn fence_checkout(path: &Path, pipeline_id: u64) -> Result<lease::Eviction, Cont
     })
 }
 
-fn tree_is_idle(process: &Process, path: &Path, deadline: Instant) -> bool {
+pub(in crate::ci::host::mac) fn tree_is_idle(
+    process: &Process,
+    path: &Path,
+    deadline: Instant,
+) -> bool {
     tree_is_idle_with(process, Path::new("/usr/sbin/lsof"), path, deadline)
 }
 
