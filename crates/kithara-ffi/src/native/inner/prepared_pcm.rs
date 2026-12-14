@@ -2182,6 +2182,125 @@ fn verify_mid_overlap_tempo_drop(capture: &MidOverlapCapture) {
     verify_mid_overlap_alignment_and_pitch(capture, outgoing_range, incoming_range, tempo_at);
 }
 
+fn beat_crossings_in_range(
+    spans: &[Consumption],
+    track: u64,
+    range: Range<u64>,
+    source_period: u64,
+) -> Vec<u64> {
+    let mut records: Vec<_> = spans
+        .iter()
+        .filter(|span| {
+            span.track == track && span.output_start < range.end && span.output_end > range.start
+        })
+        .collect();
+    records.sort_by_key(|span| span.output_start);
+    let period = u128::from(source_period);
+    let mut crossings = Vec::new();
+    for beat in 1..BEATS {
+        let target = u128::from(beat).saturating_mul(period);
+        for span in &records {
+            let start_off = range.start.saturating_sub(span.output_start);
+            let end_off = span
+                .output_end
+                .min(range.end)
+                .saturating_sub(span.output_start);
+            if end_off <= start_off {
+                continue;
+            }
+            let (Some((s_num, s_den)), Some((e_num, e_den))) = (
+                span.span.source_ratio_at(start_off),
+                span.span.source_ratio_at(end_off),
+            ) else {
+                continue;
+            };
+            let s_den = s_den.get();
+            let e_den = e_den.get();
+            let target_s = target.saturating_mul(s_den);
+            let target_e = target.saturating_mul(e_den);
+            if s_num <= target_s && target_e < e_num {
+                let s_pos = s_num.to_f64().expect("start num") / s_den.to_f64().expect("start den");
+                let e_pos = e_num.to_f64().expect("end num") / e_den.to_f64().expect("end den");
+                let frac = (target.to_f64().expect("target") - s_pos) / (e_pos - s_pos);
+                let delta = ((end_off - start_off).to_f64().expect("span len") * frac)
+                    .round()
+                    .to_u64()
+                    .expect("crossing offset");
+                crossings.push(span.output_start + start_off + delta);
+                break;
+            }
+        }
+    }
+    crossings
+}
+
+fn verify_post_drop_markers(
+    capture: &MidOverlapCapture,
+    left: &[f32],
+    post_drop_start: u64,
+    outgoing_end: u64,
+    incoming_end: u64,
+) {
+    let shifted_host_beat = whole_frames(60.0 / MID_OVERLAP_TARGET_BPM, capture.rate);
+    let outgoing_period =
+        u64::try_from(source_period(OUTGOING_BPM, capture.rate)).expect("outgoing beat");
+    let incoming_period =
+        u64::try_from(source_period(INCOMING_BPM, capture.rate)).expect("incoming beat");
+    let crossings = beat_crossings_in_range(
+        &capture.spans,
+        capture.incoming_track,
+        post_drop_start..incoming_end,
+        incoming_period,
+    );
+    let margin = u64::try_from(MARKER_FRAMES).expect("marker margin");
+    let overlap_beats: Vec<_> = crossings
+        .iter()
+        .copied()
+        .filter(|&frame| frame >= post_drop_start + margin && frame + margin <= outgoing_end)
+        .collect();
+    assert!(
+        !overlap_beats.is_empty(),
+        "no post-drop beat crossing inside overlap {}..{}",
+        post_drop_start,
+        outgoing_end
+    );
+    for beat_frame in overlap_beats {
+        let outgoing_pos = source_at(&capture.spans, capture.outgoing_track, beat_frame)
+            .expect("outgoing source at post-drop overlap beat");
+        assert!(
+            near_prepared_beat(outgoing_pos, u128::from(outgoing_period)),
+            "outgoing drifted off the incoming beat at post-drop overlap frame {beat_frame}"
+        );
+    }
+
+    let clean_beats: Vec<_> = crossings
+        .into_iter()
+        .filter(|&frame| frame >= post_drop_start + margin && frame + margin <= incoming_end)
+        .collect();
+    assert!(
+        clean_beats.len() >= 3,
+        "expected at least 3 post-drop beat crossings across overlap and solo, got {}",
+        clean_beats.len()
+    );
+    let slice_start = usize::try_from(clean_beats[0] - margin).expect("post-drop slice start");
+    let slice_end = usize::try_from(*clean_beats.last().expect("last beat") + margin)
+        .expect("post-drop slice end")
+        .min(left.len());
+    let expected_centers: Vec<_> = clean_beats
+        .iter()
+        .map(|&frame| usize::try_from(frame).expect("beat frame") - slice_start)
+        .collect();
+    let post_drop_markers = marker_failures(
+        &left[slice_start..slice_end],
+        shifted_host_beat,
+        Some(&expected_centers),
+    );
+    assert!(
+        post_drop_markers.is_empty(),
+        "post-drop overlap+solo audible markers missed the shifted 60 BPM centers: {post_drop_markers:?}"
+    );
+}
+
 fn verify_mid_overlap_alignment_and_pitch(
     capture: &MidOverlapCapture,
     outgoing_range: Range<u64>,
@@ -2238,6 +2357,13 @@ fn verify_mid_overlap_alignment_and_pitch(
     .expect("incoming post-drop solo rejects old 120 BPM Host lattice");
 
     let left = left_channel(&capture.pcm);
+    verify_post_drop_markers(
+        capture,
+        &left,
+        post_drop_start,
+        outgoing_range.end,
+        incoming_range.end,
+    );
     let outgoing_solo_start = usize::try_from(outgoing_range.start).expect("outgoing start");
     let outgoing_solo_end = usize::try_from(incoming_range.start).expect("incoming start");
     let incoming_solo_start = usize::try_from(outgoing_range.end).expect("outgoing end");
@@ -2245,11 +2371,6 @@ fn verify_mid_overlap_alignment_and_pitch(
         .expect("incoming end")
         .min(left.len());
     let incoming_solo = &left[incoming_solo_start.min(incoming_solo_end)..incoming_solo_end];
-    let post_drop_markers = marker_failures(incoming_solo, shifted_host_beat, None);
-    assert!(
-        post_drop_markers.is_empty(),
-        "post-drop incoming audible markers missed the 60 BPM lattice: {post_drop_markers:?}"
-    );
     assert!(
         tone_dominates(
             &left[outgoing_solo_start..outgoing_solo_end.min(left.len())],

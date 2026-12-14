@@ -248,7 +248,8 @@ mod tests {
     }
 
     async fn gated_grid(State(gate): State<Arc<Mutex<Option<oneshot::Receiver<()>>>>>) -> String {
-        if let Some(release) = gate.lock().take() {
+        let release = gate.lock().take();
+        if let Some(release) = release {
             let _ = release.await;
         }
         VALID_GRID_JSON.to_owned()
