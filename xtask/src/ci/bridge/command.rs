@@ -1,11 +1,11 @@
 use std::{
     collections::BTreeSet,
-    fs,
     path::{Path, PathBuf},
 };
 
 use anyhow::{Context, Result, bail};
 use clap::{Args, Subcommand};
+use kithara_devtools::common::project::load_config;
 use reqwest::Url;
 use serde::Deserialize;
 use tracing::info;
@@ -104,12 +104,7 @@ pub(super) enum TrustedAuthorValue {
 
 impl BridgeConfig {
     fn load(path: &Path) -> Result<Self> {
-        let text = fs::read_to_string(path)
-            .with_context(|| format!("reading bridge config {}", path.display()))?;
-        let config: Self = toml::from_str(&text)
-            .with_context(|| format!("parsing bridge config {}", path.display()))?;
-        config.validate()?;
-        Ok(config)
+        load_config(path, "bridge config", Self::validate)
     }
 
     fn validate(&self) -> Result<()> {
@@ -336,6 +331,8 @@ pub(crate) fn run(args: &BridgeArgs) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
     use anyhow::bail;
     use clap::Parser;
 
@@ -349,23 +346,73 @@ mod tests {
 
     fn config_with_temp_tokens(extra: &str) -> (tempfile::TempDir, BridgeConfig) {
         let directory = tempfile::tempdir().unwrap();
+        let text = substitute_temp_tokens(&directory, &format!("{}{}", example(), extra));
+        let config = toml::from_str::<BridgeConfig>(&text).unwrap();
+        (directory, config)
+    }
+
+    fn substitute_temp_tokens(directory: &tempfile::TempDir, text: &str) -> String {
         let github = directory.path().join("github.token");
         let gitlab = directory.path().join("gitlab.token");
         std::fs::write(&github, "token\n").unwrap();
         std::fs::write(&gitlab, "token\n").unwrap();
-        let text = format!(
-            "{}{}",
-            example()
-                .replace("/path/to/github-token", github.to_str().unwrap())
-                .replace("/path/to/gitlab-token", gitlab.to_str().unwrap())
-                .replace(
-                    "/path/to/bridge-state",
-                    directory.path().join("state").to_str().unwrap(),
-                ),
-            extra
+        text.replace("/path/to/github-token", github.to_str().unwrap())
+            .replace("/path/to/gitlab-token", gitlab.to_str().unwrap())
+            .replace(
+                "/path/to/bridge-state",
+                directory.path().join("state").to_str().unwrap(),
+            )
+    }
+
+    fn write_config_with_temp_tokens(text: &str) -> (tempfile::TempDir, PathBuf) {
+        let directory = tempfile::tempdir().unwrap();
+        let text = substitute_temp_tokens(&directory, text);
+        let path = directory.path().join("config.toml");
+        std::fs::write(&path, text).unwrap();
+        (directory, path)
+    }
+
+    #[test]
+    fn bridge_config_load_reports_a_missing_file() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("missing.toml");
+        let error = BridgeConfig::load(&path).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            format!("read bridge config: {}", path.display())
         );
-        let config = toml::from_str::<BridgeConfig>(&text).unwrap();
-        (directory, config)
+    }
+
+    #[test]
+    fn bridge_config_load_reports_malformed_toml() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("config.toml");
+        std::fs::write(&path, "[gitlab").unwrap();
+        let error = BridgeConfig::load(&path).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            format!("parse bridge config: {}", path.display())
+        );
+    }
+
+    #[test]
+    fn bridge_config_load_reports_validation_failure() {
+        let (_directory, path) = write_config_with_temp_tokens(&example().replace(
+            "github_repo = \"zvuk/kithara\"",
+            "github_repo = \"no-slash\"",
+        ));
+        let error = BridgeConfig::load(&path).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "github_repo must use a safe owner/name form"
+        );
+    }
+
+    #[test]
+    fn bridge_config_load_accepts_a_complete_config() {
+        let (_directory, path) = write_config_with_temp_tokens(&example());
+        let config = BridgeConfig::load(&path).unwrap();
+        assert_eq!(config.github_repo, "zvuk/kithara");
     }
 
     #[test]

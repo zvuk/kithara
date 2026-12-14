@@ -1,11 +1,11 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fs,
     net::{Ipv4Addr, SocketAddrV4},
     path::{Path, PathBuf},
 };
 
 use anyhow::{Context, Result, bail};
+use kithara_devtools::common::project::load_config;
 use serde::{Deserialize, Serialize};
 
 use crate::ci::{
@@ -204,12 +204,7 @@ impl LinuxHost {
     }
 
     pub(crate) fn load(path: &Path) -> Result<Self> {
-        let text = fs::read_to_string(path)
-            .with_context(|| format!("reading Linux CI profile {}", path.display()))?;
-        let host: Self = toml::from_str(&text)
-            .with_context(|| format!("parsing Linux CI profile {}", path.display()))?;
-        host.validate()?;
-        Ok(host)
+        load_config(path, "Linux CI profile", Self::validate)
     }
 
     pub(crate) fn validate(&self) -> Result<()> {
@@ -514,6 +509,8 @@ fn safe_label(value: &str) -> bool {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use std::fs;
+
     use super::*;
 
     /// An installed profile predating the budget must still load: the binary
@@ -596,6 +593,69 @@ pub(crate) mod tests {
         host.cleanup_deadline_seconds = 0;
 
         assert!(host.validate().is_err());
+
+        let directory = tempfile::tempdir().expect("temp dir");
+        let path = directory.path().join("linux-host.toml");
+        fs::write(&path, minimal_profile("cleanup_deadline_seconds = 0\n")).expect("write profile");
+        let error = LinuxHost::load(&path).expect_err("zero deadline must fail");
+        assert_eq!(
+            error.to_string(),
+            "Linux CI profile cleanup_deadline_seconds must be positive"
+        );
+    }
+
+    /// Missing profiles fail as the shared read diagnostic, not a silent default.
+    #[test]
+    fn a_missing_profile_fails_as_a_read_error() {
+        let path = PathBuf::from("/no/such/linux-host.toml");
+        let error = LinuxHost::load(&path).expect_err("missing profile must fail");
+        assert_eq!(
+            error.to_string(),
+            format!("read Linux CI profile: {}", path.display())
+        );
+    }
+
+    /// Malformed TOML fails as the shared parse diagnostic before validation.
+    #[test]
+    fn a_malformed_profile_fails_as_a_parse_error() {
+        let directory = tempfile::tempdir().expect("temp dir");
+        let path = directory.path().join("linux-host.toml");
+        fs::write(&path, "[network").expect("write profile");
+        let error = LinuxHost::load(&path).expect_err("malformed profile must fail");
+        assert_eq!(
+            error.to_string(),
+            format!("parse Linux CI profile: {}", path.display())
+        );
+    }
+
+    /// Minimal valid shape with one GitHub runner; `extra` injects overrides.
+    fn minimal_profile(extra: &str) -> String {
+        format!(
+            r#"
+cache_root = "/var/lib/kithara-ci"
+image_cache_env_file = "/etc/kithara-ci/cache/images.env"
+network = "kithara-ci"
+subnet = "172.16.240.0/24"
+free_bytes_for_a_job = 1
+{extra}
+[[repositories]]
+name = "octocat/kithara"
+token_file = "/etc/kithara-ci/tokens/octocat.token"
+
+[[runners]]
+name = "kithara-ci-octocat"
+sccache_s3_env_file = "/etc/kithara-ci/cache/octocat.env"
+cache_trust = "review"
+cache_scope = "review"
+cpus = 1
+memory = "1g"
+labels = ["self-hosted"]
+
+[runners.target]
+provider = "github"
+repository = "octocat/kithara"
+"#
+        )
     }
 
     /// kache reads the budget as whole gigabytes; anything else would reach
