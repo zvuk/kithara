@@ -18,7 +18,7 @@ async fn abr_switch_on_production_ladder_does_not_hang(
     tokio,
     native,
     serial,
-    timeout(Long),
+    timeout(Duration::from_secs(30)),
     hang_timeout_secs(3),
     tracing("kithara_abr=debug,kithara_audio=debug,kithara_hls=debug,kithara_stream=debug")
 )]
@@ -138,7 +138,7 @@ async fn abr_frozen_during_seek_resumes_after(temp_dir: TestTempDir) {
     tokio,
     native,
     serial,
-    timeout(Long),
+    timeout(Duration::from_secs(20)),
     hang_timeout_secs(3),
     tracing("kithara_abr=debug,kithara_abr_seek=debug,kithara_audio=info,kithara_hls=info")
 )]
