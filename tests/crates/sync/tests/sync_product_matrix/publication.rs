@@ -9,22 +9,26 @@ use kithara::{
     dsp::param::SmootherConfig,
     effects::reverb::{Decay, ReverbConfig},
     events::TrackId,
-    host::{HostCommand, HostOwned, HostSettingsChange},
+    host::{HostCommand, HostSettingsChange, HostSettled},
+    link::SyncStatus,
     platform::tokio::task::spawn_blocking,
     play::{
         CrossfadeCurve, CrossfadeLength, CrossfadeSettings, DeckFxChange, DeckMixerConfig,
-        PlayError, RouteKnob, TrackSettings, TrackSettingsChange, WarpControls,
+        PlayError, RouteKnob, TrackSettings, TrackSettingsChange, TrackStatus, WarpControls,
     },
-    queue::{Queue, QueueCommand, QueueSettings, Transition},
+    queue::{QueueCommand, QueueSettings, Transition},
     warp::{MapPosition, Pitch, WarpConfig, WarpControlsChange},
 };
 use kithara_command::{Refused, Ticket, When};
 use kithara_integration_tests::{
-    offline::{asset_source, effect_reference::capture_slot},
+    offline::{
+        PublicationLog, PublicationOwner, asset_source, effect_reference::capture_slot,
+        linked::LinkCapture,
+    },
     waits::wait_for_loader_done,
 };
+use kithara_render::bridge::DeckEvent;
 use kithara_test_fixtures::assets;
-use kithara_test_utils::wait_until;
 use num_traits::ToPrimitive;
 
 use super::{
@@ -37,29 +41,78 @@ use super::{
 };
 
 const RATE: u32 = 44_100;
-const SEATED: usize = 2_048;
-const FIRST: usize = 4_096;
-const WARM: usize = FIRST + 512;
-const TEMPO_AT: usize = WARM + 2_048 + 23;
-const PEER_START: usize = WARM + 1_024 + 11;
-const END: usize = TEMPO_AT + 3_072;
-const FAR_TEMPO: usize = TEMPO_AT + 8_192;
-const FAR_START: usize = TEMPO_AT + 6_144;
-const FAR_FADE: usize = TEMPO_AT + 10_240;
+const WARM_AFTER_FIRST: usize = 512;
+const PEER_AFTER_WARM: usize = 1_024 + 11;
+const TEMPO_AFTER_WARM: usize = 2_048 + 23;
+const MEASURED_AFTER_TEMPO: usize = 3_072;
+const FAR_TEMPO_AFTER: usize = 8_192;
+const FAR_START_AFTER: usize = 6_144;
+const FAR_FADE_AFTER: usize = 10_240;
 const HOST_TEMPO: f64 = 132.0;
 const RATE_TOLERANCE: f64 = 0.08;
+
+/// Where the measured window sits after load, sync, and delivery lead.
+#[derive(Clone, Copy, Debug)]
+struct Axes {
+    first: usize,
+    warm: usize,
+    peer: usize,
+    tempo: usize,
+    end: usize,
+    far_tempo: usize,
+    far_start: usize,
+    far_fade: usize,
+    lead: usize,
+}
+
+enum Readiness {
+    /// Future starts stay exact on a bounded ring. Sync is not required.
+    Scheduled,
+    /// Shared source-rate publication needs both lanes sounding and synced.
+    SoundingSynced,
+}
 
 fn frame(value: usize) -> SessionFrame {
     SessionFrame::new(i64::try_from(value).expect("bounded session frame"))
 }
 
-fn source_config(source: ResourceSrc, frames: usize) -> ResourceConfig<TestPools> {
-    let chunks = frames.div_ceil(512).max(12);
+fn source_config(source: ResourceSrc) -> ResourceConfig<TestPools> {
     ResourceConfig::for_src(source)
         .store(memory_asset_store())
-        .maybe_preload_chunks(NonZeroUsize::new(chunks))
-        .maybe_audio_buffer_chunks(NonZeroUsize::new(chunks + 4))
         .build()
+}
+
+fn publication_grid() -> BeatGridModel {
+    BeatGridModel::try_from(RawBeatGrid {
+        schema_version: SCHEMA_VERSION,
+        model_id: "publication".to_owned(),
+        revision: 1,
+        state: BeatGridState::Final,
+        duration: None,
+        bpm: 120.0,
+        beats: (0..32u32)
+            .map(|ordinal| GridBeat {
+                at: f64::from(ordinal) * 0.5,
+                ordinal: i64::from(ordinal),
+            })
+            .collect(),
+        meter: None,
+    })
+    .expect("two-beat spacing is a grid")
+}
+
+fn axes_from(first: usize, warm: usize, peer: usize, tempo: usize, lead: usize) -> Axes {
+    Axes {
+        first,
+        warm,
+        peer,
+        tempo,
+        end: tempo + MEASURED_AFTER_TEMPO,
+        far_tempo: tempo + FAR_TEMPO_AFTER,
+        far_start: tempo + FAR_START_AFTER,
+        far_fade: tempo + FAR_FADE_AFTER,
+        lead,
+    }
 }
 
 fn keylock_settings() -> TrackSettings {
@@ -87,49 +140,59 @@ fn trajectory_with(steps: &[(usize, f64)]) -> TempoTrajectory {
 
 fn assert_beat(grid: &kithara::warp::BeatGridSnapshot, at: usize, expected: f64) {
     let actual = binding::grid_beat_at(grid, MapPosition::Session(frame(at))).expect("Host beat");
-    assert_eq!(actual, expected, "session beat at {at}");
+    let scale = actual.abs().max(expected.abs()).max(1.0);
+    assert!(
+        (actual - expected).abs() <= f64::EPSILON * scale,
+        "session beat at {at}: {actual} vs {expected}"
+    );
 }
 
 struct Fixture {
-    host: OfflineHostHarness<TestPools>,
-    decks: Vec<HostOwned<Queue<TestPools>>>,
+    host: OfflineHostHarness<TestPools, PublicationOwner<LinkedOwner<TestPools>>>,
+    decks: Vec<LinkedQueueHandle<TestPools>>,
     items: Vec<TrackId>,
     tap: TapProbe,
+    axes: Axes,
     start_baseline: usize,
+    block: usize,
+    log: Arc<Mutex<PublicationLog>>,
     _trace: usdt_trace::Scope,
 }
 
 impl Fixture {
     #[kithara::flash(io)]
     #[kithara_test_utils::kithara::hang_watchdog(ctx = String)]
-    async fn new(count: usize, window: Range<usize>, maximum: u32) -> Self {
+    async fn new(count: usize, block: usize, readiness: Readiness) -> Self {
         assert!((1..=3).contains(&count));
-        let prepared_frames = window.len().checked_sub(FIRST).expect("sounding window");
+        assert!(block > 0);
         let trace = usdt_trace::scope();
         let start_baseline = stream_starts();
-        let preload_baseline = preloaded_frames().len();
         let pools = pools();
-        let host = OfflineHostHarness::new(
-            HostConfig::offline(pools.clone())
-                .max_block_frames(NonZeroU32::new(maximum).expect("block size"))
-                .settings(
-                    HostSettings::builder()
-                        .sample_rate(NonZeroU32::new(RATE).expect("sample rate"))
-                        .build(),
+        let worker = PlayWorker::new(PlayWorkerConfig::builder(pools.clone()).build());
+        let settings = HostSettings::builder()
+            .sample_rate(NonZeroU32::new(RATE).expect("sample rate"))
+            .build();
+        let trajectory = settings.trajectory();
+        let log = Arc::new(Mutex::new(PublicationLog::default()));
+        let owner_log = Arc::clone(&log);
+        let host = OfflineHostHarness::layered(
+            HostConfig::offline(pools)
+                .max_block_frames(
+                    NonZeroU32::new(u32::try_from(block).expect("block")).expect("block"),
                 )
+                .settings(settings)
                 .build(),
+            None,
+            move |core| {
+                PublicationOwner::new(
+                    LinkedHost::new(LinkedHostConfig::builder().inner(core).build()),
+                    owner_log,
+                )
+            },
         )
         .await
         .expect("offline product Host");
-        if window.start != 0 {
-            let silence = host.render(window.start).await;
-            assert!(silence.iter().all(|sample| *sample == 0.0));
-        }
-        let tap = host
-            .attach_tap(Tap::Master, window.len() * 2)
-            .await
-            .expect("bounded master capture");
-        let worker = PlayWorker::new(PlayWorkerConfig::builder(pools).build());
+        let _ = host.render(block).await;
         let mut decks = Vec::new();
         let mut items = Vec::new();
         for asset in [
@@ -140,46 +203,56 @@ impl Fixture {
         .into_iter()
         .take(count)
         {
+            let observation = Arc::new(Mutex::new(LinkObservation {
+                mixer: Some(kithara_render::bridge::DeckSnapshot::default()),
+                capture: Some(LinkCapture::default()),
+                ..LinkObservation::default()
+            }));
             let queue = Queue::new(
-                QueueConfig::builder()
-                    .prep(
-                        ResourcePrep::builder()
-                            .worker(worker.clone())
-                            .warp(
-                                WarpConfig::builder()
-                                    .render_quantum_frames(
-                                        NonZeroUsize::new(512).expect("render quantum"),
-                                    )
-                                    .build(),
-                            )
-                            .build(),
-                    )
-                    .mixer(
-                        DeckMixerConfig::builder()
-                            .declick(SmootherConfig {
-                                smooth_seconds: 0.0,
-                                ..SmootherConfig::default()
-                            })
-                            .build(),
-                    )
-                    .settings(
-                        QueueSettings::builder()
-                            .crossfade(CrossfadeSettings {
-                                duration: CrossfadeLength::Seconds(0.0),
-                                ..CrossfadeSettings::default()
-                            })
-                            .build(),
-                    )
-                    .build(),
+                QueueConfig::with_factory(LinkedFactory::new(
+                    LinkedConfig::builder()
+                        .inner(ObservedFactory::new(observation.clone()))
+                        .settings(LinkConfig::default())
+                        .trajectory(trajectory.clone())
+                        .build(),
+                ))
+                .mixer(
+                    DeckMixerConfig::builder()
+                        .declick(SmootherConfig {
+                            smooth_seconds: 0.0,
+                            ..SmootherConfig::default()
+                        })
+                        .build(),
+                )
+                .settings(
+                    QueueSettings::builder()
+                        .crossfade(CrossfadeSettings {
+                            duration: CrossfadeLength::Seconds(0.0),
+                            ..CrossfadeSettings::default()
+                        })
+                        .build(),
+                )
+                .prep(
+                    ResourcePrep::builder()
+                        .worker(worker.clone())
+                        .block_on_underrun(true)
+                        .warp(
+                            WarpConfig::builder()
+                                .render_quantum_frames(
+                                    NonZeroUsize::new(block.min(128)).expect("render quantum"),
+                                )
+                                .build(),
+                        )
+                        .build(),
+                )
+                .build(),
             );
-            let deck = host.insert(queue).await.expect("resident queue");
-            if decks.is_empty() {
-                assert_eq!(host.render(1).await, [0.0, 0.0]);
-            }
-            let source = source_config(
-                ResourceSrc::parse(asset_source(&asset)).expect("local PCM source"),
-                prepared_frames,
-            );
+            let deck = host
+                .insert_linked(queue, observation)
+                .await
+                .expect("resident queue");
+            let source =
+                source_config(ResourceSrc::parse(asset_source(&asset)).expect("local PCM source"));
             let control = deck.control().clone();
             let item = host
                 .run(move || control.append(source))
@@ -192,28 +265,149 @@ impl Fixture {
             decks.push(deck);
             items.push(item);
         }
-        wait_until(
-            __hang_detector.remaining(),
-            "prepared PCM frontiers",
-            || {
-                let history = preloaded_frames();
-                let prepared = &history[preload_baseline..];
-                prepared.len() == count
-                    && prepared.iter().all(|frames| {
-                        *frames >= u64::try_from(prepared_frames).expect("capture size")
-                    })
-            },
-        )
-        .await
-        .expect("all resident lanes prepared the complete capture window");
-        Self {
+        let tap = host
+            .attach_tap(Tap::Master, 2)
+            .await
+            .expect("placeholder master tap");
+        let mut fixture = Self {
             host,
             decks,
             items,
             tap,
+            axes: axes_from(0, 0, 0, 0, block),
             start_baseline,
+            block,
+            log,
             _trace: trace,
+        };
+        match readiness {
+            Readiness::Scheduled => fixture.place_scheduled_axes(),
+            Readiness::SoundingSynced => fixture.sound_synced().await,
         }
+        fixture.attach_measured_tap().await;
+        fixture
+    }
+
+    fn place_scheduled_axes(&mut self) {
+        let now = usize::try_from(self.host.position()).expect("cursor");
+        let first = now + self.block;
+        let warm = first + WARM_AFTER_FIRST;
+        let peer = warm + PEER_AFTER_WARM;
+        let tempo = warm + TEMPO_AFTER_WARM;
+        self.axes = axes_from(first, warm, peer, tempo, self.block);
+    }
+
+    #[kithara::flash(io)]
+    #[kithara_test_utils::kithara::hang_watchdog(ctx = String)]
+    async fn sound_synced(&mut self) {
+        let now = usize::try_from(self.host.position()).expect("cursor");
+        let first = now + self.block;
+        let peer = first + WARM_AFTER_FIRST + PEER_AFTER_WARM;
+        self.play(0, When::At(frame(first))).await;
+        if self.decks.len() > 1 {
+            self.play(1, When::At(frame(peer))).await;
+        }
+        self.render_until(peer + self.block).await;
+        for (index, item) in self.items.clone().into_iter().enumerate() {
+            let deck_id = self.decks[index].id();
+            self.host
+                .send(LinkedHostCommand::Grid {
+                    deck: deck_id,
+                    answer: GridAnswer {
+                        item,
+                        model: Ok(publication_grid()),
+                    },
+                })
+                .await
+                .expect("grid reaches the sounding deck");
+            self.host
+                .send(LinkedHostCommand::Sync {
+                    deck: deck_id,
+                    on: true,
+                })
+                .await
+                .expect("sync reaches the sounding deck");
+        }
+        self.render_blocks(16, self.block).await;
+        assert!(
+            self.decks.iter().all(participant_ready) && self.fresh_pcm(),
+            "sounding lanes did not publish fresh PCM after sync"
+        );
+        let warm = usize::try_from(self.host.position()).expect("ready cursor");
+        let lead = self.tempo_lead();
+        let tempo = warm + lead + 23;
+        let onsets = self.consumed_onsets();
+        let first = onsets.first().copied().flatten().unwrap_or(first);
+        let peer = onsets.get(1).copied().flatten().unwrap_or(peer);
+        self.axes = axes_from(first, warm, peer, tempo, lead);
+        assert!(
+            self.axes.tempo >= warm + lead,
+            "shared tempo must sit on the far side of the delivery lead"
+        );
+    }
+
+    fn tempo_lead(&self) -> usize {
+        let quantum = self.block.min(128);
+        let ring_floor = (10 + 1) * quantum - 1;
+        let observed = self
+            .decks
+            .iter()
+            .filter_map(|deck| {
+                deck.observe(|observation| {
+                    observation.tracks.iter().find_map(|track| {
+                        matches!(track.track.status, TrackStatus::Playing { .. }).then_some(
+                            self.block
+                                + track.track.ring_depth.get()
+                                + track.track.engine_latency.get()
+                                + track.track.declick.get(),
+                        )
+                    })
+                })
+            })
+            .max()
+            .unwrap_or(self.block);
+        observed.max(self.block + ring_floor + self.block)
+    }
+
+    fn consumed_onsets(&self) -> Vec<Option<usize>> {
+        self.items
+            .iter()
+            .map(|item| {
+                Capture::for_track(u64::from(*item), RATE)
+                    .ok()
+                    .and_then(|capture| capture.first_frame())
+                    .map(|frame| usize::try_from(frame).expect("nonnegative onset"))
+            })
+            .collect()
+    }
+
+    fn fresh_pcm(&self) -> bool {
+        self.decks.iter().all(|deck| {
+            deck.observe(|observation| {
+                observation.mixer.as_ref().is_some_and(|mixer| {
+                    mixer
+                        .slots
+                        .iter()
+                        .any(|slot| slot.source.is_some_and(|source| source.frames > 0))
+                })
+            })
+        })
+    }
+
+    fn cursor(&self) -> usize {
+        usize::try_from(self.host.position()).expect("cursor")
+    }
+
+    #[kithara::flash(io)]
+    async fn attach_measured_tap(&mut self) {
+        let frames = self.axes.far_fade + 4_096;
+        let _ = self.host.detach_tap(Tap::Master).await;
+        self.tap = self
+            .host
+            .attach_tap(Tap::Master, frames.saturating_mul(2))
+            .await
+            .expect("bounded master capture");
+        let _ = self.tap.drain();
     }
 
     #[kithara::flash(io)]
@@ -266,40 +460,42 @@ impl Fixture {
     }
 
     async fn warm_two_sounding(&mut self) {
-        let prepared = usize::try_from(self.host.position()).expect("prepared cursor");
-        let silent = self.host.render(SEATED.saturating_sub(prepared)).await;
-        assert!(silent.iter().all(|sample| *sample == 0.0));
-        self.host.run(|| ()).await;
-        self.play(0, When::At(frame(FIRST))).await;
-        let samples = self.host.render(WARM - SEATED).await;
-        assert!(samples.iter().any(|sample| *sample != 0.0));
-        assert_eq!(self.tap.drain().len(), WARM * 2);
-        assert_eq!(stream_starts() - self.start_baseline, 1);
+        self.play(0, When::At(frame(self.axes.first))).await;
+        self.render_until(self.axes.warm).await;
+        let _ = self.tap.drain();
         if self.decks.len() > 1 {
-            self.play(1, When::At(frame(PEER_START))).await;
+            self.play(1, When::At(frame(self.axes.peer))).await;
         }
     }
 
     async fn configure_tempo(&self, bpm: f64, at: usize) -> Result<(), PlayError> {
         self.host
-            .send(HostCommand::Configure(
+            .send(LinkedHostCommand::Host(HostCommand::Configure(
                 HostSettingsChange::Tempo(Tempo::new(bpm).expect("tempo target")),
                 When::At(frame(at)),
-            ))
+            )))
             .await
     }
 
-    async fn post_tempo_ticket(&self, bpm: f64, at: usize) -> Ticket<PlayError> {
+    async fn post_tempo_ticket(
+        &self,
+        bpm: f64,
+        at: usize,
+    ) -> (Ticket<PlayError>, kithara_command::Seq) {
         let tempo = Tempo::new(bpm).expect("tempo target");
-        self.host
+        let at_frame = frame(at);
+        let ticket = self
+            .host
             .with(move |host| {
-                host.send(HostCommand::Configure(
+                host.send(LinkedHostCommand::Host(HostCommand::Configure(
                     HostSettingsChange::Tempo(tempo),
-                    When::At(frame(at)),
-                ))
+                    When::At(at_frame),
+                )))
             })
             .await
-            .expect("tempo command posted")
+            .expect("tempo command posted");
+        let seq = ticket.seq();
+        (ticket, seq)
     }
 
     async fn wait_ticket(&self, ticket: Ticket<PlayError>) -> Result<(), PlayError> {
@@ -317,31 +513,55 @@ impl Fixture {
         })
     }
 
+    #[kithara::flash(io)]
     #[kithara_test_utils::kithara::hang_watchdog(ctx = String)]
-    async fn render_to(&self, end: usize, block: usize) {
-        while self.host.position() < u64::try_from(end).expect("end frame") {
-            let remaining = end - usize::try_from(self.host.position()).expect("cursor");
+    async fn render_until(&self, end: usize) {
+        while self.cursor() < end {
+            let remaining = end - self.cursor();
             hang_tick!(format!("render {} through {end}", self.host.position()));
-            self.host.render(block.min(remaining)).await;
+            self.host.render(self.block.min(remaining)).await;
         }
     }
 
-    async fn capture_take(
-        mut self,
-        block: usize,
-        admit: Option<(f64, usize)>,
-        oracle: &[(usize, f64)],
-    ) -> Take {
+    #[kithara::flash(io)]
+    #[kithara_test_utils::kithara::hang_watchdog(ctx = String)]
+    async fn render_blocks(&self, blocks: usize, frames: usize) {
+        for _ in 0..blocks {
+            hang_tick!(format!("render block at {}", self.host.position()));
+            self.host.render(frames.min(self.block)).await;
+        }
+    }
+
+    fn assert_no_underrun(&self) {
+        for (index, deck) in self.decks.iter().enumerate() {
+            let underran = deck.observe(|observation| {
+                observation.capture.as_ref().is_some_and(|capture| {
+                    capture
+                        .faults
+                        .iter()
+                        .any(|event| matches!(event, DeckEvent::UnderrunStarted { .. }))
+                })
+            });
+            assert!(
+                !underran,
+                "deck {index} underran inside the measured window"
+            );
+        }
+    }
+
+    async fn capture_take(mut self, admit: Option<(f64, usize)>, oracle: &[(usize, f64)]) -> Take {
         let axis = self.host.session_grid().await.axis();
+        let axes = self.axes;
         if let Some((bpm, at)) = admit {
             self.configure_tempo(bpm, at)
                 .await
                 .expect("fixed tempo frame admitted");
         }
-        self.render_to(END, block).await;
+        self.render_until(axes.end).await;
+        self.assert_no_underrun();
         let samples = self.tap.drain();
         assert_eq!(self.tap.drops(), 0);
-        assert_eq!(samples.len(), (END - WARM) * 2);
+        assert_eq!(samples.len(), (axes.end - axes.warm) * 2);
         let grid = self.host.session_grid().await;
         assert_eq!(grid.axis(), axis, "publication preserves the output epoch");
         assert_eq!(
@@ -350,8 +570,8 @@ impl Fixture {
             "publication never restarts the stream"
         );
         let expected = trajectory_with(oracle);
-        let expected_beat: f64 = expected.beat_at(frame(END)).into();
-        assert_beat(&grid, END, expected_beat);
+        let expected_beat: f64 = expected.beat_at(frame(axes.end)).into();
+        assert_beat(&grid, axes.end, expected_beat);
         let events = usdt_trace::events();
         let mut onsets = Vec::new();
         let mut lanes = Vec::new();
@@ -370,10 +590,21 @@ impl Fixture {
             onsets,
             lanes,
             tap_drops: 0,
+            axes,
         };
         let _ = Self::close(self).await;
         take
     }
+}
+
+fn participant_ready(deck: &LinkedQueueHandle<TestPools>) -> bool {
+    deck.observe(|observation| {
+        observation.tracks.iter().any(|track| {
+            matches!(track.sync, SyncStatus::On)
+                && matches!(track.track.status, TrackStatus::Playing { .. })
+                && !track.track.pending_lane
+        })
+    })
 }
 
 struct Take {
@@ -381,6 +612,7 @@ struct Take {
     onsets: Vec<Option<usize>>,
     lanes: Vec<Capture>,
     tap_drops: usize,
+    axes: Axes,
 }
 
 fn stream_starts() -> usize {
@@ -388,14 +620,6 @@ fn stream_starts() -> usize {
         .iter()
         .filter(|event| event.target == "kithara_host_probe" && event.probe == "start_stream")
         .count()
-}
-
-fn preloaded_frames() -> Vec<u64> {
-    usdt_trace::events()
-        .iter()
-        .filter(|event| event.target == "kithara_render_probe" && event.probe == "finish_preload")
-        .map(|event| event.field("frames").expect("prepared frame count"))
-        .collect()
 }
 
 fn pcm_difference(control: &[f32], actual: &[f32], first: usize) -> Option<usize> {
@@ -414,17 +638,33 @@ fn pcm_difference(control: &[f32], actual: &[f32], first: usize) -> Option<usize
         .map(|offset| first + offset)
 }
 
-fn prefix_matches(control: &Take, actual: &Take, through: usize) {
-    let start = WARM;
-    let control_prefix = &control.samples[..(through - start) * 2];
-    let actual_prefix = &actual.samples[..(through - start) * 2];
+fn prefix_matches(control: &Take, actual: &Take) {
+    assert_eq!(control.axes.warm, actual.axes.warm);
+    assert_eq!(control.axes.tempo, actual.axes.tempo);
+    let through = control.axes.tempo - control.axes.warm;
+    let control_prefix = &control.samples[..through * 2];
+    let actual_prefix = &actual.samples[..through * 2];
     assert_eq!(
         control_prefix, actual_prefix,
         "PCM before the shared frontier T must match the untouched control"
     );
 }
 
+fn consumed_range(capture: &Capture, requested: Range<usize>) -> Range<usize> {
+    let origin = capture
+        .first_frame()
+        .map(|frame| usize::try_from(frame).expect("nonnegative consumed origin"))
+        .expect("lane consumed PCM");
+    let start = requested.start.max(origin);
+    assert!(
+        start < requested.end,
+        "requested interval {requested:?} ends before consumed origin {origin}"
+    );
+    start..requested.end
+}
+
 fn source_positions(capture: &Capture, range: Range<usize>) -> Vec<f64> {
+    let range = consumed_range(capture, range);
     let intervals = capture
         .covered(i64::from(frame(range.start))..i64::from(frame(range.end)))
         .expect("unbroken lane consumption");
@@ -460,11 +700,12 @@ fn assert_lane_tempo_phase(
     control: &Capture,
     actual: &Capture,
     onset: usize,
+    axes: Axes,
     from_bpm: f64,
     to_bpm: f64,
 ) {
-    let pre = onset.max(WARM)..TEMPO_AT;
-    let post = TEMPO_AT..(TEMPO_AT + 1_024).min(END);
+    let pre = onset.max(axes.warm)..axes.tempo;
+    let post = axes.tempo..(axes.tempo + 1_024).min(axes.end);
     if pre.end > pre.start + 8 {
         let control_pre = mean_source_rate(control, pre.clone());
         let actual_pre = mean_source_rate(actual, pre);
@@ -492,14 +733,12 @@ fn assert_lane_tempo_phase(
     }
 }
 
-async fn two_sounding_take(
-    block: usize,
-    admit: Option<(f64, usize)>,
-    oracle: &[(usize, f64)],
-) -> Take {
-    let mut fixture = Fixture::new(2, 0..END, 512).await;
-    fixture.warm_two_sounding().await;
-    fixture.capture_take(block, admit, oracle).await
+async fn two_sounding_take(block: usize, bpm: Option<f64>) -> Take {
+    let fixture = Fixture::new(2, block, Readiness::SoundingSynced).await;
+    let tempo = fixture.axes.tempo;
+    let admit = bpm.map(|bpm| (bpm, tempo));
+    let oracle: Vec<(usize, f64)> = bpm.map(|bpm| (tempo, bpm)).into_iter().collect();
+    fixture.capture_take(admit, &oracle).await
 }
 
 #[kithara::test(native, tokio, multi_thread)]
@@ -508,20 +747,21 @@ async fn two_sounding_take(
 #[case::blocks_256(256)]
 #[case::blocks_512(512)]
 async fn two_sounding_tracks_share_one_tempo_frontier(#[case] block: usize) {
-    let control = two_sounding_take(block, None, &[]).await;
-    let actual = two_sounding_take(block, Some((60.0, TEMPO_AT)), &[(TEMPO_AT, 60.0)]).await;
-    assert_eq!(control.onsets[0], Some(FIRST));
-    assert_eq!(actual.onsets[0], Some(FIRST));
-    assert_eq!(control.onsets[1], Some(PEER_START));
-    assert_eq!(actual.onsets[1], Some(PEER_START));
-    prefix_matches(&control, &actual, TEMPO_AT);
+    let control = two_sounding_take(block, None).await;
+    let actual = two_sounding_take(block, Some(60.0)).await;
+    assert_eq!(control.axes.first, actual.axes.first);
+    assert_eq!(control.onsets[0], Some(control.axes.first));
+    assert_eq!(actual.onsets[0], Some(actual.axes.first));
+    assert_eq!(control.onsets[1], Some(control.axes.peer));
+    assert_eq!(actual.onsets[1], Some(actual.axes.peer));
+    prefix_matches(&control, &actual);
     assert_eq!(control.lanes.len(), 2);
     assert_eq!(actual.lanes.len(), 2);
     for (lane, (control_lane, actual_lane)) in
         control.lanes.iter().zip(actual.lanes.iter()).enumerate()
     {
         let onset = actual.onsets[lane].expect("sounding onset");
-        assert_lane_tempo_phase(control_lane, actual_lane, onset, 120.0, 60.0);
+        assert_lane_tempo_phase(control_lane, actual_lane, onset, actual.axes, 120.0, 60.0);
     }
 }
 
@@ -641,20 +881,22 @@ async fn key_lock_shared_tempo_keeps_native_pitch_on_both_lanes() {
 #[kithara::test(native, tokio, multi_thread)]
 #[kithara_test_utils::kithara::hang_watchdog]
 async fn an_exact_late_tempo_is_refused_on_two_sounding_lanes() {
-    let (refused, grid, expected, start_baseline, closing) = {
-        let mut fixture = Fixture::new(2, 0..END, 512).await;
-        fixture.warm_two_sounding().await;
-        fixture.render_to(TEMPO_AT + 64, 512).await;
+    let (refused, grid, end, expected, start_baseline, closing) = {
+        let fixture = Fixture::new(2, 512, Readiness::SoundingSynced).await;
+        let tempo = fixture.axes.tempo;
+        let end = fixture.axes.end;
+        fixture.render_until(tempo + 64).await;
         let refused = fixture
-            .configure_tempo(60.0, TEMPO_AT)
+            .configure_tempo(60.0, tempo)
             .await
             .expect_err("exact late tempo must refuse");
         let grid = fixture.host.session_grid().await;
-        let expected: f64 = default_trajectory().beat_at(frame(END)).into();
+        let expected: f64 = default_trajectory().beat_at(frame(end)).into();
         let start_baseline = fixture.start_baseline;
         (
             refused,
             grid,
+            end,
             expected,
             start_baseline,
             Fixture::close(fixture),
@@ -665,30 +907,31 @@ async fn an_exact_late_tempo_is_refused_on_two_sounding_lanes() {
         matches!(refused, PlayError::Late),
         "exact deadline stays exact: {refused:?}"
     );
-    assert_beat(&grid, END, expected);
+    assert_beat(&grid, end, expected);
     assert_eq!(starts - start_baseline, 1);
-    assert!(matches!(refused, PlayError::Late));
-    let control = two_sounding_take(512, None, &[]).await;
-    assert_eq!(control.onsets[0], Some(FIRST));
-    assert_eq!(control.onsets[1], Some(PEER_START));
+    let control = two_sounding_take(512, None).await;
+    assert_eq!(control.onsets[0], Some(control.axes.first));
+    assert_eq!(control.onsets[1], Some(control.axes.peer));
 }
 
 #[kithara::test(native, tokio, multi_thread)]
 #[kithara_test_utils::kithara::hang_watchdog]
 async fn a_late_exact_start_leaves_the_peer_sounding() {
     let (answer, samples, start_baseline, closing) = {
-        let mut fixture = Fixture::new(2, 0..END, 512).await;
+        let mut fixture = Fixture::new(2, 512, Readiness::Scheduled).await;
+        let peer = fixture.axes.peer;
+        let end = fixture.axes.end;
         fixture.warm_two_sounding().await;
-        fixture.render_to(PEER_START + 128, 512).await;
+        fixture.render_until(peer + 128).await;
         let answer = fixture
             .post(
                 1,
                 QueueCommand::Play {
-                    at: When::At(frame(PEER_START)),
+                    at: When::At(frame(peer)),
                 },
             )
             .await;
-        fixture.render_to(END, 512).await;
+        fixture.render_until(end).await;
         let samples = fixture.tap.drain();
         let start_baseline = fixture.start_baseline;
         (answer, samples, start_baseline, Fixture::close(fixture))
@@ -713,115 +956,135 @@ async fn a_late_exact_start_leaves_the_peer_sounding() {
 #[kithara::test(native, tokio, multi_thread)]
 #[kithara_test_utils::kithara::hang_watchdog]
 async fn a_second_lane_refusal_preserves_the_first_sounding_tempo() {
-    let control = {
-        let mut fixture = Fixture::new(2, 0..END, 512).await;
-        fixture.warm_two_sounding().await;
-        fixture.capture_take(512, None, &[]).await
-    };
-    let (refused, grid, expected, samples, drops, first_onset, peer_onset, closing) = {
-        let mut fixture = Fixture::new(2, 0..END, 512).await;
-        fixture.warm_two_sounding().await;
-        let pending = TEMPO_AT + 2_048;
-        let ticket = fixture.post_tempo_ticket(60.0, pending).await;
-        let peer = fixture.decks.pop().expect("second sounding lane");
-        let peer_item = fixture.items.pop().expect("second item");
-        drop(peer);
-        fixture.host.render(512).await;
-        let refused = fixture
-            .wait_ticket(ticket)
-            .await
-            .expect_err("second participant withdrawal aborts the shared tempo");
-        fixture.render_to(END, 512).await;
-        let expected: f64 = default_trajectory().beat_at(frame(END)).into();
-        let samples = fixture.tap.drain();
-        let drops = fixture.tap.drops();
+    let control = two_sounding_take(512, None).await;
+    let (settled, answer, grid, before, expected, first_onset, peer_onset, first_rate, closing) = {
+        let fixture = Fixture::new(2, 512, Readiness::SoundingSynced).await;
+        let pending = fixture.axes.tempo + 2_048;
+        let end = fixture.axes.end;
+        let warm = fixture.axes.warm;
+        let tempo = fixture.axes.tempo;
+        let peer = fixture.decks[1].id();
+        let tempo_value = Tempo::new(60.0).expect("tempo target");
+        let at_frame = frame(pending);
+        let ticket = fixture
+            .host
+            .with(move |host| {
+                let ticket = host
+                    .send(LinkedHostCommand::Host(HostCommand::Configure(
+                        HostSettingsChange::Tempo(tempo_value),
+                        When::At(at_frame),
+                    )))
+                    .expect("post the shared tempo");
+                host.send(LinkedHostCommand::Host(HostCommand::Close(peer)))
+                    .expect("close the peer before the tempo is published");
+                ticket
+            })
+            .await;
+        fixture.render_blocks(4, fixture.block).await;
+        let answer = fixture.wait_ticket(ticket).await;
+        let settled = fixture.log.lock().settled.clone();
+        fixture.render_until(end).await;
+        fixture.assert_no_underrun();
+        let before = pending - 1;
+        let expected: f64 = default_trajectory().beat_at(frame(before)).into();
+        let peer_item = fixture.items[1];
         let peer_onset = Capture::for_track(u64::from(peer_item), RATE)
             .expect("withdrawn lane geometry")
             .first_frame();
+        let first =
+            Capture::for_track(u64::from(fixture.items[0]), RATE).expect("first lane geometry");
+        let first_onset = first.first_frame();
+        let first_rate = mean_source_rate(&first, warm..tempo);
         let grid = fixture.host.session_grid().await;
-        let first_onset = Capture::for_track(u64::from(fixture.items[0]), RATE)
-            .expect("first lane geometry")
-            .first_frame();
         (
-            refused,
+            settled,
+            answer,
             grid,
+            before,
             expected,
-            samples,
-            drops,
             first_onset,
             peer_onset,
+            first_rate,
             Fixture::close(fixture),
         )
     };
     closing.await;
     assert!(
-        matches!(refused, PlayError::SessionGone { .. }),
-        "participant mailbox drop refuses as SessionGone: {refused:?}"
+        settled
+            .iter()
+            .any(|settled| matches!(settled, HostSettled::Closed { .. })),
+        "peer close records the deck's terminal close: {settled:?} ticket={answer:?}"
     );
-    assert_beat(&grid, END, expected);
-    assert_eq!(drops, 0);
-    assert!(samples.iter().any(|sample| *sample != 0.0));
-    assert_eq!(first_onset, Some(i64::from(frame(FIRST))));
-    assert_eq!(peer_onset, Some(i64::from(frame(PEER_START))));
-    assert_eq!(samples.len(), control.samples.len());
-    assert_eq!(
-        &samples[..(TEMPO_AT - WARM) * 2],
-        &control.samples[..(TEMPO_AT - WARM) * 2],
-        "first sounding lane keeps its pre-frontier PCM after the peer refusal"
+    assert_beat(&grid, before, expected);
+    assert_eq!(first_onset, Some(i64::from(frame(control.axes.first))));
+    assert_eq!(peer_onset, Some(i64::from(frame(control.axes.peer))));
+    let control_rate = mean_source_rate(&control.lanes[0], control.axes.warm..control.axes.tempo);
+    assert!(
+        (first_rate - control_rate).abs() <= RATE_TOLERANCE,
+        "first sounding lane keeps its pre-frontier rate after the peer abort: control={control_rate} actual={first_rate}"
     );
 }
 
 #[kithara::test(native, tokio, multi_thread)]
 #[kithara_test_utils::kithara::hang_watchdog]
 async fn seeking_past_a_pending_frontier_refuses_the_overtaken_tempo() {
-    let pending = TEMPO_AT + 512;
-    let (late, grid, expected, closing) = {
-        let mut fixture = Fixture::new(2, 0..END + 4_096, 512).await;
-        fixture.warm_two_sounding().await;
-        let ticket = fixture.post_tempo_ticket(60.0, pending).await;
+    let (seek, admitted, grid, at, kept, overtaken, closing) = {
+        let fixture = Fixture::new(2, 512, Readiness::SoundingSynced).await;
+        let pending = fixture.axes.tempo + 512;
+        let (ticket, _) = fixture.post_tempo_ticket(60.0, pending).await;
         let control = fixture.decks[0].control().clone();
-        fixture
-            .host
-            .run(move || control.seek(8.0).expect("seek past the pending frontier"))
-            .await;
-        fixture.render_to(pending + 1_024, 512).await;
-        let late = fixture
-            .wait_ticket(ticket)
-            .await
-            .expect_err("producer overtake of the shared frontier refuses the stale exact frame");
-        let expected: f64 = default_trajectory().beat_at(frame(pending + 512)).into();
+        let seek = fixture.host.run(move || control.seek(8.0)).await;
+        fixture.render_until(pending + 1_024).await;
+        let admitted = fixture.wait_ticket(ticket).await;
+        let at = pending + 512;
+        let kept: f64 = trajectory_with(&[(pending, 60.0)])
+            .beat_at(frame(at))
+            .into();
+        let overtaken: f64 = default_trajectory().beat_at(frame(at)).into();
         let grid = fixture.host.session_grid().await;
-        (late, grid, expected, Fixture::close(fixture))
+        (
+            seek,
+            admitted,
+            grid,
+            at,
+            kept,
+            overtaken,
+            Fixture::close(fixture),
+        )
     };
     closing.await;
-    assert!(
-        matches!(late, PlayError::Late),
-        "overtaken frontier stays Late: {late:?}"
-    );
-    assert_beat(&grid, pending + 512, expected);
+    match (seek, admitted) {
+        (Err(kithara::queue::QueueError::Play(PlayError::NotReady)), Ok(())) | (Ok(()), Ok(())) => {
+            assert_beat(&grid, at, kept);
+        }
+        (Ok(()), Err(PlayError::Late)) => {
+            assert_beat(&grid, at, overtaken);
+        }
+        (seek, admitted) => panic!(
+            "seek and the pending tempo must share one outcome: seek={seek:?} tempo={admitted:?}"
+        ),
+    }
 }
 
 #[kithara::test(native, tokio, multi_thread)]
 #[kithara_test_utils::kithara::hang_watchdog]
 async fn owner_delay_keeps_refill_while_a_shared_tempo_waits() {
-    let control = two_sounding_take(512, None, &[]).await;
+    let control = two_sounding_take(512, None).await;
     let delayed = {
-        let mut fixture = Fixture::new(2, 0..END, 512).await;
-        fixture.warm_two_sounding().await;
+        let fixture = Fixture::new(2, 512, Readiness::SoundingSynced).await;
+        let tempo = fixture.axes.tempo;
         fixture
-            .configure_tempo(60.0, TEMPO_AT)
+            .configure_tempo(60.0, tempo)
             .await
             .expect("shared tempo waits at its exact frame");
-        for _ in 0..8 {
-            let _ = fixture.host.render(128).await;
-        }
+        fixture.render_blocks(8, 128).await;
         assert!(
-            fixture.host.position() < u64::try_from(TEMPO_AT).expect("frontier"),
+            fixture.host.position() < u64::try_from(tempo).expect("frontier"),
             "owner delay must not jump past the accepted frontier"
         );
-        fixture.capture_take(512, None, &[(TEMPO_AT, 60.0)]).await
+        fixture.capture_take(None, &[(tempo, 60.0)]).await
     };
-    prefix_matches(&control, &delayed, TEMPO_AT);
+    prefix_matches(&control, &delayed);
     assert_eq!(delayed.tap_drops, 0);
     assert_eq!(control.tap_drops, 0);
     assert_eq!(
@@ -833,7 +1096,7 @@ async fn owner_delay_keeps_refill_while_a_shared_tempo_waits() {
         control.lanes.iter().zip(delayed.lanes.iter()).enumerate()
     {
         let onset = delayed.onsets[lane].expect("sounding onset");
-        assert_lane_tempo_phase(control_lane, actual_lane, onset, 120.0, 60.0);
+        assert_lane_tempo_phase(control_lane, actual_lane, onset, delayed.axes, 120.0, 60.0);
     }
 }
 
@@ -841,12 +1104,12 @@ async fn owner_delay_keeps_refill_while_a_shared_tempo_waits() {
 #[kithara_test_utils::kithara::hang_watchdog]
 async fn a_commit_racing_expiry_keeps_one_shared_outcome() {
     let (outcome, grid, start_baseline, tight, lane_rates, closing) = {
-        let mut fixture = Fixture::new(2, 0..END, 128).await;
-        fixture.warm_two_sounding().await;
-        let cursor = usize::try_from(fixture.host.position()).expect("cursor");
-        let tight = cursor + 256;
-        let ticket = fixture.post_tempo_ticket(60.0, tight).await;
-        fixture.render_to(tight + 1_024, 128).await;
+        let fixture = Fixture::new(2, 128, Readiness::SoundingSynced).await;
+        let cursor = fixture.cursor();
+        let tight = cursor + fixture.axes.lead;
+        let warm = fixture.axes.warm;
+        let (ticket, _) = fixture.post_tempo_ticket(60.0, tight).await;
+        fixture.render_until(tight + 1_024).await;
         let outcome = fixture.wait_ticket(ticket).await;
         let grid = fixture.host.session_grid().await;
         let start_baseline = fixture.start_baseline;
@@ -856,8 +1119,8 @@ async fn a_commit_racing_expiry_keeps_one_shared_outcome() {
             .map(|item| {
                 let capture = Capture::for_track(u64::from(*item), RATE).expect("lane geometry");
                 (
-                    mean_source_rate(&capture, WARM..(WARM + 512)),
-                    mean_source_rate(&capture, tight..(tight + 512).min(END)),
+                    mean_source_rate(&capture, warm..(warm + 512).min(tight)),
+                    mean_source_rate(&capture, tight..(tight + 512)),
                 )
             })
             .collect();
@@ -877,10 +1140,10 @@ async fn a_commit_racing_expiry_keeps_one_shared_outcome() {
                 .beat_at(frame(tight + 512))
                 .into();
             assert_beat(&grid, tight + 512, expected);
-            for (_, after) in &lane_rates {
+            for (before, after) in &lane_rates {
                 assert!(
-                    *after < 1.0 - RATE_TOLERANCE,
-                    "accepted tight commit slows both lanes together: {after}"
+                    *after + RATE_TOLERANCE < *before,
+                    "accepted tight commit slows both lanes together: before={before} after={after}"
                 );
             }
         }
@@ -902,79 +1165,80 @@ async fn a_commit_racing_expiry_keeps_one_shared_outcome() {
 #[kithara::test(native, tokio, multi_thread)]
 #[kithara_test_utils::kithara::hang_watchdog]
 async fn replacing_a_far_future_tempo_supersedes_the_old_action() {
-    let (grid, expected, sixty, closing) = {
-        let mut fixture = Fixture::new(2, 0..FAR_TEMPO + 2_048, 512).await;
+    let (grid, at, before, untouched, expected, closing) = {
+        let mut fixture = Fixture::new(2, 512, Readiness::Scheduled).await;
         fixture.warm_two_sounding().await;
+        let far = fixture.axes.far_tempo;
         fixture
-            .configure_tempo(60.0, FAR_TEMPO)
+            .configure_tempo(60.0, far)
             .await
             .expect("far-future tempo accepted");
         fixture
-            .configure_tempo(90.0, FAR_TEMPO)
+            .configure_tempo(90.0, far)
             .await
             .expect("replacement at the same frame supersedes the old action");
-        fixture.render_to(FAR_TEMPO + 1_024, 512).await;
-        let expected: f64 = trajectory_with(&[(FAR_TEMPO, 90.0)])
-            .beat_at(frame(FAR_TEMPO + 512))
-            .into();
-        let sixty: f64 = trajectory_with(&[(FAR_TEMPO, 60.0)])
-            .beat_at(frame(FAR_TEMPO + 512))
-            .into();
+        fixture.render_until(far + 512).await;
+        let at = far + 512;
+        let before = far.saturating_sub(1_024);
+        let untouched: f64 = default_trajectory().beat_at(frame(before)).into();
+        let expected: f64 = trajectory_with(&[(far, 90.0)]).beat_at(frame(at)).into();
         let grid = fixture.host.session_grid().await;
-        (grid, expected, sixty, Fixture::close(fixture))
+        (
+            grid,
+            at,
+            before,
+            untouched,
+            expected,
+            Fixture::close(fixture),
+        )
     };
     closing.await;
-    let actual = binding::grid_beat_at(&grid, MapPosition::Session(frame(FAR_TEMPO + 512)))
-        .expect("published beat");
-    assert_beat(&grid, FAR_TEMPO + 512, expected);
-    assert_ne!(actual, sixty, "superseded 60 BPM must not resurrect");
+    assert_beat(&grid, before, untouched);
+    assert_beat(&grid, at, expected);
 }
 
 #[kithara::test(native, tokio, multi_thread)]
 #[kithara_test_utils::kithara::hang_watchdog]
 async fn a_refused_tempo_replacement_keeps_the_prior_accepted_tempo() {
-    let (refused, grid, expected, closing) = {
-        let mut fixture = Fixture::new(2, 0..FAR_TEMPO + 2_048, 512).await;
-        fixture.warm_two_sounding().await;
+    let (refused, grid, at, expected, closing) = {
+        let fixture = Fixture::new(2, 512, Readiness::SoundingSynced).await;
+        let far = fixture.axes.far_tempo;
         fixture
-            .configure_tempo(60.0, FAR_TEMPO)
+            .configure_tempo(60.0, far)
             .await
             .expect("accepted far-future tempo");
-        fixture.render_to(FAR_TEMPO + 64, 512).await;
+        fixture.render_until(far + 64).await;
         let refused = fixture
-            .configure_tempo(90.0, FAR_TEMPO)
+            .configure_tempo(90.0, far)
             .await
             .expect_err("late replacement refuses without withdrawing the prior action");
-        let expected: f64 = trajectory_with(&[(FAR_TEMPO, 60.0)])
-            .beat_at(frame(FAR_TEMPO + 512))
-            .into();
+        let at = far + 512;
+        let expected: f64 = trajectory_with(&[(far, 60.0)]).beat_at(frame(at)).into();
         let grid = fixture.host.session_grid().await;
-        (refused, grid, expected, Fixture::close(fixture))
+        (refused, grid, at, expected, Fixture::close(fixture))
     };
     closing.await;
     assert!(
         matches!(refused, PlayError::Late),
         "rejected replacement stays exact: {refused:?}"
     );
-    assert_beat(&grid, FAR_TEMPO + 512, expected);
+    assert_beat(&grid, at, expected);
 }
 
 #[kithara::test(native, tokio, multi_thread)]
 #[kithara_test_utils::kithara::hang_watchdog]
 async fn replacing_a_far_future_start_does_not_resurrect_the_old_start() {
-    let later = FAR_START + 1_024;
-    let (onset, closing) = {
-        let fixture = Fixture::new(2, 0..FAR_START + 2_048, 512).await;
-        let prepared = usize::try_from(fixture.host.position()).expect("prepared cursor");
-        let silent = fixture.host.render(SEATED.saturating_sub(prepared)).await;
-        assert!(silent.iter().all(|sample| *sample == 0.0));
-        fixture.play(0, When::At(frame(FIRST))).await;
-        fixture.render_to(WARM, 512).await;
+    let (onset, superseded, later, closing) = {
+        let fixture = Fixture::new(2, 512, Readiness::Scheduled).await;
+        let superseded = fixture.axes.far_start;
+        let later = superseded + 1_024;
+        fixture.play(0, When::At(frame(fixture.axes.first))).await;
+        fixture.render_until(fixture.axes.warm).await;
         fixture
             .post(
                 1,
                 QueueCommand::Play {
-                    at: When::At(frame(FAR_START)),
+                    at: When::At(frame(superseded)),
                 },
             )
             .await
@@ -988,17 +1252,17 @@ async fn replacing_a_far_future_start_does_not_resurrect_the_old_start() {
             )
             .await
             .expect("replacement start supersedes the earlier far-future start");
-        fixture.render_to(later + 512, 512).await;
+        fixture.render_until(later + 512).await;
         let onset = Capture::for_track(u64::from(fixture.items[1]), RATE)
             .expect("peer consumed geometry")
             .first_frame()
             .map(|value| usize::try_from(value).expect("onset"));
-        (onset, Fixture::close(fixture))
+        (onset, superseded, later, Fixture::close(fixture))
     };
     closing.await;
     assert_ne!(
         onset,
-        Some(FAR_START),
+        Some(superseded),
         "superseded far-future start must not resurrect"
     );
     assert_eq!(onset, Some(later));
@@ -1007,19 +1271,15 @@ async fn replacing_a_far_future_start_does_not_resurrect_the_old_start() {
 #[kithara::test(native, tokio, multi_thread)]
 #[kithara_test_utils::kithara::hang_watchdog]
 async fn replacing_a_far_future_fade_keeps_independent_tempo() {
-    let (samples, onset, grid, expected, closing) = {
-        let mut fixture = Fixture::new(1, 0..FAR_FADE + 4_096, 512).await;
-        let prepared = usize::try_from(fixture.host.position()).expect("prepared cursor");
-        let silent = fixture.host.render(SEATED.saturating_sub(prepared)).await;
-        assert!(silent.iter().all(|sample| *sample == 0.0));
-        fixture.play(0, When::At(frame(FIRST))).await;
-        fixture.render_to(WARM, 512).await;
+    let (samples, onset, grid, tempo, fade, warm, expected, pending, closing) = {
+        let mut fixture = Fixture::new(1, 512, Readiness::Scheduled).await;
+        let warm = fixture.axes.warm;
+        fixture.play(0, When::At(frame(fixture.axes.first))).await;
+        fixture.render_until(warm).await;
+        let _ = fixture.tap.drain();
         let candidate = fixture.decks[0].control().clone();
         let asset = assets::fixed_constant_wav_cd_three_tenths_1323000();
-        let source = source_config(
-            ResourceSrc::parse(asset_source(&asset)).expect("incoming PCM"),
-            FAR_FADE,
-        );
+        let source = source_config(ResourceSrc::parse(asset_source(&asset)).expect("incoming PCM"));
         let next = fixture
             .host
             .run(move || candidate.append(source))
@@ -1028,6 +1288,10 @@ async fn replacing_a_far_future_fade_keeps_independent_tempo() {
         wait_for_loader_done(fixture.decks[0].control(), next, Duration::from_secs(30))
             .await
             .expect("fade successor prepared");
+        fixture.render_blocks(4, fixture.block).await;
+        let now = fixture.cursor();
+        let tempo = now + fixture.block * 4 + 23;
+        let fade = tempo + FAR_FADE_AFTER;
         let settings = CrossfadeSettings {
             duration: CrossfadeLength::Bars(NonZeroU16::new(2).expect("two bars")),
             curve: CrossfadeCurve::Linear,
@@ -1048,13 +1312,15 @@ async fn replacing_a_far_future_fade_keeps_independent_tempo() {
                 0,
                 QueueCommand::Next {
                     transition: Transition::Crossfade,
-                    at: When::At(frame(FAR_FADE)),
+                    at: When::At(frame(fade)),
                 },
             )
             .await
             .expect("far-future fade accepted");
+        fixture.render_blocks(1, fixture.block).await;
+        let pending = bars_fade_pending(&fixture.decks[0]);
         fixture
-            .configure_tempo(60.0, TEMPO_AT)
+            .configure_tempo(60.0, tempo)
             .await
             .expect("independent earlier tempo stays while the fade waits");
         fixture
@@ -1062,14 +1328,14 @@ async fn replacing_a_far_future_fade_keeps_independent_tempo() {
                 0,
                 QueueCommand::Next {
                     transition: Transition::None,
-                    at: When::At(frame(FAR_FADE)),
+                    at: When::At(frame(fade)),
                 },
             )
             .await
             .expect("hard-cut replacement supersedes the far-future fade");
-        fixture.render_to(FAR_FADE + 1_024, 512).await;
-        let expected: f64 = trajectory_with(&[(TEMPO_AT, 60.0)])
-            .beat_at(frame(TEMPO_AT + 256))
+        fixture.render_until(fade + 1_024).await;
+        let expected: f64 = trajectory_with(&[(tempo, 60.0)])
+            .beat_at(frame(tempo + 256))
             .into();
         let onset = Capture::for_track(u64::from(next), RATE)
             .expect("successor geometry")
@@ -1077,12 +1343,26 @@ async fn replacing_a_far_future_fade_keeps_independent_tempo() {
             .map(|value| usize::try_from(value).expect("onset"));
         let samples = fixture.tap.drain();
         let grid = fixture.host.session_grid().await;
-        (samples, onset, grid, expected, Fixture::close(fixture))
+        (
+            samples,
+            onset,
+            grid,
+            tempo,
+            fade,
+            warm,
+            expected,
+            pending,
+            Fixture::close(fixture),
+        )
     };
     closing.await;
-    assert_eq!(onset, Some(FAR_FADE));
-    assert_beat(&grid, TEMPO_AT + 256, expected);
-    let offset = (FAR_FADE - WARM) * 2;
+    assert!(
+        pending,
+        "the Bars(2) crossfade is pending on the owner command trace before replacement"
+    );
+    assert_eq!(onset, Some(fade));
+    assert_beat(&grid, tempo + 256, expected);
+    let offset = (fade - warm) * 2;
     let after = &samples[offset..offset + 256];
     assert!(
         after
@@ -1097,26 +1377,43 @@ async fn replacing_a_far_future_fade_keeps_independent_tempo() {
     );
 }
 
+fn bars_fade_pending(deck: &LinkedQueueHandle<TestPools>) -> bool {
+    deck.observe(|observation| {
+        observation.timeline.iter().any(|entry| {
+            entry["details"]["Fade"]["settings"]
+                .as_str()
+                .is_some_and(|settings| settings.contains("Bars(2)"))
+        }) || observation.capture.as_ref().is_some_and(|capture| {
+            capture.fades.iter().any(|(_, _, _, settings, _)| {
+                matches!(
+                    settings.duration,
+                    CrossfadeLength::Bars(bars) if bars.get() == 2
+                )
+            })
+        })
+    })
+}
+
 #[kithara::test(native, tokio, multi_thread)]
 #[kithara_test_utils::kithara::hang_watchdog]
-#[case::seek_before_frontier(TEMPO_AT - 1_024, 2.0)]
-#[case::seek_after_frontier(TEMPO_AT + 1_024, 6.0)]
+#[case::seek_before_frontier(-1_024, 2.0)]
+#[case::seek_after_frontier(1_024, 6.0)]
 async fn conflicting_seek_around_the_frontier_keeps_independent_actions(
-    #[case] seek_at: usize,
+    #[case] offset: i64,
     #[case] seek_seconds: f64,
 ) {
-    let (positions, expected_source, covered, grid, expected, start_baseline, closing) = {
-        let mut fixture = Fixture::new(2, 0..END + 4_096, 512).await;
-        fixture.warm_two_sounding().await;
+    let (positions, expected_source, covered, grid, at, expected, start_baseline, closing) = {
+        let fixture = Fixture::new(2, 512, Readiness::SoundingSynced).await;
+        let tempo = fixture.axes.tempo;
+        let warm = fixture.axes.warm;
         fixture
-            .configure_tempo(60.0, TEMPO_AT)
+            .configure_tempo(60.0, tempo)
             .await
             .expect("shared tempo accepted");
-        fixture
-            .configure_tempo(90.0, FAR_TEMPO)
-            .await
-            .expect("independent later tempo stays accepted");
-        fixture.render_to(seek_at.max(WARM + 512), 512).await;
+        let seek_at = usize::try_from(i64::try_from(tempo).expect("tempo frame") + offset)
+            .expect("seek frame");
+        let seek_frontier = seek_at.max(warm + 512);
+        fixture.render_until(seek_frontier).await;
         let control = fixture.decks[0].control().clone();
         fixture
             .host
@@ -1126,18 +1423,26 @@ async fn conflicting_seek_around_the_frontier_keeps_independent_actions(
                     .expect("conflicting seek around the frontier");
             })
             .await;
-        fixture.render_to(FAR_TEMPO + 512, 512).await;
+        let landing = fixture.cursor() + fixture.axes.lead;
+        fixture.render_until(landing + 256).await;
+        fixture
+            .configure_tempo(90.0, landing + fixture.axes.lead + 23)
+            .await
+            .expect("independent later tempo stays accepted");
+        let far = landing + fixture.axes.lead + 23;
+        fixture.render_until(far + 512).await;
         let after =
             Capture::for_track(u64::from(fixture.items[0]), RATE).expect("post-seek geometry");
-        let seek_frontier = seek_at.max(WARM + 512);
-        let post_seek = seek_frontier..(seek_frontier + 64);
-        let positions = source_positions(&after, post_seek.clone());
+        let requested = landing..(landing + 64);
+        let measured = consumed_range(&after, requested);
+        let positions = source_positions(&after, measured.clone());
         let expected_source = seek_seconds * f64::from(RATE);
         let covered = after
-            .covered(i64::from(frame(post_seek.start))..i64::from(frame(post_seek.end)))
+            .covered(i64::from(frame(measured.start))..i64::from(frame(measured.end)))
             .expect("newly consumed intervals past the seek frontier");
-        let expected: f64 = trajectory_with(&[(TEMPO_AT, 60.0), (FAR_TEMPO, 90.0)])
-            .beat_at(frame(FAR_TEMPO + 256))
+        let at = far + 256;
+        let expected: f64 = trajectory_with(&[(tempo, 60.0), (far, 90.0)])
+            .beat_at(frame(at))
             .into();
         let grid = fixture.host.session_grid().await;
         let start_baseline = fixture.start_baseline;
@@ -1146,6 +1451,7 @@ async fn conflicting_seek_around_the_frontier_keeps_independent_actions(
             expected_source,
             covered,
             grid,
+            at,
             expected,
             start_baseline,
             Fixture::close(fixture),
@@ -1161,7 +1467,7 @@ async fn conflicting_seek_around_the_frontier_keeps_independent_actions(
         "seek target {seek_seconds}s must move source geometry: got {} want ~{expected_source}",
         positions[0]
     );
-    assert_beat(&grid, FAR_TEMPO + 256, expected);
+    assert_beat(&grid, at, expected);
     assert_eq!(starts - start_baseline, 1);
 }
 

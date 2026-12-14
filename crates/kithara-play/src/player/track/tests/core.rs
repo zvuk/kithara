@@ -2410,6 +2410,69 @@ async fn play_sounds_from_its_frame_and_pause_reports_where_it_stopped() {
 }
 
 #[kithara::test]
+async fn a_later_exact_play_supersedes_an_unstarted_exact_start() {
+    let mut rig = rig();
+    let (mut track, _lane) = loaded(&mut rig, A, "replace-start").await;
+    let first_at = frame(4_096);
+    let later_at = frame(8_192);
+    let first = in_pass(&mut rig, frame(0), |out| {
+        track.apply(
+            TrackCommand::Play {
+                at: When::At(first_at),
+            },
+            out,
+        )
+    })
+    .expect("the deck has room")
+    .expect("the unstarted exact play is sent");
+    let later = in_pass(&mut rig, frame(0), |out| {
+        track.apply(
+            TrackCommand::Play {
+                at: When::At(later_at),
+            },
+            out,
+        )
+    })
+    .expect("the deck has room")
+    .expect("the later exact play is sent");
+
+    let mut opened = rig.block(frame(0), 0.0);
+    let mut superseded = settle(&mut track, &mut rig, &mut opened);
+    let mut discarded = rig.block(first_at, 0.0);
+    superseded.extend(settle(&mut track, &mut rig, &mut discarded));
+    assert!(
+        superseded.iter().any(|settled| {
+            matches!(
+                settled,
+                Settled::Rejected {
+                    seq,
+                    reason: Rejection::Stale
+                } if *seq == first
+            )
+        }),
+        "the earlier exact start is stale once a later one replaces it: {superseded:?}"
+    );
+    assert!(
+        !matches!(track.snapshot().status, TrackStatus::Playing { .. }),
+        "the superseded start does not begin playback: {:?}",
+        track.snapshot().status
+    );
+
+    let mut started = rig.block(later_at, 0.0);
+    let started_settled = settle(&mut track, &mut rig, &mut started);
+    assert!(
+        started_settled.iter().any(|settled| {
+            matches!(settled, Settled::Applied { seq, at } if *seq == later && *at == later_at)
+        }),
+        "the later exact start is the one that plays: {started_settled:?}"
+    );
+    assert_eq!(
+        track.snapshot().status,
+        TrackStatus::Playing { since: later_at }
+    );
+}
+
+#[kithara::test]
 async fn a_track_played_after_another_chains_from_its_slot() {
     let mut rig = rig();
     let (mut leading, _) = loaded(&mut rig, A, "leading").await;
