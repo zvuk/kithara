@@ -36,7 +36,7 @@ mod consts {
     pub(super) const FLASH_WALL_BUDGET: Duration = Duration::from_secs(1);
 }
 
-#[kithara::test(tokio, native, serial, timeout(Duration::from_secs(40)))]
+#[kithara::test(tokio, native, serial, timeout(Heavy))]
 #[case::symphonia(platform = not(android), DecoderBackend::Symphonia)]
 #[case::android(platform = android, DecoderBackend::default())]
 #[case::apple(platform = apple, DecoderBackend::Apple)]

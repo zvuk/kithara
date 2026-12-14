@@ -26,7 +26,7 @@ const VARIANT_COUNT: usize = 3;
 const SEGMENT_COUNT: usize = 40;
 
 /// Cold-cache seek into a far segment over the offline backend.
-#[kithara::test(tokio, multi_thread, timeout(Duration::from_secs(120)))]
+#[kithara::test(tokio, multi_thread, timeout(Heavy))]
 #[case::symphonia(platform = not(android), DecoderBackend::Symphonia)]
 #[case::apple(platform = apple, DecoderBackend::Apple)]
 #[case::android(platform = android, DecoderBackend::Android)]
