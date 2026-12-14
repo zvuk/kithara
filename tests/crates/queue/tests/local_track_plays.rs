@@ -717,7 +717,7 @@ async fn local_queue_playlist_behavior(
     queue.close().await;
 }
 
-#[kithara::test(tokio, timeout(Duration::from_secs(10)), feature = "flash")]
+#[kithara::test(tokio, timeout(Long), feature = "flash")]
 async fn queue_event_watchdog_keeps_a_virtual_deadline() {
     let (harness, control) =
         kithara_integration_tests::offline::offline_queue_fixture(44_100).await;

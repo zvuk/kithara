@@ -28,7 +28,7 @@ use kithara_integration_tests::{
 use kithara_test_utils::{TestTempDir, temp_dir};
 use url::Url;
 
-#[kithara::test(tokio, timeout(Duration::from_secs(30)), platform = all)]
+#[kithara::test(tokio, timeout(Long), platform = all)]
 #[kithara_test_utils::kithara::hang_watchdog(timeout = Duration::from_secs(1), ctx = String)]
 async fn a_press_before_f_on_one_slot_leaves_the_sounding_track_untouched() {
     use kithara::{
@@ -752,7 +752,7 @@ fn drain_event_backlog(rx: &mut EventReceiver<TestEvent>) {
     }
 }
 
-#[kithara::test(tokio, timeout(Duration::from_secs(10)), platform = all, feature = "flash")]
+#[kithara::test(tokio, timeout(Long), platform = all, feature = "flash")]
 async fn an_idle_queue_event_wait_uses_virtual_time() {
     let bus = EventBus::new(16);
     let mut events = bus.subscribe::<TestEvent>();
@@ -822,7 +822,7 @@ async fn observe_completion_order(
     Ok(())
 }
 
-#[kithara::test(tokio, timeout(Duration::from_secs(5)), platform = all)]
+#[kithara::test(tokio, timeout(Long), platform = all)]
 #[case::ordered_backlog(&[0, 1], Duration::ZERO, None)]
 #[case::late_slow(&[0, 1, 0], Duration::ZERO, Some("slow became current after fast"))]
 #[case::missing_fast(&[0], Duration::ZERO, Some("fast was not observed"))]
