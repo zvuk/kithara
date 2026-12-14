@@ -2,6 +2,7 @@ pub mod address;
 pub mod custom;
 pub mod document;
 pub mod event;
+pub mod geometry;
 pub mod gpu;
 pub mod model;
 mod owner;
@@ -13,6 +14,7 @@ mod zoom;
 pub use address::{Node, Scope, Walk};
 pub use document::{Clock, Ctx, PlacedMount, Snap};
 pub use event::{Carry, ControlAction, Published, UiEvent, WindowCommand, WindowEdge, WriteValue};
+pub use geometry::{AreaKind, LayoutGeometry, PlacedArea};
 pub use model::{
     Badge, PortalMapView, PortalTarget, ReadValue, Reads, ScalarRange, StereoLevels, TableCell,
     TableRow, TableValue, TreeRow, WaveBands, WaveBucket, WaveformView,
@@ -23,10 +25,6 @@ pub use skin::{CrossfaderLabels, CustomSkin, Skin};
 pub use zoom::{DEFAULT_ZOOM, Zoom, zoom_in, zoom_out};
 
 #[cfg(feature = "iced")]
-pub use crate::iced::{
-    fonts,
-    immediate::{AreaKind, LayoutGeometry, LayoutPreview, PlacedArea},
-    tree,
-};
+pub use crate::iced::{fonts, immediate::LayoutPreview, tree};
 #[cfg(feature = "masonry")]
 pub use crate::masonry::{external, retained as masonry, shader, vis};

@@ -10,74 +10,14 @@ use iced::{
 };
 
 use crate::{
-    draw::Rect,
     iced::immediate::cache::Cache,
-    render::{Skin, theme::RenderPalette},
+    render::{
+        Skin,
+        geometry::{AreaKind, LayoutGeometry},
+        theme::RenderPalette,
+    },
     skin::LayoutPreviewSkin,
 };
-
-/// What kind of document node a placed area stands for.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-#[non_exhaustive]
-pub enum AreaKind {
-    Split,
-    Module,
-}
-
-/// One rectangle the source document layout placed, in source coordinates.
-#[derive(Clone, Copy, Debug, PartialEq)]
-#[non_exhaustive]
-pub struct PlacedArea {
-    pub kind: AreaKind,
-    pub bounds: Rect,
-}
-
-impl PlacedArea {
-    #[must_use]
-    pub fn new(kind: AreaKind, bounds: Rect) -> Self {
-        Self { kind, bounds }
-    }
-}
-
-/// The solved geometry of one source document layout: the viewport it was
-/// placed in, and the split and module rectangles that layout stands in.
-///
-/// This is the shared layout answer as the source host gives it, so the
-/// preview draws the boundary the document layout really placed - constraints,
-/// minimums, and the branch the source viewport selected among them.
-#[derive(Clone, Debug, PartialEq)]
-#[non_exhaustive]
-pub struct LayoutGeometry {
-    /// The viewport the source layout was solved for, in source coordinates.
-    pub viewport: Rect,
-    /// The placed split and module rectangles, in source coordinates.
-    pub areas: Vec<PlacedArea>,
-}
-
-impl LayoutGeometry {
-    #[must_use]
-    pub fn new(viewport: Rect, areas: Vec<PlacedArea>) -> Self {
-        Self { viewport, areas }
-    }
-
-    /// The placed rectangles projected into the unit square of the source
-    /// viewport: the source origin is taken out of them, and they are scaled
-    /// to the viewport they were placed in.
-    pub fn normalized(&self) -> impl Iterator<Item = (AreaKind, Rect)> + '_ {
-        let viewport = self.viewport;
-        self.areas.iter().map(move |area| {
-            (
-                area.kind,
-                Rect {
-                    x: (area.bounds.x - viewport.x) / viewport.w,
-                    y: (area.bounds.y - viewport.y) / viewport.h,
-                    w: area.bounds.w / viewport.w,
-                    h: area.bounds.h / viewport.h,
-                },
-            )
-        })
-    }
-}
 
 /// Small canvas representation of solved split and module geometry.
 #[derive(bon::Builder)]
@@ -221,6 +161,7 @@ mod tests {
     use kithara_test_utils::kithara;
 
     use super::*;
+    use crate::{draw::Rect, render::geometry::PlacedArea};
 
     fn area(kind: AreaKind, x: f32, y: f32, w: f32, h: f32) -> PlacedArea {
         PlacedArea {

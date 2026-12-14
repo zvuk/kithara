@@ -14,7 +14,7 @@ pub(crate) use anchored::{Anchored, Placement};
 pub(crate) use chrome::{ModuleChrome, corner_radius, drop_outline, frame_overlay};
 pub(crate) use custom::Custom;
 pub(crate) use modal::Modal;
-pub use preview::{AreaKind, LayoutGeometry, LayoutPreview, PlacedArea};
+pub use preview::LayoutPreview;
 pub(crate) use text::Text;
 pub(crate) use tree::{Tree, search_bar};
 pub(crate) use viewport::Viewport;

@@ -37,6 +37,7 @@ use crate::{
         Published, Reads, Skin, UiEvent, WindowCommand,
         custom::CustomKinds,
         document::{self, Clock, Ctx},
+        geometry::{LayoutGeometry, PlacedArea},
     },
     source::UiConfig,
     view::{Screens, ViewState},
@@ -323,6 +324,45 @@ where
             h: (bounds.y1 - bounds.y0).as_(),
             ..corner
         })
+    }
+
+    /// The solved geometry of the mounted document: the viewport this host was
+    /// given, and the split and module rectangles its layout stands in.
+    ///
+    /// The host mounts every split and module the document walk names and
+    /// records the widgets they became; this reads those same widgets' placed
+    /// boxes back out of the tree, the answer [`Self::rect_of`] gives a named
+    /// control. A node the room never reached is stashed and is not part of
+    /// this source layout, so it is left out. [`crate::render::LayoutPreview`]
+    /// draws what this answers.
+    pub fn layout_geometry(&self) -> LayoutGeometry {
+        let viewport = Rect {
+            x: 0.0,
+            y: 0.0,
+            w: self.size.width.as_() / self.scale as f32,
+            h: self.size.height.as_() / self.scale as f32,
+        };
+        let areas = self
+            .state
+            .placed()
+            .into_iter()
+            .filter_map(|(kind, id)| {
+                let widget = self.root.root().get_widget(id)?;
+                let bounds = widget.ctx().bounding_rect();
+                (!widget.ctx().is_stashed()).then(|| {
+                    PlacedArea::new(
+                        kind,
+                        Rect {
+                            x: bounds.x0.as_(),
+                            y: bounds.y0.as_(),
+                            w: (bounds.x1 - bounds.x0).as_(),
+                            h: (bounds.y1 - bounds.y0).as_(),
+                        },
+                    )
+                })
+            })
+            .collect();
+        LayoutGeometry::new(viewport, areas)
     }
 
     /// Draws the current document, in the physical pixels the caller sized it
