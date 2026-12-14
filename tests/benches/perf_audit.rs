@@ -40,7 +40,7 @@ use kithara_integration_tests::{
     bufpool_ext::{Pools, TestPools, pools},
     event::TestEvent,
     hls_fixture::create_test_downloader,
-    reads::{blocking_audio, read_until_samples},
+    reads::{blocking_audio, read_to_eof_into, read_until_samples},
     waits::wait_for_event,
 };
 use kithara_test_fixtures::{assets::signal_mp3_track_sine440_187s, hls_fixtures::hls_saw_6};
@@ -185,51 +185,7 @@ fn bench_gapless_trim(c: &mut Criterion) {
     group.measurement_time(Duration::from_secs(4));
 
     group.bench_function("decode_mp3_to_eof", |b| {
-        b.iter(|| {
-            rt.block_on(async {
-                let pools = pools();
-                let file_config = FileConfig::for_src(file_path.clone().into())
-                    .store(
-                        AssetStore::builder(pools.clone())
-                            .backend(StorageBackend::Memory)
-                            .build(),
-                    )
-                    .build();
-                let config = AudioConfig::<File<TestPools>>::for_stream(file_config)
-                    .hint("mp3".to_string())
-                    .build();
-                let worker = PlayWorker::new(PlayWorkerConfig::builder(pools).build());
-                let audio = kithara_integration_tests::mock::load_audio(
-                    &worker,
-                    (
-                        config,
-                        TrackConfig::builder().block_on_underrun(true).build(),
-                    ),
-                )
-                .await
-                .unwrap_or_else(|e| panic!("audio init failed: {e}"));
-                let (_audio, total) = blocking_audio(audio, |audio| {
-                    let mut buf = [0.0_f32; 8_192];
-                    let mut total = 0_usize;
-                    let mut reached_eof = false;
-                    for _ in 0..consts::DECODE_READ_LIMIT {
-                        match audio.read(&mut buf) {
-                            Ok(ReadOutcome::Frames { count, .. }) => total += count.get(),
-                            Ok(ReadOutcome::Pending { .. }) => continue,
-                            Ok(ReadOutcome::Eof { .. }) => {
-                                reached_eof = true;
-                                break;
-                            }
-                            Err(e) => panic!("audio read failed: {e}"),
-                        }
-                    }
-                    assert!(reached_eof, "decode exceeded its bounded read budget");
-                    total
-                })
-                .await;
-                std::hint::black_box(total);
-            });
-        });
+        b.iter(|| decode_mp3_to_eof(&rt, &file_path));
     });
 
     group.finish();
