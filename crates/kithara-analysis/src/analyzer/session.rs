@@ -150,6 +150,16 @@ where
         Ok(Ingest::Deferred)
     }
 
+    fn missing_preceding_state(&self, range: &Range<u64>) -> bool {
+        self.loudness
+            .ordered_next()
+            .is_some_and(|next| !self.coverage.covers(range) && range.start > next)
+    }
+
+    pub(crate) fn ordered_next(&self) -> Option<u64> {
+        self.loudness.ordered_next()
+    }
+
     pub(crate) fn prepare_detection(&mut self, trailing: bool) -> Option<beat::DetectRequest> {
         self.beat.prepare_detection(&self.pools, trailing)
     }
@@ -205,6 +215,9 @@ where
         if self.foreign_layout(layout, &range) {
             return Ok(Ingest::ForeignLayout);
         }
+        if self.missing_preceding_state(&range) {
+            return Ok(Ingest::Deferred);
+        }
         if !self.take_origins(chunk.meta.media_origin, chunk.meta.visible_origin) {
             return Ok(Ingest::ForeignClock);
         }
@@ -230,6 +243,9 @@ where
         let range = span.start..span.start + frames;
         if self.foreign_layout(span.spec.layout, &range) {
             return Ok(Ingest::ForeignLayout);
+        }
+        if self.missing_preceding_state(&range) {
+            return Ok(Ingest::Deferred);
         }
         if !self.take_origins(span.media_origin, span.visible_origin) {
             return Ok(Ingest::ForeignClock);
@@ -324,6 +340,7 @@ where
             .maybe_key(key)
             .maybe_energy(energy)
             .maybe_active_bounds(bounds)
+            .maybe_weighted_loudness(self.loudness.weighted_snapshot()?)
             .maybe_loudness(loudness)
             .maybe_beat(beat)
             .build())

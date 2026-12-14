@@ -11,7 +11,7 @@ use num_traits::ToPrimitive;
 use crate::TrackAnalysis;
 use crate::{
     BlobError,
-    blob::{Reader, energy::read_layout},
+    blob::{Blob, Reader, Writer, energy::read_layout},
 };
 
 /// Raw interleaved PCM from its first source frame.
@@ -29,6 +29,7 @@ pub(crate) struct LoudnessResume {
     pub(crate) retained: Vec<RetainedBlock>,
     pub(crate) segments: Vec<SegmentSums>,
     pub(crate) peak: f32,
+    pub(crate) continuous: Option<ContinuousResume>,
 }
 
 impl LoudnessResume {
@@ -39,6 +40,7 @@ impl LoudnessResume {
         let measured = read_measured(reader)?;
         let segments = read_segments(reader)?;
         let retained = read_retained(reader)?;
+        let continuous = ContinuousResume::read(reader)?;
         let resume = Self {
             segment,
             layout,
@@ -46,6 +48,7 @@ impl LoudnessResume {
             retained,
             segments,
             peak,
+            continuous,
         };
         resume.validate()?;
         Ok(resume)
@@ -94,6 +97,9 @@ impl LoudnessResume {
                         .iter()
                         .any(|power| !power.is_finite() || **power < 0.0)
             })
+            || self.continuous.as_ref().is_some_and(|state| {
+                state.cursor > 0 && self.layout.is_none() || !state.sane(self.layout)
+            })
         {
             return Err(BlobError::Corrupt);
         }
@@ -132,8 +138,140 @@ impl LoudnessResume {
         if stored != counted {
             return Err(BlobError::Corrupt);
         }
+        if let Some(state) = &self.continuous {
+            let prefix = match self.measured.as_slice() {
+                [] => 0,
+                [run] if run.start == 0 => run.end,
+                _ => return Err(BlobError::Corrupt),
+            };
+            if state.cursor != prefix
+                || !self.retained.is_empty()
+                || !analysis.coverage().covers(&(0..state.cursor))
+            {
+                return Err(BlobError::Corrupt);
+            }
+        }
         Ok(())
     }
+}
+
+/// Filter delays, bounded power history and declared bar sums of an ordered K pass.
+type StoredPower = (Range<u64>, f64);
+
+pub(crate) struct ContinuousResume {
+    pub(crate) revision: u64,
+    pub(crate) cursor: u64,
+    pub(crate) bars: Vec<StoredPower>,
+    pub(crate) samples: Box<[f64]>,
+    pub(crate) windows: Vec<StoredPower>,
+    pub(crate) delays: Vec<[f64; 4]>,
+    pub(crate) lead: Box<[f32]>,
+}
+
+impl ContinuousResume {
+    fn sane(&self, layout: Option<ChannelLayout>) -> bool {
+        let channels = layout.map_or(0, ChannelLayout::channels);
+        let finite = |value: f64| value.is_finite() && value >= 0.0;
+        (self.cursor == 0 || usize::from(channels) == self.delays.len())
+            && self.delays.iter().flatten().all(|state| state.is_finite())
+            && self.lead.iter().all(|sample| sample.is_finite())
+            && self.lead.len()
+                == usize::try_from(self.cursor.min(15)).unwrap_or(0) * usize::from(channels)
+            && self.bars.iter().all(|(_, sum)| finite(*sum))
+            && self.samples.iter().all(|sample| finite(*sample))
+            && self.windows.iter().all(|(_, power)| finite(*power))
+    }
+
+    fn read(reader: &mut Reader<'_>) -> Result<Option<Self>, BlobError> {
+        let bytes = reader.read_slice(reader.remaining())?;
+        if bytes.is_empty() {
+            Ok(None)
+        } else {
+            crate::blob::from_bytes(bytes).map(Some)
+        }
+    }
+}
+
+impl Blob for ContinuousResume {
+    const VERSION: u32 = 1;
+
+    fn encode(&self, writer: &mut Writer<'_>) {
+        writer.write_u64(self.revision);
+        writer.write_u64(self.cursor);
+        writer.write_len(self.bars.len());
+        for (range, sum) in &self.bars {
+            writer.write_u64(range.start);
+            writer.write_u64(range.end);
+            writer.write_f64(*sum);
+        }
+        writer.write_len(self.samples.len());
+        for sample in &self.samples {
+            writer.write_f64(*sample);
+        }
+        writer.write_len(self.windows.len());
+        for (range, power) in &self.windows {
+            writer.write_u64(range.start);
+            writer.write_u64(range.end);
+            writer.write_f64(*power);
+        }
+        writer.write_len(self.delays.len());
+        for delay in &self.delays {
+            for state in delay {
+                writer.write_f64(*state);
+            }
+        }
+        writer.write_samples(&self.lead);
+    }
+
+    fn decode(reader: &mut Reader<'_>) -> Result<Self, BlobError> {
+        let revision = reader.read_u64()?;
+        let cursor = reader.read_u64()?;
+        let bars = read_windows(reader)?;
+        let samples = read_series(reader)?;
+        let windows = read_windows(reader)?;
+        let delays = read_delays(reader)?;
+        let lead = reader.read_samples()?;
+        Ok(Self {
+            revision,
+            cursor,
+            bars,
+            samples,
+            windows,
+            delays,
+            lead,
+        })
+    }
+}
+
+/// Owned immutable rolling powers in a retained checkpoint.
+fn read_series(reader: &mut Reader<'_>) -> Result<Box<[f64]>, BlobError> {
+    let count = reader.read_count(8)?;
+    (0..count).map(|_| reader.read_f64()).collect()
+}
+
+fn read_windows(reader: &mut Reader<'_>) -> Result<Vec<StoredPower>, BlobError> {
+    let count = reader.read_count(24)?;
+    let mut windows: Vec<StoredPower> = Vec::with_capacity(Reader::capacity_for(count));
+    for _ in 0..count {
+        let start = reader.read_u64()?;
+        let end = reader.read_u64()?;
+        windows.push((start..end, reader.read_f64()?));
+    }
+    Ok(windows)
+}
+
+fn read_delays(reader: &mut Reader<'_>) -> Result<Vec<[f64; 4]>, BlobError> {
+    let count = reader.read_count(32)?;
+    let mut delays: Vec<[f64; 4]> = Vec::with_capacity(Reader::capacity_for(count));
+    for _ in 0..count {
+        delays.push([
+            reader.read_f64()?,
+            reader.read_f64()?,
+            reader.read_f64()?,
+            reader.read_f64()?,
+        ]);
+    }
+    Ok(delays)
 }
 
 fn read_measured(reader: &mut Reader<'_>) -> Result<Vec<Range<u64>>, BlobError> {

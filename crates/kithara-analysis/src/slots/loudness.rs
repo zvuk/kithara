@@ -3,6 +3,7 @@ use std::{num::NonZeroU32, ops::Range};
 use kithara_bufpool::{HasPool, PoolRegion};
 use kithara_signal::ChannelLayout;
 use rangemap::RangeSet;
+use sha2::{Digest, Sha256};
 
 use crate::{
     ActiveBounds, BlobError, LoudnessSummary, PassError, TrackAnalysis,
@@ -57,7 +58,11 @@ impl Slot {
     ) -> Result<(), BlobError> {
         super::restore(self.0.as_mut(), resume, |meter, resume| {
             resume.validate_snapshot(analysis)?;
-            meter.restore(resume)
+            meter.restore(resume)?;
+            if meter.weighted_snapshot()?.as_ref() != analysis.weighted_loudness() {
+                return Err(BlobError::Corrupt);
+            }
+            Ok(())
         })
     }
 
@@ -75,7 +80,38 @@ impl Slot {
             .map(Option::flatten)
     }
 
-    pub(crate) fn write_resume(&self) -> Option<Vec<u8>> {
-        self.0.as_ref().map(LoudnessAnalyzer::write_resume)
+    pub(crate) fn with_weighted(mut self, preparation: Option<crate::WeightedPreparation>) -> Self {
+        if let Some((meter, preparation)) = self.0.as_mut().zip(preparation) {
+            meter.prepare_weighted(preparation);
+        }
+        self
     }
+
+    delegate::delegate! {
+        to self.0 {
+            #[expr($.and_then(LoudnessAnalyzer::ordered_next))]
+            #[call(as_ref)]
+            pub(crate) fn ordered_next(&self) -> Option<u64>;
+            #[expr($.map_or(Ok(None), LoudnessAnalyzer::weighted_snapshot))]
+            #[call(as_ref)]
+            pub(crate) fn weighted_snapshot(&self) -> Result<Option<crate::WeightedLoudness>, BlobError>;
+            #[expr($.map(LoudnessAnalyzer::write_resume))]
+            #[call(as_ref)]
+            pub(crate) fn write_resume(&self) -> Option<Vec<u8>>;
+        }
+    }
+}
+
+/// Preparation geometry participates in the immutable weighted measurement identity.
+pub(crate) fn cache_tag(preparation: Option<&crate::WeightedPreparation>) -> Option<String> {
+    let preparation = preparation?;
+    let mut digest = Sha256::new();
+    digest.update(preparation.revision().to_le_bytes());
+    for range in preparation.bars() {
+        digest.update(range.start.to_le_bytes());
+        digest.update(range.end.to_le_bytes());
+    }
+    let digest = digest.finalize();
+    let identity = u64::from_le_bytes(std::array::from_fn(|index| digest[index]));
+    Some(format!("k:deman:zero:3s:100ms:v1:{identity:016x}"))
 }

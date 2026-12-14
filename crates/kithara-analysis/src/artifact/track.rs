@@ -9,7 +9,7 @@ use rangemap::RangeSet;
 use tracing::debug;
 
 use super::{fingerprint::AnalysisFingerprint, snapshot::BeatSnapshot};
-use crate::{ActiveBounds, EnergyMap, LoudnessSummary, Waveform};
+use crate::{ActiveBounds, EnergyMap, LoudnessSummary, Waveform, WeightedLoudness};
 
 /// Opaque identity the caller opens a pass with, echoed on every snapshot and
 /// never interpreted here: track identity belongs to the caller.
@@ -57,6 +57,7 @@ pub struct TrackAnalysis {
     key: Option<KeyEstimate>,
     energy: Option<EnergyMap>,
     loudness: Option<LoudnessSummary>,
+    weighted_loudness: Option<WeightedLoudness>,
     active_bounds: Option<ActiveBounds>,
     #[builder(default)]
     coverage: RangeSet<u64>,
@@ -183,6 +184,12 @@ impl TrackAnalysis {
     #[must_use]
     pub const fn waveform(&self) -> Option<&Waveform> {
         self.waveform.as_ref()
+    }
+
+    /// Native-rate `DeMan` bars and un-gated 3 s windows.
+    #[must_use]
+    pub const fn weighted_loudness(&self) -> Option<&WeightedLoudness> {
+        self.weighted_loudness.as_ref()
     }
 }
 

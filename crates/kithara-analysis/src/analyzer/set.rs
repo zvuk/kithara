@@ -17,7 +17,7 @@ use crate::{
     slots::{
         beat::{self, Config, Slot},
         key,
-        loudness::Slot as LoudnessSlot,
+        loudness::{self, Slot as LoudnessSlot},
         waveform,
     },
 };
@@ -57,6 +57,7 @@ where
     key: bool,
     /// Whether a gated loudness summary is measured at all.
     loudness: bool,
+    weighted_loudness: Option<crate::WeightedPreparation>,
 }
 
 impl<B, S> AnalyzerBuilder<B, S>
@@ -76,6 +77,7 @@ where
             waveform: None,
             key: false,
             loudness: false,
+            weighted_loudness: None,
         }
     }
 
@@ -107,7 +109,8 @@ where
             } else {
                 key::Slot::default()
             },
-            loudness: LoudnessSlot::new(rate, self.loudness && demand.loudness(), energy.is_none()),
+            loudness: LoudnessSlot::new(rate, self.loudness && demand.loudness(), energy.is_none())
+                .with_weighted(self.weighted_loudness.clone().filter(|_| demand.loudness())),
             coverage: RangeSet::new(),
             fingerprint: self.fingerprint_for(demand),
             settled: false,
@@ -162,13 +165,22 @@ where
                     .filter(|_| demand.energy())
                     .map(|windows| self.energy_tag(windows)),
             )
+            .maybe_weighted_loudness(loudness::cache_tag(
+                self.weighted_loudness
+                    .as_ref()
+                    .filter(|_| demand.loudness()),
+            ))
             .maybe_bounds(match self.energy.filter(|_| demand.energy()) {
                 Some(_) => Some("active:rms48:lr4-window:v1"),
                 None => (self.loudness && demand.loudness()).then_some("active:rms48:segment:v1"),
             })
-            .maybe_loudness(
-                (self.loudness && demand.loudness()).then_some("loudness:bs1770-4:tp4:v1"),
-            )
+            .maybe_loudness((self.loudness && demand.loudness()).then_some(
+                if self.weighted_loudness.is_some() {
+                    "loudness:bs1770-4:tp4:zero:v2"
+                } else {
+                    "loudness:bs1770-4:tp4:v1"
+                },
+            ))
             .build()
     }
 
@@ -308,6 +320,17 @@ where
         let mut builder = self;
         builder.waveform = Some(fold);
         builder
+    }
+
+    /// Prepare exact native-source K powers for these confirmed source-clock bars.
+    /// The pass admits contiguous source frames from media zero and uses the
+    /// existing loudness state for both gated and un-gated measurements.
+    #[must_use]
+    #[cfg(feature = "analysis-loudness")]
+    pub fn with_weighted_loudness(mut self, preparation: crate::WeightedPreparation) -> Self {
+        self.loudness = true;
+        self.weighted_loudness = Some(preparation);
+        self
     }
 }
 

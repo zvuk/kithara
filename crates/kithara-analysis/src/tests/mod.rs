@@ -21,3 +21,6 @@ mod schedule;
 mod track;
 #[cfg(feature = "analysis-waveform")]
 mod worker;
+
+#[cfg(feature = "analysis-loudness")]
+mod weighted;
