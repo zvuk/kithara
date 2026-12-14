@@ -7,7 +7,7 @@ use std::{
 use anyhow::{Context as _, Result};
 use kithara_devtools_ratchet::{
     ScanPolicy,
-    exclude::{cfg_test_module_globs, item_is_test_only, module_paths},
+    exclude::{cfg_test_module_globs_for_targets, item_is_test_only, module_paths},
     violation::Violation,
     walker::relative_to,
 };
@@ -16,7 +16,6 @@ use syn::{Item, spanned::Spanned};
 
 use super::{
     super::{Check, Context},
-    scope::in_scope,
     source::{finding, inspect_items, inspect_source, platform_gates},
 };
 
@@ -32,22 +31,37 @@ impl Check<crate::config::StyleConfig> for PlatformCfg {
     }
 
     fn policy(&self) -> ScanPolicy {
-        ScanPolicy::Unfiltered
+        ScanPolicy::WorkspaceSources
     }
 
     fn run(&self, ctx: &Context<'_>) -> Result<Vec<Violation>> {
-        inspect_files(ctx.workspace_root, ctx.scan.rs_files(ctx.scope)?.as_ref())
+        let targets = ctx
+            .metadata
+            .workspace_packages()
+            .into_iter()
+            .flat_map(|package| {
+                package
+                    .targets
+                    .iter()
+                    .map(|target| target.src_path.as_std_path())
+            });
+        let test_files = cfg_test_module_globs_for_targets(ctx.workspace_root, targets);
+        inspect_files(
+            ctx.workspace_root,
+            ctx.scan.rs_files(ctx.scope)?.as_ref(),
+            &test_files,
+        )
     }
 }
 
-pub(super) fn inspect_files(root: &Path, paths: &[PathBuf]) -> Result<Vec<Violation>> {
+pub(super) fn inspect_files(
+    root: &Path,
+    paths: &[PathBuf],
+    test_files: &[String],
+) -> Result<Vec<Violation>> {
     let mut violations = Vec::new();
-    let test_files = cfg_test_module_globs(root);
     for path in paths {
         let rel = relative_to(root, path).to_string_lossy().replace('\\', "/");
-        if !in_scope(&rel) {
-            continue;
-        }
         let source =
             fs::read_to_string(path).with_context(|| format!("read {}", path.display()))?;
         let file = syn::parse_file(&source).with_context(|| format!("parse {}", path.display()))?;

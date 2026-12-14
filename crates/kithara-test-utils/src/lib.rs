@@ -40,7 +40,9 @@ pub mod no_block;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod off_thread;
 #[cfg(not(target_arch = "wasm32"))]
-pub mod pace;
+mod platform;
+#[cfg(not(target_arch = "wasm32"))]
+pub use platform::pace;
 pub mod probe;
 pub mod rng;
 pub mod rtsan;
