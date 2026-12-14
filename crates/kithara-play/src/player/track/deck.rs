@@ -86,6 +86,7 @@ impl PlayerImpl {
                 program,
             }],
             out,
+            None,
         )
     }
 
@@ -192,6 +193,7 @@ impl PlayerImpl {
             self.play = Some(at);
             return Ok(None);
         }
+        let skipped = self.pending_start_seq();
         self.send_playback(
             at,
             vec![DeckPart::Start {
@@ -199,6 +201,7 @@ impl PlayerImpl {
                 fade: Fade::Declick,
             }],
             out,
+            skipped,
         )
     }
 
@@ -235,6 +238,7 @@ impl PlayerImpl {
                 When::Next,
                 vec![DeckPart::Detach { slot: self.seat()? }],
                 out,
+                None,
             );
         }
         self.status = TrackStatus::Released;
@@ -263,6 +267,7 @@ impl PlayerImpl {
         at: When<SessionFrame>,
         parts: Vec<DeckPart>,
         out: &mut Outbox<'_>,
+        skipped: Option<Seq>,
     ) -> Result<Option<Seq>, PlayError> {
         let slot = self.seat()?;
         let action = parts
@@ -270,16 +275,37 @@ impl PlayerImpl {
             .rev()
             .find_map(|part| PlaybackAction::try_from((part, slot)).ok());
         let fade = playback_fade(&parts, slot);
-        let basis = parts
-            .iter()
-            .flat_map(super::super::outbox::slots)
-            .map(|slot| (slot, out.deck_basis(slot, at)))
-            .collect();
+        let grouped = out.is_grouped();
+        let named: Vec<Slot> = parts.iter().flat_map(super::super::outbox::slots).collect();
+        let mut basis: Vec<(Slot, Option<Seq>)> = Vec::new();
+        if !grouped {
+            for slot in &named {
+                if !basis.iter().any(|(stored, _)| stored == slot) {
+                    let projected = skipped.map_or_else(
+                        || out.deck_basis(*slot, at),
+                        |skipped| out.deck_basis_skipping(*slot, at, skipped),
+                    );
+                    basis.push((*slot, projected));
+                }
+            }
+        }
         let seq = if at == When::Deferred {
             Some(out.deferred(parts)?)
+        } else if let Some(skipped) = skipped {
+            out.deck_skipping(at, parts, skipped)?
         } else {
             out.deck(at, parts)?
         };
+        if grouped {
+            for slot in named {
+                if basis.iter().any(|(stored, _)| *stored == slot) {
+                    continue;
+                }
+                if let Some(projected) = out.grouped_basis(slot) {
+                    basis.push((slot, projected));
+                }
+            }
+        }
         if let Some(pending) = self.playback_commands.iter_mut().find(|operation| {
             seq.is_none() && operation.seq.is_none() && operation.segment == self.segment.id
         }) {
@@ -296,6 +322,23 @@ impl PlayerImpl {
             });
         }
         Ok(seq)
+    }
+
+    /// The sent start that has not begun playback, when a new start replaces it.
+    fn pending_start_seq(&self) -> Option<Seq> {
+        if matches!(
+            self.status,
+            TrackStatus::Playing { .. } | TrackStatus::Faded { .. }
+        ) {
+            return None;
+        }
+        self.playback_commands.iter().rev().find_map(|operation| {
+            if !operation.obsolete && matches!(operation.action, Some(PlaybackAction::Start)) {
+                operation.seq
+            } else {
+                None
+            }
+        })
     }
 
     /// Sends a changed clock to the RT track the deck has already seated; a
@@ -340,9 +383,11 @@ fn merge_playback(
     } else if fade.is_some() {
         pending.fade = fade;
     }
-    for entry in basis {
-        if !pending.basis.contains(&entry) {
-            pending.basis.push(entry);
+    for (slot, expected) in basis {
+        if let Some(existing) = pending.basis.iter_mut().find(|(named, _)| *named == slot) {
+            existing.1 = expected;
+        } else {
+            pending.basis.push((slot, expected));
         }
     }
 }

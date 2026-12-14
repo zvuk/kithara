@@ -35,6 +35,21 @@ fn assert_track_unchanged(actual: &TrackSnapshot, expected: &TrackSnapshot) {
 }
 
 #[kithara::test]
+fn a_published_tempo_child_still_defers_an_unrelated_pending_lane() {
+    let (mut deck, control, mut rig, load) = sounding();
+    deck.hold_published_correction(load);
+    assert!(
+        rig.run_pass(|_out, pass| Track::tempo_bounds(&deck, pass).ready),
+        "a published tempo child admits the next vote"
+    );
+    control.edit(|script| script.snapshot.pending_lane = true);
+    assert!(
+        !rig.run_pass(|_out, pass| Track::tempo_bounds(&deck, pass).ready),
+        "an unrelated pending lane command defers the next vote"
+    );
+}
+
+#[kithara::test]
 fn an_unsynced_track_drains_lane_feedback_without_corrections() {
     let (mut deck, control, mut rig, _) = loaded(grid(24_000, 0, None, 960_000));
     assert!(!deck.synced());

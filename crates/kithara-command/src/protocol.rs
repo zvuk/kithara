@@ -89,6 +89,21 @@ pub trait Protocol {
 
     /// Frames from `start` to `at`, or `None` when `at` comes before `start`.
     fn frames_since(at: Self::Clock, start: Self::Clock) -> Option<u64>;
+
+    /// Whether `later` is the accepted replacement of `earlier` and `earlier`
+    /// must not run. The later batch does not name `earlier` in its basis.
+    /// Independent batches stay scheduled; ones that named `earlier` keep the
+    /// generation `later` claims. The default replaces nothing.
+    #[must_use]
+    fn replaces(
+        _later: (Seq, When<Self::Clock>, &Batch<Self>),
+        _earlier: (Seq, When<Self::Clock>, &Batch<Self>),
+    ) -> bool
+    where
+        Self: Sized,
+    {
+        false
+    }
 }
 
 /// Commands applied together, and the basis they were computed from.

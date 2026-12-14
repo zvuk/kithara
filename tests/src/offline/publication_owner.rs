@@ -1,5 +1,7 @@
 //! Records the tempo admissions and the owner settlements a linked owner returns.
-//! The wrapper forwards every owner call unchanged and keeps the canonical
+//! The wrapper forwards owner calls except [`PublicationOwner::pass`]: while
+//! [`PublicationLog::hold_passes`] is set, `pass` returns no settlements and
+//! does not run the inner owner. Settlements it does forward stay the canonical
 //! [`HostSettled`] values.
 
 use std::num::NonZeroU32;
@@ -30,6 +32,10 @@ pub struct AdmittedTempo {
 pub struct PublicationLog {
     pub admitted: Vec<AdmittedTempo>,
     pub settled: Vec<HostSettled>,
+    /// When set, [`PublicationOwner::pass`] does not run the inner owner.
+    /// Render and deck ticks still proceed, so lanes can refill while a
+    /// prepared tempo stays unaccepted.
+    pub hold_passes: bool,
 }
 
 impl PublicationLog {
@@ -102,6 +108,9 @@ where
     }
 
     fn pass(&mut self) -> Vec<HostSettled> {
+        if self.log.lock().hold_passes {
+            return Vec::new();
+        }
         let settled = self.inner.pass();
         self.log.lock().settled.extend(settled.iter().cloned());
         settled

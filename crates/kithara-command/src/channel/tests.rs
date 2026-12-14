@@ -1267,3 +1267,478 @@ impl DerefMut for ResumeAt {
         &mut self.0
     }
 }
+
+#[derive(Debug, PartialEq, Eq)]
+enum Replace {}
+
+impl Protocol for Replace {
+    type Applied = ();
+    type Clock = Frame;
+    type Command = u8;
+    type Refusal = &'static str;
+    type Target = Slot;
+
+    fn frames_since(at: Frame, start: Frame) -> Option<u64> {
+        at.0.checked_sub(start.0)
+    }
+
+    fn replaces(
+        (later_seq, _, later): (Seq, When<Frame>, &Batch<Self>),
+        (earlier_seq, _, earlier): (Seq, When<Frame>, &Batch<Self>),
+    ) -> bool {
+        later_seq > earlier_seq
+            && later.commands.contains(&1)
+            && earlier.commands.contains(&1)
+            && !later
+                .basis
+                .iter()
+                .any(|&(_, expected)| expected == Some(earlier_seq))
+    }
+}
+
+fn replace_batch(command: u8, basis: &[(Slot, Option<Seq>)]) -> Batch<Replace> {
+    Batch {
+        basis: basis.to_vec(),
+        commands: vec![command],
+    }
+}
+
+#[kithara::test]
+fn a_later_replacement_retires_only_the_replaced_batch() {
+    let (mut sender, mut inbox) = replace_channel(4);
+    let start = send_replace(
+        &mut sender,
+        When::At(Frame(100)),
+        replace_batch(1, &[(Slot(0), None)]),
+    );
+    let control = send_replace(&mut sender, When::At(Frame(120)), replace_batch(0, &[]));
+    let dependent = send_replace(
+        &mut sender,
+        When::At(Frame(140)),
+        replace_batch(2, &[(Slot(0), Some(start))]),
+    );
+    let basis = sender.basis_skipping(Slot(0), When::At(Frame(200)), start);
+    assert_eq!(basis, Some(dependent));
+    let replacement = send_replace(
+        &mut sender,
+        When::At(Frame(200)),
+        replace_batch(1, &[(Slot(0), basis)]),
+    );
+    inbox.drain();
+    assert!(
+        inbox.next_due(Frame(100), 1).is_none(),
+        "the replaced start does not run"
+    );
+    assert!(matches!(
+        outcomes_replace(&mut sender).as_slice(),
+        [(seq, Outcome::Rejected(Rejection::Stale))] if *seq == start
+    ));
+    let due = inbox.next_due(Frame(120), 1).expect("independent control");
+    assert_eq!(due.seq(), control);
+    due.apply(());
+    let due = inbox.next_due(Frame(140), 1).expect("dependent batch");
+    assert_eq!(due.seq(), dependent);
+    due.apply(());
+    let due = inbox.next_due(Frame(200), 1).expect("replacement");
+    assert_eq!(due.seq(), replacement);
+    due.apply(());
+    assert_eq!(
+        outcomes_replace(&mut sender),
+        vec![
+            (
+                control,
+                Outcome::Applied {
+                    data: (),
+                    at: Frame(120)
+                }
+            ),
+            (
+                dependent,
+                Outcome::Applied {
+                    data: (),
+                    at: Frame(140),
+                },
+            ),
+            (
+                replacement,
+                Outcome::Applied {
+                    data: (),
+                    at: Frame(200),
+                },
+            ),
+        ]
+    );
+}
+
+#[kithara::test]
+fn skipping_a_shift_keeps_a_different_slot_and_a_rejected_predecessor() {
+    let (mut sender, mut inbox) = pair(8, 2);
+    let slot0 = Slot(0);
+    let slot1 = Slot(1);
+    let parent0 = send(&mut sender, When::At(Frame(40)), batch(1, &[(slot0, None)]));
+    let parent1 = send(&mut sender, When::At(Frame(40)), batch(1, &[(slot1, None)]));
+    let skipped = send(
+        &mut sender,
+        When::At(Frame(80)),
+        batch(2, &[(slot0, Some(parent0))]),
+    );
+    let later = send(
+        &mut sender,
+        When::At(Frame(120)),
+        batch(3, &[(slot0, Some(skipped)), (slot1, Some(parent1))]),
+    );
+    let at = When::At(Frame(200));
+    assert_eq!(
+        sender.basis_skipping(slot0, at, skipped),
+        Some(later),
+        "a later batch on the skipped slot inherits the basis that slot claimed"
+    );
+    assert_eq!(
+        sender.basis_skipping(slot1, at, skipped),
+        Some(later),
+        "a different slot that did not name the skipped shift stays current"
+    );
+    assert_eq!(sender.basis(slot1, at), Some(later));
+
+    inbox.drain();
+    inbox
+        .next_due(Frame(40), 1)
+        .expect("slot 0 parent")
+        .apply(());
+    inbox
+        .next_due(Frame(40), 1)
+        .expect("slot 1 parent")
+        .apply(());
+    inbox
+        .next_due(Frame(80), 1)
+        .expect("skipped shift")
+        .refuse("no");
+    let _ = outcomes(&mut sender);
+    assert_eq!(
+        sender.basis(slot0, When::Next),
+        Some(parent0),
+        "a rejected shift leaves its predecessor"
+    );
+    assert_eq!(
+        sender.basis_skipping(slot0, When::Next, skipped),
+        Some(parent0),
+        "a rejected shift is already gone, so skipping it is the ordinary projection"
+    );
+    assert_eq!(sender.basis(slot1, When::Next), Some(parent1));
+}
+
+#[kithara::test]
+fn a_full_channel_leaves_the_unreplaced_batch() {
+    let (mut sender, mut inbox) = replace_channel(1);
+    let start = send_replace(
+        &mut sender,
+        When::At(Frame(40)),
+        replace_batch(1, &[(Slot(0), None)]),
+    );
+    assert!(matches!(
+        sender.send(When::At(Frame(80)), replace_batch(1, &[(Slot(0), None)])),
+        Err(SendError::Full(_))
+    ));
+    inbox.drain();
+    let due = inbox.next_due(Frame(40), 1).expect("the original start");
+    assert_eq!(due.seq(), start);
+    due.apply(());
+    assert!(matches!(
+        outcomes_replace(&mut sender).as_slice(),
+        [(seq, Outcome::Applied { .. })] if *seq == start
+    ));
+}
+
+#[kithara::test]
+fn an_equal_next_control_keeps_the_basis_of_the_start_it_names() {
+    let (mut sender, mut inbox) = replace_channel(4);
+    let start = send_replace(
+        &mut sender,
+        When::Next,
+        replace_batch(1, &[(Slot(0), None)]),
+    );
+    let control = send_replace(
+        &mut sender,
+        When::Next,
+        replace_batch(0, &[(Slot(0), Some(start))]),
+    );
+    let basis = sender.basis_skipping(Slot(0), When::Next, start);
+    assert_eq!(basis, Some(control));
+    let replacement = send_replace(
+        &mut sender,
+        When::Next,
+        replace_batch(1, &[(Slot(0), basis)]),
+    );
+    inbox.drain();
+    let due = inbox.next_due(Frame(0), 1).expect("same-moment control");
+    assert_eq!(due.seq(), control);
+    due.apply(());
+    let due = inbox.next_due(Frame(0), 1).expect("replacement");
+    assert_eq!(due.seq(), replacement);
+    due.apply(());
+    assert_eq!(
+        outcomes_replace(&mut sender),
+        vec![
+            (start, Outcome::Rejected(Rejection::Stale)),
+            (
+                control,
+                Outcome::Applied {
+                    data: (),
+                    at: Frame(0),
+                },
+            ),
+            (
+                replacement,
+                Outcome::Applied {
+                    data: (),
+                    at: Frame(0),
+                },
+            ),
+        ]
+    );
+}
+
+#[kithara::test]
+fn an_equal_at_control_before_the_replacement_keeps_running() {
+    let (mut sender, mut inbox) = replace_channel(4);
+    let at = Frame(100);
+    let start = send_replace(
+        &mut sender,
+        When::At(at),
+        replace_batch(1, &[(Slot(0), None)]),
+    );
+    let control = send_replace(
+        &mut sender,
+        When::At(at),
+        replace_batch(2, &[(Slot(0), Some(start))]),
+    );
+    let basis = sender.basis_skipping(Slot(0), When::At(at), start);
+    assert_eq!(basis, Some(control));
+    let replacement = send_replace(
+        &mut sender,
+        When::At(at),
+        replace_batch(1, &[(Slot(0), basis)]),
+    );
+    inbox.drain();
+    let due = inbox.next_due(at, 1).expect("same-frame control");
+    assert_eq!(due.seq(), control);
+    due.apply(());
+    let due = inbox.next_due(at, 1).expect("replacement");
+    assert_eq!(due.seq(), replacement);
+    due.apply(());
+    assert!(matches!(
+        outcomes_replace(&mut sender).as_slice(),
+        [
+            (first, Outcome::Rejected(Rejection::Stale)),
+            (second, Outcome::Applied { at: applied, .. }),
+            (third, Outcome::Applied { at: replaced, .. }),
+        ] if *first == start && *second == control && *applied == at && *third == replacement && *replaced == at
+    ));
+}
+
+#[kithara::test]
+fn a_control_after_the_replacement_at_the_same_moment_follows_it() {
+    let (mut sender, mut inbox) = replace_channel(4);
+    let start = send_replace(
+        &mut sender,
+        When::Next,
+        replace_batch(1, &[(Slot(0), None)]),
+    );
+    let replacement = send_replace(
+        &mut sender,
+        When::Next,
+        replace_batch(1, &[(Slot(0), None)]),
+    );
+    let control = send_replace(
+        &mut sender,
+        When::Next,
+        replace_batch(0, &[(Slot(0), Some(start))]),
+    );
+    inbox.drain();
+    let due = inbox.next_due(Frame(0), 1).expect("replacement");
+    assert_eq!(due.seq(), replacement);
+    assert_eq!(due.basis(), [(Slot(0), None)]);
+    due.apply(());
+    let due = inbox.next_due(Frame(0), 1).expect("following control");
+    assert_eq!(due.seq(), control);
+    assert_eq!(due.basis(), [(Slot(0), Some(replacement))]);
+    due.apply(());
+    assert!(matches!(
+        outcomes_replace(&mut sender).as_slice(),
+        [
+            (first, Outcome::Rejected(Rejection::Stale)),
+            (_, Outcome::Applied { .. }),
+            (third, Outcome::Applied { .. }),
+        ] if *first == start && *third == control
+    ));
+}
+
+#[kithara::test]
+fn a_parked_earlier_start_does_not_resume_over_a_later_start() {
+    let (mut sender, mut inbox) = replace_channel(4);
+    let earlier = send_replace(
+        &mut sender,
+        When::At(Frame(100)),
+        replace_batch(1, &[(Slot(0), None)]),
+    );
+    inbox.drain();
+    assert_eq!(
+        inbox.next_due(Frame(100), 1).expect("park").defer(),
+        earlier
+    );
+    let later = send_replace(
+        &mut sender,
+        When::At(Frame(200)),
+        replace_batch(1, &[(Slot(0), None)]),
+    );
+    inbox.drain();
+    let due = inbox.next_due(Frame(200), 1).expect("later start");
+    assert_eq!(due.seq(), later);
+    due.apply(());
+    assert!(inbox.resume(earlier, Frame(200), Frame(210)).is_none());
+    assert!(!inbox.is_parked(earlier));
+    assert!(matches!(
+        outcomes_replace(&mut sender).as_slice(),
+        [
+            (first, Outcome::Rejected(Rejection::Stale)),
+            (second, Outcome::Applied { at, .. }),
+        ] if *first == earlier && *second == later && *at == Frame(200)
+    ));
+}
+
+#[kithara::test]
+fn a_deferred_start_does_not_resume_after_a_later_parked_start() {
+    let (mut sender, mut inbox) = replace_channel(4);
+    let earlier = send_replace(
+        &mut sender,
+        When::Deferred,
+        replace_batch(1, &[(Slot(0), None)]),
+    );
+    let control = send_replace(
+        &mut sender,
+        When::At(Frame(150)),
+        replace_batch(2, &[(Slot(0), Some(earlier))]),
+    );
+    inbox.drain();
+    assert_eq!(
+        inbox.next_deferred().expect("earlier arrival").park(),
+        Some(earlier)
+    );
+    let basis = sender.basis_skipping(Slot(0), When::Deferred, earlier);
+    assert_eq!(basis, Some(control));
+    let later = send_replace(
+        &mut sender,
+        When::Deferred,
+        replace_batch(1, &[(Slot(0), basis)]),
+    );
+    inbox.drain();
+    assert_eq!(
+        inbox.next_deferred().expect("later arrival").park(),
+        Some(later)
+    );
+    assert!(inbox.resume(earlier, Frame(0), Frame(10)).is_none());
+    let due = inbox.next_due(Frame(150), 1).expect("retargeted control");
+    assert_eq!(due.seq(), control);
+    assert_eq!(due.basis(), [(Slot(0), None)]);
+    due.apply(());
+    let due = inbox
+        .resume(later, Frame(0), Frame(20))
+        .expect("later start");
+    assert_eq!(due.seq(), later);
+    due.apply(());
+    let answered = outcomes_replace(&mut sender);
+    assert!(
+        answered.iter().any(|(seq, outcome)| {
+            *seq == earlier && matches!(outcome, Outcome::Rejected(Rejection::Stale))
+        }),
+        "the parked earlier start stays retired: {answered:?}"
+    );
+    assert!(
+        answered.iter().any(|(seq, outcome)| {
+            *seq == control && matches!(outcome, Outcome::Applied { at, .. } if *at == Frame(150))
+        }),
+        "the dependent control keeps the earlier start's basis: {answered:?}"
+    );
+    assert!(
+        answered
+            .iter()
+            .any(|(seq, outcome)| *seq == later && matches!(outcome, Outcome::Applied { .. })),
+        "the later parked start still runs: {answered:?}"
+    );
+    assert_eq!(sender.available(), 4);
+}
+
+#[kithara::test]
+fn a_scheduled_start_yields_to_a_parked_later_start() {
+    let (mut sender, mut inbox) = replace_channel(4);
+    let earlier = send_replace(
+        &mut sender,
+        When::At(Frame(80)),
+        replace_batch(1, &[(Slot(0), None)]),
+    );
+    let control = send_replace(
+        &mut sender,
+        When::At(Frame(120)),
+        replace_batch(2, &[(Slot(0), Some(earlier))]),
+    );
+    let basis = sender.basis_skipping(Slot(0), When::Deferred, earlier);
+    assert_eq!(basis, Some(control));
+    let later = send_replace(
+        &mut sender,
+        When::Deferred,
+        replace_batch(1, &[(Slot(0), basis)]),
+    );
+    inbox.drain();
+    assert_eq!(
+        inbox.next_deferred().expect("later arrival").park(),
+        Some(later)
+    );
+    assert!(
+        inbox.next_due(Frame(80), 1).is_none(),
+        "the earlier start does not run ahead of the parked replacement"
+    );
+    let due = inbox.next_due(Frame(120), 1).expect("dependent control");
+    assert_eq!(due.seq(), control);
+    assert_eq!(due.basis(), [(Slot(0), None)]);
+    due.apply(());
+    let due = inbox
+        .resume(later, Frame(120), Frame(130))
+        .expect("parked replacement");
+    assert_eq!(due.seq(), later);
+    due.apply(());
+    assert!(matches!(
+        outcomes_replace(&mut sender).as_slice(),
+        [
+            (first, Outcome::Rejected(Rejection::Stale)),
+            (second, Outcome::Applied { .. }),
+            (third, Outcome::Applied { at, .. }),
+        ] if *first == earlier && *second == control && *third == later && *at == Frame(130)
+    ));
+}
+
+fn replace_channel(capacity: usize) -> (Sender<Replace>, Inbox<Replace>) {
+    channel::<Replace>(
+        ChannelConfig::builder()
+            .capacity(NonZeroUsize::new(capacity).expect("capacity"))
+            .targets(1)
+            .build(),
+    )
+}
+
+fn send_replace(sender: &mut Sender<Replace>, when: When<Frame>, batch: Batch<Replace>) -> Seq {
+    sender.send(when, batch).expect("the test channel has room")
+}
+
+fn outcomes_replace(sender: &mut Sender<Replace>) -> Vec<(Seq, Outcome<Replace>)> {
+    sender
+        .receipts()
+        .map(|receipt| {
+            let seq = receipt.seq();
+            let outcome = match receipt.outcome() {
+                Outcome::Applied { at, .. } => Outcome::Applied { data: (), at: *at },
+                Outcome::Rejected(reason) => Outcome::Rejected(*reason),
+            };
+            (seq, outcome)
+        })
+        .collect()
+}

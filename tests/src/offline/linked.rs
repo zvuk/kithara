@@ -91,12 +91,23 @@ pub struct LinkObservation {
     pub deck: Vec<(Seq, LinkVerdict)>,
     pub ready_cues: Vec<(TrackId, Seq)>,
     pub timeline: Vec<serde_json::Value>,
-    /// Keeps the next shared tempo vote out of the lane until the test drops it.
+    /// Keeps the next shared tempo vote out of the lane.
     pub hold_tempo_vote: bool,
-    /// The decision of a vote this harness is holding.
+    /// Records the next shared tempo vote and still delivers it to the lane.
+    pub watch_tempo_vote: bool,
+    /// The decision of a vote this harness watched or held.
     pub publication: Option<PublicationGuard>,
-    /// Votes kept out of the lane so their preparation cannot publish.
+    /// Participants kept out of the lane so their preparation cannot publish.
+    ///
+    /// Host shutdown aborts the decision while these votes are still alive.
     pub held_votes: Vec<Participant>,
+    /// Track and speed programme of a `ProposeSpeed` withheld from the lane.
+    /// The participant is in [`Self::held_votes`].
+    pub held_vote: Option<(TrackId, kithara::sync::SpeedCurve, SessionFrame)>,
+    /// The withheld vote, applied on the next owner drain.
+    pub release_vote: Option<(TrackId, TrackCommand)>,
+    /// The lane's refusal of a vote released after its frame was already rendered.
+    pub vote_refusal: Option<PlayError>,
 }
 
 impl LinkObservation {
@@ -506,22 +517,49 @@ fn held_vote_seq() -> Seq {
         .seq()
 }
 
-fn delay_vote(observation: &Mutex<LinkObservation>, command: &mut TrackCommand) -> Option<Seq> {
-    if !observation.lock().hold_tempo_vote {
-        return None;
-    }
-    let taken = std::mem::replace(command, TrackCommand::Supersede);
-    let TrackCommand::ProposeSpeed { participant, .. } = taken else {
-        *command = taken;
-        return None;
-    };
-    let guard = participant.guard();
-    {
-        let mut observation = observation.lock();
+impl ObservedTrack {
+    /// Captures a shared tempo vote before the lane prepares it.
+    ///
+    /// A held vote keeps its real participant and is not applied.
+    /// A watched vote is recorded and then applied normally.
+    fn withhold_vote(&mut self, command: &mut TrackCommand) -> Option<Seq> {
+        let (hold, watch) = {
+            let observation = self.observation.lock();
+            (observation.hold_tempo_vote, observation.watch_tempo_vote)
+        };
+        if !hold && !watch {
+            return None;
+        }
+        let guard = {
+            let TrackCommand::ProposeSpeed { participant, .. } = &*command else {
+                return None;
+            };
+            if !hold {
+                let guard = participant.guard();
+                self.observation.lock().publication = Some(guard);
+                return None;
+            }
+            participant.guard()
+        };
+        let taken = std::mem::replace(command, TrackCommand::Supersede);
+        let TrackCommand::ProposeSpeed {
+            speed,
+            at,
+            participant,
+        } = taken
+        else {
+            *command = taken;
+            return None;
+        };
+        let item = self.inner.snapshot().item;
+        let seq = held_vote_seq();
+        let mut observation = self.observation.lock();
         observation.publication = Some(guard);
         observation.held_votes.push(participant);
+        observation.held_vote = Some((item, speed, at));
+        drop(observation);
+        Some(seq)
     }
-    Some(held_vote_seq())
 }
 
 impl Player for ObservedTrack {
@@ -533,7 +571,7 @@ impl Player for ObservedTrack {
         mut command: Self::Command,
         out: &mut Outbox<'_>,
     ) -> Result<Option<Seq>, PlayError> {
-        if let Some(seq) = delay_vote(&self.observation, &mut command) {
+        if let Some(seq) = self.withhold_vote(&mut command) {
             return Ok(Some(seq));
         }
         let traced = self.trace_command(&command, out);
@@ -993,6 +1031,7 @@ impl Track for ObservedTrack {
     delegate::delegate! {
         to self.inner {
             fn wants_output(&self) -> bool;
+            fn pending_outside_tempo(&self) -> bool;
             fn admit(&mut self, change: TrackSettingsChange, at: When<SessionFrame>, out: &Outbox<'_>) -> Result<Option<usize>, PlayError>;
             fn projected(&self) -> TrackSettings;
             fn source_request(&self) -> Option<Seq>;
@@ -1042,16 +1081,58 @@ where
     /// Holds the next shared tempo vote in this deck instead of handing it to the lane.
     ///
     /// The linked participant still plans and takes the vote. The lane never
-    /// prepares it, so the publication stays [`kithara_command::PublicationState::Preparing`]
-    /// until the owner aborts or drops it.
+    /// prepares it, so the publication stays
+    /// [`kithara_command::PublicationState::Preparing`] until the test releases
+    /// or drops the vote.
     pub fn hold_tempo_vote(&self) {
         self.observation.lock().hold_tempo_vote = true;
     }
 
-    /// The publication decision captured while a vote is held.
+    /// Records the next shared tempo vote's decision and still delivers the vote.
+    pub fn watch_tempo_vote(&self) {
+        let mut observation = self.observation.lock();
+        observation.watch_tempo_vote = true;
+        observation.publication = None;
+    }
+
+    /// The publication decision captured while a vote is watched or held.
     #[must_use]
     pub fn publication_guard(&self) -> Option<PublicationGuard> {
         self.observation.lock().publication.clone()
+    }
+
+    /// Drops the held vote. Dropping the participant aborts the unpublished decision.
+    pub fn refuse_tempo_vote(&self) {
+        let mut observation = self.observation.lock();
+        observation.hold_tempo_vote = false;
+        observation.held_vote = None;
+        observation.held_votes.clear();
+    }
+
+    /// Hands the held vote to the lane on the next owner drain.
+    pub fn release_tempo_vote(&self) {
+        let mut observation = self.observation.lock();
+        observation.hold_tempo_vote = false;
+        let Some((item, speed, at)) = observation.held_vote.take() else {
+            return;
+        };
+        let Some(participant) = observation.held_votes.pop() else {
+            return;
+        };
+        observation.release_vote = Some((
+            item,
+            TrackCommand::ProposeSpeed {
+                speed,
+                at,
+                participant,
+            },
+        ));
+    }
+
+    /// The lane refusal recorded when a released vote arrived after its frame.
+    #[must_use]
+    pub fn tempo_vote_refusal(&self) -> Option<PlayError> {
+        self.observation.lock().vote_refusal.clone()
     }
 
     pub fn probe(&self, command: LinkProbeCommand<S>) {
@@ -1367,6 +1448,23 @@ where
     fn publish_pass(&self, pass: DeckPass<'_>) {
         self.publish_observation(pass, true);
     }
+
+    fn deliver_released_vote(&mut self, out: &mut Outbox<'_>) {
+        let release = self.observation.lock().release_vote.take();
+        let Some((item, command)) = release else {
+            return;
+        };
+        let Some(track) = self
+            .inner
+            .tracks_mut()
+            .find(|track| track.snapshot().track.item == item)
+        else {
+            return;
+        };
+        if let Err(error) = track.apply(command, out) {
+            self.observation.lock().vote_refusal = Some(error);
+        }
+    }
 }
 
 impl<S> DeckControl for ObservedQueue<S>
@@ -1405,6 +1503,7 @@ where
     fn drain(&mut self, pass: DeckPass<'_>, out: &mut Outbox<'_>) {
         self.publish_consumed(pass);
         self.inner.drain(pass, out);
+        self.deliver_released_vote(out);
         let commands = std::mem::take(&mut self.commands.lock().commands);
         for command in commands {
             match command {

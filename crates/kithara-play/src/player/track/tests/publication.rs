@@ -969,6 +969,218 @@ fn cancelling_a_published_shared_speed_accepts_it() {
     );
 }
 
+#[kithara::test]
+fn a_published_tempo_child_does_not_block_its_own_replacement() {
+    let (mut track, mut inbox) = sounding();
+    let mut rig = rig();
+    let first = propose(&mut track, &mut rig);
+    prepare(&track, &mut inbox);
+    tick(&mut track, &mut rig);
+    assert!(track.speed_unanswered());
+    assert!(
+        !track.pending_outside_tempo(),
+        "the published child is the only open lane command"
+    );
+    let second = command_at_zero(
+        &mut track,
+        &mut rig,
+        TrackCommand::AdmitSpeed {
+            speed: SpeedCurve::Constant(1.5),
+            at: frame(TARGET + 50_000),
+        },
+    )
+    .expect("a later tempo replaces the published child");
+    assert_ne!(second, first);
+    assert!(track.speed_unanswered());
+    assert!(
+        track
+            .lane_commands
+            .operations()
+            .iter()
+            .any(|operation| operation.seq == first && !operation.applied)
+    );
+    assert!(matches!(
+        track.lane_commands.admission,
+        Some(crate::player::publication::SpeedAdmission::Preparing(ref candidate))
+            if candidate.seq == second && candidate.prior == Some(first)
+    ));
+}
+
+#[kithara::test]
+fn an_unrelated_lane_command_stays_outside_a_published_tempo_child() {
+    let (mut track, mut inbox) = sounding();
+    let mut rig = rig();
+    track
+        .send_lane(
+            LaneCommand::Jump {
+                to: Duration::from_secs(1),
+            },
+            When::Next,
+        )
+        .expect("seek credit");
+    let child = propose(&mut track, &mut rig);
+    prepare(&track, &mut inbox);
+    tick(&mut track, &mut rig);
+    assert!(track.snapshot().pending_lane);
+    assert!(
+        track.pending_outside_tempo(),
+        "the pending jump is not the published tempo child {child:?}"
+    );
+}
+
+#[derive(Clone, Copy, Debug)]
+enum ReplacementLoss {
+    Guard,
+    Abort,
+    Receipt,
+}
+
+fn admit_later(track: &mut Track, rig: &mut Rig) -> Seq {
+    command_at_zero(
+        track,
+        rig,
+        TrackCommand::AdmitSpeed {
+            speed: SpeedCurve::Constant(1.5),
+            at: frame(TARGET + 50_000),
+        },
+    )
+    .expect("a later tempo replaces the published child")
+}
+
+fn assert_prior_custody(track: &Track, prior: Seq) {
+    assert!(
+        track.speed_unanswered(),
+        "the published child stays unanswered until its own receipt"
+    );
+    assert!(
+        !track.pending_outside_tempo(),
+        "the open prior is the published tempo child"
+    );
+    assert!(
+        track.tempo_custody(),
+        "custody lasts until the prior receipt"
+    );
+    assert!(matches!(
+        track.lane_commands.admission,
+        Some(crate::player::publication::SpeedAdmission::Awaiting(seq)) if seq == prior
+    ));
+    assert!(
+        track
+            .lane_commands
+            .operations()
+            .iter()
+            .any(|operation| operation.seq == prior && !operation.applied)
+    );
+    assert_eq!(track.projected().speed(), 2.0);
+}
+
+#[kithara::test]
+#[case::guard(ReplacementLoss::Guard)]
+#[case::abort(ReplacementLoss::Abort)]
+#[case::receipt(ReplacementLoss::Receipt)]
+fn abandoning_a_replacement_keeps_an_unreceipted_prior(#[case] loss: ReplacementLoss) {
+    let (mut track, mut inbox) = sounding();
+    let mut rig = rig();
+    let prior = propose(&mut track, &mut rig);
+    prepare(&track, &mut inbox);
+    tick(&mut track, &mut rig);
+    assert_prior_custody(&track, prior);
+
+    let replacement = match loss {
+        ReplacementLoss::Abort => {
+            let (mut owner, mut participants) = Publication::new(std::num::NonZeroUsize::MIN);
+            let seq = command_at_zero(
+                &mut track,
+                &mut rig,
+                TrackCommand::ProposeSpeed {
+                    speed: SpeedCurve::Constant(1.5),
+                    at: frame(TARGET + 50_000),
+                    participant: participants.pop().expect("vote"),
+                },
+            )
+            .expect("shared replacement");
+            owner.withdraw().expect("unpublished replacement withdraws");
+            assert_eq!(owner.state(), PublicationState::Aborted);
+            seq
+        }
+        ReplacementLoss::Guard | ReplacementLoss::Receipt => admit_later(&mut track, &mut rig),
+    };
+    assert_ne!(replacement, prior);
+    assert!(matches!(
+        track.lane_commands.admission,
+        Some(crate::player::publication::SpeedAdmission::Preparing(ref candidate))
+            if candidate.seq == replacement && candidate.prior == Some(prior)
+    ));
+
+    match loss {
+        ReplacementLoss::Guard => {
+            track.status = TrackStatus::Paused { at: Position::ZERO };
+            tick(&mut track, &mut rig);
+        }
+        ReplacementLoss::Abort => tick(&mut track, &mut rig),
+        ReplacementLoss::Receipt => {
+            inbox.prepare_timed(
+                LaneFrame {
+                    segment: track.segment.id,
+                    frame: 0,
+                },
+                |_| Err(TrackFailureKind::Render),
+            );
+            track.settle_lane();
+            assert!(matches!(
+                track.lane_receipt(),
+                Some(Settled::Rejected { seq, .. }) if seq == replacement
+            ));
+            assert!(track.lane_receipt().is_none());
+        }
+    }
+    assert_prior_custody(&track, prior);
+
+    apply_target(&track, &mut inbox);
+    track.settle_lane();
+    assert!(matches!(
+        track.lane_receipt(),
+        Some(Settled::Applied { seq, .. }) if seq == prior
+    ));
+    assert!(track.lane_receipt().is_none());
+    assert!(!track.speed_unanswered());
+    assert!(!track.pending_outside_tempo());
+    assert!(!track.tempo_custody());
+    assert!(track.lane_commands.admission.is_none());
+    assert!(
+        track
+            .lane_commands
+            .operations()
+            .iter()
+            .any(|operation| operation.seq == prior && operation.applied)
+    );
+}
+
+#[kithara::test]
+fn a_receipted_prior_stays_settled_when_its_replacement_is_invalidated() {
+    let (mut track, mut inbox) = sounding();
+    let mut rig = rig();
+    let prior = propose(&mut track, &mut rig);
+    prepare(&track, &mut inbox);
+    tick(&mut track, &mut rig);
+    let _replacement = admit_later(&mut track, &mut rig);
+    apply_target(&track, &mut inbox);
+    track.settle_lane();
+    assert!(matches!(
+        track.lane_receipt(),
+        Some(Settled::Applied { seq, .. }) if seq == prior
+    ));
+    assert!(!track.speed_unanswered());
+    assert!(track.lane_commands.admission.is_some());
+
+    track.status = TrackStatus::Paused { at: Position::ZERO };
+    tick(&mut track, &mut rig);
+    assert!(!track.speed_unanswered());
+    assert!(!track.tempo_custody());
+    assert!(!track.pending_outside_tempo());
+    assert!(track.lane_commands.admission.is_none());
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 mod native {
     use std::{

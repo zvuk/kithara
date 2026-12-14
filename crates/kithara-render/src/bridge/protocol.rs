@@ -1,7 +1,7 @@
 use std::fmt;
 
 use kithara_audio::TrackFailureKind;
-use kithara_command::{Protocol, Seq, Target};
+use kithara_command::{Batch, Protocol, Seq, Target, When};
 use kithara_derive::Ranged;
 use kithara_effects::{FxParamChange, GainDb, eq::EqLayout};
 use kithara_events::TrackId;
@@ -27,6 +27,41 @@ impl Protocol for DeckProtocol {
     fn frames_since(at: SessionFrame, start: SessionFrame) -> Option<u64> {
         at.frames_since(start)
     }
+
+    /// A later batch replaces an earlier one when it starts every slot that
+    /// earlier batch starts, and its basis does not name the earlier batch on
+    /// any of those slots. A later batch that starts only some of them leaves
+    /// the earlier batch in place: a batch is applied or retired whole, so a
+    /// partial match would drop a start the replacement does not cover.
+    /// Gain, fade, clock and effects do not replace a batch.
+    fn replaces(
+        (later_seq, _, later): (Seq, When<SessionFrame>, &Batch<Self>),
+        (earlier_seq, _, earlier): (Seq, When<SessionFrame>, &Batch<Self>),
+    ) -> bool {
+        if later_seq <= earlier_seq {
+            return false;
+        }
+        let mut saw_start = false;
+        for slot in start_slots(&earlier.commands) {
+            saw_start = true;
+            let covered = start_slots(&later.commands).any(|later_slot| later_slot == slot)
+                && !later
+                    .basis
+                    .iter()
+                    .any(|&(target, expected)| target == slot && expected == Some(earlier_seq));
+            if !covered {
+                return false;
+            }
+        }
+        saw_start
+    }
+}
+
+fn start_slots(commands: &[DeckPart]) -> impl Iterator<Item = Slot> + '_ {
+    commands.iter().filter_map(|part| match part {
+        DeckPart::Start { slot, .. } => Some(*slot),
+        _ => None,
+    })
 }
 
 /// A slot assigned by the deck owner.
@@ -443,5 +478,127 @@ impl fmt::Display for PlaybackFault {
                 formatter.write_str("render context has no output range")
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::num::NonZeroUsize;
+
+    use kithara_command::{Batch, ChannelConfig, Outcome, Rejection, When, channel};
+    use kithara_signal::SessionFrame;
+    use kithara_test_utils::kithara;
+
+    use super::{DeckPart, DeckProtocol, Fade, Slot};
+
+    fn start(slot: Slot) -> DeckPart {
+        DeckPart::Start {
+            slot,
+            fade: Fade::Declick,
+        }
+    }
+
+    fn batch(
+        commands: Vec<DeckPart>,
+        basis: Vec<(Slot, Option<kithara_command::Seq>)>,
+    ) -> Batch<DeckProtocol> {
+        Batch { basis, commands }
+    }
+
+    #[kithara::test]
+    fn a_multi_slot_start_replaces_each_earlier_slot_start() {
+        let (mut sender, mut inbox) = channel::<DeckProtocol>(
+            ChannelConfig::builder()
+                .capacity(NonZeroUsize::new(4).expect("capacity"))
+                .targets(2)
+                .build(),
+        );
+        let slot_a = Slot::new(0);
+        let slot_b = Slot::new(1);
+        let earlier_a = sender
+            .send(
+                When::At(SessionFrame::new(100)),
+                batch(vec![start(slot_a)], vec![(slot_a, None)]),
+            )
+            .expect("room");
+        let earlier_b = sender
+            .send(
+                When::At(SessionFrame::new(100)),
+                batch(vec![start(slot_b)], vec![(slot_b, None)]),
+            )
+            .expect("room");
+        let replacement = sender
+            .send(
+                When::At(SessionFrame::new(200)),
+                batch(
+                    vec![start(slot_a), start(slot_b)],
+                    vec![(slot_a, None), (slot_b, None)],
+                ),
+            )
+            .expect("room");
+        inbox.drain();
+        assert!(inbox.next_due(SessionFrame::new(100), 1).is_none());
+        assert!(inbox.next_due(SessionFrame::new(100), 1).is_none());
+        let due = inbox
+            .next_due(SessionFrame::new(200), 1)
+            .expect("both slots start together");
+        assert_eq!(due.seq(), replacement);
+        due.apply(());
+        let answered: Vec<_> = sender
+            .receipts()
+            .map(|receipt| {
+                (
+                    receipt.seq(),
+                    matches!(receipt.outcome(), Outcome::Rejected(Rejection::Stale)),
+                )
+            })
+            .collect();
+        assert!(answered.contains(&(earlier_a, true)));
+        assert!(answered.contains(&(earlier_b, true)));
+    }
+
+    #[kithara::test]
+    fn a_single_slot_start_does_not_retire_a_mixed_start_batch() {
+        let (mut sender, mut inbox) = channel::<DeckProtocol>(
+            ChannelConfig::builder()
+                .capacity(NonZeroUsize::new(4).expect("capacity"))
+                .targets(2)
+                .build(),
+        );
+        let slot_a = Slot::new(0);
+        let slot_b = Slot::new(1);
+        let mixed = sender
+            .send(
+                When::At(SessionFrame::new(100)),
+                batch(
+                    vec![start(slot_a), start(slot_b)],
+                    vec![(slot_a, None), (slot_b, None)],
+                ),
+            )
+            .expect("room");
+        let later = sender
+            .send(
+                When::At(SessionFrame::new(200)),
+                batch(vec![start(slot_a)], vec![(slot_a, None)]),
+            )
+            .expect("room");
+        inbox.drain();
+        let due = inbox
+            .next_due(SessionFrame::new(100), 1)
+            .expect("the mixed batch stays whole");
+        assert_eq!(due.seq(), mixed);
+        due.apply(());
+        assert!(
+            inbox.next_due(SessionFrame::new(200), 1).is_none(),
+            "the single-slot follow-up is stale once the mixed batch has applied"
+        );
+        let stale = sender.receipts().any(|receipt| {
+            receipt.seq() == later
+                && matches!(receipt.outcome(), Outcome::Rejected(Rejection::Stale))
+        });
+        assert!(
+            stale,
+            "the uncovered slot is not dropped out of the mixed batch"
+        );
     }
 }

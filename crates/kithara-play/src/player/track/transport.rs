@@ -88,8 +88,12 @@ impl PlayerImpl {
                 self.accept_published_speed();
             }
             Some(SpeedAdmission::Preparing(candidate)) => {
+                let prior = candidate.prior;
                 drop(candidate);
                 notify_lane(self);
+                if let Some(prior) = prior {
+                    self.lane_commands.admission = Some(SpeedAdmission::Awaiting(prior));
+                }
             }
             accepted => self.lane_commands.admission = accepted,
         }
@@ -180,9 +184,18 @@ impl PlayerImpl {
         out: &Outbox<'_>,
         shared: Option<kithara_command::Participant>,
     ) -> Result<Seq, PlayError> {
-        if self.adoptions.cancelling() || self.lane_commands.admission.is_some() {
+        if self.adoptions.cancelling()
+            || matches!(
+                self.lane_commands.admission,
+                Some(SpeedAdmission::Preparing(_))
+            )
+        {
             return Err(PlayError::NotReady);
         }
+        let prior = match &self.lane_commands.admission {
+            Some(SpeedAdmission::Awaiting(seq)) => Some(*seq),
+            _ => None,
+        };
         let lane = self.lane.sender_mut().ok_or(PlayError::NotReady)?;
         let batch = Batch {
             basis: vec![(
@@ -218,6 +231,7 @@ impl PlayerImpl {
             target,
             decision,
             owner,
+            prior,
         }));
         Ok(seq)
     }
@@ -239,8 +253,10 @@ impl PlayerImpl {
             || self.preparation_closed()
             || (candidate.owner.is_some() && stopping_or_fading_out(self, None, out))
         {
+            let prior = candidate.prior;
             drop(candidate);
             notify_lane(self);
+            restore_awaiting_prior(self, prior);
             return;
         }
         match candidate.decision.state() {
@@ -265,8 +281,10 @@ impl PlayerImpl {
                 self.accept_published_speed();
             }
             _ => {
+                let prior = candidate.prior;
                 drop(candidate);
                 notify_lane(self);
+                restore_awaiting_prior(self, prior);
             }
         }
     }
@@ -375,25 +393,6 @@ impl PlayerImpl {
             }
         };
         self.lane_commands.receipts.push_back(settled);
-    }
-
-    pub(super) fn speed_unanswered(&self) -> bool {
-        matches!(
-            self.lane_commands.admission,
-            Some(SpeedAdmission::Awaiting(_))
-        )
-    }
-
-    /// Whether a published tempo child still stands between this track and a
-    /// conflicting command: its lane receipt has not arrived, or its votes
-    /// published it and the track has not taken its owner turn to accept it.
-    pub(super) fn tempo_custody(&self) -> bool {
-        self.speed_unanswered()
-            || matches!(
-                &self.lane_commands.admission,
-                Some(SpeedAdmission::Preparing(candidate))
-                    if candidate.decision.state() == PublicationState::Published
-            )
     }
 }
 
@@ -634,17 +633,34 @@ fn stopping_or_fading_out(track: &PlayerImpl, at: Option<SessionFrame>, out: &Ou
         })
 }
 
-fn finish_speed(track: &mut PlayerImpl, seq: Seq) {
-    if track
+fn restore_awaiting_prior(track: &mut PlayerImpl, prior: Option<Seq>) {
+    let Some(prior) = prior else {
+        return;
+    };
+    let unreceipted = track
         .lane_commands
-        .admission
-        .as_ref()
-        .is_some_and(|candidate| match candidate {
-            SpeedAdmission::Preparing(candidate) => candidate.seq == seq,
-            SpeedAdmission::Awaiting(accepted) => *accepted == seq,
-        })
-    {
-        track.lane_commands.admission = None;
+        .operations()
+        .iter()
+        .any(|operation| operation.seq == prior && !operation.applied);
+    if unreceipted {
+        track.lane_commands.admission = Some(SpeedAdmission::Awaiting(prior));
+    }
+}
+
+fn finish_speed(track: &mut PlayerImpl, seq: Seq) {
+    match track.lane_commands.admission.take() {
+        Some(SpeedAdmission::Preparing(mut candidate)) if candidate.prior == Some(seq) => {
+            candidate.prior = None;
+            track.lane_commands.admission = Some(SpeedAdmission::Preparing(candidate));
+        }
+        Some(SpeedAdmission::Preparing(candidate)) if candidate.seq == seq => {
+            let prior = candidate.prior;
+            drop(candidate);
+            restore_awaiting_prior(track, prior);
+        }
+        Some(SpeedAdmission::Awaiting(accepted)) if accepted == seq => {}
+        Some(admission) => track.lane_commands.admission = Some(admission),
+        None => {}
     }
 }
 

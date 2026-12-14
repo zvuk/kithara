@@ -233,6 +233,12 @@ impl<R: Protocol, M: Protocol> Port<R> for ScopedSender<R, M> {
     delegate::delegate! {
         to self.root {
             fn basis(&self, target: R::Target, when: When<R::Clock>) -> Option<Seq>;
+            fn basis_skipping(
+                &self,
+                target: R::Target,
+                when: When<R::Clock>,
+                skipped: Seq,
+            ) -> Option<Seq>;
             fn available(&self) -> usize;
         }
     }
@@ -260,6 +266,12 @@ impl<R: Protocol, M: Protocol> Port<M> for ScopeSender<'_, R, M> {
         to self.sender.slots[usize::from(self.index)]
             .book {
             fn basis(&self, target: M::Target, when: When<M::Clock>) -> Option<Seq>;
+            fn basis_skipping(
+                &self,
+                target: M::Target,
+                when: When<M::Clock>,
+                skipped: Seq,
+            ) -> Option<Seq>;
             fn available(&self) -> usize;
         }
     }

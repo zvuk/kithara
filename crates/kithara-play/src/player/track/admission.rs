@@ -3,7 +3,7 @@ use std::{
     num::{NonZeroU32, NonZeroU128},
 };
 
-use kithara_command::{Sender, Seq, When};
+use kithara_command::{PublicationState, Sender, Seq, When};
 use kithara_config::{ConfigOwner, LiveConfig};
 use kithara_render::{
     LaneCommand, LaneFrame,
@@ -19,6 +19,7 @@ use super::{
     super::{
         factory::Track,
         outbox::{Outbox, Settled},
+        publication::SpeedAdmission,
         settings::{TrackSettings, TrackSettingsChange},
     },
     core::PlayerImpl,
@@ -308,6 +309,9 @@ impl Track for PlayerImpl {
             /// the owner's turn, so a conflicting command would be refused.
             #[call(tempo_custody)]
             fn holds_tempo_custody(&self) -> bool;
+            /// Lane work other than a published tempo child that still awaits a receipt.
+            #[call(pending_outside_tempo)]
+            fn pending_outside_tempo(&self) -> bool;
             /// Arbitrates that custody against an entry about to commit: an
             /// unpublished candidate yields to it, a published one stands.
             #[call(arbitrate_custody)]
@@ -620,6 +624,45 @@ impl PlayerImpl {
             .reanchor(0, sample_rate, source_ratio(span, offset, sample_rate)?)
             .map_err(|error| PlayError::Internal(error.to_string()))?;
         Ok(trajectory)
+    }
+
+    pub(super) fn speed_unanswered(&self) -> bool {
+        match &self.lane_commands.admission {
+            Some(SpeedAdmission::Awaiting(_)) => true,
+            Some(SpeedAdmission::Preparing(candidate)) => candidate.prior.is_some(),
+            None => false,
+        }
+    }
+
+    /// Whether a lane command other than a published tempo child is still open.
+    pub(super) fn pending_outside_tempo(&self) -> bool {
+        let published = |seq: Seq| match &self.lane_commands.admission {
+            Some(SpeedAdmission::Awaiting(accepted)) => *accepted == seq,
+            Some(SpeedAdmission::Preparing(candidate)) => {
+                candidate.seq == seq || candidate.prior == Some(seq)
+            }
+            None => false,
+        };
+        self.loading
+            .as_ref()
+            .is_some_and(|loading| loading.speed.is_some())
+            || self
+                .lane_commands
+                .operations()
+                .iter()
+                .any(|operation| !operation.applied && !published(operation.seq))
+    }
+
+    /// Whether a published tempo child still stands between this track and a
+    /// conflicting command: its lane receipt has not arrived, or its votes
+    /// published it and the track has not taken its owner turn to accept it.
+    pub(super) fn tempo_custody(&self) -> bool {
+        self.speed_unanswered()
+            || matches!(
+                &self.lane_commands.admission,
+                Some(SpeedAdmission::Preparing(candidate))
+                    if candidate.decision.state() == PublicationState::Published
+            )
     }
 }
 
