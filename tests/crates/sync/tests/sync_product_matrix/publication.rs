@@ -1,11 +1,8 @@
 #![cfg(not(target_arch = "wasm32"))]
 
 use std::{
-    io::Write,
     num::{NonZeroU16, NonZeroU32, NonZeroUsize},
     ops::Range,
-    path::PathBuf,
-    sync::OnceLock,
 };
 
 use kithara::{
@@ -32,6 +29,7 @@ use kithara_integration_tests::{
 };
 use kithara_render::bridge::DeckEvent;
 use kithara_test_fixtures::assets;
+use kithara_test_utils::TestTempDir;
 use num_traits::ToPrimitive;
 
 use super::{
@@ -150,16 +148,7 @@ fn assert_beat(grid: &kithara::warp::BeatGridSnapshot, at: usize, expected: f64)
     );
 }
 
-fn saw_source(phase: u32) -> String {
-    static PATHS: [OnceLock<PathBuf>; 2] = [OnceLock::new(), OnceLock::new()];
-    let slot = usize::try_from(phase / 1_000).expect("lane index");
-    PATHS[slot]
-        .get_or_init(|| write_saw(phase))
-        .display()
-        .to_string()
-}
-
-fn write_saw(phase: u32) -> PathBuf {
+fn write_saw(dir: &TestTempDir, phase: u32) -> String {
     let rate = 44_100_u32;
     let frames = rate * 30;
     let mut body = Vec::with_capacity(usize::try_from(frames).expect("frames") * 4);
@@ -168,28 +157,27 @@ fn write_saw(phase: u32) -> PathBuf {
         body.extend_from_slice(&sample.to_le_bytes());
         body.extend_from_slice(&sample.to_le_bytes());
     }
-    let mut header = Vec::with_capacity(44);
-    header.extend_from_slice(b"RIFF");
-    header.extend_from_slice(
+    let mut wav = Vec::with_capacity(44 + body.len());
+    wav.extend_from_slice(b"RIFF");
+    wav.extend_from_slice(
         &u32::try_from(36 + body.len())
             .expect("wav size")
             .to_le_bytes(),
     );
-    header.extend_from_slice(b"WAVEfmt ");
-    header.extend_from_slice(&16_u32.to_le_bytes());
-    header.extend_from_slice(&1_u16.to_le_bytes());
-    header.extend_from_slice(&2_u16.to_le_bytes());
-    header.extend_from_slice(&rate.to_le_bytes());
-    header.extend_from_slice(&(rate * 4).to_le_bytes());
-    header.extend_from_slice(&4_u16.to_le_bytes());
-    header.extend_from_slice(&16_u16.to_le_bytes());
-    header.extend_from_slice(b"data");
-    header.extend_from_slice(&u32::try_from(body.len()).expect("data size").to_le_bytes());
-    let path = std::env::temp_dir().join(format!("kithara-publication-saw-{phase}.wav"));
-    let mut file = std::fs::File::create(&path).expect("saw wav");
-    file.write_all(&header).expect("saw header");
-    file.write_all(&body).expect("saw body");
-    path
+    wav.extend_from_slice(b"WAVEfmt ");
+    wav.extend_from_slice(&16_u32.to_le_bytes());
+    wav.extend_from_slice(&1_u16.to_le_bytes());
+    wav.extend_from_slice(&2_u16.to_le_bytes());
+    wav.extend_from_slice(&rate.to_le_bytes());
+    wav.extend_from_slice(&(rate * 4).to_le_bytes());
+    wav.extend_from_slice(&4_u16.to_le_bytes());
+    wav.extend_from_slice(&16_u16.to_le_bytes());
+    wav.extend_from_slice(b"data");
+    wav.extend_from_slice(&u32::try_from(body.len()).expect("data size").to_le_bytes());
+    wav.extend_from_slice(&body);
+    dir.write(&format!("saw-{phase}.wav"), &wav)
+        .display()
+        .to_string()
 }
 
 struct Fixture {
@@ -202,6 +190,7 @@ struct Fixture {
     block: usize,
     log: Arc<Mutex<PublicationLog>>,
     _trace: usdt_trace::Scope,
+    _source_dir: TestTempDir,
 }
 
 impl Fixture {
@@ -226,6 +215,7 @@ impl Fixture {
         let trajectory = settings.trajectory();
         let log = Arc::new(Mutex::new(PublicationLog::default()));
         let owner_log = Arc::clone(&log);
+        let source_dir = TestTempDir::new();
         let host = OfflineHostHarness::layered(
             HostConfig::offline(pools)
                 .max_block_frames(
@@ -248,7 +238,7 @@ impl Fixture {
         let mut items = Vec::new();
         let sources: Vec<String> = if varying {
             (0..count)
-                .map(|lane| saw_source(u32::try_from(lane).expect("lane") * 1_000))
+                .map(|lane| write_saw(&source_dir, u32::try_from(lane).expect("lane") * 1_000))
                 .collect()
         } else {
             [
@@ -337,6 +327,7 @@ impl Fixture {
             block,
             log,
             _trace: trace,
+            _source_dir: source_dir,
         };
         match readiness {
             Readiness::Scheduled => fixture.place_scheduled_axes(),
@@ -508,12 +499,14 @@ impl Fixture {
             host,
             decks,
             _trace,
+            _source_dir,
             ..
         } = self;
         let starts = stream_starts();
         drop(decks);
         drop(_trace);
         host.close().await;
+        drop(_source_dir);
         starts
     }
 
