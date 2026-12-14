@@ -1,5 +1,6 @@
 use kithara::{
     abr::{AbrEvent, AbrReason},
+    events::{EventReceiver, TryRecvError},
     hls::AbrMode,
     platform::{sync::Arc, time::Duration},
 };
@@ -13,6 +14,30 @@ use super::{
     Audible, CHANNELS, PreparedSources, ProductHarness, SEQUENTIAL_SYNC, START_BPM,
     synthetic_sources,
 };
+
+/// `try_recv` reports [`TryRecvError::Lagged`] instead of the next retained
+/// event. Treating that as the end of the stream drops a `VariantApplied`
+/// that is still queued behind the gap.
+fn drain_manual_flac_switch(events: &mut EventReceiver<AbrEvent>) -> bool {
+    loop {
+        match events.try_recv() {
+            Ok(received) => {
+                if matches!(
+                    received.event,
+                    AbrEvent::VariantApplied {
+                        from,
+                        to,
+                        reason: AbrReason::ManualOverride,
+                    } if from.get() == 0 && to.get() == 2
+                ) {
+                    return true;
+                }
+            }
+            Err(TryRecvError::Lagged(_)) => {}
+            Err(TryRecvError::Empty | TryRecvError::Closed) => return false,
+        }
+    }
+}
 
 async fn rhythmic_ladder(mode: AbrMode) -> PreparedSources {
     let mut sources = synthetic_sources().await;
@@ -180,18 +205,17 @@ async fn a_synced_aac_to_flac_promotion_keeps_native_pcm_time(#[case] switch_at:
                 .set_mode(AbrMode::manual(2))
                 .expect("select the FLAC rung");
         }
-        pcm.extend(
-            rig.capture_frames(case, (8 - switch_at) * second, 128)
-                .await,
-        );
+        // The switch commits at the decode frontier, which leads the playhead.
+        // A four-second tail sometimes ends on AAC that was already decoded,
+        // before `VariantApplied` is published. Six seconds is the tail the
+        // two-second case already consumes.
+        let tail_secs = (8 - switch_at).max(6);
+        pcm.extend(rig.capture_frames(case, tail_secs * second, 128).await);
 
         let final_state = rig.decks[0].read_snapshot().await;
         assert_eq!(final_state.len(), 1);
         let (track, slot) = &final_state[0];
-        let applied = std::iter::from_fn(|| events.try_recv().ok()).any(|received| {
-            matches!(received.event, AbrEvent::VariantApplied { from, to, reason: AbrReason::ManualOverride }
-                if from.get() == 0 && to.get() == 2)
-        });
+        let applied = drain_manual_flac_switch(&mut events);
         let expected = if switch { 2 } else { 0 };
         assert_eq!(applied, switch);
         assert_eq!(handle.current_variant_index(), Some(expected));
