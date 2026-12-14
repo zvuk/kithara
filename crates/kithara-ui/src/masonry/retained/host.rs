@@ -14,10 +14,7 @@ use super::{
     flex::{ChildLayout, Flex},
     leaf::{Leaf, TextFace, TextFaces, WindowLeafLayer},
     modal::ModalLayer,
-    mount::{
-        Cx, NodeControl, NodeLayout, Viewport, activates, alignment, control_declared, declared,
-        painted, pointer_owner,
-    },
+    mount::{Cx, NodeControl, NodeLayout, Viewport, activates, alignment, painted, pointer_owner},
     node::{Detent, Face, Faces, Node},
     popover::{PopoverLayer, PopoverState, SurfaceKind},
     shader::ShaderLeaf,
@@ -30,10 +27,10 @@ use crate::{
     engine::Presses,
     expand::{Binding, ColorSpec, ControlSpec, ExpandedNode},
     hosts::{
-        controls::Draws,
+        controls::{Draws, declared_box},
         hosted::HostedControlPlan,
         scroll::{Bar, Window},
-        solve::{self, Alignment, Length, Padding, Size},
+        solve::{self, Alignment, Length, Padding, Size, declared},
         surface::entry_value,
         window::DragGhost,
     },
@@ -571,7 +568,7 @@ where
         size: Option<SizeSpec>,
         transform: Transform,
     ) -> Self::Output {
-        let declared = control_declared(spec, size, self.skin);
+        let declared = declared_box(spec, size, self.skin);
         let plan = hosted_control_plan(path, spec, read, self.ctx, self.skin);
         let path_id = path;
         let path = self.ctx.ui.resolve(path);

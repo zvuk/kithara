@@ -15,6 +15,7 @@ use crate::{
     hosts::{
         hosted::{HostedControlPlan, Resolving},
         picker::picker_hits,
+        solve,
     },
     iced::{
         immediate::{corner_radius, frame_overlay},
@@ -24,7 +25,7 @@ use crate::{
     layout::{FrameCorners, FrameSides},
     module::ChromeStyle,
     render::{Published, Skin, document::Ctx},
-    size::{Dim, SizeSpec, Snapshot, branch, is_hidden},
+    size::{SizeSpec, Snapshot, branch, is_hidden},
     skin::ColorRole,
 };
 
@@ -106,24 +107,32 @@ pub(super) fn apply_size<'a>(
         return element;
     };
     let intrinsic = element.as_widget().size_hint();
+    let width = solve::over(size.w, intrinsic.width.into());
+    let height = solve::over(size.h, intrinsic.height.into());
     container(element)
-        .width(length_for(size.w, intrinsic.width))
-        .height(length_for(size.h, intrinsic.height))
+        .width(Length::from(width))
+        .height(Length::from(height))
         .align_x(align)
         .align_y(Vertical::Center)
         .into()
 }
 
-pub(super) const fn length_for(dim: Dim, intrinsic: Length) -> Length {
-    match dim {
-        Dim::Fixed(value) => Length::Fixed(value),
-        Dim::Shrink => Length::Shrink,
-        Dim::Range { .. } => match intrinsic {
-            Length::FillPortion(_) => intrinsic,
-            _ => Length::Fill,
-        },
-        _ => Length::Fill,
-    }
+/// Wraps a rendered control in the box its owner answered for it, where the
+/// document sized the node at all.
+pub(super) fn apply_box<'a>(
+    rendered: Rendered<'a>,
+    declared: Option<solve::Size<solve::Length>>,
+) -> Element<'a, Published> {
+    let Rendered { element, align } = rendered;
+    let Some(declared) = declared else {
+        return element;
+    };
+    container(element)
+        .width(Length::from(declared.width))
+        .height(Length::from(declared.height))
+        .align_x(align)
+        .align_y(Vertical::Center)
+        .into()
 }
 
 pub(super) enum HostedLayout {
@@ -644,7 +653,7 @@ mod tests {
         expand::{Binding, BindingKind, BlockSpec, ControlSpec, MeasureSpec},
         ids::{InternId, Interner, SourceUri},
         module::{PopoverAlign, PopoverAt},
-        size::{Snapshot, consts::DEFAULTS},
+        size::{Dim, Snapshot, consts::DEFAULTS},
     };
 
     #[kithara::test]

@@ -1,5 +1,5 @@
 use super::Size;
-use crate::size::Dim;
+use crate::size::{Dim, SizeSpec};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(feature = "iced", derive(kithara_derive::Mirror))]
@@ -30,6 +30,29 @@ pub(crate) const fn length(dim: Dim) -> Length {
         Dim::Fixed(value) => Length::Fixed(value),
         Dim::Shrink => Length::Shrink,
         Dim::Range { .. } | Dim::Fill => Length::Fill,
+    }
+}
+
+/// The box a `SizeSpec` composes to in the solver's own vocabulary.
+pub(crate) const fn declared(size: SizeSpec) -> Size<Length> {
+    Size::new(length(size.w), length(size.h))
+}
+
+/// The box one axis turns out to be once the document says how big it is.
+///
+/// A dimension the document states outright answers for the axis; one that only
+/// bounds it keeps the share the control asked for, because a share is the one
+/// length a document cannot state and dropping it would flatten every weighted
+/// row the skin sized.
+pub(crate) const fn over(dim: Dim, intrinsic: Length) -> Length {
+    match dim {
+        Dim::Fixed(value) => Length::Fixed(value),
+        Dim::Shrink => Length::Shrink,
+        Dim::Range { .. } => match intrinsic {
+            Length::FillPortion(portion) => Length::FillPortion(portion),
+            Length::Fill | Length::Shrink | Length::Fixed(_) => Length::Fill,
+        },
+        Dim::Fill => Length::Fill,
     }
 }
 

@@ -1,11 +1,11 @@
-use super::mount::{NodeLayout, declared};
+use super::mount::NodeLayout;
 use crate::{
     atoms::chrome::{ChromeChevron, ChromeLabel, footer_role},
     draw::Rgba,
     expand::header_path,
     hosts::{
         event::control_event,
-        solve::{Alignment, Length, Padding, Size},
+        solve::{Alignment, Length, Padding, Size, declared},
     },
     layout::{Axis, FrameSides},
     masonry::retained::{
