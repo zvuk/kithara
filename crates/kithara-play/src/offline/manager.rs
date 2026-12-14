@@ -7,14 +7,16 @@
 
 use std::{collections::HashMap, future::Future};
 
+use futures::channel::oneshot;
 use kithara_assets::{AssetStore, OfflinePinKey, OfflinePinRecord, OfflinePinState};
 use kithara_bufpool::HasPool;
 use kithara_download::Downloader;
 use kithara_events::EventBus;
 use kithara_platform::{
     CancelToken,
+    maybe_send::MaybeSend,
     sync::{Arc, Mutex},
-    tokio::task::JoinHandle,
+    tokio::{runtime::Handle, task},
 };
 use url::Url;
 
@@ -59,7 +61,7 @@ pub enum OfflineDownloadStatus {
 /// Manifest row returned by [`OfflineDownloadManager::list`].
 pub type OfflinePinEntry = OfflinePinRecord;
 
-type DownloadTask = JoinHandle<Result<(), PlayError>>;
+type DownloadTask = oneshot::Receiver<Result<(), PlayError>>;
 
 struct Slot<S>
 where
@@ -210,22 +212,20 @@ where
         if let Some(reason) = self.store.offline_manifest_error() {
             return Err(offline(&reason));
         }
-        #[cfg(not(target_arch = "wasm32"))]
-        kithara_platform::tokio::runtime::Handle::try_current()
-            .map_err(|_| offline("offline pin needs the downloader runtime"))?;
+        Handle::try_current().map_err(|_| offline("offline pin needs the downloader runtime"))?;
         let identity = fetch::identify(&self.store, &request.source, request.variant)?;
         let mut jobs = self.jobs.lock();
         if self
             .store
             .offline_pin(&identity.key)
             .is_some_and(|record| matches!(record.state, OfflinePinState::AvailableOffline { .. }))
-            && jobs.slots.get(&identity.key).is_none_or(slot_finished)
+            && jobs.slots.get_mut(&identity.key).is_none_or(slot_finished)
         {
             return Ok(identity.key);
         }
         if jobs
             .slots
-            .get(&identity.key)
+            .get_mut(&identity.key)
             .is_some_and(|slot| !slot_finished(slot))
             && self
                 .store
@@ -335,11 +335,14 @@ where
     }
 }
 
-fn slot_finished<S>(slot: &Slot<S>) -> bool
+/// A consumed or closed completion receipt remains finished on later checks.
+fn slot_finished<S>(slot: &mut Slot<S>) -> bool
 where
     S: HasPool<u8> + Send + Sync + 'static,
 {
-    slot.task.as_ref().is_some_and(JoinHandle::is_finished)
+    slot.task
+        .as_mut()
+        .is_some_and(|task| !matches!(task.try_recv(), Ok(None)))
 }
 
 fn opening_record(identity: &Identity) -> OfflinePinRecord {
@@ -366,21 +369,17 @@ where
     result.map_err(|error| offline(&error))
 }
 
-fn spawn_job<F>(future: F) -> Result<JoinHandle<F::Output>, PlayError>
+fn spawn_job<F>(future: F) -> Result<DownloadTask, PlayError>
 where
-    F: Future + Send + 'static,
-    F::Output: Send + 'static,
+    F: Future<Output = Result<(), PlayError>> + MaybeSend + 'static,
 {
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        let handle = kithara_platform::tokio::runtime::Handle::try_current()
-            .map_err(|_| offline("offline pin needs the downloader runtime"))?;
-        Ok(kithara_platform::tokio::task::spawn_on(&handle, future))
-    }
-    #[cfg(target_arch = "wasm32")]
-    {
-        Ok(kithara_platform::tokio::task::spawn(future))
-    }
+    let handle =
+        Handle::try_current().map_err(|_| offline("offline pin needs the downloader runtime"))?;
+    let (completed, completion) = oneshot::channel();
+    drop(task::spawn_on(&handle, async move {
+        drop(completed.send(future.await));
+    }));
+    Ok(completion)
 }
 
 fn status_of(state: OfflinePinState) -> OfflineDownloadStatus {

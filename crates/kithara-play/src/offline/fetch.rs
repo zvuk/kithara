@@ -5,14 +5,13 @@
 //! and later writes go through [`super::Inner::publish`].
 
 use futures::StreamExt;
-use kithara_abr::Abr;
 use kithara_assets::{
     AcquisitionResult, AssetResource, AssetResourceState, AssetSource, AssetStore, AssetWriter,
     OfflinePinKey, OfflinePinRecord, OfflinePinState, ReadSide, ResourceKey, WriteSide,
 };
 use kithara_bufpool::{ByteBuffer, HasPool, PoolRegion};
 use kithara_config::ConfigOwner;
-use kithara_download::{FetchCmd, Peer, PeerHandle};
+use kithara_download::{FetchCmd, PeerHandle};
 use kithara_file::File;
 use kithara_hls::Hls;
 use kithara_net::{Headers, RangeSpec};
@@ -23,6 +22,7 @@ use kithara_platform::{
 use url::Url;
 
 use super::{Inner, offline};
+use crate::peer::FetchPeer;
 
 pub(super) type WriterSlot<S> = Arc<Mutex<Option<AssetWriter<S>>>>;
 
@@ -56,18 +56,6 @@ pub(super) struct Session {
     pub(super) peer: PeerHandle,
     _bridge: CancelWakerGuard,
 }
-
-struct OfflinePeer {
-    cancel: CancelToken,
-}
-
-impl Abr for OfflinePeer {
-    fn cancel(&self) -> CancelToken {
-        self.cancel.clone()
-    }
-}
-
-impl Peer for OfflinePeer {}
 
 pub(super) fn identify<S>(
     store: &AssetStore<S>,
@@ -184,7 +172,7 @@ where
     S: HasPool<u8> + Send + Sync + 'static,
 {
     let peer = launch.inner.downloader.register(
-        Arc::new(OfflinePeer {
+        Arc::new(FetchPeer {
             cancel: launch.cancel.clone(),
         }),
         Some(launch.inner.event_bus.clone()),
