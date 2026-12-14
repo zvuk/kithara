@@ -680,7 +680,7 @@ async fn dump_aac_for_listening(
     tokio,
     native,
     serial,
-    timeout(Long),
+    timeout(Duration::from_secs(30)),
     hang_timeout_secs(1),
     tracing("kithara_audio=debug,kithara_decode=debug,kithara_stream=debug"),
     platform = all,

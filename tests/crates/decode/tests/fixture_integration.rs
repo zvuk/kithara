@@ -2,7 +2,7 @@ use std::io::Cursor;
 
 use kithara::{
     decode::{DecoderBackend, DecoderChunkOutcome, DecoderConfig, DecoderFactory},
-    platform::tokio::task::spawn_blocking,
+    platform::{time::Duration, tokio::task::spawn_blocking},
     signal::AudioChunk,
     stream::{AudioCodec, ContainerFormat, MediaInfo},
 };
@@ -18,7 +18,7 @@ use kithara_test_fixtures::{
 };
 use reqwest::Client;
 
-#[kithara::test(native, tokio, timeout(Long), hang_timeout_secs(1), platform = all)]
+#[kithara::test(native, tokio, timeout(Duration::from_secs(10)), hang_timeout_secs(1), platform = all)]
 #[case(SignalAsset::MP3_SAW_1S, "audio/mpeg", None)]
 #[case(SignalAsset::FLAC_SAW_1S, "audio/flac", Some(44100))]
 #[case(SignalAsset::AAC_SAW_1S, "audio/aac", None)]
