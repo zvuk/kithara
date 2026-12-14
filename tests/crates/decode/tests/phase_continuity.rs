@@ -363,7 +363,7 @@ async fn local_run_case(source: (SignalAsset, TestTempDir, PathBuf), backend: De
     tokio,
     native,
     serial,
-    timeout(Long),
+    timeout(Duration::from_secs(25)),
     hang_timeout_secs(1),
     tracing("kithara_audio=debug,kithara_decode=debug,kithara_stream=debug")
 )]
@@ -861,7 +861,7 @@ async fn codec_distortion_profile(
     tokio,
     native,
     serial,
-    timeout(Long),
+    timeout(Duration::from_secs(25)),
     hang_timeout_secs(1),
     tracing("kithara_audio=debug,kithara_decode=debug,kithara_stream=debug")
 )]
