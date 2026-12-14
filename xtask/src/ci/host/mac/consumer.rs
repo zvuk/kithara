@@ -433,6 +433,12 @@ mod tests {
         let consumer = fixture_consumer(root.path()).unwrap();
         let abandoned = root.path().join("abandoned/apple-ios-test-0");
         let abandoned_derived = publish(&abandoned).unwrap();
+        for slot in [&consumer.slot, &abandoned] {
+            fs::File::open(slot.join(consts::IOS_BUILD_RETENTION_MARKER))
+                .unwrap()
+                .set_modified(SystemTime::now() - consts::IOS_BUILD_RETENTION - consts::DAY)
+                .unwrap();
+        }
         let roots = [
             consumer.slot.parent().unwrap().to_path_buf(),
             abandoned.parent().unwrap().to_path_buf(),
@@ -460,7 +466,7 @@ mod tests {
         );
         assert!(
             !abandoned.exists(),
-            "unheld retained peers remain reclaimable"
+            "expired unheld peers remain reclaimable"
         );
         assert!(!abandoned_derived.exists());
         build_cache::reclaim_at_least(&roots, u64::MAX).unwrap();
@@ -545,6 +551,23 @@ mod tests {
             )
             .with_env("CI_JOB_STARTED_AT", "2026-12-13T00:00:00Z")
             .with_env("CI_JOB_TIMEOUT", "999999999")
+    }
+
+    #[test]
+    fn a_published_handoff_resolves_after_peer_reclaim_in_the_queue_gap() {
+        let root = tempfile::tempdir().unwrap();
+        let consumer = fixture_consumer(root.path()).unwrap();
+        let producer = lease::hold(&consumer.slot).unwrap();
+        build_cache::retain_ios_build(&consumer.slot).unwrap();
+        drop(producer);
+
+        build_cache::reclaim_at_least(&[consumer.slot.parent().unwrap().to_path_buf()], u64::MAX)
+            .unwrap();
+
+        let process = Process::recording(root.path(), recording(root.path()));
+        let admitted = Consumer::read(&fixture(), &process).unwrap().unwrap();
+        assert_eq!(admitted.slot, consumer.slot);
+        let _holds = admitted.hold().unwrap();
     }
 
     #[test]
