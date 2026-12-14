@@ -6,6 +6,7 @@ mod graphs;
 mod module_inputs;
 mod revisions;
 
+pub(crate) use attribution::{CustodyDeclaration, NamedInput};
 pub(crate) use command::{AffectedArgs, run};
 pub(crate) use domains::{DisjointCheck, Member, reaches};
 pub(crate) use revisions::merge_tree;
