@@ -17,5 +17,5 @@ pub use dispatcher::LaneLoader;
 #[cfg(all(feature = "all", not(target_arch = "wasm32")))]
 pub use ramped::{InjectedFactory, RampedFactory};
 
-#[cfg(test)]
+#[cfg(all(test, feature = "all", not(target_arch = "wasm32")))]
 mod tests;

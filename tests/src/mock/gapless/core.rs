@@ -16,16 +16,6 @@ pub use kithara::{
     signal::{AudioChunk, AudioChunkInfo, AudioSpec},
     stream::AudioCodec,
 };
-#[cfg(all(
-    feature = "apple-fused-src",
-    any(target_os = "macos", target_os = "ios")
-))]
-pub use kithara::{
-    audio::{AudioDecoderConfig, DecoderResamplerSettings},
-    decode::DecoderBackend,
-    platform::time::WallInstant,
-    play::{PlayWorker, PlayWorkerConfig, PlaybackResamplerBackend, Resource},
-};
 use kithara_command::When;
 pub use kithara_test_fixtures::{
     analysis_beat_fixtures::{fused_seam, fused_seam_stereo},
@@ -118,38 +108,6 @@ pub async fn create_resource(
     )
     .downloader(create_test_downloader())
     .store(crate::disk_asset_store(cache_dir))
-    .build()
-}
-
-#[cfg(all(
-    feature = "apple-fused-src",
-    any(target_os = "macos", target_os = "ios")
-))]
-pub async fn create_apple_fused_resource(
-    created: &CreatedHls,
-    cache_dir: &std::path::Path,
-) -> ResourceConfig<TestPools> {
-    let store = crate::disk_asset_store(cache_dir);
-    let decoder_defaults = AudioDecoderConfig::builder()
-        .resampler(
-            DecoderResamplerSettings::builder()
-                .backend(PlaybackResamplerBackend::default())
-                .build(),
-        )
-        .build();
-    ResourceConfig::for_src(
-        ResourceSrc::parse(created.master_url().as_str()).expect("valid HLS master URL"),
-    )
-    .downloader(create_test_downloader())
-    .store(store)
-    .host_sample_rate(NonZeroU32::new(FUSED_FIXTURE_DEVICE_RATE).expect("device rate"))
-    .decoder(
-        AudioDecoderConfig::builder()
-            .backend(DecoderBackend::Apple)
-            .gapless_mode(GaplessMode::MediaOnly)
-            .maybe_resampler(decoder_defaults.resampler().cloned())
-            .build(),
-    )
     .build()
 }
 
@@ -323,69 +281,6 @@ pub struct SyntheticSeamRender {
     pub left: Vec<f32>,
     pub events: Vec<TimedPlayerEvent>,
     pub first_frames: usize,
-}
-
-#[cfg(all(
-    feature = "apple-fused-src",
-    any(target_os = "macos", target_os = "ios")
-))]
-#[derive(Debug)]
-pub struct AppleFusedSeamRender {
-    pub control_db: f32,
-    pub head_db: f32,
-    pub nearby_db: [f32; 7],
-    pub seam_db: f32,
-    pub stitch_frame: usize,
-}
-
-#[cfg(all(
-    feature = "apple-fused-src",
-    any(target_os = "macos", target_os = "ios")
-))]
-#[derive(Debug)]
-pub struct DrainedResource {
-    pub output_frames: usize,
-}
-
-#[cfg(all(
-    feature = "apple-fused-src",
-    any(target_os = "macos", target_os = "ios")
-))]
-#[watchdog::hang_watchdog(timeout = Duration::from_secs(1))]
-pub async fn drain_resource_to_eof(mut resource: Resource) -> DrainedResource {
-    assert_eq!(
-        resource.spec().sample_rate.get(),
-        FUSED_FIXTURE_DEVICE_RATE,
-        "Apple fused decoder must emit the host/device rate"
-    );
-    let mut output_frames = 0usize;
-    let mut pending = 0usize;
-    let deadline = WallInstant::now() + Duration::from_secs(20);
-    loop {
-        hang_tick!();
-        match resource.next_chunk().expect("drain Apple fused resource") {
-            ChunkOutcome::Chunk(chunk) => {
-                hang_reset!();
-                pending = 0;
-                output_frames = output_frames.saturating_add(chunk.frames());
-            }
-            ChunkOutcome::Pending { .. } => {
-                pending = pending.saturating_add(1);
-                assert!(
-                    pending < 4096,
-                    "Apple fused resource stayed pending while draining to EOF"
-                );
-                assert!(
-                    WallInstant::now() <= deadline,
-                    "timed out draining Apple fused resource to EOF"
-                );
-                time::sleep(Duration::from_millis(1)).await;
-            }
-            ChunkOutcome::Eof { .. } => {
-                return DrainedResource { output_frames };
-            }
-        }
-    }
 }
 
 pub struct SyntheticPcmReader {
@@ -651,16 +546,6 @@ pub fn gapless_control_peak(left: &[f32], stitch_frame: usize) -> (f32, usize) {
     (peak, count)
 }
 
-#[cfg(all(
-    feature = "apple-fused-src",
-    any(target_os = "macos", target_os = "ios")
-))]
-pub fn floor_scaled_frames(frames: u64, output_rate: u32, input_rate: u32) -> u64 {
-    let numerator = u128::from(frames).saturating_mul(u128::from(output_rate));
-    let scaled = numerator / u128::from(input_rate.max(1));
-    u64::try_from(scaled).unwrap_or(u64::MAX)
-}
-
 pub fn ceil_scaled_frames(frames: u64, output_rate: u32, input_rate: u32) -> u64 {
     let numerator = u128::from(frames).saturating_mul(u128::from(output_rate));
     let denominator = u128::from(input_rate.max(1));
@@ -675,19 +560,6 @@ pub fn seam_step_db(left: &[f32], stitch_frame: usize) -> f32 {
         left.len(),
     );
     amplitude_db((left[stitch_frame] - left[stitch_frame - 1]).abs())
-}
-
-#[cfg(all(
-    feature = "apple-fused-src",
-    any(target_os = "macos", target_os = "ios")
-))]
-pub fn nearby_seam_step_db(left: &[f32], stitch_frame: usize) -> [f32; 7] {
-    let mut values = [0.0_f32; 7];
-    let start = stitch_frame.saturating_sub(3);
-    for (index, value) in values.iter_mut().enumerate() {
-        *value = seam_step_db(left, start.saturating_add(index));
-    }
-    values
 }
 
 pub fn amplitude_db(value: f32) -> f32 {
@@ -746,3 +618,118 @@ pub fn assert_close_to(
          events={events:?}"
     );
 }
+
+#[cfg(all(
+    feature = "apple-fused-src",
+    any(target_os = "macos", target_os = "ios")
+))]
+mod apple {
+    pub use kithara::{
+        audio::{AudioDecoderConfig, DecoderResamplerSettings},
+        decode::DecoderBackend,
+        platform::time::WallInstant,
+        play::{PlayWorker, PlayWorkerConfig, PlaybackResamplerBackend, Resource},
+    };
+
+    use super::*;
+
+    pub async fn create_apple_fused_resource(
+        created: &CreatedHls,
+        cache_dir: &std::path::Path,
+    ) -> ResourceConfig<TestPools> {
+        let store = crate::disk_asset_store(cache_dir);
+        let decoder_defaults = AudioDecoderConfig::builder()
+            .resampler(
+                DecoderResamplerSettings::builder()
+                    .backend(PlaybackResamplerBackend::default())
+                    .build(),
+            )
+            .build();
+        ResourceConfig::for_src(
+            ResourceSrc::parse(created.master_url().as_str()).expect("valid HLS master URL"),
+        )
+        .downloader(create_test_downloader())
+        .store(store)
+        .host_sample_rate(NonZeroU32::new(FUSED_FIXTURE_DEVICE_RATE).expect("device rate"))
+        .decoder(
+            AudioDecoderConfig::builder()
+                .backend(DecoderBackend::Apple)
+                .gapless_mode(GaplessMode::MediaOnly)
+                .maybe_resampler(decoder_defaults.resampler().cloned())
+                .build(),
+        )
+        .build()
+    }
+
+    #[derive(Debug)]
+    pub struct AppleFusedSeamRender {
+        pub control_db: f32,
+        pub head_db: f32,
+        pub nearby_db: [f32; 7],
+        pub seam_db: f32,
+        pub stitch_frame: usize,
+    }
+
+    #[derive(Debug)]
+    pub struct DrainedResource {
+        pub output_frames: usize,
+    }
+
+    #[watchdog::hang_watchdog(timeout = Duration::from_secs(1))]
+    pub async fn drain_resource_to_eof(mut resource: Resource) -> DrainedResource {
+        assert_eq!(
+            resource.spec().sample_rate.get(),
+            FUSED_FIXTURE_DEVICE_RATE,
+            "Apple fused decoder must emit the host/device rate"
+        );
+        let mut output_frames = 0usize;
+        let mut pending = 0usize;
+        let deadline = WallInstant::now() + Duration::from_secs(20);
+        loop {
+            hang_tick!();
+            match resource.next_chunk().expect("drain Apple fused resource") {
+                ChunkOutcome::Chunk(chunk) => {
+                    hang_reset!();
+                    pending = 0;
+                    output_frames = output_frames.saturating_add(chunk.frames());
+                }
+                ChunkOutcome::Pending { .. } => {
+                    pending = pending.saturating_add(1);
+                    assert!(
+                        pending < 4096,
+                        "Apple fused resource stayed pending while draining to EOF"
+                    );
+                    assert!(
+                        WallInstant::now() <= deadline,
+                        "timed out draining Apple fused resource to EOF"
+                    );
+                    time::sleep(Duration::from_millis(1)).await;
+                }
+                ChunkOutcome::Eof { .. } => {
+                    return DrainedResource { output_frames };
+                }
+            }
+        }
+    }
+
+    pub fn floor_scaled_frames(frames: u64, output_rate: u32, input_rate: u32) -> u64 {
+        let numerator = u128::from(frames).saturating_mul(u128::from(output_rate));
+        let scaled = numerator / u128::from(input_rate.max(1));
+        u64::try_from(scaled).unwrap_or(u64::MAX)
+    }
+
+    pub fn nearby_seam_step_db(left: &[f32], stitch_frame: usize) -> [f32; 7] {
+        let mut values = [0.0_f32; 7];
+        let start = stitch_frame.saturating_sub(3);
+        for (index, value) in values.iter_mut().enumerate() {
+            *value = seam_step_db(left, start.saturating_add(index));
+        }
+        values
+    }
+}
+
+#[cfg(all(
+    feature = "apple-fused-src",
+    any(target_os = "macos", target_os = "ios")
+))]
+pub use apple::*;

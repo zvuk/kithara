@@ -1,5 +1,3 @@
-#![cfg(all(feature = "all", not(target_arch = "wasm32")))]
-
 use std::num::NonZeroU32;
 
 use ::kithara::{audio::mock::TestPcmReader, signal::AudioSpec};
