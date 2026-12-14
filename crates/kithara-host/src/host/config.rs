@@ -10,7 +10,10 @@ use {
     kithara_worker::{DispatcherConfig, TaskConfig, WorkerConfig},
 };
 
-use crate::{HostSettings, PlayError, consts, rt::{FxRack, SessionOutput}};
+use crate::{
+    HostSettings, PlayError, consts,
+    rt::{FxRack, SessionOutput},
+};
 
 /// Output backend selected for a realtime `Host` session.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]

@@ -4,19 +4,17 @@ use kithara_bufpool::HasPool;
 use kithara_command::{Live, ScopedConfig};
 use kithara_platform::{maybe_send::MaybeSend, sync::Arc};
 
+#[cfg(feature = "offline")]
+use crate::host::{
+    HostConfig,
+    offline::{OfflineRuntime, StartedOffline},
+};
 use crate::{
     HostCore, HostOwner, HostSettings, PlayError, RealtimeOutput,
     host::RealtimeStreamConfig,
+    rt::SessionOutput,
     session::{HostDispatcher, HostProtocol, HostRoot, RootView, web::WebSessionState},
     wasm::{HostReceiver, HostRoute, HostSender},
-};
-#[cfg(feature = "offline")]
-use crate::{
-    host::{
-        HostConfig,
-        offline::{OfflineRuntime, StartedOffline},
-    },
-    rt::SessionOutput,
 };
 
 pub(in crate::host) struct Platform<S, O: HostOwner<S>> {
@@ -59,7 +57,7 @@ impl<S, O: HostOwner<S>> Platform<S, O> {
         view: RootView,
         stream: RealtimeStreamConfig,
         channel_config: ScopedConfig,
-        output: crate::rt::SessionOutput<S>,
+        output: SessionOutput<S>,
         settings: Live<HostSettings, HostProtocol>,
         layer: impl FnOnce(HostCore<S, O::Deck>) -> O + MaybeSend + 'static,
     ) -> Result<StartedPlatform<S, O>, PlayError>

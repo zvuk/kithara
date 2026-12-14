@@ -82,7 +82,7 @@ impl<S> HostConfig<S> {
             max_decks,
             deck_capacity,
             max_deck_slots,
-
+            fx_rack,
             limiter,
             max_sample_rate,
             settings,
@@ -133,7 +133,6 @@ where
             worker,
             dispatcher,
             task,
-
             ..
         } = config
         else {

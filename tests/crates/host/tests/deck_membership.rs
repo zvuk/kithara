@@ -223,7 +223,8 @@ async fn a_deck_and_the_output_chain_restart_with_exactly_the_session_reserve() 
         output_bytes < ceiling_bytes,
         "the output chain reserves {output_bytes} bytes at {max_rate} Hz and {ceiling_bytes} at {ceiling} Hz"
     );
-    let budget = output_bytes + chorus_bytes;
+    // The rack prepares one deck insert and one shared session send.
+    let budget = output_bytes + 2 * chorus_bytes;
 
     let region = pools_with_budget(budget);
     let host = OfflineHostHarness::new(

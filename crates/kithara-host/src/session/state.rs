@@ -1062,7 +1062,13 @@ mod tests {
     #[kithara::test]
     fn a_rejected_output_chain_leaves_none_of_its_nodes_behind() {
         let mut state = test_state(crate::session::offline::mock::start);
-        state.output = SessionOutput::new(lookahead(), Vec::new(), crate::consts::DEFAULT_MAX_SAMPLE_RATE, state.settings.config().sample_rate(), pools_with_budget(0))
+        state.output = SessionOutput::new(
+            lookahead(),
+            Vec::new(),
+            crate::consts::DEFAULT_MAX_SAMPLE_RATE,
+            state.settings.config().sample_rate(),
+            pools_with_budget(0),
+        )
         .expect("fixture output");
         ensure_stream_ready(&mut *state).expect("the offline stream starts");
         let nodes = |state: &TestState| -> Vec<NodeID> {
@@ -1088,7 +1094,13 @@ mod tests {
         assert!(matches!(again, SessionError::Graph(_)), "{again}");
         assert_eq!(nodes(&state), before);
 
-        state.output = SessionOutput::new(lookahead(), Vec::new(), crate::consts::DEFAULT_MAX_SAMPLE_RATE, state.settings.config().sample_rate(), pools())
+        state.output = SessionOutput::new(
+            lookahead(),
+            Vec::new(),
+            crate::consts::DEFAULT_MAX_SAMPLE_RATE,
+            state.settings.config().sample_rate(),
+            pools(),
+        )
         .expect("fixture output");
         ensure_ctx(&mut *state).expect("a region with room installs the chain");
         render_block(&mut state, 0);
@@ -1106,7 +1118,13 @@ mod tests {
         let mut state = crate::session::tests::graph::state_for(rate, |_ctx, _rate, _decks| {
             Ok(SessionStream::Realtime { _backend: () })
         });
-        state.output = SessionOutput::new(lookahead(), Vec::new(), crate::consts::DEFAULT_MAX_SAMPLE_RATE, state.settings.config().sample_rate(), pools_with_budget(0))
+        state.output = SessionOutput::new(
+            lookahead(),
+            Vec::new(),
+            crate::consts::DEFAULT_MAX_SAMPLE_RATE,
+            state.settings.config().sample_rate(),
+            pools_with_budget(0),
+        )
         .expect("fixture output");
         ensure_ctx(&mut state).expect("a stopped context starts without the output chain");
         assert!(state.session_output_node_id.is_none());
@@ -1145,7 +1163,13 @@ mod tests {
         assert!(state.session_output_node_id.is_none());
         assert_eq!(node_count(&state), stopped);
 
-        state.output = SessionOutput::new(lookahead(), Vec::new(), crate::consts::DEFAULT_MAX_SAMPLE_RATE, state.settings.config().sample_rate(), pools())
+        state.output = SessionOutput::new(
+            lookahead(),
+            Vec::new(),
+            crate::consts::DEFAULT_MAX_SAMPLE_RATE,
+            state.settings.config().sample_rate(),
+            pools(),
+        )
         .expect("fixture output");
         ensure_ctx(&mut state).expect("a region with room installs the chain");
         assert!(state.session_output_node_id.is_some());

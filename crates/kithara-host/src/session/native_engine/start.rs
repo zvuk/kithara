@@ -49,7 +49,7 @@ where
     let inbox: Arc<dyn DeckInbox> = client.clone();
     spawn_named("host-deck-session", move || {
         #[cfg(feature = "backend-cpal")]
-        let max_sample_rate = audio.output.max_sample_rate();
+        let max_sample_rate = output.max_sample_rate();
         let start = move |ctx: &mut SessionGraph, rate: u32, _decks: &mut [DeckNode], _previous| {
             match stream.output {
                 #[cfg(feature = "backend-cpal")]

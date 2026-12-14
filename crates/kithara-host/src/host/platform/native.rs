@@ -6,18 +6,16 @@ use kithara_platform::{maybe_send::MaybeSend, sync::Arc};
 use kithara_play::PlayError;
 
 use super::PlatformResult;
+#[cfg(feature = "offline")]
+use crate::host::{
+    HostConfig,
+    offline::{OfflineRuntime, StartedOffline},
+};
 use crate::{
     HostCore, HostOwner, HostSettings,
     host::RealtimeStreamConfig,
-    session::{HostDispatcher, HostProtocol, HostRoot, RootView},
-};
-#[cfg(feature = "offline")]
-use crate::{
-    host::{
-        HostConfig,
-        offline::{OfflineRuntime, StartedOffline},
-    },
     rt::SessionOutput,
+    session::{HostDispatcher, HostProtocol, HostRoot, RootView},
 };
 
 type StartedPlatform<S, O> = (
@@ -64,7 +62,7 @@ impl<S, O: HostOwner<S>> Platform<S, O> {
         view: RootView,
         stream: RealtimeStreamConfig,
         channel_config: ScopedConfig,
-        output: crate::rt::SessionOutput<S>,
+        output: SessionOutput<S>,
         settings: Live<HostSettings, HostProtocol>,
         layer: impl FnOnce(HostCore<S, O::Deck>) -> O + MaybeSend + 'static,
     ) -> StartedPlatform<S, O>

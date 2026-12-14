@@ -300,7 +300,6 @@ where
             HostConfig::Realtime {
                 output,
                 output_block_frames,
-
                 settings,
                 ..
             } => {
