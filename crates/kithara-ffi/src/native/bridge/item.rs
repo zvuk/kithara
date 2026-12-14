@@ -92,8 +92,8 @@ impl ItemTracker {
             self.deliver(event);
         }
 
-        if let Ok(error) = FfiError::try_from(event) {
-            settle_failed(&self.state, self.observer.as_ref(), &error.to_string());
+        if let Ok(FfiError::ItemFailed { failure }) = FfiError::try_from(event) {
+            settle_failed(&self.state, self.observer.as_ref(), failure);
         }
     }
 
@@ -249,7 +249,7 @@ mod tests {
         item::{AudioPlayerItem, ItemView},
         native::bridge::tests::PumpLog,
         observer::ItemObserver,
-        types::{FfiError, FfiItemConfig, FfiItemEvent, FfiVariant},
+        types::{FfiError, FfiItemConfig, FfiItemEvent, FfiSourceFailureKind, FfiVariant},
     };
 
     #[derive(Default)]
@@ -324,7 +324,9 @@ mod tests {
         let error = FfiError::try_from(&event).ok();
         assert!(matches!(
             error,
-            Some(FfiError::ItemFailed { reason }) if reason == "io: boom"
+            Some(FfiError::ItemFailed { failure })
+                if failure.kind == FfiSourceFailureKind::Other
+                    && failure.detail == "io: boom"
         ));
     }
 
@@ -337,7 +339,10 @@ mod tests {
         let observer: Arc<dyn ItemObserver> = observer_impl.clone();
         let state = item_state();
         assert!(
-            state.lock().mark_failed("test failure"),
+            state.lock().mark_failed(crate::types::FfiSourceFailure {
+                kind: FfiSourceFailureKind::Other,
+                detail: "test failure".to_owned(),
+            }),
             "the item settles first"
         );
 

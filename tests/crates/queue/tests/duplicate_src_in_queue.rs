@@ -13,7 +13,7 @@ use kithara::{
         time::{Duration, WallInstant},
         tokio::sync::broadcast::error::TryRecvError,
     },
-    play::{ItemRole, PlaybackFault, PlayerEvent, TrackConfig},
+    play::{ItemRole, PlaybackFault, PlayerEvent, SourceFailure, TrackConfig},
     queue::{QueueControl, QueueEvent, TrackStatus, Transition},
     warp::WarpConfig,
 };
@@ -251,8 +251,8 @@ async fn a_real_source_cancellation_reaches_only_its_queue_entry_once() {
         .expect("tick queue after source cancellation");
 
     let fault = PlaybackFault::Source(TrackFailureKind::SourceCancelled);
-    let reason = fault.to_string();
-    let status = TrackStatus::Failed(reason.clone());
+    let failure = SourceFailure::from(fault);
+    let status = TrackStatus::Failed(failure.clone());
     assert_eq!(status_of(&queue, playing), status);
     assert_eq!(status_of(&queue, first), sibling_status);
     assert!(
@@ -302,8 +302,11 @@ async fn a_real_source_cancellation_reaches_only_its_queue_entry_once() {
             .iter()
             .filter(|event| matches!(
                 event,
-                TestEvent::Queue(QueueEvent::TrackLoadFailed { id, reason: actual, auto_skipped: true })
-                    if *id == playing && *actual == reason
+                TestEvent::Queue(QueueEvent::TrackLoadFailed {
+                    id,
+                    failure: actual,
+                    auto_skipped: true,
+                }) if *id == playing && *actual == failure
             ))
             .count(),
         1

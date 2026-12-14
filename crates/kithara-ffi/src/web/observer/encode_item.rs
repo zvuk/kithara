@@ -1,7 +1,10 @@
 use js_sys::{Array, Object, Reflect};
 use wasm_bindgen::JsValue;
 
-use super::marshal::{consts::KIND, set_bool, set_f64, set_opt_f64, set_opt_str, set_str};
+use super::marshal::{
+    consts::{FAILURE, KIND},
+    set_bool, set_f64, set_failure, set_opt_f64, set_opt_str, set_str,
+};
 use crate::types::{
     FfiAudioCodecKind, FfiCancelReason, FfiContainerKind, FfiDecodeErrorClass, FfiDecodeErrorKind,
     FfiDecoderBackend, FfiDecoderChangeCause, FfiFrameDomain, FfiItemEvent, FfiItemStatus,
@@ -41,9 +44,9 @@ pub(crate) fn encode_item_event(event: &FfiItemEvent) -> JsValue {
         FfiItemEvent::DidReachEnd => set_str(&obj, KIND, "DidReachEnd"),
         FfiItemEvent::DidFail => set_str(&obj, KIND, "DidFail"),
         FfiItemEvent::DidStall => set_str(&obj, KIND, "DidStall"),
-        FfiItemEvent::Error { error } => {
+        FfiItemEvent::Error { failure } => {
             set_str(&obj, KIND, "Error");
-            set_str(&obj, "error", error);
+            set_failure(&obj, FAILURE, failure);
         }
         FfiItemEvent::DecoderChanged {
             backend,

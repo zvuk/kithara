@@ -3,6 +3,7 @@
 #![cfg_attr(all(rtsan, not(rtsan_standalone)), feature(sanitize))]
 
 mod error;
+mod failure;
 mod guard;
 #[cfg(test)]
 pub(crate) use kithara_test_utils::bufpool as test_pools;
@@ -28,6 +29,7 @@ pub use api::{
     TrackBinding, TrackRef, TransportRevision, WaitingReason,
 };
 pub use error::PlayError;
+pub use failure::{SourceFailure, SourceFailureKind, find_net_cause};
 pub use kithara_assets::{AssetLayout, DefaultLayout};
 pub use kithara_audio::SeekOutcome;
 pub use kithara_effects::{

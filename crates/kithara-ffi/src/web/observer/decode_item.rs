@@ -1,7 +1,9 @@
 use js_sys::{Array, Reflect};
 use wasm_bindgen::{JsCast, JsValue};
 
-use super::marshal::{discriminant, get_bool, get_f64, get_str, narrow_f32};
+use super::marshal::{
+    consts::FAILURE, discriminant, get_bool, get_f64, get_failure, get_str, narrow_f32,
+};
 use crate::types::{
     FfiAudioCodecKind, FfiCancelReason, FfiContainerKind, FfiDecodeErrorClass, FfiDecodeErrorKind,
     FfiDecoderBackend, FfiDecoderChangeCause, FfiFrameDomain, FfiItemEvent, FfiItemStatus,
@@ -33,9 +35,7 @@ pub(crate) fn decode_item_event(data: &JsValue) -> Option<FfiItemEvent> {
         "DidReachEnd" => FfiItemEvent::DidReachEnd,
         "DidFail" => FfiItemEvent::DidFail,
         "DidStall" => FfiItemEvent::DidStall,
-        "Error" => FfiItemEvent::Error {
-            error: get_str(data, "error").unwrap_or_default(),
-        },
+        "Error" => return decode_item_error(data),
         "DecoderChanged" => FfiItemEvent::DecoderChanged {
             backend: ItemDecode::decode_decoder_backend(get_str(data, "backend")),
             codec: get_str(data, "codec")
@@ -205,6 +205,12 @@ pub(crate) fn decode_item_event(data: &JsValue) -> Option<FfiItemEvent> {
             detail: get_str(data, "detail").unwrap_or_default(),
         },
         _ => return None,
+    })
+}
+
+fn decode_item_error(data: &JsValue) -> Option<FfiItemEvent> {
+    Some(FfiItemEvent::Error {
+        failure: get_failure(data, FAILURE)?,
     })
 }
 

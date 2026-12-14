@@ -76,7 +76,7 @@ sealed interface TrackStatus {
     data object Loading : TrackStatus
     data object Slow : TrackStatus
     data object Loaded : TrackStatus
-    data class Failed(val reason: String) : TrackStatus
+    data class Failed(val failure: SourceFailure) : TrackStatus
     data object Consumed : TrackStatus
     data object Cancelled : TrackStatus
 }
@@ -92,7 +92,7 @@ sealed interface KitharaItemEvent {
     data class VariantSelected(val variant: KitharaVariant) : KitharaItemEvent
     data class VariantApplied(val variant: KitharaVariant) : KitharaItemEvent
     data class DurationChanged(val seconds: Double) : KitharaItemEvent
-    data class Error(val message: String) : KitharaItemEvent
+    data class Error(val failure: SourceFailure) : KitharaItemEvent
 }
 
 /**

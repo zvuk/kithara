@@ -4379,8 +4379,9 @@ async fn live_media_404_waits_for_publication(
     }
     let error = kithara_net::NetError::Status {
         status: NonZeroU16::new(404).expect("HTTP status"),
-        url: Some(target.url().clone()),
+        url: Some(Box::new(target.url().clone())),
         body: None,
+        retry_after_secs: None,
     };
     pending.take_on_complete().expect("404 completion")(0, None, Some(&error));
     assert_eq!(target.state().is_failed(), finite);
@@ -4443,8 +4444,9 @@ async fn expired_live_404_stays_terminal() {
     refresh_live(&variant, &ctx, &live_manifest(1, 1, false), 0);
     let error = kithara_net::NetError::Status {
         status: NonZeroU16::new(404).expect("HTTP status"),
-        url: Some(target.url().clone()),
+        url: Some(Box::new(target.url().clone())),
         body: None,
+        retry_after_secs: None,
     };
     command.take_on_complete().expect("late 404")(0, None, Some(&error));
     assert!(

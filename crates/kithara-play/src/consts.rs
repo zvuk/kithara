@@ -23,3 +23,6 @@ pub(crate) const RATE_RING_PACKETS: usize = 16;
 /// sooner, so the bound only turns a livelock into a failure.
 #[cfg(test)]
 pub(crate) const FILL_TICKS: usize = 1_024;
+
+/// Error-chain links a failure classifier inspects, so a malformed cycle ends.
+pub(crate) const SOURCE_FAILURE_CHAIN_DEPTH: usize = 64;

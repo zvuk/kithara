@@ -2,10 +2,13 @@ use js_sys::{Object, Reflect};
 use kithara::events::TrackId;
 use wasm_bindgen::JsValue;
 
-use crate::types::FfiCrossfadeLength;
+use crate::types::{FfiCrossfadeLength, FfiSourceFailure, FfiSourceFailureKind};
 
 pub(crate) mod consts {
+    pub(crate) const DETAIL: &str = "detail";
+    pub(crate) const FAILURE: &str = "failure";
     pub(crate) const KIND: &str = "kind";
+    pub(crate) const RETRY_AFTER_SECS: &str = "retry_after_secs";
 }
 
 pub(crate) fn set_str(obj: &Object, key: &str, val: &str) {
@@ -101,4 +104,70 @@ pub(crate) fn encode_crossfade_duration(
     Reflect::set(&dur, &"value".into(), &value.into())?;
     Reflect::set(obj, &"duration".into(), &dur.into())?;
     Ok(())
+}
+
+/// Set `key` to a failure's wire shape: `{ kind, detail }`, plus
+/// `retry_after_secs` as a number or `null` when the kind is rate limited.
+pub(crate) fn set_failure(obj: &Object, key: &str, failure: &FfiSourceFailure) {
+    let wire = Object::new();
+    set_str(&wire, consts::KIND, source_failure_kind_str(failure.kind));
+    set_str(&wire, consts::DETAIL, &failure.detail);
+    if let FfiSourceFailureKind::RateLimited { retry_after_secs } = failure.kind {
+        set_retry_after(&wire, retry_after_secs);
+    }
+    let _ = Reflect::set(obj, &JsValue::from_str(key), &wire);
+}
+
+pub(crate) fn get_failure(val: &JsValue, key: &str) -> Option<FfiSourceFailure> {
+    decode_source_failure(Reflect::get(val, &JsValue::from_str(key)).ok().as_ref()?)
+}
+
+fn decode_source_failure(val: &JsValue) -> Option<FfiSourceFailure> {
+    let kind_name = get_str(val, consts::KIND)?;
+    Some(FfiSourceFailure {
+        kind: decode_source_failure_kind(&kind_name, val),
+        detail: get_str(val, consts::DETAIL).unwrap_or_default(),
+    })
+}
+
+fn source_failure_kind_str(kind: FfiSourceFailureKind) -> &'static str {
+    match kind {
+        FfiSourceFailureKind::AuthExpired => "AuthExpired",
+        FfiSourceFailureKind::Forbidden => "Forbidden",
+        FfiSourceFailureKind::Unavailable => "Unavailable",
+        FfiSourceFailureKind::RateLimited { .. } => "RateLimited",
+        FfiSourceFailureKind::Offline => "Offline",
+        FfiSourceFailureKind::TransientNetwork => "TransientNetwork",
+        FfiSourceFailureKind::UnsupportedRange => "UnsupportedRange",
+        FfiSourceFailureKind::DrmKeyRefused => "DrmKeyRefused",
+        FfiSourceFailureKind::UnsupportedMedia => "UnsupportedMedia",
+        FfiSourceFailureKind::Cancelled => "Cancelled",
+        FfiSourceFailureKind::Other => "Other",
+    }
+}
+
+fn decode_source_failure_kind(name: &str, val: &JsValue) -> FfiSourceFailureKind {
+    match name {
+        "AuthExpired" => FfiSourceFailureKind::AuthExpired,
+        "Forbidden" => FfiSourceFailureKind::Forbidden,
+        "Unavailable" => FfiSourceFailureKind::Unavailable,
+        "RateLimited" => FfiSourceFailureKind::RateLimited {
+            retry_after_secs: get_f64(val, consts::RETRY_AFTER_SECS).and_then(num_traits::cast),
+        },
+        "Offline" => FfiSourceFailureKind::Offline,
+        "TransientNetwork" => FfiSourceFailureKind::TransientNetwork,
+        "UnsupportedRange" => FfiSourceFailureKind::UnsupportedRange,
+        "DrmKeyRefused" => FfiSourceFailureKind::DrmKeyRefused,
+        "UnsupportedMedia" => FfiSourceFailureKind::UnsupportedMedia,
+        "Cancelled" => FfiSourceFailureKind::Cancelled,
+        _ => FfiSourceFailureKind::Other,
+    }
+}
+
+fn set_retry_after(obj: &Object, retry_after_secs: Option<u64>) {
+    let value = match retry_after_secs {
+        Some(secs) => JsValue::from_f64(num_traits::cast(secs).unwrap_or(0.0)),
+        None => JsValue::NULL,
+    };
+    let _ = Reflect::set(obj, &JsValue::from_str(consts::RETRY_AFTER_SECS), &value);
 }

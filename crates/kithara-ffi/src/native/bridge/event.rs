@@ -7,7 +7,7 @@ use kithara::{
         time::Duration,
         tokio::{self, sync::watch},
     },
-    play::PlayerEvent,
+    play::{PlayerEvent, SourceFailure},
     queue::{ItemEvent, QueueEvent, TrackStatus},
 };
 use kithara_config::Configure;
@@ -18,7 +18,10 @@ use crate::{
     observer::PlayerObserver,
     pools::FfiQueueControl,
     registry::ItemRegistry,
-    types::{FfiItemEvent, FfiPlayerEvent, FfiSyncSnapshot, FfiTimeRange, FfiTrackStatus},
+    types::{
+        FfiItemEvent, FfiPlayerEvent, FfiSourceFailure, FfiSyncSnapshot, FfiTimeRange,
+        FfiTrackStatus,
+    },
 };
 
 /// Where queue and player signals go: the player observer, the item
@@ -37,10 +40,6 @@ pub(crate) struct Router {
 }
 
 impl Router {
-    /// Failure reason recorded when the player reports an item failure
-    /// without one.
-    const ITEM_DID_FAIL: &'static str = "item did fail";
-
     /// Threshold for suppressing redundant time/duration updates (seconds).
     const TIME_UPDATE_THRESHOLD: f64 = 0.01;
 
@@ -198,8 +197,8 @@ impl Router {
         };
         let ffi_event = match event {
             PlayerEvent::ItemDidPlayToEnd { .. } => FfiItemEvent::DidReachEnd,
-            PlayerEvent::ItemDidFail { .. } => {
-                item.settle_failed(Self::ITEM_DID_FAIL);
+            PlayerEvent::ItemDidFail { fault, .. } => {
+                item.settle_failed(FfiSourceFailure::from(SourceFailure::from(*fault)));
                 FfiItemEvent::DidFail
             }
             PlayerEvent::TimeControlStatusChanged { .. }
@@ -337,8 +336,8 @@ mod tests {
             tokio::{self, sync::broadcast, task::spawn_blocking},
         },
         play::{
-            ItemRole, PlayWorkerConfig, PlaybackFault, ResourcePrep, TimeControlStatus, TrackRef,
-            TrackSettingsChange,
+            ItemRole, PlayWorkerConfig, PlaybackFault, ResourcePrep, SourceFailureKind,
+            TimeControlStatus, TrackRef, TrackSettingsChange,
         },
         queue::{AdvanceReason, QueueConfig, QueueEvent, QueueRepeatMode, TrackStatus, Transition},
     };
@@ -360,7 +359,7 @@ mod tests {
         pools::{self, FfiWorker},
         types::{
             FfiAdvanceReason, FfiCrossfadeLength, FfiCrossfadeSettings, FfiItemConfig,
-            FfiItemEvent, FfiItemStatus, FfiRepeatMode,
+            FfiItemEvent, FfiItemStatus, FfiRepeatMode, FfiSourceFailureKind,
         },
     };
 
@@ -518,7 +517,7 @@ mod tests {
         Router::new(Arc::clone(&player_observer), Arc::clone(&items)).dispatch_queue_event(
             &QueueEvent::TrackStatusChanged {
                 id: item.track_id(),
-                status: TrackStatus::Failed("storage refused".to_string()),
+                status: TrackStatus::Failed(storage_refused()),
             },
         );
 
@@ -527,11 +526,19 @@ mod tests {
 
         let state = item.state();
         assert_eq!(state.status, FfiItemStatus::Failed);
-        assert_eq!(state.error.as_deref(), Some("storage refused"));
+        assert_eq!(state.failure, Some(storage_refused().into()));
         assert!(late.take_events().is_empty());
     }
 
-    fn assert_protocol_failure_is_not_duplicated(event: ItemBusEvent, expected_error: &str) {
+    fn storage_refused() -> SourceFailure {
+        SourceFailure::new(SourceFailureKind::Forbidden, "storage refused")
+    }
+
+    fn queue_load_failed() -> SourceFailure {
+        SourceFailure::new(SourceFailureKind::Other, "queue load failed")
+    }
+
+    fn assert_protocol_failure_is_not_duplicated(event: ItemBusEvent, expected: &FfiSourceFailure) {
         let root = EventBus::new(16);
         let scoped = root.scoped();
         let item = AudioPlayerItem::new(item_config());
@@ -554,7 +561,7 @@ mod tests {
         Router::new(Arc::clone(&player_observer), Arc::clone(&items)).dispatch_queue_event(
             &QueueEvent::TrackStatusChanged {
                 id: item.track_id(),
-                status: TrackStatus::Failed("queue load failed".to_string()),
+                status: TrackStatus::Failed(queue_load_failed()),
             },
         );
 
@@ -570,8 +577,8 @@ mod tests {
                 FfiItemEvent::StatusChanged {
                     status: FfiItemStatus::Failed,
                 },
-                FfiItemEvent::Error { error },
-            ] if error == expected_error
+                FfiItemEvent::Error { failure },
+            ] if failure == expected
         ));
         assert_eq!(
             item.duration_sec(),
@@ -582,8 +589,8 @@ mod tests {
             player_observer_impl.take_events().as_slice(),
             [FfiPlayerEvent::TrackStatusChanged {
                 item_id,
-                status: FfiTrackStatus::Failed { reason },
-            }] if *item_id == item.track_id() && reason == "queue load failed"
+                status: FfiTrackStatus::Failed { failure },
+            }] if *item_id == item.track_id() && *failure == queue_load_failed().into()
         ));
     }
 
@@ -610,7 +617,7 @@ mod tests {
     fn track_load_failed(id: u64, reason: &str) -> QueueBusEvent {
         QueueBusEvent::Queue(QueueEvent::TrackLoadFailed {
             id: TrackId::from(id),
-            reason: reason.to_string(),
+            failure: SourceFailure::new(SourceFailureKind::Other, reason),
             auto_skipped: false,
         })
     }
@@ -631,7 +638,7 @@ mod tests {
         log.take_events()
             .into_iter()
             .filter_map(|event| match event {
-                FfiPlayerEvent::TrackLoadFailed { reason, .. } => Some(reason),
+                FfiPlayerEvent::TrackLoadFailed { failure, .. } => Some(failure.detail),
                 _ => None,
             })
             .collect()
@@ -708,13 +715,24 @@ mod tests {
         assert!(log.take_events().is_empty());
     }
 
+    /// A protocol failure settles the item with the kind its typed cause
+    /// classifies as: an unparseable playlist is unsupported media, and a
+    /// refused key is a DRM refusal.
     #[kithara::test]
-    fn hls_protocol_failure_is_not_duplicated_by_queue_status() {
+    #[case::playlist(HlsFailure::Playlist("boom".into()), FfiSourceFailureKind::UnsupportedMedia)]
+    #[case::decryption(HlsFailure::Decryption("key refused".into()), FfiSourceFailureKind::DrmKeyRefused)]
+    fn hls_protocol_failure_is_not_duplicated_by_queue_status(
+        #[case] error: HlsFailure,
+        #[case] kind: FfiSourceFailureKind,
+    ) {
         assert_protocol_failure_is_not_duplicated(
             ItemBusEvent::Hls(HlsEvent::Error {
-                error: HlsFailure::Playlist("boom".into()),
+                error: error.clone(),
             }),
-            "item failed: playlist: boom",
+            &FfiSourceFailure {
+                kind,
+                detail: error.to_string(),
+            },
         );
     }
 
@@ -724,7 +742,10 @@ mod tests {
             ItemBusEvent::File(FileEvent::Error {
                 error: FileError::Io("boom".into()),
             }),
-            "item failed: io: boom",
+            &FfiSourceFailure {
+                kind: FfiSourceFailureKind::Other,
+                detail: "io: boom".to_owned(),
+            },
         );
     }
 
@@ -743,11 +764,15 @@ mod tests {
         items.lock().insert(item.track_id(), item.clone());
         let player_observer: Arc<dyn PlayerObserver> =
             Arc::new(CollectingPlayerObserver::default());
+        let refused = SourceFailure::new(
+            SourceFailureKind::DrmKeyRefused,
+            "decoder refused the stream",
+        );
 
         Router::new(Arc::clone(&player_observer), Arc::clone(&items)).dispatch_queue_event(
             &QueueEvent::TrackStatusChanged {
                 id: item.track_id(),
-                status: TrackStatus::Failed("decoder refused the stream".to_string()),
+                status: TrackStatus::Failed(refused.clone()),
             },
         );
 
@@ -757,9 +782,10 @@ mod tests {
                 FfiItemEvent::StatusChanged {
                     status: FfiItemStatus::Failed,
                 },
-                FfiItemEvent::Error { error },
-            ] if error == "decoder refused the stream"
+                FfiItemEvent::Error { failure },
+            ] if *failure == FfiSourceFailure::from(&refused)
         ));
+        assert_eq!(item.state().failure, Some(FfiSourceFailure::from(&refused)));
     }
 
     #[kithara::test]
@@ -799,19 +825,24 @@ mod tests {
             }),
         });
 
+        let refused = FfiSourceFailure {
+            kind: FfiSourceFailureKind::UnsupportedMedia,
+            detail: "decode failure: InvalidData".to_owned(),
+        };
         assert!(matches!(
             delayed_observer.take_events().as_slice(),
             [
                 FfiItemEvent::StatusChanged {
-                    status: FfiItemStatus::Failed
+                    status: FfiItemStatus::Failed,
                 },
-                FfiItemEvent::Error { .. },
+                FfiItemEvent::Error { failure },
                 FfiItemEvent::DidFail
-            ]
+            ] if *failure == refused
         ));
         assert_eq!(
-            delayed.state().error.as_deref(),
-            Some(Router::ITEM_DID_FAIL)
+            delayed.state().failure,
+            Some(refused),
+            "a fault with no transport event still settles a typed failure on the item"
         );
         assert!(
             current_observer.take_events().is_empty(),
@@ -867,7 +898,10 @@ mod tests {
             Arc::new(CollectingPlayerObserver::default());
         let failed = QueueEvent::TrackStatusChanged {
             id: item.track_id(),
-            status: TrackStatus::Failed("decoder refused the stream".to_string()),
+            status: TrackStatus::Failed(SourceFailure::new(
+                SourceFailureKind::UnsupportedMedia,
+                "decoder refused the stream",
+            )),
         };
 
         let router = Router::new(player_observer, items);
@@ -999,7 +1033,7 @@ mod tests {
         Router::new(Arc::clone(&observer), Arc::clone(&items)).dispatch_queue_event(
             &QueueEvent::TrackLoadFailed {
                 id: item_id,
-                reason: "network timeout".to_string(),
+                failure: SourceFailure::new(SourceFailureKind::TransientNetwork, "network timeout"),
                 auto_skipped: true,
             },
         );
@@ -1008,9 +1042,11 @@ mod tests {
             observer_impl.take_events().as_slice(),
             [FfiPlayerEvent::TrackLoadFailed {
                 item_id: id,
-                reason,
+                failure,
                 auto_skipped: true,
-            }] if *id == item_id && reason == "network timeout"
+            }] if *id == item_id
+                && failure.kind == FfiSourceFailureKind::TransientNetwork
+                && failure.detail == "network timeout"
         ));
     }
 

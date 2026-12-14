@@ -1,4 +1,4 @@
-use std::{error::Error as StdError, io::Error};
+use std::error::Error as StdError;
 
 use kithara_analysis::TrackAnalysis;
 use kithara_assets::AssetStore;
@@ -15,7 +15,7 @@ use kithara_platform::{
 };
 use kithara_play::{
     ArtifactLoadError, Cover, LoadRefusal, OutputSnapshot, ResourceConfig, ResourceLoad,
-    ResourcePrep, ResourceSrc,
+    ResourcePrep, ResourceSrc, find_net_cause,
 };
 use tracing::{debug, warn};
 
@@ -327,37 +327,14 @@ pub(crate) fn asks_again(refusal: &LoadRefusal) -> bool {
 /// Error chains, not messages or asynchronous bus events, provide the verdict.
 /// Parser/codec failures and stalled transfers are never connectivity retries.
 fn can_answer_later(error: &(dyn StdError + 'static)) -> bool {
-    net_cause(error).is_some_and(NetError::can_answer_later)
-}
-
-/// The network failure behind a load error, if the load failed on the network at
-/// all.
-///
-/// [`io::Error`] hides its payload from [`StdError::source`] — it reports the
-/// payload's *own* source instead — so a plain chain walk steps straight over a
-/// wrapped `NetError`. This looks inside one explicitly.
-#[kithara_test_utils::kithara::hang_watchdog]
-fn net_cause<'e>(error: &'e (dyn StdError + 'static)) -> Option<&'e NetError> {
-    let mut current = Some(error);
-    while let Some(err) = current {
-        hang_tick!();
-        if let Some(net) = err.downcast_ref::<NetError>() {
-            hang_reset!();
-            return Some(net);
-        }
-        current = err
-            .downcast_ref::<Error>()
-            .and_then(Error::get_ref)
-            .map_or_else(|| err.source(), |payload| Some(payload));
-    }
-    hang_reset!();
-    None
+    find_net_cause(error).is_some_and(NetError::can_answer_later)
 }
 
 #[cfg(test)]
 mod tests {
     use std::{
         future::Future,
+        io::Error,
         num::{NonZeroU16, NonZeroU64},
         pin::pin,
         task::{Context, Waker},
@@ -768,6 +745,7 @@ mod tests {
                 status: NonZeroU16::new(503).expect("503 is not zero"),
                 url: None,
                 body: Some("network offline".to_string()),
+                retry_after_secs: None,
             }),
         };
         // `io::Error` hides its payload from the source chain; the classifier looks inside.
@@ -801,6 +779,7 @@ mod tests {
             status: NonZeroU16::new(404).expect("404 is not zero"),
             url: None,
             body: None,
+            retry_after_secs: None,
         };
         assert!(!can_answer_later(&Error::other(missing)));
     }
