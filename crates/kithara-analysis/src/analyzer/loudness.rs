@@ -109,8 +109,7 @@ impl LoudnessAnalyzer {
         self.weighted.as_ref().map(WeightedStream::cursor)
     }
 
-    /// Un-gated bars and windows for the ordered prefix. `None` until that mode is selected
-    /// and a layout has been latched.
+    /// Un-gated powers for the ordered prefix, once its native layout is known.
     ///
     /// # Errors
     /// Returns corruption when a completed summary is not finite.
@@ -377,7 +376,7 @@ impl LoudnessAnalyzer {
     }
 }
 
-/// Measurements admitted in continuous source order.
+/// Continuous source prefixes retain one causal K state across chunk boundaries.
 impl LoudnessAnalyzer {
     fn admit_frame(&mut self, frame: u64, k_power: f64, raw_power: f64) -> Result<(), BlobError> {
         let segment = u64::from(self.segment.get());
@@ -490,7 +489,7 @@ impl LoudnessAnalyzer {
     }
 }
 
-/// Range-local source context and filtering.
+/// Retained range-local context seeds filters when a run starts after a source gap.
 impl LoudnessAnalyzer {
     /// Retained frames `span` as one plane per channel in `out`.
     fn read<S>(

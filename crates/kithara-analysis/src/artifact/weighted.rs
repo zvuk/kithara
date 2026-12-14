@@ -52,9 +52,7 @@ fn validate_windows(rate: u64, covered: u64, windows: &[WeightedPower]) -> Resul
     Ok(())
 }
 
-pub(crate) fn validate_ranges<'a>(
-    ranges: impl IntoIterator<Item = &'a Range<u64>>,
-) -> Result<(), BlobError> {
+fn validate_ranges<'a>(ranges: impl IntoIterator<Item = &'a Range<u64>>) -> Result<(), BlobError> {
     let mut previous_end = None;
     for range in ranges {
         if range.start >= range.end || previous_end.is_some_and(|end| range.start < end) {

@@ -33,10 +33,8 @@ pub const FUSED_FIXTURE_DEVICE_RATE: u32 = 48_000;
 pub const FUSED_FIXTURE_SOURCE_FRAMES: u64 = 44_100;
 pub const FUSED_FIXTURE_IDEAL_DEVICE_FRAMES: usize = 48_000;
 pub const FUSED_FIXTURE_MASTER_LEVEL: f32 = 0.32;
-/// Phase-locked tone: period = 100 frames at 48 kHz, integer divisor of the
-/// sample rate, integer divisor of the AAC frame size (1024 / 100 ≠ int but
-/// the wave is still perfectly periodic over any block large enough — only
-/// the segment-boundary alignment matters here).
+/// The tone repeats every 100 frames at 48 kHz. AAC frames span 1024 samples,
+/// so their boundaries advance through the tone's phase.
 pub const SINE_HZ: f64 = 480.0;
 
 #[cfg(all(

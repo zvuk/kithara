@@ -155,9 +155,9 @@ impl LoudnessResume {
     }
 }
 
-/// Filter delays, bounded power history and declared bar sums of an ordered K pass.
 type StoredPower = (Range<u64>, f64);
 
+/// Filter delays, bounded power history and declared bar sums of an ordered K pass.
 pub(crate) struct ContinuousResume {
     pub(crate) revision: u64,
     pub(crate) cursor: u64,

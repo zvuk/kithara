@@ -13,7 +13,7 @@ use crate::{
 
 type PowerSeries = Vec<(Range<u64>, f64)>;
 
-pub(crate) fn coefficients(rate_hz: f64) -> [Coefficients<f64>; 2] {
+pub(super) fn coefficients(rate_hz: f64) -> [Coefficients<f64>; 2] {
     const SHELF_HZ: f64 = 1_681.974_450_955_533;
     const SHELF_Q: f64 = 0.707_175_236_955_419_6;
     const SHELF_GAIN_DB: f64 = 3.999_843_853_973_347;
@@ -179,7 +179,7 @@ impl BarAcc {
     }
 }
 
-pub(crate) struct WeightedStream {
+pub(super) struct WeightedStream {
     rate: NonZeroU32,
     preparation: WeightedPreparation,
     bars: Vec<BarAcc>,
@@ -190,7 +190,7 @@ pub(crate) struct WeightedStream {
 }
 
 impl WeightedStream {
-    pub(crate) fn capture(&self, lead: &[f32]) -> ContinuousResume {
+    pub(super) fn capture(&self, lead: &[f32]) -> ContinuousResume {
         ContinuousResume {
             revision: self.preparation.revision(),
             cursor: self.cursor(),
@@ -206,11 +206,11 @@ impl WeightedStream {
         }
     }
 
-    pub(crate) fn cursor(&self) -> u64 {
+    pub(super) fn cursor(&self) -> u64 {
         self.ring.frames
     }
 
-    pub(crate) fn filter_frame(
+    pub(super) fn filter_frame(
         &mut self,
         input: &[f32],
         weight: impl Fn(usize) -> f64,
@@ -218,7 +218,7 @@ impl WeightedStream {
         self.filter.frame(input, weight)
     }
 
-    pub(crate) fn observe(&mut self, q: f64) -> Result<(), BlobError> {
+    pub(super) fn observe(&mut self, q: f64) -> Result<(), BlobError> {
         let frame = self.ring.frames;
         while self.bar_at < self.bars.len() && self.bars[self.bar_at].range.end <= frame {
             self.bar_at += 1;
@@ -230,7 +230,7 @@ impl WeightedStream {
         Ok(())
     }
 
-    pub(crate) fn prepare(rate: NonZeroU32, preparation: WeightedPreparation) -> Self {
+    pub(super) fn prepare(rate: NonZeroU32, preparation: WeightedPreparation) -> Self {
         let ring = PowerRing::new(u64::from(rate.get()));
         let bars = preparation
             .bars()
@@ -249,7 +249,7 @@ impl WeightedStream {
         }
     }
 
-    pub(crate) fn restore(&mut self, state: ContinuousResume) -> Result<(), BlobError> {
+    pub(super) fn restore(&mut self, state: ContinuousResume) -> Result<(), BlobError> {
         if state.revision != self.preparation.revision()
             || state.bars.len() != self.bars.len()
             || state
@@ -290,7 +290,7 @@ impl WeightedStream {
         Ok(())
     }
 
-    pub(crate) fn snapshot(&self, layout: ChannelLayout) -> Result<WeightedLoudness, BlobError> {
+    pub(super) fn snapshot(&self, layout: ChannelLayout) -> Result<WeightedLoudness, BlobError> {
         let channels = layout.channels();
         if self.filter.delays.len() > 1 && usize::from(channels) != self.filter.delays.len() {
             return Err(BlobError::Corrupt);
@@ -318,7 +318,6 @@ impl WeightedStream {
 
 #[cfg(test)]
 mod tests {
-
     use kithara_test_utils::kithara;
 
     use super::{PowerRing, PowerSeries};
