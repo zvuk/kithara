@@ -379,12 +379,7 @@ async fn hls_seek_middle_repeated_seeks_long_stress(
     }
 }
 
-#[kithara::test(
-    tokio,
-    multi_thread,
-    timeout(Duration::from_secs(120)),
-    hang_timeout_secs(10)
-)]
+#[kithara::test(tokio, multi_thread, timeout(Network), hang_timeout_secs(10))]
 #[case::symphonia(platform = not(android), DecoderBackend::Symphonia)]
 #[case::apple(platform = apple, DecoderBackend::Apple)]
 #[case::android(platform = android, DecoderBackend::Android)]

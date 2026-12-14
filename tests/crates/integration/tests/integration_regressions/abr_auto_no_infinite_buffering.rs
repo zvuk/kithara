@@ -26,7 +26,7 @@ const VARIANT_COUNT: usize = 3;
 const FIRST_SEGMENT_DELAY_MS: u64 = 2_000;
 const READ_DEADLINE: Duration = Duration::from_secs(30);
 
-#[kithara::test(tokio, timeout(Duration::from_secs(120)))]
+#[kithara::test(tokio, timeout(Heavy))]
 async fn abr_mode_storm_does_not_wedge_loading(
     cancel_token: CancelToken,
     #[future(awt)] abr_source: (TestServerHelper, Url),
