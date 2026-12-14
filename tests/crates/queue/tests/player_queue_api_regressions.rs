@@ -30,7 +30,7 @@ use crate::bufpool_ext::TestPools;
 const SAMPLE_RATE: u32 = 44_100;
 const BLOCK_FRAMES: usize = 512;
 
-#[kithara::test(native, tokio, timeout(Duration::from_secs(10)), hang_timeout_secs(1), platform = all)]
+#[kithara::test(native, tokio, timeout(Long), hang_timeout_secs(1), platform = all)]
 #[kithara::hang_watchdog(timeout = Duration::from_secs(1), ctx = String)]
 async fn auto_advance_starts_next_track_without_explicit_play(
     temp_dir: TestTempDir,

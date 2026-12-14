@@ -1,7 +1,6 @@
 #![cfg(not(target_arch = "wasm32"))]
 
 use ::kithara::{
-    platform::time::Duration,
     play::{DeckMixSettingsChange, PlayError},
     queue::{OutputMeter, QueueControl, QueueError},
 };
@@ -31,7 +30,7 @@ async fn render(harness: &OfflinePlayer, mut frames: usize) {
     }
 }
 
-#[kithara::test(native, tokio, timeout(Duration::from_secs(10)), platform = all)]
+#[kithara::test(native, tokio, timeout(Long), platform = all)]
 async fn readers_share_one_measurement_with_independent_poll_cursors() {
     const HALF: usize = WINDOW / 2;
 
@@ -118,7 +117,7 @@ async fn readers_share_one_measurement_with_independent_poll_cursors() {
     harness.close().await;
 }
 
-#[kithara::test(native, tokio, timeout(Duration::from_secs(10)), platform = all)]
+#[kithara::test(native, tokio, timeout(Long), platform = all)]
 async fn a_reader_that_misses_windows_reads_only_the_latest() {
     let (harness, _queue) = offline_queue_fixture(SAMPLE_RATE).await;
 
@@ -162,7 +161,7 @@ async fn a_reader_that_misses_windows_reads_only_the_latest() {
     harness.close().await;
 }
 
-#[kithara::test(native, tokio, timeout(Duration::from_secs(10)), platform = all)]
+#[kithara::test(native, tokio, timeout(Long), platform = all)]
 async fn last_release_under_deck_backpressure_stops_the_measurement() {
     let (harness, _queue) = offline_queue_fixture(SAMPLE_RATE).await;
     let reader = open(&harness).await;
@@ -202,7 +201,7 @@ async fn last_release_under_deck_backpressure_stops_the_measurement() {
     harness.close().await;
 }
 
-#[kithara::test(native, tokio, timeout(Duration::from_secs(10)), platform = all)]
+#[kithara::test(native, tokio, timeout(Long), platform = all)]
 async fn readers_read_nothing_after_queue_shutdown_and_release_without_the_owner() {
     let (harness, _queue) = offline_queue_fixture(SAMPLE_RATE).await;
     let mut kept = open(&harness).await;
