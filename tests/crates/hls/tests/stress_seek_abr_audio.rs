@@ -581,11 +581,14 @@ async fn flac_abr() -> (TestServerHelper, CreatedHls) {
 /// 2. ABR starts on V0, switches to V1 when V0 segments become slow
 /// 3. Consume the completed join, then verify descending PCM
 /// 4. 200 random seeks with direction + integrity checks
+///
+/// Flash collapses `timeout(Long)` to 1s. Cold FLAC/fMP4 packaging exceeds
+/// that wall budget once, so the literal keeps Long's 30s real allowance.
 #[kithara::test(
     native,
     tokio,
     serial,
-    timeout(Long),
+    timeout(Duration::from_secs(30)),
     hang_timeout_secs(3),
     tracing("kithara_abr=debug,kithara_audio=debug,kithara_hls=debug,kithara_stream=debug")
 )]
