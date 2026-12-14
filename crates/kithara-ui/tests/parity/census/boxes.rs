@@ -96,12 +96,12 @@ fn a_button_given_a_box_paints_all_of_it_on_both_hosts() {
 
 /// Both hosts lay the same control into the same box.
 ///
-/// A declared size reaches the two hosts through separate tables -
-/// `length_for` on the immediate one, `control_length` on the retained one
-/// - and a control whose painter measures its own width is where the two
-/// can part: one gives the parent the painter's box and the other replaces
-/// it with the skin's. No shipped document names such a size, so only a
-/// census over every control keeps the two tables answering alike.
+/// A control's declared box is answered once, by the control owner, and both
+/// mounts read that answer before they convert it to their own toolkit: the
+/// immediate host wraps the element in the box it was answered, the retained
+/// host settles its row shares from the same number. A census over every
+/// control keeps the two mounts reading the one answer rather than letting
+/// one of them grow a table of its own again.
 #[kithara::test]
 fn every_control_is_laid_out_into_the_same_box_on_both_hosts() {
     let skin = skin();
@@ -122,5 +122,28 @@ fn every_control_is_laid_out_into_the_same_box_on_both_hosts() {
     assert_eq!(
         retained, immediate,
         "the two hosts lay the same control into different boxes"
+    );
+}
+
+/// A dimension the document states answers over the box on both hosts.
+///
+/// The same control is mounted once as the document leaves it and once with a
+/// size of its own: each host derives the same box for the stated size, and
+/// the size states it rather than the box the skin gives the control.
+#[kithara::test]
+fn a_stated_dimension_answers_alike_on_both_hosts() {
+    let skin = skin();
+    let control = r#"SettingsButton(id: "control", size: (w: Fixed(40.0), h: Fixed(24.0)))"#;
+
+    let stated = retained_box(control, &skin);
+    assert_eq!(
+        snapped(immediate_box(control, &skin)),
+        snapped(stated),
+        "the two hosts answer a stated dimension differently"
+    );
+    assert_eq!(
+        (stated.w, stated.h),
+        (40.0, 24.0),
+        "the stated dimension must answer over the box the skin gives it"
     );
 }
