@@ -698,7 +698,7 @@ fn cochlea_silent_buckets(samples: &[f32]) -> usize {
     multi_thread,
     native,
     serial,
-    timeout(Long),
+    timeout(Duration::from_secs(8)),
     hang_timeout_secs(3),
     tracing(
         "kithara_audio=debug,kithara_decode=debug,kithara_hls=debug,kithara_play=debug,render_refill=trace"
