@@ -14,7 +14,7 @@ use super::{
     state::{DeckNode, OutputPhase, SessionState, SessionStream},
     transport::{self, RouteRestartStatus},
 };
-use crate::{DeckId, HostOwner, HostSettled, consts, session::context::SessionGraph};
+use crate::{DeckId, HostOwner, HostSettled, session::context::SessionGraph};
 
 pub(crate) fn run_host_cmd<S, O: HostOwner<S>>(
     owner: &mut O,
@@ -311,10 +311,7 @@ pub(super) fn restart_stream<T, S>(state: &mut SessionState<T, S>) -> Result<(),
     Ok(())
 }
 
-/// Starts the output on `ctx` at `sample_rate` and refuses a stream the device
-/// runs faster than [`consts::MAX_SAMPLE_RATE`]: the output chain holds its
-/// lookahead for no faster rate, so that stream stops before the session counts
-/// on it.
+/// Starts the output on the graph with the requested sample rate.
 #[kithara::probe(sample_rate = sample_rate)]
 pub(super) fn start_stream<T>(
     start: &mut StartStreamFn<T>,
@@ -323,17 +320,7 @@ pub(super) fn start_stream<T>(
     decks: &mut [DeckNode],
     previous: Option<SessionStream<T>>,
 ) -> Result<SessionStream<T>, SessionError> {
-    let stream = start(ctx, sample_rate, decks, previous).map_err(SessionError::StreamStart)?;
-    if let Some(shape) = ctx.negotiated_shape()
-        && shape.sample_rate > consts::MAX_SAMPLE_RATE
-    {
-        return Err(SessionError::StreamStart(format!(
-            "the output runs at {} Hz, above the {} Hz a session serves",
-            shape.sample_rate,
-            consts::MAX_SAMPLE_RATE
-        )));
-    }
-    Ok(stream)
+    start(ctx, sample_rate, decks, previous).map_err(SessionError::StreamStart)
 }
 
 pub(super) fn trace_stream_info<T, S>(state: &SessionState<T, S>, context: &'static str) {

@@ -12,6 +12,7 @@ use crate::host::{
 use crate::{
     HostCore, HostOwner, HostSettings, PlayError, RealtimeOutput,
     host::RealtimeStreamConfig,
+    rt::SessionOutput,
     session::{HostDispatcher, HostProtocol, HostRoot, RootView, web::WebSessionState},
     wasm::{HostReceiver, HostRoute, HostSender},
 };
@@ -31,6 +32,7 @@ impl<S, O: HostOwner<S>> Platform<S, O> {
     #[cfg(feature = "offline")]
     pub(in crate::host) fn offline(
         config: HostConfig<S>,
+        output: SessionOutput<S>,
         root: HostRoot,
         view: RootView,
         layer: impl FnOnce(HostCore<S, O::Deck>) -> O + MaybeSend + 'static,
@@ -38,7 +40,7 @@ impl<S, O: HostOwner<S>> Platform<S, O> {
     where
         S: HasPool<f32> + Send + Sync + 'static,
     {
-        let (dispatcher, runtime) = OfflineRuntime::new(config, root, view, layer)?;
+        let (dispatcher, runtime) = OfflineRuntime::new(config, output, root, view, layer)?;
         Ok((
             dispatcher,
             Self {
@@ -55,7 +57,7 @@ impl<S, O: HostOwner<S>> Platform<S, O> {
         view: RootView,
         stream: RealtimeStreamConfig,
         channel_config: ScopedConfig,
-        output: crate::rt::SessionOutput<S>,
+        output: SessionOutput<S>,
         settings: Live<HostSettings, HostProtocol>,
         layer: impl FnOnce(HostCore<S, O::Deck>) -> O + MaybeSend + 'static,
     ) -> Result<StartedPlatform<S, O>, PlayError>

@@ -282,11 +282,13 @@ where
     type At = When<SessionFrame>;
     type Output = Result<Option<Seq>, PlayError>;
 
+    /// Takes any change, so a sample rate still restarts the output within
+    /// the session maximum.
     fn exec_live(&mut self, change: HostSettingsChange, at: Self::At, cx: &mut ()) -> Self::Output {
         if let HostSettingsChange::Tempo(value) = change {
             self.request_tempo(value, at)
         } else {
-            self.session.exec_live(change, at, cx)
+            self.session.exec(change, at, cx)
         }
     }
 

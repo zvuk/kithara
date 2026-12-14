@@ -10,7 +10,10 @@ use {
     kithara_worker::{DispatcherConfig, TaskConfig, WorkerConfig},
 };
 
-use crate::{HostSettings, consts, rt::FxRack};
+use crate::{
+    HostSettings, PlayError, consts,
+    rt::{FxRack, SessionOutput},
+};
 
 /// Output backend selected for a realtime `Host` session.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -52,6 +55,8 @@ pub enum HostConfig<S> {
         fx_rack: FxRack<S>,
         /// Session output limiter policy.
         limiter: LimiterConfig,
+        /// Highest output rate the session serves. Default: 192 kHz. Ceiling: 768 kHz.
+        max_sample_rate: NonZeroU32,
         /// Settings the Host starts with; they change while it runs.
         settings: HostSettings,
     },
@@ -77,6 +82,8 @@ pub enum HostConfig<S> {
         fx_rack: FxRack<S>,
         /// Session output limiter policy.
         limiter: LimiterConfig,
+        /// Highest output rate the session serves. Default: 192 kHz. Ceiling: 768 kHz.
+        max_sample_rate: NonZeroU32,
         /// Settings the Host starts with; they change while it runs.
         settings: HostSettings,
         /// Shared worker configuration for the session scheduler.
@@ -105,6 +112,7 @@ impl<S> HostConfig<S> {
         #[builder(default = DeckMixerConfig::default().slots())] max_deck_slots: NonZeroUsize,
         #[builder(default)] fx_rack: FxRack<S>,
         #[builder(default)] limiter: LimiterConfig,
+        #[builder(default = consts::DEFAULT_MAX_SAMPLE_RATE)] max_sample_rate: NonZeroU32,
         #[builder(default)] settings: HostSettings,
     ) -> Self {
         Self::Realtime {
@@ -116,6 +124,7 @@ impl<S> HostConfig<S> {
             max_deck_slots,
             fx_rack,
             limiter,
+            max_sample_rate,
             settings,
         }
     }
@@ -161,6 +170,40 @@ impl<S> HostConfig<S> {
             #[cfg(feature = "offline")]
             Self::Offline { max_decks, .. } => *max_decks,
         }
+    }
+
+    /// The session output chain this config describes.
+    ///
+    /// # Errors
+    /// Returns [`PlayError::InvalidParameter`] for a `max_sample_rate` above the
+    /// ceiling or a starting `sample_rate` above `max_sample_rate`.
+    pub(crate) fn session_output(&self) -> Result<SessionOutput<S>, PlayError> {
+        let (pools, limiter, fx_rack, max_sample_rate, settings) = match self {
+            Self::Realtime {
+                pools,
+                limiter,
+                fx_rack,
+                max_sample_rate,
+                settings,
+                ..
+            } => (pools, limiter, fx_rack, max_sample_rate, settings),
+            #[cfg(feature = "offline")]
+            Self::Offline {
+                pools,
+                limiter,
+                fx_rack,
+                max_sample_rate,
+                settings,
+                ..
+            } => (pools, limiter, fx_rack, max_sample_rate, settings),
+        };
+        SessionOutput::new(
+            *limiter,
+            fx_rack.clone(),
+            *max_sample_rate,
+            settings.sample_rate(),
+            pools.clone(),
+        )
     }
 
     /// Settings the Host starts with.

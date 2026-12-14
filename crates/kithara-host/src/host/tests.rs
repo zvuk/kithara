@@ -1,5 +1,6 @@
 use std::num::NonZeroU32;
 
+use kithara_play::PlayError;
 use kithara_test_utils::{
     bufpool::{TestPools, pools},
     kithara,
@@ -67,10 +68,31 @@ fn host_root_owns_the_configured_sample_rate() {
     assert_eq!(root.view.grid().axis().sample_rate(), sample_rate);
 }
 
+#[kithara::test(native)]
+#[case::maximum(768_001, 48_000, "max_sample_rate")]
+#[case::starting_rate(96_000, 96_001, "sample_rate")]
+fn realtime_host_refuses_sample_rates_out_of_bounds(
+    #[case] max: u32,
+    #[case] start: u32,
+    #[case] field: &str,
+) {
+    let max = NonZeroU32::new(max).expect("configured maximum");
+    let start = NonZeroU32::new(start).expect("starting rate");
+    let config = HostConfig::builder(pools())
+        .max_sample_rate(max)
+        .settings(HostSettings::builder().sample_rate(start).build())
+        .build();
+
+    let refused = Host::<TestPools>::new(config).err();
+    assert!(
+        matches!(&refused, Some(PlayError::InvalidParameter { name, .. }) if name == field),
+        "{refused:?}"
+    );
+}
+
 #[cfg(feature = "offline")]
 #[kithara::test(native, tokio)]
 async fn hosts_report_their_configured_session_mode() {
-    use kithara_play::PlayError;
     use kithara_test_utils::{bufpool::pools, off_thread::OffThread};
 
     let hosts = OffThread::spawn("host-session-modes", || {
