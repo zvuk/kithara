@@ -20,8 +20,6 @@ use kithara_integration_tests::{
     hls_fixture::create_test_downloader,
 };
 use kithara_test_utils::{TestTempDir, temp_dir};
-#[cfg(not(target_os = "linux"))]
-use memory_stats::memory_stats;
 use tracing::info;
 use url::Url;
 
@@ -35,10 +33,6 @@ mod consts {
     /// ends far below this; it is here so a stalled stream fails the test
     /// instead of hanging it.
     pub(super) const DRAIN_LIMIT: Duration = Duration::from_secs(20);
-    #[cfg(target_os = "linux")]
-    pub(super) const RSS_SOURCE: &str = "proc-smaps-rollup";
-    #[cfg(not(target_os = "linux"))]
-    pub(super) const RSS_SOURCE: &str = "memory-stats-physical-mem";
     /// Share of a drain that counts as warmup. Measured 2026-08-31: RSS climbs
     /// from 43.7 MB to 47.0 MB and then stays flat, so a quarter of the drain
     /// clears the ramp as long as the ladder below is long enough.
@@ -54,21 +48,31 @@ mod consts {
 }
 
 #[cfg(target_os = "linux")]
-fn physical_memory() -> Option<usize> {
-    std::fs::read_to_string("/proc/self/smaps_rollup")
-        .ok()?
-        .lines()
-        .find_map(|line| line.strip_prefix("Rss:"))?
-        .split_ascii_whitespace()
-        .next()?
-        .parse::<usize>()
-        .ok()?
-        .checked_mul(1024)
+mod platform {
+    pub(super) const RSS_SOURCE: &str = "proc-smaps-rollup";
+
+    pub(super) fn physical_memory() -> Option<usize> {
+        std::fs::read_to_string("/proc/self/smaps_rollup")
+            .ok()?
+            .lines()
+            .find_map(|line| line.strip_prefix("Rss:"))?
+            .split_ascii_whitespace()
+            .next()?
+            .parse::<usize>()
+            .ok()?
+            .checked_mul(1024)
+    }
 }
 
 #[cfg(not(target_os = "linux"))]
-fn physical_memory() -> Option<usize> {
-    memory_stats().map(|stats| stats.physical_mem)
+mod platform {
+    use memory_stats::memory_stats;
+
+    pub(super) const RSS_SOURCE: &str = "memory-stats-physical-mem";
+
+    pub(super) fn physical_memory() -> Option<usize> {
+        memory_stats().map(|stats| stats.physical_mem)
+    }
 }
 
 /// Why a drain stopped.
@@ -154,7 +158,7 @@ fn drain_sampling_rss<A: AudioRead>(audio: &mut A) -> Drain {
             Ok(ReadOutcome::Pending { .. }) => continue,
             Err(error) => break DrainEnd::Failed(error),
         }
-        if let Some(rss) = physical_memory() {
+        if let Some(rss) = platform::physical_memory() {
             samples.push(rss);
         }
     };
@@ -183,7 +187,7 @@ async fn test_hls_playback_rss_within_budget(
     let (_server, url) = rss_source;
 
     for run in 0..consts::BUDGET_RUNS {
-        let baseline_rss = physical_memory().expect("RSS measurement unsupported");
+        let baseline_rss = platform::physical_memory().expect("RSS measurement unsupported");
 
         let pools = pools();
         let store = AssetStore::builder(pools.clone())
@@ -235,7 +239,7 @@ async fn test_hls_playback_rss_within_budget(
         "RSS deltas (os={} arch={} source={}): min={:.1}MB mean={:.1}MB max={:.1}MB budget={}MB",
         std::env::consts::OS,
         std::env::consts::ARCH,
-        consts::RSS_SOURCE,
+        platform::RSS_SOURCE,
         min_delta as f64 / consts::MB as f64,
         mean_delta as f64 / consts::MB as f64,
         max_delta as f64 / consts::MB as f64,
@@ -303,7 +307,7 @@ async fn test_hls_playback_no_rss_leak(
          reads={} warmup_reads={warmup_reads}",
         std::env::consts::OS,
         std::env::consts::ARCH,
-        consts::RSS_SOURCE,
+        platform::RSS_SOURCE,
         warmup_rss as f64 / consts::MB as f64,
         final_rss as f64 / consts::MB as f64,
         growth as f64 / consts::MB as f64,

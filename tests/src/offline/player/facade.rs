@@ -212,60 +212,8 @@ where
         .await;
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
-    pub async fn load_config(&self, config: kithara::play::ResourceConfig<TestPools>) -> TrackId {
-        let mut events = self.player().subscribe();
-        let id = self
-            .with_queue(move |control| {
-                let id = control
-                    .append(TrackSource::Config(Box::new(config)))
-                    .expect("append configured fixture source");
-                control
-                    .select(id, Transition::Crossfade)
-                    .expect("select configured fixture source");
-                control.play();
-                id
-            })
-            .await;
-        crate::waits::wait_for_loader_done_event(
-            &mut events,
-            self.player(),
-            id,
-            LOCAL_LOAD_DEADLINE,
-        )
-        .await
-        .expect("configured fixture source is ready");
-        id
-    }
-
     pub fn metrics(&self) -> RtMetricsSnapshot {
         self.snapshot.lock().metrics
-    }
-
-    /// Run a render sequence on the Host owner, preserving every callback boundary
-    /// under the external per-block progress liveness watchdog.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub async fn on_owner<R>(
-        &self,
-        render: impl FnOnce(OfflinePlayerRender<'_>) -> R + Send + 'static,
-    ) -> R
-    where
-        R: Send + 'static,
-    {
-        let control = self.queue.control().clone();
-        let snapshot = Arc::clone(&self.snapshot);
-        let events = Arc::clone(&self.events);
-        self.host
-            .sequence(move |host| render(OfflinePlayerRender::new(host, control, snapshot, events)))
-            .await
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    pub fn pcm_deck(&self, reader: Box<dyn AudioReader>) -> TrackSource<TestPools> {
-        let deck = crate::mock::PcmDeck::new(reader);
-        let source = deck.source();
-        self.pcm_decks.lock().push(deck);
-        source
     }
 
     /// The resident queue's published control and observations.
@@ -529,6 +477,62 @@ where
             #[field(&host)]
             pub const fn host(&self) -> &OfflineHostHarness<TestPools>;
         }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl<F> OfflinePlayer<F>
+where
+    F: TrackFactory + Send + 'static,
+    F::Track: Send,
+{
+    pub async fn load_config(&self, config: kithara::play::ResourceConfig<TestPools>) -> TrackId {
+        let mut events = self.player().subscribe();
+        let id = self
+            .with_queue(move |control| {
+                let id = control
+                    .append(TrackSource::Config(Box::new(config)))
+                    .expect("append configured fixture source");
+                control
+                    .select(id, Transition::Crossfade)
+                    .expect("select configured fixture source");
+                control.play();
+                id
+            })
+            .await;
+        crate::waits::wait_for_loader_done_event(
+            &mut events,
+            self.player(),
+            id,
+            LOCAL_LOAD_DEADLINE,
+        )
+        .await
+        .expect("configured fixture source is ready");
+        id
+    }
+
+    /// Run a render sequence on the Host owner, preserving every callback boundary
+    /// under the external per-block progress liveness watchdog.
+    pub async fn on_owner<R>(
+        &self,
+        render: impl FnOnce(OfflinePlayerRender<'_>) -> R + Send + 'static,
+    ) -> R
+    where
+        R: Send + 'static,
+    {
+        let control = self.queue.control().clone();
+        let snapshot = Arc::clone(&self.snapshot);
+        let events = Arc::clone(&self.events);
+        self.host
+            .sequence(move |host| render(OfflinePlayerRender::new(host, control, snapshot, events)))
+            .await
+    }
+
+    pub fn pcm_deck(&self, reader: Box<dyn AudioReader>) -> TrackSource<TestPools> {
+        let deck = crate::mock::PcmDeck::new(reader);
+        let source = deck.source();
+        self.pcm_decks.lock().push(deck);
+        source
     }
 }
 

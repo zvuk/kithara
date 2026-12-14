@@ -1,7 +1,5 @@
 use std::{num::NonZeroU32, ops::Deref};
 
-#[cfg(not(target_arch = "wasm32"))]
-use kithara::play::{SessionError, TransportRevision};
 use kithara::{
     bufpool::{HasPool, PoolRegion},
     host::{
@@ -95,12 +93,6 @@ where
         }
     }
 }
-
-#[cfg(not(target_arch = "wasm32"))]
-use std::num::NonZeroU64;
-
-#[cfg(not(target_arch = "wasm32"))]
-use crate::usdt_trace;
 
 /// Cadence a device-free harness renders itself at when the test is not
 /// pulling the playhead — the audio-device tick an offline session has no
@@ -566,25 +558,6 @@ where
             .await
     }
 
-    /// Runs an owner-thread render sequence supervised by the per-block progress liveness watchdog.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub async fn on_owner<R>(
-        &self,
-        job: impl FnOnce(OfflineHostRender<'_, S, O>) -> R + Send + 'static,
-    ) -> R
-    where
-        R: Send + 'static,
-    {
-        let max_block_frames = self.max_block_frames;
-        self.call_progress(move |state| {
-            job(OfflineHostRender {
-                state,
-                max_block_frames,
-            })
-        })
-        .await
-    }
-
     /// Current finite-render cursor maintained by this harness.
     #[must_use]
     pub fn position(&self) -> u64 {
@@ -632,23 +605,6 @@ where
             let samples = render_on(state, frames);
             let after = observe(&mut state.host);
             (before, samples, after)
-        })
-        .await
-    }
-
-    /// Render and apply `then` before another owner operation can run.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(super) async fn render_then<R>(
-        &self,
-        frames: usize,
-        then: impl FnOnce() -> R + MaybeSend + 'static,
-    ) -> (Vec<f32>, R)
-    where
-        R: MaybeSend + 'static,
-    {
-        self.call_progress(move |state| {
-            let samples = render_on(state, frames);
-            (samples, then())
         })
         .await
     }
@@ -716,18 +672,6 @@ where
         answer
     }
 
-    /// Runs a render sequence supervised by the per-block progress liveness watchdog.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(super) async fn sequence<R>(
-        &self,
-        job: impl FnOnce(&mut HostState<S, O>) -> R + Send + 'static,
-    ) -> R
-    where
-        R: Send + 'static,
-    {
-        self.call_progress(job).await
-    }
-
     /// The session grid the Host publishes as its own beat grid.
     pub async fn session_grid(&self) -> BeatGridSnapshot {
         self.call(|state| state.host.snapshot()).await
@@ -743,16 +687,6 @@ where
         self.call(|state| output_spec(&state.host)).await
     }
 
-    /// The transport revision the callback last presented PCM under.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub async fn transport_revision(&self) -> Result<TransportRevision, PlayError> {
-        usdt_trace::last("pcm_consumed_identity")
-            .and_then(|event| event.field("transport_revision"))
-            .and_then(NonZeroU64::new)
-            .map(TransportRevision::from)
-            .ok_or(PlayError::Session(SessionError::TransportNotProcessed))
-    }
-
     /// Runs an arbitrary Host operation on the owner thread.
     pub async fn with<R>(
         &self,
@@ -762,6 +696,74 @@ where
         R: MaybeSend + 'static,
     {
         self.call(move |state| f(&mut state.host)).await
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+use {
+    crate::usdt_trace,
+    kithara::play::{SessionError, TransportRevision},
+    std::num::NonZeroU64,
+};
+
+#[cfg(not(target_arch = "wasm32"))]
+impl<S, O> OfflineHostHarness<S, O>
+where
+    S: HasPool<u8> + HasPool<f32> + Send + Sync + 'static,
+    O: Owner<S> + 'static,
+{
+    /// Runs an owner-thread render sequence supervised by the per-block progress liveness watchdog.
+    pub async fn on_owner<R>(
+        &self,
+        job: impl FnOnce(OfflineHostRender<'_, S, O>) -> R + Send + 'static,
+    ) -> R
+    where
+        R: Send + 'static,
+    {
+        let max_block_frames = self.max_block_frames;
+        self.call_progress(move |state| {
+            job(OfflineHostRender {
+                state,
+                max_block_frames,
+            })
+        })
+        .await
+    }
+
+    /// Render and apply `then` before another owner operation can run.
+    pub(super) async fn render_then<R>(
+        &self,
+        frames: usize,
+        then: impl FnOnce() -> R + MaybeSend + 'static,
+    ) -> (Vec<f32>, R)
+    where
+        R: MaybeSend + 'static,
+    {
+        self.call_progress(move |state| {
+            let samples = render_on(state, frames);
+            (samples, then())
+        })
+        .await
+    }
+
+    /// Runs a render sequence supervised by the per-block progress liveness watchdog.
+    pub(super) async fn sequence<R>(
+        &self,
+        job: impl FnOnce(&mut HostState<S, O>) -> R + Send + 'static,
+    ) -> R
+    where
+        R: Send + 'static,
+    {
+        self.call_progress(job).await
+    }
+
+    /// The transport revision the callback last presented PCM under.
+    pub async fn transport_revision(&self) -> Result<TransportRevision, PlayError> {
+        usdt_trace::last("pcm_consumed_identity")
+            .and_then(|event| event.field("transport_revision"))
+            .and_then(NonZeroU64::new)
+            .map(TransportRevision::from)
+            .ok_or(PlayError::Session(SessionError::TransportNotProcessed))
     }
 }
 

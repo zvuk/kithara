@@ -33,23 +33,24 @@ pub const FUSED_FIXTURE_DEVICE_RATE: u32 = 48_000;
 pub const FUSED_FIXTURE_SOURCE_FRAMES: u64 = 44_100;
 pub const FUSED_FIXTURE_IDEAL_DEVICE_FRAMES: usize = 48_000;
 pub const FUSED_FIXTURE_MASTER_LEVEL: f32 = 0.32;
-#[cfg(all(
-    feature = "apple-fused-src",
-    any(target_os = "macos", target_os = "ios")
-))]
-pub const APPLE_FUSED_DEFICIT_SOURCE_FRAMES: u64 = 261_120;
-#[cfg(all(
-    feature = "apple-fused-src",
-    any(target_os = "macos", target_os = "ios")
-))]
-pub const APPLE_FUSED_DEFICIT_SEGMENT_SECS: f64 = 5.921_088_435_374_15;
-#[cfg(all(
-    feature = "apple-fused-src",
-    any(target_os = "macos", target_os = "ios")
-))]
-pub const APPLE_FUSED_DEFICIT_SEGMENTS: usize = 1;
 /// Phase-locked tone: period = 100 frames at 48 kHz, integer divisor of the
 /// sample rate, integer divisor of the AAC frame size (1024 / 100 ≠ int but
 /// the wave is still perfectly periodic over any block large enough — only
 /// the segment-boundary alignment matters here).
 pub const SINE_HZ: f64 = 480.0;
+
+#[cfg(all(
+    feature = "apple-fused-src",
+    any(target_os = "macos", target_os = "ios")
+))]
+mod apple {
+    pub const APPLE_FUSED_DEFICIT_SOURCE_FRAMES: u64 = 261_120;
+    pub const APPLE_FUSED_DEFICIT_SEGMENT_SECS: f64 = 5.921_088_435_374_15;
+    pub const APPLE_FUSED_DEFICIT_SEGMENTS: usize = 1;
+}
+
+#[cfg(all(
+    feature = "apple-fused-src",
+    any(target_os = "macos", target_os = "ios")
+))]
+pub use apple::*;
