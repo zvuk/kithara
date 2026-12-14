@@ -1,6 +1,5 @@
 use kithara::{
     abr::{AbrEvent, AbrReason},
-    events::{EventReceiver, TryRecvError},
     hls::AbrMode,
     platform::{sync::Arc, time::Duration},
 };
@@ -14,30 +13,6 @@ use super::{
     Audible, CHANNELS, PreparedSources, ProductHarness, SEQUENTIAL_SYNC, START_BPM,
     synthetic_sources,
 };
-
-/// `try_recv` reports [`TryRecvError::Lagged`] instead of the next retained
-/// event. Treating that as the end of the stream drops a `VariantApplied`
-/// that is still queued behind the gap.
-fn drain_manual_flac_switch(events: &mut EventReceiver<AbrEvent>) -> bool {
-    loop {
-        match events.try_recv() {
-            Ok(received) => {
-                if matches!(
-                    received.event,
-                    AbrEvent::VariantApplied {
-                        from,
-                        to,
-                        reason: AbrReason::ManualOverride,
-                    } if from.get() == 0 && to.get() == 2
-                ) {
-                    return true;
-                }
-            }
-            Err(TryRecvError::Lagged(_)) => {}
-            Err(TryRecvError::Empty | TryRecvError::Closed) => return false,
-        }
-    }
-}
 
 async fn rhythmic_ladder(mode: AbrMode) -> PreparedSources {
     let mut sources = synthetic_sources().await;
@@ -188,9 +163,13 @@ async fn a_synced_aac_to_flac_promotion_keeps_native_pcm_time(#[case] switch_at:
     .gridded();
     let second = usize::try_from(case.sample_rate).expect("fixture sample rate");
     let channels = usize::from(CHANNELS);
-    let mut captures = Vec::new();
+    let mut fixed = None;
+    let mut switched = None;
     let mut positions = Vec::new();
-    for switch in [false, true] {
+    // The switched take runs first so its frame count, including any blocks
+    // spent waiting for the commit, is the length the fixed take must match.
+    let mut switched_frames = 0usize;
+    for switch in [true, false] {
         let mut rig =
             ProductHarness::new(case, &sources, Start::Seconds(0.0), Audible::Deck(0)).await;
         rig.request_sync(case).await;
@@ -205,17 +184,41 @@ async fn a_synced_aac_to_flac_promotion_keeps_native_pcm_time(#[case] switch_at:
                 .set_mode(AbrMode::manual(2))
                 .expect("select the FLAC rung");
         }
-        // The switch commits at the decode frontier, which leads the playhead.
-        // A four-second tail sometimes ends on AAC that was already decoded,
-        // before `VariantApplied` is published. Six seconds is the tail the
-        // two-second case already consumes.
-        let tail_secs = (8 - switch_at).max(6);
-        pcm.extend(rig.capture_frames(case, tail_secs * second, 128).await);
+        // `VariantApplied` is published only after variant 2 commits at the
+        // decode frontier. A single fixed pull can finish on AAC that was
+        // already buffered. Pull until that commit, then render what remains
+        // of the post-switch budget so the phase tail exists. A commit past
+        // that budget still gets the budget as its tail. The test timeout
+        // bounds a commit that never arrives.
+        let budget = (8 - switch_at) * second;
+        let pre_frames = pcm.len() / channels;
+        if switch {
+            while handle.current_variant_index() != Some(2) {
+                pcm.extend(rig.render(case, 128).await);
+            }
+            let spent = pcm.len() / channels - pre_frames;
+            let left = budget.saturating_sub(spent);
+            let tail = if left == 0 { budget } else { left };
+            pcm.extend(rig.capture_frames(case, tail, 128).await);
+            switched_frames = pcm.len() / channels;
+        } else {
+            let more = switched_frames - pre_frames;
+            pcm.extend(rig.capture_frames(case, more, 128).await);
+        }
 
         let final_state = rig.decks[0].read_snapshot().await;
         assert_eq!(final_state.len(), 1);
         let (track, slot) = &final_state[0];
-        let applied = drain_manual_flac_switch(&mut events);
+        let applied = std::iter::from_fn(|| events.try_recv().ok()).any(|received| {
+            matches!(
+                received.event,
+                AbrEvent::VariantApplied {
+                    from,
+                    to,
+                    reason: AbrReason::ManualOverride,
+                } if from.get() == 0 && to.get() == 2
+            )
+        });
         let expected = if switch { 2 } else { 0 };
         assert_eq!(applied, switch);
         assert_eq!(handle.current_variant_index(), Some(expected));
@@ -274,11 +277,14 @@ async fn a_synced_aac_to_flac_promotion_keeps_native_pcm_time(#[case] switch_at:
             drop(decoded);
         }
         drop(rig);
-        captures.push(pcm);
+        if switch {
+            switched = Some(pcm);
+        } else {
+            fixed = Some(pcm);
+        }
     }
-    let [fixed, switched] = captures.as_slice() else {
-        panic!("paired fixed and switched recordings");
-    };
+    let fixed = fixed.expect("fixed AAC recording");
+    let switched = switched.expect("AAC to FLAC recording");
     let edit = fixed
         .chunks_exact(channels)
         .zip(switched.chunks_exact(channels))
