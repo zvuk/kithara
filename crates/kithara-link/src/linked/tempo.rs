@@ -107,14 +107,15 @@ impl<P: Track> Linked<P> {
         Ok(())
     }
 
+    /// Tempo admission bounds for this pass.
+    ///
+    /// A published child stays until its frame so a replacement can retire it,
+    /// and does not block the next vote. An in-flight vote or start still does.
     pub(super) fn tempo_inputs(&self, pass: DeckPass<'_>) -> TempoBounds {
         let track = self.inner.snapshot();
         let sounding = self.synced()
             && self.grid.is_some()
             && matches!(track.as_ref().status, TrackStatus::Playing { .. });
-        // A published tempo child stays in the lane until its frame. That child
-        // is the command a replacement retires, so it must not block the next
-        // admission. An in-flight vote, start, or other lane command still does.
         let published_child = self.tempo.is_none()
             && self.speeds.iter().any(|(_, operation)| {
                 matches!(
