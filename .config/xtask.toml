@@ -7522,19 +7522,6 @@ sources = [
 needs = ["stress"]
 timeout_minutes = 30
 
-[ext.ci.planning.dedicated.crossfade-original-baseline]
-owner = ".github/fixtures/crossfade_seconds_baseline.rs"
-platforms = ["linux"]
-kinds = []
-semantics = { kind = "validation", acceptance = "expected-runtime-failures", reports = [
-  "crossfade-original-baseline",
-] }
-sources = [
-  ".github/workflows/crossfade-baseline.yml",
-  ".github/fixtures/crossfade_seconds_baseline.rs",
-]
-timeout_minutes = 120
-
 [ext.ci.planning.dedicated.test-census]
 owner = "crates/kithara-devtools-test/src/census.rs"
 platforms = ["linux", "macos"]
@@ -7604,7 +7591,6 @@ timeout_minutes = 5
 ".github/workflows/ci.yml::quality" = ["catalog:quality"]
 ".github/workflows/ci.yml::required" = ["ci-required"]
 ".github/workflows/ci.yml::ui" = ["deep-ui"]
-".github/workflows/crossfade-baseline.yml::original-seconds-only" = ["crossfade-original-baseline"]
 ".github/workflows/dispatch.yml::android" = ["android-test"]
 ".github/workflows/dispatch.yml::deep" = ["catalog:deep"]
 ".github/workflows/dispatch.yml::gate" = ["catalog:gate"]
