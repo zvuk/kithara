@@ -1,7 +1,8 @@
 use std::{convert::Infallible, num::NonZeroU32};
 
 use kithara_command::{
-    Batch, LiveError, Outcome, Protocol, Receipt, Rejection, ScopedSender, SendError, Seq, When,
+    Batch, LiveError, Outcome, Port as _, Protocol, Receipt, Rejection, ScopedSender, SendError,
+    Seq, When,
 };
 use kithara_config::ConfigOwner;
 use kithara_play::{FxSlotChange, PlayError};
@@ -267,6 +268,39 @@ pub(crate) fn settle_root_receipts<T, S>(state: &mut SessionState<T, S>) {
     place_moved(state, moved);
 }
 
+fn settle_fx_receipt<T, S>(
+    state: &mut SessionState<T, S>,
+    receipt: &Receipt<HostProtocol>,
+) -> bool {
+    let cmds = &receipt.batch().commands;
+    if !cmds.iter().any(|p| matches!(p, HostPart::Fx(_))) {
+        return false;
+    }
+    let outcome = match *receipt.outcome() {
+        Outcome::Applied { at, .. } => {
+            for &part in cmds {
+                if let HostPart::Fx(change) = part {
+                    state.fx_values.apply(change, Some(receipt.seq()));
+                }
+            }
+            state.publish_root();
+            Ok(at)
+        }
+        Outcome::Rejected(Rejection::Late) => Err(Rejection::Late),
+        Outcome::Rejected(Rejection::Stale) => Err(Rejection::Stale),
+        Outcome::Rejected(Rejection::Aborted) => Err(Rejection::Aborted),
+        Outcome::Rejected(Rejection::Unanswered) => Err(Rejection::Unanswered),
+        Outcome::Rejected(Rejection::Refused(r)) => {
+            Err(Rejection::Refused(PlayError::Internal(r.to_string())))
+        }
+    };
+    state.settled.push(HostSettled::Batch {
+        seq: receipt.seq(),
+        outcome,
+    });
+    cmds.iter().all(|p| matches!(p, HostPart::Fx(_)))
+}
+
 /// Settles one root receipt the owner routed here. An applied change moves
 /// into the settings the Host reads; a tempo it changed is announced. A
 /// change for as soon as possible whose frame the transport refused joins
@@ -282,49 +316,8 @@ pub(crate) fn settle_receipt<T, S>(
     if state.tempo_admission.receipt(receipt) {
         return;
     }
-    if receipt
-        .batch()
-        .commands
-        .iter()
-        .any(|part| matches!(part, HostPart::Fx(_)))
-    {
-        match receipt.outcome() {
-            Outcome::Applied { at, .. } => {
-                for &part in &receipt.batch().commands {
-                    if let HostPart::Fx(change) = part {
-                        state.fx_values.apply(change, Some(receipt.seq()));
-                    }
-                }
-                state.publish_root();
-                state.settled.push(HostSettled::Batch {
-                    seq: receipt.seq(),
-                    outcome: Ok(*at),
-                });
-            }
-            Outcome::Rejected(rejection) => {
-                let mapped = match *rejection {
-                    Rejection::Late => Rejection::Late,
-                    Rejection::Stale => Rejection::Stale,
-                    Rejection::Aborted => Rejection::Aborted,
-                    Rejection::Unanswered => Rejection::Unanswered,
-                    Rejection::Refused(reason) => {
-                        Rejection::Refused(PlayError::Internal(reason.to_string()))
-                    }
-                };
-                state.settled.push(HostSettled::Batch {
-                    seq: receipt.seq(),
-                    outcome: Err(mapped),
-                });
-            }
-        }
-        if receipt
-            .batch()
-            .commands
-            .iter()
-            .all(|part| matches!(part, HostPart::Fx(_)))
-        {
-            return;
-        }
+    if settle_fx_receipt(state, receipt) {
+        return;
     }
     let before = *state.settings.config();
     let Some(settled) = state.settings.settle(receipt) else {

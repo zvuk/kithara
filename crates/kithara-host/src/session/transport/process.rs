@@ -313,7 +313,9 @@ impl TransportState {
         }
         Ok(())
     }
+}
 
+impl TransportState {
     /// The block's frame range and the session beats it covers.
     fn block_span(
         anchor: SessionAnchor,
@@ -408,7 +410,9 @@ impl TransportState {
         self.inbox_exchange = Some(exchange);
         Ok(owner)
     }
+}
 
+impl TransportState {
     fn process(
         &mut self,
         info: &ProcInfo,

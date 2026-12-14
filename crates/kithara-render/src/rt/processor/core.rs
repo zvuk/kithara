@@ -325,23 +325,7 @@ impl<E: SessionInbox> DeckMixer<E> {
             self.deck
                 .observe_output_epoch(level, context.session_epoch(), start);
         }
-        if let Some(store) = fx_slots
-            && self.deck.fx_store_revision != store.before_revision()
-        {
-            self.deck.sync_fx_before_block(level, store);
-        }
-        let fx_dirty = fx_slots.is_some_and(|store| {
-            store.has_block_changes() || self.deck.fx_store_revision != store.revision()
-        });
-        if frames == 0
-            && let Some(store) = fx_slots
-            && fx_dirty
-        {
-            self.deck
-                .render
-                .sync_fx_slots(store, &self.deck.programs, 0);
-            self.deck.fx_store_revision = store.revision();
-        }
+        let fx_dirty = self.deck.begin_fx_block(level, fx_slots, frames);
         self.deck.arrivals(level);
         let mut sounded = false;
         let mut cursor = 0;
@@ -349,11 +333,7 @@ impl<E: SessionInbox> DeckMixer<E> {
             let at = SessionFrame::new(
                 i64::from(start).saturating_add(i64::try_from(cursor).unwrap_or(i64::MAX)),
             );
-            if let Some(store) = fx_slots
-                && store.has_block_changes()
-            {
-                self.deck.apply_fx_changes_at(level, store, cursor);
-            }
+            self.deck.apply_fx_changes_at(level, fx_slots, cursor);
             loop {
                 let Some(due) = level.next_due(start, cursor.saturating_add(1)) else {
                     break;
@@ -416,11 +396,7 @@ impl<E: SessionInbox> DeckMixer<E> {
             self.deck.advance(cursor..end, start, level);
             cursor = end;
         }
-        if let Some(store) = fx_slots
-            && fx_dirty
-        {
-            self.deck.fx_store_revision = store.revision();
-        }
+        self.deck.finish_fx_block(fx_slots, fx_dirty);
         self.deck.maintain();
         Ok(sounded)
     }

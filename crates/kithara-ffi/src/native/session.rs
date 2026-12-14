@@ -1,7 +1,10 @@
 use std::sync::OnceLock;
 
 use kithara::{
-    host::{HostConfig, HostOwned, HostSettingsControl, RealtimeOutput},
+    host::{
+        DEFAULT_MAX_SAMPLE_RATE, HostConfig, HostOwned, HostSettingsControl, RealtimeOutput,
+        production_fx_rack,
+    },
     link::LinkedDeck,
     platform::{CancelScope, sync::Mutex},
     play::{DeckControl, PlayError, PlayWorkerConfig},
@@ -75,6 +78,7 @@ impl ProcessHost {
         if self.session.is_none() {
             let pools = crate::pools::build()?;
             let config = HostConfig::builder(pools.clone())
+                .fx_rack(production_fx_rack(DEFAULT_MAX_SAMPLE_RATE))
                 .output(self.output)
                 .build();
             self.session = Some(SessionHost::new(config, pools)?);

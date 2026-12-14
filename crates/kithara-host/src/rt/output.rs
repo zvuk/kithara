@@ -18,9 +18,6 @@ use crate::{PlayError, consts};
 /// The session's FX rack: one effect definition per slot, in slot order.
 pub type FxRack<S> = Vec<Arc<dyn FxSlot<S>>>;
 
-/// Number of FX slots in the canonical production group FX rack.
-pub const PRODUCTION_FX_SLOTS: usize = 4;
-
 /// Builds the canonical 4-slot production FX rack (`Reverb`, `FeedbackDelay`, `Chorus`, `Phaser`)
 /// sized for sample rates up to `max_sample_rate`.
 ///

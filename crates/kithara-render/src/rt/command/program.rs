@@ -6,10 +6,13 @@ use super::{
     super::processor::Deck,
     parameter::{ParameterState, ProgramState},
 };
-use crate::bridge::{
-    DeckEqChange, DeckFxChange, DeckMixSettingsChange, DeckParameter, DeckPart, DeckProgram,
-    DeckProtocol, DeckRefusal, DeckSnapshot, FxTarget, LayoutRevision, ParameterCurve,
-    ParameterSnapshot, Returned,
+use crate::{
+    bridge::{
+        DeckEqChange, DeckFxChange, DeckMixSettingsChange, DeckParameter, DeckPart, DeckProgram,
+        DeckProtocol, DeckRefusal, DeckSnapshot, FxTarget, LayoutRevision, ParameterCurve,
+        ParameterSnapshot, Returned,
+    },
+    rt::FxSlotStore,
 };
 
 /// Where each parameter of a deck keeps its program state: the fixed
@@ -305,24 +308,53 @@ fn cancels(slots: Slots, part: &DeckPart, index: usize) -> bool {
 }
 
 impl Deck {
+    pub(in crate::rt) fn begin_fx_block(
+        &mut self,
+        level: &mut LevelInbox<'_, DeckProtocol>,
+        fx_slots: Option<&FxSlotStore>,
+        frames: usize,
+    ) -> bool {
+        let Some(store) = fx_slots else {
+            return false;
+        };
+        if self.fx_store_revision != store.before_revision() {
+            self.sync_fx_before_block(level, store);
+        }
+        let dirty = store.has_block_changes() || self.fx_store_revision != store.revision();
+        if frames == 0 && dirty {
+            self.render.sync_fx_slots(store, &self.programs, 0);
+            self.fx_store_revision = store.revision();
+        }
+        dirty
+    }
+
+    pub(in crate::rt) fn finish_fx_block(&mut self, fx: Option<&FxSlotStore>, dirty: bool) {
+        if let Some(store) = fx.filter(|_| dirty) {
+            self.fx_store_revision = store.revision();
+        }
+    }
+
     pub(in crate::rt) fn apply_fx_changes_at(
         &mut self,
         level: &mut LevelInbox<'_, DeckProtocol>,
-        store: &crate::rt::FxSlotStore,
+        fx_slots: Option<&FxSlotStore>,
         offset: usize,
     ) {
-        for entry in store.changes_at(offset) {
-            let Some(field) = self
+        let Some(store) = fx_slots.filter(|s| s.has_block_changes()) else {
+            return;
+        };
+        for e in store.changes_at(offset) {
+            let Some(f) = self
                 .programs
-                .param_field_mut(entry.change.slot, entry.change.change.index)
+                .param_field_mut(e.change.slot, e.change.change.index)
             else {
                 continue;
             };
-            let previous = field.program.active();
-            field.program = ProgramState::Manual;
-            field.authority = Some(entry.seq);
-            field.seen_revision = entry.revision;
-            if let Some(seq) = previous {
+            let prev = f.program.active();
+            f.program = ProgramState::Manual;
+            f.authority = Some(e.seq);
+            f.seen_revision = e.revision;
+            if let Some(seq) = prev {
                 self.complete_output(level, seq);
             }
         }
@@ -345,32 +377,29 @@ impl Deck {
     pub(in crate::rt) fn sync_fx_before_block(
         &mut self,
         level: &mut LevelInbox<'_, DeckProtocol>,
-        store: &crate::rt::FxSlotStore,
+        store: &FxSlotStore,
     ) {
         let units = self.render.fx_units().min(store.slot_count());
         for unit in 0..units {
-            let params = store.param_count(unit);
-            for index in 0..params {
-                let Some((_, authority, revision)) = store.before_param(unit, index) else {
+            for idx in 0..store.param_count(unit) {
+                let (Some((_, auth, rev)), Some(f)) = (
+                    store.before_param(unit, idx),
+                    self.programs.param_field_mut(unit, idx),
+                ) else {
                     continue;
                 };
-                let Some(field) = self.programs.param_field_mut(unit, index) else {
-                    continue;
-                };
-                if field.seen_revision == revision {
+                if f.seen_revision == rev {
                     continue;
                 }
-                let was_initialized = field.seen_revision != 0;
-                field.seen_revision = revision;
-                if was_initialized {
-                    let previous = field.program.active();
-                    field.program = ProgramState::Manual;
-                    field.authority = authority;
-                    if let Some(seq) = previous {
+                let was_init = f.seen_revision != 0;
+                f.seen_revision = rev;
+                f.authority = auth;
+                if was_init {
+                    let prev = f.program.active();
+                    f.program = ProgramState::Manual;
+                    if let Some(seq) = prev {
                         self.complete_output(level, seq);
                     }
-                } else {
-                    field.authority = authority;
                 }
             }
         }

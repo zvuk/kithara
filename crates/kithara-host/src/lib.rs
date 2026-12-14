@@ -15,6 +15,7 @@ mod session;
 pub mod wasm;
 
 pub use api::{CrossfaderBus, Tap, crossfader_gain};
+pub use consts::DEFAULT_MAX_SAMPLE_RATE;
 pub use error::PlayError;
 pub use host::{
     Host, HostConfig, HostOwned, HostPoster, HostSettings, HostSettingsChange, HostSettingsControl,
@@ -25,8 +26,7 @@ pub use kithara_play::{
     SessionSampleRate,
 };
 pub use rt::{
-    FxRack, MetronomeConfig, MetronomeConfigChange, MetronomeConfigControl, PRODUCTION_FX_SLOTS,
-    production_fx_rack,
+    FxRack, MetronomeConfig, MetronomeConfigChange, MetronomeConfigControl, production_fx_rack,
 };
 pub use session::TransportEvent;
 mod consts;

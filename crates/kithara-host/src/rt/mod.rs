@@ -10,5 +10,5 @@ pub(crate) use master::MasterNode;
 pub(crate) use metronome::MetronomeNode;
 pub use metronome::{MetronomeConfig, MetronomeConfigChange, MetronomeConfigControl};
 pub(crate) use output::SessionOutput;
-pub use output::{FxRack, PRODUCTION_FX_SLOTS, production_fx_rack};
+pub use output::{FxRack, production_fx_rack};
 pub(crate) use tap::TapNode;

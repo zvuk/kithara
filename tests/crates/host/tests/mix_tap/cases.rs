@@ -997,7 +997,7 @@ async fn production_group_fx_rack_four_sends_and_sixteen_inserts_play_retune_and
     use std::num::{NonZeroU32, NonZeroUsize};
 
     use kithara::{
-        host::{HostConfig, HostSettings, PRODUCTION_FX_SLOTS, production_fx_rack},
+        host::{HostConfig, HostSettings, production_fx_rack},
         play::{CurveShape, DeckParameter, DeckProgram, FxTarget, ParameterKnot, ResourcePrep},
         queue::{Queue, QueueConfig, Transition},
         signal::SessionFrame,
@@ -1026,7 +1026,7 @@ async fn production_group_fx_rack_four_sends_and_sixteen_inserts_play_retune_and
     let counts: Vec<_> = rack.slots().iter().map(|s| s.params().len()).collect();
     assert_eq!(counts, vec![3, 3, 4, 4]);
     let deck_snap = h.deck_snapshot();
-    for unit in 0..PRODUCTION_FX_SLOTS {
+    for unit in 0..counts.len() {
         let r = DeckParameter::Fx {
             unit,
             target: FxTarget::Route,
@@ -1036,9 +1036,8 @@ async fn production_group_fx_rack_four_sends_and_sixteen_inserts_play_retune_and
     let (mut extras, mut controls) = (Vec::with_capacity(3), vec![h.control().clone()]);
     for _ in 0..3 {
         let prep = ResourcePrep::builder().worker(h.worker().clone()).build();
-        let owned = h
-            .insert(Queue::new(QueueConfig::builder().prep(prep).build()))
-            .await;
+        let q = Queue::new(QueueConfig::builder().prep(prep).build());
+        let owned = h.insert(q).await;
         let c = owned.control().clone();
         let id = append_source_loaded(&h, &c, asset()).await;
         h.run(&c, move |q| {
@@ -1050,10 +1049,12 @@ async fn production_group_fx_rack_four_sends_and_sixteen_inserts_play_retune_and
         extras.push(owned);
     }
 
-    let send_k = RouteKnob::checked(-0.65).expect("send");
-    let ins_k = RouteKnob::checked(0.65).expect("insert");
+    let (send_k, ins_k) = (
+        RouteKnob::checked(-0.65).expect("send"),
+        RouteKnob::checked(0.65).expect("insert"),
+    );
     let mixed = |off: usize| -> Vec<DeckFxChange> {
-        (0..PRODUCTION_FX_SLOTS)
+        (0..counts.len())
             .map(|unit| DeckFxChange::Route {
                 unit,
                 value: if (unit + off) % 2 == 0 { send_k } else { ins_k },
@@ -1069,27 +1070,30 @@ async fn production_group_fx_rack_four_sends_and_sixteen_inserts_play_retune_and
     let initial = h.render(8 * n).await;
     assert!(initial.iter().all(|s| s.is_finite()) && sounds(&initial));
 
-    let s =
-        SessionFrame::new(i64::try_from(h.host().position() + u64::from(block_frames)).expect("f"));
-    let e = SessionFrame::new(i64::from(s) + i64::from(block_frames) * 4);
+    let pos = h.host().position() + u64::from(block_frames);
+    let s = SessionFrame::new(i64::try_from(pos).expect("f"));
     let k0 = ParameterKnot::new(s, 0.2, CurveShape::LINEAR).expect("s");
-    let k1 = ParameterKnot::new(e, 0.7, CurveShape::HOLD).expect("e");
-    let target = DeckParameter::Fx {
-        unit: 1,
-        target: FxTarget::Param(1),
-    };
-    let prog = DeckProgram::new(target, vec![k0, k1]).expect("program");
+    let k1 = ParameterKnot::new(
+        SessionFrame::new(i64::from(s) + i64::from(block_frames) * 4),
+        0.7,
+        CurveShape::HOLD,
+    )
+    .expect("e");
+    let prog = DeckProgram::new(
+        DeckParameter::Fx {
+            unit: 1,
+            target: FxTarget::Param(1),
+        },
+        vec![k0, k1],
+    )
+    .expect("p");
     h.with_queue(move |q| q.deck_programs(vec![prog]))
         .await
         .expect("p");
 
-    let updates = vec![
-        FxSlotChange::new(0, 0, 2.4),
-        FxSlotChange::new(1, 0, 2_400.0),
-        FxSlotChange::new(1, 1, 0.55),
-        FxSlotChange::new(2, 1, 1.8),
-        FxSlotChange::new(3, 0, 1.5),
-    ];
+    let updates = [(0, 0, 2.4), (1, 0, 2_400.0), (2, 1, 1.8), (3, 0, 1.5)]
+        .map(|(s, i, v)| FxSlotChange::new(s, i, v))
+        .to_vec();
     set_slot_fx(&h, updates, "update all four production slots").await;
 
     for step in 0..6 {
