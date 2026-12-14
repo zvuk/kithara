@@ -323,10 +323,30 @@ impl<'a> Outbox<'a> {
         self.deck_owned(at, parts).map_err(|(error, _parts)| error)
     }
 
+    /// Sends `parts` at `at` on the slot generation that ignores `skipped`.
+    pub(crate) fn deck_skipping(
+        &mut self,
+        at: When<SessionFrame>,
+        parts: Vec<DeckPart>,
+        skipped: Seq,
+    ) -> Result<Option<Seq>, PlayError> {
+        self.stage_deck(at, parts, Some(skipped))
+            .map_err(|(error, _parts)| error)
+    }
+
     pub(crate) fn deck_owned(
         &mut self,
         at: When<SessionFrame>,
         parts: Vec<DeckPart>,
+    ) -> Result<Option<Seq>, (PlayError, Vec<DeckPart>)> {
+        self.stage_deck(at, parts, None)
+    }
+
+    fn stage_deck(
+        &mut self,
+        at: When<SessionFrame>,
+        parts: Vec<DeckPart>,
+        skipped: Option<Seq>,
     ) -> Result<Option<Seq>, (PlayError, Vec<DeckPart>)> {
         if matches!(at, When::Deferred) {
             return Err((
@@ -338,6 +358,12 @@ impl<'a> Outbox<'a> {
             return Err((error, parts));
         }
         let deck = &*self.deck;
+        let projected = |slot: Slot| {
+            skipped.map_or_else(
+                || deck.basis(slot, at),
+                |skipped| deck.basis_skipping(slot, at, skipped),
+            )
+        };
         if let Some(group) = &mut self.group {
             if group.at != at {
                 return Err((
@@ -349,8 +375,12 @@ impl<'a> Outbox<'a> {
                 ));
             }
             for slot in parts.iter().flat_map(slots) {
-                if !group.basis.iter().any(|&(named, _)| named == slot) {
-                    group.basis.push((slot, deck.basis(slot, at)));
+                if let Some(entry) = group.basis.iter_mut().find(|(named, _)| *named == slot) {
+                    if skipped.is_some() {
+                        entry.1 = projected(slot);
+                    }
+                } else {
+                    group.basis.push((slot, projected(slot)));
                 }
             }
             group.parts.extend(parts);
@@ -359,7 +389,7 @@ impl<'a> Outbox<'a> {
         let mut basis: Vec<(Slot, Option<Seq>)> = Vec::new();
         for slot in parts.iter().flat_map(slots) {
             if !basis.iter().any(|&(named, _)| named == slot) {
-                basis.push((slot, deck.basis(slot, at)));
+                basis.push((slot, projected(slot)));
             }
         }
         deck_sent_owned(self.deck.send(
@@ -556,6 +586,13 @@ impl<'a> Outbox<'a> {
             pub fn deck_available(&self) -> usize;
             #[call(basis)]
             pub(crate) fn deck_basis(&self, slot: Slot, at: When<SessionFrame>) -> Option<Seq>;
+            #[call(basis_skipping)]
+            pub(crate) fn deck_basis_skipping(
+                &self,
+                slot: Slot,
+                at: When<SessionFrame>,
+                skipped: Seq,
+            ) -> Option<Seq>;
         }
     }
 }

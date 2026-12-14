@@ -1,7 +1,7 @@
 use std::fmt;
 
 use kithara_audio::TrackFailureKind;
-use kithara_command::{Protocol, Seq, Target};
+use kithara_command::{Batch, Protocol, Seq, Target, When};
 use kithara_derive::Ranged;
 use kithara_effects::{FxParamChange, GainDb, eq::EqLayout};
 use kithara_events::TrackId;
@@ -27,6 +27,30 @@ impl Protocol for DeckProtocol {
     fn frames_since(at: SessionFrame, start: SessionFrame) -> Option<u64> {
         at.frames_since(start)
     }
+
+    /// A later start replaces an earlier unapplied start of the same slot when
+    /// its basis does not name that start. Gain, fade, clock and effects do not.
+    fn replaces(
+        (later_seq, _, later): (Seq, When<SessionFrame>, &Batch<Self>),
+        (earlier_seq, _, earlier): (Seq, When<SessionFrame>, &Batch<Self>),
+    ) -> bool {
+        let Some(slot) = start_slot(&later.commands) else {
+            return false;
+        };
+        later_seq > earlier_seq
+            && start_slot(&earlier.commands) == Some(slot)
+            && !later
+                .basis
+                .iter()
+                .any(|&(target, expected)| target == slot && expected == Some(earlier_seq))
+    }
+}
+
+fn start_slot(commands: &[DeckPart]) -> Option<Slot> {
+    commands.iter().find_map(|part| match part {
+        DeckPart::Start { slot, .. } => Some(*slot),
+        _ => None,
+    })
 }
 
 /// A slot assigned by the deck owner.

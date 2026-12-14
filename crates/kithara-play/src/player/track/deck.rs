@@ -86,6 +86,7 @@ impl PlayerImpl {
                 program,
             }],
             out,
+            None,
         )
     }
 
@@ -192,11 +193,7 @@ impl PlayerImpl {
             self.play = Some(at);
             return Ok(None);
         }
-        // A future start already on the deck stays current until its frame.
-        // Replacing it has to shift the slot now, or the earlier start still fires.
-        if self.pending_unapplied_start() {
-            out.supersede(self.seat()?)?;
-        }
+        let skipped = self.pending_start_seq();
         self.send_playback(
             at,
             vec![DeckPart::Start {
@@ -204,6 +201,7 @@ impl PlayerImpl {
                 fade: Fade::Declick,
             }],
             out,
+            skipped,
         )
     }
 
@@ -240,6 +238,7 @@ impl PlayerImpl {
                 When::Next,
                 vec![DeckPart::Detach { slot: self.seat()? }],
                 out,
+                None,
             );
         }
         self.status = TrackStatus::Released;
@@ -268,6 +267,7 @@ impl PlayerImpl {
         at: When<SessionFrame>,
         parts: Vec<DeckPart>,
         out: &mut Outbox<'_>,
+        skipped: Option<Seq>,
     ) -> Result<Option<Seq>, PlayError> {
         let slot = self.seat()?;
         let action = parts
@@ -278,10 +278,18 @@ impl PlayerImpl {
         let basis = parts
             .iter()
             .flat_map(super::super::outbox::slots)
-            .map(|slot| (slot, out.deck_basis(slot, at)))
+            .map(|slot| {
+                let projected = skipped.map_or_else(
+                    || out.deck_basis(slot, at),
+                    |skipped| out.deck_basis_skipping(slot, at, skipped),
+                );
+                (slot, projected)
+            })
             .collect();
         let seq = if at == When::Deferred {
             Some(out.deferred(parts)?)
+        } else if let Some(skipped) = skipped {
+            out.deck_skipping(at, parts, skipped)?
         } else {
             out.deck(at, parts)?
         };
@@ -303,15 +311,20 @@ impl PlayerImpl {
         Ok(seq)
     }
 
-    /// A start that has been sent and has not begun playback.
-    fn pending_unapplied_start(&self) -> bool {
-        !matches!(
+    /// The sent start that has not begun playback, when a new start replaces it.
+    fn pending_start_seq(&self) -> Option<Seq> {
+        if matches!(
             self.status,
             TrackStatus::Playing { .. } | TrackStatus::Faded { .. }
-        ) && self.playback_commands.iter().any(|operation| {
-            !operation.obsolete
-                && operation.seq.is_some()
-                && matches!(operation.action, Some(PlaybackAction::Start))
+        ) {
+            return None;
+        }
+        self.playback_commands.iter().rev().find_map(|operation| {
+            if !operation.obsolete && matches!(operation.action, Some(PlaybackAction::Start)) {
+                operation.seq
+            } else {
+                None
+            }
         })
     }
 

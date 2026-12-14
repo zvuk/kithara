@@ -4,7 +4,7 @@ use super::{
     super::{docket::Docket, scoped::Lifecycle, sender::Sent, sink::Sink},
     Deferred, Due,
 };
-use crate::{Outcome, Participant, Protocol, Receipt, Rejection, Seq, When};
+use crate::{Outcome, Participant, Protocol, Receipt, Rejection, Seq, Target, When};
 
 /// An executor's view of one command level, with its own ledger and capacity.
 pub struct LevelInbox<'inbox, P: Protocol> {
@@ -164,6 +164,54 @@ impl<'inbox, P: Protocol> LevelInbox<'inbox, P> {
         })
     }
 
+    fn later_replacement(&self, earlier: &Sent<P>) -> Option<(Seq, When<P::Clock>)> {
+        self.docket
+            .schedule
+            .iter()
+            .filter(|later| {
+                P::replaces(
+                    (later.seq, later.when, &later.batch),
+                    (earlier.seq, earlier.when, &earlier.batch),
+                )
+            })
+            .max_by_key(|later| later.seq)
+            .map(|later| (later.seq, later.when))
+    }
+
+    fn retarget(
+        &mut self,
+        earlier_seq: Seq,
+        earlier_basis: &[(P::Target, Option<Seq>)],
+        later_seq: Seq,
+        later_when: When<P::Clock>,
+    ) {
+        for sent in self.docket.schedule.iter_mut() {
+            retarget_batch(sent, earlier_seq, earlier_basis, later_seq, later_when);
+        }
+        for sent in &mut self.docket.parked {
+            retarget_batch(sent, earlier_seq, earlier_basis, later_seq, later_when);
+        }
+        for sent in &mut self.docket.arrived {
+            retarget_batch(sent, earlier_seq, earlier_basis, later_seq, later_when);
+        }
+    }
+
+    /// Retires every still-scheduled batch that `later` replaces, before `later` runs.
+    fn retire_replaced(&mut self, later: &Sent<P>) {
+        loop {
+            let Some(earlier) = self.docket.schedule.take_if(|earlier| {
+                P::replaces(
+                    (later.seq, later.when, &later.batch),
+                    (earlier.seq, earlier.when, &earlier.batch),
+                )
+            }) else {
+                break;
+            };
+            self.retarget(earlier.seq, &earlier.batch.basis, later.seq, later.when);
+            self.reject(earlier, Rejection::Stale);
+        }
+    }
+
     pub(in crate::channel) fn take_due(
         mut self,
         start: P::Clock,
@@ -189,6 +237,12 @@ impl<'inbox, P: Protocol> LevelInbox<'inbox, P> {
                     Rejection::Aborted
                 }
                 Some(offset) if self.docket.ledger.is_current(&sent.batch.basis) => {
+                    self.retire_replaced(&sent);
+                    if let Some((later_seq, later_when)) = self.later_replacement(&sent) {
+                        self.retarget(sent.seq, &sent.batch.basis, later_seq, later_when);
+                        self.reject(sent, Rejection::Stale);
+                        continue;
+                    }
                     return Some(self.due(sent, at, offset));
                 }
                 Some(_) => Rejection::Stale,
@@ -253,5 +307,30 @@ impl<'inbox, P: Protocol> LevelInbox<'inbox, P> {
             /// Edits a committed batch in place without taking it out of this level.
             pub fn committed_mut(&mut self, seq: Seq) -> Option<&mut [P::Command]>;
         }
+    }
+}
+
+fn retarget_batch<P: Protocol>(
+    sent: &mut Sent<P>,
+    earlier_seq: Seq,
+    earlier_basis: &[(P::Target, Option<Seq>)],
+    later_seq: Seq,
+    later_when: When<P::Clock>,
+) {
+    if sent.seq == later_seq {
+        return;
+    }
+    for (target, expected) in &mut sent.batch.basis {
+        if *expected != Some(earlier_seq) {
+            continue;
+        }
+        *expected = if sent.when < later_when {
+            earlier_basis
+                .iter()
+                .find(|(named, _)| named.index() == target.index())
+                .and_then(|(_, basis)| *basis)
+        } else {
+            Some(later_seq)
+        };
     }
 }

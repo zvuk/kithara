@@ -135,6 +135,14 @@ impl<P: Protocol> Sender<P> {
             /// The last projected shift of `target` at `when`.
             #[must_use]
             pub fn basis(&self, target: P::Target, when: When<P::Clock>) -> Option<Seq>;
+            /// The projected shift of `target` at `when` with `skipped` left out.
+            #[must_use]
+            pub fn basis_skipping(
+                &self,
+                target: P::Target,
+                when: When<P::Clock>,
+                skipped: Seq,
+            ) -> Option<Seq>;
             /// Batches still available before the channel returns [`SendError::Full`].
             #[must_use]
             pub fn available(&self) -> usize;

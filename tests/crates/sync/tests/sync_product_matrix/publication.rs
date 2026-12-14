@@ -1,8 +1,11 @@
 #![cfg(not(target_arch = "wasm32"))]
 
 use std::{
+    io::Write,
     num::{NonZeroU16, NonZeroU32, NonZeroUsize},
     ops::Range,
+    path::PathBuf,
+    sync::OnceLock,
 };
 
 use kithara::{
@@ -147,6 +150,48 @@ fn assert_beat(grid: &kithara::warp::BeatGridSnapshot, at: usize, expected: f64)
     );
 }
 
+fn saw_source(phase: u32) -> String {
+    static PATHS: [OnceLock<PathBuf>; 2] = [OnceLock::new(), OnceLock::new()];
+    let slot = usize::try_from(phase / 1_000).expect("lane index");
+    PATHS[slot]
+        .get_or_init(|| write_saw(phase))
+        .display()
+        .to_string()
+}
+
+fn write_saw(phase: u32) -> PathBuf {
+    let rate = 44_100_u32;
+    let frames = rate * 30;
+    let mut body = Vec::with_capacity(usize::try_from(frames).expect("frames") * 4);
+    for index in 0..frames {
+        let sample = i16::try_from((index.wrapping_add(phase) % 2_000) * 16).expect("saw sample");
+        body.extend_from_slice(&sample.to_le_bytes());
+        body.extend_from_slice(&sample.to_le_bytes());
+    }
+    let mut header = Vec::with_capacity(44);
+    header.extend_from_slice(b"RIFF");
+    header.extend_from_slice(
+        &u32::try_from(36 + body.len())
+            .expect("wav size")
+            .to_le_bytes(),
+    );
+    header.extend_from_slice(b"WAVEfmt ");
+    header.extend_from_slice(&16_u32.to_le_bytes());
+    header.extend_from_slice(&1_u16.to_le_bytes());
+    header.extend_from_slice(&2_u16.to_le_bytes());
+    header.extend_from_slice(&rate.to_le_bytes());
+    header.extend_from_slice(&(rate * 4).to_le_bytes());
+    header.extend_from_slice(&4_u16.to_le_bytes());
+    header.extend_from_slice(&16_u16.to_le_bytes());
+    header.extend_from_slice(b"data");
+    header.extend_from_slice(&u32::try_from(body.len()).expect("data size").to_le_bytes());
+    let path = std::env::temp_dir().join(format!("kithara-publication-saw-{phase}.wav"));
+    let mut file = std::fs::File::create(&path).expect("saw wav");
+    file.write_all(&header).expect("saw header");
+    file.write_all(&body).expect("saw body");
+    path
+}
+
 struct Fixture {
     host: OfflineHostHarness<TestPools, PublicationOwner<LinkedOwner<TestPools>>>,
     decks: Vec<LinkedQueueHandle<TestPools>>,
@@ -163,6 +208,12 @@ impl Fixture {
     #[kithara::flash(io)]
     #[kithara_test_utils::kithara::hang_watchdog(ctx = String)]
     async fn new(count: usize, block: usize, readiness: Readiness) -> Self {
+        Self::open(count, block, readiness, false).await
+    }
+
+    #[kithara::flash(io)]
+    #[kithara_test_utils::kithara::hang_watchdog(ctx = String)]
+    async fn open(count: usize, block: usize, readiness: Readiness, varying: bool) -> Self {
         assert!((1..=3).contains(&count));
         assert!(block > 0);
         let trace = usdt_trace::scope();
@@ -195,14 +246,22 @@ impl Fixture {
         let _ = host.render(block).await;
         let mut decks = Vec::new();
         let mut items = Vec::new();
-        for asset in [
-            assets::fixed_constant_wav_cd_fifth_1323000(),
-            assets::fixed_constant_wav_cd_three_tenths_1323000(),
-            assets::fixed_constant_wav_cd_tenth_1323000(),
-        ]
-        .into_iter()
-        .take(count)
-        {
+        let sources: Vec<String> = if varying {
+            (0..count)
+                .map(|lane| saw_source(u32::try_from(lane).expect("lane") * 1_000))
+                .collect()
+        } else {
+            [
+                assets::fixed_constant_wav_cd_fifth_1323000(),
+                assets::fixed_constant_wav_cd_three_tenths_1323000(),
+                assets::fixed_constant_wav_cd_tenth_1323000(),
+            ]
+            .into_iter()
+            .take(count)
+            .map(|asset| asset_source(&asset))
+            .collect()
+        };
+        for source in sources {
             let observation = Arc::new(Mutex::new(LinkObservation {
                 mixer: Some(kithara_render::bridge::DeckSnapshot::default()),
                 capture: Some(LinkCapture::default()),
@@ -251,8 +310,7 @@ impl Fixture {
                 .insert_linked(queue, observation)
                 .await
                 .expect("resident queue");
-            let source =
-                source_config(ResourceSrc::parse(asset_source(&asset)).expect("local PCM source"));
+            let source = source_config(ResourceSrc::parse(&source).expect("local PCM source"));
             let control = deck.control().clone();
             let item = host
                 .run(move || control.append(source))
@@ -498,6 +556,26 @@ impl Fixture {
         (ticket, seq)
     }
 
+    fn hold_owner(&self, hold: bool) {
+        self.log.lock().hold_passes = hold;
+    }
+
+    fn admitted_root(
+        &self,
+        bpm: f64,
+        at: usize,
+    ) -> kithara_integration_tests::offline::AdmittedTempo {
+        let at = frame(at);
+        self.log
+            .lock()
+            .admitted
+            .iter()
+            .rev()
+            .find(|item| item.at == at && (item.tempo.beats_per_minute() - bpm).abs() < 1.0e-6)
+            .copied()
+            .expect("owner admitted the root tempo")
+    }
+
     async fn wait_ticket(&self, ticket: Ticket<PlayError>) -> Result<(), PlayError> {
         let remaining = Duration::from_secs(30);
         let answer = spawn_blocking(move || ticket.wait_until(Instant::now() + remaining))
@@ -696,6 +774,21 @@ fn mean_source_rate(capture: &Capture, range: Range<usize>) -> f64 {
         / f64::from(u32::try_from(positions.len() - 1).expect("positions count"))
 }
 
+/// First output frame whose consumed source step leaves the opening law.
+fn source_law_change(capture: &Capture, from: usize, to: usize) -> usize {
+    let positions = source_positions(capture, from..to);
+    let opening = positions[1] - positions[0];
+    let index = positions
+        .windows(2)
+        .enumerate()
+        .position(|(_, window)| {
+            let step = window[1] - window[0];
+            (step - opening).abs() > opening.abs() * 0.01
+        })
+        .expect("shared tempo changes the consumed source step");
+    from + index + 1
+}
+
 fn assert_lane_tempo_phase(
     control: &Capture,
     actual: &Capture,
@@ -703,38 +796,45 @@ fn assert_lane_tempo_phase(
     axes: Axes,
     from_bpm: f64,
     to_bpm: f64,
-) {
-    let pre = onset.max(axes.warm)..axes.tempo;
-    let post = axes.tempo..(axes.tempo + 1_024).min(axes.end);
+) -> usize {
+    let from = onset.max(axes.warm);
+    let pre = from..axes.tempo;
     if pre.end > pre.start + 8 {
-        let control_pre = mean_source_rate(control, pre.clone());
-        let actual_pre = mean_source_rate(actual, pre);
-        assert!(
-            (control_pre - actual_pre).abs() <= RATE_TOLERANCE,
-            "pre-T lane source rate drifted: control={control_pre} actual={actual_pre}"
-        );
+        let control_pre = source_positions(control, pre.clone());
+        let actual_pre = source_positions(actual, pre);
+        for (index, (control_at, actual_at)) in control_pre.iter().zip(&actual_pre).enumerate() {
+            assert!(
+                (control_at - actual_at).abs() <= 1.0e-6,
+                "pre-T source position drifted at frame {}: control={control_at} actual={actual_at}",
+                from + index
+            );
+        }
     }
+    let boundary = source_law_change(actual, from, axes.end);
+    assert!(
+        boundary >= axes.tempo && boundary - axes.tempo <= 8,
+        "lane source law moves at {boundary}, shared frontier T is {}",
+        axes.tempo
+    );
+    let post = axes.tempo..(axes.tempo + 256).min(axes.end);
     let control_post = mean_source_rate(control, post.clone());
     let actual_post = mean_source_rate(actual, post);
-    assert!(
-        (actual_post - control_post).abs() > RATE_TOLERANCE,
-        "post-T lane source rate must change with the shared tempo: control={control_post} actual={actual_post}"
-    );
     if to_bpm < from_bpm {
         assert!(
-            actual_post < control_post,
-            "{to_bpm} BPM after {from_bpm} BPM slows the lane source advance: control={control_post} actual={actual_post}"
+            actual_post < control_post * 0.9,
+            "{to_bpm} BPM after {from_bpm} BPM slows the lane after T: control={control_post} actual={actual_post}"
         );
     } else if to_bpm > from_bpm {
         assert!(
-            actual_post > control_post,
-            "{to_bpm} BPM after {from_bpm} BPM speeds the lane source advance: control={control_post} actual={actual_post}"
+            actual_post > control_post * 1.1,
+            "{to_bpm} BPM after {from_bpm} BPM speeds the lane after T: control={control_post} actual={actual_post}"
         );
     }
+    boundary
 }
 
 async fn two_sounding_take(block: usize, bpm: Option<f64>) -> Take {
-    let fixture = Fixture::new(2, block, Readiness::SoundingSynced).await;
+    let fixture = Fixture::open(2, block, Readiness::SoundingSynced, true).await;
     let tempo = fixture.axes.tempo;
     let admit = bpm.map(|bpm| (bpm, tempo));
     let oracle: Vec<(usize, f64)> = bpm.map(|bpm| (tempo, bpm)).into_iter().collect();
@@ -757,12 +857,24 @@ async fn two_sounding_tracks_share_one_tempo_frontier(#[case] block: usize) {
     prefix_matches(&control, &actual);
     assert_eq!(control.lanes.len(), 2);
     assert_eq!(actual.lanes.len(), 2);
+    let mut boundaries = Vec::new();
     for (lane, (control_lane, actual_lane)) in
         control.lanes.iter().zip(actual.lanes.iter()).enumerate()
     {
         let onset = actual.onsets[lane].expect("sounding onset");
-        assert_lane_tempo_phase(control_lane, actual_lane, onset, actual.axes, 120.0, 60.0);
+        boundaries.push(assert_lane_tempo_phase(
+            control_lane,
+            actual_lane,
+            onset,
+            actual.axes,
+            120.0,
+            60.0,
+        ));
     }
+    assert_eq!(
+        boundaries[0], boundaries[1],
+        "both lanes share one consumed frontier"
+    );
 }
 
 #[kithara::test(native, tokio, multi_thread, serial, timeout(Duration::from_secs(180)))]
@@ -1071,18 +1183,46 @@ async fn seeking_past_a_pending_frontier_refuses_the_overtaken_tempo() {
 async fn owner_delay_keeps_refill_while_a_shared_tempo_waits() {
     let control = two_sounding_take(512, None).await;
     let delayed = {
-        let fixture = Fixture::new(2, 512, Readiness::SoundingSynced).await;
+        let fixture = Fixture::open(2, 512, Readiness::SoundingSynced, true).await;
         let tempo = fixture.axes.tempo;
+        let before = fixture.cursor();
+        fixture.hold_owner(true);
+        let (ticket, _) = fixture.post_tempo_ticket(60.0, tempo).await;
         fixture
-            .configure_tempo(60.0, tempo)
+            .wait_ticket(ticket)
             .await
-            .expect("shared tempo waits at its exact frame");
-        fixture.render_blocks(8, 128).await;
+            .expect("the delayed tempo is admitted before its frame");
+        let root = fixture.admitted_root(60.0, tempo);
         assert!(
-            fixture.host.position() < u64::try_from(tempo).expect("frontier"),
-            "owner delay must not jump past the accepted frontier"
+            fixture.log.lock().settlements(root.seq).is_empty(),
+            "the candidate stays pending while the owner pass is held"
         );
-        fixture.capture_take(None, &[(tempo, 60.0)]).await
+        fixture.render_blocks(2, 128).await;
+        let refilled = fixture.cursor();
+        assert!(
+            refilled > before && refilled < tempo,
+            "lanes refill without the owner reaching the frontier: {before} -> {refilled}, T={tempo}"
+        );
+        let capture =
+            Capture::for_track(u64::from(fixture.items[0]), RATE).expect("refilled lane geometry");
+        let _ = source_positions(&capture, before..refilled);
+        assert!(fixture.log.lock().settlements(root.seq).is_empty());
+        let log = Arc::clone(&fixture.log);
+        let root_seq = root.seq;
+        fixture.hold_owner(false);
+        let take = { fixture.capture_take(None, &[(tempo, 60.0)]).await };
+        let settlements = log.lock().settlements(root_seq);
+        assert!(
+            settlements.iter().any(|settled| {
+                matches!(
+                    settled,
+                    HostSettled::Settings { seq, outcome: Ok(at), .. }
+                        if *seq == root_seq && *at == frame(tempo)
+                )
+            }),
+            "resuming the owner commits the admitted tempo: {settlements:?}"
+        );
+        take
     };
     prefix_matches(&control, &delayed);
     assert_eq!(delayed.tap_drops, 0);
@@ -1092,12 +1232,24 @@ async fn owner_delay_keeps_refill_while_a_shared_tempo_waits() {
         control.samples.len(),
         "owner delay retains the same coverage as the control"
     );
+    let mut boundaries = Vec::new();
     for (lane, (control_lane, actual_lane)) in
         control.lanes.iter().zip(delayed.lanes.iter()).enumerate()
     {
         let onset = delayed.onsets[lane].expect("sounding onset");
-        assert_lane_tempo_phase(control_lane, actual_lane, onset, delayed.axes, 120.0, 60.0);
+        boundaries.push(assert_lane_tempo_phase(
+            control_lane,
+            actual_lane,
+            onset,
+            delayed.axes,
+            120.0,
+            60.0,
+        ));
     }
+    assert_eq!(
+        boundaries[0], boundaries[1],
+        "both lanes share one consumed frontier after the owner resumes"
+    );
 }
 
 #[kithara::test(native, tokio, multi_thread)]

@@ -265,6 +265,7 @@ impl PlayerImpl {
                 fade: Fade::Declick,
             }],
             out,
+            None,
         )
     }
 

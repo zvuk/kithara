@@ -30,6 +30,10 @@ pub struct AdmittedTempo {
 pub struct PublicationLog {
     pub admitted: Vec<AdmittedTempo>,
     pub settled: Vec<HostSettled>,
+    /// When set, [`PublicationOwner::pass`] does not run the inner owner.
+    /// Render and deck ticks still proceed, so lanes can refill while a
+    /// prepared tempo stays unaccepted.
+    pub hold_passes: bool,
 }
 
 impl PublicationLog {
@@ -102,6 +106,9 @@ where
     }
 
     fn pass(&mut self) -> Vec<HostSettled> {
+        if self.log.lock().hold_passes {
+            return Vec::new();
+        }
         let settled = self.inner.pass();
         self.log.lock().settled.extend(settled.iter().cloned());
         settled

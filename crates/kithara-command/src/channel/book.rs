@@ -54,6 +54,62 @@ impl<P: Protocol> Book<P> {
             })
     }
 
+    /// The projected shift of `target` at `when` as if `skipped` were not pending.
+    /// A batch that names `skipped` is judged against the basis `skipped` itself claimed.
+    pub(super) fn basis_skipping(
+        &self,
+        target: P::Target,
+        when: When<P::Clock>,
+        skipped: Seq,
+    ) -> Option<Seq> {
+        if target.index() >= self.targets {
+            return None;
+        }
+        let Some(inherited) = self
+            .pending
+            .iter()
+            .find(|pending| pending.seq == skipped)
+            .map(|pending| {
+                pending
+                    .basis
+                    .iter()
+                    .find(|(index, _)| *index == target.index())
+                    .and_then(|(_, basis)| *basis)
+            })
+        else {
+            return self.basis(target, when);
+        };
+        let mut ledger = self.applied.clone();
+        for pending in self
+            .pending
+            .iter()
+            .take_while(|pending| pending.when <= when)
+        {
+            if pending.seq == skipped
+                || pending
+                    .decision
+                    .as_ref()
+                    .is_some_and(|decision| !decision.is_published())
+            {
+                continue;
+            }
+            let current = pending.basis.iter().all(|&(index, expected)| {
+                let expected = if expected == Some(skipped) {
+                    inherited
+                } else {
+                    expected
+                };
+                ledger[index] == expected
+            });
+            if current {
+                for &(index, _) in &pending.basis {
+                    ledger[index] = Some(pending.seq);
+                }
+            }
+        }
+        ledger[target.index()]
+    }
+
     pub(super) fn cancel(&mut self, seq: Seq) {
         self.credits += 1;
         self.pending.retain(|pending| pending.seq != seq);

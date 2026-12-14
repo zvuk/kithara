@@ -8,6 +8,9 @@ pub trait Port<P: Protocol> {
     /// The last projected shift of `target` at `when`.
     fn basis(&self, target: P::Target, when: When<P::Clock>) -> Option<Seq>;
 
+    /// The projected shift of `target` at `when` with `skipped` left out.
+    fn basis_skipping(&self, target: P::Target, when: When<P::Clock>, skipped: Seq) -> Option<Seq>;
+
     /// Sends a whole batch without spending a number on failure.
     ///
     /// # Errors
@@ -20,6 +23,12 @@ impl<P: Protocol> Port<P> for Sender<P> {
         to self {
             fn send(&mut self, when: When<P::Clock>, batch: Batch<P>) -> Result<Seq, SendError<P>>;
             fn basis(&self, target: P::Target, when: When<P::Clock>) -> Option<Seq>;
+            fn basis_skipping(
+                &self,
+                target: P::Target,
+                when: When<P::Clock>,
+                skipped: Seq,
+            ) -> Option<Seq>;
             fn available(&self) -> usize;
         }
     }

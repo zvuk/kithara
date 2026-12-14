@@ -1267,3 +1267,155 @@ impl DerefMut for ResumeAt {
         &mut self.0
     }
 }
+
+#[derive(Debug, PartialEq, Eq)]
+enum Replace {}
+
+impl Protocol for Replace {
+    type Applied = ();
+    type Clock = Frame;
+    type Command = u8;
+    type Refusal = &'static str;
+    type Target = Slot;
+
+    fn frames_since(at: Frame, start: Frame) -> Option<u64> {
+        at.0.checked_sub(start.0)
+    }
+
+    fn replaces(
+        (later_seq, _, later): (Seq, When<Frame>, &Batch<Self>),
+        (earlier_seq, _, earlier): (Seq, When<Frame>, &Batch<Self>),
+    ) -> bool {
+        later_seq > earlier_seq
+            && later.commands.contains(&1)
+            && earlier.commands.contains(&1)
+            && !later
+                .basis
+                .iter()
+                .any(|&(_, expected)| expected == Some(earlier_seq))
+    }
+}
+
+fn replace_batch(command: u8, basis: &[(Slot, Option<Seq>)]) -> Batch<Replace> {
+    Batch {
+        basis: basis.to_vec(),
+        commands: vec![command],
+    }
+}
+
+#[kithara::test]
+fn a_later_replacement_retires_only_the_replaced_batch() {
+    let (mut sender, mut inbox) = channel::<Replace>(
+        ChannelConfig::builder()
+            .capacity(NonZeroUsize::new(4).expect("capacity"))
+            .targets(1)
+            .build(),
+    );
+    let start = send_replace(
+        &mut sender,
+        When::At(Frame(100)),
+        replace_batch(1, &[(Slot(0), None)]),
+    );
+    let control = send_replace(&mut sender, When::At(Frame(120)), replace_batch(0, &[]));
+    let dependent = send_replace(
+        &mut sender,
+        When::At(Frame(140)),
+        replace_batch(2, &[(Slot(0), Some(start))]),
+    );
+    let basis = sender.basis_skipping(Slot(0), When::At(Frame(200)), start);
+    assert_eq!(basis, Some(dependent));
+    let replacement = send_replace(
+        &mut sender,
+        When::At(Frame(200)),
+        replace_batch(1, &[(Slot(0), basis)]),
+    );
+    inbox.drain();
+    assert!(
+        inbox.next_due(Frame(100), 1).is_none(),
+        "the replaced start does not run"
+    );
+    assert!(matches!(
+        outcomes_replace(&mut sender).as_slice(),
+        [(seq, Outcome::Rejected(Rejection::Stale))] if *seq == start
+    ));
+    let due = inbox.next_due(Frame(120), 1).expect("independent control");
+    assert_eq!(due.seq(), control);
+    due.apply(());
+    let due = inbox.next_due(Frame(140), 1).expect("dependent batch");
+    assert_eq!(due.seq(), dependent);
+    due.apply(());
+    let due = inbox.next_due(Frame(200), 1).expect("replacement");
+    assert_eq!(due.seq(), replacement);
+    due.apply(());
+    assert_eq!(
+        outcomes_replace(&mut sender),
+        vec![
+            (
+                control,
+                Outcome::Applied {
+                    data: (),
+                    at: Frame(120)
+                }
+            ),
+            (
+                dependent,
+                Outcome::Applied {
+                    data: (),
+                    at: Frame(140),
+                },
+            ),
+            (
+                replacement,
+                Outcome::Applied {
+                    data: (),
+                    at: Frame(200),
+                },
+            ),
+        ]
+    );
+}
+
+#[kithara::test]
+fn a_full_channel_leaves_the_unreplaced_batch() {
+    let (mut sender, mut inbox) = channel::<Replace>(
+        ChannelConfig::builder()
+            .capacity(NonZeroUsize::new(1).expect("one batch"))
+            .targets(1)
+            .build(),
+    );
+    let start = send_replace(
+        &mut sender,
+        When::At(Frame(40)),
+        replace_batch(1, &[(Slot(0), None)]),
+    );
+    assert!(matches!(
+        sender.send(When::At(Frame(80)), replace_batch(1, &[(Slot(0), None)])),
+        Err(SendError::Full(_))
+    ));
+    inbox.drain();
+    let due = inbox.next_due(Frame(40), 1).expect("the original start");
+    assert_eq!(due.seq(), start);
+    due.apply(());
+    assert!(matches!(
+        outcomes_replace(&mut sender).as_slice(),
+        [(seq, Outcome::Applied { .. })] if *seq == start
+    ));
+}
+
+fn send_replace(sender: &mut Sender<Replace>, when: When<Frame>, batch: Batch<Replace>) -> Seq {
+    sender.send(when, batch).expect("the test channel has room")
+}
+
+fn outcomes_replace(sender: &mut Sender<Replace>) -> Vec<(Seq, Outcome<Replace>)> {
+    sender
+        .receipts()
+        .map(|receipt| {
+            let seq = receipt.seq();
+            let outcome = match receipt.outcome() {
+                Outcome::Applied { at, .. } => Outcome::Applied { data: (), at: *at },
+                Outcome::Rejected(reason) => Outcome::Rejected(*reason),
+            };
+            (seq, outcome)
+        })
+        .collect()
+}

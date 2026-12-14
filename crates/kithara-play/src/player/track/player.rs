@@ -292,7 +292,7 @@ impl PlayerImpl {
             dir,
         };
         match dir {
-            _ if playing => self.send_playback(at, vec![fade], out),
+            _ if playing => self.send_playback(at, vec![fade], out, None),
             FadeDir::In => self.send_playback(
                 at,
                 vec![DeckPart::Start {
@@ -300,6 +300,7 @@ impl PlayerImpl {
                     fade: Fade::Crossfade(envelope),
                 }],
                 out,
+                None,
             ),
             FadeDir::Out => self.withdraw_start(at, fade, out),
         }
@@ -342,7 +343,7 @@ impl PlayerImpl {
             .find_map(|operation| operation.action)
             == Some(PlaybackAction::Start);
         let sent = if start_outstanding {
-            self.send_playback(at, vec![fade], out)?
+            self.send_playback(at, vec![fade], out, None)?
         } else {
             None
         };
@@ -362,6 +363,7 @@ impl PlayerImpl {
                 to: self.seat()?,
             }],
             out,
+            None,
         )
     }
 

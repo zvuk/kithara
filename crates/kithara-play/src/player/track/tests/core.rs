@@ -2473,6 +2473,221 @@ async fn a_later_exact_play_supersedes_an_unstarted_exact_start() {
 }
 
 #[kithara::test]
+async fn one_credit_replaces_a_start_and_keeps_independent_controls() {
+    let mut rig = rig();
+    let (mut track, _lane) = loaded(&mut rig, A, "replace-room").await;
+    let first_at = frame(4_096);
+    let fade_at = frame(6_144);
+    let later_at = frame(8_192);
+    let first = in_pass(&mut rig, frame(0), |out| {
+        track.apply(
+            TrackCommand::Play {
+                at: When::At(first_at),
+            },
+            out,
+        )
+    })
+    .expect("the deck has room")
+    .expect("the unstarted exact play is sent");
+    let clock = in_pass(&mut rig, frame(0), |out| {
+        track.apply(
+            TrackCommand::Clock(kithara_render::bridge::TrackClock::Session),
+            out,
+        )
+    })
+    .expect("the deck has room")
+    .expect("the clock is its own batch");
+    let (fade, meter, later) = in_pass(&mut rig, frame(0), |out| {
+        let fade = out
+            .deck(
+                When::At(fade_at),
+                vec![DeckPart::Fade {
+                    slot: A,
+                    envelope: kithara_render::mock::envelope(CrossfadeSettings::default()),
+                    dir: FadeDir::In,
+                }],
+            )
+            .expect("fade credit")
+            .expect("fade sequence");
+        let meter = out
+            .deck(When::Next, vec![DeckPart::OutputMeter(true)])
+            .expect("meter credit")
+            .expect("meter sequence");
+        while out.deck_available() > 1 {
+            out.deck(When::Next, vec![DeckPart::OutputMeter(false)])
+                .expect("filler credit");
+        }
+        assert_eq!(out.deck_available(), 1);
+        let later = track
+            .apply(
+                TrackCommand::Play {
+                    at: When::At(later_at),
+                },
+                out,
+            )
+            .expect("one credit admits the replacement")
+            .expect("the replacement start is sent");
+        (fade, meter, later)
+    });
+
+    let mut opened = rig.block(frame(0), 0.0);
+    assert!(
+        opened.iter().any(|answer| {
+            answer.seq == clock && matches!(answer.outcome, Outcome::Applied { .. })
+        }),
+        "the clock batch stays applied: {:?}",
+        opened
+            .iter()
+            .map(|answer| (answer.seq, &answer.outcome))
+            .collect::<Vec<_>>()
+    );
+    assert!(
+        opened.iter().any(|answer| {
+            answer.seq == meter && matches!(answer.outcome, Outcome::Applied { .. })
+        }),
+        "the meter batch stays applied: {:?}",
+        opened
+            .iter()
+            .map(|answer| (answer.seq, &answer.outcome))
+            .collect::<Vec<_>>()
+    );
+    let _opened = settle(&mut track, &mut rig, &mut opened);
+    let mut at_start = rig.block(first_at, 0.0);
+    let at_start = settle(&mut track, &mut rig, &mut at_start);
+    assert!(
+        at_start.iter().any(|settled| {
+            matches!(
+                settled,
+                Settled::Rejected { seq, reason: Rejection::Stale } if *seq == first
+            )
+        }),
+        "the earlier start is stale without a second credit: {at_start:?}"
+    );
+    assert!(!matches!(
+        track.snapshot().status,
+        TrackStatus::Playing { .. }
+    ));
+    let mut at_fade = rig.block(fade_at, 0.0);
+    assert!(
+        at_fade.iter().any(|answer| {
+            answer.seq == fade
+                && matches!(answer.outcome, Outcome::Applied { at, .. } if at == fade_at)
+        }),
+        "the fade keeps its frame: {:?}",
+        at_fade
+            .iter()
+            .map(|answer| (answer.seq, &answer.outcome))
+            .collect::<Vec<_>>()
+    );
+    let _at_fade = settle(&mut track, &mut rig, &mut at_fade);
+    let mut started = rig.block(later_at, 0.0);
+    let started = settle(&mut track, &mut rig, &mut started);
+    assert!(started.iter().any(|settled| {
+        matches!(settled, Settled::Applied { seq, at } if *seq == later && *at == later_at)
+    }));
+    assert_eq!(
+        track.snapshot().status,
+        TrackStatus::Playing { since: later_at }
+    );
+}
+
+#[kithara::test]
+async fn a_full_deck_keeps_the_unreplaced_start() {
+    let mut rig = rig();
+    let (mut track, _lane) = loaded(&mut rig, A, "replace-full").await;
+    let first_at = frame(4_096);
+    let first = in_pass(&mut rig, frame(0), |out| {
+        track.apply(
+            TrackCommand::Play {
+                at: When::At(first_at),
+            },
+            out,
+        )
+    })
+    .expect("the deck has room")
+    .expect("the unstarted exact play is sent");
+    let refused = in_pass(&mut rig, frame(0), |out| {
+        while out.deck_available() > 0 {
+            out.deck(When::Next, vec![DeckPart::OutputMeter(false)])
+                .expect("filler credit");
+        }
+        track.apply(
+            TrackCommand::Play {
+                at: When::At(frame(8_192)),
+            },
+            out,
+        )
+    });
+    assert!(
+        matches!(refused, Err(PlayError::Full(_))),
+        "a full deck refuses the replacement: {refused:?}"
+    );
+    let mut started = rig.block(first_at, 0.0);
+    let started = settle(&mut track, &mut rig, &mut started);
+    assert!(
+        started.iter().any(|settled| {
+            matches!(settled, Settled::Applied { seq, at } if *seq == first && *at == first_at)
+        }),
+        "the original start still plays: {started:?}"
+    );
+    assert_eq!(
+        track.snapshot().status,
+        TrackStatus::Playing { since: first_at }
+    );
+}
+
+#[kithara::test]
+async fn a_timed_group_replaces_an_unstarted_exact_start() {
+    let mut rig = rig();
+    let (mut track, _lane) = loaded(&mut rig, A, "replace-group").await;
+    let first_at = frame(4_096);
+    let later_at = frame(8_192);
+    let first = in_pass(&mut rig, frame(0), |out| {
+        track.apply(
+            TrackCommand::Play {
+                at: When::At(first_at),
+            },
+            out,
+        )
+    })
+    .expect("the deck has room")
+    .expect("the unstarted exact play is sent");
+    let later = in_pass(&mut rig, frame(0), |out| {
+        let (sent, seq) = out
+            .together(When::At(later_at), |out| {
+                track.apply(
+                    TrackCommand::Play {
+                        at: When::At(later_at),
+                    },
+                    out,
+                )
+            })
+            .unwrap_or_else(|error| panic!("a timed group admits the replacement: {error:?}"));
+        assert!(sent.is_none(), "a grouped play takes the group's sequence");
+        let seq = seq.expect("the group is one batch");
+        track.finish_group(Ok(seq));
+        seq
+    });
+    let mut at_start = rig.block(first_at, 0.0);
+    let at_start = settle(&mut track, &mut rig, &mut at_start);
+    assert!(at_start.iter().any(|settled| {
+        matches!(
+            settled,
+            Settled::Rejected { seq, reason: Rejection::Stale } if *seq == first
+        )
+    }));
+    let mut started = rig.block(later_at, 0.0);
+    let started = settle(&mut track, &mut rig, &mut started);
+    assert!(started.iter().any(|settled| {
+        matches!(settled, Settled::Applied { seq, at } if *seq == later && *at == later_at)
+    }));
+    assert_eq!(
+        track.snapshot().status,
+        TrackStatus::Playing { since: later_at }
+    );
+}
+
+#[kithara::test]
 async fn a_track_played_after_another_chains_from_its_slot() {
     let mut rig = rig();
     let (mut leading, _) = loaded(&mut rig, A, "leading").await;
