@@ -1214,7 +1214,7 @@ async fn stalled_boundary_escape_rescues_reader_blocked_on_slow_variant(
     native,
     tokio,
     serial,
-    timeout(Duration::from_secs(45)),
+    timeout(Heavy),
     hang_timeout_secs(5),
     tracing("kithara_abr=debug,kithara_hls=debug,kithara_audio=debug")
 )]
@@ -2407,7 +2407,7 @@ async fn auto_does_not_up_switch_on_first_boundary_with_defaults(
     native,
     tokio,
     serial,
-    timeout(Duration::from_secs(45)),
+    timeout(Heavy),
     hang_timeout_secs(5),
     tracing("kithara_abr=debug,kithara_hls=debug,kithara_audio=debug")
 )]

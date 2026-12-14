@@ -670,7 +670,7 @@ async fn live_real_stream_seek_regression(
     tokio,
     native,
     serial,
-    timeout(Duration::from_secs(90)),
+    timeout(Heavy),
     hang_timeout_secs(3),
     tracing(
         "kithara_audio=info,kithara::audio::pipeline::source=debug,kithara_hls=debug,kithara_stream=debug"

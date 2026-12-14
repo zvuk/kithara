@@ -526,7 +526,7 @@ async fn phase_continuity_hls(
 }
 
 /// Compare undeclared seek phase with the same encoded ladder's declared control.
-#[kithara::test(native, tokio, timeout(Duration::from_secs(60)), platform = not(android))]
+#[kithara::test(native, tokio, timeout(Heavy), platform = not(android))]
 async fn phase_continuity_hls_undeclared_he_v2_seek_into_flac() {
     use kithara::{audio::Audio, platform::sync::Arc, stream::mock::NoopWorkerWake};
     use kithara_integration_tests::phase_continuity::{
@@ -662,13 +662,7 @@ fn late_switches() -> Vec<(AbrMode, f64)> {
 /// vs `decode_head` in `execute_recreation`): the same seek+switch seams as
 /// `multi_switch`, but the consumer sleeps after every read so `committed`
 /// lags the producer the way full-suite CPU contention makes it lag.
-#[kithara::test(
-    tokio,
-    native,
-    serial,
-    timeout(Duration::from_secs(60)),
-    hang_timeout_secs(10)
-)]
+#[kithara::test(tokio, native, serial, timeout(Heavy), hang_timeout_secs(10))]
 #[case::aac_lc_symphonia_pace1ms(platform = not(android), Fixture::Single(Codec::AacLc),
     DecoderBackend::Symphonia,
     Some(320_000),

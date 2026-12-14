@@ -51,13 +51,7 @@ async fn resampled_abr_switch_after_pause_resume_completes_without_render_failur
     .await;
 }
 
-#[kithara::test(
-    tokio,
-    native,
-    serial,
-    timeout(Duration::from_secs(60)),
-    hang_timeout_secs(5)
-)]
+#[kithara::test(tokio, native, serial, timeout(Heavy), hang_timeout_secs(5))]
 async fn manual_cross_codec_switch_sustains_post_switch_playback(
     temp_dir: TestTempDir,
     #[future(awt)] mixed_plain: (TestServerHelper, Url),

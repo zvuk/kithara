@@ -101,7 +101,7 @@ struct PostSeekObservation {
     tokio,
     multi_thread,
     serial,
-    timeout(Duration::from_secs(60)),
+    timeout(Heavy),
     tracing("kithara_hls=debug,kithara_queue=debug,kithara_stream=debug")
 )]
 #[case::symphonia(platform = not(android), DecoderBackend::Symphonia)]

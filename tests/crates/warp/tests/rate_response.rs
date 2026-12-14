@@ -703,13 +703,7 @@ async fn live_rate_change_reaches_presented_pcm_within_response_budget(
 /// The fixture submits a rate step as an explicit output-frame ramp: no block moves the multiplier
 /// further than the ramp's worst-case step for that block, the renderer
 /// applies intermediate ratios, and the ramp settles at the target.
-#[kithara::test(
-    tokio,
-    multi_thread,
-    serial,
-    timeout(Duration::from_secs(60)),
-    hang_timeout_secs(5)
-)]
+#[kithara::test(tokio, multi_thread, serial, timeout(Heavy), hang_timeout_secs(5))]
 #[case::signalsmith_ramp(StretchKind::Signalsmith, response_backends(), RAMP)]
 async fn rate_multiplier_step_is_ramped_across_blocks(
     temp_dir: TestTempDir,
