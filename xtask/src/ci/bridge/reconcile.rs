@@ -1699,7 +1699,10 @@ mod tests {
         rc::Rc,
     };
 
-    use super::{super::ledger::DefaultBranchStatus, *};
+    use super::{
+        super::ledger::{DefaultBranchStatus, Repeat},
+        *,
+    };
     use crate::consts;
 
     fn status_config() -> BridgeConfig {
@@ -3967,6 +3970,7 @@ mod tests {
         pushes: RefCell<Vec<(String, String)>>,
         dispatches: RefCell<Vec<(String, String, String)>>,
         created_pipelines: RefCell<Vec<(String, String, String)>>,
+        created_runs: RefCell<Vec<Option<Repeat>>>,
         cancelled_refs: RefCell<Vec<String>>,
         deleted_refs: RefCell<Vec<String>>,
         sweep_list_calls: Cell<usize>,
@@ -3974,6 +3978,7 @@ mod tests {
         moved: RefCell<Vec<String>>,
         pull_changed: RefCell<Vec<String>>,
         merge_clean: Cell<bool>,
+        judged_conflict: Cell<bool>,
         graph_error: Cell<bool>,
         tree_counter: Cell<u64>,
         tree_per_head: RefCell<BTreeMap<String, String>>,
@@ -3999,6 +4004,7 @@ mod tests {
                 pushes: RefCell::new(Vec::new()),
                 dispatches: RefCell::new(Vec::new()),
                 created_pipelines: RefCell::new(Vec::new()),
+                created_runs: RefCell::new(Vec::new()),
                 cancelled_refs: RefCell::new(Vec::new()),
                 deleted_refs: RefCell::new(Vec::new()),
                 sweep_list_calls: Cell::new(0),
@@ -4006,6 +4012,7 @@ mod tests {
                 moved: RefCell::new(Vec::new()),
                 pull_changed: RefCell::new(Vec::new()),
                 merge_clean: Cell::new(true),
+                judged_conflict: Cell::new(false),
                 graph_error: Cell::new(false),
                 tree_counter: Cell::new(1),
                 tree_per_head: RefCell::new(BTreeMap::new()),
@@ -4121,6 +4128,9 @@ mod tests {
         }
 
         fn judged_commit(&self, base: &str, head: &str) -> Result<Judged> {
+            if self.judged_conflict.get() {
+                return Ok(Judged::Conflict);
+            }
             Ok(Judged::Commit(format!("{base}:{head}")))
         }
 
@@ -4184,7 +4194,7 @@ mod tests {
             &self,
             reference: &str,
             (head_sha, base_sha): (&str, &str),
-            _run: Run<'_>,
+            run: Run<'_>,
         ) -> Result<u64> {
             let id = self.next_pipeline_id.get();
             self.next_pipeline_id.set(id + 1);
@@ -4193,6 +4203,7 @@ mod tests {
                 head_sha.to_owned(),
                 base_sha.to_owned(),
             ));
+            self.created_runs.borrow_mut().push(run.repeat.cloned());
             Ok(id)
         }
 
@@ -4463,10 +4474,7 @@ mod tests {
             )]
         );
         assert_eq!(entry.scope, Scope::Full);
-        assert!(matches!(
-            entry.repeats,
-            Some(super::super::ledger::Repeat::RestOfDraft { .. })
-        ));
+        assert!(matches!(entry.repeats, Some(Repeat::RestOfDraft { .. })));
         admit_pull(&ledger, &pull, "base", |_, _, _| {
             panic!("a second tick must not dispatch another ready run")
         })
@@ -4507,6 +4515,260 @@ mod tests {
             );
             assert_eq!(entry.attempt, 1);
         }
+    }
+
+    /// A `Draft -> Ready` move on an unchanged `(head_sha, base_sha)` re-runs
+    /// nothing the draft answered for there: the GitLab run carries the reuse
+    /// rule instead of re-creating those jobs, and the only GitHub run started
+    /// is the one ready run the ready gate owns. The draft's green aggregate
+    /// does not identify ready scope, so that run is mandatory - what is
+    /// preserved is the answered-for work, not the ready gate.
+    #[test]
+    fn a_same_head_ready_move_dispatches_once_and_reuses_every_job_the_draft_answered() {
+        let directory = tempfile::tempdir().unwrap();
+        let ledger = Ledger::new(directory.path()).unwrap();
+        let bridge = FakeBridge::new(vec![super::super::command::TrustedAuthorValue::Id(1001)]);
+        let head = consts::PULL_HEAD;
+        bridge.pulls.borrow_mut().push(pull_with(
+            1,
+            head,
+            1001,
+            "owner",
+            Some("owner/repo"),
+            Some(1001),
+            true,
+        ));
+        ledger
+            .reserve(head, consts::CURRENT_BASE, Scope::Draft)
+            .unwrap();
+        ledger.attach(head, consts::CURRENT_BASE, 1, 41).unwrap();
+        ledger
+            .record_tests(head, consts::CURRENT_BASE, 1, "nightly")
+            .unwrap();
+        ledger
+            .record_tree(head, consts::CURRENT_BASE, 1, "prior-tree")
+            .unwrap();
+        ledger
+            .finish(
+                head,
+                consts::CURRENT_BASE,
+                1,
+                41,
+                VerificationState::Verified,
+                None,
+            )
+            .unwrap();
+
+        verify_open_pulls_with(&bridge, &ledger, consts::CURRENT_BASE).unwrap();
+        verify_open_pulls_with(&bridge, &ledger, consts::CURRENT_BASE).unwrap();
+
+        assert_eq!(
+            *bridge.dispatches.borrow(),
+            [(
+                "owner/repo".to_owned(),
+                "feature-1".to_owned(),
+                head.to_owned()
+            )]
+        );
+        assert_eq!(bridge.pushes.borrow().len(), 1);
+        assert_eq!(bridge.created_pipelines.borrow().len(), 1);
+        assert_eq!(
+            *bridge.created_runs.borrow(),
+            [Some(Repeat::RestOfDraft {
+                tests: Some("nightly".to_owned())
+            })]
+        );
+        let entry = ledger.get(head, consts::CURRENT_BASE).unwrap().unwrap();
+        assert_eq!(entry.scope, Scope::Full);
+        assert_eq!(
+            entry.repeats,
+            Some(Repeat::RestOfDraft {
+                tests: Some("nightly".to_owned())
+            })
+        );
+    }
+
+    /// A status preserved without a run of its own - a verdict carried from the
+    /// verification that judged the same merge tree - satisfies no gate on its
+    /// own. The ready gate keeps its owner: the full GitHub run is dispatched
+    /// anyway, and without answering evidence of its own the ready run opens
+    /// whole rather than reusing anything.
+    #[test]
+    fn a_preserved_status_does_not_satisfy_the_ready_gate() {
+        let directory = tempfile::tempdir().unwrap();
+        let ledger = Ledger::new(directory.path()).unwrap();
+        let bridge = FakeBridge::new(vec![super::super::command::TrustedAuthorValue::Id(1001)]);
+        let head = consts::PULL_HEAD;
+        bridge.pulls.borrow_mut().push(pull_with(
+            1,
+            head,
+            1001,
+            "owner",
+            Some("owner/repo"),
+            Some(1001),
+            true,
+        ));
+        let kept = "b".repeat(40);
+        ledger
+            .reserve(&kept, consts::CURRENT_BASE, Scope::Full)
+            .unwrap();
+        ledger.attach(&kept, consts::CURRENT_BASE, 1, 77).unwrap();
+        ledger
+            .record_tree(&kept, consts::CURRENT_BASE, 1, "kept-tree")
+            .unwrap();
+        ledger
+            .finish(
+                &kept,
+                consts::CURRENT_BASE,
+                1,
+                77,
+                VerificationState::Verified,
+                None,
+            )
+            .unwrap();
+        let kept_key = ledger
+            .verified_tree("kept-tree")
+            .unwrap()
+            .expect("the kept verification judged this merge tree");
+        ledger
+            .reserve(head, consts::CURRENT_BASE, Scope::Draft)
+            .unwrap();
+        ledger
+            .carry(
+                head,
+                consts::CURRENT_BASE,
+                1,
+                &kept_key,
+                "carried verdict".to_owned(),
+            )
+            .unwrap();
+        let preserved = ledger.get(head, consts::CURRENT_BASE).unwrap().unwrap();
+        assert_eq!(preserved.state, VerificationState::Verified);
+        assert_eq!(preserved.pipeline_id, None);
+
+        verify_open_pulls_with(&bridge, &ledger, consts::CURRENT_BASE).unwrap();
+
+        assert_eq!(
+            *bridge.dispatches.borrow(),
+            [(
+                "owner/repo".to_owned(),
+                "feature-1".to_owned(),
+                head.to_owned()
+            )]
+        );
+        assert_eq!(bridge.created_pipelines.borrow().len(), 1);
+        assert_eq!(*bridge.created_runs.borrow(), [None]);
+        let entry = ledger.get(head, consts::CURRENT_BASE).unwrap().unwrap();
+        assert_eq!(entry.scope, Scope::Full);
+        assert_eq!(entry.state, VerificationState::Testing);
+        assert_eq!(entry.repeats, None);
+    }
+
+    /// A `LOW_RISK_DISJOINT` status standing on the current base satisfies no
+    /// gate on its own: full CI keeps its owner and its evidence. A red GitHub
+    /// CI still holds the fresh run the new base owes, and a green one runs the
+    /// whole scope anyway - the preserved green is never read as CI evidence.
+    #[test]
+    fn a_preserved_status_does_not_satisfy_full_ci() {
+        for source_failed in [true, false] {
+            let directory = tempfile::tempdir().unwrap();
+            let ledger = Ledger::new(directory.path()).unwrap();
+            let bridge = green_pull(&ledger);
+            let head = consts::PULL_HEAD;
+            bridge.moved.borrow_mut().push("CHANGELOG.md".into());
+            bridge
+                .pull_changed
+                .borrow_mut()
+                .push("crates/consumer/src/lib.rs".into());
+            verify_open_pulls_with(&bridge, &ledger, consts::CURRENT_BASE).unwrap();
+            assert_eq!(bridge.statuses.borrow()[head].0, "success");
+            let preserved = ledger.get(head, consts::CURRENT_BASE).unwrap().unwrap();
+            assert_eq!(
+                preserved
+                    .base_advance
+                    .unwrap()
+                    .disjoint_check
+                    .classification(),
+                "LOW_RISK_DISJOINT"
+            );
+
+            bridge.moved.borrow_mut().clear();
+            bridge.moved.borrow_mut().push("Cargo.lock".into());
+            bridge.source_failed.set(source_failed);
+            verify_open_pulls_with(&bridge, &ledger, "next-base").unwrap();
+
+            if source_failed {
+                assert!(
+                    bridge.created_pipelines.borrow().is_empty(),
+                    "{source_failed}"
+                );
+                assert!(bridge.pushes.borrow().is_empty(), "{source_failed}");
+                let statuses = bridge.statuses.borrow();
+                let (state, detail, _) = &statuses[head];
+                assert_eq!(*state, "pending", "{source_failed}");
+                assert!(detail.contains("GitHub CI failed"), "{detail}");
+            } else {
+                assert_eq!(
+                    bridge.created_pipelines.borrow().len(),
+                    1,
+                    "{source_failed}"
+                );
+                assert_eq!(*bridge.created_runs.borrow(), [None], "{source_failed}");
+                assert_eq!(bridge.pushes.borrow().len(), 1, "{source_failed}");
+            }
+            let entry = ledger.get(head, "next-base").unwrap().unwrap();
+            assert_eq!(entry.repeats, None, "{source_failed}");
+            assert_eq!(entry.base_advance, None, "{source_failed}");
+            assert_eq!(
+                ledger
+                    .answering_pipeline(head, consts::CURRENT_BASE)
+                    .unwrap(),
+                Some(41),
+                "the preserved status answers through its own proof only"
+            );
+        }
+    }
+
+    /// Merge eligibility keeps its owner too: a head whose judged merge
+    /// conflicts is rejected whatever its preserved green says, and that green
+    /// neither carries onto the new base nor waives the conflict.
+    #[test]
+    fn a_preserved_status_does_not_waive_a_merge_conflict() {
+        let directory = tempfile::tempdir().unwrap();
+        let ledger = Ledger::new(directory.path()).unwrap();
+        let bridge = green_pull(&ledger);
+        let head = consts::PULL_HEAD;
+        bridge.moved.borrow_mut().push("CHANGELOG.md".into());
+        bridge
+            .pull_changed
+            .borrow_mut()
+            .push("crates/consumer/src/lib.rs".into());
+        verify_open_pulls_with(&bridge, &ledger, consts::CURRENT_BASE).unwrap();
+        assert_eq!(bridge.statuses.borrow()[head].0, "success");
+
+        bridge.moved.borrow_mut().clear();
+        bridge.moved.borrow_mut().push("Cargo.lock".into());
+        bridge.judged_conflict.set(true);
+        verify_open_pulls_with(&bridge, &ledger, "next-base").unwrap();
+
+        let statuses = bridge.statuses.borrow();
+        let (state, detail, _) = &statuses[head];
+        assert_eq!(*state, "failure");
+        assert!(
+            detail.contains("does not merge into the verified base"),
+            "{detail}"
+        );
+        assert!(bridge.created_pipelines.borrow().is_empty());
+        assert!(bridge.pushes.borrow().is_empty());
+        let entry = ledger.get(head, "next-base").unwrap().unwrap();
+        assert_eq!(entry.state, VerificationState::Rejected);
+        assert_eq!(entry.base_advance, None);
+        assert_eq!(
+            ledger
+                .answering_pipeline(head, consts::CURRENT_BASE)
+                .unwrap(),
+            Some(41)
+        );
     }
 
     #[test]
