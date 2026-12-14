@@ -2,7 +2,7 @@ use std::io::Cursor;
 
 use kithara::{
     decode::{DecoderBackend, DecoderConfig, DecoderFactory},
-    platform::{time::Duration, tokio::task::spawn_blocking},
+    platform::tokio::task::spawn_blocking,
     signal::AudioChunk,
 };
 use kithara_integration_tests::{
@@ -104,13 +104,7 @@ async fn measure_leading_silence(
     .expect("raw MP3 decoder task completes")
 }
 
-#[kithara::test(
-    native,
-    tokio,
-    serial,
-    timeout(Duration::from_secs(30)),
-    hang_timeout_secs(1)
-)]
+#[kithara::test(native, tokio, serial, timeout(Long), hang_timeout_secs(1))]
 #[case::symphonia_default(platform = not(android), DecoderBackend::Symphonia, SignalAsset::MP3_SAW_2S, saw().await)]
 #[case::android_default(platform = android, DecoderBackend::default(), SignalAsset::MP3_SAW_2S, saw().await)]
 #[case::symphonia_320k(platform = not(android), DecoderBackend::Symphonia, SignalAsset::MP3_SAW_2S_320K, saw_320k().await)]
@@ -147,13 +141,7 @@ async fn mp3_raw_decoder_shift_vs_reference(
 /// Second probe: patch the LAME tag's `enc_delay` field (no re-encoding)
 /// and re-measure leading silence. Distinguishes "decoder reads tag and
 /// trims" from "decoder ignores tag, emits raw encoder priming".
-#[kithara::test(
-    native,
-    tokio,
-    serial,
-    timeout(Duration::from_secs(30)),
-    hang_timeout_secs(1)
-)]
+#[kithara::test(native, tokio, serial, timeout(Long), hang_timeout_secs(1))]
 #[case::symphonia(platform = not(android), DecoderBackend::Symphonia)]
 #[case::android(platform = android, DecoderBackend::default())]
 #[case::apple(platform = apple, DecoderBackend::Apple)]

@@ -18,13 +18,7 @@ use kithara_test_utils::{TestTempDir, temp_dir};
 const SAMPLE_RATE: u32 = 44_100;
 const CHANNELS: u16 = 2;
 
-#[kithara::test(
-    tokio,
-    native,
-    serial,
-    timeout(Duration::from_secs(15)),
-    hang_timeout_secs(3)
-)]
+#[kithara::test(tokio, native, serial, timeout(Long), hang_timeout_secs(3))]
 #[case::symphonia(platform = not(android), DecoderBackend::Symphonia)]
 #[case::android(platform = android, DecoderBackend::default())]
 #[case::apple(platform = apple, DecoderBackend::Apple)]
