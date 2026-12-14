@@ -362,7 +362,7 @@ mod tests {
     }
 
     /// Real loopback I/O requires the wall clock.
-    #[kithara::test(native, tokio, flash(false), timeout(Duration::from_secs(5)))]
+    #[kithara::test(native, tokio, flash(false), timeout(Long))]
     async fn text_since_reads_the_requested_element_and_offset() {
         let server = TestHttpServer::new(Router::new().route(
             "/session/test/execute/sync",
@@ -382,7 +382,7 @@ mod tests {
         assert_eq!(text, ("next\n".to_owned(), 11));
     }
 
-    #[kithara::test(native, tokio, flash(false), timeout(Duration::from_secs(1)))]
+    #[kithara::test(native, tokio, flash(false), timeout(Quick))]
     async fn report_deadline_bounds_a_stalled_script_call() {
         let server = TestHttpServer::new(Router::new().route(
             "/session/test/execute/sync",
@@ -404,7 +404,7 @@ mod tests {
         );
     }
 
-    #[kithara::test(native, tokio, timeout(Duration::from_secs(5)))]
+    #[kithara::test(native, tokio, timeout(Long))]
     async fn timeout_reads_console_output_instead_of_expiring_on_output_poll() {
         let (reads_tx, mut reads_rx) = unbounded_channel();
         for limit in [
@@ -450,7 +450,7 @@ mod tests {
         }
     }
 
-    #[kithara::test(native, tokio, flash(false), timeout(Duration::from_secs(5)))]
+    #[kithara::test(native, tokio, flash(false), timeout(Long))]
     async fn press_start_key_uses_w3c_key_actions_and_releases_them() {
         #[derive(Debug, PartialEq)]
         enum Call {
@@ -502,7 +502,7 @@ mod tests {
         assert!(rx.try_recv().is_err());
     }
 
-    #[kithara::test(native, tokio, flash(false), timeout(Duration::from_secs(5)))]
+    #[kithara::test(native, tokio, flash(false), timeout(Long))]
     async fn wait_for_flag_returns_false_when_flag_never_becomes_true() {
         let server = TestHttpServer::new(Router::new().route(
             "/session/test/execute/sync",
