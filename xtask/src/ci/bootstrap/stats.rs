@@ -1,26 +1,7 @@
-#[cfg(windows)]
-use std::{
-    fs::OpenOptions,
-    io::{BufRead, BufReader, Read, Write},
-    path::PathBuf,
-    sync::mpsc,
-    thread,
-};
 use std::{io, path::Path, process::Command, time::Instant};
-#[cfg(unix)]
-use std::{
-    io::{Read, Write},
-    os::{
-        fd::{AsFd, OwnedFd},
-        unix::net::UnixStream,
-    },
-};
 
-#[cfg(unix)]
-use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
+use platform::query;
 use serde_json::{Value, json};
-#[cfg(unix)]
-use socket2::{Domain, SockAddr, Socket, Type};
 
 use super::{cache, consts};
 
@@ -46,136 +27,6 @@ pub fn statistics(command: &mut Command, runtime: &Path) -> io::Result<String> {
             format!("read compiler-cache statistics: {error}"),
         )
     })
-}
-
-#[cfg(unix)]
-fn query(runtime: &Path, deadline: Instant) -> io::Result<String> {
-    let socket = Socket::new(Domain::UNIX, Type::STREAM, None)?;
-    // A full listener backlog can block connect before read timeouts apply.
-    socket.set_nonblocking(true)?;
-    socket.connect(&SockAddr::unix(runtime.join("daemon.sock"))?)?;
-    socket.set_nonblocking(false)?;
-    let descriptor: OwnedFd = socket.into();
-    let mut socket = UnixStream::from(descriptor);
-    let remaining = deadline
-        .checked_duration_since(Instant::now())
-        .ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::TimedOut,
-                "compiler-cache startup exhausted its deadline",
-            )
-        })?;
-    socket.set_write_timeout(Some(remaining))?;
-    socket.write_all(consts::STATS_REQUEST)?;
-    read_reply(&mut socket, deadline)
-}
-
-/// A pipe handle has no read timeout, so the exchange runs on its own thread
-/// and the deadline bounds the wait for its answer.
-#[cfg(windows)]
-fn query(runtime: &Path, deadline: Instant) -> io::Result<String> {
-    let path = pipe_path(&runtime.join("daemon.sock"));
-    let mut pipe = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(&path)
-        .map_err(|error| {
-            io::Error::new(
-                error.kind(),
-                format!("open compiler-cache pipe {}: {error}", path.display()),
-            )
-        })?;
-    let (sender, receiver) = mpsc::channel();
-    thread::spawn(move || {
-        let exchange = pipe.write_all(consts::STATS_REQUEST).and_then(|()| {
-            let mut reply = Vec::new();
-            BufReader::new(pipe)
-                .take(consts::OUTPUT_LIMIT + 1)
-                .read_until(b'\n', &mut reply)?;
-            Ok(reply)
-        });
-        let _ = sender.send(exchange);
-    });
-    let timed_out = || {
-        io::Error::new(
-            io::ErrorKind::TimedOut,
-            "compiler-cache statistics timed out",
-        )
-    };
-    let remaining = deadline
-        .checked_duration_since(Instant::now())
-        .ok_or_else(timed_out)?;
-    let reply = receiver
-        .recv_timeout(remaining)
-        .map_err(|error| match error {
-            mpsc::RecvTimeoutError::Timeout => timed_out(),
-            mpsc::RecvTimeoutError::Disconnected => {
-                io::Error::other("compiler-cache statistics exchange stopped")
-            }
-        })??;
-    match reply.strip_suffix(b"\n") {
-        Some(line) => normalize(line),
-        None if reply.len() as u64 > consts::OUTPUT_LIMIT => {
-            Err(io::Error::other("compiler-cache output exceeds its bound"))
-        }
-        None => Err(io::Error::new(
-            io::ErrorKind::UnexpectedEof,
-            "incomplete compiler-cache response",
-        )),
-    }
-}
-
-/// The pipe kache 1.2 serves a socket path on: Windows has no socket file, so
-/// the daemon and its clients name the pipe after a hash of that path.
-#[cfg(windows)]
-fn pipe_path(socket: &Path) -> PathBuf {
-    let hash = blake3::hash(socket.as_os_str().as_encoded_bytes()).to_hex();
-    PathBuf::from(format!(r"\\.\pipe\kache-daemon-{}", &hash[..16]))
-}
-
-#[cfg(unix)]
-fn read_reply(socket: &mut UnixStream, deadline: Instant) -> io::Result<String> {
-    // Darwin rejects socket timeout changes after the peer closes a buffered reply.
-    socket.set_nonblocking(true)?;
-    let mut reply = Vec::new();
-    loop {
-        let remaining = deadline
-            .checked_duration_since(Instant::now())
-            .ok_or_else(|| {
-                io::Error::new(
-                    io::ErrorKind::TimedOut,
-                    "compiler-cache statistics timed out",
-                )
-            })?;
-        let timeout = PollTimeout::try_from(remaining)
-            .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
-        let mut descriptors = [PollFd::new(socket.as_fd(), PollFlags::POLLIN)];
-        match poll(&mut descriptors, timeout) {
-            Ok(0) | Err(nix::errno::Errno::EINTR) => continue,
-            Ok(_) => {}
-            Err(error) => return Err(error.into()),
-        }
-        let mut bytes = [0; 4096];
-        let count = match socket.read(&mut bytes) {
-            Ok(count) => count,
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-            Err(error) => return Err(error),
-        };
-        if count == 0 {
-            return Err(io::Error::new(
-                io::ErrorKind::UnexpectedEof,
-                "incomplete compiler-cache response",
-            ));
-        }
-        let end = bytes[..count].iter().position(|byte| *byte == b'\n');
-        reply.extend_from_slice(&bytes[..end.unwrap_or(count)]);
-        if reply.len() as u64 > consts::OUTPUT_LIMIT {
-            return Err(io::Error::other("compiler-cache output exceeds its bound"));
-        }
-        if end.is_some() {
-            return normalize(&reply);
-        }
-    }
 }
 
 fn normalize(reply: &[u8]) -> io::Result<String> {
@@ -204,17 +55,178 @@ fn normalize(reply: &[u8]) -> io::Result<String> {
     Ok(report.to_string())
 }
 
+#[cfg(unix)]
+mod platform {
+    use std::{
+        io::{self, Read, Write},
+        os::{
+            fd::{AsFd, OwnedFd},
+            unix::net::UnixStream,
+        },
+        path::Path,
+        time::Instant,
+    };
+
+    use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
+    use socket2::{Domain, SockAddr, Socket, Type};
+
+    use super::super::consts;
+
+    pub(super) fn query(runtime: &Path, deadline: Instant) -> io::Result<String> {
+        let socket = Socket::new(Domain::UNIX, Type::STREAM, None)?;
+        // A full listener backlog can block connect before read timeouts apply.
+        socket.set_nonblocking(true)?;
+        socket.connect(&SockAddr::unix(runtime.join("daemon.sock"))?)?;
+        socket.set_nonblocking(false)?;
+        let descriptor: OwnedFd = socket.into();
+        let mut socket = UnixStream::from(descriptor);
+        let remaining = deadline
+            .checked_duration_since(Instant::now())
+            .ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "compiler-cache startup exhausted its deadline",
+                )
+            })?;
+        socket.set_write_timeout(Some(remaining))?;
+        socket.write_all(consts::STATS_REQUEST)?;
+        read_reply(&mut socket, deadline)
+    }
+
+    pub(super) fn read_reply(socket: &mut UnixStream, deadline: Instant) -> io::Result<String> {
+        // Darwin rejects socket timeout changes after the peer closes a buffered reply.
+        socket.set_nonblocking(true)?;
+        let mut reply = Vec::new();
+        loop {
+            let remaining = deadline
+                .checked_duration_since(Instant::now())
+                .ok_or_else(|| {
+                    io::Error::new(
+                        io::ErrorKind::TimedOut,
+                        "compiler-cache statistics timed out",
+                    )
+                })?;
+            let timeout = PollTimeout::try_from(remaining)
+                .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
+            let mut descriptors = [PollFd::new(socket.as_fd(), PollFlags::POLLIN)];
+            match poll(&mut descriptors, timeout) {
+                Ok(0) | Err(nix::errno::Errno::EINTR) => continue,
+                Ok(_) => {}
+                Err(error) => return Err(error.into()),
+            }
+            let mut bytes = [0; 4096];
+            let count = match socket.read(&mut bytes) {
+                Ok(count) => count,
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                Err(error) => return Err(error),
+            };
+            if count == 0 {
+                return Err(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    "incomplete compiler-cache response",
+                ));
+            }
+            let end = bytes[..count].iter().position(|byte| *byte == b'\n');
+            reply.extend_from_slice(&bytes[..end.unwrap_or(count)]);
+            if reply.len() as u64 > consts::OUTPUT_LIMIT {
+                return Err(io::Error::other("compiler-cache output exceeds its bound"));
+            }
+            if end.is_some() {
+                return super::normalize(&reply);
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+mod platform {
+    use std::{
+        fs::OpenOptions,
+        io::{self, BufRead, BufReader, Read, Write},
+        path::{Path, PathBuf},
+        sync::mpsc,
+        thread,
+        time::Instant,
+    };
+
+    use super::super::consts;
+
+    /// A pipe handle has no read timeout, so the exchange runs on its own thread
+    /// and the deadline bounds the wait for its answer.
+    pub(super) fn query(runtime: &Path, deadline: Instant) -> io::Result<String> {
+        let path = pipe_path(&runtime.join("daemon.sock"));
+        let mut pipe = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&path)
+            .map_err(|error| {
+                io::Error::new(
+                    error.kind(),
+                    format!("open compiler-cache pipe {}: {error}", path.display()),
+                )
+            })?;
+        let (sender, receiver) = mpsc::channel();
+        thread::spawn(move || {
+            let exchange = pipe.write_all(consts::STATS_REQUEST).and_then(|()| {
+                let mut reply = Vec::new();
+                BufReader::new(pipe)
+                    .take(consts::OUTPUT_LIMIT + 1)
+                    .read_until(b'\n', &mut reply)?;
+                Ok(reply)
+            });
+            let _ = sender.send(exchange);
+        });
+        let timed_out = || {
+            io::Error::new(
+                io::ErrorKind::TimedOut,
+                "compiler-cache statistics timed out",
+            )
+        };
+        let remaining = deadline
+            .checked_duration_since(Instant::now())
+            .ok_or_else(timed_out)?;
+        let reply = receiver
+            .recv_timeout(remaining)
+            .map_err(|error| match error {
+                mpsc::RecvTimeoutError::Timeout => timed_out(),
+                mpsc::RecvTimeoutError::Disconnected => {
+                    io::Error::other("compiler-cache statistics exchange stopped")
+                }
+            })??;
+        match reply.strip_suffix(b"\n") {
+            Some(line) => super::normalize(line),
+            None if reply.len() as u64 > consts::OUTPUT_LIMIT => {
+                Err(io::Error::other("compiler-cache output exceeds its bound"))
+            }
+            None => Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "incomplete compiler-cache response",
+            )),
+        }
+    }
+
+    /// The pipe kache 1.2 serves a socket path on: Windows has no socket file, so
+    /// the daemon and its clients name the pipe after a hash of that path.
+    fn pipe_path(socket: &Path) -> PathBuf {
+        let hash = blake3::hash(socket.as_os_str().as_encoded_bytes()).to_hex();
+        PathBuf::from(format!(r"\\.\pipe\kache-daemon-{}", &hash[..16]))
+    }
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     use std::{
         io::{BufRead, BufReader, Write},
-        os::unix::net::UnixListener,
+        os::unix::net::{UnixListener, UnixStream},
         thread,
     };
 
     use serde_json::{Value, json};
 
-    use super::*;
+    use super::{
+        platform::{query, read_reply},
+        *,
+    };
 
     fn response() -> Value {
         json!({"ok":true,"stats":{

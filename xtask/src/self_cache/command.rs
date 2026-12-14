@@ -6,33 +6,11 @@ use std::{
     thread,
     time::Duration,
 };
-#[cfg(unix)]
-use std::{
-    os::unix::{fs::PermissionsExt, process::CommandExt},
-    sync::{
-        Arc,
-        atomic::{AtomicUsize, Ordering},
-    },
-    time::Instant,
-};
 
-#[cfg(unix)]
-use anyhow::bail;
 use anyhow::{Context, Result, ensure};
 use clap::{Args, Subcommand};
 use kithara_devtools::common::project::ProjectConfig;
-#[cfg(unix)]
-use nix::{
-    errno::Errno,
-    sys::signal::{Signal, kill, killpg},
-    unistd::{Pid, getppid},
-};
-#[cfg(unix)]
-use signal_hook::{
-    SigId,
-    consts::signal::{SIGHUP, SIGINT, SIGQUIT, SIGTERM},
-    flag, low_level,
-};
+use platform::{build_worker, require_executable};
 use xtask::ci::bootstrap;
 
 use super::{
@@ -237,66 +215,6 @@ fn build(root: &Path, release: bool) -> Result<PathBuf> {
     parse_artifact(root, &output.stdout)
 }
 
-#[cfg(unix)]
-fn build_worker(root: &Path, parent: u32, release: bool) -> Result<()> {
-    ensure!(parent > 1, "invalid self-cache build parent process");
-    ensure!(
-        parent_id()? == parent,
-        "self-cache build parent changed before Cargo started"
-    );
-    let signals = BuildSignals::install()?;
-    let mut command = cargo_build_command(root, release);
-    command.process_group(0);
-    run_cargo_build(root, &mut command, |child| {
-        supervise(child, parent, &signals)
-    })
-}
-
-/// Move the running executable out of the way of the build that replaces it.
-///
-/// Cargo writes the new binary over the old one, and the old one is this
-/// process: Windows refuses to remove a file that is open for execution, where
-/// Unix unlinks it and leaves the running image alone. Renaming it is allowed
-/// while it runs, and both processes keep the image they opened, so the build
-/// writes a fresh file and the displaced one is removed by the next refresh.
-#[cfg(not(unix))]
-fn displace_running_executable(root: &Path) -> Result<()> {
-    let Ok(executable) = env::current_exe().and_then(fs::canonicalize) else {
-        return Ok(());
-    };
-    let Ok(target) = fs::canonicalize(layout::target_dir(root)) else {
-        return Ok(());
-    };
-    if !executable.starts_with(&target) {
-        return Ok(());
-    }
-    let displaced = executable.with_extension("exe.displaced");
-    // A displaced binary from a refresh whose process has since exited. One
-    // still running cannot be removed, and does not have to be: the rename
-    // below overwrites it.
-    let _ = fs::remove_file(&displaced);
-    fs::rename(&executable, &displaced).with_context(|| {
-        format!(
-            "moving the running xtask aside so Cargo can replace it: {}",
-            executable.display()
-        )
-    })
-}
-
-#[cfg(not(unix))]
-fn build_worker(root: &Path, parent: u32, release: bool) -> Result<()> {
-    ensure!(parent > 1, "invalid self-cache build parent process");
-    displace_running_executable(root)?;
-    let mut command = cargo_build_command(root, release);
-    // Cargo stays on the same Windows console, so control events reach both processes.
-    // std has no Windows parent-change probe, so that check remains Unix-only.
-    run_cargo_build(root, &mut command, |child| {
-        child
-            .wait()
-            .context("wait for xtask self-cache Cargo process")
-    })
-}
-
 fn cargo_build_command(root: &Path, release: bool) -> Command {
     let cargo = env::var_os("XTASK_SELF_CACHE_CARGO")
         .or_else(|| env::var_os("CARGO"))
@@ -404,11 +322,7 @@ fn parse_artifact(root: &Path, output: &[u8]) -> Result<PathBuf> {
         metadata.file_type().is_file(),
         "built xtask artifact is not a regular file"
     );
-    #[cfg(unix)]
-    ensure!(
-        metadata.permissions().mode() & 0o111 != 0,
-        "built xtask artifact is not executable"
-    );
+    require_executable(&metadata)?;
     Ok(artifact)
 }
 
@@ -432,138 +346,235 @@ fn read_bounded_output(mut reader: impl Read, limit: usize) -> Result<Vec<u8>> {
 }
 
 #[cfg(unix)]
-fn supervise(child: &mut Child, parent: u32, signals: &BuildSignals) -> Result<ExitStatus> {
-    loop {
-        let signal = signals.pending.load(Ordering::SeqCst);
-        if signal != 0 {
-            let signal = Signal::try_from(i32::try_from(signal)?)
-                .context("decode xtask self-cache cancellation signal")?;
-            terminate(child, signal)?;
-            bail!("xtask self-cache build cancelled by {signal:?}");
-        }
-        if parent_id()? != parent {
-            terminate(child, Signal::SIGTERM)?;
-            bail!("xtask self-cache build parent exited");
-        }
-        if let Some(status) = child
-            .try_wait()
-            .context("wait for xtask self-cache Cargo process")?
-        {
-            return Ok(status);
-        }
-        thread::sleep(consts::CHILD_POLL_INTERVAL);
-    }
-}
+mod platform {
+    use std::{
+        os::unix::{fs::PermissionsExt, process::CommandExt},
+        path::Path,
+        process::{Child, ExitStatus},
+        sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        },
+        thread,
+        time::Instant,
+    };
 
-#[cfg(unix)]
-fn terminate(child: &mut Child, signal: Signal) -> Result<()> {
-    let process = child.id();
-    signal_group(process, signal)?;
-    let deadline = Instant::now() + consts::CHILD_TERMINATION_GRACE;
-    let mut leader_reaped = false;
-    loop {
-        if !leader_reaped
-            && child
+    use anyhow::{Context, Result, bail, ensure};
+    use nix::{
+        errno::Errno,
+        sys::signal::{Signal, kill, killpg},
+        unistd::{Pid, getppid},
+    };
+    use signal_hook::{
+        SigId,
+        consts::signal::{SIGHUP, SIGINT, SIGQUIT, SIGTERM},
+        flag, low_level,
+    };
+
+    use crate::consts;
+
+    pub(super) fn build_worker(root: &Path, parent: u32, release: bool) -> Result<()> {
+        ensure!(parent > 1, "invalid self-cache build parent process");
+        ensure!(
+            parent_id()? == parent,
+            "self-cache build parent changed before Cargo started"
+        );
+        let signals = BuildSignals::install()?;
+        let mut command = super::cargo_build_command(root, release);
+        command.process_group(0);
+        super::run_cargo_build(root, &mut command, |child| {
+            supervise(child, parent, &signals)
+        })
+    }
+
+    pub(super) fn require_executable(metadata: &std::fs::Metadata) -> Result<()> {
+        ensure!(
+            metadata.permissions().mode() & 0o111 != 0,
+            "built xtask artifact is not executable"
+        );
+        Ok(())
+    }
+
+    fn supervise(child: &mut Child, parent: u32, signals: &BuildSignals) -> Result<ExitStatus> {
+        loop {
+            let signal = signals.pending.load(Ordering::SeqCst);
+            if signal != 0 {
+                let signal = Signal::try_from(i32::try_from(signal)?)
+                    .context("decode xtask self-cache cancellation signal")?;
+                terminate(child, signal)?;
+                bail!("xtask self-cache build cancelled by {signal:?}");
+            }
+            if parent_id()? != parent {
+                terminate(child, Signal::SIGTERM)?;
+                bail!("xtask self-cache build parent exited");
+            }
+            if let Some(status) = child
                 .try_wait()
-                .context("reap cancelled xtask self-cache Cargo process")?
-                .is_some()
-        {
-            leader_reaped = true;
-        }
-        if !process_group_exists(process)? {
-            if !leader_reaped {
-                child
-                    .wait()
-                    .context("reap cancelled xtask self-cache Cargo process")?;
+                .context("wait for xtask self-cache Cargo process")?
+            {
+                return Ok(status);
             }
-            return Ok(());
+            thread::sleep(consts::CHILD_POLL_INTERVAL);
         }
-        if Instant::now() >= deadline {
-            signal_group(process, Signal::SIGKILL)?;
-            if !leader_reaped {
-                child
-                    .wait()
-                    .context("reap killed xtask self-cache Cargo process")?;
+    }
+
+    fn terminate(child: &mut Child, signal: Signal) -> Result<()> {
+        let process = child.id();
+        signal_group(process, signal)?;
+        let deadline = Instant::now() + consts::CHILD_TERMINATION_GRACE;
+        let mut leader_reaped = false;
+        loop {
+            if !leader_reaped
+                && child
+                    .try_wait()
+                    .context("reap cancelled xtask self-cache Cargo process")?
+                    .is_some()
+            {
+                leader_reaped = true;
             }
-            wait_for_group_exit(process)?;
+            if !process_group_exists(process)? {
+                if !leader_reaped {
+                    child
+                        .wait()
+                        .context("reap cancelled xtask self-cache Cargo process")?;
+                }
+                return Ok(());
+            }
+            if Instant::now() >= deadline {
+                signal_group(process, Signal::SIGKILL)?;
+                if !leader_reaped {
+                    child
+                        .wait()
+                        .context("reap killed xtask self-cache Cargo process")?;
+                }
+                wait_for_group_exit(process)?;
+                return Ok(());
+            }
+            thread::sleep(consts::CHILD_POLL_INTERVAL);
+        }
+    }
+
+    fn wait_for_group_exit(process: u32) -> Result<()> {
+        let deadline = Instant::now() + consts::CHILD_TERMINATION_GRACE;
+        while process_group_exists(process)? {
+            if Instant::now() >= deadline {
+                bail!("killed xtask self-cache Cargo process group did not exit");
+            }
+            thread::sleep(consts::CHILD_POLL_INTERVAL);
+        }
+        Ok(())
+    }
+
+    fn process_group_exists(process: u32) -> Result<bool> {
+        let process = i32::try_from(process).context("convert Cargo process group id")?;
+        let group = process
+            .checked_neg()
+            .context("negate Cargo process group id")?;
+        match kill(Pid::from_raw(group), None) {
+            Ok(()) | Err(Errno::EPERM) => Ok(true),
+            Err(Errno::ESRCH) => Ok(false),
+            Err(error) => Err(error).context("probe xtask self-cache Cargo process group"),
+        }
+    }
+
+    fn signal_group(process: u32, signal: Signal) -> Result<()> {
+        let process = i32::try_from(process).context("convert Cargo process id")?;
+        match killpg(Pid::from_raw(process), signal) {
+            Ok(()) | Err(Errno::ESRCH) => Ok(()),
+            Err(error) => Err(error).context("signal xtask self-cache Cargo process group"),
+        }
+    }
+
+    fn parent_id() -> Result<u32> {
+        u32::try_from(getppid().as_raw()).context("convert self-cache build parent process id")
+    }
+
+    struct BuildSignals {
+        pending: Arc<AtomicUsize>,
+        registrations: Vec<SigId>,
+    }
+
+    impl BuildSignals {
+        fn install() -> Result<Self> {
+            let pending = Arc::new(AtomicUsize::new(0));
+            let mut signals = Self {
+                pending,
+                registrations: Vec::new(),
+            };
+            for signal in [SIGHUP, SIGINT, SIGQUIT, SIGTERM] {
+                let registration = flag::register_usize(
+                    signal,
+                    Arc::clone(&signals.pending),
+                    usize::try_from(signal)?,
+                )
+                .with_context(|| format!("register self-cache build signal {signal}"))?;
+                signals.registrations.push(registration);
+            }
+            Ok(signals)
+        }
+    }
+
+    impl Drop for BuildSignals {
+        fn drop(&mut self) {
+            for registration in self.registrations.drain(..) {
+                low_level::unregister(registration);
+            }
+        }
+    }
+}
+
+#[cfg(not(unix))]
+mod platform {
+    use std::{env, fs, path::Path};
+
+    use anyhow::{Context, Result, ensure};
+
+    /// Move the running executable out of the way of the build that replaces it.
+    ///
+    /// Cargo writes the new binary over the old one, and the old one is this
+    /// process: Windows refuses to remove a file that is open for execution, where
+    /// Unix unlinks it and leaves the running image alone. Renaming it is allowed
+    /// while it runs, and both processes keep the image they opened, so the build
+    /// writes a fresh file and the displaced one is removed by the next refresh.
+    fn displace_running_executable(root: &Path) -> Result<()> {
+        let Ok(executable) = env::current_exe().and_then(fs::canonicalize) else {
             return Ok(());
-        }
-        thread::sleep(consts::CHILD_POLL_INTERVAL);
-    }
-}
-
-#[cfg(unix)]
-fn wait_for_group_exit(process: u32) -> Result<()> {
-    let deadline = Instant::now() + consts::CHILD_TERMINATION_GRACE;
-    while process_group_exists(process)? {
-        if Instant::now() >= deadline {
-            bail!("killed xtask self-cache Cargo process group did not exit");
-        }
-        thread::sleep(consts::CHILD_POLL_INTERVAL);
-    }
-    Ok(())
-}
-
-#[cfg(unix)]
-fn process_group_exists(process: u32) -> Result<bool> {
-    let process = i32::try_from(process).context("convert Cargo process group id")?;
-    let group = process
-        .checked_neg()
-        .context("negate Cargo process group id")?;
-    match kill(Pid::from_raw(group), None) {
-        Ok(()) | Err(Errno::EPERM) => Ok(true),
-        Err(Errno::ESRCH) => Ok(false),
-        Err(error) => Err(error).context("probe xtask self-cache Cargo process group"),
-    }
-}
-
-#[cfg(unix)]
-fn signal_group(process: u32, signal: Signal) -> Result<()> {
-    let process = i32::try_from(process).context("convert Cargo process id")?;
-    match killpg(Pid::from_raw(process), signal) {
-        Ok(()) | Err(Errno::ESRCH) => Ok(()),
-        Err(error) => Err(error).context("signal xtask self-cache Cargo process group"),
-    }
-}
-
-#[cfg(unix)]
-fn parent_id() -> Result<u32> {
-    u32::try_from(getppid().as_raw()).context("convert self-cache build parent process id")
-}
-
-#[cfg(unix)]
-struct BuildSignals {
-    pending: Arc<AtomicUsize>,
-    registrations: Vec<SigId>,
-}
-
-#[cfg(unix)]
-impl BuildSignals {
-    fn install() -> Result<Self> {
-        let pending = Arc::new(AtomicUsize::new(0));
-        let mut signals = Self {
-            pending,
-            registrations: Vec::new(),
         };
-        for signal in [SIGHUP, SIGINT, SIGQUIT, SIGTERM] {
-            let registration = flag::register_usize(
-                signal,
-                Arc::clone(&signals.pending),
-                usize::try_from(signal)?,
+        let Ok(target) = fs::canonicalize(super::layout::target_dir(root)) else {
+            return Ok(());
+        };
+        if !executable.starts_with(&target) {
+            return Ok(());
+        }
+        let displaced = executable.with_extension("exe.displaced");
+        // A displaced binary from a refresh whose process has since exited. One
+        // still running cannot be removed, and does not have to be: the rename
+        // below overwrites it.
+        let _ = fs::remove_file(&displaced);
+        fs::rename(&executable, &displaced).with_context(|| {
+            format!(
+                "moving the running xtask aside so Cargo can replace it: {}",
+                executable.display()
             )
-            .with_context(|| format!("register self-cache build signal {signal}"))?;
-            signals.registrations.push(registration);
-        }
-        Ok(signals)
+        })
     }
-}
 
-#[cfg(unix)]
-impl Drop for BuildSignals {
-    fn drop(&mut self) {
-        for registration in self.registrations.drain(..) {
-            low_level::unregister(registration);
-        }
+    pub(super) fn build_worker(root: &Path, parent: u32, release: bool) -> Result<()> {
+        ensure!(parent > 1, "invalid self-cache build parent process");
+        displace_running_executable(root)?;
+        let mut command = super::cargo_build_command(root, release);
+        // Cargo stays on the same Windows console, so control events reach both processes.
+        // std has no Windows parent-change probe, so that check remains Unix-only.
+        super::run_cargo_build(root, &mut command, |child| {
+            child
+                .wait()
+                .context("wait for xtask self-cache Cargo process")
+        })
+    }
+
+    /// Unix execute bits do not exist here, so a built artifact has nothing to reject.
+    pub(super) fn require_executable(_metadata: &std::fs::Metadata) -> Result<()> {
+        Ok(())
     }
 }
 
