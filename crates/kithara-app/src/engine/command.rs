@@ -1,10 +1,12 @@
 use kithara::{
+    assets::OfflinePinKey,
     effects::GainDb,
     host::{DeckId, api::Tempo},
     play::{CrossfadeLength, PitchStep},
     queue::TrackId,
 };
 use kithara_app_library::Playable;
+use url::Url;
 
 use crate::deck::{EqMode, TempoPercent};
 
@@ -51,12 +53,19 @@ pub(crate) enum MixCmd {
     Trim(DeckId, f32),
 }
 
-#[derive(Debug, Clone, Copy)]
-pub(crate) enum AppCmd {
+#[derive(Debug, Clone)]
+pub enum AppCmd {
     SetEqMode(EqMode),
     SetTempo(Tempo),
     StepTempo(f32),
     BroadcastToggle,
+    PinOffline {
+        source: Url,
+        variant: Option<String>,
+    },
+    UnpinOffline {
+        key: OfflinePinKey,
+    },
     Shutdown,
 }
 

@@ -16,6 +16,7 @@ impl LruState {
         &self,
         cfg: &EvictConfig,
         pinned: &HashSet<String>,
+        offline_excluded: &HashSet<String>,
     ) -> Vec<String> {
         let max_assets = cfg.max_assets;
         let max_bytes = cfg.max_bytes;
@@ -24,8 +25,15 @@ impl LruState {
             return Vec::new();
         }
 
-        let total_assets = self.len();
-        let total_bytes = self.total_bytes();
+        let mut total_assets = 0usize;
+        let mut total_bytes = 0u64;
+        for (root, entry) in &self.by_root {
+            if offline_excluded.contains(root) {
+                continue;
+            }
+            total_assets += 1;
+            total_bytes = total_bytes.saturating_add(entry.bytes.unwrap_or(0));
+        }
 
         if max_assets.is_none_or(|max| total_assets <= max)
             && max_bytes.is_none_or(|max| total_bytes <= max)
@@ -42,7 +50,7 @@ impl LruState {
 
         candidates
             .into_iter()
-            .filter(|(root, _)| !pinned.contains(*root))
+            .filter(|(root, _)| !pinned.contains(*root) && !offline_excluded.contains(*root))
             .scan(
                 (total_assets, total_bytes, false),
                 |(assets, bytes, done), (root, entry)| {
@@ -164,9 +172,11 @@ mod native {
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
+    use std::collections::HashSet;
+
     use kithara_test_utils::kithara;
 
-    use super::*;
+    use super::{super::core::EvictConfig, *};
 
     #[kithara::test(timeout(Quick))]
     fn update_bytes_keeps_clock_unchanged() {
@@ -179,6 +189,26 @@ mod tests {
         assert_eq!(
             state.clock, clock_before,
             "update_bytes must not bump the LRU clock"
+        );
+    }
+
+    #[kithara::test(timeout(Quick))]
+    fn offline_roots_are_outside_streaming_pressure() {
+        let mut state = LruState::default();
+        state.touch("offline", Some(100));
+        state.touch("stream", Some(4));
+        let cfg = EvictConfig {
+            max_assets: Some(1),
+            max_bytes: Some(10),
+        };
+        let mut offline = HashSet::new();
+        offline.insert("offline".to_string());
+
+        assert!(
+            state
+                .eviction_candidates(&cfg, &HashSet::new(), &offline)
+                .is_empty(),
+            "offline bytes and asset count must not push the streaming entry out"
         );
     }
 }

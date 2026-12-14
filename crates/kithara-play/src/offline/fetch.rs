@@ -1,0 +1,483 @@
+//! Progressive range fetches and HLS playlist/segment fetches.
+//!
+//! Each object is committed in the shared store under the same layout key
+//! playback opens. A worker never calls `pin_offline`; admission owns insert,
+//! and later writes go through [`super::Inner::publish`].
+
+use futures::StreamExt;
+use kithara_abr::Abr;
+use kithara_assets::{
+    AcquisitionResult, AssetResource, AssetResourceState, AssetSource, AssetStore, AssetWriter,
+    OfflinePinKey, OfflinePinRecord, OfflinePinState, ReadSide, ResourceKey, WriteSide,
+};
+use kithara_bufpool::{ByteBuffer, HasPool, PoolRegion};
+use kithara_config::ConfigOwner;
+use kithara_download::{FetchCmd, Peer, PeerHandle};
+use kithara_file::File;
+use kithara_hls::Hls;
+use kithara_net::{Headers, RangeSpec};
+use kithara_platform::{
+    CancelToken, CancelWakerGuard,
+    sync::{Arc, Mutex},
+};
+use url::Url;
+
+use super::{Inner, offline};
+
+pub(super) type WriterSlot<S> = Arc<Mutex<Option<AssetWriter<S>>>>;
+
+#[derive(Clone)]
+pub(super) struct Identity {
+    pub hls: bool,
+    pub key: OfflinePinKey,
+    pub asset_root: String,
+    pub resources: Vec<String>,
+    pub source: Url,
+}
+
+pub(super) struct Launch<S>
+where
+    S: HasPool<u8> + Send + Sync + 'static,
+{
+    pub inner: Arc<Inner<S>>,
+    pub generation: u64,
+    pub cancel: CancelToken,
+    pub identity: Identity,
+    pub record: OfflinePinRecord,
+    pub writer: WriterSlot<S>,
+}
+
+pub(super) enum End {
+    Done,
+    Stopped,
+}
+
+pub(super) struct Session {
+    pub(super) peer: PeerHandle,
+    _bridge: CancelWakerGuard,
+}
+
+struct OfflinePeer {
+    cancel: CancelToken,
+}
+
+impl Abr for OfflinePeer {
+    fn cancel(&self) -> CancelToken {
+        self.cancel.clone()
+    }
+}
+
+impl Peer for OfflinePeer {}
+
+pub(super) fn identify<S>(
+    store: &AssetStore<S>,
+    source: &Url,
+    variant: Option<String>,
+) -> Result<Identity, crate::PlayError>
+where
+    S: HasPool<u8> + Send + Sync + 'static,
+{
+    let hls = source.path().ends_with(".m3u8");
+    let asset_root = if hls {
+        root::<S, Hls<S>>(store, source)?
+    } else {
+        root::<S, File<S>>(store, source)?
+    };
+    let resources = if hls {
+        Vec::new()
+    } else {
+        vec![rel_path(&file_key(store, source)?)?]
+    };
+    Ok(Identity {
+        hls,
+        key: OfflinePinKey {
+            source_identity: asset_root.clone(),
+            variant,
+        },
+        asset_root,
+        resources,
+        source: source.clone(),
+    })
+}
+
+pub(super) async fn run<S>(mut launch: Launch<S>) -> Result<(), crate::PlayError>
+where
+    S: HasPool<u8> + Send + Sync + 'static,
+{
+    let outcome = if launch.identity.hls {
+        super::hls::download(&mut launch).await
+    } else {
+        super::file::download(&mut launch).await
+    };
+    match outcome {
+        Ok(End::Done | End::Stopped) => Ok(()),
+        Err(error) => {
+            launch.record.state = OfflinePinState::Failed {
+                reason: error.to_string(),
+            };
+            if let Err(publish) = launch
+                .inner
+                .publish(launch.generation, launch.record.clone())
+            {
+                tracing::warn!(%publish, "offline failure was not recorded");
+            }
+            Err(error)
+        }
+    }
+}
+
+fn root<S, T>(store: &AssetStore<S>, url: &Url) -> Result<String, crate::PlayError>
+where
+    S: HasPool<u8> + Send + Sync + 'static,
+    T: 'static,
+{
+    let source = remote(url);
+    let scope = store.scope::<T>(&source).map_err(|error| offline(&error))?;
+    Ok(scope.asset_root().to_string())
+}
+
+pub(super) fn remote(url: &Url) -> AssetSource {
+    AssetSource::Remote {
+        url: url.clone(),
+        discriminator: None,
+    }
+}
+
+pub(super) fn file_key<S>(store: &AssetStore<S>, url: &Url) -> Result<ResourceKey, crate::PlayError>
+where
+    S: HasPool<u8> + Send + Sync + 'static,
+{
+    store
+        .scope::<File<S>>(&remote(url))
+        .map_err(|error| offline(&error))?
+        .key(&AssetResource::Source {
+            extension: source_extension(url),
+        })
+        .map_err(|error| offline(&error))
+}
+
+fn rel_path(key: &ResourceKey) -> Result<String, crate::PlayError> {
+    key.rel_path()
+        .map(ToString::to_string)
+        .ok_or_else(|| offline("offline resource has no cache path"))
+}
+
+fn source_extension(url: &Url) -> String {
+    url.path_segments()
+        .and_then(Iterator::last)
+        .and_then(|leaf| leaf.rsplit_once('.'))
+        .filter(|(stem, _)| !stem.is_empty())
+        .and_then(|(_, extension)| valid_extension(extension))
+        .unwrap_or_else(|| "bin".to_string())
+}
+
+fn valid_extension(extension: &str) -> Option<String> {
+    let extension = extension.strip_prefix('.').unwrap_or(extension);
+    (!extension.is_empty()
+        && extension.len() <= 16
+        && extension.bytes().all(|byte| byte.is_ascii_alphanumeric()))
+    .then(|| extension.to_ascii_lowercase())
+}
+
+pub(super) fn session<S>(launch: &Launch<S>) -> Session
+where
+    S: HasPool<u8> + Send + Sync + 'static,
+{
+    let peer = launch.inner.downloader.register(
+        Arc::new(OfflinePeer {
+            cancel: launch.cancel.clone(),
+        }),
+        Some(launch.inner.event_bus.clone()),
+    );
+    let peer_cancel = peer.cancel();
+    let bridge = launch.cancel.on_cancel(move || peer_cancel.cancel());
+    Session {
+        peer,
+        _bridge: bridge,
+    }
+}
+
+pub(super) fn stopped<S>(launch: &Launch<S>) -> bool
+where
+    S: HasPool<u8> + Send + Sync + 'static,
+{
+    launch.cancel.is_cancelled() || !launch.inner.owns(launch.generation, &launch.identity.key)
+}
+
+pub(super) fn note<S>(
+    launch: &mut Launch<S>,
+    bytes: u64,
+    total: Option<u64>,
+) -> Result<bool, crate::PlayError>
+where
+    S: HasPool<u8> + Send + Sync + 'static,
+{
+    launch.record.state = OfflinePinState::Downloading { bytes, total };
+    launch
+        .inner
+        .publish(launch.generation, launch.record.clone())
+}
+
+pub(super) fn finish<S>(launch: &mut Launch<S>, bytes: u64) -> Result<bool, crate::PlayError>
+where
+    S: HasPool<u8> + Send + Sync + 'static,
+{
+    launch.record.state = OfflinePinState::AvailableOffline { bytes };
+    launch
+        .inner
+        .publish(launch.generation, launch.record.clone())
+}
+
+fn remember<S>(launch: &mut Launch<S>, key: &ResourceKey) -> Result<(), crate::PlayError>
+where
+    S: HasPool<u8> + Send + Sync + 'static,
+{
+    let path = rel_path(key)?;
+    if !launch
+        .record
+        .required_resources
+        .iter()
+        .any(|item| item == &path)
+    {
+        launch.record.required_resources.push(path);
+    }
+    Ok(())
+}
+
+pub(super) async fn load_len<S>(
+    launch: &mut Launch<S>,
+    session: &Session,
+    key: &ResourceKey,
+    url: &Url,
+) -> Result<Option<u64>, crate::PlayError>
+where
+    S: HasPool<u8> + Send + Sync + 'static,
+{
+    let Some(bytes) = load_object(launch, session, key, url).await? else {
+        return Ok(None);
+    };
+    Ok(Some(bytes.len() as u64))
+}
+
+pub(super) async fn load_object<S>(
+    launch: &mut Launch<S>,
+    session: &Session,
+    key: &ResourceKey,
+    url: &Url,
+) -> Result<Option<ByteBuffer>, crate::PlayError>
+where
+    S: HasPool<u8> + Send + Sync + 'static,
+{
+    if stopped(launch) {
+        return Ok(None);
+    }
+    remember(launch, key)?;
+    if let Some(bytes) = read_committed(&launch.inner.store, key)? {
+        let reserved = progress(launch);
+        if !note(launch, reserved, None)? {
+            return Ok(None);
+        }
+        return Ok(Some(bytes));
+    }
+    let fetched = fetch_range(
+        &session.peer,
+        &launch.inner.store.config().pools,
+        &launch.cancel,
+        url,
+        0,
+        u64::MAX,
+    )
+    .await?;
+    let Some((_, body)) = fetched else {
+        return Ok(None);
+    };
+    if !note(
+        launch,
+        progress(launch).saturating_add(body.len() as u64),
+        None,
+    )? || stopped(launch)
+    {
+        return Ok(None);
+    }
+    match launch
+        .inner
+        .store
+        .acquire_resource(key, None)
+        .map_err(|error| offline(&error))?
+    {
+        AcquisitionResult::Ready(reader) => {
+            read_all(&reader, &launch.inner.store.config().pools).map(Some)
+        }
+        AcquisitionResult::Pending(writer) => {
+            writer.write_at(0, &body).map_err(|error| offline(&error))?;
+            let len = body.len() as u64;
+            writer.commit(Some(len)).map_err(|error| offline(&error))?;
+            Ok(Some(body))
+        }
+        _ => Err(offline("offline resource is busy")),
+    }
+}
+
+pub(super) fn contiguous_prefix<S>(
+    store: &AssetStore<S>,
+    key: &ResourceKey,
+    total: Option<u64>,
+) -> u64
+where
+    S: HasPool<u8> + Send + Sync + 'static,
+{
+    let ranges = store.available_ranges(key);
+    let limit = total.unwrap_or(u64::MAX);
+    ranges
+        .gaps(&(0..limit))
+        .next()
+        .map_or(limit, |gap| gap.start)
+}
+
+pub(super) async fn fetch_range<S: HasPool<u8> + Send + Sync + 'static>(
+    peer: &PeerHandle,
+    pools: &PoolRegion<S>,
+    cancel: &CancelToken,
+    url: &Url,
+    start: u64,
+    end: u64,
+) -> Result<Option<(Headers, ByteBuffer)>, crate::PlayError> {
+    if cancel.is_cancelled() {
+        return Ok(None);
+    }
+    let end = if end == u64::MAX { None } else { Some(end) };
+    let cmd = FetchCmd::get(url.clone())
+        .range(RangeSpec::new(start, end))
+        .cancel(cancel.clone())
+        .build();
+    let response = kithara_platform::tokio::select! {
+        biased;
+        () = cancel.cancelled() => return Ok(None),
+        result = peer.execute(cmd) => result,
+    };
+    let response = match response {
+        Ok(response) => response,
+        Err(_) if cancel.is_cancelled() => return Ok(None),
+        Err(error) => return Err(offline(&error)),
+    };
+    let headers = response.headers;
+    let mut body = response.body;
+    let mut bytes = pools.get::<u8>();
+    loop {
+        let chunk = kithara_platform::tokio::select! {
+            biased;
+            () = cancel.cancelled() => return Ok(None),
+            chunk = body.next() => chunk,
+        };
+        let Some(chunk) = chunk else { break };
+        bytes
+            .try_extend_from_slice(&chunk.map_err(|error| offline(&error))?)
+            .map_err(|error| offline(&error))?;
+    }
+    Ok(Some((headers, bytes)))
+}
+
+pub(super) fn content_total(headers: &Headers) -> Option<u64> {
+    let header = headers.get("content-range")?;
+    let total = header.split('/').nth(1)?;
+    if total == "*" {
+        return None;
+    }
+    total.trim().parse().ok()
+}
+
+pub(super) fn content_start(headers: &Headers) -> Option<u64> {
+    let header = headers.get("content-range")?;
+    let span = header.strip_prefix("bytes ")?.split('/').next()?;
+    span.split('-').next()?.trim().parse().ok()
+}
+
+fn read_committed<S>(
+    store: &AssetStore<S>,
+    key: &ResourceKey,
+) -> Result<Option<ByteBuffer>, crate::PlayError>
+where
+    S: HasPool<u8> + Send + Sync + 'static,
+{
+    let committed = matches!(
+        store.resource_state(key).map_err(|error| offline(&error))?,
+        AssetResourceState::Committed { final_len: Some(len) } if store.contains_range(key, 0..len)
+    );
+    if !committed {
+        return Ok(None);
+    }
+    match store
+        .acquire_resource(key, None)
+        .map_err(|error| offline(&error))?
+    {
+        AcquisitionResult::Ready(reader) | AcquisitionResult::Joined(reader) => {
+            read_all(&reader, &store.config().pools).map(Some)
+        }
+        _ => Ok(None),
+    }
+}
+
+fn read_all<R: ReadSide, S: HasPool<u8> + Send + Sync + 'static>(
+    reader: &R,
+    pools: &PoolRegion<S>,
+) -> Result<ByteBuffer, crate::PlayError> {
+    let len = reader
+        .len()
+        .ok_or_else(|| offline("committed offline resource has no length"))?;
+    let len = usize::try_from(len).map_err(|_| offline("offline resource is too large"))?;
+    let mut buf = pools
+        .get_with_len::<u8>(len)
+        .map_err(|error| offline(&error))?;
+    let mut offset = 0;
+    while offset < buf.len() {
+        let n = reader
+            .read_at(offset as u64, &mut buf[offset..])
+            .map_err(|error| offline(&error))?;
+        if n == 0 {
+            return Err(offline(
+                "committed offline resource ended before its length",
+            ));
+        }
+        offset += n;
+    }
+    buf.truncate(offset);
+    Ok(buf)
+}
+
+pub(super) fn take_writer<S>(slot: &WriterSlot<S>) -> Option<AssetWriter<S>>
+where
+    S: HasPool<u8> + Send + Sync + 'static,
+{
+    slot.lock().take()
+}
+
+pub(super) fn park<S>(slot: &WriterSlot<S>, writer: AssetWriter<S>)
+where
+    S: HasPool<u8> + Send + Sync + 'static,
+{
+    *slot.lock() = Some(writer);
+}
+
+pub(super) fn owned(still: bool) -> End {
+    if still { End::Done } else { End::Stopped }
+}
+
+pub(super) fn noted_bytes(record: &OfflinePinRecord) -> u64 {
+    match record.state {
+        OfflinePinState::Downloading { bytes, .. }
+        | OfflinePinState::AvailableOffline { bytes } => bytes,
+        OfflinePinState::Failed { .. } => 0,
+    }
+}
+
+pub(super) fn progress<S>(launch: &Launch<S>) -> u64
+where
+    S: HasPool<u8> + Send + Sync + 'static,
+{
+    launch
+        .inner
+        .store
+        .offline_pin(&launch.identity.key)
+        .as_ref()
+        .map_or(0, noted_bytes)
+}

@@ -268,6 +268,68 @@ impl AvailabilityIndex {
         }
     }
 
+    /// `true` when a required resource is absent or not committed.
+    ///
+    /// An empty `required` list has nothing missing.
+    pub(crate) fn offline_payload_missing(&self, asset_root: &str, required: &[String]) -> bool {
+        if required.is_empty() {
+            return false;
+        }
+        let tree = self.inner.state.assets.load();
+        let Some(asset) = tree.get(asset_root) else {
+            return true;
+        };
+        required.iter().any(|rel| {
+            !asset
+                .get(rel.as_str())
+                .is_some_and(|entry| entry.load().committed)
+        })
+    }
+
+    /// Sum of committed final lengths for `required`, or every committed
+    /// resource under `asset_root` when `required` is empty.
+    pub(crate) fn verified_committed_bytes(&self, asset_root: &str, required: &[String]) -> u64 {
+        let tree = self.inner.state.assets.load();
+        let Some(asset) = tree.get(asset_root) else {
+            return 0;
+        };
+        let bytes = |rel: &str| -> u64 {
+            asset.get(rel).map_or(0, |entry| {
+                let avail = entry.load();
+                if avail.committed {
+                    avail.final_len.unwrap_or(0)
+                } else {
+                    0
+                }
+            })
+        };
+        if required.is_empty() {
+            asset.keys().map(|rel| bytes(rel)).sum()
+        } else {
+            required.iter().map(|rel| bytes(rel)).sum()
+        }
+    }
+
+    /// Verified present bytes, including an active transfer's ranges.
+    pub(crate) fn offline_bytes(&self, root: &str, required: &[String]) -> u64 {
+        let tree = self.inner.state.assets.load();
+        let Some(asset) = tree.get(root) else {
+            return 0;
+        };
+        asset
+            .iter()
+            .filter(|(path, _)| required.is_empty() || required.contains(path))
+            .map(|(_, entry)| {
+                entry
+                    .load()
+                    .ranges
+                    .iter()
+                    .map(|range| range.end - range.start)
+                    .fold(0u64, u64::saturating_add)
+            })
+            .fold(0u64, u64::saturating_add)
+    }
+
     /// Keep only the entries `keep` accepts, by asset root and relative path.
     pub(crate) fn retain<F: Fn(&str, &str) -> bool>(&self, keep: F) {
         let mut dropped = false;

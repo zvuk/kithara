@@ -19,7 +19,7 @@ use crate::{
     consts,
     decorator::{Assets, Capabilities},
     error::{AssetsError, AssetsResult},
-    index::{AvailabilityIndex, PinDurability},
+    index::{AvailabilityIndex, OfflinePinIndex, PinDurability},
     layout::{ResourceKey, ResourceKeyKind},
     resource::{AcquisitionResult, AssetResourceState, BaseReader, BaseWriter, RequestIdentity},
     store::AssetStoreConfig,
@@ -92,20 +92,38 @@ impl Drop for DiskAssetStore {
 pub(crate) struct DiskAssetDeleter {
     availability: AvailabilityIndex,
     lru: crate::index::LruIndex,
+    offline: OfflinePinIndex,
     root_dir: PathBuf,
     pins: crate::index::PinsIndex,
 }
 
 impl DiskAssetDeleter {
-    pub(crate) const fn new(
+    pub(crate) fn new(
         root_dir: PathBuf,
         availability: AvailabilityIndex,
         pins: crate::index::PinsIndex,
         lru: crate::index::LruIndex,
     ) -> Self {
+        Self::with_offline(
+            root_dir,
+            availability,
+            pins,
+            lru,
+            OfflinePinIndex::ephemeral(),
+        )
+    }
+
+    pub(crate) fn with_offline(
+        root_dir: PathBuf,
+        availability: AvailabilityIndex,
+        pins: crate::index::PinsIndex,
+        lru: crate::index::LruIndex,
+        offline: OfflinePinIndex,
+    ) -> Self {
         Self {
             availability,
             lru,
+            offline,
             root_dir,
             pins,
         }
@@ -114,14 +132,16 @@ impl DiskAssetDeleter {
 
 impl AssetDeleter for DiskAssetDeleter {
     fn delete_asset(&self, asset_root: &str) -> AssetsResult<()> {
-        delete_asset_dir(&self.root_dir, asset_root).map_err(AssetsError::from)?;
-        self.availability.clear_root(asset_root);
-        let pins_result = self
-            .pins
-            .remove(asset_root, PinDurability::Durable)
-            .map(|_| ());
-        let lru_result = self.lru.remove(asset_root);
-        pins_result.and(lru_result)
+        self.offline.with_deletion_permit(asset_root, || {
+            delete_asset_dir(&self.root_dir, asset_root).map_err(AssetsError::from)?;
+            self.availability.clear_root(asset_root);
+            let pins_result = self
+                .pins
+                .remove(asset_root, PinDurability::Durable)
+                .map(|_| ());
+            let lru_result = self.lru.remove(asset_root);
+            pins_result.and(lru_result)
+        })
     }
 
     fn remove_resource(&self, key: &ResourceKey) -> AssetsResult<()> {
@@ -709,6 +729,7 @@ mod tests {
                     max_bytes: None,
                 },
                 &HashSet::new(),
+                &HashSet::new(),
             ),
             vec![asset_root.to_string()]
         );
@@ -737,6 +758,45 @@ mod tests {
             Err(AssetsError::Io(_))
         ));
         assert!(resource_path.is_dir());
+        assert!(availability.contains_range(&key, 0..4));
+    }
+
+    #[kithara::test]
+    fn delete_asset_keeps_an_offline_pinned_root() {
+        let dir = tempfile::tempdir().unwrap();
+        let asset_root = "offline-asset";
+        let asset_path = dir.path().join(asset_root);
+        fs::create_dir_all(&asset_path).unwrap();
+        let availability = AvailabilityIndex::new();
+        let key = ResourceKey::relative(asset_root, "track.bin");
+        availability.record_commit(&key, 4);
+        let offline = OfflinePinIndex::ephemeral();
+        offline
+            .pin(
+                crate::OfflinePinRecord {
+                    key: crate::OfflinePinKey {
+                        source_identity: "track".to_string(),
+                        variant: None,
+                    },
+                    asset_root: asset_root.to_string(),
+                    state: crate::OfflinePinState::AvailableOffline { bytes: 4 },
+                    required_resources: vec!["track.bin".to_string()],
+                },
+                None,
+                &availability,
+            )
+            .unwrap();
+        let deleter = DiskAssetDeleter::with_offline(
+            dir.path().into(),
+            availability.clone(),
+            PinsIndex::ephemeral(),
+            LruIndex::ephemeral(),
+            offline,
+        );
+
+        deleter.delete_asset(asset_root).unwrap();
+
+        assert!(asset_path.is_dir(), "an offline pin blocks root deletion");
         assert!(availability.contains_range(&key, 0..4));
     }
 }

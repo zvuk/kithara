@@ -21,7 +21,10 @@ use crate::{
         Assets, ByteRecorder, CachedAssets, Capabilities, EvictAssets, EvictDeps, EvictionEvents,
         EvictionRouter, LeaseAssets, LeaseEvents, ProcessingAssets,
     },
-    index::{AvailabilityIndex, FlushHub, PendingResourceIndex, ResourceTransactionIndex},
+    index::{
+        AvailabilityIndex, FlushHub, OfflinePinIndex, PendingResourceIndex,
+        ResourceTransactionIndex,
+    },
     layout::{AssetLayoutRegistry, ResourceKey},
 };
 
@@ -120,6 +123,10 @@ where
     /// Bytes the eviction policy keeps before it drops the coldest asset.
     #[config(get(copy))]
     pub max_bytes: Option<u64>,
+    /// Bytes durable offline pins may reserve. Unset imposes no offline quota.
+    /// These bytes are not counted against `max_bytes` or `max_assets`.
+    #[config(get(copy))]
+    pub offline_quota_bytes: Option<u64>,
     /// Resources one in-memory asset holds. **Memory backend only** — the disk
     /// backend never reads it, so naming it beside `backend: disk` (or beside
     /// no backend at all, which resolves to disk) configures nothing.
@@ -260,6 +267,7 @@ where
                 config: Arc::clone(config),
                 cancel,
                 events: EvictionEvents::new(config.event_bus.clone()),
+                offline: OfflinePinIndex::ephemeral(),
                 pins,
             },
             Some(on_invalidated),

@@ -1,0 +1,425 @@
+#![cfg(not(target_arch = "wasm32"))]
+
+use std::{
+    collections::HashMap,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
+
+use axum::{
+    Router,
+    body::Body,
+    extract::Request,
+    http::{StatusCode, header},
+    response::Response,
+    routing::get,
+};
+use kithara_assets::{AssetLayoutRegistry, AssetStore, StorageBackend};
+use kithara_audio::{AudioReader, ChunkOutcome};
+use kithara_download::{Downloader, DownloaderConfig};
+use kithara_events::EventBus;
+use kithara_file::File;
+use kithara_hls::Hls;
+use kithara_net::{HttpClient, NetOptions};
+use kithara_platform::{
+    CancelScope,
+    time::{Duration, WallInstant, sleep, timeout},
+    tokio::runtime::Handle,
+};
+use kithara_play::{
+    OfflineDownloadManager, OfflineDownloadStatus, OfflinePinKey, OfflinePinRequest, Resource,
+    ResourceConfig, ResourceSrc,
+    policy::{QueryIdentityLayout, QueryIdentityRule},
+};
+use kithara_test_fixtures::assets;
+use kithara_test_utils::{
+    TestHttpServer,
+    bufpool::{TestPools, pools},
+    kithara,
+};
+use kithara_worker::Wake;
+use url::Url;
+
+struct Gate {
+    hits: std::sync::Mutex<Vec<(String, u64)>>,
+    block_tail: AtomicBool,
+    fail_suffix: std::sync::Mutex<String>,
+    refuse: AtomicBool,
+    delay: AtomicBool,
+}
+
+fn downloader() -> Downloader {
+    let cancel = CancelScope::new(None).token();
+    let config =
+        DownloaderConfig::for_client(HttpClient::new(NetOptions::default(), pools(), cancel));
+    let config = config.runtime(Handle::current());
+    Downloader::new(config.build())
+}
+
+fn manager(store: AssetStore<TestPools>) -> OfflineDownloadManager<TestPools> {
+    OfflineDownloadManager::new(
+        store,
+        downloader(),
+        EventBus::new(32),
+        &CancelScope::new(None).token(),
+    )
+}
+
+fn disk_store(root: &std::path::Path, layouts: AssetLayoutRegistry) -> AssetStore<TestPools> {
+    AssetStore::builder(pools())
+        .backend(StorageBackend::Disk {
+            root: root.to_path_buf(),
+        })
+        .layouts(layouts)
+        .build()
+}
+
+fn files_router(files: HashMap<String, Vec<u8>>, gate: Arc<Gate>) -> Router {
+    let files = Arc::new(files);
+    Router::new().route(
+        "/{*path}",
+        get(move |request: Request| {
+            let files = Arc::clone(&files);
+            let gate = Arc::clone(&gate);
+            async move { respond(request, files, gate).await }
+        }),
+    )
+}
+
+async fn respond(
+    request: Request,
+    files: Arc<HashMap<String, Vec<u8>>>,
+    gate: Arc<Gate>,
+) -> Response {
+    if gate.refuse.load(Ordering::Relaxed) {
+        gate.hits
+            .lock()
+            .expect("hit log")
+            .push((request.uri().path().to_string(), 0));
+        return StatusCode::SERVICE_UNAVAILABLE.into_response_empty();
+    }
+    let path = request.uri().path().to_string();
+    let header = request
+        .headers()
+        .get(header::RANGE)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_string);
+    let Some(bytes) = files.get(&path).cloned() else {
+        return StatusCode::NOT_FOUND.into_response_empty();
+    };
+    let (start, end) = byte_range(header.as_deref(), bytes.len());
+    gate.hits
+        .lock()
+        .expect("hit log")
+        .push((path.clone(), start as u64));
+    let fail_suffix = gate.fail_suffix.lock().expect("fail suffix").clone();
+    if !fail_suffix.is_empty() && path.ends_with(&fail_suffix) {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response_empty();
+    }
+    if gate.block_tail.load(Ordering::Relaxed) && start > 0 {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response_empty();
+    }
+    if gate.delay.load(Ordering::Relaxed) {
+        sleep(Duration::from_secs(30)).await;
+    }
+    let body = bytes[start..=end].to_vec();
+    let len = bytes.len();
+    Response::builder()
+        .status(StatusCode::PARTIAL_CONTENT)
+        .header("content-range", format!("bytes {start}-{end}/{len}"))
+        .header("content-length", body.len())
+        .body(Body::from(body))
+        .expect("range response")
+}
+
+fn byte_range(header: Option<&str>, len: usize) -> (usize, usize) {
+    let last = len.saturating_sub(1);
+    let Some(header) = header else {
+        return (0, last);
+    };
+    let spec = header.trim().trim_start_matches("bytes=");
+    let Some((start, end)) = spec.split_once('-') else {
+        return (0, last);
+    };
+    let start = start.parse().unwrap_or(0).min(last);
+    let end = if end.is_empty() {
+        last
+    } else {
+        end.parse().unwrap_or(last).min(last)
+    };
+    (start, end.max(start))
+}
+
+trait EmptyResponse {
+    fn into_response_empty(self) -> Response;
+}
+
+impl EmptyResponse for StatusCode {
+    fn into_response_empty(self) -> Response {
+        Response::builder()
+            .status(self)
+            .body(Body::empty())
+            .expect("empty response")
+    }
+}
+
+fn starts_at(gate: &Gate, path: &str, start: u64) -> usize {
+    gate.hits
+        .lock()
+        .expect("hit log")
+        .iter()
+        .filter(|(hit, at)| hit == path && *at == start)
+        .count()
+}
+
+async fn until_status(
+    manager: &OfflineDownloadManager<TestPools>,
+    key: &OfflinePinKey,
+    mut pred: impl FnMut(&OfflineDownloadStatus) -> bool,
+) -> OfflineDownloadStatus {
+    let deadline = WallInstant::now() + Duration::from_secs(20);
+    loop {
+        let status = manager.status(key);
+        if pred(&status) {
+            return status;
+        }
+        assert!(
+            WallInstant::now() < deadline,
+            "offline status stalled at {status:?}"
+        );
+        sleep(Duration::from_millis(20)).await;
+    }
+}
+
+fn request(source: Url) -> OfflinePinRequest {
+    OfflinePinRequest {
+        source,
+        variant: None,
+    }
+}
+
+#[kithara::test(tokio, native)]
+async fn pin_then_unpin_does_not_restore_the_row() {
+    let wav = assets::fixed_constant_wav_cd_half_4096().bytes().to_vec();
+    let gate = Arc::new(Gate {
+        hits: std::sync::Mutex::new(Vec::new()),
+        block_tail: AtomicBool::new(false),
+        fail_suffix: std::sync::Mutex::new(String::new()),
+        refuse: AtomicBool::new(false),
+        delay: AtomicBool::new(true),
+    });
+    let mut files = HashMap::new();
+    files.insert("/slow.wav".to_string(), wav);
+    let server = TestHttpServer::new(files_router(files, Arc::clone(&gate))).await;
+    let dir = kithara_test_utils::TestTempDir::new();
+    let store = disk_store(dir.path(), AssetLayoutRegistry::default());
+    let manager = manager(store);
+    let key = manager
+        .pin(request(server.url("/slow.wav")))
+        .expect("pin admits the row");
+    assert!(matches!(
+        manager.status(&key),
+        OfflineDownloadStatus::Downloading { .. }
+    ));
+    timeout(Duration::from_secs(3), async {
+        while gate.hits.lock().expect("hit log").is_empty() {
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the network transfer starts before cancellation");
+
+    let cloned = manager.clone();
+    timeout(Duration::from_secs(3), cloned.unpin(&key))
+        .await
+        .expect("unpin returns before the delayed body")
+        .expect("unpin");
+    assert!(matches!(
+        manager.status(&key),
+        OfflineDownloadStatus::NotPinned
+    ));
+    assert!(manager.list().is_empty(), "worker reinserted the pin");
+    assert!(matches!(
+        manager.status(&key),
+        OfflineDownloadStatus::NotPinned
+    ));
+}
+
+#[kithara::test(tokio, native)]
+async fn progressive_resume_fetches_only_the_missing_range() {
+    let wav = assets::fixed_constant_wav_cd_half_4096().bytes().to_vec();
+    let gate = Arc::new(Gate {
+        hits: std::sync::Mutex::new(Vec::new()),
+        block_tail: AtomicBool::new(true),
+        fail_suffix: std::sync::Mutex::new(String::new()),
+        refuse: AtomicBool::new(false),
+        delay: AtomicBool::new(false),
+    });
+    let mut files = HashMap::new();
+    files.insert("/audio.wav".to_string(), wav);
+    let server = TestHttpServer::new(files_router(files, Arc::clone(&gate))).await;
+    let dir = kithara_test_utils::TestTempDir::new();
+    let store = disk_store(dir.path(), AssetLayoutRegistry::default());
+    let manager = manager(store);
+    let source = server.url("/audio.wav");
+    let key = manager.pin(request(source.clone())).expect("pin");
+    until_status(&manager, &key, |status| {
+        matches!(status, OfflineDownloadStatus::Failed { .. })
+    })
+    .await;
+    assert_eq!(starts_at(&gate, "/audio.wav", 0), 1);
+    gate.block_tail.store(false, Ordering::Relaxed);
+    manager.pin(request(source)).expect("resume");
+    until_status(&manager, &key, |status| {
+        matches!(status, OfflineDownloadStatus::AvailableOffline)
+    })
+    .await;
+    assert_eq!(starts_at(&gate, "/audio.wav", 0), 1);
+}
+
+#[kithara::test(tokio, native)]
+async fn hls_resume_skips_a_committed_segment() {
+    let wav = assets::fixed_constant_wav_cd_half_1024().bytes().to_vec();
+    let middle = 44 + (wav.len() - 44) / 2;
+    let gate = Arc::new(Gate {
+        hits: std::sync::Mutex::new(Vec::new()),
+        block_tail: AtomicBool::new(false),
+        fail_suffix: std::sync::Mutex::new("seg1.wav".to_string()),
+        refuse: AtomicBool::new(false),
+        delay: AtomicBool::new(false),
+    });
+    let mut files = HashMap::new();
+    files.insert(
+        "/master.m3u8".to_string(),
+        b"#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-STREAM-INF:BANDWIDTH=128000\nmedia.m3u8\n".to_vec(),
+    );
+    files.insert(
+        "/media.m3u8".to_string(),
+        b"#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:1\n#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-MAP:URI=\"init.wav\"\n#EXTINF:0.012,\nseg0.wav\n#EXTINF:0.012,\nseg1.wav\n#EXT-X-ENDLIST\n".to_vec(),
+    );
+    files.insert("/init.wav".to_string(), wav[..44].to_vec());
+    files.insert("/seg0.wav".to_string(), wav[44..middle].to_vec());
+    files.insert("/seg1.wav".to_string(), wav[middle..].to_vec());
+    let server = TestHttpServer::new(files_router(files, Arc::clone(&gate))).await;
+    let dir = kithara_test_utils::TestTempDir::new();
+    let layouts = AssetLayoutRegistry::default().with::<Hls<TestPools>>(Arc::new(
+        QueryIdentityLayout::new([QueryIdentityRule::new(["*"], ["track_id"])]),
+    ));
+    let store = disk_store(dir.path(), layouts.clone());
+    let manager = manager(store);
+    let source = server.url("/master.m3u8");
+    let key = manager.pin(request(source.clone())).expect("pin");
+    until_status(&manager, &key, |status| {
+        matches!(status, OfflineDownloadStatus::Failed { .. })
+    })
+    .await;
+    assert_eq!(starts_at(&gate, "/seg0.wav", 0), 1);
+    manager.shutdown().await;
+    drop(manager);
+    let manager = self::manager(disk_store(dir.path(), layouts.clone()));
+    *gate.fail_suffix.lock().expect("fail suffix") = String::new();
+    manager.pin(request(source.clone())).expect("resume");
+    until_status(&manager, &key, |status| {
+        matches!(status, OfflineDownloadStatus::AvailableOffline)
+    })
+    .await;
+    assert_eq!(starts_at(&gate, "/seg0.wav", 0), 1);
+    let hits = gate.hits.lock().expect("hit log").len();
+    gate.refuse.store(true, Ordering::Relaxed);
+    manager.shutdown().await;
+    drop(manager);
+    assert_eq!(
+        pull_frames(source, disk_store(dir.path(), layouts), downloader()).await,
+        1_024,
+    );
+    assert_eq!(gate.hits.lock().expect("hit log").len(), hits);
+}
+
+#[kithara::test(tokio, native)]
+async fn refreshed_query_token_decodes_offline_with_the_network_refusing() {
+    let wav = assets::fixed_constant_wav_cd_half_4096().bytes().to_vec();
+    let gate = Arc::new(Gate {
+        hits: std::sync::Mutex::new(Vec::new()),
+        block_tail: AtomicBool::new(false),
+        fail_suffix: std::sync::Mutex::new(String::new()),
+        refuse: AtomicBool::new(false),
+        delay: AtomicBool::new(false),
+    });
+    let mut files = HashMap::new();
+    files.insert("/track.wav".to_string(), wav);
+    let server = TestHttpServer::new(files_router(files, Arc::clone(&gate))).await;
+    let layout = QueryIdentityLayout::new([QueryIdentityRule::new(["*"], ["track_id"])]);
+    let layouts = AssetLayoutRegistry::default().with::<File<TestPools>>(Arc::new(layout));
+    let dir = kithara_test_utils::TestTempDir::new();
+    let root = dir.path().to_path_buf();
+    let store = disk_store(&root, layouts.clone());
+    let manager = manager(store.clone());
+    let pinned = server.url("/track.wav?track_id=song&token=one");
+    let key = manager.pin(request(pinned)).expect("pin");
+    until_status(&manager, &key, |status| {
+        matches!(status, OfflineDownloadStatus::AvailableOffline)
+    })
+    .await;
+    let refreshed = server.url("/track.wav?track_id=song&token=two");
+    let hits = gate.hits.lock().expect("hit log").len();
+    let again = manager.pin(request(refreshed.clone())).expect("same pin");
+    assert_eq!(again, key);
+    assert_eq!(gate.hits.lock().expect("hit log").len(), hits);
+    gate.refuse.store(true, Ordering::Relaxed);
+    manager.shutdown().await;
+    store.checkpoint().expect("checkpoint");
+    drop(manager);
+    drop(store);
+    let reopened = disk_store(&root, layouts);
+    let frames = pull_frames(refreshed, reopened, downloader()).await;
+    assert_eq!(frames, 4_096);
+    assert_eq!(
+        gate.hits.lock().expect("hit log").len(),
+        hits,
+        "offline playback issued a network request"
+    );
+}
+
+async fn pull_frames(url: Url, store: AssetStore<TestPools>, downloader: Downloader) -> usize {
+    let config: ResourceConfig<TestPools> = ResourceConfig::for_src(ResourceSrc::Url(url))
+        .store(store)
+        .downloader(downloader)
+        .events(EventBus::new(16))
+        .build();
+    let wake = Wake::default();
+    let resource = {
+        let _io = kithara_platform::flash::real_io();
+        Resource::open(config, wake.clone(), pools())
+            .await
+            .expect("offline reader opens")
+    };
+    let mut reader: Box<dyn AudioReader> = resource.into();
+    let mut frames = 0;
+    loop {
+        match reader.next_chunk().expect("decoded chunk") {
+            ChunkOutcome::Chunk(chunk) => {
+                assert!(
+                    chunk
+                        .as_ref()
+                        .samples
+                        .iter()
+                        .all(|sample| (*sample - 0.5).abs() < 1.0e-3)
+                );
+                frames += chunk.frames();
+            }
+            ChunkOutcome::Pending { .. } => {
+                let _io = kithara_platform::flash::real_io();
+                let wake = wake.clone();
+                drop(
+                    kithara_platform::tokio::task::spawn_blocking(move || {
+                        kithara_worker::mock::wait_wake(&wake, Duration::from_secs(2))
+                    })
+                    .await,
+                );
+            }
+            ChunkOutcome::Eof { .. } => return frames,
+        }
+    }
+}
