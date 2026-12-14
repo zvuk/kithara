@@ -57,7 +57,8 @@ pub fn cancel_token_cancelled() -> CancelToken {
     token
 }
 
-#[kithara::test]
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[test]
 fn dropping_the_guard_cancels_the_token() {
     let token = {
         let guard = CancelOnDrop::new();
