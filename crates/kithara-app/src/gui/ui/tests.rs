@@ -288,6 +288,54 @@ fn the_settings_playback_section_binds_the_crossfade_value_and_unit() {
         .find(|(path, _)| *path == "bar/settings/detail/settings-playback/crossfade-value")
         .unwrap_or_else(|| panic!("the crossfade value stands: {bindings:?}"));
     assert_eq!(value.1, ["mix.crossfade_duration_value"]);
+    let mut numeric_readout = false;
+    let mut settings_row = false;
+    let mut unit_labels = false;
+    each_node(&ui, &mut |node| {
+        if let ExpandedNode::Control {
+            path,
+            spec: ControlSpec::Segmented { items },
+            ..
+        } = node
+            && ui.resolve(*path) == "bar/settings/detail/settings-playback/crossfade-unit"
+        {
+            assert_eq!(
+                items.iter().map(|id| ui.resolve(*id)).collect::<Vec<_>>(),
+                ["BARS", "SEC"]
+            );
+            unit_labels = true;
+        }
+        if let ExpandedNode::Row {
+            id: Some(id),
+            size: Some(size),
+            ..
+        } = node
+            && ui.resolve(*id) == "crossfade"
+        {
+            assert_eq!(size.h, Dim::Fixed(36.0));
+            settings_row = true;
+        }
+        if let ExpandedNode::Control {
+            path,
+            spec: ControlSpec::Scalar { .. },
+            read: Some(read),
+            ..
+        } = node
+            && ui.resolve(*path) == "bar/settings/detail/settings-playback/value"
+        {
+            assert_eq!(ui.resolve(read.key), "mix.crossfade_duration_value");
+            numeric_readout = true;
+        }
+    });
+    assert!(settings_row, "the crossfade uses a 36px Settings row");
+    assert!(
+        unit_labels,
+        "the selected unit has localized readable captions"
+    );
+    assert!(
+        numeric_readout,
+        "the editable value uses the Scalar primitive"
+    );
 }
 
 fn instances<'a>(ui: &'a CompiledUi, node: &'a CompiledNode) -> Vec<&'a str> {
