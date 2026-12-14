@@ -408,6 +408,34 @@ fn pending_resource_leave_wakes_attached_follower_to_take_writer(#[case] disk: b
 #[kithara::test(native, timeout(Long))]
 #[case::memory(false)]
 #[case::disk(true)]
+fn pending_resource_follower_taking_the_left_writer_owns_the_sessions_end(#[case] disk: bool) {
+    let (store, _dir) = make_store(disk);
+    let key = resource_key(&store, "segments/taken-over.bin");
+    let (r1, lease1, writer1) = attach(&store, &key);
+    let w1 = writer1.expect("prefetch owns the writer");
+    let (r2, lease2, follower) = attach(&store, &key);
+    assert!(follower.is_none(), "follower attaches without the writer");
+    write_current(&w1.epoch(), 0, b"prefetch");
+    assert_left(&w1.epoch().leave(7));
+    drop(w1);
+    drop(r1);
+    drop(lease1);
+    assert!(store.contains_range(&key, 0..7));
+
+    let w2 = lease2
+        .try_take_writer()
+        .expect("follower takes the left writer");
+    drop(w2);
+    drop(r2);
+    drop(lease2);
+
+    assert!(!store.contains_range(&key, 0..7));
+    assert_state(&store, &key, &AssetResourceState::Missing);
+}
+
+#[kithara::test(native, timeout(Long))]
+#[case::memory(false)]
+#[case::disk(true)]
 fn pending_resource_drop_without_leave_still_removes_uncommitted_bytes(#[case] disk: bool) {
     let (store, _dir) = make_store(disk);
     let key = resource_key(&store, "segments/ephemeral.bin");

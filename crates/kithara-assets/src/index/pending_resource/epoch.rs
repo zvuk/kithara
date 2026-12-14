@@ -192,7 +192,9 @@ where
     /// The session keeps its writer and outlives its consumers until one of
     /// them attaches, so the prefix stays in storage and in the availability
     /// index in between. A store keeps one such session at a time: leaving
-    /// another discards the prefix nobody claimed.
+    /// another discards the prefix nobody claimed. The prefix is retained
+    /// under the session's locks, before a successor can observe the released
+    /// writer, so the successor's first write is never truncated.
     pub fn leave(&self, written_offset: u64) -> WriterOutcome<()> {
         let session = &self.identity.session;
         let slot = &session.slot;
@@ -213,13 +215,13 @@ where
         state.retained = true;
         state.writer_claim = None;
         let wakers = state.peer_wakers();
-        drop(state);
-        drop(occupied);
-
         session
             .inner
             .availability
             .retain_prefix(&session.key, written_offset);
+        drop(state);
+        drop(occupied);
+
         wake(wakers);
         WriterOutcome::Current(())
     }

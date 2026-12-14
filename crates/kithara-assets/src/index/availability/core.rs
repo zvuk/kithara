@@ -21,7 +21,7 @@ pub(crate) struct Availability {
     pub(crate) ranges: RangeSet<u64>,
     pub(crate) committed: bool,
     /// Set when a writer leaves: the next discard of the uncommitted resource
-    /// keeps `ranges` instead of clearing them.
+    /// keeps `ranges` instead of clearing them, unless a write lands first.
     retained: bool,
 }
 
@@ -49,7 +49,11 @@ impl Availability {
     }
 
     pub(super) fn insert(&mut self, range: Range<u64>) -> bool {
-        if range.start >= range.end || self.contains(&range) {
+        if range.start >= range.end {
+            return false;
+        }
+        self.retained = false;
+        if self.contains(&range) {
             return false;
         }
         self.ranges.insert(range);
@@ -877,6 +881,25 @@ mod tests {
 
         assert!(idx.contains_range(&k, 0..2048));
         assert_eq!(idx.final_len(&k), Some(2048));
+    }
+
+    /// The next write ends the retention: the discard of whoever writes after
+    /// the writer that left is ordinary.
+    #[kithara::test(timeout(Quick))]
+    fn a_write_after_retain_prefix_ends_the_retention() {
+        let idx = AvailabilityIndex::new();
+        let k = ResourceKey::relative("test_asset", "resumed.m4s");
+        idx.record_write(&k, 0..1024);
+
+        idx.retain_prefix(&k, 1024);
+        idx.record_write(&k, 1024..2048);
+        assert!(idx.contains_range(&k, 0..2048));
+
+        idx.clear_uncommitted(&k);
+        assert!(
+            !idx.contains_range(&k, 0..1),
+            "a successor that writes without leaving discards like any writer"
+        );
     }
 
     #[kithara::test(timeout(Quick))]

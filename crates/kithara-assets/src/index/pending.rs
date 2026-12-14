@@ -1120,6 +1120,41 @@ mod tests {
             );
         }
 
+        /// A follower that was already attached owns the session the moment it
+        /// takes the left writer, exactly like a consumer that attaches later.
+        #[kithara::test(timeout(Quick))]
+        fn a_follower_that_takes_the_left_writer_owns_the_sessions_end() {
+            let store = test_store();
+            let key = ResourceKey::relative("asset", "leave-taken");
+            let (first_reader, first_lease, writer) = attach(&store, &key);
+            let first = writer.expect("the first attach owns the writer");
+            let (follower_reader, follower_lease, none) = attach(&store, &key);
+            assert!(none.is_none(), "a second attach joins without the writer");
+            write(&first, 0, b"prefix");
+            assert_eq!(first.epoch().leave(6).current(), Some(()));
+            drop(first);
+            drop(first_reader);
+            drop(first_lease);
+            assert!(store.contains_range(&key, 0..6));
+
+            let taken = follower_lease
+                .try_take_writer()
+                .expect("the follower takes the left writer");
+            assert!(taken.is_current());
+            drop(taken);
+            drop(follower_reader);
+            drop(follower_lease);
+
+            assert!(
+                !store.contains_range(&key, 0..6),
+                "a successor that neither commits nor leaves ends the session"
+            );
+            assert_eq!(
+                store.resource_state(&key).expect("resource state"),
+                AssetResourceState::Missing
+            );
+        }
+
         #[kithara::test(timeout(Quick))]
         fn leave_keeps_only_the_contiguous_prefix() {
             let store = test_store();
