@@ -72,7 +72,7 @@ async fn wait_for_playing_settled_duration(
     })
 }
 
-#[kithara::test(tokio, multi_thread, timeout(Duration::from_secs(60)))]
+#[kithara::test(tokio, multi_thread, timeout(Heavy))]
 async fn progressive_download_fills_the_buffer_bar(tone_mp3: &'static [u8], temp_dir: TestTempDir) {
     const MIN_TRANSFERRED_FRACTION_PERCENT: u64 = 90;
 
