@@ -1345,9 +1345,10 @@ impl AppliedCurve<'_> {
             .ok_or_else(|| "ordinary law has no checked prefix".to_owned())?
             .0;
         let (law_at, law) = plan.law_at(at)?;
-        // A later frame of the opening law is that law's own `rate_at`, not a
-        // fresh `tempo_at`. The second evaluation is a different rounding and
-        // disagrees by one ULP.
+        // A later frame of the same opening course is that law's own `rate_at`.
+        // Rebuilding it with `tempo_at` rounds `initial` one ULP away. A different
+        // target or time constant is a new declared law and stays exact, so a
+        // dropped boundary still fails.
         let continued = plan.origin.is_some() && at > 0 && law_at == 0;
         let (original_at, actual) = if continued {
             let elapsed = at - law_at;
@@ -1392,11 +1393,41 @@ impl AppliedCurve<'_> {
                 original_slope,
                 original_offset,
             )?;
-            let initial = base
-                .rate_at(elapsed.as_())
-                .ok_or_else(|| "declared initial law has no finite continued rate".to_owned())?;
-            ExponentialApproach::new(initial, base.target(), base.time_constant())
-                .ok_or_else(|| "declared initial law cannot be rebased".to_owned())?
+            let checked_position = prefixes
+                .iter()
+                .find_map(|(frame, position)| (*frame == at).then_some(*position))
+                .ok_or_else(|| "ordinary law has no checked source anchor".to_owned())?;
+            let checked_slope = source_slope(source, checked_position, rate)?;
+            let checked_offset = if correcting && at < terminal {
+                plan.offsets
+                    .iter()
+                    .rev()
+                    .find(|(frame, _)| *frame <= at)
+                    .ok_or_else(|| "ordinary checked law has no declared step".to_owned())?
+                    .1
+                    / checked_slope
+            } else if deadline.is_some_and(|end| at < end) && at >= terminal {
+                q.ok_or_else(|| {
+                    "ordinary terminal law has no independently checked prefix".to_owned()
+                })?
+            } else {
+                0.0
+            };
+            let due = declared_law(
+                host,
+                frame_after(self.at, at)?,
+                checked_slope,
+                checked_offset,
+            )?;
+            if due.target() == base.target() && due.time_constant() == base.time_constant() {
+                let initial = base.rate_at(elapsed.as_()).ok_or_else(|| {
+                    "declared initial law has no finite continued rate".to_owned()
+                })?;
+                ExponentialApproach::new(initial, base.target(), base.time_constant())
+                    .ok_or_else(|| "declared initial law cannot be rebased".to_owned())?
+            } else {
+                due
+            }
         } else {
             match plan.origin.filter(|_| original_at == 0) {
                 Some(from) => ExponentialApproach::new(from, from, 0.0)
