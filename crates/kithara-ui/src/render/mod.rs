@@ -23,6 +23,10 @@ pub use skin::{CrossfaderLabels, CustomSkin, Skin};
 pub use zoom::{DEFAULT_ZOOM, Zoom, zoom_in, zoom_out};
 
 #[cfg(feature = "iced")]
-pub use crate::iced::{fonts, immediate::LayoutPreview, tree};
+pub use crate::iced::{
+    fonts,
+    immediate::{AreaKind, LayoutGeometry, LayoutPreview, PlacedArea},
+    tree,
+};
 #[cfg(feature = "masonry")]
 pub use crate::masonry::{external, retained as masonry, shader, vis};
