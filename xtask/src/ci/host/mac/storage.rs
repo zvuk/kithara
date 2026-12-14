@@ -538,7 +538,7 @@ impl<'a> HostStorage<'a> {
                         continue;
                     }
                     let deadline = Instant::now() + Duration::from_secs(15);
-                    if !super::checkouts::owner::tree_is_idle_with(
+                    if !super::checkouts::tree_is_idle_with(
                         self.process,
                         &self.lsof_program,
                         &pipeline_path,
@@ -556,7 +556,7 @@ impl<'a> HostStorage<'a> {
                     if fs::rename(&pipeline_path, &retired).is_err() {
                         continue;
                     }
-                    if !super::checkouts::owner::tree_is_idle_with(
+                    if !super::checkouts::tree_is_idle_with(
                         self.process,
                         &self.lsof_program,
                         &retired,

@@ -5,4 +5,4 @@ mod owner;
 mod state;
 
 pub(in crate::ci) use owner::hold_for_job;
-pub(super) use owner::prune;
+pub(super) use owner::{prune, tree_is_idle_with};
