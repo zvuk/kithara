@@ -82,8 +82,8 @@ final class AVAudioItem: AudioPlayerItemProtocol {
     }
     private func reportError() {
         events.send(.error(failure: .init(
-            detail: native.error?.localizedDescription ?? "AVPlayer could not play this item",
-            kind: .other
+            kind: .other,
+            detail: native.error?.localizedDescription ?? "AVPlayer could not play this item"
         )))
         events.send(.statusChanged(status: .failed))
         events.send(.didFail)

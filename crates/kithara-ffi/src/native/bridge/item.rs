@@ -240,8 +240,9 @@ mod tests {
         },
     };
     use kithara_audio::{DecoderBackend, DecoderChangeCause, DecoderEvent};
-    use kithara_file::{FileError, FileEvent};
+    use kithara_file::{FileError, FileEvent, FileIoError};
     use kithara_hls::{DrmEvent, HlsEvent, KeySource};
+    use kithara_net::NetError;
 
     use super::{ItemEventBridge, ItemTracker};
     use crate::{
@@ -328,6 +329,45 @@ mod tests {
                 if failure.kind == FfiSourceFailureKind::Other
                     && failure.detail == "io: boom"
         ));
+    }
+
+    /// A file fetch the server refused reaches the FFI seam classified and
+    /// its `Retry-After` hint intact: the item reports the typed kind the
+    /// first time, and first settlement keeps it.
+    #[kithara::test]
+    #[case::auth_expired(401, None, FfiSourceFailureKind::AuthExpired)]
+    #[case::rate_limited(
+        429,
+        Some(30),
+        FfiSourceFailureKind::RateLimited {
+            retry_after_secs: Some(30)
+        }
+    )]
+    fn a_refused_file_fetch_classifies_at_the_ffi_seam(
+        #[case] status: u16,
+        #[case] retry_after_secs: Option<u64>,
+        #[case] expected: FfiSourceFailureKind,
+    ) {
+        let refusal = NetError::Status {
+            status: std::num::NonZeroU16::new(status).expect("BUG: hard-coded status is non-zero"),
+            url: None,
+            body: Some("server rejected request".to_owned()),
+            retry_after_secs,
+        };
+        let reason = refusal.to_string();
+        let event = ItemBusEvent::File(FileEvent::Error {
+            error: FileError::Io(FileIoError::net(reason.clone(), refusal)),
+        });
+
+        let error = FfiError::try_from(&event).ok();
+        assert!(
+            matches!(
+                error,
+                Some(FfiError::ItemFailed { failure })
+                    if failure.kind == expected && failure.detail == format!("io: {reason}")
+            ),
+            "the item must report {expected:?} with the fetch reason"
+        );
     }
 
     /// The queue settles a failed track too, and reaches the same observer.

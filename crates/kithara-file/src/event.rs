@@ -1,23 +1,73 @@
 #![forbid(unsafe_code)]
 
 use kithara_events::Event;
+use kithara_net::NetError;
 use kithara_stream::{AudioCodec, ContainerFormat};
 
-/// Errors specific to the file stream layer (non-network, non-downloader).
+/// Errors specific to the file stream layer.
 ///
-/// Network errors are reported by `DownloaderEvent::RequestFailed`
-/// with a typed `NetError`.
+/// [`FileError::Io`] keeps the typed network failure behind a refused HTTP
+/// request so a failure classifier reads the kind and its `Retry-After`
+/// hint from the cause instead of the formatted reason.
 #[derive(Debug, Clone, derive_more::Display, PartialEq, Eq)]
 pub enum FileError {
     /// Local I/O / storage failure (mmap, write, eviction).
     #[display("io: {_0}")]
-    Io(String),
+    Io(FileIoError),
     /// Decoder-side complaint surfaced through the file stream.
     #[display("decode: {_0}")]
     Decode(String),
     /// Anything else not covered above.
     #[display("other: {_0}")]
     Other(String),
+}
+
+/// An I/O failure's reason and the typed network failure behind it.
+///
+/// Equality compares the reason alone: a [`NetError`] carries response
+/// bodies and URLs that are diagnostic, not identity.
+#[derive(Debug, Clone, derive_more::Display)]
+#[display("{message}")]
+pub struct FileIoError {
+    /// The reason the I/O failed, as the layer saw it.
+    pub message: String,
+    /// The typed network failure behind the reason, when an HTTP request
+    /// failed. Boxed so a file event stays small enough to clone.
+    pub cause: Option<Box<NetError>>,
+}
+
+impl FileIoError {
+    /// A reason carrying the typed network failure behind it.
+    #[must_use]
+    pub fn net(message: impl Into<String>, cause: NetError) -> Self {
+        Self {
+            message: message.into(),
+            cause: Some(Box::new(cause)),
+        }
+    }
+}
+
+impl PartialEq for FileIoError {
+    fn eq(&self, other: &Self) -> bool {
+        self.message == other.message
+    }
+}
+
+impl Eq for FileIoError {}
+
+impl From<&str> for FileIoError {
+    fn from(message: &str) -> Self {
+        Self {
+            message: message.to_owned(),
+            cause: None,
+        }
+    }
+}
+
+impl From<String> for FileIoError {
+    fn from(message: String) -> Self {
+        Self { message, cause: None }
+    }
 }
 
 /// File lifecycle events and non-network errors.

@@ -388,7 +388,10 @@ impl From<&FileError> for SourceFailure {
     fn from(error: &FileError) -> Self {
         let kind = match error {
             FileError::Decode(_) => SourceFailureKind::UnsupportedMedia,
-            FileError::Io(_) | FileError::Other(_) => SourceFailureKind::Other,
+            FileError::Io(io) => io.cause.as_deref().map_or(SourceFailureKind::Other, |net| {
+                SourceFailureKind::classify(net)
+            }),
+            FileError::Other(_) => SourceFailureKind::Other,
         };
         Self::new(kind, error.to_string())
     }
@@ -410,6 +413,7 @@ mod tests {
     use std::{io::ErrorKind, num::NonZeroU16};
 
     use SourceFailureKind::*;
+    use kithara_file::FileIoError;
     use kithara_stream::AudioCodec;
     use kithara_test_utils::kithara;
 
@@ -647,6 +651,32 @@ mod tests {
         assert_eq!(
             SourceFailure::from(&HlsFailure::Decryption("key refused".into())).kind,
             DrmKeyRefused
+        );
+    }
+
+    /// A file I/O failure classifies from the typed network cause it keeps,
+    /// `Retry-After` included; its reason text never names the kind.
+    #[kithara::test]
+    fn a_file_io_failure_classifies_from_its_typed_cause() {
+        for (cause, expected) in [
+            (status(401, None, None), AuthExpired),
+            (
+                status(429, None, Some(30)),
+                RateLimited {
+                    retry_after_secs: Some(30),
+                },
+            ),
+        ] {
+            let failure = SourceFailure::from(&FileError::Io(FileIoError::net(
+                "server rejected request",
+                cause,
+            )));
+            assert_eq!(failure.kind, expected, "{failure:?}");
+            assert_eq!(failure.detail, "io: server rejected request");
+        }
+        assert_eq!(
+            SourceFailure::from(&FileError::Io(FileIoError::from("disk full"))).kind,
+            Other
         );
     }
 
