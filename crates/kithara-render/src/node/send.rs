@@ -111,10 +111,14 @@ impl AudioNodeProcessor for SendProcessor {
 
 #[cfg(test)]
 mod tests {
-    use std::num::NonZeroU32;
+    use std::num::{NonZeroU32, NonZeroUsize};
 
     use firewheel::{ActivateInfo, FirewheelConfig, FirewheelContext};
-    use kithara_effects::{FxParamChange, FxParamDescriptor, reverb::ReverbConfig};
+    use kithara_effects::{
+        FxParamChange, FxParamDescriptor,
+        delay::{DelayTime, Feedback, FeedbackDelayConfig, FeedbackHighPass},
+        reverb::ReverbConfig,
+    };
     use kithara_platform::sync::Arc;
 
     use super::*;
@@ -212,6 +216,68 @@ mod tests {
             "a spent tail with silent inputs does not run"
         );
         assert_eq!(*calls.lock(), 2, "the idle send never calls its effect");
+    }
+
+    #[kithara::test]
+    fn a_gate_closed_during_the_filter_ringing_keeps_the_retained_response() {
+        const DELAY: usize = 64;
+        const REPEATS: usize = 4;
+        let effect = prepare(
+            &FeedbackDelayConfig::builder()
+                .capacity(NonZeroUsize::new(128).expect("capacity"))
+                .time(
+                    DelayTime::checked(f64::from(u16::try_from(DELAY).expect("delay frames")))
+                        .expect("a delay time"),
+                )
+                .feedback(Feedback::checked(0.5).expect("a feedback"))
+                .high_pass(FeedbackHighPass::MAX)
+                .build()
+                .expect("initial delay fits its capacity"),
+        );
+        let mut processor = SendProcessor { effect };
+        let mut open = vec![0.0; DELAY * 2];
+        open[0] = 1.0;
+        let excited = run(&mut processor, &open).expect("the excited send runs");
+        assert!(
+            excited[..DELAY].iter().all(|sample| *sample == 0.0),
+            "nothing returns before the first echo"
+        );
+        assert_eq!(
+            excited[DELAY], 1.0,
+            "the first echo is the raw impulse, before the high-pass"
+        );
+        assert!(
+            excited[DELAY + 1..].iter().all(|sample| *sample == 0.0),
+            "the first echo is one raw sample; the high-pass sits on later repeats"
+        );
+        let silence = vec![0.0; DELAY];
+        let mut peak = 1.0;
+        for repeat in 1..=REPEATS {
+            let wet = run(&mut processor, &silence).expect("the closed send keeps its tail");
+            let next = wet.iter().map(|sample| sample.abs()).fold(0.0, f32::max);
+            assert!(
+                next > 0.0,
+                "repeat {repeat} still rings after the raw inputs close"
+            );
+            assert!(
+                next < peak,
+                "repeat {repeat} peaks at {next}, under the previous peak {peak}"
+            );
+            peak = next;
+        }
+        let drain = vec![0.0; 4_096];
+        let mut spent = false;
+        for _ in 0..16 {
+            if run(&mut processor, &drain).is_none() {
+                spent = true;
+                break;
+            }
+        }
+        assert!(spent, "the feedback tail ends");
+        assert!(
+            run(&mut processor, &drain).is_none(),
+            "the spent feedback tail does not run again"
+        );
     }
 
     #[kithara::test]
