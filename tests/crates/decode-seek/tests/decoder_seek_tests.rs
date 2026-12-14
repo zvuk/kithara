@@ -142,7 +142,6 @@ async fn next_chunk(audio: &mut LaneAudio<Stream<File<TestPools>>, TestPools>, s
 #[case(SignalAsset::PROFILE_TAGGED_FLAC_ID3; cfg(not(wasm)))]
 #[case(SignalAsset::PROFILE_TAGGED_MP3_ID3; cfg(not(wasm)))]
 #[case(SignalAsset::PROFILE_TAGGED_WAVE_MP3_ID3; cfg(not(wasm)))]
-
 async fn decoder_file_reads_samples(#[case] asset: SignalAsset, temp_dir: TestTempDir) {
     let (_server, url) = source(asset).await;
     let Some(mut decoder) =
@@ -244,7 +243,6 @@ async fn decoder_file_reads_samples(#[case] asset: SignalAsset, temp_dir: TestTe
 #[case(SignalAsset::PROFILE_TAGGED_MP3_ID3, Duration::from_secs(2); cfg(not(wasm)))]
 #[case(SignalAsset::PROFILE_TAGGED_WAVE_MP3_ID3, Duration::from_secs(0); cfg(not(wasm)))]
 #[case(SignalAsset::PROFILE_TAGGED_WAVE_MP3_ID3, Duration::from_secs(2); cfg(not(wasm)))]
-
 async fn decoder_file_single_seek(
     #[case] asset: SignalAsset,
     temp_dir: TestTempDir,
@@ -305,7 +303,6 @@ async fn decoder_file_single_seek(
 #[case(SignalAsset::PROFILE_TAGGED_FLAC_ID3; cfg(not(wasm)))]
 #[case(SignalAsset::PROFILE_TAGGED_MP3_ID3; cfg(not(wasm)))]
 #[case(SignalAsset::PROFILE_TAGGED_WAVE_MP3_ID3; cfg(not(wasm)))]
-
 async fn decoder_file_seek_backward(#[case] asset: SignalAsset, temp_dir: TestTempDir) {
     let (_server, url) = source(asset).await;
     let Some(mut decoder) =
@@ -467,7 +464,6 @@ async fn decoder_file_seek_backward(#[case] asset: SignalAsset, temp_dir: TestTe
 #[case::case_92(SignalAsset::PROFILE_TAGGED_MP3_ID3, DecoderBackend::Symphonia; cfg(all(not(wasm), not(android))))]
 #[case::case_94(platform = all, SignalAsset::PROFILE_TAGGED_WAVE_MP3_ID3, DecoderBackend::default(); cfg(not(wasm)))]
 #[case::case_95(SignalAsset::PROFILE_TAGGED_WAVE_MP3_ID3, DecoderBackend::Symphonia; cfg(all(not(wasm), not(android))))]
-
 async fn decoder_file_seek_multiple(
     #[case] asset: SignalAsset,
     temp_dir: TestTempDir,

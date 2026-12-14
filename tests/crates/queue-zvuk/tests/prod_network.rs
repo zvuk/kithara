@@ -600,7 +600,6 @@ fn assert_audio_live(samples: &[f32], label: &str) {
 /// surface of the variant-switch recreate hang: if the hang fires
 /// here too, the bug lives in `HlsVariant`/recreate, not the PKCS7
 /// padding seam.
-
 /// Body of both `user_sim_prod_*_multi_track_select_seek_end_hang`
 /// tests. PCM-driven scenario: the test thread renders the audio graph
 /// itself, so nothing advances unless the engine produces. For every

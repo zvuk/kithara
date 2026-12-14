@@ -396,9 +396,7 @@ async fn a_reaction_during_enrichment_keeps_the_stream_batch() {
                 let body: Value = serde_json::from_slice(body).unwrap();
                 body["query"].as_str().unwrap().contains(r#"addItem(id: "1000""#)
             }))
-            .returns(Ok(Bytes::from_static(include_bytes!(
-                "../fixtures/like.json"
-            )))),
+            .returns(Ok(Bytes::from_static(br#"{"data":{"collection":{"addItem":null}}"#))),
         NetMock::post_bytes
             .next_call(matching!((_, body, _) if {
                 let body = String::from_utf8_lossy(body);

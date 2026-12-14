@@ -198,9 +198,9 @@ async fn a_side_operation_fault_keeps_the_page_fault_and_its_retry() {
             .returns(Err(NetError::Timeout)),
         NetMock::post_bytes
             .next_call(matching!((_, body, _) if String::from_utf8_lossy(body).contains("KitharaPlaylists")))
-            .returns(Ok(Bytes::from_static(include_bytes!(
-                "../fixtures/graphql_error.json"
-            )))),
+            .returns(Ok(Bytes::from_static(
+                br#"{"errors":[{"message":"Synthetic service error"}]}"#,
+            ))),
         NetMock::post_bytes
             .next_call(matching!(_, _, _))
             .returns(Ok(stream_reply())),
