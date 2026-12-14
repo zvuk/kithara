@@ -180,7 +180,12 @@ impl PlayerImpl {
         out: &Outbox<'_>,
         shared: Option<kithara_command::Participant>,
     ) -> Result<Seq, PlayError> {
-        if self.adoptions.cancelling() || self.lane_commands.admission.is_some() {
+        if self.adoptions.cancelling()
+            || matches!(
+                self.lane_commands.admission,
+                Some(SpeedAdmission::Preparing(_))
+            )
+        {
             return Err(PlayError::NotReady);
         }
         let lane = self.lane.sender_mut().ok_or(PlayError::NotReady)?;

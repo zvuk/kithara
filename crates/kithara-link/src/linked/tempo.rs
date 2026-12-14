@@ -112,11 +112,24 @@ impl<P: Track> Linked<P> {
         let sounding = self.synced()
             && self.grid.is_some()
             && matches!(track.as_ref().status, TrackStatus::Playing { .. });
+        // A published tempo child stays in the lane until its frame. That child
+        // is the command a replacement retires, so it must not block the next
+        // admission. An in-flight vote, start, or other lane command still does.
+        let published_child = self.tempo.is_none()
+            && self.speeds.iter().any(|(_, operation)| {
+                matches!(
+                    operation,
+                    SpeedOperation::Correction {
+                        state: CorrectionState::Pending(_, _),
+                        ..
+                    }
+                )
+            });
+        let busy = self.tempo.is_some() || (track.as_ref().pending_lane && !published_child);
         TempoBounds {
             participants: usize::from(sounding),
             earliest: pass.admission_frame() + self.lead(pass.delivery).unwrap_or(pass.delivery),
-            ready: !sounding
-                || (self.start.is_none() && self.tempo.is_none() && !track.as_ref().pending_lane),
+            ready: !sounding || (self.start.is_none() && !busy),
         }
     }
 }

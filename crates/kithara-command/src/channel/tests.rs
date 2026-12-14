@@ -1376,6 +1376,63 @@ fn a_later_replacement_retires_only_the_replaced_batch() {
 }
 
 #[kithara::test]
+fn skipping_a_shift_keeps_a_different_slot_and_a_rejected_predecessor() {
+    let (mut sender, mut inbox) = pair(8, 2);
+    let slot0 = Slot(0);
+    let slot1 = Slot(1);
+    let parent0 = send(&mut sender, When::At(Frame(40)), batch(1, &[(slot0, None)]));
+    let parent1 = send(&mut sender, When::At(Frame(40)), batch(1, &[(slot1, None)]));
+    let skipped = send(
+        &mut sender,
+        When::At(Frame(80)),
+        batch(2, &[(slot0, Some(parent0))]),
+    );
+    let later = send(
+        &mut sender,
+        When::At(Frame(120)),
+        batch(3, &[(slot0, Some(skipped)), (slot1, Some(parent1))]),
+    );
+    let at = When::At(Frame(200));
+    assert_eq!(
+        sender.basis_skipping(slot0, at, skipped),
+        Some(later),
+        "a later batch on the skipped slot inherits the basis that slot claimed"
+    );
+    assert_eq!(
+        sender.basis_skipping(slot1, at, skipped),
+        Some(later),
+        "a different slot that did not name the skipped shift stays current"
+    );
+    assert_eq!(sender.basis(slot1, at), Some(later));
+
+    inbox.drain();
+    inbox
+        .next_due(Frame(40), 1)
+        .expect("slot 0 parent")
+        .apply(());
+    inbox
+        .next_due(Frame(40), 1)
+        .expect("slot 1 parent")
+        .apply(());
+    inbox
+        .next_due(Frame(80), 1)
+        .expect("skipped shift")
+        .refuse("no");
+    let _ = outcomes(&mut sender);
+    assert_eq!(
+        sender.basis(slot0, When::Next),
+        Some(parent0),
+        "a rejected shift leaves its predecessor"
+    );
+    assert_eq!(
+        sender.basis_skipping(slot0, When::Next, skipped),
+        Some(parent0),
+        "a rejected shift is already gone, so skipping it is the ordinary projection"
+    );
+    assert_eq!(sender.basis(slot1, When::Next), Some(parent1));
+}
+
+#[kithara::test]
 fn a_full_channel_leaves_the_unreplaced_batch() {
     let (mut sender, mut inbox) = channel::<Replace>(
         ChannelConfig::builder()

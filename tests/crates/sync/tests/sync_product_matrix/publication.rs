@@ -22,7 +22,7 @@ use kithara::{
     queue::{QueueCommand, QueueSettings, Transition},
     warp::{MapPosition, Pitch, WarpConfig, WarpControlsChange},
 };
-use kithara_command::{Refused, Ticket, When};
+use kithara_command::{PublicationState, Refused, Rejection, Ticket, When};
 use kithara_integration_tests::{
     offline::{
         PublicationLog, PublicationOwner, asset_source, effect_reference::capture_slot,
@@ -576,6 +576,29 @@ impl Fixture {
             .expect("owner admitted the root tempo")
     }
 
+    fn root_settlements(&self, seq: kithara_command::Seq) -> Vec<HostSettled> {
+        self.log.lock().settlements(seq)
+    }
+
+    #[kithara::flash(io)]
+    #[kithara_test_utils::kithara::hang_watchdog(ctx = String)]
+    async fn render_until_vote(&self, deck: usize, state: PublicationState) {
+        for _ in 0..32 {
+            if self.decks[deck]
+                .publication_guard()
+                .is_some_and(|guard| guard.state() == state)
+            {
+                return;
+            }
+            hang_tick!(format!("wait for tempo vote {state:?}"));
+            self.host.render(self.block).await;
+        }
+        let seen = self.decks[deck]
+            .publication_guard()
+            .map(|guard| guard.state());
+        panic!("tempo vote did not reach {state:?}: {seen:?}");
+    }
+
     async fn wait_ticket(&self, ticket: Ticket<PlayError>) -> Result<(), PlayError> {
         let remaining = Duration::from_secs(30);
         let answer = spawn_blocking(move || ticket.wait_until(Instant::now() + remaining))
@@ -774,19 +797,67 @@ fn mean_source_rate(capture: &Capture, range: Range<usize>) -> f64 {
         / f64::from(u32::try_from(positions.len() - 1).expect("positions count"))
 }
 
-/// First output frame whose consumed source step leaves the opening law.
-fn source_law_change(capture: &Capture, from: usize, to: usize) -> usize {
-    let positions = source_positions(capture, from..to);
-    let opening = positions[1] - positions[0];
-    let index = positions
+fn one_ulp(left: f64, right: f64) -> bool {
+    left == right || left.to_bits().abs_diff(right.to_bits()) <= 1
+}
+
+/// Span starts and the render revision that owns each consumed span.
+fn law_spans(capture: &Capture, range: Range<usize>) -> Vec<(i64, u64)> {
+    let range = consumed_range(capture, range);
+    capture
+        .covered(i64::from(frame(range.start))..i64::from(frame(range.end)))
+        .expect("unbroken lane consumption")
+        .into_iter()
+        .map(|(start, interval)| (start, interval.source.render_revision()))
+        .collect()
+}
+
+/// Output frame where a new consumed source-span revision takes over.
+fn activation_frame(spans: &[(i64, u64)]) -> Option<i64> {
+    spans
         .windows(2)
-        .enumerate()
-        .position(|(_, window)| {
-            let step = window[1] - window[0];
-            (step - opening).abs() > opening.abs() * 0.01
-        })
-        .expect("shared tempo changes the consumed source step");
-    from + index + 1
+        .find(|pair| pair[0].1 != pair[1].1)
+        .map(|pair| pair[1].0)
+}
+
+/// The activating span is pinned to `at`. Removing it, delaying it by one
+/// frame, or splitting its revision onto the next frame each moves the
+/// boundary; the captured spans are left unchanged.
+fn assert_activation_pinned(spans: &[(i64, u64)], at: i64) {
+    assert_eq!(
+        activation_frame(spans),
+        Some(at),
+        "consumed source span activates at {at}, spans={spans:?}"
+    );
+    let index = spans
+        .iter()
+        .position(|(start, _)| *start == at)
+        .expect("activating span starts at T");
+    let mut removed = spans.to_vec();
+    removed.remove(index);
+    assert_ne!(
+        activation_frame(&removed),
+        Some(at),
+        "removing the activating span must move the boundary"
+    );
+    let mut delayed = spans.to_vec();
+    delayed[index].0 += 1;
+    assert_ne!(
+        activation_frame(&delayed),
+        Some(at),
+        "delaying the activating span must move the boundary"
+    );
+    let mut split = spans.to_vec();
+    let revision = split[index].1;
+    let previous = split[index.saturating_sub(1)].1;
+    split[index].1 = previous;
+    split.insert(index + 1, (at + 1, revision));
+    assert_ne!(
+        activation_frame(&split),
+        Some(at),
+        "splitting the activating span must move the boundary"
+    );
+    assert_eq!(activation_frame(spans), Some(at));
 }
 
 fn assert_lane_tempo_phase(
@@ -804,18 +875,18 @@ fn assert_lane_tempo_phase(
         let actual_pre = source_positions(actual, pre);
         for (index, (control_at, actual_at)) in control_pre.iter().zip(&actual_pre).enumerate() {
             assert!(
-                (control_at - actual_at).abs() <= 1.0e-6,
+                one_ulp(*control_at, *actual_at),
                 "pre-T source position drifted at frame {}: control={control_at} actual={actual_at}",
                 from + index
             );
         }
     }
-    let boundary = source_law_change(actual, from, axes.end);
-    assert!(
-        boundary >= axes.tempo && boundary - axes.tempo <= 8,
-        "lane source law moves at {boundary}, shared frontier T is {}",
-        axes.tempo
-    );
+    let spans = law_spans(actual, from..axes.end);
+    let boundary = usize::try_from(
+        activation_frame(&spans).expect("shared tempo changes the consumed source span"),
+    )
+    .expect("activation frame");
+    assert_activation_pinned(&spans, i64::from(frame(axes.tempo)));
     let post = axes.tempo..(axes.tempo + 256).min(axes.end);
     let control_post = mean_source_rate(control, post.clone());
     let actual_post = mean_source_rate(actual, post);
@@ -1067,119 +1138,6 @@ async fn a_late_exact_start_leaves_the_peer_sounding() {
 
 #[kithara::test(native, tokio, multi_thread)]
 #[kithara_test_utils::kithara::hang_watchdog]
-async fn a_second_lane_refusal_preserves_the_first_sounding_tempo() {
-    let control = two_sounding_take(512, None).await;
-    let (settled, answer, grid, before, expected, first_onset, peer_onset, first_rate, closing) = {
-        let fixture = Fixture::new(2, 512, Readiness::SoundingSynced).await;
-        let pending = fixture.axes.tempo + 2_048;
-        let end = fixture.axes.end;
-        let warm = fixture.axes.warm;
-        let tempo = fixture.axes.tempo;
-        let peer = fixture.decks[1].id();
-        let tempo_value = Tempo::new(60.0).expect("tempo target");
-        let at_frame = frame(pending);
-        let ticket = fixture
-            .host
-            .with(move |host| {
-                let ticket = host
-                    .send(LinkedHostCommand::Host(HostCommand::Configure(
-                        HostSettingsChange::Tempo(tempo_value),
-                        When::At(at_frame),
-                    )))
-                    .expect("post the shared tempo");
-                host.send(LinkedHostCommand::Host(HostCommand::Close(peer)))
-                    .expect("close the peer before the tempo is published");
-                ticket
-            })
-            .await;
-        fixture.render_blocks(4, fixture.block).await;
-        let answer = fixture.wait_ticket(ticket).await;
-        let settled = fixture.log.lock().settled.clone();
-        fixture.render_until(end).await;
-        fixture.assert_no_underrun();
-        let before = pending - 1;
-        let expected: f64 = default_trajectory().beat_at(frame(before)).into();
-        let peer_item = fixture.items[1];
-        let peer_onset = Capture::for_track(u64::from(peer_item), RATE)
-            .expect("withdrawn lane geometry")
-            .first_frame();
-        let first =
-            Capture::for_track(u64::from(fixture.items[0]), RATE).expect("first lane geometry");
-        let first_onset = first.first_frame();
-        let first_rate = mean_source_rate(&first, warm..tempo);
-        let grid = fixture.host.session_grid().await;
-        (
-            settled,
-            answer,
-            grid,
-            before,
-            expected,
-            first_onset,
-            peer_onset,
-            first_rate,
-            Fixture::close(fixture),
-        )
-    };
-    closing.await;
-    assert!(
-        settled
-            .iter()
-            .any(|settled| matches!(settled, HostSettled::Closed { .. })),
-        "peer close records the deck's terminal close: {settled:?} ticket={answer:?}"
-    );
-    assert_beat(&grid, before, expected);
-    assert_eq!(first_onset, Some(i64::from(frame(control.axes.first))));
-    assert_eq!(peer_onset, Some(i64::from(frame(control.axes.peer))));
-    let control_rate = mean_source_rate(&control.lanes[0], control.axes.warm..control.axes.tempo);
-    assert!(
-        (first_rate - control_rate).abs() <= RATE_TOLERANCE,
-        "first sounding lane keeps its pre-frontier rate after the peer abort: control={control_rate} actual={first_rate}"
-    );
-}
-
-#[kithara::test(native, tokio, multi_thread)]
-#[kithara_test_utils::kithara::hang_watchdog]
-async fn seeking_past_a_pending_frontier_refuses_the_overtaken_tempo() {
-    let (seek, admitted, grid, at, kept, overtaken, closing) = {
-        let fixture = Fixture::new(2, 512, Readiness::SoundingSynced).await;
-        let pending = fixture.axes.tempo + 512;
-        let (ticket, _) = fixture.post_tempo_ticket(60.0, pending).await;
-        let control = fixture.decks[0].control().clone();
-        let seek = fixture.host.run(move || control.seek(8.0)).await;
-        fixture.render_until(pending + 1_024).await;
-        let admitted = fixture.wait_ticket(ticket).await;
-        let at = pending + 512;
-        let kept: f64 = trajectory_with(&[(pending, 60.0)])
-            .beat_at(frame(at))
-            .into();
-        let overtaken: f64 = default_trajectory().beat_at(frame(at)).into();
-        let grid = fixture.host.session_grid().await;
-        (
-            seek,
-            admitted,
-            grid,
-            at,
-            kept,
-            overtaken,
-            Fixture::close(fixture),
-        )
-    };
-    closing.await;
-    match (seek, admitted) {
-        (Err(kithara::queue::QueueError::Play(PlayError::NotReady)), Ok(())) | (Ok(()), Ok(())) => {
-            assert_beat(&grid, at, kept);
-        }
-        (Ok(()), Err(PlayError::Late)) => {
-            assert_beat(&grid, at, overtaken);
-        }
-        (seek, admitted) => panic!(
-            "seek and the pending tempo must share one outcome: seek={seek:?} tempo={admitted:?}"
-        ),
-    }
-}
-
-#[kithara::test(native, tokio, multi_thread)]
-#[kithara_test_utils::kithara::hang_watchdog]
 async fn owner_delay_keeps_refill_while_a_shared_tempo_waits() {
     let control = two_sounding_take(512, None).await;
     let delayed = {
@@ -1314,65 +1272,467 @@ async fn a_commit_racing_expiry_keeps_one_shared_outcome() {
     assert_eq!(starts - start_baseline, 1);
 }
 
+fn settings_error(settled: &[HostSettled], seq: kithara_command::Seq) -> bool {
+    settled.iter().any(|item| {
+        matches!(
+            item,
+            HostSettled::Settings { seq: answered, outcome: Err(_), .. } if *answered == seq
+        )
+    })
+}
+
+fn settings_applied(settled: &[HostSettled], seq: kithara_command::Seq, at: SessionFrame) -> bool {
+    settled.iter().any(|item| {
+        matches!(
+            item,
+            HostSettled::Settings { seq: answered, outcome: Ok(frame), .. }
+                if *answered == seq && *frame == at
+        )
+    })
+}
+
+fn settings_superseded(settled: &[HostSettled], seq: kithara_command::Seq) -> bool {
+    settled.iter().any(|item| {
+        matches!(
+            item,
+            HostSettled::Settings {
+                seq: answered,
+                outcome: Err(Rejection::Refused(PlayError::Superseded)),
+                ..
+            } if *answered == seq
+        )
+    })
+}
+
+fn assert_steps_within_one_ulp(
+    control: &Capture,
+    actual: &Capture,
+    control_range: Range<usize>,
+    actual_range: Range<usize>,
+) {
+    let control_positions = source_positions(control, control_range);
+    let actual_positions = source_positions(actual, actual_range);
+    assert_eq!(
+        control_positions.len(),
+        actual_positions.len(),
+        "geometry windows cover the same frames"
+    );
+    for (index, (control, actual)) in control_positions
+        .windows(2)
+        .zip(actual_positions.windows(2))
+        .enumerate()
+    {
+        let control_step = control[1] - control[0];
+        let actual_step = actual[1] - actual[0];
+        assert!(
+            one_ulp(control_step, actual_step),
+            "source step drifted at offset {index}: control={control_step} actual={actual_step}"
+        );
+    }
+}
+
+async fn same_source_control() -> Take {
+    let fixture = Fixture::open(2, 512, Readiness::SoundingSynced, false).await;
+    fixture.capture_take(None, &[]).await
+}
+
+#[kithara::test(native, tokio, multi_thread)]
+#[kithara_test_utils::kithara::hang_watchdog]
+async fn a_second_lane_refusal_preserves_the_first_sounding_tempo() {
+    let control = same_source_control().await;
+    let (settled, grid, end, expected, first, closing) = {
+        let fixture = Fixture::new(2, 512, Readiness::SoundingSynced).await;
+        let pending = fixture.axes.tempo;
+        let end = fixture.axes.end;
+        let warm = fixture.axes.warm;
+        assert!(
+            fixture.decks.iter().all(participant_ready),
+            "both lanes are sounding participants"
+        );
+        fixture.decks[1].hold_tempo_vote();
+        let (_ticket, _) = fixture.post_tempo_ticket(60.0, pending).await;
+        fixture
+            .render_until_vote(1, PublicationState::Preparing)
+            .await;
+        let root = fixture.admitted_root(60.0, pending);
+        assert!(
+            fixture.root_settlements(root.seq).is_empty(),
+            "the root has no terminal outcome while the second vote is held"
+        );
+        assert!(fixture.cursor() < pending);
+        assert!(
+            fixture.decks[0].observe(|observation| !observation.speeds.is_empty()),
+            "the first lane prepares while the second vote is held"
+        );
+        let guard = fixture.decks[1]
+            .publication_guard()
+            .expect("the held vote captured the publication");
+        assert_eq!(guard.state(), PublicationState::Preparing);
+        fixture.decks[1].refuse_tempo_vote();
+        fixture.render_blocks(6, fixture.block).await;
+        let settled = fixture.root_settlements(root.seq);
+        assert!(
+            settings_error(&settled, root.seq),
+            "the owner root ends in a settings error: {settled:?}"
+        );
+        assert!(
+            settled
+                .iter()
+                .all(|item| !matches!(item, HostSettled::Closed { .. })),
+            "closing the peer is not the refusal: {settled:?}"
+        );
+        fixture.render_until(end).await;
+        fixture.assert_no_underrun();
+        let expected: f64 = default_trajectory().beat_at(frame(end)).into();
+        let first =
+            Capture::for_track(u64::from(fixture.items[0]), RATE).expect("first lane geometry");
+        assert!(
+            activation_frame(&law_spans(&first, warm..end)).is_none(),
+            "the refused tempo does not activate a new source span on the live lane"
+        );
+        let grid = fixture.host.session_grid().await;
+        (settled, grid, end, expected, first, Fixture::close(fixture))
+    };
+    closing.await;
+    assert_beat(&grid, end, expected);
+    assert_eq!(
+        first.first_frame(),
+        Some(i64::from(frame(control.axes.first)))
+    );
+    assert_steps_within_one_ulp(
+        &control.lanes[0],
+        &first,
+        control.axes.warm..control.axes.end,
+        control.axes.warm..end,
+    );
+    let _ = settled;
+}
+
+#[kithara::test(native, tokio, multi_thread)]
+#[kithara_test_utils::kithara::hang_watchdog]
+async fn a_producer_past_a_pending_frontier_refuses_the_tempo() {
+    let control = same_source_control().await;
+    let (settled, grid, end, expected, lanes, closing) = {
+        let fixture = Fixture::new(2, 512, Readiness::SoundingSynced).await;
+        let pending = fixture.axes.tempo;
+        let end = fixture.axes.end;
+        let warm = fixture.axes.warm;
+        assert!(fixture.decks.iter().all(participant_ready));
+        fixture.decks[1].hold_tempo_vote();
+        let (_ticket, _) = fixture.post_tempo_ticket(60.0, pending).await;
+        fixture
+            .render_until_vote(1, PublicationState::Preparing)
+            .await;
+        let root = fixture.admitted_root(60.0, pending);
+        assert!(fixture.root_settlements(root.seq).is_empty());
+        assert!(fixture.cursor() < pending);
+        assert!(
+            fixture.decks[0].observe(|observation| !observation.speeds.is_empty()),
+            "the other lane prepares the pending tempo"
+        );
+        let guard = fixture.decks[1]
+            .publication_guard()
+            .expect("held producer vote");
+        assert_eq!(guard.state(), PublicationState::Preparing);
+        let mut state = PublicationState::Preparing;
+        for _ in 0..48 {
+            state = guard.state();
+            if state != PublicationState::Preparing {
+                break;
+            }
+            fixture.render_blocks(1, fixture.block).await;
+        }
+        assert_eq!(
+            state,
+            PublicationState::Aborted,
+            "the preparing lane's frontier aborts the unpublished vote at cursor {} before T={pending}",
+            fixture.cursor()
+        );
+        assert!(
+            fixture.cursor() < pending,
+            "expiry is the producer frontier, not the host cursor passing T"
+        );
+        assert!(
+            fixture.decks[1].observe(|observation| {
+                observation.held_vote.is_some() && !observation.held_votes.is_empty()
+            }),
+            "the held participant is still alive, so the abort came from the other lane"
+        );
+        fixture.render_blocks(4, fixture.block).await;
+        let settled = fixture.root_settlements(root.seq);
+        fixture.render_until(end).await;
+        let lanes: Vec<_> = fixture
+            .items
+            .iter()
+            .map(|item| {
+                Capture::for_track(u64::from(*item), RATE).expect("lane geometry after refusal")
+            })
+            .collect();
+        for lane in &lanes {
+            assert!(
+                activation_frame(&law_spans(lane, warm..end)).is_none(),
+                "the refused tempo does not activate a new source span"
+            );
+        }
+        let expected: f64 = default_trajectory().beat_at(frame(end)).into();
+        let grid = fixture.host.session_grid().await;
+        (settled, grid, end, expected, lanes, Fixture::close(fixture))
+    };
+    closing.await;
+    assert!(
+        settled.iter().any(|item| {
+            matches!(
+                item,
+                HostSettled::Settings {
+                    outcome: Err(Rejection::Aborted),
+                    ..
+                }
+            )
+        }),
+        "the owner root records the frontier abort: {settled:?}"
+    );
+    assert!(
+        !settled
+            .iter()
+            .any(|item| { matches!(item, HostSettled::Settings { outcome: Ok(_), .. }) }),
+        "the overtaken tempo is not accepted: {settled:?}"
+    );
+    assert_beat(&grid, end, expected);
+    for (control, actual) in control.lanes.iter().zip(&lanes) {
+        assert_steps_within_one_ulp(
+            control,
+            actual,
+            control_window(control, actual, end),
+            warm_window(actual, end),
+        );
+    }
+}
+
+fn control_window(control: &Capture, actual: &Capture, end: usize) -> Range<usize> {
+    let origin = usize::try_from(control.first_frame().expect("control onset")).expect("onset");
+    let actual_origin = usize::try_from(actual.first_frame().expect("lane onset")).expect("onset");
+    let span = end.saturating_sub(actual_origin).min(256);
+    origin..origin + span
+}
+
+fn warm_window(actual: &Capture, end: usize) -> Range<usize> {
+    let origin = usize::try_from(actual.first_frame().expect("lane onset")).expect("onset");
+    let span = end.saturating_sub(origin).min(256);
+    origin..origin + span
+}
+
 #[kithara::test(native, tokio, multi_thread)]
 #[kithara_test_utils::kithara::hang_watchdog]
 async fn replacing_a_far_future_tempo_supersedes_the_old_action() {
-    let (grid, at, before, untouched, expected, closing) = {
-        let mut fixture = Fixture::new(2, 512, Readiness::Scheduled).await;
-        fixture.warm_two_sounding().await;
+    let (old_settled, new_settled, grid, far, before, untouched, at, expected, lanes, closing) = {
+        let fixture = Fixture::new(2, 512, Readiness::SoundingSynced).await;
         let far = fixture.axes.far_tempo;
+        let warm = fixture.axes.warm;
+        assert!(
+            fixture.decks.iter().all(participant_ready),
+            "both sounding lanes join the far tempo"
+        );
+        assert!(fixture.cursor() < far);
+        fixture.decks[0].watch_tempo_vote();
+        let (_ticket, _) = fixture.post_tempo_ticket(60.0, far).await;
         fixture
-            .configure_tempo(60.0, far)
-            .await
-            .expect("far-future tempo accepted");
+            .render_until_vote(0, PublicationState::Published)
+            .await;
+        let old = fixture.admitted_root(60.0, far);
+        let published = fixture.decks[0]
+            .publication_guard()
+            .expect("the far tempo's publication");
+        assert_eq!(published.state(), PublicationState::Published);
+        fixture.render_blocks(1, fixture.block).await;
+        assert!(
+            fixture.cursor() < far,
+            "acceptance publishes the tempo before its frame"
+        );
+        assert!(
+            fixture.root_settlements(old.seq).is_empty(),
+            "publication is not application"
+        );
+        fixture.decks[0].watch_tempo_vote();
+        let (_ticket, _) = fixture.post_tempo_ticket(90.0, far).await;
         fixture
-            .configure_tempo(90.0, far)
-            .await
-            .expect("replacement at the same frame supersedes the old action");
+            .render_until_vote(0, PublicationState::Published)
+            .await;
+        let new = fixture.admitted_root(90.0, far);
+        assert!(fixture.cursor() < far);
+        assert_ne!(old.seq, new.seq);
         fixture.render_until(far + 512).await;
-        let at = far + 512;
+        let old_settled = fixture.root_settlements(old.seq);
+        let new_settled = fixture.root_settlements(new.seq);
         let before = far.saturating_sub(1_024);
+        let at = far + 512;
         let untouched: f64 = default_trajectory().beat_at(frame(before)).into();
         let expected: f64 = trajectory_with(&[(far, 90.0)]).beat_at(frame(at)).into();
+        let lanes: Vec<_> = fixture
+            .items
+            .iter()
+            .map(|item| Capture::for_track(u64::from(*item), RATE).expect("lane after replacement"))
+            .collect();
+        for lane in &lanes {
+            let spans = law_spans(lane, warm..at);
+            assert_eq!(
+                activation_frame(&spans).map(|start| usize::try_from(start).expect("frame")),
+                Some(far),
+                "the replacement activates once at the far frame, not the superseded tempo"
+            );
+            assert_activation_pinned(&spans, i64::from(frame(far)));
+        }
         let grid = fixture.host.session_grid().await;
         (
+            old_settled,
+            new_settled,
             grid,
-            at,
+            far,
             before,
             untouched,
+            at,
             expected,
+            lanes,
             Fixture::close(fixture),
         )
     };
     closing.await;
+    assert!(
+        settings_superseded(&old_settled, settled_root(&old_settled)),
+        "the prior far tempo is superseded: {old_settled:?}"
+    );
+    assert!(
+        !old_settled
+            .iter()
+            .any(|item| matches!(item, HostSettled::Settings { outcome: Ok(_), .. })),
+        "the superseded tempo does not apply: {old_settled:?}"
+    );
+    assert!(
+        settings_applied(&new_settled, settled_ok(&new_settled), frame(far)),
+        "the replacement applies at the far frame: {new_settled:?}"
+    );
     assert_beat(&grid, before, untouched);
     assert_beat(&grid, at, expected);
+    let _ = lanes;
+}
+
+fn settled_root(settled: &[HostSettled]) -> kithara_command::Seq {
+    settled
+        .iter()
+        .find_map(|item| match item {
+            HostSettled::Settings { seq, .. } => Some(*seq),
+            _ => None,
+        })
+        .expect("root settlement")
+}
+
+fn settled_ok(settled: &[HostSettled]) -> kithara_command::Seq {
+    settled
+        .iter()
+        .find_map(|item| match item {
+            HostSettled::Settings {
+                seq,
+                outcome: Ok(_),
+                ..
+            } => Some(*seq),
+            _ => None,
+        })
+        .expect("applied root")
 }
 
 #[kithara::test(native, tokio, multi_thread)]
 #[kithara_test_utils::kithara::hang_watchdog]
 async fn a_refused_tempo_replacement_keeps_the_prior_accepted_tempo() {
-    let (refused, grid, at, expected, closing) = {
+    let (refused, prior, grid, far, at, expected, closing) = {
         let fixture = Fixture::new(2, 512, Readiness::SoundingSynced).await;
         let far = fixture.axes.far_tempo;
+        let warm = fixture.axes.warm;
+        assert!(fixture.decks.iter().all(participant_ready));
+        fixture.decks[0].watch_tempo_vote();
+        let (_ticket, _) = fixture.post_tempo_ticket(60.0, far).await;
         fixture
-            .configure_tempo(60.0, far)
-            .await
-            .expect("accepted far-future tempo");
-        fixture.render_until(far + 64).await;
-        let refused = fixture
-            .configure_tempo(90.0, far)
-            .await
-            .expect_err("late replacement refuses without withdrawing the prior action");
+            .render_until_vote(0, PublicationState::Published)
+            .await;
+        let old = fixture.admitted_root(60.0, far);
+        let prior = fixture.decks[0]
+            .publication_guard()
+            .expect("published far tempo");
+        assert_eq!(prior.state(), PublicationState::Published);
+        fixture.render_blocks(1, fixture.block).await;
+        assert!(fixture.cursor() < far);
+        assert!(fixture.root_settlements(old.seq).is_empty());
+        fixture.decks[1].hold_tempo_vote();
+        let (_ticket, _) = fixture.post_tempo_ticket(90.0, far).await;
+        fixture
+            .render_until_vote(1, PublicationState::Preparing)
+            .await;
+        let replacement = fixture.admitted_root(90.0, far);
+        assert!(
+            fixture.cursor() < far,
+            "the replacement is refused while the prior tempo is still future"
+        );
+        assert_eq!(prior.state(), PublicationState::Published);
+        let held = fixture.decks[1]
+            .publication_guard()
+            .expect("held replacement vote");
+        assert_eq!(held.state(), PublicationState::Preparing);
+        fixture.decks[1].refuse_tempo_vote();
+        fixture.render_blocks(4, fixture.block).await;
+        assert!(
+            fixture.cursor() < far,
+            "the rejection is terminal before the prior frame, cursor={}",
+            fixture.cursor()
+        );
+        let refused = fixture.root_settlements(replacement.seq);
+        assert!(
+            settings_error(&refused, replacement.seq),
+            "the newer root is rejected: {refused:?}"
+        );
+        assert_eq!(prior.state(), PublicationState::Published);
+        fixture.render_until(far + 512).await;
+        let prior_settled = fixture.root_settlements(old.seq);
+        assert!(
+            settings_applied(&prior_settled, old.seq, frame(far)),
+            "the prior far tempo applies at its frame: {prior_settled:?}"
+        );
+        let lanes: Vec<_> = fixture
+            .items
+            .iter()
+            .map(|item| {
+                Capture::for_track(u64::from(*item), RATE).expect("lane at the prior tempo")
+            })
+            .collect();
+        for lane in &lanes {
+            let spans = law_spans(lane, warm..(far + 512));
+            assert_activation_pinned(&spans, i64::from(frame(far)));
+        }
         let at = far + 512;
         let expected: f64 = trajectory_with(&[(far, 60.0)]).beat_at(frame(at)).into();
         let grid = fixture.host.session_grid().await;
-        (refused, grid, at, expected, Fixture::close(fixture))
+        (
+            refused,
+            prior_settled,
+            grid,
+            far,
+            at,
+            expected,
+            Fixture::close(fixture),
+        )
     };
     closing.await;
     assert!(
-        matches!(refused, PlayError::Late),
-        "rejected replacement stays exact: {refused:?}"
+        !refused
+            .iter()
+            .any(|item| matches!(item, HostSettled::Settings { outcome: Ok(_), .. })),
+        "the rejected replacement does not apply: {refused:?}"
+    );
+    assert!(
+        prior.iter().any(|item| {
+            matches!(
+                item,
+                HostSettled::Settings { outcome: Ok(applied), .. } if *applied == frame(far)
+            )
+        }),
+        "both lanes keep the prior publication's frame: {prior:?}"
     );
     assert_beat(&grid, at, expected);
 }

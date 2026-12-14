@@ -37,11 +37,37 @@ impl<P: Protocol> Book<P> {
     }
 
     pub(super) fn basis(&self, target: P::Target, when: When<P::Clock>) -> Option<Seq> {
+        self.basis_without(target, when, None)
+    }
+
+    /// The projected shift of `target` at `when` as if `skipped` were not pending.
+    /// A batch that names `skipped` is judged against the basis `skipped` claimed
+    /// for that same target.
+    pub(super) fn basis_skipping(
+        &self,
+        target: P::Target,
+        when: When<P::Clock>,
+        skipped: Seq,
+    ) -> Option<Seq> {
+        if self.pending.iter().any(|pending| pending.seq == skipped) {
+            self.basis_without(target, when, Some(skipped))
+        } else {
+            self.basis(target, when)
+        }
+    }
+
+    fn basis_without(
+        &self,
+        target: P::Target,
+        when: When<P::Clock>,
+        skipped: Option<Seq>,
+    ) -> Option<Seq> {
         if target.index() >= self.targets {
             return None;
         }
-        self.projected(when)
-            .fold(self.applied[target.index()], |basis, pending| {
+        self.projected_without(when, skipped).fold(
+            self.applied[target.index()],
+            |basis, pending| {
                 if pending
                     .basis
                     .iter()
@@ -51,63 +77,8 @@ impl<P: Protocol> Book<P> {
                 } else {
                     basis
                 }
-            })
-    }
-
-    /// The projected shift of `target` at `when` as if `skipped` were not pending.
-    /// A batch that names `skipped` is judged against the basis `skipped` itself claimed.
-    pub(super) fn basis_skipping(
-        &self,
-        target: P::Target,
-        when: When<P::Clock>,
-        skipped: Seq,
-    ) -> Option<Seq> {
-        if target.index() >= self.targets {
-            return None;
-        }
-        let Some(inherited) = self
-            .pending
-            .iter()
-            .find(|pending| pending.seq == skipped)
-            .map(|pending| {
-                pending
-                    .basis
-                    .iter()
-                    .find(|(index, _)| *index == target.index())
-                    .and_then(|(_, basis)| *basis)
-            })
-        else {
-            return self.basis(target, when);
-        };
-        let mut ledger = self.applied.clone();
-        for pending in self
-            .pending
-            .iter()
-            .take_while(|pending| pending.when <= when)
-        {
-            if pending.seq == skipped
-                || pending
-                    .decision
-                    .as_ref()
-                    .is_some_and(|decision| !decision.is_published())
-            {
-                continue;
-            }
-            let current = pending.basis.iter().all(|&(index, expected)| {
-                let expected = if expected == Some(skipped) {
-                    inherited
-                } else {
-                    expected
-                };
-                ledger[index] == expected
-            });
-            if current {
-                for &(index, _) in &pending.basis {
-                    ledger[index] = Some(pending.seq);
-                }
-            }
-        }
-        ledger[target.index()]
+            },
+        )
     }
 
     pub(super) fn cancel(&mut self, seq: Seq) {
@@ -116,28 +87,50 @@ impl<P: Protocol> Book<P> {
     }
 
     pub(super) fn current_pending(&self) -> impl Iterator<Item = Seq> + '_ {
-        self.projected(When::Deferred).map(|pending| pending.seq)
+        self.projected_without(When::Deferred, None)
+            .map(|pending| pending.seq)
     }
 
-    fn projected(&self, when: When<P::Clock>) -> impl Iterator<Item = &Pending<P>> {
+    /// Pending batches that still project at `when`.
+    ///
+    /// `skipped` is left out. A later batch that named it is judged against the
+    /// basis that batch claimed for each target, which is the basis the
+    /// replacement inherits.
+    fn projected_without(
+        &self,
+        when: When<P::Clock>,
+        skipped: Option<Seq>,
+    ) -> impl Iterator<Item = &Pending<P>> {
+        let claimed = skipped
+            .and_then(|skipped| self.pending.iter().find(|pending| pending.seq == skipped))
+            .map(|pending| pending.basis.clone())
+            .unwrap_or_default();
         let mut ledger = self.applied.clone();
         self.pending
             .iter()
             .take_while(move |pending| pending.when <= when)
-            .filter(|pending| {
-                pending
-                    .decision
-                    .as_ref()
-                    .is_none_or(|decision| decision.is_published())
-            })
             .filter(move |pending| {
-                let current = pending
-                    .basis
-                    .iter()
-                    .all(|&(target, basis)| ledger[target] == basis);
+                if skipped == Some(pending.seq)
+                    || pending
+                        .decision
+                        .as_ref()
+                        .is_some_and(|decision| !decision.is_published())
+                {
+                    return false;
+                }
+                let current = pending.basis.iter().all(|&(index, expected)| {
+                    let expected = match (skipped, expected) {
+                        (Some(skipped), Some(named)) if named == skipped => claimed
+                            .iter()
+                            .find(|(claimed_index, _)| *claimed_index == index)
+                            .and_then(|(_, basis)| *basis),
+                        _ => expected,
+                    };
+                    ledger[index] == expected
+                });
                 if current {
-                    for &(target, _) in &pending.basis {
-                        ledger[target] = Some(pending.seq);
+                    for &(index, _) in &pending.basis {
+                        ledger[index] = Some(pending.seq);
                     }
                 }
                 current
