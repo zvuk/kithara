@@ -321,7 +321,7 @@ async fn run_case_paced(
     tokio,
     native,
     serial,
-    timeout(Duration::from_secs(25)),
+    timeout(Long),
     hang_timeout_secs(1),
     tracing(
         "info,kithara_render::lane=debug,render_refill=trace,kithara_hls=debug,kithara_decode=debug"
@@ -745,13 +745,7 @@ async fn phase_continuity_hls_diag_paced(
 /// across sustained FLAC, the AAC→FLAC switch, 48 kHz resampling, and forced
 /// underruns — so the symptom needs true real-time cpal pressure or the live
 /// production stream, not a paced offline pull.
-#[kithara::test(
-    tokio,
-    native,
-    serial,
-    timeout(Duration::from_secs(25)),
-    hang_timeout_secs(1)
-)]
+#[kithara::test(tokio, native, serial, timeout(Long), hang_timeout_secs(1))]
 #[ignore = "pins real regression — uncompensated decoder warmup at HLS seek/switch seams (cross-codec AAC→FLAC ~1024 samples, HE-AAC v2→FLAC by the codec delay; he_v2 in-variant seek ~40 samples); unignore when HLS decoder-warmup / per-codec algo-delay fix lands"]
 #[case::cross_codec_switch_apple_drm(platform = apple, Fixture::AacWithFlacTop,
         DecoderBackend::Apple,

@@ -357,7 +357,7 @@ async fn queue_seek_at_index(#[case] ladders: &[Ladder], #[case] index: usize) {
     tracing("kithara_queue=debug,kithara_hls=debug,kithara_stream=debug"),
     tokio,
     multi_thread,
-    timeout(Duration::from_secs(20))
+    timeout(Long)
 )]
 #[ignore = "pins real regression — pending downloader request coalescer; unignore when single-flight layer lands"]
 async fn queue_seek_same_url_twice_index0(temp_dir: TestTempDir) {

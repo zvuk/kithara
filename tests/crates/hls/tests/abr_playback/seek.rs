@@ -598,7 +598,7 @@ async fn fetch_burst(
     tokio,
     native,
     flash(false),
-    timeout(Duration::from_secs(5)),
+    timeout(Long),
     hang_timeout_secs(3),
     tracing("kithara_abr_seek=debug")
 )]
