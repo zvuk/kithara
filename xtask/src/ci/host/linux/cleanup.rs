@@ -114,10 +114,11 @@ fn reclaim_images(process: &Process, keep: &[String]) -> Result<()> {
     for image in &superseded {
         process.best_effort("docker", &["rmi", image], "remove a superseded image");
     }
+    let label_filter = format!("label={}", consts::DOCKER_PROJECT_LABEL);
     process.best_effort(
         "docker",
-        &["image", "prune", "--force"],
-        "prune dangling images",
+        &["image", "prune", "--force", "--filter", &label_filter],
+        "prune dangling project images",
     );
     info!(
         removed = superseded.len(),
@@ -130,16 +131,36 @@ fn reclaim_images(process: &Process, keep: &[String]) -> Result<()> {
 /// Remove runner `_temp` entries older than 24 hours so large one-off job
 /// artifacts (e.g. nightly stress outputs) do not sit on disk until the next
 /// job on that runner starts.
+///
+/// Refuses to traverse symlinked ancestors or symlinked `_temp` directories,
+/// and verifies canonical containment under `workspaces` before deleting.
 fn reclaim_stale_runner_temps(host: &LinuxHost) -> Result<()> {
     const MAX_AGE: Duration = Duration::from_secs(24 * 60 * 60);
     let now = SystemTime::now();
+    let workspaces_root = host.cache_root.join("workspaces");
+    if !is_real_directory(&workspaces_root)? {
+        return Ok(());
+    }
+    let canonical_workspaces = workspaces_root
+        .canonicalize()
+        .with_context(|| format!("canonicalizing {}", workspaces_root.display()))?;
     for runner in &host.runners {
-        let temp_dir = host
-            .cache_root
-            .join("workspaces")
-            .join(&runner.name)
-            .join("_temp");
-        if !temp_dir.is_dir() {
+        let runner_dir = workspaces_root.join(&runner.name);
+        if !is_real_directory(&runner_dir)? {
+            continue;
+        }
+        let temp_dir = runner_dir.join("_temp");
+        if !is_real_directory(&temp_dir)? {
+            continue;
+        }
+        let canonical_temp = temp_dir
+            .canonicalize()
+            .with_context(|| format!("canonicalizing {}", temp_dir.display()))?;
+        if !canonical_temp.starts_with(&canonical_workspaces) {
+            tracing::warn!(
+                path = %temp_dir.display(),
+                "skipping runner temp directory outside workspaces root"
+            );
             continue;
         }
         for entry in fs::read_dir(&temp_dir)
@@ -161,6 +182,18 @@ fn reclaim_stale_runner_temps(host: &LinuxHost) -> Result<()> {
         }
     }
     Ok(())
+}
+
+fn is_real_directory(path: &Path) -> Result<bool> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.file_type().is_symlink() => {
+            tracing::warn!(path = %path.display(), "refusing to traverse symlinked CI directory");
+            Ok(false)
+        }
+        Ok(metadata) => Ok(metadata.file_type().is_dir()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error).with_context(|| format!("inspecting {}", path.display())),
+    }
 }
 
 /// The volumes no container holds, and Docker's old build cache.
@@ -728,7 +761,7 @@ mod tests {
             directory.path(),
             Recording::default().with_reply(
                 &["docker", "images", "kithara-ci*"],
-                "kithara-ci:linux-old\nkithara-ci:linux-new\n",
+                "kithara-ci:linux-old\nkithara-ci:linux-new\ncomfyui:0.46.0\n",
             ),
         );
 
@@ -738,14 +771,55 @@ mod tests {
         assert!(recorded.steps().iter().any(|step| {
             step.program == "docker" && step.args == ["rmi", "kithara-ci:linux-old"]
         }));
+        assert!(
+            !recorded
+                .steps()
+                .iter()
+                .any(|step| { step.program == "docker" && step.args == ["rmi", "comfyui:0.46.0"] })
+        );
         assert!(recorded.steps().iter().any(|step| {
-            step.program == "docker" && step.args == ["image", "prune", "--force"]
+            step.program == "docker"
+                && step.args
+                    == [
+                        "image",
+                        "prune",
+                        "--force",
+                        "--filter",
+                        &format!("label={}", consts::DOCKER_PROJECT_LABEL),
+                    ]
         }));
         assert!(recorded.steps().iter().any(|step| {
             step.program == "docker"
                 && step.args.first().is_some_and(|arg| arg == "builder")
                 && step.args.get(1).is_some_and(|arg| arg == "prune")
         }));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinked_runner_temp_is_rejected_without_deleting_target() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut host = super::super::profile::tests::host_fixture();
+        host.cache_root = directory.path().join("cache");
+        let runner_name = host.runners[0].name.clone();
+        let runner_dir = host.cache_root.join("workspaces").join(&runner_name);
+        fs::create_dir_all(&runner_dir).unwrap();
+
+        let outside_target = directory.path().join("outside-target");
+        fs::create_dir_all(&outside_target).unwrap();
+        let outside_file = outside_target.join("keep-me.txt");
+        fs::write(&outside_file, "important").unwrap();
+        let two_days_ago = SystemTime::now() - Duration::from_secs(48 * 60 * 60);
+        fs::File::open(&outside_file)
+            .unwrap()
+            .set_times(fs::FileTimes::new().set_modified(two_days_ago))
+            .unwrap();
+
+        symlink(&outside_target, runner_dir.join("_temp")).unwrap();
+
+        reclaim_stale_runner_temps(&host).unwrap();
+
+        assert!(outside_file.exists());
     }
 
     #[test]

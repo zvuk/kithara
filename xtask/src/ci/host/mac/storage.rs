@@ -64,6 +64,7 @@ pub(super) struct HostStorage<'a> {
     scratch_root: PathBuf,
     config: &'a CiConfig,
     process: &'a Process,
+    lsof_program: PathBuf,
     /// What the volume reports as free, so a test states one world rather than
     /// a pressure and a free-space reading that can contradict each other.
     #[cfg(test)]
@@ -233,6 +234,7 @@ impl<'a> HostStorage<'a> {
             scratch_root: scratch_root(),
             config,
             process,
+            lsof_program: PathBuf::from("/usr/sbin/lsof"),
             #[cfg(test)]
             available_sequence: RefCell::new(VecDeque::new()),
         })
@@ -250,8 +252,14 @@ impl<'a> HostStorage<'a> {
             build_root,
             config,
             process,
+            lsof_program: PathBuf::from("/usr/sbin/lsof"),
             available_sequence: RefCell::new(VecDeque::new()),
         })
+    }
+
+    #[cfg(test)]
+    fn set_lsof_program(&mut self, path: PathBuf) {
+        self.lsof_program = path;
     }
 
     #[cfg(test)]
@@ -477,9 +485,16 @@ impl<'a> HostStorage<'a> {
     /// `workspaces/gitlab/<short_token>/<concurrent_id>/...` where the second
     /// component is numeric, so skipping numeric second-level directories
     /// leaves runner-managed workspaces untouched.
+    ///
+    /// Fails closed on any uncertainty: active leases, any recent modification
+    /// anywhere in the subtree, any `.kithara-ios-build-retained` handoff
+    /// marker, any symlink, or any `lsof` failure/timeout retains the tree.
     fn prune_stale_pipeline_checkouts(&self, age: Duration) -> Result<()> {
         let gitlab_root = self.build_root.join("workspaces/gitlab");
-        if !gitlab_root.is_dir() {
+        let Ok(root_meta) = fs::symlink_metadata(&gitlab_root) else {
+            return Ok(());
+        };
+        if root_meta.file_type().is_symlink() || !root_meta.file_type().is_dir() {
             return Ok(());
         }
         for group in fs::read_dir(&gitlab_root)
@@ -487,7 +502,7 @@ impl<'a> HostStorage<'a> {
         {
             let group_path = group?.path();
             let group_meta = fs::symlink_metadata(&group_path)?;
-            if !group_meta.file_type().is_dir() {
+            if group_meta.file_type().is_symlink() || !group_meta.file_type().is_dir() {
                 continue;
             }
             for project in fs::read_dir(&group_path)
@@ -495,7 +510,10 @@ impl<'a> HostStorage<'a> {
             {
                 let project_path = project?.path();
                 let project_meta = fs::symlink_metadata(&project_path)?;
-                if !project_meta.file_type().is_dir() || is_numeric_dir_name(&project_path) {
+                if project_meta.file_type().is_symlink()
+                    || !project_meta.file_type().is_dir()
+                    || is_numeric_dir_name(&project_path)
+                {
                     continue;
                 }
                 for pipeline in fs::read_dir(&project_path)
@@ -503,18 +521,52 @@ impl<'a> HostStorage<'a> {
                 {
                     let pipeline_path = pipeline?.path();
                     let pipeline_meta = fs::symlink_metadata(&pipeline_path)?;
-                    if !pipeline_meta.file_type().is_dir()
+                    if pipeline_meta.file_type().is_symlink()
+                        || !pipeline_meta.file_type().is_dir()
                         || !is_numeric_dir_name(&pipeline_path)
-                        || !older_than(&pipeline_meta, age)?
                     {
                         continue;
                     }
-                    if self.active(&pipeline_path) {
-                        info!(path = %pipeline_path.display(), "keeping active pipeline checkout");
+                    if self.lease_directory_active(&pipeline_path.join(".kithara-ci-leases"))
+                        || self.legacy_marker_active(&pipeline_path.join(".kithara-ci-active"))
+                    {
+                        info!(path = %pipeline_path.display(), "keeping leased pipeline checkout");
+                        continue;
+                    }
+                    if !subtree_is_stale_and_unretained(&pipeline_path, age) {
+                        info!(path = %pipeline_path.display(), "keeping active or retained pipeline checkout");
+                        continue;
+                    }
+                    let deadline = Instant::now() + Duration::from_secs(15);
+                    if !super::checkouts::owner::tree_is_idle_with(
+                        self.process,
+                        &self.lsof_program,
+                        &pipeline_path,
+                        deadline,
+                    ) {
+                        continue;
+                    }
+                    let Some(name) = pipeline_path.file_name().and_then(|n| n.to_str()) else {
+                        continue;
+                    };
+                    let retired = project_path.join(format!(".retiring-{name}"));
+                    if retired.exists() {
+                        continue;
+                    }
+                    if fs::rename(&pipeline_path, &retired).is_err() {
+                        continue;
+                    }
+                    if !super::checkouts::owner::tree_is_idle_with(
+                        self.process,
+                        &self.lsof_program,
+                        &retired,
+                        Instant::now() + Duration::from_secs(15),
+                    ) {
+                        let _ = fs::rename(&retired, &pipeline_path);
                         continue;
                     }
                     info!(path = %pipeline_path.display(), "removing stale pipeline checkout");
-                    self.remove_path(&pipeline_path)?;
+                    self.remove_path(&retired)?;
                 }
             }
         }
@@ -1433,6 +1485,50 @@ fn is_numeric_dir_name(path: &Path) -> bool {
     path.file_name()
         .and_then(|name| name.to_str())
         .is_some_and(|name| !name.is_empty() && name.bytes().all(|byte| byte.is_ascii_digit()))
+}
+
+fn subtree_is_stale_and_unretained(root: &Path, age: Duration) -> bool {
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(meta) = fs::symlink_metadata(&dir) else {
+            return false;
+        };
+        if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+            return false;
+        }
+        if !older_than(&meta, age).unwrap_or(false) {
+            return false;
+        }
+        let Ok(entries) = fs::read_dir(&dir) else {
+            return false;
+        };
+        for entry in entries {
+            let Ok(entry) = entry else {
+                return false;
+            };
+            let path = entry.path();
+            let Ok(entry_meta) = fs::symlink_metadata(&path) else {
+                return false;
+            };
+            if entry_meta.file_type().is_symlink() {
+                return false;
+            }
+            if !older_than(&entry_meta, age).unwrap_or(false) {
+                return false;
+            }
+            if path
+                .file_name()
+                .is_some_and(|name| name == consts::IOS_BUILD_RETENTION_MARKER)
+                && !older_than(&entry_meta, consts::IOS_BUILD_RETENTION).unwrap_or(false)
+            {
+                return false;
+            }
+            if entry_meta.file_type().is_dir() {
+                stack.push(path);
+            }
+        }
+    }
+    true
 }
 
 /// When the parts of a VM bundle were last written, newest first.
@@ -2392,6 +2488,40 @@ mod tests {
         assert!(checkout.join("xtask/Cargo.toml").is_file());
     }
 
+    #[cfg(unix)]
+    fn write_lsof_stub(directory: &Path, name: &str, exit_code: i32) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+
+        let script = directory.join(name);
+        fs::write(&script, format!("#!/bin/sh\nexit {exit_code}\n")).unwrap();
+        let mut permissions = fs::metadata(&script).unwrap().permissions();
+        permissions.set_mode(0o755);
+        fs::set_permissions(&script, permissions).unwrap();
+        script
+    }
+
+    #[cfg(unix)]
+    fn age_tree(root: &Path, modified: SystemTime) {
+        let mut dirs = vec![root.to_path_buf()];
+        while let Some(dir) = dirs.pop() {
+            for entry in fs::read_dir(&dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    dirs.push(path.clone());
+                }
+                fs::File::open(&path)
+                    .unwrap()
+                    .set_times(FileTimes::new().set_modified(modified))
+                    .unwrap();
+            }
+            fs::File::open(&dir)
+                .unwrap()
+                .set_times(FileTimes::new().set_modified(modified))
+                .unwrap();
+        }
+    }
+
+    #[cfg(unix)]
     #[test]
     fn cleanup_prunes_stale_pipeline_checkouts_when_api_cleanup_is_unset() {
         let directory = tempfile::tempdir().unwrap();
@@ -2409,17 +2539,17 @@ mod tests {
         fs::create_dir_all(stale_pipeline.join("apple-ios-test/1")).unwrap();
         fs::create_dir_all(fresh_pipeline.join("apple-ios-test/2")).unwrap();
         fs::create_dir_all(&runner_slot).unwrap();
-        fs::File::open(&stale_pipeline)
-            .unwrap()
-            .set_times(FileTimes::new().set_modified(SystemTime::now() - 2 * HostStorage::DAY))
-            .unwrap();
+        let two_days_ago = SystemTime::now() - 2 * HostStorage::DAY;
+        age_tree(&stale_pipeline, two_days_ago);
         fs::File::open(build_root.join("workspaces/gitlab/runner/0"))
             .unwrap()
-            .set_times(FileTimes::new().set_modified(SystemTime::now() - 2 * HostStorage::DAY))
+            .set_times(FileTimes::new().set_modified(two_days_ago))
             .unwrap();
 
+        let idle_lsof = write_lsof_stub(directory.path(), "lsof-idle", 1);
         let process = Process::new(directory.path(), BTreeMap::new());
         let mut storage = HostStorage::for_test(&cfg, &process).unwrap();
+        storage.set_lsof_program(idle_lsof);
         storage.set_available_sequence([
             consts::FREE_NORMAL,
             consts::FREE_NORMAL,
@@ -2431,6 +2561,75 @@ mod tests {
         assert!(!stale_pipeline.exists());
         assert!(fresh_pipeline.exists());
         assert!(runner_slot.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cleanup_retains_pipeline_checkout_when_lsof_fails() {
+        let directory = tempfile::tempdir().unwrap();
+        let host_root = directory.path().join("host");
+        let build_root = directory.path().join("builds");
+        fs::create_dir_all(&host_root).unwrap();
+        fs::create_dir_all(&build_root).unwrap();
+        let mut cfg = config(&host_root);
+        cfg.host.build_root = Some(build_root.clone());
+        cfg.host.pipeline_checkout_cleanup = None;
+
+        let stale_pipeline = build_root.join("workspaces/gitlab/disrupt/kithara/2382115");
+        fs::create_dir_all(stale_pipeline.join("apple-ios-test/1")).unwrap();
+        age_tree(&stale_pipeline, SystemTime::now() - 2 * HostStorage::DAY);
+
+        let failing_lsof = write_lsof_stub(directory.path(), "lsof-fail", 2);
+        let process = Process::new(directory.path(), BTreeMap::new());
+        let mut storage = HostStorage::for_test(&cfg, &process).unwrap();
+        storage.set_lsof_program(failing_lsof);
+        storage.set_available_sequence([
+            consts::FREE_NORMAL,
+            consts::FREE_NORMAL,
+            consts::FREE_NORMAL,
+        ]);
+
+        storage.cleanup().unwrap();
+
+        assert!(stale_pipeline.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cleanup_retains_pipeline_checkout_with_pending_handoff() {
+        let directory = tempfile::tempdir().unwrap();
+        let host_root = directory.path().join("host");
+        let build_root = directory.path().join("builds");
+        fs::create_dir_all(&host_root).unwrap();
+        fs::create_dir_all(&build_root).unwrap();
+        let mut cfg = config(&host_root);
+        cfg.host.build_root = Some(build_root.clone());
+        cfg.host.pipeline_checkout_cleanup = None;
+
+        let pipeline = build_root.join("workspaces/gitlab/disrupt/kithara/2382115");
+        let job_dir = pipeline.join("apple-ios-test/1");
+        fs::create_dir_all(&job_dir).unwrap();
+        let two_days_ago = SystemTime::now() - 2 * HostStorage::DAY;
+        age_tree(&pipeline, two_days_ago);
+        fs::write(job_dir.join(consts::IOS_BUILD_RETENTION_MARKER), "").unwrap();
+        fs::File::open(&pipeline)
+            .unwrap()
+            .set_times(FileTimes::new().set_modified(two_days_ago))
+            .unwrap();
+
+        let idle_lsof = write_lsof_stub(directory.path(), "lsof-idle", 1);
+        let process = Process::new(directory.path(), BTreeMap::new());
+        let mut storage = HostStorage::for_test(&cfg, &process).unwrap();
+        storage.set_lsof_program(idle_lsof);
+        storage.set_available_sequence([
+            consts::FREE_NORMAL,
+            consts::FREE_NORMAL,
+            consts::FREE_NORMAL,
+        ]);
+
+        storage.cleanup().unwrap();
+
+        assert!(pipeline.exists());
     }
 
     #[test]
