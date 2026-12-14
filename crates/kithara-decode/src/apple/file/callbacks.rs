@@ -28,6 +28,8 @@ pub(super) enum SizeMode {
     Snapshot(i64),
 }
 
+#[derive(fieldwork::Fieldwork)]
+#[fieldwork(opt_in, get)]
 pub(super) struct CallbackCtx {
     source: RefCell<BoxedSource>,
     packet_window: RefCell<Option<PacketWindow>>,
@@ -36,6 +38,8 @@ pub(super) struct CallbackCtx {
     pub(super) terminal_short_read: Cell<Option<TerminalShortRead>>,
     pub(super) byte_len: OnceLock<Arc<AtomicU64>>,
     size: Cell<SizeMode>,
+    #[field(get, vis = "pub(super)")]
+    origin: u64,
 }
 
 struct PacketWindow {
@@ -52,7 +56,12 @@ struct StagedRange {
 }
 
 impl CallbackCtx {
+    #[cfg(test)]
     pub(super) fn new(source: BoxedSource, size: SizeMode) -> Self {
+        Self::at_origin(source, size, 0)
+    }
+
+    pub(super) fn at_origin(source: BoxedSource, size: SizeMode, origin: u64) -> Self {
         Self {
             source: RefCell::new(source),
             packet_window: RefCell::new(None),
@@ -60,7 +69,14 @@ impl CallbackCtx {
             terminal_short_read: Cell::new(None),
             byte_len: OnceLock::new(),
             size: Cell::new(size),
+            origin,
         }
+    }
+
+    fn absolute(&self, position: u64) -> Result<u64, Error> {
+        self.origin
+            .checked_add(position)
+            .ok_or_else(|| Error::other("AppleAudioFile read_callback: source position overflow"))
     }
 
     pub(super) fn finish_packet(&self) -> DecodeResult<()> {
@@ -107,6 +123,17 @@ impl CallbackCtx {
         })
     }
 
+    fn is_repeated_terminal_read(&self, pos: u64, request: usize) -> bool {
+        self.terminal_short_read.get().is_some_and(|previous| {
+            previous.position == pos
+                && previous.request == request
+                && self
+                    .byte_len
+                    .get()
+                    .is_some_and(|byte_len| byte_len.load(Ordering::Acquire) == previous.end)
+        })
+    }
+
     fn read_full(source: &mut BoxedSource, bytes: &mut [u8]) -> std::io::Result<usize> {
         let mut filled = 0;
         while filled < bytes.len() {
@@ -147,10 +174,11 @@ impl CallbackCtx {
             .map_or(window.bytes.len(), |len| len.min(window.bytes.len())),
             SizeMode::Unknown => window.bytes.len(),
         };
+        let absolute = self.absolute(start).map_err(DecodeError::backend)?;
         let mut source = self.source.borrow_mut();
         let previous = source.stream_position().map_err(DecodeError::backend)?;
         let read = source
-            .seek(SeekFrom::Start(start))
+            .seek(SeekFrom::Start(absolute))
             .map_err(DecodeError::backend)
             .and_then(|_| {
                 Self::read_full(&mut source, &mut window.bytes[..limit])
@@ -277,17 +305,18 @@ impl AudioFileCallbacks for CallbackCtx {
             });
         }
         let request = buffer.len();
-        if let Some(previous) = self.terminal_short_read.get()
-            && previous.position == pos
-            && previous.request == request
-            && self
-                .byte_len
-                .get()
-                .is_some_and(|byte_len| byte_len.load(Ordering::Acquire) == previous.end)
-        {
+        if self.is_repeated_terminal_read(pos, request) {
             return Ok(0);
         }
-        if let Err(err) = self.source.get_mut().seek(SeekFrom::Start(pos)) {
+        let absolute = match self.absolute(pos) {
+            Ok(absolute) => absolute,
+            Err(err) => {
+                self.terminal_short_read.set(None);
+                self.last_error.set(Some(err));
+                return Err(PARAM_ERR);
+            }
+        };
+        if let Err(err) = self.source.get_mut().seek(SeekFrom::Start(absolute)) {
             self.terminal_short_read.set(None);
             self.last_error.set(Some(err));
             return Err(PARAM_ERR);

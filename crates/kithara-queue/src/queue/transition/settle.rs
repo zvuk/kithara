@@ -418,7 +418,11 @@ where
         self.target.as_mut().ok_or(PlayError::NotReady)?.stale = None;
         self.enter_target(index, self.earliest()?, target.reason)?;
         if target.playing {
-            self.transport(TrackCommand::Play { at: When::Next }, out)?;
+            let at = match target.bound {
+                Some(TargetBound::At(frame)) => When::At(frame),
+                _ => When::Next,
+            };
+            self.transport(TrackCommand::Play { at }, out)?;
         }
         Ok(())
     }

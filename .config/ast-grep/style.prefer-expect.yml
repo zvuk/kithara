@@ -29,10 +29,10 @@ rule:
     - pattern: $X.unwrap_or_else(|| panic!($MSG))
     - pattern: $X.unwrap_or_else(|_| panic!($MSG))
 constraints:
-  # Only auto-fix a bare string-literal message without captures.
+  # Report only a bare string literal. A formatted message cannot move to
+  # `.expect` without changing the panic payload, so this rule never rewrites.
   MSG:
     all:
       - kind: string_literal
       - not:
           regex: '\{'
-fix: $X.expect($MSG)

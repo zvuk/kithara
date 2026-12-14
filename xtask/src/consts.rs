@@ -267,9 +267,9 @@ pub(crate) const EPOCH: &str = "1970-01-01T00:00:00Z";
 /// change to one reaches every member, whichever side of a merge made it.
 pub(crate) const WORKSPACE_INPUTS: &[&str] = &["Cargo.toml", "Cargo.lock", ".cargo/"];
 
-/// Repository-wide CI and tooling paths whose movement on the default branch
-/// reaches every open pull request when deciding whether to re-verify.
+/// CI and tooling inputs that invalidate every pull request from either side.
 pub(crate) const GLOBAL_CI_INPUTS: &[&str] = &[
+    ".github/",
     ".gitlab-ci.yml",
     ".gitlab/",
     ".config/",
@@ -1146,3 +1146,11 @@ pub(crate) const HOST_PRESSURE_CPU_STAT_KEYS: &[&str] =
 /// Cgroup v2 `memory.events` keys captured in Linux host health telemetry.
 pub(crate) const HOST_PRESSURE_MEMORY_EVENT_KEYS: &[&str] =
     &["low", "high", "max", "oom", "oom_kill", "oom_group_kill"];
+
+/// Bounded GitLab inventory page used by pipeline checkout retirement.
+pub(crate) const PIPELINE_CHECKOUT_PAGE_LEN: usize = 100;
+pub(crate) const IOS_TEST_PRODUCER_JOB: &str = "apple:ios-test-build";
+pub(crate) const IOS_TEST_CONSUMER_JOB: &str = "apple:ios-test";
+pub(crate) const IOS_TEST_SUITE_DIR: &str = "apple-ios-test";
+pub(crate) const PIPELINE_RETIRING_PREFIX: &str = ".retiring-";
+pub(crate) const PIPELINE_LSOF_OUTPUT_LIMIT: usize = 1024 * 1024;

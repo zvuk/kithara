@@ -13,7 +13,7 @@ use kithara_integration_tests::{
     TestServerHelper,
     bufpool_ext::{TestPools, pools},
     hls_fixture::create_test_downloader,
-    offline::{OfflinePlayer, OfflineWorker},
+    offline::{OfflinePlayer, OfflinePlayerOptions, OfflineWorker},
 };
 use kithara_test_fixtures::{
     SignalAsset,
@@ -62,13 +62,7 @@ async fn with_worker<R>(worker: OfflineWorker, work: impl AsyncFnOnce(&OfflineWo
     }
 }
 
-#[kithara::test(
-    tokio,
-    browser,
-    serial,
-    timeout(Duration::from_secs(10)),
-    hang_timeout_secs(1)
-)]
+#[kithara::test(tokio, browser, serial, timeout(Long), hang_timeout_secs(1))]
 async fn offline_worker_construction_waits_for_its_player() {
     let (release, gate) = oneshot::channel();
     let (built, mut completion) = oneshot::channel();
@@ -102,7 +96,15 @@ async fn offline_worker_construction_waits_for_its_player() {
 
 /// One offline player on the fixture sine, playing with no fade. Everything
 /// that waits on the fixture bytes is opened on the harness thread.
-async fn with_playing_worker<R>(work: impl AsyncFnOnce(&OfflineWorker) -> R) -> R {
+///
+/// `block_on_underrun` is the product switch `kithara-app` sets for an offline
+/// host: the render awaits producer PCM before graph processing, so a decoder
+/// underrun cannot appear as a short read. A measurement that needs whole
+/// blocks opts in; a tap comparison that only mirrors the sink does not.
+async fn with_playing_worker<R>(
+    block_on_underrun: bool,
+    work: impl AsyncFnOnce(&OfflineWorker) -> R,
+) -> R {
     let server = TestServerHelper::new().await;
     let url = server.signal(SignalAsset::MP3_SINE440_60S);
     let region = pools();
@@ -113,7 +115,16 @@ async fn with_playing_worker<R>(work: impl AsyncFnOnce(&OfflineWorker) -> R) -> 
                 .build(),
         )
         .build();
-    let worker = OfflineWorker::new(async move || OfflinePlayer::new(host).await).await;
+    let worker = OfflineWorker::new(async move || {
+        OfflinePlayer::with_options(
+            OfflinePlayerOptions::builder()
+                .block_on_underrun(block_on_underrun)
+                .build(),
+            host,
+        )
+        .await
+    })
+    .await;
     with_worker(worker, async move |worker| {
         worker
             .call(async move |player| {
@@ -195,15 +206,9 @@ async fn render_filled_blocks(worker: &OfflineWorker, blocks: usize) -> Result<V
 }
 
 /// The offline render carries the fixture's signal, read off complete PCM blocks.
-#[kithara::test(
-    tokio,
-    browser,
-    serial,
-    timeout(Duration::from_secs(10)),
-    hang_timeout_secs(1)
-)]
+#[kithara::test(tokio, browser, serial, timeout(Long), hang_timeout_secs(1))]
 async fn offline_render_carries_fixture_signal() {
-    let measured = with_playing_worker(async move |worker| {
+    let measured = with_playing_worker(true, async move |worker| {
         let _warmup = render_blocks(worker, WARMUP_BLOCKS).await;
         render_filled_blocks(worker, MEASURE_BLOCKS).await
     })
@@ -225,15 +230,9 @@ async fn offline_render_carries_fixture_signal() {
     );
 }
 
-#[kithara::test(
-    tokio,
-    browser,
-    serial,
-    timeout(Duration::from_secs(10)),
-    hang_timeout_secs(1)
-)]
+#[kithara::test(tokio, browser, serial, timeout(Long), hang_timeout_secs(1))]
 async fn offline_mix_tap_mirrors_render() {
-    let (rendered, tapped, drops) = with_playing_worker(async move |worker| {
+    let (rendered, tapped, drops) = with_playing_worker(false, async move |worker| {
         let _warmup = render_blocks(worker, WARMUP_BLOCKS).await;
         let mut tap = worker
             .call(async move |player| player.host().attach_tap(Tap::Master, TAP_CAPACITY).await)

@@ -1270,3 +1270,114 @@ async fn deck_fx_chorus_follows_audio_time() {
         "chorus output is not silent"
     );
 }
+
+#[kithara::test(tokio, platform = all)]
+async fn deck_fx_phaser_follows_audio_time() {
+    use kithara::effects::phaser::{Depth, Phaser, PhaserConfig, Rate};
+
+    const CHANGE_AT: usize = LEAD + 1000 + 37;
+
+    let asset = assets::sine_wav_a440_2s;
+    let rack = || -> Vec<FxSlot> { vec![Arc::new(PhaserConfig::default())] };
+    let make_changes = || {
+        vec![
+            DeckFxChange::Param {
+                unit: 0,
+                change: FxParamChange {
+                    index: 0,
+                    value: f64::from(Rate::MAX),
+                },
+            },
+            DeckFxChange::Param {
+                unit: 0,
+                change: FxParamChange {
+                    index: 1,
+                    value: f64::from(Depth::MAX),
+                },
+            },
+        ]
+    };
+
+    let dry = plain_take(asset(), Vec::new()).await;
+    let unchanged = plain_take(asset(), rack()).await;
+    let regular = take(
+        deck(rack(), DeckMixSettings::default()).await,
+        asset(),
+        wet_units(1),
+        vec![(CHANGE_AT, make_changes())],
+        None,
+        TAKE,
+    )
+    .await;
+
+    let harness = deck(rack(), DeckMixSettings::default()).await;
+    set_up(&harness, wet_units(1)).await;
+    let harness = load_source(harness, asset_source(&asset()).into()).await;
+    let base = harness.host().position();
+    let mut irregular = render(&harness, LEAD).await;
+    send(&harness, at(base, CHANGE_AT), make_changes()).await;
+    let mut rendered = LEAD;
+    for &block in [37, 64, 13, 50, 1, 63].iter().cycle() {
+        if rendered >= TAKE {
+            break;
+        }
+        let block = block.min(TAKE - rendered);
+        irregular.extend(render(&harness, block).await);
+        rendered += block;
+    }
+    assert_eq!(harness.metrics().underruns(), 0);
+    harness.close().await;
+
+    let mut reference = Phaser::new(
+        NonZeroU32::new(SAMPLE_RATE).expect("fixture rate"),
+        NonZeroU32::new(96_000).expect("max rate"),
+        PhaserConfig::default(),
+    )
+    .expect("prepared phaser");
+    // The setup callback opens INSERT on silence; the phaser LFO advances through it.
+    let _ = wet(&mut reference, &vec![0.0; transition() * CHANNELS]);
+    let mut expected_wet = wet(&mut reference, &dry[..CHANGE_AT * CHANNELS]);
+    for change in [(0, f64::from(Rate::MAX)), (1, f64::from(Depth::MAX))] {
+        reference
+            .set(FxParamChange {
+                index: change.0,
+                value: change.1,
+            })
+            .expect("valid timed change");
+    }
+    expected_wet.extend(wet(&mut reference, &dry[CHANGE_AT * CHANNELS..]));
+
+    assert_eq!(
+        regular.iter().map(|s| s.to_bits()).collect::<Vec<_>>(),
+        irregular.iter().map(|s| s.to_bits()).collect::<Vec<_>>(),
+        "phaser output is bit-identical regardless of block partition"
+    );
+    assert_same(
+        &regular,
+        &expected_wet,
+        "regular phaser matches the standalone reference",
+    );
+    let first_diff_frame = regular
+        .as_chunks::<CHANNELS>()
+        .0
+        .iter()
+        .zip(unchanged.as_chunks::<CHANNELS>().0)
+        .position(|(r, u)| r[0].to_bits() != u[0].to_bits() || r[1].to_bits() != u[1].to_bits());
+    assert_eq!(
+        first_diff_frame,
+        Some(CHANGE_AT),
+        "the phaser diverges from unchanged right at CHANGE_AT"
+    );
+    assert!(
+        regular
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .any(|frame| frame[0].to_bits() != frame[1].to_bits()),
+        "quadrature LFO separates left and right"
+    );
+    assert!(
+        regular.iter().all(|s| s.is_finite()) && regular.iter().any(|s| s.abs() > FLOOR),
+        "phaser output is finite and audible"
+    );
+}

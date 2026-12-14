@@ -230,6 +230,13 @@ impl<T: StreamType> Read for SharedStream<T> {
 
 impl<T: StreamType> Seek for SharedStream<T> {
     fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
+        if self
+            .reader_control
+            .as_ref()
+            .is_some_and(ReaderControl::retired_seek)
+        {
+            return self.probe_seek(pos);
+        }
         if self.is_blocking() {
             self.inner
                 .lock()

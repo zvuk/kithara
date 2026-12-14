@@ -88,6 +88,9 @@ pub(crate) struct CiHost {
     /// refusing to load would refuse every job on the host.
     #[serde(default = "default_job_room_wait_seconds")]
     pub(crate) job_room_wait_seconds: u64,
+    /// Optional project-scoped authority for retiring completed pipeline checkouts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) pipeline_checkout_cleanup: Option<PipelineCheckoutCleanup>,
     pub(crate) quota_bytes: u64,
     pub(crate) reject_bytes: u64,
     /// The trees directly below a CI root that cleanup may remove whole.
@@ -107,6 +110,52 @@ pub(crate) struct CiHost {
     /// on every host that has no Windows guest at all.
     #[serde(default)]
     pub(crate) windows: Option<WindowsGuest>,
+}
+
+/// A separate read-only credential; bridge and runner secrets remain isolated.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct PipelineCheckoutCleanup {
+    pub(crate) project_path: String,
+    pub(crate) token_file: PathBuf,
+}
+
+impl PipelineCheckoutCleanup {
+    fn validate(&self) -> Result<()> {
+        if checkout_project_segments(&self.project_path).is_none() {
+            bail!("pipeline_checkout_cleanup.project_path must name a project without traversal");
+        }
+        if !self.token_file.is_absolute()
+            || self.token_file.components().any(|part| {
+                matches!(
+                    part,
+                    std::path::Component::CurDir | std::path::Component::ParentDir
+                )
+            })
+        {
+            bail!(
+                "pipeline_checkout_cleanup.token_file must be an absolute path without traversal"
+            );
+        }
+        Ok(())
+    }
+}
+
+/// Normal namespace segments shared by the host profile and checkout layout.
+pub(crate) fn checkout_project_segments(path: &str) -> Option<Vec<&str>> {
+    let parts: Vec<&str> = path.split('/').collect();
+    if parts.len() < 2
+        || parts.iter().any(|part| {
+            part.is_empty()
+                || matches!(*part, "." | "..")
+                || !part
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
+        })
+    {
+        return None;
+    }
+    Some(parts)
 }
 
 /// Throwaway macOS guest settings used only by guest-runner commands.
@@ -162,6 +211,9 @@ impl CiHost {
     }
 
     pub(crate) fn validate(&self) -> Result<()> {
+        if let Some(cleanup) = &self.pipeline_checkout_cleanup {
+            cleanup.validate()?;
+        }
         for (name, path) in [
             ("android_home", &self.android_home),
             ("brew_root", &self.brew_root),
@@ -518,6 +570,67 @@ fn safe_account(value: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pipeline_checkout_cleanup_is_opt_in_and_round_trips() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("host.toml");
+        let mut host = super::super::fixture().host;
+        assert!(host.pipeline_checkout_cleanup.is_none());
+        host.stage(&path).unwrap().persist().unwrap();
+        assert!(
+            !fs::read_to_string(&path)
+                .unwrap()
+                .contains("pipeline_checkout_cleanup")
+        );
+
+        host.pipeline_checkout_cleanup = Some(PipelineCheckoutCleanup {
+            project_path: "group/subgroup/project".into(),
+            token_file: directory.path().join("read-api.token"),
+        });
+        host.stage(&path).unwrap().persist().unwrap();
+        let loaded = CiHost::load(&path).unwrap();
+        let cleanup = loaded.pipeline_checkout_cleanup.unwrap();
+        assert_eq!(cleanup.project_path, "group/subgroup/project");
+        assert_eq!(cleanup.token_file, directory.path().join("read-api.token"));
+    }
+
+    #[test]
+    fn pipeline_checkout_cleanup_rejects_ambiguous_project_paths() {
+        for project_path in [
+            "",
+            "group",
+            "/group/project",
+            "group//project",
+            "group/../project",
+            "group/./project",
+            "group/project/",
+            "group/%2fproject",
+            "group\\project/name",
+        ] {
+            let mut host = super::super::fixture().host;
+            host.pipeline_checkout_cleanup = Some(PipelineCheckoutCleanup {
+                project_path: project_path.into(),
+                token_file: PathBuf::from("/private/ci/read-api.token"),
+            });
+            assert!(
+                host.validate().is_err(),
+                "accepted project path {project_path}"
+            );
+        }
+    }
+
+    #[test]
+    fn pipeline_checkout_cleanup_requires_an_absolute_token_path() {
+        for token_file in ["read-api.token", "/private/ci/../read-api.token"] {
+            let mut host = super::super::fixture().host;
+            host.pipeline_checkout_cleanup = Some(PipelineCheckoutCleanup {
+                project_path: "group/project".into(),
+                token_file: PathBuf::from(token_file),
+            });
+            assert!(host.validate().is_err(), "accepted token path {token_file}");
+        }
+    }
 
     #[test]
     fn build_cache_size_converts_decimal_gigabytes_to_bytes() {

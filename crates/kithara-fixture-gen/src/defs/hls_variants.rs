@@ -267,8 +267,7 @@ impl Profile {
 }
 
 fn inputs() -> Vec<VariantInput> {
-    let mut profiles = Vec::new();
-    for (segments, seconds) in [
+    let mut profiles = [
         (1, 2.0),
         (3, 4.0),
         (4, 1.0),
@@ -287,9 +286,10 @@ fn inputs() -> Vec<VariantInput> {
         (30, 4.0),
         (40, 4.0),
         (50, 4.0),
-    ] {
-        profiles.push(Profile::new(&[AudioCodec::AacLc], segments, seconds));
-    }
+    ]
+    .into_iter()
+    .map(|(segments, seconds)| Profile::new(&[AudioCodec::AacLc], segments, seconds))
+    .collect::<Vec<_>>();
     profiles.push(Profile::new(
         &[AudioCodec::AacLc, AudioCodec::Flac],
         37,

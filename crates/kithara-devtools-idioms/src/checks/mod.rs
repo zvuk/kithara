@@ -39,6 +39,7 @@ pub(crate) mod nested_if_let_pyramid;
 pub(crate) mod no_passthrough_builder;
 pub(crate) mod parallel_loops;
 pub(crate) mod pointwise_loop;
+pub(crate) mod pure_collect_loop;
 mod registry;
 pub(crate) mod retry_fallback;
 pub(crate) mod thin_wrapper_economy;

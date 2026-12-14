@@ -29,6 +29,8 @@ _shared:
     just lint style
 
 # Fast local chain: formatting, Clippy, ast-grep, typos, and both ratchets.
+# `pure_collect_loop` is not in this chain or in `gate`. It runs with
+# `just lint idioms`, and therefore with `static` and `full`.
 fast:
     just lint _shared
     just lint idioms --check derivable_getter --check derivable_delegation
@@ -59,6 +61,34 @@ static:
 full:
     just lint static
     just test run --lane=tooling '--narrow=package(xtask)' --retries=0
+
+# Apply the existing mechanical autofixes to the given workspace-relative
+# paths, then format those paths. Without a path the command refuses, so it
+# does not rewrite the workspace or another owner's dirty files. Formatting
+# stays on the same paths; `just fmt` remains the whole-tree command. A step
+# that still reports diagnostics does not skip the rest. Inspect the diff
+# before committing. The commit hook and CI stay check-only.
+[positional-arguments]
+fix *PATHS:
+    #!/usr/bin/env bash
+    set -uo pipefail
+    if [ "$#" -eq 0 ]; then
+      echo "just lint fix requires a workspace-relative path. It does not rewrite the workspace." >&2
+      exit 2
+    fi
+    status=0
+    path_args=()
+    for path in "$@"; do
+      path_args+=(--path "$path")
+    done
+    just lint ast-grep --fix --allow-dirty -- "$@" || status=1
+    just lint style --fix --allow-dirty "${path_args[@]}" || status=1
+    just lint idioms --fix --allow-dirty "${path_args[@]}" || status=1
+    just lint typos --fix --allow-dirty -- "$@" || status=1
+    for path in "$@"; do
+      just _xtask format --allow-dirty -- "$path" || status=1
+    done
+    exit "$status"
 
 # Deterministic offline Tier 1 validation for Kithara-owned skills (skips
 # upstream vendor skills marked with `generatedBy:`).

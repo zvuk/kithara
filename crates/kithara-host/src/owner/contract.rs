@@ -142,6 +142,7 @@ pub enum HostCommand<D: ?Sized> {
 }
 
 /// The final outcome of a host-settings batch.
+#[derive(Clone, Debug)]
 pub enum HostSettled {
     Settings {
         seq: Seq,

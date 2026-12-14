@@ -827,7 +827,7 @@ async fn request_lifecycle(events: &mut EventReceiver<TestEvent>) -> Vec<Downloa
     }
 }
 
-#[kithara::test(tokio, timeout(Duration::from_secs(5)))]
+#[kithara::test(tokio, timeout(Long))]
 async fn channel_request_publishes_completion() {
     let server = TestHttpServer::new(Router::new().route("/data", get(|| async { "body" }))).await;
     let bus = EventBus::new(16);
@@ -875,7 +875,7 @@ async fn channel_request_publishes_completion() {
     assert!(*bandwidth_bps > 0);
 }
 
-#[kithara::test(tokio, timeout(Duration::from_secs(5)))]
+#[kithara::test(tokio, timeout(Long))]
 async fn channel_request_publishes_failure() {
     let server = TestHttpServer::new(
         Router::new().route("/missing", get(|| async { StatusCode::NOT_FOUND })),
@@ -905,7 +905,7 @@ async fn channel_request_publishes_failure() {
     );
 }
 
-#[kithara::test(tokio, timeout(Duration::from_secs(5)))]
+#[kithara::test(tokio, timeout(Long))]
 async fn channel_request_publishes_cancellation() {
     let entered = Arc::new(Notify::default());
     let handler_entered = Arc::clone(&entered);

@@ -146,7 +146,7 @@ where
                 wrap,
             ),
         };
-        let Some(id) = next else {
+        let Some(id) = next.or_else(|| self.same_frame_manual_successor(reason, at)) else {
             if matches!(at, When::At(_)) {
                 return Err(PlayError::NotReady.into());
             }
@@ -172,8 +172,40 @@ where
         )
     }
 
+    /// `id` at `frame` is the armed manual handover: that item, that exact
+    /// frame, and the pending handover of the same item.
+    pub(super) fn same_frame_pending_manual(&self, id: TrackId, frame: SessionFrame) -> bool {
+        self.pending_handover
+            .is_some_and(|pending| pending.item == id)
+            && self.target.is_some_and(|target| {
+                !target.auto
+                    && target.to == id
+                    && matches!(target.bound, Some(TargetBound::At(bound)) if bound == frame)
+            })
+    }
+
+    /// The pending manual successor, when a user exact `Next` names that
+    /// handover's frame and ordinary navigation has nothing after it.
+    fn same_frame_manual_successor(
+        &self,
+        reason: AdvanceReason,
+        at: When<SessionFrame>,
+    ) -> Option<TrackId> {
+        if reason != AdvanceReason::UserNext {
+            return None;
+        }
+        let When::At(frame) = at else {
+            return None;
+        };
+        let id = self.target?.to;
+        self.same_frame_pending_manual(id, frame).then_some(id)
+    }
+
     fn check_next_at(&self, id: TrackId, frame: SessionFrame) -> Result<(), PlayError> {
-        if self.pending_handover.is_some() && self.target.is_some_and(|target| !target.auto) {
+        if self.pending_handover.is_some()
+            && self.target.is_some_and(|target| !target.auto)
+            && !self.same_frame_pending_manual(id, frame)
+        {
             return Err(PlayError::NotReady);
         }
         let prepared = self

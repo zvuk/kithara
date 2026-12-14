@@ -275,17 +275,15 @@ pub trait Decoder: Send + 'static {
 
     /// Decode the next chunk of PCM data.
     ///
-    /// Returns [`DecoderChunkOutcome::Chunk`] with PCM data,
-    /// [`DecoderChunkOutcome::Advanced`] when input or buffered codec work moved
-    /// forward without PCM and decoding should simply be called again,
-    /// [`DecoderChunkOutcome::Pending`] with a typed [`PendingReason`]
-    /// when the underlying source aborted (seek pending, transient
-    /// backpressure), or [`DecoderChunkOutcome::Eof`] at natural end
-    /// of stream. Real decoder/codec failures surface as
-    /// [`crate::error::DecodeError`] via the `Err` arm.
+    /// [`DecoderChunkOutcome::Chunk`] carries the PCM.
+    /// [`DecoderChunkOutcome::Advanced`] means input or buffered codec work moved
+    /// forward without PCM, so decoding is called again.
+    /// [`DecoderChunkOutcome::Pending`] carries a typed [`PendingReason`] when the
+    /// source aborted (seek pending, or transient backpressure).
+    /// [`DecoderChunkOutcome::Eof`] is the natural end of the stream. Decoder and
+    /// codec failures are [`crate::error::DecodeError`] on the `Err` arm.
     ///
     /// # Errors
-    ///
     /// Returns [`crate::error::DecodeError`] if decoding fails.
     fn next_chunk(&mut self) -> DecodeResult<DecoderChunkOutcome>;
 
@@ -343,17 +341,15 @@ pub trait Decoder: Send + 'static {
 
     /// Seek to a time position.
     ///
-    /// On success returns [`DecoderSeekOutcome::Landed`] with the
-    /// authoritative landed position (often a granule boundary near
-    /// the requested target — never assume `landed_at == pos`), or
-    /// [`DecoderSeekOutcome::PastEof`] when the target is beyond the
-    /// decoder's known duration. [`DecoderSeekOutcome::Pending`] carries no landing
-    /// coordinate; use [`Self::prepare_seek`] to continue that operation.
+    /// On success, [`DecoderSeekOutcome::Landed`] is the authoritative landed
+    /// position, often a granule boundary near the requested target — never
+    /// assume `landed_at == pos`. [`DecoderSeekOutcome::PastEof`] means the target
+    /// is beyond the decoder's known duration. [`DecoderSeekOutcome::Pending`]
+    /// carries no landing coordinate; use [`Self::prepare_seek`] to continue it.
     ///
     /// # Errors
-    ///
-    /// Returns [`crate::error::DecodeError::SeekFailed`] if seeking is not supported
-    /// or the position is invalid for reasons other than past-EOF.
+    /// Returns [`crate::error::DecodeError::SeekFailed`] when seeking is not
+    /// supported, or the position is invalid for a reason other than past-EOF.
     fn seek(&mut self, pos: Duration) -> DecodeResult<DecoderSeekOutcome>;
 
     /// Seeks while retaining the native sample at or before `pos` for later rendering.

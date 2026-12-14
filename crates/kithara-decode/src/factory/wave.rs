@@ -2,7 +2,7 @@ use std::io::{Seek, SeekFrom};
 
 use kithara_bufpool::HasPool;
 use kithara_resampler::ResamplerBackend;
-use symphonia_core::{formats::FormatOptions, io::ReadBytes};
+use symphonia_core::formats::FormatOptions;
 use symphonia_format_riff::WavReader;
 
 use super::{
@@ -21,24 +21,33 @@ pub(super) fn build_wave_decoder(
         impl HasPool<u8> + HasPool<f32> + Send + Sync + 'static,
     >,
 ) -> DecodeResult<Box<dyn Decoder>> {
-    let audio_start = skip_id3_tags(&mut source, 0)?;
+    let origin = source.stream_position()?;
+    let control = super::origin::ensure_reader_control(&mut config.reader_control);
+    let (mut source, hold) = super::origin::hold_contract_origin(source, origin, &control);
+    let audio_start = skip_id3_tags(&mut source, origin)?;
     let (_, block_align) = sniff_wav_format(&mut source)?;
-    source.seek(SeekFrom::Start(0))?;
-    let demuxer = open_reader(source, &mut config, Some(block_align), |mut stream| {
-        stream
-            .ignore_bytes(audio_start)
-            .map_err(DecodeError::backend)?;
-        Ok(Box::new(
-            WavReader::try_new(stream, FormatOptions::default()).map_err(DecodeError::backend)?,
-        ))
-    })?;
+    source.seek(SeekFrom::Start(audio_start))?;
+    let demuxer = open_reader(
+        source,
+        &mut config,
+        Some(block_align),
+        hold.restore_flag(),
+        |stream| {
+            Ok(Box::new(
+                WavReader::try_new(stream, FormatOptions::default())
+                    .map_err(DecodeError::backend)?,
+            ))
+        },
+    )?;
     let codec = PcmCodec::open(&demuxer.native_params)?;
-    finish(demuxer, codec, config)
+    let decoder = finish(demuxer, codec, config)?;
+    hold.commit();
+    Ok(decoder)
 }
 
 #[cfg(test)]
 mod tests {
-    use std::io::Cursor;
+    use std::io::{Cursor, Seek, SeekFrom};
 
     use kithara_platform::time::Duration;
     use kithara_resampler::NoResamplerBackend;
@@ -62,6 +71,9 @@ mod tests {
             &bytes[usize::try_from(range.start).unwrap()..usize::try_from(range.end).unwrap()];
         let config: DecoderConfig<NoResamplerBackend, TestPools> =
             DecoderConfig::builder().pools(pools()).build();
+        source
+            .seek(SeekFrom::Start(0))
+            .expect("rewind after the payload probe");
         let mut decoder = build_wave_decoder(source, config).expect("native lossless WAV");
         let spec = decoder.spec();
         assert_eq!(spec.sample_rate.get(), 192_000);
@@ -100,5 +112,37 @@ mod tests {
                 u32::from_le_bytes(payload[at..at + 4].try_into().unwrap())
             );
         }
+    }
+
+    #[kithara::test(native)]
+    fn native_wave_opens_the_wav_at_the_current_cursor() {
+        let suffix = signal_profile_wav_pcm_f32le_192000_2ch_32bit()
+            .bytes()
+            .to_vec();
+        let prefix = {
+            let mut wav = b"RIFF".to_vec();
+            wav.extend_from_slice(&36_u32.to_le_bytes());
+            wav.extend_from_slice(b"WAVEfmt ");
+            wav.extend_from_slice(&16_u32.to_le_bytes());
+            wav.extend_from_slice(&1_u16.to_le_bytes());
+            wav.extend_from_slice(&1_u16.to_le_bytes());
+            wav.extend_from_slice(&44_100_u32.to_le_bytes());
+            wav.extend_from_slice(&88_200_u32.to_le_bytes());
+            wav.extend_from_slice(&2_u16.to_le_bytes());
+            wav.extend_from_slice(&16_u16.to_le_bytes());
+            wav.extend_from_slice(b"data");
+            wav.extend_from_slice(&0_u32.to_le_bytes());
+            wav
+        };
+        let at = u64::try_from(prefix.len()).unwrap();
+        let mut bytes = prefix;
+        bytes.extend_from_slice(&suffix);
+        let mut source: BoxedSource = Box::new(Cursor::new(bytes));
+        source.seek(SeekFrom::Start(at)).unwrap();
+        let config: DecoderConfig<NoResamplerBackend, TestPools> =
+            DecoderConfig::builder().pools(pools()).build();
+        let decoder = build_wave_decoder(source, config).expect("WAV at the cursor");
+        assert_eq!(decoder.spec().sample_rate.get(), 192_000);
+        assert_eq!(decoder.spec().channels(), 2);
     }
 }

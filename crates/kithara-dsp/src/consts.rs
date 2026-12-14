@@ -23,6 +23,9 @@ pub(crate) const SETTLE_CHUNK: usize = 64;
 pub(crate) const SETTLE_FLOOR_LOG2: f64 = -24.0;
 /// Biquad input and output peaks at or below this reset the state.
 pub(crate) const SILENT_PEAK: f32 = 1.0e-9;
+/// Summed squared all-pass states and previous output, per channel, at or
+/// below which a silent cascade clears its history: −120 dBFS.
+pub(crate) const ALLPASS_RESIDUAL_ENERGY: f64 = 1.0e-12;
 /// Consecutive stream frames required to retire a quiet biquad state.
 pub(crate) const SECTION_MEMORY: usize = 2;
 

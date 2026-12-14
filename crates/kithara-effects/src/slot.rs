@@ -2,7 +2,7 @@ use std::num::NonZeroU32;
 
 use kithara_bufpool::{PoolError, PoolRegion};
 
-use crate::{DeckEffect, chorus::ChorusError, reverb::ReverbError};
+use crate::{DeckEffect, chorus::ChorusError, phaser::PhaserError, reverb::ReverbError};
 
 /// An immutable definition that prepares a fresh processor for each deck.
 pub trait FxSlot<S>: Send + Sync {
@@ -28,6 +28,8 @@ pub enum FxPrepareError {
     Reverb(ReverbError),
     #[error(transparent)]
     Chorus(ChorusError),
+    #[error(transparent)]
+    Phaser(#[from] PhaserError),
 }
 
 impl From<ReverbError> for FxPrepareError {

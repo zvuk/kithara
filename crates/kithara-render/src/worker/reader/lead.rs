@@ -4,16 +4,14 @@ use std::{collections::VecDeque, num::NonZeroUsize};
 ///
 /// The lead is bounded in frames, not packets: a short packet ending a source
 /// revision takes only its own frames, so the next packet still fits beside it.
-/// A reader spends its packets in order, so once it takes a packet every
-/// packet it took before is spent, whether or not it ever hands that one back.
-/// The latest packet it took is spent once every packet taken has come back,
-/// and otherwise has at least one frame behind the read mark, so the lead past
-/// that mark never reaches `(chunks + 1)` quanta. The ring has `chunks + 1`
-/// slots: the frame bound queues at most `chunks` whole quanta, which leaves
-/// one slot for the short packet a boundary cuts in front of them, and a source
-/// whose packets stay below the quantum queues as many packets as before the
-/// lead was counted in frames, plus that one. Packet weights are kept from
-/// admission, since a reader may trim or keep a packet it takes.
+/// Packets are spent in order: taking one spends every packet taken before it,
+/// whether or not that one is handed back. The latest is spent once every taken
+/// packet has come back; otherwise it has a frame behind the read mark, so the
+/// lead never reaches `(chunks + 1)` quanta. The ring has `chunks + 1` slots.
+/// The frame bound queues at most `chunks` whole quanta and leaves one slot for
+/// the short packet a boundary cuts in front of them. A source under the quantum
+/// queues as many packets as before the lead was counted in frames, plus one.
+/// Weights stay from admission: a reader may trim or keep a packet it takes.
 pub(in crate::worker) struct PcmLead {
     limit: usize,
     quantum: usize,

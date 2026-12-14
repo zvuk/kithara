@@ -20,4 +20,6 @@ mod offline_recording;
 #[cfg(not(target_arch = "wasm32"))]
 mod send_fx;
 #[cfg(not(target_arch = "wasm32"))]
+mod session_publication;
+#[cfg(not(target_arch = "wasm32"))]
 mod underrun;

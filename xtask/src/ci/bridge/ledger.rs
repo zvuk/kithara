@@ -11,6 +11,7 @@ use kithara_devtools::lock::{FileLock, Wait};
 use serde::{Deserialize, Serialize};
 
 use super::model::{Scope, VerificationState};
+use crate::affected::DisjointCheck;
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -42,6 +43,18 @@ pub(super) struct LedgerEntry {
     /// its full run follows the draft's verdict.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(super) turned_ready: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) base_advance: Option<BaseAdvance>,
+}
+
+/// An auditable decision tied to both exact bases and the unchanged head.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct BaseAdvance {
+    pub(super) head_sha: String,
+    pub(super) base_1: String,
+    pub(super) base_2: String,
+    pub(super) disjoint_check: DisjointCheck,
 }
 
 /// The part of a full verification that an earlier run of the same head did
@@ -218,7 +231,8 @@ impl Ledger {
                 }
                 return Ok(entry.clone());
             }
-            let entry = fresh(scope)?;
+            let mut entry = fresh(scope)?;
+            entry.updated_at = admitted_updated_at(data, head_sha)?;
             data.verifications.insert(key, entry.clone());
             self.write(data)?;
             Ok(entry)
@@ -308,20 +322,7 @@ impl Ledger {
     /// The pipeline whose jobs answer for this verification: its own, or that
     /// of the verification it carried its verdict from.
     pub(super) fn answering_pipeline(&self, head_sha: &str, base_sha: &str) -> Result<Option<u64>> {
-        self.with_locked_data(|data| {
-            let mut key = ledger_key(head_sha, base_sha);
-            for _ in 0..=data.verifications.len() {
-                let Some(entry) = data.verifications.get(&key) else {
-                    return Ok(None);
-                };
-                match (entry.pipeline_id, &entry.carried_from) {
-                    (Some(id), _) => return Ok(Some(id)),
-                    (None, Some(from)) => key.clone_from(from),
-                    (None, None) => return Ok(None),
-                }
-            }
-            bail!("verification {key} carries its verdict in a cycle")
-        })
+        self.with_locked_data(|data| answering_pipeline(data, head_sha, base_sha))
     }
 
     /// Stand a verified head on a new base whose move reaches none of what
@@ -332,15 +333,35 @@ impl Ledger {
         from_base: &str,
         base_sha: &str,
         detail: String,
+        disjoint_check: &DisjointCheck,
     ) -> Result<()> {
-        let entry = LedgerEntry {
+        let mut entry = LedgerEntry {
             state: VerificationState::Verified,
             announced: true,
             detail: Some(detail),
             carried_from: Some(ledger_key(head_sha, from_base)),
+            base_advance: Some(BaseAdvance {
+                head_sha: head_sha.to_owned(),
+                base_1: from_base.to_owned(),
+                base_2: base_sha.to_owned(),
+                disjoint_check: disjoint_check.clone(),
+            }),
             ..fresh(Scope::Full)?
         };
         self.with_locked_data(|data| {
+            let from = ledger_key(head_sha, from_base);
+            let prior = data
+                .verifications
+                .get(&from)
+                .context("no prior green verification")?;
+            if prior.state != VerificationState::Verified
+                || prior.scope != Scope::Full
+                || answering_pipeline(data, head_sha, from_base)?.is_none()
+                || disjoint_check.classification() != "LOW_RISK_DISJOINT"
+            {
+                bail!("verification {from} has no disjoint full-green proof");
+            }
+            entry.updated_at = advance_updated_at(entry.updated_at, prior.updated_at)?;
             let key = ledger_key(head_sha, base_sha);
             if data.verifications.contains_key(&key) {
                 bail!("verification {key} is already open");
@@ -359,7 +380,7 @@ impl Ledger {
         base_sha: &str,
         jobs: Vec<String>,
     ) -> Result<()> {
-        let entry = LedgerEntry {
+        let mut entry = LedgerEntry {
             repeats: Some(Repeat::Failed {
                 from: ledger_key(head_sha, from_base),
                 jobs,
@@ -371,6 +392,7 @@ impl Ledger {
             if data.verifications.contains_key(&key) {
                 bail!("verification {key} is already open");
             }
+            entry.updated_at = admitted_updated_at(data, head_sha)?;
             data.verifications.insert(key, entry);
             self.write(data)
         })
@@ -534,14 +556,7 @@ impl Ledger {
                 })
                 .context("a recorded head has no latest verification")?;
             let mut entry = fresh(latest.1.scope)?;
-            // Later updates must retain this ordering while the clock catches up.
-            entry.updated_at = unix_time()?.max(
-                latest
-                    .1
-                    .updated_at
-                    .checked_add(1)
-                    .context("verification timestamp overflowed")?,
-            );
+            entry.updated_at = admitted_updated_at(data, head_sha)?;
             let admitted = entry.clone();
             data.verifications.insert(key, entry);
             self.write(data)?;
@@ -685,11 +700,27 @@ fn reopen(entry: &mut LedgerEntry) -> Result<()> {
     entry.tree = None;
     entry.tests = None;
     entry.carried_from = None;
+    entry.base_advance = None;
     entry.updated_at = entry.updated_at.max(unix_time()?);
     Ok(())
 }
 
 /// A first attempt that has run nothing yet.
+fn answering_pipeline(data: &LedgerData, head_sha: &str, base_sha: &str) -> Result<Option<u64>> {
+    let mut key = ledger_key(head_sha, base_sha);
+    for _ in 0..=data.verifications.len() {
+        let Some(entry) = data.verifications.get(&key) else {
+            return Ok(None);
+        };
+        match (entry.pipeline_id, &entry.carried_from) {
+            (Some(id), _) => return Ok(Some(id)),
+            (None, Some(from)) => key.clone_from(from),
+            (None, None) => return Ok(None),
+        }
+    }
+    bail!("verification {key} carries its verdict in a cycle")
+}
+
 fn fresh(scope: Scope) -> Result<LedgerEntry> {
     Ok(LedgerEntry {
         state: VerificationState::Testing,
@@ -704,6 +735,7 @@ fn fresh(scope: Scope) -> Result<LedgerEntry> {
         tests: None,
         carried_from: None,
         turned_ready: false,
+        base_advance: None,
     })
 }
 
@@ -742,6 +774,32 @@ fn unix_time() -> Result<u64> {
         .duration_since(UNIX_EPOCH)
         .context("system clock is before Unix epoch")?
         .as_secs())
+}
+
+/// A new receipt of this head sorts after its latest receipt, even when that
+/// receipt sits ahead of the clock or its key sorts later.
+fn admitted_updated_at(data: &LedgerData, head_sha: &str) -> Result<u64> {
+    let now = unix_time()?;
+    let Some(prior) = data
+        .verifications
+        .iter()
+        .filter_map(|(key, entry)| {
+            let (head, _) = key.split_once(':')?;
+            (head == head_sha).then_some(entry.updated_at)
+        })
+        .max()
+    else {
+        return Ok(now);
+    };
+    advance_updated_at(now, prior)
+}
+
+fn advance_updated_at(now: u64, prior: u64) -> Result<u64> {
+    Ok(now.max(
+        prior
+            .checked_add(1)
+            .context("verification timestamp overflowed")?,
+    ))
 }
 
 #[cfg(test)]
@@ -806,6 +864,27 @@ mod tests {
         ledger
             .finish(head, base, entry.attempt, 42, state, None)
             .unwrap();
+    }
+
+    fn stamp(ledger: &Ledger, head: &str, base: &str, updated_at: u64) {
+        let key = ledger_key(head, base);
+        ledger
+            .with_locked_data(|data| {
+                data.verifications.get_mut(&key).unwrap().updated_at = updated_at;
+                ledger.write(data)
+            })
+            .unwrap();
+    }
+
+    fn same_head_ahead_of_the_clock(ledger: &Ledger) -> (LedgerEntry, LedgerEntry, u64) {
+        finish_entry(ledger, "head", "zz-old", VerificationState::Rejected);
+        let ahead = unix_time().unwrap() + 60;
+        stamp(ledger, "head", "zz-old", ahead);
+        let prior = ledger.get("head", "zz-old").unwrap().unwrap();
+        finish_entry(ledger, "other", "zz-other", VerificationState::Verified);
+        stamp(ledger, "other", "zz-other", u64::MAX);
+        let unrelated = ledger.get("other", "zz-other").unwrap().unwrap();
+        (prior, unrelated, ahead)
     }
 
     #[test]
@@ -1110,33 +1189,105 @@ mod tests {
     }
 
     #[test]
+    fn carry_forward_requires_prior_full_green_and_complete_disjoint_proof() {
+        let directory = tempfile::tempdir().unwrap();
+        let ledger = Ledger::new(directory.path()).unwrap();
+        let check = DisjointCheck {
+            domains_disjoint: true,
+            merge_tree: Some("a".repeat(40)),
+        };
+        assert!(
+            ledger
+                .carry_forward("head", "missing", "new", "".into(), &check)
+                .is_err()
+        );
+        for state in [VerificationState::Rejected, VerificationState::Cancelled] {
+            let base = format!("{state:?}");
+            finish_entry(&ledger, "head", &base, state);
+            assert!(
+                ledger
+                    .carry_forward("head", &base, "new", "".into(), &check)
+                    .is_err()
+            );
+        }
+        finish_entry(&ledger, "head", "old", VerificationState::Verified);
+        for check in [
+            DisjointCheck {
+                domains_disjoint: false,
+                merge_tree: Some("a".repeat(40)),
+            },
+            DisjointCheck {
+                domains_disjoint: true,
+                merge_tree: None,
+            },
+        ] {
+            assert!(
+                ledger
+                    .carry_forward("head", "old", "new", "".into(), &check)
+                    .is_err()
+            );
+        }
+        assert!(ledger.get("head", "new").unwrap().is_none());
+    }
+
+    #[test]
     fn a_pass_carried_forward_stands_on_the_new_base() {
         let directory = tempfile::tempdir().unwrap();
         let ledger = Ledger::new(directory.path()).unwrap();
-        finish_entry(&ledger, "head", "base-one", VerificationState::Verified);
+        finish_entry(&ledger, "head", "zz-old", VerificationState::Verified);
+        ledger
+            .with_locked_data(|data| {
+                data.verifications
+                    .get_mut("head:zz-old")
+                    .unwrap()
+                    .updated_at = unix_time()? + 60;
+                ledger.write(data)
+            })
+            .unwrap();
 
         ledger
-            .carry_forward("head", "base-one", "base-two", "untouched".into())
+            .carry_forward(
+                "head",
+                "zz-old",
+                "aa-new",
+                "untouched".into(),
+                &DisjointCheck {
+                    domains_disjoint: true,
+                    merge_tree: Some("tree".into()),
+                },
+            )
             .unwrap();
 
         assert_eq!(
             ledger.latest_base("head").unwrap(),
             Some(Latest {
-                base: "base-two".into(),
+                base: "aa-new".into(),
                 state: VerificationState::Verified,
                 scope: Scope::Full,
             })
         );
         assert_eq!(
-            ledger.answering_pipeline("head", "base-two").unwrap(),
+            ledger.answering_pipeline("head", "aa-new").unwrap(),
             Some(42)
         );
         assert!(
             ledger
-                .carry_forward("head", "base-one", "base-two", "again".into())
+                .carry_forward(
+                    "head",
+                    "zz-old",
+                    "aa-new",
+                    "again".into(),
+                    &DisjointCheck {
+                        domains_disjoint: true,
+                        merge_tree: Some("tree".into())
+                    }
+                )
                 .is_err(),
             "a base is carried to once"
         );
+        let retried = ledger.retry("head", "aa-new").unwrap();
+        assert_eq!(retried.base_advance, None);
+        assert_eq!(retried.carried_from, None);
     }
 
     #[test]
@@ -1543,6 +1694,85 @@ mod tests {
             "aa-current"
         );
         assert_eq!(ledger.get("head", "zz-old").unwrap().unwrap(), old);
+    }
+
+    #[test]
+    fn a_new_reservation_stands_on_the_new_base_when_the_clock_is_behind() {
+        let directory = tempfile::tempdir().unwrap();
+        let ledger = Ledger::new(directory.path()).unwrap();
+        let (prior, unrelated, ahead) = same_head_ahead_of_the_clock(&ledger);
+
+        let admitted = ledger.reserve("head", "aa-new", Scope::Full).unwrap();
+
+        assert_eq!(ledger.latest_base("head").unwrap().unwrap().base, "aa-new");
+        assert_eq!(admitted.state, VerificationState::Testing);
+        assert_eq!(admitted.updated_at, ahead + 1);
+        assert_eq!(
+            ledger.reserve("head", "aa-new", Scope::Full).unwrap(),
+            admitted
+        );
+        assert_eq!(
+            ledger.reserve("head", "zz-old", Scope::Full).unwrap(),
+            prior
+        );
+        assert_eq!(ledger.get("head", "zz-old").unwrap().unwrap(), prior);
+        assert_eq!(ledger.get("other", "zz-other").unwrap().unwrap(), unrelated);
+    }
+
+    #[test]
+    fn a_repeat_of_failed_jobs_stands_on_the_new_base_when_the_clock_is_behind() {
+        let directory = tempfile::tempdir().unwrap();
+        let ledger = Ledger::new(directory.path()).unwrap();
+        let (prior, unrelated, ahead) = same_head_ahead_of_the_clock(&ledger);
+
+        ledger
+            .repeat_failed("head", "zz-old", "aa-new", vec!["linux:lint".into()])
+            .unwrap();
+
+        let admitted = ledger.get("head", "aa-new").unwrap().unwrap();
+        assert_eq!(ledger.latest_base("head").unwrap().unwrap().base, "aa-new");
+        assert_eq!(admitted.state, VerificationState::Testing);
+        assert_eq!(admitted.updated_at, ahead + 1);
+        assert_eq!(
+            admitted.repeats,
+            Some(Repeat::Failed {
+                from: "head:zz-old".into(),
+                jobs: vec!["linux:lint".into()],
+            })
+        );
+        assert!(
+            ledger
+                .repeat_failed("head", "zz-old", "aa-new", Vec::new())
+                .is_err()
+        );
+        assert_eq!(ledger.get("head", "aa-new").unwrap().unwrap(), admitted);
+        assert_eq!(ledger.get("head", "zz-old").unwrap().unwrap(), prior);
+        assert_eq!(ledger.get("other", "zz-other").unwrap().unwrap(), unrelated);
+    }
+
+    #[test]
+    fn a_new_admission_rejects_a_timestamp_that_cannot_advance() {
+        let directory = tempfile::tempdir().unwrap();
+        let ledger = Ledger::new(directory.path()).unwrap();
+        finish_entry(&ledger, "head", "zz-old", VerificationState::Rejected);
+        stamp(&ledger, "head", "zz-old", u64::MAX);
+        let prior = ledger.get("head", "zz-old").unwrap().unwrap();
+
+        assert_eq!(
+            ledger.reserve("head", "zz-old", Scope::Full).unwrap(),
+            prior
+        );
+        for repeat in [false, true] {
+            let result = if repeat {
+                ledger.repeat_failed("head", "zz-old", "aa-new", vec!["linux:lint".into()])
+            } else {
+                ledger.reserve("head", "aa-new", Scope::Full).map(drop)
+            };
+            let error = result.unwrap_err().to_string();
+            assert!(error.contains("overflowed"), "{error}");
+            assert!(ledger.get("head", "aa-new").unwrap().is_none());
+        }
+        assert_eq!(ledger.get("head", "zz-old").unwrap().unwrap(), prior);
     }
 
     /// A run someone stopped is released, not recorded. The verification stays

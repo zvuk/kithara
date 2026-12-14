@@ -76,6 +76,7 @@ where
         }
     }
 
+    /// Closes a deck, letting shared sends drain before idling a running output.
     fn close(&mut self, id: DeckId) -> Result<(), PlayError> {
         let index = self.decks.index(id)?;
         if self.decks.0[index].1.releasing {
@@ -95,8 +96,6 @@ where
             .close(record.scope)
             .map_err(|error| PlayError::Internal(error.to_string()))?;
         record.releasing = true;
-        // Running shared sends ring out first: the session then idles once its
-        // output falls quiet.
         if (self.session.session_send_node_ids.is_empty()
             || self.session.output_phase != OutputPhase::Running)
             && self.decks.0.iter().all(|(_, record)| record.releasing)

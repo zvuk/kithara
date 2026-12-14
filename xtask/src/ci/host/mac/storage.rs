@@ -149,7 +149,7 @@ fn env_text(process: &Process, name: &str) -> Option<String> {
 /// has to be `$CI_BUILDS_DIR/$CI_PROJECT_PATH/$CI_PIPELINE_ID/apple-ios-test/<job>`.
 /// A recording reads only the variables it was given, so the executor's
 /// checkout is not this job's path.
-fn admit_clone_path(process: &Process) -> Result<()> {
+pub(super) fn admit_clone_path(process: &Process) -> Result<()> {
     let Some(raw) = env_text(process, "GIT_CLONE_PATH") else {
         return Ok(());
     };
@@ -267,6 +267,7 @@ impl<'a> HostStorage<'a> {
     /// full volume was failed at once, though the peer was freeing that room.
     pub(super) fn preflight(&self) -> Result<()> {
         admit_clone_path(self.process)?;
+        let _checkout = super::checkouts::hold_for_job(self.config, self.process)?;
         if let Err(error) = self.cleanup() {
             warn!(%error, "pre-job cleanup failed; the job's room gate decides admission");
         }
@@ -343,6 +344,7 @@ impl<'a> HostStorage<'a> {
 
         self.prune_host_trees("workspaces/tmp", Self::DAY)?;
         self.prune_scratch_trees(Self::DAY)?;
+        self.prune_pipeline_checkouts();
         self.prune_host_trees("workspaces/builds", Self::DAY)?;
         self.prune_host_trees("vm/overlays", Self::DAY)?;
         self.prune_host_trees("vm/android/avd", Self::DAY)?;
@@ -455,6 +457,12 @@ impl<'a> HostStorage<'a> {
         let budget =
             build_cache::enforce_budget(&roots, self.config.host.build_cache_budget_bytes()?)?;
         Ok((roots, Measured { budget, stores }))
+    }
+
+    fn prune_pipeline_checkouts(&self) {
+        if let Err(error) = super::checkouts::prune(self.config, self.process) {
+            warn!(%error, "pipeline checkouts retained; continuing ordinary storage cleanup");
+        }
     }
 
     /// Record what the configured targets cost against the floor the volume

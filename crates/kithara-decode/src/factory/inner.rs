@@ -11,17 +11,10 @@ use kithara_stream::{
 use serde::Deserialize;
 
 use super::{
-    probe::{
-        ProbeHint, resolve_codec_container, sniff_caf_codec, sniff_container_from_source,
-        sniff_ogg_codec, sniff_wav_codec,
-    },
+    probe::{ProbeHint, probe_source_hint, resolve_codec_container},
     segment::segment_aware_container,
 };
-use crate::{
-    DecodeResult, Decoder, DecoderConfig, consts,
-    mp4::{codec_from_mp4_fourcc, sniff_mp4_codec},
-    traits::BoxedSource,
-};
+use crate::{DecodeResult, Decoder, DecoderConfig, consts, traits::BoxedSource};
 
 #[cfg(not(any(
     feature = "symphonia",
@@ -172,28 +165,7 @@ impl DecoderFactory {
         B: ResamplerBackend,
         S: HasPool<u8> + HasPool<f32> + Send + Sync + 'static,
     {
-        let mut hint = hint.clone();
-        if hint.container.is_none() {
-            hint.container = sniff_container_from_source(&mut source);
-        }
-        if hint.codec.is_none()
-            && matches!(
-                hint.container,
-                Some(ContainerFormat::Mp4 | ContainerFormat::Fmp4)
-            )
-        {
-            hint.codec =
-                sniff_mp4_codec(&mut *source, &config.pools)?.and_then(codec_from_mp4_fourcc);
-        }
-        if hint.codec.is_none() && hint.container == Some(ContainerFormat::Ogg) {
-            hint.codec = Some(sniff_ogg_codec(&mut source)?);
-        }
-        if hint.codec.is_none() && hint.container == Some(ContainerFormat::Caf) {
-            hint.codec = Some(sniff_caf_codec(&mut source)?);
-        }
-        if hint.container == Some(ContainerFormat::Wav) {
-            hint.codec = Some(sniff_wav_codec(&mut source)?);
-        }
+        let hint = probe_source_hint(&mut source, hint, &config.pools)?;
         let (codec, container) = resolve_codec_container(&hint)?;
 
         tracing::debug!(

@@ -48,6 +48,7 @@ mod flac {
             lock(&control.state).interrupt_kind = ErrorKind::WouldBlock;
         }
         let adapter = crate::symphonia::adapter::ReadSeekAdapter::new(source, None, true)
+            .expect("source length")
             .with_control(control.input.clone());
         let stream = MediaSourceStream::from(adapter);
         let reader =
@@ -437,6 +438,7 @@ fn controlled_mpa_reader(
 ) -> MpaReader<'static> {
     control.make_seekable();
     let adapter = crate::symphonia::adapter::ReadSeekAdapter::new(source, None, true)
+        .expect("source length")
         .with_control(control.input.clone());
     let stream = MediaSourceStream::from(adapter);
     MpaReader::try_new(stream, FormatOptions::default()).expect("controlled MPEG reader")

@@ -1,10 +1,13 @@
-use std::sync::atomic::AtomicU64;
+use std::{
+    io::{Seek, SeekFrom},
+    sync::atomic::AtomicU64,
+};
 
 use kithara_bufpool::HasPool;
 use kithara_mpa::MpaReader;
 use kithara_platform::sync::Arc;
 use kithara_resampler::ResamplerBackend;
-use kithara_stream::{AudioCodec, ContainerFormat, ReaderControl};
+use kithara_stream::{AudioCodec, ContainerFormat};
 use symphonia_core::{
     formats::FormatOptions,
     io::{MediaSourceStream, ReadBytes},
@@ -35,24 +38,48 @@ pub(super) fn build_mpeg_decoder<C>(
 where
     C: crate::codec::FrameCodec + 'static,
 {
-    let audio_start = skip_id3_tags(&mut source, 0)?;
-    let range = if container == Some(ContainerFormat::Wav) {
-        Some(wav_data_range(&mut source)?)
-    } else {
-        None
+    let wav = container == Some(ContainerFormat::Wav);
+    let origin = if wav { source.stream_position()? } else { 0 };
+    let control = super::origin::ensure_reader_control(&mut config.reader_control);
+    let (mut source, hold) = super::origin::hold_contract_origin(source, origin, &control);
+    let prepared = (|| -> DecodeResult<_> {
+        let audio_start = skip_id3_tags(&mut source, origin)?;
+        let range = if wav {
+            Some(wav_data_range(&mut source)?)
+        } else {
+            None
+        };
+        let gapless = if config.gapless {
+            if let Some(range) = range.as_ref() {
+                source.seek(SeekFrom::Start(range.start))?;
+                crate::gapless::probe_at_cursor(
+                    &mut *source,
+                    AudioCodec::Mp3,
+                    &config.pools,
+                    range.end,
+                )?
+            } else {
+                scoped_probe(&mut *source, AudioCodec::Mp3, &config.pools)?
+            }
+        } else {
+            None
+        };
+        source.seek(SeekFrom::Start(0))?;
+        Ok((audio_start, range, gapless))
+    })();
+    let (audio_start, range, gapless) = match prepared {
+        Ok(prepared) => prepared,
+        Err(err) => {
+            source.seek(SeekFrom::Start(origin))?;
+            hold.commit();
+            return Err(err);
+        }
     };
-    source.seek(std::io::SeekFrom::Start(0))?;
-    let gapless = if config.gapless {
-        scoped_probe(&mut *source, AudioCodec::Mp3, &config.pools)?
-    } else {
-        None
-    };
-    let control = config
-        .reader_control
-        .clone()
-        .unwrap_or_else(|| ReaderControl::new(None));
+    if let Some(flag) = hold.restore_flag() {
+        control.track_parser_restore(flag);
+    }
     control.require_blocking();
-    let adapter = ReadSeekAdapter::new(source, config.byte_len_handle.take(), true)
+    let adapter = ReadSeekAdapter::new(source, config.byte_len_handle.take(), true)?
         .with_control(control.clone());
     let byte_len_handle = adapter.byte_len_handle();
     let byte_pos_handle = adapter.byte_pos_handle();
@@ -83,5 +110,7 @@ where
     demuxer.set_gapless(gapless);
     let codec = open_codec(&mut demuxer)?;
     config.byte_len_handle = Some(byte_len_handle);
-    finish(demuxer, codec, config)
+    let decoder = finish(demuxer, codec, config)?;
+    hold.commit();
+    Ok(decoder)
 }

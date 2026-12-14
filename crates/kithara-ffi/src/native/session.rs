@@ -1,12 +1,11 @@
 use std::sync::OnceLock;
 
 use kithara::{
-    host::{HostConfig, HostOwned, HostSettings, HostSettingsControl, RealtimeOutput},
+    host::{HostConfig, HostOwned, HostSettingsControl, RealtimeOutput},
     link::LinkedDeck,
     platform::{CancelScope, sync::Mutex},
     play::{DeckControl, PlayError, PlayWorkerConfig},
 };
-use kithara_config::Configure;
 
 use crate::{
     native::pools::FfiHost,
@@ -138,6 +137,32 @@ pub(crate) mod mock {
         frames: std::ops::Range<u64>,
         cancel: &CancelToken,
     ) -> Result<(), OfflineRenderError> {
+        render_with(frames, cancel, &mut Discard)
+    }
+
+    /// Same offline pull as `render`, keeping the interleaved PCM.
+    pub(crate) fn render_pcm(
+        frames: std::ops::Range<u64>,
+        cancel: &CancelToken,
+        pcm: &mut Vec<f32>,
+    ) -> Result<(), OfflineRenderError> {
+        struct Collect<'a>(&'a mut Vec<f32>);
+
+        impl RenderSink for Collect<'_> {
+            fn write(&mut self, samples: &[f32]) -> Result<(), RenderSinkError> {
+                self.0.extend_from_slice(samples);
+                Ok(())
+            }
+        }
+
+        render_with(frames, cancel, &mut Collect(pcm))
+    }
+
+    fn render_with(
+        frames: std::ops::Range<u64>,
+        cancel: &CancelToken,
+        sink: &mut dyn RenderSink,
+    ) -> Result<(), OfflineRenderError> {
         let mut slot = host()
             .try_lock()
             .expect("the process Host fixture is uncontended");
@@ -149,7 +174,7 @@ pub(crate) mod mock {
             .spec(AudioSpec::stereo(session.host.sample_rate()))
             .frames(frames)
             .build();
-        let result = session.host.render(&request, cancel, &mut Discard);
+        let result = session.host.render(&request, cancel, sink);
         drop(slot);
         result.map(|_| ())
     }
@@ -175,7 +200,7 @@ pub fn set_host_output(output: FfiRealtimeOutput) -> Result<(), FfiError> {
 }
 
 pub(crate) fn insert_with<P>(
-    build: impl FnOnce(FfiWorker, HostSettings) -> P,
+    build: impl FnOnce(FfiWorker, &FfiHost) -> P,
 ) -> Result<HostOwned<P>, PlayError>
 where
     P: LinkedDeck<FfiPools> + DeckControl,
@@ -183,7 +208,7 @@ where
     let mut slot = host().lock();
     let result = {
         let session = slot.active()?;
-        let player = build(session.worker.clone(), session.host.settings());
+        let player = build(session.worker.clone(), &session.host);
         let inserted = session.host.insert(player);
         let tear_down = inserted.is_err() && session.host.is_empty();
         (inserted, tear_down)
