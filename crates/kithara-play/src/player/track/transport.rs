@@ -253,8 +253,10 @@ impl PlayerImpl {
             || self.preparation_closed()
             || (candidate.owner.is_some() && stopping_or_fading_out(self, None, out))
         {
+            let prior = candidate.prior;
             drop(candidate);
             notify_lane(self);
+            restore_awaiting_prior(self, prior);
             return;
         }
         match candidate.decision.state() {
@@ -279,8 +281,10 @@ impl PlayerImpl {
                 self.accept_published_speed();
             }
             _ => {
+                let prior = candidate.prior;
                 drop(candidate);
                 notify_lane(self);
+                restore_awaiting_prior(self, prior);
             }
         }
     }
@@ -629,13 +633,31 @@ fn stopping_or_fading_out(track: &PlayerImpl, at: Option<SessionFrame>, out: &Ou
         })
 }
 
+fn restore_awaiting_prior(track: &mut PlayerImpl, prior: Option<Seq>) {
+    let Some(prior) = prior else {
+        return;
+    };
+    let unreceipted = track
+        .lane_commands
+        .operations()
+        .iter()
+        .any(|operation| operation.seq == prior && !operation.applied);
+    if unreceipted {
+        track.lane_commands.admission = Some(SpeedAdmission::Awaiting(prior));
+    }
+}
+
 fn finish_speed(track: &mut PlayerImpl, seq: Seq) {
     match track.lane_commands.admission.take() {
         Some(SpeedAdmission::Preparing(mut candidate)) if candidate.prior == Some(seq) => {
             candidate.prior = None;
             track.lane_commands.admission = Some(SpeedAdmission::Preparing(candidate));
         }
-        Some(SpeedAdmission::Preparing(candidate)) if candidate.seq == seq => {}
+        Some(SpeedAdmission::Preparing(candidate)) if candidate.seq == seq => {
+            let prior = candidate.prior;
+            drop(candidate);
+            restore_awaiting_prior(track, prior);
+        }
         Some(SpeedAdmission::Awaiting(accepted)) if accepted == seq => {}
         Some(admission) => track.lane_commands.admission = Some(admission),
         None => {}
