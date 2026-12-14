@@ -18,6 +18,8 @@ pub mod phaser;
 /// Prepared stereo reverb and its ranged controls.
 pub mod reverb;
 mod slot;
+/// Prepared stereo sub-bass mono processor and its ranged control.
+pub mod sub_mono;
 
 pub use deck_effect::{DeckEffect, FxParamChange, FxParamDescriptor, FxParamMapping, FxParamUnit};
 pub use gain_db::GainDb;
