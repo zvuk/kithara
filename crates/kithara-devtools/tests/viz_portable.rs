@@ -74,15 +74,6 @@ fn single_subdir(base: &Path) -> PathBuf {
     entries.into_iter().next().expect("single dir")
 }
 
-#[cfg(unix)]
-fn similarity_command() -> CoreCommand {
-    let command = CoreCommand::augment_subcommands(clap::Command::new("xtask"));
-    let matches = command
-        .try_get_matches_from(["xtask", "similarity"])
-        .expect("parse similarity command");
-    CoreCommand::from_arg_matches(&matches).expect("build similarity command")
-}
-
 fn copy_tree(source: &Path, target: &Path) {
     fs::create_dir_all(target).expect("create fixture directory");
     for entry in fs::read_dir(source).expect("read fixture directory") {
@@ -918,128 +909,142 @@ timeout_secs = 30
 }
 
 #[cfg(unix)]
-#[test]
-fn cross_tool_parity_resolves_identical_source_identity_across_git_and_unversioned() {
-    let temp = tempdir().expect("tempdir");
-    let root = temp.path();
-    let fixture = package_root().join("tests/fixtures/architecture-workspace");
-    copy_tree(&fixture, root);
-    fs::write(root.join(".gitignore"), "/target/\n").expect("write gitignore");
-    fs::create_dir_all(root.join(".config")).expect("create .config");
-    fs::write(
-        root.join(".config/xtask.toml"),
-        "[project]\nname = \"portable-flow\"\n\n[tools.similarity-rs]\nprogram = \"true\"\n",
-    )
-    .expect("write xtask.toml");
-    fs::write(
-        root.join(".config/similarity.toml"),
-        "[gate]\nmin_behavior = 0.9\n",
-    )
-    .expect("write similarity.toml");
-    let ctx = Ctx::load_from_manifest(&root.join("Cargo.toml")).expect("load fixture context");
+mod native {
+    use super::*;
 
-    kithara_devtools::run(&workspace_lod_command("0"), &ctx).expect("unversioned viz");
-    kithara_devtools::run(&similarity_command(), &ctx).expect("unversioned similarity");
-    let unv_viz_dir = single_subdir(&root.join("target/architecture"));
-    let unv_sim_dir = single_subdir(&root.join("target/similarity"));
-    assert_eq!(unv_viz_dir.file_name(), unv_sim_dir.file_name());
-    let unv_viz_manifest: serde_json::Value =
-        serde_json::from_slice(&fs::read(unv_viz_dir.join("manifest.json")).expect("viz json"))
-            .expect("viz json");
-    let unv_sim_manifest: serde_json::Value =
-        serde_json::from_slice(&fs::read(unv_sim_dir.join("manifest.json")).expect("sim json"))
-            .expect("sim json");
-    assert_eq!(
-        unv_viz_manifest["source_identity"],
-        unv_sim_manifest["source_identity"]
-    );
-    assert_eq!(
-        unv_viz_manifest["source_identity"]["provenance"],
-        "unversioned"
-    );
-
-    // Clean target before initializing Git so each Git phase creates one clear dir.
-    fs::remove_dir_all(root.join("target")).expect("clean target");
-    assert!(
-        Command::new("cargo")
-            .args(["generate-lockfile", "--quiet", "--manifest-path"])
-            .arg(root.join("Cargo.toml"))
-            .status()
-            .expect("generate fixture lockfile")
-            .success()
-    );
-    for args in [
-        vec!["init", "-q"],
-        vec!["config", "user.email", "test@example.com"],
-        vec!["config", "user.name", "Tester"],
-        vec!["add", "-A"],
-        vec!["commit", "-q", "-m", "initial"],
-    ] {
-        let status = Command::new("git")
-            .arg("-C")
-            .arg(root)
-            .args(&args)
-            .status()
-            .expect("git init fixture");
-        assert!(status.success(), "git {args:?} failed");
+    fn similarity_command() -> CoreCommand {
+        let command = CoreCommand::augment_subcommands(clap::Command::new("xtask"));
+        let matches = command
+            .try_get_matches_from(["xtask", "similarity"])
+            .expect("parse similarity command");
+        CoreCommand::from_arg_matches(&matches).expect("build similarity command")
     }
 
-    kithara_devtools::run(&workspace_lod_command("0"), &ctx).expect("clean viz");
-    kithara_devtools::run(&similarity_command(), &ctx).expect("clean similarity");
-    let clean_viz_dir = single_subdir(&root.join("target/architecture"));
-    let clean_sim_dir = single_subdir(&root.join("target/similarity"));
-    assert_eq!(clean_viz_dir.file_name(), clean_sim_dir.file_name());
-    let clean_viz_manifest: serde_json::Value =
-        serde_json::from_slice(&fs::read(clean_viz_dir.join("manifest.json")).expect("viz json"))
-            .expect("viz json");
-    let clean_sim_manifest: serde_json::Value =
-        serde_json::from_slice(&fs::read(clean_sim_dir.join("manifest.json")).expect("sim json"))
-            .expect("sim json");
-    assert_eq!(
-        clean_viz_manifest["source_identity"],
-        clean_sim_manifest["source_identity"]
-    );
-    assert_eq!(
-        clean_viz_manifest["source_identity"]["provenance"],
-        "git_clean"
-    );
+    #[test]
+    fn cross_tool_parity_resolves_identical_source_identity_across_git_and_unversioned() {
+        let temp = tempdir().expect("tempdir");
+        let root = temp.path();
+        let fixture = package_root().join("tests/fixtures/architecture-workspace");
+        copy_tree(&fixture, root);
+        fs::write(root.join(".gitignore"), "/target/\n").expect("write gitignore");
+        fs::create_dir_all(root.join(".config")).expect("create .config");
+        fs::write(
+            root.join(".config/xtask.toml"),
+            "[project]\nname = \"portable-flow\"\n\n[tools.similarity-rs]\nprogram = \"true\"\n",
+        )
+        .expect("write xtask.toml");
+        fs::write(
+            root.join(".config/similarity.toml"),
+            "[gate]\nmin_behavior = 0.9\n",
+        )
+        .expect("write similarity.toml");
+        let ctx = Ctx::load_from_manifest(&root.join("Cargo.toml")).expect("load fixture context");
 
-    fs::remove_dir_all(root.join("target")).expect("clean target");
-    let edited_file = root.join("flow/src/lib.rs");
-    let original = fs::read_to_string(&edited_file).expect("read flow lib");
-    fs::write(
-        &edited_file,
-        format!("{original}\npub fn parity_marker_one() -> u32 {{ 1 }}\n"),
-    )
-    .expect("dirty edit one");
-    kithara_devtools::run(&workspace_lod_command("0"), &ctx).expect("dirty viz one");
-    kithara_devtools::run(&similarity_command(), &ctx).expect("dirty similarity one");
-    let dirty_one_viz = single_subdir(&root.join("target/architecture"));
-    let dirty_one_sim = single_subdir(&root.join("target/similarity"));
-    assert_eq!(dirty_one_viz.file_name(), dirty_one_sim.file_name());
-    let dirty_one_name = dirty_one_viz
-        .file_name()
-        .expect("dir name")
-        .to_string_lossy()
-        .into_owned();
-    assert!(dirty_one_name.contains("-dirty-"));
+        kithara_devtools::run(&workspace_lod_command("0"), &ctx).expect("unversioned viz");
+        kithara_devtools::run(&similarity_command(), &ctx).expect("unversioned similarity");
+        let unv_viz_dir = single_subdir(&root.join("target/architecture"));
+        let unv_sim_dir = single_subdir(&root.join("target/similarity"));
+        assert_eq!(unv_viz_dir.file_name(), unv_sim_dir.file_name());
+        let unv_viz_manifest: serde_json::Value =
+            serde_json::from_slice(&fs::read(unv_viz_dir.join("manifest.json")).expect("viz json"))
+                .expect("viz json");
+        let unv_sim_manifest: serde_json::Value =
+            serde_json::from_slice(&fs::read(unv_sim_dir.join("manifest.json")).expect("sim json"))
+                .expect("sim json");
+        assert_eq!(
+            unv_viz_manifest["source_identity"],
+            unv_sim_manifest["source_identity"]
+        );
+        assert_eq!(
+            unv_viz_manifest["source_identity"]["provenance"],
+            "unversioned"
+        );
 
-    fs::remove_dir_all(root.join("target")).expect("clean target");
-    fs::write(
-        &edited_file,
-        format!("{original}\npub fn parity_marker_two() -> u32 {{ 2 }}\n"),
-    )
-    .expect("dirty edit two");
-    kithara_devtools::run(&workspace_lod_command("0"), &ctx).expect("dirty viz two");
-    kithara_devtools::run(&similarity_command(), &ctx).expect("dirty similarity two");
-    let dirty_two_viz = single_subdir(&root.join("target/architecture"));
-    let dirty_two_sim = single_subdir(&root.join("target/similarity"));
-    assert_eq!(dirty_two_viz.file_name(), dirty_two_sim.file_name());
-    let dirty_two_name = dirty_two_viz
-        .file_name()
-        .expect("dir name")
-        .to_string_lossy()
-        .into_owned();
-    assert!(dirty_two_name.contains("-dirty-"));
-    assert_ne!(dirty_one_name, dirty_two_name);
+        // Clean target before initializing Git so each Git phase creates one clear dir.
+        fs::remove_dir_all(root.join("target")).expect("clean target");
+        assert!(
+            Command::new("cargo")
+                .args(["generate-lockfile", "--quiet", "--manifest-path"])
+                .arg(root.join("Cargo.toml"))
+                .status()
+                .expect("generate fixture lockfile")
+                .success()
+        );
+        for args in [
+            vec!["init", "-q"],
+            vec!["config", "user.email", "test@example.com"],
+            vec!["config", "user.name", "Tester"],
+            vec!["add", "-A"],
+            vec!["commit", "-q", "-m", "initial"],
+        ] {
+            let status = Command::new("git")
+                .arg("-C")
+                .arg(root)
+                .args(&args)
+                .status()
+                .expect("git init fixture");
+            assert!(status.success(), "git {args:?} failed");
+        }
+
+        kithara_devtools::run(&workspace_lod_command("0"), &ctx).expect("clean viz");
+        kithara_devtools::run(&similarity_command(), &ctx).expect("clean similarity");
+        let clean_viz_dir = single_subdir(&root.join("target/architecture"));
+        let clean_sim_dir = single_subdir(&root.join("target/similarity"));
+        assert_eq!(clean_viz_dir.file_name(), clean_sim_dir.file_name());
+        let clean_viz_manifest: serde_json::Value = serde_json::from_slice(
+            &fs::read(clean_viz_dir.join("manifest.json")).expect("viz json"),
+        )
+        .expect("viz json");
+        let clean_sim_manifest: serde_json::Value = serde_json::from_slice(
+            &fs::read(clean_sim_dir.join("manifest.json")).expect("sim json"),
+        )
+        .expect("sim json");
+        assert_eq!(
+            clean_viz_manifest["source_identity"],
+            clean_sim_manifest["source_identity"]
+        );
+        assert_eq!(
+            clean_viz_manifest["source_identity"]["provenance"],
+            "git_clean"
+        );
+
+        fs::remove_dir_all(root.join("target")).expect("clean target");
+        let edited_file = root.join("flow/src/lib.rs");
+        let original = fs::read_to_string(&edited_file).expect("read flow lib");
+        fs::write(
+            &edited_file,
+            format!("{original}\npub fn parity_marker_one() -> u32 {{ 1 }}\n"),
+        )
+        .expect("dirty edit one");
+        kithara_devtools::run(&workspace_lod_command("0"), &ctx).expect("dirty viz one");
+        kithara_devtools::run(&similarity_command(), &ctx).expect("dirty similarity one");
+        let dirty_one_viz = single_subdir(&root.join("target/architecture"));
+        let dirty_one_sim = single_subdir(&root.join("target/similarity"));
+        assert_eq!(dirty_one_viz.file_name(), dirty_one_sim.file_name());
+        let dirty_one_name = dirty_one_viz
+            .file_name()
+            .expect("dir name")
+            .to_string_lossy()
+            .into_owned();
+        assert!(dirty_one_name.contains("-dirty-"));
+
+        fs::remove_dir_all(root.join("target")).expect("clean target");
+        fs::write(
+            &edited_file,
+            format!("{original}\npub fn parity_marker_two() -> u32 {{ 2 }}\n"),
+        )
+        .expect("dirty edit two");
+        kithara_devtools::run(&workspace_lod_command("0"), &ctx).expect("dirty viz two");
+        kithara_devtools::run(&similarity_command(), &ctx).expect("dirty similarity two");
+        let dirty_two_viz = single_subdir(&root.join("target/architecture"));
+        let dirty_two_sim = single_subdir(&root.join("target/similarity"));
+        assert_eq!(dirty_two_viz.file_name(), dirty_two_sim.file_name());
+        let dirty_two_name = dirty_two_viz
+            .file_name()
+            .expect("dir name")
+            .to_string_lossy()
+            .into_owned();
+        assert!(dirty_two_name.contains("-dirty-"));
+        assert_ne!(dirty_one_name, dirty_two_name);
+    }
 }
