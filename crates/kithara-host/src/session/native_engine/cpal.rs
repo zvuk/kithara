@@ -76,8 +76,8 @@ impl AcquiredOutput {
             stream,
             install,
             failed,
-            pause_supported: true,
             stream_id,
+            pause_supported: true,
             info: self.info,
         })
     }
@@ -338,10 +338,10 @@ const fn error_kind_code(kind: ErrorKind) -> StreamErrorCode {
     }
 }
 
+/// Reserves one notification slot for route changes so diagnostic traffic cannot hide them.
 #[kithara::rtsan_forbid_blocking]
 fn report_error(stream_id: u64, error: &cpal::Error, failed: &mut HeapProd<ErrorKind>) {
     let kind = error.kind();
-    // Reserve one slot for route changes so diagnostic traffic cannot hide them.
     if matches!(
         kind,
         ErrorKind::DeviceNotAvailable | ErrorKind::StreamInvalidated | ErrorKind::DeviceChanged
