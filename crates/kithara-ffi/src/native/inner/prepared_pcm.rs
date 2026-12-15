@@ -319,6 +319,10 @@ fn tone_dominates(samples: &[f32], tone: f64, competing: f64, rate: u32) -> bool
 }
 
 fn quiet_centers(samples: &[f32]) -> Result<Vec<usize>, String> {
+    quiet_centers_with_join(samples, MARKER_JOIN)
+}
+
+fn quiet_centers_with_join(samples: &[f32], join: usize) -> Result<Vec<usize>, String> {
     if samples.len() < MARKER_WINDOW {
         return Err("marker window does not fit".to_owned());
     }
@@ -345,7 +349,7 @@ fn quiet_centers(samples: &[f32]) -> Result<Vec<usize>, String> {
         let contiguous = groups
             .last()
             .and_then(|group| group.last())
-            .is_some_and(|(frame, _)| frame.saturating_add(MARKER_JOIN) >= window.0);
+            .is_some_and(|(frame, _)| frame.saturating_add(join) >= window.0);
         if contiguous {
             groups
                 .last_mut()
@@ -2296,11 +2300,17 @@ fn verify_post_drop_markers(
         .iter()
         .map(|&frame| usize::try_from(frame).expect("beat frame") - slice_start)
         .collect();
-    let post_drop_markers = marker_failures(
-        &left[slice_start..slice_end],
-        shifted_host_beat,
-        Some(&expected_centers),
-    );
+    // At 0.6x speed, each 2205-frame source notch stretches to ~3675 frames;
+    // join dips within one stretched notch without merging adjacent 44100-frame beats.
+    let centers = quiet_centers_with_join(&left[slice_start..slice_end], MARKER_FRAMES * 2)
+        .expect("post-drop quiet markers");
+    let mut post_drop_markers = Vec::new();
+    if let Some(failure) = interval_failure("marker oracle", &centers, shifted_host_beat) {
+        post_drop_markers.push(failure);
+    }
+    if let Some(failure) = center_failure(&centers, &expected_centers) {
+        post_drop_markers.push(failure);
+    }
     assert!(
         post_drop_markers.is_empty(),
         "post-drop overlap+solo audible markers missed the shifted 60 BPM centers: {post_drop_markers:?}"
