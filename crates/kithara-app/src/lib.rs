@@ -33,6 +33,8 @@ pub mod waveform;
 pub mod web;
 
 pub use baked::secret;
+#[cfg(feature = "gui")]
+pub use engine::{AppCmd, EngineSnapshot, OfflinePinView};
 
 #[cfg(feature = "gui")]
 pub mod gui;

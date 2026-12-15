@@ -314,7 +314,7 @@ where
 
 #[cfg(not(target_arch = "wasm32"))]
 mod platform {
-    use std::path::Path;
+    use std::{fs, io::ErrorKind, path::Path};
 
     use kithara_platform::CancelToken;
 
@@ -331,7 +331,13 @@ mod platform {
     }
 
     pub(super) fn absolute_resource_state(path: &Path) -> AssetsResult<AssetResourceState> {
-        super::super::cleanup::resource_state_from_metadata(path)
+        match fs::metadata(path) {
+            Ok(metadata) => Ok(AssetResourceState::Committed {
+                final_len: Some(metadata.len()),
+            }),
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(AssetResourceState::Missing),
+            Err(error) => Err(error.into()),
+        }
     }
 }
 

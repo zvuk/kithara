@@ -21,14 +21,13 @@ use crate::{
     draw::{Pt, Rect},
     engine::{Descriptor, Presses, ScrollConfig, Target},
     expand::{Binding, ControlSpec, drop_path},
-    hosts::{hosted::SearchPlan, model::derived, picker::picker_selected_index, solve::Length},
+    hosts::{hosted::SearchPlan, model::derived, picker::picker_selected_index},
     ids::InternId,
     interact::{CursorShape, Hit, Hover, ScrollAxis, recognizers::WheelStep},
     module::{FaderStyle, TableColumn, WaveStyle},
     mount::panel::{table::host::Table as TableControl, tree::host::Tree as TreeControl},
     render::{ReadValue, Skin, TableRow, TreeRow, Zoom, document::Ctx},
     shaping::TextContext,
-    size::Dim,
 };
 
 /// What a control plan is resolved against: the compiled document that names
@@ -249,19 +248,6 @@ pub(crate) fn append_table_frame_targets<'a>(
             paths.rows,
             Hit::new(view.point, empty_bounds(view.bounds)),
         )),
-    }
-}
-
-/// Document axis length when a control already named an intrinsic share.
-pub(crate) const fn dim_to_length(dim: Dim, intrinsic: Length) -> Length {
-    match dim {
-        Dim::Fixed(value) => Length::Fixed(value),
-        Dim::Shrink => Length::Shrink,
-        Dim::Range { .. } => match intrinsic {
-            Length::FillPortion(portion) => Length::FillPortion(portion),
-            Length::Fill | Length::Shrink | Length::Fixed(_) => Length::Fill,
-        },
-        Dim::Fill => Length::Fill,
     }
 }
 
@@ -855,26 +841,6 @@ mod tests {
         builtin,
         module::{TableColumn, TableColumnStyle, TableFrame},
     };
-
-    #[kithara::test]
-    fn dim_to_length_keeps_a_fill_portion_under_a_range() {
-        assert_eq!(
-            dim_to_length(
-                Dim::Range {
-                    min: 20.0,
-                    max: None,
-                },
-                Length::FillPortion(3),
-            ),
-            Length::FillPortion(3)
-        );
-        assert_eq!(
-            dim_to_length(Dim::Fixed(12.0), Length::Fill),
-            Length::Fixed(12.0)
-        );
-        assert_eq!(dim_to_length(Dim::Shrink, Length::Fill), Length::Shrink);
-        assert_eq!(dim_to_length(Dim::Fill, Length::Shrink), Length::Fill);
-    }
 
     #[cfg(feature = "iced")]
     #[kithara::test]

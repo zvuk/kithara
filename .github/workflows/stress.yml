@@ -62,15 +62,13 @@ on:
         required: false
         type: string
 
-# The run queues against itself, not against fork CI. Sharing CI's group
-# was right while both drew on one pool of runners; now that the run has a
-# runner of its own it is a way to lose runs, because a group admits one queued
-# entry and a run arriving behind a queued lane is cancelled outright
-# rather than held.
+# Supersede standard runs of the same selection on the same ref. GitHub folds
+# concurrency groups to lowercase, but nextest filters are case-sensitive:
+# isolate every custom-filter run by its run ID, including identical filters.
+# An explicit revision is an independent subject.
 concurrency:
-  group: stress-${{ github.repository }}
-  cancel-in-progress: false
-  queue: max
+  group: stress-${{ github.repository }}-${{ github.ref }}-${{ inputs.revision }}-${{ inputs.filter != '' && github.run_id || '' }}-${{ inputs.count }}-${{ inputs.mode }}-${{ inputs.lane }}-${{ inputs.tier }}
+  cancel-in-progress: true
 
 permissions:
   contents: read

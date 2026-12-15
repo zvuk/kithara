@@ -37,11 +37,11 @@ async fn source(asset: SignalAsset) -> (TestServerHelper, Url) {
 }
 
 /// Open a remote encoded asset as `Audio<Stream<File>>` with optional hw/sw backend
-/// and optional event bus. Centralises the setup shared by every seek test.
+/// and optional event bus. Encoded bytes stay in memory so codec and seek
+/// contracts do not wait for persistent cache index writes.
 async fn open_test_audio(
     asset: SignalAsset,
     url: &Url,
-    temp_dir: &TestTempDir,
     backend: DecoderBackend,
     events: Option<EventBus>,
 ) -> Option<LaneAudio<Stream<File<TestPools>>, TestPools>> {
@@ -50,9 +50,7 @@ async fn open_test_audio(
         .downloader(create_test_downloader())
         .store(
             AssetStore::builder(pools.clone())
-                .backend(StorageBackend::Disk {
-                    root: temp_dir.path().into(),
-                })
+                .backend(StorageBackend::Memory)
                 .build(),
         )
         .build();
@@ -142,11 +140,9 @@ async fn next_chunk(audio: &mut LaneAudio<Stream<File<TestPools>>, TestPools>, s
 #[case(SignalAsset::PROFILE_TAGGED_FLAC_ID3; cfg(not(wasm)))]
 #[case(SignalAsset::PROFILE_TAGGED_MP3_ID3; cfg(not(wasm)))]
 #[case(SignalAsset::PROFILE_TAGGED_WAVE_MP3_ID3; cfg(not(wasm)))]
-
-async fn decoder_file_reads_samples(#[case] asset: SignalAsset, temp_dir: TestTempDir) {
+async fn decoder_file_reads_samples(#[case] asset: SignalAsset) {
     let (_server, url) = source(asset).await;
-    let Some(mut decoder) =
-        open_test_audio(asset, &url, &temp_dir, DecoderBackend::default(), None).await
+    let Some(mut decoder) = open_test_audio(asset, &url, DecoderBackend::default(), None).await
     else {
         return;
     };
@@ -244,15 +240,9 @@ async fn decoder_file_reads_samples(#[case] asset: SignalAsset, temp_dir: TestTe
 #[case(SignalAsset::PROFILE_TAGGED_MP3_ID3, Duration::from_secs(2); cfg(not(wasm)))]
 #[case(SignalAsset::PROFILE_TAGGED_WAVE_MP3_ID3, Duration::from_secs(0); cfg(not(wasm)))]
 #[case(SignalAsset::PROFILE_TAGGED_WAVE_MP3_ID3, Duration::from_secs(2); cfg(not(wasm)))]
-
-async fn decoder_file_single_seek(
-    #[case] asset: SignalAsset,
-    temp_dir: TestTempDir,
-    #[case] target: Duration,
-) {
+async fn decoder_file_single_seek(#[case] asset: SignalAsset, #[case] target: Duration) {
     let (_server, url) = source(asset).await;
-    let Some(mut decoder) =
-        open_test_audio(asset, &url, &temp_dir, DecoderBackend::default(), None).await
+    let Some(mut decoder) = open_test_audio(asset, &url, DecoderBackend::default(), None).await
     else {
         return;
     };
@@ -305,11 +295,9 @@ async fn decoder_file_single_seek(
 #[case(SignalAsset::PROFILE_TAGGED_FLAC_ID3; cfg(not(wasm)))]
 #[case(SignalAsset::PROFILE_TAGGED_MP3_ID3; cfg(not(wasm)))]
 #[case(SignalAsset::PROFILE_TAGGED_WAVE_MP3_ID3; cfg(not(wasm)))]
-
-async fn decoder_file_seek_backward(#[case] asset: SignalAsset, temp_dir: TestTempDir) {
+async fn decoder_file_seek_backward(#[case] asset: SignalAsset) {
     let (_server, url) = source(asset).await;
-    let Some(mut decoder) =
-        open_test_audio(asset, &url, &temp_dir, DecoderBackend::default(), None).await
+    let Some(mut decoder) = open_test_audio(asset, &url, DecoderBackend::default(), None).await
     else {
         return;
     };
@@ -467,17 +455,12 @@ async fn decoder_file_seek_backward(#[case] asset: SignalAsset, temp_dir: TestTe
 #[case::case_92(SignalAsset::PROFILE_TAGGED_MP3_ID3, DecoderBackend::Symphonia; cfg(all(not(wasm), not(android))))]
 #[case::case_94(platform = all, SignalAsset::PROFILE_TAGGED_WAVE_MP3_ID3, DecoderBackend::default(); cfg(not(wasm)))]
 #[case::case_95(SignalAsset::PROFILE_TAGGED_WAVE_MP3_ID3, DecoderBackend::Symphonia; cfg(all(not(wasm), not(android))))]
-
-async fn decoder_file_seek_multiple(
-    #[case] asset: SignalAsset,
-    temp_dir: TestTempDir,
-    #[case] backend: DecoderBackend,
-) {
+async fn decoder_file_seek_multiple(#[case] asset: SignalAsset, #[case] backend: DecoderBackend) {
     #[cfg(any(target_os = "macos", target_os = "ios"))]
     kithara_integration_tests::apple_warmup::warm_if_apple(backend);
 
     let (_server, url) = source(asset).await;
-    let Some(mut decoder) = open_test_audio(asset, &url, &temp_dir, backend, None).await else {
+    let Some(mut decoder) = open_test_audio(asset, &url, backend, None).await else {
         return;
     };
 
@@ -499,11 +482,10 @@ async fn decoder_file_seek_multiple(
 #[case(SignalAsset::PROFILE_M4A_AAC_44100_2CH, DecoderBackend::Symphonia)]
 async fn a_seek_after_the_decoder_reached_eof_decodes_again(
     #[case] asset: SignalAsset,
-    temp_dir: TestTempDir,
     #[case] backend: DecoderBackend,
 ) {
     let (_server, url) = source(asset).await;
-    let Some(mut decoder) = open_test_audio(asset, &url, &temp_dir, backend, None).await else {
+    let Some(mut decoder) = open_test_audio(asset, &url, backend, None).await else {
         return;
     };
     read_to_eof(&mut decoder).await;
@@ -566,13 +548,13 @@ async fn read_to_eof(audio: &mut LaneAudio<Stream<File<TestPools>>, TestPools>) 
 #[case(SignalAsset::PROFILE_TAGGED_MP3_ID3; cfg(not(wasm)))]
 #[case(SignalAsset::PROFILE_TAGGED_WAVE_MP3_ID3; cfg(not(wasm)))]
 #[kithara_test_utils::kithara::hang_watchdog(timeout = Duration::from_secs(1))]
-async fn decoder_file_seek_emits_events(#[case] asset: SignalAsset, temp_dir: TestTempDir) {
+async fn decoder_file_seek_emits_events(#[case] asset: SignalAsset) {
     let (_server, url) = source(asset).await;
     let bus = EventBus::new(64);
     let mut events_rx = bus.subscribe();
 
     let Some(mut decoder) =
-        open_test_audio(asset, &url, &temp_dir, DecoderBackend::default(), Some(bus)).await
+        open_test_audio(asset, &url, DecoderBackend::default(), Some(bus)).await
     else {
         return;
     };

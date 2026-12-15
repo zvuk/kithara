@@ -12,7 +12,7 @@ use crate::{
     backend::AssetDeleter,
     decorator::{Assets, Capabilities},
     error::AssetsResult,
-    index::{EvictConfig, LruIndex, PinsIndex},
+    index::{EvictConfig, LruIndex, OfflinePinIndex, PinsIndex},
     layout::ResourceKey,
     resource::{AcquisitionResult, AssetResourceState, RequestIdentity},
     store::{AssetStoreConfig, AssetStoreConfigOwnerAccess},
@@ -83,6 +83,9 @@ where
     /// Shared LRU index — same instance held by `DiskAssetDeleter` so
     /// LRU bookkeeping and disk-side deletion stay in sync.
     lru: LruIndex,
+    /// Durable offline pins. Excluded from streaming pressure and rechecked
+    /// at deletion so a pin published after the candidate snapshot survives.
+    offline: OfflinePinIndex,
     /// Shared pins index — same instance used by `LeaseAssets` for
     /// pin/unpin lifecycle and by `DiskAssetDeleter` for full-asset
     /// removal cleanup.
@@ -101,6 +104,7 @@ where
     pub(crate) config: Arc<AssetStoreConfig<S>>,
     pub(crate) events: EvictionEvents,
     pub(crate) lru: LruIndex,
+    pub(crate) offline: OfflinePinIndex,
     pub(crate) pins: PinsIndex,
 }
 
@@ -118,6 +122,7 @@ where
             cancel,
             events,
             lru,
+            offline,
             pins,
             deleter,
         } = deps;
@@ -127,6 +132,7 @@ where
             cancel,
             events,
             lru,
+            offline,
             pins,
             deleter,
             seen: Arc::new(DashSet::new()),
@@ -141,6 +147,7 @@ where
         }
 
         let pinned = self.pins.snapshot();
+        let offline = self.offline.pinned_roots();
         let total_bytes = self.lru.total_bytes_best_effort();
         tracing::debug!(
             total_bytes,
@@ -149,7 +156,9 @@ where
             "check_and_evict_if_over_limit"
         );
 
-        let candidates = self.lru.eviction_candidates(&self.evict_config(), &pinned);
+        let candidates = self
+            .lru
+            .eviction_candidates(&self.evict_config(), &pinned, &offline);
 
         tracing::debug!(candidates = ?candidates, "Eviction candidates selected");
         for cand in candidates {
@@ -169,11 +178,14 @@ where
 
     #[kithara::probe(is_pinned = pinned.contains(cand))]
     fn evict_one(&self, pinned: &HashSet<String>, cand: &str) {
-        if pinned.contains(cand) {
+        if pinned.contains(cand) || self.offline.pins_root(cand) {
             tracing::debug!(asset_root = %cand, "Skipping pinned asset");
             return;
         }
         let result = self.deleter.delete_asset(cand);
+        if self.offline.pins_root(cand) {
+            return;
+        }
         self.events.publish_evicted_bytes(result.is_ok(), cand);
         log_eviction_outcome(cand, result);
     }
@@ -194,19 +206,23 @@ where
         let pinned = self.pins.snapshot();
         let mut pinned_with_new = pinned.clone();
         pinned_with_new.insert(asset_root.to_string());
+        let offline = self.offline.pinned_roots();
 
-        let candidates = self
-            .lru
-            .eviction_candidates(&self.evict_config(), &pinned_with_new);
+        let candidates =
+            self.lru
+                .eviction_candidates(&self.evict_config(), &pinned_with_new, &offline);
 
         for cand in candidates {
             if self.cancel.is_cancelled() {
                 break;
             }
-            if pinned.contains(&cand) {
+            if pinned.contains(&cand) || offline.contains(&cand) {
                 continue;
             }
             let result = self.deleter.delete_asset(&cand);
+            if self.offline.pins_root(&cand) {
+                continue;
+            }
             self.events.publish_evicted_assets(result.is_ok(), &cand);
         }
     }

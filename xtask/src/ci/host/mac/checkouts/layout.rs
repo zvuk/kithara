@@ -389,7 +389,7 @@ pub(super) fn canonical_under(build_root: &Path, path: &Path) -> Result<PathBuf>
     Ok(resolved)
 }
 
-pub(super) fn reject_symlinks_under(root: &Path, path: &Path) -> Result<()> {
+pub(in crate::ci::host::mac) fn reject_symlinks_under(root: &Path, path: &Path) -> Result<()> {
     if node(root)? == Some(Node::Symlink) {
         bail!("build root {} is a symlink", root.display());
     }

@@ -1,3 +1,16 @@
+# Validate a draft's named test block on Linux without acquiring the Mac.
+linux:pr-tests:
+  extends: .linux-pool-job
+  stage: linux
+  interruptible: true
+  timeout: 10 minutes
+  needs: []
+  rules:
+    - !reference [.linux-pool, rules]
+    - if: $KITHARA_PIPELINE_KIND == "branch" && $KITHARA_PR_TESTS
+  script:
+    - just ci pr-tests
+
 # Catalog lanes on the Linux pool. Each job runs its lane the way GitHub's
 # `lane.yml` does, so the two providers differ only in which of them a lane's
 # kinds enable.
@@ -117,7 +130,7 @@ linux:tooling:
     - !reference [.linux-pool, rules]
     - !reference [.repeated-jobs, rules]
     - if: $KITHARA_CI_PROFILE == "gitlab-only" && $KITHARA_PIPELINE_KIND =~ /^(main|nightly|platforms)$/
-      interruptible: false
+      interruptible: true
     - !reference [.gitlab-only-manual-review, rules]
 
 .gitlab-only-branch-main-merge-request:
@@ -128,7 +141,7 @@ linux:tooling:
       interruptible: true
     - if: $KITHARA_CI_PROFILE == "gitlab-only" && $KITHARA_PIPELINE_KIND =~ /^(branch|quarantine)$/
     - if: $KITHARA_CI_PROFILE == "gitlab-only" && $KITHARA_PIPELINE_KIND =~ /^(main|platforms)$/
-      interruptible: false
+      interruptible: true
     - !reference [.gitlab-only-manual-branch-quarantine, rules]
 
 .gitlab-only-nightly:
@@ -136,7 +149,7 @@ linux:tooling:
     - !reference [.linux-pool, rules]
     - !reference [.repeated-jobs, rules]
     - if: $KITHARA_CI_PROFILE == "gitlab-only" && $KITHARA_PIPELINE_KIND =~ /^(nightly|platforms)$/
-      interruptible: false
+      interruptible: true
     - !reference [.gitlab-only-manual-review, rules]
 
 # `linux-coverage` is the coverage producer the GitHub cadences schedule for
@@ -162,7 +175,7 @@ linux:tooling:
       interruptible: true
     - if: $KITHARA_CI_PROFILE == "gitlab-only" && $KITHARA_PIPELINE_KIND == "quarantine"
     - if: $KITHARA_CI_PROFILE == "gitlab-only" && $KITHARA_PIPELINE_KIND =~ /^(main|nightly|platforms)$/
-      interruptible: false
+      interruptible: true
     - !reference [.gitlab-only-manual-branch-quarantine, rules]
 
 .gitlab-only-branch-main-merge-request-nightly:
@@ -173,7 +186,7 @@ linux:tooling:
       interruptible: true
     - if: $KITHARA_CI_PROFILE == "gitlab-only" && $KITHARA_PIPELINE_KIND =~ /^(branch|quarantine)$/
     - if: $KITHARA_CI_PROFILE == "gitlab-only" && $KITHARA_PIPELINE_KIND =~ /^(main|nightly|platforms)$/
-      interruptible: false
+      interruptible: true
     - !reference [.gitlab-only-manual-branch-quarantine, rules]
 
 .gitlab-only-weekly:
@@ -181,7 +194,7 @@ linux:tooling:
     - !reference [.linux-pool, rules]
     - !reference [.repeated-jobs, rules]
     - if: $KITHARA_CI_PROFILE == "gitlab-only" && $KITHARA_PIPELINE_KIND =~ /^(weekly|platforms)$/
-      interruptible: false
+      interruptible: true
     - !reference [.gitlab-only-manual-review, rules]
 
 .gitlab-only-nightly-weekly:
@@ -189,14 +202,14 @@ linux:tooling:
     - !reference [.linux-pool, rules]
     - !reference [.repeated-jobs, rules]
     - if: $KITHARA_CI_PROFILE == "gitlab-only" && $KITHARA_PIPELINE_KIND =~ /^(nightly|weekly|platforms)$/
-      interruptible: false
+      interruptible: true
     - !reference [.gitlab-only-manual-review, rules]
 
 .gitlab-only-quality-report:
   rules:
     - !reference [.linux-pool, rules]
     - if: $KITHARA_CI_PROFILE == "gitlab-only" && $KITHARA_PIPELINE_KIND =~ /^(nightly|weekly|platforms)$/
-      interruptible: false
+      interruptible: true
 
 linux:deps-features-workspace:
   extends: [.linux-lane, .gitlab-only-main-nightly, .linux-cache-artifacts]

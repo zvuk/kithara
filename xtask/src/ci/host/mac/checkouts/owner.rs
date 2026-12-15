@@ -220,12 +220,25 @@ fn fence_checkout(path: &Path, pipeline_id: u64) -> Result<lease::Eviction, Cont
     })
 }
 
-fn tree_is_idle(process: &Process, path: &Path, deadline: Instant) -> bool {
+pub(in crate::ci::host::mac) fn tree_is_idle(
+    process: &Process,
+    path: &Path,
+    deadline: Instant,
+) -> bool {
+    tree_is_idle_with(process, Path::new("/usr/sbin/lsof"), path, deadline)
+}
+
+pub(in crate::ci::host::mac) fn tree_is_idle_with(
+    process: &Process,
+    lsof_program: &Path,
+    path: &Path,
+    deadline: Instant,
+) -> bool {
     let Some(timeout) = probe_budget(deadline) else {
         warn!(path = %path.display(), "pipeline checkout liveness check has no time left; retaining it");
         return false;
     };
-    let mut command = process.command("/usr/sbin/lsof");
+    let mut command = process.command(lsof_program);
     command
         .arg("-t")
         .arg("-a")

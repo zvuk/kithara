@@ -1,3 +1,11 @@
+//! The box a control asks for, said once and read by both hosts.
+//!
+//! A painter states its own neutral length in [`PainterLength`]; a control
+//! with its own mount keeps its box in the size its skin gives it. Both hosts
+//! ask [`declared_box`] before they convert that answer to their own toolkit
+//! or measure anything against it, so the same control can never be weighed
+//! twice in two places.
+
 use crate::{
     atoms::{
         bar::{brand::Brand, context::Context, fill::Fill, preset::Preset, settings::Settings},
@@ -22,8 +30,14 @@ use crate::{
         vu::{StereoMeter, VerticalVu},
         wave::face::Wave,
     },
-    hosts::solve::{Length, Size, length},
-    shaping::TextContext,
+    expand::ControlSpec,
+    hosts::{
+        controls::Draws,
+        solve::{self, Length, Size},
+    },
+    mount,
+    render::Skin,
+    size::{SizeSpec, control_size},
 };
 
 pub(crate) trait PainterLength: ControlPainter {
@@ -33,7 +47,7 @@ pub(crate) trait PainterLength: ControlPainter {
     /// A share of the row is the one length a document cannot state — `Dim` has
     /// no portion, and the portions in this repository all come from the skin —
     /// so it is said once here rather than once per host.
-    fn length(&self, _text: &mut TextContext, _data: &Self::Data) -> Size<Length> {
+    fn length(&self) -> Size<Length> {
         Size::new(Length::Fill, Length::Fill)
     }
 }
@@ -51,7 +65,7 @@ impl PainterLength for Chip {}
 impl PainterLength for ChromeChevron {}
 
 impl PainterLength for ChromeLabel {
-    fn length(&self, _text: &mut TextContext, _data: &Self::Data) -> Size<Length> {
+    fn length(&self) -> Size<Length> {
         Size::new(Length::Shrink, Length::Fill)
     }
 }
@@ -79,10 +93,7 @@ impl PainterLength for Knob {}
 impl PainterLength for NavItem {}
 
 impl PainterLength for TabLarge {
-    /// A tab is as wide as its own word: a strip of tabs is a row of headings,
-    /// not a set of equal columns, so a tab that filled its share would move
-    /// its neighbours whenever a word changed.
-    fn length(&self, _text: &mut TextContext, _data: &Self::Data) -> Size<Length> {
+    fn length(&self) -> Size<Length> {
         Self::declared_length(self.height())
     }
 }
@@ -90,7 +101,7 @@ impl PainterLength for TabLarge {
 impl PainterLength for Fader {}
 
 impl PainterLength for Button {
-    fn length(&self, _text: &mut TextContext, _data: &Self::Data) -> Size<Length> {
+    fn length(&self) -> Size<Length> {
         self.declared()
     }
 }
@@ -98,7 +109,7 @@ impl PainterLength for Button {
 impl PainterLength for StatusDot {}
 
 impl PainterLength for Preset {
-    fn length(&self, _text: &mut TextContext, _data: &Self::Data) -> Size<Length> {
+    fn length(&self) -> Size<Length> {
         self.declared()
     }
 }
@@ -106,16 +117,14 @@ impl PainterLength for Preset {
 impl PainterLength for Wave {}
 
 impl PainterLength for Summary {
-    /// A deck's headline takes the box its skin names: it is as wide as the
-    /// words it holds, not a share of the row it stands in.
-    fn length(&self, _text: &mut TextContext, _data: &Self::Data) -> Size<Length> {
+    fn length(&self) -> Size<Length> {
         let size = self.metrics.summary_size;
-        Size::new(length(size.w), length(size.h))
+        Size::new(solve::length(size.w), solve::length(size.h))
     }
 }
 
 impl PainterLength for Telemetry {
-    fn length(&self, _text: &mut TextContext, _data: &Self::Data) -> Size<Length> {
+    fn length(&self) -> Size<Length> {
         self.declared()
     }
 }
@@ -164,44 +173,39 @@ impl Telemetry {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use kithara_test_utils::kithara;
+/// The box one mounted control asks for: the control owner's neutral length,
+/// with any dimension the document states outright answering over it.
+pub(crate) fn declared_box(
+    spec: &ControlSpec,
+    size: Option<SizeSpec>,
+    skin: &Skin,
+) -> Size<Length> {
+    let intrinsic = mount::controls!(host: spec, Intrinsic { spec, skin });
+    size.map_or(intrinsic, |size| {
+        Size::new(
+            solve::over(size.w, intrinsic.width),
+            solve::over(size.h, intrinsic.height),
+        )
+    })
+}
 
-    use super::{Length, Preset, Size, Telemetry};
-    use crate::{builtin, module::ScalarFormat};
+/// Whose answer a control's box is: the painter says it where a control draws
+/// itself, and the size its skin gives it where a control has its own mount.
+struct Intrinsic<'a> {
+    spec: &'a ControlSpec,
+    skin: &'a Skin,
+}
 
-    /// A bare reading is as wide as its digits, so it must ask to shrink; a
-    /// framed one owns its row.
-    #[kithara::test]
-    fn only_a_bare_reading_asks_to_shrink() {
-        let skin = builtin::skin();
-
-        assert_eq!(
-            Telemetry::new(ScalarFormat::Default, false, skin)
-                .declared()
-                .width,
-            Length::Shrink
-        );
-        assert_eq!(
-            Telemetry::new(ScalarFormat::Default, true, skin)
-                .declared()
-                .width,
-            Length::Fill
-        );
+impl Intrinsic<'_> {
+    fn painted<C>(&self, control: &C) -> Size<Length>
+    where
+        C: Draws,
+        C::Painter: PainterLength,
+    {
+        PainterLength::length(&control.painter(self.skin))
     }
 
-    #[kithara::test]
-    fn preset_declares_its_skin_size() {
-        let skin = builtin::skin();
-        let painter = Preset::new(skin);
-
-        assert_eq!(
-            painter.declared(),
-            Size::new(
-                Length::Fixed(skin.global_bar.selector_width),
-                Length::Fixed(skin.global_bar.height),
-            )
-        );
+    fn apply<C>(&self, _control: &C) -> Size<Length> {
+        solve::declared(control_size(self.spec, self.skin.document()))
     }
 }

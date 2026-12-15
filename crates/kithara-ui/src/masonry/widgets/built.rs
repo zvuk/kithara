@@ -8,10 +8,7 @@ use masonry::{
     kurbo::Rect as MasonryRect,
 };
 
-use super::{
-    mount::{NodeLayout, declared},
-    spot::Spot,
-};
+use super::{mount::NodeLayout, spot::Spot};
 use crate::{
     backends::affine,
     draw::{Pt, Rgba, Transform},
@@ -106,9 +103,9 @@ impl StageSize {
             .zip(self.in_flow())
             .find_map(|((_, _, natural), on)| on.then(|| natural.now()));
         self.size
-            .map(declared)
+            .map(solve::declared)
             .or(first)
-            .unwrap_or(declared(SizeSpec::FILL))
+            .unwrap_or(solve::declared(SizeSpec::FILL))
     }
 
     pub(crate) fn shown(&self) -> impl Iterator<Item = bool> + '_ {

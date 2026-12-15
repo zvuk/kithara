@@ -293,9 +293,10 @@ async fn reselect_finished_track_restarts_when_next_track_never_loads() {
 /// audio that follows it and not the reload it waited on.
 ///
 /// Every verdict here is a track's level. The blocks play at a device's
-/// cadence, so the decode has each block's period to fill it and a zero-filled
-/// block is an underrun of the pipeline, not of the machine running the test;
-/// each judged window therefore has to play without one.
+/// cadence, and the offline host waits for producer PCM before rendering, the
+/// same switch an offline app host sets. A packet that is merely late is
+/// waited out; a block that is still silent was delivered that way, and each
+/// judged window has to play without an underrun.
 #[kithara::test(tokio, platform = all)]
 #[case::selected(InitialStart::Select)]
 #[case::play_button(InitialStart::Play)]
@@ -305,6 +306,7 @@ async fn switch_back_to_consumed_track_switches_audio(#[case] initial_start: Ini
     let (harness, queue) = offline_queue_fixture_with_options(
         OfflinePlayerOptions::builder()
             .crossfade_duration(0.0)
+            .block_on_underrun(true)
             .build(),
         SAMPLE_RATE,
     )

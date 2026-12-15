@@ -8,21 +8,20 @@ use num_traits::cast::AsPrimitive;
 
 use super::built::StageSize;
 use crate::{
-    atoms::{painter::ControlPainter, tab::TabLarge},
+    atoms::painter::ControlPainter,
     draw::{DrawListBuilder, Rect as DrawRect},
     expand::{Binding, BindingKind, ControlSpec},
     hosts::{
         controls::{Draws, Reading},
-        hosted::{HostedControlPlan, dim_to_length},
+        hosted::HostedControlPlan,
         scroll::{Bar, Window},
-        solve::{self, Alignment, Length, Limits, Size},
+        solve::{Alignment, Length, Limits, Size},
         window::{controls::ControlsProgram, title::TitleProgram},
     },
     interact::Input,
     masonry::{
         custom::Respoken,
         hosted::MasonryHostedState,
-        paint::button::declared_width,
         refresh::{DataRefresh, Refresh},
         retained::{
             MasonryHost, MasonryNode, Painted,
@@ -40,7 +39,7 @@ use crate::{
         window::title_bar::host::TitleBar,
     },
     render::{InputOwner, ReadValue, Skin, document::Measured},
-    size::{Dim, SizeSpec, control_size},
+    size::Dim,
 };
 
 /// How one built-in control becomes a leaf of the retained tree.
@@ -434,36 +433,6 @@ pub(crate) const fn main_length(dim: Dim) -> Length {
         Dim::Fixed(value) => Length::Fixed(value),
         Dim::Range { .. } | Dim::Fill | Dim::Shrink => Length::Fill,
     }
-}
-
-pub(crate) const fn declared(size: SizeSpec) -> Size<Length> {
-    Size::new(solve::length(size.w), solve::length(size.h))
-}
-
-pub(crate) fn control_declared(
-    spec: &ControlSpec,
-    size: Option<SizeSpec>,
-    skin: &Skin,
-) -> Size<Length> {
-    let intrinsic = match spec {
-        ControlSpec::Button { style, .. } => Size::new(declared_width(*style, skin), Length::Fill),
-        ControlSpec::TabLarge { .. } => TabLarge::declared_length(skin.tab_large.height),
-        ControlSpec::Text { .. } => Size::new(Length::Shrink, Length::Shrink),
-        ControlSpec::Spacer | ControlSpec::WindowDrag | ControlSpec::TitleBar { .. } => {
-            Size::new(Length::Fill, Length::Fill)
-        }
-        _ => declared(control_size(spec, skin.document())),
-    };
-    size.map_or(intrinsic, |size| {
-        Size::new(
-            control_length(size.w, intrinsic.width),
-            control_length(size.h, intrinsic.height),
-        )
-    })
-}
-
-pub(crate) const fn control_length(dim: Dim, intrinsic: Length) -> Length {
-    dim_to_length(dim, intrinsic)
 }
 
 pub(crate) const fn alignment(value: TextAlign) -> Alignment {

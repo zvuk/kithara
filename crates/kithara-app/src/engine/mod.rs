@@ -13,7 +13,8 @@ mod tests;
 mod thread;
 
 pub(crate) use build::build;
-pub(crate) use command::{AppCmd, Command, DeckCmd, Envelope, MixCmd};
+pub use command::AppCmd;
+pub(crate) use command::{Command, DeckCmd, Envelope, MixCmd};
 pub(crate) use error::EngineError;
 pub(crate) use owner::Engine;
 #[cfg(all(test, feature = "mock", feature = "gui"))]
@@ -22,6 +23,7 @@ pub(crate) use owner::mock;
 pub(crate) use owner::mock::render as render_fixture;
 pub(crate) use run::run;
 pub(crate) use serve::serve;
-pub(crate) use snapshot::{DeckSnapshot, EngineSnapshot};
+pub(crate) use snapshot::DeckSnapshot;
+pub use snapshot::{EngineSnapshot, OfflinePinView};
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use thread::spawn;

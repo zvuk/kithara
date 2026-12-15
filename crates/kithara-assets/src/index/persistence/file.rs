@@ -40,10 +40,15 @@ impl IndexFile {
     /// Read the whole snapshot into `buf`, which ends up holding exactly the
     /// bytes read. A file that does not exist yet reads as empty.
     pub(crate) fn read_into(&self, buf: &mut ByteBuffer) -> AssetsResult<()> {
+        self.read_existing_into(buf).map(|_| ())
+    }
+
+    /// Read an existing snapshot, returning false only when its path is absent.
+    pub(crate) fn read_existing_into(&self, buf: &mut ByteBuffer) -> AssetsResult<bool> {
         buf.clear();
         let mut file = match File::open(&self.path) {
             Ok(file) => file,
-            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(false),
             Err(error) => {
                 self.report_io_error("open", &error);
                 return Err(error.into());
@@ -67,7 +72,7 @@ impl IndexFile {
             }
         }
         buf.truncate(read);
-        Ok(())
+        Ok(true)
     }
 
     fn report_io_error(&self, operation: &'static str, error: &Error) {
@@ -116,6 +121,10 @@ impl<S> IndexTarget<S> {
 }
 
 impl<S> IndexCell<S> {
+    pub(crate) fn persisted_path(&self) -> Option<&std::path::Path> {
+        self.target.get().map(|target| target.file.path.as_path())
+    }
+
     /// Points the index at its file; the first target stays.
     pub(crate) fn persist_to(&self, file: IndexFile, write: WriteIndex<S>) {
         let _ = self.target.set(IndexTarget { file, write });

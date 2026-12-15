@@ -336,14 +336,8 @@ where
     }
 
     /// The box the painter asks for, in the toolkit's own words.
-    ///
-    /// Shaping a word to measure it needs a context the mounted widget does not
-    /// have yet, so this builds one. It is the same cost the button paid before
-    /// it reached this adapter, and only the painters that measure their word
-    /// pay it at all.
     fn length(&self) -> (Length, Length) {
-        let size =
-            PainterLength::length(&self.painter, &mut self.text_resources.into(), &self.data);
+        let size = PainterLength::length(&self.painter);
         (size.width.into(), size.height.into())
     }
 
@@ -2408,31 +2402,52 @@ mod lengths {
         assert_eq!(node.size().height, skin.tab_large.height);
     }
 
+    /// The retained host is told a control's box while it is still walking the
+    /// document, and the immediate one reads it off the built widget. Both read
+    /// the painter's own answer now, so this is the pin that the two routes
+    /// cannot drift apart.
     #[cfg(feature = "masonry")]
     mod masonry_host {
         use super::*;
-        use crate::masonry::paint::button::declared_width;
+        use crate::{
+            atoms::bar::preset::Preset,
+            expand::ControlSpec,
+            hosts::{
+                controls::{Draws, declared_box},
+                solve::{Length as Neutral, Size},
+            },
+            mount,
+            size::SizeSpec,
+        };
 
-        /// The retained host settles a row's shares while it is still walking the
-        /// document, which is before it holds a painter. It reads the same table
-        /// rather than keeping a second copy, and this is the pin that the two
-        /// answers cannot drift apart.
         #[kithara::test]
         fn what_a_parent_is_told_matches_what_the_painter_asks_for() {
             let skin = builtin::skin();
-            for style in [
-                ButtonStyle::Default,
-                ButtonStyle::MicroPrimary,
-                ButtonStyle::Transport,
-                ButtonStyle::TransportPrimary,
-                ButtonStyle::VisNav,
-            ] {
-                assert_eq!(
-                    Length::from(declared_width(style, skin)),
-                    paint(style, skin).length().0,
-                    "the two hosts must weigh a {style:?} button the same"
-                );
-            }
+            assert_eq!(
+                declared_box(&ControlSpec::SettingsButton, None, skin),
+                mount::Settings.painter(skin).length(),
+                "the two hosts must weigh a settings button the same"
+            );
+            assert_eq!(
+                declared_box(&ControlSpec::PresetSelector, None, skin),
+                Preset::new(skin).declared(),
+                "the two hosts must weigh the preset picker the same"
+            );
+        }
+
+        /// A dimension the document states answers over the box the control
+        /// asked for, and one that only bounds it keeps that box on the axes
+        /// the skin sized.
+        #[kithara::test]
+        fn an_override_answers_over_the_control_owners_box() {
+            let skin = builtin::skin();
+            let stated = SizeSpec::new(crate::size::Dim::Fixed(100.0), crate::size::Dim::Shrink);
+
+            assert_eq!(
+                declared_box(&ControlSpec::SettingsButton, Some(stated), skin),
+                Size::new(Neutral::Fixed(100.0), Neutral::Shrink),
+                "a stated dimension answers for the axis it names"
+            );
         }
 
         /// The retained host is told a tab's length before it holds a painter, so
@@ -2441,13 +2456,9 @@ mod lengths {
         fn both_hosts_ask_for_the_same_tab_box() {
             let skin = builtin::skin();
             let painter = TabLarge::new(skin);
-            let data = Labelled {
-                active: false,
-                label: "DECK MICRO".to_owned(),
-            };
 
             assert_eq!(
-                painter.length(&mut skin.text_resources.as_ref().into(), &data),
+                painter.length(),
                 TabLarge::declared_length(skin.tab_large.height)
             );
         }

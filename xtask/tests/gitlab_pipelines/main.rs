@@ -719,7 +719,7 @@ fn bench_pipeline_is_admitted_only_on_the_native_default_branch() {
     );
     assert_eq!(
         dispatch["dispatch:bench"]["interruptible"].as_bool(),
-        Some(false)
+        Some(true)
     );
 }
 
@@ -757,7 +757,7 @@ fn child_pipeline_includes_apple_lanes_and_the_blocking_verdict() {
 }
 
 #[test]
-fn the_branch_verdict_downloads_both_apple_test_producers() {
+fn the_draft_verdict_requires_no_unscheduled_apple_producers() {
     let config = GitlabConfig::load(&workspace_root());
     let jobs = config.lane_jobs();
     let producers: BTreeSet<&str> = config.definition("verdict")["needs"]
@@ -773,7 +773,7 @@ fn the_branch_verdict_downloads_both_apple_test_producers() {
                 .expect("a verdict producer runs a lane")
         })
         .collect();
-    assert_eq!(producers, BTreeSet::from(["apple-net-units", "apple-test"]));
+    assert!(producers.is_empty());
 }
 
 #[test]
@@ -1159,7 +1159,6 @@ fn an_open_merge_request_runs_the_complete_apple_review_matrix() {
         "apple:lint",
         "apple:msrv",
         "apple:net-units",
-        "apple:pr-tests",
         "apple:safari",
         "apple:swift-test",
         "apple:test",
@@ -1174,8 +1173,8 @@ fn an_open_merge_request_runs_the_complete_apple_review_matrix() {
 
     for (job, owner, judged) in [
         ("apple:lint", "apple:lint", false),
-        ("apple:net-units", ".rules-verify-and-branch", true),
-        ("apple:test", ".rules-verify-and-branch", true),
+        ("apple:net-units", ".rules-verify", true),
+        ("apple:test", ".rules-verify", true),
         // The jobs that read the framework need it in a repeat of failed
         // jobs too, so it keeps the kinds without the repeat's refusal.
         ("apple:xcframework", "apple:xcframework", false),
@@ -1216,8 +1215,8 @@ fn apple_network_units_upload_their_own_verdict_evidence() {
     );
     assert_eq!(
         leaf["needs"],
-        serde_yaml_ng::from_str::<Value>("[{job: apple:pr-tests, optional: true}]").unwrap(),
-        "the suite waits only for the draft's test block check"
+        serde_yaml_ng::from_str::<Value>("[]").unwrap(),
+        "ready Apple suites start independently"
     );
 }
 
@@ -1241,7 +1240,8 @@ fn a_change_to_the_browser_runner_brings_safari_into_review() {
         "a runner change does not schedule Safari"
     );
     let kinds = config.admitted_kinds_alone("apple:safari");
-    for kind in ["branch", MERGE_REQUEST_KIND, "quarantine", "nightly"] {
+    assert!(!kinds.contains("branch"), "Draft must not schedule Safari");
+    for kind in [MERGE_REQUEST_KIND, "quarantine", "nightly"] {
         assert!(kinds.contains(kind), "Safari does not run in {kind}");
     }
 }
@@ -1277,6 +1277,9 @@ fn a_path_gated_review_job_names_its_lanes_paths() {
             (MERGE_REQUEST_KIND, "$KITHARA_MERGE_REQUEST_BASE_SHA"),
             ("quarantine", "$KITHARA_QUARANTINE_BASE_SHA"),
         ] {
+            if !declared_kinds(&lanes[&lane_name]).contains(kind) {
+                continue;
+            }
             let condition = format!("$KITHARA_PIPELINE_KIND == \"{kind}\" && {base_var}");
             let rule = rules
                 .iter()
@@ -1354,7 +1357,7 @@ fn the_live_network_lane_is_manual_on_main_only_and_never_blocks_it() {
     );
     assert_eq!(
         config.effective_value("live:network", "interruptible"),
-        Some(Value::Bool(false))
+        Some(Value::Bool(true))
     );
 
     let main = config
@@ -1653,7 +1656,6 @@ fn general_apple_suites_run_without_a_project_wide_lease() {
             "apple:test",
             "apple:lint",
             "apple:msrv",
-            "apple:pr-tests",
             "apple:swift-test",
             "apple:xcframework",
         ])
@@ -1708,7 +1710,7 @@ fn assert_host_lease_parents(config: &GitlabConfig, host: &BTreeSet<&str>) {
 fn assert_net_units_keep_their_lane(config: &GitlabConfig, catalog: &toml::Table) {
     assert_eq!(
         config.extends("apple:net-units").as_slice(),
-        [".apple-job", ".judged", ".rules-verify-and-branch",].as_slice()
+        [".apple-job", ".judged", ".rules-verify"].as_slice()
     );
     assert_eq!(
         job_tags(config, "apple:net-units"),
@@ -1726,7 +1728,7 @@ fn assert_net_units_keep_their_lane(config: &GitlabConfig, catalog: &toml::Table
     );
     assert_eq!(
         config.rules_owner("apple:net-units").as_deref(),
-        Some(".rules-verify-and-branch")
+        Some(".rules-verify")
     );
     assert_eq!(
         config.definition("apple:net-units")["artifacts"]["reports"]["junit"].as_str(),
@@ -1988,9 +1990,6 @@ fn needed(config: &GitlabConfig, job: &str) -> Vec<(String, bool)> {
 
 fn suite_producers(config: &GitlabConfig, job: &str) -> Vec<(String, bool)> {
     needed(config, job)
-        .into_iter()
-        .filter(|(name, _)| name != "apple:pr-tests")
-        .collect()
 }
 
 /// A run names platforms, or a release version, in the variables it is started
@@ -2039,30 +2038,22 @@ fn a_draft_pull_request_runs_as_a_branch_under_quarantine_trust() {
     );
 }
 
-/// A draft's test block fails the pipeline before the suite that would run
-/// it: the check runs only when a draft carries a block, and the suite waits
-/// for it.
+/// Draft test blocks are validated on Linux without acquiring the Mac runner.
 #[test]
-fn a_draft_test_block_is_checked_before_the_suite_runs() {
-    let apple = yaml(workspace_root().join(".gitlab/ci/apple.yml"));
-    let check = &apple["apple:pr-tests"];
-    assert_eq!(
-        check["rules"][0]["if"].as_str(),
-        Some("$KITHARA_PIPELINE_KIND == \"branch\" && $KITHARA_PR_TESTS")
-    );
+fn a_draft_test_block_is_checked_on_linux() {
+    let config = GitlabConfig::load(&workspace_root());
+    let check = config.definition("linux:pr-tests");
     assert_eq!(check["script"][0].as_str(), Some("just ci pr-tests"));
-    for suite in ["apple:test", "apple:net-units"] {
-        let needs = apple[suite]["needs"]
-            .as_sequence()
-            .expect("the suite names what it waits for");
-        assert!(
-            needs
-                .iter()
-                .any(|need| need["job"].as_str() == Some("apple:pr-tests")
-                    && need["optional"].as_bool() == Some(true)),
-            "{suite} does not wait for the block check: {needs:?}"
-        );
-    }
+    assert_eq!(
+        config.effective_value("linux:pr-tests", "tags"),
+        Some(serde_yaml_ng::from_str::<Value>("[kithara-cloud-linux]").unwrap())
+    );
+    let env = BTreeMap::from([
+        ("KITHARA_PIPELINE_KIND", "branch"),
+        ("KITHARA_QUARANTINE_DRAFT", "1"),
+        ("KITHARA_PR_TESTS", "filter = \"test(example)\""),
+    ]);
+    assert!(effective_rule_decision(&config, "linux:pr-tests", &env, None).is_some());
 }
 
 #[test]
@@ -2113,18 +2104,18 @@ fn superseded_review_checks_are_cancelable_in_the_child_pipeline() {
     let document = yaml(root.join(".gitlab/ci/pipeline.yml"));
     assert_eq!(
         document["workflow"]["auto_cancel"]["on_new_commit"].as_str(),
-        Some("none")
+        Some("interruptible")
     );
     let rules = document["workflow"]["rules"]
         .as_sequence()
         .expect("workflow rules");
     assert_eq!(
         rules[0]["if"].as_str(),
-        Some("$KITHARA_PIPELINE_KIND == \"branch\" || $KITHARA_PIPELINE_KIND == \"merge-request\"")
+        Some("$KITHARA_PIPELINE_KIND =~ /^(release|provision)$/")
     );
     assert_eq!(
         rules[0]["auto_cancel"]["on_new_commit"].as_str(),
-        Some("interruptible")
+        Some("none")
     );
     assert_eq!(rules[1]["when"].as_str(), Some("always"));
     let config = GitlabConfig::load(&root);
@@ -2167,7 +2158,7 @@ fn superseded_review_checks_are_cancelable_in_the_child_pipeline() {
             "{owner}: {kind}"
         );
     }
-    // The lanes a review ref never cancels keep saying so on the block itself.
+    // Normal CI remains interruptible on default-branch and scheduled runs.
     for owner in [
         ".rules-integration",
         ".rules-nightly",
@@ -2175,13 +2166,11 @@ fn superseded_review_checks_are_cancelable_in_the_child_pipeline() {
     ] {
         assert_eq!(
             config.definition(owner)["interruptible"].as_bool(),
-            Some(false),
-            "non-review jobs retain their policy"
+            Some(true),
+            "normal CI jobs can be superseded"
         );
     }
-    // `.rules-verify-and-branch` spells the same policy the other way round:
-    // the set is cancelable, and the kinds that guard a landed commit opt out
-    // rule by rule inside the `.verify-kinds` that `.rules-verify` references.
+    // Kind-specific rules must not opt normal verification jobs out.
     assert_eq!(
         config.definition(".rules-verify-and-branch")["interruptible"].as_bool(),
         Some(true)
@@ -2195,11 +2184,11 @@ fn superseded_review_checks_are_cancelable_in_the_child_pipeline() {
             .iter()
             .find(|rule| rule.get("if").and_then(Value::as_str) == Some(condition.as_str()))
             .expect("verify rule");
-        assert_eq!(rule["interruptible"].as_bool(), Some(false), "{kind}");
+        assert_eq!(rule["interruptible"].as_bool(), Some(true), "{kind}");
     }
     assert_eq!(
         config.definition(".rules-release")["interruptible"].as_bool(),
-        Some(false)
+        Some(true)
     );
 }
 
@@ -3222,19 +3211,26 @@ fn manual_jobs_never_block_verdict_or_strand_dependent_jobs_in_created_state() {
                 })
                 .collect();
 
-            let verdict = decisions
-                .get("verdict")
-                .unwrap_or_else(|| panic!("{kind}/{profile}: verdict must run"));
-            assert_eq!(
-                verdict.when.as_deref(),
-                Some("always"),
-                "{kind}/{profile}: verdict must always run"
-            );
-            for needed in &verdict_needs {
+            if kind == "branch" {
                 assert!(
-                    !manual_jobs.contains(needed),
-                    "{kind}/{profile}: manual `{needed}` would block verdict"
+                    !decisions.contains_key("verdict"),
+                    "{kind}/{profile}: draft must not schedule verdict"
                 );
+            } else {
+                let verdict = decisions
+                    .get("verdict")
+                    .unwrap_or_else(|| panic!("{kind}/{profile}: verdict must run"));
+                assert_eq!(
+                    verdict.when.as_deref(),
+                    Some("always"),
+                    "{kind}/{profile}: verdict must always run"
+                );
+                for needed in &verdict_needs {
+                    assert!(
+                        !manual_jobs.contains(needed),
+                        "{kind}/{profile}: manual `{needed}` would block verdict"
+                    );
+                }
             }
 
             for job in decisions.keys() {

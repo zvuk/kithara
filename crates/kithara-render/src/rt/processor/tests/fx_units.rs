@@ -690,3 +690,112 @@ fn same_frame_open_and_close_leaves_the_envelopes_settled() {
     render_frames(&mut mixer, BLOCK + 1, 300);
     assert_eq!((moving, calls.lock().len()), (false, 0));
 }
+
+#[kithara::test]
+fn an_unadmitted_fx_request_refuses_the_whole_batch_before_the_deck_changes() {
+    let tuned = rates();
+    let (mut mixer, mut ends) = deck(vec![Probe::boxed(1, 0, &tuned), Probe::boxed(1, 0, &tuned)]);
+    start_dc(&mut mixer, &mut ends, &[A]);
+    let opened = send(
+        &mut ends,
+        at(BLOCK),
+        vec![
+            route_to(0, 0.5),
+            route_to(1, -0.65),
+            DeckPart::Fx(DeckFxChange::Param {
+                unit: 0,
+                change: FxParamChange {
+                    index: 0,
+                    value: 1.0,
+                },
+            }),
+        ],
+    );
+    render(&mut mixer, BLOCK);
+    assert_applied_at(outcome_of(&receipts(&mut ends), opened), BLOCK);
+    let level = render(&mut mixer, 2 * BLOCK);
+    assert!(
+        level.iter().any(|sample| *sample != 0.0),
+        "the deck is sounding"
+    );
+    let (insert, send_route, gain) = {
+        let snapshot = ends.deck.snapshot.read();
+        (
+            snapshot.fx[0].route.value(),
+            snapshot.fx[1].route.value(),
+            snapshot.fx[0].params[0].value(),
+        )
+    };
+    assert_eq!(gain, Some(1.0), "the declared parameter is set");
+    assert!(
+        insert.is_some_and(|value| value > 0.0) && send_route.is_some_and(|value| value < 0.0),
+        "the insert is open and the send is carrying"
+    );
+
+    let mixed = send(
+        &mut ends,
+        at(3 * BLOCK),
+        vec![
+            DeckPart::Fx(DeckFxChange::Param {
+                unit: 0,
+                change: FxParamChange {
+                    index: 0,
+                    value: 0.25,
+                },
+            }),
+            DeckPart::Fx(DeckFxChange::Param {
+                unit: 0,
+                change: FxParamChange {
+                    index: 1,
+                    value: 1.0,
+                },
+            }),
+        ],
+    );
+    let after_param = render(&mut mixer, 3 * BLOCK);
+    let param_replies = receipts(&mut ends);
+    assert_eq!(param_replies.len(), 1, "the mixed batch has one verdict");
+    assert!(matches!(
+        outcome_of(&param_replies, mixed),
+        Outcome::Rejected(Rejection::Refused(DeckRefusal::RefusedFxParam { unit: 0 }))
+    ));
+    let missing = send(
+        &mut ends,
+        at(4 * BLOCK),
+        vec![
+            DeckPart::Fx(DeckFxChange::Param {
+                unit: 0,
+                change: FxParamChange {
+                    index: 0,
+                    value: 0.25,
+                },
+            }),
+            route_to(1, 0.0),
+            route_to(mixer.mixer.deck.render.fx_units(), 1.0),
+        ],
+    );
+    let after_unit = render(&mut mixer, 4 * BLOCK);
+    let unit_replies = receipts(&mut ends);
+    assert_eq!(unit_replies.len(), 1, "the missing unit has one verdict");
+    assert!(matches!(
+        outcome_of(&unit_replies, missing),
+        Outcome::Rejected(Rejection::Refused(DeckRefusal::MissingFxUnit { unit: 2 }))
+    ));
+
+    let snapshot = ends.deck.snapshot.read();
+    assert_eq!(
+        snapshot.fx[0].params[0].value(),
+        gain,
+        "the declared parameter stays where the refused batches found it"
+    );
+    assert_eq!(
+        (snapshot.fx[0].route.value(), snapshot.fx[1].route.value()),
+        (insert, send_route),
+        "the insert and the send stay where they were"
+    );
+    assert_eq!(
+        (after_param, after_unit),
+        (level.clone(), level),
+        "a refused batch leaves the running level"
+    );
+}

@@ -58,7 +58,7 @@ deep:rtsan:
     - .linux-pool-job
     - .measured
   stage: deep
-  interruptible: false
+  interruptible: true
   needs: []
   rules:
     - !reference [.linux-pool, rules]
@@ -84,7 +84,7 @@ deep:bench:
     - .deep-linux-job
     - .deep-bench-artifacts
   timeout: 120 minutes
-  interruptible: false
+  interruptible: true
   rules:
     - !reference [.linux-pool, rules]
     - !reference [.repeated-jobs, rules]
@@ -104,7 +104,7 @@ deep:bench-macos:
     - .deep-job
     - .deep-bench-artifacts
   timeout: 120 minutes
-  interruptible: false
+  interruptible: true
   rules:
     - !reference [.repeated-jobs, rules]
     - *deep-manual-branch
@@ -136,19 +136,19 @@ live:network:
   stage: deep
   needs: []
   timeout: 180 minutes
-  interruptible: false
+  interruptible: true
   rules:
     - if: $KITHARA_PIPELINE_KIND == "main"
       when: manual
       allow_failure: true
-      interruptible: false
+      interruptible: true
   script:
     - just ci run live-network
 
 .deps-job:
   extends: .linux-pool-job
   stage: deep
-  interruptible: false
+  interruptible: true
   needs: []
   rules:
     - !reference [.linux-pool, rules]
@@ -187,9 +187,9 @@ deps:advisories:
     - !reference [.reused-from-draft, rules]
     - !reference [.repeated-jobs, rules]
     - if: $KITHARA_PIPELINE_KIND == "weekly"
-      interruptible: false
+      interruptible: true
     - if: $KITHARA_PIPELINE_KIND == "main"
-      interruptible: false
+      interruptible: true
     - if: $KITHARA_PIPELINE_KIND == "merge-request" && $KITHARA_MERGE_REQUEST_BASE_SHA
       changes:
         paths: &advisory-paths
