@@ -1,3 +1,4 @@
+pub(crate) const OFFLINE_CHUNK_BYTES: u64 = 16 * 1024;
 pub(crate) const DISCRIMINATOR_DOMAIN: &[u8] = b"kithara.play.query-discriminator.v1\0";
 pub(crate) const IDENTITY_DOMAIN: &[u8] = b"kithara.play.query-identity.v1\0";
 

@@ -132,6 +132,10 @@ pub enum PlayError {
 
     #[error("{0}")]
     Internal(String),
+
+    /// A durable offline download could not be admitted or updated.
+    #[error("offline download failed: {reason}")]
+    Offline { reason: String },
 }
 
 impl From<EqError> for PlayError {

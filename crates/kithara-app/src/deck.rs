@@ -30,7 +30,7 @@ use crate::{
 
 /// EQ topology shared by every deck and its player graph.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub(crate) enum EqMode {
+pub enum EqMode {
     #[default]
     ThreeBand,
     FourBand,

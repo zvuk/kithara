@@ -59,9 +59,10 @@ impl LruIndex {
         &self,
         cfg: &EvictConfig,
         pinned: &HashSet<String>,
+        offline_excluded: &HashSet<String>,
     ) -> Vec<String> {
         let st = self.inner.state.lock();
-        st.eviction_candidates(cfg, pinned)
+        st.eviction_candidates(cfg, pinned, offline_excluded)
     }
 
     /// Remove an asset from the index (eviction or full deletion).
@@ -149,7 +150,7 @@ mod tests {
             max_assets: Some(1),
             max_bytes: None,
         };
-        let candidates = lru.eviction_candidates(&cfg, &HashSet::new());
+        let candidates = lru.eviction_candidates(&cfg, &HashSet::new(), &HashSet::new());
         assert_eq!(
             candidates,
             vec!["A".to_string()],
