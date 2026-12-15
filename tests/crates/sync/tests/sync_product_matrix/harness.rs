@@ -3055,9 +3055,7 @@ mod tests {
     use kithara_command::When;
     use kithara_test_utils::kithara;
 
-    use super::{
-        super::consumed, CLEANUP_BUDGET, CLEANUP_BUDGET_SECS, SpeedProjection, stable_capture_at,
-    };
+    use super::{super::consumed, CLEANUP_BUDGET, SpeedProjection, stable_capture_at};
 
     /// Native join budget the stalled probe must exhaust; the probe's wall
     /// cost is this deadline.
@@ -3065,13 +3063,7 @@ mod tests {
     const STALLED_JOIN_ESCAPE_BUDGET: super::Duration =
         CLEANUP_BUDGET.saturating_sub(STALLED_JOIN_PROBE_BUDGET);
 
-    #[kithara::test(
-        native,
-        tokio,
-        multi_thread,
-        serial,
-        timeout(super::Duration::from_secs(CLEANUP_BUDGET_SECS))
-    )]
+    #[kithara::test(native, tokio, multi_thread, serial, timeout(Long))]
     async fn playback_worker_join_deadline_releases_a_stalled_native_join() {
         use std::{cell::RefCell, pin::pin};
 
@@ -3227,13 +3219,7 @@ mod tests {
         );
     }
 
-    #[kithara::test(
-        native,
-        tokio,
-        multi_thread,
-        serial,
-        timeout(super::Duration::from_secs(60))
-    )]
+    #[kithara::test(native, tokio, multi_thread, serial, timeout(Heavy))]
     async fn new_with_track_retains_mixer_capture_source_geometry_and_cleanup() {
         let prepared = super::prepared_sources(super::Provider::Synthetic).await;
         let frames = 10 * super::BLOCK_FRAMES;

@@ -10,7 +10,7 @@ use super::*;
 /// `crossfade_hls_to_mp3_repeats`, not here.
 #[kithara::test(
     tokio,
-    timeout(Duration::from_secs(60)),
+    timeout(Heavy),
     hang_timeout_secs(10),
     tracing("kithara_audio=debug,kithara_decode=debug,kithara_play=debug,kithara_stream=debug")
 )]

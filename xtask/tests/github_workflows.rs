@@ -1,19 +1,18 @@
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeSet,
     ffi::OsStr,
     fs,
     path::{Component, Path, PathBuf},
     process::Command,
 };
 
-use kithara_test_args::{CaseArgs, TestArgs, TestTimeout};
+use kithara_test_args::{CaseArgs, TestArgs};
 use kithara_test_utils::TestBudget;
 use proc_macro2::{Delimiter, TokenStream, TokenTree};
 use quote::quote;
 use serde_yaml_ng::{Mapping, Value};
 use syn::{
-    Attribute, BinOp, Expr, ImplItemFn, Item, ItemConst, ItemFn, ItemMod, Meta, Stmt, Token,
-    TraitItemFn,
+    Attribute, Expr, ImplItemFn, Item, ItemFn, ItemMod, Meta, Token, TraitItemFn,
     parse::Parser,
     punctuated::Punctuated,
     visit::{self, Visit},
@@ -1766,7 +1765,6 @@ struct TimeoutObservation {
     expression: Expr,
     is_ignored: bool,
     allows_network: bool,
-    named_only: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -1782,33 +1780,26 @@ struct ObservationSink<'a> {
 }
 
 impl ObservationSink<'_> {
-    fn push(&mut self, expression: Expr, context: ObservationContext, named_only: bool) {
+    fn push(&mut self, expression: Expr, context: ObservationContext) {
         self.observations.push(TimeoutObservation {
             expression,
             is_ignored: context.is_ignored,
             allows_network: context.allows_network,
-            named_only,
         });
     }
 }
 
 #[cfg(test)]
 fn budget_seconds(expression: &Expr, path: &Path) -> Option<u64> {
-    budget_seconds_in(expression, path, false, false, true, &BTreeMap::new())
+    budget_seconds_in(expression, path, false, false)
 }
 
-fn budget_seconds_for(
-    observation: &TimeoutObservation,
-    path: &Path,
-    constants: &BTreeMap<String, u64>,
-) -> Option<u64> {
+fn budget_seconds_for(observation: &TimeoutObservation, path: &Path) -> Option<u64> {
     budget_seconds_in(
         &observation.expression,
         path,
         observation.is_ignored,
         observation.allows_network,
-        observation.named_only,
-        constants,
     )
 }
 
@@ -1817,8 +1808,6 @@ fn budget_seconds_in(
     path: &Path,
     is_ignored: bool,
     allows_network: bool,
-    named_only: bool,
-    constants: &BTreeMap<String, u64>,
 ) -> Option<u64> {
     if matches!(expression, Expr::Path(path) if path.path.is_ident("Network"))
         && !is_ignored
@@ -1827,11 +1816,7 @@ fn budget_seconds_in(
     {
         return None;
     }
-    if named_only {
-        named_budget_seconds(expression)
-    } else {
-        timeout_seconds(expression, constants)
-    }
+    named_budget_seconds(expression)
 }
 
 fn live_or_hand_run_target(path: &Path) -> bool {
@@ -2146,14 +2131,11 @@ fn stress_backstop_covers_every_kithara_test_timeout() {
                     continue;
                 }
             };
-            let mut constants = TimeoutConstants::default();
-            constants.visit_file(&file);
             let mut observations = Vec::new();
             collect_file_timeouts(&file, &path, &mut observations, &mut unsupported);
             for observation in observations {
                 observed = observed.saturating_add(1);
-                let Some(seconds) = budget_seconds_for(&observation, &path, &constants.values)
-                else {
+                let Some(seconds) = budget_seconds_for(&observation, &path) else {
                     unsupported.push(format!(
                         "{}: unsupported kithara test timeout expression",
                         path.display()
@@ -2178,22 +2160,6 @@ fn stress_backstop_covers_every_kithara_test_timeout() {
         "declared test timeouts leave less than 30s before the configured pre-kill snapshot: {excessive:?}"
     );
     assert!(prekill >= observed_max + 30);
-}
-
-#[derive(Default)]
-struct TimeoutConstants {
-    values: BTreeMap<String, u64>,
-}
-
-impl<'ast> Visit<'ast> for TimeoutConstants {
-    fn visit_item_const(&mut self, item: &'ast ItemConst) {
-        if let Some(value) = integer_seconds(&item.expr, &self.values) {
-            self.values
-                .entry(item.ident.to_string())
-                .and_modify(|current| *current = (*current).max(value))
-                .or_insert(value);
-        }
-    }
 }
 
 fn collect_file_timeouts(
@@ -2521,7 +2487,7 @@ fn collect_parsed_timeout_meta(
                         extract_timeout_with_replacement(&list.tokens, false)
                         && syn::parse2::<TestArgs>(patched).is_ok()
                     {
-                        sink.push(invalid_expr, context, true);
+                        sink.push(invalid_expr, context);
                     } else {
                         sink.problems.push(format!(
                             "{}: cannot parse kithara test attribute: {error}",
@@ -2565,17 +2531,11 @@ fn collect_test_budgets(
 }
 
 fn record_timeout(args: &TestArgs, context: ObservationContext, sink: &mut ObservationSink<'_>) {
-    let (expression, named_only) = args
-        .timeout()
-        .as_ref()
-        .and_then(|timeout| {
-            timeout
-                .budget()
-                .map(|budget| (syn::parse_quote!(#budget), true))
-                .or_else(|| timeout.legacy().map(|expr| (expr.clone(), false)))
-        })
-        .unwrap_or_else(|| (syn::parse_quote!(Quick), true));
-    sink.push(expression, context, named_only);
+    let expression = args.timeout().as_ref().map_or_else(
+        || syn::parse_quote!(Quick),
+        |budget| syn::parse_quote!(#budget),
+    );
+    sink.push(expression, context);
 }
 
 fn collect_case_budget(
@@ -2604,7 +2564,7 @@ fn collect_case_budget(
                     };
                     let mut effective = inherited.cloned().unwrap_or_default();
                     if let Some(budget) = args.timeout() {
-                        effective.set_timeout(Some(TestTimeout::Budget(budget.clone())));
+                        effective.set_timeout(Some(budget.clone()));
                     }
                     record_timeout(&effective, context, sink);
                 }
@@ -2614,7 +2574,7 @@ fn collect_case_budget(
                     extract_timeout_with_replacement(&list.tokens, true)
                     && syn::parse2::<CaseArgs>(patched).is_ok()
                 {
-                    sink.push(invalid_expr, context, true);
+                    sink.push(invalid_expr, context);
                 } else {
                     sink.problems.push(format!(
                         "{}: cannot parse case attribute: {error}",
@@ -2734,9 +2694,12 @@ fn timeout_source_audit_reads_macro_rules_and_cfg_attr_tokens() {
         "unexpected audit problems: {problems:?}"
     );
     assert_eq!(expressions.len(), 2);
-    assert_eq!(timeout_seconds(&expressions[0], &BTreeMap::new()), Some(5));
     assert_eq!(named_budget_seconds(&expressions[0]), None);
-    assert_eq!(timeout_seconds(&expressions[1], &BTreeMap::new()), Some(30));
+    assert_eq!(
+        budget_seconds(&expressions[0], Path::new("macro-fixture.rs")),
+        None,
+        "a duration in a generated test must be rejected"
+    );
     assert_eq!(named_budget_seconds(&expressions[1]), Some(30));
 }
 
@@ -2826,7 +2789,7 @@ fn network_budget_requires_a_live_or_hand_run_target() {
         assert!(problems.is_empty(), "{problems:?}");
         assert_eq!(observations.len(), 1);
         assert_eq!(
-            budget_seconds_for(&observations[0], &target, &BTreeMap::new()),
+            budget_seconds_for(&observations[0], &target),
             None,
             "ignore text or a sibling cannot turn a gate target into a hand-run target"
         );
@@ -2844,7 +2807,7 @@ fn network_budget_requires_a_live_or_hand_run_target() {
         assert!(problems.is_empty(), "{problems:?}");
         assert_eq!(observations.len(), 1);
         assert_eq!(
-            budget_seconds_for(&observations[0], &target, &BTreeMap::new()),
+            budget_seconds_for(&observations[0], &target),
             Some(600),
             "ignored test function must accept Network"
         );
@@ -2920,11 +2883,7 @@ fn case_timeout_source_audit_validates_case_options() {
     assert!(problems.is_empty(), "{problems:?}");
     assert_eq!(observations.len(), 1);
     assert_eq!(
-        budget_seconds_for(
-            &observations[0],
-            Path::new("bad_cases.rs"),
-            &BTreeMap::new()
-        ),
+        budget_seconds_for(&observations[0], Path::new("bad_cases.rs")),
         None
     );
 }
@@ -2950,7 +2909,7 @@ fn case_network_budget_honors_only_its_own_ignore() {
     assert!(problems.is_empty(), "{problems:?}");
     let budgets = observations
         .iter()
-        .map(|observation| budget_seconds_for(observation, path, &BTreeMap::new()))
+        .map(|observation| budget_seconds_for(observation, path))
         .collect::<Vec<_>>();
     assert_eq!(
         budgets,
@@ -3009,7 +2968,7 @@ fn case_budget_audit_uses_the_effective_budget_and_ignore_together() {
             assert!(problems.is_empty(), "{problems:?}");
             let budgets = observations
                 .iter()
-                .map(|observation| budget_seconds_for(observation, path, &BTreeMap::new()))
+                .map(|observation| budget_seconds_for(observation, path))
                 .collect::<Vec<_>>();
             assert_eq!(budgets, expected, "{source}");
         }
@@ -3023,10 +2982,7 @@ fn case_budget_audit_uses_the_effective_budget_and_ignore_together() {
     collect_file_timeouts(&parsed, path, &mut observations, &mut problems);
     assert!(problems.is_empty(), "{problems:?}");
     assert_eq!(observations.len(), 1);
-    assert_eq!(
-        budget_seconds_for(&observations[0], path, &BTreeMap::new()),
-        None
-    );
+    assert_eq!(budget_seconds_for(&observations[0], path), None);
 }
 
 #[test]
@@ -3059,100 +3015,6 @@ fn named_budget_seconds(expression: &Expr) -> Option<u64> {
     let ident = path.path.get_ident()?;
     let budget: TestBudget = ident.to_string().parse().ok()?;
     Some(budget.timeout(false).as_secs())
-}
-
-fn timeout_seconds(expression: &Expr, constants: &BTreeMap<String, u64>) -> Option<u64> {
-    if let Some(seconds) = named_budget_seconds(expression) {
-        return Some(seconds);
-    }
-    match expression {
-        Expr::Call(call)
-            if call_name(call).as_deref() == Some("from_secs") && call.args.len() == 1 =>
-        {
-            let segments = call_path(call)?;
-            (segments.iter().rev().nth(1).map(String::as_str) == Some("Duration"))
-                .then(|| call.args.first())
-                .flatten()
-                .and_then(|argument| integer_seconds(argument, constants))
-        }
-        Expr::Call(call)
-            if call_name(call).as_deref() == Some("from_millis") && call.args.len() == 1 =>
-        {
-            let segments = call_path(call)?;
-            (segments.iter().rev().nth(1).map(String::as_str) == Some("Duration"))
-                .then(|| call.args.first())
-                .flatten()
-                .and_then(|argument| integer_seconds(argument, constants))
-                .map(|millis| millis.div_ceil(1000))
-        }
-        Expr::Call(call)
-            if call_name(call).as_deref() == Some("browser_timeout") && call.args.len() == 2 =>
-        {
-            call.args
-                .iter()
-                .map(|argument| integer_seconds(argument, constants))
-                .collect::<Option<Vec<_>>>()
-                .and_then(|values| values.into_iter().max())
-        }
-        Expr::If(branch) => {
-            let then_value = block_value(&branch.then_branch)
-                .and_then(|value| timeout_seconds(value, constants))?;
-            let else_value = branch
-                .else_branch
-                .as_ref()
-                .and_then(|(_, value)| timeout_seconds(value, constants))?;
-            Some(then_value.max(else_value))
-        }
-        Expr::Block(block) => {
-            block_value(&block.block).and_then(|value| timeout_seconds(value, constants))
-        }
-        Expr::Group(group) => timeout_seconds(&group.expr, constants),
-        Expr::Paren(paren) => timeout_seconds(&paren.expr, constants),
-        _ => None,
-    }
-}
-
-fn integer_seconds(expression: &Expr, constants: &BTreeMap<String, u64>) -> Option<u64> {
-    match expression {
-        Expr::Lit(literal) => match &literal.lit {
-            syn::Lit::Int(value) => value.base10_parse().ok(),
-            _ => None,
-        },
-        Expr::Path(path) if path.qself.is_none() && path.path.segments.len() == 1 => constants
-            .get(&path.path.segments.first()?.ident.to_string())
-            .copied(),
-        Expr::Binary(binary) if matches!(binary.op, BinOp::Add(_)) => {
-            integer_seconds(&binary.left, constants)?
-                .checked_add(integer_seconds(&binary.right, constants)?)
-        }
-        Expr::Group(group) => integer_seconds(&group.expr, constants),
-        Expr::Paren(paren) => integer_seconds(&paren.expr, constants),
-        _ => None,
-    }
-}
-
-fn call_name(call: &syn::ExprCall) -> Option<String> {
-    call_path(call).and_then(|segments| segments.last().cloned())
-}
-
-fn call_path(call: &syn::ExprCall) -> Option<Vec<String>> {
-    let Expr::Path(path) = call.func.as_ref() else {
-        return None;
-    };
-    Some(
-        path.path
-            .segments
-            .iter()
-            .map(|segment| segment.ident.to_string())
-            .collect(),
-    )
-}
-
-fn block_value(block: &syn::Block) -> Option<&Expr> {
-    match block.stmts.last()? {
-        Stmt::Expr(expression, None) => Some(expression),
-        _ => None,
-    }
 }
 
 #[test]

@@ -1726,7 +1726,7 @@ async fn runtime_manual_switch_via_handle_changes_playing_variant(
     native,
     tokio,
     serial,
-    timeout(Duration::from_secs(45)),
+    timeout(Heavy),
     hang_timeout_secs(5),
     tracing("kithara_abr=debug,kithara_hls=debug,kithara_audio=debug")
 )]
@@ -2542,7 +2542,7 @@ async fn rapid_cross_codec_then_same_codec_switch_no_false_eof(
     native,
     tokio,
     serial,
-    timeout(Duration::from_secs(90)),
+    timeout(Heavy),
     hang_timeout_secs(15),
     tracing("kithara_abr=debug,kithara_hls=debug,kithara_audio=debug")
 )]
@@ -2733,7 +2733,7 @@ async fn play_seek_back_then_same_codec_downswitch_no_premature_eof(
     native,
     tokio,
     serial,
-    timeout(Duration::from_secs(60)),
+    timeout(Heavy),
     hang_timeout_secs(5),
     tracing("kithara_abr=debug,kithara_hls=debug,kithara_audio=debug")
 )]

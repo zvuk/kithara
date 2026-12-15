@@ -1,18 +1,17 @@
 use kithara_test_args::TestArgs;
 use syn::{Expr, Ident, parse_quote};
 
-pub(crate) fn resolve(args: &TestArgs) -> Option<Expr> {
-    let timeout = args.timeout().as_ref()?;
-    let flash = args.flash().unwrap_or(true);
-    timeout
-        .budget()
-        .map(|budget| resolve_budget(budget, flash))
-        .or_else(|| timeout.legacy().cloned())
+pub(crate) fn resolve(args: &TestArgs) -> Expr {
+    let budget = args
+        .timeout()
+        .clone()
+        .unwrap_or_else(|| parse_quote!(Quick));
+    resolve_budget(&budget, args.flash().unwrap_or(true))
 }
 
-pub(crate) fn resolve_budget(budget: &Ident, flash: bool) -> Expr {
+fn resolve_budget(budget: &Ident, flash: bool) -> Expr {
     parse_quote!({
-        const __TIMEOUT: ::std::time::Duration =
+        const __TIMEOUT: ::kithara_test_utils::kithara_platform::time::Duration =
             ::kithara_test_utils::TestBudget::#budget.timeout(false);
         ::kithara_test_utils::test::timeout_for_clock(
             __TIMEOUT,
@@ -24,7 +23,7 @@ pub(crate) fn resolve_budget(budget: &Ident, flash: bool) -> Expr {
 
 #[cfg(test)]
 mod tests {
-    use kithara_test_args::{TestArgs, TestTimeout};
+    use kithara_test_args::TestArgs;
     use quote::ToTokens;
 
     use super::resolve;
@@ -34,17 +33,10 @@ mod tests {
         for tier in ["Quick", "Long", "Heavy", "Network"] {
             let args = syn::parse_str::<TestArgs>(&format!("timeout({tier})"))?;
             assert_eq!(
-                args.timeout()
-                    .as_ref()
-                    .and_then(TestTimeout::budget)
-                    .map(ToString::to_string)
-                    .as_deref(),
+                args.timeout().as_ref().map(ToString::to_string).as_deref(),
                 Some(tier)
             );
-            let resolved = resolve(&args)
-                .expect("named tier resolves")
-                .to_token_stream()
-                .to_string();
+            let resolved = resolve(&args).to_token_stream().to_string();
             assert!(resolved.contains("const __TIMEOUT"), "{tier}: {resolved}");
             assert!(
                 resolved.contains(&format!("TestBudget :: {tier} . timeout (false)")),
@@ -60,35 +52,39 @@ mod tests {
     }
 
     #[test]
-    fn timeout_rejects_invalid_tier_names_and_keeps_legacy_during_cutover() -> syn::Result<()> {
-        for expression in ["Short", "Medium", "SOME_TIMEOUT", "Long, Heavy"] {
-            assert!(
-                syn::parse_str::<TestArgs>(&format!("timeout({expression})")).is_err(),
-                "timeout expression must be rejected: {expression}"
+    fn timeout_rejects_expressions_with_the_named_tier_diagnostic() {
+        for expression in [
+            "Short",
+            "Medium",
+            "SOME_TIMEOUT",
+            "Long, Heavy",
+            "Duration::from_secs(5)",
+            "::std::time::Duration::from_millis(92270)",
+            "browser_timeout(5, 30)",
+            "if cfg!(miri) { Long } else { Quick }",
+            "TestBudget::Long",
+            "1",
+        ] {
+            let error = syn::parse_str::<TestArgs>(&format!("timeout({expression})"))
+                .err()
+                .expect("non-tier timeout must fail during macro argument parsing");
+            assert_eq!(
+                error.to_string(),
+                "timeout requires a TestBudget tier name: Quick, Long, Heavy or Network",
+                "{expression}"
             );
         }
         assert!(syn::parse_str::<TestArgs>("flash_timeout(Quick)").is_err());
-
-        let legacy = syn::parse_str::<TestArgs>("timeout(Duration::from_secs(5))")?;
-        assert!(
-            legacy
-                .timeout()
-                .as_ref()
-                .and_then(TestTimeout::legacy)
-                .is_some()
-        );
-        let resolved = resolve(&legacy)
-            .expect("legacy timeout resolves")
-            .to_token_stream()
-            .to_string();
-        assert_eq!(resolved, "Duration :: from_secs (5)");
-        Ok(())
     }
 
     #[test]
-    fn a_missing_timeout_returns_none_during_cutover() -> syn::Result<()> {
-        let args = syn::parse_str::<TestArgs>("")?;
-        assert!(resolve(&args).is_none());
+    fn a_missing_timeout_uses_quick() -> syn::Result<()> {
+        let implicit = syn::parse_str::<TestArgs>("")?;
+        let explicit = syn::parse_str::<TestArgs>("timeout(Quick)")?;
+        assert_eq!(
+            resolve(&implicit).to_token_stream().to_string(),
+            resolve(&explicit).to_token_stream().to_string()
+        );
         Ok(())
     }
 
@@ -96,14 +92,8 @@ mod tests {
     fn clock_mode_selects_the_matching_budget() -> syn::Result<()> {
         let real = syn::parse_str::<TestArgs>("flash(false), timeout(Heavy)")?;
         let flash = syn::parse_str::<TestArgs>("timeout(Heavy)")?;
-        let real = resolve(&real)
-            .expect("real budget")
-            .to_token_stream()
-            .to_string();
-        let flash = resolve(&flash)
-            .expect("flash budget")
-            .to_token_stream()
-            .to_string();
+        let real = resolve(&real).to_token_stream().to_string();
+        let flash = resolve(&flash).to_token_stream().to_string();
         assert!(real.contains("TestBudget :: Heavy . timeout (false)"));
         assert!(real.contains("TestBudget :: Heavy . timeout (true)"));
         assert!(real.contains("timeout_for_clock"));

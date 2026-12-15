@@ -64,6 +64,14 @@ pub use test::TestBudget;
 pub use wait::{wait_until, wait_until_blocking};
 
 /// Test and instrumentation attributes.
+/// A test timeout names a budget; a duration expression is a compile error.
+///
+/// ```compile_fail,test_harness
+/// use kithara_test_utils::kithara;
+/// #[kithara::test(timeout(std::time::Duration::from_secs(5)))]
+/// fn literal_timeout() {}
+/// ```
+///
 /// A native synchronous test with an active `should_panic` must return unit,
 /// including when the harness serializes it.
 ///

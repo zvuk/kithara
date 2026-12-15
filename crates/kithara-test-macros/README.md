@@ -89,10 +89,9 @@ until test teardown. See [crate contracts](https://github.com/zvuk/kithara/wiki/
 Flash/Loom debugging rules.
 
 `timeout(...)` accepts `TestBudget` tier names `Quick`, `Long`, `Heavy`, or
-`Network` (with per-case `#[case(...; timeout(<Level>))]` overrides rejecting
-non-tier expressions); legacy duration expressions on `#[kithara::test]`
-remain accepted during the staged workspace budget migration. The tier names the
-real-clock allowance; under Flash every tier is one second.
+`Network`, including per-case `#[case(...; timeout(<Level>))]` overrides.
+Duration expressions are compile errors. An omitted timeout uses `Quick`.
+The tier names the real-clock allowance; under Flash every tier is one second.
 
 `#[kithara::test]` and `#[kithara::test(platform = default)]` use the shared
 `DEFAULT_TEST_PLATFORMS` selection in `kithara-test-args`. Its initial empty

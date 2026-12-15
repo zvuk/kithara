@@ -193,7 +193,7 @@ async fn audio_server(
 #[kithara::test(
     tokio,
     native,
-    timeout(Duration::from_secs(60)),
+    timeout(Heavy),
     hang_timeout_secs(1),
     tracing(
         "hls_heavy::stress_chunk_integrity=info,kithara_audio=debug,kithara_decode=debug,kithara_hls=debug,kithara_stream=debug"

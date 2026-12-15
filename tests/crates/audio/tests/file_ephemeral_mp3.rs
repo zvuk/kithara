@@ -188,7 +188,7 @@ async fn audio_file_mp3_decodes_with_duration(
 ///
 /// The body is throttled so the reader meets the download frontier an
 /// in-memory server would otherwise hide.
-#[kithara::test(tokio, multi_thread, timeout(Duration::from_secs(120)))]
+#[kithara::test(tokio, multi_thread, timeout(Heavy))]
 #[case::symphonia(platform = not(android), DecoderBackend::Symphonia)]
 #[case::android(platform = android, DecoderBackend::default())]
 #[case::apple(platform = apple, DecoderBackend::Apple)]

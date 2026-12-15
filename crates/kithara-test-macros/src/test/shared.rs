@@ -42,16 +42,6 @@ pub(crate) fn make_wasm_serial_guard(args: &TestArgs) -> TokenStream2 {
     }
 }
 
-/// Test attributes for **sync** tests only (dual-platform: native `#[test]` + WASM).
-///
-/// Async tests are handled separately via `emit_async_runtime_test` /
-/// `emit_async_timeout_test` which create a manual tokio runtime on native.
-pub(crate) fn make_sync_test_attrs() -> TokenStream2 {
-    let native = quote! { #[cfg_attr(not(target_arch = "wasm32"), test)] };
-    let wasm = quote! { #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)] };
-    quote! { #native #wasm }
-}
-
 /// Generate the tokio runtime builder expression.
 ///
 /// Uses `new_multi_thread().worker_threads(2)` when `multi_thread` or `selenium`
@@ -331,10 +321,7 @@ pub(crate) fn wrap_with_timeout(
     ret_type: &ReturnType,
 ) -> TokenStream2 {
     let fn_name_str = fn_name.to_string();
-    let Some(dur) = super::timeout::resolve(args) else {
-        let prekill_guard = make_prekill_guard(fn_name);
-        return quote! { { #prekill_guard #body } };
-    };
+    let dur = super::timeout::resolve(args);
     let prekill_guard = make_prekill_guard(fn_name);
 
     if is_async {
@@ -632,7 +619,7 @@ pub(crate) fn sync_test_body(
 
 #[cfg(test)]
 mod tests {
-    use kithara_test_args::{TestArgs, TestTimeout};
+    use kithara_test_args::TestArgs;
     use quote::quote;
     use syn::{Ident, ReturnType, Stmt, parse_quote};
 
@@ -663,7 +650,7 @@ mod tests {
     }
 
     #[test]
-    fn no_timeout_native_body_installs_prekill_guard() {
+    fn default_budget_native_body_installs_timeout_and_prekill_guard() {
         let name: Ident = parse_quote!(stress_case);
 
         let expanded = wrap_with_timeout(
@@ -676,6 +663,8 @@ mod tests {
         .to_string();
 
         assert!(expanded.contains("PreKillGuard"));
+        assert!(expanded.contains("TestBudget :: Quick"));
+        assert!(expanded.contains("recv_timeout"));
         assert!(expanded.contains("stress_case"));
     }
 
@@ -725,7 +714,7 @@ mod tests {
     fn sync_timeout_records_durable_evidence_before_panicking() {
         let name: Ident = parse_quote!(stress_case);
         let mut args = TestArgs::default();
-        args.set_timeout(Some(TestTimeout::Budget(parse_quote!(Long))));
+        args.set_timeout(Some(parse_quote!(Long)));
 
         let expanded =
             wrap_with_timeout(&quote!({}), &args, false, &name, &ReturnType::Default).to_string();
@@ -739,7 +728,7 @@ mod tests {
     fn async_timeout_records_durable_evidence_before_panicking() {
         let name: Ident = parse_quote!(stress_case);
         let mut args = TestArgs::default();
-        args.set_timeout(Some(TestTimeout::Budget(parse_quote!(Long))));
+        args.set_timeout(Some(parse_quote!(Long)));
 
         let expanded =
             wrap_with_timeout(&quote!({}), &args, true, &name, &ReturnType::Default).to_string();

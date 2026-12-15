@@ -37,7 +37,6 @@ use super::{
 use crate::DownloaderEvent;
 
 const FLOOD_BATCH_SIZE: usize = 10;
-const PORT_STRESS_TIMEOUT_SECS: u64 = 60;
 
 struct MockPeer {
     cancel: CancelToken,
@@ -1624,7 +1623,7 @@ async fn probe_less_commands_saturate_max_concurrent() {
 /// A regression that reverts to a per-Downloader client multiplies the opened
 /// connection count by `WAVES`, immediately tripping the assertion.
 #[cfg(not(target_os = "android"))]
-#[kithara::test(tokio, timeout(Duration::from_secs(PORT_STRESS_TIMEOUT_SECS)))]
+#[kithara::test(tokio, timeout(Heavy))]
 async fn shared_client_keepalive_bounds_connection_count() {
     const PARALLEL_DLS: usize = 8;
     const WAVES: usize = 25;

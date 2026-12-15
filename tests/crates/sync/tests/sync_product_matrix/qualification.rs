@@ -6,7 +6,7 @@ use kithara::{
         delay::{DelayTime, Feedback, FeedbackDelay, FeedbackDelayConfig, FeedbackHighPass},
         reverb::{Decay, ReverbConfig},
     },
-    platform::{sync::Arc, time::Duration, tokio},
+    platform::{sync::Arc, tokio},
     play::{CrossfaderGain, DeckFxChange, DeckMixSettings, RouteKnob, TrackSettings, WarpControls},
     queue::QueueControl,
     warp::Pitch,
@@ -157,7 +157,7 @@ fn assert_active(rig: &ProductHarness, pcm: &[f32]) {
     }
 }
 
-#[kithara::test(native, tokio, multi_thread, serial, timeout(Duration::from_secs(120)))]
+#[kithara::test(native, tokio, multi_thread, serial, timeout(Heavy))]
 #[case::sync2_varispeed_delay(2, false, false)]
 #[case::sync2_keylock_reverb(2, true, true)]
 #[case::sync4_varispeed_reverb(4, false, true)]
@@ -326,7 +326,7 @@ fn magnitude_admission_rejects_unbounded_gain_and_silent_bypass() {
     assert!(!matches_response(dry * 1024.0, dry, wet));
 }
 
-#[kithara::test(native, tokio, multi_thread, serial, timeout(Duration::from_secs(90)))]
+#[kithara::test(native, tokio, multi_thread, serial, timeout(Heavy))]
 #[case::keylock(true)]
 #[case::varispeed(false)]
 async fn synced_active_delay_keeps_the_requested_pitch_mode(#[case] key_lock: bool) {

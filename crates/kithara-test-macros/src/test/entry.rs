@@ -4,8 +4,7 @@
 )]
 
 use kithara_test_args::{
-    PlatformEntry, PlatformSelector, TestArgs, TestFlags, TestPlatform, TestTimeout,
-    default_platforms,
+    PlatformEntry, PlatformSelector, TestArgs, TestFlags, TestPlatform, default_platforms,
 };
 use proc_macro::TokenStream;
 use proc_macro2::TokenStream as TokenStream2;
@@ -19,8 +18,7 @@ use super::{
     fixture_args::{ParamInfo, extract_params, make_preamble},
     shared::{
         finalize_body, make_ambient_stmt, make_dedicated_worker_config, make_serial_attr,
-        make_sync_test_attrs, make_test_setup, make_wasm_serial_guard,
-        wrap_with_sync_participation, wrap_with_timeout,
+        make_test_setup, make_wasm_serial_guard, wrap_with_sync_participation, wrap_with_timeout,
     },
 };
 
@@ -86,7 +84,7 @@ fn generate(args: TestArgs, func: ItemFn) -> syn::Result<TokenStream2> {
         for case in &cases {
             let mut case_args = args.clone();
             if let Some(budget) = case.args.timeout() {
-                case_args.set_timeout(Some(TestTimeout::Budget(budget.clone())));
+                case_args.set_timeout(Some(budget.clone()));
             }
             let platforms = if case.args.platform().is_empty() {
                 args.platform()
@@ -368,14 +366,12 @@ fn generate_browser(ctx: &GenCtx<'_>) -> TokenStream2 {
 
 /// Default branch: sync native + WASM, or single-platform when async.
 fn generate_default(ctx: &GenCtx<'_>) -> TokenStream2 {
-    let test_attrs = make_sync_test_attrs();
     let preamble = make_preamble(ctx.params, ctx.case_values);
     emit_one_test(
         ctx.fn_name,
         ctx.vis,
         ctx.ret_type,
         ctx.remaining_attrs,
-        &test_attrs,
         ctx.is_async,
         &preamble,
         ctx.body_stmts,
@@ -1152,6 +1148,39 @@ mod tests {
 
         assert!(expanded.contains("async fn contract"));
         assert!(expanded.contains("wasm_serial_guard"));
+        Ok(())
+    }
+
+    #[test]
+    fn every_entry_uses_quick_when_timeout_is_omitted() -> syn::Result<()> {
+        for (attrs, source) in [
+            ("", "fn contract() {}"),
+            ("serial", "fn contract() {}"),
+            ("", "async fn contract() {}"),
+            ("tokio", "async fn contract() {}"),
+            ("native", "fn contract() {}"),
+            ("native, tokio", "async fn contract() {}"),
+            ("browser", "async fn contract() {}"),
+            ("native, browser", "fn contract() {}"),
+            ("tokio, browser", "async fn contract() {}"),
+            ("wasm", "async fn contract() {}"),
+            ("loom", "fn contract() {}"),
+            ("flash(false)", "fn contract() {}"),
+            ("", "#[case::default(1)] fn contract(#[case] value: u8) {}"),
+        ] {
+            let expanded = generate(syn::parse_str(attrs)?, syn::parse_str(source)?)?;
+            let file = syn::parse2::<syn::File>(expanded)?;
+            assert!(!file.items.is_empty(), "{attrs}: no entries emitted");
+            for item in &file.items {
+                let syn::Item::Fn(function) = item else {
+                    continue;
+                };
+                let body = &function.block;
+                let body = quote::quote!(#body).to_string();
+                assert!(body.contains("TestBudget :: Quick"), "{attrs}: {body}");
+                assert!(body.contains("record_test_hang"), "{attrs}: {body}");
+            }
+        }
         Ok(())
     }
 

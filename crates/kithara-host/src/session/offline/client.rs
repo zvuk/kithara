@@ -158,13 +158,13 @@ fn receive<R>(receipt: &mpsc::Receiver<R>, operation: &str) -> Result<R, mpsc::R
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use kithara_command::mailbox;
-    use kithara_platform::{sync::mpsc::TryRecvError, time::Duration};
+    use kithara_platform::sync::mpsc::TryRecvError;
     use kithara_test_utils::kithara;
     use kithara_worker::{DispatcherConfig, TaskConfig, Worker, WorkerConfig};
 
     use super::*;
 
-    #[kithara::test(native, timeout(Duration::from_secs(2)))]
+    #[kithara::test(native, timeout(Long))]
     fn published_cursor_reads_do_not_need_a_session_turn() {
         let worker = Worker::new(WorkerConfig::new());
         let dispatcher = worker.dispatcher(DispatcherConfig::builder().name("cursor-view").build());

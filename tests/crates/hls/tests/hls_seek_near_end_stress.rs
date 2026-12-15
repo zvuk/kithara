@@ -480,7 +480,7 @@ async fn wait_for_post_seek_advance(
     }
 }
 
-#[kithara::test(tokio, multi_thread, timeout(Duration::from_secs(60)))]
+#[kithara::test(tokio, multi_thread, timeout(Heavy))]
 #[case::symphonia_no_sidx(platform = not(android), DecoderBackend::Symphonia, plain_hls().await)]
 #[case::symphonia_with_sidx(platform = not(android), DecoderBackend::Symphonia, sidx_hls().await)]
 #[case::apple_no_sidx(platform = apple, DecoderBackend::Apple, plain_hls().await)]

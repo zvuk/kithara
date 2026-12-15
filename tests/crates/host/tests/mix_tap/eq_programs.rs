@@ -4,7 +4,6 @@ use kithara::{
     assets::AssetStore,
     effects::eq::generate_log_spaced_bands,
     host::Tap,
-    platform::time::Duration,
     play::{
         CurveShape, DeckParameter, DeckProgram, EqBandConfig, GainDb, ParameterKnot, PlayError,
         ResourceConfig, ResourceSrc, SlotGainProgram,
@@ -23,7 +22,7 @@ use num_traits::ToPrimitive;
 
 use super::cases::{BLOCK_FRAMES, ROOMY_CAPACITY, SAMPLE_RATE, load_source, render_effect_window};
 
-#[kithara::test(tokio, timeout(Duration::from_secs(60)), platform = all)]
+#[kithara::test(tokio, timeout(Heavy), platform = all)]
 async fn multiband_eq_cut_layout_swap_and_reset_reach_audible_output() {
     let options = OfflinePlayerOptions::builder()
         .block_on_underrun(true)
