@@ -67,7 +67,7 @@ pub(crate) mod native {
     pub(crate) fn settle_metadata(
         mut view: MutexGuard<'_, ItemView>,
         observer: &dyn ItemObserver,
-        metadata: ResourceMetadata,
+        metadata: &ResourceMetadata,
     ) {
         let duration_seconds = metadata.duration.map(|duration| duration.as_secs_f64());
         let has_protected_content = metadata.has_protected_content;
@@ -288,7 +288,7 @@ pub(crate) mod native {
             }
             match result {
                 Ok(metadata) => {
-                    settle_metadata(view, self.observers.as_ref(), metadata);
+                    settle_metadata(view, self.observers.as_ref(), &metadata);
                 }
                 Err(error) => {
                     tracing::debug!(audio_id = ?self.audio_id, %error, "item metadata probe did not complete");
@@ -1477,7 +1477,7 @@ mod tests {
             settle_metadata(
                 item.state.lock(),
                 item.observers.as_ref(),
-                ResourceMetadata::builder()
+                &ResourceMetadata::builder()
                     .maybe_duration(None)
                     .has_protected_content(false)
                     .is_live(false)
@@ -1516,7 +1516,7 @@ mod tests {
                 settle_metadata(
                     item.state.lock(),
                     item.observers.as_ref(),
-                    ResourceMetadata::builder()
+                    &ResourceMetadata::builder()
                         .has_protected_content(false)
                         .is_live(false)
                         .metadata(metadata)
@@ -1544,7 +1544,7 @@ mod tests {
             settle_metadata(
                 item.state.lock(),
                 item.observers.as_ref(),
-                ResourceMetadata::builder()
+                &ResourceMetadata::builder()
                     .maybe_duration(
                         Some(42.5).map(kithara::platform::time::Duration::from_secs_f64),
                     )
@@ -1586,7 +1586,7 @@ mod tests {
             settle_metadata(
                 item.state.lock(),
                 item.observers.as_ref(),
-                ResourceMetadata::builder()
+                &ResourceMetadata::builder()
                     .maybe_duration(
                         Some(15.0).map(kithara::platform::time::Duration::from_secs_f64),
                     )
@@ -1616,7 +1616,7 @@ mod tests {
             settle_metadata(
                 item.state.lock(),
                 item.observers.as_ref(),
-                ResourceMetadata::builder()
+                &ResourceMetadata::builder()
                     .maybe_duration(None)
                     .has_protected_content(false)
                     .is_live(is_live)

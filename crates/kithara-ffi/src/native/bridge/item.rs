@@ -63,7 +63,7 @@ impl ItemTracker {
             settle_metadata(
                 self.state.lock(),
                 self.observer.as_ref(),
-                kithara::play::ResourceMetadata::builder()
+                &kithara::play::ResourceMetadata::builder()
                     .maybe_duration(*duration)
                     .has_protected_content(*has_protected_content)
                     .is_live(*is_live)
