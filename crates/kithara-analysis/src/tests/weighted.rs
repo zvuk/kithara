@@ -348,6 +348,25 @@ fn contiguous_chunks_match_and_consumer_percentile_uses_every_window() {
 }
 
 #[kithara::test]
+fn a_trailing_partial_frame_preserves_prepared_measurements() {
+    let source = trace("stereo_48");
+    let pools = pools();
+    let mut samples = pcm(source);
+    let mut pass = builder(&pools, source, prepared_bars(source))
+        .build(axis(source), "weighted".into(), 0, AnalysisDemand::LOUDNESS)
+        .expect("pass");
+    push(&mut pass, &pools, source, &samples, 0..1);
+    samples.push(0.75);
+    pass.push(
+        &chunk(&pools, layout(source), axis(source), &samples, 0),
+        &mut Extent::default(),
+        None,
+    )
+    .expect("only whole stereo frames are admitted");
+    assert_trace(&finish(&mut pass, source.frames), source);
+}
+
+#[kithara::test]
 fn checkpoint_restore_keeps_the_filter_tail() {
     let phrase = trace("phrase_48");
     let pools = pools();

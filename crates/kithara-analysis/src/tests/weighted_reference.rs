@@ -128,6 +128,48 @@ const MONO_48: Trace = Trace {
     sum_powers: &[],
 };
 
+const STEREO_48_SPANS: &[Span] = &[Span::new(
+    0,
+    144000,
+    0.005871329444752735,
+    -19.993335546815576,
+)];
+
+const BASS_48_SPANS: &[Span] = &[Span::new(
+    0,
+    144000,
+    0.015392387810146513,
+    -18.817940031489773,
+)];
+
+const TREBLE_48_SPANS: &[Span] = &[Span::new(
+    0,
+    144000,
+    0.05072451340016809,
+    -13.638821104579586,
+)];
+
+const ABOVE_70_SPANS: &[Span] = &[Span::new(
+    0,
+    144000,
+    1.346170327476997e-07,
+    -69.39999986469087,
+)];
+
+const BELOW_70_SPANS: &[Span] = &[Span::new(
+    0,
+    144000,
+    1.0211746274904617e-07,
+    -70.59999984386566,
+)];
+
+const AT_70_SPANS: &[Span] = &[Span::new(
+    0,
+    144000,
+    1.1724652818938214e-07,
+    -70.00000008404069,
+)];
+
 /// Offline `scipy` 1.18.1 (`lfilter`, 4x `resample_poly`) / `numpy` 2.5.5 reference.
 /// Source-zero state; PCM is `f32(sin(2*pi*hz*n/rate)*peak)` per original channel.
 /// `DeMan` shelf: 1681.974450955533 Hz, Q=0.7071752369554196,
@@ -160,18 +202,8 @@ pub(super) const TRACES: &[Trace] = &[
     Trace {
         name: "stereo_48",
         polarity: &[1.0, 1.0],
-        bars: &[Span::new(
-            0,
-            144000,
-            0.005871329444752735,
-            -19.993335546815576,
-        )],
-        windows: &[Span::new(
-            0,
-            144000,
-            0.005871329444752735,
-            -19.993335546815576,
-        )],
+        bars: STEREO_48_SPANS,
+        windows: STEREO_48_SPANS,
         integrated_lufs: Some(-19.99330668662357),
         sum_powers: &[0.01174265888950547],
         ..MONO_48
@@ -179,18 +211,8 @@ pub(super) const TRACES: &[Trace] = &[
     Trace {
         name: "antiphase_48",
         polarity: &[1.0, -1.0],
-        bars: &[Span::new(
-            0,
-            144000,
-            0.005871329444752735,
-            -19.993335546815576,
-        )],
-        windows: &[Span::new(
-            0,
-            144000,
-            0.005871329444752735,
-            -19.993335546815576,
-        )],
+        bars: STEREO_48_SPANS,
+        windows: STEREO_48_SPANS,
         integrated_lufs: Some(-19.99330668662357),
         ..MONO_48
     },
@@ -198,18 +220,8 @@ pub(super) const TRACES: &[Trace] = &[
         name: "bass_48",
         hz: 100.0,
         peak: 0.2,
-        bars: &[Span::new(
-            0,
-            144000,
-            0.015392387810146513,
-            -18.817940031489773,
-        )],
-        windows: &[Span::new(
-            0,
-            144000,
-            0.015392387810146513,
-            -18.817940031489773,
-        )],
+        bars: BASS_48_SPANS,
+        windows: BASS_48_SPANS,
         integrated_lufs: Some(-18.81523721424953),
         true_peak_dbtp: Some(-13.973872582259466),
         unweighted_rms: Some(0.1414213565492422),
@@ -219,18 +231,8 @@ pub(super) const TRACES: &[Trace] = &[
         name: "treble_48",
         hz: 10000.0,
         peak: 0.20000000187865227,
-        bars: &[Span::new(
-            0,
-            144000,
-            0.05072451340016809,
-            -13.638821104579586,
-        )],
-        windows: &[Span::new(
-            0,
-            144000,
-            0.05072451340016809,
-            -13.638821104579586,
-        )],
+        bars: TREBLE_48_SPANS,
+        windows: TREBLE_48_SPANS,
         integrated_lufs: Some(-13.638818683595456),
         true_peak_dbtp: Some(-13.55622924213484),
         ..MONO_48
@@ -249,18 +251,8 @@ pub(super) const TRACES: &[Trace] = &[
     Trace {
         name: "above_70",
         peak: 0.0004788304738677795,
-        bars: &[Span::new(
-            0,
-            144000,
-            1.346170327476997e-07,
-            -69.39999986469087,
-        )],
-        windows: &[Span::new(
-            0,
-            144000,
-            1.346170327476997e-07,
-            -69.39999986469087,
-        )],
+        bars: ABOVE_70_SPANS,
+        windows: ABOVE_70_SPANS,
         integrated_lufs: Some(-69.3999710044994),
         true_peak_dbtp: Some(-66.39083687969044),
         ..MONO_48
@@ -268,18 +260,8 @@ pub(super) const TRACES: &[Trace] = &[
     Trace {
         name: "below_70",
         peak: 0.0004170439068805852,
-        bars: &[Span::new(
-            0,
-            144000,
-            1.0211746274904617e-07,
-            -70.59999984386566,
-        )],
-        windows: &[Span::new(
-            0,
-            144000,
-            1.0211746274904617e-07,
-            -70.59999984386566,
-        )],
+        bars: BELOW_70_SPANS,
+        windows: BELOW_70_SPANS,
         integrated_lufs: None,
         true_peak_dbtp: Some(-67.59083673064728),
         ..MONO_48
@@ -351,18 +333,8 @@ pub(super) const TRACES: &[Trace] = &[
     Trace {
         name: "at_70",
         peak: 0.00044687058472229503,
-        bars: &[Span::new(
-            0,
-            144000,
-            1.1724652818938214e-07,
-            -70.00000008404069,
-        )],
-        windows: &[Span::new(
-            0,
-            144000,
-            1.1724652818938214e-07,
-            -70.00000008404069,
-        )],
+        bars: AT_70_SPANS,
+        windows: AT_70_SPANS,
         integrated_lufs: Some(-69.99996012382636),
         true_peak_dbtp: Some(-66.99083747441708),
         ..MONO_48

@@ -252,6 +252,8 @@ mod tests {
             section(span, &[(0, span, Some(-1.0))], &[(0, span, Some(0.0))]),
             section(span, &[], &[(0, span, Some(f64::NAN))]),
             section(span, &[], &[(1, span, Some(0.0))]),
+            section(span, &[], &[(0, span, None)]),
+            section(span, &[(0, span, None)], &[(0, span, Some(0.0))]),
         ];
         for bytes in claims {
             assert!(WeightedLoudness::read_section(&bytes, rate).is_err());
@@ -279,7 +281,7 @@ mod tests {
             1,
             span,
             Vec::new(),
-            vec![WeightedPower::new(0..span, None, channels).expect("window")],
+            vec![WeightedPower::new(0..span, Some(0.0), channels).expect("window")],
         )
         .expect("weighted");
         let mut coverage = RangeSet::new();

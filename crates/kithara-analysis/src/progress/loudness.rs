@@ -172,8 +172,11 @@ impl ContinuousResume {
     fn sane(&self, layout: Option<ChannelLayout>) -> bool {
         let channels = layout.map_or(0, ChannelLayout::channels);
         let finite = |value: f64| value.is_finite() && value >= 0.0;
-        (self.cursor == 0 || usize::from(channels) == self.delays.len())
-            && self.delays.iter().flatten().all(|state| state.is_finite())
+        (if self.cursor == 0 {
+            self.delays.is_empty()
+        } else {
+            usize::from(channels) == self.delays.len()
+        }) && self.delays.iter().flatten().all(|state| state.is_finite())
             && self.lead.iter().all(|sample| sample.is_finite())
             && self.lead.len()
                 == usize::try_from(self.cursor.min(15)).unwrap_or(0) * usize::from(channels)
@@ -315,4 +318,27 @@ fn read_segments(reader: &mut Reader<'_>) -> Result<Vec<SegmentSums>, BlobError>
         ));
     }
     Ok(segments)
+}
+
+#[cfg(test)]
+mod tests {
+    use kithara_test_utils::kithara;
+
+    use super::{ChannelLayout, ContinuousResume};
+
+    #[kithara::test]
+    fn source_zero_requires_empty_filter_delays() {
+        let mut state = ContinuousResume {
+            revision: 1,
+            cursor: 0,
+            bars: Vec::new(),
+            samples: Box::new([]),
+            windows: Vec::new(),
+            delays: vec![[0.0; 4]],
+            lead: Box::new([]),
+        };
+        assert!(!state.sane(Some(ChannelLayout::MONO)));
+        state.delays.clear();
+        assert!(state.sane(Some(ChannelLayout::MONO)));
+    }
 }

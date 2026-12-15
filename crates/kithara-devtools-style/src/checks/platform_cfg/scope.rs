@@ -1,3 +1,4 @@
+/// Converted crates from slices 1–6; slice 8b converted individual files only.
 pub(super) fn in_scope(rel: &str) -> bool {
     const CRATES: &[&str] = &[
         "kithara-storage",

@@ -417,7 +417,7 @@ impl LoudnessAnalyzer {
             return Ok(());
         }
         let pcm = pcm
-            .get(frame_index(cursor - at)? * channels..)
+            .get(frame_index(cursor - at)? * channels..frame_index(end - at)? * channels)
             .ok_or(BlobError::Corrupt)?;
         self.scan_prepared_peak(pools, channels, pcm)?;
         let mut frame = cursor;

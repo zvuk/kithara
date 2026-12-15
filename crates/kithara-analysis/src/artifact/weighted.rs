@@ -175,11 +175,14 @@ impl WeightedLoudness {
         }
         validate_ranges(bars.iter().map(|bar| &bar.range))?;
         validate_windows(u64::from(rate.get()), covered, &windows)?;
-        if windows.iter().any(|window| window.channels != channels) {
+        if windows
+            .iter()
+            .any(|window| window.channels != channels || window.power.is_none())
+        {
             return Err(BlobError::Corrupt);
         }
         for bar in &bars {
-            if bar.channels != channels || bar.power.is_some() && bar.range.end > covered {
+            if bar.channels != channels || bar.power.is_some() != (bar.range.end <= covered) {
                 return Err(BlobError::Corrupt);
             }
         }

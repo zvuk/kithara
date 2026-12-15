@@ -292,7 +292,7 @@ impl WeightedStream {
 
     pub(super) fn snapshot(&self, layout: ChannelLayout) -> Result<WeightedLoudness, BlobError> {
         let channels = layout.channels();
-        if self.filter.delays.len() > 1 && usize::from(channels) != self.filter.delays.len() {
+        if !self.filter.delays.is_empty() && usize::from(channels) != self.filter.delays.len() {
             return Err(BlobError::Corrupt);
         }
         let bars = self
@@ -320,7 +320,23 @@ impl WeightedStream {
 mod tests {
     use kithara_test_utils::kithara;
 
-    use super::{PowerRing, PowerSeries};
+    use super::{
+        ChannelLayout, NonZeroU32, PowerRing, PowerSeries, WeightedPreparation, WeightedStream,
+    };
+
+    #[kithara::test]
+    fn mono_filter_state_cannot_publish_a_stereo_snapshot() {
+        let rate = NonZeroU32::new(48_000).expect("native rate");
+        let mut stream = WeightedStream::prepare(
+            rate,
+            WeightedPreparation::new(1, Vec::new()).expect("no bars"),
+        );
+        assert!(stream.snapshot(ChannelLayout::STEREO).is_ok());
+        stream.filter_frame(&[0.0], |_| 1.0).expect("mono frame");
+        stream.observe(0.0).expect("power");
+        assert!(stream.snapshot(ChannelLayout::STEREO).is_err());
+        assert!(stream.snapshot(ChannelLayout::MONO).is_ok());
+    }
 
     #[kithara::test]
     fn loud_energy_leaves_an_all_zero_window_at_exactly_zero() {
