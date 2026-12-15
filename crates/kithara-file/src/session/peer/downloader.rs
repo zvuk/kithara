@@ -229,6 +229,7 @@ where
             };
             let response = slot.take();
             pending.take();
+            drop(pending);
             let Some(response) = response else {
                 return false;
             };
@@ -254,7 +255,7 @@ where
             .writer
             .lock()
             .as_ref()
-            .map_or(0, |writer| writer.max_watermark());
+            .map_or(0, WriterHandle::max_watermark);
         let total = inner.source.coord.total_bytes();
         let completed = active
             .as_mut()
