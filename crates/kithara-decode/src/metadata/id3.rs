@@ -50,9 +50,10 @@ fn text(bytes: &[u8], encoding: Encoding) -> String {
             };
             String::from_utf16_lossy(
                 &bytes
-                    .chunks_exact(2)
-                    .map(|p| {
-                        let pair = [p[0], p[1]];
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|&pair| {
                         if little {
                             u16::from_le_bytes(pair)
                         } else {
@@ -170,7 +171,7 @@ impl<R: Read + Seek + ?Sized> Reader<'_, R> {
                 .checked_sub(version.header_len())
                 .and_then(|left| left.checked_sub(frame.size))
                 .ok_or_else(|| invalid("ID3 frame extent"))?;
-            self.id3_payload(frame, header[5] & 0x80 != 0)?;
+            self.id3_payload(&frame, header[5] & 0x80 != 0)?;
         }
         Ok(())
     }
@@ -191,7 +192,7 @@ impl<R: Read + Seek + ?Sized> Reader<'_, R> {
             .ok_or_else(|| invalid("ID3 extended size"))
     }
 
-    fn id3_payload(&mut self, frame: FrameHeader<'_>, unsynchronized: bool) -> io::Result<()> {
+    fn id3_payload(&mut self, frame: &FrameHeader<'_>, unsynchronized: bool) -> io::Result<()> {
         let end = payload_end(self.source, frame.size)?;
         let picture = frame.key == b"APIC" || frame.key == b"PIC";
         if picture && frame.size > MAX_EMBEDDED_ARTWORK_BYTES + 64 * 1024 {

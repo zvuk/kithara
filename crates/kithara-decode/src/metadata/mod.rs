@@ -18,7 +18,10 @@ use crate::{
 #[cfg(feature = "symphonia")]
 pub(crate) fn options() -> MetadataOptions {
     MetadataOptions::default()
-        .limit_tag_bytes(Limit::Maximum(MAX_METADATA_READ_BYTES as usize))
+        .limit_tag_bytes(Limit::Maximum(
+            usize::try_from(MAX_METADATA_READ_BYTES)
+                .expect("4 MiB metadata budget fits supported 32-bit and 64-bit targets"),
+        ))
         .limit_visual_bytes(Limit::Maximum(MAX_EMBEDDED_ARTWORK_BYTES))
 }
 
@@ -179,7 +182,7 @@ impl TrackMetadata {
             "ALBUM" | "TALB" | "TAL" => self.album = Some(value),
             "ALBUMARTIST" | "ALBUM_ARTIST" | "TPE2" | "TP2" => self.album_artist = Some(value),
             "TRACKNUMBER" | "TRCK" | "TRK" => {
-                self.track_number = value.split('/').next().and_then(|v| v.trim().parse().ok())
+                self.track_number = value.split('/').next().and_then(|v| v.trim().parse().ok());
             }
             "BPM" | "TBPM" | "TBP" => self.bpm = number().filter(|v| *v > 0.0),
             "INITIALKEY" | "TKEY" | "TKE" => self.initial_key = Some(value),

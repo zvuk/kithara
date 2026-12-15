@@ -90,9 +90,9 @@ pub struct TrackMetadata {
     pub bpm: Option<f32>,
     /// Initial musical key.
     pub initial_key: Option<String>,
-    /// Album ReplayGain in decibels.
+    /// Album `ReplayGain` in decibels.
     pub replaygain_album_gain_db: Option<f32>,
-    /// Track ReplayGain in decibels.
+    /// Track `ReplayGain` in decibels.
     pub replaygain_track_gain_db: Option<f32>,
     /// Track title.
     pub title: Option<String>,

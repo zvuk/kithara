@@ -28,7 +28,7 @@ fn id3(frames: &[(&str, &[u8])]) -> Vec<u8> {
     bytes
 }
 
-fn atom(kind: &[u8; 4], bytes: &[u8]) -> Vec<u8> {
+fn atom(kind: [u8; 4], bytes: &[u8]) -> Vec<u8> {
     let mut out = u32::try_from(bytes.len() + 8)
         .expect("fixture size")
         .to_be_bytes()
@@ -105,12 +105,12 @@ fn m4a_ilst_tags_are_extracted() {
     ] {
         let mut data = vec![0, 0, 0, 1, 0, 0, 0, 0];
         data.extend(value);
-        fields.extend(atom(key, &atom(b"data", &data)));
+        fields.extend(atom(*key, &atom(*b"data", &data)));
     }
     let mut meta = vec![0; 4];
-    meta.extend(atom(b"ilst", &fields));
-    let mut bytes = atom(b"ftyp", b"M4A \0\0\0\0");
-    bytes.extend(atom(b"moov", &atom(b"udta", &atom(b"meta", &meta))));
+    meta.extend(atom(*b"ilst", &fields));
+    let mut bytes = atom(*b"ftyp", b"M4A \0\0\0\0");
+    bytes.extend(atom(*b"moov", &atom(*b"udta", &atom(*b"meta", &meta))));
     let tags = extract(&mut Cursor::new(bytes)).expect("extract");
     assert_eq!(tags.title.as_deref(), Some("M4A title"));
     assert_eq!(tags.album_artist.as_deref(), Some("Album artist"));

@@ -174,7 +174,7 @@ impl<R: Read + Seek + ?Sized> Reader<'_, R> {
         }
     }
 
-    fn mp4_header(&mut self, limit: Option<u64>) -> io::Result<Option<kithara_mp4::BoxHeader>> {
+    fn mp4_header(&mut self, limit: Option<u64>) -> io::Result<Option<BoxHeader>> {
         let start = self.source.stream_position()?;
         let mut bytes = [0; 16];
         self.read(&mut bytes[..8])?;
@@ -217,7 +217,7 @@ impl<R: Read + Seek + ?Sized> Reader<'_, R> {
             }
             self.source.seek(SeekFrom::Start(header.end))?;
         }
-        let key = mp4_key(&kind, name.as_deref());
+        let key = mp4_key(kind, name.as_deref());
         if let (Some(key), Some(value)) = (key, value) {
             self.tags.tag(key, &value);
         }
@@ -260,17 +260,17 @@ fn mp4_value(tags: &mut TrackMetadata, kind: [u8; 4], bytes: &[u8]) -> Option<St
             tags.picture(payload, mime);
         }
         b"trkn" if payload.len() >= 4 => {
-            tags.track_number = Some(u32::from(u16::from_be_bytes([payload[2], payload[3]])))
+            tags.track_number = Some(u32::from(u16::from_be_bytes([payload[2], payload[3]])));
         }
         b"tmpo" if payload.len() >= 2 => {
-            tags.bpm = Some(f32::from(u16::from_be_bytes([payload[0], payload[1]])))
+            tags.bpm = Some(f32::from(u16::from_be_bytes([payload[0], payload[1]])));
         }
         _ => return Some(String::from_utf8_lossy(payload).into_owned()),
     }
     None
 }
-fn mp4_key<'a>(kind: &[u8; 4], name: Option<&'a str>) -> Option<&'a str> {
-    match kind {
+fn mp4_key(kind: [u8; 4], name: Option<&str>) -> Option<&str> {
+    match &kind {
         b"\xa9nam" => Some("TITLE"),
         b"\xa9ART" => Some("ARTIST"),
         b"\xa9alb" => Some("ALBUM"),
