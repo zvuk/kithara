@@ -28,6 +28,7 @@ pub struct OutputDeviceInfo {
     pub name: String,
     pub is_default: bool,
     pub channels: u16,
+    /// Supported rates owned by this long-lived, off-thread device snapshot.
     pub sample_rates: Vec<u32>,
 }
 
@@ -106,26 +107,27 @@ pub(crate) mod native {
     ) -> Option<OutputDeviceInfo> {
         let id = device.id().ok()?;
         let config = device.default_output_config().ok()?;
-        let mut sample_rates = Vec::new();
-        for range in device.supported_output_configs().ok()? {
-            sample_rates.extend([range.min_sample_rate(), range.max_sample_rate()]);
-            sample_rates.extend(
-                [44_100, 48_000, 88_200, 96_000, 176_400, 192_000]
-                    .into_iter()
-                    .filter(|rate| {
-                        (range.min_sample_rate()..=range.max_sample_rate()).contains(rate)
-                    }),
-            );
-        }
-        sample_rates.sort_unstable();
-        sample_rates.dedup();
-        Some(OutputDeviceInfo {
+        let sample_rates = device.supported_output_configs().ok()?.flat_map(|range| {
+            [range.min_sample_rate(), range.max_sample_rate()]
+                .into_iter()
+                .chain(
+                    [44_100, 48_000, 88_200, 96_000, 176_400, 192_000]
+                        .into_iter()
+                        .filter(move |rate| {
+                            (range.min_sample_rate()..=range.max_sample_rate()).contains(rate)
+                        }),
+                )
+        });
+        let mut info = OutputDeviceInfo {
             is_default: default == Some(&id),
             id: OutputDeviceId::new(id.to_string()),
             name: device.description().ok()?.name().to_owned(),
             channels: config.channels(),
-            sample_rates,
-        })
+            sample_rates: sample_rates.collect(),
+        };
+        info.sample_rates.sort_unstable();
+        info.sample_rates.dedup();
+        Some(info)
     }
 
     pub(crate) fn devices() -> Vec<OutputDeviceInfo> {

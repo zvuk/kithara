@@ -2,7 +2,7 @@ use std::num::NonZeroU16;
 
 use kithara::{
     effects::GainDb,
-    host::api::Tempo,
+    host::{OutputDeviceSelection, api::Tempo},
     play::{CrossfadeLength, PitchStep},
     ui::render::{
         DEFAULT_ZOOM, Scope, UiEvent, WindowCommand, WriteValue, Zoom, zoom_in, zoom_out,
@@ -14,7 +14,7 @@ use num_traits::{ToPrimitive, cast::AsPrimitive};
 use super::cache::{DeckLayout, ViewCache};
 use crate::{
     deck::{EqMode, TempoPercent},
-    engine::{Command, MixCmd},
+    engine::{AppCmd, Command, MixCmd},
     gui::{
         app::Kithara,
         deck::{DeckMsg, consts::TEMPO_STEP},
@@ -272,10 +272,6 @@ fn audio_write(
     id: &str,
     value: &WriteValue,
 ) -> Option<Message> {
-    use kithara::host::OutputDeviceSelection;
-
-    use crate::engine::AppCmd;
-
     let command = match (id, value) {
         ("audio.refresh", WriteValue::Trigger) => AppCmd::RefreshOutputDevices,
         ("audio.select", WriteValue::Index(index)) => {
