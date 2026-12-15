@@ -462,6 +462,7 @@ mod tests {
                         .backend(StorageBackend::Memory)
                         .build(),
                 )
+                .downloader(downloader.clone())
                 .events(bus.clone())
                 .build(),
         ));
@@ -510,7 +511,7 @@ mod tests {
         assert_eq!(
             FfiSourceFailureKind::from(failure.kind),
             expected,
-            "the loader must classify the real fetch"
+            "the loader must classify the real fetch: {failure:?}"
         );
 
         // The real file error, as the fetch published it.
