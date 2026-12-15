@@ -3,6 +3,9 @@
     schema: "kithara.text",
     version: 1,
     entries: {
+        "settings.audio": "Audio",
+        "settings.audio.output": "Audio output",
+        "settings.audio.refresh": "Refresh",
         "menu.modules": "Modules",
         "menu.layout.single": "1 DECK",
         "menu.layout.dual": "2 DECKS",

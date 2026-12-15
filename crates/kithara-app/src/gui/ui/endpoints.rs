@@ -35,6 +35,30 @@ impl Endpoint {
 /// scalars, `Telemetry` for engine state, `Model` for host-owned UI state.
 static ENDPOINTS: &[Endpoint] = &[
     Endpoint {
+        category: EndpointCategory::Model,
+        id: "audio.rows",
+        value: ValueKind::Table,
+        scopes: Endpoint::GLOBAL,
+    },
+    Endpoint {
+        category: EndpointCategory::Telemetry,
+        id: "audio.diagnostic",
+        value: ValueKind::Text,
+        scopes: Endpoint::GLOBAL,
+    },
+    Endpoint {
+        category: EndpointCategory::Command,
+        id: "audio.select",
+        value: ValueKind::Index,
+        scopes: Endpoint::GLOBAL,
+    },
+    Endpoint {
+        category: EndpointCategory::Command,
+        id: "audio.refresh",
+        value: ValueKind::Trigger,
+        scopes: Endpoint::GLOBAL,
+    },
+    Endpoint {
         category: EndpointCategory::Telemetry,
         id: "deck.track.artwork",
         value: ValueKind::Image,

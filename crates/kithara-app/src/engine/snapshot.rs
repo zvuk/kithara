@@ -32,6 +32,8 @@ pub struct OfflinePinView {
 #[derive(Clone)]
 pub struct EngineSnapshot {
     pub(crate) broadcast: BroadcastPhase,
+    pub(crate) output_device: kithara::host::OutputDeviceSnapshot,
+    pub(crate) output_devices: Vec<kithara::host::OutputDeviceInfo>,
     pub(crate) eq_mode: EqMode,
     pub(crate) mix: MixState,
     pub(crate) tempo: Tempo,
@@ -54,6 +56,8 @@ impl EngineSnapshot {
     pub(crate) fn unpublished() -> Self {
         Self {
             broadcast: BroadcastPhase::default(),
+            output_device: Default::default(),
+            output_devices: Vec::new(),
             eq_mode: EqMode::default(),
             mix: MixState::default(),
             tempo: Tempo::DEFAULT,

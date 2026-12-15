@@ -99,7 +99,7 @@ fn the_built_in_playback_section_stands_when_no_source_fills_the_settings() {
         open(ui, "bar");
         assert!(
             laid(ui, "bar/settings/detail/settings-playback/crossfade-label").is_some(),
-            "the built-in playback section is the first and only one"
+            "the built-in playback section remains first"
         );
         assert!(
             laid(ui, "bar/settings/detail/settings-playback/crossfade-unit").is_some(),
@@ -163,4 +163,16 @@ fn settings_edits_and_reads_the_crossfade_without_waiting_for_the_engine() {
             assert!(standing(ui).is_empty());
         });
     }
+}
+
+#[kithara::test(native)]
+fn built_in_audio_section_shows_output_refresh_and_diagnostic() {
+    studio(Vec::new(), TALL, |ui| {
+        open(ui, "bar");
+        press(ui, "bar/settings/nav/audio/item");
+        assert!(laid(ui, "bar/settings/detail/audio/heading").is_some());
+        assert!(laid(ui, "bar/settings/detail/audio/refresh-label").is_some());
+        assert!(laid(ui, "bar/settings/detail/audio/devices").is_some());
+        assert!(laid(ui, "bar/settings/detail/audio/diagnostic").is_some());
+    });
 }

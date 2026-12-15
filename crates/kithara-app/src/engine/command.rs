@@ -55,6 +55,8 @@ pub(crate) enum MixCmd {
 
 #[derive(Debug, Clone)]
 pub enum AppCmd {
+    SetOutputDevice(kithara::host::OutputDeviceSelection),
+    RefreshOutputDevices,
     SetEqMode(EqMode),
     SetTempo(Tempo),
     StepTempo(f32),
@@ -80,6 +82,22 @@ mod tests {
 
     mod consts {
         pub(super) const KNOB: f64 = 1e-4;
+    }
+
+    #[kithara::test(native)]
+    fn audio_output_command_reaches_host_and_is_published_without_mirroring_fields() {
+        use ::kithara::host::{OutputDeviceId, OutputDeviceSelection};
+
+        use super::{AppCmd, Command, Envelope};
+
+        let mut rig = Rig::offline();
+        let requested = OutputDeviceSelection::Named(OutputDeviceId::new("usb:42".into()));
+        rig.engine.apply(Envelope {
+            command: Command::App(AppCmd::SetOutputDevice(requested.clone())),
+            seq: 1,
+        });
+        rig.engine.publish();
+        assert_eq!(rig.snapshots.load().output_device.requested, requested);
     }
 
     #[kithara::test(native, tokio)]
