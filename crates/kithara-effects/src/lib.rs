@@ -11,6 +11,8 @@ mod dsp;
 pub mod eq;
 pub mod filter;
 mod gain_db;
+/// Prepared stereo glue compressor and its ranged amount control.
+pub mod glue_compressor;
 mod limiter;
 pub mod node;
 /// Prepared stereo phaser and its ranged controls.
