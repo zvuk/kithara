@@ -2,6 +2,7 @@
 enum Pcm16Implementation {
     Native,
     Scalar,
+    Route(&'static str),
 }
 
 struct Pcm16Prepared {
@@ -50,6 +51,16 @@ fn prepare_pcm16(size: usize, implementation: Pcm16Implementation) -> Pcm16Prepa
     ) = match implementation {
         Pcm16Implementation::Native => (kithara_dsp::pcm16le_to_f32, kithara_dsp::f32_to_pcm16),
         Pcm16Implementation::Scalar => (original_pcm16_decode, original_pcm16_encode),
+        Pcm16Implementation::Route(name) => (
+            kithara_dsp::routes::pcm16le_to_f32::routes()
+                .find(|(route, _)| *route == name)
+                .expect("PCM16 decode route row")
+                .1,
+            kithara_dsp::routes::f32_to_pcm16::routes()
+                .find(|(route, _)| *route == name)
+                .expect("PCM16 encode route row")
+                .1,
+        ),
     };
     let mut decoded = vec![0.0; size];
     let mut encoded = vec![0; size];
@@ -86,6 +97,9 @@ fn pcm16_conversion(c: &mut Criterion) {
         for (name, implementation) in [
             ("native", Pcm16Implementation::Native),
             ("scalar", Pcm16Implementation::Scalar),
+            ("route_simd", Pcm16Implementation::Route("simd")),
+            ("route_scalar", Pcm16Implementation::Route("scalar")),
+            ("route_entry", Pcm16Implementation::Route("entry")),
         ] {
             let mut prepared = prepare_pcm16(size, implementation);
             group.bench_function(
@@ -124,6 +138,18 @@ fn pcm16_conversion(c: &mut Criterion) {
 #[bench::case_decode_scalar_513(args = (513_usize, Pcm16Implementation::Scalar))]
 #[bench::case_decode_native_4096(args = (4096_usize, Pcm16Implementation::Native))]
 #[bench::case_decode_scalar_4096(args = (4096_usize, Pcm16Implementation::Scalar))]
+#[bench::case_decode_route_simd_128(args = (128_usize, Pcm16Implementation::Route("simd")))]
+#[bench::case_decode_route_scalar_128(args = (128_usize, Pcm16Implementation::Route("scalar")))]
+#[bench::case_decode_route_entry_128(args = (128_usize, Pcm16Implementation::Route("entry")))]
+#[bench::case_decode_route_simd_512(args = (512_usize, Pcm16Implementation::Route("simd")))]
+#[bench::case_decode_route_scalar_512(args = (512_usize, Pcm16Implementation::Route("scalar")))]
+#[bench::case_decode_route_entry_512(args = (512_usize, Pcm16Implementation::Route("entry")))]
+#[bench::case_decode_route_simd_513(args = (513_usize, Pcm16Implementation::Route("simd")))]
+#[bench::case_decode_route_scalar_513(args = (513_usize, Pcm16Implementation::Route("scalar")))]
+#[bench::case_decode_route_entry_513(args = (513_usize, Pcm16Implementation::Route("entry")))]
+#[bench::case_decode_route_simd_4096(args = (4096_usize, Pcm16Implementation::Route("simd")))]
+#[bench::case_decode_route_scalar_4096(args = (4096_usize, Pcm16Implementation::Route("scalar")))]
+#[bench::case_decode_route_entry_4096(args = (4096_usize, Pcm16Implementation::Route("entry")))]
 fn native_pcm16_decode(mut prepared: Pcm16Prepared) -> Pcm16Prepared {
     std::hint::black_box((prepared.decode)(
         std::hint::black_box(&prepared.bytes),
@@ -141,6 +167,18 @@ fn native_pcm16_decode(mut prepared: Pcm16Prepared) -> Pcm16Prepared {
 #[bench::case_encode_scalar_513(args = (513_usize, Pcm16Implementation::Scalar))]
 #[bench::case_encode_native_4096(args = (4096_usize, Pcm16Implementation::Native))]
 #[bench::case_encode_scalar_4096(args = (4096_usize, Pcm16Implementation::Scalar))]
+#[bench::case_encode_route_simd_128(args = (128_usize, Pcm16Implementation::Route("simd")))]
+#[bench::case_encode_route_scalar_128(args = (128_usize, Pcm16Implementation::Route("scalar")))]
+#[bench::case_encode_route_entry_128(args = (128_usize, Pcm16Implementation::Route("entry")))]
+#[bench::case_encode_route_simd_512(args = (512_usize, Pcm16Implementation::Route("simd")))]
+#[bench::case_encode_route_scalar_512(args = (512_usize, Pcm16Implementation::Route("scalar")))]
+#[bench::case_encode_route_entry_512(args = (512_usize, Pcm16Implementation::Route("entry")))]
+#[bench::case_encode_route_simd_513(args = (513_usize, Pcm16Implementation::Route("simd")))]
+#[bench::case_encode_route_scalar_513(args = (513_usize, Pcm16Implementation::Route("scalar")))]
+#[bench::case_encode_route_entry_513(args = (513_usize, Pcm16Implementation::Route("entry")))]
+#[bench::case_encode_route_simd_4096(args = (4096_usize, Pcm16Implementation::Route("simd")))]
+#[bench::case_encode_route_scalar_4096(args = (4096_usize, Pcm16Implementation::Route("scalar")))]
+#[bench::case_encode_route_entry_4096(args = (4096_usize, Pcm16Implementation::Route("entry")))]
 fn native_pcm16_encode(mut prepared: Pcm16Prepared) -> Pcm16Prepared {
     std::hint::black_box((prepared.encode)(
         std::hint::black_box(&prepared.floats),
