@@ -370,6 +370,204 @@ mod tests {
         );
     }
 
+    /// A file fetch the hermetic server refuses with 401/429 settles the
+    /// item through the real fetch and bridge path: the first FFI failure
+    /// classifies from the typed network cause, the item state retains it,
+    /// and the `Retry-After` hint survives into the kind.
+    #[cfg(all(
+        not(target_arch = "wasm32"),
+        not(target_os = "ios"),
+        not(target_os = "android")
+    ))]
+    #[kithara::test(tokio, timeout(Long))]
+    #[case::auth_expired(401, None, FfiSourceFailureKind::AuthExpired)]
+    #[case::rate_limited(
+        429,
+        Some(30),
+        FfiSourceFailureKind::RateLimited {
+            retry_after_secs: Some(30)
+        }
+    )]
+    async fn a_refused_hermetic_file_fetch_settles_the_item_classified(
+        #[case] status: u16,
+        #[case] retry_after_secs: Option<u64>,
+        #[case] expected: FfiSourceFailureKind,
+    ) {
+        use axum::{
+            Router,
+            http::{StatusCode, header},
+            response::IntoResponse,
+            routing::get,
+        };
+        use kithara::{
+            assets::{AssetStore, StorageBackend},
+            download::{Downloader, DownloaderConfig},
+            host::HostConfig,
+            net::{HttpClient, NetOptions},
+            platform::tokio::runtime::Handle,
+            play::{PlayWorker, PlayWorkerConfig, ResourceConfig, ResourcePrep, ResourceSrc},
+            queue::{Queue, QueueConfig, QueueEvent, TrackSource, TrackStatus, Transition},
+        };
+        use kithara_integration_tests::{
+            TestServerHelper,
+            bufpool_ext::{TestPools, pools},
+            offline::{OfflineQueue, QueueTicker, RENDER_PACE},
+        };
+
+        use crate::types::FfiSourceFailure;
+
+        let server = TestServerHelper::new().await;
+        let routes = Router::new().route(
+            "/refused",
+            get(move || async move {
+                let mut response = (
+                    StatusCode::from_u16(status).expect("BUG: hard-coded status is a valid code"),
+                    "server rejected request",
+                )
+                    .into_response();
+                if let Some(secs) = retry_after_secs {
+                    response.headers_mut().insert(
+                        header::RETRY_AFTER,
+                        header::HeaderValue::from_str(&secs.to_string())
+                            .expect("BUG: numeric hint is a valid header"),
+                    );
+                }
+                response
+            }),
+        );
+        let downloader = Downloader::new(
+            DownloaderConfig::for_client(HttpClient::new_with_transport(
+                NetOptions::default(),
+                server.modeled_transport(routes),
+                CancelToken::never(),
+            ))
+            .runtime(Handle::current())
+            .build(),
+        );
+        let url = server
+            .base_url()
+            .join("refused")
+            .expect("join the refused route");
+
+        // The real load: the file fetch runs through the downloader and the
+        // loader settles the track with its classified failure.
+        let region = pools();
+        let bus = EventBus::new(64);
+        let source: TrackSource<TestPools> = TrackSource::Config(Box::new(
+            ResourceConfig::for_src(ResourceSrc::Url(url))
+                .store(
+                    AssetStore::builder(region.clone())
+                        .backend(StorageBackend::Memory)
+                        .build(),
+                )
+                .events(bus.clone())
+                .build(),
+        ));
+        let prep = ResourcePrep::builder()
+            .worker(PlayWorker::new(
+                PlayWorkerConfig::builder(region.clone()).build(),
+            ))
+            .build();
+        let queue = Queue::new(
+            QueueConfig::builder()
+                .maybe_downloader(Some(downloader))
+                .prep(prep)
+                .store(
+                    AssetStore::builder(region.clone())
+                        .backend(StorageBackend::Memory)
+                        .build(),
+                )
+                .build(),
+        );
+        let queue = OfflineQueue::paced(HostConfig::offline(region).build(), queue, RENDER_PACE)
+            .await
+            .expect("offline queue");
+        let ticker = QueueTicker::spawn(queue.control(), Duration::from_millis(10));
+        let mut queue_events = queue.subscribe::<QueueEvent>();
+        let id = queue
+            .run(move |q| q.append(source))
+            .await
+            .expect("append the refused source");
+        let _ = queue.run(move |q| q.select(id, Transition::None)).await;
+        let status = loop {
+            let envelope = queue_events.recv().await.expect("queue stays open");
+            if let QueueEvent::TrackStatusChanged { id: changed, status } = envelope.event
+                && changed == id
+                && matches!(status, TrackStatus::Failed(_) | TrackStatus::Loaded)
+            {
+                break status;
+            }
+        };
+        drop(ticker);
+        let TrackStatus::Failed(failure) = status else {
+            panic!("a refused fetch must settle the track failed");
+        };
+        assert_eq!(
+            FfiSourceFailureKind::from(failure.kind),
+            expected,
+            "the loader must classify the real fetch"
+        );
+
+        // The real file error, as the fetch published it.
+        let mut file_events = bus.subscribe::<FileEvent>();
+        let error = loop {
+            let Ok(envelope) = file_events.try_recv() else {
+                panic!("the refused fetch must publish its file error");
+            };
+            if let FileEvent::Error { error } = envelope.event {
+                break error;
+            }
+        };
+
+        // The real item boundary: the bridge dispatch settles the item.
+        let item = AudioPlayerItem::new(FfiItemConfig::for_test(url.as_str()));
+        let observer = Arc::new(CollectingItemObserver::default());
+        let mut tracker = ItemTracker::new(
+            Arc::clone(&observer) as Arc<dyn ItemObserver>,
+            Arc::clone(&item.state),
+        );
+        tracker.dispatch(&ItemBusEvent::File(FileEvent::Error {
+            error: error.clone(),
+        }));
+
+        let settled = item.state().failure;
+        assert!(
+            matches!(&settled, Some(FfiSourceFailure { kind, .. }) if *kind == expected),
+            "the first FFI failure must classify: {settled:?}"
+        );
+        let events = observer.take_events();
+        assert!(
+            matches!(events.as_slice(), [
+                FfiItemEvent::StatusChanged { .. },
+                FfiItemEvent::Error { failure },
+            ] if failure.kind == expected),
+            "the item must announce its classified failure once: {events:?}"
+        );
+        let settled_hint = match &settled {
+            Some(FfiSourceFailure {
+                kind: FfiSourceFailureKind::RateLimited { retry_after_secs },
+                ..
+            }) => *retry_after_secs,
+            _ => None,
+        };
+        assert_eq!(
+            settled_hint, retry_after_secs,
+            "the Retry-After hint must survive the real fetch into the kind"
+        );
+
+        // First settlement owns the pair and the retained state.
+        tracker.dispatch(&ItemBusEvent::File(FileEvent::Error { error }));
+        assert!(
+            observer.take_events().is_empty(),
+            "a settled item must not report its failure twice"
+        );
+        assert_eq!(
+            item.state().failure,
+            settled,
+            "the item state must retain its first failure"
+        );
+    }
+
     /// The queue settles a failed track too, and reaches the same observer.
     /// Whichever source gets there first owns the pair; a protocol error
     /// arriving after it must not repeat what the item already reported.
