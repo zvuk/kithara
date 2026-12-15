@@ -22,7 +22,7 @@ mod consts {
 #[derive(Clone, Debug, fieldwork::Fieldwork)]
 #[fieldwork(opt_in, get, vis = "pub(in crate::document)")]
 pub(crate) struct Preferences {
-    #[field(get, deref = Path)]
+    #[field(get)]
     path: PathBuf,
     base: Value,
     #[field(get)]

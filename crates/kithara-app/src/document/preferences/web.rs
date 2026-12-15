@@ -1,4 +1,4 @@
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use serde_yaml_ng::Value;
 
@@ -7,7 +7,7 @@ use super::super::LoadError;
 #[derive(Clone, Debug, fieldwork::Fieldwork)]
 #[fieldwork(opt_in, get, vis = "pub(in crate::document)")]
 pub(crate) struct Preferences {
-    #[field(get, deref = Path)]
+    #[field(get)]
     path: PathBuf,
     #[field(get)]
     patch: Value,
