@@ -336,11 +336,14 @@ where
     /// this source layout, so it is left out. [`crate::render::LayoutPreview`]
     /// draws what this answers.
     pub fn layout_geometry(&self) -> LayoutGeometry {
+        let width: f32 = self.size.width.as_();
+        let height: f32 = self.size.height.as_();
+        let scale: f32 = self.scale.as_();
         let viewport = Rect {
             x: 0.0,
             y: 0.0,
-            w: self.size.width.as_() / self.scale as f32,
-            h: self.size.height.as_() / self.scale as f32,
+            w: width / scale,
+            h: height / scale,
         };
         let areas = self
             .state
