@@ -3,10 +3,10 @@ use std::num::NonZeroU32;
 const MAX_REDUCTION_DB: f64 = 6.0;
 const ATTACK_SECONDS: f64 = 0.030;
 const ATTACK_POLE_FACTOR: f64 = 2.146_193_220_620_583;
-/// Power and make-up time constant. For a capped 6 dB step, the constant-RMS
-/// model bounds a 1 s burst's fractional energy deficit by
-/// `tau * (10^(6/10) - 1 + ln(10)*6/10) < 0.175`.
-const LOUDNESS_SECONDS: f64 = 0.040;
+const POWER_SECONDS: f64 = 0.040;
+/// Learned loudness compensation changes slowly on active audio and is retained
+/// across silent gaps. The current power ratio bounds what may actually apply.
+const MAKEUP_SECONDS: f64 = 0.300;
 const KNEE_DB: f64 = 6.0;
 const SILENT_POWER: f64 = 1e-24;
 const SETTLED_DB: f64 = 1e-9;
@@ -17,26 +17,28 @@ const SETTLED_DB: f64 = 1e-9;
 #[derive(Debug)]
 pub(super) struct Dynamics {
     reduction: [f64; 2],
-    makeup_db: f64,
+    learned_makeup_db: f64,
     input_power: f64,
     compressed_power: f64,
     peak_reduction_db: f64,
     attack_step: f64,
     release_step: f64,
-    loudness_step: f64,
+    power_step: f64,
+    makeup_step: f64,
 }
 
 impl Dynamics {
     pub(super) fn new(rate: NonZeroU32, eighth_seconds: f64) -> Self {
         let mut state = Self {
             reduction: [0.0; 2],
-            makeup_db: 0.0,
+            learned_makeup_db: 0.0,
             input_power: 0.0,
             compressed_power: 0.0,
             peak_reduction_db: 0.0,
             attack_step: 0.0,
             release_step: 0.0,
-            loudness_step: 0.0,
+            power_step: 0.0,
+            makeup_step: 0.0,
         };
         state.retune(rate, eighth_seconds);
         state
@@ -46,13 +48,14 @@ impl Dynamics {
         let seconds_per_frame = f64::from(rate.get()).recip();
         self.attack_step = -(-ATTACK_POLE_FACTOR * seconds_per_frame / ATTACK_SECONDS).exp_m1();
         self.release_step = -(-100.0_f64.ln() * seconds_per_frame / eighth_seconds).exp_m1();
-        self.loudness_step = -(-seconds_per_frame / LOUDNESS_SECONDS).exp_m1();
+        self.power_step = -(-seconds_per_frame / POWER_SECONDS).exp_m1();
+        self.makeup_step = -(-seconds_per_frame / MAKEUP_SECONDS).exp_m1();
     }
 
     /// Discards processing history at exact bypass, preserving the unconsumed meter.
     pub(super) fn bypass(&mut self) {
         self.reduction = [0.0; 2];
-        self.makeup_db = 0.0;
+        self.learned_makeup_db = 0.0;
         self.input_power = 0.0;
         self.compressed_power = 0.0;
     }
@@ -61,9 +64,9 @@ impl Dynamics {
         std::mem::take(&mut self.peak_reduction_db)
     }
 
-    /// Silence relaxes the stored power ratio and make-up toward unity.
-    /// Inactive detectors bound make-up by the releasing first pole; falling
-    /// make-up follows release so compensation cannot outlive its attenuation.
+    /// Silence relaxes the power ratio while retaining learned compensation.
+    /// Active audio updates that compensation slowly; its applied value is
+    /// bounded by current power evidence and the releasing inactive detector.
     pub(super) fn gain(&mut self, peak: f64, power: f64, amount: f64) -> f64 {
         let requested = reduction_db(peak, amount);
         let mut target = requested;
@@ -81,37 +84,34 @@ impl Dynamics {
         }
         self.peak_reduction_db = self.peak_reduction_db.max(target * amount);
         let compression_gain = db_gain(-target);
-        self.input_power += self.loudness_step * (power - self.input_power);
-        self.compressed_power += self.loudness_step
-            * (power * compression_gain * compression_gain - self.compressed_power);
-        let makeup_target = if power <= SILENT_POWER {
+        self.input_power += self.power_step * (power - self.input_power);
+        self.compressed_power +=
+            self.power_step * (power * compression_gain * compression_gain - self.compressed_power);
+        if power <= SILENT_POWER {
             self.compressed_power += self.release_step * (self.input_power - self.compressed_power);
-            0.0
-        } else if self.compressed_power > SILENT_POWER {
-            let matched = (10.0 * (self.input_power / self.compressed_power).log10())
-                .clamp(0.0, MAX_REDUCTION_DB);
-            if requested == 0.0 {
-                matched.min(self.reduction[0])
-            } else {
-                matched
-            }
-        } else {
-            0.0
-        };
-        let step = if makeup_target < self.makeup_db {
-            self.release_step
-        } else {
-            self.loudness_step
-        };
-        self.makeup_db += step * (makeup_target - self.makeup_db);
-        if self.makeup_db < SETTLED_DB {
-            self.makeup_db = 0.0;
         }
+        let matched = if self.compressed_power > SILENT_POWER {
+            (10.0 * (self.input_power / self.compressed_power).log10()).clamp(0.0, MAX_REDUCTION_DB)
+        } else {
+            0.0
+        };
+        if power > SILENT_POWER {
+            self.learned_makeup_db += self.makeup_step * (matched - self.learned_makeup_db);
+            if self.learned_makeup_db < SETTLED_DB {
+                self.learned_makeup_db = 0.0;
+            }
+        }
+        let verified = if requested == 0.0 {
+            matched.min(self.reduction[0])
+        } else {
+            matched
+        };
+        let applied_makeup = self.learned_makeup_db.min(verified);
         if self.input_power < SILENT_POWER {
             self.input_power = 0.0;
             self.compressed_power = 0.0;
         }
-        db_gain((self.makeup_db - target) * amount)
+        db_gain((applied_makeup - target) * amount)
     }
 }
 

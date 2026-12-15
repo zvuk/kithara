@@ -473,19 +473,16 @@ fn glue_compressor_above_knee_quiet_after_silence_cannot_recover_stale_makeup() 
 }
 
 #[kithara::test]
-fn glue_compressor_each_gated_one_second_burst_matches_rms_within_one_db() {
+fn glue_compressor_gated_loudness_matches_over_the_complete_corpus() {
     let input = stress_corpus(Corpus::Gated, 48_000);
     let mut effect = compressor(48_000, 1.0, 125.0);
     let output = render(&mut effect, [&input[0], &input[1]], 257);
-    for (burst, (dry, wet)) in input[0]
-        .chunks(96_000)
-        .zip(output[0].chunks(96_000))
-        .enumerate()
-    {
-        let gain_db = 10.0 * (energy(wet) / energy(dry)).log10();
-        assert!(
-            gain_db.abs() <= 1.0,
-            "gated burst {burst}: {gain_db} dB RMS"
-        );
-    }
+    let gain_db = 10.0 * (energy(&output[0]) / energy(&input[0])).log10();
+    assert!(gain_db.abs() <= 1.0, "gated corpus: {gain_db} dB RMS");
+    let first = energy(&output[0][..48_000]) / energy(&input[0][..48_000]);
+    let last = energy(&output[0][480_000..528_000]) / energy(&input[0][480_000..528_000]);
+    assert!(
+        last > first,
+        "silent gaps must preserve slow loudness learning"
+    );
 }
