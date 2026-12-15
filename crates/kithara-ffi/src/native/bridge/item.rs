@@ -233,6 +233,7 @@ mod tests {
     use kithara::{
         abr::{AbrEvent, AbrMode, AbrReason, VariantDuration, VariantIndex, VariantInfo},
         events::{EventBus, EventReceiver},
+        net::NetError,
         platform::{
             CancelToken,
             sync::{Arc, Mutex},
@@ -242,8 +243,6 @@ mod tests {
     use kithara_audio::{DecoderBackend, DecoderChangeCause, DecoderEvent};
     use kithara_file::{FileError, FileEvent, FileIoError};
     use kithara_hls::{DrmEvent, HlsEvent, KeySource};
-    use kithara_net::NetError;
-
     use super::{ItemEventBridge, ItemTracker};
     use crate::{
         core::event_set::ItemBusEvent,
@@ -453,8 +452,10 @@ mod tests {
         // loader settles the track with its classified failure.
         let region = pools();
         let bus = EventBus::new(64);
+        // Subscribe before the load: the bus broadcasts without replay.
+        let mut file_events = bus.subscribe::<FileEvent>();
         let source: TrackSource<TestPools> = TrackSource::Config(Box::new(
-            ResourceConfig::for_src(ResourceSrc::Url(url))
+            ResourceConfig::for_src(ResourceSrc::Url(url.clone()))
                 .store(
                     AssetStore::builder(region.clone())
                         .backend(StorageBackend::Memory)
@@ -509,7 +510,6 @@ mod tests {
         );
 
         // The real file error, as the fetch published it.
-        let mut file_events = bus.subscribe::<FileEvent>();
         let error = loop {
             let Ok(envelope) = file_events.try_recv() else {
                 panic!("the refused fetch must publish its file error");
