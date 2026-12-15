@@ -19,6 +19,7 @@ use super::pending_resource::{
 };
 use crate::{
     error::AssetsResult,
+    index::AvailabilityIndex,
     layout::ResourceKey,
     resource::AcquisitionResult,
     store::{AssetReader, AssetStore, ResourceAcquisition},
@@ -111,6 +112,8 @@ fn register_waker(slot: &Mutex<Option<Waker>>, waker: &Waker) {
 pub(in crate::index) struct PendingResourceInner<S> {
     /// Parent of every slot's `writer_cancel` (the store cancel).
     pub(in crate::index) cancel: CancelToken,
+    /// The store's availability aggregate, trimmed when a writer leaves.
+    pub(in crate::index) availability: AvailabilityIndex,
     pub(in crate::index) slots: DashMap<ResourceKey, Arc<PendingResource<S>>>,
 }
 
@@ -128,11 +131,13 @@ where
     S: HasPool<u8> + Send + Sync + 'static,
 {
     /// Create an empty index. `cancel` is the store cancel; each slot's
-    /// `writer_cancel` is a child of it.
-    pub(crate) fn new(cancel: CancelToken) -> Self {
+    /// `writer_cancel` is a child of it. `availability` is the store's
+    /// availability aggregate.
+    pub(crate) fn new(cancel: CancelToken, availability: AvailabilityIndex) -> Self {
         Self {
             inner: Arc::new(PendingResourceInner {
                 cancel,
+                availability,
                 slots: DashMap::new(),
             }),
         }
@@ -162,6 +167,7 @@ where
                         panic!("BUG: finishing pending resource remained attachable");
                     }
                 }
+                state.retained = false;
                 state.entries.push(Arc::clone(&entry));
                 let epoch = slot.elect_writer(&mut state, &entry);
                 let Some(reader) = state.reader.as_ref().cloned() else {
@@ -217,6 +223,31 @@ where
     }
 }
 
+impl<S> PendingResourceInner<S>
+where
+    S: HasPool<u8> + Send + Sync + 'static,
+{
+    /// End every session a writer left that still has no consumer, other than
+    /// `keep`. A store keeps one handoff at a time, so prefixes nobody claims
+    /// cannot pile up.
+    pub(in crate::index) fn discard_retained(&self, keep: &ResourceKey) {
+        let stale: Vec<(ResourceKey, Arc<PendingResource<S>>)> = self
+            .slots
+            .iter()
+            .filter(|slot| slot.key() != keep && slot.value().is_retained())
+            .map(|slot| (slot.key().clone(), Arc::clone(slot.value())))
+            .collect();
+        for (key, slot) in stale {
+            let Entry::Occupied(occupied) = self.slots.entry(key.clone()) else {
+                continue;
+            };
+            if Arc::ptr_eq(occupied.get(), &slot) && slot.is_retained() {
+                slot.finish(&key, Entry::Occupied(occupied));
+            }
+        }
+    }
+}
+
 impl<S> fmt::Debug for PendingResourceIndex<S> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("PendingResourceIndex")
@@ -232,7 +263,7 @@ mod tests {
 
         #[kithara::test(timeout(Quick))]
         fn cleanup_failure_blocks_successor_publication() {
-            let index = PendingResourceIndex::new(CancelToken::never());
+            let index = PendingResourceIndex::new(CancelToken::never(), AvailabilityIndex::new());
             let store = test_store();
             let key = ResourceKey::relative("asset", "cleanup-error");
             let remove_calls = Arc::new(AtomicUsize::new(0));
@@ -402,7 +433,7 @@ mod tests {
 
         #[kithara::test(timeout(Quick))]
         fn attach_refcount_and_single_writer_election() {
-            let index = PendingResourceIndex::new(CancelToken::never());
+            let index = PendingResourceIndex::new(CancelToken::never(), AvailabilityIndex::new());
             let store = test_store();
             let key = ResourceKey::relative("asset", "file");
 
@@ -449,7 +480,7 @@ mod tests {
         #[kithara::test]
         fn cancelled_session_does_not_reopen_writer_election() {
             let scope = CancelScope::new(None);
-            let index = PendingResourceIndex::new(scope.token());
+            let index = PendingResourceIndex::new(scope.token(), AvailabilityIndex::new());
             let store = test_store();
             let key = ResourceKey::relative("asset", "file");
             let (lease, writer) = attach(&index, &store, &key, entry(0, Some(64)));
@@ -462,7 +493,7 @@ mod tests {
 
         #[kithara::test(timeout(Quick))]
         fn watermark_is_max_over_entries() {
-            let index = PendingResourceIndex::new(CancelToken::never());
+            let index = PendingResourceIndex::new(CancelToken::never(), AvailabilityIndex::new());
             let store = test_store();
             let key = ResourceKey::relative("asset", "file");
 
@@ -479,7 +510,7 @@ mod tests {
 
         #[kithara::test(timeout(Quick))]
         fn watermark_tracks_read_pos_advance() {
-            let index = PendingResourceIndex::new(CancelToken::never());
+            let index = PendingResourceIndex::new(CancelToken::never(), AvailabilityIndex::new());
             let store = test_store();
             let key = ResourceKey::relative("asset", "file");
             let read_pos = Arc::new(AtomicU64::new(0));
@@ -500,7 +531,7 @@ mod tests {
 
         #[kithara::test(timeout(Quick))]
         fn immediate_request_extends_bounded_watermark() {
-            let index = PendingResourceIndex::new(CancelToken::never());
+            let index = PendingResourceIndex::new(CancelToken::never(), AvailabilityIndex::new());
             let store = test_store();
             let key = ResourceKey::relative("asset", "file");
             let (lease, writer) = attach(&index, &store, &key, entry(0, Some(0)));
@@ -514,7 +545,7 @@ mod tests {
 
         #[kithara::test(timeout(Quick))]
         fn detach_one_of_two_keeps_slot_and_writer() {
-            let index = PendingResourceIndex::new(CancelToken::never());
+            let index = PendingResourceIndex::new(CancelToken::never(), AvailabilityIndex::new());
             let store = test_store();
             let key = ResourceKey::relative("asset", "file");
 
@@ -536,7 +567,7 @@ mod tests {
 
         #[kithara::test(timeout(Quick))]
         fn reattach_after_last_detach_wins_writer_election() {
-            let index = PendingResourceIndex::new(CancelToken::never());
+            let index = PendingResourceIndex::new(CancelToken::never(), AvailabilityIndex::new());
             let store = test_store();
             let key = ResourceKey::relative("asset", "file");
 
@@ -565,7 +596,7 @@ mod tests {
 
         #[kithara::test(timeout(Quick))]
         fn dropping_writer_lets_a_survivor_take_over() {
-            let index = PendingResourceIndex::new(CancelToken::never());
+            let index = PendingResourceIndex::new(CancelToken::never(), AvailabilityIndex::new());
             let store = test_store();
             let key = ResourceKey::relative("asset", "file");
 
@@ -779,7 +810,7 @@ mod tests {
 
         #[kithara::test(timeout(Quick))]
         fn follower_attach_clones_reader_before_current_failure() {
-            let index = PendingResourceIndex::new(CancelToken::never());
+            let index = PendingResourceIndex::new(CancelToken::never(), AvailabilityIndex::new());
             let store = test_store();
             let key = ResourceKey::relative("asset", "attach-fail");
             let (first_lease, first_writer) = attach(&index, &store, &key, entry(0, None));
@@ -835,12 +866,383 @@ mod tests {
         }
     }
 
+    mod handoff {
+        use fixtures::{counting_waker, test_store};
+        use kithara_platform::CancelScope;
+
+        use super::*;
+        use crate::WriterHandle;
+
+        type TestPools = crate::test_pools::TestPools;
+        type TestWriter = WriterHandle<TestPools>;
+
+        /// Attach one consumer to `key` through the store's own pending index.
+        fn attach(
+            store: &AssetStore<TestPools>,
+            key: &ResourceKey,
+        ) -> (
+            AssetReader<TestPools>,
+            ResourceLease<TestPools>,
+            Option<TestWriter>,
+        ) {
+            let AcquisitionResult::Pending(attachment) = store
+                .attach_pending_resource(key, Arc::new(AtomicU64::new(0)), None)
+                .expect("test attachment")
+            else {
+                panic!("test resource must be active");
+            };
+            attachment.into()
+        }
+
+        /// Write through `writer`'s epoch while it is current.
+        fn write(writer: &TestWriter, offset: u64, data: &[u8]) {
+            writer
+                .epoch()
+                .write_at(offset, data, None)
+                .current()
+                .expect("the writer epoch is current")
+                .expect("the write lands");
+        }
+
+        /// A consumer that attached while the prefetch was writing takes the
+        /// session writer the moment its owner leaves.
+        #[kithara::test(timeout(Quick))]
+        fn leave_hands_the_session_writer_to_a_waiting_consumer() {
+            let store = test_store();
+            let key = ResourceKey::relative("asset", "leave-waiting");
+            let (first_reader, first_lease, writer) = attach(&store, &key);
+            let first = writer.expect("the first attach owns the writer");
+            let (follower_reader, follower_lease, none) = attach(&store, &key);
+            assert!(none.is_none(), "a second attach joins without the writer");
+            write(&first, 0, b"prefix");
+            assert!(
+                follower_lease.try_take_writer().is_none(),
+                "the election stays closed while the writer holds it"
+            );
+
+            assert_eq!(first.epoch().leave(6).current(), Some(()));
+
+            let second = follower_lease
+                .try_take_writer()
+                .expect("a waiting consumer takes the left writer");
+            assert!(!first.is_current());
+            write(&second, 6, b"+suffix");
+            second
+                .epoch()
+                .commit(Some(13))
+                .current()
+                .expect("the successor epoch is current")
+                .expect("the successor commits");
+
+            let mut bytes = [0; 13];
+            follower_reader
+                .read_at(0, &mut bytes)
+                .expect("the follower reads");
+            assert_eq!(&bytes, b"prefix+suffix");
+            drop(first);
+            drop(first_reader);
+            drop(first_lease);
+        }
+
+        #[kithara::test(timeout(Quick))]
+        fn leave_retires_the_epoch_that_left() {
+            let store = test_store();
+            let key = ResourceKey::relative("asset", "leave-stale");
+            let (_reader, _lease, writer) = attach(&store, &key);
+            let writer = writer.expect("the first attach owns the writer");
+            let epoch = writer.epoch();
+            write(&writer, 0, b"prefix");
+
+            assert_eq!(epoch.leave(6).current(), Some(()));
+
+            assert!(!epoch.is_current());
+            assert!(
+                epoch.write_at(6, b"stale", None).current().is_none(),
+                "a left epoch cannot write"
+            );
+            assert!(
+                epoch.commit(Some(6)).current().is_none(),
+                "a left epoch cannot commit"
+            );
+            assert!(
+                epoch.fail("late failure".to_string()).current().is_none(),
+                "a left epoch cannot fail the session"
+            );
+            assert!(
+                epoch.relinquish().current().is_none(),
+                "a left epoch has nothing left to relinquish"
+            );
+            assert!(
+                epoch.leave(6).current().is_none(),
+                "a left epoch cannot leave twice"
+            );
+            assert!(matches!(
+                store.resource_state(&key).expect("resource state"),
+                AssetResourceState::Active
+            ));
+            drop(writer);
+        }
+
+        /// The handoff a queue relies on: the prefetch consumer is gone
+        /// before playback attaches, and playback still finds the prefix.
+        #[kithara::test(timeout(Quick))]
+        fn a_left_session_outlives_its_consumers_and_resumes_from_the_prefix() {
+            let store = test_store();
+            let key = ResourceKey::relative("asset", "leave-detached");
+            let (reader, lease, writer) = attach(&store, &key);
+            let writer = writer.expect("the first attach owns the writer");
+            write(&writer, 0, b"prefix");
+
+            assert_eq!(writer.epoch().leave(6).current(), Some(()));
+            drop(writer);
+            drop(reader);
+            drop(lease);
+
+            assert!(
+                store.contains_range(&key, 0..6),
+                "the prefix outlives the consumer that wrote it"
+            );
+            assert!(matches!(
+                store.resource_state(&key).expect("resource state"),
+                AssetResourceState::Active
+            ));
+
+            let (successor_reader, _successor_lease, successor) = attach(&store, &key);
+            let successor = successor.expect("the successor takes the left writer");
+            let mut bytes = [0; 6];
+            successor_reader
+                .read_at(0, &mut bytes)
+                .expect("the successor reads the prefix");
+            assert_eq!(&bytes, b"prefix");
+            assert_eq!(successor_reader.next_gap(0, 13), Some(6..13));
+            write(&successor, 6, b"+suffix");
+            successor
+                .epoch()
+                .commit(Some(13))
+                .current()
+                .expect("the successor epoch is current")
+                .expect("the successor commits");
+
+            let mut bytes = [0; 13];
+            successor_reader
+                .read_at(0, &mut bytes)
+                .expect("the successor reads the whole resource");
+            assert_eq!(&bytes, b"prefix+suffix");
+            assert_eq!(store.final_len(&key), Some(13));
+        }
+
+        /// Without a leave the last consumer still takes the prefix away.
+        #[kithara::test(timeout(Quick))]
+        fn a_session_that_ends_without_a_leave_discards_its_prefix() {
+            let store = test_store();
+            let key = ResourceKey::relative("asset", "discarded");
+            let (reader, lease, writer) = attach(&store, &key);
+            let writer = writer.expect("the first attach owns the writer");
+            write(&writer, 0, b"prefix");
+            drop(writer);
+            drop(reader);
+            drop(lease);
+
+            assert!(!store.contains_range(&key, 0..6));
+            assert_eq!(
+                store.resource_state(&key).expect("resource state"),
+                AssetResourceState::Missing
+            );
+        }
+
+        /// A store keeps one left session: the next handoff discards the
+        /// prefix nobody claimed.
+        #[kithara::test(timeout(Quick))]
+        fn leaving_another_session_discards_the_prefix_nobody_claimed() {
+            let store = test_store();
+            let unclaimed = ResourceKey::relative("asset", "unclaimed");
+            let (reader, lease, writer) = attach(&store, &unclaimed);
+            let writer = writer.expect("the first attach owns the writer");
+            write(&writer, 0, b"prefix");
+            assert_eq!(writer.epoch().leave(6).current(), Some(()));
+            drop(writer);
+            drop(reader);
+            drop(lease);
+            assert!(store.contains_range(&unclaimed, 0..6));
+
+            let claimed = ResourceKey::relative("asset", "claimed");
+            let (reader, lease, writer) = attach(&store, &claimed);
+            let writer = writer.expect("the second attach owns the writer");
+            write(&writer, 0, b"prefix");
+
+            assert_eq!(writer.epoch().leave(6).current(), Some(()));
+
+            assert!(
+                !store.contains_range(&unclaimed, 0..6),
+                "an unclaimed prefix gives way to the next handoff"
+            );
+            assert_eq!(
+                store.resource_state(&unclaimed).expect("resource state"),
+                AssetResourceState::Missing
+            );
+            assert!(store.contains_range(&claimed, 0..6));
+            drop(writer);
+            drop(reader);
+            drop(lease);
+            assert!(
+                store.contains_range(&claimed, 0..6),
+                "the handoff that caused the discard keeps its own prefix"
+            );
+        }
+
+        /// Whoever attaches to a left session owns how it ends.
+        #[kithara::test(timeout(Quick))]
+        fn a_consumer_that_reattaches_owns_the_sessions_end() {
+            let store = test_store();
+            let key = ResourceKey::relative("asset", "reattached");
+            let (reader, lease, writer) = attach(&store, &key);
+            let writer = writer.expect("the first attach owns the writer");
+            write(&writer, 0, b"prefix");
+            assert_eq!(writer.epoch().leave(6).current(), Some(()));
+            drop(writer);
+            drop(reader);
+            drop(lease);
+            assert!(store.contains_range(&key, 0..6));
+
+            let (reader, lease, successor) = attach(&store, &key);
+            let successor = successor.expect("the successor takes the left writer");
+            drop(successor);
+            drop(reader);
+            drop(lease);
+
+            assert!(
+                !store.contains_range(&key, 0..6),
+                "a successor that does not hand the session on ends it"
+            );
+            assert_eq!(
+                store.resource_state(&key).expect("resource state"),
+                AssetResourceState::Missing
+            );
+        }
+
+        /// A follower that was already attached owns the session the moment it
+        /// takes the left writer, exactly like a consumer that attaches later.
+        #[kithara::test(timeout(Quick))]
+        fn a_follower_that_takes_the_left_writer_owns_the_sessions_end() {
+            let store = test_store();
+            let key = ResourceKey::relative("asset", "leave-taken");
+            let (first_reader, first_lease, writer) = attach(&store, &key);
+            let first = writer.expect("the first attach owns the writer");
+            let (follower_reader, follower_lease, none) = attach(&store, &key);
+            assert!(none.is_none(), "a second attach joins without the writer");
+            write(&first, 0, b"prefix");
+            assert_eq!(first.epoch().leave(6).current(), Some(()));
+            drop(first);
+            drop(first_reader);
+            drop(first_lease);
+            assert!(store.contains_range(&key, 0..6));
+
+            let taken = follower_lease
+                .try_take_writer()
+                .expect("the follower takes the left writer");
+            assert!(taken.is_current());
+            drop(taken);
+            drop(follower_reader);
+            drop(follower_lease);
+
+            assert!(
+                !store.contains_range(&key, 0..6),
+                "a successor that neither commits nor leaves ends the session"
+            );
+            assert_eq!(
+                store.resource_state(&key).expect("resource state"),
+                AssetResourceState::Missing
+            );
+        }
+
+        #[kithara::test(timeout(Quick))]
+        fn leave_keeps_only_the_contiguous_prefix() {
+            let store = test_store();
+            let key = ResourceKey::relative("asset", "leave-prefix");
+            let (reader, lease, writer) = attach(&store, &key);
+            let writer = writer.expect("the first attach owns the writer");
+            write(&writer, 0, b"prefix");
+            write(&writer, 12, b"tail!");
+            assert!(store.contains_range(&key, 12..17));
+
+            assert_eq!(writer.epoch().leave(6).current(), Some(()));
+
+            assert!(store.contains_range(&key, 0..6));
+            assert!(
+                !store.contains_range(&key, 12..17),
+                "ranges past the retained prefix are dropped"
+            );
+            drop(writer);
+            drop(reader);
+            drop(lease);
+        }
+
+        #[kithara::test(timeout(Quick))]
+        fn leave_wakes_a_registered_follower_peer_once() {
+            let store = test_store();
+            let key = ResourceKey::relative("asset", "leave-wake");
+            let (_reader, _lease, writer) = attach(&store, &key);
+            let writer = writer.expect("the first attach owns the writer");
+            let (_follower_reader, follower_lease, none) = attach(&store, &key);
+            assert!(none.is_none());
+            let (count, waker) = counting_waker();
+            follower_lease.register_peer_waker(&waker);
+            follower_lease.register_peer_waker(&waker);
+
+            assert_eq!(writer.epoch().leave(6).current(), Some(()));
+
+            assert_eq!(count.0.load(Ordering::SeqCst), 1);
+            drop(writer);
+        }
+
+        #[kithara::test(timeout(Quick))]
+        fn an_epoch_that_is_not_current_cannot_leave() {
+            let store = test_store();
+            let key = ResourceKey::relative("asset", "leave-not-current");
+            let (_reader, first_lease, writer) = attach(&store, &key);
+            let first = writer.expect("the first attach owns the writer");
+            let stale = first.epoch();
+            write(&first, 0, b"prefix");
+            drop(first);
+            let (_follower_reader, _follower_lease, current) = attach(&store, &key);
+            let current = current.expect("the next attach wins the abandoned election");
+
+            assert!(stale.leave(6).current().is_none());
+            assert!(
+                current.is_current(),
+                "a stale leave does not release the current writer"
+            );
+            assert!(store.contains_range(&key, 0..6));
+            drop(first_lease);
+        }
+
+        #[kithara::test(timeout(Quick))]
+        fn a_cancelled_session_has_no_successor_to_leave_to() {
+            let scope = CancelScope::new(None);
+            let store = AssetStore::builder(crate::test_pools::pools())
+                .backend(StorageBackend::Memory)
+                .cancel(scope.token())
+                .build();
+            let key = ResourceKey::relative("asset", "leave-cancelled");
+            let (reader, lease, writer) = attach(&store, &key);
+            let writer = writer.expect("the first attach owns the writer");
+            write(&writer, 0, b"prefix");
+            scope.cancel();
+
+            assert!(writer.epoch().leave(6).current().is_none());
+            drop(writer);
+            drop(reader);
+            drop(lease);
+            assert!(!store.contains_range(&key, 0..6));
+        }
+    }
+
     mod wake {
         use super::*;
 
         #[kithara::test(timeout(Quick))]
         fn write_and_terminal_wake_every_attached_reader_and_peer() {
-            let index = PendingResourceIndex::new(CancelToken::never());
+            let index = PendingResourceIndex::new(CancelToken::never(), AvailabilityIndex::new());
             let store = test_store();
             let key = ResourceKey::relative("asset", "reader-wake");
             let (first_lease, writer) = attach(&index, &store, &key, entry(0, None));
@@ -892,7 +1294,7 @@ mod tests {
 
         #[kithara::test(timeout(Quick))]
         fn a_write_completing_the_extent_commits_without_cancelling_its_producer() {
-            let index = PendingResourceIndex::new(CancelToken::never());
+            let index = PendingResourceIndex::new(CancelToken::never(), AvailabilityIndex::new());
             let store = test_store();
             let key = ResourceKey::relative("asset", "inline-commit");
             let (lease, writer) = attach(&index, &store, &key, entry(0, None));
@@ -924,7 +1326,7 @@ mod tests {
 
         #[kithara::test(timeout(Quick))]
         fn follower_attach_and_progress_wake_the_current_writer_peer() {
-            let index = PendingResourceIndex::new(CancelToken::never());
+            let index = PendingResourceIndex::new(CancelToken::never(), AvailabilityIndex::new());
             let store = test_store();
             let key = ResourceKey::relative("asset", "writer-wake");
             let (writer_lease, writer) = attach(&index, &store, &key, entry(0, None));
@@ -947,7 +1349,7 @@ mod tests {
 
         #[kithara::test(timeout(Quick))]
         fn writer_drop_wakes_a_registered_follower_peer_once() {
-            let index = PendingResourceIndex::new(CancelToken::never());
+            let index = PendingResourceIndex::new(CancelToken::never(), AvailabilityIndex::new());
             let store = test_store();
             let key = ResourceKey::relative("asset", "handoff-wake");
             let (_writer_lease, writer) = attach(&index, &store, &key, entry(0, None));
@@ -964,7 +1366,7 @@ mod tests {
 
         #[kithara::test(timeout(Quick))]
         fn cleared_peer_registration_is_not_woken_by_progress() {
-            let index = PendingResourceIndex::new(CancelToken::never());
+            let index = PendingResourceIndex::new(CancelToken::never(), AvailabilityIndex::new());
             let store = test_store();
             let key = ResourceKey::relative("asset", "clear-peer-wake");
             let (lease, writer) = attach(&index, &store, &key, entry(0, None));
@@ -980,7 +1382,7 @@ mod tests {
 
         #[kithara::test(timeout(Quick))]
         fn clearing_stale_peer_waker_preserves_its_replacement() {
-            let index = PendingResourceIndex::new(CancelToken::never());
+            let index = PendingResourceIndex::new(CancelToken::never(), AvailabilityIndex::new());
             let store = test_store();
             let key = ResourceKey::relative("asset", "replace-peer-wake");
             let (lease, writer) = attach(&index, &store, &key, entry(0, None));
@@ -999,7 +1401,7 @@ mod tests {
 
         #[kithara::test(timeout(Quick))]
         fn waker_replacement_drops_old_after_slot_unlock() {
-            let index = PendingResourceIndex::new(CancelToken::never());
+            let index = PendingResourceIndex::new(CancelToken::never(), AvailabilityIndex::new());
             let store = test_store();
             let key = ResourceKey::relative("asset", "reentrant-waker-drop");
             let (lease, writer) = attach(&index, &store, &key, entry(0, None));
@@ -1049,6 +1451,7 @@ mod tests {
     use super::*;
     use crate::{
         AcquisitionResult, AssetResourceState, AssetStore, AssetsError,
-        PendingResourceCleanupError, ReadSide, StorageBackend, layout::ResourceKey,
+        PendingResourceCleanupError, ReadSide, StorageBackend, index::AvailabilityIndex,
+        layout::ResourceKey,
     };
 }

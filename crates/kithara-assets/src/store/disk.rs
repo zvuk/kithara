@@ -73,7 +73,7 @@ where
     let disk = Arc::new(DiskAssetStore::with_config(
         root_dir,
         cancel.clone(),
-        availability,
+        availability.clone(),
         Arc::clone(&deleter),
         Arc::clone(&config),
     ));
@@ -88,6 +88,7 @@ where
             events: EvictionEvents::new(event_bus),
             pins,
         },
+        availability,
         None,
         false,
     );
