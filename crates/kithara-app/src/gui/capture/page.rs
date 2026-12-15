@@ -1,8 +1,8 @@
 //! What a studio page is called, where it is photographed, and what it records
-//! about the draw pools it was drawn through.
+//! about the draw pools it was drawn through and the layout it stands in.
 use std::fmt::{self, Display};
 
-use kithara::ui::{capture::Geometry, draw::PoolStats};
+use kithara::ui::{capture::Geometry, draw::PoolStats, render::LayoutGeometry};
 
 use crate::gui::{retained::window_size, ui::cache::DeckLayout};
 
@@ -53,6 +53,25 @@ impl Display for Page {
             DeckLayout::Single => "studio-single",
             DeckLayout::Dual => "studio-dual",
         })
+    }
+}
+
+/// What every page of a set records about the layout it stands in: the viewport
+/// it was laid out for and the split and module rectangles the retained host
+/// placed, one line each, written beside the set so the layouts two hosts were
+/// photographed at can be compared against each other.
+pub(super) fn mapped(map: &mut String, page: impl Display, geometry: &LayoutGeometry) {
+    let viewport = geometry.viewport;
+    map.push_str(&format!(
+        "{page} viewport {:.3} {:.3}\n",
+        viewport.w, viewport.h,
+    ));
+    for area in &geometry.areas {
+        let bounds = area.bounds;
+        map.push_str(&format!(
+            "{page} {:?} {:.3} {:.3} {:.3} {:.3}\n",
+            area.kind, bounds.x, bounds.y, bounds.w, bounds.h,
+        ));
     }
 }
 
