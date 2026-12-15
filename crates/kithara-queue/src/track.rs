@@ -295,16 +295,12 @@ where
     pub(crate) fn total_duration(&self) -> Duration {
         let seconds = self.total_nanos / 1_000_000_000;
         let nanos = self.total_nanos % 1_000_000_000;
-        match u64::try_from(seconds) {
-            Ok(seconds) => {
-                Duration::from_secs(seconds)
-                    + Duration::from_nanos(
-                        u64::try_from(nanos)
-                            .expect("nanosecond remainder below one billion fits u64"),
-                    )
-            }
-            Err(_) => Duration::MAX,
-        }
+        u64::try_from(seconds).map_or(Duration::MAX, |seconds| {
+            Duration::from_secs(seconds)
+                + Duration::from_nanos(
+                    u64::try_from(nanos).expect("nanosecond remainder below one billion fits u64"),
+                )
+        })
     }
 
     pub(crate) fn max_duration(&self) -> Option<Duration> {
