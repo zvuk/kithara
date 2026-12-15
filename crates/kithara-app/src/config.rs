@@ -169,11 +169,7 @@ pub struct AppConfig {
     pub waveform_fold: NonZeroU32,
     /// Command endpoint to the core preferences file owner.
     #[cfg(not(target_arch = "wasm32"))]
-    #[config(
-        skip = "owned by the preferences writer",
-        builder(default),
-        patch(skip)
-    )]
+    #[config(skip = "owned by the preferences writer", patch(skip))]
     pub preferences: Option<crate::document::PreferenceWriter>,
     /// Band count of the EQ layout every deck's player graph is built with.
     #[config(builder(default = 3))]
