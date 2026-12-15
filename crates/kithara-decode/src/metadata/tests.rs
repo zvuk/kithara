@@ -1,4 +1,4 @@
-use std::io::{self, Cursor, Read, Seek};
+use std::io::{self, Cursor, Read, Seek, SeekFrom};
 
 use kithara_test_utils::kithara;
 
@@ -180,16 +180,16 @@ struct Counted {
     inner: Cursor<Vec<u8>>,
     read: u64,
 }
-impl std::io::Read for Counted {
-    fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
-        let count = std::io::Read::read(&mut self.inner, out)?;
+impl Read for Counted {
+    fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+        let count = Read::read(&mut self.inner, out)?;
         self.read += u64::try_from(count).expect("read size");
         Ok(count)
     }
 }
-impl std::io::Seek for Counted {
-    fn seek(&mut self, to: std::io::SeekFrom) -> std::io::Result<u64> {
-        std::io::Seek::seek(&mut self.inner, to)
+impl Seek for Counted {
+    fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+        Seek::seek(&mut self.inner, to)
     }
 }
 
