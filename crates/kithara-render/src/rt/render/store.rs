@@ -14,6 +14,9 @@ pub(crate) struct BlockFxChange {
 #[derive(Clone, Copy, Debug)]
 struct ParamCell(Option<Seq>, f64, u64);
 
+#[derive(Clone, Copy, Debug)]
+struct SlotMeta(u64, usize, usize);
+
 /// Preallocated processor-store state carrying effective manual parameter values
 /// for every FX slot in the session rack, plus timed changes of the current block.
 #[derive(Debug, fieldwork::Fieldwork)]
@@ -22,8 +25,7 @@ struct ParamCell(Option<Seq>, f64, u64);
 pub struct FxSlotStore {
     before: Box<[ParamCell]>,
     current: Box<[ParamCell]>,
-    slot_offsets: Box<[usize]>,
-    slot_revisions: Box<[u64]>,
+    slots: Box<[SlotMeta]>,
     block_changes: Vec<BlockFxChange>,
     #[field(get, copy, vis = "pub(crate)")]
     has_block_changes: bool,
@@ -39,25 +41,23 @@ struct FxSlotStoreSlot(Option<FxSlotStore>);
 impl FxSlotStore {
     #[must_use]
     pub(crate) fn new(initial: &FxRackSnapshot, root_capacity: usize) -> Self {
-        let n_slots = initial.slots().len();
-        let mut offsets = Vec::with_capacity(n_slots.saturating_add(1));
-        offsets.push(0);
-        let mut cells = Vec::new();
+        let mut slots: Vec<SlotMeta> = Vec::with_capacity(initial.slots().len());
+        let mut cells: Vec<ParamCell> = Vec::new();
         for slot in initial.slots() {
+            let start = cells.len();
             let iter = slot
                 .params()
                 .iter()
                 .map(|p| ParamCell(p.authority(), p.value(), 1));
             cells.extend(iter);
-            offsets.push(cells.len());
+            slots.push(SlotMeta(1, slot.params().len(), start));
         }
         let cap = root_capacity.saturating_mul(cells.len());
         let current = cells.into_boxed_slice();
         Self {
             before: current.clone(),
             current,
-            slot_offsets: offsets.into_boxed_slice(),
-            slot_revisions: vec![1_u64; n_slots].into_boxed_slice(),
+            slots: slots.into_boxed_slice(),
             block_changes: Vec::with_capacity(cap),
             has_block_changes: false,
             before_revision: 1,
@@ -93,7 +93,9 @@ impl FxSlotStore {
         let rev = self.revision;
         (self.before_revision, self.has_block_changes) = (rev, false);
         self.block_changes.clear();
-        self.slot_revisions.fill(rev);
+        for meta in &mut self.slots {
+            meta.0 = rev;
+        }
         for (s_idx, slot) in settled.slots().iter().enumerate() {
             for (p_idx, p) in slot.params().iter().enumerate() {
                 if let Some(flat) = self.flat_index(s_idx, p_idx) {
@@ -105,10 +107,8 @@ impl FxSlotStore {
     }
 
     fn flat_index(&self, slot: usize, index: usize) -> Option<usize> {
-        let start = *self.slot_offsets.get(slot)?;
-        let end = *self.slot_offsets.get(slot.checked_add(1)?)?;
-        let flat = start.checked_add(index)?;
-        (flat < end).then_some(flat)
+        let SlotMeta(_, len, start) = *self.slots.get(slot)?;
+        (index < len).then(|| start.checked_add(index))?
     }
 
     pub(crate) fn frames_until_change(&self, cursor: usize, frames: usize) -> usize {
@@ -134,10 +134,7 @@ impl FxSlotStore {
     }
 
     pub(crate) fn param_count(&self, slot: usize) -> usize {
-        self.slot_offsets
-            .windows(2)
-            .nth(slot)
-            .map_or(0, |w| w[1].saturating_sub(w[0]))
+        self.slots.get(slot).map_or(0, |meta| meta.1)
     }
 
     /// Records one applied change at `offset` in the current block without allocating.
@@ -167,8 +164,8 @@ impl FxSlotStore {
         }
         self.revision = self.revision.saturating_add(1);
         let rev = self.revision;
-        if let Some(slot_rev) = self.slot_revisions.get_mut(change.slot) {
-            *slot_rev = rev;
+        if let Some(meta) = self.slots.get_mut(change.slot) {
+            meta.0 = rev;
         }
         self.current[flat] = ParamCell(Some(seq), change.change.value, rev);
         let entry = BlockFxChange {
@@ -184,11 +181,11 @@ impl FxSlotStore {
     }
 
     pub(crate) fn slot_count(&self) -> usize {
-        self.slot_offsets.len().saturating_sub(1)
+        self.slots.len()
     }
 
     pub(crate) fn slot_revision(&self, slot: usize) -> u64 {
-        self.slot_revisions.get(slot).copied().unwrap_or(0)
+        self.slots.get(slot).map_or(0, |meta| meta.0)
     }
 
     pub(crate) fn value_at(&self, slot: usize, index: usize, offset: usize) -> Option<f64> {

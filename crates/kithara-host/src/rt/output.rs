@@ -118,7 +118,7 @@ impl<S> SessionOutput<S> {
 
     /// Initial parameter snapshot and declared domains of the session FX rack.
     pub(crate) fn fx_snapshot(&self) -> FxRackSnapshot {
-        FxRackSnapshot::from_slots(self.fx_rack.iter().map(|slot| slot.parameters()).collect())
+        self.fx_rack.iter().map(|slot| slot.parameters()).collect()
     }
 
     /// One processor per rack slot, in slot order, prepared at `rate` with

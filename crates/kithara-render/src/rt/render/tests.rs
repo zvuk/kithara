@@ -178,7 +178,7 @@ fn play(
                 .collect()
         })
         .collect();
-    let mut store = FxSlotStore::new(&FxRackSnapshot::from_slots(slots), 16);
+    let mut store = FxSlotStore::new(&slots.into_iter().collect::<FxRackSnapshot>(), 16);
     let ch = kithara_command::ChannelConfig::builder().targets(1).build();
     let sc = kithara_command::ScopedConfig::builder().scope(ch).build();
     let (mut sender, _inbox) = kithara_command::scoped_channel::<DeckProtocol, DeckProtocol>(sc);

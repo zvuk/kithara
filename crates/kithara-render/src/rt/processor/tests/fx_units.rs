@@ -246,7 +246,9 @@ fn units_with_one_and_four_parameters_take_changes_and_programs_on_each() {
     let lin = Some(FxParamMapping::Linear);
     let d = FxParamDescriptor::checked(0.0..=2.0, FxParamUnit::Ratio, lin).expect("domain");
     let sp = || FxSlotParam::checked(d.clone(), 1.0).expect("initial");
-    let rack = FxRackSnapshot::from_slots(vec![vec![sp()], vec![sp(), sp(), sp(), sp()]]);
+    let rack: FxRackSnapshot = [vec![sp()], vec![sp(), sp(), sp(), sp()]]
+        .into_iter()
+        .collect();
     let r0 = rack.validate(&[FxSlotChange::new(0, 1, 1.0)]);
     assert_eq!(r0, Err(FxSlotRefusal::InvalidParam { slot: 0, index: 1 }));
     let r1 = rack.validate(&[FxSlotChange::new(2, 0, 1.0)]);

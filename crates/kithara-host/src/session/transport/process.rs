@@ -276,32 +276,7 @@ impl TransportState {
                 });
             match staged {
                 Ok((staged, next, grid)) => {
-                    let offset = due.offset();
-                    if due
-                        .commands()
-                        .iter()
-                        .any(|command| command.settings_change().is_some())
-                    {
-                        if offset > current.offset {
-                            debug_assert!(
-                                closed.len() < closed.capacity(),
-                                "a block opens one span per batch in flight"
-                            );
-                            closed.push(*current);
-                        }
-                        *current = Span {
-                            offset,
-                            settings: staged.settings,
-                            anchor: staged.anchor,
-                        };
-                    }
-                    for &command in due.commands() {
-                        if let HostPart::Fx(change) = command
-                            && let Some(fx) = fx.as_deref_mut()
-                        {
-                            fx.record_change(offset, due.seq(), change);
-                        }
-                    }
+                    commit_due(&due, &staged, (closed, current), fx.as_deref_mut());
                     *revision = next;
                     if let Some(grid) = grid {
                         session_grid.commit_revision(grid);
@@ -313,9 +288,7 @@ impl TransportState {
         }
         Ok(())
     }
-}
 
-impl TransportState {
     /// The block's frame range and the session beats it covers.
     fn block_span(
         anchor: SessionAnchor,
@@ -410,9 +383,7 @@ impl TransportState {
         self.inbox_exchange = Some(exchange);
         Ok(owner)
     }
-}
 
-impl TransportState {
     fn process(
         &mut self,
         info: &ProcInfo,
@@ -594,6 +565,36 @@ impl TransportState {
 impl SessionInbox for TransportState {
     fn scope(&mut self, id: ScopeId) -> Option<LevelInbox<'_, DeckProtocol>> {
         self.inbox.as_mut()?.scope(id)
+    }
+}
+
+fn commit_due(
+    due: &Due<'_, HostProtocol>,
+    staged: &Staged,
+    (closed, current): (&mut Vec<Span>, &mut Span),
+    mut fx: Option<&mut FxSlotStore>,
+) {
+    let offset = due.offset();
+    if due.commands().iter().any(|c| c.settings_change().is_some()) {
+        if offset > current.offset {
+            debug_assert!(closed.len() < closed.capacity());
+            closed.push(*current);
+        }
+        let Staged {
+            settings, anchor, ..
+        } = *staged;
+        *current = Span {
+            offset,
+            settings,
+            anchor,
+        };
+    }
+    for &command in due.commands() {
+        if let HostPart::Fx(change) = command
+            && let Some(fx) = fx.as_deref_mut()
+        {
+            fx.record_change(offset, due.seq(), change);
+        }
     }
 }
 

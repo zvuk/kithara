@@ -69,22 +69,8 @@ pub struct FxRackSnapshot {
     slots: Box<[FxSlotSnapshot]>,
 }
 
-impl FxRackSnapshot {
-    /// Updates one parameter's confirmed value and root batch authority.
-    pub fn apply(&mut self, c: FxSlotChange, authority: Option<Seq>) {
-        if let Some(p) = self
-            .slots
-            .get_mut(c.slot)
-            .and_then(|s| s.params.get_mut(c.change.index))
-        {
-            p.value = c.change.value;
-            p.authority = authority;
-        }
-    }
-
-    /// Builds the initial rack snapshot from each slot's declared parameters.
-    #[must_use]
-    pub fn from_slots(slots: Vec<Vec<FxSlotParam>>) -> Self {
+impl FromIterator<Vec<FxSlotParam>> for FxRackSnapshot {
+    fn from_iter<I: IntoIterator<Item = Vec<FxSlotParam>>>(slots: I) -> Self {
         let param = |p: FxSlotParam| FxSlotParamSnapshot {
             descriptor: p.descriptor().clone(),
             authority: None,
@@ -95,6 +81,20 @@ impl FxRackSnapshot {
         };
         Self {
             slots: slots.into_iter().map(slot).collect(),
+        }
+    }
+}
+
+impl FxRackSnapshot {
+    /// Updates one parameter's confirmed value and root batch authority.
+    pub fn apply(&mut self, c: FxSlotChange, authority: Option<Seq>) {
+        if let Some(p) = self
+            .slots
+            .get_mut(c.slot)
+            .and_then(|s| s.params.get_mut(c.change.index))
+        {
+            p.value = c.change.value;
+            p.authority = authority;
         }
     }
 
@@ -109,18 +109,18 @@ impl FxRackSnapshot {
     /// # Errors
     /// Returns [`FxSlotRefusal`] when a slot or parameter is missing or out of domain.
     pub fn validate(&self, changes: &[FxSlotChange]) -> Result<(), FxSlotRefusal> {
-        for e in changes {
-            let s = self
+        for &FxSlotChange { change, slot } in changes {
+            let entry = self
                 .slots
-                .get(e.slot)
-                .ok_or(FxSlotRefusal::MissingSlot { slot: e.slot })?;
-            if !s
-                .parameter(e.change.index)
-                .is_some_and(|p| p.descriptor.contains(e.change.value))
-            {
+                .get(slot)
+                .ok_or(FxSlotRefusal::MissingSlot { slot })?;
+            let ok = entry
+                .parameter(change.index)
+                .is_some_and(|p| p.descriptor.contains(change.value));
+            if !ok {
                 return Err(FxSlotRefusal::InvalidParam {
-                    slot: e.slot,
-                    index: e.change.index,
+                    slot,
+                    index: change.index,
                 });
             }
         }
