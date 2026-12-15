@@ -12,7 +12,7 @@ use num_traits::AsPrimitive;
 use tracing::warn;
 
 use super::{
-    super::trajectory::{Fraction, Trajectory},
+    super::trajectory::{Ratio, Trajectory},
     target::PreparedTarget,
 };
 use crate::{Pitch, Semitones, WarpConfig, WarpControlsChange, WarpRenderError};
@@ -68,7 +68,7 @@ struct PitchLayout {
 #[derive(Clone, Copy)]
 pub(in crate::render) struct CarriedPhase {
     /// Outgoing source frames from the physical end to the next output start.
-    pub(in crate::render) residual: Fraction,
+    pub(in crate::render) residual: Ratio,
     /// Decoded sample rate of the outgoing source.
     pub(in crate::render) rate: NonZeroU32,
     /// Decoder revision whose first window starts at this phase.
@@ -416,16 +416,11 @@ impl<S: HasPool<f32>> WarpRenderer<S> {
                 .source_ratio_at(0)
                 .zip(span.source_ratio_at(span.output_frames()))
                 .and_then(|(start, end)| {
-                    Fraction {
-                        numerator: end.0,
-                        denominator: end.1,
-                    }
-                    .sub(Fraction {
-                        numerator: start.0,
-                        denominator: start.1,
+                    Ratio::new(end.0, end.1).and_then(|end| {
+                        Ratio::new(start.0, start.1).and_then(|start| end.checked_sub(start))
                     })
                 })
-                .and_then(Fraction::as_f64);
+                .and_then(Ratio::as_f64);
             let Some(rate) = rate else {
                 warn!("rendered source mapping rate is unrepresentable");
                 return;

@@ -11,10 +11,36 @@ mod consts {
     pub(super) const SUCCESS_END: u16 = 300;
 }
 
-struct ContentRange {
+/// Parsed HTTP `Content-Range` byte interval and optional representation size.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, fieldwork::Fieldwork)]
+#[fieldwork(get)]
+pub struct ContentRange {
     total: Option<u64>,
     end: u64,
     start: u64,
+}
+
+impl ContentRange {
+    #[must_use]
+    pub fn parse(raw: &str) -> Option<Self> {
+        let (unit, value) = raw.trim().split_once(' ')?;
+        if !unit.eq_ignore_ascii_case("bytes") {
+            return None;
+        }
+        let (interval, total) = value.split_once('/')?;
+        let (start, end) = interval.split_once('-')?;
+        let start = start.trim().parse::<u64>().ok()?;
+        let end = end.trim().parse::<u64>().ok()?;
+        if end < start {
+            return None;
+        }
+        let total = total.trim();
+        let total = match total {
+            "*" => None,
+            total => Some(total.parse::<u64>().ok()?),
+        };
+        Some(Self { total, end, start })
+    }
 }
 
 pub(crate) fn accepts_response_status(status: u16, accept_partial: bool) -> bool {
@@ -26,7 +52,7 @@ pub(crate) fn representation_total(partial: bool, headers: &Headers) -> Option<u
     if partial {
         return headers
             .get("content-range")
-            .and_then(parse_content_range)
+            .and_then(ContentRange::parse)
             .and_then(|range| range.total);
     }
     headers
@@ -38,7 +64,7 @@ pub(crate) fn response_body_len(partial: bool, headers: &Headers) -> Option<u64>
     match headers.get("content-length") {
         Some(length) => length.parse().ok(),
         None if partial => {
-            let range = parse_content_range(headers.get("content-range")?)?;
+            let range = ContentRange::parse(headers.get("content-range")?)?;
             range.end.checked_sub(range.start)?.checked_add(1)
         }
         None => None,
@@ -78,13 +104,12 @@ fn validate_partial_response(requested: &RangeSpec, headers: &Headers, url: &Url
             "partial response for range {requested} at {url} omitted content-range"
         ))
     })?;
-    let parsed = parse_content_range(raw).ok_or_else(|| {
+    let parsed = ContentRange::parse(raw).ok_or_else(|| {
         NetError::Decode(format!(
             "partial response for range {requested} at {url} had invalid content-range: {raw}"
         ))
     })?;
     let interval_matches = parsed.start == requested.start
-        && parsed.end >= parsed.start
         && requested.end.is_none_or(|end| parsed.end <= end)
         && parsed.total.is_some_and(|total| total > parsed.end);
     if !interval_matches {
@@ -118,35 +143,74 @@ fn validate_partial_response(requested: &RangeSpec, headers: &Headers, url: &Url
     Ok(())
 }
 
-fn parse_content_range(raw: &str) -> Option<ContentRange> {
-    let (unit, value) = raw.trim().split_once(' ')?;
-    if !unit.eq_ignore_ascii_case("bytes") {
-        return None;
-    }
-    let (interval, total) = value.split_once('/')?;
-    let (start, end) = interval.split_once('-')?;
-    let total = total.trim();
-    let total = match total {
-        "*" => None,
-        total => Some(total.parse().ok()?),
-    };
-    Some(ContentRange {
-        total,
-        end: end.trim().parse().ok()?,
-        start: start.trim().parse().ok()?,
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use kithara_test_utils::kithara;
     use url::Url;
 
-    use super::{accepts_response_status, validate_range_response};
+    use super::{ContentRange, accepts_response_status, validate_range_response};
     use crate::{Headers, NetError, RangeSpec};
 
     fn test_url() -> Url {
         Url::parse("https://example.com/audio.bin").expect("test URL")
+    }
+
+    #[kithara::test(native)]
+    fn content_range_parse_accepts_unknown_total() {
+        assert_eq!(
+            ContentRange::parse("bytes 8-15/*"),
+            Some(ContentRange {
+                total: None,
+                end: 15,
+                start: 8,
+            })
+        );
+    }
+
+    #[kithara::test(native)]
+    fn content_range_parse_accepts_valid_range() {
+        assert_eq!(
+            ContentRange::parse("bytes 0-15/60"),
+            Some(ContentRange {
+                total: Some(60),
+                end: 15,
+                start: 0,
+            })
+        );
+    }
+
+    #[kithara::test(native)]
+    fn content_range_parse_is_case_insensitive_for_bytes() {
+        assert_eq!(
+            ContentRange::parse("BYTES 0-15/60"),
+            Some(ContentRange {
+                total: Some(60),
+                end: 15,
+                start: 0,
+            })
+        );
+    }
+
+    #[kithara::test(native)]
+    fn content_range_parse_rejects_inverted_range() {
+        assert_eq!(ContentRange::parse("bytes 15-0/60"), None);
+    }
+
+    #[kithara::test(native)]
+    fn content_range_parse_rejects_non_bytes_unit() {
+        assert_eq!(ContentRange::parse("items 0-15/60"), None);
+    }
+
+    #[kithara::test(native)]
+    fn content_range_parse_trims_extra_whitespace() {
+        assert_eq!(
+            ContentRange::parse("  bytes  0 - 3 / 8  "),
+            Some(ContentRange {
+                total: Some(8),
+                end: 3,
+                start: 0,
+            })
+        );
     }
 
     #[kithara::test(native)]

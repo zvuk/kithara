@@ -1,11 +1,8 @@
-use std::fs;
-
 use anyhow::Result;
-use kithara_devtools_ratchet::{violation::Violation, walker::relative_to};
+use kithara_devtools_ratchet::violation::Violation;
 use syn::{Item, spanned::Spanned};
 
 use super::{Check, Context};
-use crate::config::DerivableSeverity;
 
 pub(crate) struct DerivableVariants;
 
@@ -16,25 +13,14 @@ impl Check<crate::config::IdiomsConfig> for DerivableVariants {
 
     fn run(&self, ctx: &Context<'_>) -> Result<Vec<Violation>> {
         let config = &ctx.config.thresholds.derivable_variants;
-        if !config.enabled {
-            return Ok(Vec::new());
+        super::runner::DerivableRule {
+            id: self.id(),
+            enabled: config.enabled,
+            severity: config.severity,
         }
-        let mut out = Vec::new();
-        for path in ctx.scan.rs_files(ctx.scope)?.iter() {
-            let source = fs::read_to_string(path)?;
-            let relative = relative_to(ctx.workspace_root, path).to_string_lossy();
-            for (name, line) in check_source(&source) {
-                let key = format!("{relative}:{line}:0");
-                let message =
-                    format!("enum/list macro {name}: use #[derive(kithara_derive::Variants)]");
-                out.push(match config.severity {
-                    DerivableSeverity::Deny => Violation::deny(self.id(), key, message),
-                    DerivableSeverity::Warn => Violation::warn(self.id(), key, message),
-                });
-            }
-        }
-        out.sort_by(|a, b| a.key.cmp(&b.key));
-        Ok(out)
+        .run(ctx, check_source, |name| {
+            format!("enum/list macro {name}: use #[derive(kithara_derive::Variants)]")
+        })
     }
 }
 

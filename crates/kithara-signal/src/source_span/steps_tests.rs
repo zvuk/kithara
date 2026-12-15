@@ -138,7 +138,7 @@ impl OracleApproachSteps {
     fn next_step(&mut self) -> Option<SourceStep> {
         self.frame = self.frame.checked_add(1)?;
         let next = self.mapping.ratio_at(self.frame)?;
-        let advance = next.sub(self.current)?;
+        let advance = next.checked_sub(self.current)?;
         let current = self.current;
         let item = SourceStep {
             frame: current.source_frame()?,

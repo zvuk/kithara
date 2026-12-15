@@ -1,11 +1,10 @@
 use std::{
-    collections::{BTreeMap, HashSet},
-    fs,
+    collections::HashSet,
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
 
-use anyhow::{Context as _, Result, bail};
+use anyhow::Result;
 #[cfg(test)]
 use cargo_metadata::MetadataCommand;
 use clap::Args;
@@ -15,7 +14,8 @@ use kithara_devtools_context::{
     util::ensure_clean_tree,
 };
 use kithara_devtools_ratchet::{
-    baseline::Baseline,
+    Namespace,
+    command::{OutputOptions, RatchetOutput, resolve_check_filter},
     exclude::{apply_lint_excludes, cfg_test_module_globs},
     report,
     scan::Scan,
@@ -86,7 +86,8 @@ pub fn run_with_checks(
     scan: &Scan,
     indexes: &kithara_devtools_ratchet::SharedIndexes,
 ) -> Result<()> {
-    validate(args)?;
+    let output = OutputOptions::new(args.report.as_deref(), args.json, args.update_baseline);
+    output.validate()?;
 
     let metadata = workspace.metadata()?;
     let workspace_root = workspace.root.clone();
@@ -118,17 +119,7 @@ pub fn run_with_checks(
     };
 
     let known_ids: HashSet<&str> = registry.iter().map(|c| c.id()).collect();
-
-    let filter: Option<HashSet<&str>> = if args.check.is_empty() {
-        None
-    } else {
-        for requested in &args.check {
-            if !known_ids.contains(requested.as_str()) {
-                bail!("unknown idioms check id: '{requested}'");
-            }
-        }
-        Some(args.check.iter().map(String::as_str).collect())
-    };
+    let filter = resolve_check_filter(&known_ids, &args.check, "idioms check id")?;
 
     if args.fix {
         run_fix(&registry, &filter, &ctx, args.allow_dirty)?;
@@ -155,11 +146,12 @@ pub fn run_with_checks(
         .collect();
     let ran: Vec<&'static str> = selected.iter().map(|check| check.id()).collect();
 
-    let cache = VerdictCache::open(
+    let run = RatchetOutput {
+        ran: &ran,
+        ..RatchetOutput::new(Namespace::Idioms, &workspace_root, &config_dir, &scope)
+    };
+    let cache = run.open_cache(
         metadata.target_directory.as_std_path(),
-        "idioms",
-        &std::env::current_exe().context("locate the running linter")?,
-        &workspace_root,
         &format!("{config:?}{thresholds:?}"),
     )?;
     let outcomes = run_checks(&selected, &ctx, &scope, project, &cache)?;
@@ -175,59 +167,10 @@ pub fn run_with_checks(
 
     let mut report = Report::default();
     for (check, (_, violations)) in selected.iter().zip(outcomes) {
-        report.extend_with_autofix(
-            violations,
-            check
-                .autofix_hint(kithara_devtools_ratchet::Namespace::Idioms)
-                .as_deref(),
-        );
+        report.extend_with_autofix(violations, check.autofix_hint(Namespace::Idioms).as_deref());
     }
 
-    if args.update_baseline {
-        let new_baseline = Baseline::from_report(&report);
-        let path = new_baseline.save(&config_dir)?;
-        let total: usize = new_baseline.checks.values().map(BTreeMap::len).sum();
-        println!(
-            "wrote idioms baseline ({} entry across {} check(s)) to {}",
-            total,
-            new_baseline.checks.len(),
-            path.display(),
-        );
-        return Ok(());
-    }
-
-    let baseline = Baseline::load(&config_dir)?;
-    let baseline = if scope.is_empty() {
-        baseline
-    } else {
-        baseline.filter_keys(|k| scope.key_in_scope(k))
-    };
-    let diff = baseline.diff(&report.violations);
-
-    if let Some(path) = &args.report {
-        let path = workspace_root.join(path);
-        let md = report::render_markdown(&report, &ran, &diff);
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)
-                .with_context(|| format!("create report dir: {}", parent.display()))?;
-        }
-        fs::write(&path, md).with_context(|| format!("write report: {}", path.display()))?;
-        eprintln!("wrote markdown report to {}", path.display());
-    } else if args.json {
-        print!("{}", report::render_json(&report, &ran, &diff));
-    } else {
-        report::print_report(&report, &ran, &diff, Some("idioms"));
-    }
-
-    if diff.has_failures() {
-        report::print_ratchet_failures(&diff);
-        bail!(
-            "idioms ratchet failed: {} regression(s), {} new violation(s)",
-            diff.regressions.len(),
-            diff.new_violations.len(),
-        );
-    }
-    Ok(())
+    output.finish(&run, &report)
 }
 
 fn apply_common_exclusions(
@@ -354,18 +297,10 @@ fn run_fix(
     Ok(())
 }
 
-fn validate(args: &IdiomsArgs) -> Result<()> {
-    if args.update_baseline && (args.report.is_some() || args.json) {
-        bail!("--update-baseline cannot be combined with --report or --json");
-    }
-    if args.json && args.report.is_some() {
-        bail!("--json and --report are mutually exclusive");
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
     use kithara_devtools_context::common::scope::Scope;
     use kithara_devtools_ratchet::violation::Violation;
 

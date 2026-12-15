@@ -28,6 +28,7 @@ pub(crate) mod god_module;
 pub(crate) mod god_struct;
 pub(crate) mod god_trait;
 pub(crate) mod max_nesting;
+mod metrics;
 pub(crate) mod mixed_entities;
 pub(crate) mod module_fan_out;
 pub(crate) mod module_layers;

@@ -1,6 +1,7 @@
 use arc_swap::ArcSwap;
 use kithara_bufpool::{RingCons, SampleBuffer};
 use kithara_encode::{StreamBackend, StreamEncoder};
+use kithara_output::pop_stereo_scratch;
 use kithara_platform::sync::{Arc, atomic::Ordering, mpsc::Sender};
 use kithara_worker::{Task, TickResult};
 use ringbuf::{
@@ -93,7 +94,7 @@ where
 
     fn fail(&mut self, error: &dyn std::fmt::Display) -> TickResult {
         tracing::error!(%error, "the live packager stopped");
-        self.control.finish();
+        self.control.intake.finish();
         self.encoder.take();
         if let Some(segment) = self.segmenter.flush() {
             self.publish(segment);
@@ -246,7 +247,7 @@ where
     }
 
     fn tick(&mut self) -> TickResult {
-        if self.control.generation_overflowed.load(Ordering::Acquire) {
+        if self.control.intake.is_generation_overflowed() {
             return self.fail(&crate::BroadcastError::GenerationQueueOverflow {
                 capacity: self.generation_capacity,
             });
@@ -254,9 +255,7 @@ where
         let Some(mut scratch) = self.scratch.take() else {
             return TickResult::Done;
         };
-        let samples = self.pcm.occupied_len().min(scratch.len());
-        let samples = samples - samples % 2;
-        let taken = self.pcm.pop_slice(&mut scratch[..samples]);
+        let taken = pop_stereo_scratch(&mut self.pcm, &mut scratch);
         let processed = self.process(&scratch[..taken]);
         self.scratch = Some(scratch);
         if let Err(error) = processed {
@@ -264,7 +263,7 @@ where
         }
         self.mark_drops();
 
-        if self.control.is_finished(self.pcm.is_empty()) {
+        if self.control.intake.is_finished(|| self.pcm.is_empty()) {
             if let Err(error) = self.finish() {
                 return self.fail(&error);
             }

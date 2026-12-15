@@ -9,11 +9,14 @@ use std::{
 
 use parking_lot::Mutex;
 
-use crate::flash::{
-    diag::PrimKind,
-    flash_ambient,
-    ids::{Backend, trace_native_from_ambient},
-    system,
+use crate::{
+    common::tokio::oncecell::{AbandonGuard, Claim, claim, settle_init},
+    flash::{
+        diag::PrimKind,
+        flash_ambient,
+        ids::{Backend, trace_native_from_ambient},
+        system,
+    },
 };
 
 /// Init-coordination state, separate from the value's [`OnceLock`]: whether a
@@ -102,38 +105,18 @@ impl<T> OnceCell<T> {
             if let Some(value) = self.value.get() {
                 return Ok(value);
             }
-            let claim = {
+            let claimed = {
                 let mut init = self.init.lock();
-                if self.value.get().is_some() {
-                    Claim::Ready
-                } else if init.in_progress {
-                    Claim::Wait
-                } else {
-                    init.in_progress = true;
-                    Claim::Init
-                }
+                claim(&mut init.in_progress, self.value.get().is_some())
             };
-            match claim {
+            match claimed {
                 Claim::Ready => continue,
                 Claim::Wait => AwaitChange::new(self).await,
                 Claim::Init => {
-                    let mut guard = AbandonGuard {
-                        cell: self,
-                        armed: true,
-                    };
+                    let mut guard = AbandonGuard::arm(|| self.finish_init());
                     let result = f().await;
-                    guard.armed = false;
-                    return match result {
-                        Ok(value) => {
-                            let stored = self.value.get_or_init(move || value);
-                            self.finish_init();
-                            Ok(stored)
-                        }
-                        Err(err) => {
-                            self.finish_init();
-                            Err(err)
-                        }
-                    };
+                    guard.disarm();
+                    return settle_init(&self.value, result, || self.finish_init());
                 }
             }
         }
@@ -165,16 +148,6 @@ impl<T> std::fmt::Debug for OnceCell<T> {
             .field("initialized", &self.value.get().is_some())
             .finish()
     }
-}
-
-/// Decision taken under the init lock for one `get_or_try_init` turn.
-enum Claim {
-    /// The value is already set; re-loop to return it.
-    Ready,
-    /// Another caller owns the init; park until it resolves.
-    Wait,
-    /// We claimed the init (`in_progress` set); run `f`.
-    Init,
 }
 
 /// How an [`AwaitChange`] parked, so re-poll and `Drop` use the matching
@@ -262,22 +235,6 @@ impl<T> Drop for AwaitChange<'_, T> {
             }
             Some(Parked::Engine(handle)) => drop(handle),
             None => {}
-        }
-    }
-}
-
-/// Releases a claimed init if the initializer's future is dropped (cancelled or
-/// panicked) before it finalizes, so waiters are never stranded. Disarmed once
-/// `f().await` returns and the caller finalizes explicitly.
-struct AbandonGuard<'a, T> {
-    cell: &'a OnceCell<T>,
-    armed: bool,
-}
-
-impl<T> Drop for AbandonGuard<'_, T> {
-    fn drop(&mut self) {
-        if self.armed {
-            self.cell.finish_init();
         }
     }
 }

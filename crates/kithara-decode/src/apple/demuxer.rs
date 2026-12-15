@@ -12,7 +12,7 @@ use kithara_apple::audio_toolbox::{
 use kithara_bufpool::{ByteBuffer, HasPool, PoolRegion};
 use kithara_platform::{sync::Arc, time::Duration};
 use kithara_signal::{AudioSpec, ChannelLayout, FrameCount};
-use kithara_stream::{AudioCodec, ByteMap, ContainerFormat, PendingReason, PrerollHint};
+use kithara_stream::{AudioCodec, ByteMap, ContainerFormat, PrerollHint};
 use num_traits::ToPrimitive;
 
 use super::{consts, converter::derive_aac_asbd_from_esds, file::AppleAudioFile, flac::StreamInfo};
@@ -434,34 +434,23 @@ impl Demuxer for AppleAudioFileDemuxer {
     }
 
     fn next_frame_prepared(&mut self) -> DecodeResult<DemuxOutcome<'_>> {
-        Ok(match self.prepared.take() {
-            Some(PreparedPacket::Frame { pts, duration }) => DemuxOutcome::Frame(Frame {
-                pts,
-                duration,
-                data: &self.read_buf[..self.last_read_len],
-                packet_desc: if self.cbr_batch_packets.is_some() {
-                    &[]
-                } else {
-                    &self.last_packet_desc_blob
-                },
-            }),
-            Some(PreparedPacket::Pending(reason)) => DemuxOutcome::Pending(reason),
-            Some(PreparedPacket::Eof) => DemuxOutcome::Eof,
-            None => DemuxOutcome::Pending(PendingReason::Retry),
-        })
+        Ok(PreparedPacket::into_outcome(
+            &mut self.prepared,
+            &self.read_buf[..self.last_read_len],
+            if self.cbr_batch_packets.is_some() {
+                &[]
+            } else {
+                &self.last_packet_desc_blob
+            },
+            false,
+        ))
     }
 
     fn packet_metadata(&mut self) -> Poll<PacketMetadata> {
-        let (Some(map), Some(PreparedPacket::Frame { .. } | PreparedPacket::Eof)) =
-            (&self.byte_map, &self.prepared)
-        else {
-            return Poll::Ready(PacketMetadata::default());
-        };
-        let Some(byte) = self.file.packet_to_byte(self.next_packet.saturating_sub(1)) else {
-            return Poll::Ready(PacketMetadata::default());
-        };
-        map.poll_segment_at_byte(byte)
-            .map(|segment| segment.map_or_else(PacketMetadata::default, PacketMetadata::from))
+        let packet = self.next_packet.saturating_sub(1);
+        PreparedPacket::poll_byte_metadata(&self.prepared, self.byte_map.as_deref(), || {
+            self.file.packet_to_byte(packet)
+        })
     }
 
     fn prepare_frame(&mut self) -> DecodeResult<()> {

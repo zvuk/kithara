@@ -1,10 +1,12 @@
+use std::num::NonZeroU128;
+
 use kithara_bufpool::HasPool;
 use kithara_signal::{AudioChunkInfo, FrameCount, SourceSpan};
 use kithara_stretch::ElasticError;
 use kithara_test_macros as kithara;
 
 use super::{
-    super::trajectory::Fraction,
+    super::trajectory::Ratio,
     core::{PreparedQuantum, WarpRenderer},
     mapping::source_demand,
 };
@@ -26,18 +28,23 @@ where
         self.carried_phase = None;
         let residual = carried.residual;
         let position = residual
-            .numerator
+            .numerator()
             .checked_mul(u128::from(meta.spec.sample_rate.get()))
             .zip(
                 residual
-                    .denominator
+                    .denominator()
                     .get()
                     .checked_mul(u128::from(carried.rate.get())),
             )
-            .and_then(|(numerator, denominator)| Fraction::new(numerator, denominator))
-            .and_then(|residual| residual.add(Fraction::new(u128::from(meta.frame_offset), 1)?))
+            .and_then(|(numerator, denominator)| {
+                NonZeroU128::new(denominator)
+                    .and_then(|denominator| Ratio::new(numerator, denominator))
+            })
+            .and_then(|residual| {
+                residual.checked_add(Ratio::new(u128::from(meta.frame_offset), NonZeroU128::MIN)?)
+            })
             .ok_or(crate::WarpRenderError::InvalidSourceGeometry)?;
-        self.reanchor_source(meta, (position.numerator, position.denominator))
+        self.reanchor_source(meta, (position.numerator(), position.denominator()))
     }
 
     fn prepare_active_quantum(

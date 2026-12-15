@@ -186,7 +186,8 @@ fn insert_bar_endpoints(registry: &mut MapEndpoints) {
     );
 }
 
-fn insert_menu_endpoints(registry: &mut MapEndpoints) {
+/// Inserts shared window, prefs, and menu endpoints into `MapEndpoints`.
+pub fn insert_menu_endpoints(registry: &mut MapEndpoints) {
     for (id, kind) in [
         ("ui.window.can_open", ValueKind::Bool),
         ("ui.prefs.wave_follow", ValueKind::Bool),
@@ -247,7 +248,8 @@ fn insert_menu_endpoints(registry: &mut MapEndpoints) {
     }
 }
 
-fn insert_clock_endpoints(registry: &mut MapEndpoints) {
+/// Inserts clock model, parameter, and command endpoints into `MapEndpoints`.
+pub fn insert_clock_endpoints(registry: &mut MapEndpoints) {
     for (id, kind) in [
         ("clock.bpm", ValueKind::Text),
         ("clock.source", ValueKind::Text),
@@ -316,7 +318,8 @@ fn insert_clock_endpoints(registry: &mut MapEndpoints) {
     );
 }
 
-fn insert_stream_endpoints(registry: &mut MapEndpoints) {
+/// Inserts deck stream quality and variant endpoints into `MapEndpoints`.
+pub fn insert_stream_endpoints(registry: &mut MapEndpoints) {
     for id in [
         "deck.stream.quality_hidden",
         "deck.stream.quality_ready",
@@ -364,4 +367,72 @@ fn insert_stream_endpoints(registry: &mut MapEndpoints) {
             .with_scope("deck")
             .with_scope("variant"),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use kithara_test_utils::kithara;
+
+    use super::{
+        insert_clock_endpoints, insert_menu_endpoints, insert_stream_endpoints, player_registry,
+    };
+    use crate::{
+        ids::EndpointId,
+        registry::{EndpointCategory, EndpointRegistry, MapEndpoints},
+    };
+
+    #[kithara::test]
+    fn player_registry_and_insert_helpers_populate_expected_keys() {
+        let registry = player_registry();
+        assert!(
+            registry
+                .endpoint(EndpointCategory::Model, &EndpointId("clock.bpm".into()))
+                .is_some()
+        );
+        assert!(
+            registry
+                .endpoint(
+                    EndpointCategory::Model,
+                    &EndpointId("deck.stream.quality".into()),
+                )
+                .is_some()
+        );
+        assert!(
+            registry
+                .endpoint(
+                    EndpointCategory::Command,
+                    &EndpointId("ui.window.open".into()),
+                )
+                .is_some()
+        );
+
+        let mut clock = MapEndpoints::default();
+        insert_clock_endpoints(&mut clock);
+        assert!(
+            clock
+                .endpoint(EndpointCategory::Model, &EndpointId("clock.bpm".into()))
+                .is_some()
+        );
+
+        let mut stream = MapEndpoints::default();
+        insert_stream_endpoints(&mut stream);
+        assert!(
+            stream
+                .endpoint(
+                    EndpointCategory::Model,
+                    &EndpointId("deck.stream.quality".into()),
+                )
+                .is_some()
+        );
+
+        let mut menu = MapEndpoints::default();
+        insert_menu_endpoints(&mut menu);
+        assert!(
+            menu.endpoint(
+                EndpointCategory::Command,
+                &EndpointId("ui.window.open".into()),
+            )
+            .is_some()
+        );
+    }
 }

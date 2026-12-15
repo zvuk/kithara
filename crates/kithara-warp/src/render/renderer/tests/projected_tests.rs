@@ -69,7 +69,7 @@ fn scalar_positions(
     offset: i64,
     nominal: Option<SourceSpan>,
     frame: u64,
-) -> Result<(Option<Fraction>, Option<Fraction>), ElasticError> {
+) -> Result<(Option<Ratio>, Option<Ratio>), ElasticError> {
     let resident = renderer
         .residency
         .as_ref()
@@ -89,10 +89,8 @@ fn scalar_positions(
                 .ok_or(ElasticError::SampleCountOverflow)
         })
         .transpose()?;
-    let fraction = |(numerator, denominator)| Fraction {
-        numerator,
-        denominator,
-    };
+    let fraction =
+        |(numerator, denominator)| Ratio::new(numerator, denominator).expect("valid ratio");
     Ok((position.map(fraction), next.map(fraction)))
 }
 

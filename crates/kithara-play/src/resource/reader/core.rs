@@ -22,19 +22,25 @@ use kithara_render::{
     LaneProtocol, LaneStart, LoadRefusal, Open, OpenedPcm, PcmReceiver, StreamWake, TrackConfig,
 };
 use kithara_signal::{AudioSpec, FrameCount};
+pub use kithara_stream::ResourceMetadata;
 use tracing::warn;
 
 use super::super::{ResourceConfig, ResourceLane, SourceType};
 use crate::{PlayError, PlayWorker};
 
-/// Playlist or container metadata resolved before playback starts.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Failure opening a directly owned resource and preparing its first input.
+#[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
-pub struct ResourceMetadata {
-    pub duration: Option<Duration>,
-    pub has_protected_content: bool,
-    /// Explicit source liveness, independent of an unknown duration.
-    pub is_live: bool,
+pub enum ResourceOpenError {
+    /// The cancel token was already cancelled before open started.
+    #[error("resource open cancelled")]
+    Cancelled,
+    /// Source detection, configuration, or decoder initialization failed.
+    #[error("resource open failed: {0}")]
+    Open(#[from] DecodeError),
+    /// The opened reader could not prepare its first input.
+    #[error("preload failed: {0}")]
+    Preload(#[from] AudioReadError),
 }
 
 struct ProbeWake;
@@ -100,6 +106,31 @@ impl Resource {
         })
     }
 
+    /// Opens a decoded source and prepares its first input under `cancel`.
+    ///
+    /// # Errors
+    /// Returns [`ResourceOpenError::Cancelled`] when `cancel` is already
+    /// cancelled, open failures as [`ResourceOpenError::Open`], and preload
+    /// failures as [`ResourceOpenError::Preload`].
+    pub async fn open_preloaded<S, B>(
+        mut config: ResourceConfig<S, B>,
+        cancel: &CancelToken,
+        wake: kithara_worker::Wake,
+        pools: PoolRegion<S>,
+    ) -> Result<Self, ResourceOpenError>
+    where
+        B: Default + ResamplerBackend,
+        S: HasPool<u8> + HasPool<f32> + Send + Sync + 'static,
+    {
+        if cancel.is_cancelled() {
+            return Err(ResourceOpenError::Cancelled);
+        }
+        config.set_cancel(cancel.child());
+        let mut resource = Self::open(config, wake, pools).await?;
+        resource.preload().await?;
+        Ok(resource)
+    }
+
     /// Prepares input on the reader's owning thread without a producer gate.
     ///
     /// # Errors
@@ -124,27 +155,17 @@ impl Resource {
         match SourceType::detect(&config.src)? {
             SourceType::HlsStream(_) => {
                 let hls_config = config.build_hls_stream_config(pools)?;
-                let metadata =
-                    Hls::probe_metadata(hls_config)
-                        .await
-                        .map_err(|error| DecodeError::Io {
-                            source: std::io::Error::other(error),
-                        })?;
-                Ok(ResourceMetadata {
-                    duration: metadata.duration,
-                    has_protected_content: metadata.has_protected_content,
-                    is_live: metadata.is_live,
-                })
+                Hls::probe_metadata(hls_config)
+                    .await
+                    .map_err(|error| DecodeError::Io {
+                        source: std::io::Error::other(error),
+                    })
             }
             SourceType::RemoteFile(_) | SourceType::LocalFile(_) => {
                 let audio =
                     Audio::prepare(config.build_file_config(None), Arc::new(ProbeWake), pools)
                         .await?;
-                Ok(ResourceMetadata {
-                    duration: audio.duration(),
-                    has_protected_content: false,
-                    is_live: false,
-                })
+                Ok(ResourceMetadata::new(audio.duration(), false, false))
             }
         }
     }
@@ -522,6 +543,24 @@ mod tests {
             .1;
         let (_sender, _inbox) = load.lane_channel();
         assert!(load.lane_geometry().is_ok());
+    }
+
+    #[kithara::test(tokio)]
+    async fn open_preloaded_returns_cancelled_when_token_is_already_cancelled() {
+        let cancel = CancelToken::never().child();
+        cancel.cancel();
+        let config: ResourceConfig<TestPools> =
+            ResourceConfig::for_src(ResourceSrc::Path("/kithara/missing.mp3".into()))
+                .store(
+                    AssetStore::builder(pools())
+                        .backend(StorageBackend::Memory)
+                        .build(),
+                )
+                .build();
+        let result =
+            Resource::open_preloaded(config, &cancel, kithara_worker::Wake::default(), pools())
+                .await;
+        assert!(matches!(result, Err(ResourceOpenError::Cancelled)));
     }
 
     #[kithara::test(tokio)]

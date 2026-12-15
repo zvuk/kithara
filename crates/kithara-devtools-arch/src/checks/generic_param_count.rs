@@ -1,10 +1,6 @@
 use anyhow::Result;
-use kithara_devtools_ratchet::{
-    parse::{qualified, self_ty_name},
-    violation::Violation,
-    walker::relative_to,
-};
-use syn::{Generics, ImplItem, Item, ItemImpl};
+use kithara_devtools_ratchet::{parse::qualified, violation::Violation, walker::relative_to};
+use syn::{Generics, Item, ItemImpl};
 
 use super::{Check, Context};
 
@@ -101,17 +97,9 @@ fn walk_items(items: &[Item], scope: &mut Vec<String>, out: &mut Vec<Hit>) {
 }
 
 fn walk_impl(im: &ItemImpl, scope: &[String], out: &mut Vec<Hit>) {
-    let owner = self_ty_name(&im.self_ty).unwrap_or_else(|| "?".to_string());
-    for it in &im.items {
-        if let ImplItem::Fn(f) = it {
-            push(
-                out,
-                scope,
-                &format!("{owner}::{}", f.sig.ident),
-                &f.sig.generics,
-            );
-        }
-    }
+    super::metrics::walk_impl_fns(im, scope, false, |label, f| {
+        push(out, &[], &label, &f.sig.generics);
+    });
 }
 
 fn push(out: &mut Vec<Hit>, scope: &[String], name: &str, g: &Generics) {

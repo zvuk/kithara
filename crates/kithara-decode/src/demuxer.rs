@@ -235,3 +235,100 @@ impl From<DemuxOutcome<'_>> for PreparedPacket {
         }
     }
 }
+
+#[cfg(symphonia_demuxer)]
+impl PreparedPacket {
+    pub(crate) fn into_outcome<'a>(
+        slot: &mut Option<Self>,
+        data: &'a [u8],
+        packet_desc: &'a [u8],
+        retain_eof: bool,
+    ) -> DemuxOutcome<'a> {
+        match slot.take() {
+            Some(Self::Frame { pts, duration }) => DemuxOutcome::Frame(Frame {
+                data,
+                packet_desc,
+                duration,
+                pts,
+            }),
+            Some(Self::Pending(reason)) => DemuxOutcome::Pending(reason),
+            Some(Self::Eof) => {
+                if retain_eof {
+                    *slot = Some(Self::Eof);
+                }
+                DemuxOutcome::Eof
+            }
+            None => DemuxOutcome::Pending(PendingReason::Retry),
+        }
+    }
+
+    pub(crate) fn poll_byte_metadata(
+        slot: &Option<Self>,
+        byte_map: Option<&dyn kithara_stream::ByteMap>,
+        byte: impl FnOnce() -> Option<u64>,
+    ) -> Poll<PacketMetadata> {
+        let (Some(map), Some(Self::Frame { .. } | Self::Eof)) = (byte_map, slot) else {
+            return Poll::Ready(PacketMetadata::default());
+        };
+        let Some(byte) = byte() else {
+            return Poll::Ready(PacketMetadata::default());
+        };
+        map.poll_segment_at_byte(byte)
+            .map(|segment| segment.map_or_else(PacketMetadata::default, PacketMetadata::from))
+    }
+}
+
+#[cfg(all(test, symphonia_demuxer))]
+mod tests {
+    use kithara_test_utils::kithara;
+
+    use super::*;
+
+    #[kithara::test]
+    fn into_outcome_converts_frame_pending_eof_and_none() {
+        let data = [1_u8, 2, 3];
+        let packet_desc = [4_u8, 5];
+        let pts = Duration::from_nanos(10);
+        let duration = Duration::from_nanos(20);
+
+        let mut slot = Some(PreparedPacket::Frame { pts, duration });
+        match PreparedPacket::into_outcome(&mut slot, &data, &packet_desc, false) {
+            DemuxOutcome::Frame(frame) => {
+                assert_eq!(frame.pts, pts);
+                assert_eq!(frame.duration, duration);
+                assert_eq!(frame.data, &data);
+                assert_eq!(frame.packet_desc, &packet_desc);
+            }
+            other => panic!("expected Frame, got {other:?}"),
+        }
+        assert!(slot.is_none());
+
+        let mut slot = Some(PreparedPacket::Pending(PendingReason::Retry));
+        match PreparedPacket::into_outcome(&mut slot, &data, &packet_desc, false) {
+            DemuxOutcome::Pending(PendingReason::Retry) => {}
+            other => panic!("expected Pending(Retry), got {other:?}"),
+        }
+        assert!(slot.is_none());
+
+        let mut slot = Some(PreparedPacket::Eof);
+        assert!(matches!(
+            PreparedPacket::into_outcome(&mut slot, &data, &packet_desc, false),
+            DemuxOutcome::Eof
+        ));
+        assert!(slot.is_none());
+
+        let mut slot = Some(PreparedPacket::Eof);
+        assert!(matches!(
+            PreparedPacket::into_outcome(&mut slot, &data, &packet_desc, true),
+            DemuxOutcome::Eof
+        ));
+        assert!(matches!(slot, Some(PreparedPacket::Eof)));
+
+        let mut slot = None;
+        assert!(matches!(
+            PreparedPacket::into_outcome(&mut slot, &data, &packet_desc, false),
+            DemuxOutcome::Pending(PendingReason::Retry)
+        ));
+        assert!(slot.is_none());
+    }
+}

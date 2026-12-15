@@ -42,6 +42,7 @@ pub(crate) mod pointwise_loop;
 pub(crate) mod pure_collect_loop;
 mod registry;
 pub(crate) mod retry_fallback;
+mod runner;
 pub(crate) mod thin_wrapper_economy;
 
 pub use registry::RedundantAccessorsLookup;

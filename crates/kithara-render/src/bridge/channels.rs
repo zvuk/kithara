@@ -1,14 +1,11 @@
 use kithara_command::{LevelInbox, ScopeId};
-use kithara_output::LiveOutput;
+use kithara_output::{LiveOutput, push_stereo_interleaved};
 use kithara_platform::sync::{
     Arc,
     atomic::{AtomicU64, Ordering},
 };
 use kithara_signal::AudioSpec;
-use ringbuf::{
-    HeapCons, HeapProd,
-    traits::{Consumer, Observer, Producer},
-};
+use ringbuf::{HeapCons, HeapProd, traits::Consumer};
 use triple_buffer::Output;
 
 use super::{DeckEvent, DeckProtocol, DeckSnapshot};
@@ -60,18 +57,7 @@ impl LiveOutput for MixTapWriter {
     fn reconfigure(&mut self, _spec: AudioSpec) {}
 
     fn write_stereo(&mut self, frames: usize, left: &[f32], right: &[f32]) {
-        let stereo = 2;
-        let writable = frames
-            .min(left.len())
-            .min(right.len())
-            .min(self.samples.vacant_len() / stereo);
-        let pushed = self.samples.push_iter(
-            left[..writable]
-                .iter()
-                .zip(&right[..writable])
-                .flat_map(|(&left, &right)| [left, right]),
-        );
-        let dropped = frames.saturating_mul(stereo).saturating_sub(pushed);
+        let (_, dropped) = push_stereo_interleaved(&mut self.samples, frames, left, right);
         if dropped > 0 {
             self.drops.fetch_add(
                 u64::try_from(dropped).unwrap_or(u64::MAX),

@@ -1,8 +1,5 @@
 use anyhow::Result;
-use kithara_devtools_ratchet::{
-    violation::Violation,
-    walker::{compile_globs, matches_any, relative_to},
-};
+use kithara_devtools_ratchet::violation::Violation;
 use syn::{
     BinOp, Block, Expr, ExprAwait, ExprBinary, ExprForLoop, ExprIf, ExprMethodCall, Lit, Pat,
     PatIdent, Stmt,
@@ -26,26 +23,19 @@ impl Check<crate::config::IdiomsConfig> for AccumulatorLoops {
 
     fn run(&self, ctx: &Context<'_>) -> Result<Vec<Violation>> {
         let cfg = &ctx.config.thresholds.accumulator_loops;
-        let exempt = compile_globs(&cfg.exempt_files);
-        let mut violations = Vec::new();
-        for path in ctx.scan.rs_files(ctx.scope)?.iter() {
-            let rel_path = relative_to(ctx.workspace_root, path).to_path_buf();
-            let rel = rel_path.to_string_lossy().replace('\\', "/");
-            if matches_any(&exempt, std::path::Path::new(&rel)) {
-                continue;
-            }
-            let Ok(file) = ctx.scan.parse_file(path) else {
-                continue;
-            };
-            let mut v = LoopVisitor {
-                cfg,
-                rel: &rel,
-                out: &mut violations,
-            };
-            v.visit_file(&file);
-        }
-        violations.sort_by(|a, b| a.key.cmp(&b.key));
-        Ok(violations)
+        super::runner::run_exempt_rs_files(
+            ctx,
+            &cfg.exempt_files,
+            |_path, rel, file, violations| {
+                let mut v = LoopVisitor {
+                    cfg,
+                    rel,
+                    out: violations,
+                };
+                v.visit_file(file);
+                Ok(())
+            },
+        )
     }
 }
 

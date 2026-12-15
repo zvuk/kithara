@@ -6,7 +6,7 @@ use std::{
 
 use kithara_assets::WriterEpoch;
 use kithara_bufpool::HasPool;
-use kithara_net::{Headers, NetError, Retryability};
+use kithara_net::{ContentRange, Headers, NetError, Retryability};
 use kithara_platform::{
     CancelToken,
     sync::{Arc, Weak},
@@ -226,23 +226,24 @@ pub(super) fn response_contract(
         };
     };
     if let Some(value) = headers.get("content-range") {
-        let Some((response_start, response_end, total)) = parse_content_range(value) else {
+        let Some(range) = ContentRange::parse(value) else {
             return ResponseContract {
                 invalid: true,
                 total: None,
             };
         };
-        let span = response_end
-            .checked_sub(response_start)
+        let span = range
+            .end()
+            .checked_sub(range.start())
             .and_then(|span| span.checked_add(1));
-        let invalid = response_start != resume_from
-            || total.is_none_or(|total| response_end >= total)
-            || end_exclusive.is_some_and(|requested_end| response_end >= requested_end)
+        let invalid = range.start() != resume_from
+            || range.total().is_none_or(|total| range.end() >= total)
+            || end_exclusive.is_some_and(|requested_end| range.end() >= requested_end)
             || span.is_none()
             || content_length.is_some_and(|content_length| Some(content_length) != span);
         return ResponseContract {
             invalid,
-            total: if invalid { None } else { total },
+            total: if invalid { None } else { range.total() },
         };
     }
 
@@ -269,24 +270,4 @@ fn serves_byte_ranges(headers: &Headers) -> bool {
                 .split(',')
                 .any(|unit| unit.trim().eq_ignore_ascii_case("bytes"))
         })
-}
-
-fn parse_content_range(value: &str) -> Option<(u64, u64, Option<u64>)> {
-    let (unit, value) = value.split_once(' ')?;
-    if !unit.eq_ignore_ascii_case("bytes") {
-        return None;
-    }
-    let (range, total) = value.split_once('/')?;
-    let (start, end) = range.split_once('-')?;
-    let start = start.parse::<u64>().ok()?;
-    let end = end.parse::<u64>().ok()?;
-    if end < start {
-        return None;
-    }
-    let total = if total == "*" {
-        None
-    } else {
-        Some(total.parse::<u64>().ok()?)
-    };
-    Some((start, end, total))
 }

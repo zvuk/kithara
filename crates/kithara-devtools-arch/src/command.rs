@@ -1,10 +1,9 @@
 use std::{
-    collections::{BTreeMap, BTreeSet, HashSet},
-    fs,
+    collections::{BTreeSet, HashSet},
     path::{Path, PathBuf},
 };
 
-use anyhow::{Context as _, Result, bail};
+use anyhow::Result;
 use cargo_metadata::Metadata;
 use clap::Args;
 use kithara_devtools_context::{
@@ -13,9 +12,8 @@ use kithara_devtools_context::{
 };
 use kithara_devtools_ratchet::{
     Namespace,
-    baseline::Baseline,
+    command::{OutputOptions, RatchetOutput, resolve_check_filter},
     exclude::{apply_lint_excludes, cfg_test_module_globs},
-    report,
     thresholds::{Thresholds, register_plugins},
     verdict_cache::VerdictCache,
     violation::Report,
@@ -112,7 +110,8 @@ pub fn run_with_checks(
     scan: &kithara_devtools_ratchet::scan::Scan,
     indexes: &kithara_devtools_ratchet::SharedIndexes,
 ) -> Result<()> {
-    validate(args)?;
+    let output = OutputOptions::new(args.report.as_deref(), args.json, args.update_baseline);
+    output.validate()?;
 
     let metadata = workspace.metadata()?;
     let workspace_root = workspace.root.clone();
@@ -144,82 +143,28 @@ pub fn run_with_checks(
     let ctx = Context::new(&config, metadata, &workspace_root, &scope, scan, indexes);
 
     let known_ids: HashSet<&str> = registry.iter().map(|c| c.id()).collect();
-
-    let filter: Option<HashSet<&str>> = if args.check.is_empty() {
-        None
-    } else {
-        for requested in &args.check {
-            if !known_ids.contains(requested.as_str()) {
-                bail!("unknown check id: '{requested}'");
-            }
-        }
-        Some(args.check.iter().map(String::as_str).collect())
-    };
+    let filter = resolve_check_filter(&known_ids, &args.check, "check id")?;
 
     if args.fix {
         return run_fix(&registry, &filter, &ctx, args.apply);
     }
 
-    let cache = VerdictCache::open(
-        metadata.target_directory.as_std_path(),
-        "arch",
-        &std::env::current_exe().context("locate the running linter")?,
-        &workspace_root,
-        &format!("{config:?}{thresholds:?}"),
-    )?;
     let selected: Vec<&dyn Check<ArchConfig>> = registry
         .iter()
         .map(Box::as_ref)
         .filter(|check| filter.as_ref().is_none_or(|ids| ids.contains(check.id())))
         .collect();
     let ran: Vec<_> = selected.iter().map(|check| check.id()).collect();
-    let report = run_checks(&selected, &ctx, &workspace.config, &cache)?;
-
-    if args.update_baseline {
-        let new_baseline = Baseline::from_report(&report);
-        let path = new_baseline.save(&config_dir)?;
-        let total: usize = new_baseline.checks.values().map(BTreeMap::len).sum();
-        println!(
-            "wrote baseline ({} entry across {} check(s)) to {}",
-            total,
-            new_baseline.checks.len(),
-            path.display(),
-        );
-        return Ok(());
-    }
-
-    let baseline = Baseline::load(&config_dir)?;
-    let baseline = if scope.is_empty() {
-        baseline
-    } else {
-        baseline.filter_keys(|k| scope.key_in_scope(k))
+    let run = RatchetOutput {
+        ran: &ran,
+        ..RatchetOutput::new(Namespace::Arch, &workspace_root, &config_dir, &scope)
     };
-    let diff = baseline.diff(&report.violations);
-
-    if let Some(path) = &args.report {
-        let path = workspace_root.join(path);
-        let md = report::render_markdown(&report, &ran, &diff);
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)
-                .with_context(|| format!("create report dir: {}", parent.display()))?;
-        }
-        fs::write(&path, md).with_context(|| format!("write report: {}", path.display()))?;
-        eprintln!("wrote markdown report to {}", path.display());
-    } else if args.json {
-        print!("{}", report::render_json(&report, &ran, &diff));
-    } else {
-        report::print_report(&report, &ran, &diff, None);
-    }
-
-    if diff.has_failures() {
-        report::print_ratchet_failures(&diff);
-        bail!(
-            "architectural ratchet failed: {} regression(s), {} new violation(s)",
-            diff.regressions.len(),
-            diff.new_violations.len(),
-        );
-    }
-    Ok(())
+    let cache = run.open_cache(
+        metadata.target_directory.as_std_path(),
+        &format!("{config:?}{thresholds:?}"),
+    )?;
+    let report = run_checks(&selected, &ctx, &workspace.config, &cache)?;
+    output.finish(&run, &report)
 }
 
 fn run_checks(
@@ -300,16 +245,6 @@ fn run_fix(
     }
     if !apply {
         println!("(dry run — pass --apply to write)");
-    }
-    Ok(())
-}
-
-fn validate(args: &ArchArgs) -> Result<()> {
-    if args.update_baseline && (args.report.is_some() || args.json) {
-        bail!("--update-baseline cannot be combined with --report or --json");
-    }
-    if args.json && args.report.is_some() {
-        bail!("--json and --report are mutually exclusive");
     }
     Ok(())
 }

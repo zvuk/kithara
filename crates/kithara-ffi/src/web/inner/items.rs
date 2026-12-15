@@ -11,7 +11,13 @@ use kithara::{
 use kithara_command::Seq;
 
 use super::WasmInner;
-use crate::{item::AudioPlayerItem, observer::ItemLoadCallback, pools::FfiPools, types::FfiError};
+use crate::{
+    core::inner::{checked_u32_count, collect_ordered_items, insert_track_ids},
+    item::AudioPlayerItem,
+    observer::ItemLoadCallback,
+    pools::FfiPools,
+    types::FfiError,
+};
 
 /// Owns caller objects until the owner rejects admission or publishes their removal.
 #[derive(Default)]
@@ -131,24 +137,14 @@ impl WasmInner {
         item: &Arc<AudioPlayerItem>,
         after: Option<&Arc<AudioPlayerItem>>,
     ) -> Result<(), FfiError> {
-        let after = after.map(|item| item.track_id());
+        let (id, after) = insert_track_ids(item, after.map(Arc::as_ref));
         let source = self.bridge.source(item)?;
-        self.enqueue(
-            Some(item),
-            QueueCommand::Insert {
-                id: item.track_id(),
-                source,
-                after,
-            },
-        )
+        self.enqueue(Some(item), QueueCommand::Insert { id, source, after })
     }
 
     pub(crate) fn item_count(&self) -> u32 {
         let len = self.bridge.queue().map_or(0, |queue| queue.len());
-        u32::try_from(len).unwrap_or_else(|_| {
-            tracing::error!(queue_len = len, "BUG: queue length exceeds u32::MAX");
-            0
-        })
+        checked_u32_count(len, "queue length")
     }
 
     pub(crate) fn item_for_command(&self, id: TrackId) -> Option<Arc<AudioPlayerItem>> {
@@ -161,10 +157,7 @@ impl WasmInner {
         };
         let tracks = queue.tracks();
         let items = self.items.lock();
-        tracks
-            .iter()
-            .filter_map(|track| items.get(track.id))
-            .collect()
+        collect_ordered_items(tracks.iter().map(|track| track.id), |id| items.get(id))
     }
 
     pub(crate) fn load_item(

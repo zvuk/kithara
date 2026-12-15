@@ -361,13 +361,9 @@ impl TreePlan<MasonryHostedState> {
         point: Option<Pt>,
         bounds: Rect,
     ) -> Option<TreeDrawn> {
-        match self.complete_view(engine, point, bounds) {
-            Ok(view) => Some(view),
-            Err(missing) => {
-                self.report_missing(missing.entry);
-                None
-            }
-        }
+        view_or_report(self.complete_view(engine, point, bounds), |entry| {
+            self.report_missing(entry);
+        })
     }
 }
 
@@ -546,13 +542,9 @@ impl TablePlan<MasonryHostedState> {
     }
 
     pub(crate) fn view(&self, engine: &Engine, point: Option<Pt>, bounds: Rect) -> Option<Drawn> {
-        match self.complete_view(engine, point, bounds) {
-            Ok(view) => Some(view),
-            Err(missing) => {
-                self.report_missing(missing.entry);
-                None
-            }
-        }
+        view_or_report(self.complete_view(engine, point, bounds), |entry| {
+            self.report_missing(entry);
+        })
     }
 }
 
@@ -660,6 +652,16 @@ fn report_missing(reported: &RefCell<Vec<String>>, path: &str, entry: &str, mess
     }
     reported.push(entry.to_owned());
     tracing::error!(control_path = path, engine_entry = entry, "{message}");
+}
+
+fn view_or_report<T>(result: Result<T, MissingEntry<'_>>, report: impl FnOnce(&str)) -> Option<T> {
+    match result {
+        Ok(view) => Some(view),
+        Err(missing) => {
+            report(missing.entry);
+            None
+        }
+    }
 }
 
 #[cfg(test)]

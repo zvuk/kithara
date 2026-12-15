@@ -4,14 +4,12 @@ use std::{sync::atomic::AtomicU64, task::Poll};
 
 use kithara_android::media::OwnedFormat;
 use kithara_platform::{sync::Arc, time::Duration};
-use kithara_stream::{AudioCodec, ByteMap, PendingReason, PrerollHint, SegmentDescriptor};
+use kithara_stream::{AudioCodec, ByteMap, PrerollHint, SegmentDescriptor};
 
 use super::extractor::{AndroidMediaExtractor, TrackFormatInfo};
 use crate::{
     codec::CodecPriming,
-    demuxer::{
-        DemuxOutcome, DemuxSeekOutcome, Demuxer, Frame, PacketMetadata, PreparedPacket, TrackInfo,
-    },
+    demuxer::{DemuxOutcome, DemuxSeekOutcome, Demuxer, PacketMetadata, PreparedPacket, TrackInfo},
     error::{DecodeError, DecodeResult},
     traits::BoxedSource,
 };
@@ -102,17 +100,12 @@ impl Demuxer for AndroidMediaExtractorDemuxer {
     }
 
     fn next_frame_prepared(&mut self) -> DecodeResult<DemuxOutcome<'_>> {
-        Ok(match self.prepared.take() {
-            Some(PreparedPacket::Frame { pts, duration }) => DemuxOutcome::Frame(Frame {
-                pts,
-                duration,
-                data: &self.read_buf[..self.last_read_len],
-                packet_desc: &[],
-            }),
-            Some(PreparedPacket::Pending(reason)) => DemuxOutcome::Pending(reason),
-            Some(PreparedPacket::Eof) => DemuxOutcome::Eof,
-            None => DemuxOutcome::Pending(PendingReason::Retry),
-        })
+        Ok(PreparedPacket::into_outcome(
+            &mut self.prepared,
+            &self.read_buf[..self.last_read_len],
+            &[],
+            false,
+        ))
     }
 
     fn packet_metadata(&mut self) -> Poll<PacketMetadata> {

@@ -1,18 +1,15 @@
-use kithara::{abr::AbrMode, queue::RepeatMode};
-
 use super::NativeInner;
-use crate::types::{
-    FfiAbrMode, FfiActionAtItemEnd, FfiCrossfadeSettings, FfiError, FfiPlaybackOrder,
-    FfiRepeatMode, peak_bitrate_cap,
+use crate::{
+    core::inner::{apply_abr_mode, apply_peak_bitrate, checked_u32_count, parse_repeat_mode},
+    types::{
+        FfiAbrMode, FfiActionAtItemEnd, FfiCrossfadeSettings, FfiError, FfiPlaybackOrder,
+        FfiRepeatMode,
+    },
 };
 
 impl NativeInner {
     pub(crate) fn eq_band_count(&self) -> u32 {
-        let n = self.queue.eq_band_count();
-        u32::try_from(n).unwrap_or_else(|_| {
-            tracing::error!(eq_band_count = n, "BUG: EQ band count exceeds u32::MAX");
-            0
-        })
+        checked_u32_count(self.queue.eq_band_count(), "EQ band count")
     }
 
     pub(crate) fn eq_gain(&self, band: u32) -> f32 {
@@ -20,12 +17,7 @@ impl NativeInner {
     }
 
     pub(crate) fn set_abr_mode(&self, mode: FfiAbrMode) {
-        let Some(handle) = self.queue.current_abr_handle() else {
-            return;
-        };
-        if let Err(err) = handle.set_mode(AbrMode::from(mode)) {
-            tracing::warn!(?err, "set_abr_mode rejected by ABR state");
-        }
+        apply_abr_mode(self.queue.current_abr_handle(), mode);
     }
 
     pub(crate) fn set_action_at_item_end(
@@ -57,16 +49,11 @@ impl NativeInner {
     }
 
     pub(crate) fn set_repeat_mode(&self, mode: FfiRepeatMode) -> Result<(), FfiError> {
-        let mode = RepeatMode::try_from(mode).map_err(|rejected| FfiError::InvalidArgument {
-            reason: format!("repeat mode {rejected:?} is not supported"),
-        })?;
-        self.queue.set_repeat(mode);
+        self.queue.set_repeat(parse_repeat_mode(mode)?);
         Ok(())
     }
 
     pub(crate) fn update_peak_bitrate(&self, wifi_bps: f64, cellular_bps: f64) {
-        if let Some(handle) = self.queue.current_abr_handle() {
-            handle.set_max_bandwidth_bps(peak_bitrate_cap(wifi_bps, cellular_bps));
-        }
+        apply_peak_bitrate(self.queue.current_abr_handle(), wifi_bps, cellular_bps);
     }
 }

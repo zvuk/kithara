@@ -267,11 +267,130 @@ where
     }
 }
 
+struct AcquireRequest<T> {
+    seat_slot: Option<Slot>,
+    taken: Option<Parked<T>>,
+    id: TrackId,
+}
+
 impl<S, F> Queue<S, F>
 where
     S: HasPool<u8> + HasPool<f32> + Send + Sync + 'static,
     F: TrackFactory,
 {
+    fn acquire_track(
+        &mut self,
+        request: AcquireRequest<F::Track>,
+        output: Option<&OutputSnapshot>,
+        out: &mut Outbox<'_>,
+    ) -> Result<(F::Track, Option<LoadState>), QueueError> {
+        let AcquireRequest {
+            seat_slot,
+            taken,
+            id,
+        } = request;
+        let Some(mut parked) = taken else {
+            let (track, seq) = self.open_track(
+                id,
+                seat_slot,
+                self.held_position.and_then(SeekPosition::held),
+                output,
+                out,
+            )?;
+            if matches!(self.held_position, Some(SeekPosition::Held(_))) {
+                self.held_position = None;
+            }
+            return Ok((track, seq.map(LoadState::Opening)));
+        };
+        let result: Result<(), PlayError> = (|| {
+            if let Some(to) = self.held_position.and_then(SeekPosition::held) {
+                if !Self::holds_position(&parked.track, to) {
+                    parked.track.apply(TrackCommand::Seek { to }, out)?;
+                }
+                self.held_position = None;
+            }
+            if let Some(slot) = seat_slot {
+                parked.track.apply(
+                    TrackCommand::Seat {
+                        slot,
+                        at: When::Next,
+                    },
+                    out,
+                )?;
+            }
+            Ok(())
+        })();
+        if let Err(error) = result {
+            if let Err(release_error) = parked.track.apply(TrackCommand::Release, out) {
+                if seat_slot.is_some() {
+                    warn!(error = %release_error, "a refused background seat waits to release");
+                } else {
+                    warn!(error = %release_error, "a refused background seek waits to release");
+                }
+            }
+            self.active.park(parked);
+            return Err(error.into());
+        }
+        Ok((parked.track, parked.load))
+    }
+
+    fn evict_for(
+        &mut self,
+        id: TrackId,
+        role: Role,
+        taken: Option<Parked<F::Track>>,
+        output: Option<&OutputSnapshot>,
+        out: &mut Outbox<'_>,
+    ) -> Result<Option<Seq>, QueueError> {
+        let staging = (|| {
+            if let Some(index) = self.active.replacement_index() {
+                self.release_track(index, out)?;
+                self.reap_released();
+            }
+            let victim = if self.tracks.is_changing_source(id) {
+                self.active_current_index()
+            } else {
+                self.active.quietest(&self.deck.mixer, |_| true)
+            };
+            let victim = victim.ok_or_else(|| PlayError::InvalidConfiguration {
+                reason: "a mixer must have at least one slot".into(),
+            })?;
+            Ok::<_, QueueError>(
+                self.active
+                    .get(victim)
+                    .ok_or(QueueError::NotReady(id))?
+                    .slot,
+            )
+        })();
+        let slot = match staging {
+            Ok(slot) => slot,
+            Err(error) => {
+                if let Some(parked) = taken {
+                    self.active.park(parked);
+                }
+                return Err(error);
+            }
+        };
+        let (track, load) = self.acquire_track(
+            AcquireRequest {
+                seat_slot: None,
+                taken,
+                id,
+            },
+            output,
+            out,
+        )?;
+        let seq = load.map(LoadState::seq);
+        self.active.stage(Active {
+            item: id,
+            slot,
+            track,
+            role,
+            load,
+        });
+        Ok(seq)
+    }
+
     pub(super) fn load_track(
         &mut self,
         id: TrackId,
@@ -324,43 +443,15 @@ where
         let Some(slot) = self.active.free_slot() else {
             return self.evict_for(id, role, taken, output, out);
         };
-        let (track, load) = if let Some(mut parked) = taken {
-            let result = (|| {
-                if let Some(to) = self.held_position.and_then(SeekPosition::held) {
-                    if !Self::holds_position(&parked.track, to) {
-                        parked.track.apply(TrackCommand::Seek { to }, out)?;
-                    }
-                    self.held_position = None;
-                }
-                parked.track.apply(
-                    TrackCommand::Seat {
-                        slot,
-                        at: When::Next,
-                    },
-                    out,
-                )
-            })();
-            if let Err(error) = result {
-                if let Err(error) = parked.track.apply(TrackCommand::Release, out) {
-                    warn!(%error, "a refused background seat waits to release");
-                }
-                self.active.park(parked);
-                return Err(error.into());
-            }
-            (parked.track, parked.load)
-        } else {
-            let (track, seq) = self.open_track(
+        let (track, load) = self.acquire_track(
+            AcquireRequest {
+                seat_slot: Some(slot),
+                taken,
                 id,
-                Some(slot),
-                self.held_position.and_then(SeekPosition::held),
-                output,
-                out,
-            )?;
-            if matches!(self.held_position, Some(SeekPosition::Held(_))) {
-                self.held_position = None;
-            }
-            (track, seq.map(LoadState::Opening))
-        };
+            },
+            output,
+            out,
+        )?;
         let seq = load.map(LoadState::seq);
         self.active.push(Active {
             item: id,
@@ -411,81 +502,6 @@ where
         let seq = track.apply(TrackCommand::Load { item, position }, out)?;
         self.tracks.begin_load(id, load);
         Ok((track, seq))
-    }
-
-    fn evict_for(
-        &mut self,
-        id: TrackId,
-        role: Role,
-        taken: Option<Parked<F::Track>>,
-        output: Option<&OutputSnapshot>,
-        out: &mut Outbox<'_>,
-    ) -> Result<Option<Seq>, QueueError> {
-        let staging = (|| {
-            if let Some(index) = self.active.replacement_index() {
-                self.release_track(index, out)?;
-                self.reap_released();
-            }
-            let victim = if self.tracks.is_changing_source(id) {
-                self.active_current_index()
-            } else {
-                self.active.quietest(&self.deck.mixer, |_| true)
-            };
-            let victim = victim.ok_or_else(|| PlayError::InvalidConfiguration {
-                reason: "a mixer must have at least one slot".into(),
-            })?;
-            Ok::<_, QueueError>(
-                self.active
-                    .get(victim)
-                    .ok_or(QueueError::NotReady(id))?
-                    .slot,
-            )
-        })();
-        let slot = match staging {
-            Ok(slot) => slot,
-            Err(error) => {
-                if let Some(parked) = taken {
-                    self.active.park(parked);
-                }
-                return Err(error);
-            }
-        };
-        let (track, load) = if let Some(mut parked) = taken {
-            if let Some(to) = self.held_position.and_then(SeekPosition::held) {
-                if !Self::holds_position(&parked.track, to)
-                    && let Err(error) = parked.track.apply(TrackCommand::Seek { to }, out)
-                {
-                    if let Err(error) = parked.track.apply(TrackCommand::Release, out) {
-                        warn!(%error, "a refused background seek waits to release");
-                    }
-                    self.active.park(parked);
-                    return Err(error.into());
-                }
-                self.held_position = None;
-            }
-            (parked.track, parked.load)
-        } else {
-            let (track, seq) = self.open_track(
-                id,
-                None,
-                self.held_position.and_then(SeekPosition::held),
-                output,
-                out,
-            )?;
-            if matches!(self.held_position, Some(SeekPosition::Held(_))) {
-                self.held_position = None;
-            }
-            (track, seq.map(LoadState::Opening))
-        };
-        let seq = load.map(LoadState::seq);
-        self.active.stage(Active {
-            item: id,
-            slot,
-            track,
-            role,
-            load,
-        });
-        Ok(seq)
     }
 }
 

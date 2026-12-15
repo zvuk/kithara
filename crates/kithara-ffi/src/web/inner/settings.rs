@@ -9,6 +9,7 @@ use kithara_command::When;
 
 use super::WasmInner;
 use crate::{
+    core::inner::{checked_u32_count, parse_repeat_mode},
     pools::FfiQueueControl,
     types::{FfiActionAtItemEnd, FfiCrossfadeSettings, FfiError, FfiPlaybackOrder, FfiRepeatMode},
     web::worker,
@@ -44,10 +45,7 @@ impl WasmInner {
             || DeckMixerConfig::default().eq_bands(),
             FfiQueueControl::eq_band_count,
         );
-        u32::try_from(count).unwrap_or_else(|_| {
-            tracing::error!(eq_band_count = count, "BUG: EQ band count exceeds u32::MAX");
-            0
-        })
+        checked_u32_count(count, "EQ band count")
     }
 
     pub(crate) fn eq_gain(&self, band: u32) -> f32 {
@@ -125,10 +123,7 @@ impl WasmInner {
     }
 
     pub(crate) fn set_repeat_mode(&self, mode: FfiRepeatMode) -> Result<(), FfiError> {
-        let mode = RepeatMode::try_from(mode).map_err(|rejected| FfiError::InvalidArgument {
-            reason: format!("repeat mode {rejected:?} is not supported"),
-        })?;
-        self.submit(QueueCommand::SetRepeat(mode))
+        self.submit(QueueCommand::SetRepeat(parse_repeat_mode(mode)?))
     }
 
     pub(crate) fn set_volume(&self, volume: f32) -> Result<(), FfiError> {

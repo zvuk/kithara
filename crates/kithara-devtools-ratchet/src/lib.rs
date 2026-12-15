@@ -11,6 +11,7 @@ pub use check::{
 pub use indexes::SharedIndexes;
 
 pub mod baseline;
+pub mod command;
 pub mod exclude;
 pub mod fix;
 pub mod imports;

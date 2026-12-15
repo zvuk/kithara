@@ -1,11 +1,7 @@
 use anyhow::Result;
-use kithara_devtools_ratchet::{
-    parse::{qualified, self_ty_name},
-    violation::Violation,
-    walker::relative_to,
-};
+use kithara_devtools_ratchet::{violation::Violation, walker::relative_to};
 use syn::{
-    Expr, ImplItem, Item, ItemImpl,
+    Expr,
     visit::{self, Visit},
 };
 
@@ -35,8 +31,13 @@ impl Check<crate::config::ArchConfig> for ArcCloneHotspots {
                 .to_string_lossy()
                 .replace('\\', "/");
 
-            let mut hits: Vec<(String, usize)> = Vec::new();
-            walk_items(&file.items, &mut Vec::new(), &mut hits);
+            let hits = super::metrics::walk_fn_items(&file.items, false, |label, _, block, out| {
+                let mut v = CloneCounter::default();
+                v.visit_block(block);
+                if v.count > 0 {
+                    out.push((label, v.count));
+                }
+            });
 
             for (label, count) in hits {
                 if count < cfg.warn {
@@ -51,44 +52,6 @@ impl Check<crate::config::ArchConfig> for ArcCloneHotspots {
             }
         }
         Ok(violations)
-    }
-}
-
-fn walk_items(items: &[Item], scope: &mut Vec<String>, out: &mut Vec<(String, usize)>) {
-    for item in items {
-        match item {
-            Item::Fn(f) => {
-                let label = qualified(scope, &f.sig.ident.to_string());
-                let mut v = CloneCounter::default();
-                v.visit_block(&f.block);
-                if v.count > 0 {
-                    out.push((label, v.count));
-                }
-            }
-            Item::Impl(im) => walk_impl(im, scope, out),
-            Item::Mod(m) => {
-                if let Some((_, inner)) = &m.content {
-                    scope.push(m.ident.to_string());
-                    walk_items(inner, scope, out);
-                    scope.pop();
-                }
-            }
-            _ => {}
-        }
-    }
-}
-
-fn walk_impl(im: &ItemImpl, scope: &[String], out: &mut Vec<(String, usize)>) {
-    let owner = self_ty_name(&im.self_ty).unwrap_or_else(|| "?".to_string());
-    for it in &im.items {
-        if let ImplItem::Fn(f) = it {
-            let label = qualified(scope, &format!("{owner}::{}", f.sig.ident));
-            let mut v = CloneCounter::default();
-            v.visit_block(&f.block);
-            if v.count > 0 {
-                out.push((label, v.count));
-            }
-        }
     }
 }
 

@@ -1,6 +1,5 @@
 use std::ops::Range;
 
-use kithara_platform::time::Duration;
 use kithara_signal::AudioChunk;
 use smallvec::SmallVec;
 
@@ -94,28 +93,7 @@ pub(super) fn trim_leading(
 }
 
 fn trim_chunk_start(chunk: &mut AudioChunk, trim_frames: usize) -> DecodeResult<()> {
-    let mapped = trim_source_span(chunk, trim_frames as u64..chunk_frames(chunk))?;
-    let spec = chunk.spec();
-    let channels = usize::from(spec.channels().max(1));
-    let trim_samples = trim_frames.saturating_mul(channels);
-    let len = chunk.samples.len();
-    chunk.samples.copy_within(trim_samples..len, 0);
-    chunk.samples.truncate(len.saturating_sub(trim_samples));
-    let original_offset = chunk.meta.frame_offset;
-    chunk.meta.frame_offset = original_offset.saturating_add(trim_frames as u64);
-    chunk.meta.frames = u32::try_from(chunk.samples.len() / channels.max(1)).unwrap_or(u32::MAX);
-    if mapped {
-        return Ok(());
-    }
-    let trim_duration = spec
-        .duration_for(chunk.meta.frame_offset)
-        .and_then(|end| {
-            spec.duration_for(original_offset)
-                .map(|start| end.saturating_sub(start))
-        })
-        .unwrap_or(Duration::from_nanos(u64::MAX));
-    chunk.meta.timestamp = chunk.meta.timestamp.saturating_add(trim_duration);
-    Ok(())
+    chunk.trim_start(trim_frames).ok_or_else(geometry_error)
 }
 
 fn trim_chunk_end(chunk: &mut AudioChunk, trim_frames: u64) -> DecodeResult<()> {

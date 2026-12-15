@@ -1,7 +1,10 @@
 use std::num::NonZeroU32;
 
 use kithara_bufpool::{HasPool, RingProd, SampleBuffer};
-use kithara_output::LiveOutput;
+use kithara_output::{
+    FormatChange, LiveIntakeControl, LiveOutput, ReconfigurePolicy, STEREO_CHANNELS,
+    push_stereo_interleaved, stereo_sample_capacities,
+};
 use kithara_platform::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, AtomicU64, Ordering},
@@ -10,17 +13,11 @@ use kithara_signal::{AudioSpec, ChannelLayout};
 use kithara_worker::{Dispatcher, DispatcherConfig, TaskConfig, TaskHandle, Wake, Worker};
 use ringbuf::{
     HeapProd, HeapRb,
-    traits::{Observer, Producer, Split},
+    traits::{Observer, Split},
 };
 
 use super::task::RecordingTask;
 use crate::{LiveRecordingConfig, LiveRecordingError, PartSinkFactory, consts};
-
-#[derive(Clone, Copy)]
-pub(crate) struct FormatChange {
-    pub(crate) spec: AudioSpec,
-    pub(crate) frame: u64,
-}
 
 /// Completed live-recording counts.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -36,22 +33,12 @@ type ResultSlot = Arc<Mutex<Option<Result<LiveRecordingReport, LiveRecordingErro
 
 #[derive(Default)]
 pub(super) struct Control {
-    pub(super) accepting: AtomicBool,
-    cut_requested: AtomicBool,
-    pub(super) finish_requested: AtomicBool,
-    pub(super) generation_overflowed: AtomicBool,
-    pub(super) overflowed: AtomicBool,
-    pub(super) writing: AtomicBool,
     pub(super) cut_at: AtomicU64,
-    written_frames: AtomicU64,
     pub(super) result: ResultSlot,
-}
-
-impl Control {
-    fn finish(&self) {
-        self.accepting.store(false, Ordering::Release);
-        self.finish_requested.store(true, Ordering::Release);
-    }
+    pub(super) intake: LiveIntakeControl,
+    pub(super) overflowed: AtomicBool,
+    written_frames: AtomicU64,
+    cut_requested: AtomicBool,
 }
 
 /// RT endpoint copied into the Host master-output group.
@@ -66,47 +53,44 @@ pub struct RecordingOutput {
 impl RecordingOutput {
     fn overflow(&self) {
         self.control.overflowed.store(true, Ordering::Release);
-        self.control.accepting.store(false, Ordering::Release);
+        self.control.intake.stop_accepting();
         self.wake.defer();
     }
 }
 
 impl LiveOutput for RecordingOutput {
     fn reconfigure(&mut self, spec: AudioSpec) {
-        if spec == self.spec || !self.control.accepting.load(Ordering::Acquire) {
+        if spec == self.spec || !self.control.intake.is_accepting() {
             return;
         }
         let change = FormatChange {
             spec,
             frame: self.control.written_frames.load(Ordering::Acquire),
         };
-        if self.formats.try_push(change).is_err() {
-            self.control
-                .generation_overflowed
-                .store(true, Ordering::Release);
-            self.control.accepting.store(false, Ordering::Release);
-        } else {
+        if self.control.intake.reconfigure(
+            &mut self.formats,
+            change,
+            ReconfigurePolicy::StopAccepting,
+        ) {
             self.spec = spec;
         }
         self.wake.defer();
     }
 
     fn write_stereo(&mut self, frames: usize, left: &[f32], right: &[f32]) {
-        if frames == 0 || !self.control.accepting.load(Ordering::Acquire) {
+        if frames == 0 {
             return;
         }
-        self.control.writing.store(true, Ordering::Release);
-        if !self.control.accepting.load(Ordering::Acquire) {
-            self.control.writing.store(false, Ordering::Release);
+        let Some(guard) = self.control.intake.try_enter_write() else {
             return;
-        }
-        let Some(samples) = frames.checked_mul(consts::STEREO) else {
-            self.control.writing.store(false, Ordering::Release);
+        };
+        let Some(samples) = frames.checked_mul(STEREO_CHANNELS) else {
+            drop(guard);
             self.overflow();
             return;
         };
         if left.len() < frames || right.len() < frames || self.pcm.vacant_len() < samples {
-            self.control.writing.store(false, Ordering::Release);
+            drop(guard);
             self.overflow();
             return;
         }
@@ -123,26 +107,21 @@ impl LiveOutput for RecordingOutput {
             }
         }
 
-        let pushed = self.pcm.push_iter(
-            left[..frames]
-                .iter()
-                .zip(&right[..frames])
-                .flat_map(|(&left, &right)| [left, right]),
-        );
+        let (pushed, _) = push_stereo_interleaved(&mut self.pcm, frames, left, right);
         if pushed != samples {
-            self.control.writing.store(false, Ordering::Release);
+            drop(guard);
             self.overflow();
             return;
         }
         let Ok(frames) = u64::try_from(frames) else {
-            self.control.writing.store(false, Ordering::Release);
+            drop(guard);
             self.overflow();
             return;
         };
         let mut written = self.control.written_frames.load(Ordering::Relaxed);
         loop {
             let Some(next) = written.checked_add(frames) else {
-                self.control.writing.store(false, Ordering::Release);
+                drop(guard);
                 self.overflow();
                 return;
             };
@@ -156,14 +135,14 @@ impl LiveOutput for RecordingOutput {
                 Err(current) => written = current,
             }
         }
-        self.control.writing.store(false, Ordering::Release);
+        drop(guard);
         self.wake.defer();
     }
 }
 
 impl Drop for RecordingOutput {
     fn drop(&mut self) {
-        self.control.finish();
+        self.control.intake.finish();
         self.wake.defer();
     }
 }
@@ -180,7 +159,7 @@ pub struct LiveRecordingHandle {
 impl LiveRecordingHandle {
     /// Request a part boundary before the next observable audio block.
     pub fn cut(&self) {
-        if self.control.accepting.load(Ordering::Acquire) {
+        if self.control.intake.is_accepting() {
             self.control.cut_requested.store(true, Ordering::Release);
         }
     }
@@ -188,7 +167,7 @@ impl LiveRecordingHandle {
     /// Stop accepting PCM and take the terminal result when it is ready.
     #[must_use]
     pub fn finish(&self) -> Option<Result<LiveRecordingReport, LiveRecordingError>> {
-        self.control.finish();
+        self.control.intake.finish();
         self.wake.wake();
         self.control.result.lock().take()
     }
@@ -222,14 +201,9 @@ impl LiveRecorder {
             ));
         }
         let buffer_frames = config.buffer_frames.get();
-        let buffer_samples = buffer_frames
-            .checked_mul(consts::STEREO)
-            .ok_or(LiveRecordingError::CapacityOverflow)?;
-        let tick_samples = config
-            .tick_frames
-            .get()
-            .checked_mul(consts::STEREO)
-            .ok_or(LiveRecordingError::CapacityOverflow)?;
+        let (buffer_samples, tick_samples) =
+            stereo_sample_capacities(buffer_frames, config.tick_frames.get())
+                .ok_or(LiveRecordingError::CapacityOverflow)?;
         let scratch = config.pools.get_with_len::<f32>(tick_samples)?;
         let (pcm_tx, pcm_rx) = config.pools.ring::<f32>(buffer_samples)?;
         let (format_tx, format_rx) = HeapRb::new(config.generation_capacity.get()).split();
@@ -253,7 +227,7 @@ impl LiveRecorder {
         );
         let wake = dispatcher.wake_handle();
         let control = Arc::new(Control {
-            accepting: AtomicBool::new(true),
+            intake: LiveIntakeControl::new(),
             cut_at: AtomicU64::new(consts::NO_CUT),
             ..Control::default()
         });
@@ -274,8 +248,8 @@ impl LiveRecorder {
             },
         )?;
         let output = RecordingOutput {
-            spec,
             control: Arc::clone(&control),
+            spec,
             formats: format_tx,
             pcm: pcm_tx,
             wake: wake.clone(),

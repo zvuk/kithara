@@ -1,9 +1,8 @@
 /// Native pool tasks need no additional platform context.
 pub use std::convert::identity as wrap_pool_task;
-use std::sync::atomic::Ordering;
 pub use std::time::Duration;
 
-use crate::common::thread_id::{ACTIVE_NAMED_THREADS, thread_id_hash};
+use crate::common::thread_id::{counted, thread_id_hash};
 pub use crate::common::{
     thread_class::{ThreadClass, set_current_class},
     thread_id::active_named_thread_count,
@@ -11,19 +10,6 @@ pub use crate::common::{
 
 pub type Thread = std::thread::Thread;
 pub type ThreadId = std::thread::ThreadId;
-
-fn counted<F, T>(f: F) -> impl FnOnce() -> T + Send + 'static
-where
-    F: FnOnce() -> T + Send + 'static,
-    T: Send + 'static,
-{
-    ACTIVE_NAMED_THREADS.fetch_add(1, Ordering::Release);
-    move || {
-        let result = f();
-        ACTIVE_NAMED_THREADS.fetch_sub(1, Ordering::Release);
-        result
-    }
-}
 
 #[derive(Default)]
 pub(crate) enum GateBackend {

@@ -1,6 +1,7 @@
 use std::num::NonZeroU64;
 
 use kithara_bufpool::{RingCons, SampleBuffer};
+use kithara_output::{FormatChange, pop_stereo_scratch};
 use kithara_platform::sync::{Arc, atomic::Ordering};
 use kithara_worker::{Task, TickResult};
 use ringbuf::{
@@ -8,7 +9,7 @@ use ringbuf::{
     traits::{Consumer, Observer},
 };
 
-use super::{FormatChange, LiveRecordingReport, recorder::Control};
+use super::{LiveRecordingReport, recorder::Control};
 use crate::{
     LiveRecordingConfig, LiveRecordingError, PartSinkFactory, RecordingConfig, RecordingCore,
     consts,
@@ -86,7 +87,7 @@ where
     }
 
     fn fail(&mut self, error: LiveRecordingError) -> TickResult {
-        self.control.accepting.store(false, Ordering::Release);
+        self.control.intake.stop_accepting();
         self.core.take();
         self.publish(Err(error));
         TickResult::Done
@@ -243,7 +244,7 @@ where
     }
 
     fn tick(&mut self) -> TickResult {
-        if self.control.generation_overflowed.load(Ordering::Acquire) {
+        if self.control.intake.is_generation_overflowed() {
             return self.fail(LiveRecordingError::GenerationQueueOverflow {
                 capacity: self.generation_capacity,
             });
@@ -257,19 +258,14 @@ where
         let Some(mut scratch) = self.scratch.take() else {
             return self.fail(LiveRecordingError::Cancelled);
         };
-        let samples = self.pcm.occupied_len().min(scratch.len());
-        let samples = samples - samples % consts::STEREO;
-        let taken = self.pcm.pop_slice(&mut scratch[..samples]);
+        let taken = pop_stereo_scratch(&mut self.pcm, &mut scratch);
         let processed = self.process(&scratch[..taken]);
         self.scratch = Some(scratch);
         if let Err(error) = processed {
             return self.fail(error);
         }
 
-        let finished = self.control.finish_requested.load(Ordering::Acquire)
-            && !self.control.writing.load(Ordering::Acquire)
-            && self.pcm.is_empty();
-        if finished {
+        if self.control.intake.is_finished(|| self.pcm.is_empty()) {
             if self.control.overflowed.load(Ordering::Acquire) {
                 return self.fail(LiveRecordingError::BufferOverflow {
                     buffer_frames: self.buffer_frames,

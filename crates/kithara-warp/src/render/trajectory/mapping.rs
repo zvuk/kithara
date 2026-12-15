@@ -1,21 +1,20 @@
 use std::num::{NonZeroU32, NonZeroU128};
 
-use kithara_signal::SourceSpan;
+use kithara_signal::{Ratio, SourceSpan};
 use kithara_stretch::ElasticError;
 use kithara_sync::SpeedCurve;
 
 use super::{
-    Fraction, Phase, Trajectory,
-    core::{div_u128, divisor},
+    Phase, Trajectory,
+    core::{on_lattice, speed_ratio},
 };
 
 fn advance_fraction_linear(
-    position: Fraction,
-    speed: Fraction,
+    position: Ratio,
+    speed: Ratio,
     frames: u64,
-) -> Result<Fraction, ElasticError> {
-    let common = position
-        .common(speed)
+) -> Result<Ratio, ElasticError> {
+    let common = Ratio::common(position.denominator(), speed.denominator())
         .ok_or(ElasticError::SampleCountOverflow)?;
     let delta = speed
         .at(common)
@@ -25,34 +24,30 @@ fn advance_fraction_linear(
         .at(common)
         .and_then(|base| base.checked_add(delta))
         .ok_or(ElasticError::SampleCountOverflow)?;
-    let next = Fraction::new(numerator, common).ok_or(ElasticError::SampleCountOverflow)?;
-    let whole = div_u128(next.numerator, next.denominator.get())
+    let next = Ratio::new(numerator, common).ok_or(ElasticError::SampleCountOverflow)?;
+    next.source_frame()
         .ok_or(ElasticError::SampleCountOverflow)?;
-    u64::try_from(whole).map_err(|_| ElasticError::SampleCountOverflow)?;
     Ok(next)
 }
 
 impl Phase {
-    pub(super) fn ratio(self) -> Option<Fraction> {
+    pub(super) fn ratio(self) -> Option<Ratio> {
         match self {
             Self::Exact(position) => Some(position),
-            Self::Origin { frames, fraction } => Fraction::new(
+            Self::Origin { frames, fraction } => Ratio::new(
                 (u128::from(frames) << 32) + u128::from(fraction),
-                1u128 << 32,
+                NonZeroU128::new(1u128 << 32)?,
             ),
             Self::Rendered(span) => {
                 let (numerator, denominator) = span.source_ratio_at(span.output_frames())?;
-                Some(Fraction {
-                    numerator,
-                    denominator,
-                })
+                Ratio::new(numerator, denominator)
             }
         }
     }
 
     pub(super) fn on_lattice(self) -> Option<Self> {
-        let position = self.ratio()?.on_lattice()?;
-        let numerator = position.at(1u128 << 32)?;
+        let position = on_lattice(self.ratio()?)?;
+        let numerator = position.at(NonZeroU128::new(1u128 << 32)?)?;
         Some(Self::Origin {
             frames: u64::try_from(numerator >> 32).ok()?,
             fraction: u32::try_from(numerator & u128::from(u32::MAX)).ok()?,
@@ -70,10 +65,10 @@ impl Trajectory {
     pub(in crate::render) fn snap_to_frame(&mut self) -> Result<(), ElasticError> {
         if let Some(position) = self.position {
             let position = position.ratio().ok_or(ElasticError::SampleCountOverflow)?;
-            let denominator = position.denominator.get();
-            let remainder = position.numerator % denominator;
-            let frames =
-                position.numerator / denominator + u128::from(remainder >= denominator - remainder);
+            let denominator = position.denominator().get();
+            let remainder = position.numerator() % denominator;
+            let frames = position.numerator() / denominator
+                + u128::from(remainder >= denominator - remainder);
             self.position = Some(Phase::Origin {
                 frames: u64::try_from(frames).map_err(|_| ElasticError::SampleCountOverflow)?,
                 fraction: 0,
@@ -96,9 +91,9 @@ impl Trajectory {
     ) -> Result<SourceSpan, ElasticError> {
         let position = self.source_position(start)?;
         SourceSpan::try_from((
-            position.numerator,
-            position.denominator.get(),
-            position.denominator,
+            position.numerator(),
+            position.denominator().get(),
+            position.denominator(),
             sample_rate,
             u64::try_from(frames).map_err(|_| ElasticError::SampleCountOverflow)?,
         ))
@@ -120,7 +115,7 @@ impl Trajectory {
             let speed = if index == 0 {
                 self.origin_speed
             } else {
-                Fraction::speed(steps[index - 1].1)?
+                speed_ratio(steps[index - 1].1)?
             };
             let next_frame = steps.get(index).map(|(frame, _)| *frame);
             let piece = next_frame.map_or(remaining, |next| remaining.min(next - elapsed));
@@ -133,7 +128,7 @@ impl Trajectory {
                 index += 1;
             }
         }
-        Ok((position.numerator, position.denominator))
+        Ok((position.numerator(), position.denominator()))
     }
 
     fn cursor_at_offset(
@@ -153,7 +148,7 @@ impl Trajectory {
                 .ok_or(ElasticError::SampleCountOverflow);
         }
         let position = cursor.source_position(start)?;
-        Ok((position.numerator, position.denominator))
+        Ok((position.numerator(), position.denominator()))
     }
 
     /// Projects an output boundary through the renderer's exact source law.
@@ -170,9 +165,9 @@ impl Trajectory {
             SpeedCurve::Constant(speed) => {
                 let mut position = self.source_position(start)?;
                 if offset > 0 {
-                    position = advance_fraction_linear(position, Fraction::speed(*speed)?, offset)?;
+                    position = advance_fraction_linear(position, speed_ratio(*speed)?, offset)?;
                 }
-                Ok((position.numerator, position.denominator))
+                Ok((position.numerator(), position.denominator()))
             }
             SpeedCurve::Steps(steps) => self.stepped_at_offset(start, steps, offset),
             SpeedCurve::Approach(_) => {
@@ -228,15 +223,13 @@ impl Trajectory {
 
     fn ramp_coefficients(
         &self,
-        speed: Fraction,
-        common: u128,
+        speed: Ratio,
+        common: NonZeroU128,
         to: f32,
         duration: u64,
     ) -> Result<(u128, u128, i128), ElasticError> {
-        let target = Fraction::speed(to)?;
-        let basis = self
-            .origin_speed
-            .common(target)
+        let target = speed_ratio(to)?;
+        let basis = Ratio::common(self.origin_speed.denominator(), target.denominator())
             .ok_or(ElasticError::SampleCountOverflow)?;
         let delta = i128::try_from(target.at(basis).ok_or(ElasticError::SampleCountOverflow)?)
             .ok()
@@ -247,22 +240,24 @@ impl Trajectory {
             })
             .ok_or(ElasticError::SampleCountOverflow)?;
         let ramp_denominator = basis
+            .get()
             .checked_mul(u128::from(duration))
             .and_then(|value| value.checked_mul(2))
+            .and_then(NonZeroU128::new)
             .ok_or(ElasticError::SampleCountOverflow)?;
-        let denominator = div_u128(common, divisor(common, ramp_denominator))
-            .and_then(|value| value.checked_mul(ramp_denominator))
-            .ok_or(ElasticError::SampleCountOverflow)?;
+        let denominator = Ratio::common(common, ramp_denominator)
+            .ok_or(ElasticError::SampleCountOverflow)?
+            .get();
         let scaled_delta = delta
             .checked_mul(
-                i128::try_from(denominator / ramp_denominator)
+                i128::try_from(denominator / ramp_denominator.get())
                     .map_err(|_| ElasticError::SampleCountOverflow)?,
             )
             .ok_or(ElasticError::SampleCountOverflow)?;
         let step = u128::try_from(
             i128::try_from(
                 speed
-                    .at(denominator)
+                    .at(NonZeroU128::new(denominator).ok_or(ElasticError::SampleCountOverflow)?)
                     .ok_or(ElasticError::SampleCountOverflow)?,
             )
             .map_err(|_| ElasticError::SampleCountOverflow)?
@@ -287,10 +282,9 @@ impl Trajectory {
         }
         let position = self.source_position(start)?;
         let speed = self.speed_at()?;
-        let common = position
-            .common(speed)
+        let common = Ratio::common(position.denominator(), speed.denominator())
             .ok_or(ElasticError::SampleCountOverflow)?;
-        let mut denominator = common;
+        let mut denominator = common.get();
         let mut step = speed.at(common).ok_or(ElasticError::SampleCountOverflow)?;
         let mut change = 0i128;
         if let SpeedCurve::Ramp {
@@ -304,7 +298,7 @@ impl Trajectory {
         }
         SourceSpan::try_from((
             position
-                .at(denominator)
+                .at(NonZeroU128::new(denominator).ok_or(ElasticError::SampleCountOverflow)?)
                 .ok_or(ElasticError::SampleCountOverflow)?,
             step,
             change,
@@ -340,8 +334,8 @@ impl Trajectory {
             .and_then(|entered| curve.resumed(entered))
             .ok_or(ElasticError::SampleCountOverflow)?;
         SourceSpan::approaching(
-            origin.numerator,
-            origin.denominator,
+            origin.numerator(),
+            origin.denominator(),
             resumed,
             elapsed
                 .checked_sub(basis)
@@ -362,38 +356,26 @@ impl Trajectory {
         if next_segment != previous_segment {
             self.curve_origin =
                 span.source_ratio_at(span.output_frames())
-                    .map(|(numerator, denominator)| {
-                        (
-                            Fraction {
-                                numerator,
-                                denominator,
-                            },
-                            elapsed,
-                        )
+                    .and_then(|(numerator, denominator)| {
+                        Some((Ratio::new(numerator, denominator)?, elapsed))
                     });
         } else if self.curve_origin.is_none() {
-            self.curve_origin = span.source_ratio_at(0).map(|(numerator, denominator)| {
-                (
-                    Fraction {
-                        numerator,
-                        denominator,
-                    },
-                    self.elapsed,
-                )
-            });
+            self.curve_origin = span
+                .source_ratio_at(0)
+                .and_then(|(numerator, denominator)| {
+                    Some((Ratio::new(numerator, denominator)?, self.elapsed))
+                });
         }
         self.position = Some(Phase::Rendered(span));
         self.elapsed = elapsed;
         Ok(())
     }
 
-    fn source_position(&self, start: u64) -> Result<Fraction, ElasticError> {
+    fn source_position(&self, start: u64) -> Result<Ratio, ElasticError> {
         self.position.map_or_else(
             || {
-                Ok(Fraction {
-                    numerator: u128::from(start),
-                    denominator: NonZeroU128::MIN,
-                })
+                Ratio::new(u128::from(start), NonZeroU128::MIN)
+                    .ok_or(ElasticError::SampleCountOverflow)
             },
             |position| position.ratio().ok_or(ElasticError::SampleCountOverflow),
         )

@@ -1,5 +1,8 @@
 use kithara_signal::AudioSpec;
 
+/// Planar stereo channel count used by RT intake rings.
+pub const STEREO_CHANNELS: usize = 2;
+
 /// Real-time receiver for one planar stereo master block.
 ///
 /// Implementations must not allocate, block, or perform I/O in this call.

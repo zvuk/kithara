@@ -16,4 +16,6 @@ pub mod tree;
 pub(crate) mod vis;
 pub(crate) mod window;
 
+pub(crate) use immediate::cache::forward_anchor_widget;
+
 pub(crate) mod engine;

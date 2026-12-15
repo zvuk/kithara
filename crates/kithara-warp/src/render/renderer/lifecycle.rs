@@ -1,4 +1,8 @@
-use std::{mem, num::NonZeroUsize, ops::ControlFlow};
+use std::{
+    mem,
+    num::{NonZeroU128, NonZeroUsize},
+    ops::ControlFlow,
+};
 
 use kithara_bufpool::{HasPool, SampleBuffer};
 use kithara_signal::{AudioChunk, AudioChunkInfo, AudioSpec, FrameCount, SampleCount, SourceSpan};
@@ -7,7 +11,7 @@ use kithara_test_macros as kithara;
 use tracing::warn;
 
 use super::{
-    super::trajectory::Fraction,
+    super::trajectory::Ratio,
     core::{CarriedPhase, PreparedQuantum, WarpRenderer},
 };
 
@@ -452,9 +456,9 @@ where
         let end = self
             .terminal_source_end
             .ok_or(crate::WarpRenderError::InvalidSourceGeometry)?;
-        let residual = Fraction::new(numerator, denominator.get())
-            .zip(Fraction::new(u128::from(end), 1))
-            .and_then(|(next, end)| next.sub(end))
+        let residual = Ratio::new(numerator, denominator)
+            .zip(Ratio::new(u128::from(end), NonZeroU128::MIN))
+            .and_then(|(next, end)| next.checked_sub(end))
             .ok_or(crate::WarpRenderError::InvalidSourceGeometry)?;
         let rate = meta.spec.sample_rate;
         self.reset();
@@ -605,10 +609,7 @@ where
         if (!self.requires_staging() || self.trajectory.unity_interval())
             && self.stateless_tail_owed.is_none()
             && span.source_ratio_at(0)
-                == Some((
-                    u128::from(chunk.meta.frame_offset),
-                    std::num::NonZeroU128::MIN,
-                ))
+                == Some((u128::from(chunk.meta.frame_offset), NonZeroU128::MIN))
             && usize::try_from(span.output_frames()).ok() == Some(chunk.frames())
         {
             self.last_input_meta = Some(chunk.meta);

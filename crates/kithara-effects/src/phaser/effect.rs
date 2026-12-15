@@ -97,21 +97,12 @@ impl Phaser {
     /// [`PhaserError::Shape`] when frame counts differ; no signal or state is
     /// modified on refusal.
     pub fn process(&mut self, input: [&[f32]; 2], wet: [&mut [f32]; 2]) -> Result<(), PhaserError> {
-        let [first, second] = input;
-        let [left, right] = wet;
-        let frames = first.len();
-        if second.len() != frames || left.len() != frames || right.len() != frames {
-            return Err(PhaserError::Shape);
-        }
-        for (((in_left, in_right), out_left), out_right) in first
-            .chunks(SVF_CHUNK_FRAMES)
-            .zip(second.chunks(SVF_CHUNK_FRAMES))
-            .zip(left.chunks_mut(SVF_CHUNK_FRAMES))
-            .zip(right.chunks_mut(SVF_CHUNK_FRAMES))
-        {
-            self.process_span([in_left, in_right], [out_left, out_right])?;
-        }
-        Ok(())
+        crate::deck_effect::process_stereo_chunks::<SVF_CHUNK_FRAMES, _>(
+            input,
+            wet,
+            PhaserError::Shape,
+            |in_span, out_span| self.process_span(in_span, out_span),
+        )
     }
 
     fn process_span(
@@ -228,34 +219,7 @@ impl Phaser {
     }
 }
 
-impl DeckEffect for Phaser {
-    fn parameters(&self) -> &[FxParamDescriptor] {
-        Self::parameters(self)
-    }
-
-    /// Silences `wet` when the planes disagree in length.
-    fn process(&mut self, input: [&[f32]; 2], wet: [&mut [f32]; 2]) {
-        let [left, right] = wet;
-        if Self::process(self, input, [&mut *left, &mut *right]).is_err() {
-            left.fill(0.0);
-            right.fill(0.0);
-        }
-    }
-
-    /// Keeps the current value when `change` lies outside the declared domains.
-    fn set(&mut self, change: FxParamChange) {
-        let _ = Self::set(self, change);
-    }
-
-    fn tail_exhausted(&self) -> bool {
-        Self::tail_exhausted(self)
-    }
-
-    /// Keeps the current tuning when `sample_rate` exceeds the prepared maximum.
-    fn update_sample_rate(&mut self, sample_rate: NonZeroU32) {
-        let _ = self.retune(sample_rate);
-    }
-}
+crate::deck_effect::impl_deck_effect!(Phaser);
 
 fn parameter_domains() -> Result<[FxParamDescriptor; 4], PhaserError> {
     let domains = [

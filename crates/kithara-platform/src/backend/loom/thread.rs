@@ -1,8 +1,7 @@
 use core::num::NonZeroUsize;
 pub use std::convert::identity as wrap_pool_task;
-use std::sync::atomic::Ordering;
 
-use crate::{common::thread_id::ACTIVE_NAMED_THREADS, loom::thread as backend};
+use crate::{common::thread_id::counted, loom::thread as backend};
 pub use crate::{
     common::{
         thread_class::{ThreadClass, set_current_class},
@@ -14,19 +13,6 @@ pub use crate::{
 
 pub type Thread = ::loom::thread::Thread;
 pub type ThreadId = ::loom::thread::ThreadId;
-
-fn counted<F, T>(f: F) -> impl FnOnce() -> T + Send + 'static
-where
-    F: FnOnce() -> T + Send + 'static,
-    T: Send + 'static,
-{
-    ACTIVE_NAMED_THREADS.fetch_add(1, Ordering::Release);
-    move || {
-        let result = f();
-        ACTIVE_NAMED_THREADS.fetch_sub(1, Ordering::Release);
-        result
-    }
-}
 
 #[derive(Default)]
 pub(crate) enum GateBackend {

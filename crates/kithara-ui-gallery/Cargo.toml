@@ -28,7 +28,7 @@ kithara-platform = { workspace = true }
 # The gallery photographs its own pages and compares two hosts, which is what
 # `capture` carries. A gallery that cannot answer that question has no reason
 # to exist, so it is not optional here.
-kithara-ui = { workspace = true, features = ["capture", "iced"] }
+kithara-ui = { workspace = true, features = ["capture", "iced", "mock"] }
 
 clap = { workspace = true }
 delegate = { workspace = true }

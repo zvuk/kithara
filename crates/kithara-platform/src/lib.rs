@@ -31,9 +31,9 @@ pub mod no_block;
 #[cfg(not(all(not(target_arch = "wasm32"), feature = "no-block")))]
 pub use common::no_block_inert as no_block;
 pub use common::{
-    async_lock::{AsyncMutex, AsyncMutexGuard},
     cancel::{CancelGroup, CancelScope, CancelToken, CancelWakerGuard, Cancelled},
     lane::{LaneError, LaneTask, SerialLane},
+    tokio::async_lock::{AsyncMutex, AsyncMutexGuard},
     traits,
 };
 #[cfg(all(not(target_arch = "wasm32"), feature = "flash"))]

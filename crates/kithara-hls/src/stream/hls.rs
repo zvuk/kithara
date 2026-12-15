@@ -11,13 +11,13 @@ use kithara_events::EventBus;
 use kithara_platform::{
     CancelScope, CancelToken, SerialLane,
     sync::{Arc, CondvarGate, OnceLock},
-    time::Duration,
     tokio,
     tokio::sync::mpsc,
     traits::FromWithParams,
 };
 use kithara_stream::{
-    Activity, ActivityWriter, PlayheadState, PlayheadWrite, SourceError, StreamType,
+    Activity, ActivityWriter, PlayheadState, PlayheadWrite, ResourceMetadata, SourceError,
+    StreamType,
 };
 
 use super::{
@@ -41,16 +41,6 @@ use crate::{
 /// Marker type for HLS streaming.
 pub struct Hls<S>(PhantomData<fn() -> S>);
 
-/// Playlist-level metadata resolved without downloading keys or segments.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[non_exhaustive]
-pub struct HlsMetadata {
-    pub duration: Option<Duration>,
-    pub has_protected_content: bool,
-    /// The producer advertises an open media timeline.
-    pub is_live: bool,
-}
-
 impl<S> Hls<S>
 where
     S: HasPool<u8> + Send + Sync + 'static,
@@ -60,7 +50,7 @@ where
     ///
     /// # Errors
     /// Returns a source error when playlist loading or parsing fails.
-    pub async fn probe_metadata(config: HlsConfig<S>) -> Result<HlsMetadata, SourceError> {
+    pub async fn probe_metadata(config: HlsConfig<S>) -> Result<ResourceMetadata, SourceError> {
         let stream_scope = CancelScope::new(config.cancel.clone());
         let cancel = stream_scope.token();
         let activity_writer = ActivityWriter::new();
@@ -73,15 +63,15 @@ where
                     load_playlists(&peer.stream_peer, &peer.bus, &config).await?;
                 let playlist_state =
                     PlaylistState::build(&master.variants[..], &media_playlists[..]);
-                let metadata = HlsMetadata {
-                    duration: playlist_state.track_duration(),
-                    has_protected_content: has_protected_content(&media_playlists),
-                    is_live: media_playlists.iter().any(|playlist| !playlist.has_end_list),
-                };
+                let metadata = ResourceMetadata::new(
+                    playlist_state.track_duration(),
+                    has_protected_content(&media_playlists),
+                    media_playlists.iter().any(|playlist| !playlist.has_end_list),
+                );
                 peer.bus.publish(HlsEvent::PlaylistsLoaded {
-                    duration: metadata.duration,
-                    has_protected_content: metadata.has_protected_content,
-                    is_live: metadata.is_live,
+                    duration: metadata.duration(),
+                    has_protected_content: metadata.has_protected_content(),
+                    is_live: metadata.is_live(),
                 });
                 Ok(metadata)
             } => res,

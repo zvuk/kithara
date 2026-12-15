@@ -27,13 +27,14 @@ fn cache_frame_within_one(
             .and_then(|frame| u64::try_from(frame).ok())
             .and_then(|frame| span.source_ratio_at(frame))
             .ok_or(ElasticError::SampleCountOverflow)?,
-    );
-    let current = fraction(current);
+    )
+    .ok_or(ElasticError::SampleCountOverflow)?;
+    let current = fraction(current).ok_or(ElasticError::SampleCountOverflow)?;
     let difference = previous
-        .sub(current)
-        .or_else(|| current.sub(previous))
+        .checked_sub(current)
+        .or_else(|| current.checked_sub(previous))
         .ok_or(ElasticError::SampleCountOverflow)?;
-    Ok(difference.numerator <= difference.denominator.get())
+    Ok(difference.numerator() <= difference.denominator().get())
 }
 
 fn cache_piece_matches(

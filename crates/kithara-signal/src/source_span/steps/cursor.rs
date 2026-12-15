@@ -175,7 +175,7 @@ fn div_rem_odd(value: u128, denominator: u128) -> (u128, u128) {
 
 fn prepare_step_ratio(scale: Ratio, q_shift: u32) -> Option<Ratio> {
     let q_unit = NonZeroU128::new(1u128 << q_shift)?;
-    scale.mul(Ratio::new(1, q_unit)?)
+    scale.checked_mul(Ratio::new(1, q_unit)?)
 }
 
 fn initial_advance_q(

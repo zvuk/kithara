@@ -38,6 +38,7 @@ use kithara_render::{
     },
 };
 use kithara_signal::{AudioSpec, FrameCount, OutputContext, SegmentId, SessionEpoch, SessionFrame};
+use kithara_stream::pcm_f32_wav_header;
 use kithara_sync::{SessionBeat, Tempo, TempoStep, TempoTrajectory};
 use kithara_test_utils::kithara;
 use kithara_worker::Task;
@@ -97,16 +98,16 @@ pub fn write_pcm_wav(
 ) -> std::io::Result<()> {
     let _io = kithara_platform::flash::real_io();
     hang_tick!("write_pcm_wav: writing fixture PCM".to_owned());
-    let (data_bytes, riff_size, block_align, byte_rate) = wav_sizes(samples, spec)?;
+    let data_bytes = wav_data_bytes(samples, spec)?;
+    let header = pcm_f32_wav_header(spec.channels(), spec.sample_rate.get(), data_bytes)
+        .ok_or_else(|| {
+            Error::new(
+                ErrorKind::InvalidInput,
+                "float WAV geometry exceeds RIFF limits",
+            )
+        })?;
     let mut file = BufWriter::new(std::fs::File::create(path)?);
-    write_wav_header(
-        &mut file,
-        spec,
-        data_bytes,
-        riff_size,
-        block_align,
-        byte_rate,
-    )?;
+    file.write_all(&header)?;
     hang_reset!();
     let mut bytes = [0_u8; 4096];
     for (index, chunk) in samples.chunks(bytes.len() / 4).enumerate() {
@@ -121,52 +122,21 @@ pub fn write_pcm_wav(
     file.flush()
 }
 
-fn wav_sizes(samples: &[f32], spec: AudioSpec) -> std::io::Result<(u32, u32, u16, u32)> {
+fn wav_data_bytes(samples: &[f32], spec: AudioSpec) -> std::io::Result<u32> {
     let invalid = || {
         Error::new(
             ErrorKind::InvalidInput,
             "float WAV geometry exceeds RIFF limits",
         )
     };
-    let data_bytes = samples
-        .len()
-        .checked_mul(4)
-        .and_then(|bytes| u32::try_from(bytes).ok())
-        .ok_or_else(invalid)?;
-    let riff_size = data_bytes.checked_add(36).ok_or_else(invalid)?;
-    let block_align = spec.channels().checked_mul(4).ok_or_else(invalid)?;
-    let byte_rate = spec
-        .sample_rate
-        .get()
-        .checked_mul(u32::from(block_align))
-        .ok_or_else(invalid)?;
     if spec.channels() == 0 || !samples.len().is_multiple_of(usize::from(spec.channels())) {
         return Err(invalid());
     }
-    Ok((data_bytes, riff_size, block_align, byte_rate))
-}
-
-fn write_wav_header(
-    file: &mut impl Write,
-    spec: AudioSpec,
-    data_bytes: u32,
-    riff_size: u32,
-    block_align: u16,
-    byte_rate: u32,
-) -> std::io::Result<()> {
-    file.write_all(b"RIFF")?;
-    file.write_all(&riff_size.to_le_bytes())?;
-    file.write_all(b"WAVEfmt ")?;
-    file.write_all(&16_u32.to_le_bytes())?;
-    file.write_all(&3_u16.to_le_bytes())?;
-    file.write_all(&spec.channels().to_le_bytes())?;
-    file.write_all(&spec.sample_rate.get().to_le_bytes())?;
-    file.write_all(&byte_rate.to_le_bytes())?;
-    file.write_all(&block_align.to_le_bytes())?;
-    file.write_all(&32_u16.to_le_bytes())?;
-    file.write_all(b"data")?;
-    file.write_all(&data_bytes.to_le_bytes())?;
-    Ok(())
+    samples
+        .len()
+        .checked_mul(4)
+        .and_then(|bytes| u32::try_from(bytes).ok())
+        .ok_or_else(invalid)
 }
 
 /// The output of a session at [`SAMPLE_RATE`] that measured `shape`.

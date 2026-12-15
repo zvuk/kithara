@@ -4,7 +4,7 @@ use kithara_signal::ExponentialApproach;
 use kithara_sync::SpeedCurve;
 use kithara_test_utils::{Xorshift64, kithara};
 
-use super::super::trajectory::{Fraction, Trajectory};
+use super::super::trajectory::{Ratio, Trajectory, on_lattice};
 
 fn interrupted_ramps() -> Vec<(u128, NonZeroU128)> {
     let mut trajectory = Trajectory::new(1.0);
@@ -34,24 +34,20 @@ fn interrupted_ramps() -> Vec<(u128, NonZeroU128)> {
             .expect("replacement phase")
             .source_ratio_at(0)
             .expect("phase");
-        let before = Fraction {
-            numerator: before.0,
-            denominator: before.1,
-        };
-        let rounded = before.on_lattice().expect("bounded origin");
-        let actual = Fraction {
-            numerator: after.0,
-            denominator: after.1,
-        };
-        let common = rounded.common(actual).expect("same lattice");
+        let before = Ratio::new(before.0, before.1).expect("valid ratio");
+        let rounded = on_lattice(before).expect("bounded origin");
+        let actual = Ratio::new(after.0, after.1).expect("valid ratio");
+        let common =
+            Ratio::common(rounded.denominator(), actual.denominator()).expect("same lattice");
         assert_eq!(rounded.at(common), actual.at(common));
-        let common = before.common(actual).expect("rounding comparison");
+        let common =
+            Ratio::common(before.denominator(), actual.denominator()).expect("rounding comparison");
         let distance = before
             .at(common)
             .expect("before")
             .abs_diff(actual.at(common).expect("after"));
         assert!(
-            distance * (1u128 << 33) <= common,
+            distance * (1u128 << 33) <= common.get(),
             "at most half a Q32 unit"
         );
         let interruption = (length / 2) | 1;
@@ -115,18 +111,15 @@ fn scalar_lattice_fraction(
 fn fraction_reduction_and_lattice_rounding_preserve_scalar_bits_and_bounds() {
     let check = |numerator, denominator| {
         assert_eq!(
-            Fraction::new(numerator, denominator).map(|value| (value.numerator, value.denominator)),
+            NonZeroU128::new(denominator)
+                .and_then(|denominator| Ratio::new(numerator, denominator))
+                .map(|value| (value.numerator(), value.denominator())),
             scalar_reduced_fraction(numerator, denominator),
         );
         if let Some(denominator) = NonZeroU128::new(denominator) {
-            let value = Fraction {
-                numerator,
-                denominator,
-            };
+            let value = Ratio::new(numerator, denominator).expect("valid ratio");
             assert_eq!(
-                value
-                    .on_lattice()
-                    .map(|value| (value.numerator, value.denominator)),
+                on_lattice(value).map(|value| (value.numerator(), value.denominator())),
                 scalar_lattice_fraction(numerator, denominator),
                 "source fraction {numerator}/{denominator}",
             );
@@ -192,10 +185,10 @@ fn fraction_reduction_and_lattice_rounding_preserve_scalar_bits_and_bounds() {
 
 #[kithara::test]
 fn replacement_rounds_half_a_phase_unit_toward_the_next_source_frame() {
-    let half = Fraction::new(1, 1u128 << 33).expect("half unit");
-    let rounded = half.on_lattice().expect("rounded unit");
-    assert_eq!(rounded.numerator, 1);
-    assert_eq!(rounded.denominator.get(), 1u128 << 32);
+    let half = Ratio::new(1, NonZeroU128::new(1u128 << 33).expect("unit")).expect("half unit");
+    let rounded = on_lattice(half).expect("rounded unit");
+    assert_eq!(rounded.numerator(), 1);
+    assert_eq!(rounded.denominator().get(), 1u128 << 32);
 }
 
 #[kithara::test]
@@ -327,12 +320,8 @@ fn an_approach_replacement_keeps_its_reached_rate_and_q32_source_phase() {
         .span(10_000, rate, 97)
         .expect("before replacement");
     let (numerator, denominator) = span.source_ratio_at(97).expect("consumed position");
-    let carried = Fraction {
-        numerator,
-        denominator,
-    }
-    .on_lattice()
-    .expect("Q32 origin");
+    let carried =
+        on_lattice(Ratio::new(numerator, denominator).expect("valid ratio")).expect("Q32 origin");
     trajectory.advance(span).expect("consumed prefix");
     let reached = first.rate_at(97.0).expect("reached speed");
     let second = ExponentialApproach::new(reached, 1.1, 220.5).expect("new target");
@@ -342,7 +331,7 @@ fn an_approach_replacement_keeps_its_reached_rate_and_q32_source_phase() {
     let span = trajectory.span(0, rate, 128).expect("replacement span");
     assert_eq!(
         span.source_ratio_at(0),
-        Some((carried.numerator, carried.denominator))
+        Some((carried.numerator(), carried.denominator()))
     );
     let whole = trajectory.span(0, rate, 256).expect("whole replacement");
     trajectory.advance(span).expect("replacement prefix");
@@ -585,7 +574,10 @@ fn binary_fraction_reduction_matches_rational_identities() {
         (u128::from(u64::MAX) * 3, u128::from(u64::MAX) * 5, (3, 5)),
     ];
     for (num, den, expected) in cases {
-        let fraction = Fraction::new(num, den).expect("valid");
-        assert_eq!((fraction.numerator, fraction.denominator.get()), expected);
+        let fraction = Ratio::new(num, NonZeroU128::new(den).expect("denominator")).expect("valid");
+        assert_eq!(
+            (fraction.numerator(), fraction.denominator().get()),
+            expected
+        );
     }
 }

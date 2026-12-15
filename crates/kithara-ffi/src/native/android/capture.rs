@@ -1,7 +1,7 @@
 use std::{
     fmt::Display,
     fs::File,
-    io::{Seek, SeekFrom, Write},
+    io::{Error, ErrorKind, Seek, SeekFrom, Write},
     num::NonZeroU32,
     path::{Path, PathBuf},
 };
@@ -19,6 +19,7 @@ use kithara::{
     play::{CrossfadeLength, CrossfadeSettings, PlayWorkerConfig, ResourcePrep, ResourceSrc},
     queue::{QueueConfig, QueueEvent, QueueSettings, TrackStatus},
     signal::AudioSpec,
+    stream::pcm_f32_wav_header,
 };
 use kithara_config::Configure;
 use thiserror::Error;
@@ -53,15 +54,13 @@ impl CaptureError {
 mod consts {
     use super::NonZeroU32;
 
-    pub(super) const BITS_PER_SAMPLE: u16 = 32;
+    pub(super) const BYTES_PER_SAMPLE: u32 = 4;
     pub(super) const CHANNELS: u16 = 2;
+    pub(super) const RIFF_HEADER_OVERHEAD: u32 = 36;
     pub(super) const SAMPLE_RATE: NonZeroU32 = match NonZeroU32::new(44_100) {
         Some(rate) => rate,
         None => unreachable!(),
     };
-    pub(super) const WAV_FMT_CHUNK_SIZE: u32 = 16;
-    pub(super) const WAV_FORMAT_IEEE_FLOAT: u16 = 3;
-    pub(super) const WAV_HEADER_BYTES: u32 = 36;
 }
 
 pub(super) fn run(
@@ -241,33 +240,16 @@ impl RenderSink for WavSink {
 }
 
 fn write_wav_header(file: &mut File, total_samples: usize) -> std::io::Result<()> {
-    let bytes_per_sample = u32::from(consts::BITS_PER_SAMPLE) / 8;
-    let channels = u32::from(consts::CHANNELS);
+    let frame_bytes = u32::from(consts::CHANNELS) * consts::BYTES_PER_SAMPLE;
+    let max_data_bytes = (u32::MAX - consts::RIFF_HEADER_OVERHEAD) / frame_bytes * frame_bytes;
     let data_size = u32::try_from(total_samples)
-        .unwrap_or(u32::MAX)
-        .saturating_mul(bytes_per_sample);
-    let riff_size = consts::WAV_HEADER_BYTES.saturating_add(data_size);
-    let byte_rate = consts::SAMPLE_RATE
-        .get()
-        .saturating_mul(channels)
-        .saturating_mul(bytes_per_sample);
-    let block_align = (consts::CHANNELS * consts::BITS_PER_SAMPLE) / 8;
-
+        .ok()
+        .and_then(|samples| samples.checked_mul(consts::BYTES_PER_SAMPLE))
+        .unwrap_or(max_data_bytes)
+        .min(max_data_bytes);
+    let header = pcm_f32_wav_header(consts::CHANNELS, consts::SAMPLE_RATE.get(), data_size)
+        .ok_or_else(|| Error::new(ErrorKind::InvalidInput, "WAV header fields overflow"))?;
     file.seek(SeekFrom::Start(0))?;
-    file.write_all(b"RIFF")?;
-    file.write_all(&riff_size.to_le_bytes())?;
-    file.write_all(b"WAVE")?;
-
-    file.write_all(b"fmt ")?;
-    file.write_all(&consts::WAV_FMT_CHUNK_SIZE.to_le_bytes())?;
-    file.write_all(&consts::WAV_FORMAT_IEEE_FLOAT.to_le_bytes())?;
-    file.write_all(&consts::CHANNELS.to_le_bytes())?;
-    file.write_all(&consts::SAMPLE_RATE.get().to_le_bytes())?;
-    file.write_all(&byte_rate.to_le_bytes())?;
-    file.write_all(&block_align.to_le_bytes())?;
-    file.write_all(&consts::BITS_PER_SAMPLE.to_le_bytes())?;
-
-    file.write_all(b"data")?;
-    file.write_all(&data_size.to_le_bytes())?;
+    file.write_all(&header)?;
     Ok(())
 }

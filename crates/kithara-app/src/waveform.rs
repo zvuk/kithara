@@ -17,7 +17,7 @@ use kithara::{
             task::{self, JoinHandle},
         },
     },
-    play::{PlaybackResamplerBackend, Resource},
+    play::{PlaybackResamplerBackend, Resource, ResourceOpenError},
     worker::{Wake, Worker},
 };
 use tracing::warn;
@@ -205,21 +205,21 @@ async fn open_reader(
     wake: Wake,
     pools: Pools,
 ) -> Option<Box<dyn AudioReader>> {
-    if cancel.is_cancelled() {
-        return None;
-    }
-    config.set_cancel(cancel.child());
     config.set_host_sample_rate(rate);
-    let mut resource = match Resource::open(config, wake, pools).await {
-        Ok(resource) => resource,
-        Err(error) => {
+    match Resource::open_preloaded(config, cancel, wake, pools).await {
+        Ok(resource) => Some(resource.into()),
+        Err(ResourceOpenError::Cancelled) => None,
+        Err(ResourceOpenError::Open(error)) => {
             warn!(?error, "analysis: resource open failed");
-            return None;
+            None
         }
-    };
-    if let Err(error) = resource.preload().await {
-        warn!(?error, "analysis: preload failed");
-        return None;
+        Err(ResourceOpenError::Preload(error)) => {
+            warn!(?error, "analysis: preload failed");
+            None
+        }
+        Err(error) => {
+            warn!(?error, "analysis: resource open error");
+            None
+        }
     }
-    Some(resource.into())
 }

@@ -6,7 +6,7 @@ use std::{
 };
 
 use kithara_platform::{sync::Arc, time::Duration};
-use kithara_stream::{PendingReason, PrerollHint, ReaderControl};
+use kithara_stream::{PrerollHint, ReaderControl};
 use kithara_test_utils::kithara;
 #[cfg(any(feature = "symphonia", feature = "android"))]
 use symphonia_core::codecs::audio::AudioCodecParameters;
@@ -197,30 +197,18 @@ impl Demuxer for SymphoniaDemuxer {
     }
 
     fn next_frame_prepared(&mut self) -> DecodeResult<DemuxOutcome<'_>> {
-        Ok(match self.prepared.take() {
-            Some(PreparedPacket::Frame { pts, duration }) => DemuxOutcome::Frame(Frame {
-                pts,
-                duration,
-                data: self.format_reader.data(),
-                packet_desc: &[],
-            }),
-            Some(PreparedPacket::Pending(reason)) => DemuxOutcome::Pending(reason),
-            Some(PreparedPacket::Eof) => {
-                self.prepared = Some(PreparedPacket::Eof);
-                DemuxOutcome::Eof
-            }
-            None => DemuxOutcome::Pending(PendingReason::Retry),
-        })
+        Ok(PreparedPacket::into_outcome(
+            &mut self.prepared,
+            self.format_reader.data(),
+            &[],
+            true,
+        ))
     }
 
     fn packet_metadata(&mut self) -> Poll<PacketMetadata> {
-        let (Some(map), Some(byte), Some(PreparedPacket::Frame { .. } | PreparedPacket::Eof)) =
-            (&self.byte_map, self.current_byte(), &self.prepared)
-        else {
-            return Poll::Ready(PacketMetadata::default());
-        };
-        map.poll_segment_at_byte(byte.saturating_sub(1))
-            .map(|segment| segment.map_or_else(PacketMetadata::default, PacketMetadata::from))
+        PreparedPacket::poll_byte_metadata(&self.prepared, self.byte_map.as_deref(), || {
+            self.current_byte().map(|byte| byte.saturating_sub(1))
+        })
     }
 
     fn prepare_frame(&mut self) -> DecodeResult<()> {

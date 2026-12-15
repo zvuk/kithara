@@ -1,9 +1,5 @@
 use anyhow::Result;
-use kithara_devtools_ratchet::{
-    suppress::Suppressions,
-    violation::Violation,
-    walker::{compile_globs, matches_any, relative_to},
-};
+use kithara_devtools_ratchet::{suppress::Suppressions, violation::Violation};
 use syn::{
     Expr, ExprAwait, ExprBlock, ExprCall, ExprMethodCall, ExprPath, Local, Pat, PatIdent, Path,
     Stmt,
@@ -62,31 +58,20 @@ impl Check<crate::config::IdiomsConfig> for AwaitUnderGuard {
 
     fn run(&self, ctx: &Context<'_>) -> Result<Vec<Violation>> {
         let cfg = &ctx.config.thresholds.await_under_guard;
-        let exempt = compile_globs(&cfg.exempt_files);
-        let mut violations = Vec::new();
-        for path in ctx.scan.rs_files(ctx.scope)?.iter() {
-            let rel_path = relative_to(ctx.workspace_root, path).to_path_buf();
-            let rel = rel_path.to_string_lossy().replace('\\', "/");
-            if matches_any(&exempt, std::path::Path::new(&rel)) {
-                continue;
-            }
+        super::runner::run_exempt_rs_files(ctx, &cfg.exempt_files, |path, rel, file, violations| {
             let Ok(source) = std::fs::read_to_string(path) else {
-                continue;
-            };
-            let Ok(file) = ctx.scan.parse_file(path) else {
-                continue;
+                return Ok(());
             };
             let suppress = Suppressions::parse(&source);
             let mut v = AwaitVisitor {
-                rel: &rel,
+                rel,
                 suppress: &suppress,
                 guards: Vec::new(),
-                out: &mut violations,
+                out: violations,
             };
-            v.visit_file(&file);
-        }
-        violations.sort_by(|a, b| a.key.cmp(&b.key));
-        Ok(violations)
+            v.visit_file(file);
+            Ok(())
+        })
     }
 }
 

@@ -281,9 +281,9 @@ pub(crate) mod native {
                     settle_metadata(
                         view,
                         self.observers.as_ref(),
-                        metadata.duration.map(|d| d.as_secs_f64()),
-                        metadata.has_protected_content,
-                        metadata.is_live,
+                        metadata.duration().map(|d| d.as_secs_f64()),
+                        metadata.has_protected_content(),
+                        metadata.is_live(),
                     );
                 }
                 Err(error) => {

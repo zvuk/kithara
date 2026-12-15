@@ -1,16 +1,13 @@
 use std::num::{NonZeroU32, NonZeroU128};
 
 use kithara_bufpool::HasPool;
-use kithara_signal::SourceSpan;
+use kithara_signal::{Ratio, SourceSpan};
 use kithara_stretch::ElasticError;
 
-use super::{super::trajectory::Fraction, core::WarpRenderer};
+use super::core::WarpRenderer;
 
-pub(super) fn fraction(position: (u128, NonZeroU128)) -> Fraction {
-    Fraction {
-        numerator: position.0,
-        denominator: position.1,
-    }
+pub(super) fn fraction(position: (u128, NonZeroU128)) -> Option<Ratio> {
+    Ratio::new(position.0, position.1)
 }
 
 pub(super) fn source_demand(span: SourceSpan, start: u64) -> Result<usize, ElasticError> {
@@ -25,15 +22,15 @@ pub(super) fn source_demand(span: SourceSpan, start: u64) -> Result<usize, Elast
 }
 
 pub(in crate::render) fn span_speed(span: SourceSpan, frame: u64) -> Result<f64, ElasticError> {
-    let first = span.source_ratio_at(frame).map(fraction);
+    let first = span.source_ratio_at(frame).and_then(fraction);
     let next = frame
         .checked_add(1)
         .and_then(|frame| span.source_ratio_at(frame))
-        .map(fraction);
+        .and_then(fraction);
     first
         .zip(next)
-        .and_then(|(first, next)| next.sub(first))
-        .and_then(Fraction::as_f64)
+        .and_then(|(first, next)| next.checked_sub(first))
+        .and_then(Ratio::as_f64)
         .ok_or(ElasticError::SampleCountOverflow)
 }
 
@@ -68,7 +65,8 @@ impl<S: HasPool<f32>> WarpRenderer<S> {
         rate: NonZeroU32,
         frame: u64,
     ) -> Result<f64, ElasticError> {
-        let first = fraction(self.trajectory.at_offset(start, rate, frame)?);
+        let first = fraction(self.trajectory.at_offset(start, rate, frame)?)
+            .ok_or(ElasticError::SampleCountOverflow)?;
         let next = fraction(
             self.trajectory.at_offset(
                 start,
@@ -77,9 +75,10 @@ impl<S: HasPool<f32>> WarpRenderer<S> {
                     .checked_add(1)
                     .ok_or(ElasticError::SampleCountOverflow)?,
             )?,
-        );
-        next.sub(first)
-            .and_then(Fraction::as_f64)
+        )
+        .ok_or(ElasticError::SampleCountOverflow)?;
+        next.checked_sub(first)
+            .and_then(Ratio::as_f64)
             .ok_or(ElasticError::SampleCountOverflow)
     }
 
@@ -116,13 +115,14 @@ impl<S: HasPool<f32>> WarpRenderer<S> {
                 mapped
                     .source_ratio_at(middle)
                     .ok_or(ElasticError::SampleCountOverflow)?,
-            );
-            let whole = endpoint.numerator / endpoint.denominator;
+            )
+            .ok_or(ElasticError::SampleCountOverflow)?;
+            let whole = endpoint.numerator() / endpoint.denominator();
             if whole < u128::from(end)
                 || (whole == u128::from(end)
                     && endpoint
-                        .numerator
-                        .is_multiple_of(endpoint.denominator.get()))
+                        .numerator()
+                        .is_multiple_of(endpoint.denominator().get()))
             {
                 lower = middle;
             } else {

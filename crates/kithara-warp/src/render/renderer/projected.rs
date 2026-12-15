@@ -3,7 +3,7 @@ use kithara_signal::SourceSpan;
 use kithara_stretch::{ElasticEngine, ElasticError, ElasticRequest};
 
 use super::{
-    super::trajectory::Fraction,
+    super::trajectory::Ratio,
     core::WarpRenderer,
     mapping::{fraction, span_speed},
 };
@@ -85,8 +85,8 @@ fn prime_stage(
 
 fn sample_projected_frame(
     resident: &super::residency::SourceResidency,
-    position: Option<Fraction>,
-    next: Option<Fraction>,
+    position: Option<Ratio>,
+    next: Option<Ratio>,
     span: SourceSpan,
     terminal_source_end: Option<u64>,
     output: &mut [f32],
@@ -95,22 +95,25 @@ fn sample_projected_frame(
         output.fill(0.0);
         return Ok(());
     };
-    let source = u64::try_from(position.numerator / position.denominator)
+    let source = u64::try_from(position.numerator() / position.denominator())
         .map_err(|_| ElasticError::SampleCountOverflow)?;
     if terminal_source_end.is_some_and(|end| source >= end) {
         output.fill(0.0);
         return Ok(());
     }
     let speed = if let Some(next) = next {
-        next.sub(position)
-            .and_then(Fraction::as_f64)
+        next.checked_sub(position)
+            .and_then(Ratio::as_f64)
             .ok_or(ElasticError::SampleCountOverflow)?
     } else {
         span_speed(span, 0)?
     };
     super::super::source_sample::source_frame(
         resident,
-        super::super::source_sample::split_position((position.numerator, position.denominator))?,
+        super::super::source_sample::split_position((
+            position.numerator(),
+            position.denominator(),
+        ))?,
         speed,
         terminal_source_end,
         output,
@@ -422,8 +425,8 @@ impl<S: HasPool<f32>> WarpRenderer<S> {
             let output = output * channels;
             sample_projected_frame(
                 resident,
-                current.map(fraction),
-                next.map(fraction),
+                current.and_then(fraction),
+                next.and_then(fraction),
                 span,
                 self.terminal_source_end,
                 &mut pending[output..output + channels],
@@ -462,7 +465,7 @@ impl<S: HasPool<f32>> WarpRenderer<S> {
         let affine_speed = (frames != 0 && span.is_affine())
             .then(|| span_speed(span, 0))
             .transpose()?;
-        let mut position = span.source_ratio_at(0).map(fraction);
+        let mut position = span.source_ratio_at(0).and_then(fraction);
         for frame in 0..frames {
             let speed = if let Some(speed) = affine_speed {
                 speed
@@ -471,11 +474,11 @@ impl<S: HasPool<f32>> WarpRenderer<S> {
                     .ok()
                     .and_then(|frame| frame.checked_add(1))
                     .and_then(|frame| span.source_ratio_at(frame))
-                    .map(fraction);
+                    .and_then(fraction);
                 let speed = position
                     .zip(next)
-                    .and_then(|(position, next)| next.sub(position))
-                    .and_then(Fraction::as_f64)
+                    .and_then(|(position, next)| next.checked_sub(position))
+                    .and_then(Ratio::as_f64)
                     .ok_or(ElasticError::SampleCountOverflow)?;
                 position = next;
                 speed

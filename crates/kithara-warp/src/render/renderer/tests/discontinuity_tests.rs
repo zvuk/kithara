@@ -6,7 +6,7 @@ use kithara_test_utils::kithara;
 
 use super::*;
 use crate::{
-    render::trajectory::Fraction,
+    render::trajectory::Ratio,
     test_pools::{TestPools, sample_buffer},
 };
 
@@ -22,12 +22,12 @@ fn spec(rate: u32) -> AudioSpec {
     AudioSpec::stereo(NonZeroU32::new(rate).expect("sample rate"))
 }
 
-fn fraction((numerator, denominator): (u128, NonZeroU128)) -> Fraction {
-    Fraction::new(numerator, denominator.get()).expect("source coordinate")
+fn fraction((numerator, denominator): (u128, NonZeroU128)) -> Ratio {
+    Ratio::new(numerator, denominator).expect("source coordinate")
 }
 
-fn exact(value: Fraction) -> (u128, u128) {
-    (value.numerator, value.denominator.get())
+fn exact(value: Ratio) -> (u128, u128) {
+    (value.numerator(), value.denominator().get())
 }
 
 fn renderer(curve: SpeedCurve) -> WarpRenderer<TestPools> {
@@ -119,27 +119,29 @@ fn cut(renderer: &mut WarpRenderer<TestPools>, revision: u64) -> Vec<(u128, u128
 
 /// Output starts of `law` before the physical `end`, and the source phase the
 /// next output leaves past it.
-fn expected(law: SourceSpan, end: u64) -> (Vec<(u128, u128)>, Fraction) {
+fn expected(law: SourceSpan, end: u64) -> (Vec<(u128, u128)>, Ratio) {
     let starts = (0..law.output_frames())
         .map(|frame| fraction(law.source_ratio_at(frame).expect("law start")))
-        .take_while(|start| start.numerator / start.denominator < u128::from(end))
+        .take_while(|start| start.numerator() / start.denominator() < u128::from(end))
         .collect::<Vec<_>>();
     let count = u64::try_from(starts.len()).expect("output count");
     assert!(count < law.output_frames(), "the law reaches past the cut");
     let residual = fraction(law.source_ratio_at(count).expect("next start"))
-        .sub(Fraction::new(u128::from(end), 1).expect("physical end"))
+        .checked_sub(Ratio::new(u128::from(end), NonZeroU128::MIN).expect("physical end"))
         .expect("the next start lies at or past the physical end");
     (starts.into_iter().map(exact).collect(), residual)
 }
 
-fn carried(residual: Fraction, (rate, next, next_rate): (u32, u64, u32)) -> (u128, u128) {
+fn carried(residual: Ratio, (rate, next, next_rate): (u32, u64, u32)) -> (u128, u128) {
     exact(
-        Fraction::new(
-            residual.numerator * u128::from(next_rate),
-            residual.denominator.get() * u128::from(rate),
-        )
-        .and_then(|carried| carried.add(Fraction::new(u128::from(next), 1)?))
-        .expect("incoming coordinate"),
+        NonZeroU128::new(residual.denominator().get() * u128::from(rate))
+            .and_then(|denominator| {
+                Ratio::new(residual.numerator() * u128::from(next_rate), denominator)
+            })
+            .and_then(|carried| {
+                carried.checked_add(Ratio::new(u128::from(next), NonZeroU128::MIN)?)
+            })
+            .expect("incoming coordinate"),
     )
 }
 

@@ -1,4 +1,3 @@
-use std::sync::atomic::Ordering;
 pub use std::time::Duration;
 
 /// `dashmap` shards, and anything else built on `parking_lot_core`, block a worker once
@@ -10,7 +9,7 @@ use wasm_bindgen::JsCast;
 use wasm_safe_thread::Builder as WasmThreadBuilder;
 
 use super::sync::OnceLock;
-use crate::common::thread_id::{ACTIVE_NAMED_THREADS, thread_id_hash};
+use crate::common::thread_id::{counted, thread_id_hash};
 pub use crate::common::{
     thread_class::{ThreadClass, set_current_class},
     thread_id::active_named_thread_count,
@@ -46,19 +45,6 @@ pub fn keep_worker_alive() {
 
 pub type Thread = wasm_safe_thread::Thread;
 pub type ThreadId = wasm_safe_thread::ThreadId;
-
-fn counted<F, T>(f: F) -> impl FnOnce() -> T + Send + 'static
-where
-    F: FnOnce() -> T + Send + 'static,
-    T: Send + 'static,
-{
-    ACTIVE_NAMED_THREADS.fetch_add(1, Ordering::Release);
-    move || {
-        let result = f();
-        ACTIVE_NAMED_THREADS.fetch_sub(1, Ordering::Release);
-        result
-    }
-}
 
 #[derive(Default)]
 pub(crate) enum GateBackend {

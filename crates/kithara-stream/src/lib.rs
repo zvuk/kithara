@@ -15,6 +15,7 @@ mod source;
 mod stream;
 mod transition;
 mod wake;
+mod wav;
 
 #[cfg(any(test, feature = "mock"))]
 pub mod mock;
@@ -26,7 +27,7 @@ pub use kithara_storage::WaitOutcome;
 pub use media::{AudioCodec, ContainerFormat, MediaInfo, id3v2_tag_len, needs_exact_byte_sizes};
 pub use playhead::{CachedSpan, ChunkPosition, PlayheadRead, PlayheadState, PlayheadWrite};
 pub use preroll::PrerollHint;
-pub use profile::{ReaderInput, ReaderProfile, ReaderWarmup};
+pub use profile::{ReaderInput, ReaderProfile, ReaderWarmup, ResourceMetadata};
 pub use reader::{
     ConstructionGate, OpenedReader, OpenedVariantReader, ReaderControl, SessionReader,
     VariantReaderPlan, VariantReaderTake,
@@ -43,6 +44,7 @@ pub use transition::{
     OutgoingDisposition, VariantPromotion, VariantTransition, VariantTransitionId,
 };
 pub use wake::{DeferredWake, WorkerWake};
+pub use wav::{WAV_HEADER_BYTES, pcm_f32_wav_header};
 
 #[cfg(doctest)]
 #[doc = include_str!("../README.md")]

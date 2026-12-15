@@ -3,32 +3,10 @@ use std::{
     num::{NonZeroU32, NonZeroU128},
 };
 
+use kithara_signal::Ratio;
 use kithara_stretch::ElasticError;
 
-use super::{Fraction, Phase, Trajectory};
-
-impl Fraction {
-    fn compare(self, other: Self) -> Ordering {
-        let (mut first, mut first_denominator) = (self.numerator, self.denominator.get());
-        let (mut second, mut second_denominator) = (other.numerator, other.denominator.get());
-        let mut reversed = false;
-        loop {
-            let order = (first / first_denominator).cmp(&(second / second_denominator));
-            if order != Ordering::Equal {
-                return if reversed { order.reverse() } else { order };
-            }
-            let first_remainder = first % first_denominator;
-            let second_remainder = second % second_denominator;
-            if first_remainder == 0 || second_remainder == 0 {
-                let order = first_remainder.cmp(&second_remainder);
-                return if reversed { order.reverse() } else { order };
-            }
-            (first, first_denominator) = (first_denominator, first_remainder);
-            (second, second_denominator) = (second_denominator, second_remainder);
-            reversed = !reversed;
-        }
-    }
-}
+use super::{Phase, Trajectory};
 
 impl Trajectory {
     /// Finds the first output boundary reaching an exact source endpoint.
@@ -45,17 +23,11 @@ impl Trajectory {
         endpoint: (u128, NonZeroU128),
         limit: Option<u64>,
     ) -> Result<Option<u64>, ElasticError> {
-        let endpoint = Fraction {
-            numerator: endpoint.0,
-            denominator: endpoint.1,
-        };
+        let endpoint =
+            Ratio::new(endpoint.0, endpoint.1).ok_or(ElasticError::SampleCountOverflow)?;
         let reached = |position: (u128, NonZeroU128)| {
-            Fraction {
-                numerator: position.0,
-                denominator: position.1,
-            }
-            .compare(endpoint)
-                != Ordering::Less
+            Ratio::new(position.0, position.1)
+                .is_some_and(|position| position.compare(endpoint) != Ordering::Less)
         };
         if reached(self.at_offset(start, rate, 0)?) {
             return Ok(Some(0));
@@ -115,20 +87,20 @@ impl Trajectory {
         position: (u128, NonZeroU128),
     ) -> Result<(), ElasticError> {
         let position =
-            Fraction::new(position.0, position.1.get()).ok_or(ElasticError::SampleCountOverflow)?;
+            Ratio::new(position.0, position.1).ok_or(ElasticError::SampleCountOverflow)?;
         let previous = self.at_offset(start, rate, 0)?;
-        let previous = Fraction {
-            numerator: previous.0,
-            denominator: previous.1,
-        };
+        let previous =
+            Ratio::new(previous.0, previous.1).ok_or(ElasticError::SampleCountOverflow)?;
         let origin = self
             .curve_origin
             .map(|(origin, elapsed)| {
                 let translated = match position.compare(previous) {
-                    Ordering::Less => previous.sub(position).and_then(|offset| origin.sub(offset)),
-                    Ordering::Equal | Ordering::Greater => {
-                        position.sub(previous).and_then(|offset| origin.add(offset))
-                    }
+                    Ordering::Less => previous
+                        .checked_sub(position)
+                        .and_then(|offset| origin.checked_sub(offset)),
+                    Ordering::Equal | Ordering::Greater => position
+                        .checked_sub(previous)
+                        .and_then(|offset| origin.checked_add(offset)),
                 };
                 translated
                     .map(|origin| (origin, elapsed))

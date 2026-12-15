@@ -7,7 +7,10 @@ use std::{
     task::{Context, Poll, Waker},
 };
 
-use crate::sync::{Mutex, OnceLock};
+use crate::{
+    common::tokio::oncecell::{AbandonGuard, Claim, claim, settle_init},
+    sync::{Mutex, OnceLock},
+};
 
 #[derive(Default)]
 struct Init {
@@ -81,18 +84,11 @@ impl<T> OnceCell<T> {
             if let Some(value) = self.value.get() {
                 return Ok(value);
             }
-            let claim = {
+            let claimed = {
                 let mut init = self.init.lock();
-                if self.value.get().is_some() {
-                    Claim::Ready
-                } else if init.in_progress {
-                    Claim::Wait
-                } else {
-                    init.in_progress = true;
-                    Claim::Init
-                }
+                claim(&mut init.in_progress, self.value.get().is_some())
             };
-            match claim {
+            match claimed {
                 Claim::Ready => continue,
                 Claim::Wait => {
                     AwaitChange {
@@ -102,23 +98,10 @@ impl<T> OnceCell<T> {
                     .await;
                 }
                 Claim::Init => {
-                    let mut guard = AbandonGuard {
-                        armed: true,
-                        cell: self,
-                    };
+                    let mut guard = AbandonGuard::arm(|| self.finish_init());
                     let result = f().await;
-                    guard.armed = false;
-                    return match result {
-                        Ok(value) => {
-                            let stored = self.value.get_or_init(move || value);
-                            self.finish_init();
-                            Ok(stored)
-                        }
-                        Err(err) => {
-                            self.finish_init();
-                            Err(err)
-                        }
-                    };
+                    guard.disarm();
+                    return settle_init(&self.value, result, || self.finish_init());
                 }
             }
         }
@@ -161,12 +144,6 @@ impl<T> fmt::Debug for OnceCell<T> {
     }
 }
 
-enum Claim {
-    Ready,
-    Wait,
-    Init,
-}
-
 struct AwaitChange<'a, T> {
     cell: &'a OnceCell<T>,
     pending: Option<u64>,
@@ -204,19 +181,6 @@ impl<T> Drop for AwaitChange<'_, T> {
                 .lock()
                 .waiters
                 .retain(|(id, _)| *id != waiter_id);
-        }
-    }
-}
-
-struct AbandonGuard<'a, T> {
-    armed: bool,
-    cell: &'a OnceCell<T>,
-}
-
-impl<T> Drop for AbandonGuard<'_, T> {
-    fn drop(&mut self) {
-        if self.armed {
-            self.cell.finish_init();
         }
     }
 }
