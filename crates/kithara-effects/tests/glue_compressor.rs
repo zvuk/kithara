@@ -447,3 +447,45 @@ fn glue_compressor_bypass_discards_power_history_before_reactivation() {
     assert_eq!(actual, expected);
     assert_eq!(actual[0], input);
 }
+
+#[kithara::test]
+fn glue_compressor_above_knee_quiet_after_silence_cannot_recover_stale_makeup() {
+    for hz in [44_100, 48_000, 96_000] {
+        let mut effect = compressor(hz, 1.0, 125.0);
+        let loud = vec![1.0; usize::try_from(hz * 8).unwrap()];
+        let _ = render(&mut effect, [&loud, &loud], 257);
+        let silence = vec![0.0; usize::try_from(hz).unwrap()];
+        let _ = render(&mut effect, [&silence, &silence], 37);
+        let quiet = vec![0.05; usize::try_from(hz).unwrap()];
+        let output = render(&mut effect, [&quiet, &quiet], 127);
+        for &wet in &output[0] {
+            let gain_db = 20.0 * f64::from(wet / 0.05).log10();
+            assert!(
+                gain_db.abs() < 0.25,
+                "{hz} Hz: stale make-up gave {gain_db} dB"
+            );
+        }
+        let reduction = effect.take_gain_reduction_db();
+        assert!(reduction > 5.9);
+        let _ = render(&mut effect, [&quiet[..1], &quiet[..1]], 1);
+        assert!(effect.take_gain_reduction_db() > 0.01);
+    }
+}
+
+#[kithara::test]
+fn glue_compressor_each_gated_one_second_burst_matches_rms_within_one_db() {
+    let input = stress_corpus(Corpus::Gated, 48_000);
+    let mut effect = compressor(48_000, 1.0, 125.0);
+    let output = render(&mut effect, [&input[0], &input[1]], 257);
+    for (burst, (dry, wet)) in input[0]
+        .chunks(96_000)
+        .zip(output[0].chunks(96_000))
+        .enumerate()
+    {
+        let gain_db = 10.0 * (energy(wet) / energy(dry)).log10();
+        assert!(
+            gain_db.abs() <= 1.0,
+            "gated burst {burst}: {gain_db} dB RMS"
+        );
+    }
+}

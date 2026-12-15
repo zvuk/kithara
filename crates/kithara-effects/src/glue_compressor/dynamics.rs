@@ -3,7 +3,10 @@ use std::num::NonZeroU32;
 const MAX_REDUCTION_DB: f64 = 6.0;
 const ATTACK_SECONDS: f64 = 0.030;
 const ATTACK_POLE_FACTOR: f64 = 2.146_193_220_620_583;
-const LOUDNESS_SECONDS: f64 = 1.0;
+/// Power and make-up time constant. For a capped 6 dB step, the constant-RMS
+/// model bounds a 1 s burst's fractional energy deficit by
+/// `tau * (10^(6/10) - 1 + ln(10)*6/10) < 0.175`.
+const LOUDNESS_SECONDS: f64 = 0.040;
 const KNEE_DB: f64 = 6.0;
 const SILENT_POWER: f64 = 1e-24;
 const SETTLED_DB: f64 = 1e-9;
@@ -58,9 +61,9 @@ impl Dynamics {
         std::mem::take(&mut self.peak_reduction_db)
     }
 
-    /// Inactive detectors bound make-up by the releasing first pole; silence
-    /// targets unity. Falling make-up follows release, so old compensation
-    /// cannot outlive the attenuation it matched.
+    /// Silence relaxes the stored power ratio and make-up toward unity.
+    /// Inactive detectors bound make-up by the releasing first pole; falling
+    /// make-up follows release so compensation cannot outlive its attenuation.
     pub(super) fn gain(&mut self, peak: f64, power: f64, amount: f64) -> f64 {
         let requested = reduction_db(peak, amount);
         let mut target = requested;
@@ -82,6 +85,7 @@ impl Dynamics {
         self.compressed_power += self.loudness_step
             * (power * compression_gain * compression_gain - self.compressed_power);
         let makeup_target = if power <= SILENT_POWER {
+            self.compressed_power += self.release_step * (self.input_power - self.compressed_power);
             0.0
         } else if self.compressed_power > SILENT_POWER {
             let matched = (10.0 * (self.input_power / self.compressed_power).log10())
