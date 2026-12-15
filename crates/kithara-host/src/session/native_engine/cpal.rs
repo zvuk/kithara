@@ -341,10 +341,10 @@ const fn error_kind_code(kind: ErrorKind) -> StreamErrorCode {
 #[kithara::rtsan_forbid_blocking]
 fn report_error(stream_id: u64, error: &cpal::Error, failed: &mut HeapProd<ErrorKind>) {
     let kind = error.kind();
-    // Reserve one slot for device loss so repeated underruns cannot hide it.
+    // Reserve one slot for route changes so diagnostic traffic cannot hide them.
     if matches!(
         kind,
-        ErrorKind::DeviceNotAvailable | ErrorKind::StreamInvalidated
+        ErrorKind::DeviceNotAvailable | ErrorKind::StreamInvalidated | ErrorKind::DeviceChanged
     ) || failed.vacant_len() > 1
     {
         let _ = failed.try_push(kind);
@@ -456,18 +456,19 @@ mod tests {
     }
 
     #[kithara::test]
-    fn callback_notifications_reserve_room_for_loss_after_repeated_underruns() {
+    #[case::device_changed(ErrorKind::DeviceChanged)]
+    #[case::device_unavailable(ErrorKind::DeviceNotAvailable)]
+    #[case::stream_invalidated(ErrorKind::StreamInvalidated)]
+    fn callback_notifications_reserve_room_for_route_changes_after_repeated_underruns(
+        #[case] kind: ErrorKind,
+    ) {
         let (mut failed, mut received) = HeapRb::new(2).split();
         for _ in 0..4 {
             report_error(1, &cpal::Error::new(ErrorKind::Xrun), &mut failed);
         }
-        report_error(
-            1,
-            &cpal::Error::new(ErrorKind::DeviceNotAvailable),
-            &mut failed,
-        );
+        report_error(1, &cpal::Error::new(kind), &mut failed);
         assert_eq!(received.try_pop(), Some(ErrorKind::Xrun));
-        assert_eq!(received.try_pop(), Some(ErrorKind::DeviceNotAvailable));
+        assert_eq!(received.try_pop(), Some(kind));
         assert!(received.try_pop().is_none());
     }
 
