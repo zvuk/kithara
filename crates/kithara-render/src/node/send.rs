@@ -177,6 +177,15 @@ mod tests {
 
     const FRAMES: usize = 64;
 
+    /// One pass of `effect` over `input` on both channels as the send feeds it;
+    /// answers the left wet signal.
+    fn predict(effect: &mut dyn DeckEffect, input: &[f32]) -> Vec<f32> {
+        let mut wet = [vec![0.0; input.len()], vec![0.0; input.len()]];
+        let [left, right] = &mut wet;
+        effect.process([input, input], [&mut left[..], &mut right[..]]);
+        wet[0].clone()
+    }
+
     /// One pass of `processor` over `input` on both channels; answers the
     /// left wet signal, or `None` when the effect did not run.
     fn run(processor: &mut SendProcessor, input: &[f32]) -> Option<Vec<f32>> {
@@ -222,19 +231,20 @@ mod tests {
     fn a_gate_closed_during_the_filter_ringing_keeps_the_retained_response() {
         const DELAY: usize = 64;
         const REPEATS: usize = 4;
-        let effect = prepare(
-            &FeedbackDelayConfig::builder()
-                .capacity(NonZeroUsize::new(128).expect("capacity"))
-                .time(
-                    DelayTime::checked(f64::from(u16::try_from(DELAY).expect("delay frames")))
-                        .expect("a delay time"),
-                )
-                .feedback(Feedback::checked(0.5).expect("a feedback"))
-                .high_pass(FeedbackHighPass::MAX)
-                .build()
-                .expect("initial delay fits its capacity"),
-        );
-        let mut processor = SendProcessor { effect };
+        let config = FeedbackDelayConfig::builder()
+            .capacity(NonZeroUsize::new(128).expect("capacity"))
+            .time(
+                DelayTime::checked(f64::from(u16::try_from(DELAY).expect("delay frames")))
+                    .expect("a delay time"),
+            )
+            .feedback(Feedback::checked(0.5).expect("a feedback"))
+            .high_pass(FeedbackHighPass::MAX)
+            .build()
+            .expect("initial delay fits its capacity");
+        let mut processor = SendProcessor {
+            effect: prepare(&config),
+        };
+        let mut reference = prepare(&config);
         let mut open = vec![0.0; DELAY * 2];
         open[0] = 1.0;
         let excited = run(&mut processor, &open).expect("the excited send runs");
@@ -250,10 +260,41 @@ mod tests {
             excited[DELAY + 1..].iter().all(|sample| *sample == 0.0),
             "the first echo is one raw sample; the high-pass sits on later repeats"
         );
+        assert_eq!(
+            excited
+                .iter()
+                .map(|sample| sample.to_bits())
+                .collect::<Vec<_>>(),
+            predict(&mut reference, &open)
+                .iter()
+                .map(|sample| sample.to_bits())
+                .collect::<Vec<_>>(),
+            "the open gate returns the reference response"
+        );
         let silence = vec![0.0; DELAY];
         let mut peak = 1.0;
         for repeat in 1..=REPEATS {
             let wet = run(&mut processor, &silence).expect("the closed send keeps its tail");
+            assert_eq!(
+                wet.iter()
+                    .map(|sample| sample.to_bits())
+                    .collect::<Vec<_>>(),
+                predict(&mut reference, &silence)
+                    .iter()
+                    .map(|sample| sample.to_bits())
+                    .collect::<Vec<_>>(),
+                "repeat {repeat}: the closed gate keeps the reference response"
+            );
+            if repeat == 1 {
+                assert!(
+                    wet[1..].iter().any(|sample| *sample != 0.0),
+                    "the high-pass rings beyond the single impulse sample"
+                );
+                assert!(
+                    wet.iter().any(|sample| *sample < 0.0),
+                    "the high-pass ringing undershoots zero"
+                );
+            }
             let next = wet.iter().map(|sample| sample.abs()).fold(0.0, f32::max);
             assert!(
                 next > 0.0,
