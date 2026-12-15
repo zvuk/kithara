@@ -634,6 +634,7 @@ fn offline_reservation_sum_cannot_wrap_at_the_largest_quota(
 }
 
 /// Damage applied to a committed payload between a clean close and reopen.
+#[derive(Clone, Copy)]
 enum PayloadDamage {
     Truncated,
     Grown,
