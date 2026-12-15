@@ -91,7 +91,7 @@ impl TempoAdmission {
         let mut request = self.requests.remove(index);
         request.prepared = None;
         tracing::debug!(seq = ?receipt.seq(), outcome = ?receipt.outcome(), "tempo root receipt");
-        let retry = request.when == When::Next
+        let needs_placement = request.when == When::Next
             && matches!(
                 receipt.outcome(),
                 Outcome::Rejected(
@@ -102,7 +102,7 @@ impl TempoAdmission {
                         )
                 )
             );
-        if retry {
+        if needs_placement {
             self.insert(request);
         } else {
             self.answer(&request, Err(Rejection::Aborted));
