@@ -46,7 +46,7 @@ pub struct OutputDeviceSnapshot {
     pub requested: OutputDeviceSelection,
     pub active: Option<OutputDeviceInfo>,
     pub fell_back_to_default: bool,
-    pub fallback_reason: Option<String>,
+    pub reroute_reason: Option<String>,
 }
 
 impl OutputDeviceSnapshot {
@@ -70,7 +70,7 @@ impl OutputDeviceSnapshot {
     pub(crate) fn unavailable(&mut self) {
         if let OutputDeviceSelection::Named(id) = &self.requested {
             self.fell_back_to_default = true;
-            self.fallback_reason = Some(format!(
+            self.reroute_reason = Some(format!(
                 "Audio output {} is unavailable; using System Default",
                 id.as_str()
             ));
@@ -189,7 +189,7 @@ mod tests {
         assert!(snapshot.fell_back_to_default);
         assert!(
             snapshot
-                .fallback_reason
+                .reroute_reason
                 .as_deref()
                 .is_some_and(|reason| reason.contains("usb:42"))
         );

@@ -56,7 +56,7 @@ impl<'a, 'b: 'a> Node<'a> for &'a AudioNode<'b> {
             "diagnostic" => ReadValue::Text(
                 self.snapshot
                     .output_device
-                    .fallback_reason
+                    .reroute_reason
                     .as_deref()
                     .unwrap_or_default(),
             ),
@@ -89,7 +89,7 @@ mod tests {
         snapshot.output_device.requested =
             OutputDeviceSelection::Named(snapshot.output_devices[1].id.clone());
         snapshot.output_device.fell_back_to_default = true;
-        snapshot.output_device.fallback_reason = Some("USB DAC disconnected".into());
+        snapshot.output_device.reroute_reason = Some("USB DAC disconnected".into());
         let audio = AudioNode::new(&snapshot);
         let rows = audio.rows();
         assert_eq!(rows.len(), 3);

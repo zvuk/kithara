@@ -288,7 +288,7 @@ mod tests {
         );
         assert!(
             route
-                .fallback_reason
+                .reroute_reason
                 .as_deref()
                 .is_some_and(|reason| reason.contains("usb:lost"))
         );
