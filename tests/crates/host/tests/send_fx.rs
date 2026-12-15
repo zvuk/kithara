@@ -537,11 +537,8 @@ mod slot_params_and_production_rack {
         snap.lock().parameter(PARAM_0).expect("p")
     }
     fn new_queue(worker: PlayWorker<TestPools>) -> Queue<TestPools> {
-        Queue::new(
-            QueueConfig::builder()
-                .prep(ResourcePrep::builder().worker(worker).build())
-                .build(),
-        )
+        let prep = ResourcePrep::builder().worker(worker).build();
+        Queue::new(QueueConfig::builder().prep(prep).build())
     }
     fn frame_after(h: &OfflinePlayer, d: u64) -> SessionFrame {
         SessionFrame::new(i64::try_from(h.host().position() + d).expect("frame"))
@@ -550,10 +547,8 @@ mod slot_params_and_production_rack {
         assert!(samples.iter().all(|s| (*s - factor * LEVEL).abs() <= 1e-4));
     }
     async fn set_slot(h: &OfflinePlayer, at: When<SessionFrame>, v: f64) {
-        h.host()
-            .fx(at, vec![FxSlotChange::new(0, 0, v)])
-            .await
-            .expect("fx");
+        let b = vec![FxSlotChange::new(0, 0, v)];
+        h.host().fx(at, b).await.expect("fx");
     }
     async fn open_deck(h: &OfflinePlayer, c: &QueueControl<TestPools>, knob: RouteKnob) {
         let r = route_to(0, knob);

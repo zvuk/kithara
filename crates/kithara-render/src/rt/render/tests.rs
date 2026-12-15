@@ -1,6 +1,6 @@
-use std::num::{NonZeroU32, NonZeroU64};
+use std::num::NonZeroU32;
 
-use kithara_command::Seq;
+use kithara_command::{Batch, Port as _, When};
 use kithara_effects::{DeckEffect, FxParamChange, FxParamDescriptor, FxParamUnit, FxSlotParam};
 use kithara_test_utils::kithara;
 use num_traits::ToPrimitive;
@@ -188,7 +188,6 @@ fn play(
     let mut sizes = blocks.iter().cycle();
     let mut pending = changes.iter().peekable();
     let mut start = 0;
-    let mut next_seq = 1_u64;
     while start < input.len() {
         store.begin_block();
         let mut slot_changed = false;
@@ -196,8 +195,11 @@ fn play(
             match change {
                 TestChange::Route(change) => render.change_fx(change),
                 TestChange::Slot(change) => {
-                    let seq = Seq::new(NonZeroU64::new(next_seq).expect("seq"));
-                    next_seq += 1;
+                    let empty = Batch {
+                        basis: Vec::new(),
+                        commands: Vec::new(),
+                    };
+                    let seq = sender.send(When::Next, empty).expect("seq");
                     store.record_change(0, seq, *change);
                     slot_changed = true;
                 }

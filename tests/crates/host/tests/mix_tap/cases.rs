@@ -999,7 +999,10 @@ async fn production_group_fx_rack_four_sends_and_sixteen_inserts_play_retune_and
     use kithara::{
         host::{HostConfig, HostSettings, production_fx_rack},
         platform::time::{Duration, Instant},
-        play::{CurveShape, DeckParameter, DeckProgram, FxTarget, ParameterKnot, ResourcePrep},
+        play::{
+            CurveShape, DeckMixSettingsChange, DeckParameter, DeckProgram, FxTarget, ParameterKnot,
+            ResourcePrep,
+        },
         queue::{Queue, QueueConfig, Transition},
         signal::SessionFrame,
         warp::WarpConfig,
@@ -1036,7 +1039,7 @@ async fn production_group_fx_rack_four_sends_and_sixteen_inserts_play_retune_and
         };
         assert_eq!(deck_snap.parameter(r).expect("route").value(), Some(0.0));
     }
-    let (mut extras, mut controls) = (Vec::with_capacity(3), vec![h.control().clone()]);
+    let (mut extras, mut controls) = (Vec::with_capacity(3), vec![h.player().clone()]);
     for _ in 0..3 {
         let prep = ResourcePrep::builder()
             .worker(h.worker().clone())
@@ -1096,8 +1099,9 @@ async fn production_group_fx_rack_four_sends_and_sixteen_inserts_play_retune_and
     let mut max_callback = Duration::ZERO;
     for phase in 0..2 {
         if phase == 1 {
+            let mute = DeckMixSettingsChange::Volume(0.0.into());
             for c in &controls {
-                h.run(c, |q| q.set_volume(0.0)).await.expect("fader");
+                h.run(c, move |q| q.mix(When::Next, mute)).await.expect("v");
             }
         }
         for step in 0..if phase == 0 { 6 } else { 8 } {
@@ -1107,7 +1111,7 @@ async fn production_group_fx_rack_four_sends_and_sixteen_inserts_play_retune_and
                     h.run(c, move |q| q.fx(When::Next, r)).await.expect("flip");
                 }
             }
-            let c0 = h.control().clone();
+            let c0 = h.player().clone();
             let obs = move |_: &mut _| {
                 let t = Instant::now();
                 c0.tick().expect("tick");

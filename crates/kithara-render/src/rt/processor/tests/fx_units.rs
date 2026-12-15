@@ -254,37 +254,44 @@ fn units_with_one_and_four_parameters_take_changes_and_programs_on_each() {
     assert!(rack.validate(&[FxSlotChange::new(1, 3, 1.5)]).is_ok());
 
     let mut store = FxSlotStore::new(&rack, 8);
-    let fx = vec![Probe::boxed(1, 0, &rates()), Probe::boxed(4, 0, &rates())];
-    let (mut mixer, mut ends) = deck(fx);
+    let (mut mixer, mut ends) = deck(vec![
+        Probe::boxed(1, 0, &rates()),
+        Probe::boxed(4, 0, &rates()),
+    ]);
     let init = ends.deck.snapshot.read().clone();
     assert_eq!((init.fx[0].params.len(), init.fx[1].params.len()), (1, 4));
     start_dc(&mut mixer, &mut ends, &[A]);
-
-    let slot_seq = Seq::new(std::num::NonZeroU64::new(77).expect("seq"));
+    let cfg = kithara_command::ChannelConfig::builder().build();
+    let empty = Batch {
+        basis: Vec::new(),
+        commands: Vec::new(),
+    };
+    let slot_seq = kithara_command::channel::<DeckProtocol>(cfg)
+        .0
+        .send(When::Next, empty)
+        .expect("seq");
     store.begin_block();
     store.record_change(0, slot_seq, FxSlotChange::new(1, 3, 1.5));
     let mut chans = [[0.0_f32; BLOCK]; 6];
-    let inputs: [&[f32]; 0] = [];
     let mut outputs: Vec<&mut [f32]> = chans.iter_mut().map(<[f32; BLOCK]>::as_mut_slice).collect();
     let mut buffers = ProcBuffers {
-        inputs: &inputs,
+        inputs: &[],
         outputs: &mut outputs,
     };
     mixer.inbox.0.drain();
     let (level, fx_slots) = (mixer.inbox.0.scope(mixer.mixer.scope), Some(&store));
+    let start = frame_at(BLOCK);
     let turn = super::super::core::BlockTurn {
         context: None,
         fx_slots,
-        start: frame_at(BLOCK),
+        start,
         frames: BLOCK,
     };
     mixer.mixer.render_block_with_fx(level, turn, &mut buffers);
     let snap = ends.deck.snapshot.read().clone();
     let p13 = snap.parameter(param(1, 3)).expect("p13");
-    assert_eq!(
-        (p13.value(), p13.authority(), p13.program()),
-        (Some(1.5), Some(slot_seq), None)
-    );
+    assert_eq!(p13.value(), Some(1.5));
+    assert_eq!((p13.authority(), p13.program()), (Some(slot_seq), None));
     assert_eq!(snap.parameter(param(1, 1)).expect("p11").value(), Some(1.0));
 
     let epoch = live_epoch(&mut ends);
