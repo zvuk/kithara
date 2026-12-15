@@ -4366,7 +4366,9 @@ async fn a_ready_gate_never_outruns_the_bytes() {
 /// The live index still names a file the store can no longer open. The wait
 /// must stop claiming those bytes, and the slot must be fetched again.
 #[kithara::test(tokio)]
-async fn a_missing_file_behind_a_live_index_is_refetched() {
+#[case::settled(false)]
+#[case::downloading(true)]
+async fn a_missing_file_behind_a_live_index_is_refetched(#[case] downloading: bool) {
     let dir = tempfile::tempdir().expect("tempdir");
     let ctx = ctx_over(
         &AssetStore::builder(crate::test_pools::pools())
@@ -4412,8 +4414,31 @@ async fn a_missing_file_behind_a_live_index_is_refetched() {
         "precondition: the index still vouches for the deleted file"
     );
 
+    let claim = downloading.then(|| {
+        v.segments()[0].state().mark_missing();
+        claim_segment_zero(&v, &ctx)
+    });
+
     let mut buf = [0_u8; 8];
     let read = v.read_at(0, &mut buf).expect("read");
+    if let Some(claim) = claim {
+        assert!(matches!(read, ReadOutcome::Pending(_)));
+        assert!(
+            v.segments()[0].contains(&ctx.scope, 0..1),
+            "a read must preserve the active download's availability"
+        );
+        write_seg_bytes(&v, &ctx, 0, 64);
+        claim.into_loaded(64);
+        assert!(
+            v.segments()[0].state().is_loaded(),
+            "a read must not evict the active claim before it settles"
+        );
+        assert!(matches!(
+            v.read_at(0, &mut buf).expect("read committed bytes"),
+            ReadOutcome::Bytes(_)
+        ));
+        return;
+    }
     let gate = v.wait_range(0..8, Some(Duration::ZERO));
 
     assert!(

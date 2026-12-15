@@ -193,9 +193,10 @@ where
     /// The index named bytes the store can no longer open. Clear the voucher
     /// and return the slot to `Missing`, the same end state as an eviction.
     /// Leaving the voucher keeps the next wait `Ready`, and the reader spins
-    /// on `Pending(Retry)`. An empty range never consulted the index.
+    /// on `Pending(Retry)`. An empty range never consulted the index. A live
+    /// download still owns its resource and may not be openable until commit.
     fn reconcile_unopenable(&self, seg: &Segment, range: Range<u64>) -> StreamResult<()> {
-        if range.start >= range.end {
+        if range.start >= range.end || seg.state().is_downloading() {
             return Ok(());
         }
         self.scope
