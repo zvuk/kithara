@@ -241,6 +241,29 @@ where
         Ok(sent)
     }
 
+    fn ensure_tempo_reservation(
+        &mut self,
+        request: &mut Request,
+        epoch: SessionEpoch,
+    ) -> Result<bool, Rejection<PlayError>> {
+        if request.epoch != epoch {
+            if let Some(reserved) = request.reserved.take()
+                && let Some(channel) = &mut self.session.channel
+            {
+                channel.cancel_root(reserved);
+            }
+            request.epoch = epoch;
+        }
+        if request.reserved.is_none() {
+            match self.reserve_tempo(request.value, epoch) {
+                Ok((_, reserved)) => request.reserved = Some(reserved),
+                Err(PlayError::Full(_)) => return Ok(false),
+                Err(_) => return Err(Rejection::Unanswered),
+            }
+        }
+        Ok(true)
+    }
+
     fn place_tempo(
         &mut self,
         request: &mut Request,
@@ -267,20 +290,8 @@ where
         if !bounds.ready || self.shared_after(at) {
             return Ok(());
         }
-        if request.epoch != epoch {
-            if let Some(reserved) = request.reserved.take()
-                && let Some(channel) = &mut self.session.channel
-            {
-                channel.cancel_root(reserved);
-            }
-            request.epoch = epoch;
-        }
-        if request.reserved.is_none() {
-            match self.reserve_tempo(request.value, epoch) {
-                Ok((_, reserved)) => request.reserved = Some(reserved),
-                Err(PlayError::Full(_)) => return Ok(()),
-                Err(_) => return Err(Rejection::Unanswered),
-            }
+        if !self.ensure_tempo_reservation(request, epoch)? {
+            return Ok(());
         }
         match self.prepare_tempo(request, bounds, at, epoch) {
             Ok(prepared) => {
