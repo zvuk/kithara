@@ -10,7 +10,10 @@ use kithara_dsp::{
 };
 use num_traits::{AsPrimitive, ToPrimitive};
 
-use super::{DelayTime, Feedback, FeedbackDelayConfig, FeedbackHighPass, comb::FeedbackComb};
+use super::{
+    DelayTime, Feedback, FeedbackDelayConfig, FeedbackHighPass, comb::FeedbackComb,
+    param::DelayParam,
+};
 use crate::{DeckEffect, FxParamChange, FxParamDescriptor, FxParamMapping, FxParamUnit, consts};
 
 /// Stereo deck FX delay: unfiltered first echo, then a Butterworth high-pass on each repeat.
@@ -123,25 +126,27 @@ impl DeckEffect for FeedbackDelay {
     }
 
     fn set(&mut self, change: FxParamChange) {
-        match change.index {
-            0 => {
+        let Ok(param) = DelayParam::try_from(change.index) else {
+            return;
+        };
+        match param {
+            DelayParam::Time => {
                 if let Some(delay) = DelayTime::checked(change.value)
                     .and_then(|time| self.comb.tap(f64::from(time)).ok())
                 {
                     self.comb.retime(delay);
                 }
             }
-            1 => {
+            DelayParam::Feedback => {
                 if let Some(feedback) = change.value.to_f32().and_then(Feedback::checked) {
                     self.comb.set_gain(f32::from(feedback));
                 }
             }
-            2 => {
+            DelayParam::HighPass => {
                 if let Some(cutoff) = change.value.to_f32().and_then(FeedbackHighPass::checked) {
                     self.tune(cutoff);
                 }
             }
-            _ => {}
         }
     }
 

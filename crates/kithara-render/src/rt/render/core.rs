@@ -109,28 +109,29 @@ impl RenderPass {
         programs: &DeckPrograms,
     ) -> Result<(), GainShapeError> {
         self.prepare_output(Some(programs));
-        for index in [
-            DeckParameter::TRIM,
-            DeckParameter::VOLUME,
-            DeckParameter::CROSSFADER,
+        for (parameter, index) in [
+            (DeckParameter::Trim, DeckParameter::TRIM),
+            (DeckParameter::Volume, DeckParameter::VOLUME),
+            (DeckParameter::Crossfader, DeckParameter::CROSSFADER),
         ] {
             if let Some(value) = programs.values(index, frames).and_then(<[f64]>::last) {
                 let value: f32 = value.as_();
-                match index {
-                    DeckParameter::TRIM => {
+                match parameter {
+                    DeckParameter::Trim => {
                         self.trim_value = value;
                         self.trim.set_value(value);
                         self.trim.reset_to_target();
                     }
-                    DeckParameter::VOLUME => self
+                    DeckParameter::Volume => self
                         .mix
                         .apply_change(DeckMixSettingsChange::Volume(value.into())),
-                    _ => {
+                    DeckParameter::Crossfader => {
                         if let Some(value) = CrossfaderGain::checked(value) {
                             self.mix
                                 .apply_change(DeckMixSettingsChange::Crossfader(value));
                         }
                     }
+                    _ => unreachable!("only channel controls are advanced"),
                 }
             }
         }

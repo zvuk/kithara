@@ -1,0 +1,80 @@
+id: idioms.no-raw-index-match
+message: |
+  Dispatch a selection through a domain enum instead of raw integer arms.
+  Give the effect, control, or view a single checked from_index/TryFrom
+  conversion in its declared order, then match the named variants.
+  This rule targets selection identifiers (index/idx, slot, mode, tab,
+  param/parameter, param_id/parameter_id, including snake_case prefixes).
+  Counts, arithmetic, numeric lookup tables, and protocol values are outside
+  this syntactic rule;
+  canonical methods returning Self, Option<Self>, or Result<Self, _> may
+  own the integer conversion.
+severity: error
+language: Rust
+files:
+  - crates/**/src/**/*.rs
+ignores:
+  - "**/tests/**"
+  - "**/test_*.rs"
+  - "**/*_test.rs"
+  - "**/*_tests.rs"
+  - "**/tests.rs"
+rule:
+  all:
+    - kind: match_expression
+    - has:
+        field: value
+        any:
+          - kind: identifier
+            regex: '(^|_)(index|idx|slot|mode|tab|param|parameter|param_id|parameter_id)$'
+          - kind: field_expression
+            has:
+              field: field
+              regex: '(^|_)(index|idx|slot|mode|tab|param|parameter|param_id|parameter_id)$'
+          - kind: call_expression
+            has:
+              field: function
+              kind: field_expression
+              has:
+                field: field
+                regex: '(^|_)(index|idx|slot|mode|tab|param|parameter|param_id|parameter_id)$'
+    - has:
+        kind: match_block
+        has:
+          kind: match_arm
+          has:
+            field: pattern
+            kind: match_pattern
+            has:
+              kind: integer_literal
+          precedes:
+            kind: match_arm
+            has:
+              field: pattern
+              kind: match_pattern
+              has:
+                kind: integer_literal
+            stopBy: end
+    - has:
+        kind: match_block
+        has:
+          kind: match_arm
+          not:
+            has:
+              field: value
+              any:
+                - kind: integer_literal
+                - kind: float_literal
+                - kind: binary_expression
+                - kind: unary_expression
+    - not:
+        inside:
+          kind: function_item
+          all:
+            - has:
+                field: name
+                regex: '^(from|try_from|from_index)$'
+            - has:
+                field: return_type
+                regex: '^(Self|Option\s*<\s*Self\s*>|Result\s*<\s*Self\s*,.*>)$'
+          stopBy: end
