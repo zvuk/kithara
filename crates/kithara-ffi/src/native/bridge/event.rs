@@ -474,6 +474,7 @@ mod tests {
                     .try_lock()
                     .expect("metadata callback may reenter the registry");
                 assert!(!items.is_empty());
+                drop(items);
                 *self.seen.lock() = true;
             }
         }

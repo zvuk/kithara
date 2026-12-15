@@ -1545,9 +1545,7 @@ mod tests {
                 item.state.lock(),
                 item.observers.as_ref(),
                 &ResourceMetadata::builder()
-                    .maybe_duration(
-                        Some(42.5).map(kithara::platform::time::Duration::from_secs_f64),
-                    )
+                    .maybe_duration(Some(Duration::from_secs_f64(42.5)))
                     .has_protected_content(true)
                     .is_live(false)
                     .metadata(kithara::decode::TrackMetadata::default())
@@ -1587,9 +1585,7 @@ mod tests {
                 item.state.lock(),
                 item.observers.as_ref(),
                 &ResourceMetadata::builder()
-                    .maybe_duration(
-                        Some(15.0).map(kithara::platform::time::Duration::from_secs_f64),
-                    )
+                    .maybe_duration(Some(Duration::from_secs_f64(15.0)))
                     .has_protected_content(true)
                     .is_live(false)
                     .metadata(kithara::decode::TrackMetadata::default())
