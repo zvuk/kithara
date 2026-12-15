@@ -155,7 +155,7 @@ pub(crate) enum ResolvedSource {
     },
 }
 
-fn without_credentials(headers: kithara_net::Headers) -> kithara_net::Headers {
+fn without_credentials(headers: &kithara_net::Headers) -> kithara_net::Headers {
     let mut retained = kithara_net::Headers::default();
     for (name, value) in headers.iter() {
         if !["authorization", "proxy-authorization", "cookie"]
@@ -276,7 +276,7 @@ where
     let mut response = response.map_err(network_error)?;
     let effective_url = response.url.clone().unwrap_or_else(|| url.clone());
     if url.origin() != effective_url.origin() {
-        config.headers = config.headers.take().map(without_credentials);
+        config.headers = config.headers.as_ref().map(without_credentials);
     }
     let url = effective_url;
     let class = classify_headers(response.headers.get("content-type"));
@@ -319,7 +319,7 @@ mod tests {
             headers.insert(name, "source-only");
         }
         headers.insert("x-request-id", "retained");
-        let filtered = without_credentials(headers);
+        let filtered = without_credentials(&headers);
         assert_eq!(filtered.iter().count(), 1);
         assert_eq!(filtered.get("x-request-id"), Some("retained"));
     }
