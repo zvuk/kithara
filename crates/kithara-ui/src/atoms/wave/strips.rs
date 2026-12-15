@@ -180,8 +180,8 @@ pub(crate) struct StripRequest<'wave> {
     pub(crate) first_bar: i64,
 }
 
-struct TileCanvas<'a> {
-    buf: &'a mut [u8],
+struct TileCanvas<'buf> {
+    buf: &'buf mut [u8],
     available_h: f32,
     axis: f32,
     top_px: f32,

@@ -4,7 +4,9 @@ use num_traits::cast::AsPrimitive;
 
 use crate::render::{WaveBands, WaveBucket, Zoom};
 
-pub(super) const SMOOTH_RADIUS: usize = 2;
+pub(super) mod consts {
+    pub(crate) const SMOOTH_RADIUS: usize = 2;
+}
 
 /// Folded peak and steady-level floor for one bar across active bands and stereo sides.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

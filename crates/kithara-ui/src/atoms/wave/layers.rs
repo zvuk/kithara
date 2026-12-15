@@ -6,7 +6,7 @@ use num_traits::cast::AsPrimitive;
 use super::zoom_math::{bar_bucket_range, bar_grid, norm_to_x, window_bounds};
 use super::{
     bars::{self, Played},
-    zoom_math::{FoldedBar, SMOOTH_RADIUS, band_count, fold_bucket_range, lookback_buckets},
+    zoom_math::{FoldedBar, band_count, consts, fold_bucket_range, lookback_buckets},
 };
 use crate::{
     draw::{DrawListBuilder, FillRule, Pt, Rect, Rgba, Verb},
@@ -49,8 +49,8 @@ pub(super) struct LineSegment {
 }
 
 #[derive(Clone, Copy)]
-pub(super) struct OverviewWave<'a> {
-    pub(super) buckets: &'a [WaveBucket],
+pub(super) struct OverviewWave<'wave> {
+    pub(super) buckets: &'wave [WaveBucket],
     pub(super) played: Option<Played>,
     pub(super) bands: WaveBands,
     pub(super) metrics: WaveSkin,
@@ -59,8 +59,8 @@ pub(super) struct OverviewWave<'a> {
 
 #[cfg(test)]
 #[derive(Clone, Copy)]
-pub(super) struct WindowBars<'a> {
-    pub(super) buckets: &'a [WaveBucket],
+pub(super) struct WindowBars<'wave> {
+    pub(super) buckets: &'wave [WaveBucket],
     pub(super) played: Option<Played>,
     pub(super) bands: WaveBands,
     pub(super) metrics: WaveSkin,
@@ -69,8 +69,8 @@ pub(super) struct WindowBars<'a> {
     pub(super) zoom: f32,
 }
 
-struct BarLayerPlan<'a> {
-    folded: &'a [Option<FoldedBar>],
+struct BarLayerPlan<'plan> {
+    folded: &'plan [Option<FoldedBar>],
     played: Option<Played>,
     vis_range: Range<usize>,
     bands: WaveBands,
@@ -98,8 +98,8 @@ pub(super) fn smooth_at(
     count: usize,
 ) -> Option<SmoothedHeights> {
     folded.get(index)?.as_ref()?;
-    let start = index.saturating_sub(SMOOTH_RADIUS);
-    let end = (index + SMOOTH_RADIUS + 1).min(folded.len());
+    let start = index.saturating_sub(consts::SMOOTH_RADIUS);
+    let end = (index + consts::SMOOTH_RADIUS + 1).min(folded.len());
     let mut left_sum = [0.0_f32; 4];
     let mut right_sum = [0.0_f32; 4];
     let mut samples = 0_u32;

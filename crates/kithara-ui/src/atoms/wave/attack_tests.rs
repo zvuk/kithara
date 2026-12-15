@@ -515,7 +515,7 @@ fn scrolling_by_whole_bars_preserves_shape_heights_peak_lines_and_hit_lines() {
 
 #[kithara::test]
 fn stored_waveform_buckets_render_three_layers_in_overview_and_hero_without_reanalysis() {
-    struct StoredReads<'a>(&'a [WaveBucket]);
+    struct StoredReads<'wave>(&'wave [WaveBucket]);
 
     impl Reads for StoredReads<'_> {
         fn get(&self, endpoint: &str) -> Option<ReadValue<'_>> {
