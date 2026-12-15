@@ -858,7 +858,7 @@ mod tests {
         let manifest = Manifest::start(spec(), system()).expect("start manifest");
         manifest.write_atomic(&path).expect("initial manifest");
         let before = fs::read(&path).expect("read initial bytes");
-        let temporary = super::temporary_path(&path).expect("staging path");
+        let temporary = temporary_path(&path).expect("staging path");
         fs::write(&temporary, b"another writer").expect("occupy staging");
         let mut finalized = manifest.clone();
         finalized.finalize(0, true).expect("finalize manifest");
