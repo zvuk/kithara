@@ -1,10 +1,12 @@
 use std::{
     collections::BTreeMap,
+    fs,
     ops::Range,
     path::{Path as FsPath, PathBuf},
 };
 
 use anyhow::{Context as _, Result};
+use kithara_devtools_context::manifest;
 use kithara_devtools_ratchet::{
     exclude::item_attrs,
     fix::{FixOutcome, SourceRewriter, block::BlockRange, expand_blocks, line_start},
@@ -41,6 +43,71 @@ pub(super) fn check_impls(
     };
     visitor.visit_file(&file);
     visitor.findings
+}
+
+/// Collect named `macro_rules!` items whose token text matches `predicate`.
+pub(super) fn collect_named_macros(
+    source: &str,
+    mut predicate: impl FnMut(&str) -> bool,
+) -> Vec<(String, usize)> {
+    let Ok(file) = syn::parse_file(source) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    collect_named_macros_in(&file.items, &mut predicate, &mut out);
+    out
+}
+
+fn collect_named_macros_in(
+    items: &[Item],
+    predicate: &mut impl FnMut(&str) -> bool,
+    out: &mut Vec<(String, usize)>,
+) {
+    for item in items {
+        match item {
+            Item::Macro(item) => {
+                let Some(name) = item.ident.as_ref().map(ToString::to_string) else {
+                    continue;
+                };
+                let tokens = item.mac.tokens.to_string();
+                if predicate(&tokens) {
+                    out.push((name, item.mac.path.span().start().line));
+                }
+            }
+            Item::Mod(module) => {
+                if let Some((_, nested)) = &module.content {
+                    collect_named_macros_in(nested, predicate, out);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Ensure each crate manifest gains a workspace dependency named `dep`.
+pub(super) fn ensure_workspace_deps(
+    ctx: &Context<'_>,
+    manifests: impl IntoIterator<Item = PathBuf>,
+    dep: &str,
+    outcome: &mut FixOutcome,
+) -> Result<()> {
+    for manifest_path in manifests {
+        let source = fs::read_to_string(&manifest_path)
+            .with_context(|| format!("read {}", manifest_path.display()))?;
+        let Some(rewritten) =
+            manifest::add_workspace_dependency(&source, dep, &manifest_path, ctx.metadata)?
+        else {
+            continue;
+        };
+        fs::write(&manifest_path, rewritten)
+            .with_context(|| format!("write {}", manifest_path.display()))?;
+        outcome.writes += 1;
+        outcome.changes.push(format!(
+            "{}: added workspace {dep} dependency",
+            relative_to(ctx.workspace_root, &manifest_path).display()
+        ));
+    }
+    Ok(())
 }
 
 struct DerivableVisitor<'name, Predicate> {
@@ -166,17 +233,8 @@ pub(super) fn run(
         return Ok(Vec::new());
     }
     let mut out = Vec::new();
-    for path in ctx.scan.rs_files(ctx.scope)?.iter() {
-        let Some(src) = ctx.scan.source(path) else {
-            continue;
-        };
-        let Ok(file) = syn::parse_file(&src) else {
-            continue;
-        };
-        let rel = relative_to(ctx.workspace_root, path)
-            .to_string_lossy()
-            .replace('\\', "/");
-        for candidate in candidates(&src, &file, kind) {
+    super::runner::walk_scanned_rs(ctx, |_path, src, rel, file| {
+        for candidate in candidates(src, file, kind) {
             let detail = candidate.skip.map_or_else(
                 || {
                     format!(
@@ -193,12 +251,15 @@ pub(super) fn run(
                 },
             );
             let key = format!("{rel}:{}:0", candidate.line);
-            out.push(match severity {
-                DerivableSeverity::Deny => Violation::deny(kind.id(), key, detail),
-                DerivableSeverity::Warn => Violation::warn(kind.id(), key, detail),
-            });
+            out.push(super::runner::violation_with_severity(
+                kind.id(),
+                severity,
+                key,
+                detail,
+            ));
         }
-    }
+        Ok(())
+    })?;
     out.sort_by(|a, b| a.key.cmp(&b.key));
     Ok(out)
 }
@@ -208,20 +269,11 @@ pub(super) fn fix(ctx: &Context<'_>, kind: Kind, enabled: bool) -> Result<FixOut
         return Ok(FixOutcome::default());
     }
     let mut outcome = FixOutcome::default();
-    for path in ctx.scan.rs_files(ctx.scope)?.iter() {
-        let Some(src) = ctx.scan.source(path) else {
-            continue;
-        };
-        let Ok(file) = syn::parse_file(&src) else {
-            continue;
-        };
-        let rel = relative_to(ctx.workspace_root, path)
-            .to_string_lossy()
-            .replace('\\', "/");
-        let found = candidates(&src, &file, kind);
+    super::runner::walk_scanned_rs(ctx, |path, src, rel, file| {
+        let found = candidates(src, file, kind);
         let mut insertions = BTreeMap::<usize, Vec<String>>::new();
         let mut replacements = Vec::<Replacement>::new();
-        let mut rewriter = SourceRewriter::new(&src);
+        let mut rewriter = SourceRewriter::new(src);
         for candidate in found {
             if let Some(reason) = candidate.skip {
                 outcome.skipped.push(format!(
@@ -258,12 +310,13 @@ pub(super) fn fix(ctx: &Context<'_>, kind: Kind, enabled: bool) -> Result<FixOut
             rewriter.replace(replacement.range, replacement.text);
         }
         if rewriter.is_empty() {
-            continue;
+            return Ok(());
         }
         let rewritten = rewriter.finish().context("apply derive-collapse edits")?;
         ctx.scan.write(path, rewritten)?;
         outcome.writes += 1;
-    }
+        Ok(())
+    })?;
     Ok(outcome)
 }
 
@@ -410,6 +463,24 @@ pub(super) fn impl_range(src: &str, impl_block: &ItemImpl) -> Range<usize> {
     range
 }
 
+struct CandidateSeed {
+    additions: Vec<Insertion>,
+    skip: Option<&'static str>,
+    type_name: String,
+}
+
+fn base_candidate(src: &str, impl_block: &ItemImpl, seed: CandidateSeed) -> Candidate {
+    Candidate {
+        skip: seed.skip,
+        type_name: seed.type_name,
+        additions: seed.additions,
+        impl_ranges: vec![impl_range(src, impl_block)],
+        replacements: Vec::new(),
+        scope_path: Vec::new(),
+        line: impl_block.impl_token.span.start().line,
+    }
+}
+
 fn from_candidate(src: &str, impl_block: &ItemImpl) -> Option<Candidate> {
     let trait_path = impl_trait(impl_block)?;
     if !path_ends(trait_path, "From") || impl_block.items.len() != 1 {
@@ -444,19 +515,19 @@ fn from_candidate(src: &str, impl_block: &ItemImpl) -> Option<Candidate> {
     if !is_from_ctor(body, &param.ident, &type_name) {
         return None;
     }
-    Some(Candidate {
-        type_name,
-        impl_ranges: vec![impl_range(src, impl_block)],
-        line: impl_block.impl_token.span.start().line,
-        additions: Vec::new(),
-        replacements: Vec::new(),
-        scope_path: Vec::new(),
-        skip: impl_block
-            .generics
-            .where_clause
-            .as_ref()
-            .map(|_| "impl has a where-clause"),
-    })
+    Some(base_candidate(
+        src,
+        impl_block,
+        CandidateSeed {
+            additions: Vec::new(),
+            skip: impl_block
+                .generics
+                .where_clause
+                .as_ref()
+                .map(|_| "impl has a where-clause"),
+            type_name,
+        },
+    ))
 }
 
 fn is_from_ctor(expr: &Expr, param: &syn::Ident, type_name: &str) -> bool {
@@ -512,22 +583,22 @@ fn deref_candidate(src: &str, impl_block: &ItemImpl, _impls: &[&ItemImpl]) -> Op
         return None;
     }
     let type_name = self_ty_name(&impl_block.self_ty)?;
-    Some(Candidate {
-        type_name,
-        impl_ranges: vec![impl_range(src, impl_block)],
-        line: impl_block.impl_token.span.start().line,
-        additions: vec![Insertion {
-            at: 0,
-            text: format!(
-                "{}|{}",
-                field.member.to_token_stream(),
-                target.to_token_stream()
-            ),
-        }],
-        replacements: Vec::new(),
-        scope_path: Vec::new(),
-        skip: None,
-    })
+    Some(base_candidate(
+        src,
+        impl_block,
+        CandidateSeed {
+            additions: vec![Insertion {
+                text: format!(
+                    "{}|{}",
+                    field.member.to_token_stream(),
+                    target.to_token_stream()
+                ),
+                at: 0,
+            }],
+            skip: None,
+            type_name,
+        },
+    ))
 }
 
 fn display_candidate(src: &str, impl_block: &ItemImpl) -> Option<Candidate> {
@@ -552,15 +623,15 @@ fn display_candidate(src: &str, impl_block: &ItemImpl) -> Option<Candidate> {
         return None;
     };
     let attr = display_attribute(src, body, &formatter)?;
-    Some(Candidate {
-        type_name: self_ty_name(&impl_block.self_ty)?,
-        impl_ranges: vec![impl_range(src, impl_block)],
-        line: impl_block.impl_token.span.start().line,
-        additions: vec![Insertion { at: 0, text: attr }],
-        replacements: Vec::new(),
-        scope_path: Vec::new(),
-        skip: None,
-    })
+    Some(base_candidate(
+        src,
+        impl_block,
+        CandidateSeed {
+            additions: vec![Insertion { text: attr, at: 0 }],
+            skip: None,
+            type_name: self_ty_name(&impl_block.self_ty)?,
+        },
+    ))
 }
 
 fn display_attribute(src: &str, body: &Expr, formatter: &str) -> Option<String> {
@@ -681,8 +752,8 @@ fn complete_additions(
                 .expect("invariant: display_candidate always pushes exactly one addition");
             add_derive(src, item, kind.derive(), item_start, candidate);
             candidate.additions.push(Insertion {
-                at: item_start,
                 text: indent_attribute(src, item_start, &attr.text),
+                at: item_start,
             });
         }
     }
@@ -734,12 +805,12 @@ fn complete_from(
         return;
     }
     candidate.additions.push(Insertion {
-        at: line_start(src, variant.ident.span().byte_range().start),
         text: indent_attribute(
             src,
             line_start(src, variant.ident.span().byte_range().start),
             "#[from]\n",
         ),
+        at: line_start(src, variant.ident.span().byte_range().start),
     });
 }
 
@@ -829,8 +900,8 @@ fn complete_deref(src: &str, item: &Item, item_start: usize, candidate: &mut Can
     if field_count(&value.fields) > 1 {
         let field_start = field_declaration_start(src, field);
         candidate.additions.push(Insertion {
-            at: field_start,
             text: indent_attribute(src, field_start, "#[deref]\n"),
+            at: field_start,
         });
     }
 }
@@ -854,8 +925,8 @@ fn add_derive(src: &str, item: &Item, derive: &str, item_start: usize, candidate
         return;
     }
     candidate.additions.push(Insertion {
-        at: item_start,
         text: indent_attribute(src, item_start, &format!("#[derive({derive})]\n")),
+        at: item_start,
     });
 }
 
@@ -1021,8 +1092,8 @@ fn coalesce_deref_mut(
                 {
                     let field_start = field_declaration_start(src, selected);
                     candidate.additions.push(Insertion {
-                        at: field_start,
                         text: indent_attribute(src, field_start, "#[deref_mut]\n"),
+                        at: field_start,
                     });
                 }
             }
@@ -1033,11 +1104,21 @@ fn coalesce_deref_mut(
 
 #[cfg(test)]
 mod tests {
-    use super::check_impls;
+    use super::{check_impls, collect_named_macros};
 
     #[test]
     fn visits_nested_impls_in_source_order_with_check_specific_predicates() {
-        let source = "impl Other for Outer {\n fn nested() {\n  impl fmt::Debug for module::Inner {}\n }\n}\n#[custom]\nimpl Debug for Skipped {}\nimpl Debug for Last {}\nimpl Last {}\n";
+        let source = concat!(
+            "impl Other for Outer {\n",
+            " fn nested() {\n",
+            "  impl fmt::Debug for module::Inner {}\n",
+            " }\n",
+            "}\n",
+            "#[custom]\n",
+            "impl Debug for Skipped {}\n",
+            "impl Debug for Last {}\n",
+            "impl Last {}\n",
+        );
         let findings = check_impls(source, "Debug", |implementation| {
             implementation.attrs.is_empty()
         });
@@ -1047,5 +1128,20 @@ mod tests {
     #[test]
     fn ignores_invalid_source() {
         assert!(check_impls("impl {", "Debug", |_| true).is_empty());
+    }
+
+    #[test]
+    fn collect_named_macros_filters_by_predicate_and_walks_modules() {
+        let source = concat!(
+            "macro_rules! keep { () => { enum X {} } }\n",
+            "#[cfg(test)] mod tests { ",
+            "macro_rules! nested { () => { const ALL: u8 = 0; } } ",
+            "}\n",
+            "macro_rules! drop { () => { struct Y; } }\n",
+        );
+        let findings = collect_named_macros(source, |tokens| {
+            tokens.contains("enum") || tokens.contains("const ALL")
+        });
+        assert_eq!(findings, [("keep".to_owned(), 1), ("nested".to_owned(), 2)]);
     }
 }

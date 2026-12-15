@@ -1,7 +1,7 @@
 use proc_macro::TokenStream;
 use quote::quote;
 use syn::{
-    Data, DeriveInput, Error, Fields, Ident, LitStr, Token,
+    DeriveInput, Error, Fields, Ident, LitStr, Token,
     parse::{Parse, ParseStream},
 };
 
@@ -47,10 +47,7 @@ fn expand_inner(input: DeriveInput) -> syn::Result<proc_macro2::TokenStream> {
         .find(|attr| attr.path().is_ident("enum_str"))
         .ok_or_else(|| Error::new_spanned(&input.ident, "missing #[enum_str(...)]"))?
         .parse_args::<Options>()?;
-    let Data::Enum(data) = input.data else {
-        return Err(Error::new_spanned(input.ident, "EnumStr requires an enum"));
-    };
-    let name = input.ident;
+    let (name, generics, data) = crate::support::require_enum(input, "EnumStr requires an enum")?;
     let all = options.all;
     let method = options.method;
     let names: Vec<_> = data
@@ -67,7 +64,7 @@ fn expand_inner(input: DeriveInput) -> syn::Result<proc_macro2::TokenStream> {
         };
         quote!(#pattern => #value)
     });
-    let (impl_generics, ty_generics, where_clause) = input.generics.split_for_impl();
+    let (impl_generics, ty_generics, where_clause) = generics.split_for_impl();
     Ok(quote! {
         impl #impl_generics #name #ty_generics #where_clause {
             pub const #all: &'static [&'static str] = &[#(#names),*];

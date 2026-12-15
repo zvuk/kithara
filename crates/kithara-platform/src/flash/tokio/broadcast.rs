@@ -8,6 +8,9 @@ use std::{
 
 use parking_lot::Mutex;
 
+use super::waiter::{
+    Parked, continue_after_park, park_engine, park_native, retain_other_wakers, take_cancelled,
+};
 use crate::{
     backend::tokio::sync::broadcast as inner,
     flash::{
@@ -226,13 +229,6 @@ pub struct Receiver<T> {
     inner: inner::Receiver<T>,
 }
 
-/// How a [`Recv`] parked, so re-poll and `Drop` use the matching teardown.
-/// `Real` carries the waker clone for exact-entry removal on `Drop`.
-enum Parked {
-    Engine(system::AsyncHandle),
-    Real(Waker),
-}
-
 impl<T: Clone> Receiver<T> {
     /// Receive the next message, awaiting one while the channel is open and empty.
     pub fn recv(&mut self) -> Recv<'_, T> {
@@ -267,16 +263,8 @@ impl<T: Clone> Future for Recv<'_, T> {
     /// either observed by this `try_recv` or wakes the waiter registered here.
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let rx = &mut *self.get_mut().rx;
-        match rx.pending.as_ref() {
-            Some(Parked::Engine(handle)) => {
-                if handle.granted() {
-                    rx.pending = None;
-                } else {
-                    return Poll::Pending;
-                }
-            }
-            Some(Parked::Real(_)) => rx.pending = None,
-            None => {}
+        if !continue_after_park(&mut rx.pending) {
+            return Poll::Pending;
         }
         let mut gate = rx.shared.gate.lock();
         match rx.inner.try_recv() {
@@ -299,18 +287,15 @@ impl<T: Clone> Future for Recv<'_, T> {
                 }
                 match rx.shared.backend {
                     Backend::Engine(cvid) => {
-                        let (handle, adv) =
-                            system::register_channel_async(cvid, cx.waker().clone());
+                        let (parked, adv) = park_engine(cvid, cx.waker().clone());
                         gate.engine_waiters += 1;
-                        rx.pending = Some(Parked::Engine(handle));
+                        rx.pending = Some(parked);
                         drop(gate);
                         adv.fire();
                     }
                     Backend::Native => {
                         trace_native_from_ambient("broadcast", "recv_park");
-                        let waker = cx.waker().clone();
-                        gate.wakers.push(waker.clone());
-                        rx.pending = Some(Parked::Real(waker));
+                        rx.pending = Some(park_native(cx.waker().clone(), &mut gate.wakers));
                         drop(gate);
                     }
                 }
@@ -324,17 +309,8 @@ impl<T> Drop for Recv<'_, T> {
     /// Removes only its own waker on drop, so a send cannot wake an already-dropped future; mirrors
     /// the same drop-race guard in `mpsc` and `oneshot`.
     fn drop(&mut self) {
-        match self.rx.pending.take() {
-            Some(Parked::Real(waker)) => {
-                self.rx
-                    .shared
-                    .gate
-                    .lock()
-                    .wakers
-                    .retain(|w| !w.will_wake(&waker));
-            }
-            Some(Parked::Engine(handle)) => drop(handle),
-            None => {}
+        if let Some(waker) = take_cancelled(&mut self.rx.pending) {
+            retain_other_wakers(&mut self.rx.shared.gate.lock().wakers, &waker);
         }
     }
 }

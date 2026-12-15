@@ -112,20 +112,11 @@ pub(crate) fn table_vertical_scrollbar_rect(
             - skin.scrollbar_width,
         y: body.y,
     };
-    intersect(rail, body)
+    rail.intersect(body)
 }
 
 pub(super) fn intersect(left: Rect, right: Rect) -> Option<Rect> {
-    let x = left.x.max(right.x);
-    let y = left.y.max(right.y);
-    let right_edge = (left.x + left.w).min(right.x + right.w);
-    let bottom = (left.y + left.h).min(right.y + right.h);
-    (right_edge > x && bottom > y).then_some(Rect {
-        h: bottom - y,
-        w: right_edge - x,
-        x,
-        y,
-    })
+    left.intersect(right)
 }
 
 #[cfg(test)]

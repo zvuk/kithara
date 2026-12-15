@@ -10,10 +10,9 @@ use crate::{
         bar::context::Context,
         design::fader::rail_bounds as fader_bounds,
         table::{
-            TableRowData, column_layouts, column_resizable, empty_bounds,
+            TableRowData, column_layouts, column_resizable,
             face::{Drawn, TableFace},
-            table_body, table_divider_hit, table_dividers, table_overflows, table_row_at,
-            table_visible_row_rect,
+            table_divider_hit, table_dividers, table_overflows, table_row_at,
         },
         tree::Tree,
     },
@@ -21,7 +20,10 @@ use crate::{
     engine::{Engine, Target, TextInputSnapshot},
     expand::{Binding, ControlSpec},
     hosts::{
-        hosted::{HostedControlPlan, HostedState, Resolving, SearchPlan, TablePlan, TreePlan},
+        hosted::{
+            HostedControlPlan, HostedState, Resolving, SearchPlan, TableFrameView, TablePlan,
+            TreePlan, append_table_frame_targets,
+        },
         picker::picker_hits,
     },
     ids::InternId,
@@ -380,34 +382,20 @@ impl TablePlan<MasonryHostedState> {
             return;
         };
         let picture = self.picture();
-        let overflows = table_overflows(&view.columns, bounds.w, picture.metrics());
-        if overflows {
-            targets.push(Target::new(&self.horizontal_path, Hit::new(point, bounds)));
-        }
-        targets.push(Target::new(
-            &self.path,
-            Hit::new(point, table_body(bounds, picture.metrics())),
-        ));
-        let row = view.hovered.and_then(|index| {
-            table_visible_row_rect(
+        append_table_frame_targets(
+            self.frame_paths(),
+            TableFrameView {
                 bounds,
-                &view.columns,
-                picture.rows().len(),
-                index,
-                view.horizontal,
-                view.vertical,
-                picture.metrics(),
-            )
-        });
-        match (view.hovered, row) {
-            (Some(index), Some(row)) => {
-                targets.push(Target::item(&self.row_target, Hit::new(point, row), index));
-            }
-            _ => targets.push(Target::new(
-                &self.row_target,
-                Hit::new(point, empty_bounds(bounds)),
-            )),
-        }
+                columns: &view.columns,
+                horizontal: view.horizontal,
+                hovered: view.hovered,
+                metrics: picture.metrics(),
+                point,
+                row_count: picture.rows().len(),
+                vertical: view.vertical,
+            },
+            targets,
+        );
         self.append_action_targets(
             bounds,
             point,
@@ -882,7 +870,7 @@ mod tests {
 
     use super::*;
     use crate::{
-        atoms::table::{ColumnLayout, TableRowData},
+        atoms::table::{ColumnLayout, TableRowData, table_body},
         builtin,
         interact::{Input, PointerPhase, Scroll, mouse as mouse_input},
         module::{TableColumn, TableFrame},

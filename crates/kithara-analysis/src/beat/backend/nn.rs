@@ -3,26 +3,22 @@ use kithara_bufpool::{HasPool, PoolRegion};
 
 use crate::BeatAnalysisConfig;
 
-#[cfg(not(feature = "beat-cuda"))]
-pub(super) fn detector<B, S>(
-    config: &BeatAnalysisConfig<B>,
-    pools: &PoolRegion<S>,
-) -> Result<BeatThis<S>, BeatDetectError>
-where
-    S: HasPool<f32>,
-{
-    BeatThis::builder()
-        .mel_model(MEL_MODEL_BYTES)
-        .beat_model(BEAT_MODEL_BYTES)
-        .pools(pools.clone())
-        .config(config.beat().clone())
-        .build()
-        .map_err(|e| BeatDetectError::Init {
-            reason: e.to_string(),
-        })
+#[cfg(feature = "beat-cuda")]
+macro_rules! build_beat_this {
+    ($builder:expr, $config:expr) => {
+        $builder
+            .maybe_environment($config.cuda_environment().as_ref())
+            .build()
+    };
 }
 
-#[cfg(feature = "beat-cuda")]
+#[cfg(not(feature = "beat-cuda"))]
+macro_rules! build_beat_this {
+    ($builder:expr, $_config:expr) => {
+        $builder.build()
+    };
+}
+
 pub(super) fn detector<B, S>(
     config: &BeatAnalysisConfig<B>,
     pools: &PoolRegion<S>,
@@ -30,16 +26,14 @@ pub(super) fn detector<B, S>(
 where
     S: HasPool<f32>,
 {
-    BeatThis::builder()
+    let builder = BeatThis::builder()
         .mel_model(MEL_MODEL_BYTES)
         .beat_model(BEAT_MODEL_BYTES)
         .pools(pools.clone())
-        .config(config.beat().clone())
-        .maybe_environment(config.cuda_environment().as_ref())
-        .build()
-        .map_err(|e| BeatDetectError::Init {
-            reason: e.to_string(),
-        })
+        .config(config.beat().clone());
+    build_beat_this!(builder, config).map_err(|e| BeatDetectError::Init {
+        reason: e.to_string(),
+    })
 }
 
 #[cfg(test)]

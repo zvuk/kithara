@@ -11,6 +11,41 @@ pub struct FormatChange {
     pub frame: u64,
 }
 
+/// Peekable deferred format-change consumer beside a PCM intake ring.
+#[derive(Debug)]
+pub struct FormatQueue<C> {
+    formats: C,
+    pending: Option<FormatChange>,
+}
+
+impl<C> FormatQueue<C>
+where
+    C: Consumer<Item = FormatChange>,
+{
+    /// Create a queue with no pending format change.
+    #[must_use]
+    pub fn new(formats: C) -> Self {
+        Self {
+            formats,
+            pending: None,
+        }
+    }
+
+    /// Discard the pending change after it has been applied.
+    pub fn clear(&mut self) {
+        self.pending = None;
+    }
+
+    /// Peek the next format change, pulling from the ring when needed.
+    #[must_use]
+    pub fn peek(&mut self) -> Option<FormatChange> {
+        if self.pending.is_none() {
+            self.pending = self.formats.try_pop();
+        }
+        self.pending
+    }
+}
+
 /// Overflow handling when a format-change ring rejects a push.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReconfigurePolicy {
@@ -135,6 +170,24 @@ impl LiveIntakeControl {
             writing: &self.writing,
         })
     }
+}
+
+/// Whether `channels` matches the live stereo intake channel count.
+#[must_use]
+pub fn is_stereo_channels(channels: u16) -> bool {
+    usize::from(channels) == STEREO_CHANNELS
+}
+
+/// Cap available frames so a chunk ends at the next format boundary.
+#[must_use]
+pub fn next_format_chunk_frames(
+    available_frames: u64,
+    current_frame: u64,
+    next: Option<FormatChange>,
+) -> u64 {
+    next.map_or(available_frames, |change| {
+        available_frames.min(change.frame.saturating_sub(current_frame))
+    })
 }
 
 /// Convert frame capacities into interleaved stereo sample capacities.
@@ -266,6 +319,49 @@ mod tests {
         assert!(control.is_generation_overflowed());
         assert!(!control.is_accepting());
         assert!(!control.is_finished(|| panic!("must not check pcm when not finished")));
+    }
+
+    #[kithara::test]
+    fn format_queue_peeks_until_cleared() {
+        let (mut prod, cons) = HeapRb::<FormatChange>::new(2).split();
+        let first = FormatChange {
+            spec: stereo_spec(48_000),
+            frame: 0,
+        };
+        let second = FormatChange {
+            spec: stereo_spec(44_100),
+            frame: 10,
+        };
+        assert!(prod.try_push(first).is_ok());
+        assert!(prod.try_push(second).is_ok());
+
+        let mut queue = FormatQueue::new(cons);
+        assert_eq!(queue.peek(), Some(first));
+        assert_eq!(queue.peek(), Some(first));
+        queue.clear();
+        assert_eq!(queue.peek(), Some(second));
+        queue.clear();
+        assert_eq!(queue.peek(), None);
+    }
+
+    #[kithara::test]
+    fn is_stereo_channels_matches_live_intake() {
+        assert!(is_stereo_channels(2));
+        assert!(!is_stereo_channels(1));
+        assert!(!is_stereo_channels(6));
+    }
+
+    #[kithara::test]
+    fn next_format_chunk_frames_caps_at_boundary() {
+        let change = FormatChange {
+            spec: stereo_spec(48_000),
+            frame: 10,
+        };
+        assert_eq!(next_format_chunk_frames(8, 0, None), 8);
+        assert_eq!(next_format_chunk_frames(8, 0, Some(change)), 8);
+        assert_eq!(next_format_chunk_frames(8, 4, Some(change)), 6);
+        assert_eq!(next_format_chunk_frames(8, 10, Some(change)), 0);
+        assert_eq!(next_format_chunk_frames(8, 12, Some(change)), 0);
     }
 
     #[kithara::test]

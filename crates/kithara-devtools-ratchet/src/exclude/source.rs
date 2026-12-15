@@ -286,41 +286,74 @@ pub fn collect_cfg_test_ranges(items: &[Item], out: &mut Vec<Range<usize>>) {
     }
 }
 
+fn foreign_item_attrs(item: &ForeignItem) -> Option<&[syn::Attribute]> {
+    match item {
+        ForeignItem::Fn(value) => Some(&value.attrs),
+        ForeignItem::Macro(value) => Some(&value.attrs),
+        ForeignItem::Static(value) => Some(&value.attrs),
+        ForeignItem::Type(value) => Some(&value.attrs),
+        _ => None,
+    }
+}
+
+fn impl_item_attrs(item: &ImplItem) -> Option<&[syn::Attribute]> {
+    match item {
+        ImplItem::Const(value) => Some(&value.attrs),
+        ImplItem::Fn(value) => Some(&value.attrs),
+        ImplItem::Macro(value) => Some(&value.attrs),
+        ImplItem::Type(value) => Some(&value.attrs),
+        _ => None,
+    }
+}
+
+fn trait_item_attrs(item: &TraitItem) -> Option<&[syn::Attribute]> {
+    match item {
+        TraitItem::Const(value) => Some(&value.attrs),
+        TraitItem::Fn(value) => Some(&value.attrs),
+        TraitItem::Macro(value) => Some(&value.attrs),
+        TraitItem::Type(value) => Some(&value.attrs),
+        _ => None,
+    }
+}
+
 struct TestRanges<'a> {
     out: &'a mut Vec<Range<usize>>,
 }
 
+impl TestRanges<'_> {
+    fn exclude_or_descend(
+        &mut self,
+        attrs: &[syn::Attribute],
+        range: Range<usize>,
+        also_exclude: bool,
+        descend: impl FnOnce(&mut Self),
+    ) {
+        if attrs_are_test_only(attrs) || also_exclude {
+            self.out.push(range);
+        } else {
+            descend(self);
+        }
+    }
+}
+
 impl<'ast> Visit<'ast> for TestRanges<'_> {
     fn visit_foreign_item(&mut self, item: &'ast ForeignItem) {
-        let attrs = match item {
-            ForeignItem::Fn(value) => &value.attrs,
-            ForeignItem::Static(value) => &value.attrs,
-            ForeignItem::Type(value) => &value.attrs,
-            ForeignItem::Macro(value) => &value.attrs,
-            _ => return,
+        let Some(attrs) = foreign_item_attrs(item) else {
+            return;
         };
-        if attrs_are_test_only(attrs) {
-            self.out.push(item.span().byte_range());
-        } else {
-            visit::visit_foreign_item(self, item);
-        }
+        self.exclude_or_descend(attrs, item.span().byte_range(), false, |this| {
+            visit::visit_foreign_item(this, item);
+        });
     }
 
     fn visit_impl_item(&mut self, item: &'ast ImplItem) {
-        let attrs = match item {
-            ImplItem::Const(value) => &value.attrs,
-            ImplItem::Fn(value) => &value.attrs,
-            ImplItem::Type(value) => &value.attrs,
-            ImplItem::Macro(value) => &value.attrs,
-            _ => return,
+        let Some(attrs) = impl_item_attrs(item) else {
+            return;
         };
-        if attrs_are_test_only(attrs)
-            || matches!(item, ImplItem::Fn(_) if attrs_have_test_marker(attrs))
-        {
-            self.out.push(item.span().byte_range());
-        } else {
-            visit::visit_impl_item(self, item);
-        }
+        let also_exclude = matches!(item, ImplItem::Fn(_)) && attrs_have_test_marker(attrs);
+        self.exclude_or_descend(attrs, item.span().byte_range(), also_exclude, |this| {
+            visit::visit_impl_item(this, item);
+        });
     }
 
     fn visit_item(&mut self, item: &'ast Item) {
@@ -332,20 +365,13 @@ impl<'ast> Visit<'ast> for TestRanges<'_> {
     }
 
     fn visit_trait_item(&mut self, item: &'ast TraitItem) {
-        let attrs = match item {
-            TraitItem::Const(value) => &value.attrs,
-            TraitItem::Fn(value) => &value.attrs,
-            TraitItem::Type(value) => &value.attrs,
-            TraitItem::Macro(value) => &value.attrs,
-            _ => return,
+        let Some(attrs) = trait_item_attrs(item) else {
+            return;
         };
-        if attrs_are_test_only(attrs)
-            || matches!(item, TraitItem::Fn(_) if attrs_have_test_marker(attrs))
-        {
-            self.out.push(item.span().byte_range());
-        } else {
-            visit::visit_trait_item(self, item);
-        }
+        let also_exclude = matches!(item, TraitItem::Fn(_)) && attrs_have_test_marker(attrs);
+        self.exclude_or_descend(attrs, item.span().byte_range(), also_exclude, |this| {
+            visit::visit_trait_item(this, item);
+        });
     }
 }
 
@@ -745,6 +771,57 @@ mod tests {
         assert!(item_is_test_only(&file.items[0]));
         assert!(!item_is_test_only(&file.items[1]));
         assert_eq!(cfg_test_lines(source), Some(BTreeSet::from([1, 2])));
+    }
+
+    #[test]
+    fn associated_item_attr_helpers_cover_supported_variants() {
+        let source = concat!(
+            "extern \"C\" {\nfn f();\nstatic S: u8;\ntype T;\n}\n",
+            "impl S {\nconst C: u8 = 0;\nfn m() {}\ntype U = u8;\n}\n",
+            "trait Tr {\nconst C: u8;\nfn m();\ntype U;\n}\n",
+        );
+        let file = syn::parse_file(source).expect("valid fixture");
+        let Item::ForeignMod(foreign) = &file.items[0] else {
+            panic!("expected foreign mod");
+        };
+        assert!(
+            foreign
+                .items
+                .iter()
+                .all(|item| foreign_item_attrs(item).is_some())
+        );
+        let Item::Impl(implementation) = &file.items[1] else {
+            panic!("expected impl");
+        };
+        assert!(
+            implementation
+                .items
+                .iter()
+                .all(|item| impl_item_attrs(item).is_some())
+        );
+        let Item::Trait(trait_item) = &file.items[2] else {
+            panic!("expected trait");
+        };
+        assert!(
+            trait_item
+                .items
+                .iter()
+                .all(|item| trait_item_attrs(item).is_some())
+        );
+    }
+
+    #[test]
+    fn test_markers_on_associated_fns_are_excluded() {
+        let source = concat!(
+            "impl S {\n#[test]\nfn unit() {}\nfn prod() {}\n}\n",
+            "trait T {\n#[tokio::test]\nfn unit();\nfn prod();\n}\n",
+        );
+        let lines = cfg_test_lines(source).expect("valid fixture");
+        for line in [2, 3, 7, 8] {
+            assert!(lines.contains(&line), "associated test fn line {line}");
+        }
+        assert!(!lines.contains(&4));
+        assert!(!lines.contains(&9));
     }
 
     #[test]

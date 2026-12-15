@@ -14,6 +14,11 @@ mod lottie;
     feature = "masonry",
     any(test, feature = "capture", feature = "capture-masonry")
 ))]
+mod offscreen;
+#[cfg(all(
+    feature = "masonry",
+    any(test, feature = "capture", feature = "capture-masonry")
+))]
 mod readback;
 #[cfg(any(feature = "iced", feature = "vello"))]
 mod uploads;
@@ -26,6 +31,18 @@ pub(crate) use geometry::finish;
 pub(crate) use iced_canvas::{font, layer_ranges, path, replay_ordered, replay_slice_ordered_in};
 #[cfg(feature = "masonry")]
 pub(crate) use image::VelloImageBackend;
+#[cfg(all(
+    feature = "masonry",
+    any(test, feature = "capture", feature = "capture-masonry")
+))]
+pub(crate) use offscreen::{PassSize, area_renderer, request_device};
+#[cfg(all(
+    feature = "masonry",
+    any(feature = "capture", feature = "capture-masonry")
+))]
+pub(crate) use offscreen::{RenderPassSpec, TargetSpec, create_target, render_wgpu_pass};
+#[cfg(all(test, feature = "masonry"))]
+pub(crate) use offscreen::{SceneRgbaSpec, render_scene_rgba};
 #[cfg(all(
     feature = "masonry",
     any(test, feature = "capture", feature = "capture-masonry")

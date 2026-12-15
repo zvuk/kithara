@@ -153,33 +153,32 @@ pub(super) fn check_binding(
     if let BindingRef::View { id, .. } | BindingRef::Page { id, .. } = binding {
         return check_view(id, binding, side, expected_kind, path, origin);
     }
-    let Some((category, id, with)) = binding_parts(binding) else {
-        unreachable!("the view binding is answered above")
-    };
-    let allowed = match side {
-        BindingSide::Read => matches!(
-            category,
-            EndpointCategory::Parameter | EndpointCategory::Telemetry | EndpointCategory::Model
-        ),
-        BindingSide::Write => matches!(
-            category,
-            EndpointCategory::Command | EndpointCategory::Parameter
-        ),
-        BindingSide::ModelWrite => {
-            matches!(
-                category,
+    let (category, id, with) = if matches!(side, BindingSide::Read) {
+        validate_read_endpoint(binding, path, origin)?
+    } else {
+        let Some((category, id, with)) = binding_parts(binding) else {
+            unreachable!("the view binding is answered above")
+        };
+        let allowed = matches!(
+            (side, category),
+            (
+                BindingSide::Write,
+                EndpointCategory::Command | EndpointCategory::Parameter
+            ) | (
+                BindingSide::ModelWrite,
                 EndpointCategory::Command | EndpointCategory::Parameter | EndpointCategory::Model
             )
+        );
+        if !allowed {
+            return Err(UiDocError::BindingDirection {
+                origin: origin.clone(),
+                id: id.0.clone(),
+                path: path.to_owned(),
+                detail: format!("{category} endpoint is not allowed on this side"),
+            });
         }
+        (category, id, with)
     };
-    if !allowed {
-        return Err(UiDocError::BindingDirection {
-            origin: origin.clone(),
-            id: id.0.clone(),
-            path: path.to_owned(),
-            detail: format!("{category} endpoint is not allowed on this side"),
-        });
-    }
     let Some(endpoint) = endpoints.endpoint(category, id) else {
         return Err(UiDocError::UnknownEndpoint {
             origin: origin.clone(),
@@ -206,4 +205,100 @@ pub(super) fn check_binding(
         });
     }
     check_scopes(id, with, endpoint, path, origin)
+}
+
+/// Resolves a read-side endpoint binding, refusing view state and write-only
+/// categories with the same diagnostics the slot checks raise.
+pub(super) fn validate_read_endpoint<'a>(
+    binding: &'a BindingRef,
+    path: &str,
+    origin: &SourceUri,
+) -> Result<BindingParts<'a>, UiDocError> {
+    let Some((category, id, with)) = binding_parts(binding) else {
+        return Err(UiDocError::BindingDirection {
+            origin: origin.clone(),
+            id: view_id(binding).to_owned(),
+            path: path.to_owned(),
+            detail: "view state is not allowed on this side".to_owned(),
+        });
+    };
+    if !matches!(
+        category,
+        EndpointCategory::Parameter | EndpointCategory::Telemetry | EndpointCategory::Model
+    ) {
+        return Err(UiDocError::BindingDirection {
+            origin: origin.clone(),
+            id: id.0.clone(),
+            path: path.to_owned(),
+            detail: format!("{category} endpoint is not allowed on this side"),
+        });
+    }
+    Ok((category, id, with))
+}
+
+fn view_id(binding: &BindingRef) -> &str {
+    match binding {
+        BindingRef::View { id, .. } => &id.0,
+        _ => "",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use kithara_test_utils::kithara;
+
+    use super::*;
+    use crate::ids::{EndpointId, StateId};
+
+    fn origin() -> SourceUri {
+        SourceUri("test.module.ron".into())
+    }
+
+    #[kithara::test]
+    fn validate_read_endpoint_accepts_parameter() {
+        let binding = BindingRef::Parameter {
+            id: EndpointId("deck.gain".into()),
+            with: BTreeMap::new(),
+        };
+        let (category, id, _) =
+            validate_read_endpoint(&binding, "root/fader", &origin()).expect("parameter reads");
+        assert_eq!(category, EndpointCategory::Parameter);
+        assert_eq!(id.0, "deck.gain");
+    }
+
+    #[kithara::test]
+    fn validate_read_endpoint_rejects_command() {
+        let binding = BindingRef::Command {
+            id: EndpointId("deck.play".into()),
+            with: BTreeMap::new(),
+        };
+        let error = validate_read_endpoint(&binding, "root/button", &origin()).unwrap_err();
+        assert!(matches!(
+            error,
+            UiDocError::BindingDirection {
+                id,
+                ..
+            } if id == "deck.play"
+        ));
+    }
+
+    #[kithara::test]
+    fn validate_read_endpoint_rejects_view() {
+        let binding = BindingRef::View {
+            id: StateId("open".into()),
+            set: crate::module::ViewSet::Toggle,
+            invert: false,
+        };
+        let error = validate_read_endpoint(&binding, "root/optional", &origin()).unwrap_err();
+        assert!(matches!(
+            error,
+            UiDocError::BindingDirection {
+                id,
+                detail,
+                ..
+            } if id == "open" && detail.contains("view state")
+        ));
+    }
 }

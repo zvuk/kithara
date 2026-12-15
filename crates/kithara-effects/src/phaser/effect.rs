@@ -7,7 +7,10 @@ use kithara_dsp::{
 };
 
 use super::{Center, Depth, PhaserConfig, PhaserFeedback, Rate};
-use crate::{DeckEffect, FxParamChange, FxParamDescriptor, FxParamMapping, FxParamUnit, consts};
+use crate::{
+    DeckEffect, FxParamChange, FxParamDescriptor, FxParamMapping, FxParamUnit, consts,
+    dsp::{phase_increment, wrap_phase},
+};
 
 /// Why a phaser could not be prepared or a buffer shape or parameter was refused.
 #[derive(Clone, Debug, thiserror::Error)]
@@ -249,16 +252,4 @@ fn parameter_domains() -> Result<[FxParamDescriptor; 4], PhaserError> {
         return Err(PhaserError::ParameterDomain);
     };
     Ok([rate, depth, center, feedback])
-}
-
-fn phase_increment(rate: NonZeroU32, lfo_rate: Rate) -> f64 {
-    f64::from(lfo_rate) / f64::from(rate.get())
-}
-
-fn wrap_phase(next: f64) -> f64 {
-    if next >= 1.0 {
-        next - next.floor()
-    } else {
-        next
-    }
 }

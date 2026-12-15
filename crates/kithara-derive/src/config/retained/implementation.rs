@@ -1,8 +1,6 @@
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
-use syn::{
-    Attribute, Data, DeriveInput, Error, Fields, Ident, Result, Visibility, ext::IdentExt as _,
-};
+use syn::{Attribute, DeriveInput, Error, Ident, Result, Visibility, ext::IdentExt as _};
 
 use super::{
     field::{self, Construction, Member},
@@ -113,32 +111,43 @@ impl Options {
 /// The `doc` and `cfg` attributes of a field, which every item generated from
 /// it carries.
 pub(super) fn docs(attributes: &[Attribute]) -> Vec<&Attribute> {
-    attributes
-        .iter()
-        .filter(|attr| attr.path().is_ident("doc") || attr.path().is_ident("cfg"))
-        .collect()
+    crate::support::doc_and_cfg(attributes)
 }
 
 pub(crate) fn expand(input: TokenStream) -> Result<TokenStream> {
     let item: DeriveInput = syn::parse2(input)?;
     let options = Options::parse(&item)?;
-    let Data::Struct(data) = &item.data else {
+    let members = parse_members(&item, &options)?;
+    validate_members(&item, &options, &members)?;
+    let check = validation(&item.attrs, item.ident.span())?;
+    let error = declared_check(&item.attrs)?;
+    validate_live(&item, &members, error.is_some(), check.is_some())?;
+    if options.validate_builder && check.is_none() {
         return Err(Error::new_spanned(
             &item.ident,
-            "config requires a struct with named fields",
+            "validate_builder requires check(error = ...) or patch(validate = ..., error = ...)",
         ));
-    };
-    let Fields::Named(fields) = &data.fields else {
-        return Err(Error::new_spanned(
-            &item.ident,
-            "config requires named fields",
-        ));
-    };
-    let members = fields
-        .named
+    }
+    let items = emit_items(&item, &options, &members, check);
+    let live = live::expand(&item, &members, error.as_ref())?;
+    Ok(quote! { #items #live })
+}
+
+/// Validates struct-with-named-fields shape and expands per-field metadata.
+fn parse_members<'a>(item: &'a DeriveInput, options: &Options) -> Result<Vec<Member<'a>>> {
+    let fields = crate::support::named_struct_fields(
+        item,
+        Error::new_spanned(&item.ident, "config requires a struct with named fields"),
+        Error::new_spanned(&item.ident, "config requires named fields"),
+    )?;
+    fields
         .iter()
-        .map(|field| field::expand(field, &item, !options.construction, &options.fields))
-        .collect::<Result<Vec<_>>>()?;
+        .map(|field| field::expand(field, item, !options.construction, &options.fields))
+        .collect()
+}
+
+/// Checks owner-accessor and debug-skip constraints across parsed fields.
+fn validate_members(item: &DeriveInput, options: &Options, members: &[Member<'_>]) -> Result<()> {
     if options.owner_access && members.iter().all(|member| member.owner_accessor.is_none()) {
         return Err(Error::new_spanned(
             &item.ident,
@@ -163,38 +172,36 @@ pub(crate) fn expand(input: TokenStream) -> Result<TokenStream> {
             "debug(skip) requires `#[config(debug)]` on the type",
         ));
     }
-    let check = validation(&item.attrs, item.ident.span())?;
-    let error = declared_check(&item.attrs)?;
-    validate_live(&item, &members, error.is_some(), check.is_some())?;
+    Ok(())
+}
+
+/// Emits builder, accessor, default, debug, and snapshot implementations.
+fn emit_items(
+    item: &DeriveInput,
+    options: &Options,
+    members: &[Member<'_>],
+    check: Option<Check>,
+) -> TokenStream {
     let fallible = options.validate_builder;
-    if fallible && check.is_none() {
-        return Err(Error::new_spanned(
-            &item.ident,
-            "validate_builder requires check(error = ...) or patch(validate = ..., error = ...)",
-        ));
-    }
     let builder = if options.existing_builder || options.no_builder {
         None
     } else {
         Some(builder(
-            &item,
-            &options,
-            &members,
+            item,
+            options,
+            members,
             if fallible { check } else { None },
         ))
     };
-    let accessors = accessors(&item, &members);
+    let accessors = accessors(item, members);
     let owner_accessors = options
         .owner_access
-        .then(|| owner_accessors(&item, &members))
+        .then(|| owner_accessors(item, members))
         .flatten();
-    let default = options
-        .built_default
-        .then(|| built_default(&item, fallible));
-    let debug = options.debug.then(|| debug(&item, &members));
-    let snapshot = (!options.construction).then(|| snapshot(&item, &options, &members));
-    let live = live::expand(&item, &members, error.as_ref())?;
-    Ok(quote! { #builder #accessors #owner_accessors #default #debug #snapshot #live })
+    let default = options.built_default.then(|| built_default(item, fallible));
+    let debug = options.debug.then(|| debug(item, members));
+    let snapshot = (!options.construction).then(|| snapshot(item, options, members));
+    quote! { #builder #accessors #owner_accessors #default #debug #snapshot }
 }
 
 /// Field checks need the struct's error type and live fields a struct whose

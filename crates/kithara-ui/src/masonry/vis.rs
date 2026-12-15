@@ -1,10 +1,13 @@
-use masonry::vello::{
-    wgpu,
-    wgpu::{BindingType, BufferBindingType, BufferUsages, LoadOp, ShaderStages, StoreOp},
-};
+use masonry::vello::wgpu::{self, LoadOp, StoreOp};
 use num_traits::ToPrimitive;
 
-use crate::hosts::vis::{SHADER, Uniforms, VisFrame};
+use crate::hosts::{
+    shader::{
+        UniformSlot, UniformSlotLabels, WgslPipelineConfig, fragment_uniform_layout,
+        uniform_buffer_slot, wgsl_render_pipeline,
+    },
+    vis::{SHADER, Uniforms, VisFrame},
+};
 
 /// One retained visualiser draw in logical window coordinates.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -94,37 +97,29 @@ pub struct VisPass {
     bind_group_layout: wgpu::BindGroupLayout,
     pipeline: wgpu::RenderPipeline,
     draws: Vec<PreparedDraw>,
-    slots: Vec<UniformSlot>,
+    slots: Vec<UniformSlot<wgpu::BindGroup, wgpu::Buffer>>,
 }
 
 impl VisPass {
     /// Builds the retained pass for the Vello intermediate target format.
     #[must_use]
     pub fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
-        let bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("kithara_ui.vis.retained.bind_group_layout"),
-            entries: &[wgpu::BindGroupLayoutEntry {
-                binding: 0,
-                visibility: ShaderStages::FRAGMENT,
-                ty: BindingType::Buffer {
-                    ty: BufferBindingType::Uniform,
-                    has_dynamic_offset: false,
-                    min_binding_size: None,
-                },
-                count: None,
-            }],
-        });
-        let pipeline = super::shader::render_pipeline(
+        let bind_group_layout =
+            fragment_uniform_layout!(wgpu, device, "kithara_ui.vis.retained.bind_group_layout");
+        let pipeline = wgsl_render_pipeline!(
+            wgpu,
             device,
             &bind_group_layout,
-            SHADER,
             format,
-            None,
-            [
-                "kithara_ui.vis.retained.pipeline_layout",
-                "kithara_ui.vis.retained.shader",
-                "kithara_ui.vis.retained.pipeline",
-            ],
+            WgslPipelineConfig {
+                alpha_blend: false,
+                labels: [
+                    "kithara_ui.vis.retained.pipeline_layout",
+                    "kithara_ui.vis.retained.shader",
+                    "kithara_ui.vis.retained.pipeline",
+                ],
+                source: SHADER,
+            }
         );
         Self {
             bind_group_layout,
@@ -159,8 +154,17 @@ impl VisPass {
             return;
         }
         while self.slots.len() < self.draws.len() {
-            self.slots
-                .push(UniformSlot::new(device, &self.bind_group_layout));
+            let (buffer, bind_group) = uniform_buffer_slot!(
+                wgpu,
+                device,
+                &self.bind_group_layout,
+                Uniforms::BUFFER_SIZE,
+                UniformSlotLabels {
+                    bind_group: "kithara_ui.vis.retained.bind_group",
+                    buffer: "kithara_ui.vis.retained.uniforms",
+                }
+            );
+            self.slots.push(UniformSlot { bind_group, buffer });
         }
         for (draw, slot) in self.draws.iter().zip(&self.slots) {
             queue.write_buffer(&slot.buffer, 0, &draw.uniforms.bytes());
@@ -194,31 +198,6 @@ impl VisPass {
             }
         }
         queue.submit([encoder.finish()]);
-    }
-}
-
-struct UniformSlot {
-    bind_group: wgpu::BindGroup,
-    buffer: wgpu::Buffer,
-}
-
-impl UniformSlot {
-    fn new(device: &wgpu::Device, layout: &wgpu::BindGroupLayout) -> Self {
-        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("kithara_ui.vis.retained.uniforms"),
-            size: Uniforms::BUFFER_SIZE,
-            usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            layout,
-            label: Some("kithara_ui.vis.retained.bind_group"),
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: buffer.as_entire_binding(),
-            }],
-        });
-        Self { bind_group, buffer }
     }
 }
 
@@ -383,7 +362,7 @@ mod tests {
         let readback = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("kithara_ui.vis.retained.test.readback"),
             size: u64::from(ROW_BYTES * SIDE),
-            usage: BufferUsages::COPY_DST | BufferUsages::MAP_READ,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
         let mut copy = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());

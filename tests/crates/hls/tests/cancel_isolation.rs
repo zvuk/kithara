@@ -4,7 +4,6 @@
 use std::io::{Read, Seek, SeekFrom};
 
 use kithara::{
-    assets::{AssetStore, StorageBackend},
     hls::{Hls, HlsConfig},
     platform::{
         CancelToken,
@@ -95,11 +94,7 @@ async fn html_segment_does_not_cancel_sibling_fetches(temp_dir: TestTempDir) {
 
     let cancel = CancelToken::never();
     let pools = pools();
-    let store = AssetStore::builder(pools.clone())
-        .backend(StorageBackend::Disk {
-            root: temp_dir.path().to_path_buf(),
-        })
-        .build();
+    let store = crate::stores::disk_store(pools.clone(), temp_dir.path());
     let config = HlsConfig::for_url(master.url())
         .downloader(create_test_downloader())
         .store(store)
@@ -191,11 +186,7 @@ async fn cancelling_one_stream_keeps_the_shared_downloader_serving() {
     let config = |url, cancel| {
         HlsConfig::for_url(url)
             .downloader(downloader.clone())
-            .store(
-                AssetStore::builder(region.clone())
-                    .backend(StorageBackend::Memory)
-                    .build(),
-            )
+            .store(crate::stores::memory_store(region.clone()))
             .pools(region.clone())
             .cancel(cancel)
             .initial_abr_mode(AbrMode::manual(0))

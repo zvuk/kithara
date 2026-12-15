@@ -25,14 +25,6 @@
       - .ci-artifacts/hang/
       - .ci-artifacts/cache/gitlab-$CI_JOB_ID-*.json
 
-.linux-cache-hang-artifacts:
-  artifacts:
-    when: always
-    expire_in: 30 days
-    paths:
-      - .ci-artifacts/cache/gitlab-$CI_JOB_ID-*.json
-      - .ci-artifacts/hang/
-
 .linux-mutants-artifacts:
   artifacts:
     when: always
@@ -98,7 +90,7 @@ linux:skills:
     - just ci lane skills --kind "$KITHARA_PIPELINE_KIND"
 
 linux:tooling:
-  extends: [.linux-lane, .linux-cache-hang-artifacts]
+  extends: [.linux-lane, .linux-hang-artifacts]
   timeout: 180 minutes
   script:
     - just ci lane linux-tooling --kind "$KITHARA_PIPELINE_KIND"
@@ -106,16 +98,27 @@ linux:tooling:
 # Open GitLab MRs run the full PR gate automatically because they have no
 # backing GitHub Actions run. Quarantine and draft pipelines automatically run
 # only GitLab-owned checks and expose remaining checks as optional manual jobs.
+.gitlab-only-manual-review:
+  rules:
+    - if: $KITHARA_PIPELINE_KIND =~ /^(branch|merge-request|quarantine)$/
+      when: manual
+      allow_failure: true
+      interruptible: true
+
+.gitlab-only-manual-branch-quarantine:
+  rules:
+    - if: $KITHARA_PIPELINE_KIND =~ /^(branch|quarantine)$/
+      when: manual
+      allow_failure: true
+      interruptible: true
+
 .gitlab-only-main-nightly:
   rules:
     - !reference [.linux-pool, rules]
     - !reference [.repeated-jobs, rules]
     - if: $KITHARA_CI_PROFILE == "gitlab-only" && $KITHARA_PIPELINE_KIND =~ /^(main|nightly|platforms)$/
       interruptible: false
-    - if: $KITHARA_PIPELINE_KIND =~ /^(branch|merge-request|quarantine)$/
-      when: manual
-      allow_failure: true
-      interruptible: true
+    - !reference [.gitlab-only-manual-review, rules]
 
 .gitlab-only-branch-main-merge-request:
   rules:
@@ -126,10 +129,7 @@ linux:tooling:
     - if: $KITHARA_CI_PROFILE == "gitlab-only" && $KITHARA_PIPELINE_KIND =~ /^(branch|quarantine)$/
     - if: $KITHARA_CI_PROFILE == "gitlab-only" && $KITHARA_PIPELINE_KIND =~ /^(main|platforms)$/
       interruptible: false
-    - if: $KITHARA_PIPELINE_KIND =~ /^(branch|quarantine)$/
-      when: manual
-      allow_failure: true
-      interruptible: true
+    - !reference [.gitlab-only-manual-branch-quarantine, rules]
 
 .gitlab-only-nightly:
   rules:
@@ -137,10 +137,7 @@ linux:tooling:
     - !reference [.repeated-jobs, rules]
     - if: $KITHARA_CI_PROFILE == "gitlab-only" && $KITHARA_PIPELINE_KIND =~ /^(nightly|platforms)$/
       interruptible: false
-    - if: $KITHARA_PIPELINE_KIND =~ /^(branch|merge-request|quarantine)$/
-      when: manual
-      allow_failure: true
-      interruptible: true
+    - !reference [.gitlab-only-manual-review, rules]
 
 # `linux-coverage` is the coverage producer the GitHub cadences schedule for
 # the week as well as the night. GitLab's own schedule stays as it is: the
@@ -166,10 +163,7 @@ linux:tooling:
     - if: $KITHARA_CI_PROFILE == "gitlab-only" && $KITHARA_PIPELINE_KIND == "quarantine"
     - if: $KITHARA_CI_PROFILE == "gitlab-only" && $KITHARA_PIPELINE_KIND =~ /^(main|nightly|platforms)$/
       interruptible: false
-    - if: $KITHARA_PIPELINE_KIND =~ /^(branch|quarantine)$/
-      when: manual
-      allow_failure: true
-      interruptible: true
+    - !reference [.gitlab-only-manual-branch-quarantine, rules]
 
 .gitlab-only-branch-main-merge-request-nightly:
   rules:
@@ -180,10 +174,7 @@ linux:tooling:
     - if: $KITHARA_CI_PROFILE == "gitlab-only" && $KITHARA_PIPELINE_KIND =~ /^(branch|quarantine)$/
     - if: $KITHARA_CI_PROFILE == "gitlab-only" && $KITHARA_PIPELINE_KIND =~ /^(main|nightly|platforms)$/
       interruptible: false
-    - if: $KITHARA_PIPELINE_KIND =~ /^(branch|quarantine)$/
-      when: manual
-      allow_failure: true
-      interruptible: true
+    - !reference [.gitlab-only-manual-branch-quarantine, rules]
 
 .gitlab-only-weekly:
   rules:
@@ -191,10 +182,7 @@ linux:tooling:
     - !reference [.repeated-jobs, rules]
     - if: $KITHARA_CI_PROFILE == "gitlab-only" && $KITHARA_PIPELINE_KIND =~ /^(weekly|platforms)$/
       interruptible: false
-    - if: $KITHARA_PIPELINE_KIND =~ /^(branch|merge-request|quarantine)$/
-      when: manual
-      allow_failure: true
-      interruptible: true
+    - !reference [.gitlab-only-manual-review, rules]
 
 .gitlab-only-nightly-weekly:
   rules:
@@ -202,10 +190,7 @@ linux:tooling:
     - !reference [.repeated-jobs, rules]
     - if: $KITHARA_CI_PROFILE == "gitlab-only" && $KITHARA_PIPELINE_KIND =~ /^(nightly|weekly|platforms)$/
       interruptible: false
-    - if: $KITHARA_PIPELINE_KIND =~ /^(branch|merge-request|quarantine)$/
-      when: manual
-      allow_failure: true
-      interruptible: true
+    - !reference [.gitlab-only-manual-review, rules]
 
 .gitlab-only-quality-report:
   rules:
@@ -346,7 +331,7 @@ linux:wasm:
     - just ci lane linux-wasm --kind "$KITHARA_PIPELINE_KIND"
 
 linux:test-simulated-clock:
-  extends: [.linux-lane, .gitlab-only-branch-main-merge-request, .linux-cache-hang-artifacts]
+  extends: [.linux-lane, .gitlab-only-branch-main-merge-request, .linux-hang-artifacts]
   timeout: 120 minutes
   script:
     - just ci lane linux-test-simulated-clock --kind "$KITHARA_PIPELINE_KIND"
@@ -424,7 +409,7 @@ linux:perf-memory:
     - just ci lane linux-perf-memory --kind "$KITHARA_PIPELINE_KIND"
 
 linux:test-real-clock:
-  extends: [.linux-lane, .gitlab-only-branch-main-merge-request, .linux-cache-hang-artifacts]
+  extends: [.linux-lane, .gitlab-only-branch-main-merge-request, .linux-hang-artifacts]
   timeout: 120 minutes
   script:
     - just ci lane linux-test-real-clock --kind "$KITHARA_PIPELINE_KIND"

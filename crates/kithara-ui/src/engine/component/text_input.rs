@@ -45,12 +45,7 @@ impl Cursor {
     }
 
     fn left(&mut self, query: &str, select: bool) {
-        let index = if select || self.anchor == self.focus {
-            previous_grapheme(query, self.focus)
-        } else {
-            self.anchor.min(self.focus)
-        };
-        self.move_to(index, select);
+        self.step(query, select, false);
     }
 
     fn move_to(&mut self, index: usize, select: bool) {
@@ -61,45 +56,54 @@ impl Cursor {
     }
 
     fn right(&mut self, query: &str, select: bool) {
-        let index = if select || self.anchor == self.focus {
-            next_grapheme(query, self.focus)
-        } else {
-            self.anchor.max(self.focus)
-        };
-        self.move_to(index, select);
+        self.step(query, select, true);
     }
 
     fn selection(self) -> Option<Range<usize>> {
         (self.anchor != self.focus)
             .then(|| self.anchor.min(self.focus)..self.anchor.max(self.focus))
     }
+
+    fn step(&mut self, query: &str, select: bool, forward: bool) {
+        let index = if select || self.anchor == self.focus {
+            if forward {
+                next_grapheme(query, self.focus)
+            } else {
+                previous_grapheme(query, self.focus)
+            }
+        } else if forward {
+            self.anchor.max(self.focus)
+        } else {
+            self.anchor.min(self.focus)
+        };
+        self.move_to(index, select);
+    }
 }
 
-fn previous_grapheme(query: &str, index: usize) -> usize {
-    query
-        .grapheme_indices(true)
-        .map(|(index, _)| index)
-        .take_while(|candidate| *candidate < index)
-        .last()
-        .unwrap_or(0)
-}
-
-fn next_grapheme(query: &str, index: usize) -> usize {
+fn grapheme_boundaries(query: &str) -> impl Iterator<Item = usize> + '_ {
     query
         .grapheme_indices(true)
         .map(|(index, _)| index)
         .chain(std::iter::once(query.len()))
+}
+
+fn grapheme_boundary_at_or_after(query: &str, index: usize) -> usize {
+    grapheme_boundaries(query)
+        .find(|candidate| *candidate >= index)
+        .unwrap_or(query.len())
+}
+
+fn next_grapheme(query: &str, index: usize) -> usize {
+    grapheme_boundaries(query)
         .find(|candidate| *candidate > index)
         .unwrap_or(query.len())
 }
 
-fn grapheme_boundary_at_or_after(query: &str, index: usize) -> usize {
-    query
-        .grapheme_indices(true)
-        .map(|(index, _)| index)
-        .chain(std::iter::once(query.len()))
-        .find(|candidate| *candidate >= index)
-        .unwrap_or(query.len())
+fn previous_grapheme(query: &str, index: usize) -> usize {
+    grapheme_boundaries(query)
+        .take_while(|candidate| *candidate < index)
+        .last()
+        .unwrap_or(0)
 }
 
 pub(crate) struct TextInputComponent {
@@ -352,5 +356,21 @@ impl Component for TextInputComponent {
 
     fn path(&self) -> &str {
         &self.path
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use kithara_test_utils::kithara;
+
+    use super::{grapheme_boundary_at_or_after, next_grapheme, previous_grapheme};
+
+    #[kithara::test]
+    fn grapheme_helpers_step_across_clusters() {
+        assert_eq!(previous_grapheme("ab", 1), 0);
+        assert_eq!(next_grapheme("ab", 0), 1);
+        assert_eq!(grapheme_boundary_at_or_after("ab", 1), 1);
+        assert_eq!(previous_grapheme("ab", 2), 1);
+        assert_eq!(next_grapheme("ab", 1), 2);
     }
 }

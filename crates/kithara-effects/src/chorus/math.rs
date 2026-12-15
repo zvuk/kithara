@@ -7,6 +7,7 @@ use kithara_dsp::{delay::DelayLine, sine_f64};
 use num_traits::ToPrimitive;
 
 use super::{BaseDelay, ChorusError, Depth, Rate, StereoPhase};
+pub(super) use crate::dsp::{phase_increment, wrap_phase};
 use crate::{FxParamDescriptor, FxParamMapping, FxParamUnit, consts};
 
 #[derive(Debug)]
@@ -89,10 +90,6 @@ pub(super) fn geometry(
     })
 }
 
-pub(super) fn phase_increment(rate: NonZeroU32, lfo_rate: Rate) -> f64 {
-    f64::from(lfo_rate) / f64::from(rate.get())
-}
-
 pub(super) fn advance_phase(phase: &mut f64, phase_step: f64, frames: usize) {
     for _ in 0..frames {
         *phase = wrap_phase(*phase + phase_step);
@@ -138,14 +135,6 @@ pub(super) fn read_modulated_pair(
     }
     line.read_modulated(1, delay_slice, out_right)?;
     Ok(())
-}
-
-fn wrap_phase(next: f64) -> f64 {
-    if next >= 1.0 {
-        next - next.floor()
-    } else {
-        next
-    }
 }
 
 fn stereo_turn_offset(stereo_phase: StereoPhase) -> f64 {

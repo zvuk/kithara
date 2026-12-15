@@ -15,9 +15,11 @@ use kithara_devtools_context::{
 };
 use kithara_devtools_ratchet::{
     Namespace,
-    command::{OutputOptions, RatchetOutput, resolve_check_filter},
+    command::{
+        OutputOptions, RatchetOutput, check_in_filter, resolve_check_filter, select_checks,
+        unknown_check_label,
+    },
     exclude::{apply_lint_excludes, cfg_test_module_globs},
-    report,
     scan::Scan,
     thresholds::{Thresholds, register_plugins},
     verdict_cache::VerdictCache,
@@ -119,7 +121,11 @@ pub fn run_with_checks(
     };
 
     let known_ids: HashSet<&str> = registry.iter().map(|c| c.id()).collect();
-    let filter = resolve_check_filter(&known_ids, &args.check, "idioms check id")?;
+    let filter = resolve_check_filter(
+        &known_ids,
+        &args.check,
+        unknown_check_label(Namespace::Idioms),
+    )?;
 
     if args.fix {
         run_fix(&registry, &filter, &ctx, args.allow_dirty)?;
@@ -139,11 +145,7 @@ pub fn run_with_checks(
         ..ctx
     };
 
-    let selected: Vec<&dyn Check<IdiomsConfig>> = registry
-        .iter()
-        .map(Box::as_ref)
-        .filter(|check| filter.as_ref().is_none_or(|ids| ids.contains(check.id())))
-        .collect();
+    let selected = select_checks(registry.iter().map(Box::as_ref), &filter);
     let ran: Vec<&'static str> = selected.iter().map(|check| check.id()).collect();
 
     let run = RatchetOutput {
@@ -157,12 +159,7 @@ pub fn run_with_checks(
     let outcomes = run_checks(&selected, &ctx, &scope, project, &cache)?;
 
     if args.timings {
-        let rows: Vec<_> = ran
-            .iter()
-            .copied()
-            .zip(outcomes.iter().map(|(elapsed, _)| *elapsed))
-            .collect();
-        report::print_timings("idioms", &rows);
+        run.print_timings(outcomes.iter().map(|(elapsed, _)| *elapsed));
     }
 
     let mut report = Report::default();
@@ -259,9 +256,7 @@ fn run_fix(
     let mut changes = Vec::new();
     let mut skipped = Vec::new();
     for check in registry {
-        if let Some(filter) = filter
-            && !filter.contains(check.id())
-        {
+        if !check_in_filter(check.id(), filter) {
             continue;
         }
         let effective_scope = check.policy().scope(ctx.scope);

@@ -4,34 +4,15 @@
 use std::fs;
 
 use kithara_assets::{
-    AssetScope, AssetStore, StorageBackend, WriteSide,
+    WriteSide,
     index::schema::{ArchivedPinsIndexFile, PinsIndexFile},
 };
 use kithara_platform::{thread, time::Duration};
-use kithara_test_utils::{
-    bufpool::{TestPools, pools},
-    kithara, temp_dir,
-};
+use kithara_test_utils::{kithara, temp_dir};
 
 use super::support::{
-    LiteralLayout, literal_layouts, pending, platform::asset_dir_exists, resource, source,
+    LiteralLayout, asset_scope_limited, pending, platform::asset_dir_exists, resource, source,
 };
-
-fn asset_scope_with_root(
-    temp_dir: &kithara_test_utils::TestTempDir,
-    asset_root: &str,
-    max_assets: Option<usize>,
-) -> AssetScope<TestPools> {
-    AssetStore::builder(pools())
-        .backend(StorageBackend::Disk {
-            root: (temp_dir.path()).into(),
-        })
-        .maybe_max_assets(max_assets)
-        .layouts(literal_layouts())
-        .build()
-        .scope::<LiteralLayout>(&source(asset_root))
-        .expect("scope")
-}
 
 #[kithara::test(
     native,
@@ -48,7 +29,7 @@ fn eviction_max_assets_skips_pinned_assets(
     temp_dir: kithara_test_utils::TestTempDir,
 ) {
     let dir = temp_dir.path().to_path_buf();
-    let store = asset_scope_with_root(&temp_dir, "asset-0", Some(max_assets))
+    let store = asset_scope_limited(&temp_dir, "asset-0", Some(max_assets))
         .store()
         .clone();
 
@@ -139,7 +120,7 @@ fn eviction_ignores_missing_index(
     temp_dir: kithara_test_utils::TestTempDir,
 ) {
     let dir = temp_dir.path().to_path_buf();
-    let store = asset_scope_with_root(&temp_dir, "asset-0", Some(2))
+    let store = asset_scope_limited(&temp_dir, "asset-0", Some(2))
         .store()
         .clone();
 
@@ -165,7 +146,7 @@ fn eviction_ignores_missing_index(
         fs::write(&index_path, b"corrupted json").unwrap();
     }
 
-    let trigger_scope = asset_scope_with_root(&temp_dir, "trigger-asset", Some(2));
+    let trigger_scope = asset_scope_limited(&temp_dir, "trigger-asset", Some(2));
     let trigger_key = trigger_scope.key(&resource("data/trigger.bin")).unwrap();
 
     let res = trigger_scope.store().acquire_resource(&trigger_key, None);
@@ -176,7 +157,7 @@ fn eviction_ignores_missing_index(
 #[kithara::test(native, timeout(Long), hang_timeout_secs(1))]
 fn eviction_with_zero_byte_assets(temp_dir: kithara_test_utils::TestTempDir) {
     let dir = temp_dir.path().to_path_buf();
-    let store = asset_scope_with_root(&temp_dir, "zero-asset-0", Some(2))
+    let store = asset_scope_limited(&temp_dir, "zero-asset-0", Some(2))
         .store()
         .clone();
 
@@ -222,7 +203,7 @@ fn eviction_respects_max_assets_limit(
     temp_dir: kithara_test_utils::TestTempDir,
 ) {
     let dir = temp_dir.path().to_path_buf();
-    let store = asset_scope_with_root(&temp_dir, "asset-0", Some(max_assets))
+    let store = asset_scope_limited(&temp_dir, "asset-0", Some(max_assets))
         .store()
         .clone();
 

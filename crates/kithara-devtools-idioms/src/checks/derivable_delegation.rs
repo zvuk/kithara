@@ -1,12 +1,10 @@
-use std::{cmp::Reverse, collections::BTreeSet, fs, ops::Range};
+use std::{cmp::Reverse, collections::BTreeSet, ops::Range};
 
 use anyhow::{Context as _, Result};
-use kithara_devtools_context::manifest;
 use kithara_devtools_ratchet::{
     fix::{FixOutcome, SourceRewriter, block::BlockRange, deletion_range, line_start},
     parse::{collect_scopes, self_ty_name},
     violation::Violation,
-    walker::relative_to,
 };
 use proc_macro2::{Delimiter, TokenTree};
 use quote::ToTokens;
@@ -19,7 +17,7 @@ use syn::{
 
 use super::{
     Check, Context, Fixer,
-    derivable_support::{attrs_match_config, crate_manifest, item_blocks},
+    derivable_support::{attrs_match_config, crate_manifest, ensure_workspace_deps, item_blocks},
 };
 use crate::config::DerivableSeverity;
 
@@ -41,20 +39,11 @@ impl DerivableDelegation {
         }
         let mut outcome = FixOutcome::default();
         let mut manifests = BTreeSet::new();
-        for path in ctx.scan.rs_files(ctx.scope)?.iter() {
-            let Some(src) = ctx.scan.source(path) else {
-                continue;
-            };
-            let Ok(file) = syn::parse_file(&src) else {
-                continue;
-            };
-            let rel = relative_to(ctx.workspace_root, path)
-                .to_string_lossy()
-                .replace('\\', "/");
-            let mut rewriter = SourceRewriter::new(&src);
+        super::runner::walk_scanned_rs(ctx, |path, src, rel, file| {
+            let mut rewriter = SourceRewriter::new(src);
             for candidate in candidates(
-                &src,
-                &file,
+                src,
+                file,
                 cfg.trait_min_methods,
                 cfg.inherent_min_methods,
                 &cfg.blocking_impl_attrs,
@@ -80,7 +69,7 @@ impl DerivableDelegation {
                 ));
             }
             if rewriter.is_empty() {
-                continue;
+                return Ok(());
             }
             let rewritten = rewriter.finish().context("apply delegation edits")?;
             ctx.scan.write(path, rewritten)?;
@@ -88,24 +77,9 @@ impl DerivableDelegation {
             if let Some(manifest) = crate_manifest(ctx.workspace_root, path) {
                 manifests.insert(manifest);
             }
-        }
-
-        for manifest in manifests {
-            let source = fs::read_to_string(&manifest)
-                .with_context(|| format!("read {}", manifest.display()))?;
-            let Some(rewritten) =
-                manifest::add_workspace_dependency(&source, "delegate", &manifest, ctx.metadata)?
-            else {
-                continue;
-            };
-            fs::write(&manifest, rewritten)
-                .with_context(|| format!("write {}", manifest.display()))?;
-            outcome.writes += 1;
-            outcome.changes.push(format!(
-                "{}: added workspace delegate dependency",
-                relative_to(ctx.workspace_root, &manifest).display()
-            ));
-        }
+            Ok(())
+        })?;
+        ensure_workspace_deps(ctx, manifests, "delegate", &mut outcome)?;
         Ok(outcome)
     }
 }
@@ -125,19 +99,10 @@ impl Check<crate::config::IdiomsConfig> for DerivableDelegation {
             return Ok(Vec::new());
         }
         let mut violations = Vec::new();
-        for path in ctx.scan.rs_files(ctx.scope)?.iter() {
-            let Some(src) = ctx.scan.source(path) else {
-                continue;
-            };
-            let Ok(file) = syn::parse_file(&src) else {
-                continue;
-            };
-            let rel = relative_to(ctx.workspace_root, path)
-                .to_string_lossy()
-                .replace('\\', "/");
+        super::runner::walk_scanned_rs(ctx, |_path, src, rel, file| {
             for candidate in candidates(
-                &src,
-                &file,
+                src,
+                file,
                 cfg.trait_min_methods,
                 cfg.inherent_min_methods,
                 &cfg.blocking_impl_attrs,
@@ -184,17 +149,15 @@ impl Check<crate::config::IdiomsConfig> for DerivableDelegation {
                     detail,
                 ));
             }
-        }
+            Ok(())
+        })?;
         violations.sort_by(|a, b| a.key.cmp(&b.key));
         Ok(violations)
     }
 }
 
 fn emit(severity: DerivableSeverity, key: String, message: String) -> Violation {
-    match severity {
-        DerivableSeverity::Warn => Violation::warn(consts::ID, key, message),
-        DerivableSeverity::Deny => Violation::deny(consts::ID, key, message),
-    }
+    super::runner::violation_with_severity(consts::ID, severity, key, message)
 }
 
 struct Candidate {
@@ -1616,6 +1579,58 @@ mod tests {
         emit(severity, String::new(), String::new()).severity
     }
 
+    fn assert_idempotent(fixed: &str) -> Result<()> {
+        let (again, second) = fix_source(fixed)?;
+        assert_eq!(again, fixed);
+        assert_eq!(second.writes, 0);
+        Ok(())
+    }
+
+    fn assert_idempotent_at(fixed: &str, trait_min: usize, inherent_min: usize) -> Result<()> {
+        let (again, second) = fix_source_with_thresholds(fixed, trait_min, inherent_min)?;
+        assert_eq!(again, fixed);
+        assert_eq!(second.writes, 0);
+        Ok(())
+    }
+
+    fn assert_unchanged(source: &str) -> Result<()> {
+        let (fixed, outcome) = fix_source(source)?;
+        assert_eq!(outcome.writes, 0);
+        assert_eq!(fixed, source);
+        Ok(())
+    }
+
+    fn assert_unchanged_at(source: &str) -> Result<()> {
+        let (fixed, outcome) = fix_source_with_thresholds(source, 1, 1)?;
+        assert_eq!(outcome.writes, 0);
+        assert_eq!(fixed, source);
+        Ok(())
+    }
+
+    fn assert_rewrites_to(source: &str, expected: &str) -> Result<()> {
+        let (fixed, outcome) = fix_source(source)?;
+        assert_eq!(outcome.writes, 1);
+        assert_eq!(fixed, expected);
+        assert_idempotent(&fixed)
+    }
+
+    fn assert_rewrites_to_at(source: &str, expected: &str) -> Result<()> {
+        let (fixed, outcome) = fix_source_with_thresholds(source, 1, 1)?;
+        assert_eq!(outcome.writes, 1);
+        assert_eq!(fixed, expected);
+        assert_idempotent_at(&fixed, 1, 1)
+    }
+
+    fn wrapper_impl(methods: &str) -> String {
+        format!("impl Wrapper {{\n    {methods}\n}}\n")
+    }
+
+    fn expected_delegate(target: &str, body: &str) -> String {
+        format!(
+            "impl Wrapper {{\n    delegate::delegate! {{\n        to {target} {{\n            {body}\n        }}\n    }}\n}}\n"
+        )
+    }
+
     #[test]
     fn severity_is_warn_by_default_and_deny_when_configured() -> Result<()> {
         let default = DerivableDelegationConfig::default();
@@ -1663,9 +1678,7 @@ mod tests {
                 "fn take<const N: usize>(&self, value: [u8; N]) { self.inner.take(value) }"
             )
         );
-        let (again, second) = fix_source(&fixed)?;
-        assert_eq!(again, fixed);
-        assert_eq!(second.writes, 0);
+        assert_idempotent(&fixed)?;
         Ok(())
     }
 
@@ -1791,42 +1804,21 @@ mod tests {
     fn delegate_block_is_separated_from_trailing_item() -> Result<()> {
         let source = "impl Wrapper {\n    fn a(&self) { self.inner.a() }\n    fn b(&self) { self.inner.b() }\n    pub(crate) fn manual(&self) { work() }\n}\n";
         let expected = "impl Wrapper {\n    delegate::delegate! {\n        to self.inner {\n            fn a(&self);\n            fn b(&self);\n        }\n    }\n\n    pub(crate) fn manual(&self) { work() }\n}\n";
-        let (fixed, outcome) = fix_source(source)?;
-
-        assert_eq!(outcome.writes, 1);
-        assert_eq!(fixed, expected);
-        let (again, second) = fix_source(&fixed)?;
-        assert_eq!(again, fixed);
-        assert_eq!(second.writes, 0);
-        Ok(())
+        assert_rewrites_to(source, expected)
     }
 
     #[test]
     fn final_delegate_block_has_no_trailing_blank_line() -> Result<()> {
         let source = "impl Wrapper {\n    fn a(&self) { self.inner.a() }\n    fn b(&self) { self.inner.b() }\n}\n";
         let expected = "impl Wrapper {\n    delegate::delegate! {\n        to self.inner {\n            fn a(&self);\n            fn b(&self);\n        }\n    }\n}\n";
-        let (fixed, outcome) = fix_source(source)?;
-
-        assert_eq!(outcome.writes, 1);
-        assert_eq!(fixed, expected);
-        let (again, second) = fix_source(&fixed)?;
-        assert_eq!(again, fixed);
-        assert_eq!(second.writes, 0);
-        Ok(())
+        assert_rewrites_to(source, expected)
     }
 
     #[test]
     fn preceding_blank_line_is_not_doubled() -> Result<()> {
         let source = "impl Wrapper {\n    pub(crate) fn manual(&self) { work() }\n\n    fn a(&self) { self.inner.a() }\n    fn b(&self) { self.inner.b() }\n}\n";
         let expected = "impl Wrapper {\n    pub(crate) fn manual(&self) { work() }\n\n    delegate::delegate! {\n        to self.inner {\n            fn a(&self);\n            fn b(&self);\n        }\n    }\n}\n";
-        let (fixed, outcome) = fix_source(source)?;
-
-        assert_eq!(outcome.writes, 1);
-        assert_eq!(fixed, expected);
-        let (again, second) = fix_source(&fixed)?;
-        assert_eq!(again, fixed);
-        assert_eq!(second.writes, 0);
-        Ok(())
+        assert_rewrites_to(source, expected)
     }
 
     #[test]
@@ -1869,23 +1861,13 @@ mod tests {
         let source = "impl Equalizer for PlayerImpl {\n    fn band_count(&self) -> usize { self.eq_band_count() }\n    fn gain(&self, band: usize) -> Option<f32> { self.eq_gain(band) }\n    fn reset(&self) -> Result<(), PlayError> { self.reset_eq() }\n    fn set_gain(&self, band: usize, gain_db: f32) -> Result<(), PlayError> { self.set_eq_gain(band, gain_db) }\n}\n";
         let expected = "impl Equalizer for PlayerImpl {\n    delegate::delegate! {\n        to self {\n            #[call(eq_band_count)]\n            fn band_count(&self) -> usize;\n            #[call(eq_gain)]\n            fn gain(&self, band: usize) -> Option<f32>;\n            #[call(reset_eq)]\n            fn reset(&self) -> Result<(), PlayError>;\n            #[call(set_eq_gain)]\n            fn set_gain(&self, band: usize, gain_db: f32) -> Result<(), PlayError>;\n        }\n    }\n}\n";
 
-        let (fixed, outcome) = fix_source(source)?;
-        assert_eq!(outcome.writes, 1);
-        assert_eq!(fixed, expected);
-        let (again, second) = fix_source(&fixed)?;
-        assert_eq!(again, fixed);
-        assert_eq!(second.writes, 0);
-        Ok(())
+        assert_rewrites_to(source, expected)
     }
 
     #[test]
     fn lone_self_method_forwarder_stays_manual() -> Result<()> {
         let source = "impl Equalizer for PlayerImpl {\n    fn band_count(&self) -> usize { self.eq_band_count() }\n}\n";
-
-        let (fixed, outcome) = fix_source(source)?;
-        assert_eq!(fixed, source);
-        assert_eq!(outcome.writes, 0);
-        Ok(())
+        assert_unchanged(source)
     }
 
     #[test]
@@ -1893,13 +1875,7 @@ mod tests {
         let source = "impl Wrapper {\n    fn local_a(&self) { self.inner_a() }\n    fn local_b(&self, value: u8) { self.inner_b(value) }\n    fn field_a(&self) { self.inner.field_a() }\n    fn field_b(&self, value: u8) { self.inner.field_b(value) }\n}\n";
         let expected = "impl Wrapper {\n    delegate::delegate! {\n        to self {\n            #[call(inner_a)]\n            fn local_a(&self);\n            #[call(inner_b)]\n            fn local_b(&self, value: u8);\n        }\n        to self.inner {\n            fn field_a(&self);\n            fn field_b(&self, value: u8);\n        }\n    }\n}\n";
 
-        let (fixed, outcome) = fix_source(source)?;
-        assert_eq!(outcome.writes, 1);
-        assert_eq!(fixed, expected);
-        let (again, second) = fix_source(&fixed)?;
-        assert_eq!(again, fixed);
-        assert_eq!(second.writes, 0);
-        Ok(())
+        assert_rewrites_to(source, expected)
     }
 
     #[test]
@@ -1907,13 +1883,7 @@ mod tests {
         let source = "impl Equalizer for PlayerImpl {\n    fn generic<T>(&self, value: T) { self.eq_generic(value) }\n    #[cfg(feature = \"eq\")]\n    fn gain(&self, band: usize) -> Option<f32> { self.eq_gain(band) }\n    #[kithara::probe(level = \"debug\")]\n    fn reset(&self) -> Result<(), PlayError> { self.reset_eq() }\n}\n";
         let expected = "impl Equalizer for PlayerImpl {\n    fn generic<T>(&self, value: T) { self.eq_generic(value) }\n\n    delegate::delegate! {\n        to self {\n            #[cfg(feature = \"eq\")]\n            #[call(eq_gain)]\n            fn gain(&self, band: usize) -> Option<f32>;\n            #[kithara::probe(level = \"debug\")]\n            #[call(reset_eq)]\n            fn reset(&self) -> Result<(), PlayError>;\n        }\n    }\n}\n";
 
-        let (fixed, outcome) = fix_source(source)?;
-        assert_eq!(outcome.writes, 1);
-        assert_eq!(fixed, expected);
-        let (again, second) = fix_source(&fixed)?;
-        assert_eq!(again, fixed);
-        assert_eq!(second.writes, 0);
-        Ok(())
+        assert_rewrites_to(source, expected)
     }
 
     #[test]
@@ -1942,16 +1912,10 @@ mod tests {
     fn arbitrary_result_wrapper_emits_exact_expr_template() -> Result<()> {
         let source =
             "impl Wrapper {\n    fn value(&self, i: usize) -> u8 { *self.0.get(i).unwrap() }\n}\n";
-        let (fixed, outcome) = fix_source_with_thresholds(source, 1, 1)?;
-        assert_eq!(outcome.writes, 1);
-        assert_eq!(
-            fixed,
-            "impl Wrapper {\n    delegate::delegate! {\n        to self.0 {\n            #[expr(*$.unwrap())]\n            #[call(get)]\n            fn value(&self, i: usize) -> u8;\n        }\n    }\n}\n"
-        );
-        let (again, second) = fix_source_with_thresholds(&fixed, 1, 1)?;
-        assert_eq!(again, fixed);
-        assert_eq!(second.writes, 0);
-        Ok(())
+        assert_rewrites_to_at(
+            source,
+            "impl Wrapper {\n    delegate::delegate! {\n        to self.0 {\n            #[expr(*$.unwrap())]\n            #[call(get)]\n            fn value(&self, i: usize) -> u8;\n        }\n    }\n}\n",
+        )
     }
 
     #[test]
@@ -1959,36 +1923,27 @@ mod tests {
         let cases = [
             (
                 "fn squared(&self, i: usize) -> Option<u8> { self.0.get(i)?.checked_pow(2) }",
-                "to self.0",
+                "self.0",
                 "#[expr($?.checked_pow(2))]\n            #[call(get)]\n            fn squared(&self, i: usize) -> Option<u8>;",
             ),
             (
                 "fn mapped(&self, x: Input) -> Output { self.inner.m(x).map(Foo::from) }",
-                "to self.inner",
+                "self.inner",
                 "#[expr($.map(Foo::from))]\n            #[call(m)]\n            fn mapped(&self, x: Input) -> Output;",
             ),
             (
                 "fn mapped(&self, x: Input) -> Output { self.inner.m(x.into()).map(Foo::from) }",
-                "to self.inner",
+                "self.inner",
                 "#[expr($.map(Foo::from))]\n            #[call(m)]\n            fn mapped(&self, #[into] x: Input) -> Output;",
             ),
             (
                 "async fn squared(&self, i: usize) -> Option<u8> { self.0.get(i).await?.checked_pow(2) }",
-                "to self.0",
+                "self.0",
                 "#[expr($?.checked_pow(2))]\n            #[call(get)]\n            async fn squared(&self, i: usize) -> Option<u8>;",
             ),
         ];
         for (method, target, rendered) in cases {
-            let source = format!("impl Wrapper {{\n    {method}\n}}\n");
-            let expected = format!(
-                "impl Wrapper {{\n    delegate::delegate! {{\n        {target} {{\n            {rendered}\n        }}\n    }}\n}}\n"
-            );
-            let (fixed, outcome) = fix_source_with_thresholds(&source, 1, 1)?;
-            assert_eq!(outcome.writes, 1);
-            assert_eq!(fixed, expected);
-            let (again, second) = fix_source_with_thresholds(&fixed, 1, 1)?;
-            assert_eq!(again, fixed);
-            assert_eq!(second.writes, 0);
+            assert_rewrites_to_at(&wrapper_impl(method), &expected_delegate(target, rendered))?;
         }
         Ok(())
     }
@@ -2055,16 +2010,10 @@ mod tests {
     #[test]
     fn try_into_result_emits_dedicated_modifier() -> Result<()> {
         let source = "impl Wrapper {\n    fn value(&self, x: Input) -> Result<Output, Error> { self.inner.read(x).try_into() }\n}\n";
-        let (fixed, outcome) = fix_source_with_thresholds(source, 1, 1)?;
-        assert_eq!(outcome.writes, 1);
-        assert_eq!(
-            fixed,
-            "impl Wrapper {\n    delegate::delegate! {\n        to self.inner {\n            #[try_into]\n            #[call(read)]\n            fn value(&self, x: Input) -> Result<Output, Error>;\n        }\n    }\n}\n"
-        );
-        let (again, second) = fix_source_with_thresholds(&fixed, 1, 1)?;
-        assert_eq!(again, fixed);
-        assert_eq!(second.writes, 0);
-        Ok(())
+        assert_rewrites_to_at(
+            source,
+            "impl Wrapper {\n    delegate::delegate! {\n        to self.inner {\n            #[try_into]\n            #[call(read)]\n            fn value(&self, x: Input) -> Result<Output, Error>;\n        }\n    }\n}\n",
+        )
     }
 
     #[test]
@@ -2136,16 +2085,10 @@ mod tests {
     #[test]
     fn nested_field_access_emits_field_modifier() -> Result<()> {
         let source = "impl Wrapper {\n    fn value(&self) -> u8 { self.0.value }\n}\n";
-        let (fixed, outcome) = fix_source_with_thresholds(source, 1, 1)?;
-        assert_eq!(outcome.writes, 1);
-        assert_eq!(
-            fixed,
-            "impl Wrapper {\n    delegate::delegate! {\n        to self.0 {\n            #[field]\n            fn value(&self) -> u8;\n        }\n    }\n}\n"
-        );
-        let (again, second) = fix_source_with_thresholds(&fixed, 1, 1)?;
-        assert_eq!(again, fixed);
-        assert_eq!(second.writes, 0);
-        Ok(())
+        assert_rewrites_to_at(
+            source,
+            "impl Wrapper {\n    delegate::delegate! {\n        to self.0 {\n            #[field]\n            fn value(&self) -> u8;\n        }\n    }\n}\n",
+        )
     }
 
     #[test]
@@ -2165,16 +2108,9 @@ mod tests {
             ),
         ];
         for (method, rendered) in cases {
-            let source = format!("impl Wrapper {{\n    {method}\n}}\n");
-            let expected = format!(
-                "impl Wrapper {{\n    delegate::delegate! {{\n        to self.0 {{\n            {rendered}\n        }}\n    }}\n}}\n"
-            );
-            let (fixed, outcome) = fix_source_with_thresholds(&source, 1, 1)?;
-            assert_eq!(outcome.writes, 1);
-            assert_eq!(fixed, expected);
-            let (again, second) = fix_source_with_thresholds(&fixed, 1, 1)?;
-            assert_eq!(again, fixed);
-            assert_eq!(second.writes, 0);
+            let source = wrapper_impl(method);
+            let expected = expected_delegate("self.0", rendered);
+            assert_rewrites_to_at(&source, &expected)?;
         }
         Ok(())
     }
@@ -2182,10 +2118,7 @@ mod tests {
     #[test]
     fn single_level_field_access_stays_manual() -> Result<()> {
         let source = "impl Wrapper {\n    fn value(&self) -> u8 { self.value }\n}\n";
-        let (fixed, outcome) = fix_source_with_thresholds(source, 1, 1)?;
-        assert_eq!(outcome.writes, 0);
-        assert_eq!(fixed, source);
-        Ok(())
+        assert_unchanged_at(source)
     }
 
     #[test]
@@ -2200,25 +2133,16 @@ mod tests {
     #[test]
     fn shared_complex_receiver_is_delegated() -> Result<()> {
         let source = "impl Wrapper {\n    fn a(&self) { self.inner.lock().a() }\n    fn b(&mut self) { self . inner.lock ().b() }\n}\n";
-        let (fixed, outcome) = fix_source(source)?;
-        assert_eq!(outcome.writes, 1);
-        assert_eq!(
-            fixed,
-            "impl Wrapper {\n    delegate::delegate! {\n        to self.inner.lock() {\n            fn a(&self);\n            fn b(&mut self);\n        }\n    }\n}\n"
-        );
-        let (again, second) = fix_source(&fixed)?;
-        assert_eq!(again, fixed);
-        assert_eq!(second.writes, 0);
-        Ok(())
+        assert_rewrites_to(
+            source,
+            "impl Wrapper {\n    delegate::delegate! {\n        to self.inner.lock() {\n            fn a(&self);\n            fn b(&mut self);\n        }\n    }\n}\n",
+        )
     }
 
     #[test]
     fn complex_receiver_below_threshold_stays_manual() -> Result<()> {
         let source = "impl Wrapper {\n    fn a(&self) { self.inner.lock().a() }\n}\n";
-        let (fixed, outcome) = fix_source(source)?;
-        assert_eq!(outcome.writes, 0);
-        assert_eq!(fixed, source);
-        Ok(())
+        assert_unchanged(source)
     }
 
     #[test]
@@ -2243,9 +2167,7 @@ mod tests {
         assert!(fixed.contains("fn a(&self);"));
         assert!(fixed.contains("fn b(&self);"));
         assert!(fixed.contains("fn c(&self);"));
-        let (again, second) = fix_source(&fixed)?;
-        assert_eq!(second.writes, 0);
-        assert_eq!(again, fixed);
+        assert_idempotent(&fixed)?;
         Ok(())
     }
 
@@ -2276,10 +2198,7 @@ mod tests {
     #[test]
     fn new_field_below_threshold_does_not_augment_existing_segment() -> Result<()> {
         let source = "impl Wrapper {\n    delegate! { to self.inner { fn a(&self); } }\n    fn b(&self) { self.other.b() }\n}\n";
-        let (fixed, outcome) = fix_source(source)?;
-        assert_eq!(outcome.writes, 0);
-        assert_eq!(fixed, source);
-        Ok(())
+        assert_unchanged(source)
     }
 
     #[test]
@@ -2419,16 +2338,10 @@ mod tests {
     #[test]
     fn block_doc_method_emits_equivalent_doc_attribute() -> Result<()> {
         let source = "impl Wrapper {\n    /** Doc. */\n    fn read(&self, b: Buf) { self.inner.read(b) }\n}\n";
-        let (fixed, outcome) = fix_source_with_thresholds(source, 1, 1)?;
-        assert_eq!(outcome.writes, 1);
-        assert_eq!(
-            fixed,
-            "impl Wrapper {\n    delegate::delegate! {\n        to self.inner {\n            #[doc = r\" Doc. \"]\n            fn read(&self, b: Buf);\n        }\n    }\n}\n"
-        );
-        let (again, second) = fix_source_with_thresholds(&fixed, 1, 1)?;
-        assert_eq!(again, fixed);
-        assert_eq!(second.writes, 0);
-        Ok(())
+        assert_rewrites_to_at(
+            source,
+            "impl Wrapper {\n    delegate::delegate! {\n        to self.inner {\n            #[doc = r\" Doc. \"]\n            fn read(&self, b: Buf);\n        }\n    }\n}\n",
+        )
     }
 
     #[test]
@@ -2488,14 +2401,7 @@ mod tests {
     fn multiline_attribute_is_reindented_inside_delegate_block() -> Result<()> {
         let source = "impl Wrapper {\n    #[foo(\n        a,\n        b\n    )]\n    fn run(&self) { self.inner.run() }\n}\n";
         let expected = "impl Wrapper {\n    delegate::delegate! {\n        to self.inner {\n            #[foo(\n                a,\n                b\n            )]\n            fn run(&self);\n        }\n    }\n}\n";
-        let (fixed, outcome) = fix_source_with_thresholds(source, 1, 1)?;
-
-        assert_eq!(outcome.writes, 1);
-        assert_eq!(fixed, expected);
-        let (again, second) = fix_source_with_thresholds(&fixed, 1, 1)?;
-        assert_eq!(again, fixed);
-        assert_eq!(second.writes, 0);
-        Ok(())
+        assert_rewrites_to_at(source, expected)
     }
 
     #[test]
@@ -2508,9 +2414,7 @@ mod tests {
             "            #[foo(\n                a,\n                b\n            )]\n            fn run(&self);"
         ));
         assert!(fixed.contains("    }\n\n    pub(crate) fn manual"));
-        let (again, second) = fix_source_with_thresholds(&fixed, 1, 1)?;
-        assert_eq!(again, fixed);
-        assert_eq!(second.writes, 0);
+        assert_idempotent_at(&fixed, 1, 1)?;
         Ok(())
     }
 
@@ -2532,10 +2436,7 @@ mod tests {
     fn delegate_dsl_attribute_collision_stays_manual() -> Result<()> {
         let source =
             "impl Wrapper {\n    #[into]\n    fn value(&self) -> u64 { self.inner.value() }\n}\n";
-        let (fixed, outcome) = fix_source_with_thresholds(source, 1, 1)?;
-        assert_eq!(outcome.writes, 0);
-        assert_eq!(fixed, source);
-        Ok(())
+        assert_unchanged_at(source)
     }
 
     #[test]
@@ -2576,16 +2477,10 @@ mod tests {
     #[test]
     fn into_argument_emits_parameter_modifier() -> Result<()> {
         let source = "impl Wrapper {\n    fn f(&self, x: Input) { self.inner.f(x.into()) }\n}\n";
-        let (fixed, outcome) = fix_source_with_thresholds(source, 1, 1)?;
-        assert_eq!(outcome.writes, 1);
-        assert_eq!(
-            fixed,
-            "impl Wrapper {\n    delegate::delegate! {\n        to self.inner {\n            fn f(&self, #[into] x: Input);\n        }\n    }\n}\n"
-        );
-        let (again, second) = fix_source_with_thresholds(&fixed, 1, 1)?;
-        assert_eq!(again, fixed);
-        assert_eq!(second.writes, 0);
-        Ok(())
+        assert_rewrites_to_at(
+            source,
+            "impl Wrapper {\n    delegate::delegate! {\n        to self.inner {\n            fn f(&self, #[into] x: Input);\n        }\n    }\n}\n",
+        )
     }
 
     #[test]
@@ -2605,16 +2500,9 @@ mod tests {
             ),
         ];
         for (method, signature) in cases {
-            let source = format!("impl Wrapper {{\n    {method}\n}}\n");
-            let expected = format!(
-                "impl Wrapper {{\n    delegate::delegate! {{\n        to self.inner {{\n            {signature}\n        }}\n    }}\n}}\n"
-            );
-            let (fixed, outcome) = fix_source_with_thresholds(&source, 1, 1)?;
-            assert_eq!(outcome.writes, 1);
-            assert_eq!(fixed, expected);
-            let (again, second) = fix_source_with_thresholds(&fixed, 1, 1)?;
-            assert_eq!(again, fixed);
-            assert_eq!(second.writes, 0);
+            let source = wrapper_impl(method);
+            let expected = expected_delegate("self.inner", signature);
+            assert_rewrites_to_at(&source, &expected)?;
         }
         Ok(())
     }
@@ -2696,10 +2584,7 @@ mod tests {
     #[test]
     fn blocking_impl_attribute_prevents_existing_block_merge() -> Result<()> {
         let source = "#[uniffi::export]\nimpl Wrapper {\n    delegate! { to self.inner { fn a(&self); } }\n    delegate! { to self.inner { fn b(&self); } }\n}\n";
-        let (fixed, outcome) = fix_source(source)?;
-        assert_eq!(outcome.writes, 0);
-        assert_eq!(fixed, source);
-        Ok(())
+        assert_unchanged(source)
     }
 
     #[test]

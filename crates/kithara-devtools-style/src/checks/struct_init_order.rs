@@ -8,10 +8,9 @@ use std::{
 
 use anyhow::{Context as _, Result};
 use kithara_devtools_ratchet::{
-    fix::{BlockRange, ExpansionError, FixOutcome, SourceRewriter, expand_blocks},
+    fix::{BlockRange, FixOutcome, SourceRewriter},
     scan::Scan,
     violation::Violation,
-    walker::relative_to,
 };
 use proc_macro2::Span;
 use syn::{
@@ -21,7 +20,7 @@ use syn::{
     visit::{self, Visit},
 };
 
-use super::{Check, Context, Fixer};
+use super::{Check, Context, Fixer, runner};
 use crate::config::StructInitOrderConfig;
 
 pub(crate) mod consts {
@@ -37,9 +36,7 @@ impl StructInitOrder {
         let files = ctx.scan.rs_files(ctx.scope)?;
         let decls = DeclIndex::from_files(ctx.scan, ctx.workspace_root, &files);
         for path in files.iter() {
-            let rel = relative_to(ctx.workspace_root, path)
-                .to_string_lossy()
-                .replace('\\', "/");
+            let rel = runner::relative_path(ctx.workspace_root, path);
             let krate = crate_of(&rel);
             let mut skipped = HashSet::new();
             let mut wrote = false;
@@ -102,9 +99,7 @@ impl Check<crate::config::StyleConfig> for StructInitOrder {
             let Ok(file) = ctx.scan.parse_file(path) else {
                 continue;
             };
-            let rel = relative_to(ctx.workspace_root, path)
-                .to_string_lossy()
-                .replace('\\', "/");
+            let rel = runner::relative_path(ctx.workspace_root, path);
             let krate = crate_of(&rel);
 
             let mut v = InitVisitor {
@@ -117,8 +112,7 @@ impl Check<crate::config::StyleConfig> for StructInitOrder {
             };
             v.visit_file(&file);
         }
-        violations.sort_by(|a, b| a.key.cmp(&b.key));
-        Ok(violations)
+        Ok(runner::sort_by_key(violations))
     }
 }
 
@@ -203,22 +197,10 @@ fn try_fix_expr_struct(
 
     let item_spans: Vec<Range<usize>> = e.fields.iter().map(|fv| fv.span().byte_range()).collect();
 
-    let blocks = match expand_blocks(src, scope_start..scope_end, &item_spans) {
-        Ok(b) => b,
-        Err(ExpansionError::FloatingComment { line, snippet }) => {
-            return Err(format!("floating comment at line {line}: `{snippet}`"));
-        }
-        Err(other) => return Err(format!("engine error: {other:?}")),
-    };
-
+    let blocks = runner::expand_item_blocks(src, scope_start..scope_end, &item_spans)?;
     let texts: Vec<String> = blocks.iter().map(|b| block_with_comma(src, b)).collect();
-    for (slot_idx, expected_key) in expected.iter().enumerate() {
-        let source_idx = expected_key.idx;
-        if source_idx == slot_idx {
-            continue;
-        }
-        rw.replace(blocks[slot_idx].bytes.clone(), texts[source_idx].clone());
-    }
+    let order: Vec<usize> = expected.iter().map(|key| key.idx).collect();
+    runner::permute_block_texts(&blocks, &order, &texts, rw);
     Ok(true)
 }
 
@@ -355,7 +337,7 @@ impl DeclIndex {
         let mut index = Self::default();
         for path in paths {
             if let Ok(file) = scan.parse_file(path) {
-                let rel = relative_to(root, path).to_string_lossy().replace('\\', "/");
+                let rel = runner::relative_path(root, path);
                 index.absorb(&crate_of(&rel), &file);
             }
         }
@@ -647,6 +629,36 @@ mod fix_tests {
         counts
     }
 
+    fn foo_ab_literal(init: &str) -> String {
+        format!(
+            "\
+struct Foo {{
+    b: u8,
+    a: u8,
+}}
+fn main() {{
+    let (a, b) = (1, 2);
+    let _ = Foo {{ {init} }};
+}}
+"
+        )
+    }
+
+    fn assert_fix_clean(src: &str) -> String {
+        let (out, skipped) = run_fix(src);
+        assert!(skipped.is_empty(), "skipped: {skipped:?}");
+        out
+    }
+
+    fn assert_fix_unchanged_skipping(src: &str, reason: &str) {
+        let (out, skipped) = run_fix(src);
+        assert_eq!(out, src);
+        assert!(
+            skipped.iter().any(|s| s.contains(reason)),
+            "skipped: {skipped:?}"
+        );
+    }
+
     #[test]
     fn a_field_left_without_a_comma_gets_one_when_it_moves() {
         let src = "\
@@ -659,8 +671,7 @@ fn main() {
     let _ = Foo { a, b };
 }
 ";
-        let (out, skipped) = run_fix(src);
-        assert!(skipped.is_empty(), "skipped: {skipped:?}");
+        let out = assert_fix_clean(src);
         assert!(
             out.contains("Foo { b, a, }"),
             "the last field's missing comma must not block the reorder, got: {out}"
@@ -682,8 +693,7 @@ fn main() {
     };
 }
 ";
-        let (out, skipped) = run_fix(src);
-        assert!(skipped.is_empty(), "skipped: {skipped:?}");
+        let out = assert_fix_clean(src);
         assert!(
             out.contains("b, // one, two"),
             "the separator goes in ahead of the comment, got: {out}"
@@ -697,18 +707,8 @@ fn main() {
 
     #[test]
     fn an_all_shorthand_literal_follows_its_declaration() {
-        let src = "\
-struct Foo {
-    b: u8,
-    a: u8,
-}
-fn main() {
-    let (a, b) = (1, 2);
-    let _ = Foo { a, b, };
-}
-";
-        let (out, skipped) = run_fix(src);
-        assert!(skipped.is_empty(), "skipped: {skipped:?}");
+        let src = foo_ab_literal("a, b,");
+        let out = assert_fix_clean(&src);
         assert!(
             out.contains("Foo { b, a, }"),
             "literal must read as the struct declares, got: {out}"
@@ -728,8 +728,7 @@ impl Foo {
     }
 }
 ";
-        let (out, skipped) = run_fix(src);
-        assert!(skipped.is_empty(), "skipped: {skipped:?}");
+        let out = assert_fix_clean(src);
         assert!(
             out.contains("Self { b, a, }"),
             "`Self` must resolve to the type of the impl, got: {out}"
@@ -747,8 +746,7 @@ fn main() {
     let _ = Foo { a: first(), b: second(), };
 }
 ";
-        let (out, skipped) = run_fix(src);
-        assert!(skipped.is_empty(), "skipped: {skipped:?}");
+        let out = assert_fix_clean(src);
         assert_eq!(
             out, src,
             "an initializer may have effects the order carries"
@@ -773,16 +771,14 @@ fn main() {
     let _ = Foo { a, b, };
 }
 ";
-        let (out, skipped) = run_fix(src);
-        assert!(skipped.is_empty(), "skipped: {skipped:?}");
+        let out = assert_fix_clean(src);
         assert_eq!(out, src, "the literal names one of two declarations");
     }
 
     #[test]
     fn shorthand_after_explicit_is_swapped() {
         let src = "fn main() { let _ = Foo { x: 1, y, }; }";
-        let (out, skipped) = run_fix(src);
-        assert!(skipped.is_empty(), "skipped: {skipped:?}");
+        let out = assert_fix_clean(src);
         assert!(
             out.contains("Foo { y, x: 1, }"),
             "expected shorthand first, got: {out}"
@@ -832,12 +828,7 @@ fn main() {
     #[test]
     fn rest_base_is_skipped() {
         let src = "fn main() { let base = Foo::default(); let _ = Foo { x: 1, y, ..base }; }";
-        let (out, skipped) = run_fix(src);
-        assert_eq!(out, src, "must not modify");
-        assert!(
-            skipped.iter().any(|s| s.contains("..base")),
-            "skipped: {skipped:?}"
-        );
+        assert_fix_unchanged_skipping(src, "..base");
     }
 
     #[test]
@@ -851,8 +842,7 @@ fn main() {
     };
 }
 ";
-        let (out, skipped) = run_fix(src);
-        assert!(skipped.is_empty(), "skipped: {skipped:?}");
+        let out = assert_fix_clean(src);
         assert_eq!(comment_multiset(src), comment_multiset(&out));
         let y_pos = out.find("y,").expect("y,");
         let x_pos = out.find("x: 1,").expect("x: 1,");
@@ -877,12 +867,7 @@ fn main() {
     };
 }
 ";
-        let (out, skipped) = run_fix(src);
-        assert_eq!(out, src, "must not modify when comments are floating");
-        assert!(
-            skipped.iter().any(|s| s.contains("floating")),
-            "skipped: {skipped:?}"
-        );
+        assert_fix_unchanged_skipping(src, "floating");
     }
 
     #[test]
@@ -898,8 +883,7 @@ fn main() {
     };
 }
 ";
-        let (out, skipped) = run_fix(src);
-        assert!(skipped.is_empty(), "skipped: {skipped:?}");
+        let out = assert_fix_clean(src);
         assert_eq!(comment_multiset(src), comment_multiset(&out));
         let comment_pos = out.find("// glued to y").expect("comment");
         let x_pos = out.find("x: 1,").expect("x: 1,");
@@ -909,8 +893,7 @@ fn main() {
     #[test]
     fn missing_trailing_comma_still_reorders() {
         let src = "fn main() { let _ = Foo { x: 1, y }; }";
-        let (out, skipped) = run_fix(src);
-        assert!(skipped.is_empty(), "skipped: {skipped:?}");
+        let out = assert_fix_clean(src);
         assert!(
             out.contains("Foo { y, x: 1, }"),
             "the shorthand rule reaches a literal the author left uncommaed: {out}"
@@ -937,12 +920,7 @@ fn make(pcm: Pcm) -> Self {
     }
 }
 ";
-        let (out, skipped) = run_fix(src);
-        assert_eq!(out, src, "must not reorder when a use-def conflict exists");
-        assert!(
-            skipped.iter().any(|s| s.contains("moved before")),
-            "skipped: {skipped:?}"
-        );
+        assert_fix_unchanged_skipping(src, "moved before");
     }
 
     #[test]
@@ -955,8 +933,7 @@ fn make(value: u32) -> Self {
     }
 }
 ";
-        let (out, skipped) = run_fix(src);
-        assert!(skipped.is_empty(), "skipped: {skipped:?}");
+        let out = assert_fix_clean(src);
         let value_pos = out.find("value,").expect("value");
         let label_pos = out.find("label: String::new()").expect("label");
         assert!(value_pos < label_pos, "shorthand first:\n{out}");
@@ -973,15 +950,7 @@ fn make(root: String) -> Self {
     }
 }
 ";
-        let (out, skipped) = run_fix(src);
-        assert_eq!(
-            out, src,
-            "a binding spelled in capitals may borrow `root` too"
-        );
-        assert!(
-            skipped.iter().any(|s| s.contains("moved before")),
-            "skipped: {skipped:?}"
-        );
+        assert_fix_unchanged_skipping(src, "moved before");
     }
 
     #[test]
@@ -995,12 +964,7 @@ fn make(root: PathBuf) -> Self {
     }
 }
 ";
-        let (out, skipped) = run_fix(src);
-        assert_eq!(out, src, "moving `root` first ends the borrow `hash` holds");
-        assert!(
-            skipped.iter().any(|s| s.contains("moved before")),
-            "skipped: {skipped:?}"
-        );
+        assert_fix_unchanged_skipping(src, "moved before");
     }
 }
 
@@ -1038,19 +1002,25 @@ mod detect_tests {
         out
     }
 
-    #[test]
-    fn an_all_shorthand_literal_out_of_declaration_order_is_flagged() {
-        let src = "\
-struct Foo {
+    fn foo_ab_literal(init: &str) -> String {
+        format!(
+            "\
+struct Foo {{
     b: u8,
     a: u8,
-}
-fn main() {
+}}
+fn main() {{
     let (a, b) = (1, 2);
-    let _ = Foo { a, b, };
-}
-";
-        let found = detect(src);
+    let _ = Foo {{ {init} }};
+}}
+"
+        )
+    }
+
+    #[test]
+    fn an_all_shorthand_literal_out_of_declaration_order_is_flagged() {
+        let src = foo_ab_literal("a, b,");
+        let found = detect(&src);
         assert_eq!(
             found.len(),
             1,
@@ -1062,17 +1032,8 @@ fn main() {
 
     #[test]
     fn an_all_shorthand_literal_in_declaration_order_is_accepted() {
-        let src = "\
-struct Foo {
-    b: u8,
-    a: u8,
-}
-fn main() {
-    let (a, b) = (1, 2);
-    let _ = Foo { b, a, };
-}
-";
-        assert!(detect(src).is_empty(), "already declaration-ordered");
+        let src = foo_ab_literal("b, a,");
+        assert!(detect(&src).is_empty(), "already declaration-ordered");
     }
 
     #[test]

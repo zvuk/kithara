@@ -2,7 +2,6 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use super::ron_io;
 use crate::{
     envelope::{self, DocKind},
     error::UiDocError,
@@ -59,20 +58,5 @@ impl TextDoc {
 /// # Errors
 /// Returns [`UiDocError`] when the envelope or body is invalid.
 pub fn parse_text(text: &str, origin: &SourceUri) -> Result<TextDoc, UiDocError> {
-    let envelope = envelope::probe(text, origin)?;
-    if envelope.kind != DocKind::Text {
-        return Err(UiDocError::WrongDocKind {
-            origin: origin.clone(),
-            expected: DocKind::Text.name(),
-            found: envelope.kind.name(),
-        });
-    }
-    let document: TextDoc =
-        ron_io::options()
-            .from_str(text)
-            .map_err(|source| UiDocError::Syntax {
-                origin: origin.clone(),
-                source: Box::new(source),
-            })?;
-    Ok(document)
+    envelope::parse_doc(text, origin, DocKind::Text)
 }

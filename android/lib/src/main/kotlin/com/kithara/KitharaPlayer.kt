@@ -176,11 +176,7 @@ class KitharaPlayer(config: Config = Config()) : AutoCloseable {
     var playingRate: Float
         get() = inner.playingRate()
         set(value) {
-            try {
-                inner.setPlayingRate(value)
-            } catch (error: FfiException) {
-                throw KitharaError.fromFfi(error)
-            }
+            ffiCall { inner.setPlayingRate(value) }
         }
 
     var crossfadeSettings: CrossfadeSettings
@@ -205,33 +201,23 @@ class KitharaPlayer(config: Config = Config()) : AutoCloseable {
     var volume: Float
         get() = audioLifecycle.userVolume
         set(value) {
-            try {
+            ffiCall {
                 audioLifecycle.updateUserVolume(value) { effective ->
                     inner.setVolume(effective)
                 }
-            } catch (error: FfiException) {
-                throw KitharaError.fromFfi(error)
             }
         }
 
     /** Opens a reader of this player's output peaks, after its volume and mute. Close it when done. */
     @Throws(KitharaError::class)
     fun openOutputMeter(): OutputMeter =
-        try {
-            OutputMeter(inner.openOutputMeter())
-        } catch (error: FfiException) {
-            throw KitharaError.fromFfi(error)
-        }
+        ffiCall { OutputMeter(inner.openOutputMeter()) }
 
     /** Mute state; a refused change throws [KitharaError]. */
     var isMuted: Boolean
         get() = inner.isMuted()
         set(value) {
-            try {
-                inner.setMuted(value)
-            } catch (error: FfiException) {
-                throw KitharaError.fromFfi(error)
-            }
+            ffiCall { inner.setMuted(value) }
         }
 
     /** Starts or resumes playback, requesting audio focus when that policy is enabled. */
@@ -268,11 +254,7 @@ class KitharaPlayer(config: Config = Config()) : AutoCloseable {
      */
     @Throws(KitharaError::class)
     fun setEqGain(band: Int, gainDb: Float) {
-        try {
-            inner.setEqGain(band.toUInt(), gainDb)
-        } catch (error: FfiException) {
-            throw KitharaError.fromFfi(error)
-        }
+        ffiCall { inner.setEqGain(band.toUInt(), gainDb) }
     }
 
     /**
@@ -280,11 +262,7 @@ class KitharaPlayer(config: Config = Config()) : AutoCloseable {
      */
     @Throws(KitharaError::class)
     fun resetEq() {
-        try {
-            inner.resetEq()
-        } catch (error: FfiException) {
-            throw KitharaError.fromFfi(error)
-        }
+        ffiCall { inner.resetEq() }
     }
 
     /**
@@ -300,18 +278,12 @@ class KitharaPlayer(config: Config = Config()) : AutoCloseable {
      */
     @Throws(KitharaError::class)
     fun next(transition: Transition = Transition.Cut) {
-        try { inner.next(transition.toFfi()) } catch (error: FfiException) {
-            throw KitharaError.fromFfi(error)
-        }
-        refreshQueueSnapshot()
+        mutateQueue { inner.next(transition.toFfi()) }
     }
 
     @Throws(KitharaError::class)
     fun previous() {
-        try { inner.returnToPreviousItem() } catch (error: FfiException) {
-            throw KitharaError.fromFfi(error)
-        }
-        refreshQueueSnapshot()
+        mutateQueue { inner.returnToPreviousItem() }
     }
 
     /**
@@ -345,15 +317,7 @@ class KitharaPlayer(config: Config = Config()) : AutoCloseable {
      * Register a runtime DRM key processor with explicit rule control.
      */
     fun setupHlsAes(rule: KeyRule) {
-        inner.setupHlsAesWithRule(
-            FfiKeyRule(
-                processor = KeyProcessorBridge(rule.processor),
-                headers = rule.headers,
-                queryParams = rule.queryParams,
-                domains = rule.domains,
-                salt = rule.salt,
-            )
-        )
+        inner.setupHlsAesWithRule(rule.toFfiKeyRule())
     }
 
     /**
@@ -373,34 +337,19 @@ class KitharaPlayer(config: Config = Config()) : AutoCloseable {
      */
     @Throws(KitharaError::class)
     fun insert(item: KitharaPlayerItem, after: KitharaPlayerItem? = null) {
-        try {
-            inner.insert(item.inner, after?.inner)
-        } catch (error: FfiException) {
-            throw KitharaError.fromFfi(error)
-        }
-        refreshQueueSnapshot()
+        mutateQueue { inner.insert(item.inner, after?.inner) }
     }
 
     /** Adds an item to the tail of the queue. */
     @Throws(KitharaError::class)
     fun append(item: KitharaPlayerItem) {
-        try {
-            inner.append(item.inner)
-        } catch (error: FfiException) {
-            throw KitharaError.fromFfi(error)
-        }
-        refreshQueueSnapshot()
+        mutateQueue { inner.append(item.inner) }
     }
 
     /** Removes an item from the queue. */
     @Throws(KitharaError::class)
     fun remove(item: KitharaPlayerItem) {
-        try {
-            inner.remove(item.inner)
-        } catch (error: FfiException) {
-            throw KitharaError.fromFfi(error)
-        }
-        refreshQueueSnapshot()
+        mutateQueue { inner.remove(item.inner) }
     }
 
     /** Clears the queue. */
@@ -420,11 +369,19 @@ class KitharaPlayer(config: Config = Config()) : AutoCloseable {
     /** Select an item by identity (AVQueuePlayer-style). */
     @Throws(KitharaError::class)
     fun selectItem(item: KitharaPlayerItem, transition: Transition = Transition.Cut) {
+        mutateQueue { inner.select(item.inner, transition.toFfi()) }
+    }
+
+    private inline fun <T> ffiCall(block: () -> T): T {
         try {
-            inner.select(item.inner, transition.toFfi())
+            return block()
         } catch (error: FfiException) {
             throw KitharaError.fromFfi(error)
         }
+    }
+
+    private inline fun mutateQueue(block: () -> Unit) {
+        ffiCall(block)
         refreshQueueSnapshot()
     }
 
@@ -671,18 +628,17 @@ private class ClosureKeyProcessorBridge(
         decrypt(key, salt) ?: key
 }
 
+private fun KitharaPlayer.KeyRule.toFfiKeyRule(): FfiKeyRule = FfiKeyRule(
+    processor = KeyProcessorBridge(processor),
+    headers = headers,
+    queryParams = queryParams,
+    domains = domains,
+    salt = salt,
+)
+
 internal fun KitharaPlayer.Config.toFfi(): FfiPlayerConfig {
-    val ffiRules = keyRules.map { rule ->
-        FfiKeyRule(
-            processor = KeyProcessorBridge(rule.processor),
-            headers = rule.headers,
-            queryParams = rule.queryParams,
-            domains = rule.domains,
-            salt = rule.salt,
-        )
-    }
     return FfiPlayerConfig(
-        keyOptions = FfiKeyOptions(rules = ffiRules),
+        keyOptions = FfiKeyOptions(rules = keyRules.map { it.toFfiKeyRule() }),
         store = store.inner,
         eqBandCount = eqBandCount.toUInt(),
         authToken = authToken,

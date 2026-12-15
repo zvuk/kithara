@@ -58,18 +58,37 @@ fn parameterised_table_resolver(columns: &str) -> MemResolver {
     resolver
 }
 
-#[kithara::test]
-fn compiles_micro_layout_end_to_end() {
-    let ui = compile(
-        "micro.klayout.ron",
-        &resolver(),
+fn compile_player(entry: &str, resolver: &MemResolver) -> Result<CompiledUi, UiDocError> {
+    compile(
+        entry,
+        resolver,
         &kithara_ui::mock::player_registry(),
         builtin::skin_doc(),
         builtin::text_doc(),
         &UiConfig::default(),
         &view::EMPTY,
     )
-    .unwrap();
+}
+
+fn compile_with(
+    entry: &str,
+    resolver: &MemResolver,
+    registry: &impl kithara_ui::registry::EndpointRegistry,
+) -> Result<CompiledUi, UiDocError> {
+    compile(
+        entry,
+        resolver,
+        registry,
+        builtin::skin_doc(),
+        builtin::text_doc(),
+        &UiConfig::default(),
+        &view::EMPTY,
+    )
+}
+
+#[kithara::test]
+fn compiles_micro_layout_end_to_end() {
+    let ui = compile_player("micro.klayout.ron", &resolver()).unwrap();
     let CompiledNode::Module { instance, .. } = &ui.root else {
         panic!("expected module root");
     };
@@ -100,16 +119,7 @@ fn crossfader_compiles_with_scalar_read_and_write_bindings() {
         EndpointDesc::new(ValueKind::Scalar),
     );
 
-    let ui = compile(
-        "mixer.klayout.ron",
-        &resolver,
-        &registry,
-        builtin::skin_doc(),
-        builtin::text_doc(),
-        &UiConfig::default(),
-        &view::EMPTY,
-    )
-    .unwrap();
+    let ui = compile_with("mixer.klayout.ron", &resolver, &registry).unwrap();
     let CompiledNode::Module { root, .. } = &ui.root else {
         panic!("expected module root");
     };
@@ -161,16 +171,7 @@ fn fs_main(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
 "#,
     );
 
-    let ui = compile(
-        "shader.klayout.ron",
-        &resolver,
-        &kithara_ui::mock::player_registry(),
-        builtin::skin_doc(),
-        builtin::text_doc(),
-        &UiConfig::default(),
-        &view::EMPTY,
-    )
-    .unwrap();
+    let ui = compile_player("shader.klayout.ron", &resolver).unwrap();
     let CompiledNode::Module { root, .. } = &ui.root else {
         panic!("expected module root");
     };
@@ -189,16 +190,7 @@ fn fs_main(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
 fn malformed_shader_reports_the_resolved_source() {
     let resolver = shader_resolver("@fragment fn fs_main(");
 
-    let error = compile(
-        "shader.klayout.ron",
-        &resolver,
-        &kithara_ui::mock::player_registry(),
-        builtin::skin_doc(),
-        builtin::text_doc(),
-        &UiConfig::default(),
-        &view::EMPTY,
-    )
-    .unwrap_err();
+    let error = compile_player("shader.klayout.ron", &resolver).unwrap_err();
 
     assert!(matches!(
         error,
@@ -224,16 +216,7 @@ fn fs_main() -> @location(0) vec4<f32> {
         EndpointDesc::new(ValueKind::Text),
     );
 
-    let error = compile(
-        "shader.klayout.ron",
-        &resolver,
-        &registry,
-        builtin::skin_doc(),
-        builtin::text_doc(),
-        &UiConfig::default(),
-        &view::EMPTY,
-    )
-    .unwrap_err();
+    let error = compile_with("shader.klayout.ron", &resolver, &registry).unwrap_err();
 
     assert!(matches!(error, UiDocError::Shader { .. }));
     assert!(
@@ -265,16 +248,7 @@ fn meter_reads_a_scalar_and_refuses_any_other_kind() {
     );
 
     resolver.insert("bar.kmodule.ron", &module("engine.load"));
-    let ui = compile(
-        "bar.klayout.ron",
-        &resolver,
-        &registry,
-        builtin::skin_doc(),
-        builtin::text_doc(),
-        &UiConfig::default(),
-        &view::EMPTY,
-    )
-    .unwrap();
+    let ui = compile_with("bar.klayout.ron", &resolver, &registry).unwrap();
     let CompiledNode::Module { root, .. } = &ui.root else {
         panic!("expected module root");
     };
@@ -291,16 +265,7 @@ fn meter_reads_a_scalar_and_refuses_any_other_kind() {
     ));
 
     resolver.insert("bar.kmodule.ron", &module("deck.playback.playing"));
-    let error = compile(
-        "bar.klayout.ron",
-        &resolver,
-        &registry,
-        builtin::skin_doc(),
-        builtin::text_doc(),
-        &UiConfig::default(),
-        &view::EMPTY,
-    )
-    .unwrap_err();
+    let error = compile_with("bar.klayout.ron", &resolver, &registry).unwrap_err();
 
     assert!(matches!(error, UiDocError::BindingType { .. }));
 }
@@ -334,16 +299,7 @@ fn vis_compiles_with_scalar_read_and_select_index_write() {
         EndpointDesc::new(ValueKind::Scalar),
     );
 
-    let ui = compile(
-        "vis.klayout.ron",
-        &resolver,
-        &registry,
-        builtin::skin_doc(),
-        builtin::text_doc(),
-        &UiConfig::default(),
-        &view::EMPTY,
-    )
-    .unwrap();
+    let ui = compile_with("vis.klayout.ron", &resolver, &registry).unwrap();
     let CompiledNode::Module { root, .. } = &ui.root else {
         panic!("expected module root");
     };
@@ -393,16 +349,7 @@ fn vis_rejects_non_scalar_read_and_write_bindings() {
         EndpointDesc::new(ValueKind::Bool),
     );
 
-    let read_error = compile(
-        "vis.klayout.ron",
-        &resolver,
-        &registry,
-        builtin::skin_doc(),
-        builtin::text_doc(),
-        &UiConfig::default(),
-        &view::EMPTY,
-    )
-    .unwrap_err();
+    let read_error = compile_with("vis.klayout.ron", &resolver, &registry).unwrap_err();
     assert!(matches!(
         read_error,
         UiDocError::BindingType { id, expected, got, .. }
@@ -414,16 +361,7 @@ fn vis_rejects_non_scalar_read_and_write_bindings() {
         "vis.preset",
         EndpointDesc::new(ValueKind::Scalar),
     );
-    let write_error = compile(
-        "vis.klayout.ron",
-        &resolver,
-        &registry,
-        builtin::skin_doc(),
-        builtin::text_doc(),
-        &UiConfig::default(),
-        &view::EMPTY,
-    )
-    .unwrap_err();
+    let write_error = compile_with("vis.klayout.ron", &resolver, &registry).unwrap_err();
     assert!(matches!(
         write_error,
         UiDocError::BindingType { id, expected, got, .. }
@@ -445,16 +383,8 @@ fn table_accepts_arbitrary_text_columns() {
             ))"#,
     );
 
-    compile(
-        "table.klayout.ron",
-        &resolver,
-        &kithara_ui::mock::player_registry(),
-        builtin::skin_doc(),
-        builtin::text_doc(),
-        &UiConfig::default(),
-        &view::EMPTY,
-    )
-    .expect("a table must not require track-specific columns");
+    compile_player("table.klayout.ron", &resolver)
+        .expect("a table must not require track-specific columns");
 }
 
 #[kithara::test]
@@ -511,16 +441,7 @@ fn table_compiles_typed_columns_and_optional_state_prefix() {
         EndpointDesc::new(ValueKind::Bool),
     );
 
-    let ui = compile(
-        "table.klayout.ron",
-        &resolver,
-        &registry,
-        builtin::skin_doc(),
-        builtin::text_doc(),
-        &UiConfig::default(),
-        &view::EMPTY,
-    )
-    .unwrap();
+    let ui = compile_with("table.klayout.ron", &resolver, &registry).unwrap();
     let CompiledNode::Module { root, .. } = &ui.root else {
         panic!("expected module root");
     };
@@ -565,16 +486,7 @@ fn a_table_column_label_resolves_through_the_catalog() {
             ))"#,
     );
 
-    let ui = compile(
-        "table.klayout.ron",
-        &resolver,
-        &kithara_ui::mock::player_registry(),
-        builtin::skin_doc(),
-        builtin::text_doc(),
-        &UiConfig::default(),
-        &view::EMPTY,
-    )
-    .unwrap();
+    let ui = compile_player("table.klayout.ron", &resolver).unwrap();
     let CompiledNode::Module { root, .. } = &ui.root else {
         panic!("expected module root");
     };
@@ -603,16 +515,7 @@ fn a_table_column_label_written_as_plain_text_stays_that_text() {
             ))"#,
     );
 
-    let ui = compile(
-        "table.klayout.ron",
-        &resolver,
-        &kithara_ui::mock::player_registry(),
-        builtin::skin_doc(),
-        builtin::text_doc(),
-        &UiConfig::default(),
-        &view::EMPTY,
-    )
-    .unwrap();
+    let ui = compile_player("table.klayout.ron", &resolver).unwrap();
     let CompiledNode::Module { root, .. } = &ui.root else {
         panic!("expected module root");
     };
@@ -640,16 +543,8 @@ fn a_table_column_naming_a_missing_key_is_a_compile_error() {
             ))"#,
     );
 
-    let error = compile(
-        "table.klayout.ron",
-        &resolver,
-        &kithara_ui::mock::player_registry(),
-        builtin::skin_doc(),
-        builtin::text_doc(),
-        &UiConfig::default(),
-        &view::EMPTY,
-    )
-    .expect_err("a column caption naming no catalog entry must not compile");
+    let error = compile_player("table.klayout.ron", &resolver)
+        .expect_err("a column caption naming no catalog entry must not compile");
 
     let UiDocError::UnknownTextKey { key, path, .. } = error else {
         panic!("expected an unknown-key error, got {error:?}");
@@ -679,16 +574,7 @@ fn present_table_column_state_endpoint_must_be_bool() {
         EndpointDesc::new(ValueKind::Text),
     );
 
-    let error = compile(
-        "table.klayout.ron",
-        &resolver,
-        &registry,
-        builtin::skin_doc(),
-        builtin::text_doc(),
-        &UiConfig::default(),
-        &view::EMPTY,
-    )
-    .unwrap_err();
+    let error = compile_with("table.klayout.ron", &resolver, &registry).unwrap_err();
 
     assert!(matches!(
         error,
@@ -711,16 +597,7 @@ fn a_table_column_action_endpoint_must_accept_text() {
         "fixture.action",
         EndpointDesc::new(ValueKind::Index),
     );
-    let error = compile(
-        "table.klayout.ron",
-        &resolver,
-        &registry,
-        builtin::skin_doc(),
-        builtin::text_doc(),
-        &UiConfig::default(),
-        &view::EMPTY,
-    )
-    .unwrap_err();
+    let error = compile_with("table.klayout.ron", &resolver, &registry).unwrap_err();
     assert!(
         matches!(error, UiDocError::BindingType { id, expected, got, .. }
         if id == "fixture.action" && expected == "Text" && got == "Index")
@@ -745,16 +622,7 @@ fn layout_module_size_override_wins_over_computed_size() {
             root: Button(id: "play", label: "PLAY"))"#,
     );
 
-    let ui = compile(
-        "override.klayout.ron",
-        &resolver,
-        &kithara_ui::mock::player_registry(),
-        builtin::skin_doc(),
-        builtin::text_doc(),
-        &UiConfig::default(),
-        &view::EMPTY,
-    )
-    .unwrap();
+    let ui = compile_player("override.klayout.ron", &resolver).unwrap();
     let expected = SizeSpec::new(Dim::Fixed(100.0), Dim::Fixed(50.0));
     let CompiledNode::Module { size, .. } = &ui.root else {
         panic!("expected module root");
@@ -786,16 +654,7 @@ fn module_shell_metadata_compiles_into_the_module_node() {
             root: Text(id: "label"))"#,
     );
 
-    let ui = compile(
-        "shell.klayout.ron",
-        &resolver,
-        &kithara_ui::mock::player_registry(),
-        builtin::skin_doc(),
-        builtin::text_doc(),
-        &UiConfig::default(),
-        &view::EMPTY,
-    )
-    .unwrap();
+    let ui = compile_player("shell.klayout.ron", &resolver).unwrap();
     let CompiledNode::Module {
         module,
         title,
@@ -861,16 +720,7 @@ fn module_footer_requires_a_text_read_endpoint() {
             root: Text(id: "label"))"#,
     );
 
-    let error = compile(
-        "shell.klayout.ron",
-        &resolver,
-        &kithara_ui::mock::player_registry(),
-        builtin::skin_doc(),
-        builtin::text_doc(),
-        &UiConfig::default(),
-        &view::EMPTY,
-    )
-    .unwrap_err();
+    let error = compile_player("shell.klayout.ron", &resolver).unwrap_err();
 
     assert!(
         matches!(
@@ -891,16 +741,7 @@ fn unknown_endpoint_fails_with_module_origin_and_path() {
             root: Button(id: "play", label: "PLAY",
                 write: Command(id: "deck.transport.typo", with: { "deck": "$deck" })))"#,
     );
-    let error = compile(
-        "player.klayout.ron",
-        &resolver,
-        &kithara_ui::mock::player_registry(),
-        builtin::skin_doc(),
-        builtin::text_doc(),
-        &UiConfig::default(),
-        &view::EMPTY,
-    )
-    .unwrap_err();
+    let error = compile_player("player.klayout.ron", &resolver).unwrap_err();
     assert!(matches!(
         &error,
         UiDocError::UnknownEndpoint { id, .. } if id == "deck.transport.typo"
@@ -946,16 +787,7 @@ fn layout_parameter_reference_is_unresolved() {
             root: Text(id: "title"))"#,
     );
 
-    let error = compile(
-        "layout.klayout.ron",
-        &resolver,
-        &kithara_ui::mock::player_registry(),
-        builtin::skin_doc(),
-        builtin::text_doc(),
-        &UiConfig::default(),
-        &view::EMPTY,
-    )
-    .unwrap_err();
+    let error = compile_player("layout.klayout.ron", &resolver).unwrap_err();
     assert!(matches!(
         error,
         UiDocError::UnresolvedParam { origin, name, path }
@@ -979,16 +811,7 @@ fn layout_doubled_dollar_passes_literal_dollar() {
             root: Chip(id: "text", label: "$x"))"#,
     );
 
-    let ui = compile(
-        "literal.klayout.ron",
-        &resolver,
-        &kithara_ui::mock::player_registry(),
-        builtin::skin_doc(),
-        builtin::text_doc(),
-        &UiConfig::default(),
-        &view::EMPTY,
-    )
-    .unwrap();
+    let ui = compile_player("literal.klayout.ron", &resolver).unwrap();
     let CompiledNode::Module { root, .. } = &ui.root else {
         panic!("expected module");
     };
@@ -1090,16 +913,7 @@ fn knob_caption_is_document_text_and_optional() {
             ]))"#,
     );
 
-    let ui = compile(
-        "knobs.klayout.ron",
-        &resolver,
-        &kithara_ui::mock::player_registry(),
-        builtin::skin_doc(),
-        builtin::text_doc(),
-        &UiConfig::default(),
-        &view::EMPTY,
-    )
-    .unwrap();
+    let ui = compile_player("knobs.klayout.ron", &resolver).unwrap();
     let CompiledNode::Module { root, .. } = &ui.root else {
         panic!("expected module");
     };
@@ -2303,16 +2117,7 @@ fn one_template_reads_a_different_endpoint_per_include() {
         );
     }
 
-    let ui = compile(
-        "menu.klayout.ron",
-        &resolver,
-        &registry,
-        builtin::skin_doc(),
-        builtin::text_doc(),
-        &UiConfig::default(),
-        &view::EMPTY,
-    )
-    .unwrap();
+    let ui = compile_with("menu.klayout.ron", &resolver, &registry).unwrap();
 
     let CompiledNode::Module { root, .. } = &ui.root else {
         panic!("expected module root");
@@ -2941,16 +2746,7 @@ fn a_placement_outside_a_stage_is_rejected() {
             ]))"#,
     );
 
-    let error = compile(
-        "scene.klayout.ron",
-        &resolver,
-        &kithara_ui::mock::player_registry(),
-        builtin::skin_doc(),
-        builtin::text_doc(),
-        &UiConfig::default(),
-        &view::EMPTY,
-    )
-    .unwrap_err();
+    let error = compile_player("scene.klayout.ron", &resolver).unwrap_err();
 
     assert!(
         matches!(&error, UiDocError::PlacedOutsideStage { path, .. } if path == "root/[0]/Placed(loose)"),

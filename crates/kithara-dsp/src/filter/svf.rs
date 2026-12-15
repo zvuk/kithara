@@ -333,30 +333,19 @@ impl<const CHANNELS: usize> StateVariableFilter<CHANNELS> {
         cutoffs: &[f64],
         (rate, q, response): (NonZeroU32, f64, Response),
     ) -> Result<(), FilterError> {
-        let (mut ranges, rate, damping) = Self::prepare_variable(planes, range, cutoffs, rate, q)?;
-        let mut gains = [0.0; SVF_CHUNK_FRAMES];
-        let mut planes = ranges.each_mut().map(|range| {
-            range
-                .as_deref_mut()
-                .unwrap_or_default()
-                .chunks_mut(SVF_CHUNK_FRAMES)
-        });
-        for chunk in cutoffs.chunks(SVF_CHUNK_FRAMES) {
-            backend::svf_gains(chunk, rate, &mut gains);
-            let mut frames = planes
-                .each_mut()
-                .map(|plane| plane.next().unwrap_or_default().iter_mut());
-            for gain in gains.iter().take(chunk.len()) {
-                let mut samples = frames.each_mut().map(Iterator::next);
+        Self::process_variable_chunks(
+            planes,
+            (range, cutoffs),
+            (rate, q),
+            |samples, gain, damping| {
                 filter.frame_samples_scalar(
-                    &mut samples,
-                    || coefficients(*gain, damping),
+                    samples,
+                    || coefficients(gain, damping),
                     damping,
                     response,
                 );
-            }
-        }
-        Ok(())
+            },
+        )
     }
 
     pub(crate) fn process_simd<S: Simd, P: DerefMut<Target = [f32]>>(
@@ -367,6 +356,33 @@ impl<const CHANNELS: usize> StateVariableFilter<CHANNELS> {
         cutoffs: &[f64],
         (rate, q, response): (NonZeroU32, f64, Response),
     ) -> Result<(), FilterError> {
+        Self::process_variable_chunks(
+            planes,
+            (range, cutoffs),
+            (rate, q),
+            |samples, gain, damping| {
+                filter.frame_samples(
+                    simd,
+                    samples,
+                    || coefficients(gain, damping),
+                    damping,
+                    response,
+                );
+            },
+        )
+    }
+
+    #[inline(always)]
+    fn process_variable_chunks<P, F>(
+        planes: &mut [P],
+        (range, cutoffs): (Range<usize>, &[f64]),
+        (rate, q): (NonZeroU32, f64),
+        mut process_frame: F,
+    ) -> Result<(), FilterError>
+    where
+        P: DerefMut<Target = [f32]>,
+        F: FnMut(&mut [Option<&mut f32>; CHANNELS], f64, f64),
+    {
         let (mut ranges, rate, damping) = Self::prepare_variable(planes, range, cutoffs, rate, q)?;
         let mut gains = [0.0; SVF_CHUNK_FRAMES];
         let mut planes = ranges.each_mut().map(|range| {
@@ -382,13 +398,7 @@ impl<const CHANNELS: usize> StateVariableFilter<CHANNELS> {
                 .map(|plane| plane.next().unwrap_or_default().iter_mut());
             for gain in gains.iter().take(chunk.len()) {
                 let mut samples = frames.each_mut().map(Iterator::next);
-                filter.frame_samples(
-                    simd,
-                    &mut samples,
-                    || coefficients(*gain, damping),
-                    damping,
-                    response,
-                );
+                process_frame(&mut samples, *gain, damping);
             }
         }
         Ok(())

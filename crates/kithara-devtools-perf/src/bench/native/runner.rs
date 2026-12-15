@@ -329,10 +329,7 @@ fn admit(
     let input = case.input.read()?;
     fs::write(directory.join("input"), input)?;
     let mut captures = Vec::new();
-    for (name, arm) in [
-        ("reference", &case.reference),
-        ("candidate", &case.candidate),
-    ] {
+    for (name, arm) in control_arms(case) {
         let binary = &built[&arm.source];
         if !admission::arm_available(&binary.inventory, arm)? {
             return Ok(Verdict::Unavailable);
@@ -413,10 +410,7 @@ fn collect(
     log: &mut Log,
 ) -> Result<Vec<Sample>> {
     let input = directory.join("input");
-    for (name, arm) in [
-        ("warmup-reference", &case.reference),
-        ("warmup-candidate", &case.candidate),
-    ] {
+    for (name, arm) in warmup_arms(case) {
         let path = directory.join(name);
         fs::create_dir(&path)?;
         if invoke(&built[&arm.source], arm, case, &input, None, &path, log)?.is_none() {
@@ -438,25 +432,61 @@ fn collect(
             else {
                 continue;
             };
-            samples.push(Sample {
-                block,
-                position,
-                candidate,
-                frames: record.frames,
-                sample_rate: record.sample_rate,
-                phase_cpu: record.phase.user_seconds + record.phase.system_seconds,
-                phase_wall: record.phase.wall_seconds,
-                process_cpu: process["user_seconds"]
-                    .as_f64()
-                    .context("process user CPU")?
-                    + process["system_seconds"]
-                        .as_f64()
-                        .context("process sys CPU")?,
-                process_wall: process["wall_seconds"].as_f64().context("process wall")?,
-            });
+            samples.push(sample_of(
+                (block, position, candidate),
+                &record,
+                &process,
+                ["process user CPU", "process sys CPU", "process wall"],
+            )?);
         }
     }
     Ok(samples)
+}
+
+/// Admission attempt names bound to the case's control arms.
+pub(super) fn control_arms(case: &Case) -> [(&str, &Arm); 2] {
+    [
+        ("reference", &case.reference),
+        ("candidate", &case.candidate),
+    ]
+}
+
+fn process_times(process: &Value, labels: [&'static str; 3]) -> Result<(f64, f64)> {
+    let [user_label, system_label, wall_label] = labels;
+    let process_cpu = process["user_seconds"].as_f64().context(user_label)?
+        + process["system_seconds"].as_f64().context(system_label)?;
+    let process_wall = process["wall_seconds"].as_f64().context(wall_label)?;
+    Ok((process_cpu, process_wall))
+}
+
+/// One measurement sample from a retained invocation record and process metrics.
+pub(super) fn sample_of(
+    slot: (usize, usize, bool),
+    record: &Record,
+    process: &Value,
+    labels: [&'static str; 3],
+) -> Result<Sample> {
+    let (block, position, candidate) = slot;
+    let (process_cpu, process_wall) = process_times(process, labels)?;
+    Ok(Sample {
+        block,
+        position,
+        candidate,
+        frames: record.frames,
+        sample_rate: record.sample_rate,
+        phase_cpu: record.phase.user_seconds + record.phase.system_seconds,
+        phase_wall: record.phase.wall_seconds,
+        process_cpu,
+        process_wall,
+    })
+}
+
+/// Warmup attempt names bound to the case's control arms.
+pub(super) fn warmup_arms(case: &Case) -> [(&str, &Arm); 2] {
+    [
+        ("warmup-reference", &case.reference),
+        ("warmup-candidate", &case.candidate),
+    ]
 }
 
 fn invoke(
@@ -588,6 +618,23 @@ mod tests {
     };
 
     #[test]
+    fn control_and_warmup_arms_bind_reference_then_candidate() {
+        let d: Declaration = serde_json::from_value(declaration()).expect("declaration");
+        let case = &d.cases[0];
+        assert_eq!(
+            control_arms(case).map(|(name, arm)| (name, arm.id.as_str())),
+            [
+                ("reference", case.reference.id.as_str()),
+                ("candidate", case.candidate.id.as_str())
+            ]
+        );
+        assert_eq!(
+            warmup_arms(case).map(|(name, _)| name),
+            ["warmup-reference", "warmup-candidate"]
+        );
+    }
+
+    #[test]
     fn owner_guards_bind_sources_input_and_safety_before_measurement() {
         let mut d: Declaration = serde_json::from_value(declaration()).unwrap();
         let temp = tempfile::TempDir::new().unwrap();
@@ -620,5 +667,46 @@ mod tests {
         assert_eq!(guards(&d.cases[0], &d).unwrap(), Verdict::RejectedSafety);
         d.cases[0].input.sha256 = "e".repeat(64);
         assert!(guards(&d.cases[0], &d).is_err());
+    }
+
+    #[test]
+    fn sample_of_maps_phase_and_process_metrics() {
+        let record = Record {
+            id: "arm".to_owned(),
+            status: "available".to_owned(),
+            precision: "f32".to_owned(),
+            frames: 4800,
+            sample_rate: 48_000,
+            channels: 2,
+            eof: true,
+            pcm_sha256: None,
+            phase: admission::Phase {
+                user_seconds: 0.1,
+                system_seconds: 0.05,
+                wall_seconds: 0.2,
+                open_seconds: 0.0,
+                ttfa_seconds: 0.0,
+            },
+            teardown: true,
+            calls: 1,
+            capture: false,
+            topology: "t".to_owned(),
+            stages: "s".to_owned(),
+        };
+        let process = json!({"user_seconds":1.0,"system_seconds":0.5,"wall_seconds":2.0});
+        let sample = sample_of(
+            (3, 1, true),
+            &record,
+            &process,
+            ["process user CPU", "process sys CPU", "process wall"],
+        )
+        .expect("sample");
+        assert_eq!(sample.block, 3);
+        assert_eq!(sample.position, 1);
+        assert!(sample.candidate);
+        assert_eq!(sample.frames, 4800);
+        assert!((sample.phase_cpu - 0.15).abs() < f64::EPSILON);
+        assert!((sample.process_cpu - 1.5).abs() < f64::EPSILON);
+        assert!((sample.process_wall - 2.0).abs() < f64::EPSILON);
     }
 }

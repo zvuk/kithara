@@ -39,6 +39,7 @@ pub(crate) mod pub_struct_open_fields;
 pub(crate) mod readme_presence;
 pub(crate) mod redundant_accessors;
 pub(crate) mod redundant_reexport;
+mod runner;
 pub(crate) mod shared_state;
 pub(crate) mod single_impl_size;
 pub(crate) mod single_word_filenames;

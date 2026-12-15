@@ -4,12 +4,12 @@ use iced::advanced::{layout::Layout, mouse};
 
 use crate::{
     atoms::table::{
-        ColumnLayout, TableMetrics, column_resizable, empty_bounds, table_body, table_divider_hit,
-        table_dividers, table_overflows, table_row_at, table_visible_row_rect,
+        ColumnLayout, TableMetrics, column_resizable, table_divider_hit, table_dividers,
+        table_row_at,
     },
     draw::Rect,
     engine::{Engine, Target},
-    hosts::hosted::TablePlan,
+    hosts::hosted::{TableFramePaths, TableFrameView, TablePlan, append_table_frame_targets},
     interact::Hit,
     module::TableFrame,
     skin::TableSkin,
@@ -82,14 +82,7 @@ impl TableHost {
         let vertical = engine
             .and_then(|engine| engine.scroll_offset(&self.path))
             .unwrap_or(0.0);
-        if table_overflows(&self.columns, bounds.w, table) {
-            targets.push(Target::new(&self.horizontal_path, Hit::new(point, bounds)));
-        }
-        targets.push(Target::new(
-            &self.path,
-            Hit::new(point, table_body(bounds, table)),
-        ));
-        let row_index = table_row_at(
+        let hovered = table_row_at(
             point,
             bounds,
             &self.columns,
@@ -98,26 +91,24 @@ impl TableHost {
             vertical,
             table,
         );
-        let row = row_index.and_then(|index| {
-            table_visible_row_rect(
+        append_table_frame_targets(
+            TableFramePaths {
+                horizontal: &self.horizontal_path,
+                path: &self.path,
+                rows: &self.row_target,
+            },
+            TableFrameView {
                 bounds,
-                &self.columns,
-                self.row_count,
-                index,
+                columns: &self.columns,
                 horizontal,
+                hovered,
+                metrics: table,
+                point,
+                row_count: self.row_count,
                 vertical,
-                table,
-            )
-        });
-        match (row_index, row) {
-            (Some(index), Some(row)) => {
-                targets.push(Target::item(&self.row_target, Hit::new(point, row), index));
-            }
-            _ => targets.push(Target::new(
-                &self.row_target,
-                Hit::new(point, empty_bounds(bounds)),
-            )),
-        }
+            },
+            targets,
+        );
         if let Some(actions) = actions {
             actions.append_action_targets(
                 bounds,

@@ -1,16 +1,14 @@
 use std::collections::HashSet;
 
 use anyhow::Result;
-use kithara_devtools_ratchet::{
-    ScanPolicy, fix::FixOutcome, violation::Violation, walker::relative_to,
-};
+use kithara_devtools_ratchet::{ScanPolicy, fix::FixOutcome, violation::Violation};
 use syn::{
     Block, File, ImplItem, Item, ItemImpl, ItemMod, ItemTrait, Stmt, TraitItem,
     spanned::Spanned,
     visit::{self, Visit},
 };
 
-use super::{Check, Context, Fixer};
+use super::{Check, Context, Fixer, runner};
 
 pub(crate) mod consts {
     pub(crate) const ID: &str = "declaration_spacing";
@@ -67,17 +65,10 @@ impl Check<crate::config::StyleConfig> for DeclarationSpacing {
     }
 
     fn run(&self, ctx: &Context<'_>) -> Result<Vec<Violation>> {
-        let mut violations = Vec::new();
-        for path in ctx.scan.rs_files(ctx.scope)?.iter() {
-            let (Some(src), Ok(file)) = (ctx.scan.source(path), ctx.scan.parse_file(path)) else {
-                continue;
-            };
-            let rel = relative_to(ctx.workspace_root, path)
-                .to_string_lossy()
-                .replace('\\', "/");
-            let spacing = Spacing::of(&src, &file);
+        runner::run_rs_sources(ctx, |_path, rel, src, file, out| {
+            let spacing = Spacing::of(src, file);
             for run in &spacing.runs {
-                violations.push(Violation::deny(
+                out.push(Violation::deny(
                     consts::ID,
                     format!("{rel}:{}", run.first_line),
                     format!(
@@ -89,7 +80,7 @@ impl Check<crate::config::StyleConfig> for DeclarationSpacing {
                 ));
             }
             for glue in &spacing.glued {
-                violations.push(Violation::deny(
+                out.push(Violation::deny(
                     consts::ID,
                     format!("{rel}:{}", glue.line),
                     format!(
@@ -99,9 +90,7 @@ impl Check<crate::config::StyleConfig> for DeclarationSpacing {
                     ),
                 ));
             }
-        }
-        violations.sort_by(|a, b| a.key.cmp(&b.key));
-        Ok(violations)
+        })
     }
 }
 

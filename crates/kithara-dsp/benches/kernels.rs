@@ -1,5 +1,7 @@
 #![forbid(unsafe_code)]
 
+include!("support/signal.rs");
+include!("support/ids.rs");
 include!("support/crossover_biquad.rs");
 
 use std::{
@@ -311,16 +313,14 @@ fn routed_svf(c: &mut Criterion) {
 mod consts {
     use super::NonZeroUsize;
 
-    pub(super) const SIZES: [usize; 6] = [64, 128, 256, 512, 1024, 4096];
     pub(super) const FFT_LENS: [usize; 3] = [1_024, 3_072, 4_096];
-    pub(super) const TONE_STEP: f32 = 0.05;
     pub(super) const SIX: NonZeroUsize = NonZeroUsize::MIN.saturating_add(5);
     pub(super) const TWO: NonZeroUsize = NonZeroUsize::MIN.saturating_add(1);
 }
 
 fn kernels(c: &mut Criterion) {
     let mut group = c.benchmark_group("layout");
-    for frames in consts::SIZES {
+    for frames in SIZES {
         group.throughput(Throughput::Elements(
             u64::try_from(frames).expect("frame count fits u64"),
         ));
@@ -454,14 +454,6 @@ fn routed_window(c: &mut Criterion) {
     group.finish();
 }
 
-/// `len` samples of a sine advancing [`consts::TONE_STEP`] rad per sample.
-fn tone(len: usize) -> Vec<f32> {
-    std::iter::successors(Some(0.0_f32), |phase| Some(phase + consts::TONE_STEP))
-        .map(f32::sin)
-        .take(len)
-        .collect()
-}
-
 /// The symmetric Hann window the analyzers built for themselves before
 /// `spectrum::Fft`.
 fn hann(len: usize) -> Vec<f32> {
@@ -474,7 +466,7 @@ fn hann(len: usize) -> Vec<f32> {
 
 fn vector(c: &mut Criterion) {
     let mut group = c.benchmark_group("vector");
-    for size in consts::SIZES {
+    for size in SIZES {
         group.throughput(Throughput::Elements(
             u64::try_from(size).expect("size fits u64"),
         ));
@@ -802,7 +794,7 @@ fn routed_mul_add(c: &mut Criterion) {
 
 fn downmix(c: &mut Criterion) {
     let mut group = c.benchmark_group("downmix");
-    for frames in consts::SIZES {
+    for frames in SIZES {
         group.throughput(Throughput::Elements(
             u64::try_from(frames).expect("frame count fits u64"),
         ));
@@ -949,7 +941,7 @@ fn prediction(c: &mut Criterion) {
 fn autocorrelation(c: &mut Criterion) {
     let region = pools();
     let mut group = c.benchmark_group("autocorrelation");
-    for size in consts::SIZES {
+    for size in SIZES {
         group.throughput(Throughput::Elements(
             u64::try_from(size).expect("size fits u64"),
         ));
@@ -1083,12 +1075,11 @@ fn svf(c: &mut Criterion) {
     let mut group = c.benchmark_group("svf");
     let rate = NonZeroU32::new(48_000).expect("bench rate");
     for frames in [128_usize, 1_024] {
-        let tone: Vec<f32> =
-            std::iter::successors(Some(0.0_f32), |phase| Some(phase + consts::TONE_STEP))
-                .take(frames)
-                .map(|phase| 0.25 * phase.sin())
-                .collect();
-        let template = [tone.clone(), tone];
+        let samples: Vec<_> = tone(frames)
+            .into_iter()
+            .map(|sample| 0.25 * sample)
+            .collect();
+        let template = [samples.clone(), samples];
         let cutoffs = vec![4_000.0; frames];
         group.throughput(Throughput::Elements(
             u64::try_from(frames * 2).expect("stereo frame count fits u64"),
@@ -1273,7 +1264,7 @@ fn crossfade(c: &mut Criterion) {
         let mut group = c.benchmark_group(name);
         group.sample_size(20);
         let mut shapes = Vec::new();
-        for frames in consts::SIZES {
+        for frames in SIZES {
             for channels in [NonZeroUsize::MIN, consts::TWO, consts::SIX] {
                 shapes.push((channels, frames, frames.to_string(), 0, frames, new_sample));
             }
@@ -1410,21 +1401,6 @@ fn criterion_benchmarks(c: &mut Criterion) {
     spectrum(c);
     prediction(c);
     autocorrelation(c);
-}
-
-fn canonical_id(value: impl std::fmt::Display) -> String {
-    let suffix: String = value
-        .to_string()
-        .chars()
-        .map(|character| {
-            if character.is_ascii_alphanumeric() || character == '_' {
-                character
-            } else {
-                '_'
-            }
-        })
-        .collect();
-    format!("case_{}", suffix.to_ascii_lowercase())
 }
 
 include!("support/kernels.rs");

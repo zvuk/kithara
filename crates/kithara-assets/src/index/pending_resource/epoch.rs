@@ -4,10 +4,10 @@ use std::{fmt, task::Waker};
 
 use dashmap::mapref::entry::{Entry, OccupiedEntry};
 use kithara_bufpool::HasPool;
-use kithara_platform::sync::Arc;
+use kithara_platform::sync::{Arc, MutexGuard};
 use kithara_storage::StorageResult;
 
-use super::{PendingResource, SessionPhase, WriterIdentity};
+use super::{PendingResource, SessionPhase, WriterIdentity, state::DemandState};
 use crate::{
     error::{AssetsError, AssetsResult},
     layout::ResourceKey,
@@ -44,6 +44,11 @@ impl<T> From<WriterOutcome<T>> for Option<T> {
     }
 }
 
+type CurrentGuard<'a, S> = (
+    OccupiedEntry<'a, ResourceKey, Arc<PendingResource<S>>>,
+    MutexGuard<'a, DemandState<S>>,
+);
+
 /// Cloneable capability used by one writer epoch's callbacks.
 #[doc(hidden)]
 #[derive_where::derive_where(Clone)]
@@ -67,17 +72,9 @@ where
     /// violates the pending-resource acquisition ownership invariant.
     pub fn commit(&self, final_len: Option<u64>) -> WriterOutcome<AssetsResult<()>> {
         let session = &self.identity.session;
-        let Entry::Occupied(occupied) = session.inner.slots.entry(session.key.clone()) else {
+        let Some((occupied, mut state)) = self.current_guard() else {
             return WriterOutcome::Stale;
         };
-        if !Arc::ptr_eq(occupied.get(), &session.slot) {
-            return WriterOutcome::Stale;
-        }
-
-        let mut state = session.slot.state.lock();
-        if !state.is_current_writer(&self.identity.claim) {
-            return WriterOutcome::Stale;
-        }
         state.phase = SessionPhase::Finishing;
         state.writer_claim = None;
         let Some(writer) = state.writer.take() else {
@@ -138,9 +135,7 @@ where
                     }
                 }
                 session.slot.writer_cancel.cancel();
-                for waker in wakers {
-                    waker.wake();
-                }
+                wake(wakers);
                 Err(primary)
             }
         }
@@ -153,6 +148,22 @@ where
             .slots
             .get(&session.key)
             .is_some_and(|slot| Arc::ptr_eq(slot.value(), &session.slot))
+    }
+
+    /// Acquire the slot entry and state lock while this epoch is the current writer.
+    fn current_guard(&self) -> Option<CurrentGuard<'_, S>> {
+        let session = &self.identity.session;
+        let Entry::Occupied(occupied) = session.inner.slots.entry(session.key.clone()) else {
+            return None;
+        };
+        if !Arc::ptr_eq(occupied.get(), &session.slot) {
+            return None;
+        }
+        let state = session.slot.state.lock();
+        if !state.is_current_writer(&self.identity.claim) {
+            return None;
+        }
+        Some((occupied, state))
     }
 
     /// Announce the immutable reader-visible extent while this epoch is current.
@@ -202,16 +213,9 @@ where
             return WriterOutcome::Stale;
         }
         session.inner.discard_retained(&session.key);
-        let Entry::Occupied(occupied) = session.inner.slots.entry(session.key.clone()) else {
+        let Some((occupied, mut state)) = self.current_guard() else {
             return WriterOutcome::Stale;
         };
-        if !Arc::ptr_eq(occupied.get(), slot) {
-            return WriterOutcome::Stale;
-        }
-        let mut state = slot.state.lock();
-        if !state.is_current_writer(&self.identity.claim) {
-            return WriterOutcome::Stale;
-        }
         state.retained = true;
         state.writer_claim = None;
         let wakers = state.peer_wakers();
@@ -228,39 +232,22 @@ where
 
     /// Relinquish writer ownership without abandoning the shared writer.
     pub fn relinquish(&self) -> WriterOutcome<()> {
-        let session = &self.identity.session;
-        let Entry::Occupied(occupied) = session.inner.slots.entry(session.key.clone()) else {
+        let Some((occupied, mut state)) = self.current_guard() else {
             return WriterOutcome::Stale;
         };
-        if !Arc::ptr_eq(occupied.get(), &session.slot) {
-            return WriterOutcome::Stale;
-        }
-        let mut state = session.slot.state.lock();
-        if !state.is_current_writer(&self.identity.claim) {
-            return WriterOutcome::Stale;
-        }
         state.writer_claim = None;
         let wakers = state.peer_wakers();
         drop(state);
         drop(occupied);
-        for waker in wakers {
-            waker.wake();
-        }
+        wake(wakers);
         WriterOutcome::Current(())
     }
 
     fn retire(&self, reason: String) -> WriterOutcome<AssetsResult<()>> {
         let session = &self.identity.session;
-        let Entry::Occupied(occupied) = session.inner.slots.entry(session.key.clone()) else {
+        let Some((occupied, mut state)) = self.current_guard() else {
             return WriterOutcome::Stale;
         };
-        if !Arc::ptr_eq(occupied.get(), &session.slot) {
-            return WriterOutcome::Stale;
-        }
-        let mut state = session.slot.state.lock();
-        if !state.is_current_writer(&self.identity.claim) {
-            return WriterOutcome::Stale;
-        }
         state.phase = SessionPhase::Finishing;
         state.writer_claim = None;
         let Some(writer) = state.writer.take() else {
@@ -284,9 +271,7 @@ where
             }
         };
         session.slot.writer_cancel.cancel();
-        for waker in wakers {
-            waker.wake();
-        }
+        wake(wakers);
         WriterOutcome::Current(cleanup)
     }
 
@@ -305,17 +290,9 @@ where
         data: &[u8],
         final_len: Option<u64>,
     ) -> WriterOutcome<StorageResult<()>> {
-        let session = &self.identity.session;
-        let Entry::Occupied(occupied) = session.inner.slots.entry(session.key.clone()) else {
+        let Some((occupied, mut state)) = self.current_guard() else {
             return WriterOutcome::Stale;
         };
-        if !Arc::ptr_eq(occupied.get(), &session.slot) {
-            return WriterOutcome::Stale;
-        }
-        let mut state = session.slot.state.lock();
-        if !state.is_current_writer(&self.identity.claim) {
-            return WriterOutcome::Stale;
-        }
         let Some(writer) = state.writer.as_ref() else {
             return WriterOutcome::Stale;
         };

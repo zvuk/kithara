@@ -1043,17 +1043,8 @@ fn moving_a_control_does_not_compile_the_document_again() {
         inner: &inner,
         loads: Cell::new(0),
     };
-    let mut ui = Ui::new(
-        Dial::new(false),
-        Config::builder()
-            .endpoints(&endpoints)
-            .resolver(&resolver)
-            .text(builtin::text_doc())
-            .build(),
-        (240, 120),
-        1.0,
-    )
-    .unwrap_or_else(|error| panic!("the knob must mount: {error}"));
+    let mut ui = mount(Dial::new(false), &endpoints, &resolver, (240, 120))
+        .unwrap_or_else(|error| panic!("the knob must mount: {error}"));
     let mounted = resolver.loads.get();
     assert!(mounted > 0, "mounting must have compiled the document once");
 
@@ -1198,6 +1189,32 @@ fn page_skin(id: &str, bg: &str) -> Skin {
     .unwrap_or_else(|error| panic!("the fixture skin must resolve: {error}"))
 }
 
+/// Mounts an application against the fixture endpoints and resolver.
+fn mount<'a, A: App>(
+    app: A,
+    endpoints: &'a dyn EndpointRegistry,
+    resolver: &'a dyn SourceResolver,
+    size: (u32, u32),
+) -> Result<Ui<'a, A>, RunError> {
+    Ui::new(
+        app,
+        Config::builder()
+            .endpoints(endpoints)
+            .resolver(resolver)
+            .text(builtin::text_doc())
+            .build(),
+        size,
+        1.0,
+    )
+}
+
+fn centre(rect: Rect) -> Pt {
+    Pt {
+        x: rect.x + rect.w / 2.0,
+        y: rect.y + rect.h / 2.0,
+    }
+}
+
 fn press(at: Pt, phase: PointerPhase) -> Input<'static> {
     Input::Pointer(PointerInput::new(MOUSE, None, phase, Some(at), 1))
 }
@@ -1213,17 +1230,8 @@ fn a_hover_hands_the_runner_the_cursor_under_the_pointer() {
     let resolver = one_control(
         r#"Knob(id: "dial", size: (w: Fixed(38.0), h: Fixed(49.0)), read: Model(id: "fixture.dial"), write: Parameter(id: "fixture.dial"))"#,
     );
-    let mut ui = Ui::new(
-        Dial::new(false),
-        Config::builder()
-            .endpoints(&endpoints)
-            .resolver(&resolver)
-            .text(builtin::text_doc())
-            .build(),
-        (240, 120),
-        1.0,
-    )
-    .unwrap_or_else(|error| panic!("the knob must mount: {error}"));
+    let mut ui = mount(Dial::new(false), &endpoints, &resolver, (240, 120))
+        .unwrap_or_else(|error| panic!("the knob must mount: {error}"));
     ui.take_cursor();
 
     ui.input(press(Pt { x: 19.0, y: 60.0 }, PointerPhase::Move));
@@ -1326,17 +1334,8 @@ const MENU: &str = r#"Popover(id: "menu", open: Model(id: "fixture.menu"), align
 fn with_document(control: &str, check: impl FnOnce(Ui<'_, Menu>)) {
     let endpoints = menu_endpoints();
     let resolver = one_control(control);
-    let ui = Ui::new(
-        Menu::default(),
-        Config::builder()
-            .endpoints(&endpoints)
-            .resolver(&resolver)
-            .text(builtin::text_doc())
-            .build(),
-        (240, 120),
-        1.0,
-    )
-    .unwrap_or_else(|error| panic!("the menu fixture must mount: {error}"));
+    let ui = mount(Menu::default(), &endpoints, &resolver, (240, 120))
+        .unwrap_or_else(|error| panic!("the menu fixture must mount: {error}"));
     check(ui);
 }
 
@@ -1352,26 +1351,14 @@ fn press_the_anchor(ui: &mut Ui<'_, Menu>) {
     let anchor = ui
         .rect_of("demo/anchor")
         .unwrap_or_else(|| panic!("the anchor the menu hangs on must be laid out"));
-    press_at(
-        ui,
-        Pt {
-            x: anchor.x + anchor.w / 2.0,
-            y: anchor.y + anchor.h / 2.0,
-        },
-    );
+    press_at(ui, centre(anchor));
 }
 
 fn press_the_close_row(ui: &mut Ui<'_, Menu>) {
     let row = ui
         .rect_of("demo/shut")
         .unwrap_or_else(|| panic!("the open menu must lay its close row out"));
-    press_at(
-        ui,
-        Pt {
-            x: row.x + row.w / 2.0,
-            y: row.y + row.h / 2.0,
-        },
-    );
+    press_at(ui, centre(row));
 }
 
 /// How much of a picture the host draws, read the way the control census in the
@@ -1433,17 +1420,8 @@ fn banded_bars(bars: &[String]) -> MemResolver {
 fn with_bars(bars: &[String], check: impl FnOnce(Ui<'_, Menu>)) {
     let endpoints = menu_endpoints();
     let resolver = banded_bars(bars);
-    let mut ui = Ui::new(
-        Menu::default(),
-        Config::builder()
-            .endpoints(&endpoints)
-            .resolver(&resolver)
-            .text(builtin::text_doc())
-            .build(),
-        (400, 400),
-        1.0,
-    )
-    .unwrap_or_else(|error| panic!("the banded fixture must mount: {error}"));
+    let mut ui = mount(Menu::default(), &endpoints, &resolver, (400, 400))
+        .unwrap_or_else(|error| panic!("the banded fixture must mount: {error}"));
     let anchor = ui
         .rect_of("narrow/anchor")
         .unwrap_or_else(|| panic!("the bar the room reaches must be laid out"));
@@ -1518,17 +1496,8 @@ fn a_path_two_branches_share_follows_the_branch_that_stands(#[case] width: u32, 
 
     let endpoints = menu_endpoints();
     let resolver = one_control(ADAPTIVE_TITLE);
-    let ui = Ui::new(
-        Menu::default(),
-        Config::builder()
-            .endpoints(&endpoints)
-            .resolver(&resolver)
-            .text(builtin::text_doc())
-            .build(),
-        (width, 120),
-        1.0,
-    )
-    .unwrap_or_else(|error| panic!("the adaptive banner must mount: {error}"));
+    let ui = mount(Menu::default(), &endpoints, &resolver, (width, 120))
+        .unwrap_or_else(|error| panic!("the adaptive banner must mount: {error}"));
     let title = ui
         .rect_of("demo/title")
         .unwrap_or_else(|| panic!("the standing title must be laid out"));
@@ -1710,17 +1679,8 @@ fn with_grouped_menu(check: impl FnOnce(Ui<'_, Menu>)) {
 
     let endpoints = menu_endpoints();
     let resolver = one_control(GROUPED_MENU);
-    let mut ui = Ui::new(
-        Menu::default(),
-        Config::builder()
-            .endpoints(&endpoints)
-            .resolver(&resolver)
-            .text(builtin::text_doc())
-            .build(),
-        (320, 260),
-        1.0,
-    )
-    .unwrap_or_else(|error| panic!("the grouped menu fixture must mount: {error}"));
+    let mut ui = mount(Menu::default(), &endpoints, &resolver, (320, 260))
+        .unwrap_or_else(|error| panic!("the grouped menu fixture must mount: {error}"));
     press_the_anchor(&mut ui);
     assert!(
         ui.app().open,
@@ -1734,13 +1694,7 @@ fn press_the_heading(ui: &mut Ui<'_, Menu>) {
     let head = ui
         .rect_of("demo/head-label")
         .unwrap_or_else(|| panic!("the open menu must lay its group heading out"));
-    press_at(
-        ui,
-        Pt {
-            x: head.x + head.w / 2.0,
-            y: head.y + head.h / 2.0,
-        },
-    );
+    press_at(ui, centre(head));
 }
 
 /// A press on the heading of a group an open menu holds reaches the
@@ -1831,17 +1785,8 @@ fn a_hand_over_the_hero_wave_takes_its_information_strip_out_of_the_picture() {
 
     let endpoints = menu_endpoints();
     let resolver = one_control(HERO_WAVE);
-    let mut ui = Ui::new(
-        Bare,
-        Config::builder()
-            .endpoints(&endpoints)
-            .resolver(&resolver)
-            .text(builtin::text_doc())
-            .build(),
-        (400, 200),
-        1.0,
-    )
-    .unwrap_or_else(|error| panic!("the hero wave fixture must mount: {error}"));
+    let mut ui = mount(Bare, &endpoints, &resolver, (400, 200))
+        .unwrap_or_else(|error| panic!("the hero wave fixture must mount: {error}"));
     let idle = drawn_shapes(&mut ui);
     let wave = ui
         .rect_of("demo/wave")
@@ -1915,17 +1860,8 @@ fn a_wheel_over_a_writing_row_steps_the_value_it_names() {
 
     let endpoints = menu_endpoints();
     let resolver = one_control(WHEEL_ROW);
-    let mut ui = Ui::new(
-        Stepped::default(),
-        Config::builder()
-            .endpoints(&endpoints)
-            .resolver(&resolver)
-            .text(builtin::text_doc())
-            .build(),
-        (300, 60),
-        1.0,
-    )
-    .unwrap_or_else(|error| panic!("the wheel surface fixture must mount: {error}"));
+    let mut ui = mount(Stepped::default(), &endpoints, &resolver, (300, 60))
+        .unwrap_or_else(|error| panic!("the wheel surface fixture must mount: {error}"));
     let row = ui
         .rect_of("demo/tempo-label")
         .unwrap_or_else(|| panic!("the tempo row must be laid out"));
@@ -1961,17 +1897,8 @@ fn a_wrapping_paragraph_takes_the_height_of_its_lines() {
             Spacer(id: "after", size: Some((w: Fixed(10.0), h: Fixed(10.0)))),
         ])"#
     ));
-    let ui = Ui::new(
-        Menu::default(),
-        Config::builder()
-            .endpoints(&endpoints)
-            .resolver(&resolver)
-            .text(builtin::text_doc())
-            .build(),
-        (300, 200),
-        1.0,
-    )
-    .unwrap_or_else(|error| panic!("the paragraph column must mount: {error}"));
+    let ui = mount(Menu::default(), &endpoints, &resolver, (300, 200))
+        .unwrap_or_else(|error| panic!("the paragraph column must mount: {error}"));
     let mut text = TextContext::new().unwrap_or_else(|error| panic!("{error}"));
     let lines = text.shape(PARAGRAPH, skin().text.body, Some(120.0));
     let rect = |path: &str| {
@@ -2181,17 +2108,8 @@ fn with_carry(check: impl FnOnce(Ui<'_, Carry>)) {
 
     let endpoints = carry_endpoints();
     let resolver = carry_document();
-    let ui = Ui::new(
-        Carry,
-        Config::builder()
-            .endpoints(&endpoints)
-            .resolver(&resolver)
-            .text(builtin::text_doc())
-            .build(),
-        CARRY_WINDOW,
-        1.0,
-    )
-    .unwrap_or_else(|error| panic!("the carrying fixture must mount: {error}"));
+    let ui = mount(Carry, &endpoints, &resolver, CARRY_WINDOW)
+        .unwrap_or_else(|error| panic!("the carrying fixture must mount: {error}"));
     check(ui);
 }
 
@@ -3254,18 +3172,9 @@ fn a_state_written_and_never_read_is_refused() {
         child: Spacer(id: "anchor", size: Some((w: Fixed(40.0), h: Fixed(20.0))))),
     content: Spacer(id: "content", size: Some((w: Fixed(100.0), h: Fixed(60.0)))))"#,
     );
-    let error = Ui::new(
-        Bare,
-        Config::builder()
-            .endpoints(&endpoints)
-            .resolver(&resolver)
-            .text(builtin::text_doc())
-            .build(),
-        (240, 120),
-        1.0,
-    )
-    .err()
-    .unwrap_or_else(|| panic!("a state written and never read must not compile"));
+    let error = mount(Bare, &endpoints, &resolver, (240, 120))
+        .err()
+        .unwrap_or_else(|| panic!("a state written and never read must not compile"));
 
     assert!(
         matches!(
@@ -3529,17 +3438,8 @@ fn a_text_the_skin_names_wears_what_the_override_restates() {
             ]),
         ])"#,
     );
-    let ui = Ui::new(
-        Worn(&skin),
-        Config::builder()
-            .endpoints(&endpoints)
-            .resolver(&resolver)
-            .text(builtin::text_doc())
-            .build(),
-        (300, 200),
-        1.0,
-    )
-    .unwrap_or_else(|error| panic!("the dressed column must mount: {error}"));
+    let ui = mount(Worn(&skin), &endpoints, &resolver, (300, 200))
+        .unwrap_or_else(|error| panic!("the dressed column must mount: {error}"));
     let mut text = TextContext::new().unwrap_or_else(|error| panic!("{error}"));
     let mut line = |skin: &Skin| {
         let line = text.shape("Caption", skin.text.body, None);

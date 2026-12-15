@@ -2,6 +2,7 @@ use std::{fs, path::Path};
 
 use anyhow::Result;
 use kithara_devtools_ratchet::{
+    suppress::Suppressions,
     violation::Violation,
     walker::{compile_globs, matches_any, relative_to},
 };
@@ -34,15 +35,38 @@ impl DerivableRule {
             for (name, line) in check_source(&source) {
                 let key = format!("{relative}:{line}:0");
                 let message = format_message(&name);
-                out.push(match self.severity {
-                    DerivableSeverity::Deny => Violation::deny(self.id, key, message),
-                    DerivableSeverity::Warn => Violation::warn(self.id, key, message),
-                });
+                out.push(violation_with_severity(
+                    self.id,
+                    self.severity,
+                    key,
+                    message,
+                ));
             }
         }
         out.sort_by(|a, b| a.key.cmp(&b.key));
         Ok(out)
     }
+}
+
+/// Where suppression comments are read from for an exempt-file walk.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum SuppressSource {
+    /// `fs::read_to_string(path)` -- missing/unreadable files are skipped.
+    DiskOptional,
+    /// `fs::read_to_string(path)?` -- IO errors abort the check.
+    DiskRequired,
+    /// Prefer the scan capture (`ctx.scan.source`); skip if absent.
+    Scan,
+}
+
+/// Options for [`run_exempt_suppress`].
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) struct ExemptSuppressOpts {
+    /// Match `exempt_files` against the `\`-normalized relative path.
+    pub(super) normalize_match: bool,
+    /// Sort findings by `key` before returning.
+    pub(super) sort: bool,
+    pub(super) suppress: SuppressSource,
 }
 
 /// Walk scoped `.rs` files, skip `exempt_files` globs, parse, visit, and sort.
@@ -67,6 +91,95 @@ pub(super) fn run_exempt_rs_files(
     }
     violations.sort_by(|a, b| a.key.cmp(&b.key));
     Ok(violations)
+}
+
+/// Walk scoped `.rs` files with suppressions, honoring source and match policy.
+pub(super) fn run_exempt_suppress(
+    ctx: &Context<'_>,
+    exempt_files: &[String],
+    opts: ExemptSuppressOpts,
+    mut visit: impl FnMut(&str, &syn::File, &Suppressions, &mut Vec<Violation>) -> Result<()>,
+) -> Result<Vec<Violation>> {
+    let exempt = compile_globs(exempt_files);
+    let mut violations = Vec::new();
+    for path in ctx.scan.rs_files(ctx.scope)?.iter() {
+        let rel_path = relative_to(ctx.workspace_root, path);
+        let rel = rel_path.to_string_lossy().replace('\\', "/");
+        let match_path = if opts.normalize_match {
+            Path::new(rel.as_str())
+        } else {
+            rel_path
+        };
+        if matches_any(&exempt, match_path) {
+            continue;
+        }
+        match opts.suppress {
+            SuppressSource::DiskOptional | SuppressSource::DiskRequired => {
+                let Ok(file) = ctx.scan.parse_file(path) else {
+                    continue;
+                };
+                let source = match opts.suppress {
+                    SuppressSource::DiskOptional => {
+                        let Ok(source) = fs::read_to_string(path) else {
+                            continue;
+                        };
+                        source
+                    }
+                    SuppressSource::DiskRequired => fs::read_to_string(path)?,
+                    SuppressSource::Scan => unreachable!(),
+                };
+                let suppress = Suppressions::parse(&source);
+                visit(&rel, &file, &suppress, &mut violations)?;
+            }
+            SuppressSource::Scan => {
+                let Some(source) = ctx.scan.source(path) else {
+                    continue;
+                };
+                let Ok(file) = syn::parse_file(&source) else {
+                    continue;
+                };
+                let suppress = Suppressions::parse(&source);
+                visit(&rel, &file, &suppress, &mut violations)?;
+            }
+        }
+    }
+    if opts.sort {
+        violations.sort_by(|a, b| a.key.cmp(&b.key));
+    }
+    Ok(violations)
+}
+
+/// Walk scoped `.rs` files from the scan capture (normalized relative paths).
+pub(super) fn walk_scanned_rs(
+    ctx: &Context<'_>,
+    mut visit: impl FnMut(&Path, &str, &str, &syn::File) -> Result<()>,
+) -> Result<()> {
+    for path in ctx.scan.rs_files(ctx.scope)?.iter() {
+        let Some(src) = ctx.scan.source(path) else {
+            continue;
+        };
+        let Ok(file) = syn::parse_file(&src) else {
+            continue;
+        };
+        let rel = relative_to(ctx.workspace_root, path)
+            .to_string_lossy()
+            .replace('\\', "/");
+        visit(path, &src, &rel, &file)?;
+    }
+    Ok(())
+}
+
+/// Build a deny/warn violation from a derivable severity.
+pub(super) fn violation_with_severity(
+    id: &'static str,
+    severity: DerivableSeverity,
+    key: String,
+    message: String,
+) -> Violation {
+    match severity {
+        DerivableSeverity::Deny => Violation::deny(id, key, message),
+        DerivableSeverity::Warn => Violation::warn(id, key, message),
+    }
 }
 
 #[cfg(test)]
@@ -97,8 +210,40 @@ mod tests {
     ) {
         let src_dir = dir.path().join("crates/demo/src");
         fs::create_dir_all(&src_dir).expect("mkdir");
-        fs::write(src_dir.join("a_first.rs"), "FLAG\n").expect("write first");
-        fs::write(src_dir.join("z_second.rs"), "FLAG\n").expect("write second");
+        fs::write(src_dir.join("a_first.rs"), "const FLAG: u8 = 1;\n").expect("write first");
+        fs::write(src_dir.join("z_second.rs"), "const FLAG: u8 = 1;\n").expect("write second");
+        let scan = Scan::new(dir.path());
+        let metadata = MetadataCommand::new()
+            .no_deps()
+            .exec()
+            .expect("workspace metadata");
+        let config = IdiomsConfig::default();
+        let scope = Scope::default();
+        let indexes = kithara_devtools_ratchet::SharedIndexes::default();
+        (config, metadata, scope, scan, indexes)
+    }
+
+    fn suppress_fixture(
+        dir: &tempfile::TempDir,
+    ) -> (
+        IdiomsConfig,
+        cargo_metadata::Metadata,
+        Scope,
+        Scan,
+        kithara_devtools_ratchet::SharedIndexes,
+    ) {
+        let src_dir = dir.path().join("crates/demo/src");
+        fs::create_dir_all(&src_dir).expect("mkdir");
+        fs::write(
+            src_dir.join("a_flag.rs"),
+            "fn f() {\n    // xtask-lint-ignore: test_rule\n    let _ = 1;\n}\n",
+        )
+        .expect("write suppressed");
+        fs::write(
+            src_dir.join("z_hit.rs"),
+            "fn f() {\n    let _ = 0;\n    let _ = 1;\n}\n",
+        )
+        .expect("write hit");
         let scan = Scan::new(dir.path());
         let metadata = MetadataCommand::new()
             .no_deps()
@@ -165,5 +310,85 @@ mod tests {
         );
         assert_eq!(out[0].message, "hit Item");
         assert_eq!(out[0].check, "test_rule");
+    }
+
+    #[test]
+    fn run_exempt_suppress_honors_disk_comments_and_sort() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (config, metadata, scope, scan, indexes) = suppress_fixture(&dir);
+        let ctx = Context {
+            config: &config,
+            metadata: &metadata,
+            workspace_root: dir.path(),
+            scope: &scope,
+            scan: &scan,
+            indexes: &indexes,
+            redundant_accessors: None,
+        };
+        let out = run_exempt_suppress(
+            &ctx,
+            &[],
+            ExemptSuppressOpts {
+                normalize_match: false,
+                sort: true,
+                suppress: SuppressSource::DiskRequired,
+            },
+            |rel, _file, suppress, violations| {
+                let line = 3;
+                if !suppress.is_suppressed(line, "test_rule") {
+                    violations.push(Violation::warn(
+                        "test_rule",
+                        format!("{rel}:{line}:hit"),
+                        "hit",
+                    ));
+                }
+                Ok(())
+            },
+        )
+        .expect("run");
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].key, "crates/demo/src/z_hit.rs:3:hit");
+    }
+
+    #[test]
+    fn violation_with_severity_maps_deny_and_warn() {
+        use kithara_devtools_ratchet::violation::Severity;
+
+        let deny =
+            violation_with_severity("test_rule", DerivableSeverity::Deny, "k".into(), "m".into());
+        let warn =
+            violation_with_severity("test_rule", DerivableSeverity::Warn, "k".into(), "m".into());
+        assert_eq!(deny.severity, Severity::Deny);
+        assert_eq!(warn.severity, Severity::Warn);
+    }
+
+    #[test]
+    fn walk_scanned_rs_visits_captured_files() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (config, metadata, scope, scan, indexes) = fixture_ctx(&dir);
+        let ctx = Context {
+            config: &config,
+            metadata: &metadata,
+            workspace_root: dir.path(),
+            scope: &scope,
+            scan: &scan,
+            indexes: &indexes,
+            redundant_accessors: None,
+        };
+        let mut rels = Vec::new();
+        walk_scanned_rs(&ctx, |_path, src, rel, _file| {
+            assert!(src.contains("FLAG"));
+            rels.push(rel.to_owned());
+            Ok(())
+        })
+        .expect("walk");
+        rels.sort();
+        assert_eq!(
+            rels,
+            vec![
+                "crates/demo/src/a_first.rs".to_owned(),
+                "crates/demo/src/z_second.rs".to_owned(),
+            ]
+        );
     }
 }

@@ -10,13 +10,7 @@ use kithara_dsp::routes::delay_blend;
 use kithara_dsp::routes::delay_diffuse;
 use kithara_dsp::routes::one_pole_low_pass;
 
-fn tone(frames: usize) -> Vec<f32> {
-    [0.25, -0.125, 0.375, -0.5, 0.0625, 0.75, -0.25]
-        .into_iter()
-        .cycle()
-        .take(frames)
-        .collect()
-}
+include!("../support/pattern.rs");
 
 fn assert_bits(actual: &[f32], expected: &[f32]) {
     assert_eq!(

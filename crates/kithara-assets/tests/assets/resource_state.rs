@@ -8,7 +8,7 @@ use kithara_test_utils::{bufpool::pools, kithara};
 use tempfile::tempdir;
 
 use super::support::{
-    LiteralLayout, literal_layouts, pending,
+    LiteralLayout, literal_layouts, memory_store_cached, pending,
     platform::{PinsIndex, has_committed_resource},
     resource, source, xor_processor,
 };
@@ -179,11 +179,7 @@ fn disk_open_resource_on_missing_key_does_not_create_ghost_file() {
 
 #[kithara::test(timeout(Long))]
 fn ephemeral_resource_state_tracks_fail_remove_and_lru_eviction() {
-    let scope = AssetStore::builder(pools())
-        .cache_capacity(NonZeroUsize::new(3).unwrap())
-        .backend(StorageBackend::Memory)
-        .layouts(literal_layouts())
-        .build()
+    let scope = memory_store_cached(3)
         .scope::<LiteralLayout>(&source("mem-asset"))
         .expect("scope");
 

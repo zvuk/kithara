@@ -2,37 +2,16 @@
 #![cfg(not(target_arch = "wasm32"))]
 
 use bytes::Bytes;
-use kithara_assets::{AcquisitionResult, AssetScope, AssetStore, StorageBackend, WriteSide};
+use kithara_assets::WriteSide;
 use kithara_platform::{
     CancelToken,
     time::{Duration, sleep},
 };
-use kithara_test_utils::{
-    bufpool::{TestPools, pools},
-    cancel_token, kithara, temp_dir,
-};
+use kithara_test_utils::{cancel_token, kithara, temp_dir};
 
 use super::support::{
-    LiteralLayout, literal_layouts, platform::asset_dir_exists, resource, source,
+    LiteralLayout, asset_scope_bytes, pending, platform::asset_dir_exists, resource, source,
 };
-
-fn asset_scope_with_root_and_limit(
-    temp_dir: &kithara_test_utils::TestTempDir,
-    asset_root: &str,
-    max_bytes: Option<u64>,
-    cancel: CancelToken,
-) -> AssetScope<TestPools> {
-    AssetStore::builder(pools())
-        .backend(StorageBackend::Disk {
-            root: (temp_dir.path()).into(),
-        })
-        .maybe_max_bytes(max_bytes)
-        .cancel(cancel)
-        .layouts(literal_layouts())
-        .build()
-        .scope::<LiteralLayout>(&source(asset_root))
-        .expect("scope")
-}
 
 #[kithara::test(native, tokio, timeout(Long), hang_timeout_secs(1))]
 #[case(60, 60, "asset-a", "asset-b", "asset-c")]
@@ -48,21 +27,16 @@ async fn eviction_max_bytes_uses_explicit_touch_asset_bytes(
     temp_dir: kithara_test_utils::TestTempDir,
 ) {
     let dir = temp_dir.path().to_path_buf();
-    let store =
-        asset_scope_with_root_and_limit(&temp_dir, asset_a_name, Some(100), cancel_token.clone())
-            .store()
-            .clone();
+    let store = asset_scope_bytes(&temp_dir, asset_a_name, Some(100), cancel_token.clone())
+        .store()
+        .clone();
 
     {
         let scope_a = store
             .scope::<LiteralLayout>(&source(asset_a_name))
             .expect("scope");
         let key_a = scope_a.key(&resource("media/a.bin")).unwrap();
-        let AcquisitionResult::Pending(writer_a) =
-            scope_a.store().acquire_resource(&key_a, None).unwrap()
-        else {
-            panic!("fresh acquire must be Pending");
-        };
+        let writer_a = pending(scope_a.store().acquire_resource(&key_a, None).unwrap());
 
         let data_a = Bytes::from(vec![0xaau8; bytes_a]);
         writer_a.write_at(0, &data_a).unwrap();
@@ -76,11 +50,7 @@ async fn eviction_max_bytes_uses_explicit_touch_asset_bytes(
             .scope::<LiteralLayout>(&source(asset_b_name))
             .expect("scope");
         let key_b = scope_b.key(&resource("media/b.bin")).unwrap();
-        let AcquisitionResult::Pending(writer_b) =
-            scope_b.store().acquire_resource(&key_b, None).unwrap()
-        else {
-            panic!("fresh acquire must be Pending");
-        };
+        let writer_b = pending(scope_b.store().acquire_resource(&key_b, None).unwrap());
 
         let data_b = Bytes::from(vec![0xbbu8; bytes_b]);
         writer_b.write_at(0, &data_b).unwrap();
@@ -94,11 +64,7 @@ async fn eviction_max_bytes_uses_explicit_touch_asset_bytes(
             .scope::<LiteralLayout>(&source(asset_c_name))
             .expect("scope");
         let key_c = scope_c.key(&resource("media/c.bin")).unwrap();
-        let AcquisitionResult::Pending(writer_c) =
-            scope_c.store().acquire_resource(&key_c, None).unwrap()
-        else {
-            panic!("fresh acquire must be Pending");
-        };
+        let writer_c = pending(scope_c.store().acquire_resource(&key_c, None).unwrap());
 
         writer_c.write_at(0, b"C").unwrap();
         writer_c.commit(Some(1)).unwrap();
@@ -146,7 +112,7 @@ fn eviction_corner_cases_different_byte_limits(
 
     let asset_sizes = [max_bytes / 3, max_bytes / 3];
     let asset_names = vec!["asset-corner-1", "asset-corner-2"];
-    let store = asset_scope_with_root_and_limit(
+    let store = asset_scope_bytes(
         &temp_dir,
         asset_names[0],
         Some(max_bytes as u64),
@@ -159,11 +125,7 @@ fn eviction_corner_cases_different_byte_limits(
         let scope = store.scope::<LiteralLayout>(&source(name)).expect("scope");
         let key = scope.key(&resource(format!("data{}.bin", i))).unwrap();
 
-        let AcquisitionResult::Pending(writer) =
-            scope.store().acquire_resource(&key, None).unwrap()
-        else {
-            panic!("fresh acquire must be Pending");
-        };
+        let writer = pending(scope.store().acquire_resource(&key, None).unwrap());
         let data = Bytes::from(vec![0x11 * u8::try_from(i + 1).unwrap_or(0); *size]);
         writer.write_at(0, &data).unwrap();
         writer.commit(Some(data.len() as u64)).unwrap();
@@ -175,11 +137,7 @@ fn eviction_corner_cases_different_byte_limits(
             .expect("scope");
         let trigger_key = scope.key(&resource("trigger.bin")).unwrap();
 
-        let AcquisitionResult::Pending(writer) =
-            scope.store().acquire_resource(&trigger_key, None).unwrap()
-        else {
-            panic!("fresh acquire must be Pending");
-        };
+        let writer = pending(scope.store().acquire_resource(&trigger_key, None).unwrap());
         let trigger_data = Bytes::from(vec![0xff; new_asset_size]);
         writer.write_at(0, &trigger_data).unwrap();
         writer.commit(Some(trigger_data.len() as u64)).unwrap();
@@ -190,11 +148,7 @@ fn eviction_corner_cases_different_byte_limits(
             .scope::<LiteralLayout>(&source("asset-probe"))
             .expect("scope");
         let probe_key = scope.key(&resource("probe.bin")).unwrap();
-        let AcquisitionResult::Pending(probe) =
-            scope.store().acquire_resource(&probe_key, None).unwrap()
-        else {
-            panic!("fresh acquire must be Pending");
-        };
+        let probe = pending(scope.store().acquire_resource(&probe_key, None).unwrap());
         probe.write_at(0, b"P").unwrap();
         probe.commit(Some(1)).unwrap();
     }

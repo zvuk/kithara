@@ -13,7 +13,7 @@ use crate::{
     expand::{Binding, BindingKind, ControlSpec},
     hosts::{
         controls::{Draws, Reading},
-        hosted::HostedControlPlan,
+        hosted::{HostedControlPlan, dim_to_length},
         scroll::{Bar, Window},
         solve::{self, Alignment, Length, Limits, Size},
         window::{controls::ControlsProgram, title::TitleProgram},
@@ -463,15 +463,7 @@ pub(crate) fn control_declared(
 }
 
 pub(crate) const fn control_length(dim: Dim, intrinsic: Length) -> Length {
-    match dim {
-        Dim::Fixed(value) => Length::Fixed(value),
-        Dim::Shrink => Length::Shrink,
-        Dim::Range { .. } => match intrinsic {
-            Length::FillPortion(portion) => Length::FillPortion(portion),
-            Length::Fill | Length::Shrink | Length::Fixed(_) => Length::Fill,
-        },
-        Dim::Fill => Length::Fill,
-    }
+    dim_to_length(dim, intrinsic)
 }
 
 pub(crate) const fn alignment(value: TextAlign) -> Alignment {

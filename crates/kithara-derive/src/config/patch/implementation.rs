@@ -2,8 +2,8 @@ use proc_macro::TokenStream;
 use proc_macro2::TokenStream as TokenStream2;
 use quote::{format_ident, quote};
 use syn::{
-    Attribute, Data, DeriveInput, Error, Field, Fields, Ident, Meta, Path, PathArguments, Result,
-    Token, Type, Visibility, parenthesized, parse::ParseStream, parse_macro_input, parse_quote,
+    Attribute, DeriveInput, Error, Field, Ident, Meta, Path, PathArguments, Result, Token, Type,
+    Visibility, parenthesized, parse::ParseStream, parse_macro_input, parse_quote,
     punctuated::Punctuated, spanned::Spanned,
 };
 
@@ -441,19 +441,17 @@ fn apply(
 }
 
 fn named_fields(input: &DeriveInput) -> Result<&Punctuated<Field, Token![,]>> {
-    let Data::Struct(data) = &input.data else {
-        return Err(Error::new(
+    crate::support::named_struct_fields(
+        input,
+        Error::new(
             input.ident.span(),
             "a configuration document describes a struct, so `Patch` derives on one",
-        ));
-    };
-    let Fields::Named(named) = &data.fields else {
-        return Err(Error::new(
+        ),
+        Error::new(
             input.ident.span(),
             "a configuration document names its keys, so `Patch` needs named fields",
-        ));
-    };
-    Ok(&named.named)
+        ),
+    )
 }
 
 /// What `#[patch(...)]` on the struct itself said.
@@ -737,11 +735,7 @@ fn classify<'a>(field: &'a Field, defaults: &[Attribute]) -> Result<Classified<'
         merge,
         source,
         ty,
-        forwarded: field
-            .attrs
-            .iter()
-            .filter(|a| a.path().is_ident("doc") || a.path().is_ident("cfg"))
-            .collect(),
+        forwarded: crate::support::doc_and_cfg(&field.attrs),
     })))
 }
 

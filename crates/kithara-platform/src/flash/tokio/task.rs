@@ -24,22 +24,7 @@ where
     F: Future + Send + 'static,
     F::Output: Send + 'static,
 {
-    let on = crate::flash::ambient_snapshot();
-    let active = crate::flash::flash_enabled();
-    let loc = Location::caller();
-    let join = Join::new(true);
-    let task = task::spawn(crate::flash::with_ambient(
-        on,
-        crate::flash::participate(
-            crate::flash::dynamic(
-                active,
-                crate::no_block::watch_blanket_at("spawn", loc, future),
-            ),
-            loc,
-        )
-        .joined(Arc::clone(&join)),
-    ));
-    JoinHandle::new(task, join)
+    spawn_via(future, task::spawn)
 }
 
 /// Spawn a future on a SPECIFIC runtime [`Handle`] through the chokepoint.
@@ -54,22 +39,7 @@ where
     F: Future + Send + 'static,
     F::Output: Send + 'static,
 {
-    let on = crate::flash::ambient_snapshot();
-    let active = crate::flash::flash_enabled();
-    let loc = Location::caller();
-    let join = Join::new(true);
-    let task = handle.spawn(crate::flash::with_ambient(
-        on,
-        crate::flash::participate(
-            crate::flash::dynamic(
-                active,
-                crate::no_block::watch_blanket_at("spawn", loc, future),
-            ),
-            loc,
-        )
-        .joined(Arc::clone(&join)),
-    ));
-    JoinHandle::new(task, join)
+    spawn_via(future, |wrapped| handle.spawn(wrapped))
 }
 
 /// Spawns blocking work, delegating directly to Tokio outside simulation.
@@ -86,12 +56,7 @@ where
     F: FnOnce() -> R + Send + 'static,
     R: Send + 'static,
 {
-    let join = Join::new(crate::flash::ambient_snapshot());
-    let task = native_task::spawn_blocking(crate::flash::thread::joined_pool_task(
-        f,
-        Some(Arc::clone(&join)),
-    ));
-    JoinHandle::new(task, join)
+    spawn_blocking_via(f, None)
 }
 
 /// Spawn synchronous work without blocking an async runtime worker.
@@ -117,12 +82,7 @@ where
     F: FnOnce() -> R + Send + 'static,
     R: Send + 'static,
 {
-    let join = Join::new(crate::flash::ambient_snapshot());
-    let task = handle.spawn_blocking(crate::flash::thread::joined_pool_task(
-        f,
-        Some(Arc::clone(&join)),
-    ));
-    JoinHandle::new(task, join)
+    spawn_blocking_via(f, Some(handle))
 }
 
 /// Hand the worker back to the scheduler once while this task stays runnable.
@@ -134,4 +94,48 @@ where
 /// that wake until after the poll, which leaves the slot free in between.
 pub fn yield_runnable() -> Yield {
     Yield::Real { yielded: false }
+}
+
+#[track_caller]
+fn spawn_blocking_via<F, R>(f: F, handle: Option<&Handle>) -> JoinHandle<R>
+where
+    F: FnOnce() -> R + Send + 'static,
+    R: Send + 'static,
+{
+    let join = Join::new(crate::flash::ambient_snapshot());
+    let wrapped = crate::flash::thread::joined_pool_task(f, Some(Arc::clone(&join)));
+    let task = match handle {
+        Some(handle) => handle.spawn_blocking(wrapped),
+        None => native_task::spawn_blocking(wrapped),
+    };
+    JoinHandle::new(task, join)
+}
+
+#[track_caller]
+fn spawn_via<F, Sp>(future: F, spawn: Sp) -> JoinHandle<F::Output>
+where
+    F: Future + Send + 'static,
+    F::Output: Send + 'static,
+    Sp: FnOnce(
+        crate::flash::WithAmbient<
+            crate::flash::Participating<crate::flash::FlashDynamic<crate::no_block::Watched<F>>>,
+        >,
+    ) -> crate::backend::tokio::task::JoinHandle<F::Output>,
+{
+    let on = crate::flash::ambient_snapshot();
+    let active = crate::flash::flash_enabled();
+    let loc = Location::caller();
+    let join = Join::new(true);
+    let task = spawn(crate::flash::with_ambient(
+        on,
+        crate::flash::participate(
+            crate::flash::dynamic(
+                active,
+                crate::no_block::watch_blanket_at("spawn", loc, future),
+            ),
+            loc,
+        )
+        .joined(Arc::clone(&join)),
+    ));
+    JoinHandle::new(task, join)
 }

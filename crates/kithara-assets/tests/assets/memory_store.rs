@@ -1,19 +1,16 @@
 #![forbid(unsafe_code)]
 
-use std::num::NonZeroUsize;
-
-use kithara_assets::{AssetResourceState, AssetStore, StorageBackend, WriteSide};
+use kithara_assets::{AssetResourceState, AssetStore, WriteSide};
 use kithara_test_utils::{bufpool::pools, kithara};
 
-use super::support::{LiteralLayout, literal_layouts, pending, read_bytes, resource, source};
+use super::support::{
+    LiteralLayout, literal_layouts, memory_store, memory_store_cached, pending, read_bytes,
+    resource, source, write_commit,
+};
 
 #[kithara::test(timeout(Long))]
 fn retained_resource_survives_memory_cache_displacement() {
-    let store = AssetStore::builder(pools())
-        .backend(StorageBackend::Memory)
-        .cache_capacity(NonZeroUsize::new(2).unwrap())
-        .layouts(literal_layouts())
-        .build();
+    let store = memory_store_cached(2);
     let scope = store
         .scope::<LiteralLayout>(&source("memory-asset"))
         .expect("scope");
@@ -27,9 +24,10 @@ fn retained_resource_survives_memory_cache_displacement() {
         .map(|i| scope.key(&resource(format!("seg_{i}.bin"))).unwrap())
         .collect();
     for (i, key) in keys.iter().enumerate() {
-        let writer = pending(store.acquire_resource(key, None).unwrap());
-        writer.write_at(0, format!("seg{i}").as_bytes()).unwrap();
-        drop(writer.commit(Some(4)).unwrap());
+        write_commit(
+            store.acquire_resource(key, None).unwrap(),
+            format!("seg{i}").as_bytes(),
+        );
     }
 
     assert!(
@@ -49,7 +47,7 @@ fn retained_resource_survives_memory_cache_displacement() {
 #[kithara::test(timeout(Long))]
 fn memory_store_keeps_assets_past_max_assets() {
     let store = AssetStore::builder(pools())
-        .backend(StorageBackend::Memory)
+        .backend(kithara_assets::StorageBackend::Memory)
         .max_assets(1)
         .layouts(literal_layouts())
         .build();
@@ -64,10 +62,8 @@ fn memory_store_keeps_assets_past_max_assets() {
         .key(&resource("seg.bin"))
         .unwrap();
 
-    for (key, data) in [(&key_a, b"aaaa"), (&key_b, b"bbbb")] {
-        let writer = pending(store.acquire_resource(key, None).unwrap());
-        writer.write_at(0, data).unwrap();
-        drop(writer.commit(Some(4)).unwrap());
+    for (key, data) in [(&key_a, b"aaaa" as &[u8]), (&key_b, b"bbbb")] {
+        write_commit(store.acquire_resource(key, None).unwrap(), data);
     }
 
     assert_eq!(
@@ -81,19 +77,14 @@ fn memory_store_keeps_assets_past_max_assets() {
 
 #[kithara::test(timeout(Long))]
 fn memory_store_reports_committed_state_after_handles_drop() {
-    let store = AssetStore::builder(pools())
-        .backend(StorageBackend::Memory)
-        .layouts(literal_layouts())
-        .build();
+    let store = memory_store();
     let scope = store
         .scope::<LiteralLayout>(&source("memory-asset"))
         .expect("scope");
     let committed = scope.key(&resource("committed.bin")).unwrap();
     let in_flight = scope.key(&resource("in-flight.bin")).unwrap();
 
-    let writer = pending(store.acquire_resource(&committed, None).unwrap());
-    writer.write_at(0, b"done").unwrap();
-    drop(writer.commit(Some(4)).unwrap());
+    write_commit(store.acquire_resource(&committed, None).unwrap(), b"done");
 
     let sibling = pending(store.acquire_resource(&in_flight, None).unwrap());
     sibling.write_at(0, b"part").unwrap();

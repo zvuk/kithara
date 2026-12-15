@@ -203,6 +203,27 @@ impl<S: HasPool<f32>> WarpRenderer<S> {
         Ok(start)
     }
 
+    pub(super) fn ensure_scratch_output(
+        &mut self,
+        span: SourceSpan,
+        channels: usize,
+    ) -> Result<usize, ElasticError> {
+        let frames =
+            usize::try_from(span.output_frames()).map_err(|_| ElasticError::SampleCountOverflow)?;
+        let count = frames
+            .checked_mul(channels)
+            .ok_or(ElasticError::SampleCountOverflow)?;
+        let scratch = self.scratch.as_mut().ok_or(ElasticError::PoolCapacity)?;
+        if count > scratch.capacity() {
+            return Err(ElasticError::PoolCapacity);
+        }
+        scratch
+            .ensure_len(count)
+            .map_err(|_| ElasticError::PoolCapacity)?;
+        scratch.truncate(count);
+        Ok(frames)
+    }
+
     fn feed_native_packet(
         &mut self,
         start: u64,
@@ -309,19 +330,7 @@ impl<S: HasPool<f32>> WarpRenderer<S> {
         speed: f64,
     ) -> Result<(usize, usize, usize), ElasticError> {
         let channels = usize::from(self.spec.channels());
-        let frames =
-            usize::try_from(span.output_frames()).map_err(|_| ElasticError::SampleCountOverflow)?;
-        let count = frames
-            .checked_mul(channels)
-            .ok_or(ElasticError::SampleCountOverflow)?;
-        let scratch = self.scratch.as_mut().ok_or(ElasticError::PoolCapacity)?;
-        if count > scratch.capacity() {
-            return Err(ElasticError::PoolCapacity);
-        }
-        scratch
-            .ensure_len(count)
-            .map_err(|_| ElasticError::PoolCapacity)?;
-        scratch.truncate(count);
+        let frames = self.ensure_scratch_output(span, channels)?;
         let capabilities = self
             .engine
             .as_ref()

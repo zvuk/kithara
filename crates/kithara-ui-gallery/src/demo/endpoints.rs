@@ -9,19 +9,6 @@ use super::{
     reads::FONT_FAMILIES,
 };
 
-fn insert_engine_endpoints(registry: &mut MapEndpoints) {
-    registry.insert(
-        EndpointCategory::Telemetry,
-        "engine.load",
-        EndpointDesc::new(ValueKind::Scalar),
-    );
-    registry.insert(
-        EndpointCategory::Telemetry,
-        "engine.latency",
-        EndpointDesc::new(ValueKind::Text),
-    );
-}
-
 fn insert_output_levels(registry: &mut MapEndpoints) {
     registry.insert(
         EndpointCategory::Telemetry,
@@ -177,7 +164,7 @@ pub fn registry() -> impl EndpointRegistry {
     mixer::insert_endpoints(&mut registry);
     stress::insert_endpoints(&mut registry);
     insert_output_levels(&mut registry);
-    insert_engine_endpoints(&mut registry);
+    mock::insert_bar_endpoints(&mut registry);
     registry.insert(
         EndpointCategory::Command,
         "demo.cells.select",
@@ -433,14 +420,11 @@ fn insert_table_endpoints(registry: &mut MapEndpoints) {
 
 fn insert_menu_endpoints(registry: &mut MapEndpoints) {
     mock::insert_menu_endpoints(registry);
-    for (id, kind) in [
-        ("ui.set.recording", ValueKind::Bool),
-        ("ui.set.record_hint", ValueKind::Text),
-        ("ui.set.record_time", ValueKind::Text),
-        ("gallery.menu.action", ValueKind::Text),
-    ] {
-        registry.insert(EndpointCategory::Model, id, EndpointDesc::new(kind));
-    }
+    registry.insert(
+        EndpointCategory::Model,
+        "gallery.menu.action",
+        EndpointDesc::new(ValueKind::Text),
+    );
     for (id, kind, scope) in [
         ("gallery.menu.selected", ValueKind::Bool, "row"),
         ("gallery.menu.track", ValueKind::Text, "row"),
@@ -453,11 +437,6 @@ fn insert_menu_endpoints(registry: &mut MapEndpoints) {
             EndpointDesc::new(kind).with_scope(scope),
         );
     }
-    registry.insert(
-        EndpointCategory::Command,
-        "ui.set.toggle_record",
-        EndpointDesc::new(ValueKind::Trigger),
-    );
     for (id, scope) in [
         ("gallery.menu.select", "row"),
         ("gallery.menu.queue", "row"),
@@ -504,5 +483,54 @@ fn insert_library_endpoints(registry: &mut MapEndpoints) {
             id,
             EndpointDesc::new(ValueKind::Index),
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use kithara_test_utils::kithara;
+    use kithara_ui::ids::EndpointId;
+
+    use super::{EndpointCategory, EndpointRegistry, ValueKind, registry};
+
+    #[kithara::test]
+    fn gallery_registry_registers_shared_bar_endpoint_ids() {
+        let registry = registry();
+        for (category, id, expected) in [
+            (
+                EndpointCategory::Telemetry,
+                "engine.load",
+                ValueKind::Scalar,
+            ),
+            (
+                EndpointCategory::Telemetry,
+                "engine.latency",
+                ValueKind::Text,
+            ),
+            (EndpointCategory::Model, "ui.set.recording", ValueKind::Bool),
+            (
+                EndpointCategory::Model,
+                "ui.set.record_hint",
+                ValueKind::Text,
+            ),
+            (
+                EndpointCategory::Model,
+                "ui.set.record_time",
+                ValueKind::Text,
+            ),
+            (
+                EndpointCategory::Command,
+                "ui.set.toggle_record",
+                ValueKind::Trigger,
+            ),
+        ] {
+            assert_eq!(
+                registry
+                    .endpoint(category, &EndpointId(id.into()))
+                    .map(|desc| desc.value),
+                Some(expected),
+                "unexpected bar endpoint registration for {id}"
+            );
+        }
     }
 }

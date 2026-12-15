@@ -1,8 +1,7 @@
 use anyhow::Result;
 use kithara_devtools_ratchet::violation::Violation;
-use syn::{Item, spanned::Spanned};
 
-use super::{Check, Context};
+use super::{Check, Context, derivable_support};
 
 pub(crate) struct DerivableVariants;
 
@@ -25,34 +24,9 @@ impl Check<crate::config::IdiomsConfig> for DerivableVariants {
 }
 
 fn check_source(source: &str) -> Vec<(String, usize)> {
-    let Ok(file) = syn::parse_file(source) else {
-        return Vec::new();
-    };
-    let mut out = Vec::new();
-    collect_macros(&file.items, &mut out);
-    out
-}
-
-fn collect_macros(items: &[Item], out: &mut Vec<(String, usize)>) {
-    for item in items {
-        match item {
-            Item::Macro(item) => {
-                let Some(name) = item.ident.as_ref().map(ToString::to_string) else {
-                    continue;
-                };
-                let tokens = item.mac.tokens.to_string();
-                if tokens.contains("enum") && tokens.contains("const ALL") {
-                    out.push((name, item.mac.path.span().start().line));
-                }
-            }
-            Item::Mod(module) => {
-                if let Some((_, nested)) = &module.content {
-                    collect_macros(nested, out);
-                }
-            }
-            _ => {}
-        }
-    }
+    derivable_support::collect_named_macros(source, |tokens| {
+        tokens.contains("enum") && tokens.contains("const ALL")
+    })
 }
 
 #[cfg(test)]

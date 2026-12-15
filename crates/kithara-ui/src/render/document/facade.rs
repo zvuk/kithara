@@ -162,11 +162,7 @@ where
                     ctx,
                     host,
                 );
-                if content_hosted {
-                    host.hosted(root, child)
-                } else {
-                    child
-                }
+                hosted_content(host, root, child, content_hosted)
             });
             host.module(
                 Module {
@@ -214,7 +210,7 @@ struct PopoverNode<'a> {
 }
 
 #[derive(Clone, Copy)]
-struct RowNode<'a> {
+struct FlowNode<'a> {
     active: Option<&'a Binding>,
     active_background: Option<&'a ColorSpec>,
     active_frame_color: Option<ColorRole>,
@@ -232,7 +228,12 @@ struct RowNode<'a> {
     align: TextAlign,
 }
 
-fn row_group<'a>(node: RowNode<'a>, round: FrameCorners, ctx: Ctx<'_, '_>) -> Group<'a> {
+fn flow_group<'a>(
+    axis: Axis,
+    node: FlowNode<'a>,
+    round: FrameCorners,
+    ctx: Ctx<'_, '_>,
+) -> Group<'a> {
     let padding = node.pad.unwrap_or(ctx.skin.layout.grid_pad);
     let frame_color = node.frame_color.unwrap_or(ctx.skin.divider.color);
     let lit = node.active.map(|flag| Lit {
@@ -242,21 +243,32 @@ fn row_group<'a>(node: RowNode<'a>, round: FrameCorners, ctx: Ctx<'_, '_>) -> Gr
         frame_color: node.active_frame_color.unwrap_or(frame_color),
     });
     Group {
-        round,
-        lit,
+        axis,
         frame_color,
+        round,
         background: node.background,
-        axis: Axis::Horizontal,
+        background_alpha: node.background_alpha,
+        frame: node.frame,
+        lit,
         measure: node.measure,
+        size: node.size,
+        surface: node.surface,
         alignment: node.align,
+        frame_width: ctx.skin.divider.width,
         gap: node.gap.unwrap_or(ctx.skin.layout.grid_gap),
         padding_x: node.pad_x.unwrap_or(padding),
         padding_y: node.pad_y.unwrap_or(padding),
-        frame: node.frame,
-        background_alpha: node.background_alpha,
-        frame_width: ctx.skin.divider.width,
-        surface: node.surface,
-        size: node.size,
+    }
+}
+
+fn hosted_content<H>(host: &mut H, node: &ExpandedNode, child: H::Output, hosted: bool) -> H::Output
+where
+    H: Host,
+{
+    if hosted {
+        host.hosted(node, child)
+    } else {
+        child
     }
 }
 
@@ -285,7 +297,7 @@ where
             ctx,
             host,
         );
-        return host.hosted(node, child);
+        return hosted_content(host, node, child, true);
     }
     mounted(node, address, branch, ctx, host)
 }
@@ -380,23 +392,24 @@ where
             surface,
             ..
         } => (
-            row_group(
-                RowNode {
-                    measure: *measure,
+            flow_group(
+                Axis::Horizontal,
+                FlowNode {
+                    active: active.as_ref(),
+                    active_background: active_background.as_ref(),
+                    active_frame_color: *active_frame_color,
+                    background: *background,
+                    background_alpha: *background_alpha,
+                    frame: *frame,
+                    frame_color: *frame_color,
                     gap: *gap,
-                    align: *align,
+                    measure: *measure,
                     pad: *pad,
                     pad_x: *pad_x,
                     pad_y: *pad_y,
-                    frame: *frame,
-                    background: *background,
-                    background_alpha: *background_alpha,
-                    active: active.as_ref(),
-                    active_background: active_background.as_ref(),
-                    frame_color: *frame_color,
-                    active_frame_color: *active_frame_color,
-                    surface: surface.as_ref(),
                     size: effective_size(node, ctx.skin, snapshot),
+                    surface: surface.as_ref(),
+                    align: *align,
                 },
                 branch.round,
                 ctx,
@@ -418,23 +431,28 @@ where
             surface,
             ..
         } => (
-            Group {
-                round: branch.round,
-                axis: Axis::Vertical,
-                measure: *measure,
-                alignment: *align,
-                gap: gap.unwrap_or(ctx.skin.layout.grid_gap),
-                padding_x: pad_x.unwrap_or(pad.unwrap_or(ctx.skin.layout.grid_pad)),
-                padding_y: pad_y.unwrap_or(pad.unwrap_or(ctx.skin.layout.grid_pad)),
-                frame: *frame,
-                background: *background,
-                background_alpha: *background_alpha,
-                lit: None,
-                frame_color: frame_color.unwrap_or(ctx.skin.divider.color),
-                frame_width: ctx.skin.divider.width,
-                surface: surface.as_ref(),
-                size: effective_size(node, ctx.skin, snapshot),
-            },
+            flow_group(
+                Axis::Vertical,
+                FlowNode {
+                    active: None,
+                    active_background: None,
+                    active_frame_color: None,
+                    background: *background,
+                    background_alpha: *background_alpha,
+                    frame: *frame,
+                    frame_color: *frame_color,
+                    gap: *gap,
+                    measure: *measure,
+                    pad: *pad,
+                    pad_x: *pad_x,
+                    pad_y: *pad_y,
+                    size: effective_size(node, ctx.skin, snapshot),
+                    surface: surface.as_ref(),
+                    align: *align,
+                },
+                branch.round,
+                ctx,
+            ),
             children,
         ),
         _ => unreachable!("mount_flow is called only for a row or column"),
@@ -517,11 +535,12 @@ where
                 },
                 &mut |host| {
                     let child = expanded(content, &content_address, branch, ctx, host);
-                    if branch.input_owner == InputOwner::Engine {
-                        host.hosted(content, child)
-                    } else {
-                        child
-                    }
+                    hosted_content(
+                        host,
+                        content,
+                        child,
+                        branch.input_owner == InputOwner::Engine,
+                    )
                 },
             )
         }
@@ -627,11 +646,12 @@ where
         anchor,
         &mut |host| {
             let child = expanded(node.content, &content, branch, ctx, host);
-            if branch.input_owner == InputOwner::Engine {
-                host.hosted(node.content, child)
-            } else {
-                child
-            }
+            hosted_content(
+                host,
+                node.content,
+                child,
+                branch.input_owner == InputOwner::Engine,
+            )
         },
     )
 }

@@ -116,18 +116,11 @@ pub(super) struct AliasFact {
 
 impl AliasFact {
     pub(super) fn new(place: Place, item: &syn::ItemType) -> Self {
-        let mut bounds = BTreeMap::new();
-        generics_map(&item.generics, &mut bounds);
         Self {
             place,
-            bounds,
             name: item.ident.to_string(),
             ty: (*item.ty).clone(),
-            params: item
-                .generics
-                .type_params()
-                .map(|param| param.ident.to_string())
-                .collect(),
+            params: type_param_names(&item.generics),
             defaults: item
                 .generics
                 .type_params()
@@ -136,6 +129,7 @@ impl AliasFact {
                     Some((param.ident.to_string(), default.clone()))
                 })
                 .collect(),
+            bounds: generics_bounds(&item.generics),
         }
     }
 }
@@ -386,6 +380,33 @@ fn generics_map(generics: &syn::Generics, into: &mut BTreeMap<String, Vec<syn::P
     }
 }
 
+fn field_entries<'a>(fields: impl IntoIterator<Item = &'a syn::Field>) -> BTreeMap<String, Type> {
+    fields
+        .into_iter()
+        .enumerate()
+        .map(|(index, field)| {
+            let name = field
+                .ident
+                .as_ref()
+                .map_or_else(|| index.to_string(), ToString::to_string);
+            (name, field.ty.clone())
+        })
+        .collect()
+}
+
+fn generics_bounds(generics: &syn::Generics) -> BTreeMap<String, Vec<syn::Path>> {
+    let mut bounds = BTreeMap::new();
+    generics_map(generics, &mut bounds);
+    bounds
+}
+
+fn type_param_names(generics: &syn::Generics) -> Vec<String> {
+    generics
+        .type_params()
+        .map(|param| param.ident.to_string())
+        .collect()
+}
+
 type DelegateItem = (Vec<Attribute>, bool, syn::Signature);
 
 fn parse_delegate_items(input: ParseStream<'_>) -> syn::Result<Vec<DelegateItem>> {
@@ -622,37 +643,20 @@ impl<'ast> Visit<'ast> for ItemVisitor<'_> {
             .variants
             .iter()
             .map(|variant| {
-                let fields = variant
-                    .fields
-                    .iter()
-                    .enumerate()
-                    .map(|(index, field)| {
-                        let name = field
-                            .ident
-                            .as_ref()
-                            .map_or_else(|| index.to_string(), ToString::to_string);
-                        (name, field.ty.clone())
-                    })
-                    .collect();
-                (variant.ident.to_string(), fields)
+                (
+                    variant.ident.to_string(),
+                    field_entries(variant.fields.iter()),
+                )
             })
             .collect();
         self.facts.enums.push(EnumFact {
-            derives: derives(&item.attrs),
             payload,
+            derives: derives(&item.attrs),
             place: self.place(item.ident.span().start().line, item.span().end().line),
             name: item.ident.to_string(),
             variants: item.variants.iter().map(|v| v.ident.to_string()).collect(),
-            params: item
-                .generics
-                .type_params()
-                .map(|param| param.ident.to_string())
-                .collect(),
-            bounds: {
-                let mut bounds = BTreeMap::new();
-                generics_map(&item.generics, &mut bounds);
-                bounds
-            },
+            params: type_param_names(&item.generics),
+            bounds: generics_bounds(&item.generics),
         });
     }
 
@@ -665,8 +669,7 @@ impl<'ast> Visit<'ast> for ItemVisitor<'_> {
         if is_test_item(&item.attrs) {
             return;
         }
-        let mut generics = BTreeMap::new();
-        generics_map(&item.generics, &mut generics);
+        let generics = generics_bounds(&item.generics);
         let trait_name = item.trait_.as_ref().map(|(path, _)| path.clone());
         let target = item.items.iter().find_map(|member| match member {
             ImplItem::Type(target) if target.ident == consts::DEREF_TARGET => {
@@ -726,31 +729,13 @@ impl<'ast> Visit<'ast> for ItemVisitor<'_> {
             return;
         }
         self.add_attr_calls(&item.ident, &item.attrs);
-        let fields = item
-            .fields
-            .iter()
-            .enumerate()
-            .map(|(index, field)| {
-                let name = field
-                    .ident
-                    .as_ref()
-                    .map_or_else(|| index.to_string(), ToString::to_string);
-                (name, field.ty.clone())
-            })
-            .collect();
-        let mut bounds = BTreeMap::new();
-        generics_map(&item.generics, &mut bounds);
         self.facts.structs.push(StructFact {
             derives: derives(&item.attrs),
-            fields,
-            bounds,
+            bounds: generics_bounds(&item.generics),
+            fields: field_entries(item.fields.iter()),
             place: self.place(item.ident.span().start().line, item.span().end().line),
             name: item.ident.to_string(),
-            params: item
-                .generics
-                .type_params()
-                .map(|p| p.ident.to_string())
-                .collect(),
+            params: type_param_names(&item.generics),
         });
     }
 
@@ -762,19 +747,10 @@ impl<'ast> Visit<'ast> for ItemVisitor<'_> {
         self.facts.traits.push(TraitFact {
             place: self.place(item.ident.span().start().line, item.span().end().line),
             name: name.clone(),
-            params: item
-                .generics
-                .type_params()
-                .map(|param| param.ident.to_string())
-                .collect(),
-            bounds: {
-                let mut bounds = BTreeMap::new();
-                generics_map(&item.generics, &mut bounds);
-                bounds
-            },
+            params: type_param_names(&item.generics),
+            bounds: generics_bounds(&item.generics),
         });
-        let mut generics = BTreeMap::new();
-        generics_map(&item.generics, &mut generics);
+        let mut generics = generics_bounds(&item.generics);
         generics.insert("Self".to_string(), vec![item.ident.clone().into()]);
         let ident = &item.ident;
         let (_, arguments, _) = item.generics.split_for_impl();
@@ -814,5 +790,43 @@ impl<'ast> Visit<'ast> for ItemVisitor<'_> {
                 module: self.module.clone(),
             });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use syn::parse_quote;
+
+    use super::{field_entries, generics_bounds, is_test_cfg, type_param_names};
+
+    #[test]
+    fn field_entries_names_tuple_fields_by_index() {
+        let item: syn::ItemStruct = parse_quote! {
+            struct Pair(u8, String);
+        };
+        let entries = field_entries(item.fields.iter());
+        assert_eq!(entries.len(), 2);
+        assert!(entries.contains_key("0"));
+        assert!(entries.contains_key("1"));
+    }
+
+    #[test]
+    fn type_param_names_and_bounds_follow_generics() {
+        let item: syn::ItemStruct = parse_quote! {
+            struct Wrapper<T: Clone, U>(T, U)
+            where
+                U: Default;
+        };
+        assert_eq!(type_param_names(&item.generics), ["T", "U"]);
+        let bounds = generics_bounds(&item.generics);
+        assert!(bounds["T"].iter().any(|path| path.is_ident("Clone")));
+        assert!(bounds["U"].iter().any(|path| path.is_ident("Default")));
+    }
+
+    #[test]
+    fn is_test_cfg_accepts_test_and_all_test() {
+        assert!(is_test_cfg("test"));
+        assert!(is_test_cfg("all(test, feature = \"x\")"));
+        assert!(!is_test_cfg("feature = \"x\""));
     }
 }

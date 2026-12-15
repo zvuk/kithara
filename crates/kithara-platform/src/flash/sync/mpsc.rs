@@ -95,6 +95,11 @@ impl<T> Drop for Sender<T> {
     }
 }
 
+enum RecvFail {
+    Disconnected,
+    Timeout,
+}
+
 impl<T> Receiver<T> {
     /// Block until a value arrives.
     ///
@@ -108,19 +113,7 @@ impl<T> Receiver<T> {
     /// Returns [`RecvError`] if all senders have been dropped.
     #[track_caller]
     pub fn recv(&self) -> Result<T, RecvError> {
-        crate::no_block::forbid("mpsc::recv");
-        let mut q = self.0.queue.lock();
-        loop {
-            if let Some(v) = q.items.pop_front() {
-                return Ok(v);
-            }
-            if self.0.senders.load(Ordering::Acquire) == 0 {
-                return Err(RecvError);
-            }
-            q.waiters += 1;
-            q = self.0.cv.wait(q);
-            q.waiters = q.waiters.saturating_sub(1);
-        }
+        self.recv_wait("mpsc::recv", None).map_err(|_| RecvError)
     }
 
     /// Block until a value arrives or `deadline` elapses.
@@ -134,22 +127,39 @@ impl<T> Receiver<T> {
     /// Reaches the `no_block` detector at the call, like [`Self::recv`].
     #[track_caller]
     pub fn recv_timeout(&self, deadline: Instant) -> Result<T, RecvTimeoutError> {
-        crate::no_block::forbid("mpsc::recv_timeout");
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        let deadline = self.0.cv.instant() + remaining;
+        match self.recv_wait("mpsc::recv_timeout", Some(deadline)) {
+            Ok(v) => Ok(v),
+            Err(RecvFail::Disconnected) => Err(RecvTimeoutError::Disconnected),
+            Err(RecvFail::Timeout) => Err(RecvTimeoutError::Timeout),
+        }
+    }
+
+    /// Shared receive loop for [`Self::recv`] and [`Self::recv_timeout`].
+    #[track_caller]
+    fn recv_wait(&self, label: &'static str, deadline: Option<Instant>) -> Result<T, RecvFail> {
+        crate::no_block::forbid(label);
+        let deadline = deadline.map(|deadline| {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            self.0.cv.instant() + remaining
+        });
         let mut q = self.0.queue.lock();
         loop {
             if let Some(v) = q.items.pop_front() {
                 return Ok(v);
             }
             if self.0.senders.load(Ordering::Acquire) == 0 {
-                return Err(RecvTimeoutError::Disconnected);
+                return Err(RecvFail::Disconnected);
             }
-            if self.0.cv.instant() >= deadline {
-                return Err(RecvTimeoutError::Timeout);
+            if let Some(deadline) = deadline
+                && self.0.cv.instant() >= deadline
+            {
+                return Err(RecvFail::Timeout);
             }
             q.waiters += 1;
-            q = self.0.cv.wait_timeout(q, deadline);
+            q = match deadline {
+                Some(deadline) => self.0.cv.wait_timeout(q, deadline),
+                None => self.0.cv.wait(q),
+            };
             q.waiters = q.waiters.saturating_sub(1);
         }
     }

@@ -2,10 +2,11 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
     io::ErrorKind,
-    path::{Component, Path, PathBuf},
+    path::{Path, PathBuf},
 };
 
 use anyhow::{Context, Result, ensure};
+use kithara_devtools::util::normalize_lexical_path;
 use syn::{
     Attribute, Expr, ExprLit, ItemMod, Lit, Macro, Meta, Token,
     parse::Parser,
@@ -27,7 +28,10 @@ pub(super) fn inputs(
     let mut pending = vec![VisitSource::Enter(source.to_owned(), parent.to_owned())];
     while let Some(task) = pending.pop() {
         let (file, module_dir) = match task {
-            VisitSource::Enter(file, module_dir) => (normalize(&file), normalize(&module_dir)),
+            VisitSource::Enter(file, module_dir) => (
+                normalize_lexical_path(&file),
+                normalize_lexical_path(&module_dir),
+            ),
             VisitSource::Leave(file) => {
                 active.remove(&file);
                 continue;
@@ -143,7 +147,7 @@ impl<'ast> Visit<'ast> for Scan<'_> {
         ) && let Ok(expression) = syn::parse2::<Expr>(item.tokens.clone())
             && let Some(path) = literal_path(&expression, self.env)
         {
-            let path = normalize(&self.file_dir.join(path));
+            let path = normalize_lexical_path(&self.file_dir.join(path));
             if segment.ident == "include" {
                 self.module_paths.push((path, self.module_dir.clone()));
             } else {
@@ -204,20 +208,6 @@ fn literal_path(expr: &Expr, env: &BTreeMap<String, String>) -> Option<String> {
         }
         _ => None,
     }
-}
-
-fn normalize(path: &Path) -> PathBuf {
-    let mut clean = PathBuf::new();
-    for component in path.components() {
-        match component {
-            Component::CurDir => {}
-            Component::ParentDir => {
-                clean.pop();
-            }
-            component => clean.push(component),
-        }
-    }
-    clean
 }
 
 #[cfg(test)]

@@ -1,4 +1,4 @@
-use serde::Deserialize;
+use serde::{Deserialize, de::DeserializeOwned};
 
 use super::ron_io;
 use crate::{
@@ -100,4 +100,72 @@ pub(crate) fn check(
         });
     }
     Ok(Envelope { id, kind, version })
+}
+
+/// Parses a document body after checking its envelope matches `kind`.
+///
+/// # Errors
+/// Returns [`UiDocError`] when the RON, schema, version, or kind is invalid.
+pub(crate) fn parse_doc<T>(text: &str, origin: &SourceUri, kind: DocKind) -> Result<T, UiDocError>
+where
+    T: DeserializeOwned,
+{
+    let envelope = probe(text, origin)?;
+    if envelope.kind != kind {
+        return Err(UiDocError::WrongDocKind {
+            origin: origin.clone(),
+            expected: kind.name(),
+            found: envelope.kind.name(),
+        });
+    }
+    ron_io::options()
+        .from_str(text)
+        .map_err(|source| UiDocError::Syntax {
+            origin: origin.clone(),
+            source: Box::new(source),
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use kithara_test_utils::kithara;
+
+    use super::*;
+    use crate::text::TextDoc;
+
+    fn origin() -> SourceUri {
+        SourceUri("test.ktext.ron".into())
+    }
+
+    #[kithara::test]
+    fn parse_doc_accepts_valid_ron_text() {
+        let text = r#"(
+            id: "sample",
+            schema: "kithara.text",
+            version: 1,
+            entries: { "deck.transport.play": "PLAY" },
+        )"#;
+        let doc: TextDoc = parse_doc(text, &origin(), DocKind::Text).expect("valid text");
+        assert_eq!(doc.get("deck.transport.play"), Some("PLAY"));
+    }
+
+    #[kithara::test]
+    fn parse_doc_rejects_wrong_kind() {
+        let text = r#"(id: "sample", schema: "kithara.text", version: 1, entries: {})"#;
+        let error = parse_doc::<TextDoc>(text, &origin(), DocKind::Layout).unwrap_err();
+        assert!(matches!(
+            error,
+            UiDocError::WrongDocKind {
+                expected: "layout",
+                found: "text",
+                ..
+            }
+        ));
+    }
+
+    #[kithara::test]
+    fn parse_doc_rejects_invalid_ron() {
+        let error = parse_doc::<TextDoc>("not ron", &origin(), DocKind::Text).unwrap_err();
+        assert!(matches!(error, UiDocError::Syntax { .. }));
+    }
 }

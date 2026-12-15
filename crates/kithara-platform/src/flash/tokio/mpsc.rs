@@ -11,6 +11,9 @@ use error::{SendError, TryRecvError, TrySendError};
 use parking_lot::Mutex;
 
 pub use super::unbounded::UnboundedSender;
+use super::waiter::{
+    Parked, continue_after_engine, park_engine, park_native, retain_other_wakers, take_cancelled,
+};
 pub use crate::backend::tokio::sync::mpsc::error;
 use crate::{
     flash::{
@@ -124,16 +127,6 @@ impl<T> Shared<T> {
     }
 }
 
-/// How a [`Recv`]/[`Send`] future parked, so re-poll and `Drop` use the matching
-/// teardown — engine cancel vs. removing the stored real waker. `Real` carries a
-/// clone of the waker so a dropped sender can remove EXACTLY its own entry from
-/// the shared `space_wakers` list (leaving a stale waker there would steal a
-/// freed-slot wake from a still-blocked sender — a lost wakeup).
-enum Parked {
-    Engine(system::AsyncHandle),
-    Real(Waker),
-}
-
 /// Create a bounded channel with room for `capacity` queued items (min 1, like
 /// `tokio`). A full channel makes `send().await` park until a receive frees a slot.
 #[must_use]
@@ -203,12 +196,8 @@ fn poll_recv_inner<T>(
     pending: &mut Option<Parked>,
     cx: &mut Context<'_>,
 ) -> Poll<Option<T>> {
-    if let Some(Parked::Engine(handle)) = pending.as_ref() {
-        if handle.granted() {
-            *pending = None;
-        } else {
-            return Poll::Pending;
-        }
+    if !continue_after_engine(pending) {
+        return Poll::Pending;
     }
     let mut inner = shared.inner.lock();
     if let Some(value) = inner.queue.pop_front() {
@@ -229,8 +218,8 @@ fn poll_recv_inner<T>(
     }
     match shared.backend {
         Backend::Engine { data, .. } => {
-            let (handle, adv) = system::register_channel_async(data, cx.waker().clone());
-            *pending = Some(Parked::Engine(handle));
+            let (parked, adv) = park_engine(data, cx.waker().clone());
+            *pending = Some(parked);
             drop(inner);
             adv.fire();
         }
@@ -277,8 +266,8 @@ fn close_receiver<T>(shared: &Shared<T>, pending: &mut Option<Parked>) {
     }
     drop(inner);
     shared.wake_space(true, wakers);
-    if let Some(Parked::Engine(handle)) = pending.take() {
-        drop(handle);
+    if matches!(pending, Some(Parked::Engine(_))) {
+        let _ = take_cancelled(pending);
     }
 }
 
@@ -365,12 +354,8 @@ impl<T> Future for Send<'_, T> {
     /// under the same lock cannot slip its wake between this capacity check and the park.
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let this = self.get_mut();
-        if let Some(Parked::Engine(handle)) = this.pending.as_ref() {
-            if handle.granted() {
-                this.pending = None;
-            } else {
-                return Poll::Pending;
-            }
+        if !continue_after_engine(&mut this.pending) {
+            return Poll::Pending;
         }
         let mut inner = this.shared.inner.lock();
         if !inner.receiver_alive {
@@ -393,16 +378,14 @@ impl<T> Future for Send<'_, T> {
         }
         match this.shared.backend {
             Backend::Engine { space, .. } => {
-                let (handle, adv) = system::register_channel_async(space, cx.waker().clone());
-                this.pending = Some(Parked::Engine(handle));
+                let (parked, adv) = park_engine(space, cx.waker().clone());
+                this.pending = Some(parked);
                 drop(inner);
                 adv.fire();
             }
             Backend::Native => {
                 trace_native_from_ambient("mpsc", "send_park");
-                let waker = cx.waker().clone();
-                inner.space_wakers.push(waker.clone());
-                this.pending = Some(Parked::Real(waker));
+                this.pending = Some(park_native(cx.waker().clone(), &mut inner.space_wakers));
                 drop(inner);
             }
         }
@@ -414,13 +397,8 @@ impl<T> Drop for Send<'_, T> {
     /// Removes only its own waker on drop, so a freed slot cannot wake an already-dropped sender
     /// and steal the wakeup from a still-blocked peer.
     fn drop(&mut self) {
-        match self.pending.take() {
-            Some(Parked::Real(waker)) => {
-                let mut inner = self.shared.inner.lock();
-                inner.space_wakers.retain(|w| !w.will_wake(&waker));
-            }
-            Some(Parked::Engine(handle)) => drop(handle),
-            None => {}
+        if let Some(waker) = take_cancelled(&mut self.pending) {
+            retain_other_wakers(&mut self.shared.inner.lock().space_wakers, &waker);
         }
     }
 }

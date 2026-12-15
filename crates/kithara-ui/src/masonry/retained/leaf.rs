@@ -425,6 +425,24 @@ fn text_x(align: TextAlign, bounds: Rect, width: f32, padding_x: f32) -> f32 {
         }
 }
 
+/// Replays a draw list into `scratch` and appends it at `bounds` on `scene`.
+pub(super) fn replay_and_append(
+    scratch: &mut Scene,
+    scene: &mut Scene,
+    list: &DrawList,
+    bounds: Rect,
+) {
+    scratch.reset();
+    replay(list, &mut VelloBackend::new(scratch));
+    scene.append(
+        scratch,
+        Some(Affine::translate((
+            f64::from(bounds.x),
+            f64::from(bounds.y),
+        ))),
+    );
+}
+
 pub(crate) struct WindowLeafLayer<Program>
 where
     Program: WindowLayerProgram,
@@ -613,16 +631,8 @@ where
         if layer.draw().commands().is_empty() {
             return;
         }
-        self.scratch.reset();
-        replay(layer.draw(), &mut VelloBackend::new(&mut self.scratch));
         let bounds = layer.bounds();
-        scene.append(
-            &self.scratch,
-            Some(Affine::translate((
-                f64::from(bounds.x),
-                f64::from(bounds.y),
-            ))),
-        );
+        replay_and_append(&mut self.scratch, scene, layer.draw(), bounds);
     }
 
     fn register_children(&mut self, _ctx: &mut RegisterCtx<'_>) {}

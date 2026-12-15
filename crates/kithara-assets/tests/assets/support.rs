@@ -1,7 +1,7 @@
 pub(super) use kithara_assets::mock::xor_processor;
 use kithara_assets::{
     AcquisitionResult, AssetLayout, AssetLayoutRegistry, AssetResource, AssetScope, AssetSource,
-    AssetStore, ReadSide, WriteSide,
+    AssetStore, ReadSide, StorageBackend, WriteSide,
 };
 use kithara_platform::sync::Arc;
 use kithara_test_utils::{
@@ -61,9 +61,75 @@ pub(super) fn pending<W: WriteSide>(acquisition: AcquisitionResult<W, W::Reader>
     writer
 }
 
-pub(super) fn asset_scope(temp_dir: &TestTempDir, asset_root: &str) -> AssetScope<TestPools> {
+pub(super) fn write_commit<W: WriteSide>(
+    acquisition: AcquisitionResult<W, W::Reader>,
+    data: &[u8],
+) {
+    let writer = pending(acquisition);
+    writer.write_at(0, data).expect("write_at");
+    drop(
+        writer
+            .commit(Some(data.len() as u64))
+            .expect("commit resource"),
+    );
+}
+
+pub(super) fn memory_store() -> AssetStore<TestPools> {
+    AssetStore::builder(pools())
+        .backend(StorageBackend::Memory)
+        .layouts(literal_layouts())
+        .build()
+}
+
+pub(super) fn memory_store_cached(capacity: usize) -> AssetStore<TestPools> {
+    AssetStore::builder(pools())
+        .backend(StorageBackend::Memory)
+        .cache_capacity(
+            std::num::NonZeroUsize::new(capacity).expect("cache capacity must be non-zero"),
+        )
+        .layouts(literal_layouts())
+        .build()
+}
+
+pub(super) fn disk_store(temp_dir: &TestTempDir) -> AssetStore<TestPools> {
     AssetStore::builder(pools())
         .backend(platform::test_backend(temp_dir))
+        .layouts(literal_layouts())
+        .build()
+}
+
+pub(super) fn asset_scope(temp_dir: &TestTempDir, asset_root: &str) -> AssetScope<TestPools> {
+    disk_store(temp_dir)
+        .scope::<LiteralLayout>(&source(asset_root))
+        .expect("scope")
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn asset_scope_limited(
+    temp_dir: &TestTempDir,
+    asset_root: &str,
+    max_assets: Option<usize>,
+) -> AssetScope<TestPools> {
+    AssetStore::builder(pools())
+        .backend(platform::test_backend(temp_dir))
+        .maybe_max_assets(max_assets)
+        .layouts(literal_layouts())
+        .build()
+        .scope::<LiteralLayout>(&source(asset_root))
+        .expect("scope")
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn asset_scope_bytes(
+    temp_dir: &TestTempDir,
+    asset_root: &str,
+    max_bytes: Option<u64>,
+    cancel: kithara_platform::CancelToken,
+) -> AssetScope<TestPools> {
+    AssetStore::builder(pools())
+        .backend(platform::test_backend(temp_dir))
+        .maybe_max_bytes(max_bytes)
+        .cancel(cancel)
         .layouts(literal_layouts())
         .build()
         .scope::<LiteralLayout>(&source(asset_root))

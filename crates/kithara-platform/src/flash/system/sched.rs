@@ -21,6 +21,34 @@ pub(crate) mod consts {
     pub(crate) const MAX_PACE_LAG_NANOS: u64 = 50_000_000;
 }
 
+struct PreparedCondvarWaiter {
+    entry: Entry,
+    granted: Arc<AtomicBool>,
+    task: Option<u64>,
+}
+
+impl PreparedCondvarWaiter {
+    fn new(cvid: CvId, waker: Waker) -> Self {
+        let granted = Arc::new(AtomicBool::new(false));
+        let task = ctx::cur_async();
+        let parked = Parked::here();
+        let entry = Entry::indef(
+            WaitKind::Condvar(cvid),
+            Wake::Task {
+                waker,
+                granted: Arc::clone(&granted),
+                task,
+            },
+            parked,
+        );
+        Self {
+            entry,
+            granted,
+            task: task.map(|(id, _)| id),
+        }
+    }
+}
+
 impl Registry {
     /// [`Self::account_woken`] for polls woken by their own deadline: they
     /// leave [`Clock::posts`] alone, so pollers alone never owe each other a
@@ -573,69 +601,7 @@ impl FlashInner {
     /// `timed` and `indef`, removes each woken entry, `active += 1` per woken
     /// entry, and fires their tokens after releasing the `core` lock.
     pub(in crate::flash) fn signal_condvar(&self, cvid: CvId, all: bool) {
-        let mut s = self.core.lock();
-        if s.sched.timed.is_empty() && s.sched.indef.is_empty() {
-            return;
-        }
-        if !all {
-            let entry = s
-                .sched
-                .timed
-                .iter()
-                .find(|(_, e)| e.kind == WaitKind::Condvar(cvid))
-                .map(|(&k, _)| k)
-                .and_then(|key| s.sched.timed.remove(&key))
-                .or_else(|| {
-                    s.sched
-                        .indef
-                        .iter()
-                        .find(|(_, e)| e.kind == WaitKind::Condvar(cvid))
-                        .map(|(&k, _)| k)
-                        .and_then(|key| s.sched.indef.remove(&key))
-                });
-            let Some(entry) = entry else {
-                return;
-            };
-            s.registry
-                .account_woken(&self.clock, std::slice::from_ref(&entry.wake));
-            drop(s);
-            entry.wake.fire();
-            return;
-        }
-        let timed_keys: Vec<(u64, WaiterId)> = s
-            .sched
-            .timed
-            .iter()
-            .filter(|(_, e)| e.kind == WaitKind::Condvar(cvid))
-            .map(|(&k, _)| k)
-            .collect();
-        let indef_keys: Vec<WaiterId> = s
-            .sched
-            .indef
-            .iter()
-            .filter(|(_, e)| e.kind == WaitKind::Condvar(cvid))
-            .map(|(&k, _)| k)
-            .collect();
-        if timed_keys.is_empty() && indef_keys.is_empty() {
-            return;
-        }
-
-        let mut woken: Vec<Wake> = Vec::with_capacity(timed_keys.len() + indef_keys.len());
-        for key in timed_keys {
-            if let Some(entry) = s.sched.timed.remove(&key) {
-                woken.push(entry.wake);
-            }
-        }
-        for key in indef_keys {
-            if let Some(entry) = s.sched.indef.remove(&key) {
-                woken.push(entry.wake);
-            }
-        }
-        s.registry.account_woken(&self.clock, &woken);
-        drop(s);
-        for t in woken {
-            t.fire();
-        }
+        self.signal_cvid_waiters(cvid, all, true);
     }
 }
 
@@ -649,35 +615,15 @@ impl FlashInner {
         cvid: CvId,
         waker: Waker,
     ) -> (Option<AsyncHandle>, WakeBatch) {
-        let granted = Arc::new(AtomicBool::new(false));
-        let task = ctx::cur_async();
-        let parked = Parked::here();
+        let prepared = PreparedCondvarWaiter::new(cvid, waker);
         let mut s = self.core.lock();
         if s.sched.notify_permits.remove(&cvid) {
             return (None, WakeBatch(Vec::new()));
         }
-        let id = s.registry.fresh_id();
-        s.sched.indef.insert(
-            id,
-            Entry::indef(
-                WaitKind::Condvar(cvid),
-                Wake::Task {
-                    waker,
-                    granted: Arc::clone(&granted),
-                    task,
-                },
-                parked,
-            ),
-        );
-        let adv = s.try_advance(&self.clock);
+        let (id, adv) = self.insert_indef_entry(&mut s, prepared.entry);
         drop(s);
         (
-            Some(AsyncHandle {
-                owner: self.pacer.owner(),
-                granted,
-                key: AsyncKey::Indef(id),
-                task: task.map(|(id, _)| id),
-            }),
+            Some(self.indef_async_handle(id, prepared.granted, prepared.task)),
             adv,
         )
     }
@@ -819,6 +765,28 @@ impl FlashInner {
 
 /// Async waiter registration plus the notify/channel signal surface.
 impl FlashInner {
+    fn indef_async_handle(
+        &self,
+        id: WaiterId,
+        granted: Arc<AtomicBool>,
+        task: Option<u64>,
+    ) -> AsyncHandle {
+        AsyncHandle {
+            owner: self.pacer.owner(),
+            granted,
+            key: AsyncKey::Indef(id),
+            task,
+        }
+    }
+
+    /// Insert an untimed entry under an already-held `core` lock, then try an advance.
+    fn insert_indef_entry(&self, s: &mut Core, entry: Entry) -> (WaiterId, WakeBatch) {
+        let id = s.registry.fresh_id();
+        s.sched.indef.insert(id, entry);
+        let adv = s.try_advance(&self.clock);
+        (id, adv)
+    }
+
     /// Register an UNTIMED async channel waiter for `cvid`. Unlike
     /// [`FlashInner::register_notify_async`] this NEVER consumes a permit: a sim
     /// channel (`tokio::sync::mpsc`/`oneshot`) holds its own queue as the source of
@@ -832,32 +800,12 @@ impl FlashInner {
         cvid: CvId,
         waker: Waker,
     ) -> (AsyncHandle, WakeBatch) {
-        let granted = Arc::new(AtomicBool::new(false));
-        let task = ctx::cur_async();
-        let parked = Parked::here();
+        let prepared = PreparedCondvarWaiter::new(cvid, waker);
         let mut s = self.core.lock();
-        let id = s.registry.fresh_id();
-        s.sched.indef.insert(
-            id,
-            Entry::indef(
-                WaitKind::Condvar(cvid),
-                Wake::Task {
-                    waker,
-                    granted: Arc::clone(&granted),
-                    task,
-                },
-                parked,
-            ),
-        );
-        let adv = s.try_advance(&self.clock);
+        let (id, adv) = self.insert_indef_entry(&mut s, prepared.entry);
         drop(s);
         (
-            AsyncHandle {
-                owner: self.pacer.owner(),
-                granted,
-                key: AsyncKey::Indef(id),
-                task: task.map(|(id, _)| id),
-            },
+            self.indef_async_handle(id, prepared.granted, prepared.task),
             adv,
         )
     }
@@ -870,21 +818,23 @@ impl FlashInner {
     /// harmless. `all` is for the close edges (a dropped receiver wakes every
     /// blocked sender; a dropped last sender wakes the receiver).
     pub(in crate::flash) fn signal_channel(&self, cvid: CvId, all: bool) {
+        self.signal_cvid_waiters(cvid, all, false);
+    }
+
+    /// Wake waiters keyed by `cvid`. When `scan_timed`, scans both `timed` and
+    /// `indef` (condvar); otherwise only `indef` (channel). Accounts woken
+    /// entries and fires off-lock.
+    fn signal_cvid_waiters(&self, cvid: CvId, all: bool, scan_timed: bool) {
         let mut s = self.core.lock();
-        if s.sched.indef.is_empty() {
+        if scan_timed {
+            if s.sched.timed.is_empty() && s.sched.indef.is_empty() {
+                return;
+            }
+        } else if s.sched.indef.is_empty() {
             return;
         }
         if !all {
-            let Some(key) = s
-                .sched
-                .indef
-                .iter()
-                .find(|(_, e)| e.kind == WaitKind::Condvar(cvid))
-                .map(|(&k, _)| k)
-            else {
-                return;
-            };
-            let Some(entry) = s.sched.indef.remove(&key) else {
+            let Some(entry) = s.take_one_cvid_waiter(cvid, scan_timed) else {
                 return;
             };
             s.registry
@@ -893,21 +843,9 @@ impl FlashInner {
             entry.wake.fire();
             return;
         }
-        let keys: Vec<WaiterId> = s
-            .sched
-            .indef
-            .iter()
-            .filter(|(_, e)| e.kind == WaitKind::Condvar(cvid))
-            .map(|(&k, _)| k)
-            .collect();
-        if keys.is_empty() {
+        let woken = s.take_all_cvid_waiters(cvid, scan_timed);
+        if woken.is_empty() {
             return;
-        }
-        let mut woken: Vec<Wake> = Vec::with_capacity(keys.len());
-        for key in keys {
-            if let Some(entry) = s.sched.indef.remove(&key) {
-                woken.push(entry.wake);
-            }
         }
         s.registry.account_woken(&self.clock, &woken);
         drop(s);
@@ -941,6 +879,63 @@ impl FlashInner {
         drop(s);
         for t in woken {
             t.fire();
+        }
+    }
+}
+
+impl Core {
+    /// Remove every `WaitKind::Condvar(cvid)` waiter. When `scan_timed`, drains
+    /// matching `timed` entries before `indef`.
+    fn take_all_cvid_waiters(&mut self, cvid: CvId, scan_timed: bool) -> Vec<Wake> {
+        let timed_keys: Vec<(u64, WaiterId)> = if scan_timed {
+            self.sched
+                .timed
+                .iter()
+                .filter(|(_, e)| e.kind == WaitKind::Condvar(cvid))
+                .map(|(&k, _)| k)
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let indef_keys: Vec<WaiterId> = self
+            .sched
+            .indef
+            .iter()
+            .filter(|(_, e)| e.kind == WaitKind::Condvar(cvid))
+            .map(|(&k, _)| k)
+            .collect();
+        let mut woken: Vec<Wake> = Vec::with_capacity(timed_keys.len() + indef_keys.len());
+        for key in timed_keys {
+            if let Some(entry) = self.sched.timed.remove(&key) {
+                woken.push(entry.wake);
+            }
+        }
+        for key in indef_keys {
+            if let Some(entry) = self.sched.indef.remove(&key) {
+                woken.push(entry.wake);
+            }
+        }
+        woken
+    }
+
+    /// Remove one `WaitKind::Condvar(cvid)` waiter. When `scan_timed`, prefers
+    /// `timed` over `indef`.
+    fn take_one_cvid_waiter(&mut self, cvid: CvId, scan_timed: bool) -> Option<Entry> {
+        if scan_timed {
+            self.sched
+                .timed
+                .iter()
+                .find(|(_, e)| e.kind == WaitKind::Condvar(cvid))
+                .map(|(&k, _)| k)
+                .and_then(|key| self.sched.timed.remove(&key))
+                .or_else(|| self.take_one_cvid_waiter(cvid, false))
+        } else {
+            self.sched
+                .indef
+                .iter()
+                .find(|(_, e)| e.kind == WaitKind::Condvar(cvid))
+                .map(|(&k, _)| k)
+                .and_then(|key| self.sched.indef.remove(&key))
         }
     }
 }

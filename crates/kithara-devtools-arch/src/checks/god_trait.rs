@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use anyhow::Result;
-use kithara_devtools_ratchet::{violation::Violation, walker::relative_to};
+use kithara_devtools_ratchet::violation::Violation;
 use syn::{Item, ItemTrait, TraitItem};
 
 use super::{Check, Context};
@@ -23,17 +23,7 @@ impl Check<crate::config::ArchConfig> for GodTrait {
 
     fn run(&self, ctx: &Context<'_>) -> Result<Vec<Violation>> {
         let cfg = &ctx.config.thresholds.god_trait;
-        let mut violations = Vec::new();
-
-        for path in ctx.scan.rs_files(ctx.scope)?.iter() {
-            let Some(parsed) = ctx.parsed_file(path) else {
-                continue;
-            };
-            let file = &parsed;
-            let rel = relative_to(ctx.workspace_root, path)
-                .to_string_lossy()
-                .replace('\\', "/");
-
+        super::runner::run_parsed_files(ctx, |_path, rel, file, violations| {
             let mut traits: BTreeMap<String, usize> = BTreeMap::new();
             collect(&file.items, &mut traits);
 
@@ -48,8 +38,8 @@ impl Check<crate::config::ArchConfig> for GodTrait {
                     violations.push(Violation::warn(consts::ID, key, msg));
                 }
             }
-        }
-        Ok(violations)
+            Ok(())
+        })
     }
 }
 

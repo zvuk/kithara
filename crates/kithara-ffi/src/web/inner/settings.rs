@@ -165,6 +165,7 @@ mod tests {
     use crate::{
         observer::PlayerObserver,
         player::AudioPlayer,
+        pools::FfiQueueControl,
         types::{FfiError, FfiPlayerEvent},
         web::{bridge::WebQueue, inner::core::answer},
     };
@@ -228,14 +229,41 @@ mod tests {
         assert_eq!(player.snapshot().playing_rate, expected);
     }
 
-    #[kithara::test(wasm)]
-    async fn rate_command_validates_publishes_on_accept_and_reports_closed_owner_refusal() {
-        let mut queue = queue();
-        let control = queue.control();
+    fn observed_player(
+        control: &FfiQueueControl,
+    ) -> (Arc<AudioPlayer>, Arc<Mutex<Vec<FfiPlayerEvent>>>) {
         let player = Arc::new(AudioPlayer::new_js());
         assert!(player.inner.bridge.queue.set(control.clone()).is_ok());
         let events = Arc::new(Mutex::new(Vec::new()));
         player.set_observer(Arc::new(EventRecorder(Arc::clone(&events))));
+        (player, events)
+    }
+
+    async fn wait_closed_errors(
+        events: &Arc<Mutex<Vec<FfiPlayerEvent>>>,
+        closed_message: &str,
+        count: usize,
+        label: &str,
+    ) {
+        wait_until(Duration::from_secs(5), label, || {
+            events
+                .lock()
+                .iter()
+                .filter(|event| {
+                    matches!(event, FfiPlayerEvent::Error { error } if error == closed_message)
+                })
+                .count()
+                == count
+        })
+        .await
+        .expect("closed owner refusal reaches PlayerObserver");
+    }
+
+    #[kithara::test(wasm)]
+    async fn rate_command_validates_publishes_on_accept_and_reports_closed_owner_refusal() {
+        let mut queue = queue();
+        let control = queue.control();
+        let (player, events) = observed_player(&control);
 
         for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
             let expected = PlayError::InvalidParameter {
@@ -292,17 +320,13 @@ mod tests {
             .expect("closed queue mailbox still admits submission nonblockingly");
         assert_rate(&player, 0.75);
         drain(&mut queue);
-        wait_until(
-            Duration::from_secs(5),
+        wait_closed_errors(
+            &events,
+            &closed_message,
+            1,
             "closed rate refusal via AudioPlayer",
-            || {
-                events.lock().iter().any(|event| {
-                    matches!(event, FfiPlayerEvent::Error { error } if error == &closed_message)
-                })
-            },
         )
-        .await
-        .expect("closed owner refusal reaches PlayerObserver automatically");
+        .await;
         assert_eq!(events.lock().len(), 1);
         assert_rate(&player, 0.75);
 
@@ -311,22 +335,13 @@ mod tests {
             .expect("JS setter admits submission nonblockingly on closed queue");
         assert_rate(&player, 0.75);
         drain(&mut queue);
-        wait_until(
-            Duration::from_secs(5),
+        wait_closed_errors(
+            &events,
+            &closed_message,
+            2,
             "closed rate refusal via JS setter",
-            || {
-                events
-                    .lock()
-                    .iter()
-                    .filter(|event| {
-                        matches!(event, FfiPlayerEvent::Error { error } if error == &closed_message)
-                    })
-                    .count()
-                    == 2
-            },
         )
-        .await
-        .expect("closed owner refusal from JS setter reaches PlayerObserver");
+        .await;
         assert_eq!(events.lock().len(), 2);
         assert_rate(&player, 0.75);
     }

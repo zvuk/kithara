@@ -139,7 +139,7 @@ fn ordered(commands: &[DrawCmd], frame: &mut Frame, resources: &TextResources, b
     for command in commands {
         if let DrawCmd::Clip { region, list } = command {
             flush(&mut run, frame, resources, bounds);
-            if let Some(clipped) = intersect(bounds, *region) {
+            if let Some(clipped) = bounds.intersect(*region) {
                 frame.with_clip(region_of(clipped), |frame| {
                     ordered(list.commands(), frame, resources, clipped);
                 });
@@ -149,19 +149,6 @@ fn ordered(commands: &[DrawCmd], frame: &mut Frame, resources: &TextResources, b
         }
     }
     flush(&mut run, frame, resources, bounds);
-}
-
-fn intersect(a: Rect, b: Rect) -> Option<Rect> {
-    let left = a.x.max(b.x);
-    let top = a.y.max(b.y);
-    let right = (a.x + a.w).min(b.x + b.w);
-    let bottom = (a.y + a.h).min(b.y + b.h);
-    (right > left && bottom > top).then_some(Rect {
-        x: left,
-        y: top,
-        w: right - left,
-        h: bottom - top,
-    })
 }
 
 fn flush(run: &mut Vec<&DrawCmd>, frame: &mut Frame, resources: &TextResources, bounds: Rect) {

@@ -8,16 +8,25 @@ use std::{
 };
 
 mod support;
+#[path = "support/disk.rs"]
+mod support_disk;
+#[path = "support/memory.rs"]
+mod support_memory;
+#[path = "support/pending.rs"]
+mod support_pending;
 
 use kithara_assets::{
     AcquisitionResult, AssetReader, AssetResourceState, AssetStore, AssetWriter, ReadSide,
-    ResourceKey, ResourceLease, StorageBackend, WriteSide, WriterEpoch, WriterHandle,
-    WriterOutcome, mock::xor_processor,
+    ResourceKey, ResourceLease, WriteSide, WriterEpoch, WriterHandle, WriterOutcome,
+    mock::xor_processor,
 };
 use kithara_platform::sync::Arc;
 use kithara_storage::StorageError;
 use kithara_test_utils::{bufpool::TestPools, kithara};
 use support::{Test, resource, source};
+use support_disk::disk_store;
+use support_memory::memory_store;
+use support_pending::pending;
 use tempfile::{TempDir, tempdir};
 
 const ROOT: &str = "partial-prefix";
@@ -55,22 +64,10 @@ fn counting_waker() -> (Arc<WakeCount>, Waker) {
 
 fn make_store(disk: bool) -> (Store, Option<TempDir>) {
     let dir = disk.then(|| tempdir().expect("create temp dir"));
-    let backend = dir
+    let store = dir
         .as_ref()
-        .map_or(StorageBackend::Memory, |dir| StorageBackend::Disk {
-            root: (dir.path()).into(),
-        });
-    let store = AssetStore::builder(support::pools())
-        .backend(backend)
-        .build();
+        .map_or_else(memory_store, |dir| disk_store(dir.path()));
     (store, dir)
-}
-
-fn pending<W: WriteSide>(acq: AcquisitionResult<W, W::Reader>) -> W {
-    let AcquisitionResult::Pending(writer) = acq else {
-        panic!("expected a Pending writer");
-    };
-    writer
 }
 
 fn resource_key(store: &Store, name: &str) -> ResourceKey {

@@ -5,11 +5,9 @@ use iced::{
     mouse::Cursor,
     wgpu,
     wgpu::{
-        BindingResource, BindingType, BlendState, BufferBindingType, BufferUsages, Color,
-        ColorWrites, FilterMode, LoadOp, MultisampleState, PipelineCompilationOptions,
-        PrimitiveState, PrimitiveTopology, SamplerBindingType, SamplerDescriptor, ShaderSource,
-        ShaderStages, StoreOp, TextureDimension, TextureFormat, TextureSampleType, TextureUsages,
-        TextureViewDescriptor, TextureViewDimension,
+        BindingResource, BindingType, Color, FilterMode, LoadOp, SamplerBindingType,
+        SamplerDescriptor, ShaderStages, StoreOp, TextureDimension, TextureFormat,
+        TextureSampleType, TextureUsages, TextureViewDescriptor, TextureViewDimension,
     },
     widget::{Space, shader, shader::Shader},
 };
@@ -18,7 +16,10 @@ use num_traits::cast::AsPrimitive as _;
 
 use crate::{
     draw::ImageId,
-    hosts::shader::{ShaderFrame, logical_extent},
+    hosts::shader::{
+        COMPOSITE_WGSL, ShaderFrame, UniformSlotLabels, WgslPipelineConfig,
+        fragment_uniform_layout, logical_extent, uniform_buffer_slot, wgsl_render_pipeline,
+    },
     render::{Published, document::Ctx},
     shader::ShaderSpec,
 };
@@ -218,20 +219,16 @@ impl Slot {
         uniform_size: usize,
         size: [u32; 2],
     ) -> Self {
-        let uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("kithara_ui.shader.iced.uniforms"),
-            size: uniform_size.as_(),
-            usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        let uniform_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("kithara_ui.shader.iced.uniform_bind_group"),
-            layout: uniform_layout,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: uniform_buffer.as_entire_binding(),
-            }],
-        });
+        let (uniform_buffer, uniform_bind_group) = uniform_buffer_slot!(
+            wgpu,
+            device,
+            uniform_layout,
+            uniform_size.as_(),
+            UniformSlotLabels {
+                bind_group: "kithara_ui.shader.iced.uniform_bind_group",
+                buffer: "kithara_ui.shader.iced.uniforms",
+            }
+        );
         let (texture_view, texture_bind_group) = texture(
             device,
             texture_layout,
@@ -270,19 +267,7 @@ impl Slot {
 }
 
 fn uniform_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
-    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-        label: Some("kithara_ui.shader.iced.uniform_layout"),
-        entries: &[wgpu::BindGroupLayoutEntry {
-            binding: 0,
-            visibility: ShaderStages::FRAGMENT,
-            ty: BindingType::Buffer {
-                ty: BufferBindingType::Uniform,
-                has_dynamic_offset: false,
-                min_binding_size: None,
-            },
-            count: None,
-        }],
-    })
+    fragment_uniform_layout!(wgpu, device, "kithara_ui.shader.iced.uniform_layout")
 }
 
 fn texture_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
@@ -314,13 +299,16 @@ fn program_pipeline(
     uniform_layout: &wgpu::BindGroupLayout,
     source: &str,
 ) -> wgpu::RenderPipeline {
-    render_pipeline(
+    wgsl_render_pipeline!(
+        wgpu,
         device,
         uniform_layout,
-        source,
         TextureFormat::Rgba8Unorm,
-        None,
-        ["kithara_ui.shader.iced.program"; 3],
+        WgslPipelineConfig {
+            alpha_blend: false,
+            labels: ["kithara_ui.shader.iced.program"; 3],
+            source,
+        }
     )
 }
 
@@ -329,87 +317,17 @@ fn composite_pipeline(
     texture_layout: &wgpu::BindGroupLayout,
     format: TextureFormat,
 ) -> wgpu::RenderPipeline {
-    const COMPOSITE: &str = r#"
-@group(0) @binding(0) var image_sampler: sampler;
-@group(0) @binding(1) var image: texture_2d<f32>;
-
-struct VertexOutput {
-    @builtin(position) position: vec4<f32>,
-    @location(0) uv: vec2<f32>,
-}
-
-@vertex
-fn vs_main(@builtin(vertex_index) vertex_index: u32) -> VertexOutput {
-    let x = f32((vertex_index << 1u) & 2u);
-    let y = f32(vertex_index & 2u);
-    var output: VertexOutput;
-    output.position = vec4<f32>(x * 2.0 - 1.0, 1.0 - y * 2.0, 0.0, 1.0);
-    output.uv = vec2<f32>(x, y);
-    return output;
-}
-
-@fragment
-fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
-    return textureSample(image, image_sampler, input.uv);
-}
-"#;
-
-    render_pipeline(
+    wgsl_render_pipeline!(
+        wgpu,
         device,
         texture_layout,
-        COMPOSITE,
         format,
-        Some(BlendState::ALPHA_BLENDING),
-        ["kithara_ui.shader.iced.composite"; 3],
+        WgslPipelineConfig {
+            alpha_blend: true,
+            labels: ["kithara_ui.shader.iced.composite"; 3],
+            source: COMPOSITE_WGSL,
+        }
     )
-}
-
-pub(super) fn render_pipeline(
-    device: &wgpu::Device,
-    bind_group_layout: &wgpu::BindGroupLayout,
-    source: &str,
-    format: TextureFormat,
-    blend: Option<BlendState>,
-    labels: [&'static str; 3],
-) -> wgpu::RenderPipeline {
-    let [layout_label, shader_label, pipeline_label] = labels;
-    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-        label: Some(layout_label),
-        bind_group_layouts: &[bind_group_layout],
-        push_constant_ranges: &[],
-    });
-    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-        label: Some(shader_label),
-        source: ShaderSource::Wgsl(source.into()),
-    });
-    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-        label: Some(pipeline_label),
-        layout: Some(&layout),
-        vertex: wgpu::VertexState {
-            module: &shader,
-            entry_point: Some("vs_main"),
-            compilation_options: PipelineCompilationOptions::default(),
-            buffers: &[],
-        },
-        primitive: PrimitiveState {
-            topology: PrimitiveTopology::TriangleList,
-            ..PrimitiveState::default()
-        },
-        depth_stencil: None,
-        multisample: MultisampleState::default(),
-        fragment: Some(wgpu::FragmentState {
-            module: &shader,
-            entry_point: Some("fs_main"),
-            compilation_options: PipelineCompilationOptions::default(),
-            targets: &[Some(wgpu::ColorTargetState {
-                format,
-                blend,
-                write_mask: ColorWrites::ALL,
-            })],
-        }),
-        multiview: None,
-        cache: None,
-    })
 }
 
 fn texture(

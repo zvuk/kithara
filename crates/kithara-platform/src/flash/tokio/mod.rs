@@ -19,6 +19,7 @@ pub mod semaphore;
 pub mod sync;
 pub mod task;
 mod unbounded;
+mod waiter;
 pub mod watch;
 
 pub use crate::backend::tokio::{runtime, thread_pool::ensure_thread_pool};

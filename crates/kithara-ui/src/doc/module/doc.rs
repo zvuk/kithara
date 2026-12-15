@@ -4,7 +4,6 @@ use serde::{Deserialize, Serialize};
 
 use super::{binding::BindingRef, node::ControlNode};
 use crate::{
-    doc::ron_io,
     envelope::{self, DocKind},
     error::UiDocError,
     ids::{DocId, SourceUri},
@@ -102,12 +101,5 @@ pub enum ChromeStyle {
 /// # Errors
 /// Returns [`UiDocError`] when the envelope or module body is invalid.
 pub fn parse_module(text: &str, origin: &SourceUri) -> Result<ModuleDoc, UiDocError> {
-    let envelope = envelope::probe(text, origin)?;
-    check_kind(envelope.kind, origin)?;
-    ron_io::options()
-        .from_str(text)
-        .map_err(|source| UiDocError::Syntax {
-            origin: origin.clone(),
-            source: Box::new(source),
-        })
+    envelope::parse_doc(text, origin, DocKind::Module)
 }

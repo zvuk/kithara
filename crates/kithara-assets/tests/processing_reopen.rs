@@ -1,9 +1,16 @@
 use std::{
     num::NonZeroUsize,
+    path::Path,
     sync::atomic::{AtomicUsize, Ordering},
 };
 
 mod support;
+#[path = "support/commit.rs"]
+mod support_commit;
+#[path = "support/disk.rs"]
+mod support_disk;
+#[path = "support/memory.rs"]
+mod support_memory;
 
 use aes::Aes128;
 use cbc::{
@@ -17,19 +24,23 @@ use kithara_assets::{
 use kithara_drm::{DecryptContext, aes128_cbc_process_chunk};
 use kithara_platform::sync::Arc;
 use kithara_storage::{ResourceStatus, WaitOutcome};
-use kithara_test_utils::kithara;
+use kithara_test_utils::{
+    bufpool::{TestPools, pools},
+    kithara,
+};
 use support::{Test, resource, source};
+use support_commit::write_commit;
+use support_disk::disk_store;
+use support_memory::memory_store;
 use tempfile::tempdir;
 
 const ROOT: &str = "processed-asset";
 
-/// Stream `data` through a Pending writer and commit it.
-fn write_commit<W: WriteSide>(acq: AcquisitionResult<W, W::Reader>, data: &[u8]) {
-    let AcquisitionResult::Pending(w) = acq else {
-        panic!("expected a Pending writer");
-    };
-    w.write_at(0, data).expect("write_at");
-    drop(w.commit(Some(data.len() as u64)).expect("commit"));
+fn disk_store_cached(root: &Path, capacity: usize) -> AssetStore<TestPools> {
+    AssetStore::builder(pools())
+        .backend(StorageBackend::Disk { root: root.into() })
+        .cache_capacity(NonZeroUsize::new(capacity).expect("cache capacity must be non-zero"))
+        .build()
 }
 
 /// Test-local AES-128-CBC processor mirroring the production HLS adapter:
@@ -90,12 +101,7 @@ fn encrypt_aes128_cbc(plaintext: &[u8], key: &[u8; 16], iv: &[u8; 16]) -> Vec<u8
 fn reopened_committed_resource_after_cache_eviction_is_not_processed_again() {
     let dir = tempdir().unwrap();
     let call_count = Arc::new(AtomicUsize::new(0));
-    let store = AssetStore::builder(support::pools())
-        .backend(StorageBackend::Disk {
-            root: (dir.path()).into(),
-        })
-        .cache_capacity(NonZeroUsize::new(1).unwrap())
-        .build();
+    let store = disk_store_cached(dir.path(), 1);
     let scope = store.scope::<Test>(&source(ROOT)).unwrap();
     let proc = xor_processor(0x5a, Some(Arc::clone(&call_count)));
 
@@ -138,7 +144,7 @@ fn reopened_committed_resource_after_cache_eviction_is_not_processed_again() {
         "reopened processed resource must stay committed after cache eviction"
     );
 
-    let mut buf = support::pools().get::<u8>();
+    let mut buf = pools().get::<u8>();
     let read = reopened.read_into(&mut buf).unwrap();
 
     assert_eq!(read, expected.len());
@@ -154,12 +160,7 @@ fn reopened_committed_resource_after_cache_eviction_is_not_processed_again() {
 fn reopened_committed_processed_resource_without_ctx_reads_committed_bytes() {
     let dir = tempdir().unwrap();
     let call_count = Arc::new(AtomicUsize::new(0));
-    let store = AssetStore::builder(support::pools())
-        .backend(StorageBackend::Disk {
-            root: (dir.path()).into(),
-        })
-        .cache_capacity(NonZeroUsize::new(1).unwrap())
-        .build();
+    let store = disk_store_cached(dir.path(), 1);
     let scope = store.scope::<Test>(&source(ROOT)).unwrap();
     let proc = xor_processor(0x5a, Some(Arc::clone(&call_count)));
 
@@ -190,7 +191,7 @@ fn reopened_committed_processed_resource_without_ctx_reads_committed_bytes() {
         "reopened processed resource must stay committed after cache eviction"
     );
 
-    let mut buf = support::pools().get::<u8>();
+    let mut buf = pools().get::<u8>();
     let read = reopened.read_into(&mut buf).unwrap();
 
     assert_eq!(read, expected.len());
@@ -201,12 +202,7 @@ fn reopened_committed_processed_resource_without_ctx_reads_committed_bytes() {
 fn reopened_large_committed_processed_resource_without_ctx_reads_committed_bytes() {
     let dir = tempdir().unwrap();
     let call_count = Arc::new(AtomicUsize::new(0));
-    let store = AssetStore::builder(support::pools())
-        .backend(StorageBackend::Disk {
-            root: (dir.path()).into(),
-        })
-        .cache_capacity(NonZeroUsize::new(1).unwrap())
-        .build();
+    let store = disk_store_cached(dir.path(), 1);
     let scope = store.scope::<Test>(&source(ROOT)).unwrap();
     let proc = xor_processor(0x5a, Some(Arc::clone(&call_count)));
 
@@ -249,12 +245,7 @@ fn reopened_large_committed_drm_processed_resource_without_ctx_reads_committed_b
     const DRM_ROOT: &str = "processed-drm-asset";
 
     let dir = tempdir().unwrap();
-    let store = AssetStore::builder(support::pools())
-        .backend(StorageBackend::Disk {
-            root: (dir.path()).into(),
-        })
-        .cache_capacity(NonZeroUsize::new(1).unwrap())
-        .build();
+    let store = disk_store_cached(dir.path(), 1);
     let scope = store.scope::<Test>(&source(DRM_ROOT)).unwrap();
 
     let key = [0x41u8; 16];
@@ -308,16 +299,11 @@ fn a_second_party_ending_leaves_the_committed_bytes_readable(
     const PLAINTEXT: &[u8] = b"shared-segment";
 
     let dir = tempdir().unwrap();
-    let backend = if disk {
-        StorageBackend::Disk {
-            root: (dir.path()).into(),
-        }
+    let store = if disk {
+        disk_store(dir.path())
     } else {
-        StorageBackend::Memory
+        memory_store()
     };
-    let store = AssetStore::builder(support::pools())
-        .backend(backend)
-        .build();
     let scope = store.scope::<Test>(&source(ROOT)).unwrap();
     let key = scope.key(&resource("segments/0000.bin")).unwrap();
     let proc = xor_processor(0x5a, None);
@@ -364,16 +350,11 @@ fn a_dead_generation_gives_way_to_a_fresh_one(#[case] disk: bool, #[case] abando
     const PLAINTEXT: &[u8] = b"shared-segment";
 
     let dir = tempdir().unwrap();
-    let backend = if disk {
-        StorageBackend::Disk {
-            root: (dir.path()).into(),
-        }
+    let store = if disk {
+        disk_store(dir.path())
     } else {
-        StorageBackend::Memory
+        memory_store()
     };
-    let store = AssetStore::builder(support::pools())
-        .backend(backend)
-        .build();
     let scope = store.scope::<Test>(&source(ROOT)).unwrap();
     let key = scope.key(&resource("segments/0000.bin")).unwrap();
     let proc = xor_processor(0x5a, None);

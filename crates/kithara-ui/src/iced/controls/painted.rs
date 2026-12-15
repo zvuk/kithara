@@ -29,6 +29,7 @@ use crate::{
     hosts::{
         controls::{Drag, Grip, IndexEvent, IndexPress, Indexing, Press, Span},
         event::span_event,
+        hosted::finite_scale,
     },
     iced::{
         controls::{Marked, Marks, Probe, snapped},
@@ -360,48 +361,10 @@ where
         ))
     }
 
-    fn paint_indexed_into(
-        &self,
-        state: &ControlState<Painter>,
-        renderer: &mut Renderer,
-        bounds: Rectangle,
-        visual: IndexedVisual,
-    ) {
-        if bounds.width < 1.0 || bounds.height < 1.0 {
-            return;
-        }
-        let bounds = snapped(bounds);
-        let local = local(bounds);
-        state.mark(
-            self.key(local, state.scale.get(), Visual::Indexed(visual)),
-            || self.indexed_draw_list(state, local, visual),
-        );
-        self.replay_into(state, renderer, bounds);
-    }
-
     /// Replays the painter into the renderer at the box the layout gave it.
     ///
     /// The kept geometry is dropped only when the drawn list changed, so a
     /// control that did not change is not tessellated again.
-    fn paint_into(
-        &self,
-        state: &ControlState<Painter>,
-        renderer: &mut Renderer,
-        bounds: Rectangle,
-        visual: VisualState,
-    ) {
-        if bounds.width < 1.0 || bounds.height < 1.0 {
-            return;
-        }
-        let bounds = snapped(bounds);
-        let local = local(bounds);
-        state.mark(
-            self.key(local, state.scale.get(), Visual::Whole(visual)),
-            || self.draw_list(state, local, visual),
-        );
-        self.replay_into(state, renderer, bounds);
-    }
-
     fn paint_visual_into(
         &self,
         state: &ControlState<Painter>,
@@ -409,10 +372,19 @@ where
         bounds: Rectangle,
         visual: Visual,
     ) {
-        match visual {
-            Visual::Indexed(visual) => self.paint_indexed_into(state, renderer, bounds, visual),
-            Visual::Whole(visual) => self.paint_into(state, renderer, bounds, visual),
+        if bounds.width < 1.0 || bounds.height < 1.0 {
+            return;
         }
+        let bounds = snapped(bounds);
+        let local = local(bounds);
+        state.mark(
+            self.key(local, state.scale.get(), visual),
+            || match visual {
+                Visual::Indexed(visual) => self.indexed_draw_list(state, local, visual),
+                Visual::Whole(visual) => self.draw_list(state, local, visual),
+            },
+        );
+        self.replay_into(state, renderer, bounds);
     }
 
     pub(crate) fn pooled(
@@ -557,13 +529,12 @@ where
         _viewport: &Rectangle,
     ) {
         if let Event::Window(window::Event::Rescaled(scale)) = event
-            && scale.is_finite()
-            && *scale > 0.0
+            && let Some(scale) = finite_scale(*scale)
         {
             tree.state
                 .downcast_ref::<ControlState<Painter>>()
                 .scale
-                .set(*scale);
+                .set(scale);
         }
     }
 }
@@ -835,10 +806,9 @@ where
     ) {
         let state = tree.state.downcast_mut::<GestureState<Painter>>();
         if let Event::Window(window::Event::Rescaled(scale)) = event
-            && scale.is_finite()
-            && *scale > 0.0
+            && let Some(scale) = finite_scale(*scale)
         {
-            state.paint.scale.set(*scale);
+            state.paint.scale.set(scale);
         }
         let Some(action) = self.on_input(state, event, layout.bounds(), cursor) else {
             return;

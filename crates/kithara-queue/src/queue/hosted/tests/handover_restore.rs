@@ -31,17 +31,7 @@ async fn a_source_change_follows_its_native_receipt_after_selection_changes(
     let mut rig = HandoverRig::playing(&worker_owner.0).await;
     let id = rig.ids[0];
     let before = rig.queue.control().current().unwrap().url;
-    let alternate = fixture_uri(rig.dir.path(), "alternate.wav");
-    seed_fixture(
-        rig.queue.config.store.as_ref().unwrap(),
-        &alternate,
-        kithara_test_fixtures::assets::fixed_constant_wav_cd_half_1024().bytes(),
-    );
-    rig.apply(QueueCommand::ReplaceSource {
-        id,
-        source: alternate.clone().into(),
-    })
-    .unwrap();
+    let alternate = rig.replace_with_alternate(id);
     rig.load(0, 64.295).await;
     let pending = rig
         .queue
@@ -91,17 +81,7 @@ async fn a_changed_source_shows_its_latest_known_end(#[by_ref] worker_owner: &Wo
     let mut rig = HandoverRig::playing(&worker_owner.0).await;
     let id = rig.ids[0];
     assert_eq!(rig.current_end(Some(64.295)), Some(64.295));
-    let alternate = fixture_uri(rig.dir.path(), "alternate.wav");
-    seed_fixture(
-        rig.queue.config.store.as_ref().unwrap(),
-        &alternate,
-        kithara_test_fixtures::assets::fixed_constant_wav_cd_half_1024().bytes(),
-    );
-    rig.apply(QueueCommand::ReplaceSource {
-        id,
-        source: alternate.clone().into(),
-    })
-    .unwrap();
+    let alternate = rig.replace_with_alternate(id);
     rig.load(0, 64.295).await;
     let receipts = rig.deck.block(SessionFrame::new(128), 0.0).unwrap();
     rig.settle(receipts);
@@ -139,6 +119,22 @@ impl HandoverRig {
         with_outbox(&mut self.queue, &mut self.deck, |queue, out| {
             Player::apply(queue, command, out)
         })
+    }
+
+    /// Seeds `alternate.wav` and stages a source replacement for `id`.
+    fn replace_with_alternate(&mut self, id: TrackId) -> String {
+        let alternate = fixture_uri(self.dir.path(), "alternate.wav");
+        seed_fixture(
+            self.queue.config.store.as_ref().expect("fixture store"),
+            &alternate,
+            kithara_test_fixtures::assets::fixed_constant_wav_cd_half_1024().bytes(),
+        );
+        self.apply(QueueCommand::ReplaceSource {
+            id,
+            source: alternate.clone().into(),
+        })
+        .expect("stage alternate source");
+        alternate
     }
 
     #[kithara::hang_watchdog(timeout = Duration::from_secs(1))]
@@ -4856,17 +4852,7 @@ async fn a_seated_paused_replacement_owns_its_slot_until_its_receipt(
     rig.settle(paused);
     rig.queue.deck.mixer.slots[usize::from(slot.get())].state = SlotState::Stopped;
     rig.queue.clock = Some((SessionFrame::new(384), FrameCount::new(128)));
-    let alternate = fixture_uri(rig.dir.path(), "alternate.wav");
-    seed_fixture(
-        rig.queue.config.store.as_ref().expect("fixture store"),
-        &alternate,
-        kithara_test_fixtures::assets::fixed_constant_wav_cd_half_1024().bytes(),
-    );
-    rig.apply(QueueCommand::ReplaceSource {
-        id,
-        source: alternate.clone().into(),
-    })
-    .expect("source change");
+    let alternate = rig.replace_with_alternate(id);
     rig.load(0, 64.295).await;
     if before_seat {
         request(&mut rig, played, repaused);
@@ -5020,17 +5006,7 @@ async fn a_seated_paused_replacement_keeps_its_requested_start_until_its_receipt
     rig.settle(paused);
     rig.queue.deck.mixer.slots[usize::from(slot.get())].state = SlotState::Stopped;
     rig.queue.clock = Some((SessionFrame::new(384), FrameCount::new(128)));
-    let alternate = fixture_uri(rig.dir.path(), "alternate.wav");
-    seed_fixture(
-        rig.queue.config.store.as_ref().expect("fixture store"),
-        &alternate,
-        kithara_test_fixtures::assets::fixed_constant_wav_cd_half_1024().bytes(),
-    );
-    rig.apply(QueueCommand::ReplaceSource {
-        id,
-        source: alternate.into(),
-    })
-    .expect("source change");
+    let _alternate = rig.replace_with_alternate(id);
     rig.load(0, 64.295).await;
     let seat = rig
         .deck

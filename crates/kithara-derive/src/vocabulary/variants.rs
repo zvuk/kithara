@@ -1,6 +1,6 @@
 use proc_macro::TokenStream;
 use quote::quote;
-use syn::{Data, DeriveInput, Error, Fields};
+use syn::{DeriveInput, Error, Fields};
 
 pub(crate) fn expand(input: TokenStream) -> TokenStream {
     expand_inner(syn::parse_macro_input!(input as DeriveInput))
@@ -9,9 +9,7 @@ pub(crate) fn expand(input: TokenStream) -> TokenStream {
 }
 
 fn expand_inner(input: DeriveInput) -> syn::Result<proc_macro2::TokenStream> {
-    let Data::Enum(data) = input.data else {
-        return Err(Error::new_spanned(input.ident, "Variants requires an enum"));
-    };
+    let (name, generics, data) = crate::support::require_enum(input, "Variants requires an enum")?;
     if let Some(variant) = data
         .variants
         .iter()
@@ -22,9 +20,8 @@ fn expand_inner(input: DeriveInput) -> syn::Result<proc_macro2::TokenStream> {
             "Variants supports only unit variants",
         ));
     }
-    let name = input.ident;
     let variants = data.variants.iter().map(|variant| &variant.ident);
-    let (impl_generics, ty_generics, where_clause) = input.generics.split_for_impl();
+    let (impl_generics, ty_generics, where_clause) = generics.split_for_impl();
     Ok(quote! {
         impl #impl_generics #name #ty_generics #where_clause {
             pub const ALL: &'static [Self] = &[#(Self::#variants),*];

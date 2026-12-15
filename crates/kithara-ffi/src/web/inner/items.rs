@@ -307,15 +307,25 @@ mod tests {
         HostedDeck::drain(queue, pass, &mut out);
     }
 
-    #[kithara::test(wasm)]
-    async fn captured_admissions_keep_the_partial_replacement_until_both_operations_finish() {
-        let mut queue = queue();
+    fn hosted_routes() -> (WebQueue, Arc<Mutex<ItemRegistry>>, Routes) {
+        let queue = queue();
         let control = queue.control();
         let published = Arc::new(OnceLock::new());
         assert!(published.set(control.clone()).is_ok());
         let items = Arc::new(Mutex::new(ItemRegistry::default()));
         let routes = Routes::new(Arc::clone(&items), published);
-        let old = AudioPlayerItem::new(FfiItemConfig::for_test("https://example.com/old.mp3"));
+        (queue, items, routes)
+    }
+
+    fn test_item(url: &str) -> Arc<AudioPlayerItem> {
+        AudioPlayerItem::new(FfiItemConfig::for_test(url))
+    }
+
+    #[kithara::test(wasm)]
+    async fn captured_admissions_keep_the_partial_replacement_until_both_operations_finish() {
+        let (mut queue, items, routes) = hosted_routes();
+        let control = queue.control();
+        let old = test_item("https://example.com/old.mp3");
         let old_id = old.track_id();
         let old_weak = Arc::downgrade(&old);
         let ticket = control
@@ -332,7 +342,7 @@ mod tests {
         routes.complete(seq);
         drop(old);
 
-        let new = AudioPlayerItem::new(FfiItemConfig::for_test("https://example.com/new.mp3"));
+        let new = test_item("https://example.com/new.mp3");
         let new_id = new.track_id();
         let new_weak = Arc::downgrade(&new);
         let insert = control
@@ -426,13 +436,9 @@ mod tests {
 
     #[kithara::test(wasm)]
     async fn dropping_the_unhosted_owner_refuses_admission_and_releases_caller_custody() {
-        let queue = queue();
+        let (queue, items, routes) = hosted_routes();
         let control = queue.control();
-        let published = Arc::new(OnceLock::new());
-        assert!(published.set(control.clone()).is_ok());
-        let items = Arc::new(Mutex::new(ItemRegistry::default()));
-        let routes = Routes::new(Arc::clone(&items), published);
-        let item = AudioPlayerItem::new(FfiItemConfig::for_test("https://example.com/pending.mp3"));
+        let item = test_item("https://example.com/pending.mp3");
         let id = item.track_id();
         let weak = Arc::downgrade(&item);
         let ticket = control

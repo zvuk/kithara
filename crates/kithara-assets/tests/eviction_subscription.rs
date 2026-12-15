@@ -6,7 +6,10 @@ use kithara_assets::{
     AcquisitionResult, AssetScope, AssetStore, ResourceKey, StorageBackend, WriteSide,
 };
 use kithara_platform::{sync::Arc, tokio::sync::mpsc};
-use kithara_test_utils::{bufpool::TestPools, kithara};
+use kithara_test_utils::{
+    bufpool::{TestPools, pools},
+    kithara,
+};
 use support::{Test, resource, source};
 
 const ROOT_A: &str = "asset_root_a";
@@ -14,23 +17,25 @@ type TestAssetStore = AssetStore<TestPools>;
 type TestAssetScope = AssetScope<TestPools>;
 
 fn ephemeral_store(cap: usize) -> TestAssetStore {
-    AssetStore::builder(support::pools())
+    AssetStore::builder(pools())
         .backend(StorageBackend::Memory)
         .cache_capacity(NonZeroUsize::new(cap).expect("test cache capacity must be non-zero"))
         .build()
 }
 
-/// Stream `data` through a Pending writer and commit it.
-fn write_commit(store: &TestAssetStore, key: &ResourceKey, data: &[u8]) {
-    let AcquisitionResult::Pending(w) = store
+fn write_commit_key(store: &TestAssetStore, key: &ResourceKey, data: &[u8]) {
+    let AcquisitionResult::Pending(writer) = store
         .acquire_resource(key, None)
         .expect("test acquire must succeed")
     else {
-        panic!("fresh acquire must be Pending");
+        panic!("expected a Pending writer");
     };
-    w.write_at(0, data).expect("test write must succeed");
-    w.commit(Some(data.len() as u64))
-        .expect("test commit must succeed");
+    writer.write_at(0, data).expect("write_at");
+    drop(
+        writer
+            .commit(Some(data.len() as u64))
+            .expect("commit resource"),
+    );
 }
 
 fn fill_scope(store: &TestAssetStore, scope: &TestAssetScope, count: usize) -> Vec<ResourceKey> {
@@ -38,7 +43,7 @@ fn fill_scope(store: &TestAssetStore, scope: &TestAssetScope, count: usize) -> V
         .map(|i| scope.key(&resource(format!("seg_{i}.m4s"))).expect("key"))
         .collect();
     for key in &keys {
-        write_commit(store, key, b"data");
+        write_commit_key(store, key, b"data");
     }
     keys
 }
@@ -123,7 +128,7 @@ fn dropping_one_subscriber_preserves_the_other(#[case] dropped: usize) {
 
     drop(guards.remove(dropped));
     let next = scope.key(&resource("after_drop.m4s")).unwrap();
-    write_commit(&store, &next, b"data");
+    write_commit_key(&store, &next, b"data");
 
     assert!(receivers[dropped].try_recv().is_err());
     assert_eq!(

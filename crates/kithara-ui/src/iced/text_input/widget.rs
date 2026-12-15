@@ -316,7 +316,11 @@ impl TextInputState {
 mod tests {
     use iced::{
         Pixels, Point,
-        advanced::{InputMethod as IcedInputMethod, input_method, layout::Limits, widget::Tree},
+        advanced::{
+            InputMethod as IcedInputMethod, input_method,
+            layout::{Layout, Limits},
+            widget::Tree,
+        },
         keyboard::{
             self, Location, Modifiers,
             key::{Code, Physical},
@@ -360,116 +364,123 @@ mod tests {
         Event::Window(window::Event::RedrawRequested(iced::time::Instant::now()))
     }
 
+    /// Drives one laid-out search input through iced update calls.
+    struct Session<'a> {
+        clipboard: ClipboardText,
+        element: Element<'a, Published>,
+        messages: Vec<Published>,
+        node: layout::Node,
+        renderer: Renderer,
+        tree: Tree,
+        viewport_bounds: Rectangle,
+    }
+
+    impl<'a> Session<'a> {
+        fn leaf_search(query: &str) -> Self {
+            let renderer = renderer();
+            let viewport = Size::new(180.0, builtin::skin().tree.search_height);
+            let mut element = search_input(
+                "tree/browser/search",
+                query,
+                builtin::skin(),
+                InputOwner::Leaf,
+            );
+            let mut tree = Tree::new(element.as_widget());
+            let node = element.as_widget_mut().layout(
+                &mut tree,
+                &renderer,
+                &Limits::new(Size::ZERO, viewport),
+            );
+            Self {
+                element,
+                node,
+                renderer,
+                tree,
+                clipboard: ClipboardText,
+                messages: Vec::new(),
+                viewport_bounds: Rectangle::with_size(viewport),
+            }
+        }
+
+        fn update(&mut self, event: &Event, cursor: Cursor) -> bool {
+            let mut shell = Shell::new(&mut self.messages);
+            self.element.as_widget_mut().update(
+                &mut self.tree,
+                event,
+                Layout::new(&self.node),
+                cursor,
+                &self.renderer,
+                &mut self.clipboard,
+                &mut shell,
+                &self.viewport_bounds,
+            );
+            let captured = shell.is_event_captured();
+            drop(shell);
+            captured
+        }
+
+        fn input_method_after(&mut self, event: &Event) -> IcedInputMethod {
+            let mut shell = Shell::new(&mut self.messages);
+            self.element.as_widget_mut().update(
+                &mut self.tree,
+                event,
+                Layout::new(&self.node),
+                Cursor::Unavailable,
+                &self.renderer,
+                &mut self.clipboard,
+                &mut shell,
+                &self.viewport_bounds,
+            );
+            let request = shell.input_method().clone();
+            drop(shell);
+            request
+        }
+    }
+
     #[kithara::test]
     fn leaf_search_types_and_answers_composition_through_its_local_engine() {
-        let renderer = renderer();
-        let viewport = Size::new(180.0, builtin::skin().tree.search_height);
-        let viewport_bounds = Rectangle::with_size(viewport);
-        let mut element = search_input(
-            "tree/browser/search",
-            "ab",
-            builtin::skin(),
-            InputOwner::Leaf,
-        );
-        let mut tree = Tree::new(element.as_widget());
-        let node = element.as_widget_mut().layout(
-            &mut tree,
-            &renderer,
-            &Limits::new(Size::ZERO, viewport),
-        );
-        let pointer = Cursor::Available(Point::new(viewport.width - 1.0, viewport.height / 2.0));
-        let mut clipboard = ClipboardText;
-        let mut messages = Vec::new();
+        let mut session = Session::leaf_search("ab");
+        let pointer = Cursor::Available(Point::new(
+            session.viewport_bounds.width - 1.0,
+            session.viewport_bounds.height / 2.0,
+        ));
 
         for event in [
             Event::Mouse(mouse::Event::ButtonPressed(Button::Left)),
             Event::Mouse(mouse::Event::ButtonReleased(Button::Left)),
         ] {
-            let mut shell = Shell::new(&mut messages);
-            element.as_widget_mut().update(
-                &mut tree,
-                &event,
-                Layout::new(&node),
-                pointer,
-                &renderer,
-                &mut clipboard,
-                &mut shell,
-                &viewport_bounds,
-            );
-            assert!(shell.is_event_captured());
+            assert!(session.update(&event, pointer));
         }
 
-        let mut shell = Shell::new(&mut messages);
-        element.as_widget_mut().update(
-            &mut tree,
-            &character_event("x", Code::KeyX),
-            Layout::new(&node),
-            Cursor::Unavailable,
-            &renderer,
-            &mut clipboard,
-            &mut shell,
-            &viewport_bounds,
-        );
-        assert!(shell.is_event_captured());
-        drop(shell);
+        assert!(session.update(&character_event("x", Code::KeyX), Cursor::Unavailable));
         assert_eq!(
-            messages,
+            session.messages,
             [control_event(
                 "tree/browser/search",
                 ControlAction::Text("abx".to_owned())
             )]
         );
 
-        let mut shell = Shell::new(&mut messages);
-        element.as_widget_mut().update(
-            &mut tree,
+        assert!(session.update(
             &Event::InputMethod(input_method::Event::Preedit("日本".to_owned(), Some(3..6))),
-            Layout::new(&node),
             Cursor::Unavailable,
-            &renderer,
-            &mut clipboard,
-            &mut shell,
-            &viewport_bounds,
-        );
-        assert!(shell.is_event_captured());
-        drop(shell);
-        assert_eq!(messages.len(), 1, "preedit must not publish");
+        ));
+        assert_eq!(session.messages.len(), 1, "preedit must not publish");
 
-        let mut shell = Shell::new(&mut messages);
-        element.as_widget_mut().update(
-            &mut tree,
-            &redraw_event(),
-            Layout::new(&node),
-            Cursor::Unavailable,
-            &renderer,
-            &mut clipboard,
-            &mut shell,
-            &viewport_bounds,
-        );
-        match shell.input_method() {
+        match session.input_method_after(&redraw_event()) {
             IcedInputMethod::Enabled {
                 preedit: Some(preedit),
                 ..
             } => assert_eq!(preedit.content, "日本"),
             request => panic!("leaf preedit must reach iced: {request:?}"),
         }
-        drop(shell);
 
-        let mut shell = Shell::new(&mut messages);
-        element.as_widget_mut().update(
-            &mut tree,
+        assert!(session.update(
             &Event::InputMethod(input_method::Event::Commit("日".to_owned())),
-            Layout::new(&node),
             Cursor::Unavailable,
-            &renderer,
-            &mut clipboard,
-            &mut shell,
-            &viewport_bounds,
-        );
-        assert!(shell.is_event_captured());
-        drop(shell);
+        ));
         assert_eq!(
-            messages,
+            session.messages,
             [
                 control_event("tree/browser/search", ControlAction::Text("abx".to_owned())),
                 control_event(
@@ -482,18 +493,9 @@ mod tests {
         if let Event::Keyboard(keyboard::Event::KeyPressed { modifiers, .. }) = &mut paste {
             *modifiers = Modifiers::COMMAND;
         }
-        element.as_widget_mut().update(
-            &mut tree,
-            &paste,
-            Layout::new(&node),
-            Cursor::Unavailable,
-            &renderer,
-            &mut clipboard,
-            &mut Shell::new(&mut messages),
-            &viewport_bounds,
-        );
+        session.update(&paste, Cursor::Unavailable);
         assert_eq!(
-            messages.last(),
+            session.messages.last(),
             Some(&control_event(
                 "tree/browser/search",
                 ControlAction::Text("abx日 pasted".to_owned())

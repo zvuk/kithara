@@ -12,7 +12,10 @@ use kithara_devtools_context::{
 };
 use kithara_devtools_ratchet::{
     Namespace,
-    command::{OutputOptions, RatchetOutput, resolve_check_filter},
+    command::{
+        OutputOptions, RatchetOutput, check_in_filter, resolve_check_filter, select_checks,
+        unknown_check_label,
+    },
     exclude::{apply_lint_excludes, cfg_test_module_globs},
     thresholds::{Thresholds, register_plugins},
     verdict_cache::VerdictCache,
@@ -143,17 +146,17 @@ pub fn run_with_checks(
     let ctx = Context::new(&config, metadata, &workspace_root, &scope, scan, indexes);
 
     let known_ids: HashSet<&str> = registry.iter().map(|c| c.id()).collect();
-    let filter = resolve_check_filter(&known_ids, &args.check, "check id")?;
+    let filter = resolve_check_filter(
+        &known_ids,
+        &args.check,
+        unknown_check_label(Namespace::Arch),
+    )?;
 
     if args.fix {
         return run_fix(&registry, &filter, &ctx, args.apply);
     }
 
-    let selected: Vec<&dyn Check<ArchConfig>> = registry
-        .iter()
-        .map(Box::as_ref)
-        .filter(|check| filter.as_ref().is_none_or(|ids| ids.contains(check.id())))
-        .collect();
+    let selected = select_checks(registry.iter().map(Box::as_ref), &filter);
     let ran: Vec<_> = selected.iter().map(|check| check.id()).collect();
     let run = RatchetOutput {
         ran: &ran,
@@ -214,9 +217,7 @@ fn run_fix(
 ) -> Result<()> {
     let mut outcome = kithara_devtools_ratchet::fix::FixOutcome::default();
     for check in registry {
-        if let Some(filter) = filter
-            && !filter.contains(check.id())
-        {
+        if !check_in_filter(check.id(), filter) {
             continue;
         }
         if !check.is_fixable() {

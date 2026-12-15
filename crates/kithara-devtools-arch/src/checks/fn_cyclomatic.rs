@@ -1,7 +1,5 @@
 use anyhow::Result;
-use kithara_devtools_ratchet::{
-    exclude::attrs_are_test_only, violation::Violation, walker::relative_to,
-};
+use kithara_devtools_ratchet::{exclude::attrs_are_test_only, violation::Violation};
 use syn::{
     BinOp, Block, Expr, Item,
     visit::{self, Visit},
@@ -30,19 +28,10 @@ impl Check<crate::config::ArchConfig> for FnCyclomatic {
     /// regression, while one that shrinks shows up as an improvement.
     fn run(&self, ctx: &Context<'_>) -> Result<Vec<Violation>> {
         let limit = ctx.config.thresholds.fn_cyclomatic.deny;
-        let mut violations = Vec::new();
-
-        for path in ctx.scan.rs_files(ctx.scope)?.iter() {
-            let Some(parsed) = ctx.parsed_file(path) else {
-                continue;
-            };
-            let file = &parsed;
+        super::runner::run_parsed_files(ctx, |_path, rel, file, violations| {
             if attrs_are_test_only(&file.attrs) {
-                continue;
+                return Ok(());
             }
-            let rel = relative_to(ctx.workspace_root, path)
-                .to_string_lossy()
-                .replace('\\', "/");
 
             let hits = super::metrics::walk_fn_items(&file.items, true, |label, _, block, out| {
                 out.push((label, complexity(block)));
@@ -58,8 +47,8 @@ impl Check<crate::config::ArchConfig> for FnCyclomatic {
                     violations.push(Violation::deny(consts::ID, key.clone(), msg.clone()));
                 }
             }
-        }
-        Ok(violations)
+            Ok(())
+        })
     }
 }
 

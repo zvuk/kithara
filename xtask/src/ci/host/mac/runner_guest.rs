@@ -208,8 +208,20 @@ fn create_guest_symlink(_source: &Path, _target: &Path) -> Result<()> {
 /// written as root land in root's own domain and the account never sees them.
 fn plain(args: &[&str], label: &str) -> Result<()> {
     let (program, rest) = args.split_first().context("empty guest command")?;
-    let status = std::process::Command::new(program)
-        .args(rest)
+    run_guest_command(std::process::Command::new(program).args(rest), label)
+}
+
+fn sudo(args: &[&str], label: &str) -> Result<()> {
+    run_guest_command(
+        std::process::Command::new("/usr/bin/sudo")
+            .arg("-n")
+            .args(args),
+        label,
+    )
+}
+
+fn run_guest_command(command: &mut std::process::Command, label: &str) -> Result<()> {
+    let status = command
         .status()
         .with_context(|| format!("starting {label}"))?;
     if !status.success() {
@@ -221,17 +233,21 @@ fn plain(args: &[&str], label: &str) -> Result<()> {
     Ok(())
 }
 
-fn sudo(args: &[&str], label: &str) -> Result<()> {
-    let status = std::process::Command::new("/usr/bin/sudo")
-        .arg("-n")
-        .args(args)
-        .status()
-        .with_context(|| format!("starting {label}"))?;
-    if !status.success() {
-        bail!(
-            "{label} failed with exit code {}",
-            status.code().unwrap_or(-1)
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn run_guest_command_reports_exit_code_on_failure() {
+        let error = run_guest_command(
+            std::process::Command::new("sh").args(["-c", "exit 9"]),
+            "fixture guest command",
+        )
+        .expect_err("non-zero exit");
+
+        assert_eq!(
+            error.to_string(),
+            "fixture guest command failed with exit code 9"
         );
     }
-    Ok(())
 }

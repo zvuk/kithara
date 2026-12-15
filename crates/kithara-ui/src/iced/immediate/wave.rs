@@ -29,6 +29,7 @@ use crate::{
     },
     backends::{layer_ranges, replay_slice_ordered_in},
     draw::{DrawListBuilder, Rect},
+    hosts::hosted::finite_scale,
     iced::{
         controls::snapped,
         immediate::cache,
@@ -339,8 +340,8 @@ impl MiniWaveCanvas<'_> {
         cursor: Cursor,
     ) -> Option<Action<Published>> {
         if let Event::Window(window::Event::Rescaled(scale)) = event {
-            if scale.is_finite() && *scale > 0.0 {
-                state.scale = *scale;
+            if let Some(scale) = finite_scale(*scale) {
+                state.scale = scale;
             }
             return None;
         }

@@ -1,13 +1,12 @@
 use arc_swap::ArcSwap;
 use kithara_bufpool::{RingCons, SampleBuffer};
 use kithara_encode::{StreamBackend, StreamEncoder};
-use kithara_output::pop_stereo_scratch;
+use kithara_output::{
+    FormatQueue, is_stereo_channels, next_format_chunk_frames, pop_stereo_scratch,
+};
 use kithara_platform::sync::{Arc, atomic::Ordering, mpsc::Sender};
 use kithara_worker::{Task, TickResult};
-use ringbuf::{
-    HeapCons,
-    traits::{Consumer, Observer},
-};
+use ringbuf::{HeapCons, traits::Observer};
 
 use super::{Control, Counters, FormatChange};
 use crate::{
@@ -23,13 +22,12 @@ pub(super) struct BroadcastTask<S> {
     counters: Arc<Counters>,
     origin: Arc<Origin>,
     config: BroadcastConfig<S>,
-    formats: HeapCons<FormatChange>,
+    formats: FormatQueue<HeapCons<FormatChange>>,
     pcm: RingCons<SampleBuffer>,
     window: LiveWindow,
     completed: Option<Sender<()>>,
     encoder: Option<StreamEncoder>,
     encoder_delay_frames: Option<u32>,
-    next_format: Option<FormatChange>,
     scratch: Option<SampleBuffer>,
     segmenter: Segmenter,
     counted_drops: u64,
@@ -63,10 +61,9 @@ where
             counters: Arc::new(Counters::default()),
             encoder: Some(encoder),
             encoder_delay_frames,
-            formats,
+            formats: FormatQueue::new(formats),
             frames: 0,
             generation_capacity,
-            next_format: None,
             origin: Arc::new(Origin {
                 snapshot: ArcSwap::from_pointee({
                     let mut snapshot = window.snapshot();
@@ -139,13 +136,6 @@ where
         }
     }
 
-    fn next_format(&mut self) -> Option<FormatChange> {
-        if self.next_format.is_none() {
-            self.next_format = self.formats.try_pop();
-        }
-        self.next_format
-    }
-
     fn open_encoder(config: &BroadcastConfig<S>) -> BroadcastResult<StreamEncoder> {
         Ok(StreamEncoder::builder()
             .backend(StreamBackend::Fdk)
@@ -163,7 +153,7 @@ where
     fn process(&mut self, samples: &[f32]) -> BroadcastResult<()> {
         let mut sample = 0;
         loop {
-            if let Some(change) = self.next_format()
+            if let Some(change) = self.formats.peek()
                 && change.frame <= self.frames
             {
                 self.reconfigure(change)?;
@@ -173,11 +163,9 @@ where
                 break;
             }
             let available = (samples.len() - sample) / 2;
-            let mut take =
+            let available =
                 u64::try_from(available).map_err(|_| crate::BroadcastError::CapacityOverflow)?;
-            if let Some(change) = self.next_format() {
-                take = take.min(change.frame - self.frames);
-            }
+            let take = next_format_chunk_frames(available, self.frames, self.formats.peek());
             let take =
                 usize::try_from(take).map_err(|_| crate::BroadcastError::CapacityOverflow)?;
             let end = sample
@@ -217,7 +205,7 @@ where
     }
 
     fn reconfigure(&mut self, change: FormatChange) -> BroadcastResult<()> {
-        if change.spec.channels() != self.config.channels {
+        if !is_stereo_channels(change.spec.channels()) {
             return Err(crate::BroadcastError::LiveChannelCount {
                 channels: change.spec.channels(),
             });
@@ -232,7 +220,7 @@ where
         self.encoder = Some(encoder);
         self.publish_snapshot();
         self.config = config;
-        self.next_format = None;
+        self.formats.clear();
         Ok(())
     }
 }

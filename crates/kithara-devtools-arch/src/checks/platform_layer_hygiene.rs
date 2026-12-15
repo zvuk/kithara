@@ -57,51 +57,50 @@ Fix: import `kithara_platform::sync::Arc`. Do not add a parallel Arc alias or a
 second ownership type.";
 
         let cfg = &ctx.config.thresholds.platform_layer_hygiene;
-        if !cfg.enabled {
-            return Ok(Vec::new());
-        }
-        let mut violations = Vec::new();
+        super::runner::gated(cfg.enabled, || {
+            let mut violations = Vec::new();
 
-        for path in ctx.scan.rs_files(ctx.scope)?.iter() {
-            let rel = relative_to(ctx.workspace_root, path);
-            let rel_str = rel.to_string_lossy().replace('\\', "/");
-            let content = ctx
-                .scan
-                .source(path)
-                .with_context(|| format!("read {}", path.display()))?;
+            for path in ctx.scan.rs_files(ctx.scope)?.iter() {
+                let rel = relative_to(ctx.workspace_root, path);
+                let rel_str = rel.to_string_lossy().replace('\\', "/");
+                let content = ctx
+                    .scan
+                    .source(path)
+                    .with_context(|| format!("read {}", path.display()))?;
 
-            if !owns_raw_arc(&rel_str, cfg) {
-                for line_num in scan_raw_arc(&content)? {
+                if !owns_raw_arc(&rel_str, cfg) {
+                    for line_num in scan_raw_arc(&content)? {
+                        violations.push(
+                            Violation::deny(
+                                consts::ID,
+                                format!("{rel_str}:{line_num}"),
+                                "raw `std::sync::Arc` outside the platform backend; import \
+                                 `kithara_platform::sync::Arc`",
+                            )
+                            .with_explanation(ARC_EXPLANATION.into()),
+                        );
+                    }
+                }
+
+                if !in_scope(&rel_str, cfg) {
+                    continue;
+                }
+                for (line_num, primitive) in scan_source(&content) {
                     violations.push(
                         Violation::deny(
                             consts::ID,
                             format!("{rel_str}:{line_num}"),
-                            "raw `std::sync::Arc` outside the platform backend; import \
-                             `kithara_platform::sync::Arc`",
+                            format!(
+                                "raw `{primitive}` in the platform's backend-agnostic layer; \
+                                 route through the platform's own sync/time abstraction"
+                            ),
                         )
-                        .with_explanation(ARC_EXPLANATION.into()),
+                        .with_explanation(consts::EXPLANATION.into()),
                     );
                 }
             }
-
-            if !in_scope(&rel_str, cfg) {
-                continue;
-            }
-            for (line_num, primitive) in scan_source(&content) {
-                violations.push(
-                    Violation::deny(
-                        consts::ID,
-                        format!("{rel_str}:{line_num}"),
-                        format!(
-                            "raw `{primitive}` in the platform's backend-agnostic layer; \
-                             route through the platform's own sync/time abstraction"
-                        ),
-                    )
-                    .with_explanation(consts::EXPLANATION.into()),
-                );
-            }
-        }
-        Ok(violations)
+            Ok(violations)
+        })
     }
 }
 
@@ -254,7 +253,7 @@ fn scan_source(content: &str) -> Vec<(usize, &'static str)> {
         {
             continue;
         }
-        let code = strip_line_comment(line);
+        let code = super::forbidden_sites::strip_line_comment(line);
         if let Some(primitive) = match_primitive(code) {
             hits.push((line_num, primitive));
         }
@@ -332,32 +331,10 @@ fn cfg_test_ranges(content: &str) -> Vec<(usize, usize)> {
 
 /// `(open-brace count, close-brace count)` on a line, comment stripped.
 fn brace_counts(line: &str) -> (usize, usize) {
-    let code = strip_line_comment(line);
+    let code = super::forbidden_sites::strip_line_comment(line);
     let opens = code.bytes().filter(|&b| b == b'{').count();
     let closes = code.bytes().filter(|&b| b == b'}').count();
     (opens, closes)
-}
-
-/// Strip a trailing `//` line comment so matching only inspects code. Keeps
-/// the part before the first `//` not inside a string literal (best-effort:
-/// counts unescaped double-quotes).
-fn strip_line_comment(line: &str) -> &str {
-    let bytes = line.as_bytes();
-    let mut in_string = false;
-    let mut prev_backslash = false;
-    let mut i = 0;
-    while i < bytes.len() {
-        let b = bytes[i];
-        if !in_string && b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
-            return &line[..i];
-        }
-        if b == b'"' && !prev_backslash {
-            in_string = !in_string;
-        }
-        prev_backslash = b == b'\\' && !prev_backslash;
-        i += 1;
-    }
-    line
 }
 
 #[cfg(test)]

@@ -10,7 +10,7 @@ use crate::{
     ci::{
         bridge,
         config::{CiConfig, StagedToml},
-        process::{Process, path_text},
+        process::{Process, path_text, require_platform},
     },
     consts,
 };
@@ -30,7 +30,7 @@ impl<'a> ServiceInstaller<'a> {
     }
 
     pub(super) fn install(&self, config_path: &Path, pins_path: &Path) -> Result<()> {
-        require_macos()?;
+        require_platform("macos", "service installation supports macOS only")?;
         self.require_root()?;
         self.ensure_sync_user()?;
         self.ensure_layout()?;
@@ -80,7 +80,7 @@ impl<'a> ServiceInstaller<'a> {
     /// from, so they run the default branch's code rather than the code of the
     /// last provisioning pass.
     pub(super) fn replace_binary(&self) -> Result<()> {
-        require_macos()?;
+        require_platform("macos", "service installation supports macOS only")?;
         let source = std::env::current_exe().context("resolving current CI executable")?;
         let target = self.replaceable_binary();
         if let Some(parent) = target.parent() {
@@ -101,7 +101,7 @@ impl<'a> ServiceInstaller<'a> {
     where
         F: FnOnce(&Path) -> Result<()>,
     {
-        require_macos()?;
+        require_platform("macos", "service installation supports macOS only")?;
         let target = self.replaceable_binary();
         let backup = backup_existing_file(&target)?;
         if let Err(error) = self.replace_binary() {
@@ -130,7 +130,7 @@ impl<'a> ServiceInstaller<'a> {
     }
 
     pub(super) fn install_cache(&self, binary_directory: &Path) -> Result<()> {
-        require_macos()?;
+        require_platform("macos", "service installation supports macOS only")?;
         let root = self.service_root().join("ci-cache");
         fs::create_dir_all(root.join("admin-home/.config"))?;
         let settings = fs::read_to_string(root.join("macos.env"))
@@ -140,7 +140,7 @@ impl<'a> ServiceInstaller<'a> {
     }
 
     pub(super) fn activate_bridge(&self) -> Result<()> {
-        require_macos()?;
+        require_platform("macos", "service installation supports macOS only")?;
         self.require_root()?;
         let bridge = self.service_root().join("bridge");
         let config = bridge.join("config.toml");
@@ -666,13 +666,6 @@ impl<'a> ServiceInstaller<'a> {
             .join("home")
             .join(&self.config.host.sync_user)
     }
-}
-
-fn require_macos() -> Result<()> {
-    if std::env::consts::OS != "macos" {
-        bail!("service installation supports macOS only");
-    }
-    Ok(())
 }
 
 fn same_path(left: &Path, right: &Path) -> bool {

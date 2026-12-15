@@ -6,6 +6,16 @@ mod mirror;
 mod phase;
 mod pool;
 mod ranged;
+#[cfg(any(
+    test,
+    feature = "config",
+    feature = "patch",
+    feature = "pool",
+    feature = "skin-walk",
+    feature = "enum-str",
+    feature = "variants",
+))]
+mod support;
 mod ui;
 mod vocabulary;
 

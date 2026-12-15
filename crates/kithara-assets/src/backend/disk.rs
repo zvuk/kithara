@@ -19,7 +19,7 @@ use crate::{
     consts,
     decorator::{Assets, Capabilities},
     error::{AssetsError, AssetsResult},
-    index::{AvailabilityIndex, PinDurability},
+    index::AvailabilityIndex,
     layout::{ResourceKey, ResourceKeyKind},
     resource::{AcquisitionResult, AssetResourceState, BaseReader, BaseWriter, RequestIdentity},
     store::AssetStoreConfig,
@@ -115,13 +115,7 @@ impl DiskAssetDeleter {
 impl AssetDeleter for DiskAssetDeleter {
     fn delete_asset(&self, asset_root: &str) -> AssetsResult<()> {
         delete_asset_dir(&self.root_dir, asset_root).map_err(AssetsError::from)?;
-        self.availability.clear_root(asset_root);
-        let pins_result = self
-            .pins
-            .remove(asset_root, PinDurability::Durable)
-            .map(|_| ());
-        let lru_result = self.lru.remove(asset_root);
-        pins_result.and(lru_result)
+        super::cleanup::clear_asset_indexes(&self.availability, &self.pins, &self.lru, asset_root)
     }
 
     fn remove_resource(&self, key: &ResourceKey) -> AssetsResult<()> {
@@ -415,16 +409,14 @@ impl Assets for DiskAssetStore {
 
     fn resource_state(&self, key: &ResourceKey) -> AssetsResult<AssetResourceState> {
         let path = self.resource_path(key)?;
-        match fs::metadata(&path) {
-            Ok(metadata) => Ok(AssetResourceState::Committed {
-                final_len: Some(metadata.len()),
-            }),
-            Err(error) if error.kind() == ErrorKind::NotFound => Ok(AssetResourceState::Missing),
-            Err(error) => {
-                tracing::error!(operation = "metadata", path = %path.display(), error = ?error, "asset resource I/O failed");
-                Err(error.into())
-            }
-        }
+        super::cleanup::resource_state_from_metadata(&path).inspect_err(|error| {
+            tracing::error!(
+                operation = "metadata",
+                path = %path.display(),
+                error = ?error,
+                "asset resource I/O failed"
+            );
+        })
     }
 
     fn root_dir(&self) -> &Path {
@@ -474,7 +466,7 @@ mod tests {
 
     use super::*;
     use crate::{
-        index::{EvictConfig, LruIndex, PinsIndex},
+        index::{EvictConfig, LruIndex, PinDurability, PinsIndex},
         resource::{ReadSide, WriteSide},
     };
 

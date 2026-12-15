@@ -1,9 +1,5 @@
 use anyhow::Result;
-use kithara_devtools_ratchet::{
-    suppress::Suppressions,
-    violation::Violation,
-    walker::{compile_globs, matches_any, relative_to},
-};
+use kithara_devtools_ratchet::{suppress::Suppressions, violation::Violation};
 use syn::{Block, Expr, ExprForLoop, ExprLoop, ExprWhile, Stmt, visit, visit::Visit};
 
 use super::{Check, Context};
@@ -22,23 +18,19 @@ impl Check<crate::config::IdiomsConfig> for FatLoopBody {
 
     fn run(&self, ctx: &Context<'_>) -> Result<Vec<Violation>> {
         let cfg = &ctx.config.thresholds.fat_loop_body;
-        let exempt = compile_globs(&cfg.exempt_files);
-        let mut violations = Vec::new();
-        for path in ctx.scan.rs_files(ctx.scope)?.iter() {
-            let rel = relative_to(ctx.workspace_root, path);
-            if matches_any(&exempt, rel) {
-                continue;
-            }
-            let Ok(file) = ctx.scan.parse_file(path) else {
-                continue;
-            };
-            let src = std::fs::read_to_string(path)?;
-            let suppress = Suppressions::parse(&src);
-            let rel_str = rel.to_string_lossy().replace('\\', "/");
-            analyze_file(&rel_str, &file, cfg, &suppress, &mut violations);
-        }
-        violations.sort_by(|a, b| a.key.cmp(&b.key));
-        Ok(violations)
+        super::runner::run_exempt_suppress(
+            ctx,
+            &cfg.exempt_files,
+            super::runner::ExemptSuppressOpts {
+                normalize_match: false,
+                sort: true,
+                suppress: super::runner::SuppressSource::DiskRequired,
+            },
+            |rel, file, suppress, violations| {
+                analyze_file(rel, file, cfg, suppress, violations);
+                Ok(())
+            },
+        )
     }
 }
 

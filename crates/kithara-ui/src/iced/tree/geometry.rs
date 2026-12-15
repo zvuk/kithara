@@ -13,8 +13,9 @@ use crate::{
     engine::{Descriptor, Engine, PickerSnapshot, Presses, Target},
     expand::{ExpandedNode, header_path},
     hosts::{
-        hosted::{HostedControlPlan, Resolving},
+        hosted::{HostedControlPlan, Resolving, dim_to_length},
         picker::picker_hits,
+        solve::Length as SolveLength,
     },
     iced::{
         immediate::{corner_radius, frame_overlay},
@@ -114,16 +115,8 @@ pub(super) fn apply_size<'a>(
         .into()
 }
 
-pub(super) const fn length_for(dim: Dim, intrinsic: Length) -> Length {
-    match dim {
-        Dim::Fixed(value) => Length::Fixed(value),
-        Dim::Shrink => Length::Shrink,
-        Dim::Range { .. } => match intrinsic {
-            Length::FillPortion(_) => intrinsic,
-            _ => Length::Fill,
-        },
-        _ => Length::Fill,
-    }
+pub(super) fn length_for(dim: Dim, intrinsic: Length) -> Length {
+    dim_to_length(dim, SolveLength::from(intrinsic)).into()
 }
 
 pub(super) enum HostedLayout {
@@ -279,7 +272,7 @@ impl HostedLayout {
     }
 
     fn append_descriptors(&self, descriptors: &mut Vec<Descriptor>) {
-        match self {
+        self.for_each_layout(&mut |node| match node {
             Self::Chrome { drop, header, .. } => {
                 if let Some(plan) = drop {
                     descriptors.append(&mut plan.descriptors());
@@ -288,28 +281,19 @@ impl HostedLayout {
                     descriptors.push(Descriptor::pressable(path.clone(), Presses::default()));
                 }
             }
-            Self::Group { children, .. }
-            | Self::Measured { children }
-            | Self::Slot { children, .. }
-            | Self::Stage { children, .. } => {
-                for child in children {
-                    child.append_descriptors(descriptors);
-                }
-            }
-            Self::Scroll { child, .. } | Self::Wrapper { child, .. } => {
-                child.append_descriptors(descriptors);
-            }
             Self::Control(Some(control)) | Self::SelfMeasuredControl(Some(control)) => {
                 append_control_descriptors(control, descriptors);
             }
-            Self::Pressable { plan, child, .. } => {
-                descriptors.append(&mut plan.descriptors());
-                if let Some(child) = child {
-                    child.append_descriptors(descriptors);
-                }
-            }
-            Self::Control(None) | Self::SelfMeasuredControl(None) => {}
-        }
+            Self::Pressable { plan, .. } => descriptors.append(&mut plan.descriptors()),
+            Self::Group { .. }
+            | Self::Measured { .. }
+            | Self::Slot { .. }
+            | Self::Stage { .. }
+            | Self::Scroll { .. }
+            | Self::Wrapper { .. }
+            | Self::Control(None)
+            | Self::SelfMeasuredControl(None) => {}
+        });
     }
 
     fn append_open_picker_targets<'a>(
@@ -354,31 +338,13 @@ impl HostedLayout {
     }
 
     fn append_pickers<'a>(&'a self, pickers: &mut Vec<(&'a str, usize, f32)>) {
-        match self {
-            Self::Group { children, .. }
-            | Self::Measured { children }
-            | Self::Slot { children, .. }
-            | Self::Stage { children, .. } => {
-                for child in children {
-                    child.append_pickers(pickers);
-                }
+        self.for_each_layout(&mut |node| {
+            if let Self::Control(Some(control)) | Self::SelfMeasuredControl(Some(control)) = node
+                && let Some(picker) = control.picker()
+            {
+                pickers.push(picker);
             }
-            Self::Scroll { child, .. } | Self::Wrapper { child, .. } => {
-                child.append_pickers(pickers);
-            }
-            Self::Control(Some(control)) | Self::SelfMeasuredControl(Some(control)) => {
-                if let Some(picker) = control.picker() {
-                    pickers.push(picker);
-                }
-            }
-            Self::Pressable {
-                child: Some(child), ..
-            } => child.append_pickers(pickers),
-            Self::Chrome { .. }
-            | Self::Pressable { child: None, .. }
-            | Self::Control(None)
-            | Self::SelfMeasuredControl(None) => {}
-        }
+        });
     }
 
     fn append_targets<'a>(
@@ -507,6 +473,31 @@ impl HostedLayout {
                 drop: Some(plan), ..
             } => Some(plan.path()),
             _ => None,
+        }
+    }
+
+    /// Walks every nested layout node, including this one.
+    fn for_each_layout<'a>(&'a self, visit: &mut impl FnMut(&'a Self)) {
+        visit(self);
+        match self {
+            Self::Group { children, .. }
+            | Self::Measured { children }
+            | Self::Slot { children, .. }
+            | Self::Stage { children, .. } => {
+                for child in children {
+                    child.for_each_layout(visit);
+                }
+            }
+            Self::Scroll { child, .. } | Self::Wrapper { child, .. } => {
+                child.for_each_layout(visit);
+            }
+            Self::Pressable {
+                child: Some(child), ..
+            } => child.for_each_layout(visit),
+            Self::Chrome { .. }
+            | Self::Pressable { child: None, .. }
+            | Self::Control(_)
+            | Self::SelfMeasuredControl(_) => {}
         }
     }
 

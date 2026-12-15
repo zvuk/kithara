@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, HashSet};
 
 use anyhow::Result;
 use kithara_devtools_ratchet::{
-    exclude::attrs_have_cfg_test, parse::self_ty_name, violation::Violation, walker::relative_to,
+    exclude::attrs_have_cfg_test, parse::self_ty_name, violation::Violation,
 };
 use syn::{Block, Expr, Fields, ImplItem, Item, ItemImpl, ItemStruct, Stmt};
 
@@ -24,24 +24,16 @@ impl Check<crate::config::ArchConfig> for GodStruct {
         let std_traits: HashSet<&str> = cfg.std_traits.iter().map(String::as_str).collect();
 
         let mut scans: Vec<FileScan> = Vec::new();
-        for path in ctx.scan.rs_files(ctx.scope)?.iter() {
-            let Some(parsed) = ctx.parsed_file(path) else {
-                continue;
-            };
-            let file = &parsed;
-            let rel = relative_to(ctx.workspace_root, path)
-                .to_string_lossy()
-                .replace('\\', "/");
-
+        super::runner::for_each_parsed_file(ctx, |_path, rel, file| {
             let mut structs: BTreeMap<String, usize> = BTreeMap::new();
             let mut methods: BTreeMap<String, usize> = BTreeMap::new();
             collect(&file.items, &std_traits, &mut structs, &mut methods);
             scans.push(FileScan {
                 methods,
                 structs,
-                rel,
+                rel: rel.to_owned(),
             });
-        }
+        })?;
 
         let violations = aggregate(scans, cfg.warn)
             .into_iter()

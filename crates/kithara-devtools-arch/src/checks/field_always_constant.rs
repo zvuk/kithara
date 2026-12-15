@@ -1,13 +1,9 @@
 use anyhow::Result;
-use kithara_devtools_ratchet::{
-    suppress::Suppressions, violation::Violation, walker::compile_globs,
-};
+use kithara_devtools_ratchet::violation::Violation;
 
 use super::{
     Check, Context,
-    struct_index::{
-        LiteralSite, WorkspaceStructIndex, build_index, crate_name_from_rel, full_literal_sites,
-    },
+    struct_index::{LiteralSite, WorkspaceStructIndex, crate_name_from_rel},
 };
 
 pub(crate) mod consts {
@@ -23,29 +19,15 @@ impl Check<crate::config::ArchConfig> for FieldAlwaysConstant {
 
     fn run(&self, ctx: &Context<'_>) -> Result<Vec<Violation>> {
         let cfg = &ctx.config.thresholds.field_always_constant;
-        let exempt = compile_globs(&cfg.exempt_files);
-        let idx = build_index(ctx, &exempt)?;
-        let mut out = Vec::new();
-        emit(&idx, cfg.min_call_sites, &mut out);
-        out.sort_by(|a, b| a.key.cmp(&b.key));
-        Ok(out)
+        super::runner::run_struct_index(ctx, &cfg.exempt_files, |idx, out| {
+            emit(idx, cfg.min_call_sites, out);
+        })
     }
 }
 
 fn emit(idx: &WorkspaceStructIndex, min_call_sites: usize, out: &mut Vec<Violation>) {
-    let empty = Suppressions::default();
-    for (identity, info) in &idx.structs {
+    super::runner::for_each_private_literal_struct(idx, min_call_sites, |info, full_sites, sup| {
         let name = &info.name;
-        if info.is_pub {
-            continue;
-        }
-        let Some(sites) = idx.literals.get(identity) else {
-            continue;
-        };
-        let full_sites = full_literal_sites(sites);
-        if full_sites.len() < min_call_sites {
-            continue;
-        }
         for field in &info.field_names {
             let assigned = crate_name_from_rel(&info.rel)
                 .and_then(|crate_name| idx.assigned_fields.get(crate_name))
@@ -53,10 +35,9 @@ fn emit(idx: &WorkspaceStructIndex, min_call_sites: usize, out: &mut Vec<Violati
             if assigned {
                 continue;
             }
-            let Some(value) = constant_value(field, &full_sites) else {
+            let Some(value) = constant_value(field, full_sites) else {
                 continue;
             };
-            let sup = idx.suppressions.get(&info.rel).unwrap_or(&empty);
             if sup.is_suppressed(info.line, consts::ID) {
                 continue;
             }
@@ -72,7 +53,7 @@ fn emit(idx: &WorkspaceStructIndex, min_call_sites: usize, out: &mut Vec<Violati
                 ),
             ));
         }
-    }
+    });
 }
 
 /// Returns the expression shared by every assignment to `field`, or `None`

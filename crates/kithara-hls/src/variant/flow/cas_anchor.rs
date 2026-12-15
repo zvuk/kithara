@@ -1,46 +1,27 @@
 use std::{
     hint::spin_loop,
-    sync::atomic::{AtomicU32, AtomicU64, Ordering, fence},
+    sync::atomic::{AtomicU32, Ordering, fence},
 };
 
-use super::seqlock::AnchorEntry;
+use super::seqlock::{AnchorEntry, AnchorSlot};
 
 /// Generation-tagged multi-writer seqlock for an optional `{segment, anchor}` demand.
 /// Core seeks and off-core preparation serialize writes by CAS-acquiring an even version.
 /// Short writes include the active generation, preventing lost updates between writers.
 /// RT reads never spin: an odd or changed version returns `None` until the existing re-poll.
 pub(in crate::variant) struct CasAnchorCell {
-    segment: AtomicU32,
+    slot: AnchorSlot,
     /// Seqlock version: even = stable, odd = a writer owns the body. Acquired
     /// with a CAS so two concurrent writers cannot both hold it.
     version: AtomicU32,
-    /// Present generation: 0 = absent, otherwise the current monotonic
-    /// generation. Written only under the version lock.
-    active: AtomicU64,
-    anchor: AtomicU64,
-    /// Monotonic generation source.
-    next_gen: AtomicU64,
 }
 
 impl CasAnchorCell {
     pub(in crate::variant) const fn new() -> Self {
         Self {
+            slot: AnchorSlot::new(),
             version: AtomicU32::new(0),
-            active: AtomicU64::new(0),
-            next_gen: AtomicU64::new(0),
-            segment: AtomicU32::new(0),
-            anchor: AtomicU64::new(0),
         }
-    }
-
-    pub(in crate::variant) fn clear(&self) {
-        self.active.store(0, Ordering::Release);
-    }
-
-    pub(in crate::variant) fn clear_if_generation(&self, generation: u64) -> bool {
-        self.active
-            .compare_exchange(generation, 0, Ordering::AcqRel, Ordering::Acquire)
-            .is_ok()
     }
 
     /// Bails early under a writer's demand gate instead of spinning, then validates a fenced,
@@ -51,17 +32,17 @@ impl CasAnchorCell {
         if start & 1 != 0 {
             return None;
         }
-        let generation = self.active.load(Ordering::Acquire);
+        let generation = self.slot.active.load(Ordering::Acquire);
         if generation == 0 {
             return None;
         }
-        let segment = self.segment.load(Ordering::Relaxed);
-        let anchor = self.anchor.load(Ordering::Relaxed);
+        let segment = self.slot.segment.load(Ordering::Relaxed);
+        let anchor = self.slot.anchor.load(Ordering::Relaxed);
         fence(Ordering::Acquire);
         if self.version.load(Ordering::Acquire) != start {
             return None;
         }
-        if self.active.load(Ordering::Acquire) != generation {
+        if self.slot.active.load(Ordering::Acquire) != generation {
             return None;
         }
         Some(AnchorEntry {
@@ -69,22 +50,6 @@ impl CasAnchorCell {
             anchor,
             generation,
         })
-    }
-
-    /// Wraps around 2^64 generations, treated as practically unreachable; 0 stays reserved to mean
-    /// absent.
-    fn next_gen(&self) -> u64 {
-        let generation = self
-            .next_gen
-            .fetch_add(1, Ordering::Relaxed)
-            .wrapping_add(1);
-        if generation == 0 {
-            self.next_gen
-                .fetch_add(1, Ordering::Relaxed)
-                .wrapping_add(1)
-        } else {
-            generation
-        }
     }
 
     /// Multi-writer publish. Acquires the version with a CAS (even -> odd); a
@@ -111,11 +76,18 @@ impl CasAnchorCell {
             }
             spin_loop();
         };
-        let generation = self.next_gen();
-        self.active.store(0, Ordering::Release);
-        self.segment.store(segment, Ordering::Relaxed);
-        self.anchor.store(anchor, Ordering::Relaxed);
-        self.active.store(generation, Ordering::Release);
+        let generation = self.slot.next_gen();
+        self.slot.active.store(0, Ordering::Release);
+        self.slot.segment.store(segment, Ordering::Relaxed);
+        self.slot.anchor.store(anchor, Ordering::Relaxed);
+        self.slot.active.store(generation, Ordering::Release);
         self.version.store(held.wrapping_add(1), Ordering::Release);
+    }
+
+    delegate::delegate! {
+        to self.slot {
+            pub(in crate::variant) fn clear(&self);
+            pub(in crate::variant) fn clear_if_generation(&self, generation: u64) -> bool;
+        }
     }
 }

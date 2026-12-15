@@ -117,10 +117,8 @@ impl Pass {
         measure: &mut impl Measure,
     ) {
         let max_cross = cross(axis, limits.max());
-        let compression = limits.compression();
-        let (main_compress, cross_compress) = pack(axis, compression.width, compression.height);
-        let (compress_x, compress_y) = pack(axis, main_compress, false);
-        let child_compression = Size::new(compress_x, compress_y);
+        let (main_compress, cross_compress, child_compression) =
+            packed_compression(axis, limits.compression());
         let remaining = self.available.max(0.0);
 
         if !main_compress {
@@ -193,10 +191,8 @@ impl Pass {
         items: &mut [Item],
         measure: &mut impl Measure,
     ) {
-        let compression = limits.compression();
-        let (main_compress, cross_compress) = pack(axis, compression.width, compression.height);
-        let (compress_x, compress_y) = pack(axis, main_compress, false);
-        let child_compression = Size::new(compress_x, compress_y);
+        let (main_compress, cross_compress, child_compression) =
+            packed_compression(axis, limits.compression());
         if cross_compress && self.some_fill_cross {
             for (index, item) in items.iter_mut().enumerate() {
                 let declared = item.declared;
@@ -233,10 +229,8 @@ impl Pass {
         measure: &mut impl Measure,
     ) {
         let max_cross = cross(axis, limits.max());
-        let compression = limits.compression();
-        let (main_compress, cross_compress) = pack(axis, compression.width, compression.height);
-        let (compress_x, compress_y) = pack(axis, main_compress, false);
-        let child_compression = Size::new(compress_x, compress_y);
+        let (main_compress, cross_compress, child_compression) =
+            packed_compression(axis, limits.compression());
         for (index, item) in items.iter_mut().enumerate() {
             let declared = item.declared;
             let fill_main_weight = item.main_weight(axis);
@@ -296,6 +290,27 @@ impl Pass {
     }
 }
 
+fn align(item: &mut Item, axis: Axis, alignment: Alignment, cross_extent: f32) {
+    let free = cross_extent - cross(axis, item.size);
+    let offset = match alignment {
+        Alignment::Start => 0.0,
+        Alignment::Center => free / 2.0,
+        Alignment::End => free,
+    };
+
+    match axis {
+        Axis::Horizontal => item.offset.y += offset,
+        Axis::Vertical => item.offset.x += offset,
+    }
+}
+
+fn cross(axis: Axis, size: Size) -> f32 {
+    match axis {
+        Axis::Horizontal => size.height,
+        Axis::Vertical => size.width,
+    }
+}
+
 fn cross_fill_factor(axis: Axis, size: Size<Length>) -> u16 {
     match axis {
         Axis::Horizontal => size.height.fill_factor(),
@@ -310,13 +325,6 @@ fn main(axis: Axis, size: Size) -> f32 {
     }
 }
 
-fn cross(axis: Axis, size: Size) -> f32 {
-    match axis {
-        Axis::Horizontal => size.height,
-        Axis::Vertical => size.width,
-    }
-}
-
 fn pack<T>(axis: Axis, main: T, cross: T) -> (T, T) {
     match axis {
         Axis::Horizontal => (main, cross),
@@ -324,16 +332,29 @@ fn pack<T>(axis: Axis, main: T, cross: T) -> (T, T) {
     }
 }
 
-fn align(item: &mut Item, axis: Axis, alignment: Alignment, cross_extent: f32) {
-    let free = cross_extent - cross(axis, item.size);
-    let offset = match alignment {
-        Alignment::Start => 0.0,
-        Alignment::Center => free / 2.0,
-        Alignment::End => free,
-    };
+fn packed_compression(axis: Axis, compression: Size<bool>) -> (bool, bool, Size<bool>) {
+    let (main_compress, cross_compress) = pack(axis, compression.width, compression.height);
+    let (compress_x, compress_y) = pack(axis, main_compress, false);
+    (
+        main_compress,
+        cross_compress,
+        Size::new(compress_x, compress_y),
+    )
+}
 
-    match axis {
-        Axis::Horizontal => item.offset.y += offset,
-        Axis::Vertical => item.offset.x += offset,
+#[cfg(test)]
+mod tests {
+    use kithara_test_utils::kithara;
+
+    use super::{Size, packed_compression};
+    use crate::layout::Axis;
+
+    #[kithara::test]
+    fn packed_compression_maps_main_onto_the_child_axes() {
+        let (_, _, child) = packed_compression(Axis::Horizontal, Size::new(true, false));
+        assert_eq!(child, Size::new(true, false));
+
+        let (_, _, child) = packed_compression(Axis::Vertical, Size::new(false, true));
+        assert_eq!(child, Size::new(false, true));
     }
 }

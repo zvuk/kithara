@@ -1,9 +1,5 @@
 use anyhow::Result;
-use kithara_devtools_ratchet::{
-    suppress::Suppressions,
-    violation::Violation,
-    walker::{compile_globs, matches_any, relative_to},
-};
+use kithara_devtools_ratchet::{suppress::Suppressions, violation::Violation};
 use syn::{
     Expr, ExprBreak, ExprCall, ExprForLoop, ExprLoop, ExprMacro, ExprMethodCall, ExprPath,
     ExprReturn, ExprWhile, Macro, Path,
@@ -53,32 +49,26 @@ impl Check<crate::config::IdiomsConfig> for LoopAllocation {
 
     fn run(&self, ctx: &Context<'_>) -> Result<Vec<Violation>> {
         let cfg = &ctx.config.thresholds.loop_allocation;
-        let exempt = compile_globs(&cfg.exempt_files);
-        let mut violations = Vec::new();
-        for path in ctx.scan.rs_files(ctx.scope)?.iter() {
-            let rel_path = relative_to(ctx.workspace_root, path).to_path_buf();
-            let rel = rel_path.to_string_lossy().replace('\\', "/");
-            if matches_any(&exempt, std::path::Path::new(&rel)) {
-                continue;
-            }
-            let Some(source) = ctx.scan.source(path) else {
-                continue;
-            };
-            let Ok(file) = syn::parse_file(&source) else {
-                continue;
-            };
-            let suppress = Suppressions::parse(&source);
-            let mut v = LoopVisitor {
-                rel: &rel,
-                suppress: &suppress,
-                inside_loop: 0,
-                cold_depth: 0,
-                out: &mut violations,
-            };
-            v.visit_file(&file);
-        }
-        violations.sort_by(|a, b| a.key.cmp(&b.key));
-        Ok(violations)
+        super::runner::run_exempt_suppress(
+            ctx,
+            &cfg.exempt_files,
+            super::runner::ExemptSuppressOpts {
+                normalize_match: true,
+                sort: true,
+                suppress: super::runner::SuppressSource::Scan,
+            },
+            |rel, file, suppress, violations| {
+                let mut v = LoopVisitor {
+                    suppress,
+                    rel,
+                    out: violations,
+                    cold_depth: 0,
+                    inside_loop: 0,
+                };
+                v.visit_file(file);
+                Ok(())
+            },
+        )
     }
 }
 
@@ -284,11 +274,11 @@ mod tests {
         let suppress = Suppressions::parse(src);
         let mut out = Vec::new();
         let mut v = LoopVisitor {
-            rel: "fixture.rs",
             suppress: &suppress,
-            inside_loop: 0,
-            cold_depth: 0,
             out: &mut out,
+            rel: "fixture.rs",
+            cold_depth: 0,
+            inside_loop: 0,
         };
         v.visit_file(&file);
         out.len()

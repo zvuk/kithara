@@ -3,7 +3,6 @@
 use std::error::Error;
 
 use kithara::{
-    assets::{AssetStore, StorageBackend},
     hls::{Hls, HlsConfig},
     platform::{CancelToken, time::Duration},
     stream::Stream,
@@ -29,11 +28,7 @@ async fn prefetch_403_returns_err_quickly(
 ) -> Result<(), Box<dyn Error + Send + Sync>> {
     let url = denied_key.master_url();
     let pools = pools();
-    let store = AssetStore::builder(pools.clone())
-        .backend(StorageBackend::Disk {
-            root: temp_dir.path().to_path_buf(),
-        })
-        .build();
+    let store = crate::stores::disk_store(pools.clone(), temp_dir.path());
     let config = HlsConfig::for_url(url)
         .downloader(create_test_downloader())
         .store(store)

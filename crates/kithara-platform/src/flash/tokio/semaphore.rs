@@ -7,6 +7,9 @@ use std::{
 
 use parking_lot::Mutex;
 
+use super::waiter::{
+    Parked, continue_after_engine, park_engine, park_native, retain_other_wakers, take_cancelled,
+};
 use crate::{
     flash::{
         diag::PrimKind,
@@ -100,13 +103,6 @@ impl Semaphore {
     }
 }
 
-/// How an [`AcquireOwned`] parked, so re-poll and `Drop` use the matching
-/// teardown. `Real` carries the waker clone for exact-entry removal on `Drop`.
-enum Parked {
-    Engine(system::AsyncHandle),
-    Real(Waker),
-}
-
 /// Owned permit: returns its slot to the semaphore on `Drop`.
 pub struct OwnedSemaphorePermit {
     sem: Arc<Semaphore>,
@@ -133,12 +129,8 @@ impl Future for AcquireOwned {
     /// then signal) cannot slip its wake between this check and the park.
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let this = self.get_mut();
-        if let Some(Parked::Engine(handle)) = this.pending.as_ref() {
-            if handle.granted() {
-                this.pending = None;
-            } else {
-                return Poll::Pending;
-            }
+        if !continue_after_engine(&mut this.pending) {
+            return Poll::Pending;
         }
         let mut inner = this.sem.inner.lock();
         if inner.permits > 0 {
@@ -149,16 +141,14 @@ impl Future for AcquireOwned {
         }
         match this.sem.backend {
             Backend::Engine(cvid) => {
-                let (handle, adv) = system::register_channel_async(cvid, cx.waker().clone());
-                this.pending = Some(Parked::Engine(handle));
+                let (parked, adv) = park_engine(cvid, cx.waker().clone());
+                this.pending = Some(parked);
                 drop(inner);
                 adv.fire();
             }
             Backend::Native => {
                 trace_native_from_ambient("semaphore", "acquire_park");
-                let waker = cx.waker().clone();
-                inner.wakers.push(waker.clone());
-                this.pending = Some(Parked::Real(waker));
+                this.pending = Some(park_native(cx.waker().clone(), &mut inner.wakers));
                 drop(inner);
             }
         }
@@ -170,16 +160,8 @@ impl Drop for AcquireOwned {
     /// Removes only its own waker on drop, so a `release` cannot wake an already-dropped acquirer;
     /// mirrors the same drop-race guard in `mpsc`'s `Send::drop`.
     fn drop(&mut self) {
-        match self.pending.take() {
-            Some(Parked::Real(waker)) => {
-                self.sem
-                    .inner
-                    .lock()
-                    .wakers
-                    .retain(|w| !w.will_wake(&waker));
-            }
-            Some(Parked::Engine(handle)) => drop(handle),
-            None => {}
+        if let Some(waker) = take_cancelled(&mut self.pending) {
+            retain_other_wakers(&mut self.sem.inner.lock().wakers, &waker);
         }
     }
 }

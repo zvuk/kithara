@@ -6,15 +6,19 @@ use masonry::vello::{
     peniko::ImageData,
     wgpu,
     wgpu::{
-        BindingType, BlendState, BufferBindingType, BufferUsages, Color, ColorWrites, LoadOp,
-        MultisampleState, Origin3d, PipelineCompilationOptions, PrimitiveState, PrimitiveTopology,
-        ShaderSource, ShaderStages, StoreOp, TextureAspect, TextureDimension, TextureFormat,
+        Color, LoadOp, Origin3d, StoreOp, TextureAspect, TextureDimension, TextureFormat,
         TextureUsages, TextureViewDescriptor,
     },
 };
 use num_traits::cast::AsPrimitive as _;
 
-use crate::{draw::ImageId, hosts::shader::ShaderFrame};
+use crate::{
+    draw::ImageId,
+    hosts::shader::{
+        ShaderFrame, UniformSlotLabels, WgslPipelineConfig, fragment_uniform_layout,
+        uniform_buffer_slot, wgsl_render_pipeline,
+    },
+};
 
 /// One retained shader image referenced by the Vello scene for this frame.
 #[derive(Clone, Debug, PartialEq)]
@@ -199,20 +203,16 @@ impl Slot {
         uniform_size: usize,
         size: [u32; 2],
     ) -> Self {
-        let uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("kithara_ui.shader.retained.uniforms"),
-            size: uniform_size.as_(),
-            usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        let uniform_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("kithara_ui.shader.retained.uniform_bind_group"),
-            layout: uniform_layout,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: uniform_buffer.as_entire_binding(),
-            }],
-        });
+        let (uniform_buffer, uniform_bind_group) = uniform_buffer_slot!(
+            wgpu,
+            device,
+            uniform_layout,
+            uniform_size.as_(),
+            UniformSlotLabels {
+                bind_group: "kithara_ui.shader.retained.uniform_bind_group",
+                buffer: "kithara_ui.shader.retained.uniforms",
+            }
+        );
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("kithara_ui.shader.retained.image"),
             size: wgpu::Extent3d {
@@ -243,19 +243,7 @@ impl Slot {
 }
 
 fn uniform_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
-    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-        label: Some("kithara_ui.shader.retained.uniform_layout"),
-        entries: &[wgpu::BindGroupLayoutEntry {
-            binding: 0,
-            visibility: ShaderStages::FRAGMENT,
-            ty: BindingType::Buffer {
-                ty: BufferBindingType::Uniform,
-                has_dynamic_offset: false,
-                min_binding_size: None,
-            },
-            count: None,
-        }],
-    })
+    fragment_uniform_layout!(wgpu, device, "kithara_ui.shader.retained.uniform_layout")
 }
 
 fn program_pipeline(
@@ -263,64 +251,19 @@ fn program_pipeline(
     uniform_layout: &wgpu::BindGroupLayout,
     source: &str,
 ) -> wgpu::RenderPipeline {
-    render_pipeline(
+    wgsl_render_pipeline!(
+        wgpu,
         device,
         uniform_layout,
-        source,
         TextureFormat::Rgba8Unorm,
-        None,
-        [
-            "kithara_ui.shader.retained.layout",
-            "kithara_ui.shader.retained.module",
-            "kithara_ui.shader.retained.pipeline",
-        ],
+        WgslPipelineConfig {
+            alpha_blend: false,
+            labels: [
+                "kithara_ui.shader.retained.layout",
+                "kithara_ui.shader.retained.module",
+                "kithara_ui.shader.retained.pipeline",
+            ],
+            source,
+        }
     )
-}
-
-pub(super) fn render_pipeline(
-    device: &wgpu::Device,
-    bind_group_layout: &wgpu::BindGroupLayout,
-    source: &str,
-    format: TextureFormat,
-    blend: Option<BlendState>,
-    labels: [&'static str; 3],
-) -> wgpu::RenderPipeline {
-    let [layout_label, shader_label, pipeline_label] = labels;
-    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-        label: Some(layout_label),
-        bind_group_layouts: &[bind_group_layout],
-        push_constant_ranges: &[],
-    });
-    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-        label: Some(shader_label),
-        source: ShaderSource::Wgsl(source.into()),
-    });
-    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-        label: Some(pipeline_label),
-        layout: Some(&layout),
-        vertex: wgpu::VertexState {
-            module: &shader,
-            entry_point: Some("vs_main"),
-            compilation_options: PipelineCompilationOptions::default(),
-            buffers: &[],
-        },
-        primitive: PrimitiveState {
-            topology: PrimitiveTopology::TriangleList,
-            ..PrimitiveState::default()
-        },
-        depth_stencil: None,
-        multisample: MultisampleState::default(),
-        fragment: Some(wgpu::FragmentState {
-            module: &shader,
-            entry_point: Some("fs_main"),
-            compilation_options: PipelineCompilationOptions::default(),
-            targets: &[Some(wgpu::ColorTargetState {
-                format,
-                blend,
-                write_mask: ColorWrites::ALL,
-            })],
-        }),
-        multiview: None,
-        cache: None,
-    })
 }

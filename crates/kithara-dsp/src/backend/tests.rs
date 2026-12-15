@@ -181,20 +181,32 @@ fn assert_delay_bits(name: &str, actual: &[f32], expected: &[f32]) {
     }
 }
 
+const DELAY_INPUT: [f32; 5] = [0.3, -0.7, -0.0, 0.125, -1.000_488_3];
+const DELAY_HISTORY: [f32; 5] = [0.731, -0.5, 0.0, -0.125, 1.000_244_1];
+const PARTITION_COUNTS: [usize; 6] = [0, 1, 3, 127, 2, 257];
+
+fn cycle_take(pattern: &[f32], frames: usize) -> Vec<f32> {
+    pattern.iter().copied().cycle().take(frames).collect()
+}
+
+fn for_each_partition(frames: usize, mut visit: impl FnMut(Range<usize>)) {
+    let mut start = 0_usize;
+    for count in PARTITION_COUNTS.into_iter().cycle() {
+        let end = start.saturating_add(count).min(frames);
+        visit(start..end);
+        start = end;
+        if start == frames {
+            break;
+        }
+    }
+}
+
 #[kithara::test]
 fn delay_diffusion_native_and_fallback_keep_bits_across_partitions() {
     for (name, diffuse) in diffusers() {
         for frames in SIZES {
-            let input: Vec<_> = [0.3, -0.7, -0.0, 0.125, -1.000_488_3]
-                .into_iter()
-                .cycle()
-                .take(frames)
-                .collect();
-            let history: Vec<_> = [0.731, -0.5, 0.0, -0.125, 1.000_244_1]
-                .into_iter()
-                .cycle()
-                .take(frames)
-                .collect();
+            let input = cycle_take(&DELAY_INPUT, frames);
+            let history = cycle_take(&DELAY_HISTORY, frames);
             let mut whole = input.clone();
             let whole_history = history.clone();
             let mut writes = vec![0.0; frames];
@@ -214,23 +226,21 @@ fn delay_diffusion_native_and_fallback_keep_bits_across_partitions() {
             let mut split = input;
             let split_history = history;
             let mut split_writes = vec![0.0; frames];
-            let mut start = 0_usize;
-            for count in [0, 1, 3, 127, 2, 257].into_iter().cycle() {
-                let end = start.saturating_add(count).min(frames);
+            for_each_partition(frames, |range| {
                 assert_eq!(
                     diffuse(
-                        split.get_mut(start..end).unwrap(),
-                        split_history.get(start..end).unwrap(),
+                        split.get_mut(range.clone()).expect("split input span"),
+                        split_history
+                            .get(range.clone())
+                            .expect("split history span"),
                         0.731,
-                        split_writes.get_mut(start..end).unwrap()
+                        split_writes
+                            .get_mut(range.clone())
+                            .expect("split write span")
                     ),
-                    end.wrapping_sub(start)
+                    range.end.wrapping_sub(range.start)
                 );
-                start = end;
-                if start == frames {
-                    break;
-                }
-            }
+            });
             assert_delay_bits(name, &split, &whole);
             assert_delay_bits(name, &split_writes, &writes);
         }
@@ -242,16 +252,8 @@ fn delay_fraction_native_and_fallback_preserve_fused_scalar_bits() {
     for (name, blend) in delay_blends() {
         for fraction in [0.0_f32, 0.1, 0.25, 0.731, 0.999_999_94] {
             for frames in SIZES {
-                let newer: Vec<_> = [0.3, -0.7, -0.0, 0.125, -1.000_488_3]
-                    .into_iter()
-                    .cycle()
-                    .take(frames)
-                    .collect();
-                let older: Vec<_> = [0.731, -0.5, 0.0, -0.125, 1.000_244_1]
-                    .into_iter()
-                    .cycle()
-                    .take(frames)
-                    .collect();
+                let newer = cycle_take(&DELAY_INPUT, frames);
+                let older = cycle_take(&DELAY_HISTORY, frames);
                 let expected: Vec<_> = newer
                     .iter()
                     .zip(&older)
@@ -261,23 +263,17 @@ fn delay_fraction_native_and_fallback_preserve_fused_scalar_bits() {
                 assert_eq!(blend(&newer, &older, fraction, &mut whole), frames);
                 assert_delay_bits(name, &whole, &expected);
                 let mut split = vec![0.0; frames];
-                let mut start = 0_usize;
-                for count in [0, 1, 3, 127, 2, 257].into_iter().cycle() {
-                    let end = start.saturating_add(count).min(frames);
+                for_each_partition(frames, |range| {
                     assert_eq!(
                         blend(
-                            newer.get(start..end).unwrap(),
-                            older.get(start..end).unwrap(),
+                            newer.get(range.clone()).expect("newer span"),
+                            older.get(range.clone()).expect("older span"),
                             fraction,
-                            split.get_mut(start..end).unwrap()
+                            split.get_mut(range.clone()).expect("split output span")
                         ),
-                        end.wrapping_sub(start)
+                        range.end.wrapping_sub(range.start)
                     );
-                    start = end;
-                    if start == frames {
-                        break;
-                    }
-                }
+                });
                 assert_delay_bits(name, &split, &whole);
             }
         }

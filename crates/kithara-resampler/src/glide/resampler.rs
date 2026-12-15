@@ -255,11 +255,7 @@ fn frames_for_ratio(input_frames: usize, ratio: f64) -> usize {
     let Some(input_frames) = input_frames.to_f64() else {
         return usize::MAX;
     };
-    let frames = (input_frames / ratio).ceil();
-    if !frames.is_finite() || frames <= 0.0 {
-        return 0;
-    }
-    frames.to_usize().unwrap_or(usize::MAX)
+    crate::traits::ceil_to_frames(input_frames / ratio)
 }
 
 fn initial_ramp(

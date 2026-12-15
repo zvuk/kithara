@@ -7,8 +7,8 @@ use std::{
 
 use kithara_abr::{AbrMode, AbrReason, AbrState, VariantIndex};
 use kithara_assets::{
-    AcquisitionResult, AssetResource, AssetScope, AssetSource, AssetStore, StorageBackend,
-    WriteSide,
+    AcquisitionResult, AssetResource, AssetScope, AssetSource, AssetStore, ResourceKey,
+    StorageBackend, WriteSide,
 };
 use kithara_drm::DecryptContext;
 use kithara_events::EventBus;
@@ -176,6 +176,20 @@ fn active_session(v: &Arc<HlsVariant>, ctx: &PlanCtx, position: u64) -> HlsSessi
     )
 }
 
+fn commit_key(scope: &TestAssetScope, key: &ResourceKey, data: &[u8]) {
+    let AcquisitionResult::Pending(writer) = scope
+        .store()
+        .acquire_resource(key, None)
+        .expect("acquire resource")
+    else {
+        panic!("resource must be pending");
+    };
+    writer.write_at(0, data).expect("write resource");
+    writer
+        .commit(Some(data.len() as u64))
+        .expect("commit resource");
+}
+
 fn make_var(variant: usize, init_size: u64, media_sizes: &[u64], ctx: &PlanCtx) -> Arc<HlsVariant> {
     let init = make_init(init_size, &ctx.scope);
     let segments: Vec<Segment> = media_sizes
@@ -302,25 +316,11 @@ async fn cache_complete_publishes_once_after_full_commit() {
     .into_variant(0, &ctx, PlaylistTail::Complete);
 
     if let Some(init) = v.init() {
-        let key = init.resource_id().clone();
-        let AcquisitionResult::Pending(writer) =
-            ctx.scope.store().acquire_resource(&key, None).unwrap()
-        else {
-            panic!("init must acquire as Pending");
-        };
-        writer.write_at(0, b"initinit").unwrap();
-        writer.commit(Some(8)).unwrap();
+        commit_key(&ctx.scope, init.resource_id(), b"initinit");
         init.state().mark_loaded();
     }
     for segment in v.segments().iter() {
-        let key = segment.resource_id().clone();
-        let AcquisitionResult::Pending(writer) =
-            ctx.scope.store().acquire_resource(&key, None).unwrap()
-        else {
-            panic!("segment must acquire as Pending");
-        };
-        writer.write_at(0, b"data").unwrap();
-        writer.commit(Some(4)).unwrap();
+        commit_key(&ctx.scope, segment.resource_id(), b"data");
         segment.state().mark_loaded();
     }
 
@@ -354,22 +354,9 @@ async fn range_ready_clamps_tail_seek_alias_to_eof() {
     }
     .into_variant(0, &ctx, PlaylistTail::Complete);
     for segment in v.segments().iter() {
-        let key = segment.resource_id().clone();
-        let AcquisitionResult::Pending(writer) = ctx
-            .scope
-            .store()
-            .acquire_resource(&key, None)
-            .expect("acquire segment")
-        else {
-            panic!("segment resource must be pending");
-        };
         let segment_len =
             usize::try_from(segment.len()).expect("test segment length must fit usize");
-        let bytes = vec![0u8; segment_len];
-        writer.write_at(0, &bytes).expect("write segment");
-        writer
-            .commit(Some(bytes.len() as u64))
-            .expect("commit segment");
+        commit_key(&ctx.scope, segment.resource_id(), &vec![0u8; segment_len]);
     }
 
     let anchor = v.segment_byte_offset(1).expect("segment 1 offset");
@@ -470,18 +457,12 @@ async fn late_prefix_size_probe_keeps_preroll_reads_on_their_resource(#[case] co
     }
     .into_variant(0, &ctx, PlaylistTail::Complete);
     for idx in [1_u32, 2] {
-        let key = variant.segments()[idx as usize].resource_id().clone();
-        let AcquisitionResult::Pending(writer) = ctx
-            .scope
-            .store()
-            .acquire_resource(&key, None)
-            .expect("acquire segment")
-        else {
-            panic!("fresh segment must acquire a writer");
-        };
         let value = u8::try_from(idx).expect("fixture value");
-        writer.write_at(0, &[value; 100]).expect("write segment");
-        drop(writer.commit(Some(100)).expect("commit segment"));
+        commit_key(
+            &ctx.scope,
+            variant.segments()[idx as usize].resource_id(),
+            &[value; 100],
+        );
         settle_seg(&variant, &ctx, idx, 100);
     }
     let anchor = variant
@@ -1088,16 +1069,6 @@ async fn read_at_zero_holds_pending_while_init_unsized(#[case] retained: bool) {
         "the trap: segment 0 is addressable at offset 0 while the init is unsized"
     );
 
-    // Commit segment 0's bytes so an *unguarded* read_at(0) would serve them.
-    let seg0_key = v.segments()[0].resource_id().clone();
-    let AcquisitionResult::Pending(writer) = ctx
-        .scope
-        .store()
-        .acquire_resource(&seg0_key, None)
-        .expect("acquire segment 0")
-    else {
-        panic!("segment 0 resource must be pending");
-    };
     // Commit a full 1024-byte segment (matching the size atom) so an unguarded
     // read_at(0) resolves a satisfiable range and returns the bytes — making
     // this a genuine red-without-the-guard regression, not a range-pending
@@ -1105,10 +1076,7 @@ async fn read_at_zero_holds_pending_while_init_unsized(#[case] retained: bool) {
     // init's `ftyp`".
     let mut media = vec![0u8; 1024];
     media[..4].copy_from_slice(b"RIFF");
-    writer.write_at(0, &media).expect("write segment 0");
-    writer
-        .commit(Some(media.len() as u64))
-        .expect("commit segment 0");
+    commit_key(&ctx.scope, v.segments()[0].resource_id(), &media);
 
     let mut buf = [0u8; 64];
     let outcome = v.read_at(0, &mut buf).expect("read_at(0)");
@@ -4051,23 +4019,13 @@ async fn a_settle_after_the_space_re_mint_applies_immediately() {
 }
 
 fn write_seg_bytes(v: &Arc<HlsVariant>, ctx: &PlanCtx, idx: u32, len: u64) {
-    let key = v
-        .segments()
+    let segments = v.segments();
+    let key = segments
         .segment(idx as usize)
         .expect("retained segment")
-        .resource_id()
-        .clone();
-    let AcquisitionResult::Pending(writer) = ctx
-        .scope
-        .store()
-        .acquire_resource(&key, None)
-        .expect("acquire segment")
-    else {
-        panic!("segment resource must be pending");
-    };
+        .resource_id();
     let bytes: Vec<u8> = (0..len).map(|b| b.to_le_bytes()[0]).collect();
-    writer.write_at(0, &bytes).expect("write segment");
-    writer.commit(Some(len)).expect("commit segment");
+    commit_key(&ctx.scope, key, &bytes);
 }
 
 #[kithara::test(tokio)]

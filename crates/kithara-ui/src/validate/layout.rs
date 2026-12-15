@@ -2,7 +2,10 @@ use std::collections::BTreeSet;
 
 use super::{
     binding::{BindingSide, check_binding, consts::BLOCK_HIDDEN},
-    measure::{Sibling, check_block_position, check_measured_box, check_reveal, check_thresholds},
+    measure::{
+        Sibling, check_block_position, check_measured_box, check_reveal, check_thresholds,
+        walk_exclusive_branches,
+    },
     module::{claim, record_block},
     path::{NodePath, check_id, check_state_id},
 };
@@ -113,24 +116,21 @@ fn walk_adaptive(
     let here = path.push(format!("Adaptive({id})"));
     check_id(&id.0, origin)?;
     check_layout_steps(id, steps, &here, origin)?;
-    let taken = seen.clone();
-    for (index, branch) in std::iter::once((0, base.as_ref())).chain(
+    let branches = std::iter::once((0, base.as_ref())).chain(
         steps
             .iter()
             .enumerate()
             .map(|(index, step)| (index + 1, &step.node)),
-    ) {
-        let mut claimed = taken.clone();
+    );
+    walk_exclusive_branches(branches, seen, |(index, branch), claimed| {
         walk_layout(
             branch,
             &here.push(format!("[{index}]")),
             origin,
-            &mut claimed,
+            claimed,
             Sibling::Only,
-        )?;
-        seen.extend(claimed);
-    }
-    Ok(())
+        )
+    })
 }
 
 /// Two pages never stand at once, so each claims its instances against what stood before the tabs
@@ -159,19 +159,15 @@ fn walk_tabs(
             path: here.render(),
         });
     }
-    let taken = seen.clone();
-    for (page, node) in pages {
-        let mut claimed = taken.clone();
+    walk_exclusive_branches(pages, seen, |(page, node), claimed| {
         walk_layout(
             node,
             &here.push(format!("[{page}]")),
             origin,
-            &mut claimed,
+            claimed,
             Sibling::Only,
-        )?;
-        seen.extend(claimed);
-    }
-    Ok(())
+        )
+    })
 }
 
 pub(crate) fn check_layout_measure(

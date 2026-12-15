@@ -20,7 +20,12 @@ use super::{nextest, tools as job_tools};
 use crate::{
     apple::{ios_deployment_target, require_local_framework, set_simulator_bindgen_args},
     child,
-    ci::{build_cache, config::CiConfig, process::Process, verdict, xcresult},
+    ci::{
+        build_cache,
+        config::CiConfig,
+        process::{Process, is_git_sha},
+        verdict, xcresult,
+    },
     consts,
     test_server::TestServer,
 };
@@ -497,7 +502,7 @@ fn publish_ios_build(process: &Process, archive: &Path) -> Result<()> {
     let source =
         utf8_var(process, "CI_COMMIT_SHA").context("the iOS archive needs CI_COMMIT_SHA")?;
     ensure!(
-        source.len() == 40 && source.chars().all(|c| c.is_ascii_hexdigit()),
+        is_git_sha(&source),
         "CI_COMMIT_SHA `{source}` is not the commit that compiled the iOS suite"
     );
     let checkout = process
@@ -507,10 +512,7 @@ fn publish_ios_build(process: &Process, archive: &Path) -> Result<()> {
     let checkout = checkout
         .to_str()
         .context("the iOS producer checkout is not utf-8")?;
-    let digest =
-        hex::encode(Sha256::digest(fs::read(archive).with_context(|| {
-            format!("read iOS Rust archive {}", archive.display())
-        })?));
+    let digest = ios_archive_sha256(archive)?;
     let dotenv = process.root().join(".ci-artifacts/ios/clone.env");
     if let Some(parent) = dotenv.parent() {
         fs::create_dir_all(parent).with_context(|| format!("create {}", parent.display()))?;
@@ -552,14 +554,18 @@ fn require_ios_build(process: &Process) -> Result<()> {
     let expected_digest = utf8_var(process, "KITHARA_IOS_ARCHIVE_SHA256")
         .context("the iOS consumer needs KITHARA_IOS_ARCHIVE_SHA256")?;
     let archive = ios_archive_path(process);
-    let actual =
-        hex::encode(Sha256::digest(fs::read(&archive).with_context(|| {
-            format!("read iOS Rust archive {}", archive.display())
-        })?));
+    let actual = ios_archive_sha256(&archive)?;
     if actual != expected_digest {
         bail!("iOS Rust archive contents do not match the producer receipt");
     }
     require_xctestrun(process)
+}
+
+fn ios_archive_sha256(archive: &Path) -> Result<String> {
+    Ok(hex::encode(Sha256::digest(
+        fs::read(archive)
+            .with_context(|| format!("read iOS Rust archive {}", archive.display()))?,
+    )))
 }
 
 fn utf8_var(process: &Process, name: &str) -> Option<String> {

@@ -2,10 +2,22 @@
 //! available_ranges, final_len}`.
 
 mod support;
+#[path = "support/commit.rs"]
+mod support_commit;
+#[path = "support/disk.rs"]
+mod support_disk;
+#[path = "support/memory.rs"]
+mod support_memory;
+#[path = "support/pending.rs"]
+mod support_pending;
 
-use kithara_assets::{AcquisitionResult, AssetStore, ReadSide, StorageBackend, WriteSide};
-use kithara_test_utils::kithara;
+use kithara_assets::{ReadSide, WriteSide};
+use kithara_test_utils::{bufpool::pools, kithara};
 use support::{Test, resource, source};
+use support_commit::write_commit;
+use support_disk::disk_store;
+use support_memory::memory_store;
+use support_pending::pending;
 use tempfile::tempdir;
 
 const ROOT: &str = "availability-p2";
@@ -13,11 +25,7 @@ const ROOT: &str = "availability-p2";
 #[kithara::test(native, timeout(Long))]
 fn disk_store_empty_aggregate_returns_empty() {
     let dir = tempdir().unwrap();
-    let store = AssetStore::builder(support::pools())
-        .backend(StorageBackend::Disk {
-            root: (dir.path()).into(),
-        })
-        .build();
+    let store = disk_store(dir.path());
     let scope = store.scope::<Test>(&source(ROOT)).unwrap();
 
     let key = scope.key(&resource("segments/0001.bin")).unwrap();
@@ -32,9 +40,7 @@ fn disk_store_empty_aggregate_returns_empty() {
 
 #[kithara::test(timeout(Long))]
 fn mem_store_empty_aggregate_returns_empty() {
-    let store = AssetStore::builder(support::pools())
-        .backend(StorageBackend::Memory)
-        .build();
+    let store = memory_store();
     let scope = store.scope::<Test>(&source(ROOT)).unwrap();
 
     let key = scope.key(&resource("segments/0001.bin")).unwrap();
@@ -45,16 +51,11 @@ fn mem_store_empty_aggregate_returns_empty() {
 
 #[kithara::test(timeout(Long))]
 fn unknown_length_read_clears_the_destination() {
-    let pools = support::pools();
-    let store = AssetStore::builder(pools.clone())
-        .backend(StorageBackend::Memory)
-        .build();
+    let pools = pools();
+    let store = memory_store();
     let scope = store.scope::<Test>(&source(ROOT)).unwrap();
     let key = scope.key(&resource("segments/unknown.bin")).unwrap();
-    let AcquisitionResult::Pending(writer) = scope.store().acquire_resource(&key, None).unwrap()
-    else {
-        panic!("fresh acquire must be Pending");
-    };
+    let writer = pending(scope.store().acquire_resource(&key, None).unwrap());
     let reader = writer.commit(None).unwrap();
     assert_eq!(reader.len(), None, "fixture must have no committed length");
 
@@ -68,20 +69,14 @@ fn unknown_length_read_clears_the_destination() {
 #[kithara::test(native, timeout(Long))]
 fn disk_store_slow_path_finds_committed_file() {
     let dir = tempdir().unwrap();
-    let store = AssetStore::builder(support::pools())
-        .backend(StorageBackend::Disk {
-            root: (dir.path()).into(),
-        })
-        .build();
+    let store = disk_store(dir.path());
     let scope = store.scope::<Test>(&source(ROOT)).unwrap();
 
     let key = scope.key(&resource("segments/0001.bin")).unwrap();
-    let AcquisitionResult::Pending(res) = scope.store().acquire_resource(&key, None).unwrap()
-    else {
-        panic!("fresh acquire must be Pending");
-    };
-    res.write_at(0, b"hello world").unwrap();
-    drop(res.commit(Some(11)).unwrap());
+    write_commit(
+        scope.store().acquire_resource(&key, None).unwrap(),
+        b"hello world",
+    );
 
     assert_eq!(scope.store().final_len(&key), Some(11));
     assert!(scope.store().contains_range(&key, 0..11));
@@ -96,20 +91,11 @@ fn disk_store_slow_path_finds_committed_file() {
 #[kithara::test(native, timeout(Long))]
 fn remove_resource_clears_aggregate_remove_call() {
     let dir = tempdir().unwrap();
-    let store = AssetStore::builder(support::pools())
-        .backend(StorageBackend::Disk {
-            root: (dir.path()).into(),
-        })
-        .build();
+    let store = disk_store(dir.path());
     let scope = store.scope::<Test>(&source(ROOT)).unwrap();
 
     let key = scope.key(&resource("segments/0001.bin")).unwrap();
-    let AcquisitionResult::Pending(res) = scope.store().acquire_resource(&key, None).unwrap()
-    else {
-        panic!("fresh acquire must be Pending");
-    };
-    res.write_at(0, b"data").unwrap();
-    drop(res.commit(Some(4)).unwrap());
+    write_commit(scope.store().acquire_resource(&key, None).unwrap(), b"data");
 
     scope.store().remove_resource(&key).unwrap();
     assert_eq!(scope.store().final_len(&key), None);

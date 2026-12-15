@@ -257,12 +257,7 @@ fn mpeg_wav_at_the_current_cursor_uses_that_payload() {
     let suffix = kithara_test_fixtures::assets::decoder_mp3_wave_plain()
         .bytes()
         .to_vec();
-    let prefix = pcm_fmt_wav(1, 16, 2);
-    let at = u64::try_from(prefix.len()).expect("WAV fits u64");
-    let mut bytes = prefix;
-    bytes.extend_from_slice(&suffix);
-    let mut cursor = Cursor::new(bytes);
-    cursor.seek(SeekFrom::Start(at)).expect("seek");
+    let cursor = cursor_after_prefix(pcm_fmt_wav(1, 16, 2), &suffix);
     let media = MediaInfo::builder()
         .codec(AudioCodec::Mp3)
         .container(ContainerFormat::Wav)
@@ -281,12 +276,7 @@ fn symphonia_pcm_opens_the_wav_at_the_current_cursor() {
     let suffix = kithara_test_fixtures::assets::fixed_constant_wav_cd_half_1024()
         .bytes()
         .to_vec();
-    let prefix = pcm_fmt_wav(1, 16, 2);
-    let at = u64::try_from(prefix.len()).expect("WAV fits u64");
-    let mut bytes = prefix;
-    bytes.extend_from_slice(&suffix);
-    let mut cursor = Cursor::new(bytes);
-    cursor.seek(SeekFrom::Start(at)).expect("seek");
+    let cursor = cursor_after_prefix(pcm_fmt_wav(1, 16, 2), &suffix);
     let media = MediaInfo::builder()
         .codec(AudioCodec::Pcm)
         .container(ContainerFormat::Wav)
@@ -305,11 +295,7 @@ fn symphonia_pcm_opens_the_wav_at_the_current_cursor() {
 fn mpeg_wav_gapless_comes_from_the_wav_at_the_cursor() {
     let first = lame_mpeg_wav(576, 100);
     let second = lame_mpeg_wav(100, 200);
-    let at = u64::try_from(first.len()).expect("WAV fits u64");
-    let mut bytes = first.clone();
-    bytes.extend_from_slice(&second);
-    let mut cursor = Cursor::new(bytes);
-    cursor.seek(SeekFrom::Start(at)).expect("seek");
+    let cursor = cursor_after_prefix(first.clone(), &second);
     let media = MediaInfo::builder()
         .codec(AudioCodec::Mp3)
         .container(ContainerFormat::Wav)
@@ -339,48 +325,7 @@ fn mpeg_wav_gapless_comes_from_the_wav_at_the_cursor() {
 }
 
 #[cfg(feature = "symphonia")]
-fn lame_mpeg_wav(enc_delay: u32, enc_padding: u32) -> Vec<u8> {
-    let mut frame = vec![0u8; 417];
-    frame[0] = 0xff;
-    frame[1] = 0xfb;
-    frame[2] = 0x90;
-    frame[3] = 0x00;
-    let tag_off = 36;
-    frame[tag_off..tag_off + 4].copy_from_slice(b"Xing");
-    frame[tag_off + 4..tag_off + 8].copy_from_slice(&0x0000_000f_u32.to_be_bytes());
-    frame[tag_off + 8..tag_off + 12].copy_from_slice(&100_u32.to_be_bytes());
-    frame[tag_off + 12..tag_off + 16].copy_from_slice(&38_400_u32.to_be_bytes());
-    frame[tag_off + 116..tag_off + 120].copy_from_slice(&0_u32.to_be_bytes());
-    let lame_off = tag_off + 120;
-    frame[lame_off..lame_off + 4].copy_from_slice(b"LAME");
-    let trim = (enc_delay << 12) | (enc_padding & 0xfff);
-    frame[lame_off + 21] = u8::try_from((trim >> 16) & 0xff).expect("trim byte");
-    frame[lame_off + 22] = u8::try_from((trim >> 8) & 0xff).expect("trim byte");
-    frame[lame_off + 23] = u8::try_from(trim & 0xff).expect("trim byte");
-    let data_len = u32::try_from(frame.len()).expect("frame fits u32");
-    let size = 4 + 8 + 16 + 8 + data_len + data_len % 2;
-    let mut wav = Vec::with_capacity(usize::try_from(size + 8).expect("wav fits"));
-    wav.extend_from_slice(b"RIFF");
-    wav.extend_from_slice(&size.to_le_bytes());
-    wav.extend_from_slice(b"WAVEfmt ");
-    wav.extend_from_slice(&16_u32.to_le_bytes());
-    wav.extend_from_slice(&0x55_u16.to_le_bytes());
-    wav.extend_from_slice(&2_u16.to_le_bytes());
-    wav.extend_from_slice(&44_100_u32.to_le_bytes());
-    wav.extend_from_slice(&16_000_u32.to_le_bytes());
-    wav.extend_from_slice(&1_u16.to_le_bytes());
-    wav.extend_from_slice(&0_u16.to_le_bytes());
-    wav.extend_from_slice(b"data");
-    wav.extend_from_slice(&data_len.to_le_bytes());
-    wav.extend_from_slice(&frame);
-    if data_len % 2 == 1 {
-        wav.push(0);
-    }
-    wav
-}
-
-#[cfg(feature = "symphonia")]
-fn wav_around(frame: &[u8]) -> Vec<u8> {
+fn mpeg_wav_container(frame: &[u8]) -> Vec<u8> {
     let data_len = u32::try_from(frame.len()).expect("frame fits u32");
     let size = 4 + 8 + 16 + 8 + data_len + data_len % 2;
     let mut wav = Vec::with_capacity(usize::try_from(size + 8).expect("wav fits"));
@@ -401,6 +346,38 @@ fn wav_around(frame: &[u8]) -> Vec<u8> {
         wav.push(0);
     }
     wav
+}
+
+#[cfg(feature = "symphonia")]
+fn lame_mpeg_wav(enc_delay: u32, enc_padding: u32) -> Vec<u8> {
+    let mut frame = vec![0u8; 417];
+    frame[0] = 0xff;
+    frame[1] = 0xfb;
+    frame[2] = 0x90;
+    frame[3] = 0x00;
+    let tag_off = 36;
+    frame[tag_off..tag_off + 4].copy_from_slice(b"Xing");
+    frame[tag_off + 4..tag_off + 8].copy_from_slice(&0x0000_000f_u32.to_be_bytes());
+    frame[tag_off + 8..tag_off + 12].copy_from_slice(&100_u32.to_be_bytes());
+    frame[tag_off + 12..tag_off + 16].copy_from_slice(&38_400_u32.to_be_bytes());
+    frame[tag_off + 116..tag_off + 120].copy_from_slice(&0_u32.to_be_bytes());
+    let lame_off = tag_off + 120;
+    frame[lame_off..lame_off + 4].copy_from_slice(b"LAME");
+    let trim = (enc_delay << 12) | (enc_padding & 0xfff);
+    frame[lame_off + 21] = u8::try_from((trim >> 16) & 0xff).expect("trim byte");
+    frame[lame_off + 22] = u8::try_from((trim >> 8) & 0xff).expect("trim byte");
+    frame[lame_off + 23] = u8::try_from(trim & 0xff).expect("trim byte");
+    mpeg_wav_container(&frame)
+}
+
+#[cfg(any(feature = "symphonia", apple_backend))]
+fn cursor_after_prefix(prefix: Vec<u8>, suffix: &[u8]) -> Cursor<Vec<u8>> {
+    let at = u64::try_from(prefix.len()).expect("prefix fits u64");
+    let mut bytes = prefix;
+    bytes.extend_from_slice(suffix);
+    let mut cursor = Cursor::new(bytes);
+    cursor.seek(SeekFrom::Start(at)).expect("seek");
+    cursor
 }
 
 #[cfg(feature = "symphonia")]
@@ -460,7 +437,7 @@ fn mpeg_wav_gapless_stops_at_the_data_chunk() {
         frame[40..44].copy_from_slice(&0x0000_000f_u32.to_be_bytes());
         frame
     };
-    let wav = wav_around(&frame);
+    let wav = mpeg_wav_container(&frame);
     let mut followed = wav.clone();
     let mut tail = vec![0u8; 52 + 24];
     tail[52..56].copy_from_slice(b"LAME");
@@ -547,7 +524,7 @@ fn failed_mpeg_wav_open_restores_the_caller_cursor() {
 #[cfg(feature = "symphonia")]
 #[kithara::test]
 fn failed_mpeg_wav_open_after_the_data_seek_restores_the_caller_cursor() {
-    let wav = wav_around(&[]);
+    let wav = mpeg_wav_container(&[]);
     let at = 16_u64;
     let mut bytes = vec![0_u8; usize::try_from(at).expect("prefix fits")];
     bytes.extend_from_slice(&wav);
@@ -672,14 +649,9 @@ fn apple_flac_at_a_later_cursor_stays_on_the_first_stream() {
 #[cfg(apple_backend)]
 #[kithara::test(platform = apple)]
 fn apple_opens_the_wav_at_the_current_cursor() {
-    let mono = pcm_fmt_wav(1, 16, 2);
     let mut stereo = pcm_fmt_wav(2, 16, 4);
     stereo[28..32].copy_from_slice(&(44_100_u32 * 4).to_le_bytes());
-    let at = u64::try_from(mono.len()).expect("WAV fits u64");
-    let mut bytes = mono;
-    bytes.extend_from_slice(&stereo);
-    let mut cursor = Cursor::new(bytes);
-    cursor.seek(SeekFrom::Start(at)).expect("seek");
+    let cursor = cursor_after_prefix(pcm_fmt_wav(1, 16, 2), &stereo);
     let media = MediaInfo::builder()
         .codec(AudioCodec::Pcm)
         .container(ContainerFormat::Wav)

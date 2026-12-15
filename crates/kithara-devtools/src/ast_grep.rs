@@ -699,12 +699,7 @@ mod tests {
             "#[cfg(test)] fn fixture() -> u32 { 42 } fn production() -> u32 { 42 }",
             "fn production() -> u32 { #[cfg(test)] fn fixture() -> u32 { 42 } 42 }",
         ] {
-            let (_root, ctx, args) = grouped_fixture(source, "error");
-            let error = run_grouped(&args, &ctx).expect_err("production finding remains");
-            let findings = error
-                .downcast_ref::<crate::verdict::NotClean>()
-                .expect("lint verdict");
-            assert_eq!(findings.findings, Some(1));
+            assert_eq!(grouped_findings(source, "error"), Some(1));
         }
     }
 
@@ -741,11 +736,7 @@ mod tests {
         args.fix = true;
         let error = super::run(&args, &ctx).expect_err("target and checked tree must coincide");
         assert!(error.to_string().contains("workspace root"));
-        assert_eq!(
-            fs::read_to_string(root.path().join("crates/example/src/lib.rs"))
-                .expect("unchanged source"),
-            "fn production() -> u32 { 42 }",
-        );
+        assert_eq!(read_example_lib(&root), "fn production() -> u32 { 42 }",);
     }
 
     #[test]
@@ -809,11 +800,7 @@ mod tests {
         fs::write(&rule, format!("{source}fix: '43'\n")).expect("fix rule");
         args.fix = true;
         super::run_native(&args, &ctx).expect("native rewrite");
-        assert_eq!(
-            fs::read_to_string(root.path().join("crates/example/src/lib.rs"))
-                .expect("fixed source"),
-            "fn production() -> u32 { 43 }",
-        );
+        assert_eq!(read_example_lib(&root), "fn production() -> u32 { 43 }",);
         assert!(run_grouped(&args, &ctx).is_ok());
     }
 
@@ -979,16 +966,41 @@ mod tests {
         }
     }
 
-    #[test]
-    fn raw_test_without_block_on_autofixes_to_native() {
-        let source = "#[test]\nfn t() { assert!(true); }\n";
+    fn example_lib(root: &tempfile::TempDir) -> PathBuf {
+        root.path().join("crates/example/src/lib.rs")
+    }
+
+    fn read_example_lib(root: &tempfile::TempDir) -> String {
+        fs::read_to_string(example_lib(root)).expect("example lib source")
+    }
+
+    fn native_fix_with_raw_rules(source: &str) -> String {
         let (root, ctx, mut args) = grouped_fixture(source, "error");
         install_raw_test_rules(&root);
         args.fix = true;
         super::run_native(&args, &ctx).expect("native rewrite");
+        read_example_lib(&root)
+    }
+
+    fn grouped_findings(source: &str, severity: &str) -> Option<usize> {
+        let (_root, ctx, args) = grouped_fixture(source, severity);
+        run_grouped(&args, &ctx).err().and_then(|error| {
+            error
+                .downcast_ref::<crate::verdict::NotClean>()
+                .expect("lint verdict")
+                .findings
+        })
+    }
+
+    fn assert_rule_count(rule: &str, source: &str, expected: usize) {
+        assert_eq!(rule_hits(rule, source), expected, "{source}");
+    }
+
+    #[test]
+    fn raw_test_without_block_on_autofixes_to_native() {
+        let source = "#[test]\nfn t() { assert!(true); }\n";
         assert_eq!(
-            fs::read_to_string(root.path().join("crates/example/src/lib.rs"))
-                .expect("fixed source"),
+            native_fix_with_raw_rules(source),
             "#[kithara::test(native)]\nfn t() { assert!(true); }\n",
         );
     }
@@ -1026,12 +1038,8 @@ mod tests {
             "#[test]\n/// doc\nfn t() { runtime.block_on(fut); }\n",
             "#[test]\n// comment\nfn t() { runtime.block_on(fut); }\n",
         ] {
-            assert_eq!(
-                rule_hits("arch.no-raw-test-block-on.yml", source),
-                1,
-                "{source}"
-            );
-            assert_eq!(rule_hits("arch.no-raw-test.yml", source), 0, "{source}");
+            assert_rule_count("arch.no-raw-test-block-on.yml", source, 1);
+            assert_rule_count("arch.no-raw-test.yml", source, 0);
         }
 
         // Lookalikes are not `block_on` invocations and still autofix.
@@ -1045,23 +1053,14 @@ mod tests {
             "#[test]\nfn t() { assert_eq!(some_fn(block_on), other()); }\n",
             "#[test]\nfn t() { assert_eq!(some_fn(block_on), some_fn2(block_on)); }\n",
         ] {
-            assert_eq!(
-                rule_hits("arch.no-raw-test-block-on.yml", source),
-                0,
-                "{source}"
-            );
-            assert_eq!(rule_hits("arch.no-raw-test.yml", source), 1, "{source}");
+            assert_rule_count("arch.no-raw-test-block-on.yml", source, 0);
+            assert_rule_count("arch.no-raw-test.yml", source, 1);
         }
 
         // Applying both rules leaves the block_on test untouched.
         let source = "#[test]\nfn t() { runtime.block_on(kithara_platform::time::sleep(1)); }\n";
-        let (root, ctx, mut args) = grouped_fixture(source, "error");
-        install_raw_test_rules(&root);
-        args.fix = true;
-        super::run_native(&args, &ctx).expect("native rewrite");
         assert_eq!(
-            fs::read_to_string(root.path().join("crates/example/src/lib.rs"))
-                .expect("unchanged source"),
+            native_fix_with_raw_rules(source),
             source,
             "block_on test must not be rewritten to #[kithara::test(native)]",
         );
@@ -1070,13 +1069,8 @@ mod tests {
     #[test]
     fn raw_test_with_a_borrowed_block_on_callee_is_not_autofixed() {
         let source = "#[test]\nfn t() { (&futures_lite::future::block_on)(timer_future); }\n";
-        let (root, ctx, mut args) = grouped_fixture(source, "error");
-        install_raw_test_rules(&root);
-        args.fix = true;
-        super::run_native(&args, &ctx).expect("native rewrite");
         assert_eq!(
-            fs::read_to_string(root.path().join("crates/example/src/lib.rs"))
-                .expect("unchanged source"),
+            native_fix_with_raw_rules(source),
             source,
             "borrowed block_on callee must not be rewritten to #[kithara::test(native)]",
         );
@@ -1087,13 +1081,8 @@ mod tests {
         // `fn b` drives `block_on`, but `#[test]` belongs to `fn a`, whose empty
         // body must still autofix; the `precedes` search must not bleed past `fn a`.
         let source = "#[test]\n#[ignore]\nfn a() {}\nfn b() { runtime.block_on(fut); }\n";
-        let (root, ctx, mut args) = grouped_fixture(source, "error");
-        install_raw_test_rules(&root);
-        args.fix = true;
-        super::run_native(&args, &ctx).expect("native rewrite");
         assert_eq!(
-            fs::read_to_string(root.path().join("crates/example/src/lib.rs"))
-                .expect("fixed source"),
+            native_fix_with_raw_rules(source),
             "#[kithara::test(native)]\n#[ignore]\nfn a() {}\nfn b() { runtime.block_on(fut); }\n",
         );
     }
@@ -1703,11 +1692,7 @@ fn compose(prefix: String, name: &str, a: u64, b: u64, host: &str) {
             "web_time::Duration::from_millis(1)",
         ] {
             let source = format!("#[kithara::test(timeout({foreign}))]\nfn timed() {{}}");
-            assert_eq!(
-                rule_hits("arch.no-direct-time.yml", &source),
-                1,
-                "{foreign}"
-            );
+            assert_rule_count("arch.no-direct-time.yml", &source, 1);
         }
         let source = "#[kithara::test(timeout(Duration::from_millis(1)))]\nfn scoped() {}\n\
             #[kithara::test(timeout(kithara_platform::time::Duration::from_millis(1)))]\n\

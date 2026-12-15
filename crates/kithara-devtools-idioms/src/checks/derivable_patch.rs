@@ -1,12 +1,9 @@
-use std::fs;
-
 use anyhow::Result;
-use kithara_devtools_ratchet::{violation::Violation, walker::relative_to};
+use kithara_devtools_ratchet::violation::Violation;
 use quote::ToTokens;
 use syn::{Attribute, visit, visit::Visit};
 
 use super::{Check, Context};
-use crate::config::DerivableSeverity;
 
 pub(crate) struct DerivablePatch;
 
@@ -17,34 +14,28 @@ impl Check<crate::config::IdiomsConfig> for DerivablePatch {
 
     fn run(&self, ctx: &Context<'_>) -> Result<Vec<Violation>> {
         let config = &ctx.config.thresholds.derivable_patch;
-        if !config.enabled {
-            return Ok(Vec::new());
+        super::runner::DerivableRule {
+            id: self.id(),
+            enabled: config.enabled,
+            severity: config.severity,
         }
-        let mut out = Vec::new();
-        for path in ctx.scan.rs_files(ctx.scope)?.iter() {
-            let source = fs::read_to_string(path)?;
-            let relative = relative_to(ctx.workspace_root, path).to_string_lossy();
-            for line in check_source(&source) {
-                let key = format!("{relative}:{line}:0");
-                let message = "verbose humantime patch attribute: use #[patch(humantime)]";
-                out.push(match config.severity {
-                    DerivableSeverity::Deny => Violation::deny(self.id(), key, message),
-                    DerivableSeverity::Warn => Violation::warn(self.id(), key, message),
-                });
-            }
-        }
-        out.sort_by(|a, b| a.key.cmp(&b.key));
-        Ok(out)
+        .run(ctx, check_source, |_| {
+            "verbose humantime patch attribute: use #[patch(humantime)]".to_owned()
+        })
     }
 }
 
-fn check_source(source: &str) -> Vec<usize> {
+fn check_source(source: &str) -> Vec<(String, usize)> {
     let Ok(file) = syn::parse_file(source) else {
         return Vec::new();
     };
     let mut visitor = PatchVisitor::default();
     visitor.visit_file(&file);
-    visitor.findings
+    visitor
+        .findings
+        .into_iter()
+        .map(|line| (String::new(), line))
+        .collect()
 }
 
 #[derive(Default)]

@@ -1,7 +1,7 @@
 use proc_macro::TokenStream;
 use proc_macro2::TokenStream as TokenStream2;
 use quote::quote;
-use syn::{Data, DeriveInput, Error, Fields, parse_macro_input};
+use syn::{DeriveInput, Error, parse_macro_input};
 
 pub(crate) fn expand(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
@@ -11,22 +11,18 @@ pub(crate) fn expand(input: TokenStream) -> TokenStream {
 }
 
 fn derive(input: &DeriveInput) -> syn::Result<proc_macro2::TokenStream> {
-    let Data::Struct(data) = &input.data else {
-        return Err(Error::new_spanned(
+    let fields = crate::support::named_struct_fields(
+        input,
+        Error::new_spanned(
             &input.ident,
             "SkinWalk can only be derived for structs with named fields",
-        ));
-    };
-    let Fields::Named(fields) = &data.fields else {
-        return Err(Error::new_spanned(
-            &input.ident,
-            "SkinWalk requires named fields",
-        ));
-    };
+        ),
+        Error::new_spanned(&input.ident, "SkinWalk requires named fields"),
+    )?;
 
     let mut frame_walks = TokenStream2::new();
     let mut role_walks = TokenStream2::new();
-    for field in &fields.named {
+    for field in fields {
         let ident = field
             .ident
             .as_ref()

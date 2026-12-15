@@ -5,10 +5,10 @@ use cargo_metadata::Metadata;
 use kithara_devtools_ratchet::{
     ScanPolicy,
     violation::Violation,
-    walker::{compile_globs, matches_any_segmented, relative_to},
+    walker::{compile_globs, matches_any_segmented},
 };
 
-use super::{Check, Context};
+use super::{Check, Context, runner};
 use crate::config::ReadmeShapeConfig;
 
 pub(crate) mod consts {
@@ -38,22 +38,14 @@ impl Check<crate::config::StyleConfig> for ReadmeShape {
         if cfg.include_globs.is_empty() {
             return Ok(Vec::new());
         }
-        let mut violations = Vec::new();
-        for path in ctx.scan.text_files(ctx.scope)?.iter() {
-            let rel = relative_to(ctx.workspace_root, path)
-                .to_string_lossy()
-                .replace('\\', "/");
-            if !selected(cfg, &rel) {
-                continue;
+        runner::run_text_files(ctx, |path, rel, src, out| {
+            if !selected(cfg, rel) {
+                return Ok(());
             }
-            let Some(src) = ctx.scan.source(path) else {
-                continue;
-            };
             let package = package(path, ctx.metadata)?;
-            violations.extend(scan_content(cfg, &rel, &src, &package));
-        }
-        violations.sort_by(|a, b| a.key.cmp(&b.key));
-        Ok(violations)
+            out.extend(scan_content(cfg, rel, src, &package));
+            Ok(())
+        })
     }
 }
 

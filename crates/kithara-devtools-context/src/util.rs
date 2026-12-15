@@ -1,6 +1,6 @@
 use std::{
     io::{BufRead, BufReader},
-    path::Path,
+    path::{Component, Path, PathBuf},
     process::{Command, Stdio},
     sync::OnceLock,
 };
@@ -116,4 +116,63 @@ pub fn check_rust_target(target: &str) -> Result<bool> {
         }
     }
     Ok(false)
+}
+
+/// Resolves `.` and `..` lexically without touching the filesystem.
+///
+/// `Component::RootDir` and `Prefix` are kept as ordinary components so a path
+/// that climbs within an absolute root stays absolute, while a leading relative
+/// `..` with nothing to pop is dropped.
+#[must_use]
+pub fn normalize_lexical_path(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::ParentDir => {
+                out.pop();
+            }
+            Component::CurDir => {}
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::normalize_lexical_path;
+
+    #[test]
+    fn drops_current_directory_components() {
+        assert_eq!(
+            normalize_lexical_path(Path::new("a/./b/.")),
+            Path::new("a/b")
+        );
+    }
+
+    #[test]
+    fn resolves_parent_directory_components() {
+        assert_eq!(
+            normalize_lexical_path(Path::new("a/b/../c")),
+            Path::new("a/c")
+        );
+    }
+
+    #[test]
+    fn keeps_absolute_root_when_clamping_inside_it() {
+        assert_eq!(
+            normalize_lexical_path(Path::new("/a/../b")),
+            Path::new("/b")
+        );
+    }
+
+    #[test]
+    fn drops_leading_relative_parent_when_nothing_remains() {
+        assert_eq!(
+            normalize_lexical_path(Path::new("../foo")),
+            Path::new("foo")
+        );
+    }
 }

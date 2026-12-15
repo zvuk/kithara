@@ -9,6 +9,10 @@ use std::{
 use parking_lot::{Mutex, MutexGuard};
 
 pub use super::errors::{RecvError, SendError};
+use super::waiter::{
+    Parked, continue_after_engine, continue_after_park, park_engine, park_native,
+    retain_other_wakers, take_cancelled,
+};
 use crate::{
     flash::{
         diag::PrimKind,
@@ -221,9 +225,7 @@ impl<T> Future for Closed<'_, T> {
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
         let this = self.get_mut();
-        if let Some(Parked::Engine(handle)) = this.pending.as_ref()
-            && !handle.granted()
-        {
+        if !continue_after_engine(&mut this.pending) {
             return Poll::Pending;
         }
         cancel_wait(&this.sender.shared, &mut this.pending);
@@ -233,15 +235,13 @@ impl<T> Future for Closed<'_, T> {
         }
         match this.sender.shared.backend {
             Backend::Engine(cvid) => {
-                let (handle, adv) = system::register_channel_async(cvid, cx.waker().clone());
-                this.pending = Some(Parked::Engine(handle));
+                let (parked, adv) = park_engine(cvid, cx.waker().clone());
+                this.pending = Some(parked);
                 drop(state);
                 adv.fire();
             }
             Backend::Native => {
-                let waker = cx.waker().clone();
-                state.wakers.push(waker.clone());
-                this.pending = Some(Parked::Real(waker));
+                this.pending = Some(park_native(cx.waker().clone(), &mut state.wakers));
             }
         }
         Poll::Pending
@@ -252,11 +252,6 @@ impl<T> Drop for Closed<'_, T> {
     fn drop(&mut self) {
         cancel_wait(&self.sender.shared, &mut self.pending);
     }
-}
-
-enum Parked {
-    Engine(system::AsyncHandle),
-    Real(Waker),
 }
 
 /// Borrow guard over the latest value, holding the gate for its lifetime.
@@ -343,16 +338,8 @@ impl<T> Future for Changed<'_, T> {
     /// is either observed here or wakes the waiter just registered.
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let rx = &mut *self.get_mut().rx;
-        match rx.pending.as_ref() {
-            Some(Parked::Engine(handle)) => {
-                if handle.granted() {
-                    rx.pending = None;
-                } else {
-                    return Poll::Pending;
-                }
-            }
-            Some(Parked::Real(_)) => rx.pending = None,
-            None => {}
+        if !continue_after_park(&mut rx.pending) {
+            return Poll::Pending;
         }
         let mut state = rx.shared.state.lock();
         if state.version > rx.seen {
@@ -366,16 +353,14 @@ impl<T> Future for Changed<'_, T> {
         }
         match rx.shared.backend {
             Backend::Engine(cvid) => {
-                let (handle, adv) = system::register_channel_async(cvid, cx.waker().clone());
-                rx.pending = Some(Parked::Engine(handle));
+                let (parked, adv) = park_engine(cvid, cx.waker().clone());
+                rx.pending = Some(parked);
                 drop(state);
                 adv.fire();
             }
             Backend::Native => {
                 trace_native_from_ambient("watch", "changed_park");
-                let waker = cx.waker().clone();
-                state.wakers.push(waker.clone());
-                rx.pending = Some(Parked::Real(waker));
+                rx.pending = Some(park_native(cx.waker().clone(), &mut state.wakers));
                 drop(state);
             }
         }
@@ -398,16 +383,8 @@ where
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let this = self.get_mut();
         let rx = &mut *this.rx;
-        match rx.pending.as_ref() {
-            Some(Parked::Engine(handle)) => {
-                if handle.granted() {
-                    rx.pending = None;
-                } else {
-                    return Poll::Pending;
-                }
-            }
-            Some(Parked::Real(_)) => rx.pending = None,
-            None => {}
+        if !continue_after_park(&mut rx.pending) {
+            return Poll::Pending;
         }
 
         let mut state = rx.shared.state.lock();
@@ -422,17 +399,16 @@ where
         }
         match rx.shared.backend {
             Backend::Engine(cvid) => {
-                let (handle, adv) = system::register_channel_async(cvid, cx.waker().clone());
-                rx.pending = Some(Parked::Engine(handle));
+                let (parked, adv) = park_engine(cvid, cx.waker().clone());
+                rx.pending = Some(parked);
                 drop(state);
                 adv.fire();
             }
             Backend::Native => {
                 trace_native_from_ambient("watch", "wait_for_park");
-                let waker = cx.waker().clone();
-                state.wakers.push(waker.clone());
+                let parked = park_native(cx.waker().clone(), &mut state.wakers);
                 drop(state);
-                rx.pending = Some(Parked::Real(waker));
+                rx.pending = Some(parked);
             }
         }
         Poll::Pending
@@ -458,10 +434,8 @@ fn cancel_pending<T>(rx: &mut Receiver<T>) {
 }
 
 fn cancel_wait<T>(shared: &Shared<T>, pending: &mut Option<Parked>) {
-    match pending.take() {
-        Some(Parked::Real(waker)) => shared.state.lock().wakers.retain(|w| !w.will_wake(&waker)),
-        Some(Parked::Engine(handle)) => drop(handle),
-        None => {}
+    if let Some(waker) = take_cancelled(pending) {
+        retain_other_wakers(&mut shared.state.lock().wakers, &waker);
     }
 }
 

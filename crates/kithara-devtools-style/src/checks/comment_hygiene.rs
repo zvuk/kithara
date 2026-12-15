@@ -10,11 +10,10 @@ use kithara_devtools_ratchet::{
     exclude::{apply_lint_excludes, cfg_test_module_globs},
     fix::FixOutcome,
     violation::{Report, Violation},
-    walker::relative_to,
 };
 use syn::{File, ImplItem, Item, TraitItem, spanned::Spanned, visit, visit::Visit};
 
-use super::{Check, Context, Fixer};
+use super::{Check, Context, Fixer, runner};
 use crate::config::CommentHygieneConfig;
 
 pub(crate) mod consts {
@@ -31,9 +30,7 @@ impl CommentHygiene {
         let excludes = compile_excludes(&cfg.exclude_paths);
         let mut outcome = FixOutcome::default();
         for path in ctx.scan.rs_files(ctx.scope)?.iter() {
-            let rel = relative_to(ctx.workspace_root, path)
-                .to_string_lossy()
-                .replace('\\', "/");
+            let rel = runner::relative_path(ctx.workspace_root, path);
             if path_excluded(&excludes, &rel) {
                 continue;
             }
@@ -78,24 +75,12 @@ impl Check<crate::config::StyleConfig> for CommentHygiene {
     fn run(&self, ctx: &Context<'_>) -> Result<Vec<Violation>> {
         let cfg = &ctx.config.thresholds.comment_hygiene;
         let excludes = compile_excludes(&cfg.exclude_paths);
-        let mut violations = Vec::new();
-        for path in ctx.scan.rs_files(ctx.scope)?.iter() {
-            let rel = relative_to(ctx.workspace_root, path)
-                .to_string_lossy()
-                .replace('\\', "/");
-            if path_excluded(&excludes, &rel) {
-                continue;
+        runner::run_rs_sources(ctx, |_path, rel, src, file, out| {
+            if path_excluded(&excludes, rel) {
+                return;
             }
-            let Some(src) = ctx.scan.source(path) else {
-                continue;
-            };
-            let Ok(file) = ctx.scan.parse_file(path) else {
-                continue;
-            };
-            scan_file(cfg, &rel, &src, &file, &mut violations);
-        }
-        violations.sort_by(|a, b| a.key.cmp(&b.key));
-        Ok(violations)
+            scan_file(cfg, rel, src, file, out);
+        })
     }
 }
 
@@ -107,9 +92,7 @@ fn reported_category_lines(ctx: &Context<'_>) -> Result<HashMap<String, HashSet<
     let excludes = compile_excludes(&cfg.exclude_paths);
     let mut report = Report::default();
     for path in ctx.scan.rs_files(ctx.scope)?.iter() {
-        let rel = relative_to(ctx.workspace_root, path)
-            .to_string_lossy()
-            .replace('\\', "/");
+        let rel = runner::relative_path(ctx.workspace_root, path);
         if path_excluded(&excludes, &rel) {
             continue;
         }

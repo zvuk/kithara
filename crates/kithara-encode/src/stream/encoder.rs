@@ -134,16 +134,7 @@ impl StreamEncoder {
 
 impl StreamParams {
     fn validate(&self) -> EncodeResult<()> {
-        if self.sample_rate == 0 {
-            return Err(EncodeError::InvalidInput(
-                "sample_rate must be > 0, got 0".to_owned(),
-            ));
-        }
-        if self.channels == 0 {
-            return Err(EncodeError::InvalidInput(
-                "channels must be > 0, got 0".to_owned(),
-            ));
-        }
+        crate::config::validate_sample_rate_and_channels(self.sample_rate, self.channels)?;
         if self.timescale == 0 {
             return Err(EncodeError::InvalidInput(
                 "timescale must be > 0, got 0".to_owned(),

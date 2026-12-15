@@ -156,7 +156,8 @@ pub fn player_registry() -> MapEndpoints {
     registry
 }
 
-fn insert_bar_endpoints(registry: &mut MapEndpoints) {
+/// Inserts shared engine bar and set-recording endpoints into `MapEndpoints`.
+pub fn insert_bar_endpoints(registry: &mut MapEndpoints) {
     registry.insert(
         EndpointCategory::Telemetry,
         "engine.load",
@@ -374,7 +375,8 @@ mod tests {
     use kithara_test_utils::kithara;
 
     use super::{
-        insert_clock_endpoints, insert_menu_endpoints, insert_stream_endpoints, player_registry,
+        insert_bar_endpoints, insert_clock_endpoints, insert_menu_endpoints,
+        insert_stream_endpoints, player_registry,
     };
     use crate::{
         ids::EndpointId,
@@ -431,6 +433,23 @@ mod tests {
             menu.endpoint(
                 EndpointCategory::Command,
                 &EndpointId("ui.window.open".into()),
+            )
+            .is_some()
+        );
+
+        let mut bar = MapEndpoints::default();
+        insert_bar_endpoints(&mut bar);
+        assert!(
+            bar.endpoint(
+                EndpointCategory::Telemetry,
+                &EndpointId("engine.load".into()),
+            )
+            .is_some()
+        );
+        assert!(
+            bar.endpoint(
+                EndpointCategory::Command,
+                &EndpointId("ui.set.toggle_record".into()),
             )
             .is_some()
         );

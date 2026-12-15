@@ -1,7 +1,7 @@
 use std::{
     collections::BTreeSet,
     fs,
-    io::{Read, Write},
+    io::Write,
     path::{Path, PathBuf},
     process::Stdio,
 };
@@ -9,14 +9,13 @@ use std::{
 use anyhow::{Context, Result, bail};
 use kithara_devtools::common::tools::ToolsConfig;
 use reqwest::blocking::Client;
-use sha2::{Digest, Sha256};
 use tracing::info;
 
 use crate::ci::{
     cache::client_environment,
     config::CiConfig,
     kache::{self, KacheJob},
-    process::{Process, path_text},
+    process::{Process, file_sha256, path_text, require_platform},
 };
 
 pub(super) struct ToolchainInstaller<'a> {
@@ -30,7 +29,7 @@ impl<'a> ToolchainInstaller<'a> {
     }
 
     pub(super) fn install_host_tools(&self) -> Result<()> {
-        require_macos()?;
+        require_platform("macos", "toolchain installation supports macOS only")?;
         self.require_user(&self.config.host.admin_user)?;
         let brew = self.config.host.brew_tool("brew");
         if !brew.is_file() {
@@ -106,7 +105,7 @@ impl<'a> ToolchainInstaller<'a> {
     /// CI account. Shared by first-time setup (`install-user-tools`) and live
     /// host provisioning (`host:provision`) so both use one installation path.
     pub(super) fn install_rust(&self) -> Result<()> {
-        require_macos()?;
+        require_platform("macos", "toolchain installation supports macOS only")?;
         self.require_user(&self.config.host.ci_user)?;
         self.install_rust_toolchain()
     }
@@ -237,7 +236,7 @@ impl<'a> ToolchainInstaller<'a> {
     }
 
     pub(super) fn install_cache(&self) -> Result<PathBuf> {
-        require_macos()?;
+        require_platform("macos", "toolchain installation supports macOS only")?;
         self.require_user(&self.config.host.ci_user)?;
         let version = &self.config.pins.rustfs_version;
         let directory = self
@@ -652,19 +651,7 @@ fn download(url: &str, destination: &Path) -> Result<()> {
 }
 
 fn verify_sha256(path: &Path, expected: &str) -> Result<()> {
-    let mut file = fs::File::open(path).with_context(|| format!("opening {}", path.display()))?;
-    let mut hasher = Sha256::new();
-    let mut buffer = [0_u8; 64 * 1024];
-    loop {
-        let read = file
-            .read(&mut buffer)
-            .with_context(|| format!("hashing {}", path.display()))?;
-        if read == 0 {
-            break;
-        }
-        hasher.update(&buffer[..read]);
-    }
-    let actual = hex::encode(hasher.finalize());
+    let actual = file_sha256(path)?;
     if actual != expected.to_ascii_lowercase() {
         bail!(
             "SHA-256 mismatch for {}: expected {expected}, found {actual}",
@@ -714,13 +701,6 @@ pub(super) fn stable_targets() -> Vec<&'static str> {
 fn toolchain_matches_pin(toolchain: &str, expected: &str) -> bool {
     !toolchain.is_empty()
         && (toolchain == expected || toolchain.starts_with(&format!("{expected}-")))
-}
-
-fn require_macos() -> Result<()> {
-    if std::env::consts::OS != "macos" {
-        bail!("toolchain installation supports macOS only");
-    }
-    Ok(())
 }
 
 /// Directories shared into the macOS guest have to stay traversable by an

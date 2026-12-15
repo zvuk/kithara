@@ -1,41 +1,29 @@
 #![cfg(not(target_arch = "wasm32"))]
 
 mod support;
+#[path = "support/commit.rs"]
+mod support_commit;
+#[path = "support/hub.rs"]
+mod support_hub;
+#[path = "support/pending.rs"]
+mod support_pending;
 
-use kithara_assets::{
-    AcquisitionResult, AssetStore, AssetsError, FlushHub, FlushPolicy, StorageBackend, WriteSide,
-};
+use kithara_assets::{AssetsError, FlushHub, FlushPolicy};
 use kithara_platform::CancelToken;
 use kithara_test_utils::kithara;
 use support::{Test, resource, source};
+use support_commit::write_commit;
+use support_hub::disk_store_with_hub;
+use support_pending::pending;
 use tempfile::tempdir;
-
-/// Stream `data` through a Pending writer and commit it.
-fn write_commit<W: WriteSide>(acq: AcquisitionResult<W, W::Reader>, data: &[u8]) {
-    let AcquisitionResult::Pending(w) = acq else {
-        panic!("expected a Pending writer");
-    };
-    w.write_at(0, data).expect("write_at");
-    drop(w.commit(Some(data.len() as u64)).expect("commit"));
-}
 
 #[kithara::test(native, timeout(Long))]
 fn shared_hub_flush_now_persists_every_store() {
     let dir = tempdir().unwrap();
     let hub = FlushHub::new(CancelToken::never(), FlushPolicy::default());
 
-    let store_a = AssetStore::builder(support::pools())
-        .backend(StorageBackend::Disk {
-            root: dir.path().join("a"),
-        })
-        .flush_hub(hub.clone())
-        .build();
-    let store_b = AssetStore::builder(support::pools())
-        .backend(StorageBackend::Disk {
-            root: dir.path().join("b"),
-        })
-        .flush_hub(hub.clone())
-        .build();
+    let store_a = disk_store_with_hub(&dir.path().join("a"), hub.clone());
+    let store_b = disk_store_with_hub(&dir.path().join("b"), hub.clone());
 
     let scope_a = store_a.scope::<Test>(&source("track-a")).unwrap();
     let scope_b = store_b.scope::<Test>(&source("track-b")).unwrap();
@@ -68,23 +56,11 @@ fn shared_hub_checkpoint_covers_a_live_pending_writer_pin() {
     let dir = tempdir().unwrap();
     let hub = FlushHub::new(CancelToken::never(), FlushPolicy::default());
 
-    let _store_a = AssetStore::builder(support::pools())
-        .backend(StorageBackend::Disk {
-            root: dir.path().join("a"),
-        })
-        .flush_hub(hub.clone())
-        .build();
-    let store_b = AssetStore::builder(support::pools())
-        .backend(StorageBackend::Disk {
-            root: dir.path().join("b"),
-        })
-        .flush_hub(hub.clone())
-        .build();
+    let _store_a = disk_store_with_hub(&dir.path().join("a"), hub.clone());
+    let store_b = disk_store_with_hub(&dir.path().join("b"), hub.clone());
     let scope_b = store_b.scope::<Test>(&source("track-b")).unwrap();
     let key_b = scope_b.key(&resource("payload.bin")).unwrap();
-    let AcquisitionResult::Pending(writer) = store_b.acquire_resource(&key_b, None).unwrap() else {
-        panic!("expected a live pending writer");
-    };
+    let writer = pending(store_b.acquire_resource(&key_b, None).unwrap());
 
     hub.flush_now().expect("hub.flush_now must succeed");
 
@@ -110,12 +86,7 @@ fn an_unwritable_index_dir_fails_the_pin_it_cannot_persist() {
     let dir = tempdir().unwrap();
     std::fs::write(dir.path().join("_index"), b"not a directory").unwrap();
     let hub = FlushHub::new(CancelToken::never(), FlushPolicy::default());
-    let store = AssetStore::builder(support::pools())
-        .backend(StorageBackend::Disk {
-            root: dir.path().into(),
-        })
-        .flush_hub(hub)
-        .build();
+    let store = disk_store_with_hub(dir.path(), hub);
     let scope = store.scope::<Test>(&source("track")).unwrap();
     let key = scope.key(&resource("payload.bin")).unwrap();
 

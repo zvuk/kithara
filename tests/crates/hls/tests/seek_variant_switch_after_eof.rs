@@ -3,7 +3,6 @@
 use std::io::{Read, Seek, SeekFrom};
 
 use kithara::{
-    assets::{AssetStore, StorageBackend},
     hls::{AbrMode, Hls, HlsConfig},
     platform::{CancelToken, tokio::task::spawn_blocking},
     stream::Stream,
@@ -48,11 +47,7 @@ async fn seek_after_variant_switch_at_eof_must_not_deadlock(
     let url = server.master_url();
 
     let pools = pools();
-    let store = AssetStore::builder(pools.clone())
-        .backend(StorageBackend::Disk {
-            root: temp_dir.path().to_path_buf(),
-        })
-        .build();
+    let store = crate::stores::disk_store(pools.clone(), temp_dir.path());
     let config = HlsConfig::for_url(url)
         .downloader(create_test_downloader())
         .store(store)

@@ -5,8 +5,8 @@ use proc_macro_crate::{Error as ResolverError, FoundCrate, crate_name};
 use proc_macro2::{Span, TokenStream as TokenStream2};
 use quote::quote;
 use syn::{
-    Attribute, Data, DeriveInput, Error, Fields, GenericArgument, Ident, PathArguments, Result,
-    Type, Visibility, ext::IdentExt, parse_macro_input, spanned::Spanned,
+    Attribute, DeriveInput, Error, GenericArgument, Ident, PathArguments, Result, Type, Visibility,
+    ext::IdentExt, parse_macro_input, spanned::Spanned,
 };
 
 mod consts {
@@ -122,26 +122,24 @@ fn derive(input: &DeriveInput, owner_path: &TokenStream2) -> Result<TokenStream2
             "`Pool` schemas must be concrete: the generic parameter belongs to `PoolSlot<K>`",
         ));
     }
-    let Data::Struct(data) = &input.data else {
-        return Err(Error::new_spanned(
+    let fields = crate::support::named_struct_fields(
+        input,
+        Error::new_spanned(
             &input.ident,
             "`Pool` derives only on a struct with named `PoolSlot<K>` fields",
-        ));
-    };
-    let Fields::Named(fields) = &data.fields else {
-        return Err(Error::new_spanned(
+        ),
+        Error::new_spanned(
             &input.ident,
             "`Pool` derives only on a struct with named `PoolSlot<K>` fields",
-        ));
-    };
-    if fields.named.is_empty() {
+        ),
+    )?;
+    if fields.is_empty() {
         return Err(Error::new_spanned(
             &input.ident,
             "`Pool` schema must declare at least one `PoolSlot<K>` field",
         ));
     }
     let slots = fields
-        .named
         .iter()
         .map(|field| {
             let ident = field

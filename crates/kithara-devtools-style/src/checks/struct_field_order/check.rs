@@ -2,9 +2,8 @@ use std::{cmp::Ordering, ops::Range};
 
 use anyhow::Result;
 use kithara_devtools_ratchet::{
-    fix::{ExpansionError, FixOutcome, SourceRewriter, expand_blocks},
+    fix::{FixOutcome, SourceRewriter},
     violation::Violation,
-    walker::relative_to,
 };
 use proc_macro2::TokenTree;
 use syn::{
@@ -13,7 +12,7 @@ use syn::{
 };
 
 use super::{
-    super::{Check, Context, Fixer},
+    super::{Check, Context, Fixer, runner},
     safety::{self, OrderSafety},
 };
 use crate::config::StructFieldOrderConfig;
@@ -39,9 +38,7 @@ impl StructFieldOrder {
             let Ok(file) = syn::parse_file(&src) else {
                 continue;
             };
-            let rel = relative_to(ctx.workspace_root, path)
-                .to_string_lossy()
-                .replace('\\', "/");
+            let rel = runner::relative_path(ctx.workspace_root, path);
             let mut rw = SourceRewriter::new(&src);
             fix_items(
                 cfg,
@@ -73,29 +70,19 @@ impl Check<crate::config::StyleConfig> for StructFieldOrder {
 
     fn run(&self, ctx: &Context<'_>) -> Result<Vec<Violation>> {
         let cfg = &ctx.config.thresholds.struct_field_order;
-        if !cfg.enabled {
-            return Ok(Vec::new());
-        }
-        let closed_root = safety::closed_workspace_root(ctx);
-        let mut violations = Vec::new();
-        for path in ctx.scan.rs_files(ctx.scope)?.iter() {
-            let Ok(file) = ctx.scan.parse_file(path) else {
-                continue;
-            };
-            let rel = relative_to(ctx.workspace_root, path)
-                .to_string_lossy()
-                .replace('\\', "/");
-            scan_items(
-                cfg,
-                &rel,
-                &file.items,
-                OrderSafety::new(closed_root.as_deref() == Some(path.as_path()), &file.attrs),
-                &mut Vec::new(),
-                &mut violations,
-            );
-        }
-        violations.sort_by(|a, b| a.key.cmp(&b.key));
-        Ok(violations)
+        runner::gated(cfg.enabled, || {
+            let closed_root = safety::closed_workspace_root(ctx);
+            runner::run_rs_files(ctx, |path, rel, file, out| {
+                scan_items(
+                    cfg,
+                    rel,
+                    &file.items,
+                    OrderSafety::new(closed_root.as_deref() == Some(path), &file.attrs),
+                    &mut Vec::new(),
+                    out,
+                );
+            })
+        })
     }
 }
 
@@ -215,25 +202,9 @@ fn fix_field_block<'src>(
                 .map(|comma| pair.value().span().byte_range().start..comma.span().byte_range().end)
         })
         .collect();
-    let blocks = match expand_blocks(src, scope_bytes, &item_spans) {
-        Ok(b) => b,
-        Err(ExpansionError::FloatingComment { line, snippet }) => {
-            return Err(format!("floating comment at line {line}: `{snippet}`"));
-        }
-        Err(other) => return Err(format!("engine error: {other:?}")),
-    };
-
-    let texts: Vec<String> = blocks
-        .iter()
-        .map(|b| src[b.bytes.clone()].to_string())
-        .collect();
-    for (slot_idx, expected_key) in expected.iter().enumerate() {
-        let source_idx = expected_key.idx;
-        if source_idx == slot_idx {
-            continue;
-        }
-        rw.replace(blocks[slot_idx].bytes.clone(), texts[source_idx].clone());
-    }
+    let blocks = runner::expand_item_blocks(src, scope_bytes, &item_spans)?;
+    let order: Vec<usize> = expected.iter().map(|key| key.idx).collect();
+    runner::permute_blocks(src, &blocks, &order, rw);
     Ok(())
 }
 

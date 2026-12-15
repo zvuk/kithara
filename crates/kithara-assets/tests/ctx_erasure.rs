@@ -3,19 +3,25 @@
 //! per-acquire application of the processor.
 
 mod support;
+#[path = "support/commit.rs"]
+mod support_commit;
+#[path = "support/disk.rs"]
+mod support_disk;
 
 use std::{
     fs,
     path::{Path, PathBuf},
 };
 
-use kithara_assets::{
-    AcquisitionResult, AssetStore, ChunkSink, ProcessCtx, ReadSide, ResourceProcessor,
-    StorageBackend, WriteSide,
-};
+use kithara_assets::{AssetStore, ChunkSink, ProcessCtx, ReadSide, ResourceProcessor};
 use kithara_platform::sync::Arc;
-use kithara_test_utils::{bufpool::TestPools, kithara};
+use kithara_test_utils::{
+    bufpool::{TestPools, pools},
+    kithara,
+};
 use support::{Test, resource, source};
+use support_commit::write_commit;
+use support_disk::disk_store;
 use tempfile::tempdir;
 
 /// Processing chunk size (64KB); a larger payload spans multiple chunks.
@@ -90,18 +96,9 @@ fn processor(seed: u8, identity: &[u8]) -> ProcessCtx {
     Arc::new(EvolvingXorProcessor::new(seed, identity))
 }
 
-/// Stream `data` through a Pending writer and commit it.
-fn write_commit<W: WriteSide>(acq: AcquisitionResult<W, W::Reader>, data: &[u8]) {
-    let AcquisitionResult::Pending(w) = acq else {
-        panic!("expected a Pending writer");
-    };
-    w.write_at(0, data).expect("write_at");
-    drop(w.commit(Some(data.len() as u64)).expect("commit"));
-}
-
 /// Read the whole committed resource back into a fresh `Vec`.
 fn read_all<R: ReadSide>(reader: &R) -> Vec<u8> {
-    let mut buf = support::pools().get::<u8>();
+    let mut buf = pools().get::<u8>();
     reader.read_into(&mut buf).expect("read_into");
     buf.to_vec()
 }
@@ -130,11 +127,7 @@ fn index_dirs(root: &Path) -> Vec<PathBuf> {
 #[kithara::test(native, timeout(Long))]
 fn one_store_serves_both_none_and_processing_scopes() {
     let dir = tempdir().unwrap();
-    let store: AssetStore<TestPools> = AssetStore::builder(support::pools())
-        .backend(StorageBackend::Disk {
-            root: (dir.path()).into(),
-        })
-        .build();
+    let store: AssetStore<TestPools> = disk_store(dir.path());
 
     let scope_a = store.scope::<Test>(&source("scope-a-file")).unwrap();
     let key_a = scope_a.key(&resource("media/audio.bin")).unwrap();
@@ -183,11 +176,7 @@ fn one_store_serves_both_none_and_processing_scopes() {
 #[kithara::test(native, timeout(Long))]
 fn multi_chunk_chaining_matches_reference() {
     let dir = tempdir().unwrap();
-    let store: AssetStore<TestPools> = AssetStore::builder(support::pools())
-        .backend(StorageBackend::Disk {
-            root: (dir.path()).into(),
-        })
-        .build();
+    let store: AssetStore<TestPools> = disk_store(dir.path());
     let scope = store.scope::<Test>(&source("chaining")).unwrap();
 
     // 200KB > 64KB chunk size => 4 chunks => 3 key evolutions.
@@ -239,11 +228,7 @@ fn multi_chunk_chaining_matches_reference() {
 #[kithara::test(native, timeout(Long))]
 fn per_acquire_processor_applies_to_its_own_resource() {
     let dir = tempdir().unwrap();
-    let store: AssetStore<TestPools> = AssetStore::builder(support::pools())
-        .backend(StorageBackend::Disk {
-            root: (dir.path()).into(),
-        })
-        .build();
+    let store: AssetStore<TestPools> = disk_store(dir.path());
     let scope = store.scope::<Test>(&source("per-acquire")).unwrap();
 
     let payload = b"shared payload bytes for both keys";

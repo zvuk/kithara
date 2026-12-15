@@ -8,8 +8,8 @@ use crate::{
         icon::mark::Marked,
         table::{
             BadgeLetter, ColumnLayout, Table, TableCell, TableMetrics, TableRow, TableRowData,
-            column_cells, layout::intersect, table_body, table_content_height, table_content_width,
-            table_dividers, table_overflows, table_row_at, table_row_pitch, table_row_rect,
+            column_cells, table_body, table_content_height, table_content_width, table_dividers,
+            table_overflows, table_row_at, table_row_pitch, table_row_rect,
             table_vertical_scrollbar_rect, table_visible_row_rect,
         },
     },
@@ -96,7 +96,7 @@ impl TableFace {
                 .filter(|(_, (layout, _))| layout.column.write().is_some())
                 .filter_map(move |(column, (_, cell))| {
                     let action = self.rows()[index].cell(column)?.action()?;
-                    Some((index, column, intersect(cell, visible)?, action))
+                    Some((index, column, cell.intersect(visible)?, action))
                 })
         })
     }

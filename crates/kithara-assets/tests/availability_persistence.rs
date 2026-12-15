@@ -3,36 +3,32 @@
 #![cfg(not(target_arch = "wasm32"))]
 
 mod support;
+#[path = "support/commit.rs"]
+mod support_commit;
+#[path = "support/disk.rs"]
+mod support_disk;
+#[path = "support/hub.rs"]
+mod support_hub;
+#[path = "support/memory.rs"]
+mod support_memory;
+#[path = "support/pending.rs"]
+mod support_pending;
 
 use std::{fs, num::NonZeroUsize, path::Path};
 
-use kithara_assets::{
-    AcquisitionResult, AssetStore, FlushHub, FlushPolicy, ResourceKey, StorageBackend, WriteSide,
-};
+use kithara_assets::{AssetStore, FlushHub, FlushPolicy, ResourceKey, WriteSide};
 use kithara_platform::{
     CancelToken, thread,
     time::{Duration, Instant},
 };
 use kithara_test_utils::{bufpool::TestPools, kithara};
 use support::{Test, resource, source};
+use support_commit::write_commit;
+use support_disk::disk_store;
+use support_hub::disk_store_with_hub;
+use support_memory::memory_store;
+use support_pending::pending;
 use tempfile::tempdir;
-
-/// Stream `data` through a Pending writer and commit it.
-fn write_commit<W: WriteSide>(acq: AcquisitionResult<W, W::Reader>, data: &[u8]) {
-    let AcquisitionResult::Pending(w) = acq else {
-        panic!("expected a Pending writer");
-    };
-    w.write_at(0, data).expect("write_at");
-    drop(w.commit(Some(data.len() as u64)).expect("commit"));
-}
-
-/// Extract the Pending writer or panic.
-fn pending<W: WriteSide>(acq: AcquisitionResult<W, W::Reader>) -> W {
-    let AcquisitionResult::Pending(w) = acq else {
-        panic!("expected a Pending writer");
-    };
-    w
-}
 
 /// Block until the snapshot at `path` names `key_name`. Resource keys are
 /// archived as plain UTF-8, so their presence in the file is what proves the
@@ -59,9 +55,7 @@ fn wait_for_snapshot_naming(path: &Path, key_name: &str) {
 fn wait_for_persisted_deletion(root: &Path, key: &ResourceKey) -> AssetStore<TestPools> {
     let deadline = Instant::now() + Duration::from_secs(2);
     loop {
-        let reopened = AssetStore::builder(support::pools())
-            .backend(StorageBackend::Disk { root: root.into() })
-            .build();
+        let reopened = disk_store(root);
         if reopened.final_len(key).is_none() {
             return reopened;
         }
@@ -80,11 +74,7 @@ fn disk_checkpoint_persists_committed_resource_across_rebuild() {
     let root = "p4-persist";
 
     {
-        let store = AssetStore::builder(support::pools())
-            .backend(StorageBackend::Disk {
-                root: (dir.path()).into(),
-            })
-            .build();
+        let store = disk_store(dir.path());
         let scope = store.scope::<Test>(&source(root)).unwrap();
         let key = scope.key(&resource("segments/0001.bin")).unwrap();
         write_commit(
@@ -94,11 +84,7 @@ fn disk_checkpoint_persists_committed_resource_across_rebuild() {
         store.checkpoint().unwrap();
     }
 
-    let store = AssetStore::builder(support::pools())
-        .backend(StorageBackend::Disk {
-            root: (dir.path()).into(),
-        })
-        .build();
+    let store = disk_store(dir.path());
     let scope = store.scope::<Test>(&source(root)).unwrap();
     let key = scope.key(&resource("segments/0001.bin")).unwrap();
 
@@ -125,11 +111,7 @@ fn a_deletion_persists_in_availability_across_rebuild(#[case] deletion: Deletion
     let key_name = "master.m3u8";
 
     {
-        let store = AssetStore::builder(support::pools())
-            .backend(StorageBackend::Disk {
-                root: dir.path().into(),
-            })
-            .build();
+        let store = disk_store(dir.path());
         let scope = store.scope::<Test>(&source(root)).unwrap();
         let key = scope.key(&resource(key_name)).unwrap();
         write_commit(
@@ -140,11 +122,7 @@ fn a_deletion_persists_in_availability_across_rebuild(#[case] deletion: Deletion
     }
 
     {
-        let store = AssetStore::builder(support::pools())
-            .backend(StorageBackend::Disk {
-                root: dir.path().into(),
-            })
-            .build();
+        let store = disk_store(dir.path());
         let scope = store.scope::<Test>(&source(root)).unwrap();
         let key = scope.key(&resource(key_name)).unwrap();
         assert!(store.contains_range(&key, 0..8));
@@ -156,11 +134,7 @@ fn a_deletion_persists_in_availability_across_rebuild(#[case] deletion: Deletion
         store.checkpoint().unwrap();
     }
 
-    let reopened = AssetStore::builder(support::pools())
-        .backend(StorageBackend::Disk {
-            root: dir.path().into(),
-        })
-        .build();
+    let reopened = disk_store(dir.path());
     let scope = reopened.scope::<Test>(&source(root)).unwrap();
     let key = scope.key(&resource(key_name)).unwrap();
     assert!(!reopened.contains_range(&key, 0..8));
@@ -178,12 +152,7 @@ fn worker_persists_resource_deletion_without_checkpoint() {
             force_every_n_ops: NonZeroUsize::MIN,
         },
     );
-    let store = AssetStore::builder(support::pools())
-        .backend(StorageBackend::Disk {
-            root: dir.path().into(),
-        })
-        .flush_hub(hub)
-        .build();
+    let store = disk_store_with_hub(dir.path(), hub);
     let scope = store.scope::<Test>(&source(root)).unwrap();
     let key = scope.key(&resource(key_name)).unwrap();
     let resource_path = dir
@@ -216,11 +185,7 @@ fn disk_checkpoint_drops_partial_writes_when_writer_abandons_without_commit() {
     let root = "p4-partial";
 
     {
-        let store = AssetStore::builder(support::pools())
-            .backend(StorageBackend::Disk {
-                root: (dir.path()).into(),
-            })
-            .build();
+        let store = disk_store(dir.path());
         let scope = store.scope::<Test>(&source(root)).unwrap();
         let key = scope.key(&resource("segments/partial.bin")).unwrap();
         let res = pending(scope.store().acquire_resource(&key, None).unwrap());
@@ -230,11 +195,7 @@ fn disk_checkpoint_drops_partial_writes_when_writer_abandons_without_commit() {
         store.checkpoint().unwrap();
     }
 
-    let store = AssetStore::builder(support::pools())
-        .backend(StorageBackend::Disk {
-            root: (dir.path()).into(),
-        })
-        .build();
+    let store = disk_store(dir.path());
     let scope = store.scope::<Test>(&source(root)).unwrap();
     let key = scope.key(&resource("segments/partial.bin")).unwrap();
 
@@ -253,19 +214,11 @@ fn disk_checkpoint_drops_partial_writes_when_writer_abandons_without_commit() {
 fn disk_checkpoint_without_prior_writes_is_noop() {
     let dir = tempdir().unwrap();
     let root = "p4-empty";
-    let store = AssetStore::builder(support::pools())
-        .backend(StorageBackend::Disk {
-            root: (dir.path()).into(),
-        })
-        .build();
+    let store = disk_store(dir.path());
 
     store.checkpoint().unwrap();
 
-    let store2 = AssetStore::builder(support::pools())
-        .backend(StorageBackend::Disk {
-            root: (dir.path()).into(),
-        })
-        .build();
+    let store2 = disk_store(dir.path());
     let scope2 = store2.scope::<Test>(&source(root)).unwrap();
     let key = scope2.key(&resource("ghost.bin")).unwrap();
 
@@ -278,18 +231,14 @@ fn mem_checkpoint_is_noop_and_aggregate_is_ephemeral() {
     let root = "p4-mem";
 
     {
-        let store = AssetStore::builder(support::pools())
-            .backend(StorageBackend::Memory)
-            .build();
+        let store = memory_store();
         let scope = store.scope::<Test>(&source(root)).unwrap();
         let key = scope.key(&resource("segments/mem.bin")).unwrap();
         write_commit(scope.store().acquire_resource(&key, None).unwrap(), b"abcd");
         store.checkpoint().unwrap();
     }
 
-    let store = AssetStore::builder(support::pools())
-        .backend(StorageBackend::Memory)
-        .build();
+    let store = memory_store();
     let scope = store.scope::<Test>(&source(root)).unwrap();
     let key = scope.key(&resource("segments/mem.bin")).unwrap();
     assert!(scope.store().available_ranges(&key).is_empty());
@@ -301,11 +250,7 @@ fn disk_checkpoint_is_idempotent() {
     let dir = tempdir().unwrap();
     let root = "p4-idem";
 
-    let store = AssetStore::builder(support::pools())
-        .backend(StorageBackend::Disk {
-            root: (dir.path()).into(),
-        })
-        .build();
+    let store = disk_store(dir.path());
     let scope = store.scope::<Test>(&source(root)).unwrap();
     let key = scope.key(&resource("segments/idempotent.bin")).unwrap();
     write_commit(
@@ -317,11 +262,7 @@ fn disk_checkpoint_is_idempotent() {
     store.checkpoint().unwrap();
     store.checkpoint().unwrap();
 
-    let store2 = AssetStore::builder(support::pools())
-        .backend(StorageBackend::Disk {
-            root: (dir.path()).into(),
-        })
-        .build();
+    let store2 = disk_store(dir.path());
     let scope2 = store2.scope::<Test>(&source(root)).unwrap();
     assert_eq!(scope2.store().final_len(&key), Some(5));
 }

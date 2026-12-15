@@ -11,6 +11,7 @@ pub(crate) mod platform_cfg;
 pub(crate) mod qualified_path_depth;
 pub(crate) mod readme_shape;
 mod registry;
+mod runner;
 pub(crate) mod split_module;
 pub(crate) mod struct_field_order;
 pub(crate) mod struct_init_order;

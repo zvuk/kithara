@@ -1,16 +1,13 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fs,
     ops::Range,
 };
 
 use anyhow::{Context as _, Result};
-use kithara_devtools_context::manifest;
 use kithara_devtools_ratchet::{
     fix::{FixOutcome, SourceRewriter, deletion_range, line_start},
     parse::{collect_scopes, self_ty_name},
     violation::Violation,
-    walker::relative_to,
 };
 use quote::ToTokens;
 use syn::{
@@ -22,8 +19,8 @@ use syn::{
 use super::{
     Check, Context, Fixer,
     derivable_support::{
-        attrs_match_config, cfg_tokens, crate_manifest, field_declaration_start, impl_range,
-        indent_attribute, merge_derive, method_blocks,
+        attrs_match_config, cfg_tokens, crate_manifest, ensure_workspace_deps,
+        field_declaration_start, impl_range, indent_attribute, merge_derive, method_blocks,
     },
 };
 #[cfg(test)]
@@ -51,20 +48,11 @@ impl DerivableGetter {
         )?;
         let mut outcome = FixOutcome::default();
         let mut manifests = BTreeSet::new();
-        for path in ctx.scan.rs_files(ctx.scope)?.iter() {
-            let Some(src) = ctx.scan.source(path) else {
-                continue;
-            };
-            let Ok(file) = syn::parse_file(&src) else {
-                continue;
-            };
-            let rel = relative_to(ctx.workspace_root, path)
-                .to_string_lossy()
-                .replace('\\', "/");
+        super::runner::walk_scanned_rs(ctx, |path, src, rel, file| {
             let analysis = analyze(
-                &src,
-                &file,
-                &rel,
+                src,
+                file,
+                rel,
                 &redundant,
                 &cfg.blocking_impl_attrs,
                 &cfg.qualified_deref_remaps,
@@ -83,9 +71,9 @@ impl DerivableGetter {
                 }
             }
             if analysis.edits.is_empty() {
-                continue;
+                return Ok(());
             }
-            let mut rewriter = SourceRewriter::new(&src);
+            let mut rewriter = SourceRewriter::new(src);
             for edit in analysis.edits {
                 rewriter.replace(edit.range, edit.text);
             }
@@ -95,24 +83,9 @@ impl DerivableGetter {
             if let Some(manifest) = crate_manifest(ctx.workspace_root, path) {
                 manifests.insert(manifest);
             }
-        }
-
-        for manifest in manifests {
-            let source = fs::read_to_string(&manifest)
-                .with_context(|| format!("read {}", manifest.display()))?;
-            let Some(rewritten) =
-                manifest::add_workspace_dependency(&source, "fieldwork", &manifest, ctx.metadata)?
-            else {
-                continue;
-            };
-            fs::write(&manifest, rewritten)
-                .with_context(|| format!("write {}", manifest.display()))?;
-            outcome.writes += 1;
-            outcome.changes.push(format!(
-                "{}: added workspace fieldwork dependency",
-                relative_to(ctx.workspace_root, &manifest).display()
-            ));
-        }
+            Ok(())
+        })?;
+        ensure_workspace_deps(ctx, manifests, "fieldwork", &mut outcome)?;
         Ok(outcome)
     }
 }
@@ -147,20 +120,11 @@ impl Check<crate::config::IdiomsConfig> for DerivableGetter {
             ctx.scope,
         )?;
         let mut violations = Vec::new();
-        for path in ctx.scan.rs_files(ctx.scope)?.iter() {
-            let Some(src) = ctx.scan.source(path) else {
-                continue;
-            };
-            let Ok(file) = syn::parse_file(&src) else {
-                continue;
-            };
-            let rel = relative_to(ctx.workspace_root, path)
-                .to_string_lossy()
-                .replace('\\', "/");
+        super::runner::walk_scanned_rs(ctx, |_path, src, rel, file| {
             let analysis = analyze(
-                &src,
-                &file,
-                &rel,
+                src,
+                file,
+                rel,
                 &redundant,
                 &cfg.blocking_impl_attrs,
                 &cfg.qualified_deref_remaps,
@@ -192,17 +156,15 @@ impl Check<crate::config::IdiomsConfig> for DerivableGetter {
                     detail,
                 ));
             }
-        }
+            Ok(())
+        })?;
         violations.sort_by(|a, b| a.key.cmp(&b.key));
         Ok(violations)
     }
 }
 
 fn emit(severity: DerivableSeverity, key: String, message: String) -> Violation {
-    match severity {
-        DerivableSeverity::Warn => Violation::warn(consts::ID, key, message),
-        DerivableSeverity::Deny => Violation::deny(consts::ID, key, message),
-    }
+    super::runner::violation_with_severity(consts::ID, severity, key, message)
 }
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]

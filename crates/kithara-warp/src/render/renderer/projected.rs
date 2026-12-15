@@ -244,19 +244,7 @@ impl<S: HasPool<f32>> WarpRenderer<S> {
         lookahead: usize,
         channels: usize,
     ) -> Result<usize, ElasticError> {
-        let frames =
-            usize::try_from(span.output_frames()).map_err(|_| ElasticError::SampleCountOverflow)?;
-        let count = frames
-            .checked_mul(channels)
-            .ok_or(ElasticError::SampleCountOverflow)?;
-        let scratch = self.scratch.as_mut().ok_or(ElasticError::PoolCapacity)?;
-        if count > scratch.capacity() {
-            return Err(ElasticError::PoolCapacity);
-        }
-        scratch
-            .ensure_len(count)
-            .map_err(|_| ElasticError::PoolCapacity)?;
-        scratch.truncate(count);
+        let frames = self.ensure_scratch_output(span, channels)?;
         self.project_source(
             span,
             i64::try_from(lookahead).map_err(|_| ElasticError::SampleCountOverflow)?,

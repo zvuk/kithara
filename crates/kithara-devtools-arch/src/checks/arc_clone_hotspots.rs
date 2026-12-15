@@ -1,5 +1,5 @@
 use anyhow::Result;
-use kithara_devtools_ratchet::{violation::Violation, walker::relative_to};
+use kithara_devtools_ratchet::violation::Violation;
 use syn::{
     Expr,
     visit::{self, Visit},
@@ -20,17 +20,7 @@ impl Check<crate::config::ArchConfig> for ArcCloneHotspots {
 
     fn run(&self, ctx: &Context<'_>) -> Result<Vec<Violation>> {
         let cfg = &ctx.config.thresholds.arc_clone_hotspots;
-        let mut violations = Vec::new();
-
-        for path in ctx.scan.rs_files(ctx.scope)?.iter() {
-            let Some(parsed) = ctx.parsed_file(path) else {
-                continue;
-            };
-            let file = &parsed;
-            let rel = relative_to(ctx.workspace_root, path)
-                .to_string_lossy()
-                .replace('\\', "/");
-
+        super::runner::run_parsed_files(ctx, |_path, rel, file, violations| {
             let hits = super::metrics::walk_fn_items(&file.items, false, |label, _, block, out| {
                 let mut v = CloneCounter::default();
                 v.visit_block(block);
@@ -50,8 +40,8 @@ impl Check<crate::config::ArchConfig> for ArcCloneHotspots {
                 );
                 violations.push(Violation::warn(consts::ID, key, msg));
             }
-        }
-        Ok(violations)
+            Ok(())
+        })
     }
 }
 

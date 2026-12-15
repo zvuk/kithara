@@ -4,9 +4,9 @@
 #[cfg(not(target_os = "android"))]
 use kithara_test_dylib as _;
 
-mod common {
-    pub(crate) use kithara_integration_tests::test_defaults;
-}
+mod common;
+#[path = "common/stores.rs"]
+mod stores;
 
 mod abr_integration;
 mod basic_playback;

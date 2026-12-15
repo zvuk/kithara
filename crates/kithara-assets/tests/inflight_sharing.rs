@@ -1,20 +1,19 @@
 mod support;
+#[path = "support/disk.rs"]
+mod support_disk;
+#[path = "support/memory.rs"]
+mod support_memory;
+#[path = "support/pending.rs"]
+mod support_pending;
 
-use kithara_assets::{
-    AcquisitionResult, AssetStore, ReadSide, RequestIdentity, StorageBackend, WriteSide,
-};
+use kithara_assets::{ReadSide, RequestIdentity, WriteSide};
 use kithara_storage::ResourceStatus;
 use kithara_test_utils::kithara;
 use support::{Test, resource, source};
+use support_disk::disk_store;
+use support_memory::memory_store;
+use support_pending::pending;
 use tempfile::tempdir;
-
-/// Extract the Pending writer or panic.
-fn pending<W: WriteSide>(acq: AcquisitionResult<W, W::Reader>) -> W {
-    let AcquisitionResult::Pending(w) = acq else {
-        panic!("expected a Pending writer");
-    };
-    w
-}
 
 /// A reader opened elsewhere must not see the pending write: the open either
 /// finds no resource or reads nothing.
@@ -30,9 +29,7 @@ fn assert_write_unseen<R: ReadSide, E>(opened: Result<R, E>, why: &str) {
 
 #[kithara::test(timeout(Long))]
 fn one_store_same_url_same_identity_shares_inner() {
-    let store = AssetStore::builder(support::pools())
-        .backend(StorageBackend::Memory)
-        .build();
+    let store = memory_store();
     let scope = store.scope::<Test>(&source("asset_a")).unwrap();
     let key = scope.key(&resource("audio.mp3")).unwrap();
     let id = RequestIdentity::from_headers([("authorization", b"Bearer x".as_slice())]);
@@ -54,9 +51,7 @@ fn one_store_same_url_same_identity_shares_inner() {
 
 #[kithara::test(timeout(Long))]
 fn one_store_same_url_different_identity_yields_different_inner() {
-    let store = AssetStore::builder(support::pools())
-        .backend(StorageBackend::Memory)
-        .build();
+    let store = memory_store();
     let scope = store.scope::<Test>(&source("asset_a")).unwrap();
     let key = scope.key(&resource("audio.mp3")).unwrap();
     let id1 = RequestIdentity::from_headers([("authorization", b"Bearer a".as_slice())]);
@@ -73,9 +68,7 @@ fn one_store_same_url_different_identity_yields_different_inner() {
 
 #[kithara::test(timeout(Long))]
 fn one_store_two_asset_roots_isolated() {
-    let store = AssetStore::builder(support::pools())
-        .backend(StorageBackend::Memory)
-        .build();
+    let store = memory_store();
     let scope_a = store.scope::<Test>(&source("root_a")).unwrap();
     let scope_b = store.scope::<Test>(&source("root_b")).unwrap();
     let key_a = scope_a.key(&resource("audio.mp3")).unwrap();
@@ -93,12 +86,8 @@ fn one_store_two_asset_roots_isolated() {
 
 #[kithara::test(timeout(Long))]
 fn two_stores_isolated_even_with_same_identity() {
-    let store_a = AssetStore::builder(support::pools())
-        .backend(StorageBackend::Memory)
-        .build();
-    let store_b = AssetStore::builder(support::pools())
-        .backend(StorageBackend::Memory)
-        .build();
+    let store_a = memory_store();
+    let store_b = memory_store();
     let scope_a = store_a.scope::<Test>(&source("root")).unwrap();
     let scope_b = store_b.scope::<Test>(&source("root")).unwrap();
     let key_a = scope_a.key(&resource("audio.mp3")).unwrap();
@@ -117,11 +106,7 @@ fn two_stores_isolated_even_with_same_identity() {
 #[kithara::test(timeout(Long))]
 fn drop_first_leaves_second_alive() {
     let dir = tempdir().unwrap();
-    let store = AssetStore::builder(support::pools())
-        .backend(StorageBackend::Disk {
-            root: (dir.path()).into(),
-        })
-        .build();
+    let store = disk_store(dir.path());
     let scope = store.scope::<Test>(&source("root")).unwrap();
     let key = scope.key(&resource("audio.mp3")).unwrap();
     let id = RequestIdentity::empty();
@@ -150,9 +135,7 @@ fn drop_first_leaves_second_alive() {
 /// same data.
 #[kithara::test(timeout(Long))]
 fn shared_inner_propagates_commit_and_final_len() {
-    let store = AssetStore::builder(support::pools())
-        .backend(StorageBackend::Memory)
-        .build();
+    let store = memory_store();
     let scope = store.scope::<Test>(&source("asset_a")).unwrap();
     let key = scope.key(&resource("audio.mp3")).unwrap();
 

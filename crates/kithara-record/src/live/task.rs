@@ -1,13 +1,12 @@
 use std::num::NonZeroU64;
 
 use kithara_bufpool::{RingCons, SampleBuffer};
-use kithara_output::{FormatChange, pop_stereo_scratch};
+use kithara_output::{
+    FormatChange, FormatQueue, is_stereo_channels, next_format_chunk_frames, pop_stereo_scratch,
+};
 use kithara_platform::sync::{Arc, atomic::Ordering};
 use kithara_worker::{Task, TickResult};
-use ringbuf::{
-    HeapCons,
-    traits::{Consumer, Observer},
-};
+use ringbuf::{HeapCons, traits::Observer};
 
 use super::{LiveRecordingReport, recorder::Control};
 use crate::{
@@ -21,10 +20,9 @@ where
 {
     control: Arc<Control>,
     factory: F,
-    formats: HeapCons<FormatChange>,
+    formats: FormatQueue<HeapCons<FormatChange>>,
     pcm: RingCons<SampleBuffer>,
     core: Option<RecordingCore<F::Sink>>,
-    next_format: Option<FormatChange>,
     rotation_frames: Option<NonZeroU64>,
     scratch: Option<SampleBuffer>,
     config: RecordingConfig,
@@ -55,14 +53,13 @@ where
             buffer_frames,
             control,
             factory,
-            formats,
+            formats: FormatQueue::new(formats),
             generation_capacity,
             pcm,
             rotation_frames,
             config: recording,
             core: None,
             frames: 0,
-            next_format: None,
             part_frames: 0,
             parts: 0,
             scratch: Some(scratch),
@@ -70,12 +67,12 @@ where
     }
 
     fn apply_format(&mut self, change: FormatChange) -> Result<(), LiveRecordingError> {
-        if change.spec.channels() != consts::CHANNELS {
+        if !is_stereo_channels(change.spec.channels()) {
             return Err(LiveRecordingError::ChannelCount(change.spec.channels()));
         }
         self.finish_part()?;
         self.config.set_sample_rate(change.spec.sample_rate.get());
-        self.next_format = None;
+        self.formats.clear();
         Ok(())
     }
 
@@ -113,13 +110,6 @@ where
         Ok(())
     }
 
-    fn next_format(&mut self) -> Option<FormatChange> {
-        if self.next_format.is_none() {
-            self.next_format = self.formats.try_pop();
-        }
-        self.next_format
-    }
-
     fn open_part(&mut self) -> Result<(), LiveRecordingError> {
         if self.core.is_some() {
             return Ok(());
@@ -148,7 +138,7 @@ where
     fn process(&mut self, samples: &[f32]) -> Result<(), LiveRecordingError> {
         let mut sample = 0;
         loop {
-            if let Some(change) = self.next_format()
+            if let Some(change) = self.formats.peek()
                 && change.frame <= self.frames
             {
                 self.apply_format(change)?;
@@ -169,9 +159,7 @@ where
             if cut_at != consts::NO_CUT {
                 take = take.min(cut_at - self.frames);
             }
-            if let Some(change) = self.next_format() {
-                take = take.min(change.frame - self.frames);
-            }
+            take = next_format_chunk_frames(take, self.frames, self.formats.peek());
             if let Some(rotation) = self.rotation_frames {
                 take = take.min(rotation.get() - self.part_frames);
             }

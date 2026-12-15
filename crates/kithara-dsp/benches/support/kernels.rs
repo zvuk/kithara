@@ -759,17 +759,20 @@ struct RampPrepared {
     kernel: ramp::Kernel,
 }
 
-fn prepare_ramp(frames: usize, implementation: RouteImplementation) -> RampPrepared {
-    let route = match implementation {
+fn route_form(implementation: RouteImplementation) -> usize {
+    match implementation {
         RouteImplementation::Simd => 0,
         RouteImplementation::Entry => 1,
-    };
+    }
+}
+
+fn prepare_ramp(frames: usize, implementation: RouteImplementation) -> RampPrepared {
     let input = tone(frames);
     RampPrepared {
         output: input.clone(),
         input,
         kernel: ramp::routes()
-            .nth(route)
+            .nth(route_form(implementation))
             .expect("route")
             .1,
     }
@@ -797,16 +800,12 @@ struct DivPrepared {
 }
 
 fn prepare_div(frames: usize, implementation: RouteImplementation) -> DivPrepared {
-    let route = match implementation {
-        RouteImplementation::Simd => 0,
-        RouteImplementation::Entry => 1,
-    };
     let input = tone(frames);
     DivPrepared {
         output: input.clone(),
         input,
         kernel: div::routes()
-            .nth(route)
+            .nth(route_form(implementation))
             .expect("route")
             .1,
     }
@@ -833,16 +832,11 @@ struct MulAddPrepared {
 }
 
 fn prepare_mul_add(frames: usize, implementation: RouteImplementation) -> MulAddPrepared {
-    let route = match implementation {
-        RouteImplementation::Simd => 0,
-        RouteImplementation::Entry => 1,
-    };
-    let input = tone(frames);
     MulAddPrepared {
         output: vec![0.25; frames],
-        input,
+        input: tone(frames),
         kernel: mul_add::routes()
-            .nth(route)
+            .nth(route_form(implementation))
             .expect("route")
             .1,
     }
@@ -1107,12 +1101,11 @@ struct SvfPrepared {
 
 fn prepare_svf(frames: usize, response: Response) -> SvfPrepared {
     let rate = NonZeroU32::new(48_000).expect("rate");
-    let tone: Vec<f32> =
-        std::iter::successors(Some(0.0_f32), |phase| Some(phase + consts::TONE_STEP))
-            .take(frames)
-            .map(|phase| 0.25 * phase.sin())
-            .collect();
-    let planes = [tone.clone(), tone];
+    let samples: Vec<_> = tone(frames)
+        .into_iter()
+        .map(|sample| 0.25 * sample)
+        .collect();
+    let planes = [samples.clone(), samples];
     let cutoffs = vec![4000.0; frames];
     let mut filter = StateVariableFilter::<2>::new();
     let mut probe = planes.clone();

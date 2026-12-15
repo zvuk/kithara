@@ -1,7 +1,5 @@
 use anyhow::Result;
-use kithara_devtools_ratchet::{
-    exclude::attrs_are_test_only, violation::Violation, walker::relative_to,
-};
+use kithara_devtools_ratchet::{exclude::attrs_are_test_only, violation::Violation};
 use syn::{FnArg, Signature};
 
 use super::{Check, Context};
@@ -23,19 +21,10 @@ impl Check<crate::config::ArchConfig> for FnArgCount {
 
     fn run(&self, ctx: &Context<'_>) -> Result<Vec<Violation>> {
         let cfg = &ctx.config.thresholds.fn_arg_count;
-        let mut violations = Vec::new();
-
-        for path in ctx.scan.rs_files(ctx.scope)?.iter() {
-            let Some(parsed) = ctx.parsed_file(path) else {
-                continue;
-            };
-            let file = &parsed;
+        super::runner::run_parsed_files(ctx, |_path, rel, file, violations| {
             if attrs_are_test_only(&file.attrs) {
-                continue;
+                return Ok(());
             }
-            let rel = relative_to(ctx.workspace_root, path)
-                .to_string_lossy()
-                .replace('\\', "/");
 
             let hits = super::metrics::walk_fn_items(&file.items, true, |label, sig, _, out| {
                 let n = count_args(sig);
@@ -56,8 +45,8 @@ impl Check<crate::config::ArchConfig> for FnArgCount {
                 );
                 violations.push(Violation::warn(consts::ID, key, msg));
             }
-        }
-        Ok(violations)
+            Ok(())
+        })
     }
 }
 

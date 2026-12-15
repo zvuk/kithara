@@ -5,7 +5,6 @@ use std::{
 
 use kithara::{
     abr::AbrEvent,
-    assets::{AssetStore, StorageBackend},
     events::EventBus,
     hls::{AbrMode, Hls, HlsConfig, HlsEvent},
     platform::{
@@ -45,11 +44,7 @@ async fn test_driver_seek_after_playlist_finished(
     let url = hls.master_url();
 
     let pools = pools();
-    let store = AssetStore::builder(pools.clone())
-        .backend(StorageBackend::Disk {
-            root: temp_dir.path().to_path_buf(),
-        })
-        .build();
+    let store = crate::stores::disk_store(pools.clone(), temp_dir.path());
     let config = HlsConfig::for_url(url)
         .downloader(create_test_downloader())
         .store(store)
@@ -115,11 +110,7 @@ async fn test_driver_abr_seek_backward(temp_dir: TestTempDir, cancel_token: Canc
     let bus = EventBus::new(32);
     let mut events_rx = bus.subscribe();
     let pools = pools();
-    let store = AssetStore::builder(pools.clone())
-        .backend(StorageBackend::Disk {
-            root: temp_dir.path().to_path_buf(),
-        })
-        .build();
+    let store = crate::stores::disk_store(pools.clone(), temp_dir.path());
 
     let config = HlsConfig::for_url(url)
         .downloader(create_test_downloader())

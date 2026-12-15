@@ -5,7 +5,7 @@ use tracing::info;
 
 use crate::ci::{
     config::CiConfig,
-    process::{Process, path_text},
+    process::{Process, path_text, require_platform},
 };
 
 pub(super) struct SystemSetup<'a> {
@@ -19,7 +19,7 @@ impl<'a> SystemSetup<'a> {
     }
 
     pub(super) fn bootstrap(&self) -> Result<()> {
-        require_macos()?;
+        require_platform("macos", "this host command supports macOS only")?;
         self.require_root()?;
         self.ensure_volume()?;
         self.ensure_ci_user()?;
@@ -38,7 +38,7 @@ impl<'a> SystemSetup<'a> {
     }
 
     pub(super) fn finish(&self) -> Result<()> {
-        require_macos()?;
+        require_platform("macos", "this host command supports macOS only")?;
         self.require_root()?;
         let developer = &self.config.host.host_xcode_developer_dir;
         if !developer.is_dir() {
@@ -458,13 +458,6 @@ fn checkout_directories(config: &CiConfig) -> Vec<PathBuf> {
     directories.push(build_root.join("workspaces"));
     directories.push(build_root.join("workspaces/gitlab"));
     directories
-}
-
-fn require_macos() -> Result<()> {
-    if std::env::consts::OS != "macos" {
-        bail!("this host command supports macOS only");
-    }
-    Ok(())
 }
 
 fn parse_field<'a>(text: &'a str, field: &str) -> Option<&'a str> {
