@@ -247,7 +247,9 @@ mod tests {
         }
     }
 
-    async fn gated_grid(State(gate): State<Arc<Mutex<Option<oneshot::Receiver<()>>>>>) -> String {
+    type GridGate = Arc<Mutex<Option<oneshot::Receiver<()>>>>;
+
+    async fn gated_grid(State(gate): State<GridGate>) -> String {
         let release = gate.lock().take();
         if let Some(release) = release {
             let _ = release.await;
