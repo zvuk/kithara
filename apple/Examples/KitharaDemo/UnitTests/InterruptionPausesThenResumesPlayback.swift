@@ -15,7 +15,11 @@ extension IntegrationRegressionsIOS {
     func interruptionPausesPlayback() async throws {
         try await withPlayingFixture { player in
             postInterruption(.began)
-            try await waitForInterruptionFact("playback to pause after interruption began") {
+            try await waitForFact(
+                "playback to pause after interruption began",
+                timeout: .seconds(30),
+                timeoutError: InterruptionFactTimeout.init
+            ) {
                 player.currentRate == 0
             }
         }
@@ -25,13 +29,21 @@ extension IntegrationRegressionsIOS {
     func interruptionEndedWithPermissionResumesPlayback() async throws {
         try await withPlayingFixture { player in
             postInterruption(.began)
-            try await waitForInterruptionFact("playback to pause after interruption began") {
+            try await waitForFact(
+                "playback to pause after interruption began",
+                timeout: .seconds(30),
+                timeoutError: InterruptionFactTimeout.init
+            ) {
                 player.currentRate == 0
             }
 
             let origin = player.currentTime
             postInterruption(.ended, options: .shouldResume)
-            try await waitForInterruptionFact("playback to resume and advance after shouldResume") {
+            try await waitForFact(
+                "playback to resume and advance after shouldResume",
+                timeout: .seconds(30),
+                timeoutError: InterruptionFactTimeout.init
+            ) {
                 player.currentRate > 0 && player.currentTime >= origin + 0.15
             }
         }
@@ -41,7 +53,11 @@ extension IntegrationRegressionsIOS {
     func interruptionEndedWithoutPermissionKeepsPlaybackPaused() async throws {
         try await withPlayingFixture { player in
             postInterruption(.began)
-            try await waitForInterruptionFact("playback to pause after interruption began") {
+            try await waitForFact(
+                "playback to pause after interruption began",
+                timeout: .seconds(30),
+                timeoutError: InterruptionFactTimeout.init
+            ) {
                 player.currentRate == 0
             }
 
@@ -61,7 +77,11 @@ extension IntegrationRegressionsIOS {
     func repeatedInterruptionBeganKeepsResumePermission() async throws {
         try await withPlayingFixture { player in
             postInterruption(.began)
-            try await waitForInterruptionFact("playback to pause after the first began") {
+            try await waitForFact(
+                "playback to pause after the first began",
+                timeout: .seconds(30),
+                timeoutError: InterruptionFactTimeout.init
+            ) {
                 player.currentRate == 0
             }
 
@@ -69,7 +89,11 @@ extension IntegrationRegressionsIOS {
 
             let origin = player.currentTime
             postInterruption(.ended, options: .shouldResume)
-            try await waitForInterruptionFact("playback to resume and advance after shouldResume") {
+            try await waitForFact(
+                "playback to resume and advance after shouldResume",
+                timeout: .seconds(30),
+                timeoutError: InterruptionFactTimeout.init
+            ) {
                 player.currentRate > 0 && player.currentTime >= origin + 0.15
             }
         }
@@ -88,19 +112,31 @@ extension IntegrationRegressionsIOS {
     func publicPlayResumesPlaybackAfterAnInterruption() async throws {
         try await withPlayingFixture { player in
             postInterruption(.began)
-            try await waitForInterruptionFact("playback to pause after interruption began") {
+            try await waitForFact(
+                "playback to pause after interruption began",
+                timeout: .seconds(30),
+                timeoutError: InterruptionFactTimeout.init
+            ) {
                 player.currentRate == 0
             }
             postInterruption(.ended)
 
             let origin = player.currentTime
             player.play()
-            try await waitForInterruptionFact("public play to resume and advance playback") {
+            try await waitForFact(
+                "public play to resume and advance playback",
+                timeout: .seconds(30),
+                timeoutError: InterruptionFactTimeout.init
+            ) {
                 player.currentRate > 0 && player.currentTime >= origin + 0.15
             }
 
             player.pause()
-            try await waitForInterruptionFact("public pause to pause playback") {
+            try await waitForFact(
+                "public pause to pause playback",
+                timeout: .seconds(30),
+                timeoutError: InterruptionFactTimeout.init
+            ) {
                 player.currentRate == 0
             }
         }
@@ -113,30 +149,30 @@ extension IntegrationRegressionsIOS {
         try audioSession.setCategory(.playback)
         try audioSession.setActive(true)
 
-        let cacheURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent("interruption-resume-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(
-            at: cacheURL,
-            withIntermediateDirectories: true
-        )
-        let player = KitharaPlayer(config: .init(store: AssetStore(root: cacheURL.path)))
-        player.isMuted = true
-        let item = KitharaPlayerItem(
-            url: try TestServerFixture.signal("signal_mp3_track_sine440_187s.mp3").absoluteString
-        )
-        defer {
-            player.stop()
-            try? audioSession.setActive(false, options: .notifyOthersOnDeactivation)
-            try? FileManager.default.removeItem(at: cacheURL)
-        }
+        try await withPlaybackFixture(
+            cacheName: "interruption-resume",
+            prepare: { _ in
+                KitharaPlayerItem(
+                    url: try TestServerFixture.signal("signal_mp3_track_sine440_187s.mp3").absoluteString
+                )
+            },
+            teardown: { _, _ in
+                try? audioSession.setActive(false, options: .notifyOthersOnDeactivation)
+            }
+        ) { fixture, item in
+            let player = fixture.player
+            try player.insert(item)
+            player.play()
+            try await waitForFact(
+                "fixture playback to advance",
+                timeout: .seconds(30),
+                timeoutError: InterruptionFactTimeout.init
+            ) {
+                player.currentRate > 0 && player.currentTime > 0.1
+            }
 
-        try player.insert(item)
-        player.play()
-        try await waitForInterruptionFact("fixture playback to advance") {
-            player.currentRate > 0 && player.currentTime > 0.1
+            try await body(player)
         }
-
-        try await body(player)
     }
 
     private func postInterruption(
@@ -169,20 +205,6 @@ extension IntegrationRegressionsIOS {
             try? await Task.sleep(nanoseconds: 20_000_000)
         }
         return condition()
-    }
-
-    private func waitForInterruptionFact(
-        _ description: String,
-        condition: () -> Bool
-    ) async throws {
-        let clock = ContinuousClock()
-        let deadline = clock.now.advanced(by: .seconds(30))
-        while !condition() {
-            guard clock.now < deadline else {
-                throw InterruptionFactTimeout(description)
-            }
-            try await Task.sleep(nanoseconds: 20_000_000)
-        }
     }
 }
 

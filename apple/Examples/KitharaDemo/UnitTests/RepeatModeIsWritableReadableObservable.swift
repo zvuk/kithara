@@ -11,106 +11,100 @@ extension IntegrationRegressionsIOS {
         try audioSession.setCategory(.playback)
         try audioSession.setActive(true)
 
-        let cacheURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent("client-repeat-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(
-            at: cacheURL,
-            withIntermediateDirectories: true
-        )
-
-        let player = KitharaPlayer(config: .init(store: AssetStore(root: cacheURL.path)))
-        player.isMuted = true
-        let item = KitharaPlayerItem(
-            url: try TestServerFixture.signal("signal_wav_silence_1s.wav").absoluteString,
-            audioId: 420
-        )
-        let observation = RepeatTwoCycleObservation(expectedItemID: item.audioId)
-        let cancellable = player.eventPublisher.sink { event in
-            observation.record(event)
-        }
-        defer {
-            cancellable.cancel()
-            player.stop()
-            try? audioSession.setActive(false, options: .notifyOthersOnDeactivation)
-            try? FileManager.default.removeItem(at: cacheURL)
-        }
-
-        try player.insert(item)
-        try player.selectItem(item)
-        player.play()
-
-        try await waitForRepeatFact(
-            "the repeat fixture duration",
-            timeout: .seconds(10)
-        ) {
-            (player.duration ?? 0) >= 0.9
-        }
-        let duration = try #require(
-            player.duration,
-            "precondition: the repeat fixture duration is unknown"
-        )
-
-        try await waitForRepeatFact("first natural end and queue completion", timeout: .seconds(10)) {
-            let playback = observation.snapshot()
-            return playback.naturalEndCount == 1 && playback.queueEndCount == 1
-        }
-        #expect(
-            observation.snapshot().firstCycleMaximum
-                >= duration - RepeatTwoCycleObservation.positionTolerance
-        )
-
-        // The client decides to repeat only after the track has naturally ended.
-        let didSeek = await withCheckedContinuation { continuation in
-            player.seek(to: 0) { finished in
-                continuation.resume(returning: finished)
+        try await withPlaybackFixture(
+            cacheName: "client-repeat",
+            prepare: { fixture in
+                let item = KitharaPlayerItem(
+                    url: try TestServerFixture.signal("signal_wav_silence_1s.wav").absoluteString,
+                    audioId: 420
+                )
+                let observation = RepeatTwoCycleObservation(expectedItemID: item.audioId)
+                let cancellable = fixture.player.eventPublisher.sink { event in
+                    observation.record(event)
+                }
+                return (item: item, observation: observation, cancellable: cancellable)
+            },
+            teardown: { _, _ in
+                try? audioSession.setActive(false, options: .notifyOthersOnDeactivation)
             }
-        }
-        try #require(didSeek, "client rewind was rejected")
-        player.play()
+        ) { fixture, prepared in
+            let (item, observation, cancellable) = prepared
+            // The subscription ends first, ahead of the fixture's player stop
+            // and audio-session deactivation, as when this scenario owned its
+            // cleanup.
+            defer { cancellable.cancel() }
+            let player = fixture.player
+            try player.insert(item)
+            try player.selectItem(item)
+            player.play()
 
-        try await waitForRepeatFact("second natural end and queue completion", timeout: .seconds(10)) {
-            let playback = observation.snapshot()
-            return playback.naturalEndCount >= 2 && playback.queueEndCount >= 2
-                && player.currentAudioItem == nil
-        }
-
-        let playback = observation.snapshot()
-        let nearEnd = duration - RepeatTwoCycleObservation.positionTolerance
-        #expect(
-            playback.naturalEndCount >= 2,
-            "client repeat emitted fewer than two natural-end events: \(playback.naturalEndCount)"
-        )
-        #expect(
-            playback.firstCycleMaximum >= nearEnd,
-            "first cycle ended prematurely: max=\(playback.firstCycleMaximum), duration=\(duration)"
-        )
-        #expect(
-            playback.wrappedAfterFirstEnd,
-            "client repeat did not wrap the same item to the beginning after its first natural end"
-        )
-        #expect(
-            playback.secondCycleMaximum >= nearEnd,
-            "second cycle ended prematurely: max=\(playback.secondCycleMaximum), duration=\(duration)"
-        )
-        #expect(!playback.sawDifferentItem)
-        #expect(playback.queueEndCount == 2)
-        // The owner retires audible current; the occurrence stays available for client repeat.
-        #expect(player.currentAudioItem == nil)
-        #expect(player.items().contains { $0 === item })
-    }
-
-    private func waitForRepeatFact(
-        _ description: String,
-        timeout: Duration,
-        condition: () -> Bool
-    ) async throws {
-        let clock = ContinuousClock()
-        let deadline = clock.now.advanced(by: timeout)
-        while !condition() {
-            guard clock.now < deadline else {
-                throw RepeatFactTimeout(description)
+            try await waitForFact(
+                "the repeat fixture duration",
+                timeout: .seconds(10),
+                timeoutError: RepeatFactTimeout.init
+            ) {
+                (player.duration ?? 0) >= 0.9
             }
-            try await Task.sleep(for: .milliseconds(20))
+            let duration = try #require(
+                player.duration,
+                "precondition: the repeat fixture duration is unknown"
+            )
+
+            try await waitForFact(
+                "first natural end and queue completion",
+                timeout: .seconds(10),
+                timeoutError: RepeatFactTimeout.init
+            ) {
+                let playback = observation.snapshot()
+                return playback.naturalEndCount == 1 && playback.queueEndCount == 1
+            }
+            #expect(
+                observation.snapshot().firstCycleMaximum
+                    >= duration - RepeatTwoCycleObservation.positionTolerance
+            )
+
+            // The client decides to repeat only after the track has naturally ended.
+            let didSeek = await withCheckedContinuation { continuation in
+                player.seek(to: 0) { finished in
+                    continuation.resume(returning: finished)
+                }
+            }
+            try #require(didSeek, "client rewind was rejected")
+            player.play()
+
+            try await waitForFact(
+                "second natural end and queue completion",
+                timeout: .seconds(10),
+                timeoutError: RepeatFactTimeout.init
+            ) {
+                let playback = observation.snapshot()
+                return playback.naturalEndCount >= 2 && playback.queueEndCount >= 2
+                    && player.currentAudioItem == nil
+            }
+
+            let playback = observation.snapshot()
+            let nearEnd = duration - RepeatTwoCycleObservation.positionTolerance
+            #expect(
+                playback.naturalEndCount >= 2,
+                "client repeat emitted fewer than two natural-end events: \(playback.naturalEndCount)"
+            )
+            #expect(
+                playback.firstCycleMaximum >= nearEnd,
+                "first cycle ended prematurely: max=\(playback.firstCycleMaximum), duration=\(duration)"
+            )
+            #expect(
+                playback.wrappedAfterFirstEnd,
+                "client repeat did not wrap the same item to the beginning after its first natural end"
+            )
+            #expect(
+                playback.secondCycleMaximum >= nearEnd,
+                "second cycle ended prematurely: max=\(playback.secondCycleMaximum), duration=\(duration)"
+            )
+            #expect(!playback.sawDifferentItem)
+            #expect(playback.queueEndCount == 2)
+            // The owner retires audible current; the occurrence stays available for client repeat.
+            #expect(player.currentAudioItem == nil)
+            #expect(player.items().contains { $0 === item })
         }
     }
 }
