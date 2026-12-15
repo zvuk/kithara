@@ -1328,7 +1328,7 @@ mod tests {
     #[test]
     fn test_ignore_applies_to_the_emitted_test() -> syn::Result<()> {
         let tests = emitted_test_sources(
-            r#"flash(false), timeout(Long), ignore(flash, "real-clock CPU work; runs in real-clock lane")"#,
+            r#"native, flash(false), timeout(Long), ignore(flash, "real-clock CPU work; runs in real-clock lane")"#,
             "fn contract() {}",
         )?;
         let [(_, source)] = &tests[..] else {
