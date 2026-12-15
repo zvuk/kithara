@@ -542,11 +542,11 @@ mod tests {
             "the loader must classify the real fetch: {failure:?}"
         );
 
-        // The real file error, as the fetch published it.
+        // The real file error, as the fetch published it. The queue's settle
+        // and the file bus carry the same failure on different tasks, so wait
+        // for the publication instead of assuming its order.
         let error = loop {
-            let Ok(envelope) = file_events.try_recv() else {
-                panic!("the refused fetch must publish its file error");
-            };
+            let envelope = file_events.recv().await.expect("the file bus stays open");
             if let FileEvent::Error { error } = envelope.event {
                 break error;
             }
