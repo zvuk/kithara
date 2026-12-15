@@ -374,6 +374,10 @@ mod tests {
     /// item through the real fetch and bridge path: the first FFI failure
     /// classifies from the typed network cause, the item state retains it,
     /// and the `Retry-After` hint survives into the kind.
+    ///
+    /// The track loads as a background load: the queue re-asks a wanted
+    /// track failed on a cause a later ask can answer — a rate limit is
+    /// exactly that — so only an unselected load settles the failure.
     #[cfg(all(
         not(target_arch = "wasm32"),
         not(target_os = "ios"),
@@ -406,7 +410,7 @@ mod tests {
             net::{HttpClient, NetOptions, RetryPolicy},
             platform::tokio::runtime::Handle,
             play::{PlayWorker, PlayWorkerConfig, ResourceConfig, ResourcePrep, ResourceSrc},
-            queue::{Queue, QueueConfig, QueueEvent, TrackSource, TrackStatus, Transition},
+            queue::{Queue, QueueConfig, QueueEvent, TrackSource, TrackStatus},
         };
         use kithara_integration_tests::{
             TestServerHelper,
@@ -499,7 +503,6 @@ mod tests {
             .run(move |q| q.append(source))
             .await
             .expect("append the refused source");
-        let _ = queue.run(move |q| q.select(id, Transition::None)).await;
         let status = loop {
             let envelope = queue_events.recv().await.expect("queue stays open");
             if let QueueEvent::TrackStatusChanged {
