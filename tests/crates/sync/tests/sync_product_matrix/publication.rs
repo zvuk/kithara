@@ -14,7 +14,8 @@ use kithara::{
     platform::tokio::task::spawn_blocking,
     play::{
         CrossfadeCurve, CrossfadeLength, CrossfadeSettings, DeckFxChange, DeckMixerConfig,
-        PlayError, RouteKnob, TrackSettings, TrackSettingsChange, TrackStatus, WarpControls,
+        PlayError, RouteKnob, Settled, TrackSettings, TrackSettingsChange, TrackStatus,
+        WarpControls,
     },
     queue::{QueueCommand, QueueSettings, Transition},
     warp::{MapPosition, Pitch, WarpConfig, WarpControlsChange},
@@ -22,8 +23,9 @@ use kithara::{
 use kithara_command::{PublicationState, Refused, Rejection, Ticket, When};
 use kithara_integration_tests::{
     offline::{
-        PublicationLog, PublicationOwner, asset_source, effect_reference::capture_slot,
-        linked::LinkCapture,
+        PublicationLog, PublicationOwner, asset_source,
+        effect_reference::capture_slot,
+        linked::{LinkCapture, LinkReceiptOrigin},
     },
     waits::wait_for_loader_done,
 };
@@ -590,6 +592,38 @@ impl Fixture {
             .publication_guard()
             .map(|guard| guard.state());
         panic!("tempo vote did not reach {state:?}: {seen:?}");
+    }
+
+    /// Renders until the deck's lane has applied the speed due at `at`, before
+    /// that frame. A lane batch is refused while an accepted speed awaits it.
+    #[kithara::flash(io)]
+    #[kithara_test_utils::kithara::hang_watchdog(ctx = String)]
+    async fn render_until_speed_applied(&self, deck: usize, at: usize) {
+        let item = self.items[deck];
+        let due = When::At(frame(at));
+        loop {
+            let cursor = self.cursor();
+            assert!(
+                cursor < at,
+                "deck {deck} has no lane receipt for its speed at {at}; cursor {cursor}"
+            );
+            let applied = self.decks[deck].observe(|observation| {
+                observation.speeds.iter().any(|speed| {
+                    speed.item == item
+                        && speed.at == due
+                        && observation.placement_receipts.iter().any(|(owner, origin, receipt)| {
+                            *owner == item
+                                && *origin == LinkReceiptOrigin::Lane
+                                && matches!(receipt, Settled::Applied { seq, .. } if *seq == speed.seq)
+                        })
+                })
+            });
+            if applied {
+                return;
+            }
+            hang_tick!(format!("wait for deck {deck} speed receipt at {cursor}"));
+            self.host.render(self.block.min(at - cursor)).await;
+        }
     }
 
     async fn wait_ticket(&self, ticket: Ticket<PlayError>) -> Result<(), PlayError> {
@@ -1982,6 +2016,7 @@ async fn conflicting_seek_around_the_frontier_keeps_independent_actions(
             .configure_tempo(60.0, tempo)
             .await
             .expect("shared tempo accepted");
+        fixture.render_until_speed_applied(0, tempo).await;
         let seek_at = usize::try_from(i64::try_from(tempo).expect("tempo frame") + offset)
             .expect("seek frame");
         let seek_frontier = seek_at.max(warm + 512);
