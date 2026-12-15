@@ -92,13 +92,13 @@ impl Playable {
             ),
             None => self.choices.iter().find(|choice| choice.source == initial),
         };
-        let resolved = match choice {
-            Some(choice) => choice.resolve_stream(),
-            None => ResolvedStream {
+        let resolved = choice.map_or_else(
+            || ResolvedStream {
                 url: initial,
                 headers: Headers::default(),
             },
-        };
+            PlaybackChoice::resolve_stream,
+        );
         if !matches!(resolved.url.scheme(), "http" | "https") {
             return Err(SourceFault::Unsupported("resolve_stream"));
         }
