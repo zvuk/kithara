@@ -19,24 +19,19 @@ mod consts {
 }
 
 /// The user layer, validated against the same schema as the lower layers.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, fieldwork::Fieldwork)]
+#[fieldwork(opt_in, get, vis = "pub(in crate::document)")]
 pub(crate) struct Preferences {
+    #[field(get, deref = Path)]
     path: PathBuf,
     base: Value,
+    #[field(get)]
     patch: Value,
 }
 
 impl Preferences {
     pub(in crate::document) fn default_path() -> Option<PathBuf> {
         dirs_next::config_dir().map(|root| root.join("kithara/preferences.yaml"))
-    }
-
-    pub(in crate::document) fn path(&self) -> &Path {
-        &self.path
-    }
-
-    pub(in crate::document) fn patch(&self) -> &Value {
-        &self.patch
     }
 
     fn class(key: &str) -> Result<ApplyClass, LoadError> {

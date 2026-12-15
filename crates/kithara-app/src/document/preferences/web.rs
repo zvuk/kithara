@@ -4,23 +4,18 @@ use serde_yaml_ng::Value;
 
 use super::super::LoadError;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, fieldwork::Fieldwork)]
+#[fieldwork(opt_in, get, vis = "pub(in crate::document)")]
 pub(crate) struct Preferences {
+    #[field(get, deref = Path)]
     path: PathBuf,
+    #[field(get)]
     patch: Value,
 }
 
 impl Preferences {
     pub(in crate::document) fn default_path() -> Option<PathBuf> {
         None
-    }
-
-    pub(in crate::document) fn path(&self) -> &Path {
-        &self.path
-    }
-
-    pub(in crate::document) fn patch(&self) -> &Value {
-        &self.patch
     }
 
     pub(in crate::document) fn read(

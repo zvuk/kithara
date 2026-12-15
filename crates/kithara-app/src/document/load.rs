@@ -239,17 +239,6 @@ impl Config {
         &self.preference_warnings
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn preferences(&self) -> Option<Preferences> {
-        self.preferences.clone()
-    }
-
-    /// The preferences file on platforms with a file store.
-    #[must_use]
-    pub fn preferences_path(&self) -> Option<&Path> {
-        self.preferences.as_ref().map(Preferences::path)
-    }
-
     /// Knobs the document sets on the queue.
     #[must_use]
     pub fn queue(&self) -> QueueConfigPatch {
@@ -316,6 +305,17 @@ impl Config {
             #[must_use]
             #[field]
             pub fn audio_buffer_chunks(&self) -> Option<NonZeroUsize>;
+        }
+        to self.preferences {
+            #[cfg(not(target_arch = "wasm32"))]
+            #[call(clone)]
+            pub(crate) fn preferences(&self) -> Option<Preferences>;
+
+            /// The preferences file on platforms with a file store.
+            #[must_use]
+            #[call(as_ref)]
+            #[expr($.map(Preferences::path))]
+            pub fn preferences_path(&self) -> Option<&Path>;
         }
     }
 }
