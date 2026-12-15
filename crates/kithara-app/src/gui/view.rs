@@ -1,7 +1,4 @@
-use std::path::Path;
-
 use iced::{Element, window::Id};
-use kithara::play::ResourceSrc;
 
 use super::{app::Kithara, message::Message};
 use crate::engine::DeckSnapshot;
@@ -10,7 +7,7 @@ pub(crate) fn view(state: &Kithara, _window: Id) -> Element<'_, Message> {
     super::ui::view(state)
 }
 
-/// Display supplied or decoded tags before deriving labels from local folders.
+/// Display supplied or decoded tags, leaving unknown artist and album absent.
 pub(crate) fn track_subtitle(deck: &DeckSnapshot) -> String {
     let Some(index) = deck.current_track_index else {
         return "Artist / Album unavailable".to_string();
@@ -27,31 +24,7 @@ pub(crate) fn track_subtitle(deck: &DeckSnapshot) -> String {
         (None, Some(album)) => return album.to_owned(),
         (None, None) => {}
     }
-    let Some(url) = entry.url.as_deref() else {
-        return "Artist / Album unavailable".to_string();
-    };
-    if !matches!(ResourceSrc::parse(url), Ok(ResourceSrc::Path(_))) {
-        return "Artist / Album unavailable".to_string();
-    }
-
-    let path = Path::new(url);
-    let album = path
-        .parent()
-        .and_then(|p| p.file_name())
-        .and_then(|p| p.to_str());
-    let artist = path
-        .parent()
-        .and_then(|p| p.parent())
-        .and_then(|p| p.file_name())
-        .and_then(|p| p.to_str());
-
-    match (artist, album) {
-        (Some(artist), Some(album)) if !artist.is_empty() && !album.is_empty() => {
-            format!("{artist} / {album}")
-        }
-        (None, Some(album)) if !album.is_empty() => album.to_string(),
-        _ => "Artist / Album unavailable".to_string(),
-    }
+    "Artist / Album unavailable".to_string()
 }
 
 #[cfg(test)]
@@ -63,6 +36,37 @@ mod tests {
 
     use super::{super::test_fixture, Kithara, Message, view};
     use crate::{engine::EngineSnapshot, gui::update::update};
+
+    #[kithara::test(native, tokio)]
+    async fn untagged_local_track_uses_only_filename_and_never_parent_folders() {
+        use ::kithara::{play::TrackSettings, warp::BeatGridId};
+
+        use crate::{
+            analysis::fixtures::{queue_off, track},
+            deck::TempoPercent,
+            engine::DeckSnapshot,
+            mix::MixStrip,
+            state::UiState,
+        };
+        let (host, queue) = queue_off().await;
+        track(&host, 1, "/music/ArtistName/AlbumName/01 - Track.mp3").await;
+        let state = UiState::new(&queue);
+        assert_eq!(state.track_name, "01 - Track");
+        let mut deck = DeckSnapshot::builder()
+            .id(BeatGridId::allocate().expect("fixture deck"))
+            .letter("a")
+            .strip(MixStrip::new(0, 1))
+            .eq_bands(Vec::new())
+            .tempo(TempoPercent::DEFAULT)
+            .synced(false)
+            .settings(TrackSettings::default())
+            .state(&state)
+            .build();
+        deck.current_track_index = Some(0);
+        assert_eq!(super::track_subtitle(&deck), "Artist / Album unavailable");
+        assert!(deck.tracks[0].metadata().artist.is_none());
+        assert!(deck.tracks[0].metadata().album.is_none());
+    }
 
     #[kithara::test(native)]
     fn the_studio_draws_before_the_engine_publishes() {

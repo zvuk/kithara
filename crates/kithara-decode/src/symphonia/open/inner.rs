@@ -67,6 +67,7 @@ impl SymphoniaDemuxer {
             bootstrap.wav_block_align,
             control,
         )?;
+        demuxer.metadata = bootstrap.metadata;
         demuxer.set_byte_len_handle(Some(Arc::clone(&len_handle)));
         Ok((demuxer, len_handle))
     }

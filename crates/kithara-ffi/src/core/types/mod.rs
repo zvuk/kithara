@@ -21,6 +21,6 @@ pub use records::{
     FfiKeyOptions, FfiKeyRule, FfiKeySource, FfiPlaybackOrder, FfiPlaybackResamplerKind,
     FfiPlayerEvent, FfiPlayerSnapshot, FfiPlayerStatus, FfiRepeatMode, FfiResamplerKind,
     FfiRouteChangeReason, FfiStretchBackendKind, FfiTimeControlStatus, FfiTimeRange,
-    FfiTotalBytesSource, FfiTrackFailureKind, FfiTrackStatus, FfiTransition, FfiVariant,
-    duration_to_seconds,
+    FfiTotalBytesSource, FfiTrackFailureKind, FfiTrackMetadata, FfiTrackStatus, FfiTransition,
+    FfiVariant, duration_to_seconds,
 };

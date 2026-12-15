@@ -816,13 +816,8 @@ async fn a_selected_background_track_announces_loaded_once(#[by_ref] worker_owne
     select(&mut queue, &mut rig, ids[1]);
     crate::mock::finish(&mut queue, &mut rig);
     assert_eq!(queue.current, Some(ids[1]));
-    let metadata = queue
-        .current_track()
-        .expect("selected track")
-        .snapshot()
-        .metadata
-        .clone();
-    queue.announce_loaded(ids[1], &metadata);
+    let snapshot = queue.current_track().expect("selected track").snapshot();
+    queue.announce_loaded(snapshot.as_ref());
     queue.publish();
     let announced = events(&mut receiver);
     assert_eq!(announced.iter().filter(|event| matches!(event, QueueEvent::TrackStatusChanged { id, status: TrackStatus::Loaded, .. } if *id == ids[1])).count(), 1);

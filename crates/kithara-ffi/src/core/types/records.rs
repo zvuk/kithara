@@ -160,6 +160,45 @@ pub enum FfiPlayerStatus {
     Failed,
 }
 
+/// Sanitized container tags exposed by an item snapshot.
+#[derive(Clone, Debug, Default, PartialEq, fieldwork::Fieldwork)]
+#[fieldwork(get)]
+#[cfg_attr(
+    all(feature = "uniffi", not(target_arch = "wasm32")),
+    derive(uniffi::Record)
+)]
+pub struct FfiTrackMetadata {
+    pub(crate) album: Option<String>,
+    pub(crate) album_artist: Option<String>,
+    pub(crate) artist: Option<String>,
+    pub(crate) artwork: Option<Vec<u8>>,
+    pub(crate) artwork_mime: Option<String>,
+    pub(crate) bpm: Option<f32>,
+    pub(crate) initial_key: Option<String>,
+    pub(crate) replaygain_album_gain_db: Option<f32>,
+    pub(crate) replaygain_track_gain_db: Option<f32>,
+    pub(crate) title: Option<String>,
+    pub(crate) track_number: Option<u32>,
+}
+
+impl From<&kithara::decode::TrackMetadata> for FfiTrackMetadata {
+    fn from(metadata: &kithara::decode::TrackMetadata) -> Self {
+        Self {
+            album: metadata.album.clone(),
+            artist: metadata.artist.clone(),
+            title: metadata.title.clone(),
+            album_artist: metadata.album_artist.clone(),
+            track_number: metadata.track_number,
+            bpm: metadata.bpm,
+            initial_key: metadata.initial_key.clone(),
+            replaygain_track_gain_db: metadata.replaygain_track_gain_db,
+            replaygain_album_gain_db: metadata.replaygain_album_gain_db,
+            artwork_mime: metadata.artwork_mime.clone(),
+            artwork: metadata.artwork.as_ref().map(|bytes| (**bytes).clone()),
+        }
+    }
+}
+
 /// Snapshot of everything an item knows about itself. One getter so a
 /// caller reads a consistent set instead of three independently locked
 /// values.
@@ -169,6 +208,7 @@ pub enum FfiPlayerStatus {
     derive(uniffi::Record)
 )]
 pub struct FfiItemState {
+    pub metadata: FfiTrackMetadata,
     pub status: FfiItemStatus,
     /// Playable duration once the metadata layer answers.
     pub duration_seconds: Option<f64>,
@@ -418,6 +458,9 @@ pub struct FfiTimeRange {
     derive(uniffi::Enum)
 )]
 pub enum FfiPlayerEvent {
+    TrackMetadataChanged {
+        item_id: TrackId,
+    },
     SynchronizationChanged {
         state: super::FfiSyncSnapshot,
     },
@@ -814,6 +857,9 @@ pub enum FfiKeySource {
     derive(uniffi::Enum)
 )]
 pub enum FfiItemEvent {
+    TrackMetadataChanged {
+        metadata: FfiTrackMetadata,
+    },
     DurationChanged {
         seconds: f64,
     },

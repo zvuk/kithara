@@ -16,7 +16,7 @@ use crate::{
 };
 
 pub(super) fn open_reader<B, S>(
-    source: BoxedSource,
+    mut source: BoxedSource,
     config: &mut DecoderConfig<B, S>,
     block_align: Option<NonZeroU16>,
     origin_restore: Option<Arc<AtomicBool>>,
@@ -26,6 +26,7 @@ where
     B: ResamplerBackend,
     S: HasPool<u8> + HasPool<f32> + Send + Sync + 'static,
 {
+    let metadata = crate::metadata::extract(&mut *source)?;
     let control = config
         .reader_control
         .clone()
@@ -48,6 +49,7 @@ where
         block_align,
         control,
     )?;
+    demuxer.metadata = metadata;
     demuxer.set_byte_len_handle(Some(Arc::clone(&byte_len)));
     config.byte_len_handle = Some(byte_len);
     Ok(demuxer)

@@ -99,3 +99,10 @@ mod native_test {
     #[cfg(feature = "symphonia")]
     pub(crate) const MAX_SEEK_RETRIES: usize = 32;
 }
+
+/// Maximum artwork payload retained per track.
+#[cfg(any(symphonia_demuxer, test))]
+pub(crate) const MAX_EMBEDDED_ARTWORK_BYTES: usize = 2 * 1024 * 1024;
+/// Total bytes read by the optional metadata extractor per open.
+#[cfg(any(symphonia_demuxer, test))]
+pub(crate) const MAX_METADATA_READ_BYTES: u64 = 4 * 1024 * 1024;

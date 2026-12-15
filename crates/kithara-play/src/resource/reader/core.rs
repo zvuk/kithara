@@ -12,6 +12,7 @@ use kithara_audio::{
 };
 use kithara_bufpool::{HasPool, PoolRegion};
 use kithara_command::{Inbox, Sender};
+use kithara_config::bon::Builder;
 use kithara_decode::{DecodeError, TrackMetadata};
 use kithara_events::{EventBus, EventReceiver, EventSet};
 use kithara_hls::Hls;
@@ -28,9 +29,12 @@ use super::super::{ResourceConfig, ResourceLane, SourceType};
 use crate::{PlayError, PlayWorker};
 
 /// Playlist or container metadata resolved before playback starts.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Builder)]
+#[builder(crate = ::kithara_config::bon)]
 #[non_exhaustive]
 pub struct ResourceMetadata {
+    #[builder(default)]
+    pub metadata: TrackMetadata,
     pub duration: Option<Duration>,
     pub has_protected_content: bool,
     /// Explicit source liveness, independent of an unknown duration.
@@ -131,6 +135,7 @@ impl Resource {
                             source: std::io::Error::other(error),
                         })?;
                 Ok(ResourceMetadata {
+                    metadata: TrackMetadata::default(),
                     duration: metadata.duration,
                     has_protected_content: metadata.has_protected_content,
                     is_live: metadata.is_live,
@@ -141,6 +146,7 @@ impl Resource {
                     Audio::prepare(config.build_file_config(None), Arc::new(ProbeWake), pools)
                         .await?;
                 Ok(ResourceMetadata {
+                    metadata: audio.metadata().clone(),
                     duration: audio.duration(),
                     has_protected_content: false,
                     is_live: false,
@@ -448,6 +454,7 @@ mod tests {
             artist: Some("artist".into()),
             title: Some("title".into()),
             artwork: Some(artwork),
+            ..TrackMetadata::default()
         };
         let opened = OpenedTrack::new(
             OpenedPcm {

@@ -63,9 +63,12 @@ impl ItemTracker {
             settle_metadata(
                 self.state.lock(),
                 self.observer.as_ref(),
-                duration_seconds,
-                *has_protected_content,
-                *is_live,
+                kithara::play::ResourceMetadata::builder()
+                    .maybe_duration(*duration)
+                    .has_protected_content(*has_protected_content)
+                    .is_live(*is_live)
+                    .metadata(kithara::decode::TrackMetadata::default())
+                    .build(),
             );
             if let Some(seconds) = duration_seconds {
                 self.duration_seconds = Some(seconds);

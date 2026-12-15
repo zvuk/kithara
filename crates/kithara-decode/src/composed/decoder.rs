@@ -400,6 +400,10 @@ where
     C: FrameCodec,
     S: HasPool<f32> + Send + Sync + 'static,
 {
+    fn metadata(&self) -> crate::TrackMetadata {
+        self.demuxer.metadata()
+    }
+
     fn duration(&self) -> Option<crate::DecoderDuration> {
         match self.demuxer.duration()? {
             crate::DecoderDuration::MediaEnd(end) => {

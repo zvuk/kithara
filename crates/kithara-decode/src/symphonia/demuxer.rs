@@ -57,6 +57,7 @@ pub(crate) struct SymphoniaDemuxer {
     media_origin: Option<Duration>,
     track_info: TrackInfo,
     track_id: u32,
+    pub(crate) metadata: crate::TrackMetadata,
 }
 
 impl SymphoniaDemuxer {
@@ -150,6 +151,7 @@ impl SymphoniaDemuxer {
             control,
         )?;
         Ok(Self {
+            metadata: crate::TrackMetadata::default(),
             track_id,
             track_info,
             #[cfg(any(feature = "symphonia", feature = "android"))]
@@ -179,6 +181,9 @@ impl SymphoniaDemuxer {
 }
 
 impl Demuxer for SymphoniaDemuxer {
+    fn metadata(&self) -> crate::TrackMetadata {
+        self.metadata.clone()
+    }
     fn duration(&self) -> Option<crate::DecoderDuration> {
         self.track_info.duration
     }

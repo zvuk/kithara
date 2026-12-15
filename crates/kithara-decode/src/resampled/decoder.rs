@@ -541,6 +541,10 @@ where
     B: ResamplerBackend,
     S: HasPool<f32> + Send + Sync + 'static,
 {
+    fn metadata(&self) -> crate::TrackMetadata {
+        self.decoder.metadata()
+    }
+
     fn duration(&self) -> Option<crate::DecoderDuration> {
         let declared = self.decoder.duration()?;
         let native_frames = self.native_duration_frames(declared)?;

@@ -95,6 +95,14 @@ impl Router {
     /// Forward a queue event to the player observer. A status change is
     /// applied to its item first, and is dropped when the item is gone.
     fn dispatch_queue_event(&self, event: &QueueEvent) {
+        if let QueueEvent::TrackMetadataChanged { id } = event
+            && let Some(entry) = self.queue.as_ref().and_then(|queue| queue.track(*id))
+            && let Some(item) = self.items.lock().get(id).cloned()
+        {
+            item.deliver(FfiItemEvent::TrackMetadataChanged {
+                metadata: crate::types::FfiTrackMetadata::from(entry.metadata()),
+            });
+        }
         if let QueueEvent::TrackStatusChanged { id, status } = event {
             let Some(item) = self.items.lock().get(id).cloned() else {
                 return;
