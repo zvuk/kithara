@@ -128,6 +128,8 @@ pub(super) fn start_device(
 /// With the default channels and sample format, prefers the requested rate,
 /// then the default config if it fits the maximum, then the closest supported
 /// rate within that maximum, the higher of two equally close rates.
+/// A narrowband default uses the requested music rate when supported, then
+/// 48 kHz or 44.1 kHz, allowing the device's music channel configuration.
 fn select_format(
     default: cpal::SupportedStreamConfig,
     configs: impl IntoIterator<Item = cpal::SupportedStreamConfigRange>,
@@ -137,8 +139,9 @@ fn select_format(
     let maximum = maximum.get();
     let default_rate = default.sample_rate();
     let configs: Vec<_> = configs.into_iter().collect();
-    if default_rate <= 24_000 && requested.is_none_or(|rate| rate == default_rate) {
-        for rate in [48_000, 44_100] {
+    if default_rate <= 24_000 {
+        let requested_music_rate = requested.filter(|rate| *rate > 24_000);
+        for rate in requested_music_rate.into_iter().chain([48_000, 44_100]) {
             if rate > maximum {
                 continue;
             }
@@ -197,6 +200,7 @@ mod tests {
     #[case::wideband(48_000, Some(16_000))]
     #[case::music(44_100, Some(16_000))]
     #[case::unspecified(48_000, None)]
+    #[case::host_default(48_000, Some(44_100))]
     fn narrowband_default_recovers_music_rate(#[case] rate: u32, #[case] requested: Option<u32>) {
         let config = |rate| {
             cpal::SupportedStreamConfigRange::new(
