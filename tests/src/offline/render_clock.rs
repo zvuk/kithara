@@ -1,4 +1,4 @@
-use std::{num::NonZeroU32, time::Duration};
+use std::num::NonZeroU32;
 
 use kithara::{
     host::{
@@ -6,7 +6,10 @@ use kithara::{
         HostSettled, PassClock,
         api::{SessionTransportSnapshot, Tempo},
     },
-    platform::{time::Instant, tokio::sync::watch},
+    platform::{
+        time::{Duration, Instant},
+        tokio::sync::watch,
+    },
     play::{DeckPass, Outbox, PlayError},
 };
 use kithara_command::Seq;
@@ -51,11 +54,11 @@ impl<S, O: HostOwner<S>> HostOwner<S> for RenderClock<O> {
         frames: usize,
         output: &mut [f32],
     ) -> Result<(), PlayError> {
-        let started = Instant::now();
-        let result = self.inner.render_offline(position, frames, output);
-        let dt = started.elapsed();
-        self.started.send_replace(Some((position, started, dt)));
-        result
+        let t0 = Instant::now();
+        let res = self.inner.render_offline(position, frames, output);
+        self.started
+            .send_replace(Some((position, t0, t0.elapsed())));
+        res
     }
 
     delegate::delegate! {

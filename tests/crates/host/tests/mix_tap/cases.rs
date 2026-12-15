@@ -1089,10 +1089,9 @@ async fn production_group_fx_rack_four_sends_and_sixteen_inserts_play_retune_and
     let progs = vec![DeckProgram::new(fx_p(1, FxTarget::Param(1)), vec![k0, k1]).expect("p")];
     let pr = h.with_queue(move |q| q.deck_programs(progs)).await;
     pr.expect("p");
-    let updates = [(0, 0, 2.4), (1, 0, 2_400.0), (2, 1, 1.8), (3, 0, 1.5)]
-        .map(|(s, i, v)| FxSlotChange::new(s, i, v))
-        .to_vec();
-    set_slot_fx(&h, updates, "update all four production slots").await;
+    let u = [(0, 0, 2.4), (1, 0, 2_400.0), (2, 1, 1.8), (3, 0, 1.5)]
+        .map(|(s, i, v)| FxSlotChange::new(s, i, v));
+    set_slot_fx(&h, u.to_vec(), "update all four production slots").await;
     let budget = Duration::from_secs_f64(f64::from(block_frames) / f64::from(rate_hz));
     let mut max_callback = Duration::ZERO;
     for phase in 0..2 {
