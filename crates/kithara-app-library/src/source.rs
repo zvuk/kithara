@@ -151,30 +151,41 @@ mod tests {
         fn analysis_key(&self, _row: usize) -> Option<&str> {
             None
         }
+
         fn branch(&self) -> &BranchNode {
             &self.branch
         }
+
         fn capabilities(&self) -> SourceCapabilities {
             SourceCapabilities::default()
         }
+
         fn expand(&mut self, _node: &str) {}
+
         fn id(&self) -> &str {
             "synthetic"
         }
+
         fn row_key(&self, _row: usize) -> Option<&str> {
             None
         }
+
         fn rows(&self, _selected: Option<&str>) -> Vec<TableRow<'_>> {
             Vec::new()
         }
+
         fn select(&mut self, _node: &str) {}
+
         fn status(&self) -> PageStatus {
             PageStatus::Fault(SourceFault::AuthExpired)
         }
+
         fn tick(&mut self) {}
+
         fn stream_access(&self) -> StreamAccess {
             self.access
         }
+
         fn resolve_stream(
             &self,
             _item_id: &str,
@@ -182,6 +193,7 @@ mod tests {
         ) -> Result<ResolvedStream, SourceFault> {
             Err(SourceFault::AuthExpired)
         }
+
         fn open_stream(&self, _item_id: &str) -> Result<DirectStream, SourceFault> {
             assert_eq!(
                 self.access,
