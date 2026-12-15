@@ -850,19 +850,16 @@ mod tests {
             Some(FfiSourceFailure::from(&refused)),
             "the queue settled first and keeps its classified failure"
         );
-        assert_eq!(
+        assert!(matches!(
             item_observer_impl.take_events().as_slice(),
             [
                 FfiItemEvent::StatusChanged {
                     status: FfiItemStatus::Failed,
                 },
-                FfiItemEvent::Error {
-                    failure: FfiSourceFailure::from(&refused),
-                },
+                FfiItemEvent::Error { failure },
                 FfiItemEvent::DidFail,
-            ],
-            "sticky first-settlement keeps the queue's failure and the pair is announced once"
-        );
+            ] if *failure == FfiSourceFailure::from(&refused)
+        ));
     }
 
     #[kithara::test]
