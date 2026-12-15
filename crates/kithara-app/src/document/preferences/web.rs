@@ -27,7 +27,7 @@ impl Preferences {
         _: PathBuf,
         _: Value,
         _: &dyn Fn(&str) -> Option<String>,
-    ) -> Result<Self, LoadError> {
+    ) -> Result<(Self, Vec<String>), LoadError> {
         Err(LoadError::Schema {
             resource: "preferences".to_string(),
             detail: "file preferences are unavailable in the browser".to_string(),

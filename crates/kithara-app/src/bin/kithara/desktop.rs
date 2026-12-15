@@ -88,6 +88,9 @@ pub(super) fn main(shutdown: CancelToken) -> AppResult {
         .log_directives
         .unwrap_or_else(|| vec!["info".to_string()]);
     init_tracing(&directives.iter().map(String::as_str).collect::<Vec<&str>>())?;
+    for warning in document.preference_warnings() {
+        tracing::warn!("{warning}");
+    }
     for provider in document.disabled_providers() {
         tracing::warn!("{provider}");
     }

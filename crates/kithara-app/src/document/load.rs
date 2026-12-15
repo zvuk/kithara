@@ -62,6 +62,7 @@ pub struct Config {
     source: Value,
     disabled_providers: Vec<DisabledProvider>,
     preferences: Option<Preferences>,
+    preference_warnings: Vec<String>,
 }
 
 /// A DRM provider left out because a credential it references resolved
@@ -322,9 +323,14 @@ impl Config {
         } else {
             preferences_path
         };
-        let preferences = preferences_path
-            .map(|path| Preferences::read(path.to_path_buf(), source.clone(), lookup))
-            .transpose()?;
+        let (preferences, preference_warnings) = match preferences_path {
+            Some(path) => {
+                let (preferences, warnings) =
+                    Preferences::read(path.to_path_buf(), source.clone(), lookup)?;
+                (Some(preferences), warnings)
+            }
+            None => (None, Vec::new()),
+        };
         if let Some(preferences) = &preferences {
             merge(&mut source, preferences.patch().clone());
         }
@@ -336,6 +342,7 @@ impl Config {
             source,
             disabled_providers,
             preferences,
+            preference_warnings,
         })
     }
 
@@ -373,6 +380,12 @@ impl Config {
     #[must_use]
     pub fn preferences_path(&self) -> Option<&Path> {
         self.preferences.as_ref().map(Preferences::path)
+    }
+
+    /// Startup preference diagnostics, retained until the caller can log them.
+    #[must_use]
+    pub fn preference_warnings(&self) -> &[String] {
+        &self.preference_warnings
     }
 
     #[cfg(not(target_arch = "wasm32"))]

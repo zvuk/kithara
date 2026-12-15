@@ -9,10 +9,10 @@ use kithara::{
     link::LinkedHostCommand,
     platform::CancelToken,
     play::{
-        CrossfadeLength, CrossfadeSettings, DeckMixSettingsChange, DeckMixerConfig, Pitch,
-        PitchStep, PlayError, ResourcePrep, TrackSettings, TrackSettingsChange, WarpControls,
+        CrossfadeLength, CrossfadeSettings, DeckMixSettingsChange, Pitch, PitchStep, PlayError,
+        ResourcePrep, TrackSettings, TrackSettingsChange, WarpControls,
     },
-    queue::{QueueConfig, QueueError, Transition},
+    queue::{QueueConfig, QueueConfigPatch, QueueError, Transition},
 };
 use kithara_app_library::Playable;
 use kithara_command::When;
@@ -171,15 +171,6 @@ impl DeckRecord {
             .prep(prep)
             .store(config.store.clone())
             .cancel(cancel.clone())
-            .mixer(
-                DeckMixerConfig::builder()
-                    .eq_bands(if config.eq_bands == EqMode::ThreeBand.bands().len() {
-                        EqMode::FourBand.bands().len()
-                    } else {
-                        config.eq_bands
-                    })
-                    .build(),
-            )
             .track(
                 TrackSettings::builder()
                     .controls(
@@ -192,11 +183,19 @@ impl DeckRecord {
             )
             .build();
 
-        queue_config.apply(config.queue.clone()).map_err(|error| {
-            PlayError::InvalidConfiguration {
-                reason: error.to_string(),
-            }
-        })?;
+        let mut layout = QueueConfigPatch::default();
+        layout.mixer.eq_bands = Some(if config.eq_bands == EqMode::ThreeBand.bands().len() {
+            EqMode::FourBand.bands().len()
+        } else {
+            config.eq_bands
+        });
+        for patch in [config.queue.clone(), layout] {
+            queue_config
+                .apply(patch)
+                .map_err(|error| PlayError::InvalidConfiguration {
+                    reason: error.to_string(),
+                })?;
+        }
 
         let queue = host.insert(AppQueue::new(queue_config))?;
         let grids = GridPost::new(queue.id(), host.poster());
@@ -689,8 +688,12 @@ mod tests {
         let dir = tempfile::tempdir().expect("temporary preferences directory");
         let path = dir.path().join("preferences.yaml");
         let read_path = path.clone();
+        let overlay = dir.path().join("operator.yaml");
+        let read_overlay = overlay.clone();
         let preferences = task::spawn_sync(move || {
-            crate::document::Config::load_at(None, None, &read_path)
+            std::fs::write(&read_overlay, "queue:\n  mixer:\n    eq_bands: 3\n")
+                .expect("operator mixer overlay");
+            crate::document::Config::load_at(Some(&read_overlay), None, &read_path)
                 .expect("initial document")
                 .preferences()
                 .expect("desktop preferences")
@@ -722,11 +725,13 @@ mod tests {
         rig.close().await;
 
         let restarted = OffThread::spawn("preferences-restart", move || {
-            let document = crate::document::Config::load_at(None, None, &path)
-                .expect("restart reads persisted preferences");
+            let document = crate::document::Config::load_at(Some(&overlay), None, &path)
+                .expect("restart reads persisted preferences above the operator mixer");
             let shutdown = CancelToken::root();
             let mut config = fixtures::app_config(&shutdown, fixtures::memory_store());
             config.apply(document.app());
+            config.queue = document.queue();
+            assert_eq!(config.queue.mixer.eq_bands, Some(3));
             assert_eq!(EqMode::from_band_count(config.eq_bands), EqMode::FourBand);
             let host = pools::host(HostConfig::offline(config.worker.pools().clone()).build())
                 .expect("restart host");

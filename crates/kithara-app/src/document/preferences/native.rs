@@ -40,7 +40,7 @@ impl Preferences {
             })
     }
 
-    fn filter(value: Value, prefix: &str) -> Value {
+    fn filter(value: Value, prefix: &str, warnings: &mut Vec<String>) -> Value {
         let Value::Mapping(mapping) = value else {
             return value;
         };
@@ -58,9 +58,9 @@ impl Preferences {
                 .iter()
                 .any(|(key, _)| key.starts_with(&format!("{path}.")))
             {
-                admitted.insert(key, Self::filter(value, &path));
+                admitted.insert(key, Self::filter(value, &path, warnings));
             } else {
-                tracing::warn!(key = %path, "ignoring unlisted preference");
+                warnings.push(format!("ignoring unlisted preference: {path}"));
             }
         }
         Value::Mapping(admitted)
@@ -70,14 +70,15 @@ impl Preferences {
         path: PathBuf,
         base: Value,
         lookup: &dyn Fn(&str) -> Option<String>,
-    ) -> Result<Self, LoadError> {
+    ) -> Result<(Self, Vec<String>), LoadError> {
+        let mut warnings = Vec::new();
         let patch = match std::fs::read_to_string(&path) {
             Ok(text) => {
                 let parsed = serde_yaml_ng::from_str::<Value>(&text)
                     .map_err(|error| error.to_string())
                     .and_then(|value| {
                         if value.is_mapping() {
-                            Ok(Self::filter(value, ""))
+                            Ok(Self::filter(value, "", &mut warnings))
                         } else {
                             Err("preferences root must be a mapping".to_string())
                         }
@@ -108,7 +109,10 @@ impl Preferences {
                             path: path.clone(),
                             source,
                         })?;
-                        tracing::warn!(path = %path.display(), %reason, "quarantined broken preferences");
+                        warnings.push(format!(
+                            "quarantined broken preferences {}: {reason}",
+                            path.display()
+                        ));
                         Value::Mapping(Mapping::new())
                     }
                 }
@@ -118,7 +122,7 @@ impl Preferences {
             }
             Err(source) => return Err(LoadError::Read { path, source }),
         };
-        Ok(Self { path, base, patch })
+        Ok((Self { path, base, patch }, warnings))
     }
 
     /// Sets one admitted key; validation failure leaves the patch and file intact.
@@ -148,8 +152,12 @@ impl Preferences {
             path: self.path.clone(),
             source,
         })?;
+        let parent = self
+            .path
+            .parent()
+            .filter(|path| !path.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
         let persist = || -> std::io::Result<()> {
-            let parent = self.path.parent().unwrap_or_else(|| Path::new("."));
             std::fs::create_dir_all(parent)?;
             let mut temporary = tempfile::NamedTempFile::new_in(parent)?;
             temporary.write_all(text.as_bytes())?;
@@ -162,6 +170,13 @@ impl Preferences {
             source,
         })?;
         self.patch = candidate;
+        #[cfg(unix)]
+        std::fs::File::open(parent)
+            .and_then(|directory| directory.sync_all())
+            .map_err(|source| LoadError::Read {
+                path: self.path.clone(),
+                source,
+            })?;
         Ok(class)
     }
 
@@ -487,6 +502,10 @@ mod tests {
             fs::write(&path, contents).expect("broken file");
             let config = load(Some(&dir.path().join("operator.yaml")), &path);
             assert_eq!(config.app().eq_bands, Some(3));
+            assert_eq!(config.preference_warnings().len(), 1);
+            let warning = &config.preference_warnings()[0];
+            assert!(warning.contains("quarantined broken preferences"));
+            assert!(warning.contains(&path.display().to_string()));
             assert!(!path.exists());
             let quarantined = fs::read_dir(dir.path())
                 .expect("directory")
@@ -516,6 +535,27 @@ mod tests {
         assert_eq!(loaded.app().log_directives, config.app().log_directives);
         assert_eq!(loaded.app().eq_bands, Some(4));
         assert!(!loaded.dump().contains("private"));
+        assert_eq!(loaded.preference_warnings().len(), 5);
+        for key in [
+            "sources",
+            "secrets",
+            "drm",
+            "playlist",
+            "app.log_directives",
+        ] {
+            assert!(
+                loaded
+                    .preference_warnings()
+                    .iter()
+                    .any(|warning| warning == &format!("ignoring unlisted preference: {key}"))
+            );
+        }
+        assert!(
+            !loaded
+                .preference_warnings()
+                .iter()
+                .any(|warning| warning.contains("private"))
+        );
         let mut preferences = loaded.preferences().expect("preferences");
         preferences
             .set("app.eq_bands", Value::from(3))
