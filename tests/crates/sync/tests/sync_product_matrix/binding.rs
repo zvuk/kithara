@@ -1346,9 +1346,10 @@ impl AppliedCurve<'_> {
             .0;
         let (law_at, law) = plan.law_at(at)?;
         // A later frame of the same opening course is that law's own `rate_at`.
-        // Rebuilding it with `tempo_at` rounds `initial` one ULP away. A different
-        // target or time constant is a new declared law and stays exact, so a
-        // dropped boundary still fails.
+        // `tempo_at` then `scaled` is the seconds-domain blend followed by the
+        // slope, and that association rounds `initial` one ULP away from the
+        // already-scaled course. A different target or time constant is a new
+        // declared law and stays exact, so a dropped boundary still fails.
         let continued = plan.origin.is_some() && at > 0 && law_at == 0;
         let (original_at, actual) = if continued {
             let elapsed = at - law_at;
@@ -1419,11 +1420,29 @@ impl AppliedCurve<'_> {
                 checked_slope,
                 checked_offset,
             )?;
-            if due.target() == base.target() && due.time_constant() == base.time_constant() {
-                let initial = base.rate_at(elapsed.as_()).ok_or_else(|| {
+            // Frame 0 can carry only the origin hold, so its slope and offset
+            // are not the course baked into the applied law. The checked frame
+            // still names that course when the target and time constant match.
+            // Rebuild the opening there and continue it with `rate_at`.
+            let opening = if due.target() == base.target()
+                && due.time_constant() == base.time_constant()
+            {
+                base
+            } else if due.target() == law.target() && due.time_constant() == law.time_constant() {
+                declared_law(
+                    host,
+                    frame_after(self.at, law_at)?,
+                    checked_slope,
+                    checked_offset,
+                )?
+            } else {
+                due
+            };
+            if opening.target() == law.target() && opening.time_constant() == law.time_constant() {
+                let initial = opening.rate_at(elapsed.as_()).ok_or_else(|| {
                     "declared initial law has no finite continued rate".to_owned()
                 })?;
-                ExponentialApproach::new(initial, base.target(), base.time_constant())
+                ExponentialApproach::new(initial, opening.target(), opening.time_constant())
                     .ok_or_else(|| "declared initial law cannot be rebased".to_owned())?
             } else {
                 due
