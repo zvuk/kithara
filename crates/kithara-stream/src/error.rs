@@ -126,12 +126,9 @@ pub fn net_refusal(error: &(dyn StdError + 'static)) -> Option<(u16, Option<u64>
                 _ => None,
             };
         }
-        current =
-            if let Some(payload) = err.downcast_ref::<io::Error>().and_then(io::Error::get_ref) {
-                Some(payload)
-            } else {
-                err.source()
-            };
+        let payload: Option<&(dyn StdError + 'static)> =
+            err.downcast_ref::<io::Error>().and_then(io::Error::get_ref);
+        current = payload.map_or_else(|| err.source(), Some);
     }
     None
 }

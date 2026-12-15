@@ -1,6 +1,6 @@
 use js_sys::{Object, Reflect};
 use kithara::events::TrackId;
-use wasm_bindgen::JsValue;
+use wasm_bindgen::{JsCast, JsValue};
 
 use crate::types::{FfiCrossfadeLength, FfiSourceFailure, FfiSourceFailureKind};
 
@@ -36,10 +36,17 @@ pub(crate) fn set_u64(obj: &Object, key: &str, val: u64) {
 /// Read a `u64` set by [`set_u64`], tolerating a whole `Number` below 2^53.
 pub(crate) fn get_u64(val: &JsValue, key: &str) -> Option<u64> {
     let raw = Reflect::get(val, &JsValue::from_str(key)).ok()?;
-    if let Ok(big) = js_sys::BigInt::try_from(raw) {
-        return u64::try_from(big).ok();
+    if let Some(big) = raw.dyn_ref::<js_sys::BigInt>() {
+        return u64::try_from(big.clone()).ok();
     }
-    u64::try_from(raw.as_f64()?).ok()
+    // Beyond MAX_SAFE_INTEGER a `Number` no longer names whole integers.
+    const MAX_SAFE_INTEGER: f64 = 9_007_199_254_740_991.0;
+    let number = raw.as_f64()?;
+    if number.is_finite() && number >= 0.0 && number.fract() == 0.0 && number <= MAX_SAFE_INTEGER {
+        num_traits::cast(number)
+    } else {
+        None
+    }
 }
 
 pub(crate) fn set_opt_f64(obj: &Object, key: &str, val: Option<f64>) {

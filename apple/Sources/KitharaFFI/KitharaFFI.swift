@@ -6566,6 +6566,11 @@ public enum FfiDecodeErrorKind: Equatable, Hashable {
     case backendStatus
     case interrupted
     case backend
+    /**
+     * A refused HTTP fetch, with its status and `Retry-After` hint.
+     */
+    case refused(status: UInt16, retryAfterSecs: UInt64?
+    )
     case unknown
 
 
@@ -6614,7 +6619,9 @@ public struct FfiConverterTypeFfiDecodeErrorKind: FfiConverterRustBuffer {
 
         case 13: return .backend
 
-        case 14: return .unknown
+        case 14: return .refused(status: try FfiConverterUInt16.read(from: &buf), retryAfterSecs: try FfiConverterOptionUInt64.read(from: &buf))
+
+        case 15: return .unknown
 
         default: throw UniffiInternalError.unexpectedEnumCase
         }
@@ -6676,8 +6683,14 @@ public struct FfiConverterTypeFfiDecodeErrorKind: FfiConverterRustBuffer {
             writeInt(&buf, Int32(13))
 
 
-        case .unknown:
+        case let .refused(status,retryAfterSecs):
             writeInt(&buf, Int32(14))
+            FfiConverterUInt16.write(status, into: &buf)
+            FfiConverterOptionUInt64.write(retryAfterSecs, into: &buf)
+
+
+        case .unknown:
+            writeInt(&buf, Int32(15))
 
         }
     }
