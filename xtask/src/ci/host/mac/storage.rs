@@ -493,6 +493,7 @@ impl<'a> HostStorage<'a> {
         is_idle: &dyn Fn(&Path, Instant) -> bool,
     ) -> Result<()> {
         let gitlab_root = self.build_root.join("workspaces/gitlab");
+        super::checkouts::reject_symlinks_under(&self.build_root, &gitlab_root)?;
         if !is_unlinked_dir(&gitlab_root)? {
             return Ok(());
         }
@@ -2697,6 +2698,39 @@ mod tests {
 
         assert_eq!(probes.get(), 2);
         assert!(pipeline.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cleanup_rejects_symlinked_workspaces_ancestor() {
+        use std::os::unix::fs::symlink;
+
+        let directory = tempfile::tempdir().unwrap();
+        let host_root = directory.path().join("host");
+        let build_root = directory.path().join("builds");
+        let outside = directory.path().join("outside");
+        fs::create_dir_all(&host_root).unwrap();
+        fs::create_dir_all(&build_root).unwrap();
+        let external_pipeline = outside.join("gitlab/disrupt/kithara/2382115");
+        fs::create_dir_all(external_pipeline.join("apple-ios-test/1")).unwrap();
+        age_tree(&external_pipeline, SystemTime::now() - 2 * HostStorage::DAY);
+        symlink(&outside, build_root.join("workspaces")).unwrap();
+
+        let mut cfg = config(&host_root);
+        cfg.host.build_root = Some(build_root);
+        cfg.host.pipeline_checkout_cleanup = None;
+
+        let idle_lsof = write_lsof_stub(directory.path(), "lsof-idle", 1);
+        let process = Process::new(directory.path(), BTreeMap::new());
+        let storage = HostStorage::for_test(&cfg, &process).unwrap();
+
+        let err = storage
+            .prune_stale_pipeline_checkouts_with(HostStorage::DAY, &|path, deadline| {
+                super::super::checkouts::tree_is_idle_with(&process, &idle_lsof, path, deadline)
+            })
+            .expect_err("symlinked workspaces ancestor must be rejected");
+        assert!(err.to_string().contains("symlink"), "{err:#}");
+        assert!(external_pipeline.exists());
     }
 
     #[cfg(unix)]
