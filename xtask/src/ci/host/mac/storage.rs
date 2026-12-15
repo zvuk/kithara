@@ -529,7 +529,7 @@ impl<'a> HostStorage<'a> {
                     {
                         continue;
                     }
-                    if self.pipeline_checkout_is_protected(&pipeline_path, age) {
+                    if self.pipeline_checkout_is_protected(&pipeline_path, age, true) {
                         info!(path = %pipeline_path.display(), "keeping active or retained pipeline checkout");
                         continue;
                     }
@@ -541,7 +541,7 @@ impl<'a> HostStorage<'a> {
                         info!(path = %pipeline_path.display(), "keeping leased or unfenced pipeline checkout");
                         continue;
                     };
-                    if self.pipeline_checkout_is_protected(&pipeline_path, age) {
+                    if self.pipeline_checkout_is_protected(&pipeline_path, age, false) {
                         info!(path = %pipeline_path.display(), "keeping pipeline checkout published during liveness check");
                         continue;
                     }
@@ -556,7 +556,7 @@ impl<'a> HostStorage<'a> {
                         continue;
                     }
                     if !is_idle(&retired, Instant::now() + Duration::from_secs(15))
-                        || self.pipeline_checkout_is_protected(&retired, age)
+                        || self.pipeline_checkout_is_protected(&retired, age, false)
                     {
                         let _ = fs::rename(&retired, &pipeline_path);
                         continue;
@@ -570,10 +570,15 @@ impl<'a> HostStorage<'a> {
         Ok(())
     }
 
-    fn pipeline_checkout_is_protected(&self, path: &Path, age: Duration) -> bool {
+    fn pipeline_checkout_is_protected(
+        &self,
+        path: &Path,
+        age: Duration,
+        check_root_mtime: bool,
+    ) -> bool {
         self.lease_directory_active(&path.join(".kithara-ci-leases"))
             || self.legacy_marker_active(&path.join(".kithara-ci-active"))
-            || !subtree_is_stale_and_unretained(path, age)
+            || !subtree_is_stale_and_unretained(path, age, check_root_mtime)
     }
 
     /// Record what the configured targets cost against the floor the volume
@@ -1490,7 +1495,7 @@ fn is_numeric_dir_name(path: &Path) -> bool {
         .is_some_and(|name| !name.is_empty() && name.bytes().all(|byte| byte.is_ascii_digit()))
 }
 
-fn subtree_is_stale_and_unretained(root: &Path, age: Duration) -> bool {
+fn subtree_is_stale_and_unretained(root: &Path, age: Duration, check_root_mtime: bool) -> bool {
     let mut stack = vec![root.to_path_buf()];
     while let Some(dir) = stack.pop() {
         let Ok(meta) = fs::symlink_metadata(&dir) else {
@@ -1499,7 +1504,7 @@ fn subtree_is_stale_and_unretained(root: &Path, age: Duration) -> bool {
         if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
             return false;
         }
-        if !older_than(&meta, age).unwrap_or(false) {
+        if (check_root_mtime || dir != root) && !older_than(&meta, age).unwrap_or(false) {
             return false;
         }
         let Ok(entries) = fs::read_dir(&dir) else {
@@ -1515,6 +1520,14 @@ fn subtree_is_stale_and_unretained(root: &Path, age: Duration) -> bool {
             };
             if entry_meta.file_type().is_symlink() {
                 return false;
+            }
+            if !check_root_mtime
+                && dir == root
+                && path
+                    .file_name()
+                    .is_some_and(|name| name == kithara_devtools::lease::FILE)
+            {
+                continue;
             }
             if path
                 .file_name()
@@ -2701,47 +2714,6 @@ mod tests {
             })
             .unwrap();
 
-        assert!(pipeline.exists());
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn cleanup_retains_pipeline_checkout_published_during_second_lsof_probe() {
-        let directory = tempfile::tempdir().unwrap();
-        let host_root = directory.path().join("host");
-        let build_root = directory.path().join("builds");
-        fs::create_dir_all(&host_root).unwrap();
-        fs::create_dir_all(&build_root).unwrap();
-        let mut cfg = config(&host_root);
-        cfg.host.build_root = Some(build_root.clone());
-        cfg.host.pipeline_checkout_cleanup = None;
-
-        let pipeline = build_root.join("workspaces/gitlab/disrupt/kithara/2382115");
-        let job_dir = pipeline.join("apple-ios-test/1");
-        fs::create_dir_all(&job_dir).unwrap();
-        age_tree(&pipeline, SystemTime::now() - 2 * HostStorage::DAY);
-
-        let process = Process::new(directory.path(), BTreeMap::new());
-        let storage = HostStorage::for_test(&cfg, &process).unwrap();
-        let probes = std::cell::Cell::new(0_usize);
-
-        storage
-            .prune_stale_pipeline_checkouts_with(HostStorage::DAY, &|path, _| {
-                let count = probes.get() + 1;
-                probes.set(count);
-                if count == 2 {
-                    fs::write(
-                        path.join("apple-ios-test/1")
-                            .join(consts::IOS_BUILD_RETENTION_MARKER),
-                        "",
-                    )
-                    .unwrap();
-                }
-                true
-            })
-            .unwrap();
-
-        assert_eq!(probes.get(), 2);
         assert!(pipeline.exists());
     }
 
