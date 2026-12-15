@@ -3559,7 +3559,7 @@ async fn an_init_prefix_reader_keeps_media_lookahead_cancellable(#[case] positio
     ));
     stale
         .take_on_complete()
-        .expect("cancelled fetch completion")(0, None, Some(&kithara_net::NetError::Cancelled));
+        .expect("cancelled fetch completion")(0, None, Some(&NetError::Cancelled));
     let mut next = session.dispatch_owed(&ctx, 4, Duration::ZERO);
     assert_eq!(next.len(), 1, "new reader debt survives stale completion");
     let command = next.first_mut().expect("owed successor");
@@ -4421,7 +4421,7 @@ async fn live_media_404_waits_for_publication(
         command.take_writer().expect("body writer")(&[9; 32]).expect("body");
         command.take_on_complete().expect("completion")(32, None, None);
     }
-    let error = kithara_net::NetError::Status {
+    let error = NetError::Status {
         status: NonZeroU16::new(404).expect("HTTP status"),
         url: Some(Box::new(target.url().clone())),
         body: None,
@@ -4486,7 +4486,7 @@ async fn expired_live_404_stays_terminal() {
     let mut command = session.dispatch(&ctx, 1).pop().expect("announced fetch");
     let target = variant.segments()[0].clone();
     refresh_live(&variant, &ctx, &live_manifest(1, 1, false), 0);
-    let error = kithara_net::NetError::Status {
+    let error = NetError::Status {
         status: NonZeroU16::new(404).expect("HTTP status"),
         url: Some(Box::new(target.url().clone())),
         body: None,
