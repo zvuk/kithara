@@ -83,8 +83,8 @@ impl SendProcessor {
         Self {
             delivered,
             effect,
-            seen_revision: 0,
             slot,
+            seen_revision: 0,
         }
     }
 
