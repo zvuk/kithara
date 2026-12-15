@@ -1,6 +1,6 @@
 use std::collections::{HashSet, VecDeque};
 
-use kithara_assets::{AssetResourceState, AssetStore, ResourceKey};
+use kithara_assets::{AssetResourceState, AssetStore, ResourceKey, ResourceLease};
 use kithara_bufpool::HasPool;
 use kithara_file::{File, FileConfig};
 use kithara_platform::{
@@ -25,13 +25,21 @@ struct ActiveJob {
     generation: u64,
 }
 
+struct Taken<S>
+where
+    S: HasPool<u8> + Send + Sync + 'static,
+{
+    key: ResourceKey,
+    lease: Option<ResourceLease<S>>,
+}
+
 struct State<S>
 where
     S: HasPool<u8> + Send + Sync + 'static,
 {
     wanted_queue: Vec<PrefetchTarget<S>>,
     tried_set: HashSet<ResourceKey>,
-    taken_set: VecDeque<ResourceKey>,
+    taken_set: VecDeque<Taken<S>>,
     active_job: Option<ActiveJob>,
     generation: u64,
     started: bool,
@@ -111,23 +119,43 @@ where
     pub(crate) fn take_over(&self, key: &ResourceKey) {
         let mut state = self.worker.state.lock();
         state.generation += 1;
-        state.taken_set.retain(|taken| taken != key);
-        state.taken_set.push_back(key.clone());
-        if state.taken_set.len() > 16 {
-            state.taken_set.pop_front();
-        }
+        let taken = state
+            .taken_set
+            .iter()
+            .position(|taken| &taken.key == key)
+            .and_then(|index| state.taken_set.remove(index))
+            .unwrap_or_else(|| Taken {
+                key: key.clone(),
+                lease: None,
+            });
+        state.taken_set.push_back(taken);
+        let released = if state.taken_set.len() > 16 {
+            state.taken_set.pop_front()
+        } else {
+            None
+        };
         if let Some(job) = &state.active_job
             && &job.key == key
         {
             job.cancel.cancel();
         }
         drop(state);
+        drop(released);
         self.worker.wake.notify_one();
     }
 
     pub(crate) fn release(&self, keys: &[ResourceKey]) {
         let mut state = self.worker.state.lock();
-        state.taken_set.retain(|key| keys.contains(key));
+        let mut released = Vec::new();
+        state.taken_set.retain_mut(|taken| {
+            let keep = keys.contains(&taken.key);
+            if !keep && let Some(lease) = taken.lease.take() {
+                released.push(lease);
+            }
+            keep
+        });
+        drop(state);
+        drop(released);
     }
 }
 
@@ -148,6 +176,8 @@ where
         loop {
             let wake = self.wake.notified();
             if self.cancel.is_cancelled() {
+                let taken = std::mem::take(&mut self.state.lock().taken_set);
+                drop(taken);
                 return;
             }
             if let Some((key, generation, store, config)) = self.candidate() {
@@ -158,10 +188,17 @@ where
                 let Some(cancel) = self.claim(&key, generation, ready) else {
                     continue;
                 };
-                if let Err(error) = File::prefetch(config, cancel).await {
-                    warn!(%error, "queue prefetch ended before completion");
-                }
+                let mut lease = match File::prefetch(config, cancel).await {
+                    Ok(lease) => lease,
+                    Err(error) => {
+                        warn!(%error, "queue prefetch ended before completion");
+                        None
+                    }
+                };
                 let mut state = self.state.lock();
+                if let Some(taken) = state.taken_set.iter_mut().find(|taken| taken.key == key) {
+                    std::mem::swap(&mut taken.lease, &mut lease);
+                }
                 if state
                     .active_job
                     .as_ref()
@@ -169,10 +206,12 @@ where
                 {
                     state.active_job = None;
                 }
+                drop(state);
+                drop(lease);
                 continue;
             }
             tokio::select! {
-                () = self.cancel.cancelled() => return,
+                () = self.cancel.cancelled() => {},
                 () = wake => {}
             }
         }
@@ -183,7 +222,7 @@ where
         if self.cancel.is_cancelled()
             || state.generation != generation
             || !state.wanted_queue.iter().any(|target| &target.key == key)
-            || state.taken_set.contains(key)
+            || state.taken_set.iter().any(|taken| &taken.key == key)
         {
             return None;
         }
@@ -206,7 +245,8 @@ where
             .wanted_queue
             .iter()
             .find(|target| {
-                !state.tried_set.contains(&target.key) && !state.taken_set.contains(&target.key)
+                !state.tried_set.contains(&target.key)
+                    && !state.taken_set.iter().any(|taken| taken.key == target.key)
             })
             .map(|target| {
                 (

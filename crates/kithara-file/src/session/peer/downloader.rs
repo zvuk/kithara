@@ -867,7 +867,7 @@ mod tests {
         }
 
         #[kithara::test]
-        fn unknown_body_continues_once_from_the_first_gap() {
+        fn unknown_total_partial_bodies_wait_for_confirmed_eof() {
             let (store, key, inner, writer) = fresh_session(None);
             let epoch = writer.epoch();
             assert!(
@@ -891,8 +891,34 @@ mod tests {
                     .current()
                     .is_some_and(|result| result.is_ok())
             );
+            let mut headers = Headers::default();
+            headers.insert("content-range", "bytes 6-9/*");
+            headers.insert("content-length", "4");
+            assert!(inner.capture_content_metadata(&headers, 6, None, &epoch));
             inner.complete_fetch(&epoch, completion(6, 4, None, None));
-            assert_ready_bytes(&store, &key, b"prefixtail");
+            assert!(epoch.is_current());
+            assert_eq!(store.final_len(&key), None);
+            assert!(matches!(
+                inner.asset.reader.status(),
+                ResourceStatus::Active
+            ));
+            headers.insert("content-range", "bytes 10-13/*");
+            assert!(inner.capture_content_metadata(&headers, 10, None, &epoch));
+            assert!(
+                epoch
+                    .write_at(10, b"more", None)
+                    .current()
+                    .is_some_and(|result| result.is_ok())
+            );
+            inner.complete_fetch(&epoch, completion(10, 4, None, None));
+            assert_eq!(store.final_len(&key), None);
+            let error = NetError::Status {
+                status: std::num::NonZeroU16::new(416).expect("nonzero status"),
+                url: None,
+                body: None,
+            };
+            inner.complete_fetch(&epoch, completion(14, 0, None, Some(&error)));
+            assert_ready_bytes(&store, &key, b"prefixtailmore");
         }
 
         #[kithara::test]
@@ -1360,7 +1386,7 @@ mod tests {
         #[case::partially_cached(8, None)]
         #[case::bounded_fully_cached(4, Some(4))]
         #[case::bounded_partially_cached(8, Some(4))]
-        fn a_successor_establishes_extent_before_skipping_cached_bytes(
+        fn a_successor_starts_at_the_gap_and_waits_for_demand(
             #[case] total: u64,
             #[case] look_ahead: Option<u64>,
         ) {
@@ -1371,88 +1397,57 @@ mod tests {
                 first_epoch.write_at(0, b"done", None),
                 WriterOutcome::Current(Ok(()))
             ));
-
             let successor_coord = make_coord();
             let (reader, lease, writer) =
                 attach_pending(&store, &key, &successor_coord, look_ahead);
             assert!(writer.is_none());
-            assert_eq!(reader.len(), None);
             assert!(reader.contains_range(0..4));
-            assert!(matches!(reader.status(), ResourceStatus::Active));
             assert_eq!(successor_coord.total_bytes(), None);
             let successor = make_inner(reader, lease, successor_coord, EventBus::new(16));
             drop(first_writer);
             let peer = make_peer(&successor, writer);
             let lease = successor.resource_lease.as_ref().expect("successor lease");
-
-            let PeerAction::Fetch(head) = peer.next_action(&successor, lease) else {
-                panic!("unknown server extent must be established");
-            };
-            assert_eq!(head.start, 0);
-            assert_eq!(head.end_exclusive, look_ahead);
-            assert!(!first_epoch.is_current());
-            let mut headers = Headers::default();
-            headers.insert(
-                "content-length",
-                head.end_exclusive.unwrap_or(total).to_string(),
-            );
-            if let Some(end) = head.end_exclusive {
-                headers.insert("content-range", format!("bytes 0-{}/{total}", end - 1));
+            if look_ahead.is_some() {
+                assert!(matches!(
+                    peer.next_action(&successor, lease),
+                    PeerAction::Pending
+                ));
+                lease.request_until(total + 1);
             }
-            assert!(successor.capture_content_metadata(
-                &headers,
-                head.start,
-                head.end_exclusive,
-                &head.epoch
-            ));
-            assert_eq!(successor.source.coord.total_bytes(), Some(total));
-            successor.complete_fetch(
-                &head.epoch,
-                completion(
-                    head.start,
-                    0,
-                    head.end_exclusive,
-                    Some(&NetError::Cancelled),
-                ),
-            );
-
-            if total > 4 {
-                if look_ahead.is_some() {
-                    assert!(matches!(
-                        peer.next_action(&successor, lease),
-                        PeerAction::Pending
-                    ));
-                    lease.request_until(total);
-                }
-                let PeerAction::Fetch(tail) = peer.next_action(&successor, lease) else {
-                    panic!("known missing tail must be fetched");
+            let PeerAction::Fetch(plan) = peer.next_action(&successor, lease) else {
+                panic!("successor must fetch only its first missing byte");
+            };
+            assert_eq!(plan.start, 4);
+            assert_eq!(plan.end_exclusive, look_ahead.map(|_| total + 1));
+            assert!(!first_epoch.is_current());
+            if total == 4 {
+                let error = NetError::Status {
+                    status: std::num::NonZeroU16::new(416).expect("nonzero status"),
+                    url: None,
+                    body: None,
                 };
-                assert_eq!(tail.start, 4);
-                assert_eq!(tail.end_exclusive, Some(total));
+                successor.complete_fetch(
+                    &plan.epoch,
+                    completion(4, 0, plan.end_exclusive, Some(&error)),
+                );
+                assert_ready_bytes(&store, &key, b"done");
+            } else {
+                let mut headers = Headers::default();
                 headers.insert("content-range", "bytes 4-7/8");
                 headers.insert("content-length", "4");
                 assert!(successor.capture_content_metadata(
                     &headers,
-                    tail.start,
-                    tail.end_exclusive,
-                    &tail.epoch,
+                    4,
+                    plan.end_exclusive,
+                    &plan.epoch
                 ));
                 assert!(matches!(
-                    tail.epoch.write_at(tail.start, b"tail", None),
+                    plan.epoch.write_at(4, b"tail", None),
                     WriterOutcome::Current(Ok(()))
                 ));
-                successor.complete_fetch(
-                    &tail.epoch,
-                    completion(tail.start, 4, tail.end_exclusive, None),
-                );
+                successor.complete_fetch(&plan.epoch, completion(4, 4, plan.end_exclusive, None));
                 assert_ready_bytes(&store, &key, b"donetail");
-            } else {
-                assert_ready_bytes(&store, &key, b"done");
             }
-            assert!(matches!(
-                peer.next_action(&successor, lease),
-                PeerAction::Done
-            ));
         }
 
         #[kithara::test]

@@ -28,6 +28,7 @@ enum EndpointMode {
     Stalled,
     Unknown,
     UnknownExact,
+    UnknownClean,
     Complete,
 }
 
@@ -52,7 +53,10 @@ impl HttpTransport for Endpoint {
             .push((request.uri().path().to_owned(), from));
         let prefix_len = PREFIX.len() as u64;
         let total = prefix_len + TAIL.len() as u64;
-        if (matches!(self.mode, EndpointMode::Unknown) && from == total)
+        if (matches!(
+            self.mode,
+            EndpointMode::Unknown | EndpointMode::UnknownClean
+        ) && from == total)
             || (matches!(self.mode, EndpointMode::UnknownExact) && from == prefix_len)
         {
             return Err(NetError::Status {
@@ -80,7 +84,7 @@ impl HttpTransport for Endpoint {
         let mut response = Response::builder();
         if !matches!(
             self.mode,
-            EndpointMode::Unknown | EndpointMode::UnknownExact
+            EndpointMode::Unknown | EndpointMode::UnknownExact | EndpointMode::UnknownClean
         ) {
             let length = if matches!(self.mode, EndpointMode::Complete) {
                 prefix_len
@@ -97,7 +101,9 @@ impl HttpTransport for Endpoint {
                     total - 1,
                     if matches!(
                         self.mode,
-                        EndpointMode::Unknown | EndpointMode::UnknownExact
+                        EndpointMode::Unknown
+                            | EndpointMode::UnknownExact
+                            | EndpointMode::UnknownClean
                     ) {
                         "*".to_owned()
                     } else {
@@ -230,23 +236,52 @@ async fn stalled_prefetch_hands_off_without_duplicate_prefix_bytes() {
 }
 
 #[kithara::test(tokio)]
-#[case(false)]
-#[case(true)]
-async fn unknown_body_eof_continues_once_and_416_seals_exact_length(#[case] exact: bool) {
-    let fixture = Fixture::new(if exact {
-        EndpointMode::UnknownExact
-    } else {
-        EndpointMode::Unknown
-    });
+async fn next_prefetch_cannot_discard_the_prefix_waiting_for_playback() {
+    let fixture = Fixture::new(EndpointMode::Stalled);
+    let coordinator = fixture.coordinator();
+    let first = fixture.target("first");
+    let key = first.key.clone();
+    let playback = first.config.clone();
+    let second_key = fixture.target("second").key;
+    coordinator.update(vec![first, fixture.target("second")]);
+    fixture.prefix(&key).await;
+    coordinator.take_over(&key);
+    fixture.prefix(&second_key).await;
+    assert!(fixture.store.contains_range(&key, 0..PREFIX.len() as u64));
+    let source = File::<TestPools>::create(playback)
+        .await
+        .expect("delayed playback attaches");
+    fixture.complete(&key).await;
+    let offsets: Vec<_> = fixture
+        .endpoint
+        .requests
+        .lock()
+        .iter()
+        .filter(|(path, _)| path == "/first.mp3")
+        .map(|(_, from)| *from)
+        .collect();
+    assert_eq!(offsets, vec![0, PREFIX.len() as u64]);
+    coordinator.release(&[]);
+    drop(source);
+}
+
+#[kithara::test(tokio)]
+#[case(EndpointMode::Unknown)]
+#[case(EndpointMode::UnknownExact)]
+#[case(EndpointMode::UnknownClean)]
+async fn unknown_body_eof_continues_and_416_seals_exact_length(#[case] mode: EndpointMode) {
+    let exact = matches!(mode, EndpointMode::UnknownExact);
+    let fixture = Fixture::new(mode);
     let target = fixture.target("unknown");
     let key = target.key;
-    timeout(
+    let retained = timeout(
         Duration::from_secs(1),
         File::prefetch(target.config, fixture.cancel.child()),
     )
     .await
     .expect("bounded unknown continuation")
     .expect("exact EOF");
+    assert!(retained.is_none());
     let offsets: Vec<_> = fixture
         .endpoint
         .requests

@@ -2,7 +2,7 @@ use std::{marker::PhantomData, path::PathBuf};
 
 use kithara_assets::{
     AcquisitionResult, AssetReader, AssetResource, AssetSource, AssetStore, AssetsError, ReadSide,
-    ResourceAttachment, ResourceKey,
+    ResourceAttachment, ResourceKey, ResourceLease,
 };
 use kithara_bufpool::HasPool;
 use kithara_download::Downloader;
@@ -230,24 +230,26 @@ impl<S> File<S>
 where
     S: HasPool<u8> + Send + Sync + 'static,
 {
-    /// Cache a remote file without opening a decoder, retaining its prefix on cancellation.
+    /// Cache a remote file without opening a decoder.
+    /// A returned lease keeps a cancelled prefix alive until playback attaches;
+    /// its owner must hold it through the handoff.
     ///
     /// # Errors
     /// Returns source configuration, storage, or transfer failures.
     pub async fn prefetch(
         mut config: FileConfig<S>,
         parent: CancelToken,
-    ) -> Result<(), StreamSourceError> {
+    ) -> Result<Option<ResourceLease<S>>, StreamSourceError> {
         let cancel = parent.child();
         let _configured_cancel = config.cancel.as_ref().map(|configured| {
             let cancel = cancel.clone();
             configured.on_cancel(move || cancel.cancel())
         });
         if cancel.is_cancelled() {
-            return Ok(());
+            return Ok(None);
         }
         let FileSrc::Remote(_) = &config.src else {
-            return Ok(());
+            return Ok(None);
         };
         let key = config.resource_key()?;
         let downloader = config.downloader.clone().ok_or(SourceError::NoDownloader)?;
@@ -258,11 +260,11 @@ where
             .attach_pending_resource(&key, coord.read_pos_handle(), None)
             .map_err(SourceError::from)?;
         let AcquisitionResult::Pending(attachment) = attachment else {
-            return Ok(());
+            return Ok(None);
         };
         let (reader, lease, writer) = attachment.into();
         if writer.is_none() {
-            return Ok(());
+            return Ok(None);
         }
         let bus = config
             .bus
@@ -286,7 +288,24 @@ where
         if let kithara_storage::ResourceStatus::Failed(reason) = inner.asset.reader.status() {
             return Err(StreamSourceError::other(std::io::Error::other(reason)));
         }
-        Ok(())
+        if inner.source.cancel.is_cancelled()
+            && matches!(
+                inner.asset.reader.status(),
+                kithara_storage::ResourceStatus::Active
+            )
+        {
+            let attachment = inner
+                .config
+                .store
+                .attach_pending_resource(&key, inner.source.coord.read_pos_handle(), Some(0))
+                .map_err(SourceError::from)?;
+            if let AcquisitionResult::Pending(attachment) = attachment {
+                let (_, lease, writer) = attachment.into();
+                drop(writer);
+                return Ok(Some(lease));
+            }
+        }
+        Ok(None)
     }
 
     /// Create a source for a local file.

@@ -117,15 +117,11 @@ where
         true
     }
 
-    fn commit_fetch_if_complete(
-        &self,
-        epoch: &WriterEpoch<S>,
-        completion: FetchCompletion<'_>,
-    ) -> bool {
+    fn commit_fetch_if_complete(&self, epoch: &WriterEpoch<S>) -> bool {
         if !epoch.is_current() {
             return false;
         }
-        let Some(final_len) = self.resolved_final_len(completion) else {
+        let Some(final_len) = self.source.coord.total_bytes() else {
             return false;
         };
         self.commit_if_complete(epoch, final_len)
@@ -134,7 +130,6 @@ where
     pub(super) fn complete_fetch(&self, epoch: &WriterEpoch<S>, completion: FetchCompletion<'_>) {
         let written_offset = completion.resume_from.checked_add(completion.bytes_written);
         if written_offset.is_some_and(|offset| offset > 0)
-            && completion.end_exclusive.is_none()
             && self.source.coord.total_bytes().is_none()
             && completion.error.is_some_and(is_unsatisfiable)
         {
@@ -176,7 +171,7 @@ where
     pub(super) fn finalize_fetch(&self, epoch: &WriterEpoch<S>, completion: FetchCompletion<'_>) {
         if !completion.invalid_response
             && matches!(completion.error, Some(NetError::Cancelled))
-            && self.commit_fetch_if_complete(epoch, completion)
+            && self.commit_fetch_if_complete(epoch)
         {
             return;
         }
@@ -185,22 +180,12 @@ where
         }
         if self.source.coord.total_bytes().is_none()
             && completion.end_exclusive.is_none()
-            && completion.bytes_written > 0
-            && !self.unknown_continuation.swap(true, Ordering::AcqRel)
+            && completion.bytes_written == 0
         {
+            self.fail_current_epoch(epoch, "body EOF did not confirm the resource extent".into());
             return;
         }
-        let _ = self.commit_fetch_if_complete(epoch, completion);
-    }
-
-    fn resolved_final_len(&self, completion: FetchCompletion<'_>) -> Option<u64> {
-        if let Some(total) = self.source.coord.total_bytes() {
-            return Some(total);
-        }
-        if completion.error.is_none() && completion.end_exclusive.is_none() {
-            return completion.resume_from.checked_add(completion.bytes_written);
-        }
-        None
+        let _ = self.commit_fetch_if_complete(epoch);
     }
 
     fn settle_fetch_error(&self, epoch: &WriterEpoch<S>, completion: FetchCompletion<'_>) -> bool {
