@@ -7,7 +7,7 @@ use anyhow::{Result, bail};
 
 use super::{
     graph::{EdgeKind, NodeId, NodeKind},
-    view::{DetailLevel, DiagramEdge, DiagramModel, DiagramNode, EvidenceStyle},
+    view::{DetailLevel, DiagramEdge, DiagramModel, DiagramNode, EvidenceStyle, merge_edge},
 };
 
 pub(crate) struct DiagramSet {
@@ -293,27 +293,7 @@ fn reproject(model: &DiagramModel, visible: &BTreeSet<NodeId>) -> DiagramModel {
         if source == target {
             continue;
         }
-        edges
-            .entry((source.clone(), target.clone(), edge.kind))
-            .and_modify(|current: &mut DiagramEdge| {
-                current.style = merge_style(current.style, edge.style);
-                current.count += edge.count;
-                current.details.extend(edge.details.iter().cloned());
-                current.details.sort();
-                current.details.dedup();
-                current.origins.extend(edge.origins.iter().cloned());
-                current.origins.sort();
-                current.origins.dedup();
-            })
-            .or_insert_with(|| DiagramEdge {
-                source,
-                target,
-                kind: edge.kind,
-                style: edge.style,
-                count: edge.count,
-                details: edge.details.clone(),
-                origins: edge.origins.clone(),
-            });
+        merge_edge(&mut edges, source, target, edge);
     }
     DiagramModel {
         kind: model.kind,
@@ -374,22 +354,6 @@ fn contour_label(model: &DiagramModel, id: &NodeId) -> String {
     }
     labels.reverse();
     labels.join(" / ")
-}
-
-const fn merge_style(left: EvidenceStyle, right: EvidenceStyle) -> EvidenceStyle {
-    use EvidenceStyle::{
-        Candidate, Conditional, Conflicting, Manual, Observed, Resolved, Unresolved,
-    };
-
-    match (left, right) {
-        (Conflicting, _) | (_, Conflicting) => Conflicting,
-        (Unresolved, _) | (_, Unresolved) => Unresolved,
-        (Manual, _) | (_, Manual) => Manual,
-        (Observed, _) | (_, Observed) => Observed,
-        (Candidate, _) | (_, Candidate) => Candidate,
-        (Conditional, _) | (_, Conditional) => Conditional,
-        (Resolved, Resolved) => Resolved,
-    }
 }
 
 fn render_nodes(

@@ -12,8 +12,6 @@ mod matrix;
 mod profile;
 mod report;
 mod slow;
-#[cfg(test)]
-mod testing;
 mod trace;
 
 pub use cli::{PerfArgs, run};

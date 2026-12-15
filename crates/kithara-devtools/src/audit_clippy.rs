@@ -506,7 +506,7 @@ mod tests {
     fn pass(log: &Path, label: &str, exit: i32) -> Command {
         let mut command = Command::new(env::current_exe().expect("current test executable"));
         command
-            .args(crate::testing::child_test_args(
+            .args(kithara_devtools_context::common::child_test_args(
                 module_path!(),
                 "append_pass_marker",
             ))

@@ -9,5 +9,4 @@ pub mod timestamp;
 pub mod toggle;
 pub mod tools;
 
-#[cfg(test)]
-pub(crate) use libtest::child_test_args;
+pub use libtest::child_test_args;

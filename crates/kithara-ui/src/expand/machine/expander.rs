@@ -880,50 +880,10 @@ pub(in crate::expand) fn walk(
         ControlNode::Include { id, source, with } => {
             expand_include(context, id, source, with, depth, machine)
         }
-        control @ (ControlNode::DeckSummary { id, .. }
-        | ControlNode::Brand { id, .. }
-        | ControlNode::Spacer { id, .. }
-        | ControlNode::Meter { id, .. }
-        | ControlNode::Divider { id, .. }
-        | ControlNode::PresetSelector { id, .. }
-        | ControlNode::SettingsButton { id, .. }
-        | ControlNode::WindowDrag { id, .. }
-        | ControlNode::TitleBar { id, .. }
-        | ControlNode::WindowControls { id, .. }
-        | ControlNode::Text { id, .. }
-        | ControlNode::Glyph { id, .. }
-        | ControlNode::NavItem { id, .. }
-        | ControlNode::TabLarge { id, .. }
-        | ControlNode::Button { id, .. }
-        | ControlNode::Bpm { id, .. }
-        | ControlNode::Time { id, .. }
-        | ControlNode::Scalar { id, .. }
-        | ControlNode::Crossfader { id, .. }
-        | ControlNode::Fader { id, .. }
-        | ControlNode::Wave { id, .. }
-        | ControlNode::Vis { id, .. }
-        | ControlNode::Lottie { id, .. }
-        | ControlNode::Sprite { id, .. }
-        | ControlNode::Shader { id, .. }
-        | ControlNode::Custom { id, .. }
-        | ControlNode::PortalMap { id, .. }
-        | ControlNode::Range { id, .. }
-        | ControlNode::Table { id, .. }
-        | ControlNode::Search { id, .. }
-        | ControlNode::Tree { id, .. }
-        | ControlNode::ContextBar { id, .. }
-        | ControlNode::Toggle { id, .. }
-        | ControlNode::Checkbox { id, .. }
-        | ControlNode::Segmented { id, .. }
-        | ControlNode::Select { id, .. }
-        | ControlNode::StatusDot { id, .. }
-        | ControlNode::Swatch { id, .. }
-        | ControlNode::Cell { id, .. }
-        | ControlNode::Readout { id, .. }
-        | ControlNode::Chip { id, .. }
-        | ControlNode::Knob { id, .. }
-        | ControlNode::VuStereo { id, .. }
-        | ControlNode::VuVertical { id, .. }) => {
+        control => {
+            let Some(id) = control.leaf_id() else {
+                unreachable!("structural ControlNode variants are matched above");
+            };
             expand_control(context, control, id, depth, machine)
         }
     }

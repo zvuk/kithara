@@ -320,7 +320,7 @@ fn program_pipeline(
         source,
         TextureFormat::Rgba8Unorm,
         None,
-        "kithara_ui.shader.iced.program",
+        ["kithara_ui.shader.iced.program"; 3],
     )
 }
 
@@ -360,29 +360,30 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
         COMPOSITE,
         format,
         Some(BlendState::ALPHA_BLENDING),
-        "kithara_ui.shader.iced.composite",
+        ["kithara_ui.shader.iced.composite"; 3],
     )
 }
 
-fn render_pipeline(
+pub(super) fn render_pipeline(
     device: &wgpu::Device,
     bind_group_layout: &wgpu::BindGroupLayout,
     source: &str,
     format: TextureFormat,
     blend: Option<BlendState>,
-    label: &'static str,
+    labels: [&'static str; 3],
 ) -> wgpu::RenderPipeline {
+    let [layout_label, shader_label, pipeline_label] = labels;
     let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-        label: Some(label),
+        label: Some(layout_label),
         bind_group_layouts: &[bind_group_layout],
         push_constant_ranges: &[],
     });
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-        label: Some(label),
+        label: Some(shader_label),
         source: ShaderSource::Wgsl(source.into()),
     });
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-        label: Some(label),
+        label: Some(pipeline_label),
         layout: Some(&layout),
         vertex: wgpu::VertexState {
             module: &shader,

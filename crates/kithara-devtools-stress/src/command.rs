@@ -714,7 +714,7 @@ mod subject {
         let executable = std::env::current_exe().expect("current test executable");
         let mut mode = StressModeConfig::default();
         mode.command = std::iter::once(executable.to_string_lossy().into_owned())
-            .chain(crate::testing::child_test_args(
+            .chain(kithara_devtools_context::common::child_test_args(
                 module_path!(),
                 "record_subject_execution",
             ))
@@ -2986,7 +2986,7 @@ mod tests {
         let executable = std::env::current_exe().expect("current test executable");
         let mut mode = mode.clone();
         mode.command = std::iter::once(executable.to_string_lossy().into_owned())
-            .chain(crate::testing::child_test_args(
+            .chain(kithara_devtools_context::common::child_test_args(
                 module_path!(),
                 "record_repeats",
             ))
@@ -3804,7 +3804,7 @@ mod engine_selection_tests {
         let receipt = temp.path().join("checked");
         let executable = std::env::current_exe().expect("current test executable");
         let output = Command::new(&executable)
-            .args(crate::testing::child_test_args(
+            .args(kithara_devtools_context::common::child_test_args(
                 module_path!(),
                 "check_pinned_engine_fixture",
             ))

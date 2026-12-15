@@ -487,7 +487,7 @@ fn xcode_action(process: &Process) -> Result<&'static str> {
     }
 }
 
-fn xctestrun_present(root: &FsPath) -> Result<bool> {
+pub(crate) fn xctestrun_present(root: &FsPath) -> Result<bool> {
     fn walk(dir: &FsPath, depth: usize) -> Result<bool> {
         if depth > 8 || !dir.is_dir() {
             return Ok(false);
@@ -729,6 +729,29 @@ fn select_destination(json: &str) -> Result<String> {
 mod tests {
     use super::*;
     use crate::ci::process::Recording;
+
+    #[test]
+    fn xctestrun_present_respects_depth_limit() {
+        let root = tempfile::tempdir().unwrap();
+        assert!(!xctestrun_present(root.path()).unwrap());
+
+        let mut at_limit = root.path().to_path_buf();
+        for _ in 0..8 {
+            at_limit = at_limit.join("d");
+        }
+        fs::create_dir_all(&at_limit).unwrap();
+        fs::write(at_limit.join("suite.xctestrun"), "").unwrap();
+        assert!(xctestrun_present(root.path()).unwrap());
+
+        let deep = tempfile::tempdir().unwrap();
+        let mut past_limit = deep.path().to_path_buf();
+        for _ in 0..9 {
+            past_limit = past_limit.join("d");
+        }
+        fs::create_dir_all(&past_limit).unwrap();
+        fs::write(past_limit.join("suite.xctestrun"), "").unwrap();
+        assert!(!xctestrun_present(deep.path()).unwrap());
+    }
 
     #[test]
     fn full_regression_identifiers_preserve_external_parameter_labels() {

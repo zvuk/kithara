@@ -38,20 +38,10 @@ pub(crate) fn active_toolchain(root: &Path) -> String {
         .to_owned()
 }
 
-pub(crate) fn child_test_args(module: &str, name: &str) -> Vec<String> {
-    let module = module.split_once("::").map_or(module, |(_, module)| module);
-    vec![
-        format!("{module}::{name}"),
-        "--exact".to_owned(),
-        "--ignored".to_owned(),
-        "--nocapture".to_owned(),
-    ]
-}
-
 #[test]
 fn active_toolchain_ignores_whitespace_only_override() {
     let output = Command::new(std::env::current_exe().expect("current test binary"))
-        .args(child_test_args(
+        .args(kithara_devtools_context::common::child_test_args(
             module_path!(),
             "active_toolchain_whitespace_override_falls_back",
         ))

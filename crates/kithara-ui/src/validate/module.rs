@@ -154,50 +154,10 @@ pub(super) fn walk_module(
             path: path.push(format!("Placed({id})")).render(),
         }),
         ControlNode::Slot { id, default, .. } => walk_slot(id, default, path, origin, seen),
-        ControlNode::DeckSummary { id, .. }
-        | ControlNode::Brand { id, .. }
-        | ControlNode::Spacer { id, .. }
-        | ControlNode::Divider { id, .. }
-        | ControlNode::PresetSelector { id, .. }
-        | ControlNode::SettingsButton { id, .. }
-        | ControlNode::WindowDrag { id, .. }
-        | ControlNode::TitleBar { id, .. }
-        | ControlNode::WindowControls { id, .. }
-        | ControlNode::Text { id, .. }
-        | ControlNode::Glyph { id, .. }
-        | ControlNode::NavItem { id, .. }
-        | ControlNode::TabLarge { id, .. }
-        | ControlNode::Button { id, .. }
-        | ControlNode::Bpm { id, .. }
-        | ControlNode::Time { id, .. }
-        | ControlNode::Scalar { id, .. }
-        | ControlNode::Crossfader { id, .. }
-        | ControlNode::Fader { id, .. }
-        | ControlNode::Wave { id, .. }
-        | ControlNode::Vis { id, .. }
-        | ControlNode::Sprite { id, .. }
-        | ControlNode::Custom { id, .. }
-        | ControlNode::Lottie { id, .. }
-        | ControlNode::Shader { id, .. }
-        | ControlNode::PortalMap { id, .. }
-        | ControlNode::Range { id, .. }
-        | ControlNode::Table { id, .. }
-        | ControlNode::Search { id, .. }
-        | ControlNode::Tree { id, .. }
-        | ControlNode::ContextBar { id, .. }
-        | ControlNode::Toggle { id, .. }
-        | ControlNode::Checkbox { id, .. }
-        | ControlNode::Segmented { id, .. }
-        | ControlNode::Select { id, .. }
-        | ControlNode::StatusDot { id, .. }
-        | ControlNode::Swatch { id, .. }
-        | ControlNode::Cell { id, .. }
-        | ControlNode::Readout { id, .. }
-        | ControlNode::Chip { id, .. }
-        | ControlNode::Knob { id, .. }
-        | ControlNode::VuStereo { id, .. }
-        | ControlNode::VuVertical { id, .. }
-        | ControlNode::Meter { id, .. } => {
+        leaf => {
+            let Some(id) = leaf.leaf_id() else {
+                unreachable!("structural ControlNode variants are matched above");
+            };
             record(&id.0, &path.push(format!("Control({id})")), origin, seen)
         }
     }

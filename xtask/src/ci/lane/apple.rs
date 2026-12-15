@@ -230,56 +230,23 @@ fn ios_rust_tests(
         return ios_rust_from_archive(simulator, tools, nextest_bin, server_url, cancel);
     }
     let process = simulator.process;
-    let sdk = process.capture(
-        simulator.xcrun,
-        &["--sdk", "iphonesimulator", "--show-sdk-path"],
-        "locate the iOS Simulator SDK",
-    )?;
     let mut command = process.command(tools.program("just"));
-    command
-        .env(
-            "CARGO_TARGET_AARCH64_APPLE_IOS_SIM_RUNNER",
-            format!("{} simctl spawn {}", simulator.xcrun, simulator.uuid),
-        )
-        .env("IPHONEOS_DEPLOYMENT_TARGET", ios_deployment_target(process.root())?)
-        .env("SIMCTL_CHILD_KITHARA_TEST_SERVER_URL", server_url)
-        // Cargo builds macOS host dependencies alongside the simulator target.
-        .env_remove("SDKROOT")
-        .args([
-            "test",
-            "run",
-            "--lane=apple",
-            "--platform=ios",
-            "--net-backend=apple",
-            "--target",
-            consts::IOS_SIMULATOR_TARGET,
-            "--profile",
-            "ios",
-            "--no-tests=fail",
-        ]);
-    set_simulator_bindgen_args(&mut command, Path::new(sdk.trim()))?;
+    command.args([
+        "test",
+        "run",
+        "--lane=apple",
+        "--platform=ios",
+        "--net-backend=apple",
+        "--target",
+        consts::IOS_SIMULATOR_TARGET,
+        "--profile",
+        "ios",
+        "--no-tests=fail",
+    ]);
     if let Some(bin) = nextest_bin {
         nextest::prepend(&mut command, bin)?;
     }
-    let report = process.root().join(consts::IOS_RUST_JUNIT);
-    if process.is_recording() {
-        return run_owned(process, &mut command, "iOS Rust tests", cancel);
-    }
-    verdict::with_report(process.root(), consts::IOS_RUST_REPORT, &report, || {
-        run_owned(process, &mut command, "iOS Rust tests", cancel)?;
-        let xml = fs::read_to_string(&report)
-            .with_context(|| format!("read iOS Rust JUnit at {}", report.display()))?;
-        let cases = parse_junit(&xml).context("invalid iOS Rust JUnit")?;
-        ensure!(!cases.is_empty(), "iOS Rust JUnit has no executed cases");
-        if let Some(case) = cases.iter().find(|case| case.failing()) {
-            anyhow::bail!(
-                "iOS Rust JUnit reports a failure in {} {}",
-                case.suite,
-                case.name
-            );
-        }
-        Ok(())
-    })
+    run_ios_rust_command(simulator, &mut command, server_url, cancel, true)
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -416,15 +383,34 @@ fn ios_rust_from_archive(
         }
         command
     };
-    let sdk = if process.is_recording() {
-        String::new()
-    } else {
-        process.capture(
+    run_ios_rust_command(
+        simulator,
+        &mut command,
+        server_url,
+        cancel,
+        !process.is_recording(),
+    )
+}
+
+/// Shared Simulator SDK lookup, bindgen/env configuration (`SDKROOT` removed because
+/// Cargo builds macOS host dependencies alongside the simulator target), and `JUnit`
+/// verdict for both archive and live iOS Rust test invocations.
+fn run_ios_rust_command(
+    simulator: &Simulator<'_>,
+    command: &mut Command,
+    server_url: &str,
+    cancel: &child::Cancel,
+    configure_sdk: bool,
+) -> Result<()> {
+    let process = simulator.process;
+    if configure_sdk {
+        let sdk = process.capture(
             simulator.xcrun,
             &["--sdk", "iphonesimulator", "--show-sdk-path"],
             "locate the iOS Simulator SDK",
-        )?
-    };
+        )?;
+        set_simulator_bindgen_args(command, Path::new(sdk.trim()))?;
+    }
     command
         .env(
             "CARGO_TARGET_AARCH64_APPLE_IOS_SIM_RUNNER",
@@ -436,15 +422,12 @@ fn ios_rust_from_archive(
         )
         .env("SIMCTL_CHILD_KITHARA_TEST_SERVER_URL", server_url)
         .env_remove("SDKROOT");
-    if !process.is_recording() {
-        set_simulator_bindgen_args(&mut command, Path::new(sdk.trim()))?;
-    }
     let report = process.root().join(consts::IOS_RUST_JUNIT);
     if process.is_recording() {
-        return run_owned(process, &mut command, "iOS Rust tests", cancel);
+        return run_owned(process, command, "iOS Rust tests", cancel);
     }
     verdict::with_report(process.root(), consts::IOS_RUST_REPORT, &report, || {
-        run_owned(process, &mut command, "iOS Rust tests", cancel)?;
+        run_owned(process, command, "iOS Rust tests", cancel)?;
         let xml = fs::read_to_string(&report)
             .with_context(|| format!("read iOS Rust JUnit at {}", report.display()))?;
         let cases = parse_junit(&xml).context("invalid iOS Rust JUnit")?;
@@ -587,24 +570,8 @@ fn utf8_var(process: &Process, name: &str) -> Option<String> {
 }
 
 fn require_xctestrun(process: &Process) -> Result<()> {
-    fn walk(dir: &Path, depth: usize) -> Result<bool> {
-        if depth > 8 || !dir.is_dir() {
-            return Ok(false);
-        }
-        for entry in fs::read_dir(dir).with_context(|| format!("reading {}", dir.display()))? {
-            let entry = entry?;
-            let path = entry.path();
-            if path.extension().and_then(|ext| ext.to_str()) == Some("xctestrun") {
-                return Ok(true);
-            }
-            if entry.file_type()?.is_dir() && walk(&path, depth + 1)? {
-                return Ok(true);
-            }
-        }
-        Ok(false)
-    }
     let root = crate::apple::derived_data_path(process);
-    if walk(&root, 0)? {
+    if crate::apple::xctestrun_present(&root)? {
         return Ok(());
     }
     bail!(

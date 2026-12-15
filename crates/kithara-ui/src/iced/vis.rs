@@ -4,10 +4,7 @@ use iced::{
     Element, Length, Rectangle,
     mouse::Cursor,
     wgpu,
-    wgpu::{
-        BindingType, BufferBindingType, BufferUsages, ColorWrites, MultisampleState,
-        PipelineCompilationOptions, PrimitiveState, PrimitiveTopology, ShaderSource, ShaderStages,
-    },
+    wgpu::{BindingType, BufferBindingType, BufferUsages, ShaderStages},
     widget::{Space, shader, shader::Shader},
 };
 
@@ -117,43 +114,18 @@ impl shader::Pipeline for Pipeline {
                 count: None,
             }],
         });
-        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("kithara_ui.vis.pipeline_layout"),
-            bind_group_layouts: &[&bind_group_layout],
-            push_constant_ranges: &[],
-        });
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("kithara_ui.vis.shader"),
-            source: ShaderSource::Wgsl(SHADER.into()),
-        });
-        let render_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("kithara_ui.vis.pipeline"),
-            layout: Some(&pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_main"),
-                compilation_options: PipelineCompilationOptions::default(),
-                buffers: &[],
-            },
-            primitive: PrimitiveState {
-                topology: PrimitiveTopology::TriangleList,
-                ..PrimitiveState::default()
-            },
-            depth_stencil: None,
-            multisample: MultisampleState::default(),
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_main"),
-                compilation_options: PipelineCompilationOptions::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format,
-                    blend: None,
-                    write_mask: ColorWrites::ALL,
-                })],
-            }),
-            multiview: None,
-            cache: None,
-        });
+        let render_pipeline = super::shader::render_pipeline(
+            device,
+            &bind_group_layout,
+            SHADER,
+            format,
+            None,
+            [
+                "kithara_ui.vis.pipeline_layout",
+                "kithara_ui.vis.shader",
+                "kithara_ui.vis.pipeline",
+            ],
+        );
         Self {
             bind_group_layout,
             render_pipeline,
