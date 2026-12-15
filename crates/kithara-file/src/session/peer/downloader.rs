@@ -880,10 +880,11 @@ mod tests {
             };
             assert_eq!(plan.start, 0);
             assert_eq!(plan.end_exclusive, None);
+            let epoch = plan.epoch.clone();
             let mut fetch = peer.build_fetch_cmd(&inner, plan);
             let mut headers = Headers::default();
             headers.insert("transfer-encoding", "chunked");
-            fetch.take_on_response().expect("response callback")(&headers);
+            assert!(inner.capture_content_metadata(&headers, 0, None, &epoch));
             fetch.take_writer().expect("body writer")(bytes).expect("body write");
             fetch.take_on_complete().expect("completion callback")(
                 bytes.len() as u64,
