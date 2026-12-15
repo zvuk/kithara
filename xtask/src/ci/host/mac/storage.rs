@@ -493,80 +493,86 @@ impl<'a> HostStorage<'a> {
         is_idle: &dyn Fn(&Path, Instant) -> bool,
     ) -> Result<()> {
         let gitlab_root = self.build_root.join("workspaces/gitlab");
-        let Ok(root_meta) = fs::symlink_metadata(&gitlab_root) else {
-            return Ok(());
-        };
-        if root_meta.file_type().is_symlink() || !root_meta.file_type().is_dir() {
+        if !is_unlinked_dir(&gitlab_root)? {
             return Ok(());
         }
         for group in fs::read_dir(&gitlab_root)
             .with_context(|| format!("reading {}", gitlab_root.display()))?
         {
             let group_path = group?.path();
-            let group_meta = fs::symlink_metadata(&group_path)?;
-            if group_meta.file_type().is_symlink() || !group_meta.file_type().is_dir() {
+            if !is_unlinked_dir(&group_path)? {
                 continue;
             }
             for project in fs::read_dir(&group_path)
                 .with_context(|| format!("reading {}", group_path.display()))?
             {
                 let project_path = project?.path();
-                let project_meta = fs::symlink_metadata(&project_path)?;
-                if project_meta.file_type().is_symlink()
-                    || !project_meta.file_type().is_dir()
-                    || is_numeric_dir_name(&project_path)
-                {
+                if !is_unlinked_dir(&project_path)? || is_numeric_dir_name(&project_path) {
                     continue;
                 }
-                for pipeline in fs::read_dir(&project_path)
-                    .with_context(|| format!("reading {}", project_path.display()))?
-                {
-                    let pipeline_path = pipeline?.path();
-                    let pipeline_meta = fs::symlink_metadata(&pipeline_path)?;
-                    if pipeline_meta.file_type().is_symlink()
-                        || !pipeline_meta.file_type().is_dir()
-                        || !is_numeric_dir_name(&pipeline_path)
-                    {
-                        continue;
-                    }
-                    if self.pipeline_checkout_is_protected(&pipeline_path, age, true) {
-                        info!(path = %pipeline_path.display(), "keeping active or retained pipeline checkout");
-                        continue;
-                    }
-                    let deadline = Instant::now() + Duration::from_secs(15);
-                    if !is_idle(&pipeline_path, deadline) {
-                        continue;
-                    }
-                    let Ok(Some(eviction)) = kithara_devtools::lease::evict(&pipeline_path) else {
-                        info!(path = %pipeline_path.display(), "keeping leased or unfenced pipeline checkout");
-                        continue;
-                    };
-                    if self.pipeline_checkout_is_protected(&pipeline_path, age, false) {
-                        info!(path = %pipeline_path.display(), "keeping pipeline checkout published during liveness check");
-                        continue;
-                    }
-                    let Some(name) = pipeline_path.file_name().and_then(|n| n.to_str()) else {
-                        continue;
-                    };
-                    let retired = project_path.join(format!(".retiring-{name}"));
-                    if retired.exists() {
-                        continue;
-                    }
-                    if fs::rename(&pipeline_path, &retired).is_err() {
-                        continue;
-                    }
-                    if !is_idle(&retired, Instant::now() + Duration::from_secs(15))
-                        || self.pipeline_checkout_is_protected(&retired, age, false)
-                    {
-                        let _ = fs::rename(&retired, &pipeline_path);
-                        continue;
-                    }
-                    info!(path = %pipeline_path.display(), "removing stale pipeline checkout");
-                    self.remove_path(&retired)?;
-                    drop(eviction);
-                }
+                self.prune_project_pipeline_checkouts(&project_path, age, is_idle)?;
             }
         }
+        Ok(())
+    }
+
+    fn prune_project_pipeline_checkouts(
+        &self,
+        project_path: &Path,
+        age: Duration,
+        is_idle: &dyn Fn(&Path, Instant) -> bool,
+    ) -> Result<()> {
+        for pipeline in fs::read_dir(project_path)
+            .with_context(|| format!("reading {}", project_path.display()))?
+        {
+            let pipeline_path = pipeline?.path();
+            if !is_unlinked_dir(&pipeline_path)? || !is_numeric_dir_name(&pipeline_path) {
+                continue;
+            }
+            self.retire_stale_pipeline_checkout(project_path, &pipeline_path, age, is_idle)?;
+        }
+        Ok(())
+    }
+
+    fn retire_stale_pipeline_checkout(
+        &self,
+        project_path: &Path,
+        pipeline_path: &Path,
+        age: Duration,
+        is_idle: &dyn Fn(&Path, Instant) -> bool,
+    ) -> Result<()> {
+        if self.pipeline_checkout_is_protected(pipeline_path, age, true) {
+            info!(path = %pipeline_path.display(), "keeping active or retained pipeline checkout");
+            return Ok(());
+        }
+        let deadline = Instant::now() + Duration::from_secs(15);
+        if !is_idle(pipeline_path, deadline) {
+            return Ok(());
+        }
+        let Ok(Some(eviction)) = kithara_devtools::lease::evict(pipeline_path) else {
+            info!(path = %pipeline_path.display(), "keeping leased or unfenced pipeline checkout");
+            return Ok(());
+        };
+        if self.pipeline_checkout_is_protected(pipeline_path, age, false) {
+            info!(path = %pipeline_path.display(), "keeping pipeline checkout published during liveness check");
+            return Ok(());
+        }
+        let Some(name) = pipeline_path.file_name().and_then(|n| n.to_str()) else {
+            return Ok(());
+        };
+        let retired = project_path.join(format!(".retiring-{name}"));
+        if retired.exists() || fs::rename(pipeline_path, &retired).is_err() {
+            return Ok(());
+        }
+        if !is_idle(&retired, Instant::now() + Duration::from_secs(15))
+            || self.pipeline_checkout_is_protected(&retired, age, false)
+        {
+            let _ = fs::rename(&retired, pipeline_path);
+            return Ok(());
+        }
+        info!(path = %pipeline_path.display(), "removing stale pipeline checkout");
+        self.remove_path(&retired)?;
+        drop(eviction);
         Ok(())
     }
 
@@ -1493,6 +1499,14 @@ fn is_numeric_dir_name(path: &Path) -> bool {
     path.file_name()
         .and_then(|name| name.to_str())
         .is_some_and(|name| !name.is_empty() && name.bytes().all(|byte| byte.is_ascii_digit()))
+}
+
+fn is_unlinked_dir(path: &Path) -> Result<bool> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) => Ok(!meta.file_type().is_symlink() && meta.file_type().is_dir()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error).with_context(|| format!("inspecting {}", path.display())),
+    }
 }
 
 fn subtree_is_stale_and_unretained(root: &Path, age: Duration, check_root_mtime: bool) -> bool {
