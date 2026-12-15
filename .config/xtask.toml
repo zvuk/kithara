@@ -636,7 +636,7 @@ corpus = [
   "tests/fuzz/artifacts/*/corpus-*/**",
   "tests/fuzz/artifacts/*/acceptance-corpus/**",
 ]
-config = ["tests/fuzz/Cargo.toml"]
+config = ["tests/fuzz/Cargo.toml", "tests/fuzz/fuzz_targets/**"]
 invocation = [
   "tests/fuzz/artifacts/*/receipts/invocation-*.json",
   "tests/fuzz/artifacts/*/receipts/outcome-*.json",
@@ -664,7 +664,7 @@ corpus = [
   "tests/fuzz/artifacts/*/corpus-*/**",
   "tests/fuzz/artifacts/*/acceptance-corpus/**",
 ]
-config = ["tests/fuzz/Cargo.toml"]
+config = ["tests/fuzz/Cargo.toml", "tests/fuzz/fuzz_targets/**"]
 invocation = [
   "tests/fuzz/artifacts/*/receipts/invocation-*.json",
   "tests/fuzz/artifacts/*/receipts/outcome-*.json",
