@@ -311,24 +311,15 @@ async fn finite_extreme_program_values_stay_inside_the_effect_descriptor() {
 
 #[kithara::test(tokio, platform = all)]
 async fn session_rack_supplies_deck_slots_in_order() {
-    use kithara::{
-        effects::FxSlotParam, host::HostConfig, play::FxSlotChange, queue::QueueControl,
-    };
-    use kithara_integration_tests::{bufpool_ext::pools, offline::fx_slot_with_params};
+    use kithara::{host::HostConfig, play::FxSlotChange, queue::QueueControl};
+    use kithara_integration_tests::bufpool_ext::pools;
     let empty = OfflinePlayer::new(HostConfig::offline(pools()).build()).await;
     empty.render(64).await;
     assert!(empty.deck_snapshot().fx.is_empty());
     empty.close().await;
 
-    let mut tp = Vec::new();
-    for (d, v) in tone().parameters().iter().cloned().zip([1.0, 1.0, 0.0]) {
-        tp.push(FxSlotParam::checked(d, v).expect("tone"));
-    }
     let player = OfflinePlayer::with_fx_rack(
-        vec![
-            fx_slot_with_params(tp, tone),
-            fx_slot(|| Box::new(Curve(|x| x * x))),
-        ],
+        vec![test_slot(tone), fx_slot(|| Box::new(Curve(|x| x * x)))],
         OfflinePlayerOptions::builder()
             .block_on_underrun(true)
             .build(),

@@ -432,7 +432,10 @@ mod slot_params_and_production_rack {
     use std::num::NonZeroUsize;
 
     use kithara::{
-        effects::{FxParamMapping, FxParamUnit, FxSlotParam},
+        effects::{
+            FxParamMapping, FxParamUnit, FxPrepareError, FxSlotParam,
+            chorus::{BaseDelay, ChorusConfig, Depth},
+        },
         host::{DeckControl, HostOwned, MetronomeConfig, production_fx_rack},
         platform::tokio::sync::mpsc::{UnboundedSender, unbounded_channel},
         play::{
@@ -609,6 +612,9 @@ mod slot_params_and_production_rack {
         }
         let late = host.fx(When::At(SessionFrame::new(0)), vec![ok]).await;
         assert!(matches!(late, Err(PlayError::Late)));
+        let inside_lead = host.fx(When::At(frame_after(&h, 511)), vec![ok]).await;
+        assert!(matches!(inside_lead, Err(PlayError::Late)));
+        assert_eq!(host.fx_snapshot().await.value(0, 0), Some(0.5));
         set_slot(&h, When::At(frame_after(&h, 512)), 1.5).await;
         host.invalidate_audio_route("cancel").await.expect("r");
         assert_level(&left(&h.render(1024).await)[512..], 2.0);
@@ -659,10 +665,10 @@ mod slot_params_and_production_rack {
         assert_level(&left(&h.render(256).await)[128..], 3.5);
         assert_eq!(h.host().fx_snapshot().await.value(0, 0), Some(0.5));
         assert!(ap().program().is_some() && receipts.try_recv().is_err());
-        set_slot(&h, When::At(frame_after(&h, 37)), 0.25).await;
-        let after = left(&h.render(192).await);
-        assert_level(&after[36..37], 3.5);
-        assert_level(&after[37..], 1.75);
+        set_slot(&h, When::At(frame_after(&h, 101)), 0.25).await;
+        let after = left(&h.render(256).await);
+        assert_level(&after[100..101], 3.5);
+        assert_level(&after[101..], 1.75);
         assert_eq!(receipts.try_recv().ok(), Some(PARAM_0));
         let rs = h.host().fx_snapshot().await;
         let (root_auth, dp) = (rs.parameter(0, 0).expect("s").authority(), ap());
@@ -670,6 +676,87 @@ mod slot_params_and_production_rack {
         assert_eq!((dp.value(), dp.authority()), (Some(0.25), root_auth));
         drop((manual_owned, auto_owned));
         h.close().await;
+    }
+
+    #[kithara::test(tokio, platform = all)]
+    async fn mismatched_slot_declarations_fail_rack_preparation() {
+        let m = Some(FxParamMapping::Linear);
+        let d2 = FxParamDescriptor::checked(0.0..=2.0, FxParamUnit::Ratio, m).expect("d2");
+        let d4 = FxParamDescriptor::checked(0.0..=4.0, FxParamUnit::Ratio, m).expect("d4");
+        let step = FxParamDescriptor::checked(0.0..=3.0, FxParamUnit::Frames, None).expect("s");
+        let count_bad = fx_slot_with_params(
+            vec![FxSlotParam::checked(d2.clone(), 1.0).expect("p")],
+            || Box::new(Loud),
+        );
+        let ps = [d2, step.clone()];
+        let domain_bad = fx_slot_with_params(
+            vec![
+                FxSlotParam::checked(d4, 1.0).expect("wrong"),
+                FxSlotParam::checked(step, 1.0).expect("step"),
+            ],
+            move || Box::new(SlotScale(ps.clone(), 1.0)),
+        );
+        let cases = [
+            (vec![count_bad], 0),
+            (vec![fx_slot(|| Box::new(Loud)), domain_bad], 1),
+        ];
+        for (rack, want_slot) in cases {
+            let cfg = HostConfig::offline(pools()).fx_rack(rack).build();
+            let host = OfflineHostHarness::new(cfg).await.expect("host");
+            let worker = PlayWorker::new(PlayWorkerConfig::builder(pools()).build());
+            let prep = ResourcePrep::builder().worker(worker).build();
+            let deck = Queue::new(QueueConfig::builder().prep(prep).build());
+            assert!(matches!(
+                host.insert(deck).await,
+                Err(PlayError::Fx(FxPrepareError::ParameterMismatch { slot })) if slot == want_slot
+            ));
+            host.with(|inner| assert!(inner.is_empty())).await;
+            host.close().await;
+        }
+    }
+
+    #[kithara::test(tokio, platform = all)]
+    async fn chorus_slot_jumps_stay_click_free_on_send_and_insert_routes() {
+        let b = NonZeroU32::new(64).expect("b");
+        let q = NonZeroUsize::try_from(b).expect("q");
+        for route in [RouteKnob::MIN, RouteKnob::MAX] {
+            let chorus = ChorusConfig::builder()
+                .base_delay(BaseDelay::MIN)
+                .depth(Depth::MIN)
+                .build();
+            let warp = WarpConfig::builder().render_quantum_frames(q).build();
+            let opts = OfflinePlayerOptions::builder()
+                .block_on_underrun(true)
+                .output_block_frames(b)
+                .warp(warp)
+                .build();
+            let rack: Vec<FxSlot> = vec![Arc::new(chorus)];
+            let p = OfflinePlayer::with_fx_rack(rack, opts, SAMPLE_RATE).await;
+            let src = asset_source(&assets::metronome_sine_wav_half()).into();
+            let h = play_source(p, src).await;
+            set_fx(&h, route_to(0, route)).await;
+            let _ = h.render(4_096).await;
+            set_slot(&h, When::At(frame_after(&h, 128)), 0.0175).await;
+            let mut pcm = h.render(1_525).await;
+            let min_delay = f64::from(BaseDelay::MIN);
+            set_slot(&h, When::At(frame_after(&h, 128)), min_delay).await;
+            pcm.extend(h.render(2_048).await);
+            for (ch, plane) in [left(&pcm), right(&pcm)].into_iter().enumerate() {
+                assert!(
+                    plane.iter().any(|s| s.abs() > 0.2),
+                    "route {route:?} ch {ch} silent"
+                );
+                let max_step = plane
+                    .windows(2)
+                    .map(|w| (w[1] - w[0]).abs())
+                    .fold(0.0_f32, f32::max);
+                assert!(
+                    max_step <= 0.12,
+                    "route {route:?} ch {ch} clicked: max step {max_step}"
+                );
+            }
+            h.close().await;
+        }
     }
 
     #[kithara::test(tokio)]

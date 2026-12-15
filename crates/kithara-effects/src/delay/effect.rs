@@ -91,7 +91,7 @@ impl FeedbackDelay {
         let comb = FeedbackComb::new(
             line,
             tap,
-            cross_frames(sample_rate),
+            delay_ramp_frames(sample_rate),
             high_pass(sample_rate, config.high_pass()),
             f32::from(config.feedback()),
         );
@@ -166,7 +166,7 @@ impl DeckEffect for FeedbackDelay {
             return;
         }
         self.sample_rate = sample_rate;
-        self.comb.set_cross(cross_frames(sample_rate));
+        self.comb.set_cross(delay_ramp_frames(sample_rate));
         self.tune(self.high_pass);
     }
 
@@ -178,7 +178,7 @@ impl DeckEffect for FeedbackDelay {
     }
 }
 
-fn cross_frames(sample_rate: NonZeroU32) -> NonZeroUsize {
+pub(crate) fn delay_ramp_frames(sample_rate: NonZeroU32) -> NonZeroUsize {
     (f64::from(sample_rate.get()) * consts::DELAY_RAMP_SECONDS)
         .round()
         .to_usize()

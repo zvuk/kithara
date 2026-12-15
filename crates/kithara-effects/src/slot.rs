@@ -75,6 +75,8 @@ pub enum FxPrepareError {
     Phaser(#[from] PhaserError),
     #[error(transparent)]
     SubMono(#[from] SubMonoError),
+    #[error("FX slot {slot} declared parameters disagree with prepared processor")]
+    ParameterMismatch { slot: usize },
 }
 
 impl From<ReverbError> for FxPrepareError {

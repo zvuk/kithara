@@ -145,20 +145,7 @@ impl<T, S> SessionState<T, S> {
         changes: Vec<FxSlotChange>,
     ) -> Result<Option<Seq>, PlayError> {
         self.fx_values.validate(&changes)?;
-        match at {
-            When::Next => {}
-            When::At(frame) => {
-                let clock = self.iteration_clock.ok_or(PlayError::Untimed)?;
-                if frame < clock.now {
-                    return Err(PlayError::Late);
-                }
-            }
-            When::Deferred => {
-                return Err(PlayError::Internal(
-                    "this owner change cannot be deferred".to_owned(),
-                ));
-            }
-        }
+        self.check_when(at)?;
         if changes.is_empty() {
             return Ok(None);
         }

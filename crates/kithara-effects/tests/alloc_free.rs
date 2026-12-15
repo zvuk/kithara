@@ -118,6 +118,18 @@ fn chorus_process_set_retune_and_tail_retirement_never_allocate() {
                 [&mut left[..513], &mut right[..513]],
             )
             .unwrap();
+        chorus
+            .set(kithara_effects::FxParamChange {
+                index: 0,
+                value: f64::from(BaseDelay::MAX),
+            })
+            .unwrap();
+        chorus
+            .process(
+                [&active_in, &active_in],
+                [&mut left[..513], &mut right[..513]],
+            )
+            .unwrap();
         chorus.retune(NonZeroU32::new(48_000).unwrap()).unwrap();
         chorus
             .process([&silence, &silence], [&mut left, &mut right])

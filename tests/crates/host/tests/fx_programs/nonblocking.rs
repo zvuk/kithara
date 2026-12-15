@@ -68,7 +68,9 @@ async fn false_mode(
         )
     });
     let harness = OfflinePlayer::with_fx_rack(
-        unit.iter().map(|(effect, _)| fx_slot(*effect)).collect(),
+        unit.iter()
+            .map(|(effect, _)| super::fixture::test_slot(*effect))
+            .collect(),
         OfflinePlayerOptions::builder()
             .block_on_underrun(false)
             .build(),

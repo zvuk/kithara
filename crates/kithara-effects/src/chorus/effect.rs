@@ -1,4 +1,4 @@
-use std::num::NonZeroU32;
+use std::num::{NonZeroU32, NonZeroUsize};
 
 use kithara_bufpool::{HasPool, PoolError, PoolRegion};
 use kithara_dsp::{
@@ -8,7 +8,7 @@ use kithara_dsp::{
 use num_traits::ToPrimitive;
 
 use super::{BaseDelay, ChorusConfig, Depth, Rate, StereoPhase, math};
-use crate::{DeckEffect, FxParamChange, FxParamDescriptor, consts};
+use crate::{DeckEffect, FxParamChange, FxParamDescriptor, consts, delay::delay_ramp_frames};
 
 /// Why a chorus could not be prepared or a buffer shape or parameter was refused.
 #[derive(Clone, Debug, thiserror::Error)]
@@ -28,17 +28,23 @@ pub enum ChorusError {
     ParameterDomain,
 }
 
+#[derive(Clone, Copy, Debug)]
+struct Cross {
+    from: math::TapVoice,
+    done: usize,
+}
+
 /// Prepared stereo wet chorus with a sample-clocked LFO and bounded delay line.
 #[derive(Debug)]
 pub struct Chorus {
     line: DelayLine,
     sample_rate: NonZeroU32,
     max_rate: NonZeroU32,
-    base_delay: BaseDelay,
     lfo_rate: Rate,
-    depth: Depth,
-    stereo_phase: StereoPhase,
-    geometry: math::Geometry,
+    voice: math::TapVoice,
+    cross: Option<Cross>,
+    pending: Option<math::TapConfig>,
+    cross_frames: NonZeroUsize,
     phase: f64,
     phase_step: f64,
     parameters: [FxParamDescriptor; 4],
@@ -85,20 +91,28 @@ impl Chorus {
         }
         let parameters = math::parameter_domains()?;
         let line = DelayLine::new(consts::STEREO, math::capacity_frames(max_rate)?, pools)?;
-        let (base_delay, lfo_rate, depth) = (config.base_delay(), config.rate(), config.depth());
-        let geometry = math::geometry(rate, base_delay, depth)?;
-        let tail_age = geometry.tail_bound;
+        let lfo_rate = config.rate();
+        let cfg = math::TapConfig {
+            base_delay: config.base_delay(),
+            depth: config.depth(),
+            stereo_phase: config.stereo_phase(),
+        };
+        let voice = math::TapVoice::try_new(rate, cfg)?;
+        let (sample_rate, cross, pending) = (rate, None, None);
+        let cross_frames = delay_ramp_frames(rate);
+        let (phase, phase_step) = (0.0, math::phase_increment(rate, lfo_rate));
+        let tail_age = voice.geom.tail_bound;
         Ok(Self {
             line,
-            sample_rate: rate,
+            sample_rate,
             max_rate,
-            base_delay,
             lfo_rate,
-            depth,
-            stereo_phase: config.stereo_phase(),
-            geometry,
-            phase: 0.0,
-            phase_step: math::phase_increment(rate, lfo_rate),
+            voice,
+            cross,
+            pending,
+            cross_frames,
+            phase,
+            phase_step,
             parameters,
             tail_age,
         })
@@ -124,12 +138,9 @@ impl Chorus {
         let [left, right] = wet;
         let mut cursor = 0;
         while cursor < frames {
-            let count = span_len(
-                self.geometry.span.get(),
-                frames.wrapping_sub(cursor),
-                self.geometry.tail_bound,
-                self.tail_age,
-            )?;
+            let span = active_span(self.voice, self.cross, self.cross_frames);
+            let bound = active_tail_bound(self.voice, self.cross);
+            let count = span_len(span, frames.wrapping_sub(cursor), bound, self.tail_age)?;
             let end = cursor.wrapping_add(count);
             let (in_span, out_span) = slice_stereo([first, second], [left, right], cursor..end)?;
             self.process_span(in_span, out_span)?;
@@ -153,20 +164,22 @@ impl Chorus {
             out_right.fill(0.0);
             return Ok(());
         }
-        math::read_modulated_pair(
+        let cross = self.cross.map(|c| (c.from, c.done, self.cross_frames));
+        math::read_wet_pair(
             &self.line,
-            &mut self.phase,
-            (self.phase_step, self.stereo_phase),
-            (self.geometry.base_frames, self.geometry.depth_frames),
+            (&mut self.phase, self.phase_step),
+            &self.voice,
+            cross,
             [out_left, out_right],
         )?;
         self.line.write(&[in_left, in_right], 0..count)?;
-        record_tail(
-            &mut self.line,
-            last,
-            count,
-            (self.geometry.tail_bound, &mut self.tail_age),
-        )
+        let bound = active_tail_bound(self.voice, self.cross);
+        math::record_tail(&mut self.line, last, count, (bound, &mut self.tail_age))?;
+        advance_cross(self, count);
+        if self.tail_exhausted() {
+            finish_silent_cross(self);
+        }
+        Ok(())
     }
 
     /// Moves the running chorus to `sample_rate` inside prepared storage.
@@ -182,20 +195,30 @@ impl Chorus {
             return Ok(());
         }
         let was_exhausted = self.tail_exhausted();
-        let geometry = math::geometry(sample_rate, self.base_delay, self.depth)?;
+        let voice = math::TapVoice::try_new(sample_rate, self.voice.cfg)?;
+        let from = match self.cross {
+            Some(c) => Some((math::TapVoice::try_new(sample_rate, c.from.cfg)?, c.done)),
+            None => None,
+        };
+        if let Some(pending) = self.pending {
+            let _ = math::TapVoice::try_new(sample_rate, pending)?;
+        }
         self.sample_rate = sample_rate;
         self.phase_step = math::phase_increment(sample_rate, self.lfo_rate);
-        self.geometry = geometry;
-        apply_tail_bound(
-            &mut self.line,
-            self.geometry.tail_bound,
-            &mut self.tail_age,
-            was_exhausted,
-        );
+        self.voice = voice;
+        self.cross = from.map(|(from, done)| Cross { from, done });
+        self.cross_frames = delay_ramp_frames(sample_rate);
+        advance_cross(self, 0);
+        let bound = active_tail_bound(self.voice, self.cross);
+        math::apply_tail_bound(&mut self.line, bound, &mut self.tail_age, was_exhausted);
+        if self.tail_exhausted() {
+            finish_silent_cross(self);
+        }
         Ok(())
     }
 
     /// Applies a native parameter from the next frame while keeping delay history.
+    /// Tap geometry and stereo phase changes crossfade linearly over 20 ms.
     ///
     /// # Errors
     /// Refuses undeclared indices or values outside their ranged domains without
@@ -205,47 +228,26 @@ impl Chorus {
             index: change.index,
             value: change.value,
         };
-        let was_exhausted = self.tail_exhausted();
+        let mut cfg = self.pending.unwrap_or(self.voice.cfg);
         match change.index {
-            0 => {
-                let base_delay = BaseDelay::checked(change.value).ok_or_else(invalid)?;
-                let geometry = math::geometry(self.sample_rate, base_delay, self.depth)?;
-                self.base_delay = base_delay;
-                self.geometry = geometry;
-                apply_tail_bound(
-                    &mut self.line,
-                    self.geometry.tail_bound,
-                    &mut self.tail_age,
-                    was_exhausted,
-                );
-            }
+            0 => cfg.base_delay = BaseDelay::checked(change.value).ok_or_else(invalid)?,
             1 => {
                 let lfo_rate = Rate::checked(change.value).ok_or_else(invalid)?;
                 self.lfo_rate = lfo_rate;
                 self.phase_step = math::phase_increment(self.sample_rate, lfo_rate);
+                return Ok(());
             }
-            2 => {
-                let depth = Depth::checked(change.value).ok_or_else(invalid)?;
-                let geometry = math::geometry(self.sample_rate, self.base_delay, depth)?;
-                self.depth = depth;
-                self.geometry = geometry;
-                apply_tail_bound(
-                    &mut self.line,
-                    self.geometry.tail_bound,
-                    &mut self.tail_age,
-                    was_exhausted,
-                );
-            }
-            3 => self.stereo_phase = StereoPhase::checked(change.value).ok_or_else(invalid)?,
+            2 => cfg.depth = Depth::checked(change.value).ok_or_else(invalid)?,
+            3 => cfg.stereo_phase = StereoPhase::checked(change.value).ok_or_else(invalid)?,
             _ => return Err(invalid()),
         }
-        Ok(())
+        retarget_voice(self, cfg)
     }
 
     /// Whether the delayed tail has completely drained since the last loud input.
     #[must_use]
     pub fn tail_exhausted(&self) -> bool {
-        self.tail_age >= self.geometry.tail_bound
+        self.tail_age >= active_tail_bound(self.voice, self.cross)
     }
 }
 
@@ -278,34 +280,80 @@ impl DeckEffect for Chorus {
     }
 }
 
-fn apply_tail_bound(line: &mut DelayLine, bound: u64, tail_age: &mut u64, was_exhausted: bool) {
-    if was_exhausted {
-        *tail_age = bound;
-    } else if *tail_age >= bound {
-        *tail_age = bound;
-        line.reset();
+fn active_span(voice: math::TapVoice, cross: Option<Cross>, cross_frames: NonZeroUsize) -> usize {
+    let base = voice.geom.span.get();
+    cross.map_or(base, |c| {
+        base.min(c.from.geom.span.get())
+            .min(cross_frames.get().saturating_sub(c.done))
+    })
+}
+
+fn active_tail_bound(voice: math::TapVoice, cross: Option<Cross>) -> u64 {
+    cross.map_or(voice.geom.tail_bound, |c| {
+        voice.geom.tail_bound.max(c.from.geom.tail_bound)
+    })
+}
+
+fn retarget_voice(chorus: &mut Chorus, cfg: math::TapConfig) -> Result<(), ChorusError> {
+    let next = math::TapVoice::try_new(chorus.sample_rate, cfg)?;
+    if chorus.tail_exhausted() {
+        chorus.voice = next;
+        chorus.cross = None;
+        chorus.pending = None;
+        chorus.tail_age = next.geom.tail_bound;
+        return Ok(());
+    }
+    match chorus.cross {
+        Some(cross) if cross.done == 0 => {
+            chorus.pending = None;
+            chorus.voice = next;
+            if next.cfg == cross.from.cfg {
+                chorus.cross = None;
+            }
+        }
+        Some(_) => {
+            chorus.pending = (cfg != chorus.voice.cfg).then_some(cfg);
+        }
+        None if cfg != chorus.voice.cfg => {
+            let (from, done) = (chorus.voice, 0);
+            chorus.cross = Some(Cross { from, done });
+            chorus.voice = next;
+        }
+        None => {}
+    }
+    Ok(())
+}
+
+fn advance_cross(chorus: &mut Chorus, frames: usize) {
+    let Some(cross) = &mut chorus.cross else {
+        return;
+    };
+    cross.done = cross.done.saturating_add(frames);
+    if cross.done < chorus.cross_frames.get() {
+        return;
+    }
+    chorus.cross = None;
+    if let Some(cfg) = chorus.pending.take().filter(|&cfg| cfg != chorus.voice.cfg)
+        && let Ok(next) = math::TapVoice::try_new(chorus.sample_rate, cfg)
+    {
+        let (from, done) = (chorus.voice, 0);
+        chorus.cross = Some(Cross { from, done });
+        chorus.voice = next;
+    }
+    if chorus.cross.is_none() && chorus.tail_age >= chorus.voice.geom.tail_bound {
+        chorus.tail_age = chorus.voice.geom.tail_bound;
+        chorus.line.reset();
     }
 }
 
-fn record_tail(
-    line: &mut DelayLine,
-    last: Option<usize>,
-    count: usize,
-    (bound, tail_age): (u64, &mut u64),
-) -> Result<(), ChorusError> {
-    let silent = last
-        .map_or(count, |frame| count.wrapping_sub(frame).wrapping_sub(1))
-        .to_u64()
-        .ok_or(ChorusError::Shape)?;
-    *tail_age = if last.is_some() {
-        silent
-    } else {
-        tail_age.saturating_add(silent)
-    };
-    if *tail_age >= bound {
-        line.reset();
+fn finish_silent_cross(chorus: &mut Chorus) {
+    chorus.cross = None;
+    if let Some(cfg) = chorus.pending.take()
+        && let Ok(next) = math::TapVoice::try_new(chorus.sample_rate, cfg)
+    {
+        chorus.voice = next;
     }
-    Ok(())
+    chorus.tail_age = chorus.voice.geom.tail_bound;
 }
 
 fn span_len(
@@ -325,13 +373,13 @@ fn span_len(
     Ok(count)
 }
 
-type StereoSpan<'a> = ([&'a [f32]; 2], [&'a mut [f32]; 2]);
+type StereoSpan<'buf> = ([&'buf [f32]; 2], [&'buf mut [f32]; 2]);
 
-fn slice_stereo<'a>(
-    input: [&'a [f32]; 2],
-    wet: [&'a mut [f32]; 2],
+fn slice_stereo<'buf>(
+    input: [&'buf [f32]; 2],
+    wet: [&'buf mut [f32]; 2],
     range: std::ops::Range<usize>,
-) -> Result<StereoSpan<'a>, ChorusError> {
+) -> Result<StereoSpan<'buf>, ChorusError> {
     let [first, second] = input;
     let [left, right] = wet;
     let (Some(in_l), Some(in_r)) = (first.get(range.clone()), second.get(range.clone())) else {

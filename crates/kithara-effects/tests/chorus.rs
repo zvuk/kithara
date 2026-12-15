@@ -524,3 +524,59 @@ fn chorus_retune_preserves_aged_impulse_without_premature_clearing() {
     assert!(down.tail_exhausted());
     assert_eq!(advance_chorus(&mut down, 64, 0.0), [0.0; 2]);
 }
+
+#[kithara::test]
+fn chorus_parameter_jumps_crossfade_without_discontinuity() {
+    let rate = rate_of(48_000);
+    let frames = 8_400;
+    let fs = f64::from(rate.get());
+    let tone = |i: usize, shift: f64| -> f32 {
+        let t = (i.to_f64().expect("frame") + shift) / fs;
+        let v = 0.55 * (TAU * 440.0 * t).sin() + 0.35 * (TAU * 697.0 * t).cos();
+        v.to_f32().expect("bounded tone")
+    };
+    let input = [
+        (0..frames).map(|i| tone(i, 0.0)).collect::<Vec<_>>(),
+        (0..frames).map(|i| tone(i, 19.0)).collect::<Vec<_>>(),
+    ];
+    let config = ChorusConfig::builder()
+        .base_delay(BaseDelay::MIN)
+        .depth(Depth::MIN)
+        .stereo_phase(StereoPhase::MIN)
+        .build();
+    let changes = [
+        (2_000, param(0, 0.0175)),
+        (3_600, param(0, f64::from(BaseDelay::MAX))),
+        (5_200, param(2, f64::from(Depth::MAX))),
+        (5_200, param(3, 0.5)),
+        (6_800, param(0, f64::from(BaseDelay::MIN))),
+        (6_800, param(2, f64::from(Depth::MIN))),
+    ];
+    let regular = run_chorus(config, rate, &input, &REGULAR, &changes);
+    let irregular = run_chorus(config, rate, &input, &IRREGULAR, &changes);
+    assert_stereo_bits(&regular, &irregular);
+    for (ch, plane) in regular.iter().enumerate() {
+        let max_step = plane[1_600..]
+            .windows(2)
+            .map(|w| (w[1] - w[0]).abs())
+            .fold(0.0_f32, f32::max);
+        assert!(
+            max_step <= 0.10,
+            "ch {ch} clicked across parameter jump: max step {max_step}"
+        );
+    }
+    let settled_cfg = ChorusConfig::builder()
+        .base_delay(BaseDelay::MIN)
+        .depth(Depth::MIN)
+        .stereo_phase(StereoPhase::checked(0.5).expect("half turn"))
+        .build();
+    let reference = run_chorus(settled_cfg, rate, &input, &REGULAR, &[]);
+    for ch in 0..2 {
+        for f in 7_800..frames {
+            assert!(
+                (regular[ch][f] - reference[ch][f]).abs() <= 1e-6,
+                "ch {ch} frame {f} did not converge after 20 ms ramp"
+            );
+        }
+    }
+}
