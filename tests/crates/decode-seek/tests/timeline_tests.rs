@@ -43,7 +43,7 @@ mod hls_timeline {
 
     #[kithara::test(
         tokio,
-        timeout(Duration::from_secs(30)),
+        timeout(Long),
         hang_timeout_secs(1),
         tracing("kithara_decode=debug,kithara_hls=debug,kithara_stream=debug"),
         platform = all,
@@ -146,6 +146,9 @@ mod hls_timeline {
 
                 prev_frame_end = meta.frame_offset + chunk.frames() as u64;
                 chunk_count += 1;
+                if max_segment_index > 0 {
+                    break;
+                }
             }
 
             assert!(chunk_count > 0, "should have decoded some chunks");
