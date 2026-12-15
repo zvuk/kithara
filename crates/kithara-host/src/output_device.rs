@@ -133,13 +133,14 @@ pub(crate) mod native {
         let default = host
             .default_output_device()
             .and_then(|device| device.id().ok());
-        host.output_devices()
-            .map(|devices| {
+        host.output_devices().map_or_else(
+            |_| Vec::new(),
+            |devices| {
                 devices
                     .filter_map(|device| info(&device, default.as_ref()))
                     .collect()
-            })
-            .unwrap_or_default()
+            },
+        )
     }
 }
 
