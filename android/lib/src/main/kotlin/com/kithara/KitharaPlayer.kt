@@ -601,6 +601,7 @@ class KitharaPlayer(config: Config = Config()) : AutoCloseable {
                 is FfiPlayerEvent.TrackAdded,
                 is FfiPlayerEvent.TrackRemoved,
                 is FfiPlayerEvent.CurrentItemAdvanced -> refreshQueueSnapshot()
+
                 is FfiPlayerEvent.SynchronizationChanged -> {
                     val synchronization = event.state.toPublic(items)
                     updateState { it.copy(synchronization = synchronization) }

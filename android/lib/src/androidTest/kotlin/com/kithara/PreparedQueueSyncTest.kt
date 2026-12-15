@@ -56,7 +56,7 @@ class PreparedQueueSyncTest {
                     BeatGridSource.Url(server.url, BeatGridFormat.BeatGridJson, mapOf("X-Grid" to "explicit")),
                 )
                 for ((index, source) in sources.withIndex()) {
-                    KitharaPlayer().use { player ->
+                    KitharaPlayer(KitharaPlayer.Config(audioFocusPolicy = AudioFocusPolicy.Disabled)).use { player ->
                         player.setSync(true)
                         val item = KitharaPlayerItem(audio.absolutePath,
                             additionalHeaders = mapOf("X-Audio" to "secret"),
@@ -88,7 +88,7 @@ class PreparedQueueSyncTest {
         val audio = audio(150, 440)
         try {
             GridServer(grid(150), delayed = true).use { server ->
-                KitharaPlayer().use { player ->
+                KitharaPlayer(KitharaPlayer.Config(audioFocusPolicy = AudioFocusPolicy.Disabled)).use { player ->
                     val events = ConcurrentLinkedQueue<PlayerSynchronization>()
                     val collector = launch(Dispatchers.Unconfined) {
                         player.events.collect { event ->
@@ -139,7 +139,7 @@ class PreparedQueueSyncTest {
                     BeatGridSource.Url(server.url, BeatGridFormat.BeatGridJson),
                 )
                 for (source in refused) {
-                    KitharaPlayer().use { player ->
+                    KitharaPlayer(KitharaPlayer.Config(audioFocusPolicy = AudioFocusPolicy.Disabled)).use { player ->
                         player.setSync(true)
                         val item = KitharaPlayerItem(audio.absolutePath, beatGrid = source)
                         player.append(item)
@@ -172,7 +172,7 @@ class PreparedQueueSyncTest {
         val outgoing = audio(150, 440)
         val incoming = audio(100, 880)
         try {
-            KitharaPlayer(KitharaPlayer.Config(crossfadeSettings = CrossfadeSettings(
+            KitharaPlayer(KitharaPlayer.Config(audioFocusPolicy = AudioFocusPolicy.Disabled, crossfadeSettings = CrossfadeSettings(
                 duration = CrossfadeLength.Bars(1u.toUShort()),
             ))).use { player ->
                 val original = player.sessionTempo()
