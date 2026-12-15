@@ -156,8 +156,8 @@ impl Preferences {
         Self::edit_path(&mut candidate, key, value);
         Config::validate_preferences(&self.base, &candidate, &crate::baked::secret)?;
         let text = serde_yaml_ng::to_string(&candidate).map_err(|source| LoadError::Parse {
-            path: self.path.clone(),
             source,
+            path: self.path.clone(),
         })?;
         let parent = self
             .path
@@ -173,16 +173,16 @@ impl Preferences {
             Ok(())
         };
         persist().map_err(|source| LoadError::Read {
-            path: self.path.clone(),
             source,
+            path: self.path.clone(),
         })?;
         self.patch = candidate;
         #[cfg(unix)]
         std::fs::File::open(parent)
             .and_then(|directory| directory.sync_all())
             .map_err(|source| LoadError::Read {
-                path: self.path.clone(),
                 source,
+                path: self.path.clone(),
             })?;
         Ok(class)
     }
