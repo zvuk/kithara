@@ -1093,44 +1093,40 @@ async fn production_group_fx_rack_four_sends_and_sixteen_inserts_play_retune_and
     set_slot_fx(&h, updates, "update all four production slots").await;
 
     let budget = Duration::from_secs_f64(f64::from(block_frames) / f64::from(rate_hz));
-    let mut max_cb = [Duration::MAX; 2];
-    for (phase, slot) in max_cb.iter_mut().enumerate() {
+    let mut max_callback = Duration::ZERO;
+    for phase in 0..2 {
         if phase == 1 {
             for c in &controls {
                 h.run(c, |q| q.set_volume(0.0)).await.expect("fader");
             }
         }
-        for _ in 0..3 {
-            let mut pass = Duration::ZERO;
-            for step in 0..if phase == 0 { 6 } else { 4 } {
-                if phase == 0 {
-                    for c in &controls {
-                        let r = mixed(step + 1);
-                        h.run(c, move |q| q.fx(When::Next, r)).await.expect("flip");
-                    }
+        for step in 0..if phase == 0 { 6 } else { 8 } {
+            if phase == 0 {
+                for c in &controls {
+                    let r = mixed(step + 1);
+                    h.run(c, move |q| q.fx(When::Next, r)).await.expect("flip");
                 }
-                let c0 = h.control().clone();
-                let obs = move |_: &mut _| {
-                    let t = Instant::now();
-                    c0.tick().expect("tick");
-                    t
-                };
-                let (t0, chunk, t1) = h.host().render_timed(n, obs).await;
-                let ok = if phase == 0 {
-                    sounds(&chunk)
-                } else {
-                    chunk.iter().any(|s| s.abs() > 1e-4)
-                };
-                assert!(chunk.iter().all(|s| s.is_finite()) && ok);
-                pass = pass.max(t1.saturating_duration_since(t0));
             }
-            *slot = (*slot).min(pass);
-            if *slot < budget || cfg!(rtsan) {
-                break;
-            }
+            let c0 = h.control().clone();
+            let obs = move |_: &mut _| {
+                let t = Instant::now();
+                c0.tick().expect("tick");
+                t
+            };
+            let (t0, chunk, t1) = h.host().render_timed(n, obs).await;
+            let ok = if phase == 0 {
+                sounds(&chunk)
+            } else {
+                chunk.iter().any(|s| s.abs() > 1e-4)
+            };
+            assert!(chunk.iter().all(|s| s.is_finite()) && ok);
+            max_callback = max_callback.max(t1.saturating_duration_since(t0));
         }
     }
-    assert!(cfg!(rtsan) || max_cb[0].max(max_cb[1]) < budget);
+    assert!(
+        cfg!(rtsan) || max_callback < budget,
+        "{max_callback:?} >= {budget:?}"
+    );
     assert_eq!(h.metrics().underruns(), 0);
     drop(extras);
     h.close().await;
