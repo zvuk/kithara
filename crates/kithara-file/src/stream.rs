@@ -139,6 +139,28 @@ where
     scope.key(&resource).map_err(SourceError::from)
 }
 
+impl<S> FileConfig<S>
+where
+    S: HasPool<u8> + Send + Sync + 'static,
+{
+    /// Canonical storage identity shared by prefetch and playback.
+    ///
+    /// # Errors
+    /// Returns source or layout validation errors.
+    pub fn resource_key(&self) -> Result<ResourceKey, StreamSourceError> {
+        match &self.src {
+            FileSrc::Local(path) => local_key(path.clone()),
+            FileSrc::Remote(url) => remote_key(
+                &self.store,
+                url,
+                self.discriminator.clone(),
+                self.extension.as_deref(),
+            ),
+        }
+        .map_err(StreamSourceError::from)
+    }
+}
+
 impl<S> RemoteFileOpen<S>
 where
     S: HasPool<u8> + Send + Sync + 'static,
@@ -208,6 +230,65 @@ impl<S> File<S>
 where
     S: HasPool<u8> + Send + Sync + 'static,
 {
+    /// Cache a remote file without opening a decoder, retaining its prefix on cancellation.
+    ///
+    /// # Errors
+    /// Returns source configuration, storage, or transfer failures.
+    pub async fn prefetch(
+        mut config: FileConfig<S>,
+        parent: CancelToken,
+    ) -> Result<(), StreamSourceError> {
+        let cancel = parent.child();
+        let _configured_cancel = config.cancel.as_ref().map(|configured| {
+            let cancel = cancel.clone();
+            configured.on_cancel(move || cancel.cancel())
+        });
+        if cancel.is_cancelled() {
+            return Ok(());
+        }
+        let FileSrc::Remote(_) = &config.src else {
+            return Ok(());
+        };
+        let key = config.resource_key()?;
+        let downloader = config.downloader.clone().ok_or(SourceError::NoDownloader)?;
+        let coord = coord_with_total(None);
+        config.look_ahead_bytes = None;
+        let attachment = config
+            .store
+            .attach_pending_resource(&key, coord.read_pos_handle(), None)
+            .map_err(SourceError::from)?;
+        let AcquisitionResult::Pending(attachment) = attachment else {
+            return Ok(());
+        };
+        let (reader, lease, writer) = attachment.into();
+        if writer.is_none() {
+            return Ok(());
+        }
+        let bus = config
+            .bus
+            .clone()
+            .unwrap_or_else(|| EventBus::new(config.event_channel_capacity));
+        let inner = Arc::new(FileInner::new(
+            Arc::new(config),
+            FileSourceCtx {
+                coord,
+                cancel,
+                bus: bus.clone(),
+            },
+            FileAssetCtx { reader },
+            false,
+            Some(lease),
+        ));
+        let peer = Arc::new(FilePeer::new(&inner, writer));
+        let handle = downloader.register(peer.clone(), Some(bus));
+        peer.cache(&inner).await;
+        drop(handle);
+        if let kithara_storage::ResourceStatus::Failed(reason) = inner.asset.reader.status() {
+            return Err(StreamSourceError::other(std::io::Error::other(reason)));
+        }
+        Ok(())
+    }
+
     /// Create a source for a local file.
     fn create_local(
         path: PathBuf,

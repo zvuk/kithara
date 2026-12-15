@@ -12,7 +12,8 @@ use kithara_download::{FetchCmd, Peer, RequestPriority, reject_html_response};
 use kithara_net::{Headers, NetError, RangeSpec};
 use kithara_platform::{
     CancelToken, CancelWakerGuard,
-    sync::{Arc, Mutex, Weak},
+    sync::{Arc, Mutex, Notify, Weak},
+    tokio,
 };
 use kithara_storage::ResourceStatus;
 
@@ -26,7 +27,7 @@ where
     S: HasPool<u8> + Send + Sync + 'static,
 {
     /// The fetch this peer has in flight, if any.
-    inflight: Arc<Mutex<Option<Inflight>>>,
+    transfer: Arc<Transfer>,
     session_cancel: CancelToken,
     source_cancel: CancelToken,
     _session_cancel_wake: CancelWakerGuard,
@@ -34,6 +35,11 @@ where
     /// Current single-writer election handle, if this consumer owns it.
     writer: Mutex<Option<WriterHandle<S>>>,
     inner: Weak<FileInner<S>>,
+}
+
+struct Transfer {
+    current: Mutex<Option<Inflight>>,
+    settled: Notify,
 }
 
 /// The fetch a peer is currently streaming.
@@ -93,11 +99,14 @@ where
         let source_cancel_wake = wake_peer_on_cancel(&inner.source.cancel, inner);
         let session_cancel_wake = wake_peer_on_cancel(&session_cancel, inner);
         Self {
+            transfer: Arc::new(Transfer {
+                current: Mutex::new(None),
+                settled: Notify::default(),
+            }),
             session_cancel,
             source_cancel,
             _session_cancel_wake: session_cancel_wake,
             _source_cancel_wake: source_cancel_wake,
-            inflight: Arc::new(Mutex::new(None)),
             inner: Arc::downgrade(inner),
             writer: Mutex::new(writer),
         }
@@ -151,7 +160,7 @@ where
             }
         });
 
-        *self.inflight.lock() = Some(Inflight {
+        *self.transfer.current.lock() = Some(Inflight {
             end_exclusive,
             start,
             cancel: fetch_cancel.clone(),
@@ -159,7 +168,7 @@ where
 
         let weak_for_complete = Arc::downgrade(inner);
         let invalid_for_complete = Arc::clone(&invalid_response);
-        let inflight = Arc::clone(&self.inflight);
+        let transfer = Arc::clone(&self.transfer);
         let cb_offset = Arc::clone(&offset);
         let on_complete = Box::new(
             move |_reported_total: u64, _headers: Option<&Headers>, err: Option<&NetError>| {
@@ -178,7 +187,8 @@ where
                         },
                     );
                 }
-                *inflight.lock() = None;
+                *transfer.current.lock() = None;
+                transfer.settled.notify_one();
                 if let Some(lease) = inner
                     .as_ref()
                     .and_then(|inner| inner.resource_lease.as_ref())
@@ -201,7 +211,33 @@ where
 
     fn drop_writer(&self) {
         let writer = self.writer.lock().take();
-        drop(writer);
+        if let Some(writer) = writer
+            && let Some(inner) = self.inner.upgrade()
+        {
+            let offset = landed_frontier(&inner.asset.reader, 0, None);
+            let _ = writer.epoch().leave(offset);
+        }
+        self.transfer.settled.notify_one();
+    }
+
+    pub(crate) async fn cache(&self, inner: &Arc<FileInner<S>>) {
+        loop {
+            let settled = self.transfer.settled.notified();
+            let cancelled = self.source_cancel.is_cancelled() || self.session_cancel.is_cancelled();
+            if cancelled {
+                if self.transfer.current.lock().is_none() {
+                    self.drop_writer();
+                    return;
+                }
+            } else if !matches!(inner.asset.reader.status(), ResourceStatus::Active) {
+                return;
+            }
+            tokio::select! {
+                () = settled => {}
+                () = self.source_cancel.cancelled(), if !cancelled => {}
+                () = self.session_cancel.cancelled(), if !cancelled => {}
+            }
+        }
     }
 
     fn next_action(&self, inner: &Arc<FileInner<S>>, lease: &ResourceLease<S>) -> PeerAction<S> {
@@ -221,18 +257,12 @@ where
         };
         let total = inner.source.coord.total_bytes();
         let upper = total.map_or(writer.watermark, |total| total.min(writer.watermark));
-        let gap = match total {
-            None if upper > 0 => 0..upper,
-            _ => {
-                let cursor = steering_cursor(&inner.source.coord);
-                let Some(gap) = next_gap_from_cursor(&inner.asset.reader, cursor, upper) else {
-                    if total.is_some_and(|total| inner.commit_if_complete(&writer.epoch, total)) {
-                        return PeerAction::Done;
-                    }
-                    return PeerAction::Pending;
-                };
-                gap
+        let cursor = steering_cursor(&inner.source.coord);
+        let Some(gap) = next_gap_from_cursor(&inner.asset.reader, cursor, upper) else {
+            if total.is_some_and(|total| inner.commit_if_complete(&writer.epoch, total)) {
+                return PeerAction::Done;
             }
+            return PeerAction::Pending;
         };
         let end_exclusive = (total.is_some() || writer.watermark != u64::MAX).then_some(gap.end);
         PeerAction::Fetch(FetchPlan {
@@ -246,7 +276,8 @@ where
     /// Cancel a running fetch when uncached demand leaves its immediate forward path.
     fn park_on_running_fetch(&self, inner: &Arc<FileInner<S>>) -> bool {
         let Some((cancel, end_exclusive, start)) = self
-            .inflight
+            .transfer
+            .current
             .lock()
             .as_ref()
             .map(|fetch| (fetch.cancel.clone(), fetch.end_exclusive, fetch.start))
@@ -836,6 +867,116 @@ mod tests {
         }
 
         #[kithara::test]
+        fn unknown_body_continues_once_from_the_first_gap() {
+            let (store, key, inner, writer) = fresh_session(None);
+            let epoch = writer.epoch();
+            assert!(
+                epoch
+                    .write_at(0, b"prefix", None)
+                    .current()
+                    .is_some_and(|result| result.is_ok())
+            );
+            inner.complete_fetch(&epoch, completion(0, 6, None, None));
+            assert!(writer.is_current());
+            let peer = make_peer(&inner, Some(writer));
+            let lease = inner.resource_lease.as_ref().expect("remote lease");
+            let PeerAction::Fetch(plan) = peer.next_action(&inner, lease) else {
+                panic!("unknown body must get one continuation");
+            };
+            assert_eq!(plan.start, 6);
+            assert_eq!(plan.end_exclusive, None);
+            assert!(
+                epoch
+                    .write_at(6, b"tail", None)
+                    .current()
+                    .is_some_and(|result| result.is_ok())
+            );
+            inner.complete_fetch(&epoch, completion(6, 4, None, None));
+            assert_ready_bytes(&store, &key, b"prefixtail");
+        }
+
+        #[kithara::test]
+        fn an_exhausted_unknown_transfer_is_not_started_again() {
+            let (_store, _key, inner, writer) = fresh_session(None);
+            let epoch = writer.epoch();
+            assert!(
+                epoch
+                    .write_at(0, b"prefix", None)
+                    .current()
+                    .is_some_and(|result| result.is_ok())
+            );
+            let error = NetError::RetryExhausted {
+                max_retries: 1,
+                source: Box::new(NetError::Network("disconnected".into())),
+            };
+            inner.complete_fetch(&epoch, completion(0, 6, None, Some(&error)));
+            assert!(!writer.is_current());
+        }
+
+        #[kithara::test]
+        #[case(0, 0, false)]
+        #[case(6, 0, true)]
+        #[case(0, 6, true)]
+        #[case(8, 0, false)]
+        fn unsatisfiable_unknown_resume_seals_only_a_nonzero_prefix(
+            #[case] offset: u64,
+            #[case] written: u64,
+            #[case] committed: bool,
+        ) {
+            let (_store, _key, inner, writer) = fresh_session(None);
+            let epoch = writer.epoch();
+            assert!(
+                epoch
+                    .write_at(0, b"prefix", None)
+                    .current()
+                    .is_some_and(|result| result.is_ok())
+            );
+            let error = NetError::Status {
+                status: std::num::NonZeroU16::new(416).expect("nonzero status"),
+                url: None,
+                body: None,
+            };
+            inner.complete_fetch(&epoch, completion(offset, written, None, Some(&error)));
+            assert_eq!(
+                matches!(
+                    inner.asset.reader.status(),
+                    ResourceStatus::Committed { .. }
+                ),
+                committed
+            );
+            if committed {
+                assert_eq!(inner.asset.reader.len(), Some(offset + written));
+            }
+        }
+
+        #[kithara::test]
+        fn a_left_prefix_is_the_successor_peers_first_request_offset() {
+            let (store, key, inner, writer) = fresh_session(None);
+            assert!(
+                writer
+                    .epoch()
+                    .write_at(0, b"prefix", None)
+                    .current()
+                    .is_some_and(|result| result.is_ok())
+            );
+            assert!(writer.epoch().leave(6).current().is_some());
+            drop((writer, inner));
+            let coord = make_coord();
+            let (reader, lease, writer) = attach_pending(&store, &key, &coord, None);
+            let inner = make_inner(reader, lease, coord, EventBus::default());
+            let peer = make_peer(&inner, writer);
+            let lease = inner.resource_lease.as_ref().expect("remote lease");
+            let PeerAction::Fetch(plan) = peer.next_action(&inner, lease) else {
+                panic!("successor must continue the prefix");
+            };
+            assert_eq!(plan.start, 6);
+            assert_eq!(
+                fetch_range(plan.start, plan.end_exclusive),
+                Some(RangeSpec::new(6, None))
+            );
+        }
+
+        #[kithara::test]
         fn initial_zero_progress_transient_fails_session() {
             let (store, key, inner, writer) = fresh_session(None);
             let epoch = writer.epoch();
@@ -906,7 +1047,7 @@ mod tests {
                 on_complete(0, None, Some(&error));
             });
             entered.wait();
-            let inflight_during_settlement = peer.inflight.lock().is_some();
+            let inflight_during_settlement = peer.transfer.current.lock().is_some();
             release.wait();
             completion
                 .join()
@@ -916,7 +1057,7 @@ mod tests {
                 inflight_during_settlement,
                 "a replacement fetch must not start before the prior callback settles"
             );
-            assert!(peer.inflight.lock().is_none());
+            assert!(peer.transfer.current.lock().is_none());
         }
 
         #[kithara::test(native, timeout(Long))]
@@ -1176,12 +1317,14 @@ mod tests {
         }
 
         #[kithara::test]
-        fn content_range_without_known_total_is_invalid() {
+        fn content_range_without_known_total_preserves_unknown_extent() {
             let mut headers = Headers::default();
             headers.insert("content-length", "8");
             headers.insert("content-range", "bytes 8-15/*");
 
-            assert!(response_contract(&headers, 8, Some(16)).invalid);
+            let contract = response_contract(&headers, 8, Some(16));
+            assert!(!contract.invalid);
+            assert_eq!(contract.total, None);
         }
 
         #[kithara::test]
@@ -1454,7 +1597,7 @@ mod tests {
                 &epoch,
                 completion(0, 0, Some(4), Some(&NetError::Cancelled)),
             );
-            *peer.inflight.lock() = None;
+            *peer.transfer.current.lock() = None;
 
             assert!(matches!(
                 Peer::poll_next(&peer, &mut cx, 1),
@@ -1789,7 +1932,7 @@ mod tests {
             serve_ranges(&inner.source.coord);
             let peer = FilePeer::new(&inner, Some(writer));
             let cancel = inner.source.cancel.child();
-            *peer.inflight.lock() = Some(Inflight {
+            *peer.transfer.current.lock() = Some(Inflight {
                 cancel: cancel.clone(),
                 start,
                 end_exclusive: Some(start + 512),
@@ -2141,7 +2284,7 @@ mod tests {
                 panic!("a resource of unknown extent must fetch");
             };
 
-            assert_eq!(plan.start, 0);
+            assert_eq!(plan.start, 512);
         }
 
         /// A cursor past a known extent has no bytes to ask for, so it steers nothing

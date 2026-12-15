@@ -407,6 +407,9 @@ where
                 reason: "a hosted queue requires resource preparation".into(),
             })?;
         let output = output.ok_or(PlayError::NotReady)?;
+        if let Some(target) = loader.prefetch_target(source.clone()) {
+            loader.prefetch.take_over(&target.key);
+        }
         let (item, load) = loader.start(id, source, observer, output)?;
         let seq = track.apply(TrackCommand::Load { item, position }, out)?;
         self.tracks.begin_load(id, load);
@@ -656,11 +659,47 @@ where
         }
     }
 
+    fn update_prefetch(&mut self) {
+        let ids = self.track_ids();
+        let mut cursor = self.navigation_cursor();
+        let mut upcoming = Vec::new();
+        for _ in 0..2 {
+            let Some(id) = self.navigation.next(&ids, cursor, false, false) else {
+                break;
+            };
+            if upcoming.contains(&id) {
+                break;
+            }
+            upcoming.push(id);
+            cursor = Some(id);
+        }
+        let Some(loader) = &self.loader else {
+            return;
+        };
+        let targets = upcoming
+            .into_iter()
+            .filter_map(|id| self.tracks.load_spec(id))
+            .filter_map(|(source, _)| loader.prefetch_target(source))
+            .collect();
+        let active_keys: Vec<_> = self
+            .active
+            .iter()
+            .map(|active| active.item)
+            .chain(self.active.parked_iter().map(|parked| parked.item))
+            .filter_map(|id| self.tracks.load_spec(id))
+            .filter_map(|(source, _)| loader.prefetch_target(source))
+            .map(|target| target.key)
+            .collect();
+        loader.prefetch.release(&active_keys);
+        loader.prefetch.update(targets);
+    }
+
     #[kithara_test_utils::kithara::hang_watchdog]
     pub(super) fn pump_loads(&mut self, output: Option<&OutputSnapshot>, out: &mut Outbox<'_>) {
         if self.shutdown.is_cancelled() || output.is_none() {
             return;
         }
+        self.update_prefetch();
         while self.active.parked_len() < self.config.max_concurrent_loads.get()
             && out.dispatcher_available() > consts::SELECT_DISPATCH_RESERVE
         {
@@ -669,7 +708,14 @@ where
                 .tracks
                 .records()
                 .iter()
-                .find(|record| record.status == TrackStatus::Pending)
+                .find(|record| {
+                    record.status == TrackStatus::Pending
+                        && self.loader.as_ref().is_none_or(|loader| {
+                            loader
+                                .prefetch_target(record.source.clone())
+                                .is_none_or(|target| target.store.final_len(&target.key).is_some())
+                        })
+                })
                 .map(|record| record.id)
             else {
                 break;
@@ -713,6 +759,9 @@ where
             .ok_or(QueueError::UnknownTrackId(id))?;
         let loader = self.loader.as_ref().ok_or(PlayError::NotReady)?;
         let output = output.ok_or(PlayError::NotReady)?;
+        if let Some(target) = loader.prefetch_target(source.clone()) {
+            loader.prefetch.take_over(&target.key);
+        }
         let (item, load) = loader.start(id, source, observer, output)?;
         let seq = self
             .active

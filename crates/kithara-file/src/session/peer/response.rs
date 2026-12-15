@@ -4,7 +4,7 @@ use std::{
     sync::atomic::{AtomicBool, AtomicU64, Ordering},
 };
 
-use kithara_assets::WriterEpoch;
+use kithara_assets::{ReadSide, WriterEpoch};
 use kithara_bufpool::HasPool;
 use kithara_net::{Headers, NetError, Retryability};
 use kithara_platform::{
@@ -132,6 +132,20 @@ where
     }
 
     pub(super) fn complete_fetch(&self, epoch: &WriterEpoch<S>, completion: FetchCompletion<'_>) {
+        let written_offset = completion.resume_from.checked_add(completion.bytes_written);
+        if written_offset.is_some_and(|offset| offset > 0)
+            && completion.end_exclusive.is_none()
+            && self.source.coord.total_bytes().is_none()
+            && completion.error.is_some_and(is_unsatisfiable)
+        {
+            if !written_offset.is_some_and(|offset| self.commit_if_complete(epoch, offset)) {
+                self.fail_current_epoch(
+                    epoch,
+                    "HTTP 416 did not confirm a contiguous prefix".into(),
+                );
+            }
+            return;
+        }
         if completion.invalid_response && !matches!(completion.error, Some(NetError::Cancelled)) {
             self.fail_current_epoch(
                 epoch,
@@ -169,6 +183,13 @@ where
         if self.settle_fetch_error(epoch, completion) {
             return;
         }
+        if self.source.coord.total_bytes().is_none()
+            && completion.end_exclusive.is_none()
+            && completion.bytes_written > 0
+            && !self.unknown_continuation.swap(true, Ordering::AcqRel)
+        {
+            return;
+        }
         let _ = self.commit_fetch_if_complete(epoch, completion);
     }
 
@@ -176,10 +197,7 @@ where
         if let Some(total) = self.source.coord.total_bytes() {
             return Some(total);
         }
-        if completion.error.is_none()
-            && completion.resume_from == 0
-            && completion.end_exclusive.is_none()
-        {
+        if completion.error.is_none() && completion.end_exclusive.is_none() {
             return completion.resume_from.checked_add(completion.bytes_written);
         }
         None
@@ -190,16 +208,36 @@ where
             return false;
         };
         if matches!(error, NetError::Cancelled) {
-            let _ = epoch.relinquish();
+            if self.source.cancel.is_cancelled() {
+                let offset = self
+                    .asset
+                    .reader
+                    .next_gap(0, u64::MAX)
+                    .map_or(0, |gap| gap.start);
+                let _ = epoch.leave(offset);
+            } else {
+                let _ = epoch.relinquish();
+            }
             return true;
         }
-        if error.retryability() == Retryability::Fatal
+        let unknown_exhausted =
+            self.source.coord.total_bytes().is_none() && completion.end_exclusive.is_none();
+        if unknown_exhausted
+            || error.retryability() == Retryability::Fatal
             || (completion.resume_from == 0 && completion.bytes_written == 0)
         {
             self.fail_current_epoch(epoch, error.to_string());
             return true;
         }
         false
+    }
+}
+
+fn is_unsatisfiable(error: &NetError) -> bool {
+    match error {
+        NetError::Status { status, .. } => status.get() == 416,
+        NetError::RetryExhausted { source, .. } => is_unsatisfiable(source),
+        _ => false,
     }
 }
 
@@ -236,7 +274,7 @@ pub(super) fn response_contract(
             .checked_sub(response_start)
             .and_then(|span| span.checked_add(1));
         let invalid = response_start != resume_from
-            || total.is_none_or(|total| response_end >= total)
+            || total.is_some_and(|total| response_end >= total)
             || end_exclusive.is_some_and(|requested_end| response_end >= requested_end)
             || span.is_none()
             || content_length.is_some_and(|content_length| Some(content_length) != span);

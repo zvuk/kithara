@@ -1,0 +1,223 @@
+use std::collections::{HashSet, VecDeque};
+
+use kithara_assets::{AssetResourceState, AssetStore, ResourceKey};
+use kithara_bufpool::HasPool;
+use kithara_file::{File, FileConfig};
+use kithara_platform::{
+    CancelScope, CancelToken,
+    sync::{Arc, Mutex, Notify},
+    tokio::{self, runtime::Handle, task::spawn_on},
+};
+use tracing::warn;
+
+pub(crate) struct PrefetchTarget<S>
+where
+    S: HasPool<u8> + Send + Sync + 'static,
+{
+    pub(crate) key: ResourceKey,
+    pub(crate) store: AssetStore<S>,
+    pub(crate) config: FileConfig<S>,
+}
+
+struct ActiveJob {
+    key: ResourceKey,
+    cancel: CancelToken,
+    generation: u64,
+}
+
+struct State<S>
+where
+    S: HasPool<u8> + Send + Sync + 'static,
+{
+    wanted_queue: Vec<PrefetchTarget<S>>,
+    tried_set: HashSet<ResourceKey>,
+    taken_set: VecDeque<ResourceKey>,
+    active_job: Option<ActiveJob>,
+    generation: u64,
+    started: bool,
+}
+
+struct Worker<S>
+where
+    S: HasPool<u8> + Send + Sync + 'static,
+{
+    state: Mutex<State<S>>,
+    wake: Notify,
+    cancel: CancelToken,
+}
+
+pub(crate) struct PrefetchCoordinator<S>
+where
+    S: HasPool<u8> + Send + Sync + 'static,
+{
+    worker: Arc<Worker<S>>,
+    runtime: Option<Handle>,
+}
+
+impl<S> PrefetchCoordinator<S>
+where
+    S: HasPool<u8> + Send + Sync + 'static,
+{
+    pub(crate) fn new(parent: Option<CancelToken>, runtime: Option<Handle>) -> Self {
+        Self {
+            worker: Arc::new(Worker {
+                state: Mutex::new(State {
+                    wanted_queue: Vec::new(),
+                    tried_set: HashSet::new(),
+                    taken_set: VecDeque::new(),
+                    active_job: None,
+                    generation: 0,
+                    started: false,
+                }),
+                wake: Notify::default(),
+                cancel: CancelScope::new(parent).token(),
+            }),
+            runtime,
+        }
+    }
+
+    pub(crate) fn update(&self, mut targets: Vec<PrefetchTarget<S>>) {
+        targets.truncate(2);
+        let mut state = self.worker.state.lock();
+        let changed = state
+            .wanted_queue
+            .iter()
+            .map(|target| &target.key)
+            .ne(targets.iter().map(|target| &target.key));
+        if changed {
+            state.generation += 1;
+            state
+                .tried_set
+                .retain(|key| targets.iter().any(|target| &target.key == key));
+            if let Some(job) = &state.active_job
+                && !targets.iter().any(|target| target.key == job.key)
+            {
+                job.cancel.cancel();
+            }
+        }
+        state.wanted_queue = targets;
+        let start = !state.started && !state.wanted_queue.is_empty() && self.runtime.is_some();
+        state.started |= start;
+        drop(state);
+        if start && let Some(runtime) = &self.runtime {
+            let worker = Arc::clone(&self.worker);
+            drop(spawn_on(runtime, async move { worker.run().await }));
+        }
+        self.worker.wake.notify_one();
+    }
+
+    /// Cancel I/O immediately. The asset election holds playback behind the
+    /// current chunk until File leaves its prefix; the control thread never waits.
+    pub(crate) fn take_over(&self, key: &ResourceKey) {
+        let mut state = self.worker.state.lock();
+        state.generation += 1;
+        state.taken_set.retain(|taken| taken != key);
+        state.taken_set.push_back(key.clone());
+        if state.taken_set.len() > 16 {
+            state.taken_set.pop_front();
+        }
+        if let Some(job) = &state.active_job
+            && &job.key == key
+        {
+            job.cancel.cancel();
+        }
+        drop(state);
+        self.worker.wake.notify_one();
+    }
+
+    pub(crate) fn release(&self, keys: &[ResourceKey]) {
+        let mut state = self.worker.state.lock();
+        state.taken_set.retain(|key| keys.contains(key));
+    }
+}
+
+impl<S> Drop for PrefetchCoordinator<S>
+where
+    S: HasPool<u8> + Send + Sync + 'static,
+{
+    fn drop(&mut self) {
+        self.worker.cancel.cancel();
+    }
+}
+
+impl<S> Worker<S>
+where
+    S: HasPool<u8> + Send + Sync + 'static,
+{
+    async fn run(&self) {
+        loop {
+            let wake = self.wake.notified();
+            if self.cancel.is_cancelled() {
+                return;
+            }
+            if let Some((key, generation, store, config)) = self.candidate() {
+                let ready = matches!(
+                    store.resource_state(&key),
+                    Ok(AssetResourceState::Committed { .. } | AssetResourceState::Active)
+                );
+                let Some(cancel) = self.claim(&key, generation, ready) else {
+                    continue;
+                };
+                if let Err(error) = File::prefetch(config, cancel).await {
+                    warn!(%error, "queue prefetch ended before completion");
+                }
+                let mut state = self.state.lock();
+                if state
+                    .active_job
+                    .as_ref()
+                    .is_some_and(|job| job.generation == generation && job.key == key)
+                {
+                    state.active_job = None;
+                }
+                continue;
+            }
+            tokio::select! {
+                () = self.cancel.cancelled() => return,
+                () = wake => {}
+            }
+        }
+    }
+
+    fn claim(&self, key: &ResourceKey, generation: u64, ready: bool) -> Option<CancelToken> {
+        let mut state = self.state.lock();
+        if self.cancel.is_cancelled()
+            || state.generation != generation
+            || !state.wanted_queue.iter().any(|target| &target.key == key)
+            || state.taken_set.contains(key)
+        {
+            return None;
+        }
+        state.tried_set.insert(key.clone());
+        if ready {
+            return None;
+        }
+        let cancel = self.cancel.child();
+        state.active_job = Some(ActiveJob {
+            key: key.clone(),
+            cancel: cancel.clone(),
+            generation,
+        });
+        Some(cancel)
+    }
+
+    fn candidate(&self) -> Option<(ResourceKey, u64, AssetStore<S>, FileConfig<S>)> {
+        let state = self.state.lock();
+        state
+            .wanted_queue
+            .iter()
+            .find(|target| {
+                !state.tried_set.contains(&target.key) && !state.taken_set.contains(&target.key)
+            })
+            .map(|target| {
+                (
+                    target.key.clone(),
+                    state.generation,
+                    target.store.clone(),
+                    target.config.clone(),
+                )
+            })
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests;

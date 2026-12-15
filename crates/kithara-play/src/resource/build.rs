@@ -26,6 +26,19 @@ where
     B: Default + ResamplerBackend,
     S: HasPool<u8> + HasPool<f32> + Send + Sync + 'static,
 {
+    /// File transport settings shared by decoder playback and queue prefetch.
+    /// HLS and local sources use their existing preparation paths.
+    #[must_use]
+    pub fn prefetch_config(self) -> Option<FileConfig<S>> {
+        if !matches!(
+            super::SourceType::detect(&self.src),
+            Ok(super::SourceType::RemoteFile(_))
+        ) {
+            return None;
+        }
+        Some(self.build_file_config(None).stream().clone())
+    }
+
     /// Build an `AudioConfig<File<S>>` from this resource configuration.
     pub(crate) fn build_file_config(
         self,

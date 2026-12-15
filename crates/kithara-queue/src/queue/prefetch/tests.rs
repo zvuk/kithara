@@ -1,0 +1,432 @@
+use std::num::NonZeroU16;
+
+use async_trait::async_trait;
+use bytes::Bytes;
+use futures::{StreamExt, stream};
+use http::{Request, Response, StatusCode};
+use kithara_assets::{AssetStore, StorageBackend};
+use kithara_download::{Downloader, DownloaderConfig};
+use kithara_net::{HttpBody, HttpClient, HttpTransport, NetError, NetOptions};
+use kithara_platform::{
+    time::{Duration, sleep, timeout},
+    tokio::runtime::Handle,
+};
+use kithara_stream::StreamType;
+use kithara_test_utils::{
+    bufpool::{TestPools, pools},
+    kithara,
+};
+
+use super::*;
+use crate::queue::{WorkerOwner, worker_owner};
+
+const PREFIX: &[u8] = b"prefetched-prefix";
+const TAIL: &[u8] = b"playback-tail";
+
+#[derive(Clone, Copy)]
+enum EndpointMode {
+    Stalled,
+    Unknown,
+    UnknownExact,
+    Complete,
+}
+
+#[derive(Clone)]
+struct Endpoint {
+    mode: EndpointMode,
+    requests: Arc<Mutex<Vec<(String, u64)>>>,
+}
+
+#[async_trait]
+impl HttpTransport for Endpoint {
+    async fn open(&self, request: Request<Bytes>) -> Result<Response<HttpBody>, NetError> {
+        let from = request
+            .headers()
+            .get("range")
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.strip_prefix("bytes="))
+            .and_then(|value| value.split_once('-'))
+            .map_or(0, |(start, _)| start.parse().expect("numeric HTTP range"));
+        self.requests
+            .lock()
+            .push((request.uri().path().to_owned(), from));
+        let prefix_len = PREFIX.len() as u64;
+        let total = prefix_len + TAIL.len() as u64;
+        if (matches!(self.mode, EndpointMode::Unknown) && from == total)
+            || (matches!(self.mode, EndpointMode::UnknownExact) && from == prefix_len)
+        {
+            return Err(NetError::Status {
+                status: NonZeroU16::new(416).expect("nonzero status"),
+                url: None,
+                body: None,
+            });
+        }
+        let bytes = if from == 0 { PREFIX } else { TAIL };
+        let body: HttpBody = if from == 0 && matches!(self.mode, EndpointMode::Stalled) {
+            Box::pin(
+                stream::once(async { Ok(Bytes::from_static(PREFIX)) }).chain(stream::pending()),
+            )
+        } else if matches!(self.mode, EndpointMode::Complete) {
+            Box::pin(stream::once(async { Ok(Bytes::from_static(PREFIX)) }))
+        } else if from == 0 && matches!(self.mode, EndpointMode::Unknown) {
+            Box::pin(
+                stream::once(async { Ok(Bytes::from_static(PREFIX)) }).chain(stream::once(async {
+                    Err(NetError::Network("body disconnected".into()))
+                })),
+            )
+        } else {
+            Box::pin(stream::once(async move { Ok(Bytes::from_static(bytes)) }))
+        };
+        let mut response = Response::builder();
+        if !matches!(
+            self.mode,
+            EndpointMode::Unknown | EndpointMode::UnknownExact
+        ) {
+            let length = if matches!(self.mode, EndpointMode::Complete) {
+                prefix_len
+            } else {
+                total - from
+            };
+            response = response.header("content-length", length);
+        }
+        if from > 0 {
+            response = response.status(StatusCode::PARTIAL_CONTENT).header(
+                "content-range",
+                format!(
+                    "bytes {from}-{}/{}",
+                    total - 1,
+                    if matches!(
+                        self.mode,
+                        EndpointMode::Unknown | EndpointMode::UnknownExact
+                    ) {
+                        "*".to_owned()
+                    } else {
+                        total.to_string()
+                    }
+                ),
+            );
+        }
+        Ok(response.body(body).expect("mock HTTP response"))
+    }
+}
+
+struct Fixture {
+    endpoint: Endpoint,
+    downloader: Downloader,
+    store: AssetStore<TestPools>,
+    cancel: CancelToken,
+}
+
+impl Fixture {
+    fn new(mode: EndpointMode) -> Self {
+        let cancel = CancelToken::never().child();
+        let endpoint = Endpoint {
+            mode,
+            requests: Arc::new(Mutex::new(Vec::new())),
+        };
+        let client =
+            HttpClient::new_with_transport(NetOptions::default(), endpoint.clone(), cancel.child());
+        let downloader = Downloader::new(
+            DownloaderConfig::for_client(client)
+                .runtime(Handle::current())
+                .build(),
+        );
+        let store = AssetStore::builder(pools())
+            .backend(StorageBackend::Memory)
+            .cancel(cancel.child())
+            .build();
+        Self {
+            endpoint,
+            downloader,
+            store,
+            cancel,
+        }
+    }
+
+    fn resource(&self, path: &str) -> kithara_play::ResourceConfig<TestPools> {
+        let source =
+            kithara_play::ResourceSrc::parse(format!("https://prefetch.invalid/{path}.mp3"))
+                .expect("test URL");
+        kithara_play::ResourceConfig::for_src(source)
+            .store(self.store.clone())
+            .downloader(self.downloader.clone())
+            .cancel(self.cancel.child())
+            .build()
+    }
+
+    fn target(&self, path: &str) -> PrefetchTarget<TestPools> {
+        let config = self
+            .resource(path)
+            .prefetch_config()
+            .expect("remote file transport");
+        PrefetchTarget {
+            key: config.resource_key().expect("canonical key"),
+            store: self.store.clone(),
+            config,
+        }
+    }
+
+    fn coordinator(&self) -> PrefetchCoordinator<TestPools> {
+        PrefetchCoordinator::new(Some(self.cancel.child()), Some(Handle::current()))
+    }
+
+    #[kithara::hang_watchdog]
+    async fn complete(&self, key: &ResourceKey) {
+        timeout(Duration::from_secs(1), async {
+            while self.store.final_len(key).is_none() {
+                hang_tick!();
+                sleep(Duration::from_millis(1)).await;
+            }
+        })
+        .await
+        .expect("handoff completes without upstream timeout");
+    }
+
+    #[kithara::hang_watchdog]
+    async fn prefix(&self, key: &ResourceKey) {
+        timeout(Duration::from_secs(2), async {
+            while !self.store.contains_range(key, 0..PREFIX.len() as u64) {
+                hang_tick!();
+                sleep(Duration::from_millis(1)).await;
+            }
+        })
+        .await
+        .expect("prefetch writes prefix");
+    }
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        self.cancel.cancel();
+    }
+}
+
+#[kithara::test(tokio)]
+async fn stalled_prefetch_hands_off_without_duplicate_prefix_bytes() {
+    let fixture = Fixture::new(EndpointMode::Stalled);
+    let coordinator = fixture.coordinator();
+    let target = fixture.target("handoff");
+    let key = target.key.clone();
+    let playback = target.config.clone();
+    coordinator.update(vec![target]);
+    fixture.prefix(&key).await;
+    coordinator.take_over(&key);
+    let source = File::<TestPools>::create(playback)
+        .await
+        .expect("playback attaches to the same asset");
+    fixture.complete(&key).await;
+    drop(source);
+    assert_eq!(
+        *fixture.endpoint.requests.lock(),
+        vec![
+            ("/handoff.mp3".into(), 0),
+            ("/handoff.mp3".into(), PREFIX.len() as u64)
+        ]
+    );
+    assert_eq!(
+        fixture.store.final_len(&key),
+        Some((PREFIX.len() + TAIL.len()) as u64)
+    );
+}
+
+#[kithara::test(tokio)]
+#[case(false)]
+#[case(true)]
+async fn unknown_body_eof_continues_once_and_416_seals_exact_length(#[case] exact: bool) {
+    let fixture = Fixture::new(if exact {
+        EndpointMode::UnknownExact
+    } else {
+        EndpointMode::Unknown
+    });
+    let target = fixture.target("unknown");
+    let key = target.key;
+    timeout(
+        Duration::from_secs(1),
+        File::prefetch(target.config, fixture.cancel.child()),
+    )
+    .await
+    .expect("bounded unknown continuation")
+    .expect("exact EOF");
+    let offsets: Vec<_> = fixture
+        .endpoint
+        .requests
+        .lock()
+        .iter()
+        .map(|(_, from)| *from)
+        .collect();
+    let mut expected = vec![0, PREFIX.len() as u64];
+    if !exact {
+        expected.push((PREFIX.len() + TAIL.len()) as u64);
+    }
+    assert_eq!(offsets, expected);
+    assert_eq!(
+        fixture.store.final_len(&key),
+        Some((PREFIX.len() + if exact { 0 } else { TAIL.len() }) as u64)
+    );
+}
+
+#[kithara::test(tokio)]
+async fn reordering_keeps_the_same_transfer_and_removal_cancels_it() {
+    let fixture = Fixture::new(EndpointMode::Stalled);
+    let coordinator = fixture.coordinator();
+    let key = fixture.target("first").key;
+    coordinator.update(vec![fixture.target("first"), fixture.target("second")]);
+    fixture.prefix(&key).await;
+    let token = coordinator
+        .worker
+        .state
+        .lock()
+        .active_job
+        .as_ref()
+        .expect("active prefetch")
+        .cancel
+        .clone();
+    coordinator.update(vec![fixture.target("second"), fixture.target("first")]);
+    assert!(!token.is_cancelled());
+    assert_eq!(fixture.endpoint.requests.lock().len(), 1);
+    coordinator.update(Vec::new());
+    assert!(token.is_cancelled());
+}
+
+#[kithara::test(tokio)]
+#[kithara::hang_watchdog]
+async fn eviction_does_not_retry_until_the_target_leaves_the_window() {
+    let fixture = Fixture::new(EndpointMode::Complete);
+    let coordinator = fixture.coordinator();
+    let key = fixture.target("evicted").key;
+    coordinator.update(vec![fixture.target("evicted")]);
+    timeout(Duration::from_secs(2), async {
+        while fixture.store.final_len(&key).is_none()
+            || coordinator.worker.state.lock().active_job.is_some()
+        {
+            hang_tick!();
+            sleep(Duration::from_millis(1)).await;
+        }
+    })
+    .await
+    .expect("prefetch commits");
+    fixture
+        .store
+        .remove_resource(&key)
+        .expect("evict cached resource");
+    coordinator.update(vec![fixture.target("evicted")]);
+    assert!(coordinator.worker.candidate().is_none());
+    assert_eq!(fixture.endpoint.requests.lock().len(), 1);
+    coordinator.update(Vec::new());
+    coordinator.update(vec![fixture.target("evicted")]);
+    fixture.prefix(&key).await;
+    assert_eq!(fixture.endpoint.requests.lock().len(), 2);
+}
+
+#[kithara::test(tokio)]
+#[case(false)]
+#[case(true)]
+async fn next_and_select_cancel_inflight_prefetch_and_preserve_its_prefix(
+    #[by_ref] worker_owner: &WorkerOwner,
+    #[case] select: bool,
+) {
+    use kithara_command::When;
+    use kithara_events::TrackId;
+    use kithara_play::{Player, Position};
+
+    use crate::{QueueCommand, TrackSource, Transition, queue::mock};
+
+    let fixture = Fixture::new(EndpointMode::Stalled);
+    let (mut queue, _first, second, mut rig, directory) =
+        mock::selected(&worker_owner.0, mock::FixtureSource::Synthetic).await;
+    let selected = TrackId::allocate();
+    mock::with_outbox(&mut queue, &mut rig, |queue, out| {
+        Player::apply(queue, QueueCommand::Remove(second), out).expect("remove seeded next item");
+        Player::apply(
+            queue,
+            QueueCommand::Append {
+                id: selected,
+                position: Position::ZERO,
+                source: TrackSource::Config(Box::new(fixture.resource("selected"))),
+            },
+            out,
+        )
+        .expect("append remote target");
+    });
+    mock::tick_fixture(&mut queue, &mut rig);
+    let target = fixture.target("selected");
+    fixture.prefix(&target.key).await;
+    let cancel = queue
+        .loader
+        .as_ref()
+        .expect("loader")
+        .prefetch
+        .worker
+        .state
+        .lock()
+        .active_job
+        .as_ref()
+        .expect("inflight prefetch")
+        .cancel
+        .clone();
+    let command = if select {
+        QueueCommand::Select {
+            id: selected,
+            transition: Transition::None,
+        }
+    } else {
+        QueueCommand::Next {
+            transition: Transition::None,
+            at: When::Next,
+        }
+    };
+    mock::with_outbox(&mut queue, &mut rig, |queue, out| {
+        Player::apply(queue, command, out).expect("select prefetched target");
+    });
+    assert!(cancel.is_cancelled(), "selection cancels I/O synchronously");
+    let source = File::<TestPools>::create(target.config)
+        .await
+        .expect("selected file attaches");
+    fixture.complete(&target.key).await;
+    assert_eq!(
+        *fixture.endpoint.requests.lock(),
+        vec![
+            ("/selected.mp3".into(), 0),
+            ("/selected.mp3".into(), PREFIX.len() as u64)
+        ]
+    );
+    drop((source, queue, rig));
+    directory.finish().await;
+}
+
+#[kithara::test(tokio)]
+#[kithara::hang_watchdog]
+async fn parent_shutdown_settles_a_stalled_job_and_empty_targets_never_spawn() {
+    let fixture = Fixture::new(EndpointMode::Stalled);
+    let coordinator = fixture.coordinator();
+    coordinator.update(Vec::new());
+    assert!(!coordinator.worker.state.lock().started);
+    let key = fixture.target("shutdown").key;
+    coordinator.update(vec![fixture.target("shutdown")]);
+    fixture.prefix(&key).await;
+    fixture.cancel.cancel();
+    timeout(Duration::from_secs(1), async {
+        while coordinator.worker.state.lock().active_job.is_some() {
+            hang_tick!();
+            sleep(Duration::from_millis(1)).await;
+        }
+    })
+    .await
+    .expect("parent cancellation releases the stalled job");
+}
+
+#[kithara::test(tokio)]
+async fn takeover_during_unlocked_probe_rejects_the_stale_generation() {
+    let fixture = Fixture::new(EndpointMode::Complete);
+    let coordinator = PrefetchCoordinator::new(Some(fixture.cancel.child()), None);
+    let key = fixture.target("racing").key;
+    coordinator.update(vec![fixture.target("racing")]);
+    let (_, generation, _, _) = coordinator
+        .worker
+        .candidate()
+        .expect("candidate before probe");
+    coordinator.take_over(&key);
+    assert!(coordinator.worker.claim(&key, generation, false).is_none());
+    assert!(fixture.endpoint.requests.lock().is_empty());
+    assert!(coordinator.worker.state.lock().active_job.is_none());
+}

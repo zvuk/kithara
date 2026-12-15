@@ -34,6 +34,7 @@ pub(crate) struct Loader<S>
 where
     S: HasPool<u8> + Send + Sync + 'static,
 {
+    pub(crate) prefetch: crate::queue::prefetch::PrefetchCoordinator<S>,
     prep: ResourcePrep<S>,
     store: AssetStore<S>,
     downloader: Option<Downloader>,
@@ -54,7 +55,10 @@ where
         runtime: Option<RuntimeHandle>,
         postbox: QueuePostbox<S>,
     ) -> Self {
+        let prefetch =
+            crate::queue::prefetch::PrefetchCoordinator::new(prep.cancel.clone(), runtime.clone());
         Self {
+            prefetch,
             prep,
             store,
             downloader,
@@ -138,6 +142,35 @@ impl<S> Loader<S>
 where
     S: HasPool<u8> + HasPool<f32> + Send + Sync + 'static,
 {
+    pub(crate) fn source_config(
+        &self,
+        source: TrackSource<S>,
+    ) -> Result<ResourceConfig<S>, QueueError> {
+        let config = match source {
+            TrackSource::Uri(url) => {
+                let src = ResourceSrc::parse(&url)
+                    .map_err(|e| QueueError::InvalidUrl(format!("{url}: {e}")))?;
+                ResourceConfig::for_src(src)
+                    .store(self.store.clone())
+                    .maybe_downloader(self.downloader.clone())
+                    .build()
+            }
+            TrackSource::Config(boxed) => *boxed,
+        };
+        Ok(config)
+    }
+
+    pub(crate) fn prefetch_target(
+        &self,
+        source: TrackSource<S>,
+    ) -> Option<crate::queue::prefetch::PrefetchTarget<S>> {
+        let config = self.source_config(source).ok()?;
+        let store = config.store().clone();
+        let config = config.prefetch_config()?;
+        let key = config.resource_key().ok()?;
+        Some(crate::queue::prefetch::PrefetchTarget { key, store, config })
+    }
+
     /// Build a [`ResourceConfig`] for the given [`TrackSource`].
     ///
     /// - [`TrackSource::Uri`] uses the queue store and downloader; other options
@@ -155,17 +188,7 @@ where
         output: &OutputSnapshot,
         observer: Box<dyn AudioObserver>,
     ) -> Result<(ResourceConfig<S>, ResourceLoad), QueueError> {
-        let mut config = match source {
-            TrackSource::Uri(url) => {
-                let src = ResourceSrc::parse(&url)
-                    .map_err(|e| QueueError::InvalidUrl(format!("{url}: {e}")))?;
-                ResourceConfig::for_src(src)
-                    .store(self.store.clone())
-                    .maybe_downloader(self.downloader.clone())
-                    .build()
-            }
-            TrackSource::Config(boxed) => *boxed,
-        };
+        let mut config = self.source_config(source)?;
         if config.bus().is_none() {
             config.set_bus(self.prep.bus.scoped_labeled(ScopeLabel {
                 track: Some(id),

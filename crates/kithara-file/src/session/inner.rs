@@ -97,6 +97,7 @@ where
     /// election if the original writer drops. `None` for local /
     /// already-cached sources that never download.
     pub(crate) resource_lease: Option<ResourceLease<S>>,
+    pub(super) unknown_continuation: AtomicBool,
     complete: AtomicBool,
     completion_started: AtomicBool,
     terminal_state: AtomicU8,
@@ -134,6 +135,7 @@ where
             worker_wake: OnceLock::new(),
             reader_waker: OnceLock::new(),
             completion_started: AtomicBool::new(complete),
+            unknown_continuation: AtomicBool::new(false),
             complete: AtomicBool::new(complete),
             terminal_state: AtomicU8::new(terminal_state as u8),
         };
