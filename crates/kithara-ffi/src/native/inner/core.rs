@@ -30,9 +30,12 @@ use crate::{
 };
 
 /// The Warp configuration every FFI player starts its tracks on: keylocked on
-/// Apple.
+/// Apple and Android.
 fn player_warp() -> WarpConfig {
-    let keylock = cfg!(all(feature = "apple", target_vendor = "apple"));
+    let keylock = cfg!(any(
+        all(feature = "apple", target_vendor = "apple"),
+        feature = "android"
+    ));
     WarpConfig::builder()
         .maybe_controls(keylock.then_some(WarpControls::builder().pitch(Pitch::HELD).build()))
         .build()
