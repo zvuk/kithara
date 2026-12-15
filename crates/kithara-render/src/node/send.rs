@@ -265,7 +265,7 @@ mod tests {
                 .iter()
                 .map(|sample| sample.to_bits())
                 .collect::<Vec<_>>(),
-            predict(&mut reference, &open)
+            predict(reference.as_mut(), &open)
                 .iter()
                 .map(|sample| sample.to_bits())
                 .collect::<Vec<_>>(),
@@ -279,7 +279,7 @@ mod tests {
                 wet.iter()
                     .map(|sample| sample.to_bits())
                     .collect::<Vec<_>>(),
-                predict(&mut reference, &silence)
+                predict(reference.as_mut(), &silence)
                     .iter()
                     .map(|sample| sample.to_bits())
                     .collect::<Vec<_>>(),
