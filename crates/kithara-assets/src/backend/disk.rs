@@ -30,6 +30,7 @@ use crate::{
 
 trait DiskPolicy: Send + Sync {
     fn segment_reservation(&self) -> u64;
+
     fn offline_quota_bytes(&self) -> Option<u64> {
         None
     }
