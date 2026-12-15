@@ -282,12 +282,17 @@ where
                 Err(_) => return Err(Rejection::Unanswered),
             }
         }
-        request.prepared = Some(
-            self.prepare_tempo(request, bounds, at, epoch)
-                .inspect_err(|error| tracing::debug!(%error, "tempo preparation failed"))
-                .map_err(|_| Rejection::Aborted)?,
-        );
-        Ok(())
+        match self.prepare_tempo(request, bounds, at, epoch) {
+            Ok(prepared) => {
+                request.prepared = Some(prepared);
+                Ok(())
+            }
+            Err(PlayError::NotReady | PlayError::Full(_)) if request.when == When::Next => Ok(()),
+            Err(error) => {
+                tracing::debug!(%error, "tempo preparation failed");
+                Err(Rejection::Aborted)
+            }
+        }
     }
 
     /// Runs before receipts are routed: a unanimous decision executes without
