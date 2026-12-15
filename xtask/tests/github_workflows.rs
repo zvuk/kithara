@@ -3511,7 +3511,14 @@ fn the_dispatcher_offers_every_allocator_policy() {
 fn a_request_for_one_lane_starts_nothing_beside_it() {
     let workflow = github_workflow("dispatch.yml");
     let jobs = workflow_jobs(&workflow);
-    let fan_out = ["gate", "platforms", "deep", "mutants", "quality"];
+    let fan_out = [
+        "verify-plan",
+        "gate",
+        "platforms",
+        "deep",
+        "mutants",
+        "quality",
+    ];
 
     for (name, job) in jobs {
         let name = name.as_str().expect("a dispatcher job name is a string");
