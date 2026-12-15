@@ -871,10 +871,8 @@ async fn cold_target_variant_switch_keeps_playback_uninterrupted(
     multi_thread,
     native,
     serial,
-    // `timeout(Long)` is 1s under Flash. Decoding the AAC lane is real CPU
-    // work, so the wall budget stays Long's 30s as a literal. The 3s hang
-    // watchdog stays the progress detector.
-    timeout(Duration::from_secs(30)),
+    flash(false),
+    timeout(Long),
     hang_timeout_secs(3)
 )]
 #[case::symphonia(platform = not(android), DecoderBackend::Symphonia)]

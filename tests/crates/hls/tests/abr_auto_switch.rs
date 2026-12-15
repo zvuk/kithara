@@ -74,11 +74,7 @@ async fn audio_server(hls_header_thirty: Vec<u8>, hls_pcm_thirty: Vec<u8>) -> Cr
     tokio,
     serial,
     timeout(Long),
-    // `wait_for_packet` inherits this budget. A delayed variant holds the
-    // producer with no packet; under suite load that gap crosses 3s
-    // (`producer_held`, position == frontier) and the retry then passes.
-    // 15s still fails a producer that never publishes, inside Long's 30s.
-    hang_timeout_secs(15),
+    hang_timeout_secs(3),
     tracing("kithara_abr=debug,kithara_audio=debug,kithara_hls=debug,kithara_stream=debug")
 )]
 async fn abr_auto_switch_during_playback(
