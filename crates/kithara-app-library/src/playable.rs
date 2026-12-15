@@ -82,6 +82,7 @@ impl Playable {
     /// Returns invalid input for an unknown quality or a non-HTTP media URL.
     pub fn resolve_stream(&self, quality: Option<&str>) -> Result<ResolvedStream, SourceFault> {
         self.validate().map_err(|_| SourceFault::InvalidInput)?;
+        let initial = Url::parse(&self.source).map_err(|_| SourceFault::InvalidInput)?;
         let choice = match quality {
             Some(quality) => Some(
                 self.choices
@@ -89,15 +90,12 @@ impl Playable {
                     .find(|choice| choice.label == quality)
                     .ok_or(SourceFault::InvalidInput)?,
             ),
-            None => self
-                .choices
-                .iter()
-                .find(|choice| choice.source.as_str() == self.source),
+            None => self.choices.iter().find(|choice| choice.source == initial),
         };
         let resolved = match choice {
             Some(choice) => choice.resolve_stream(),
             None => ResolvedStream {
-                url: Url::parse(&self.source).map_err(|_| SourceFault::InvalidInput)?,
+                url: initial,
                 headers: Headers::default(),
             },
         };
@@ -222,6 +220,29 @@ mod tests {
     use kithara_test_utils::kithara;
 
     use super::*;
+
+    #[kithara::test]
+    fn equivalent_initial_urls_preserve_headers_through_the_drag_record() {
+        let fields = record(&[
+            ("source", "HTTPS://Example.COM:443/a.mp3"),
+            ("identity", "catalog:track:1"),
+            (
+                "choices",
+                r#"[{"source":"https://example.com/a.mp3","label":"High","adaptive":false,"headers":{"Authorization":"Bearer synthetic"}}]"#,
+            ),
+        ]);
+        let track = Playable::try_from(fields).expect("equivalent URLs validate");
+        let round_trip =
+            Playable::try_from(BTreeMap::from(track.clone())).expect("drag round trip");
+        for playable in [track, round_trip] {
+            let resolved = playable.resolve_stream(None).expect("initial URL resolves");
+            assert_eq!(resolved.url.as_str(), "https://example.com/a.mp3");
+            assert_eq!(
+                resolved.headers.get("authorization"),
+                Some("Bearer synthetic")
+            );
+        }
+    }
 
     #[kithara::test]
     fn resolution_preserves_headers_and_never_uses_an_unknown_quality() {
