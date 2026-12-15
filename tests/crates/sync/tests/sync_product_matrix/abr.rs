@@ -185,11 +185,12 @@ async fn a_synced_aac_to_flac_promotion_keeps_native_pcm_time(#[case] switch_at:
                 .expect("select the FLAC rung");
         }
         // `VariantApplied` is published only after variant 2 commits at the
-        // decode frontier. A single fixed pull can finish on AAC that was
-        // already buffered. Pull until that commit, then render what remains
-        // of the post-switch budget so the phase tail exists. A commit past
-        // that budget still gets the budget as its tail. The test timeout
-        // bounds a commit that never arrives.
+        // decode frontier, which leads the playhead. Pull until that commit.
+        // The post-commit tail is the rest of the post-switch budget, and at
+        // least one second: a shorter remainder, including a commit past the
+        // budget, cannot drain the frontier into the recording or cover the
+        // phase window after the cut. The test timeout bounds a commit that
+        // never arrives.
         let budget = (8 - switch_at) * second;
         let pre_frames = pcm.len() / channels;
         if switch {
@@ -198,7 +199,7 @@ async fn a_synced_aac_to_flac_promotion_keeps_native_pcm_time(#[case] switch_at:
             }
             let spent = pcm.len() / channels - pre_frames;
             let left = budget.saturating_sub(spent);
-            let tail = if left == 0 { budget } else { left };
+            let tail = left.max(second);
             pcm.extend(rig.capture_frames(case, tail, 128).await);
             switched_frames = pcm.len() / channels;
         } else {
