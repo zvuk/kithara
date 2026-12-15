@@ -6343,7 +6343,6 @@ steps = [
 ]
 role = "platforms"
 kinds_gitlab = [
-  "branch",
   "merge-request",
   "quarantine",
   "platforms",
@@ -6415,7 +6414,6 @@ steps = [
 ]
 role = "platforms"
 kinds_gitlab = [
-  "branch",
   "merge-request",
   "quarantine",
   "platforms",
@@ -6486,7 +6484,6 @@ steps = [
 ]
 role = "platforms"
 kinds_gitlab = [
-  "branch",
   "merge-request",
   "quarantine",
   "platforms",
@@ -6569,7 +6566,6 @@ steps = [
 ]
 role = "platforms"
 kinds_gitlab = [
-  "branch",
   "merge-request",
   "quarantine",
   "platforms",
@@ -6643,7 +6639,7 @@ steps = [
 role = "platforms"
 # Reviews run it for changes to the analysis suite, browser runner and its
 # fixtures, the launcher, or the target configuration.
-kinds_gitlab = ["branch", "merge-request", "quarantine", "nightly"]
+kinds_gitlab = ["merge-request", "quarantine", "nightly"]
 kinds_github = []
 path_globs = [
   "tests/crates/ffi-web-analysis/**/*",

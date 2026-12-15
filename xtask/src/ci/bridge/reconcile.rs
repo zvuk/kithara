@@ -51,16 +51,18 @@ struct LiveVerification {
     head_sha: String,
     base_sha: String,
     scope: Scope,
+    attempt: u64,
 }
 
 impl LiveVerification {
     /// Whether `reference` is a branch of this verification, in any naming
-    /// scheme the bridge has used: both abbreviations appear in each.
+    /// scheme the bridge has used, including the exact reserved attempt.
     fn names(&self, reference: &str) -> bool {
         reference.contains(abbreviate(&self.head_sha))
             && reference.contains(abbreviate(&self.base_sha))
             && reference.contains(&format!("/{}-", attempt_name(Scope::Draft)))
                 == (self.scope == Scope::Draft)
+            && reference.ends_with(&format!("/{}-{}", attempt_name(self.scope), self.attempt))
     }
 }
 
@@ -638,6 +640,7 @@ fn judge_pull<B: PullBridge>(
         head_sha: pull.head_sha.clone(),
         base_sha: verified_base,
         scope,
+        attempt: entry.as_ref().map_or(1, |entry| entry.attempt),
     })))
 }
 
@@ -3161,6 +3164,7 @@ mod tests {
                         head_sha: (*author).to_owned(),
                         base_sha,
                         scope: Scope::Full,
+                        attempt: 1,
                     })
                 }))
             },
@@ -3176,6 +3180,7 @@ mod tests {
                 head_sha: "trusted".into(),
                 base_sha: consts::CURRENT_BASE.into(),
                 scope: Scope::Full,
+                attempt: 1,
             })]
         );
     }
@@ -3415,6 +3420,7 @@ mod tests {
             head_sha: consts::PULL_HEAD.to_owned(),
             base_sha: base.to_owned(),
             scope,
+            attempt: 1,
         })
     }
 
@@ -3688,6 +3694,7 @@ mod tests {
                     head_sha: (*head).to_owned(),
                     base_sha: base,
                     scope: Scope::Full,
+                    attempt: 1,
                 })))
             },
             |head, error| errors.borrow_mut().push((*head, error.to_string())),
@@ -3730,6 +3737,7 @@ mod tests {
                     head_sha: (*head).to_owned(),
                     base_sha: base,
                     scope: Scope::Full,
+                    attempt: 1,
                 })))
             },
             |head, error| errors.borrow_mut().push((*head, error.to_string())),
@@ -3802,7 +3810,7 @@ mod tests {
         let refs = [quarantine_ref(
             consts::PULL_HEAD,
             consts::CURRENT_BASE,
-            2,
+            1,
             Scope::Full,
         )];
 
@@ -3810,6 +3818,40 @@ mod tests {
             superseded_quarantine_refs(&refs, &open_pulls()),
             [] as [&str; 0]
         );
+    }
+
+    #[test]
+    fn a_retry_cancels_only_superseded_verifications_and_preserves_other_pulls() {
+        let mut current = verification(consts::CURRENT_BASE, Scope::Full);
+        let LiveRef::Exact(ref mut verification) = current else {
+            panic!("expected exact verification");
+        };
+        verification.attempt = 2;
+        let other = LiveRef::Exact(LiveVerification {
+            head_sha: consts::RETIRED_HEAD.to_owned(),
+            base_sha: consts::CURRENT_BASE.to_owned(),
+            scope: Scope::Full,
+            attempt: 1,
+        });
+        let stale = quarantine_ref(consts::PULL_HEAD, consts::CURRENT_BASE, 1, Scope::Full);
+        let listed = vec![
+            stale.clone(),
+            quarantine_ref(consts::PULL_HEAD, consts::CURRENT_BASE, 2, Scope::Full),
+            quarantine_ref(consts::RETIRED_HEAD, consts::CURRENT_BASE, 1, Scope::Full),
+            "develop".to_owned(),
+        ];
+        let cancelled = RefCell::new(Vec::new());
+        sweep_quarantine_refs(
+            &[current, other],
+            || Ok(listed),
+            |reference| {
+                cancelled.borrow_mut().push(reference.to_owned());
+                Ok(())
+            },
+            |_| Ok(()),
+        )
+        .unwrap();
+        assert_eq!(*cancelled.borrow(), [stale]);
     }
 
     #[test]
@@ -3839,7 +3881,7 @@ mod tests {
     #[test]
     fn a_sweep_drops_every_branch_a_moved_base_left_behind() {
         let stale = quarantine_ref(consts::PULL_HEAD, consts::OLDER_BASE, 1, Scope::Full);
-        let live = quarantine_ref(consts::PULL_HEAD, consts::CURRENT_BASE, 2, Scope::Full);
+        let live = quarantine_ref(consts::PULL_HEAD, consts::CURRENT_BASE, 1, Scope::Full);
         let listed = vec![stale.clone(), live, "develop".to_owned()];
         let deleted = RefCell::new(Vec::new());
 

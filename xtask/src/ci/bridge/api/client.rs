@@ -305,25 +305,28 @@ impl Gitlab {
     /// runner that takes one job at a time that slot is the whole cost. A
     /// finished pipeline refuses the cancel, so only the unfinished are asked.
     pub(in crate::ci::bridge) fn cancel_pipelines(&self, reference: &str) -> Result<()> {
-        let mut url = self.project_url("pipelines")?;
-        url.query_pairs_mut().append_pair("ref", reference);
-        let response =
-            self.api
-                .request(&Method::GET, &url, ("PRIVATE-TOKEN", &self.token), None)?;
-        let pipelines = response
-            .as_array()
-            .context("GitLab pipeline list response was not an array")?;
-        for pipeline in pipelines {
-            let status = pipeline["status"]
-                .as_str()
-                .context("GitLab pipeline list entry has no status")?;
-            if finished(status) {
-                continue;
-            }
-            let id = pipeline["id"]
-                .as_u64()
-                .context("GitLab pipeline list entry has no numeric id")?;
-            self.request(&Method::POST, &format!("pipelines/{id}/cancel"), None)?;
+        // GitLab omits child pipelines unless source=parent_pipeline is explicit.
+        // Cancel both: stopping a trigger alone does not stop its running child.
+        for source in [None, Some("parent_pipeline")] {
+            let pipelines = paginated(
+                |page| {
+                    let mut url = self.project_url("pipelines")?;
+                    url.query_pairs_mut()
+                        .append_pair("ref", reference)
+                        .append_pair("per_page", "100")
+                        .append_pair("page", &page.to_string());
+                    if let Some(source) = source {
+                        url.query_pairs_mut().append_pair("source", source);
+                    }
+                    self.api
+                        .request(&Method::GET, &url, ("PRIVATE-TOKEN", &self.token), None)
+                },
+                None,
+            )?;
+            cancel_ref_pipelines(reference, &pipelines, |id| {
+                self.request(&Method::POST, &format!("pipelines/{id}/cancel"), None)?;
+                Ok(())
+            })?;
         }
         Ok(())
     }
@@ -417,6 +420,29 @@ impl Gitlab {
         ))
         .with_context(|| format!("building GitLab project API URL for {path}"))
     }
+}
+
+/// Cancel only unfinished pipelines returned for the exact requested ref.
+fn cancel_ref_pipelines(
+    reference: &str,
+    pipelines: &[Value],
+    mut cancel: impl FnMut(u64) -> Result<()>,
+) -> Result<()> {
+    for pipeline in pipelines {
+        if pipeline["ref"].as_str() != Some(reference) {
+            bail!("GitLab cancellation query for {reference} returned another ref");
+        }
+        let status = pipeline["status"]
+            .as_str()
+            .context("GitLab pipeline list entry has no status")?;
+        if !finished(status) {
+            let id = pipeline["id"]
+                .as_u64()
+                .context("GitLab pipeline list entry has no numeric id")?;
+            cancel(id)?;
+        }
+    }
+    Ok(())
 }
 
 /// What one verification run checks.
@@ -713,6 +739,27 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn cancelling_a_ref_stops_pending_and_running_but_never_another_ref() {
+        let reference = "quarantine/gh/head-base/attempt-1";
+        let pipelines = ["pending", "running", "success", "failed", "canceled"]
+            .iter()
+            .enumerate()
+            .map(|(id, status)| {
+                serde_json::json!({"id": id, "ref": reference, "status": status})
+            })
+            .collect::<Vec<_>>();
+        let mut cancelled = Vec::new();
+        cancel_ref_pipelines(reference, &pipelines, |id| {
+            cancelled.push(id);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(cancelled, [0, 1]);
+        let unrelated = [serde_json::json!({"id": 99, "ref": "develop", "status": "running"})];
+        assert!(cancel_ref_pipelines(reference, &unrelated, |_| panic!("other ref")).is_err());
+    }
 
     #[test]
     fn merged_provenance_requires_the_exact_commit_and_base() {

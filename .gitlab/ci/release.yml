@@ -34,6 +34,10 @@ release:framework-snapshot:
     - .rules-package
   stage: release-build
   timeout: 90 minutes
+  rules:
+    - if: $KITHARA_QUARANTINE_DRAFT == "1"
+      when: never
+    - !reference [.rules-package, rules]
   needs:
     - apple:lint
   when: manual
@@ -50,6 +54,7 @@ release:framework-snapshot:
       - provenance.json
 
 release:app:
+  interruptible: false
   extends:
     - .release-job
     - .rules-release
@@ -133,6 +138,7 @@ release:android:
       - kithara-android-docs.zip.sha256
 
 release:publish:
+  interruptible: false
   extends:
     - .release-job
     - .rules-release

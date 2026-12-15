@@ -9,7 +9,6 @@ use super::{
 
 pub(super) const REVIEW_KINDS: [&str; 3] = ["branch", "merge-request", "quarantine"];
 const MAC_TAG_PREFIX: &str = "kithara-macos";
-const DRAFT_TEST_CHECK: &str = "apple:pr-tests";
 const REUSE_RULES: &str = ".reused-from-draft";
 const REPEAT_RULES: &str = ".repeated-jobs";
 
@@ -89,8 +88,6 @@ fn references_rules(config: &GitlabConfig, rules_owner: &str, owner: &str) -> bo
 #[test]
 fn review_mac_jobs_wait_only_for_data() {
     let config = GitlabConfig::load(&workspace_root());
-    let draft_check: Value =
-        serde_yaml_ng::from_str(&format!("{{job: {DRAFT_TEST_CHECK}, optional: true}}")).unwrap();
     let mut checked = 0;
     for job in jobs(&config) {
         if !on_mac(&config, job) || !in_review(&config, job) || !automatic(&config, job) {
@@ -100,7 +97,7 @@ fn review_mac_jobs_wait_only_for_data() {
         for need in needs(&config, job) {
             let downloads = need.get("artifacts").and_then(Value::as_bool) == Some(true);
             assert!(
-                downloads || need == draft_check,
+                downloads,
                 "`{job}` waits for `{}` without downloading its artifacts",
                 needed_job(&need)
             );
@@ -131,7 +128,6 @@ fn no_linux_job_waits_for_a_mac_job() {
 #[test]
 fn review_mac_jobs_are_defined_longest_chain_first() {
     let order = [
-        DRAFT_TEST_CHECK,
         "apple:net-units",
         "apple:xcframework",
         "apple:ios-test-build",
@@ -410,5 +406,66 @@ fn simulator_work_uses_the_general_mac_pool() {
         "release:framework-snapshot",
     ] {
         assert_eq!(tags(&config, job), ["kithara-macos"]);
+    }
+}
+
+#[test]
+fn drafts_schedule_no_apple_jobs_and_ready_runs_require_full_apple_work() {
+    let config = GitlabConfig::load(&workspace_root());
+    let draft = BTreeMap::from([
+        ("KITHARA_PIPELINE_KIND", "branch"),
+        ("KITHARA_QUARANTINE_DRAFT", "1"),
+        ("CI_COMMIT_REF_NAME", "quarantine/gh/head-base/draft-attempt-1"),
+        ("KITHARA_PR_TESTS", "filter = \"all()\""),
+    ]);
+    for job in jobs(&config)
+        .into_iter()
+        .filter(|job| job.starts_with("apple:"))
+    {
+        assert!(
+            scheduled(&config, job, &draft).is_none(),
+            "draft schedules {job}"
+        );
+    }
+    let reused = quarantine_env(true);
+    for job in [
+        "apple:lint",
+        "apple:test",
+        "apple:net-units",
+        "apple:xcframework",
+        "apple:ios-test-build",
+        "apple:ios-test",
+    ] {
+        assert!(
+            scheduled(&config, job, &reused).is_some(),
+            "ready reuse drops {job}"
+        );
+    }
+}
+
+#[test]
+fn normal_main_ci_is_interruptible_and_publication_keeps_its_protection() {
+    let config = GitlabConfig::load(&workspace_root());
+    let env = BTreeMap::from([("KITHARA_PIPELINE_KIND", "main")]);
+    for job in jobs(&config) {
+        if let Some(decision) = scheduled(&config, job, &env) {
+            assert_eq!(
+                decision.interruptible,
+                Some(job != "host:replace-binary"),
+                "main job {job}"
+            );
+        }
+    }
+    for job in [
+        "release:publish",
+        "release:app",
+        "host:provision",
+        "host:replace-binary",
+    ] {
+        assert_eq!(
+            config.effective_value(job, "interruptible"),
+            Some(Value::Bool(false)),
+            "{job}"
+        );
     }
 }
