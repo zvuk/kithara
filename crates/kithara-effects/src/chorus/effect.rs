@@ -158,7 +158,8 @@ impl Chorus {
         let [out_left, out_right] = wet;
         let count = in_left.len();
         let last = input.iter().filter_map(|plane| last_loud(plane, 0.0)).max();
-        if self.tail_exhausted() && last.is_none() {
+        let was_exhausted = self.tail_exhausted();
+        if was_exhausted && last.is_none() {
             math::advance_phase(&mut self.phase, self.phase_step, count);
             out_left.fill(0.0);
             out_right.fill(0.0);
@@ -177,7 +178,7 @@ impl Chorus {
         math::record_tail(&mut self.line, last, count, (bound, &mut self.tail_age))?;
         advance_cross(self, count);
         if self.tail_exhausted() {
-            finish_silent_cross(self);
+            finish_silent_cross(self, was_exhausted);
         }
         Ok(())
     }
@@ -196,8 +197,12 @@ impl Chorus {
         }
         let was_exhausted = self.tail_exhausted();
         let voice = math::TapVoice::try_new(sample_rate, self.voice.cfg)?;
+        let next_cross = delay_ramp_frames(sample_rate);
         let from = match self.cross {
-            Some(c) => Some((math::TapVoice::try_new(sample_rate, c.from.cfg)?, c.done)),
+            Some(c) => {
+                let done = math::scale_cross_done(c.done, self.cross_frames, next_cross);
+                Some((math::TapVoice::try_new(sample_rate, c.from.cfg)?, done))
+            }
             None => None,
         };
         if let Some(pending) = self.pending {
@@ -207,12 +212,12 @@ impl Chorus {
         self.phase_step = math::phase_increment(sample_rate, self.lfo_rate);
         self.voice = voice;
         self.cross = from.map(|(from, done)| Cross { from, done });
-        self.cross_frames = delay_ramp_frames(sample_rate);
+        self.cross_frames = next_cross;
         advance_cross(self, 0);
         let bound = active_tail_bound(self.voice, self.cross);
         math::apply_tail_bound(&mut self.line, bound, &mut self.tail_age, was_exhausted);
         if self.tail_exhausted() {
-            finish_silent_cross(self);
+            finish_silent_cross(self, was_exhausted);
         }
         Ok(())
     }
@@ -321,6 +326,9 @@ fn retarget_voice(chorus: &mut Chorus, cfg: math::TapConfig) -> Result<(), Choru
         }
         None => {}
     }
+    if chorus.tail_exhausted() {
+        finish_silent_cross(chorus, false);
+    }
     Ok(())
 }
 
@@ -336,8 +344,10 @@ fn advance_cross(chorus: &mut Chorus, frames: usize) {
     if let Some(cfg) = chorus.pending.take().filter(|&cfg| cfg != chorus.voice.cfg)
         && let Ok(next) = math::TapVoice::try_new(chorus.sample_rate, cfg)
     {
-        let (from, done) = (chorus.voice, 0);
-        chorus.cross = Some(Cross { from, done });
+        if chorus.tail_age < chorus.voice.geom.tail_bound.max(next.geom.tail_bound) {
+            let (from, done) = (chorus.voice, 0);
+            chorus.cross = Some(Cross { from, done });
+        }
         chorus.voice = next;
     }
     if chorus.cross.is_none() && chorus.tail_age >= chorus.voice.geom.tail_bound {
@@ -346,47 +356,39 @@ fn advance_cross(chorus: &mut Chorus, frames: usize) {
     }
 }
 
-fn finish_silent_cross(chorus: &mut Chorus) {
-    chorus.cross = None;
+fn finish_silent_cross(chorus: &mut Chorus, was_exhausted: bool) {
+    let had_transition = chorus.cross.take().is_some() || chorus.pending.is_some();
     if let Some(cfg) = chorus.pending.take()
         && let Ok(next) = math::TapVoice::try_new(chorus.sample_rate, cfg)
     {
         chorus.voice = next;
     }
     chorus.tail_age = chorus.voice.geom.tail_bound;
+    if !was_exhausted || had_transition {
+        chorus.line.reset();
+    }
 }
 
-fn span_len(
-    span: usize,
-    remaining_frames: usize,
-    bound: u64,
-    age: u64,
-) -> Result<usize, ChorusError> {
-    let mut count = span.min(remaining_frames);
-    if age < bound {
-        let tail_left = bound.wrapping_sub(age);
-        count = tail_left
-            .min(count.to_u64().ok_or(ChorusError::Shape)?)
-            .to_usize()
-            .ok_or(ChorusError::Shape)?;
+fn span_len(span: usize, rem: usize, bound: u64, age: u64) -> Result<usize, ChorusError> {
+    let count = span.min(rem);
+    if age >= bound {
+        return Ok(count);
     }
-    Ok(count)
+    let left = bound.wrapping_sub(age);
+    left.min(count.to_u64().ok_or(ChorusError::Shape)?)
+        .to_usize()
+        .ok_or(ChorusError::Shape)
 }
 
 type StereoSpan<'buf> = ([&'buf [f32]; 2], [&'buf mut [f32]; 2]);
 
 fn slice_stereo<'buf>(
-    input: [&'buf [f32]; 2],
-    wet: [&'buf mut [f32]; 2],
+    [in_l, in_r]: [&'buf [f32]; 2],
+    [out_l, out_r]: [&'buf mut [f32]; 2],
     range: std::ops::Range<usize>,
 ) -> Result<StereoSpan<'buf>, ChorusError> {
-    let [first, second] = input;
-    let [left, right] = wet;
-    let (Some(in_l), Some(in_r)) = (first.get(range.clone()), second.get(range.clone())) else {
-        return Err(ChorusError::Shape);
-    };
-    let (Some(out_l), Some(out_r)) = (left.get_mut(range.clone()), right.get_mut(range)) else {
-        return Err(ChorusError::Shape);
-    };
-    Ok(([in_l, in_r], [out_l, out_r]))
+    let ins = in_l.get(range.clone()).zip(in_r.get(range.clone()));
+    let outs = out_l.get_mut(range.clone()).zip(out_r.get_mut(range));
+    let ((il, ir), (ol, or)) = ins.zip(outs).ok_or(ChorusError::Shape)?;
+    Ok(([il, ir], [ol, or]))
 }

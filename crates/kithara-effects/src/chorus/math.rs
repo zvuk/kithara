@@ -113,6 +113,25 @@ pub(super) fn phase_increment(rate: NonZeroU32, lfo_rate: Rate) -> f64 {
     f64::from(lfo_rate) / f64::from(rate.get())
 }
 
+pub(super) fn scale_cross_done(
+    done: usize,
+    old_frames: NonZeroUsize,
+    new_frames: NonZeroUsize,
+) -> usize {
+    if done == 0 {
+        return 0;
+    }
+    let done_w = u128::try_from(done).unwrap_or(u128::MAX);
+    let old_w = u128::try_from(old_frames.get()).unwrap_or(1);
+    let new_w = u128::try_from(new_frames.get()).unwrap_or(1);
+    let scaled = done_w
+        .saturating_mul(new_w)
+        .saturating_add(old_w >> 1)
+        .checked_div(old_w)
+        .unwrap_or(0);
+    usize::try_from(scaled).unwrap_or(usize::MAX).max(1)
+}
+
 pub(super) fn advance_phase(phase: &mut f64, phase_step: f64, frames: usize) {
     for _ in 0..frames {
         *phase = wrap_phase(*phase + phase_step);

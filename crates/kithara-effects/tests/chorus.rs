@@ -580,3 +580,76 @@ fn chorus_parameter_jumps_crossfade_without_discontinuity() {
         }
     }
 }
+
+#[kithara::test]
+fn chorus_pending_fade_retirement_clears_stale_long_delay_history() {
+    let rate = rate_of(48_000);
+    let config = ChorusConfig::builder()
+        .base_delay(BaseDelay::MAX)
+        .depth(Depth::MIN)
+        .stereo_phase(StereoPhase::MIN)
+        .build();
+    let mut chorus = Chorus::new(rate, rate, config, &pools()).unwrap();
+    let _ = process_stereo(&mut chorus, &[1.0], &[-0.75]);
+    chorus.set(param(0, f64::from(BaseDelay::MIN))).unwrap();
+    advance_chorus(&mut chorus, 100, 0.0);
+    chorus.set(param(0, 0.010)).unwrap();
+    advance_chorus(&mut chorus, 860, 0.0);
+    assert!(chorus.tail_exhausted());
+
+    chorus.set(param(0, f64::from(BaseDelay::MAX))).unwrap();
+    assert!(chorus.tail_exhausted());
+    let mut probe_l = vec![0.0_f32; 1_600];
+    let mut probe_r = vec![0.0_f32; 1_600];
+    (probe_l[0], probe_r[0]) = (0.125, -0.25);
+    let out = process_stereo(&mut chorus, &probe_l, &probe_r);
+    assert!(
+        out[0][..1_440]
+            .iter()
+            .chain(&out[1][..1_440])
+            .all(|s| s.to_bits() == 0),
+        "retired impulse leaked back after restoring 30 ms base delay"
+    );
+    assert_eq!((out[0][1_440], out[1][1_440]), (0.125, -0.25));
+}
+
+#[kithara::test]
+fn chorus_retune_preserves_normalized_crossfade_progress() {
+    let (high, low) = (rate_of(96_000), rate_of(48_000));
+    let config = ChorusConfig::builder()
+        .base_delay(BaseDelay::checked(0.025).unwrap())
+        .depth(Depth::MIN)
+        .stereo_phase(StereoPhase::MIN)
+        .build();
+    let mut chorus = Chorus::new(high, high, config, &pools()).unwrap();
+    advance_chorus(&mut chorus, 3_000, 0.2);
+    chorus.set(param(0, f64::from(BaseDelay::MIN))).unwrap();
+    advance_chorus(&mut chorus, 200, 0.2);
+    let before = advance_chorus(&mut chorus, 760, 0.8);
+    assert!(
+        (before[0] - 0.5).abs() <= 1e-5 && (before[1] - 0.5).abs() <= 1e-5,
+        "expected 50% blend at 960/1920 frames before retune, got {before:?}"
+    );
+
+    chorus.retune(low).unwrap();
+    let hold = vec![0.8_f32; 500];
+    let after = process_stereo(&mut chorus, &hold, &hold);
+    for ch in 0..2 {
+        assert!(
+            (after[ch][0] - before[ch]).abs() <= 1e-3,
+            "ch {ch} jumped across 96->48 kHz retune: {} -> {}",
+            before[ch],
+            after[ch][0]
+        );
+        assert!(
+            (after[ch][239] - 0.65).abs() <= 1e-5,
+            "ch {ch} lost 75% ramp progress after retune: {}",
+            after[ch][239]
+        );
+        assert!(
+            (after[ch][479] - 0.8).abs() <= 1e-6,
+            "ch {ch} did not complete remaining half of ramp at new rate: {}",
+            after[ch][479]
+        );
+    }
+}
