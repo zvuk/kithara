@@ -6,7 +6,6 @@ use kithara_audio::AudioObserver;
 use kithara_bufpool::HasPool;
 use kithara_download::{Downloader, DownloaderEvent};
 use kithara_events::{Envelope, EventReceiver, RecvError, ScopeLabel, TrackId};
-use kithara_net::NetError;
 use kithara_platform::{
     CancelToken,
     sync::Arc,
@@ -15,7 +14,7 @@ use kithara_platform::{
 };
 use kithara_play::{
     ArtifactLoadError, Cover, LoadRefusal, OutputSnapshot, ResourceConfig, ResourceLoad,
-    ResourcePrep, ResourceSrc, find_net_cause,
+    ResourcePrep, ResourceSrc, SourceFailureKind, find_net_cause,
 };
 use tracing::{debug, warn};
 
@@ -323,11 +322,20 @@ pub(crate) fn asks_again(refusal: &LoadRefusal) -> bool {
     }
 }
 
-/// Retry only when the error's typed network cause can answer later.
-/// Error chains, not messages or asynchronous bus events, provide the verdict.
-/// Parser/codec failures and stalled transfers are never connectivity retries.
+/// Retry only when the error's typed network cause can answer later and is
+/// not a rate limit: a 429 is an answer, not an outage, so asking again would
+/// hammer the server past its `Retry-After`, and the settled failure carries
+/// the hint for whoever decides to try later. Error chains, not messages or
+/// asynchronous bus events, provide the verdict. Parser/codec failures and
+/// stalled transfers are never connectivity retries.
 fn can_answer_later(error: &(dyn StdError + 'static)) -> bool {
-    find_net_cause(error).is_some_and(NetError::can_answer_later)
+    find_net_cause(error).is_some_and(|net| {
+        net.can_answer_later()
+            && !matches!(
+                SourceFailureKind::classify(net),
+                SourceFailureKind::RateLimited { .. }
+            )
+    })
 }
 
 #[cfg(test)]
@@ -345,7 +353,7 @@ mod tests {
     use kithara_command::{ChannelConfig, Mailbox, channel, mailbox};
     use kithara_download::RequestId;
     use kithara_events::EventBus;
-    use kithara_net::Headers;
+    use kithara_net::{Headers, NetError};
     use kithara_platform::time::{Duration, WallInstant, sleep, timeout};
     use kithara_play::{ArtifactRequest, PlayWorker, PlayWorkerConfig, mock};
     use kithara_render::{LaneProtocol, LaneStart, Open};
@@ -750,6 +758,26 @@ mod tests {
         };
         // `io::Error` hides its payload from the source chain; the classifier looks inside.
         assert!(can_answer_later(&Error::other(refused)));
+    }
+
+    /// A rate limit is an answer rather than an outage: asking again right
+    /// away hammers the server past its `Retry-After`, and the settled failure
+    /// carries the hint for whoever decides to try later.
+    #[kithara::test]
+    fn a_rate_limit_is_not_asked_again() {
+        let limited = |retry_after_secs| NetError::Status {
+            status: NonZeroU16::new(429).expect("429 is not zero"),
+            url: None,
+            body: None,
+            retry_after_secs,
+        };
+        assert!(!can_answer_later(&Error::other(limited(Some(30)))));
+        assert!(!can_answer_later(&Error::other(limited(None))));
+        let exhausted = NetError::RetryExhausted {
+            max_retries: 3,
+            source: Box::new(limited(Some(30))),
+        };
+        assert!(!can_answer_later(&Error::other(exhausted)));
     }
 
     /// A vanished transport is the same answer: nothing was reached, so the whole

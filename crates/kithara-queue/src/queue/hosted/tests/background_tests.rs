@@ -721,6 +721,37 @@ fn http(status: u16, retry_after_secs: Option<u64>) -> LoadRefusal {
     })
 }
 
+/// A selected track the server rate-limits settles with its hint instead of
+/// asking again. The selection wants the track, but a 429 is an answer rather
+/// than an outage, and reopening against its `Retry-After` would hammer the
+/// server without end.
+#[kithara::test(tokio)]
+async fn a_rate_limited_selected_open_settles_with_the_hint(#[by_ref] worker_owner: &WorkerOwner) {
+    let (mut queue, mut rig, dir) = empty_queue(&worker_owner.0);
+    let ids = append(&mut queue, &mut rig, &dir, 2);
+    let mut receiver = queue.subscribe::<QueueEvent>();
+    select(&mut queue, &mut rig, ids[1]);
+    hold_loads(&mut queue, &mut rig);
+    let seq = load_seq(&queue, ids[1]);
+    rig.opens
+        .resume(seq, (), ())
+        .expect("selected open")
+        .refuse(http(429, Some(30)));
+    settle_dispatcher(&mut queue, &mut rig);
+    let status = queue.track(ids[1]).expect("record").status;
+    assert!(
+        matches!(status, TrackStatus::Failed(ref failure) if failure.kind == SourceFailureKind::RateLimited { retry_after_secs: Some(30) }),
+        "{status:?}"
+    );
+    assert!(events(&mut receiver).iter().any(|event| matches!(
+        event,
+        QueueEvent::TrackLoadFailed { id, failure, auto_skipped: false }
+            if *id == ids[1] && failure.kind == SourceFailureKind::RateLimited { retry_after_secs: Some(30) }
+    )));
+    drop((queue, rig));
+    dir.finish().await;
+}
+
 /// An open whose key request the license server refused.
 fn drm_refusal() -> LoadRefusal {
     LoadRefusal::Open(DecodeError::Io {

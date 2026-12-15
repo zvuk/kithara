@@ -12,6 +12,7 @@ use kithara_assets::{
 };
 use kithara_drm::DecryptContext;
 use kithara_events::EventBus;
+use kithara_net::NetError;
 use kithara_platform::{
     CancelToken,
     sync::{Arc, Mutex},
@@ -22,6 +23,7 @@ use kithara_storage::WaitOutcome;
 use kithara_stream::{
     AudioCodec, ByteMap as _, ContainerFormat, ReadOutcome, ReaderInput, ReaderProfile,
     ReaderWarmup, SourceError, SourcePhase, StreamError, VariantTransition, VariantTransitionId,
+    net_refusal,
 };
 use kithara_test_utils::{kithara, test::usdt};
 use url::Url;
@@ -1170,7 +1172,7 @@ async fn failed_init_prevents_loaded_media_from_satisfying_the_read(#[case] init
             ctx.signal.clone(),
         )
         .expect("init claim");
-    claim.into_failed();
+    claim.into_failed(None);
     assert!(v.init_failed());
 
     let range = 0..16;
@@ -1189,6 +1191,48 @@ async fn failed_init_prevents_loaded_media_from_satisfying_the_read(#[case] init
         v.poll_range(range),
         Err(StreamError::Source(SourceError::SegmentUnavailable))
     ));
+}
+
+/// A terminal fetch failure surfaces the typed cause it settled with: a
+/// refused segment reports its HTTP status and `Retry-After` through the
+/// reader, so the loader classifies the refusal instead of an untyped
+/// absence.
+#[kithara::test(tokio)]
+async fn a_refused_segment_surfaces_its_typed_fetch_cause() {
+    let ctx = test_ctx(3);
+    let v = VariantParts {
+        init: Some(make_placeholder_init(0, &ctx.scope)),
+        segments: vec![make_seg(0, 64, &ctx.scope)],
+        codec: None,
+        container: None,
+    }
+    .into_variant(0, &ctx, PlaylistTail::Complete);
+    let claim = v
+        .segments()
+        .segment(0)
+        .expect("segment")
+        .state()
+        .try_claim(
+            PlannedFetch::Segment(0),
+            v.flow.queue.revision(),
+            Arc::downgrade(&v),
+            ctx.signal.clone(),
+        )
+        .expect("segment claim");
+    claim.into_failed(Some(NetError::Status {
+        status: NonZeroU16::new(401).expect("non-zero HTTP status"),
+        url: None,
+        body: None,
+        retry_after_secs: Some(30),
+    }));
+
+    let range = 0..16;
+    let error = v
+        .wait_range(range.clone(), Some(Duration::ZERO))
+        .expect_err("the refused segment settles the wait");
+    assert_eq!(net_refusal(&error), Some((401, Some(30))));
+    let error = v.poll_range(range).expect_err("the refusal is not ready");
+    assert_eq!(net_refusal(&error), Some((401, Some(30))));
 }
 
 #[kithara::test(tokio)]

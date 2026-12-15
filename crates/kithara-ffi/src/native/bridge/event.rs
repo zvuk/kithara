@@ -323,12 +323,14 @@ impl Drop for EventBridge {
 #[cfg(test)]
 mod tests {
     use std::{
+        io::Error as IoError,
         num::NonZeroU16,
         sync::{Condvar, Mutex as StdMutex, PoisonError},
     };
 
     use kithara::{
         audio::{DecodeErrorKind, TrackFailureKind},
+        decode::DecodeError,
         events::{Envelope, EventBus, SlotId, TrackId},
         host::{HostConfig, HostSettingsControl},
         net::NetError,
@@ -340,10 +342,11 @@ mod tests {
             tokio::{self, sync::broadcast, task::spawn_blocking},
         },
         play::{
-            ItemRole, PlayWorkerConfig, PlaybackFault, ResourcePrep, SourceFailureKind,
-            TimeControlStatus, TrackRef, TrackSettingsChange,
+            ItemRole, LoadRefusal, PlayWorkerConfig, PlaybackFault, ResourcePrep,
+            SourceFailureKind, TimeControlStatus, TrackRef, TrackSettingsChange,
         },
         queue::{AdvanceReason, QueueConfig, QueueEvent, QueueRepeatMode, TrackStatus, Transition},
+        stream::{SourceError, StreamError},
     };
     use kithara_file::{FileError, FileEvent};
     use kithara_hls::{HlsEvent, HlsFailure, OtherFailure};
@@ -750,6 +753,42 @@ mod tests {
                 detail: error.to_string(),
             },
         );
+    }
+
+    /// A refused HLS segment classifies the same at the queue and at the FFI
+    /// item. The reader-path refusal chain names the fetch's HTTP status, and
+    /// the first settlement to reach the item is sticky — so the kind the
+    /// queue classifies and the kind the item settles must never disagree.
+    #[kithara::test]
+    #[case::auth_401(401, SourceFailureKind::AuthExpired, FfiSourceFailureKind::AuthExpired)]
+    #[case::forbidden_403(403, SourceFailureKind::Forbidden, FfiSourceFailureKind::Forbidden)]
+    fn a_refused_segment_classifies_the_same_for_the_queue_and_the_item(
+        #[case] status: u16,
+        #[case] queue_kind: SourceFailureKind,
+        #[case] ffi_kind: FfiSourceFailureKind,
+    ) {
+        let failure = SourceFailure::classify(&reader_refusal(status));
+
+        assert_eq!(failure.kind, queue_kind, "queue classification");
+        assert_eq!(
+            FfiSourceFailure::from(&failure).kind,
+            ffi_kind,
+            "FFI classification"
+        );
+    }
+
+    /// A segment refusal the way the reader path surfaces it now that the
+    /// failed slot keeps its typed fetch cause: the open fails on the
+    /// refusal's own chain, HTTP status included.
+    fn reader_refusal(status: u16) -> LoadRefusal {
+        LoadRefusal::Open(DecodeError::Io {
+            source: IoError::other(StreamError::Source(SourceError::Net(NetError::Status {
+                status: NonZeroU16::new(status).expect("non-zero HTTP status"),
+                url: None,
+                body: None,
+                retry_after_secs: Some(30),
+            }))),
+        })
     }
 
     #[kithara::test]

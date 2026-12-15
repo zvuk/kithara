@@ -106,10 +106,12 @@ where
     /// its retry budget (the net layer's resilient body already retried
     /// the stall/transient errors), so the slot is parked permanently —
     /// `try_claim` will not re-dispatch it and a waiting reader surfaces a
-    /// terminal error. Unlike [`into_missing`](Self::into_missing) the
-    /// slot does NOT return to the dispatch pool.
-    pub(crate) fn into_failed(mut self) -> FetchClaim<Failed, S> {
-        self.data.slot.mark_failed();
+    /// terminal error. The typed fetch `cause` rides the slot so that error
+    /// names the refusal — its HTTP status and `Retry-After` — where one
+    /// settled it. Unlike [`into_missing`](Self::into_missing) the slot does
+    /// NOT return to the dispatch pool.
+    pub(crate) fn into_failed(mut self, cause: Option<NetError>) -> FetchClaim<Failed, S> {
+        self.data.slot.mark_failed(cause);
         self.data.settled = true;
         FetchClaim {
             data: (),
@@ -397,7 +399,7 @@ where
             bus.publish(HlsEvent::Error {
                 error: HlsFailure::Other(OtherFailure::net("segment fetch failed", e.clone())),
             });
-            handle.into_failed();
+            handle.into_failed(Some(e.clone()));
         } else {
             let planned = handle.planned();
             let plan_revision = handle.plan_revision();

@@ -8,7 +8,7 @@ use kithara::{
     hls::{Hls, HlsConfig, HlsEvent, HlsFailure},
     net::NetError,
     platform::{CancelToken, sync::Arc},
-    play::{PlayWorker, PlayWorkerConfig, SourceFailure, SourceFailureKind, TrackConfig},
+    play::{LoadRefusal, PlayWorker, PlayWorkerConfig, SourceFailure, SourceFailureKind, TrackConfig},
     stream::{AudioCodec, ContainerFormat, MediaInfo},
 };
 use kithara_integration_tests::{
@@ -27,13 +27,7 @@ const CHANNELS: u16 = 2;
 const SEGMENT_SIZE: usize = 32_768;
 const SEGMENT_COUNT: usize = 8;
 
-#[kithara::fixture]
-fn refused_segment_config(
-    hls_header_boundary: Vec<u8>,
-    hls_pcm_boundary: Vec<u8>,
-) -> HlsFixtureBuilder {
-    let mut media = hls_header_boundary;
-    media.extend_from_slice(&hls_pcm_boundary);
+fn refused_ladder(status: u16, media: Vec<u8>) -> HlsFixtureBuilder {
     let segment_duration = SawWav {
         sample_rate: SAMPLE_RATE,
         channels: CHANNELS,
@@ -49,9 +43,29 @@ fn refused_segment_config(
         .variant_bandwidths(vec![1_000_000])
         .error_rules(vec![HttpErrorRule {
             kind: HlsRouteKind::Segment,
-            status: 401,
+            status,
             ..Default::default()
         }])
+}
+
+#[kithara::fixture]
+fn refused_segment_config(
+    hls_header_boundary: Vec<u8>,
+    hls_pcm_boundary: Vec<u8>,
+) -> HlsFixtureBuilder {
+    let mut media = hls_header_boundary;
+    media.extend_from_slice(&hls_pcm_boundary);
+    refused_ladder(401, media)
+}
+
+#[kithara::fixture]
+fn forbidden_segment_config(
+    hls_header_boundary: Vec<u8>,
+    hls_pcm_boundary: Vec<u8>,
+) -> HlsFixtureBuilder {
+    let mut media = hls_header_boundary;
+    media.extend_from_slice(&hls_pcm_boundary);
+    refused_ladder(403, media)
 }
 
 fn audio_config(
@@ -82,21 +96,18 @@ fn audio_config(
 }
 
 /// A terminal segment refusal settles on the bus as the typed network cause
-/// it arrived with, and the playback classification comes from that cause —
-/// the settlement's reason text never names the kind. Without the typed cause
-/// the failure degrades to `Other`, losing the `AuthExpired` recovery story.
-#[kithara::test(
-    tokio,
-    native,
-    timeout(Long),
-    tracing("kithara_audio=info,kithara_hls=info,kithara_stream=info")
-)]
-async fn a_refused_segment_settles_the_typed_network_cause(
-    refused_segment_config: HlsFixtureBuilder,
+/// it arrived with, and the load the queue settles classifies from that same
+/// cause — the settlement's reason text never names either kind. Without the
+/// typed cause the failure degrades to `Other` at the bus and `Unavailable` at
+/// the load, losing the recovery story at both surfaces.
+async fn assert_refused_segment_settles_typed(
+    config: HlsFixtureBuilder,
+    status: u16,
+    expected: SourceFailureKind,
 ) {
     let helper = TestServerHelper::new().await;
     let server = helper
-        .create_hls(refused_segment_config)
+        .create_hls(config)
         .await
         .expect("create the refused-segment HLS fixture");
     let cancel = CancelToken::never();
@@ -118,9 +129,13 @@ async fn a_refused_segment_settles_the_typed_network_cause(
     )
     .await;
 
-    assert!(
-        result.is_err(),
-        "construction must refuse the stream whose segments answer 401"
+    let Err(refusal) = result else {
+        panic!("construction must refuse the stream whose segments answer {status}");
+    };
+    let failure = SourceFailure::classify(&refusal);
+    assert_eq!(
+        failure.kind, expected,
+        "the load the queue settles classifies the typed cause, got {failure:?}"
     );
     let mut failures = Vec::new();
     while let Ok(envelope) = events_rx.try_recv() {
@@ -138,12 +153,45 @@ async fn a_refused_segment_settles_the_typed_network_cause(
     assert!(
         matches!(
             other.cause.as_deref(),
-            Some(NetError::Status { status, .. }) if status.get() == 401
+            Some(NetError::Status { status: got, .. }) if *got == status
         ),
         "the typed network cause must survive the settlement, got {:?}",
         other.cause
     );
-    let failure = SourceFailure::from(error);
-    assert_eq!(failure.kind, SourceFailureKind::AuthExpired);
-    assert_eq!(failure.detail, "other: segment fetch failed");
+    let bus_failure = SourceFailure::from(error);
+    assert_eq!(bus_failure.kind, expected);
+}
+
+#[kithara::test(
+    tokio,
+    native,
+    timeout(Long),
+    tracing("kithara_audio=info,kithara_hls=info,kithara_stream=info")
+)]
+async fn a_refused_segment_settles_the_typed_network_cause(
+    refused_segment_config: HlsFixtureBuilder,
+) {
+    assert_refused_segment_settles_typed(
+        refused_segment_config,
+        401,
+        SourceFailureKind::AuthExpired,
+    )
+    .await;
+}
+
+#[kithara::test(
+    tokio,
+    native,
+    timeout(Long),
+    tracing("kithara_audio=info,kithara_hls=info,kithara_stream=info")
+)]
+async fn a_forbidden_segment_settles_the_typed_network_cause(
+    forbidden_segment_config: HlsFixtureBuilder,
+) {
+    assert_refused_segment_settles_typed(
+        forbidden_segment_config,
+        403,
+        SourceFailureKind::Forbidden,
+    )
+    .await;
 }

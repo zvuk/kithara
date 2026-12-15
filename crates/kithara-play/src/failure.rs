@@ -676,6 +676,10 @@ mod tests {
             SourceFailure::from(&HlsFailure::Decryption("key refused".into())).kind,
             DrmKeyRefused
         );
+        assert_eq!(
+            SourceFailure::from(&HlsFailure::Playlist("bad tag".to_owned())).kind,
+            UnsupportedMedia
+        );
     }
 
     /// A file I/O failure classifies from the typed network cause it keeps,
