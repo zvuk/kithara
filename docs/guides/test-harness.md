@@ -186,6 +186,29 @@ modules under `src`: raw `TcpListener::bind("127.0.0.1:0")`, direct
 - Live-network, device, or OS-surface tests must be marked by lane/attributes and
   must not be treated as deterministic unit coverage.
 
+## Test Fixtures
+
+Fixture data has one canonical home per kind. Use the lowest tier that can
+express the subject.
+
+- Tier 1 (default), typed Rust: structured test inputs, parameters, and
+  golden/reference tables live in `#[case]` values, `const` tables, or a
+  dedicated `.rs` module of `const` data. No ad-hoc `.json`/`.csv` files, no
+  `serde` fixture parsing, no hand-rolled parsers. Record the generator and its
+  versions in a concise doc comment beside the `const` table.
+- Tier 2, `kithara-test-fixtures` / `kithara-fixture-gen`: the canonical home
+  for audio and media assets (PCM, WAV, FLAC, MP3, HLS) and independent
+  FFmpeg/FFprobe references, fetched through `KITHARA_FIXTURE_CACHE`. Do not
+  commit raw media blobs into crate-local `tests/fixtures/`.
+- Tier 3 (narrow exception), external files under `tests/fixtures/`: only when
+  exact raw text or wire syntax is itself the subject under test, such as
+  verbatim `libtest` CLI output (`.txt`), `.toml` CI configs, or non-trivial
+  external API/tool payloads like `xcresult-tests.json`. Never add `.csv`
+  fixtures, never split one logical fixture across formats, and never leave an
+  unreferenced file behind.
+- Attribute hygiene: never leave a blank line between an attribute
+  (`#[kithara::test]`, `#[case]`, `#[cfg(...)]`) and the item it decorates.
+
 ## Organization
 
 - Add coverage to the owner suite or existing module test first.
