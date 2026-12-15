@@ -1,6 +1,6 @@
 use std::{num::NonZeroUsize, ops::Range};
 
-use kithara_assets::{AssetReader, ReadSide};
+use kithara_assets::{AssetReader, ReadSide, ResourceLease};
 use kithara_bufpool::HasPool;
 use kithara_config::Config;
 use kithara_download::PeerHandle;
@@ -85,7 +85,7 @@ where
         self.inner
             .resource_lease
             .as_ref()
-            .and_then(|lease| lease.failure_cause())
+            .and_then(ResourceLease::failure_cause)
             .and_then(|cause| cause.downcast_ref::<NetError>().cloned())
             .map_or(fallback, StreamSourceError::Net)
     }
@@ -361,7 +361,12 @@ where
             .asset
             .reader
             .read_at(offset, &mut buf[..read_len])
-            .map_err(|e| StreamError::Source(FileSourceError::Storage(e).into()))?;
+            .map_err(|e| match e {
+                failed @ StorageError::Failed(_) => StreamError::Source(
+                    self.fetch_failure_error(FileSourceError::Storage(failed).into()),
+                ),
+                other => StreamError::Source(FileSourceError::Storage(other).into()),
+            })?;
 
         let Some(count) = NonZeroUsize::new(n) else {
             return self.zero_read_outcome(offset);

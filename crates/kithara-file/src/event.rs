@@ -39,7 +39,7 @@ pub struct FileIoError {
 impl FileIoError {
     /// A reason carrying the typed network failure behind it.
     #[must_use]
-    pub fn net(message: impl Into<String>, cause: NetError) -> Self {
+    pub fn net<S: Into<String>>(message: S, cause: NetError) -> Self {
         Self {
             message: message.into(),
             cause: Some(Box::new(cause)),

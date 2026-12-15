@@ -1,4 +1,5 @@
 use std::{
+    error::Error as StdError,
     io,
     io::Error,
     sync::atomic::{AtomicBool, AtomicU64, Ordering},
@@ -146,13 +147,12 @@ where
     }
 
     pub(super) fn fail_current_epoch(&self, epoch: &WriterEpoch<S>, reason: FileIoError) {
-        if let Some(cause) = reason.cause.as_deref()
-            && let Some(lease) = &self.resource_lease
-        {
-            lease.record_failure_cause(Arc::new(cause.clone()));
-        }
-        let text = reason.message;
-        if let Some(result) = epoch.fail(text.clone()).current() {
+        let text = reason.message.clone();
+        let cause = reason
+            .cause
+            .as_deref()
+            .map(|net| Arc::new(net.clone()) as Arc<dyn StdError + Send + Sync>);
+        if let Some(result) = epoch.fail_with_cause(text.clone(), cause).current() {
             let message = match result {
                 Ok(()) => text,
                 Err(cleanup) => format!("{text}; cleanup failed: {cleanup}"),
