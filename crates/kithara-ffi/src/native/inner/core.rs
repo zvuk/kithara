@@ -216,3 +216,19 @@ impl Drop for NativeInner {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use kithara_test_utils::kithara;
+
+    use super::*;
+
+    #[kithara::test]
+    fn mobile_players_start_with_pitch_holding() {
+        let mobile = cfg!(any(
+            all(feature = "apple", target_vendor = "apple"),
+            feature = "android"
+        ));
+        assert_eq!(player_warp().controls().pitch().keylock(), mobile);
+    }
+}
