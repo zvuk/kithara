@@ -322,12 +322,16 @@ impl Drop for EventBridge {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::{Condvar, Mutex as StdMutex, PoisonError};
+    use std::{
+        num::NonZeroU16,
+        sync::{Condvar, Mutex as StdMutex, PoisonError},
+    };
 
     use kithara::{
         audio::{DecodeErrorKind, TrackFailureKind},
         events::{Envelope, EventBus, SlotId, TrackId},
         host::{HostConfig, HostSettingsControl},
+        net::NetError,
         output::{OfflineRenderRequest, OfflineRenderer, RenderSink, RenderSinkError},
         platform::{
             CancelScope,
@@ -342,7 +346,7 @@ mod tests {
         queue::{AdvanceReason, QueueConfig, QueueEvent, QueueRepeatMode, TrackStatus, Transition},
     };
     use kithara_file::{FileError, FileEvent};
-    use kithara_hls::{HlsEvent, HlsFailure};
+    use kithara_hls::{HlsEvent, HlsFailure, OtherFailure};
     use kithara_test_fixtures::assets;
     use kithara_test_utils::kithara::hang_watchdog;
 
@@ -721,6 +725,18 @@ mod tests {
     #[kithara::test]
     #[case::playlist(HlsFailure::Playlist("boom".into()), FfiSourceFailureKind::UnsupportedMedia)]
     #[case::decryption(HlsFailure::Decryption("key refused".into()), FfiSourceFailureKind::DrmKeyRefused)]
+    #[case::refused_segment(
+        HlsFailure::Other(OtherFailure::net(
+            "segment fetch failed",
+            NetError::Status {
+                status: NonZeroU16::new(401).expect("non-zero HTTP test status"),
+                url: None,
+                body: None,
+                retry_after_secs: None,
+            },
+        )),
+        FfiSourceFailureKind::AuthExpired
+    )]
     fn hls_protocol_failure_is_not_duplicated_by_queue_status(
         #[case] error: HlsFailure,
         #[case] kind: FfiSourceFailureKind,
@@ -786,6 +802,67 @@ mod tests {
             ] if *failure == FfiSourceFailure::from(&refused)
         ));
         assert_eq!(item.state().failure, Some(FfiSourceFailure::from(&refused)));
+    }
+
+    /// A post-open refusal reaches the item as a playback fault carrying its
+    /// recovery classification through the copyable decode kind. The queue
+    /// settled first, so sticky first-settlement keeps that failure and the
+    /// fault neither replaces the state nor repeats the pair.
+    #[kithara::test]
+    fn a_post_open_refusal_after_the_queue_settlement_keeps_the_first_failure() {
+        let item = AudioPlayerItem::new(item_config());
+        *item.inserted.lock() = true;
+        let item_observer_impl = Arc::new(CollectingItemObserver::default());
+        let item_observer: Arc<dyn ItemObserver> = item_observer_impl.clone();
+        item.add_observer(item_observer);
+        let items = Arc::new(Mutex::new(ItemRegistry::default()));
+        items.lock().insert(item.track_id(), item.clone());
+        let player_observer: Arc<dyn PlayerObserver> =
+            Arc::new(CollectingPlayerObserver::default());
+        let router = Router::new(Arc::clone(&player_observer), Arc::clone(&items));
+        let refused = SourceFailure::new(
+            SourceFailureKind::RateLimited {
+                retry_after_secs: Some(30),
+            },
+            "server rejected request",
+        );
+
+        router.dispatch_queue_event(&QueueEvent::TrackStatusChanged {
+            id: item.track_id(),
+            status: TrackStatus::Failed(refused.clone()),
+        });
+        router.route_player_event_to_item(&PlayerEvent::ItemDidFail {
+            item: ItemRole::Outgoing(TrackRef::new(
+                item.track_id(),
+                SlotId::new(0),
+                Arc::from("https://example.com/refused.flac"),
+            )),
+            fault: PlaybackFault::Source(TrackFailureKind::Decode {
+                kind: DecodeErrorKind::Refused {
+                    status: 429,
+                    retry_after_secs: Some(30),
+                },
+            }),
+        });
+
+        assert_eq!(
+            item.state().failure,
+            Some(FfiSourceFailure::from(&refused)),
+            "the queue settled first and keeps its classified failure"
+        );
+        assert_eq!(
+            item_observer_impl.take_events().as_slice(),
+            [
+                FfiItemEvent::StatusChanged {
+                    status: FfiItemStatus::Failed,
+                },
+                FfiItemEvent::Error {
+                    failure: FfiSourceFailure::from(&refused),
+                },
+                FfiItemEvent::DidFail,
+            ],
+            "sticky first-settlement keeps the queue's failure and the pair is announced once"
+        );
     }
 
     #[kithara::test]

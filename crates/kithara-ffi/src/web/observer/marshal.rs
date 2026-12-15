@@ -23,6 +23,25 @@ pub(crate) fn set_bool(obj: &Object, key: &str, val: bool) {
     let _ = Reflect::set(obj, &JsValue::from_str(key), &JsValue::from_bool(val));
 }
 
+/// Set `key` to a lossless `u64`. A `Number` rounds above 2^53, so the wire
+/// carries a `BigInt`.
+pub(crate) fn set_u64(obj: &Object, key: &str, val: u64) {
+    let _ = Reflect::set(
+        obj,
+        &JsValue::from_str(key),
+        &JsValue::from(js_sys::BigInt::from(val)),
+    );
+}
+
+/// Read a `u64` set by [`set_u64`], tolerating a whole `Number` below 2^53.
+pub(crate) fn get_u64(val: &JsValue, key: &str) -> Option<u64> {
+    let raw = Reflect::get(val, &JsValue::from_str(key)).ok()?;
+    if let Ok(big) = js_sys::BigInt::try_from(raw) {
+        return u64::try_from(big).ok();
+    }
+    u64::try_from(raw.as_f64()?).ok()
+}
+
 pub(crate) fn set_opt_f64(obj: &Object, key: &str, val: Option<f64>) {
     if let Some(val) = val {
         set_f64(obj, key, val);
@@ -113,11 +132,16 @@ pub(crate) fn set_failure(obj: &Object, key: &str, failure: &FfiSourceFailure) {
     set_str(&wire, consts::KIND, source_failure_kind_str(failure.kind));
     set_str(&wire, consts::DETAIL, &failure.detail);
     if let FfiSourceFailureKind::RateLimited { retry_after_secs } = failure.kind {
-        let value = match retry_after_secs {
-            Some(secs) => JsValue::from_f64(num_traits::cast(secs).unwrap_or(0.0)),
-            None => JsValue::NULL,
-        };
-        let _ = Reflect::set(&wire, &JsValue::from_str(consts::RETRY_AFTER_SECS), &value);
+        match retry_after_secs {
+            Some(secs) => set_u64(&wire, consts::RETRY_AFTER_SECS, secs),
+            None => {
+                let _ = Reflect::set(
+                    &wire,
+                    &JsValue::from_str(consts::RETRY_AFTER_SECS),
+                    &JsValue::NULL,
+                );
+            }
+        }
     }
     let _ = Reflect::set(obj, &JsValue::from_str(key), &wire);
 }
@@ -156,7 +180,7 @@ fn decode_source_failure_kind(name: &str, val: &JsValue) -> FfiSourceFailureKind
         "Forbidden" => FfiSourceFailureKind::Forbidden,
         "Unavailable" => FfiSourceFailureKind::Unavailable,
         "RateLimited" => FfiSourceFailureKind::RateLimited {
-            retry_after_secs: get_f64(val, consts::RETRY_AFTER_SECS).and_then(num_traits::cast),
+            retry_after_secs: get_u64(val, consts::RETRY_AFTER_SECS),
         },
         "Offline" => FfiSourceFailureKind::Offline,
         "TransientNetwork" => FfiSourceFailureKind::TransientNetwork,

@@ -8,7 +8,7 @@ use kithara_audio::{DecodeErrorKind, TrackFailureKind};
 use kithara_decode::DecodeError;
 use kithara_drm::DrmError;
 use kithara_file::FileError;
-use kithara_hls::{HlsError, HlsFailure};
+use kithara_hls::{HlsError, HlsFailure, OtherFailure};
 use kithara_net::NetError;
 use kithara_render::{LoadRefusal, bridge::PlaybackFault};
 use kithara_storage::StorageError;
@@ -350,6 +350,10 @@ fn classify_decode_kind(kind: DecodeErrorKind) -> Option<SourceFailureKind> {
         | DecodeErrorKind::InvalidSampleRate => Some(SourceFailureKind::UnsupportedMedia),
         DecodeErrorKind::SeekOutOfRange => Some(SourceFailureKind::UnsupportedRange),
         DecodeErrorKind::Interrupted => Some(SourceFailureKind::Cancelled),
+        DecodeErrorKind::Refused {
+            status,
+            retry_after_secs,
+        } => Some(http_status_kind(status, retry_after_secs)),
         DecodeErrorKind::Io
         | DecodeErrorKind::SeekFailed
         | DecodeErrorKind::BackendUnavailable
@@ -402,7 +406,12 @@ impl From<&HlsFailure> for SourceFailure {
         let kind = match error {
             HlsFailure::Playlist(_) | HlsFailure::Codec(_) => SourceFailureKind::UnsupportedMedia,
             HlsFailure::Decryption(_) => SourceFailureKind::DrmKeyRefused,
-            HlsFailure::Other(_) => SourceFailureKind::Other,
+            HlsFailure::Other(other) => other
+                .cause
+                .as_deref()
+                .map_or(SourceFailureKind::Other, |net| {
+                    SourceFailureKind::classify(net)
+                }),
         };
         Self::new(kind, error.to_string())
     }
@@ -640,6 +649,20 @@ mod tests {
             (decode(DecodeErrorKind::InvalidData), UnsupportedMedia),
             (decode(DecodeErrorKind::SeekOutOfRange), UnsupportedRange),
             (decode(DecodeErrorKind::Io), Other),
+            (
+                decode(DecodeErrorKind::Refused {
+                    status: 401,
+                    retry_after_secs: None,
+                }),
+                AuthExpired,
+            ),
+            (
+                decode(DecodeErrorKind::Refused {
+                    status: 429,
+                    retry_after_secs: Some(30),
+                }),
+                limited(Some(30)),
+            ),
             (PlaybackFault::OutputRateMismatch, Other),
         ] {
             let failure = SourceFailure::from(fault);
@@ -676,6 +699,36 @@ mod tests {
         }
         assert_eq!(
             SourceFailure::from(&FileError::Io(FileIoError::from("disk full"))).kind,
+            Other
+        );
+    }
+
+    /// A refused HLS segment classifies from the typed network cause its
+    /// settlement keeps, under the same rules as any refused fetch; without a
+    /// cause it stays unclassified.
+    #[kithara::test]
+    fn an_hls_fetch_failure_classifies_from_its_typed_cause() {
+        for (cause, expected) in [
+            (status(401, None, None), AuthExpired),
+            (
+                status(429, None, Some(30)),
+                RateLimited {
+                    retry_after_secs: Some(30),
+                },
+            ),
+        ] {
+            let failure = SourceFailure::from(&HlsFailure::Other(OtherFailure::net(
+                "segment fetch failed",
+                cause,
+            )));
+            assert_eq!(failure.kind, expected, "{failure:?}");
+            assert_eq!(failure.detail, "other: segment fetch failed");
+        }
+        assert_eq!(
+            SourceFailure::from(&HlsFailure::Other(OtherFailure::from(
+                "playlist unreachable".to_owned()
+            )))
+            .kind,
             Other
         );
     }

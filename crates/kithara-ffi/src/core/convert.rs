@@ -998,6 +998,20 @@ mod tests {
                 },
             ),
             (
+                TrackFailureKind::Decode {
+                    kind: DecodeErrorKind::Refused {
+                        status: 429,
+                        retry_after_secs: Some(30),
+                    },
+                },
+                FfiTrackFailureKind::Decode {
+                    kind: FfiDecodeErrorKind::Refused {
+                        status: 429,
+                        retry_after_secs: Some(30),
+                    },
+                },
+            ),
+            (
                 TrackFailureKind::RecreateFailed { offset: 4096 },
                 FfiTrackFailureKind::RecreateFailed { offset: 4096 },
             ),

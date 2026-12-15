@@ -18,7 +18,7 @@ use kithara_test_utils::kithara;
 use tracing::{debug, error, warn};
 
 use crate::{
-    DrmEvent, HlsEvent, HlsFailure,
+    DrmEvent, HlsEvent, HlsFailure, OtherFailure,
     segment::state::{
         Downloading, Failed, Loaded, Missing, SegmentPhase, SegmentSlotState, Unpublished,
     },
@@ -395,7 +395,7 @@ where
                 "terminal fetch failure — slot parked Failed, will not re-dispatch"
             );
             bus.publish(HlsEvent::Error {
-                error: HlsFailure::Other("segment fetch failed".to_string()),
+                error: HlsFailure::Other(OtherFailure::net("segment fetch failed", e.clone())),
             });
             handle.into_failed();
         } else {

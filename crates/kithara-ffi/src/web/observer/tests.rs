@@ -727,6 +727,29 @@ fn track_failure_preserves_kind_offset_and_epoch() {
             Some(MAX_SAFE_INTEGER_F64),
         ),
         (
+            FfiTrackFailureKind::Decode {
+                kind: FfiDecodeErrorKind::Refused {
+                    status: 401,
+                    retry_after_secs: None,
+                },
+            },
+            "Decode",
+            Some("Refused"),
+            None,
+        ),
+        (
+            FfiTrackFailureKind::Decode {
+                kind: FfiDecodeErrorKind::Refused {
+                    status: 429,
+                    // Above 2^53 a `Number` rounds; the payload must not.
+                    retry_after_secs: Some(u64::MAX),
+                },
+            },
+            "Decode",
+            Some("Refused"),
+            None,
+        ),
+        (
             FfiTrackFailureKind::SourceCancelled,
             "SourceCancelled",
             None,
@@ -777,8 +800,8 @@ fn source_failure(kind: FfiSourceFailureKind, detail: &str) -> FfiSourceFailure 
 }
 
 /// Every failure-carrying event encodes `failure` as `{ kind, detail }`, with
-/// `retry_after_secs` as a number or `null` for a rate-limited kind, and
-/// decodes back to the failure it set out with.
+/// `retry_after_secs` as a lossless integer or `null` for a rate-limited
+/// kind, and decodes back to the failure it set out with.
 fn assert_source_failure_round_trip(failure: &FfiSourceFailure) {
     let item_id = TrackId(11);
     let status = FfiTrackStatus::Failed {
@@ -809,10 +832,10 @@ fn assert_source_failure_round_trip(failure: &FfiSourceFailure) {
             marshal::get_str(&wire, "detail").as_deref(),
             Some(failure.detail.as_str())
         );
-        let delay = marshal::get_f64(&wire, "retry_after_secs");
+        let delay = marshal::get_u64(&wire, "retry_after_secs");
         match failure.kind {
             FfiSourceFailureKind::RateLimited { retry_after_secs } => {
-                assert_eq!(delay, retry_after_secs.and_then(num_traits::cast));
+                assert_eq!(delay, retry_after_secs);
                 assert!(Reflect::has(&wire, &JsValue::from_str("retry_after_secs")).expect("has"));
             }
             _ => assert!(delay.is_none()),
@@ -856,6 +879,9 @@ fn source_failure_round_trips_every_kind_and_retry_after() {
         kind(FfiSourceFailureKind::Unavailable),
         limited(Some(30)),
         limited(None),
+        // Above 2^53 a `Number` rounds; the wire must not.
+        limited(Some(9_007_199_254_740_993)),
+        limited(Some(u64::MAX)),
         kind(FfiSourceFailureKind::Offline),
         kind(FfiSourceFailureKind::TransientNetwork),
         kind(FfiSourceFailureKind::UnsupportedRange),

@@ -2,6 +2,7 @@
 
 use std::{error::Error as StdError, io};
 
+use kithara_net::NetError;
 use thiserror::Error;
 
 /// Unified source error, surfaced by every `Source` impl.
@@ -107,6 +108,31 @@ where
 
 /// Result type for `kithara-stream`.
 pub type StreamResult<T> = Result<T, StreamError>;
+
+/// The HTTP refusal named anywhere in `error`'s chain: the response status
+/// and its `Retry-After` hint, recovered from a typed [`NetError`] through
+/// `source()` and `io::Error` payloads rather than from formatted text.
+#[must_use]
+pub fn net_refusal(error: &(dyn StdError + 'static)) -> Option<(u16, Option<u64>)> {
+    let mut current = Some(error);
+    while let Some(err) = current {
+        if let Some(net) = err.downcast_ref::<NetError>() {
+            return match net.cause() {
+                NetError::Status {
+                    status,
+                    retry_after_secs,
+                    ..
+                } => Some((status.get(), *retry_after_secs)),
+                _ => None,
+            };
+        }
+        current = err
+            .downcast_ref::<io::Error>()
+            .and_then(io::Error::get_ref)
+            .map_or_else(|| err.source(), Some);
+    }
+    None
+}
 
 #[cfg(test)]
 mod tests {

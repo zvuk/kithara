@@ -675,6 +675,11 @@ pub enum FfiDecodeErrorKind {
     BackendStatus,
     Interrupted,
     Backend,
+    /// A refused HTTP fetch, with its status and `Retry-After` hint.
+    Refused {
+        status: u16,
+        retry_after_secs: Option<u64>,
+    },
     #[mirror(skip)]
     Unknown,
 }
@@ -1292,6 +1297,16 @@ mod tests {
                 FfiDecodeErrorKind::Interrupted,
             ),
             (DecodeErrorKind::Backend, FfiDecodeErrorKind::Backend),
+            (
+                DecodeErrorKind::Refused {
+                    status: 429,
+                    retry_after_secs: Some(30),
+                },
+                FfiDecodeErrorKind::Refused {
+                    status: 429,
+                    retry_after_secs: Some(30),
+                },
+            ),
         ] {
             assert_eq!(FfiDecodeErrorKind::from(source), expected);
         }

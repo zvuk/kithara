@@ -2,7 +2,7 @@ use js_sys::{Array, Reflect};
 use wasm_bindgen::{JsCast, JsValue};
 
 use super::marshal::{
-    consts::FAILURE, discriminant, get_bool, get_f64, get_failure, get_str, narrow_f32,
+    consts::FAILURE, discriminant, get_bool, get_f64, get_failure, get_str, get_u64, narrow_f32,
 };
 use crate::types::{
     FfiAudioCodecKind, FfiCancelReason, FfiContainerKind, FfiDecodeErrorClass, FfiDecodeErrorKind,
@@ -56,7 +56,7 @@ pub(crate) fn decode_item_event(data: &JsValue) -> Option<FfiItemEvent> {
         },
         "DecodeError" => FfiItemEvent::DecodeError {
             class: ItemDecode::decode_decode_error_class(get_str(data, "class")),
-            kind: ItemDecode::decode_decode_error_kind(get_str(data, "decode_kind")),
+            kind: ItemDecode::decode_decode_error_kind(data)?,
             codec: get_str(data, "codec")
                 .map(|value| ItemDecode::decode_audio_codec_kind(Some(value))),
             detail: get_str(data, "detail").unwrap_or_default(),
@@ -310,8 +310,9 @@ impl ItemDecode {
         }
     }
 
-    fn decode_decode_error_kind(value: Option<String>) -> FfiDecodeErrorKind {
-        match value.as_deref() {
+    fn decode_decode_error_kind(data: &JsValue) -> Option<FfiDecodeErrorKind> {
+        let value = get_str(data, "decode_kind");
+        Some(match value.as_deref() {
             Some("Io") => FfiDecodeErrorKind::Io,
             Some("UnsupportedCodec") => FfiDecodeErrorKind::UnsupportedCodec,
             Some("UnsupportedContainer") => FfiDecodeErrorKind::UnsupportedContainer,
@@ -325,8 +326,12 @@ impl ItemDecode {
             Some("BackendStatus") => FfiDecodeErrorKind::BackendStatus,
             Some("Interrupted") => FfiDecodeErrorKind::Interrupted,
             Some("Backend") => FfiDecodeErrorKind::Backend,
+            Some("Refused") => FfiDecodeErrorKind::Refused {
+                status: Self::narrow_u16(get_f64(data, "decode_status")?),
+                retry_after_secs: get_u64(data, "decode_retry_after_secs"),
+            },
             _ => FfiDecodeErrorKind::Unknown,
-        }
+        })
     }
 
     fn decode_decoder_backend(value: Option<String>) -> FfiDecoderBackend {
@@ -414,7 +419,7 @@ impl ItemDecode {
         let value = get_str(data, "reason");
         Some(match value.as_deref() {
             Some("Decode") => FfiTrackFailureKind::Decode {
-                kind: Self::decode_decode_error_kind(get_str(data, "decode_kind")),
+                kind: Self::decode_decode_error_kind(data)?,
             },
             Some("RecreateFailed") => FfiTrackFailureKind::RecreateFailed {
                 offset: Self::narrow_u64(get_f64(data, "offset")?),
