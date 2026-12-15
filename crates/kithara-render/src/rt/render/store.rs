@@ -45,11 +45,9 @@ impl FxSlotStore {
         let mut cells: Vec<ParamCell> = Vec::new();
         for slot in initial.slots() {
             let start = cells.len();
-            let iter = slot
-                .params()
-                .iter()
-                .map(|p| ParamCell(p.authority(), p.value(), 1));
-            cells.extend(iter);
+            for p in slot.params() {
+                cells.push(ParamCell(p.authority(), p.value(), 1));
+            }
             slots.push(SlotMeta(1, slot.params().len(), start));
         }
         let cap = root_capacity.saturating_mul(cells.len());
@@ -133,10 +131,6 @@ impl FxSlotStore {
         next.map_or(frames, |e| e.offset)
     }
 
-    pub(crate) fn param_count(&self, slot: usize) -> usize {
-        self.slots.get(slot).map_or(0, |meta| meta.1)
-    }
-
     /// Records one applied change at `offset` in the current block without allocating.
     pub fn record_change(&mut self, offset: usize, seq: Seq, change: FxSlotChange) {
         let Some(flat) = self.flat_index(change.slot, change.change.index) else {
@@ -180,14 +174,6 @@ impl FxSlotStore {
         }
     }
 
-    pub(crate) fn slot_count(&self) -> usize {
-        self.slots.len()
-    }
-
-    pub(crate) fn slot_revision(&self, slot: usize) -> u64 {
-        self.slots.get(slot).map_or(0, |meta| meta.0)
-    }
-
     pub(crate) fn value_at(&self, slot: usize, index: usize, offset: usize) -> Option<f64> {
         let flat = self.flat_index(slot, index)?;
         if !self.has_block_changes {
@@ -200,6 +186,19 @@ impl FxSlotStore {
             .find(|e| e.offset <= offset && e.change.slot == slot && e.change.change.index == index)
             .map_or(self.before[flat].1, |e| e.change.change.value);
         Some(val)
+    }
+
+    delegate::delegate! {
+        to self.slots {
+            #[expr($.map_or(0, |meta| meta.1))]
+            #[call(get)]
+            pub(crate) fn param_count(&self, slot: usize) -> usize;
+            #[call(len)]
+            pub(crate) fn slot_count(&self) -> usize;
+            #[expr($.map_or(0, |meta| meta.0))]
+            #[call(get)]
+            pub(crate) fn slot_revision(&self, slot: usize) -> u64;
+        }
     }
 }
 

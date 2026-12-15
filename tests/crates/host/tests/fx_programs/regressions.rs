@@ -311,20 +311,19 @@ async fn finite_extreme_program_values_stay_inside_the_effect_descriptor() {
 
 #[kithara::test(tokio, platform = all)]
 async fn session_rack_supplies_deck_slots_in_order() {
-    use kithara::{effects::FxSlotParam, host::HostConfig, play::FxSlotChange};
+    use kithara::{
+        effects::FxSlotParam, host::HostConfig, play::FxSlotChange, queue::QueueControl,
+    };
     use kithara_integration_tests::{bufpool_ext::pools, offline::fx_slot_with_params};
     let empty = OfflinePlayer::new(HostConfig::offline(pools()).build()).await;
     empty.render(64).await;
     assert!(empty.deck_snapshot().fx.is_empty());
     empty.close().await;
 
-    let tp = tone()
-        .parameters()
-        .iter()
-        .cloned()
-        .zip([1.0, 1.0, 0.0])
-        .map(|(d, v)| FxSlotParam::checked(d, v).expect("tone"))
-        .collect();
+    let mut tp = Vec::new();
+    for (d, v) in tone().parameters().iter().cloned().zip([1.0, 1.0, 0.0]) {
+        tp.push(FxSlotParam::checked(d, v).expect("tone"));
+    }
     let player = OfflinePlayer::with_fx_rack(
         vec![
             fx_slot_with_params(tp, tone),
@@ -345,11 +344,8 @@ async fn session_rack_supplies_deck_slots_in_order() {
         .with_queue(move |queue| queue.fx(When::Next, crate::deck_fx::wet_units(2)))
         .await
         .expect("open both inserts");
-    player
-        .host()
-        .fx(When::Next, vec![FxSlotChange::new(0, 0, 0.5)])
-        .await
-        .expect("halve the first slot's gain");
+    let half = vec![FxSlotChange::new(0, 0, 0.5)];
+    player.host().fx(When::Next, half).await.expect("halve");
     let expected = (INPUT * 0.5).powi(2);
     let warm = render(&player, WARM, 64).await;
     assert!((warm[warm.len() - 1] - expected).abs() <= f32::EPSILON);
@@ -368,11 +364,13 @@ async fn session_rack_supplies_deck_slots_in_order() {
         .await
         .expect("later deck");
     let _ = render(&player, 64, 64).await;
+    player
+        .run(later.control(), QueueControl::tick)
+        .await
+        .expect("t");
     let p0 = fx(0, FxTarget::Param(0));
-    assert_eq!(
-        observed.lock().parameter(p0).expect("seeded").value(),
-        Some(0.5)
-    );
+    let seeded = observed.lock().parameter(p0).expect("seeded");
+    assert_eq!(seeded.value(), Some(0.5));
     let knot = ParameterKnot::new(after(observed.lock().at, 64), 1.5, CurveShape::HOLD).expect("k");
     let prog = DeckProgram::new(p0, vec![knot]).expect("override");
     player
@@ -382,6 +380,10 @@ async fn session_rack_supplies_deck_slots_in_order() {
         .await
         .expect("later deck programs its own insert tone");
     let pcm = render(&player, WARM, 64).await;
+    player
+        .run(later.control(), QueueControl::tick)
+        .await
+        .expect("t");
     assert!(
         (pcm[pcm.len() - 1] - expected).abs() <= f32::EPSILON,
         "the later deck's insert program must not change the first processor"
