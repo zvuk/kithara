@@ -1339,6 +1339,7 @@ mod tests {
     #[test]
     fn no_affected_route_carries_the_encoded_media_campaign_without_its_input_declarations()
     -> Result<()> {
+        type DeclaredGroup<'a> = (&'a str, &'a BTreeSet<String>, &'a [&'a str]);
         let root = crate::testing::workspace::root();
         let project = ProjectConfig::load(&root)?;
         let profiles: BTreeMap<String, NamedInput> = toml::Value::Table(project.affected.clone())
@@ -1358,7 +1359,7 @@ mod tests {
                 glob::Pattern::new(glob).with_context(|| format!("parse affected input {glob}"))?;
             if let Some(custody) = &input.custody {
                 if campaign_paths.iter().any(|path| pattern.matches(path)) {
-                    let declared: [(&str, &BTreeSet<String>, &[&str]); 4] = [
+                    let declared: [DeclaredGroup<'_>; 4] = [
                         (
                             "config",
                             &custody.config,
