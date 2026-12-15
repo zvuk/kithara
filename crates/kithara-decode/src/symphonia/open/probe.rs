@@ -20,6 +20,7 @@ use super::super::{
     SymphoniaConfig,
     adapter::ReadSeekAdapter,
     codec::{get_probe, get_probe_without_wave},
+    error::from_symphonia,
 };
 use crate::error::{DecodeError, DecodeResult};
 
@@ -155,7 +156,7 @@ where
         get_probe()
     }
     .probe(&probe_hint, mss, format_opts, meta_opts)
-    .map_err(DecodeError::backend)?;
+    .map_err(from_symphonia)?;
     let wav_block_align = match (format_reader.format_info().format, wav_block_align) {
         (FORMAT_ID_WAVE, Some(align)) => Some(align),
         (FORMAT_ID_WAVE, None) => {
