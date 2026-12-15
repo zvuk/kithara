@@ -1986,6 +1986,7 @@ fn render_mid_overlap_tempo_drop() -> MidOverlapCapture {
     let mut cursor = 0_u64;
     let mut loud_at = None;
     let mut next_at = None;
+    let mut tempo_requested_at = None;
     let mut tempo_changed_at = None;
     let mut handover = None;
     let mut outgoing_on = None;
@@ -2054,14 +2055,19 @@ fn render_mid_overlap_tempo_drop() -> MidOverlapCapture {
                 }
             }
         }
-        if tempo_changed_at.is_none() && next_at.is_some_and(|at| cursor >= at + bar / 4) {
+        if tempo_requested_at.is_some()
+            && tempo_changed_at.is_none()
+            && player.session_tempo().ok() == Some(MID_OVERLAP_TARGET_BPM)
+        {
+            tempo_changed_at = Some(cursor);
+        }
+        if tempo_requested_at.is_none() && next_at.is_some_and(|at| cursor >= at + bar / 4) {
             match player.set_session_tempo(MID_OVERLAP_TARGET_BPM) {
                 Ok(()) => {
-                    tempo_changed_at = Some(cursor);
-                    assert_eq!(
-                        player.session_tempo().expect("read shifted Host BPM"),
-                        MID_OVERLAP_TARGET_BPM
-                    );
+                    tempo_requested_at = Some(cursor);
+                    if player.session_tempo().ok() == Some(MID_OVERLAP_TARGET_BPM) {
+                        tempo_changed_at = Some(cursor);
+                    }
                 }
                 Err(tempo_error) => {
                     error = Some(format!("set_session_tempo: {tempo_error}"));
