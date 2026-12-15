@@ -249,9 +249,16 @@ where
             );
             *active = Some(super::initial::InitialFetch::new(response, cmd));
         }
+        self.park_on_running_fetch(inner);
+        let watermark = self
+            .writer
+            .lock()
+            .as_ref()
+            .map_or(0, |writer| writer.max_watermark());
+        let total = inner.source.coord.total_bytes();
         let completed = active
             .as_mut()
-            .is_some_and(|fetch| fetch.poll(cx).is_ready());
+            .is_some_and(|fetch| fetch.poll(cx, watermark, total).is_ready());
         if completed {
             active.take();
         }

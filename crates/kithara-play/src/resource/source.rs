@@ -155,6 +155,19 @@ pub(crate) enum ResolvedSource {
     },
 }
 
+fn without_credentials(headers: kithara_net::Headers) -> kithara_net::Headers {
+    let mut retained = kithara_net::Headers::default();
+    for (name, value) in headers.iter() {
+        if !["authorization", "proxy-authorization", "cookie"]
+            .iter()
+            .any(|sensitive| name.eq_ignore_ascii_case(sensitive))
+        {
+            retained.insert(name, value);
+        }
+    }
+    retained
+}
+
 fn network_error(error: NetError) -> DecodeError {
     DecodeError::Io {
         source: std::io::Error::other(error),
@@ -201,13 +214,13 @@ async fn collect_playlist(
     Ok(Bytes::copy_from_slice(playlist_start(&bytes)))
 }
 
-pub(crate) async fn resolve_source<S, B: Default + Sync>(
-    config: &ResourceConfig<S, B>,
+pub(crate) async fn resolve_source<S, B: Default + Send + Sync>(
+    config: &mut ResourceConfig<S, B>,
 ) -> Result<ResolvedSource, DecodeError>
 where
     S: HasPool<u8> + Send + Sync + 'static,
 {
-    if let Some(cancel) = &config.cancel {
+    if let Some(cancel) = config.cancel.clone() {
         kithara_platform::tokio::select! {
             biased;
             () = cancel.cancelled() => Err(network_error(NetError::Cancelled)),
@@ -218,8 +231,8 @@ where
     }
 }
 
-async fn resolve_uncancelled<S, B: Default + Sync>(
-    config: &ResourceConfig<S, B>,
+async fn resolve_uncancelled<S, B: Default + Send + Sync>(
+    config: &mut ResourceConfig<S, B>,
 ) -> Result<ResolvedSource, DecodeError>
 where
     S: HasPool<u8> + Send + Sync + 'static,
@@ -261,7 +274,11 @@ where
         )
         .await;
     let mut response = response.map_err(network_error)?;
-    let url = response.url.clone().unwrap_or_else(|| url.clone());
+    let effective_url = response.url.clone().unwrap_or_else(|| url.clone());
+    if url.origin() != effective_url.origin() {
+        config.headers = config.headers.take().map(without_credentials);
+    }
+    let url = effective_url;
     let class = classify_headers(response.headers.get("content-type"));
     let prefix = if class == HeaderClass::InspectBody {
         read_prefix(&mut response).await?
@@ -294,6 +311,18 @@ mod tests {
     use kithara_test_utils::kithara;
 
     use super::*;
+
+    #[kithara::test]
+    fn credential_filter_is_case_insensitive_and_preserves_other_headers() {
+        let mut headers = kithara_net::Headers::default();
+        for name in ["aUtHoRiZaTiOn", "pRoXy-AuThOrIzAtIoN", "CoOkIe"] {
+            headers.insert(name, "source-only");
+        }
+        headers.insert("x-request-id", "retained");
+        let filtered = without_credentials(headers);
+        assert_eq!(filtered.iter().count(), 1);
+        assert_eq!(filtered.get("x-request-id"), Some("retained"));
+    }
 
     #[kithara::test]
     #[case(Some("Application/X-MpegURL; charset=utf-8"), HeaderClass::Hls)]

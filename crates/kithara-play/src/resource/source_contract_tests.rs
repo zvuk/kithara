@@ -141,7 +141,7 @@ async fn generic_binary_bytes_survive_the_one_shot_handoff(#[case] bytes: &'stat
         }
     }))
     .await;
-    let resolved = resolve_source(&config(server.url("/stream")))
+    let resolved = resolve_source(&mut config(server.url("/stream")))
         .await
         .expect("resolved binary source");
     let ResolvedSource::File {
@@ -327,9 +327,230 @@ async fn playlist_marker_past_the_prefix_limit_is_not_inspected() {
     }))
     .await;
     assert!(matches!(
-        resolve_source(&config(server.url("/bounded")))
+        resolve_source(&mut config(server.url("/bounded")))
             .await
             .expect("bounded probe"),
         ResolvedSource::File { .. }
     ));
+}
+
+fn credentials() -> kithara_net::Headers {
+    let mut headers = kithara_net::Headers::default();
+    headers.insert("aUtHoRiZaTiOn", "Bearer source-only");
+    headers.insert("pRoXy-AuThOrIzAtIoN", "Basic source-only");
+    headers.insert("CoOkIe", "session=source-only");
+    headers.insert("x-source-test", "retained");
+    headers
+}
+
+fn assert_no_credentials(request: &Request<Body>) {
+    for name in ["authorization", "proxy-authorization", "cookie"] {
+        assert!(!request.headers().contains_key(name), "leaked {name}");
+    }
+    assert_eq!(request.headers()["x-source-test"], "retained");
+}
+
+#[kithara::test(native, tokio)]
+async fn cross_origin_hls_redirect_drops_credentials_on_followup_requests() {
+    let media_requests = Arc::new(AtomicUsize::new(0));
+    let captured = Arc::clone(&media_requests);
+    let destination = TestHttpServer::new(Router::new().fallback(move |request: Request<Body>| {
+        let captured = Arc::clone(&captured);
+        async move {
+            match request.uri().path() {
+                "/entry" => {
+                    ([("content-type", "application/vnd.apple.mpegurl")], MASTER).into_response()
+                }
+                "/media.m3u8" => {
+                    assert_no_credentials(&request);
+                    captured.fetch_add(1, Ordering::SeqCst);
+                    MEDIA.into_response()
+                }
+                _ => StatusCode::NOT_FOUND.into_response(),
+            }
+        }
+    }))
+    .await;
+    let target = destination.url("/entry").to_string();
+    let origin = TestHttpServer::new(Router::new().fallback(move |request: Request<Body>| {
+        let target = target.clone();
+        async move {
+            assert_eq!(request.headers()["authorization"], "Bearer source-only");
+            assert_eq!(
+                request.headers()["proxy-authorization"],
+                "Basic source-only"
+            );
+            assert_eq!(request.headers()["cookie"], "session=source-only");
+            Redirect::temporary(&target)
+        }
+    }))
+    .await;
+    let mut input = config(origin.url("/stream"));
+    input.headers = Some(credentials());
+    let metadata = Resource::probe_metadata(input, pools())
+        .await
+        .expect("redirected HLS metadata");
+    assert_eq!(metadata.duration, Some(Duration::from_secs(2)));
+    assert_eq!(media_requests.load(Ordering::SeqCst), 1);
+}
+
+type FileSource = <kithara_file::File<TestPools> as kithara_stream::StreamType>::Source;
+
+async fn open_initial_file(
+    mut input: ResourceConfig<TestPools>,
+) -> (
+    FileSource,
+    AssetStore<TestPools>,
+    kithara_assets::ResourceKey,
+) {
+    use kithara_assets::AssetResource;
+    use kithara_stream::StreamType;
+
+    let ResolvedSource::File { src, response } = resolve_source(&mut input)
+        .await
+        .expect("progressive source")
+    else {
+        panic!("expected a progressive response");
+    };
+    input.src = src;
+    let key = input
+        .asset_key(&AssetResource::Source {
+            extension: "bin".to_owned(),
+        })
+        .expect("file cache key");
+    let store = input.store.clone();
+    let audio = input.build_file_config(None, response);
+    let source = kithara_file::File::<TestPools>::create(audio.stream().clone())
+        .await
+        .expect("initial file source");
+    (source, store, key)
+}
+
+async fn wait_for_cached(
+    store: &AssetStore<TestPools>,
+    key: &kithara_assets::ResourceKey,
+    range: std::ops::Range<u64>,
+) {
+    time::timeout(Duration::from_secs(2), async {
+        while !store.contains_range(key, range.clone()) {
+            time::sleep(Duration::from_millis(1)).await;
+        }
+    })
+    .await
+    .expect("initial bytes reached the cache");
+}
+
+#[kithara::test(native, tokio)]
+#[case(None)]
+#[case(Some(512))]
+async fn initial_file_seek_cancels_a_stalled_body_and_drops_cross_origin_credentials(
+    #[case] look_ahead: Option<u64>,
+) {
+    use kithara_stream::Source;
+
+    let (ranges, mut observed) = mpsc::unbounded_channel();
+    let destination = TestHttpServer::new(Router::new().fallback(move |request: Request<Body>| {
+        let ranges = ranges.clone();
+        async move {
+            if let Some(range) = request.headers().get("range") {
+                assert_no_credentials(&request);
+                ranges
+                    .send(range.to_str().expect("range header").to_owned())
+                    .expect("range observer");
+                return Response::builder()
+                    .status(StatusCode::PARTIAL_CONTENT)
+                    .header("content-range", "bytes 3072-4095/4096")
+                    .body(Body::from(vec![7_u8; 1024]))
+                    .expect("ranged response");
+            }
+            let body = futures::stream::once(async {
+                Ok::<_, std::io::Error>(Bytes::from(vec![7_u8; 512]))
+            })
+            .chain(futures::stream::once(future::pending::<
+                Result<Bytes, std::io::Error>,
+            >()));
+            Response::builder()
+                .header("content-type", "audio/wav")
+                .header("content-length", "4096")
+                .header("accept-ranges", "bytes")
+                .body(Body::from_stream(body))
+                .expect("stalled response")
+        }
+    }))
+    .await;
+    let target = destination.url("/entry").to_string();
+    let origin = TestHttpServer::new(Router::new().fallback(move || {
+        let target = target.clone();
+        async move { Redirect::temporary(&target) }
+    }))
+    .await;
+    let mut input = config(origin.url("/stream"));
+    input.headers = Some(credentials());
+    input.file.look_ahead_bytes = look_ahead;
+    let (mut source, store, key) = open_initial_file(input).await;
+    wait_for_cached(&store, &key, 0..512).await;
+    source.set_position(3072);
+    let _ = source.wait_range(3072..4096, Some(Duration::ZERO), None);
+    let range = time::timeout(Duration::from_secs(2), observed.recv())
+        .await
+        .expect("seek replaces stalled initial GET")
+        .expect("replacement range");
+    assert!(range.starts_with("bytes=3072-"), "{range}");
+    wait_for_cached(&store, &key, 3072..4096).await;
+    let mut tail = [0_u8; 1024];
+    assert!(
+        matches!(source.read_at(3072, &mut tail).expect("seek target"), kithara_stream::ReadOutcome::Bytes(count) if count.get() == tail.len())
+    );
+    assert_eq!(tail, [7_u8; 1024]);
+}
+
+#[kithara::test(native, tokio)]
+async fn initial_file_obeys_watermark_and_replays_the_unread_chunk_tail() {
+    use kithara_stream::{ReadOutcome, Source};
+
+    let requests = Arc::new(AtomicUsize::new(0));
+    let captured = Arc::clone(&requests);
+    let bytes: Vec<u8> = (0..4096)
+        .map(|index| u8::try_from(index % 251).expect("byte-sized remainder"))
+        .collect();
+    let expected = bytes.clone();
+    let server = TestHttpServer::new(Router::new().fallback(move |request: Request<Body>| {
+        let captured = Arc::clone(&captured);
+        let bytes = bytes.clone();
+        async move {
+            assert!(request.headers().get("range").is_none());
+            captured.fetch_add(1, Ordering::SeqCst);
+            ([("content-type", "audio/wav")], bytes)
+        }
+    }))
+    .await;
+    let mut input = config(server.url("/entry"));
+    input.file.look_ahead_bytes = Some(512);
+    let (mut source, store, key) = open_initial_file(input).await;
+    wait_for_cached(&store, &key, 0..512).await;
+    time::sleep(Duration::from_millis(20)).await;
+    assert!(
+        !store.contains_range(&key, 512..513),
+        "prefetch exceeded the watermark"
+    );
+    let _ = source.wait_range(512..1024, Some(Duration::ZERO), None);
+    wait_for_cached(&store, &key, 0..1024).await;
+    time::sleep(Duration::from_millis(20)).await;
+    assert!(
+        !store.contains_range(&key, 1024..1025),
+        "prefetch ignored the updated watermark"
+    );
+    let mut received = vec![0_u8; 1024];
+    assert!(
+        matches!(source.read_at(0, &mut received).expect("cached prefix"), ReadOutcome::Bytes(count) if count.get() == received.len())
+    );
+    assert_eq!(received, expected[..1024]);
+    let _ = source.wait_range(1024..4096, Some(Duration::ZERO), None);
+    wait_for_cached(&store, &key, 0..4096).await;
+    let mut complete = vec![0_u8; 4096];
+    assert!(
+        matches!(source.read_at(0, &mut complete).expect("full cached body"), ReadOutcome::Bytes(count) if count.get() == complete.len())
+    );
+    assert_eq!(complete, expected);
+    assert_eq!(requests.load(Ordering::SeqCst), 1);
 }

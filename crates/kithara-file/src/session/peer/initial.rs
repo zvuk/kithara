@@ -39,7 +39,12 @@ impl InitialFetch {
         }
     }
 
-    pub(super) fn poll(&mut self, cx: &mut Context<'_>) -> Poll<()> {
+    pub(super) fn poll(
+        &mut self,
+        cx: &mut Context<'_>,
+        watermark: u64,
+        total: Option<u64>,
+    ) -> Poll<()> {
         if self.cancel.is_cancelled() {
             self.error = Some(NetError::Cancelled);
         }
@@ -48,6 +53,13 @@ impl InitialFetch {
         }
         // Bound each pass so another peer can run even with a hot body channel.
         for _ in 0..16 {
+            if total.is_some_and(|total| self.written == total) {
+                return self.finish();
+            }
+            let available = watermark.saturating_sub(self.written);
+            if available == 0 {
+                return Poll::Pending;
+            }
             match Pin::new(&mut self.response).poll_next(cx) {
                 Poll::Pending => return Poll::Pending,
                 Poll::Ready(None) => return self.finish(),
@@ -56,11 +68,18 @@ impl InitialFetch {
                     return self.finish();
                 }
                 Poll::Ready(Some(Ok(bytes))) => {
-                    if let Err(error) = (self.writer)(&bytes) {
+                    let count = bytes
+                        .len()
+                        .min(usize::try_from(available).unwrap_or(usize::MAX));
+                    if let Err(error) = (self.writer)(&bytes[..count]) {
                         self.error = Some(NetError::Decode(error.to_string()));
                         return self.finish();
                     }
-                    self.written += bytes.len() as u64;
+                    self.written += count as u64;
+                    if count < bytes.len() {
+                        self.response.prepend(bytes.slice(count..));
+                        return Poll::Pending;
+                    }
                 }
             }
         }

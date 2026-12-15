@@ -89,7 +89,7 @@ impl Resource {
         S: HasPool<u8> + HasPool<f32> + Send + Sync + 'static,
     {
         let src: Arc<str> = Arc::from(config.src.to_string());
-        let source_type = resolve_source(&config).await?;
+        let source_type = resolve_source(&mut config).await?;
         let wake: Arc<dyn kithara_stream::WorkerWake> = Arc::new(StreamWake::new(wake));
         Ok(match source_type {
             ResolvedSource::File {
@@ -138,7 +138,7 @@ impl Resource {
         B: Default + ResamplerBackend,
         S: HasPool<u8> + HasPool<f32> + Send + Sync + 'static,
     {
-        match resolve_source(&config).await? {
+        match resolve_source(&mut config).await? {
             ResolvedSource::Hls { url, playlist } => {
                 config.src = super::super::ResourceSrc::Url(url);
                 let hls_config = config.build_hls_stream_config(pools, playlist)?;
@@ -315,7 +315,7 @@ impl ResourceLoad {
                 Box::pin(async move {
                     let src: Arc<str> = Arc::from(config.src.to_string());
                     let mut config = config;
-                    let source_type = resolve_source(&config).await?;
+                    let source_type = resolve_source(&mut config).await?;
                     let cancel = config.cancel.clone();
                     let (opened, lane, latency) = match source_type {
                         ResolvedSource::File { src, response } => {
