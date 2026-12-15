@@ -748,7 +748,7 @@ mod tests {
 
     use super::*;
     use crate::{
-        HostCommand, HostOwner,
+        HostCommand, HostOwner, OutputDeviceSnapshot,
         mock::{TestState, ask, registration, render_block, test_state},
         session::graph::install_deck,
     };

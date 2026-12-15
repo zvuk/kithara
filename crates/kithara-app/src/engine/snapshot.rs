@@ -4,7 +4,7 @@ use kithara::{
     abr::AbrMode,
     analysis::MusicalKey,
     effects::GainDb,
-    host::{DeckId, api::Tempo},
+    host::{DeckId, OutputDeviceSnapshot, api::Tempo},
     platform::sync::Arc,
     play::{
         EngineLoadSnapshot, OfflineDownloadStatus, OfflinePinEntry, ResourceSrc, SourceType,
@@ -32,7 +32,7 @@ pub struct OfflinePinView {
 #[derive(Clone)]
 pub struct EngineSnapshot {
     pub(crate) broadcast: BroadcastPhase,
-    pub(crate) output_device: kithara::host::OutputDeviceSnapshot,
+    pub(crate) output_device: OutputDeviceSnapshot,
     pub(crate) output_devices: Vec<kithara::host::OutputDeviceInfo>,
     pub(crate) eq_mode: EqMode,
     pub(crate) mix: MixState,

@@ -248,7 +248,7 @@ fn device_output_without_cpal_is_refused_without_activating_output() {
         root,
         view.clone(),
         crate::host::RealtimeStreamConfig {
-            output_device: Default::default(),
+            output_device: crate::OutputDeviceSelection::default(),
             output: crate::RealtimeOutput::Device,
             output_block_frames: None,
         },
