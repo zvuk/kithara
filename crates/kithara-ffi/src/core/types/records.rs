@@ -476,9 +476,6 @@ pub struct FfiTimeRange {
     derive(uniffi::Enum)
 )]
 pub enum FfiPlayerEvent {
-    TrackMetadataChanged {
-        item_id: TrackId,
-    },
     SynchronizationChanged {
         state: super::FfiSyncSnapshot,
     },
@@ -607,6 +604,9 @@ pub enum FfiPlayerEvent {
     AssetEvicted {
         asset_root: String,
         reason: FfiEvictReason,
+    },
+    TrackMetadataChanged {
+        item_id: TrackId,
     },
 }
 
@@ -875,9 +875,6 @@ pub enum FfiKeySource {
     derive(uniffi::Enum)
 )]
 pub enum FfiItemEvent {
-    TrackMetadataChanged {
-        metadata: FfiTrackMetadata,
-    },
     DurationChanged {
         seconds: f64,
     },
@@ -1082,6 +1079,9 @@ pub enum FfiItemEvent {
         variant: u32,
         segment_index: u32,
         detail: String,
+    },
+    TrackMetadataChanged {
+        metadata: FfiTrackMetadata,
     },
 }
 

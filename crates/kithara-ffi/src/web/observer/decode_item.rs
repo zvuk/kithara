@@ -1,4 +1,4 @@
-use js_sys::{Array, Reflect};
+use js_sys::{Array, Reflect, Uint8Array};
 use wasm_bindgen::{JsCast, JsValue};
 
 use super::marshal::{
@@ -8,12 +8,15 @@ use crate::types::{
     FfiAudioCodecKind, FfiCancelReason, FfiContainerKind, FfiDecodeErrorClass, FfiDecodeErrorKind,
     FfiDecoderBackend, FfiDecoderChangeCause, FfiFrameDomain, FfiItemEvent, FfiItemStatus,
     FfiKeyFailureStage, FfiKeySource, FfiPlaybackResamplerKind, FfiResamplerKind, FfiTimeRange,
-    FfiTotalBytesSource, FfiTrackFailureKind, FfiVariant,
+    FfiTotalBytesSource, FfiTrackFailureKind, FfiTrackMetadata, FfiVariant,
 };
 
 pub(crate) fn decode_item_event(data: &JsValue) -> Option<FfiItemEvent> {
     let kind = get_str(data, "kind")?;
     match kind.as_str() {
+        "TrackMetadataChanged" => Some(FfiItemEvent::TrackMetadataChanged {
+            metadata: decode_metadata(&Reflect::get(data, &JsValue::from_str("metadata")).ok()?)?,
+        }),
         "DurationChanged"
         | "LoadedRangesChanged"
         | "StatusChanged"
@@ -549,4 +552,31 @@ impl ItemDecode {
     fn narrow_u64(value: f64) -> u64 {
         num_traits::cast(value.max(0.0)).unwrap_or(0)
     }
+}
+
+fn decode_metadata(data: &JsValue) -> Option<FfiTrackMetadata> {
+    if !data.is_object() || data.is_null() {
+        return None;
+    }
+    let artwork = Reflect::get(data, &JsValue::from_str("artwork")).ok()?;
+    let artwork = if artwork.is_null() || artwork.is_undefined() {
+        None
+    } else {
+        Some(kithara::platform::sync::Arc::new(
+            artwork.dyn_into::<Uint8Array>().ok()?.to_vec(),
+        ))
+    };
+    Some(FfiTrackMetadata::from(&kithara::decode::TrackMetadata {
+        album: get_str(data, "album"),
+        album_artist: get_str(data, "album_artist"),
+        artist: get_str(data, "artist"),
+        artwork,
+        artwork_mime: get_str(data, "artwork_mime"),
+        bpm: get_f64(data, "bpm").map(narrow_f32),
+        initial_key: get_str(data, "initial_key"),
+        replaygain_album_gain_db: get_f64(data, "replaygain_album_gain_db").map(narrow_f32),
+        replaygain_track_gain_db: get_f64(data, "replaygain_track_gain_db").map(narrow_f32),
+        title: get_str(data, "title"),
+        track_number: get_f64(data, "track_number").map(ItemDecode::narrow_u32),
+    }))
 }
