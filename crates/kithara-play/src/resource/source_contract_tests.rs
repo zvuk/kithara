@@ -48,7 +48,7 @@ fn config(url: url::Url) -> ResourceConfig<TestPools> {
         .build()
 }
 
-fn count(requests: &Requests, method: Method, path: &str) -> usize {
+fn count(requests: &Requests, method: &Method, path: &str) -> usize {
     requests
         .lock()
         .get(&(method.to_string(), path.to_owned()))
@@ -106,10 +106,10 @@ async fn extensionless_playlist_probe_reuses_the_entry_get(
         .await
         .expect("playlist metadata");
     assert_eq!(metadata.duration, Some(Duration::from_secs(2)));
-    assert_eq!(count(&requests, Method::GET, "/stream"), 1);
-    assert_eq!(count(&requests, Method::GET, "/media.m3u8"), 1);
+    assert_eq!(count(&requests, &Method::GET, "/stream"), 1);
+    assert_eq!(count(&requests, &Method::GET, "/media.m3u8"), 1);
     assert!(requests.lock().keys().all(|(method, _)| method != "HEAD"));
-    assert_eq!(count(&requests, Method::GET, "/segment.ts"), 0);
+    assert_eq!(count(&requests, &Method::GET, "/segment.ts"), 0);
 }
 
 #[kithara::test(native, tokio)]
@@ -119,10 +119,10 @@ async fn redirected_playlist_uses_the_effective_base_url() {
         .await
         .expect("redirected metadata");
     assert_eq!(metadata.duration, Some(Duration::from_secs(2)));
-    assert_eq!(count(&requests, Method::GET, "/stream"), 1);
-    assert_eq!(count(&requests, Method::GET, "/final/entry"), 1);
-    assert_eq!(count(&requests, Method::GET, "/final/media.m3u8"), 1);
-    assert_eq!(count(&requests, Method::GET, "/media.m3u8"), 0);
+    assert_eq!(count(&requests, &Method::GET, "/stream"), 1);
+    assert_eq!(count(&requests, &Method::GET, "/final/entry"), 1);
+    assert_eq!(count(&requests, &Method::GET, "/final/media.m3u8"), 1);
+    assert_eq!(count(&requests, &Method::GET, "/media.m3u8"), 0);
     assert!(requests.lock().keys().all(|(method, _)| method != "HEAD"));
 }
 
