@@ -9,7 +9,7 @@ use std::{
 use anyhow::{Context, Result, bail};
 use kithara_analysis::{
     AnalysisDemand, AnalysisOutcome, AnalysisWorker, AnalysisWorkerConfig, AnalyzerBuilder,
-    TrackAnalysis,
+    TrackAnalysis, WeightedPreparation,
 };
 use kithara_assets::{AssetStore, StorageBackend};
 use kithara_audio::{Audio, AudioConfig};
@@ -67,7 +67,9 @@ async fn produce(input: PathBuf, cancel: CancelToken) -> Result<TrackAnalysis> {
         .bytes(PoolConfig::builder().max_buffers(32).build())
         .samples(PoolConfig::builder().max_buffers(64).build())
         .build()?;
-    let builder = AnalyzerBuilder::<NoResamplerBackend, _>::new(pools.clone()).with_energy();
+    let builder = AnalyzerBuilder::<NoResamplerBackend, _>::new(pools.clone())
+        .with_energy()
+        .with_weighted_loudness(WeightedPreparation::new(0, Vec::new())?);
     let worker = AnalysisWorker::new(
         AnalysisWorkerConfig::for_builder(builder)
             .cancel(cancel.clone())

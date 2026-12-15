@@ -73,9 +73,11 @@ impl TryFrom<&[u8]> for TrackAnalysis {
             .maybe_key(sections.key)
             .maybe_energy(sections.energy)
             .maybe_loudness(sections.loudness)
+            .maybe_weighted_loudness(sections.weighted)
             .maybe_active_bounds(sections.bounds)
             .build_snapshot();
         analysis.validate_metrics()?;
+        analysis.validate_weighted()?;
         Ok(analysis)
     }
 }
@@ -660,7 +662,7 @@ mod tests {
         oversized[8..12].copy_from_slice(&u32::MAX.to_le_bytes());
         assert!(matches!(decode(&oversized), Err(BlobError::TooLarge)));
         let original = read_frame(&bytes, *b"KAD\0").unwrap();
-        for id in [0, 8, 255] {
+        for id in [0, 9, 255] {
             let mut body = original.clone();
             body.extend([id, 0, 0, 0, 0, 0, 0, 0, 0]);
             let mut corrupt = Vec::new();
