@@ -1048,9 +1048,10 @@ async fn settle(owner: &mut Owner) {
 }
 
 #[kithara::test(native, tokio)]
-async fn a_stalled_analysis_pass_uses_the_virtual_progress_budget() {
+async fn a_stalled_analysis_pass_times_out_at_its_clock_budget() {
     let (_publisher, mut publications) = watch::channel(None::<AnalysisProgress>);
     let virtual_mode = ::kithara::platform::flash::ambient_snapshot();
+    let budget = pass_progress_budget(virtual_mode);
     let started = time::Instant::now();
     let real_started = time::WallInstant::now();
 
@@ -1070,28 +1071,42 @@ async fn a_stalled_analysis_pass_uses_the_virtual_progress_budget() {
         "timeout must not invent a publication"
     );
     if virtual_mode {
-        assert_eq!(
-            elapsed,
-            Duration::from_secs(2),
-            "retain the progress budget"
-        );
+        assert_eq!(elapsed, PASS_STALL, "retain the virtual progress budget");
         assert!(
             real_elapsed < Duration::from_secs(1),
             "a virtual progress budget must not park the host: {real_elapsed:?}"
         );
+    } else {
+        assert_eq!(budget, TestBudget::Long.timeout(false));
+        assert!(
+            elapsed >= budget,
+            "a real-clock stall waits the live pass budget: {elapsed:?}"
+        );
     }
 }
 
-/// A live pass publishes nothing while its trailing beat inference runs, which
-/// costs real seconds on the real clock. The virtual clock keeps the 2s stall
-/// budget, since busy compute does not advance it.
-async fn drive_once(owner: &mut Owner) {
-    let budget = timeout_for_clock(
-        TestBudget::Long.timeout(false),
-        PASS_STALL,
-        ::kithara::platform::flash::ambient_snapshot(),
+#[kithara::test(native, tokio)]
+async fn delayed_analysis_progress_counts_within_its_clock_budget() {
+    let delay = if ::kithara::platform::flash::ambient_snapshot() {
+        PASS_STALL / 2
+    } else {
+        PASS_STALL * 2
+    };
+
+    let result = try_drive_once(async {
+        time::sleep(delay).await;
+        true
+    })
+    .await;
+
+    assert!(
+        matches!(result, Ok(true)),
+        "progress {delay:?} after the wait began must count: {result:?}"
     );
-    if let Err(error) = time::timeout(budget, owner.drive()).await {
+}
+
+async fn drive_once(owner: &mut Owner) {
+    if let Err(error) = try_drive_once(owner.drive()).await {
         match owner.active.as_ref() {
             Some(Activity::Running(run)) => {
                 let changed = run.rx.has_changed();
@@ -1117,12 +1132,17 @@ async fn drive_once(owner: &mut Owner) {
     }
 }
 
-#[kithara::hang_watchdog(timeout = Duration::from_secs(2), ctx = String)]
+/// The wait for one step of a live pass. A pass publishes nothing while its
+/// trailing beat inference runs, which costs real seconds on the real clock.
+/// The virtual clock keeps the 2s stall budget, since busy compute does not
+/// advance it.
+const fn pass_progress_budget(virtual_clock: bool) -> Duration {
+    timeout_for_clock(TestBudget::Long.timeout(false), PASS_STALL, virtual_clock)
+}
+
 async fn try_drive_once(progress: impl Future<Output = bool>) -> Result<bool, time::TimeoutError> {
-    hang_tick!("analysis pass awaits executor progress".to_owned());
-    let result = time::timeout(PASS_STALL.min(__hang_detector.remaining()), progress).await;
-    hang_reset!();
-    result
+    let budget = pass_progress_budget(::kithara::platform::flash::ambient_snapshot());
+    time::timeout(budget, progress).await
 }
 
 #[kithara::test(native, tokio)]
