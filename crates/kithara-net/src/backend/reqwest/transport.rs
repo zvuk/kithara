@@ -50,7 +50,9 @@ impl Transport {
             request = request.body(body);
         }
         let response = request.send().await.map_err(NetError::from)?;
-        let mut head = Response::builder().status(response.status());
+        let mut head = Response::builder()
+            .status(response.status())
+            .extension(response.url().clone());
         for (name, value) in response.headers() {
             head = head.header(name, value);
         }

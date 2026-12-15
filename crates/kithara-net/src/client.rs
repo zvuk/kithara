@@ -160,8 +160,11 @@ impl RawHttp {
         let headers = extract_headers(&resp);
         let partial = resp.status() == StatusCode::PARTIAL_CONTENT;
         validate_range_response(resp.status().as_u16(), range, &headers, url)?;
+        let effective_url = resp.extensions().get::<Url>().cloned();
         let stream = resp.into_body();
-        Ok(crate::ByteStream::with_partial(headers, stream, partial))
+        let mut response = crate::ByteStream::with_partial(headers, stream, partial);
+        response.url = effective_url;
+        Ok(response)
     }
 
     async fn send_checked(
@@ -219,6 +222,7 @@ impl RawHttp {
         observer: Option<&Observer>,
     ) -> crate::ByteStream {
         let out_headers = first.headers.clone();
+        let effective_url = first.url.clone();
         let partial = first.is_partial();
         let me = self.clone();
         let resource = url.clone();
@@ -253,7 +257,9 @@ impl RawHttp {
             self.cancel.clone(),
             observer,
         );
-        crate::ByteStream::with_partial(out_headers, body, partial)
+        let mut response = crate::ByteStream::with_partial(out_headers, body, partial);
+        response.url = effective_url;
+        response
     }
 }
 

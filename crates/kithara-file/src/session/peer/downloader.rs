@@ -31,6 +31,8 @@ where
     source_cancel: CancelToken,
     _session_cancel_wake: CancelWakerGuard,
     _source_cancel_wake: CancelWakerGuard,
+    initial_fetch: Mutex<Option<super::initial::InitialFetch>>,
+    initial_response: Mutex<Option<kithara_download::InitialResponseSlot>>,
     /// Current single-writer election handle, if this consumer owns it.
     writer: Mutex<Option<WriterHandle<S>>>,
     inner: Weak<FileInner<S>>,
@@ -93,6 +95,8 @@ where
         let source_cancel_wake = wake_peer_on_cancel(&inner.source.cancel, inner);
         let session_cancel_wake = wake_peer_on_cancel(&session_cancel, inner);
         Self {
+            initial_response: Mutex::new(inner.initial_response().clone()),
+            initial_fetch: Mutex::new(None),
             session_cancel,
             source_cancel,
             _session_cancel_wake: session_cancel_wake,
@@ -199,6 +203,61 @@ where
             .build()
     }
 
+    /// Drain the original GET through the same writer and completion callbacks
+    /// as scheduled range fetches. This needs no second network admission slot.
+    fn poll_initial(
+        &self,
+        cx: &mut Context<'_>,
+        inner: &Arc<FileInner<S>>,
+        lease: &ResourceLease<S>,
+    ) -> bool {
+        let mut active = self.initial_fetch.lock();
+        if self.source_cancel.is_cancelled()
+            || self.session_cancel.is_cancelled()
+            || inner.observe_committed()
+        {
+            active.take();
+            if let Some(slot) = self.initial_response.lock().take() {
+                drop(slot.take());
+            }
+            return false;
+        }
+        if active.is_none() {
+            let mut pending = self.initial_response.lock();
+            let Some(slot) = pending.as_ref() else {
+                return false;
+            };
+            let response = slot.take();
+            pending.take();
+            let Some(response) = response else {
+                return false;
+            };
+            let Some(writer) = self.writer_snapshot(lease) else {
+                // A sibling owns this resource. Free the initial network slot
+                // so its elected writer can make progress.
+                drop(response);
+                return false;
+            };
+            let cmd = self.build_fetch_cmd(
+                inner,
+                FetchPlan {
+                    cancel: writer.cancel,
+                    epoch: writer.epoch,
+                    start: 0,
+                    end_exclusive: None,
+                },
+            );
+            *active = Some(super::initial::InitialFetch::new(response, cmd));
+        }
+        let completed = active
+            .as_mut()
+            .is_some_and(|fetch| fetch.poll(cx).is_ready());
+        if completed {
+            active.take();
+        }
+        !completed
+    }
+
     fn drop_writer(&self) {
         let writer = self.writer.lock().take();
         drop(writer);
@@ -221,18 +280,12 @@ where
         };
         let total = inner.source.coord.total_bytes();
         let upper = total.map_or(writer.watermark, |total| total.min(writer.watermark));
-        let gap = match total {
-            None if upper > 0 => 0..upper,
-            _ => {
-                let cursor = steering_cursor(&inner.source.coord);
-                let Some(gap) = next_gap_from_cursor(&inner.asset.reader, cursor, upper) else {
-                    if total.is_some_and(|total| inner.commit_if_complete(&writer.epoch, total)) {
-                        return PeerAction::Done;
-                    }
-                    return PeerAction::Pending;
-                };
-                gap
+        let cursor = steering_cursor(&inner.source.coord);
+        let Some(gap) = next_gap_from_cursor(&inner.asset.reader, cursor, upper) else {
+            if total.is_some_and(|total| inner.commit_if_complete(&writer.epoch, total)) {
+                return PeerAction::Done;
             }
+            return PeerAction::Pending;
         };
         let end_exclusive = (total.is_some() || writer.watermark != u64::MAX).then_some(gap.end);
         PeerAction::Fetch(FetchPlan {
@@ -411,6 +464,9 @@ where
         };
 
         lease.register_peer_waker(cx.waker());
+        if self.poll_initial(cx, &inner, lease) {
+            return Poll::Pending;
+        }
         if self.park_on_running_fetch(&inner) || budget == 0 {
             return Poll::Pending;
         }
@@ -2141,7 +2197,10 @@ mod tests {
                 panic!("a resource of unknown extent must fetch");
             };
 
-            assert_eq!(plan.start, 0);
+            assert_eq!(
+                plan.start, 512,
+                "resume starts after bytes already received"
+            );
         }
 
         /// A cursor past a known extent has no bytes to ask for, so it steers nothing

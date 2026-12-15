@@ -177,6 +177,8 @@ impl HostEvents {
         to self.0 {
             /// Report the response status and headers.
             pub fn response(&self, status: u16, headers: Vec<(String, String)>);
+            /// Report a response with its final URL after host-owned redirects.
+            pub fn response_at(&self, status: u16, headers: Vec<(String, String)>, url: Option<Url>);
             /// Hand back the buffer of the outstanding read with `len` bytes
             /// written from its start.
             pub fn read(&self, buffer: HostBuffer, len: usize);

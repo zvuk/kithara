@@ -77,6 +77,9 @@ fn cached_source<S>(
 where
     S: HasPool<u8> + Send + Sync + 'static,
 {
+    if let Some(slot) = &config.initial_response {
+        drop(slot.take());
+    }
     let coord = completed_coord(reader.len());
     let cached_media_info = sniff_media_info(&reader);
     FileSource::local(

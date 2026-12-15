@@ -213,7 +213,11 @@ fn loading_hls(track: &TrackEntry) -> bool {
             .as_deref()
             .and_then(|url| ResourceSrc::parse(url).ok())
             .and_then(|source| SourceType::detect(&source).ok())
-            .is_some_and(|source| matches!(source, SourceType::HlsStream(_)))
+            .is_some_and(|source| match source {
+                SourceType::HlsStream(_) => true,
+                SourceType::RemoteFile(url) => matches!(url.scheme(), "http" | "https"),
+                SourceType::LocalFile(_) => false,
+            })
 }
 
 impl AnalysisView {

@@ -31,6 +31,9 @@ pub struct FileConfig<S>
 where
     S: HasPool<u8> + Send + Sync + 'static,
 {
+    /// Initial response transferred once from protocol detection.
+    #[config(skip = "transferred once to the file peer", patch(skip), get(ref))]
+    pub(crate) initial_response: Option<kithara_download::InitialResponseSlot>,
     /// File source (remote URL or local path).
     #[config(
         skip = "retained source identity has no patch representation",

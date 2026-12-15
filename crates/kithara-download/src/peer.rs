@@ -12,9 +12,10 @@ use kithara_platform::{
     tokio::sync::{mpsc, oneshot},
 };
 use kithara_test_utils::kithara;
+use url::Url;
 
 use super::{cmd::FetchCmd, downloader::Downloader, response::FetchResponse};
-use crate::RequestPriority;
+use crate::{InitialResponse, RequestPriority};
 
 /// Channel-path payload: a fully buffered response (headers + body bytes).
 ///
@@ -23,14 +24,21 @@ use crate::RequestPriority;
 /// replying so the engine worker — possibly a different Web Worker — only
 /// ever receives `Send` data. [`PeerHandle::execute`]/[`batch`] re-wrap it
 /// into a [`FetchResponse`] so callers see the same API.
-pub(super) type CollectedResponse = (Headers, Bytes);
+pub(super) type CollectedResponse = (Headers, Bytes, Option<Url>);
+
+pub(super) type OpenedResponse = (
+    Headers,
+    Option<Url>,
+    mpsc::Receiver<Result<Bytes, NetError>>,
+);
 
 /// Re-wrap a collected channel-path payload into a [`FetchResponse`] so
 /// `execute`/`batch` callers keep the streaming API. The body is a single
 /// buffered chunk.
-fn collected_into_response((headers, bytes): CollectedResponse) -> FetchResponse {
+fn collected_into_response((headers, bytes, url): CollectedResponse) -> FetchResponse {
     FetchResponse {
         headers,
+        url,
         body: bytes.into(),
     }
 }
@@ -75,6 +83,8 @@ pub(super) enum ResponseTarget {
     /// fully collected [`CollectedResponse`] (not a stream) so the payload
     /// stays `Send` across the download↔engine worker boundary on wasm.
     Channel(oneshot::Sender<Result<CollectedResponse, NetError>>),
+    /// Headers immediately, bounded live body on the download worker.
+    Open(oneshot::Sender<Result<OpenedResponse, NetError>>),
     /// Streaming path: per-command `writer`/`on_complete` in [`FetchCmd`].
     Streaming,
 }
@@ -247,6 +257,32 @@ impl PeerHandle {
             .map(collected_into_response)
     }
 
+    /// Open a live response without collecting the entire body.
+    ///
+    /// # Errors
+    /// Returns transport or cancellation errors without protocol retries.
+    pub async fn open(&self, mut cmd: FetchCmd) -> Result<InitialResponse, NetError> {
+        let cancel = CancelScope::new(cmd.cancel.clone().or_else(|| Some(self.cancel()))).token();
+        cmd.cancel = Some(cancel.clone());
+        let (mut internal, _) = self.make_imperative(cmd, self.bus(), self.inner.abr.peer_id());
+        let (tx, rx) = oneshot::channel();
+        internal.response = ResponseTarget::Open(tx);
+        self.inner
+            .cmd_tx
+            .send(internal)
+            .await
+            .map_err(|_| NetError::Cancelled)?;
+        let (headers, url, body) = rx.await.map_err(|_| NetError::Cancelled)??;
+        Ok(InitialResponse {
+            cancel,
+            headers,
+            url,
+            body,
+            _peer: self.clone(),
+            prefix: Default::default(),
+        })
+    }
+
     /// Build a High-priority imperative `InternalCmd` paired with its
     /// response receiver. Shared by [`Self::execute`] and [`Self::batch`].
     /// The enqueue stamp is read on the clock the batch measures its queue
@@ -261,7 +297,10 @@ impl PeerHandle {
         InternalCmd,
         oneshot::Receiver<Result<CollectedResponse, NetError>>,
     ) {
-        let cancel = CancelGroup::new(vec![self.inner.cancel.token().child()]);
+        let cancel = match &cmd.cancel {
+            Some(epoch) => CancelGroup::new(vec![self.inner.cancel.token(), epoch.clone()]),
+            None => CancelGroup::new(vec![self.inner.cancel.token().child()]),
+        };
         let (resp_tx, resp_rx) = oneshot::channel();
         let request_id = self.inner.downloader.next_request_id();
         let enqueued_at = Instant::now();

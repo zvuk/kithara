@@ -1,7 +1,16 @@
 use std::path::PathBuf;
 
+use bytes::{Bytes, BytesMut};
+use futures::StreamExt;
+use kithara_abr::Abr;
+use kithara_bufpool::HasPool;
 use kithara_decode::DecodeError;
+use kithara_download::{FetchCmd, InitialResponse, InitialResponseSlot, Peer};
+use kithara_net::NetError;
+use kithara_platform::{CancelScope, CancelToken, sync::Arc};
 use url::Url;
+
+use super::ResourceConfig;
 
 /// Source of an audio resource: either a URL or a local file path.
 #[derive(Clone, Debug, derive_more::Display, derive_more::From, PartialEq, Eq)]
@@ -58,7 +67,7 @@ pub enum SourceType {
     RemoteFile(Url),
     /// Local file on disk.
     LocalFile(PathBuf),
-    /// HLS stream (URL ending with `.m3u8`).
+    /// HLS stream, known from its suffix or resolved HTTP response.
     HlsStream(Url),
 }
 
@@ -67,7 +76,9 @@ impl SourceType {
     ///
     /// - `ResourceSrc::Path` -> local file
     /// - URL ending with `.m3u8` -> HLS
-    /// - Other URLs -> progressive file download
+    /// - Other URLs -> unresolved progressive candidate
+    ///
+    /// Playback resolves HTTP candidates from their initial response.
     ///
     /// # Errors
     ///
@@ -77,7 +88,7 @@ impl SourceType {
         match src {
             ResourceSrc::Path(path) => Ok(Self::LocalFile(path.clone())),
             ResourceSrc::Url(url) => {
-                if url.path().ends_with(".m3u8") {
+                if url.path().to_ascii_lowercase().ends_with(".m3u8") {
                     Ok(Self::HlsStream(url.clone()))
                 } else {
                     Ok(Self::RemoteFile(url.clone()))
@@ -87,11 +98,226 @@ impl SourceType {
     }
 }
 
+const PROBE_PREFIX_BYTES: usize = 512;
+
+#[derive(Debug, PartialEq, Eq)]
+enum HeaderClass {
+    Hls,
+    File,
+    InspectBody,
+}
+
+fn classify_headers(content_type: Option<&str>) -> HeaderClass {
+    let mime = content_type
+        .unwrap_or_default()
+        .split(';')
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+    match mime.as_str() {
+        "application/vnd.apple.mpegurl"
+        | "application/x-mpegurl"
+        | "audio/mpegurl"
+        | "audio/x-mpegurl" => HeaderClass::Hls,
+        "" | "text/plain" | "application/octet-stream" | "binary/octet-stream" => {
+            HeaderClass::InspectBody
+        }
+        _ => HeaderClass::File,
+    }
+}
+
+fn playlist_start(bytes: &[u8]) -> &[u8] {
+    bytes
+        .strip_prefix(b"\xef\xbb\xbf")
+        .unwrap_or(bytes)
+        .trim_ascii_start()
+}
+
+struct DetectionPeer(CancelToken);
+
+impl Abr for DetectionPeer {
+    fn cancel(&self) -> CancelToken {
+        self.0.clone()
+    }
+}
+
+impl Peer for DetectionPeer {}
+
+pub(crate) enum ResolvedSource {
+    File {
+        src: ResourceSrc,
+        response: Option<InitialResponseSlot>,
+    },
+    Hls {
+        url: Url,
+        playlist: Option<Bytes>,
+    },
+}
+
+fn network_error(error: NetError) -> DecodeError {
+    DecodeError::Io {
+        source: std::io::Error::other(error),
+    }
+}
+
+async fn read_prefix(response: &mut InitialResponse) -> Result<Bytes, DecodeError> {
+    let mut prefix = BytesMut::with_capacity(PROBE_PREFIX_BYTES);
+    while prefix.len() < PROBE_PREFIX_BYTES {
+        let Some(chunk) = response.next().await else {
+            break;
+        };
+        let chunk = chunk.map_err(network_error)?;
+        let inspected = chunk.len().min(PROBE_PREFIX_BYTES - prefix.len());
+        prefix.extend_from_slice(&chunk[..inspected]);
+        if inspected < chunk.len() {
+            response.prepend(chunk.slice(inspected..));
+        }
+        // A complete marker is sufficient; do not wait for 512 bytes from a
+        // slowly streaming playlist after its protocol is already known.
+        if playlist_start(&prefix).starts_with(b"#EXTM3U") {
+            break;
+        }
+    }
+    Ok(prefix.freeze())
+}
+
+async fn collect_playlist(
+    mut response: InitialResponse,
+    prefix: Bytes,
+) -> Result<Bytes, DecodeError> {
+    let mut bytes = BytesMut::from(prefix.as_ref());
+    while let Some(chunk) = response.next().await {
+        let chunk = chunk.map_err(network_error)?;
+        if bytes.len().saturating_add(chunk.len()) > kithara_hls::config::MAX_INITIAL_PLAYLIST_BYTES
+        {
+            return Err(DecodeError::InvalidData {
+                detail: "entry playlist exceeds byte limit",
+            });
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    // Playlist parsers receive the same marker the bounded classifier accepted.
+    Ok(Bytes::copy_from_slice(playlist_start(&bytes)))
+}
+
+pub(crate) async fn resolve_source<S, B: Default + Sync>(
+    config: &ResourceConfig<S, B>,
+) -> Result<ResolvedSource, DecodeError>
+where
+    S: HasPool<u8> + Send + Sync + 'static,
+{
+    if let Some(cancel) = &config.cancel {
+        kithara_platform::tokio::select! {
+            biased;
+            () = cancel.cancelled() => Err(network_error(NetError::Cancelled)),
+            result = resolve_uncancelled(config) => result,
+        }
+    } else {
+        resolve_uncancelled(config).await
+    }
+}
+
+async fn resolve_uncancelled<S, B: Default + Sync>(
+    config: &ResourceConfig<S, B>,
+) -> Result<ResolvedSource, DecodeError>
+where
+    S: HasPool<u8> + Send + Sync + 'static,
+{
+    let url = match SourceType::detect(&config.src)? {
+        SourceType::LocalFile(path) => {
+            return Ok(ResolvedSource::File {
+                src: ResourceSrc::Path(path),
+                response: None,
+            });
+        }
+        SourceType::HlsStream(url) => {
+            return Ok(ResolvedSource::Hls {
+                url,
+                playlist: None,
+            });
+        }
+        SourceType::RemoteFile(url) => url,
+    };
+    if !matches!(url.scheme(), "http" | "https") {
+        return Ok(ResolvedSource::File {
+            src: ResourceSrc::Url(url),
+            response: None,
+        });
+    }
+    let downloader = config.downloader.as_ref().ok_or(DecodeError::InvalidData {
+        detail: "a remote ResourceConfig requires a Downloader",
+    })?;
+    let scope = CancelScope::new(config.cancel.clone());
+    let cancel = scope.token();
+    let peer = downloader.register(Arc::new(DetectionPeer(cancel.clone())), config.bus.clone());
+    let response = peer
+        .open(
+            FetchCmd::get(url.clone())
+                .retry_policy(kithara_net::RetryPolicy::builder().max_retries(0).build())
+                .cancel(cancel)
+                .maybe_headers(config.headers.clone())
+                .build(),
+        )
+        .await;
+    let mut response = response.map_err(network_error)?;
+    let url = response.url.clone().unwrap_or_else(|| url.clone());
+    let class = classify_headers(response.headers.get("content-type"));
+    let prefix = if class == HeaderClass::InspectBody {
+        read_prefix(&mut response).await?
+    } else {
+        Bytes::new()
+    };
+    if class == HeaderClass::Hls
+        || (class == HeaderClass::InspectBody && playlist_start(&prefix).starts_with(b"#EXTM3U"))
+    {
+        let playlist = collect_playlist(response, prefix).await?;
+        Ok(ResolvedSource::Hls {
+            url,
+            playlist: Some(playlist),
+        })
+    } else {
+        response.prepend(prefix);
+        Ok(ResolvedSource::File {
+            src: ResourceSrc::Url(url),
+            response: Some(response.into()),
+        })
+    }
+}
+
+#[cfg(test)]
+#[path = "source_contract_tests.rs"]
+mod contract_tests;
+
 #[cfg(test)]
 mod tests {
     use kithara_test_utils::kithara;
 
     use super::*;
+
+    #[kithara::test]
+    #[case(Some("Application/X-MpegURL; charset=utf-8"), HeaderClass::Hls)]
+    #[case(Some(" audio/x-mpegurl "), HeaderClass::Hls)]
+    #[case(Some("audio/mpeg"), HeaderClass::File)]
+    #[case(Some("video/mp4"), HeaderClass::File)]
+    #[case(Some("application/ogg"), HeaderClass::File)]
+    #[case(Some("application/flac"), HeaderClass::File)]
+    #[case(Some("text/plain; charset=utf-8"), HeaderClass::InspectBody)]
+    #[case(Some("binary/octet-stream"), HeaderClass::InspectBody)]
+    #[case(None, HeaderClass::InspectBody)]
+    fn media_type_classification(#[case] mime: Option<&str>, #[case] expected: HeaderClass) {
+        assert_eq!(classify_headers(mime), expected);
+    }
+
+    #[kithara::test]
+    #[case(b"#EXTM3U".as_slice(), true)]
+    #[case(b"\xef\xbb\xbf \r\n#EXTM3U".as_slice(), true)]
+    #[case(b" \t\n#EXTM3U".as_slice(), true)]
+    #[case(b"#EXT".as_slice(), false)]
+    #[case(b"ID3".as_slice(), false)]
+    fn playlist_marker_classification(#[case] bytes: &[u8], #[case] expected: bool) {
+        assert_eq!(playlist_start(bytes).starts_with(b"#EXTM3U"), expected);
+    }
 
     /// A drive letter parses as a URL scheme, so a Windows path read as a URL
     /// first became a host-less remote source that no layout can key.
@@ -126,6 +352,7 @@ mod tests {
     #[kithara::test]
     #[case("https://example.com/playlist.m3u8")]
     #[case("https://example.com/live/index.m3u8")]
+    #[case("https://example.com/live/INDEX.M3U8?token=test")]
     fn detect_hls_url(#[case] url: &str) {
         let src = ResourceSrc::Url(Url::parse(url).expect("BUG: valid URL"));
         let detected = SourceType::detect(&src).expect("BUG: source must be detected");

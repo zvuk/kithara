@@ -112,16 +112,10 @@ pub(crate) async fn deliver(
     } = ctx;
     let (bytes, headers, error, terminal) = match target {
         ResponseTarget::Channel(tx) => {
-            let collected = match result {
-                Ok(resp) => {
-                    let headers = resp.headers.clone();
-                    resp.body.collect().await.map(|bytes| (headers, bytes))
-                }
-                Err(e) => Err(e),
-            };
+            let collected = collect_response(result).await;
             let elapsed = started.elapsed();
             let terminal = bus.as_ref().map(|_| match &collected {
-                Ok((_, bytes)) => {
+                Ok((_, bytes, _)) => {
                     let total = bytes.len() as u64;
                     DownloaderEvent::RequestCompleted {
                         request_id,
@@ -135,6 +129,15 @@ pub(crate) async fn deliver(
             tx.send(collected).ok();
             on_complete_cb = None;
             (0, None, None, terminal)
+        }
+        ResponseTarget::Open(tx) => {
+            let outcome = open_response(tx, result).await;
+            let terminal = match outcome {
+                Err(ref error) => failure_or_cancel_event(request_id, error, cancellation),
+                Ok(total) => completed_event(request_id, total, started, &abr, peer_id),
+            };
+            on_complete_cb = None;
+            (0, None, None, Some(terminal))
         }
         ResponseTarget::Streaming => match (result, writer) {
             (Ok(resp), Some(mut writer)) => {
@@ -152,15 +155,7 @@ pub(crate) async fn deliver(
                             bytes_transferred = total,
                             duration = elapsed
                         );
-                        if total > 0 {
-                            abr.record_bandwidth(peer_id, total, elapsed, BandwidthSource::Network);
-                        }
-                        let event = DownloaderEvent::RequestCompleted {
-                            request_id,
-                            bytes_transferred: total,
-                            duration: elapsed,
-                            bandwidth_bps: bandwidth_bps(total, elapsed),
-                        };
+                        let event = completed_event(request_id, total, started, &abr, peer_id);
                         (total, Some(headers), None, Some(event))
                     }
                     Err(error) => {
@@ -184,6 +179,76 @@ pub(crate) async fn deliver(
             bus.publish(event);
         }
     })
+}
+
+fn completed_event(
+    request_id: RequestId,
+    total: u64,
+    started: WallInstant,
+    abr: &AbrController,
+    peer_id: AbrPeerId,
+) -> DownloaderEvent {
+    let elapsed = started.elapsed();
+    if total > 0 {
+        abr.record_bandwidth(peer_id, total, elapsed, BandwidthSource::Network);
+    }
+    DownloaderEvent::RequestCompleted {
+        request_id,
+        bytes_transferred: total,
+        duration: elapsed,
+        bandwidth_bps: bandwidth_bps(total, elapsed),
+    }
+}
+
+async fn collect_response(
+    result: Result<FetchResponse, NetError>,
+) -> Result<crate::peer::CollectedResponse, NetError> {
+    let response = result?;
+    response
+        .body
+        .collect()
+        .await
+        .map(|bytes| (response.headers, bytes, response.url))
+}
+
+async fn open_response(
+    tx: kithara_platform::tokio::sync::oneshot::Sender<
+        Result<crate::peer::OpenedResponse, NetError>,
+    >,
+    result: Result<FetchResponse, NetError>,
+) -> Result<u64, NetError> {
+    let response = match result {
+        Ok(response) => response,
+        Err(error) => {
+            let _ = tx.send(Err(error.clone()));
+            return Err(error);
+        }
+    };
+    let (body_tx, body_rx) = kithara_platform::tokio::sync::mpsc::channel(1);
+    tx.send(Ok((response.headers, response.url, body_rx)))
+        .map_err(|_| NetError::Cancelled)?;
+    pump_body(response.body, body_tx).await
+}
+
+async fn pump_body(
+    mut body: crate::BodyStream,
+    tx: kithara_platform::tokio::sync::mpsc::Sender<Result<bytes::Bytes, NetError>>,
+) -> Result<u64, NetError> {
+    use futures::StreamExt;
+
+    let mut total = 0_u64;
+    loop {
+        let chunk = body.next().await;
+        let Some(chunk) = chunk else {
+            return Ok(total);
+        };
+        let result = chunk
+            .as_ref()
+            .map(|bytes| bytes.len() as u64)
+            .map_err(Clone::clone);
+        tx.send(chunk).await.map_err(|_| NetError::Cancelled)?;
+        total += result?;
+    }
 }
 
 /// Capture the terminal event before handing completion work off.
@@ -228,6 +293,9 @@ pub(crate) fn deliver_cancelled(target: ResponseTarget, mut cmd: FetchCmd) {
     let err = NetError::Cancelled;
     match target {
         ResponseTarget::Channel(tx) => {
+            tx.send(Err(err)).ok();
+        }
+        ResponseTarget::Open(tx) => {
             tx.send(Err(err)).ok();
         }
         ResponseTarget::Streaming => {

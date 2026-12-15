@@ -170,7 +170,7 @@ mod tests {
     fn config_file_url_derives_extension_hint_from_last_path_segment() {
         let config = test_config("https://example.com/audio/get-mp3/song.MP3?sign=test")
             .unwrap()
-            .build_file_config(None);
+            .build_file_config(None, None);
 
         assert_eq!(config.hint(), Some("mp3"));
     }
@@ -179,7 +179,7 @@ mod tests {
     fn config_file_url_without_extension_does_not_derive_hint() {
         let config = test_config("https://example.com/get-mp3/42?sign=test")
             .unwrap()
-            .build_file_config(None);
+            .build_file_config(None, None);
 
         assert_eq!(config.hint(), None);
     }
@@ -228,7 +228,7 @@ mod tests {
                 .store(store())
                 .events(EventBus::new(32))
                 .build();
-        let audio_config = config.build_file_config(None);
+        let audio_config = config.build_file_config(None, None);
         assert!(kithara_file::File::<TestPools>::event_bus(audio_config.stream()).is_some());
     }
 
@@ -240,7 +240,7 @@ mod tests {
                 .store(store())
                 .events(EventBus::new(32))
                 .build();
-        let audio_config = config.build_hls_config(pools(), None).unwrap();
+        let audio_config = config.build_hls_config(pools(), None, None).unwrap();
         assert!(kithara_hls::Hls::<TestPools>::event_bus(audio_config.stream()).is_some());
     }
 
@@ -326,7 +326,7 @@ mod tests {
                 .store(store())
                 .decoder(decoder)
                 .build();
-        let audio_config = config.build_file_config(None);
+        let audio_config = config.build_file_config(None, None);
 
         assert_eq!(
             audio_config
@@ -354,7 +354,7 @@ mod tests {
                 .store(store())
                 .decoder(decoder)
                 .build();
-        let audio_config = config.build_hls_config(pools(), None).unwrap();
+        let audio_config = config.build_hls_config(pools(), None, None).unwrap();
 
         assert_eq!(
             audio_config
@@ -403,7 +403,7 @@ mod tests {
     #[kithara::test]
     fn file_hint_none_for_url_without_extension() {
         let config = test_config("https://cdn-edge.zvq.me/track/streamhq?id=125475417").unwrap();
-        let audio_config = config.build_file_config(None);
+        let audio_config = config.build_file_config(None, None);
         assert_eq!(
             audio_config.hint(),
             None,
@@ -445,7 +445,7 @@ mod tests {
     #[case("https://example.com/audio", None)]
     fn file_hint_from_url_extension(#[case] url: &str, #[case] expected: Option<&str>) {
         let config = test_config(url).unwrap();
-        let audio_config = config.build_file_config(None);
+        let audio_config = config.build_file_config(None, None);
         assert_eq!(
             audio_config.hint(),
             expected,

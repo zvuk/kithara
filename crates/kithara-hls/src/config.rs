@@ -1,6 +1,10 @@
 #![forbid(unsafe_code)]
 
+use bytes::Bytes;
 use kithara_abr::AbrMode;
+
+/// Maximum bytes accepted for a pre-fetched entry playlist.
+pub const MAX_INITIAL_PLAYLIST_BYTES: usize = 8 * 1024 * 1024;
 use kithara_assets::AssetStore;
 use kithara_bufpool::{HasPool, PoolRegion};
 use kithara_config::Config;
@@ -64,6 +68,9 @@ pub struct HlsConfig<S>
 where
     S: HasPool<u8> + Send + Sync + 'static,
 {
+    /// Entry playlist bytes fetched during source protocol detection.
+    #[config(skip = "transferred to the playlist cache", patch(skip))]
+    pub(crate) initial_playlist: Option<Bytes>,
     /// Master playlist URL.
     #[config(skip = "transferred to the HLS stream", builder(start_fn), patch(skip))]
     pub(crate) url: Url,

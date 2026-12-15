@@ -30,6 +30,7 @@ where
     pub(crate) fn build_file_config(
         self,
         observer: Option<Box<dyn AudioObserver>>,
+        initial_response: Option<kithara_download::InitialResponseSlot>,
     ) -> AudioConfig<kithara_file::File<S>, B> {
         let (file_src, derived_hint) = match self.src {
             ResourceSrc::Url(ref url) => {
@@ -47,6 +48,7 @@ where
         let configured_extension = file_patch.extension.take();
         let extension = named_extension.or(configured_extension);
         let mut file_config = FileConfig::for_src(file_src)
+            .maybe_initial_response(initial_response)
             .store(self.store.clone())
             .maybe_downloader(self.downloader.clone())
             .maybe_headers(self.headers.clone())
@@ -56,6 +58,7 @@ where
             .maybe_cancel(self.cancel.clone())
             .build();
         file_config.apply(file_patch);
+
         let mut audio_config = AudioConfig::<kithara_file::File<S>, B>::for_stream(file_config)
             .maybe_cancel(self.cancel.clone())
             .maybe_hint(extension)
@@ -72,8 +75,9 @@ where
         self,
         pools: PoolRegion<S>,
         observer: Option<Box<dyn AudioObserver>>,
+        initial_playlist: Option<bytes::Bytes>,
     ) -> Result<AudioConfig<kithara_hls::Hls<S>, B>, DecodeError> {
-        let hls_config = self.build_hls_stream_config(pools)?;
+        let hls_config = self.build_hls_stream_config(pools, initial_playlist)?;
         let mut audio_config = AudioConfig::<kithara_hls::Hls<S>, B>::for_stream(hls_config)
             .maybe_cancel(self.cancel)
             .maybe_hint(self.hint)
@@ -90,6 +94,7 @@ where
     pub(crate) fn build_hls_stream_config(
         &self,
         pools: PoolRegion<S>,
+        initial_playlist: Option<bytes::Bytes>,
     ) -> Result<HlsConfig<S>, DecodeError> {
         let url = match self.src {
             ResourceSrc::Url(ref url) => url.clone(),
@@ -103,6 +108,7 @@ where
             detail: "a remote ResourceConfig requires a Downloader",
         })?;
         let mut hls_config = HlsConfig::for_url(url)
+            .maybe_initial_playlist(initial_playlist)
             .store(self.store.clone())
             .keys(self.keys.clone())
             .downloader(downloader)
@@ -160,7 +166,7 @@ mod tests {
         config.hls.download_batch_size = Some(6);
 
         let built = config
-            .build_hls_config(pools(), None)
+            .build_hls_config(pools(), None, None)
             .expect("valid HLS config");
 
         assert_eq!(built.stream().values().download_batch_size, 6);
@@ -173,7 +179,7 @@ mod tests {
         let mut config = config("https://example.com/song.mp3");
         config.file.reader_event_capacity = Some(512);
 
-        let built = config.build_file_config(None);
+        let built = config.build_file_config(None, None);
 
         assert_eq!(built.stream().values().reader_event_capacity, 512);
     }
@@ -186,7 +192,7 @@ mod tests {
         let mut config = config("https://example.com/track/stream");
         config.hint = Some("flac".to_owned());
 
-        let built = config.build_file_config(None);
+        let built = config.build_file_config(None, None);
 
         assert_eq!(built.hint(), Some("flac"));
     }
@@ -199,7 +205,7 @@ mod tests {
         let mut config = config("https://example.com/track/stream");
         config.file.extension = Some("wav".to_owned());
 
-        let built = config.build_file_config(None);
+        let built = config.build_file_config(None, None);
 
         assert_eq!(built.hint(), Some("wav"));
     }
@@ -213,7 +219,7 @@ mod tests {
         config.hint = Some("flac".to_owned());
         config.file.extension = Some("wav".to_owned());
 
-        let built = config.build_file_config(None);
+        let built = config.build_file_config(None, None);
 
         assert_eq!(built.hint(), Some("flac"));
     }
@@ -223,7 +229,7 @@ mod tests {
         let mut config = config("https://example.com/song.mp3");
         config.file.extension = Some("wav".to_owned());
 
-        let built = config.build_file_config(None);
+        let built = config.build_file_config(None, None);
 
         assert_eq!(built.hint(), Some("mp3"));
     }
@@ -277,7 +283,7 @@ mod tests {
         writer.write_at(0, &bytes).expect("seed cached file bytes");
         writer.commit(Some(4)).expect("commit cached file bytes");
 
-        let built = config.build_file_config(None);
+        let built = config.build_file_config(None, None);
         let mut stream =
             kithara_stream::Stream::<kithara_file::File<TestPools>>::new(built.stream().clone())
                 .await
