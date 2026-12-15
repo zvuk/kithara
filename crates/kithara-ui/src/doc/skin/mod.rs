@@ -10,6 +10,7 @@ mod panels;
 mod patch;
 mod pictures;
 mod primitives;
+pub(crate) mod tones;
 
 pub use kithara_ui_shaping::{FontFamily, FontWeight};
 
@@ -22,4 +23,5 @@ pub use self::{
     panels::*,
     pictures::*,
     primitives::*,
+    tones::WaveToneSkin,
 };

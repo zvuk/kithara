@@ -100,15 +100,11 @@ impl Wave {
                     edge: skin.rgba(skin.wave.coverage_edge_color),
                     mark: skin.rgba(skin.wave.coverage_mark_color),
                 },
-                trough: skin.rgba(skin.wave.trough_color),
                 grid: skin.rgba(skin.wave.grid_color),
                 label: skin.rgba(skin.wave.label_color),
                 played: skin.rgba(skin.wave.played_color),
-                band_low: skin.rgba(skin.wave.band_low_color),
-                band_mid: skin.rgba(skin.wave.band_mid_color),
-                band_high: skin.rgba(skin.wave.band_high_color),
-                band_low_mid: skin.rgba(skin.wave.band_low_mid_color),
-                band_high_mid: skin.rgba(skin.wave.band_high_mid_color),
+                tones: skin.wave_tones,
+                trough: skin.rgba(skin.wave.trough_color),
             },
         }
     }

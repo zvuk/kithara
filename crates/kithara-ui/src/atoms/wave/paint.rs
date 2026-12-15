@@ -1,19 +1,17 @@
-use num_traits::cast::AsPrimitive;
-
 use super::{
     bars,
     bars::Played,
     hero::{self, HeroCanvas, HeroPalette, HeroWave},
+    layers,
     overlay::{self, Overlay},
     snapshot::WaveformData,
     strips::{WaveBuckets, WaveStrips},
-    zoom_math::max_bucket,
 };
 use crate::{
     atoms::design::quad::{border, rule},
     draw::{DrawListBuilder, Rect, Rgba},
     module::WaveStyle,
-    render::{WaveBands, WaveBucket, WaveformView},
+    render::{WaveBands, WaveTones, WaveformView},
     shaping::TextContext,
     skin::WaveSkin,
 };
@@ -21,29 +19,11 @@ use crate::{
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) struct WavePalette {
     pub(crate) coverage: bars::CoveragePalette,
-    pub(crate) band_high: Rgba,
-    pub(crate) band_low: Rgba,
-    pub(crate) band_mid: Rgba,
-    pub(crate) band_low_mid: Rgba,
-    pub(crate) band_high_mid: Rgba,
     pub(crate) grid: Rgba,
     pub(crate) label: Rgba,
     pub(crate) played: Rgba,
     pub(crate) trough: Rgba,
-}
-
-impl WavePalette {
-    pub(crate) const fn colors(&self, bands: WaveBands) -> [Rgba; 4] {
-        match bands {
-            WaveBands::Three => [self.band_low, self.band_mid, self.band_high, self.band_high],
-            WaveBands::Four => [
-                self.band_low,
-                self.band_low_mid,
-                self.band_high_mid,
-                self.band_high,
-            ],
-        }
-    }
+    pub(crate) tones: WaveTones,
 }
 
 #[derive(Clone, Copy)]
@@ -222,14 +202,16 @@ impl WavePaint<'_> {
                         self.palette.trough,
                     )
                 });
-                draw_bars(
+                layers::draw_overview(
                     list,
                     bounds,
-                    waveform.buckets.as_slice(),
-                    waveform.bands,
-                    self.metrics,
-                    self.palette,
-                    played,
+                    layers::OverviewWave {
+                        played,
+                        bands: waveform.bands,
+                        buckets: waveform.buckets.as_slice(),
+                        metrics: self.metrics,
+                        tones: self.palette.tones.bands(waveform.bands),
+                    },
                 );
                 bars::draw_coverage(
                     list,
@@ -260,55 +242,29 @@ impl WavePaint<'_> {
     }
 }
 
-fn draw_bars(
-    list: &mut DrawListBuilder,
-    bounds: Rect,
-    buckets: &[WaveBucket],
-    bands: WaveBands,
-    metrics: WaveSkin,
-    palette: WavePalette,
-    played: Option<Played>,
-) {
-    let step = bars::step(metrics);
-    let columns = bars::columns(bounds, metrics).min(buckets.len());
-    if columns == 0 {
-        return;
-    }
-
-    let colors = palette.colors(bands);
-    for column in 0..columns {
-        let start = column * buckets.len() / columns;
-        let end = ((column + 1) * buckets.len() / columns)
-            .max(start + 1)
-            .min(buckets.len());
-        let Some(peak) = max_bucket(buckets, start..end) else {
-            continue;
-        };
-        let column_x: f32 = column.as_();
-        let center_x = bounds.x + metrics.content_inset + column_x * step + metrics.bar_width / 2.0;
-        bars::draw_column(
-            list,
-            bounds,
-            center_x,
-            peak,
-            metrics,
-            bands,
-            played.map_or(colors, |played| played.colors(center_x, colors)),
-        );
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use kithara_test_utils::kithara;
 
     use super::*;
     use crate::{
-        atoms::wave::overlay::OverlayPalette,
+        atoms::wave::{overlay::OverlayPalette, strips::rgba_bytes},
         builtin,
         draw::{DrawCmd, DrawList, Geom, Paint, Pt},
-        render::WaveBucket,
+        render::{WaveBandTones, WaveBucket},
     };
+
+    fn sample_tones() -> WaveTones {
+        let band =
+            |base: f32| WaveBandTones::new(color(base - 0.03), color(base), color(base + 0.03));
+        WaveTones {
+            high: band(0.8),
+            high_mid: band(0.75),
+            low: band(0.6),
+            low_mid: band(0.65),
+            mid: band(0.7),
+        }
+    }
 
     #[kithara::test]
     fn hero_wave_records_waveform_semantics_and_overlay() {
@@ -319,17 +275,14 @@ mod tests {
         let beats = [0.25];
         let downbeats = [0.5];
         let cues = [0.75];
+        let tones = sample_tones();
         let palette = WavePalette {
+            tones,
             coverage: coverage_palette(),
-            trough: color(0.1),
             grid: color(0.2),
             label: color(0.3),
             played: color(0.4),
-            band_low: color(0.6),
-            band_mid: color(0.7),
-            band_high: color(0.8),
-            band_low_mid: color(0.65),
-            band_high_mid: color(0.75),
+            trough: color(0.1),
         };
         let cue_badge = color(0.9);
         let overlay_palette = overlay_palette();
@@ -346,27 +299,27 @@ mod tests {
             cue_text: color(0.03),
             overlay: Some(Overlay {
                 art: None,
-                title: "Track",
                 artist: "Artist",
+                badge: "A",
                 bpm: "120.00",
                 key: "Am",
-                remain: "-03:20",
-                badge: "A",
                 palette: overlay_palette,
+                remain: "-03:20",
+                title: "Track",
             }),
             progress: 0.5,
             style: WaveStyle::Hero,
             waveform: Some(
                 WaveformView {
                     bands: WaveBands::Three,
-                    buckets: &buckets,
-                    revision: 0,
                     beats: &beats,
-                    downbeats: &downbeats,
-                    unready: &[],
                     bpm: Some(120.0),
-                    r#loop: Some([0.3, 0.7]),
+                    buckets: &buckets,
                     cues: &cues,
+                    downbeats: &downbeats,
+                    r#loop: Some([0.3, 0.7]),
+                    revision: 0,
+                    unready: &[],
                 }
                 .into(),
             ),
@@ -396,7 +349,14 @@ mod tests {
         assert!(has_fill(commands, overlay_palette.background));
         assert!(has_stroke(commands, paint.border));
         assert!(has_fill(commands, cue_badge));
-        for expected in [palette.band_low, palette.band_mid, palette.band_high] {
+        for expected in [
+            tones.low.shape,
+            tones.mid.shape,
+            tones.high.shape,
+            tones.low.line,
+            tones.mid.line,
+            tones.high.line,
+        ] {
             assert!(has_image_color(commands, expected));
         }
         assert!(has_fill(
@@ -428,7 +388,7 @@ mod tests {
             }
         ));
         assert!(has_rule(commands, palette.played));
-        assert!(has_image_color(commands, palette.band_high));
+        assert!(has_image_color(commands, tones.high.line));
         assert!(
             commands
                 .iter()
@@ -464,17 +424,14 @@ mod tests {
             left: [204, 153, 153, 102],
             right: [204, 153, 153, 102],
         }];
+        let tones = sample_tones();
         let palette = WavePalette {
+            tones,
             coverage: coverage_palette(),
-            trough: color(0.1),
             grid: color(0.2),
             label: color(0.3),
             played: color(0.4),
-            band_low: color(0.6),
-            band_mid: color(0.7),
-            band_high: color(0.8),
-            band_low_mid: color(0.65),
-            band_high_mid: color(0.75),
+            trough: color(0.1),
         };
         let metrics = builtin::skin().wave;
         let bounds = Rect {
@@ -500,14 +457,14 @@ mod tests {
                 waveform: Some(
                     WaveformView {
                         bands: WaveBands::Three,
-                        buckets: &buckets,
-                        revision: 0,
                         beats: &[],
-                        downbeats: &[],
-                        unready: &[],
                         bpm: None,
-                        r#loop: None,
+                        buckets: &buckets,
                         cues: &[],
+                        downbeats: &[],
+                        r#loop: None,
+                        revision: 0,
+                        unready: &[],
                     }
                     .into(),
                 ),
@@ -520,7 +477,14 @@ mod tests {
 
             let list = list.finish();
             let commands = list.commands();
-            let colors = [palette.band_low, palette.band_mid, palette.band_high];
+            let colors = [
+                tones.low.shape,
+                tones.mid.shape,
+                tones.high.shape,
+                tones.low.line,
+                tones.mid.line,
+                tones.high.line,
+            ];
             let expected = if style == WaveStyle::Default {
                 let center_x = bounds.x + metrics.content_inset + metrics.bar_width / 2.0;
                 Played::new(
@@ -576,15 +540,11 @@ mod tests {
             overlay: None,
             palette: WavePalette {
                 coverage: coverage_palette(),
-                trough: color(0.1),
                 grid: color(0.2),
                 label: color(0.3),
                 played: color(0.4),
-                band_low: color(0.6),
-                band_mid: color(0.7),
-                band_high: color(0.8),
-                band_low_mid: color(0.65),
-                band_high_mid: color(0.75),
+                tones: sample_tones(),
+                trough: color(0.1),
             },
             progress: 0.5,
             waveform: None,
@@ -644,7 +604,7 @@ mod tests {
     }
 
     fn has_image_color(commands: &[DrawCmd], color: Rgba) -> bool {
-        let target = super::super::strips::rgba_bytes(color);
+        let target = rgba_bytes(color);
         commands.iter().any(|command| match command {
             DrawCmd::Image { image, .. } => image
                 .rgba()

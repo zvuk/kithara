@@ -2,7 +2,16 @@ use std::ops::Range;
 
 use num_traits::cast::AsPrimitive;
 
-use crate::render::{WaveBucket, Zoom};
+use crate::render::{WaveBands, WaveBucket, Zoom};
+
+pub(super) const SMOOTH_RADIUS: usize = 2;
+
+/// Folded peak and steady-level floor for one bar across active bands and stereo sides.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) struct FoldedBar {
+    pub(super) floor: WaveBucket,
+    pub(super) peak: WaveBucket,
+}
 
 /// Bars tile the track from its origin, so a bar's content never depends on
 /// the playhead; the window only selects which bars are visible and where
@@ -62,6 +71,72 @@ pub(crate) fn bar_bucket_range(bar: i64, norm_width: f32, bucket_count: usize) -
     start..end
 }
 
+pub(super) const fn band_count(bands: WaveBands) -> usize {
+    match bands {
+        WaveBands::Three => 3,
+        WaveBands::Four => 4,
+    }
+}
+
+fn band_levels(side: [u8; 4], bands: WaveBands) -> [u8; 4] {
+    match bands {
+        WaveBands::Three => [side[0], side[1].max(side[2]), side[3], 0],
+        WaveBands::Four => side,
+    }
+}
+
+pub(super) fn lookback_buckets(lookback_ms: f32) -> usize {
+    const BUCKET_MS: f32 = 64.0 / 44.1;
+
+    if !lookback_ms.is_finite() || lookback_ms <= 0.0 {
+        return 0;
+    }
+    (lookback_ms / BUCKET_MS).round().as_()
+}
+
+pub(super) fn fold_bucket_range(
+    buckets: &[WaveBucket],
+    range: Range<usize>,
+    lookback: usize,
+    bands: WaveBands,
+) -> Option<FoldedBar> {
+    let bar_slice = buckets.get(range.clone())?;
+    let first = bar_slice.first().copied()?;
+    let map_bucket = |bucket: WaveBucket| WaveBucket {
+        left: band_levels(bucket.left, bands),
+        right: band_levels(bucket.right, bands),
+    };
+    let peak = bar_slice
+        .iter()
+        .copied()
+        .skip(1)
+        .fold(map_bucket(first), |acc, raw| {
+            let mapped = map_bucket(raw);
+            WaveBucket {
+                left: std::array::from_fn(|i| acc.left[i].max(mapped.left[i])),
+                right: std::array::from_fn(|i| acc.right[i].max(mapped.right[i])),
+            }
+        });
+    let span = range.end.saturating_sub(range.start);
+    let trail = lookback.saturating_sub(span.saturating_sub(1));
+    let floor_start = range.start.saturating_sub(trail);
+    let floor_slice = buckets.get(floor_start..range.end)?;
+    let floor_first = floor_slice.first().copied()?;
+    let floor = floor_slice
+        .iter()
+        .copied()
+        .skip(1)
+        .fold(map_bucket(floor_first), |acc, raw| {
+            let mapped = map_bucket(raw);
+            WaveBucket {
+                left: std::array::from_fn(|i| acc.left[i].min(mapped.left[i])),
+                right: std::array::from_fn(|i| acc.right[i].min(mapped.right[i])),
+            }
+        });
+    Some(FoldedBar { floor, peak })
+}
+
+#[cfg(test)]
 pub(crate) fn max_bucket(buckets: &[WaveBucket], range: Range<usize>) -> Option<WaveBucket> {
     let mut buckets = buckets.get(range)?.iter().copied();
     let first = buckets.next()?;
@@ -249,5 +324,62 @@ mod tests {
             zoom_for_wheel(f32::from(Zoom::MIN), -1.0),
             f32::from(Zoom::MIN),
         );
+    }
+
+    #[kithara::test]
+    fn fold_takes_bar_maximum_and_lookback_minimum_per_band_and_side() {
+        let lookback = lookback_buckets(60.0);
+        assert_eq!(lookback, 41);
+
+        let mut buckets = vec![
+            WaveBucket {
+                left: [102, 150, 0, 51],
+                right: [77, 0, 120, 25],
+            };
+            lookback
+        ];
+        buckets.push(WaveBucket {
+            left: [230, 0, 150, 204],
+            right: [77, 120, 0, 25],
+        });
+
+        let four = fold_bucket_range(&buckets, lookback..lookback + 1, lookback, WaveBands::Four)
+            .expect("folded four-band bar");
+        assert_eq!(four.peak.left, [230, 0, 150, 204]);
+        assert_eq!(four.floor.left, [102, 0, 0, 51]);
+        assert_eq!(four.peak.right, [77, 120, 0, 25]);
+        assert_eq!(four.floor.right, [77, 0, 0, 25]);
+
+        let three = fold_bucket_range(&buckets, lookback..lookback + 1, lookback, WaveBands::Three)
+            .expect("folded three-band bar");
+        assert_eq!(three.peak.left, [230, 150, 204, 0]);
+        assert_eq!(three.floor.left, [102, 150, 51, 0]);
+        assert_eq!(three.peak.right, [77, 120, 25, 0]);
+        assert_eq!(three.floor.right, [77, 120, 25, 0]);
+    }
+
+    #[kithara::test]
+    fn wide_bar_holding_one_height_throughout_has_floor_equal_to_peak() {
+        let lookback = lookback_buckets(60.0);
+        let span = lookback + 20;
+        let mut buckets = vec![
+            WaveBucket {
+                left: [51, 51, 51, 51],
+                right: [51, 51, 51, 51],
+            };
+            span
+        ];
+        buckets.extend(std::iter::repeat_n(
+            WaveBucket {
+                left: [204, 204, 204, 204],
+                right: [204, 204, 204, 204],
+            },
+            span,
+        ));
+
+        let folded = fold_bucket_range(&buckets, span..span * 2, lookback, WaveBands::Four)
+            .expect("wide bar folds");
+        assert_eq!(folded.peak.left, [204, 204, 204, 204]);
+        assert_eq!(folded.floor.left, [204, 204, 204, 204]);
     }
 }

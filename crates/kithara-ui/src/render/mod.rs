@@ -22,6 +22,8 @@ pub use model::{
 pub use owner::InputOwner;
 pub use picture::{Pictures, Sheet, SheetError};
 pub use skin::{CrossfaderLabels, CustomSkin, Skin};
+#[cfg(any(test, feature = "iced", feature = "masonry"))]
+pub(crate) use skin::{WaveBandTones, WaveTones};
 pub use zoom::{DEFAULT_ZOOM, Zoom, zoom_in, zoom_out};
 
 #[cfg(feature = "iced")]

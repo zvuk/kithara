@@ -4,7 +4,7 @@ use num_traits::cast::AsPrimitive;
 
 use crate::{
     draw::{DrawListBuilder, Rect, Rgba},
-    render::{WaveBands, WaveBucket},
+    render::WaveBandTones,
     skin::WaveSkin,
 };
 
@@ -41,11 +41,27 @@ impl Played {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn colors<const N: usize>(self, center_x: f32, colors: [Rgba; N]) -> [Rgba; N] {
         if center_x >= self.end_x {
             return colors;
         }
         colors.map(|color| composite(self.overlay, color))
+    }
+
+    pub(super) fn composited_color(self, color: Rgba) -> Rgba {
+        composite(self.overlay, color)
+    }
+
+    pub(super) const fn end_x(self) -> f32 {
+        self.end_x
+    }
+
+    pub(super) fn tones(self, center_x: f32, tones: WaveBandTones) -> WaveBandTones {
+        if center_x >= self.end_x {
+            return tones;
+        }
+        tones.map(|color| composite(self.overlay, color))
     }
 }
 
@@ -67,54 +83,6 @@ pub(crate) fn composite(over: Rgba, under: Rgba) -> Rgba {
         b: (over.b * over_alpha + under.b * under_scale) / alpha,
         g: (over.g * over_alpha + under.g * under_scale) / alpha,
         r: (over.r * over_alpha + under.r * under_scale) / alpha,
-    }
-}
-
-/// Paint taller bands first so shorter bands remain visible.
-pub(crate) fn layers<C: Copy>(
-    side: [u8; 4],
-    bands: WaveBands,
-    colors: [C; 4],
-) -> impl Iterator<Item = (u8, C)> {
-    let (levels, count) = match bands {
-        WaveBands::Three => ([side[0], side[1].max(side[2]), side[3], 0], 3),
-        WaveBands::Four => (side, 4),
-    };
-    let mut layers = std::array::from_fn::<_, 4, _>(|i| (levels[i], colors[i]));
-    layers[..count].sort_by_key(|(level, _)| std::cmp::Reverse(*level));
-    layers.into_iter().take(count)
-}
-
-/// Draws left bands above the axis and right bands below it without snapping heights.
-pub(crate) fn draw_column(
-    list: &mut DrawListBuilder,
-    bounds: Rect,
-    center_x: f32,
-    bucket: WaveBucket,
-    metrics: WaveSkin,
-    bands: WaveBands,
-    colors: [Rgba; 4],
-) {
-    let left = center_x - metrics.bar_width / 2.0;
-    let width = metrics.bar_width;
-    let available_height = (bounds.h / 2.0 - metrics.content_inset).max(0.0);
-    let axis = bounds.y + bounds.h / 2.0;
-    for (side, above) in [(bucket.left, true), (bucket.right, false)] {
-        for (level, color) in layers(side, bands, colors) {
-            let height = f32::from(level) / 255.0 * available_height;
-            if height <= 0.0 {
-                continue;
-            }
-            list.fill_rect(
-                Rect {
-                    h: height,
-                    w: width,
-                    x: left,
-                    y: if above { axis - height } else { axis },
-                },
-                color,
-            );
-        }
     }
 }
 
@@ -307,13 +275,16 @@ mod tests {
 
     use super::*;
     use crate::{
+        atoms::wave::layers,
         builtin,
         draw::{DrawCmd, Geom},
+        render::{WaveBands, WaveBucket},
     };
 
-    fn column_at(center_x: f32) -> Vec<Rect> {
+    fn column_rects() -> Vec<Rect> {
+        let skin = builtin::skin();
         let mut list = DrawListBuilder::default();
-        draw_column(
+        layers::draw_overview(
             &mut list,
             Rect {
                 h: 40.0,
@@ -321,22 +292,16 @@ mod tests {
                 x: 0.0,
                 y: 0.0,
             },
-            center_x,
-            // Levels chosen to land off whole pixels at this height, so a band
-            // that started snapping vertically would show up rather than hide
-            // behind a fixture that happened to divide evenly.
-            WaveBucket {
-                left: [222, 158, 158, 79],
-                right: [222, 158, 158, 79],
+            layers::OverviewWave {
+                bands: WaveBands::Three,
+                buckets: &[WaveBucket {
+                    left: [222, 158, 158, 79],
+                    right: [222, 158, 158, 79],
+                }],
+                metrics: skin.wave,
+                played: None,
+                tones: skin.wave_tones.bands(WaveBands::Three),
             },
-            builtin::skin().wave,
-            WaveBands::Three,
-            [Rgba {
-                a: 1.0,
-                b: 1.0,
-                g: 1.0,
-                r: 1.0,
-            }; 4],
         );
         list.finish()
             .commands()
@@ -374,7 +339,7 @@ mod tests {
     /// quiet part of a track to the same height as the loud part beside it.
     #[kithara::test]
     fn the_height_is_left_off_the_grid() {
-        let rects = column_at(10.5);
+        let rects = column_rects();
 
         assert!(
             rects.iter().any(|rect| rect.h != rect.h.round()),
