@@ -75,8 +75,8 @@ fn external_urls() -> Option<[String; 2]> {
 }
 
 /// `LiveRadio::encoded` spawns ffmpeg; `WallInstant` verifies 1x playback.
-/// `KITHARA_RADIO_URL` / `KITHARA_RADIO_NEXT_URL` may also select external stations.
-#[kithara::test(platform = apple, tokio, multi_thread, flash(false))]
+/// The gate cases always use six seconds of controlled station playback.
+#[kithara::test(platform = apple, tokio, multi_thread, flash(false), timeout(Long))]
 #[case::mpeg_ts(ContainerFormat::MpegTs, AudioCodec::AacLc, true)]
 #[case::adts(ContainerFormat::Adts, AudioCodec::AacLc, false)]
 #[case::fmp4(ContainerFormat::Fmp4, AudioCodec::AacLc, false)]
@@ -86,9 +86,59 @@ async fn live_radio_endurance(
     #[case] codec: AudioCodec,
     #[case] fixed_sequence: bool,
 ) {
+    assert_eq!(seconds(), 6, "long durations require an ignored soak test");
+    assert!(
+        external_urls().is_none(),
+        "external stations require an ignored soak test"
+    );
+    run_live_radio_endurance(container, codec, fixed_sequence, 6, None).await;
+}
+
+// A soak can run for 1800 seconds, beyond every TestBudget tier. The ignored
+// native entries use the radio-soak process backstop instead of an in-test cap.
+// Select them with --profile radio-soak --run-ignored=only and set
+// KITHARA_RADIO_TEST_SECONDS; optional URL pairs select external stations.
+macro_rules! radio_soak {
+    ($name:ident, $container:ident, $codec:ident, $fixed_sequence:literal) => {
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        #[ignore = "manual radio-soak profile; run with --run-ignored=only"]
+        async fn $name() {
+            assert_eq!(
+                env::var("NEXTEST_PROFILE").as_deref(),
+                Ok("radio-soak"),
+                "manual radio endurance requires the radio-soak process backstop"
+            );
+            kithara::platform::flash::with_ambient(
+                false,
+                kithara::platform::flash::dynamic(
+                    false,
+                    run_live_radio_endurance(
+                        ContainerFormat::$container,
+                        AudioCodec::$codec,
+                        $fixed_sequence,
+                        seconds(),
+                        external_urls(),
+                    ),
+                ),
+            )
+            .await;
+        }
+    };
+}
+
+radio_soak!(live_radio_endurance_soak_mpeg_ts, MpegTs, AacLc, true);
+radio_soak!(live_radio_endurance_soak_adts, Adts, AacLc, false);
+radio_soak!(live_radio_endurance_soak_fmp4, Fmp4, AacLc, false);
+radio_soak!(live_radio_endurance_soak_mp3, MpegAudio, Mp3, false);
+
+async fn run_live_radio_endurance(
+    container: ContainerFormat,
+    codec: AudioCodec,
+    fixed_sequence: bool,
+    seconds: u64,
+    external: Option<[String; 2]>,
+) {
     assert_eq!(DecoderBackend::default(), DecoderBackend::Apple);
-    let seconds = seconds();
-    let external = external_urls();
     let declared_live = external.is_some() || container == ContainerFormat::MpegAudio;
     let radio = if external.is_none() {
         Some(LiveRadio::encoded(container, codec, fixed_sequence, seconds).await)

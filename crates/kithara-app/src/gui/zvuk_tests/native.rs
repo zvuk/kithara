@@ -34,7 +34,14 @@ fn until(rig: &mut Rig, what: &str, mut done: impl FnMut(&mut Rig) -> bool) {
     }
 }
 
-#[kithara::test(native, tokio, flash(false), platform = apple, tracing("off"))]
+#[kithara::test(
+    native,
+    tokio,
+    flash(false),
+    timeout(Network),
+    platform = apple,
+    tracing("off")
+)]
 #[case::apple(DecoderBackend::default())]
 #[case::software(DecoderBackend::Symphonia)]
 #[ignore = "requires baked DRM config, a supplied Zvuk account token and CoreAudio output"]

@@ -215,6 +215,8 @@ kithara-test-utils = { workspace = true, features = ["test", "usdt", "mock", "ha
 
 axum = { workspace = true }
 tempfile = { workspace = true }
+# The ignored radio soak uses a native test runtime without TestBudget's cap.
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 unimock = { workspace = true }
 
 [target.'cfg(target_arch = "wasm32")'.dev-dependencies]

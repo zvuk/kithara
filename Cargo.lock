@@ -5903,6 +5903,7 @@ dependencies = [
  "send_wrapper",
  "tempfile",
  "thiserror 2.0.21",
+ "tokio",
  "tracing",
  "tracing-android",
  "tracing-log",
