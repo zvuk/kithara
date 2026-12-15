@@ -2,6 +2,7 @@ use std::{borrow::Cow, convert::Infallible, mem};
 
 use ::kithara::{
     host::HostSettingsControl,
+    net::Headers,
     platform::{
         sync::Arc,
         tokio::{
@@ -341,7 +342,7 @@ async fn repeated_pointer_drops_replace_the_same_deck(
             if adaptive {
                 track.identity = Some(format!("zvuk:track:{index}"));
                 track.choices.push(PlaybackChoice {
-                    headers: Default::default(),
+                    headers: Headers::default(),
                     source: Url::parse(source).expect("adaptive source URL"),
                     label: "AUTO".to_owned(),
                     adaptive: true,

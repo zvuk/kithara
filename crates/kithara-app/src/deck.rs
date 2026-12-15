@@ -505,7 +505,7 @@ impl DeckSet {
     pub fn set_crossfade_duration(&mut self, length: CrossfadeLength) -> Result<(), QueueError> {
         CrossfadeSettings {
             duration: length,
-            ..Default::default()
+            ..CrossfadeSettings::default()
         }
         .validate()
         .map_err(PlayError::from)?;

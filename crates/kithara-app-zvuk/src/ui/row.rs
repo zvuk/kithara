@@ -1,6 +1,7 @@
 use std::{borrow::Cow, collections::BTreeMap};
 
 use kithara_app_library::{Playable, PlaybackChoice, ResolvedStream, SourceFault};
+use kithara_net::Headers;
 use kithara_ui::{
     module::IconName,
     render::{TableCell, TableRow},
@@ -194,7 +195,7 @@ impl TrackRow {
             .and_then(|stream| stream.hls.as_ref())
         {
             self.choices.push(PlaybackChoice {
-                headers: Default::default(),
+                headers: Headers::default(),
                 source: url.clone(),
                 label: "AUTO".to_owned(),
                 adaptive: true,
@@ -208,7 +209,7 @@ impl TrackRow {
             ] {
                 if let Some(url) = url {
                     self.choices.push(PlaybackChoice {
-                        headers: Default::default(),
+                        headers: Headers::default(),
                         source: url.clone(),
                         label: label.to_owned(),
                         adaptive: false,
@@ -345,7 +346,7 @@ mod tests {
         let mut expected = Playable::new("https://example.com/master.m3u8".to_owned());
         expected.identity = Some("zvuk:track:track".to_owned());
         expected.choices = vec![PlaybackChoice {
-            headers: Default::default(),
+            headers: Headers::default(),
             source: Url::parse(&expected.source).unwrap(),
             label: "AUTO".to_owned(),
             adaptive: true,

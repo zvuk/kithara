@@ -265,6 +265,7 @@ mod tests {
     use ::kithara::{
         abr::AbrMode,
         analysis::Bucket,
+        net::Headers,
         platform::{
             CancelToken,
             sync::{Arc, Mutex},
@@ -478,7 +479,7 @@ mod tests {
         ]
         .into_iter()
         .map(|(source, label, adaptive)| PlaybackChoice {
-            headers: Default::default(),
+            headers: Headers::default(),
             source: source.parse().unwrap(),
             label: label.to_owned(),
             adaptive,

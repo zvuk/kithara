@@ -554,7 +554,7 @@ mod tests {
         let mut source = build_resource_config(&short_wav, &config).expect("fixture source");
         source.set_metadata(TrackMetadata {
             artwork: Some(test_fixture::cover([255, 0, 0], ImageFormat::Png)),
-            ..Default::default()
+            ..TrackMetadata::default()
         });
         let source = AppTrackSource::from(source);
 
@@ -1085,11 +1085,11 @@ mod tests {
         );
         assert_eq!(
             walk.get("deck.track.key_color@deck=a"),
-            Some(ReadValue::Color(::kithara::ui::skin::ColorRole::Key1d))
+            Some(ReadValue::Color(ColorRole::Key1d))
         );
         assert_eq!(
             walk.get("deck.key.color@deck=a"),
-            Some(ReadValue::Color(::kithara::ui::skin::ColorRole::Key8d))
+            Some(ReadValue::Color(ColorRole::Key8d))
         );
 
         let Some(ReadValue::Table(rows)) = walk.get("source.rows@source=startup") else {

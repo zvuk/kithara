@@ -7,6 +7,7 @@ use ::kithara::{
         api::{SESSION_BEATS_PER_BAR, Tempo},
     },
     link::LinkConfig,
+    net::Headers,
     output::{RenderSink, RenderSinkError},
     platform::{
         sync::Arc,
@@ -983,7 +984,7 @@ async fn a_synced_hls_deck_switches_quality_on_the_host_beat() {
     playable.choices = [(adaptive, "Auto", true), (lossless.clone(), "WAV", false)]
         .into_iter()
         .map(|(source, label, adaptive)| PlaybackChoice {
-            headers: Default::default(),
+            headers: Headers::default(),
             source,
             label: label.to_owned(),
             adaptive,
