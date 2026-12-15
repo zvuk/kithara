@@ -701,14 +701,11 @@ mod slot_params_and_production_rack {
         let r0 = set.sample_rate();
         let rack_bytes = |mr: NonZeroU32| -> usize {
             let reg = pools_with_budget(usize::MAX);
-            let rack = production_fx_rack::<TestPools>(r0, mr);
-            let held: Vec<_> = rack
-                .iter()
-                .map(|s| s.prepare(r0, mr, &reg).expect("p"))
-                .collect();
-            let b = reg.stats().allocated_bytes;
-            drop(held);
-            b
+            let mut held = Vec::new();
+            for s in production_fx_rack::<TestPools>(r0, mr) {
+                held.push(s.prepare(r0, mr, &reg).expect("p"));
+            }
+            reg.stats().allocated_bytes
         };
         let (fx_192k, fx_768k) = (5 * rack_bytes(r192), 5 * rack_bytes(r768));
         assert!(fx_192k < fx_768k && fx_192k <= 12 * 1024 * 1024 && fx_768k <= 44 * 1024 * 1024);
@@ -722,7 +719,8 @@ mod slot_params_and_production_rack {
         base.render(512).await;
         let exact = out_reg.stats().allocated_bytes + fx_192k;
         base.close().await;
-        let short = host_with(pools_with_budget(exact - 1), production_fx_rack(r0, r192))
+        let rack = || production_fx_rack(r0, r192);
+        let short = host_with(pools_with_budget(exact - 1), rack())
             .await
             .expect("s");
         short.render(512).await;
@@ -734,9 +732,7 @@ mod slot_params_and_production_rack {
         drop(held);
         short.close().await;
         let tight = pools_with_budget(exact);
-        let host = host_with(tight.clone(), production_fx_rack(r0, r192))
-            .await
-            .expect("e");
+        let host = host_with(tight.clone(), rack()).await.expect("e");
         let mut decks = Vec::new();
         for _ in 0..4 {
             decks.push(host.insert(q()).await.expect("d"));
