@@ -38,7 +38,7 @@ impl AvailabilityIndex {
             return Err(AssetsError::InvalidKey);
         }
         for relative in required {
-            let key = ResourceKey::relative(root, relative);
+            let key = ResourceKey::relative(root, relative.as_str());
             let expected = self.final_len(&key).ok_or(AssetsError::InvalidKey)?;
             let path = indexed_path(directory, root, relative).ok_or(AssetsError::InvalidKey)?;
             if !fs::symlink_metadata(path)
