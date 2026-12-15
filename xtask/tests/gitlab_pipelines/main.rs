@@ -1240,7 +1240,8 @@ fn a_change_to_the_browser_runner_brings_safari_into_review() {
         "a runner change does not schedule Safari"
     );
     let kinds = config.admitted_kinds_alone("apple:safari");
-    for kind in ["branch", MERGE_REQUEST_KIND, "quarantine", "nightly"] {
+    assert!(!kinds.contains("branch"), "Draft must not schedule Safari");
+    for kind in [MERGE_REQUEST_KIND, "quarantine", "nightly"] {
         assert!(kinds.contains(kind), "Safari does not run in {kind}");
     }
 }
@@ -1276,6 +1277,9 @@ fn a_path_gated_review_job_names_its_lanes_paths() {
             (MERGE_REQUEST_KIND, "$KITHARA_MERGE_REQUEST_BASE_SHA"),
             ("quarantine", "$KITHARA_QUARANTINE_BASE_SHA"),
         ] {
+            if !declared_kinds(&lanes[&lane_name]).contains(kind) {
+                continue;
+            }
             let condition = format!("$KITHARA_PIPELINE_KIND == \"{kind}\" && {base_var}");
             let rule = rules
                 .iter()

@@ -450,7 +450,10 @@ fn drafts_schedule_no_apple_jobs_and_ready_runs_require_full_apple_work() {
 #[test]
 fn normal_main_ci_is_interruptible_and_publication_keeps_its_protection() {
     let config = GitlabConfig::load(&workspace_root());
-    let env = BTreeMap::from([("KITHARA_PIPELINE_KIND", "main")]);
+    let env = BTreeMap::from([
+        ("KITHARA_PIPELINE_KIND", "main"),
+        ("KITHARA_MAIN_BEFORE_SHA", "base"),
+    ]);
     for job in jobs(&config) {
         if let Some(decision) = scheduled(&config, job, &env) {
             assert_eq!(

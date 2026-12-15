@@ -5081,7 +5081,14 @@ mod tests {
         // Tick 3: source CI fails -> hold_for_source releases pipeline 42 while keeping turned_ready.
         bridge.source_failed.set(true);
         verify_open_pulls_with(&bridge, &ledger, consts::CURRENT_BASE).unwrap();
-        assert_eq!(bridge.cancelled_refs.borrow().len(), 1);
+        let stopped = quarantine_ref(consts::PULL_HEAD, consts::CURRENT_BASE, 1, Scope::Draft);
+        // The source hold cancels first; the sweep checks cancellation again
+        // before deleting the now-superseded attempt's ref.
+        assert_eq!(
+            *bridge.cancelled_refs.borrow(),
+            [stopped.clone(), stopped.clone()]
+        );
+        assert_eq!(*bridge.deleted_refs.borrow(), [stopped]);
         assert_eq!(bridge.dispatches.borrow().len(), 1);
         let released = ledger
             .get(consts::PULL_HEAD, consts::CURRENT_BASE)
