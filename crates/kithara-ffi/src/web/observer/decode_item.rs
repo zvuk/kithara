@@ -248,7 +248,7 @@ fn decode_download_body(kind: &str, data: &JsValue) -> Option<FfiItemEvent> {
 
 fn decode_download_recovery(kind: &str, data: &JsValue) -> Option<FfiItemEvent> {
     Some(match kind {
-        "DownloadRetrying" => return decode_download_retrying(data),
+        "DownloadRetrying" => return decode_download_attempt(data),
         "DownloadRetryExhausted" => FfiItemEvent::DownloadRetryExhausted {
             request_id: ItemDecode::narrow_u64(get_f64(data, "request_id")?),
             max_retries: ItemDecode::narrow_u32(get_f64(data, "max_retries")?),
@@ -263,7 +263,7 @@ fn decode_download_recovery(kind: &str, data: &JsValue) -> Option<FfiItemEvent> 
     })
 }
 
-fn decode_download_retrying(data: &JsValue) -> Option<FfiItemEvent> {
+fn decode_download_attempt(data: &JsValue) -> Option<FfiItemEvent> {
     Some(FfiItemEvent::DownloadRetrying {
         request_id: ItemDecode::narrow_u64(get_f64(data, "request_id")?),
         attempt: ItemDecode::narrow_u32(get_f64(data, "attempt")?),
