@@ -171,7 +171,7 @@ where
         let transfer = Arc::clone(&self.transfer);
         let cb_offset = Arc::clone(&offset);
         let on_complete = Box::new(
-            move |_reported_total: u64, _headers: Option<&Headers>, err: Option<&NetError>| {
+            move |_reported_total: u64, headers: Option<&Headers>, err: Option<&NetError>| {
                 drop(source_cancel_guard);
                 let written = cb_offset.load(Ordering::Acquire).saturating_sub(start);
                 let inner = weak_for_complete.upgrade();
@@ -182,6 +182,7 @@ where
                             end_exclusive,
                             bytes_written: written,
                             error: err,
+                            headers,
                             invalid_response: invalid_for_complete.load(Ordering::Acquire),
                             resume_from: start,
                         },
@@ -587,6 +588,7 @@ mod tests {
                 bytes_written,
                 end_exclusive,
                 error,
+                headers: None,
                 resume_from,
                 invalid_response: false,
             }
@@ -864,6 +866,32 @@ mod tests {
                 store.resource_state(&key).expect("resource state"),
                 AssetResourceState::Active
             ));
+        }
+
+        #[kithara::test]
+        #[case::empty(b"")]
+        #[case::nonempty(b"chunked body")]
+        fn a_full_chunked_body_commits_at_clean_eof(#[case] bytes: &[u8]) {
+            let (store, key, inner, writer) = fresh_session(None);
+            let peer = make_peer(&inner, Some(writer));
+            let lease = inner.resource_lease.as_ref().expect("remote lease");
+            let PeerAction::Fetch(plan) = peer.next_action(&inner, lease) else {
+                panic!("uncached file must fetch");
+            };
+            assert_eq!(plan.start, 0);
+            assert_eq!(plan.end_exclusive, None);
+            let mut fetch = peer.build_fetch_cmd(&inner, plan);
+            let mut headers = Headers::default();
+            headers.insert("transfer-encoding", "chunked");
+            fetch.take_on_response().expect("response callback")(&headers);
+            fetch.take_writer().expect("body writer")(bytes).expect("body write");
+            fetch.take_on_complete().expect("completion callback")(
+                bytes.len() as u64,
+                Some(&headers),
+                None,
+            );
+            assert_ready_bytes(&store, &key, bytes);
+            assert!(matches!(peer.next_action(&inner, lease), PeerAction::Done));
         }
 
         #[kithara::test]

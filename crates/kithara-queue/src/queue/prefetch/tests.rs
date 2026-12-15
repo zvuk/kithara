@@ -1,10 +1,10 @@
-use std::num::NonZeroU16;
+use std::{num::NonZeroU16, sync::atomic::AtomicU64};
 
 use async_trait::async_trait;
 use bytes::Bytes;
 use futures::{StreamExt, stream};
 use http::{Request, Response, StatusCode};
-use kithara_assets::{AssetStore, StorageBackend};
+use kithara_assets::{AcquisitionResult, AssetStore, StorageBackend};
 use kithara_download::{Downloader, DownloaderConfig};
 use kithara_net::{HttpBody, HttpClient, HttpTransport, NetError, NetOptions};
 use kithara_platform::{
@@ -30,6 +30,7 @@ enum EndpointMode {
     UnknownExact,
     UnknownClean,
     Complete,
+    ChunkedFull,
 }
 
 #[derive(Clone)]
@@ -70,6 +71,11 @@ impl HttpTransport for Endpoint {
             Box::pin(
                 stream::once(async { Ok(Bytes::from_static(PREFIX)) }).chain(stream::pending()),
             )
+        } else if matches!(self.mode, EndpointMode::ChunkedFull) {
+            Box::pin(stream::iter([
+                Ok(Bytes::from_static(PREFIX)),
+                Ok(Bytes::from_static(TAIL)),
+            ]))
         } else if matches!(self.mode, EndpointMode::Complete) {
             Box::pin(stream::once(async { Ok(Bytes::from_static(PREFIX)) }))
         } else if from == 0 && matches!(self.mode, EndpointMode::Unknown) {
@@ -84,7 +90,10 @@ impl HttpTransport for Endpoint {
         let mut response = Response::builder();
         if !matches!(
             self.mode,
-            EndpointMode::Unknown | EndpointMode::UnknownExact | EndpointMode::UnknownClean
+            EndpointMode::Unknown
+                | EndpointMode::UnknownExact
+                | EndpointMode::UnknownClean
+                | EndpointMode::ChunkedFull
         ) {
             let length = if matches!(self.mode, EndpointMode::Complete) {
                 prefix_len
@@ -93,7 +102,10 @@ impl HttpTransport for Endpoint {
             };
             response = response.header("content-length", length);
         }
-        if from > 0 {
+        if matches!(self.mode, EndpointMode::ChunkedFull) {
+            response = response.header("transfer-encoding", "chunked");
+        }
+        if from > 0 && !matches!(self.mode, EndpointMode::ChunkedFull) {
             response = response.status(StatusCode::PARTIAL_CONTENT).header(
                 "content-range",
                 format!(
@@ -266,6 +278,29 @@ async fn next_prefetch_cannot_discard_the_prefix_waiting_for_playback() {
 }
 
 #[kithara::test(tokio)]
+async fn non_range_chunked_200_commits_without_a_second_request() {
+    let fixture = Fixture::new(EndpointMode::ChunkedFull);
+    let target = fixture.target("chunked");
+    let key = target.key;
+    let retained = timeout(
+        Duration::from_secs(1),
+        File::prefetch(target.config, fixture.cancel.child()),
+    )
+    .await
+    .expect("chunked response completes")
+    .expect("full body commits");
+    assert!(retained.is_none());
+    assert_eq!(
+        fixture.store.final_len(&key),
+        Some((PREFIX.len() + TAIL.len()) as u64)
+    );
+    assert_eq!(
+        *fixture.endpoint.requests.lock(),
+        vec![("/chunked.mp3".into(), 0)]
+    );
+}
+
+#[kithara::test(tokio)]
 #[case(EndpointMode::Unknown)]
 #[case(EndpointMode::UnknownExact)]
 #[case(EndpointMode::UnknownClean)]
@@ -274,6 +309,34 @@ async fn unknown_body_eof_continues_and_416_seals_exact_length(#[case] mode: End
     let fixture = Fixture::new(mode);
     let target = fixture.target("unknown");
     let key = target.key;
+    if matches!(
+        mode,
+        EndpointMode::UnknownExact | EndpointMode::UnknownClean
+    ) {
+        let AcquisitionResult::Pending(attachment) = fixture
+            .store
+            .attach_pending_resource(&key, Arc::new(AtomicU64::new(0)), None)
+            .expect("attach retained prefix")
+        else {
+            panic!("fresh resource must be pending");
+        };
+        let (_, lease, writer) = attachment.into();
+        let writer = writer.expect("prefix writer");
+        writer
+            .epoch()
+            .write_at(0, PREFIX, None)
+            .current()
+            .expect("current writer")
+            .expect("write prefix");
+        assert!(
+            writer
+                .epoch()
+                .leave(PREFIX.len() as u64)
+                .current()
+                .is_some()
+        );
+        drop((writer, lease));
+    }
     let retained = timeout(
         Duration::from_secs(1),
         File::prefetch(target.config, fixture.cancel.child()),
@@ -289,7 +352,11 @@ async fn unknown_body_eof_continues_and_416_seals_exact_length(#[case] mode: End
         .iter()
         .map(|(_, from)| *from)
         .collect();
-    let mut expected = vec![0, PREFIX.len() as u64];
+    let mut expected = if matches!(mode, EndpointMode::Unknown) {
+        vec![0, PREFIX.len() as u64]
+    } else {
+        vec![PREFIX.len() as u64]
+    };
     if !exact {
         expected.push((PREFIX.len() + TAIL.len()) as u64);
     }

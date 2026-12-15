@@ -68,6 +68,7 @@ where
 pub(super) struct FetchCompletion<'a> {
     pub(super) end_exclusive: Option<u64>,
     pub(super) error: Option<&'a NetError>,
+    pub(super) headers: Option<&'a Headers>,
     pub(super) invalid_response: bool,
     pub(super) bytes_written: u64,
     pub(super) resume_from: u64,
@@ -149,6 +150,17 @@ where
                     completion.resume_from
                 ),
             );
+            return;
+        }
+        if completion.error.is_none()
+            && completion.resume_from == 0
+            && completion.end_exclusive.is_none()
+            && self.source.coord.total_bytes().is_none()
+            && completion.headers.is_some_and(|headers| {
+                headers.get("content-range").is_none() && headers.get("content-length").is_none()
+            })
+        {
+            let _ = self.commit_if_complete(epoch, completion.bytes_written);
             return;
         }
         self.finalize_fetch(epoch, completion);
