@@ -134,6 +134,12 @@ pub(crate) fn sync_stream_activity<T: StreamControl, S>(
     if !suspended {
         return resume_suspended_output(state);
     }
+    suspend_output(state)
+}
+
+fn suspend_output<T: StreamControl, S>(
+    state: &mut SessionState<T, S>,
+) -> Result<(), super::SessionError> {
     if let Some(SessionStream::Realtime { _backend: backend }) = &mut state.stream {
         match backend.suspend() {
             Ok(true) => {

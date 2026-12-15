@@ -298,6 +298,17 @@ pub(super) fn restart_stream<T, S>(state: &mut SessionState<T, S>) -> Result<(),
     let starting = fw_ctx.output_starting();
     #[cfg(not(target_arch = "wasm32"))]
     let starting = false;
+    publish_restarted_output(state, starting);
+    trace_stream_info(state, "restart-stream");
+    debug!(
+        sample_rate,
+        "[KITHARA-ROUTE] firewheel stream restart complete"
+    );
+    Ok(())
+}
+
+/// Publishes the restarted route only after its output has become ready.
+fn publish_restarted_output<T, S>(state: &mut SessionState<T, S>, starting: bool) {
     if !starting {
         state.reserved_session_grid = None;
     }
@@ -310,12 +321,6 @@ pub(super) fn restart_stream<T, S>(state: &mut SessionState<T, S>) -> Result<(),
         state.publish_route_change();
     }
     state.publish_root();
-    trace_stream_info(state, "restart-stream");
-    debug!(
-        sample_rate,
-        "[KITHARA-ROUTE] firewheel stream restart complete"
-    );
-    Ok(())
 }
 
 /// Starts the output on the graph with the requested sample rate.
