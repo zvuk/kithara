@@ -3,8 +3,8 @@ use std::collections::{HashMap, HashSet};
 use anyhow::Result;
 use kithara_devtools_ratchet::violation::Violation;
 use syn::{
-    Expr, Fields, FnArg, ImplItem, Item, ItemFn, ItemImpl, Local, Member, Pat, PatIdent, Stmt,
-    Type, TypePath,
+    Expr, Fields, FnArg, ImplItem, Item, ItemFn, ItemImpl, Local, Member, Pat, Stmt, Type,
+    TypePath,
     punctuated::Punctuated,
     visit::{self, Visit},
 };
@@ -127,19 +127,12 @@ fn single_struct_param(
     if typed_inputs.next().is_some() {
         return None;
     }
-    let ident = pat_ident(&pt.pat)?;
+    let ident = super::pat_ident_string(&pt.pat, false)?;
     let ty_ident = type_struct_ident(&pt.ty)?;
     if !structs.contains(&ty_ident) {
         return None;
     }
     Some((ident, ty_ident))
-}
-
-fn pat_ident(p: &Pat) -> Option<String> {
-    match p {
-        Pat::Ident(PatIdent { ident, .. }) => Some(ident.to_string()),
-        _ => None,
-    }
 }
 
 fn type_struct_ident(t: &Type) -> Option<String> {
@@ -438,7 +431,7 @@ fn some_pat_ident(p: &Pat) -> Option<String> {
     if last.ident != "Some" || ts.elems.len() != 1 {
         return None;
     }
-    pat_ident(ts.elems.first()?)
+    super::pat_ident_string(ts.elems.first()?, false)
 }
 
 fn block_is_single_setter_using(b: &syn::Block, bound: &str) -> bool {

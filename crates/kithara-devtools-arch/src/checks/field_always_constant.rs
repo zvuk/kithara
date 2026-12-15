@@ -63,19 +63,11 @@ fn emit(idx: &WorkspaceStructIndex, min_call_sites: usize, out: &mut Vec<Violati
 /// syntax would be invalid for types without `Default`. `PhantomData` tracks
 /// type parameters and variance rather than a foldable runtime value.
 fn constant_value(field: &str, sites: &[&LiteralSite]) -> Option<String> {
-    let mut shared: Option<&str> = None;
-    for site in sites {
+    super::runner::unanimous_site_expr(sites, |site| {
         let value = site.field_exprs.get(field)?;
-        if is_no_information_expr(value, field) {
-            return None;
-        }
-        match shared {
-            None => shared = Some(value.as_str()),
-            Some(prev) if prev == value.as_str() => {}
-            Some(_) => return None,
-        }
-    }
-    shared.map(str::to_string)
+        (!is_no_information_expr(value, field)).then_some(value.as_str())
+    })
+    .map(str::to_string)
 }
 
 fn is_no_information_expr(expr: &str, field: &str) -> bool {

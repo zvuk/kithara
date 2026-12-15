@@ -1,21 +1,14 @@
-use proc_macro::TokenStream;
 use proc_macro2::TokenStream as TokenStream2;
 use quote::{format_ident, quote};
 use syn::{
     Attribute, DeriveInput, Error, Field, Ident, Meta, Path, PathArguments, Result, Token, Type,
-    Visibility, parenthesized, parse::ParseStream, parse_macro_input, parse_quote,
-    punctuated::Punctuated, spanned::Spanned,
+    Visibility, parenthesized, parse::ParseStream, parse_quote, punctuated::Punctuated,
+    spanned::Spanned,
 };
 
 use super::attribute;
 
-pub(crate) fn expand(input: TokenStream) -> TokenStream {
-    let input = parse_macro_input!(input as DeriveInput);
-    match derive(&input) {
-        Ok(tokens) => tokens.into(),
-        Err(error) => error.to_compile_error().into(),
-    }
-}
+crate::support::expand_derive!(derive);
 
 /// How one source field reaches the generated patch.
 enum Merge {

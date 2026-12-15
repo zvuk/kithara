@@ -1,6 +1,7 @@
 use super::{
     BeatEstimate, BeatGridId, BeatGridQuery, BeatGridRegion, BeatGridRevision, BeatGridSnapshot,
-    BeatGridStamp, BeatGridState, BeatGridUnavailable, BeatGridView, view::stale,
+    BeatGridStamp, BeatGridState, BeatGridUnavailable, BeatGridView,
+    view::{resolve, stale},
 };
 use crate::{
     AssetFrame, Beat, BeatAlignment, BeatsPerMinute, MapAxis, MapPoint, MapPosition, MapRegion,
@@ -87,12 +88,12 @@ impl GridProjection {
         self.target
             .position_at(MapPoint::new(self.target.stamp(), target_beat))
             .and_then(|position| {
-                BeatGridQuery::Resolved(BeatEstimate::new(
+                resolve(
+                    self,
                     MapPoint::new(self.stamp(), *position.value().value()),
                     position.evidence(),
                     position.uncertainty(),
-                    self.stamp(),
-                ))
+                )
             })
     }
 
@@ -138,12 +139,12 @@ impl BeatGridView for GridProjection {
             let Ok(source_beat) = Beat::new(f64::from(*beat.value().value()) - self.offset) else {
                 return BeatGridQuery::OutsideDomain;
             };
-            BeatGridQuery::Resolved(BeatEstimate::new(
+            resolve(
+                self,
                 MapPoint::new(self.stamp(), source_beat),
                 beat.evidence(),
                 beat.uncertainty(),
-                self.stamp(),
-            ))
+            )
         })
     }
 
@@ -226,14 +227,9 @@ impl BeatGridView for GridProjection {
             Ok(point) => point,
             Err(refusal) => return refusal,
         };
-        self.target.tempo_at(point).and_then(|tempo| {
-            BeatGridQuery::Resolved(BeatEstimate::new(
-                *tempo.value(),
-                tempo.evidence(),
-                tempo.uncertainty(),
-                self.stamp(),
-            ))
-        })
+        self.target
+            .tempo_at(point)
+            .and_then(|tempo| resolve(self, *tempo.value(), tempo.evidence(), tempo.uncertainty()))
     }
 
     delegate::delegate! {

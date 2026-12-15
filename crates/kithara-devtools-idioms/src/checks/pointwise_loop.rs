@@ -17,19 +17,7 @@ impl Check<crate::config::IdiomsConfig> for PointwiseLoop {
 
     fn run(&self, ctx: &Context<'_>) -> Result<Vec<Violation>> {
         let cfg = &ctx.config.thresholds.pointwise_loop;
-        super::runner::run_exempt_suppress(
-            ctx,
-            &cfg.exempt_files,
-            super::runner::ExemptSuppressOpts {
-                normalize_match: false,
-                sort: true,
-                suppress: super::runner::SuppressSource::DiskRequired,
-            },
-            |rel, file, suppress, violations| {
-                analyze_file(rel, file, suppress, violations);
-                Ok(())
-            },
-        )
+        super::runner::run_loop_disk_suppress(ctx, &cfg.exempt_files, analyze_file)
     }
 }
 
@@ -135,11 +123,7 @@ mod tests {
     use super::*;
 
     fn count(src: &str) -> usize {
-        let suppress = Suppressions::parse(src);
-        let file: syn::File = syn::parse_str(src).expect("valid Rust source");
-        let mut out = Vec::new();
-        analyze_file("fixture.rs", &file, &suppress, &mut out);
-        out.len()
+        crate::checks::runner::suppress_fixture_count(src, analyze_file)
     }
 
     #[test]

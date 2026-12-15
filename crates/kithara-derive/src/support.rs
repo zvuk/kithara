@@ -2,6 +2,15 @@
 
 #[cfg(any(test, feature = "config", feature = "patch"))]
 use syn::Attribute;
+#[cfg(any(
+    test,
+    feature = "config",
+    feature = "enum-str",
+    feature = "patch",
+    feature = "pool",
+    feature = "skin-walk",
+    feature = "variants",
+))]
 use syn::{Data, DeriveInput, Error, Result};
 #[cfg(any(test, feature = "enum-str", feature = "variants"))]
 use syn::{DataEnum, Generics, Ident};
@@ -56,6 +65,35 @@ pub(crate) fn require_enum(
     };
     Ok((input.ident, input.generics, data))
 }
+
+#[cfg(any(
+    feature = "control",
+    feature = "control-painter",
+    feature = "patch",
+    feature = "phase",
+    feature = "ranged",
+    feature = "skin-walk",
+))]
+macro_rules! expand_derive {
+    ($derive:path) => {
+        pub(crate) fn expand(input: ::proc_macro::TokenStream) -> ::proc_macro::TokenStream {
+            let input = ::syn::parse_macro_input!(input as ::syn::DeriveInput);
+            $derive(&input)
+                .unwrap_or_else(::syn::Error::into_compile_error)
+                .into()
+        }
+    };
+}
+
+#[cfg(any(
+    feature = "control",
+    feature = "control-painter",
+    feature = "patch",
+    feature = "phase",
+    feature = "ranged",
+    feature = "skin-walk",
+))]
+pub(crate) use expand_derive;
 
 #[cfg(test)]
 mod tests {

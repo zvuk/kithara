@@ -1,8 +1,7 @@
 use anyhow::Result;
 use kithara_devtools_ratchet::{suppress::Suppressions, violation::Violation};
 use syn::{
-    Expr, ExprAwait, ExprBlock, ExprCall, ExprMethodCall, ExprPath, Local, Pat, PatIdent, Path,
-    Stmt,
+    Expr, ExprAwait, ExprBlock, ExprCall, ExprMethodCall, ExprPath, Local, Stmt,
     spanned::Spanned,
     visit::{self, Visit},
 };
@@ -165,7 +164,7 @@ impl AwaitVisitor<'_> {
 /// `let <ident> = <expr>.<method>()` where method acquires a sync lock —
 /// returns the registered guard binding.
 fn guard_from_local(local: &Local) -> Option<ActiveGuard> {
-    let ident = pat_ident_name(&local.pat)?;
+    let ident = super::pat_ident_string(&local.pat, true)?;
     let init = local.init.as_ref()?;
     let mc = method_call_at_tail(&init.expr)?;
     let method = mc.method.to_string();
@@ -188,7 +187,7 @@ fn drop_call_target(e: &Expr) -> Option<String> {
     let Expr::Path(ExprPath { path, .. }) = &**func else {
         return None;
     };
-    if !path_ends_with(path, "drop") {
+    if !super::path_ends_with(path, "drop") {
         return None;
     }
     if args.len() != 1 {
@@ -200,17 +199,6 @@ fn drop_call_target(e: &Expr) -> Option<String> {
         return Some(p.segments[0].ident.to_string());
     }
     None
-}
-
-fn pat_ident_name(p: &Pat) -> Option<String> {
-    match p {
-        Pat::Ident(PatIdent {
-            ident,
-            subpat: None,
-            ..
-        }) => Some(ident.to_string()),
-        _ => None,
-    }
 }
 
 /// Drill through `?` and final `.method()` to reach the tail method call.
@@ -227,12 +215,6 @@ fn is_sync_lock_method(name: &str) -> bool {
         name,
         "lock" | "lock_sync" | "read" | "write" | "upgradable_read"
     )
-}
-
-fn path_ends_with(path: &Path, name: &str) -> bool {
-    path.segments
-        .last()
-        .is_some_and(|seg| seg.ident == name && seg.arguments.is_none())
 }
 
 #[cfg(test)]

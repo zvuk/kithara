@@ -1,7 +1,7 @@
 use super::{
     BeatEstimate, BeatGridId, BeatGridQuery, BeatGridRegion, BeatGridRevision,
     BeatGridSnapshotError, BeatGridState, BeatGridUnavailable, BeatGridView,
-    view::{refuse, stale},
+    view::{refuse, resolve, stale},
 };
 use crate::{
     AssetFrame, Beat, BeatsPerMinute, MapAxis, MapPoint, MapPosition, MapRegion, Meter, SegmentSet,
@@ -98,12 +98,12 @@ impl BeatGridView for SegmentGridView {
         else {
             return self.missing_position(*position.value());
         };
-        BeatGridQuery::Resolved(BeatEstimate::new(
+        resolve(
+            self,
             MapPoint::new(self.stamp(), beat),
             evidence,
             uncertainty,
-            self.stamp(),
-        ))
+        )
     }
 
     fn beat_at_or_next(
@@ -121,12 +121,12 @@ impl BeatGridView for SegmentGridView {
         else {
             return answer;
         };
-        BeatGridQuery::Resolved(BeatEstimate::new(
+        resolve(
+            self,
             MapPoint::new(self.stamp(), beat),
             evidence,
             uncertainty,
-            self.stamp(),
-        ))
+        )
     }
 
     fn id(&self) -> BeatGridId {
@@ -143,12 +143,7 @@ impl BeatGridView for SegmentGridView {
         let Some((meter, evidence, uncertainty)) = segment.meter_at(*beat.value()) else {
             return self.missing_meter(segment.region());
         };
-        BeatGridQuery::Resolved(BeatEstimate::new(
-            meter,
-            evidence,
-            uncertainty,
-            self.stamp(),
-        ))
+        resolve(self, meter, evidence, uncertainty)
     }
 
     fn position_at(
@@ -165,17 +160,12 @@ impl BeatGridView for SegmentGridView {
         else {
             return self.missing_beat(*beat.value());
         };
-        BeatGridQuery::Resolved(BeatEstimate::new(
+        resolve(
+            self,
             MapPoint::new(self.stamp(), position),
             evidence,
             uncertainty,
-            self.stamp(),
-        ))
-    }
-
-    fn rate_at(&self, position: MapPoint<MapPosition>) -> BeatGridQuery<f64> {
-        self.source_at(position)
-            .and_then(|_| BeatGridQuery::Resolved(1.0))
+        )
     }
 
     fn region_at(&self, position: MapPoint<MapPosition>) -> BeatGridQuery<BeatGridRegion> {
@@ -229,12 +219,7 @@ impl BeatGridView for SegmentGridView {
         else {
             return self.missing_position(*position.value());
         };
-        BeatGridQuery::Resolved(BeatEstimate::new(
-            tempo,
-            evidence,
-            uncertainty,
-            self.stamp(),
-        ))
+        resolve(self, tempo, evidence, uncertainty)
     }
 }
 

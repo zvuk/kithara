@@ -1,15 +1,16 @@
 use std::{
     collections::{HashMap, HashSet},
     ops::Range,
+    path::Path,
 };
 
 use anyhow::Result;
-use glob::Pattern;
 use kithara_devtools_context::common::project::ProjectConfig;
 use kithara_devtools_ratchet::{
     exclude::{apply_lint_excludes, cfg_test_module_globs},
     fix::FixOutcome,
     violation::{Report, Violation},
+    walker::{compile_globs, matches_any},
 };
 use syn::{File, ImplItem, Item, TraitItem, spanned::Spanned, visit, visit::Visit};
 
@@ -27,11 +28,11 @@ impl CommentHygiene {
         let cfg = &ctx.config.thresholds.comment_hygiene;
         let reported = reported_category_lines(ctx)?;
         let unreported = HashSet::new();
-        let excludes = compile_excludes(&cfg.exclude_paths);
+        let excludes = compile_globs(&cfg.exclude_paths);
         let mut outcome = FixOutcome::default();
         for path in ctx.scan.rs_files(ctx.scope)?.iter() {
             let rel = runner::relative_path(ctx.workspace_root, path);
-            if path_excluded(&excludes, &rel) {
+            if matches_any(&excludes, Path::new(&rel)) {
                 continue;
             }
             let Some(src) = ctx.scan.source(path) else {
@@ -74,9 +75,9 @@ impl Check<crate::config::StyleConfig> for CommentHygiene {
 
     fn run(&self, ctx: &Context<'_>) -> Result<Vec<Violation>> {
         let cfg = &ctx.config.thresholds.comment_hygiene;
-        let excludes = compile_excludes(&cfg.exclude_paths);
+        let excludes = compile_globs(&cfg.exclude_paths);
         runner::run_rs_sources(ctx, |_path, rel, src, file, out| {
-            if path_excluded(&excludes, rel) {
+            if matches_any(&excludes, Path::new(rel)) {
                 return;
             }
             scan_file(cfg, rel, src, file, out);
@@ -89,11 +90,11 @@ impl Check<crate::config::StyleConfig> for CommentHygiene {
 /// excluded modules, so the fix removes nothing the report does not name.
 fn reported_category_lines(ctx: &Context<'_>) -> Result<HashMap<String, HashSet<usize>>> {
     let cfg = &ctx.config.thresholds.comment_hygiene;
-    let excludes = compile_excludes(&cfg.exclude_paths);
+    let excludes = compile_globs(&cfg.exclude_paths);
     let mut report = Report::default();
     for path in ctx.scan.rs_files(ctx.scope)?.iter() {
         let rel = runner::relative_path(ctx.workspace_root, path);
-        if path_excluded(&excludes, &rel) {
+        if matches_any(&excludes, Path::new(&rel)) {
             continue;
         }
         let (Some(src), Ok(file)) = (ctx.scan.source(path), ctx.scan.parse_file(path)) else {
@@ -122,17 +123,6 @@ fn reported_category_lines(ctx: &Context<'_>) -> Result<HashMap<String, HashSet<
         }
     }
     Ok(lines)
-}
-
-fn compile_excludes(patterns: &[String]) -> Vec<Pattern> {
-    patterns
-        .iter()
-        .filter_map(|p| Pattern::new(p).ok())
-        .collect()
-}
-
-fn path_excluded(patterns: &[Pattern], rel: &str) -> bool {
-    patterns.iter().any(|p| p.matches(rel))
 }
 
 fn scan_file(
@@ -483,20 +473,22 @@ fn detect_category(
 ) {
     for block in category_blocks(cfg, src, comments) {
         let c = block[0];
-        let key = format!("{rel}:{}:category", c.line_start);
         let preview = preview_body(&c.body_trimmed);
         let kind = match c.kind {
             CommentKind::Line => "line",
             CommentKind::Block => "block",
         };
-        let msg = format!(
-            "{kind} comment carrying prose (`{preview}`); a comment survives only \
-             as a doc comment on the item it documents - move it to `///`, fold it \
-             into the code's shape, or remove it. Inline `//` is reserved for \
-             machine markup ({})",
-            cfg.allowed_inline_markers.join(", "),
-        );
-        out.push(Violation::deny(consts::ID, key, msg));
+        out.push(Violation::deny(
+            consts::ID,
+            format!("{rel}:{}:category", c.line_start),
+            format!(
+                "{kind} comment carrying prose (`{preview}`); a comment survives only \
+                 as a doc comment on the item it documents - move it to `///`, fold it \
+                 into the code's shape, or remove it. Inline `//` is reserved for \
+                 machine markup ({})",
+                cfg.allowed_inline_markers.join(", "),
+            ),
+        ));
     }
 }
 
@@ -560,40 +552,44 @@ fn detect_size(
 ) {
     for run in comment_runs(comments) {
         let doc = matches!(run[0].doc_style, DocStyle::Outer | DocStyle::Inner);
-        let (lines, limit, suffix, label) = if doc {
+        let lines = if doc {
+            prose_lines(&run)
+        } else {
+            run.iter()
+                .map(|comment| comment.line_end - comment.line_start + 1)
+                .sum()
+        };
+        let limit = if doc {
+            cfg.doc_block_max_lines
+        } else {
+            cfg.inline_max_lines
+        };
+        if lines <= limit {
+            continue;
+        }
+        let (suffix, msg) = if doc {
             (
-                prose_lines(&run),
-                cfg.doc_block_max_lines,
                 "size:doc",
-                "doc-comment prose",
+                format!(
+                    "doc-comment prose spans {lines} lines (limit {limit}); fenced examples are \
+                     not counted. Shorten the prose or move the contract to the owning crate \
+                     `README.md`"
+                ),
             )
         } else {
-            let lines = run
-                .iter()
-                .map(|comment| comment.line_end - comment.line_start + 1)
-                .sum();
             (
-                lines,
-                cfg.inline_max_lines,
                 "size:inline",
-                "inline comment block",
+                format!(
+                    "inline comment block spans {lines} lines (limit {limit}); a `SAFETY:` note \
+                     stays within four lines"
+                ),
             )
         };
-        if lines > limit {
-            let key = format!("{rel}:{}:{suffix}", run[0].line_start);
-            let msg = if doc {
-                format!(
-                    "{label} spans {lines} lines (limit {limit}); fenced examples are not counted. \
-                     Shorten the prose or move the contract to the owning crate `README.md`"
-                )
-            } else {
-                format!(
-                    "{label} spans {lines} lines (limit {limit}); a `SAFETY:` note stays within \
-                     four lines"
-                )
-            };
-            out.push(Violation::deny(consts::ID, key, msg));
-        }
+        out.push(Violation::deny(
+            consts::ID,
+            format!("{rel}:{}:{suffix}", run[0].line_start),
+            msg,
+        ));
     }
 }
 
@@ -1414,9 +1410,9 @@ mod tests {
             exclude_paths: vec!["**/build.rs".to_string()],
             ..Default::default()
         };
-        let excludes = compile_excludes(&cfg.exclude_paths);
-        assert!(path_excluded(&excludes, "crates/foo/build.rs"));
-        assert!(!path_excluded(&excludes, "crates/foo/src/lib.rs"));
+        let excludes = compile_globs(&cfg.exclude_paths);
+        assert!(matches_any(&excludes, Path::new("crates/foo/build.rs")));
+        assert!(!matches_any(&excludes, Path::new("crates/foo/src/lib.rs")));
     }
 
     #[test]

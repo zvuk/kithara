@@ -27,12 +27,11 @@ impl Check<crate::config::IdiomsConfig> for DerivablePhase {
 }
 
 fn check_source(source: &str) -> Vec<(String, usize)> {
-    let Ok(file) = syn::parse_file(source) else {
-        return Vec::new();
-    };
-    let mut visitor = PhaseVisitor::default();
-    visitor.visit_file(&file);
-    visitor.findings
+    super::runner::parse_file_findings(source, |file| {
+        let mut visitor = PhaseVisitor::default();
+        visitor.visit_file(file);
+        visitor.findings
+    })
 }
 
 #[derive(Default)]

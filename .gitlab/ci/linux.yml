@@ -95,10 +95,7 @@ linux:skills:
         compare_to: $KITHARA_QUARANTINE_BASE_SHA
     - if: '$KITHARA_PIPELINE_KIND == "branch" && $KITHARA_QUARANTINE_BASE_SHA'
       changes: *skill-inputs
-    - if: '$KITHARA_PIPELINE_KIND =~ /^(branch|merge-request|quarantine)$/'
-      when: manual
-      allow_failure: true
-      interruptible: true
+    - !reference [.gitlab-only-manual-review, rules]
   script:
     - just ci lane skills --kind "$KITHARA_PIPELINE_KIND"
 
@@ -568,9 +565,6 @@ linux:deep-ui-unavailable:
     - !reference [.repeated-jobs, rules]
     - if: $KITHARA_GPU_POOL == "on"
       when: never
-    - if: $KITHARA_PIPELINE_KIND =~ /^(branch|merge-request|quarantine)$/
-      when: manual
-      allow_failure: true
-      interruptible: true
+    - !reference [.gitlab-only-manual-review, rules]
   script:
     - 'echo "GitLab has no online GPU runner pool for deep-ui (KITHARA_GPU_POOL=${KITHARA_GPU_POOL:-off}); provision kithara-cloud-gpu or run deep-ui on GitHub Actions" >&2; exit 1'

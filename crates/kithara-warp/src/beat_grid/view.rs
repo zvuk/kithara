@@ -4,7 +4,10 @@ use super::{
     BeatEstimate, BeatGridId, BeatGridQuery, BeatGridRegion, BeatGridRevision, BeatGridStamp,
     BeatGridState, BeatGridUnavailable,
 };
-use crate::{AssetFrame, Beat, BeatsPerMinute, MapAxis, MapPoint, MapPosition, Meter};
+use crate::{
+    AssetFrame, Beat, BeatEvidence, BeatsPerMinute, FrameUncertainty, MapAxis, MapPoint,
+    MapPosition, Meter,
+};
 
 /// One immutable, revisioned view of musical timing facts.
 ///
@@ -51,7 +54,10 @@ pub trait BeatGridView: Debug + Send + Sync + 'static {
     /// A view that describes a recording as analysed answers `1.0`; a
     /// projection answers the ratio that carries the source onto its target
     /// axis.
-    fn rate_at(&self, position: MapPoint<MapPosition>) -> BeatGridQuery<f64>;
+    fn rate_at(&self, position: MapPoint<MapPosition>) -> BeatGridQuery<f64> {
+        self.source_at(position)
+            .and_then(|_| BeatGridQuery::Resolved(1.0))
+    }
 
     /// Resolves the affine region containing a stamped native position.
     fn region_at(&self, position: MapPoint<MapPosition>) -> BeatGridQuery<BeatGridRegion>;
@@ -81,16 +87,6 @@ pub trait BeatGridView: Debug + Send + Sync + 'static {
     ) -> BeatGridQuery<BeatEstimate<BeatsPerMinute>>;
 }
 
-/// Refuses a query stamped for a different revision of the same grid.
-///
-/// Every view answers only for the exact stamp it carries, so a caller holding
-/// an older coordinate learns which revision it must re-resolve against
-/// instead of silently reading numbers off the wrong geometry.
-pub(super) fn stale<T>(grid: &impl BeatGridView, given: BeatGridStamp) -> Option<BeatGridQuery<T>> {
-    let expected = grid.stamp();
-    (given != expected).then_some(BeatGridQuery::Stale { expected, given })
-}
-
 /// Refuses a stale stamp, then a position on another axis than the grid's.
 pub(super) fn refuse<T>(
     grid: &impl BeatGridView,
@@ -101,4 +97,29 @@ pub(super) fn refuse<T>(
             BeatGridUnavailable::AxisMismatch,
         ))
     })
+}
+
+/// Wraps a resolved estimate stamped to the view that produced it.
+pub(super) fn resolve<T>(
+    grid: &impl BeatGridView,
+    value: T,
+    evidence: BeatEvidence,
+    uncertainty: FrameUncertainty,
+) -> BeatGridQuery<BeatEstimate<T>> {
+    BeatGridQuery::Resolved(BeatEstimate::new(
+        value,
+        evidence,
+        uncertainty,
+        grid.stamp(),
+    ))
+}
+
+/// Refuses a query stamped for a different revision of the same grid.
+///
+/// Every view answers only for the exact stamp it carries, so a caller holding
+/// an older coordinate learns which revision it must re-resolve against
+/// instead of silently reading numbers off the wrong geometry.
+pub(super) fn stale<T>(grid: &impl BeatGridView, given: BeatGridStamp) -> Option<BeatGridQuery<T>> {
+    let expected = grid.stamp();
+    (given != expected).then_some(BeatGridQuery::Stale { expected, given })
 }

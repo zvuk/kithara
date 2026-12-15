@@ -30,32 +30,20 @@ impl StructFieldOrder {
             return Ok(FixOutcome::default());
         }
         let closed_root = safety::closed_workspace_root(ctx);
-        let mut outcome = FixOutcome::default();
-        for path in ctx.scan.rs_files(ctx.scope)?.iter() {
-            let Some(src) = ctx.scan.source(path) else {
-                continue;
-            };
-            let Ok(file) = syn::parse_file(&src) else {
-                continue;
-            };
-            let rel = runner::relative_path(ctx.workspace_root, path);
-            let mut rw = SourceRewriter::new(&src);
+        runner::rewrite_rs_files(ctx, |visit, rw, skipped| {
             fix_items(
                 cfg,
-                &rel,
-                &src,
-                &file.items,
-                OrderSafety::new(closed_root.as_deref() == Some(path.as_path()), &file.attrs),
-                &mut rw,
-                &mut outcome.skipped,
+                visit.rel,
+                visit.src,
+                &visit.file.items,
+                OrderSafety::new(
+                    closed_root.as_deref() == Some(visit.path),
+                    &visit.file.attrs,
+                ),
+                rw,
+                skipped,
             );
-            if !rw.is_empty() {
-                let new_src = rw.finish()?;
-                ctx.scan.write(path, new_src)?;
-                outcome.writes += 1;
-            }
-        }
-        Ok(outcome)
+        })
     }
 }
 
@@ -176,20 +164,11 @@ fn fix_field_block<'src>(
     }
 
     let actual = field_keys(cfg, &fields);
-    let mut expected = actual.clone();
-    expected.sort_by(cmp_field_key);
-    if actual
-        .iter()
-        .map(|k| k.idx)
-        .eq(expected.iter().map(|k| k.idx))
-    {
+    let Some(order) = runner::reorder_indices(&actual, cmp_field_key, |k| k.idx) else {
         return Ok(());
-    }
+    };
 
-    safety.permutation(
-        &fields,
-        &expected.iter().map(|field| field.idx).collect::<Vec<_>>(),
-    )?;
+    safety.permutation(&fields, &order)?;
 
     if !named.trailing_punct() {
         return Err("last field has no trailing comma".to_string());
@@ -202,10 +181,15 @@ fn fix_field_block<'src>(
                 .map(|comma| pair.value().span().byte_range().start..comma.span().byte_range().end)
         })
         .collect();
-    let blocks = runner::expand_item_blocks(src, scope_bytes, &item_spans)?;
-    let order: Vec<usize> = expected.iter().map(|key| key.idx).collect();
-    runner::permute_blocks(src, &blocks, &order, rw);
-    Ok(())
+    runner::apply_span_reorder(
+        runner::SpanReorder {
+            scope_bytes,
+            src,
+            item_spans: &item_spans,
+            order: &order,
+        },
+        rw,
+    )
 }
 
 /// Returns true if any field carries a `#[cfg(...)]` attribute and its
@@ -302,40 +286,14 @@ fn check_field_block(
         return;
     }
     let actual = field_keys(cfg, fields);
-
-    let mut expected = actual.clone();
-    expected.sort_by(cmp_field_key);
-
-    if actual
-        .iter()
-        .map(|k| k.idx)
-        .eq(expected.iter().map(|k| k.idx))
-    {
+    let Some(order) = runner::reorder_indices(&actual, cmp_field_key, |k| k.idx) else {
         return;
-    }
-
-    let mod_prefix = if mod_path.is_empty() {
-        String::new()
-    } else {
-        format!("{}::", mod_path.join("::"))
     };
-    let key = format!("{rel}::{mod_prefix}{type_name}");
-    let actual_summary = actual
-        .iter()
-        .map(|k| k.name.as_str())
-        .collect::<Vec<_>>()
-        .join(", ");
-    let expected_summary = expected
-        .iter()
-        .map(|k| k.name.as_str())
-        .collect::<Vec<_>>()
-        .join(", ");
-    let refusal = safety
-        .permutation(
-            fields,
-            &expected.iter().map(|field| field.idx).collect::<Vec<_>>(),
-        )
-        .err();
+
+    let key = runner::qualified_item_key(rel, mod_path, type_name);
+    let actual_summary = runner::name_summary(actual.iter().map(|k| k.name.as_str()));
+    let expected_summary = runner::name_summary(order.iter().map(|&i| actual[i].name.as_str()));
+    let refusal = safety.permutation(fields, &order).err();
     let msg = refusal.map_or_else(
         || {
             format!(

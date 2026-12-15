@@ -9,8 +9,12 @@ mod ranged;
 #[cfg(any(
     test,
     feature = "config",
+    feature = "control",
+    feature = "control-painter",
     feature = "patch",
+    feature = "phase",
     feature = "pool",
+    feature = "ranged",
     feature = "skin-walk",
     feature = "enum-str",
     feature = "variants",

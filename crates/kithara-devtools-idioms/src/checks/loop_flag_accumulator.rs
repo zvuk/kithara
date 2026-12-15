@@ -22,19 +22,7 @@ impl Check<crate::config::IdiomsConfig> for LoopFlagAccumulator {
 
     fn run(&self, ctx: &Context<'_>) -> Result<Vec<Violation>> {
         let cfg = &ctx.config.thresholds.loop_flag_accumulator;
-        super::runner::run_exempt_suppress(
-            ctx,
-            &cfg.exempt_files,
-            super::runner::ExemptSuppressOpts {
-                normalize_match: false,
-                sort: true,
-                suppress: super::runner::SuppressSource::DiskRequired,
-            },
-            |rel, file, suppress, violations| {
-                analyze_file(rel, file, suppress, violations);
-                Ok(())
-            },
-        )
+        super::runner::run_loop_disk_suppress(ctx, &cfg.exempt_files, analyze_file)
     }
 }
 
@@ -284,7 +272,7 @@ fn read_idents(body: &Block) -> HashSet<String> {
         }
 
         fn visit_expr_path(&mut self, p: &'ast ExprPath) {
-            if let Some(name) = single_ident_path(p) {
+            if let Some(name) = super::single_ident_path(p) {
                 self.names.insert(name);
             }
         }
@@ -339,14 +327,7 @@ const fn is_false_lit(e: &Expr) -> bool {
 
 fn single_ident(expr: &Expr) -> Option<String> {
     let Expr::Path(p) = expr else { return None };
-    single_ident_path(p)
-}
-
-fn single_ident_path(p: &ExprPath) -> Option<String> {
-    if p.qself.is_some() || p.path.segments.len() != 1 {
-        return None;
-    }
-    Some(p.path.segments[0].ident.to_string())
+    super::single_ident_path(p)
 }
 
 #[cfg(test)]
@@ -354,11 +335,7 @@ mod tests {
     use super::*;
 
     fn count(src: &str) -> usize {
-        let suppress = Suppressions::parse(src);
-        let file: syn::File = syn::parse_str(src).expect("valid Rust source");
-        let mut out = Vec::new();
-        analyze_file("fixture.rs", &file, &suppress, &mut out);
-        out.len()
+        crate::checks::runner::suppress_fixture_count(src, analyze_file)
     }
 
     #[test]

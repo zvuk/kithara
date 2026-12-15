@@ -1,7 +1,6 @@
 use std::path::Path;
 
 use anyhow::Result;
-use glob::Pattern;
 use kithara_devtools_ratchet::{
     ScanPolicy,
     violation::Violation,
@@ -29,7 +28,7 @@ impl Check<crate::config::StyleConfig> for NonEnglishText {
         let cfg = &ctx.config.thresholds.non_english_text;
         let excludes = compile_globs(&cfg.exclude_paths);
         runner::run_text_files(ctx, |_path, rel, src, out| {
-            if path_excluded(&excludes, rel) {
+            if matches_any(&excludes, Path::new(rel)) {
                 return Ok(());
             }
             out.extend(scan_lines(rel, src, cfg.excerpt_chars));
@@ -38,14 +37,10 @@ impl Check<crate::config::StyleConfig> for NonEnglishText {
     }
 }
 
-fn path_excluded(patterns: &[Pattern], rel: &str) -> bool {
-    matches_any(patterns, Path::new(rel))
-}
-
 #[cfg(test)]
 fn scan_content(cfg: &crate::config::NonEnglishTextConfig, rel: &str, src: &str) -> Vec<Violation> {
     let excludes = compile_globs(&cfg.exclude_paths);
-    if path_excluded(&excludes, rel) {
+    if matches_any(&excludes, Path::new(rel)) {
         return Vec::new();
     }
     scan_lines(rel, src, cfg.excerpt_chars)

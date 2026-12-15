@@ -2,10 +2,12 @@ use std::{fs, path::Path};
 
 use anyhow::Result;
 use kithara_devtools_ratchet::{
+    fix::FixOutcome,
     suppress::Suppressions,
     violation::Violation,
     walker::{compile_globs, matches_any, relative_to},
 };
+use syn::{ExprPath, Pat, PatIdent};
 
 use super::Context;
 use crate::config::DerivableSeverity;
@@ -169,6 +171,65 @@ pub(super) fn walk_scanned_rs(
     Ok(())
 }
 
+/// Default suppress walk for loop-shaped checks that read suppression comments from disk.
+pub(super) const LOOP_DISK_SUPPRESS_OPTS: ExemptSuppressOpts = ExemptSuppressOpts {
+    normalize_match: false,
+    sort: true,
+    suppress: SuppressSource::DiskRequired,
+};
+
+/// [`run_exempt_suppress`] with [`LOOP_DISK_SUPPRESS_OPTS`].
+pub(super) fn run_loop_disk_suppress(
+    ctx: &Context<'_>,
+    exempt_files: &[String],
+    mut visit: impl FnMut(&str, &syn::File, &Suppressions, &mut Vec<Violation>),
+) -> Result<Vec<Violation>> {
+    run_exempt_suppress(
+        ctx,
+        exempt_files,
+        LOOP_DISK_SUPPRESS_OPTS,
+        |rel, file, suppress, violations| {
+            visit(rel, file, suppress, violations);
+            Ok(())
+        },
+    )
+}
+
+pub(super) fn parse_file_findings<T>(source: &str, scan: impl FnOnce(&syn::File) -> T) -> T
+where
+    T: Default,
+{
+    let Ok(file) = syn::parse_file(source) else {
+        return T::default();
+    };
+    scan(&file)
+}
+
+/// Collect violations from scanned sources and sort by `key`.
+pub(super) fn walk_sorted_violations(
+    ctx: &Context<'_>,
+    mut visit: impl FnMut(&str, &str, &syn::File, &mut Vec<Violation>) -> Result<()>,
+) -> Result<Vec<Violation>> {
+    let mut violations = Vec::new();
+    walk_scanned_rs(ctx, |_path, src, rel, file| {
+        visit(src, rel, file, &mut violations)
+    })?;
+    violations.sort_by(|a, b| a.key.cmp(&b.key));
+    Ok(violations)
+}
+
+/// Apply per-file rewrite edits gathered from the scan capture.
+pub(super) fn walk_rewrite_outcome(
+    ctx: &Context<'_>,
+    mut visit: impl FnMut(&Path, &str, &str, &syn::File, &mut FixOutcome) -> Result<()>,
+) -> Result<FixOutcome> {
+    let mut outcome = FixOutcome::default();
+    walk_scanned_rs(ctx, |path, src, rel, file| {
+        visit(path, src, rel, file, &mut outcome)
+    })?;
+    Ok(outcome)
+}
+
 /// Build a deny/warn violation from a derivable severity.
 pub(super) fn violation_with_severity(
     id: &'static str,
@@ -180,6 +241,41 @@ pub(super) fn violation_with_severity(
         DerivableSeverity::Deny => Violation::deny(id, key, message),
         DerivableSeverity::Warn => Violation::warn(id, key, message),
     }
+}
+
+pub(super) fn pat_ident_string(pat: &Pat, plain_only: bool) -> Option<String> {
+    let Pat::Ident(PatIdent { ident, subpat, .. }) = pat else {
+        return None;
+    };
+    if plain_only && subpat.is_some() {
+        return None;
+    }
+    Some(ident.to_string())
+}
+
+pub(super) fn path_ends_with(path: &syn::Path, name: &str) -> bool {
+    path.segments
+        .last()
+        .is_some_and(|segment| segment.ident == name && segment.arguments.is_none())
+}
+
+pub(super) fn single_ident_path(path: &ExprPath) -> Option<String> {
+    if path.qself.is_some() || path.path.segments.len() != 1 {
+        return None;
+    }
+    Some(path.path.segments[0].ident.to_string())
+}
+
+#[cfg(test)]
+pub(super) fn suppress_fixture_count(
+    src: &str,
+    analyze: impl FnOnce(&str, &syn::File, &Suppressions, &mut Vec<Violation>),
+) -> usize {
+    let suppress = Suppressions::parse(src);
+    let file: syn::File = syn::parse_str(src).expect("valid Rust source");
+    let mut out = Vec::new();
+    analyze("fixture.rs", &file, &suppress, &mut out);
+    out.len()
 }
 
 #[cfg(test)]

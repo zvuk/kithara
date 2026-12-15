@@ -125,6 +125,23 @@ pub(crate) fn for_each_private_literal_struct<'a>(
     }
 }
 
+/// Expression shared by every site after `project`, or `None` on disagreement / miss.
+pub(crate) fn unanimous_site_expr<'a>(
+    sites: &[&'a LiteralSite],
+    mut project: impl FnMut(&'a LiteralSite) -> Option<&'a str>,
+) -> Option<&'a str> {
+    let mut shared: Option<&str> = None;
+    for site in sites {
+        let value = project(site)?;
+        match shared {
+            None => shared = Some(value),
+            Some(prev) if prev == value => {}
+            Some(_) => return None,
+        }
+    }
+    shared
+}
+
 #[cfg(test)]
 mod tests {
     use std::fs;

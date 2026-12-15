@@ -91,16 +91,16 @@ jobs:
   # The gate lanes a night adds to the ones every push already runs: the
   # sanitizer soak, the secret scan, the check the merge request does.
   gate:
-    if: >-
+    if: &not-monthly >-
       vars.KITHARA_RUNNER_LABELS != ''
       && (inputs.kind || (github.event.schedule == '17 8 * * 6' && 'weekly' || github.event.schedule == '17 3 1 * *' && 'monthly' || 'nightly')) != 'monthly'
     uses: ./.github/workflows/run.yml
     with:
       role: gate
-      kind: ${{ inputs.kind || (github.event.schedule == '17 8 * * 6' && 'weekly' || github.event.schedule == '17 3 1 * *' && 'monthly' || 'nightly') }}
+      kind: &cadence ${{ inputs.kind || (github.event.schedule == '17 8 * * 6' && 'weekly' || github.event.schedule == '17 3 1 * *' && 'monthly' || 'nightly') }}
       only: ${{ inputs.only || '' }}
       narrow: ${{ inputs.narrow || '' }}
-    secrets:
+    secrets: &drm-secrets
       KITHARA_DRM_PROD_AUTH_TOKEN: ${{ secrets.KITHARA_DRM_PROD_AUTH_TOKEN }}
       KITHARA_DRM_PROD_SP_ZV_TOKEN: ${{ secrets.KITHARA_DRM_PROD_SP_ZV_TOKEN }}
 
@@ -108,27 +108,21 @@ jobs:
   # platform lane names a machine this fleet does not have. The jobs below call
   # the workflows that do.
   platforms:
-    if: >-
-      vars.KITHARA_RUNNER_LABELS != ''
-      && (inputs.kind || (github.event.schedule == '17 8 * * 6' && 'weekly' || github.event.schedule == '17 3 1 * *' && 'monthly' || 'nightly')) != 'monthly'
+    if: *not-monthly
     uses: ./.github/workflows/run.yml
     with:
       role: platforms
-      kind: ${{ inputs.kind || (github.event.schedule == '17 8 * * 6' && 'weekly' || github.event.schedule == '17 3 1 * *' && 'monthly' || 'nightly') }}
+      kind: *cadence
       only: ${{ inputs.only || '' }}
       narrow: ${{ inputs.narrow || '' }}
-    secrets:
-      KITHARA_DRM_PROD_AUTH_TOKEN: ${{ secrets.KITHARA_DRM_PROD_AUTH_TOKEN }}
-      KITHARA_DRM_PROD_SP_ZV_TOKEN: ${{ secrets.KITHARA_DRM_PROD_SP_ZV_TOKEN }}
+    secrets: *drm-secrets
 
   deep:
-    if: >-
-      vars.KITHARA_RUNNER_LABELS != ''
-      && (inputs.kind || (github.event.schedule == '17 8 * * 6' && 'weekly' || github.event.schedule == '17 3 1 * *' && 'monthly' || 'nightly')) != 'monthly'
+    if: *not-monthly
     uses: ./.github/workflows/run.yml
     with:
       role: deep
-      kind: ${{ inputs.kind || (github.event.schedule == '17 8 * * 6' && 'weekly' || github.event.schedule == '17 3 1 * *' && 'monthly' || 'nightly') }}
+      kind: *cadence
       only: ${{ inputs.only || '' }}
       narrow: ${{ inputs.narrow || '' }}
       bench_target: ${{ inputs.bench_target || '' }}
@@ -138,9 +132,7 @@ jobs:
       bench_mode: ${{ inputs.bench_mode || 'timing' }}
       bench_allocator_policy: ${{ inputs.bench_allocator_policy || 'system' }}
       bench_preflight: ${{ inputs.bench_preflight || '' }}
-    secrets:
-      KITHARA_DRM_PROD_AUTH_TOKEN: ${{ secrets.KITHARA_DRM_PROD_AUTH_TOKEN }}
-      KITHARA_DRM_PROD_SP_ZV_TOKEN: ${{ secrets.KITHARA_DRM_PROD_SP_ZV_TOKEN }}
+    secrets: *drm-secrets
 
   # Never on a schedule: `mutants` runs every suite, and `only` runs the lanes
   # it names.
@@ -152,26 +144,20 @@ jobs:
     uses: ./.github/workflows/run.yml
     with:
       role: mutants
-      kind: ${{ inputs.kind || (github.event.schedule == '17 8 * * 6' && 'weekly' || github.event.schedule == '17 3 1 * *' && 'monthly' || 'nightly') }}
+      kind: *cadence
       only: ${{ inputs.only || 'all' }}
       narrow: ${{ inputs.narrow || '' }}
-    secrets:
-      KITHARA_DRM_PROD_AUTH_TOKEN: ${{ secrets.KITHARA_DRM_PROD_AUTH_TOKEN }}
-      KITHARA_DRM_PROD_SP_ZV_TOKEN: ${{ secrets.KITHARA_DRM_PROD_SP_ZV_TOKEN }}
+    secrets: *drm-secrets
 
   quality:
-    if: >-
-      vars.KITHARA_RUNNER_LABELS != ''
-      && (inputs.kind || (github.event.schedule == '17 8 * * 6' && 'weekly' || github.event.schedule == '17 3 1 * *' && 'monthly' || 'nightly')) != 'monthly'
+    if: *not-monthly
     uses: ./.github/workflows/run.yml
     with:
       role: quality
-      kind: ${{ inputs.kind || (github.event.schedule == '17 8 * * 6' && 'weekly' || github.event.schedule == '17 3 1 * *' && 'monthly' || 'nightly') }}
+      kind: *cadence
       only: ${{ inputs.only || '' }}
       narrow: ${{ inputs.narrow || '' }}
-    secrets:
-      KITHARA_DRM_PROD_AUTH_TOKEN: ${{ secrets.KITHARA_DRM_PROD_AUTH_TOKEN }}
-      KITHARA_DRM_PROD_SP_ZV_TOKEN: ${{ secrets.KITHARA_DRM_PROD_SP_ZV_TOKEN }}
+    secrets: *drm-secrets
 
   # Three machines the Linux fan-out cannot reach: each has a runner pool of
   # its own, named by a variable of its own, so each stays a workflow of its
@@ -221,4 +207,4 @@ jobs:
       && github.event.schedule != '17 1 * * *'
     uses: ./.github/workflows/stress.yml
     with:
-      tier: ${{ inputs.kind || (github.event.schedule == '17 8 * * 6' && 'weekly' || github.event.schedule == '17 3 1 * *' && 'monthly' || 'nightly') }}
+      tier: *cadence

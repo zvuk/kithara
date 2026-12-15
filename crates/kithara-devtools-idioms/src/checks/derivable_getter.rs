@@ -23,9 +23,9 @@ use super::{
         field_declaration_start, impl_range, indent_attribute, merge_derive, method_blocks,
     },
 };
+use crate::config::QualifiedDerefRemap;
 #[cfg(test)]
-use crate::config::DerivableGetterConfig;
-use crate::config::{DerivableSeverity, QualifiedDerefRemap};
+use crate::config::{DerivableGetterConfig, DerivableSeverity};
 
 pub(crate) mod consts {
     pub(crate) const ID: &str = "derivable_getter";
@@ -46,45 +46,45 @@ impl DerivableGetter {
             ctx.workspace_root,
             ctx.scope,
         )?;
-        let mut outcome = FixOutcome::default();
         let mut manifests = BTreeSet::new();
-        super::runner::walk_scanned_rs(ctx, |path, src, rel, file| {
-            let analysis = analyze(
-                src,
-                file,
-                rel,
-                &redundant,
-                &cfg.blocking_impl_attrs,
-                &cfg.qualified_deref_remaps,
-            );
-            for finding in &analysis.findings {
-                if let Some(reason) = &finding.skip {
-                    outcome.skipped.push(format!(
-                        "{rel}:{}: {}::{}: {reason}",
-                        finding.line, finding.type_name, finding.method
-                    ));
-                } else {
-                    outcome.changes.push(format!(
-                        "{rel}:{}: derived {}::{} from field `{}`",
-                        finding.line, finding.type_name, finding.method, finding.field
-                    ));
+        let mut outcome =
+            super::runner::walk_rewrite_outcome(ctx, |path, src, rel, file, outcome| {
+                let analysis = analyze(
+                    src,
+                    file,
+                    rel,
+                    &redundant,
+                    &cfg.blocking_impl_attrs,
+                    &cfg.qualified_deref_remaps,
+                );
+                for finding in &analysis.findings {
+                    if let Some(reason) = &finding.skip {
+                        outcome.skipped.push(format!(
+                            "{rel}:{}: {}::{}: {reason}",
+                            finding.line, finding.type_name, finding.method
+                        ));
+                    } else {
+                        outcome.changes.push(format!(
+                            "{rel}:{}: derived {}::{} from field `{}`",
+                            finding.line, finding.type_name, finding.method, finding.field
+                        ));
+                    }
                 }
-            }
-            if analysis.edits.is_empty() {
-                return Ok(());
-            }
-            let mut rewriter = SourceRewriter::new(src);
-            for edit in analysis.edits {
-                rewriter.replace(edit.range, edit.text);
-            }
-            let rewritten = rewriter.finish().context("apply derivable getter edits")?;
-            ctx.scan.write(path, rewritten)?;
-            outcome.writes += 1;
-            if let Some(manifest) = crate_manifest(ctx.workspace_root, path) {
-                manifests.insert(manifest);
-            }
-            Ok(())
-        })?;
+                if analysis.edits.is_empty() {
+                    return Ok(());
+                }
+                let mut rewriter = SourceRewriter::new(src);
+                for edit in analysis.edits {
+                    rewriter.replace(edit.range, edit.text);
+                }
+                let rewritten = rewriter.finish().context("apply derivable getter edits")?;
+                ctx.scan.write(path, rewritten)?;
+                outcome.writes += 1;
+                if let Some(manifest) = crate_manifest(ctx.workspace_root, path) {
+                    manifests.insert(manifest);
+                }
+                Ok(())
+            })?;
         ensure_workspace_deps(ctx, manifests, "fieldwork", &mut outcome)?;
         Ok(outcome)
     }
@@ -119,8 +119,7 @@ impl Check<crate::config::IdiomsConfig> for DerivableGetter {
             ctx.workspace_root,
             ctx.scope,
         )?;
-        let mut violations = Vec::new();
-        super::runner::walk_scanned_rs(ctx, |_path, src, rel, file| {
+        super::runner::walk_sorted_violations(ctx, |src, rel, file, violations| {
             let analysis = analyze(
                 src,
                 file,
@@ -150,21 +149,16 @@ impl Check<crate::config::IdiomsConfig> for DerivableGetter {
                         )
                     },
                 );
-                violations.push(emit(
+                violations.push(super::runner::violation_with_severity(
+                    consts::ID,
                     cfg.severity,
                     format!("{rel}:{}:0", finding.line),
                     detail,
                 ));
             }
             Ok(())
-        })?;
-        violations.sort_by(|a, b| a.key.cmp(&b.key));
-        Ok(violations)
+        })
     }
-}
-
-fn emit(severity: DerivableSeverity, key: String, message: String) -> Violation {
-    super::runner::violation_with_severity(consts::ID, severity, key, message)
 }
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -1544,7 +1538,13 @@ mod tests {
     }
 
     fn emitted_severity(severity: DerivableSeverity) -> Severity {
-        emit(severity, String::new(), String::new()).severity
+        crate::checks::runner::violation_with_severity(
+            consts::ID,
+            severity,
+            String::new(),
+            String::new(),
+        )
+        .severity
     }
 
     #[test]

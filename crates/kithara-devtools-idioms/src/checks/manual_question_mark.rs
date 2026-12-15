@@ -1,8 +1,7 @@
 use anyhow::Result;
 use kithara_devtools_ratchet::{suppress::Suppressions, violation::Violation};
 use syn::{
-    Arm, Expr, ExprMatch, ExprPath, ExprReturn, Pat, PatIdent, PatStruct, PatTupleStruct, Path,
-    Stmt,
+    Arm, Expr, ExprMatch, ExprPath, ExprReturn, Pat, PatIdent, PatStruct, PatTupleStruct, Stmt,
     spanned::Spanned,
     visit::{self, Visit},
 };
@@ -196,13 +195,13 @@ fn arm_body_expr(arm: &Arm) -> &Expr {
 fn pattern_single_binding<'a>(pat: &'a Pat, ctor: &str) -> Option<&'a syn::Ident> {
     let bindings: Vec<&syn::Ident> = match pat {
         Pat::TupleStruct(PatTupleStruct { path, elems, .. }) => {
-            if !path_ends_with(path, ctor) {
+            if !super::path_ends_with(path, ctor) {
                 return None;
             }
             elems.iter().filter_map(pat_ident).collect()
         }
         Pat::Struct(PatStruct { path, .. }) => {
-            if !path_ends_with(path, ctor) {
+            if !super::path_ends_with(path, ctor) {
                 return None;
             }
             return None;
@@ -219,9 +218,9 @@ fn pattern_single_binding<'a>(pat: &'a Pat, ctor: &str) -> Option<&'a syn::Ident
 fn pattern_is_none(pat: &Pat) -> bool {
     match pat {
         Pat::TupleStruct(PatTupleStruct { path, elems, .. }) => {
-            path_ends_with(path, "None") && elems.is_empty()
+            super::path_ends_with(path, "None") && elems.is_empty()
         }
-        Pat::Path(p) => path_ends_with(&p.path, "None"),
+        Pat::Path(p) => super::path_ends_with(&p.path, "None"),
         Pat::Ident(PatIdent { ident, .. }) => ident == "None",
         _ => false,
     }
@@ -242,12 +241,6 @@ const fn pat_ident(p: &Pat) -> Option<&syn::Ident> {
     }
 }
 
-fn path_ends_with(path: &Path, name: &str) -> bool {
-    path.segments
-        .last()
-        .is_some_and(|seg| seg.ident == name && seg.arguments.is_none())
-}
-
 fn is_ident_path(e: &Expr, ident: &syn::Ident) -> bool {
     match e {
         Expr::Path(ExprPath {
@@ -261,7 +254,7 @@ fn is_none_path(e: &Expr) -> bool {
     match e {
         Expr::Path(ExprPath {
             path, qself: None, ..
-        }) => path_ends_with(path, "None"),
+        }) => super::path_ends_with(path, "None"),
         _ => false,
     }
 }
@@ -272,7 +265,7 @@ fn is_wrap_call(e: &Expr, ctor: &str, inner_check: &dyn Fn(&Expr) -> bool) -> bo
     let Expr::Path(p) = &*call.func else {
         return false;
     };
-    if !path_ends_with(&p.path, ctor) {
+    if !super::path_ends_with(&p.path, ctor) {
         return false;
     }
     if call.args.len() != 1 {

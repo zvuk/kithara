@@ -27,12 +27,11 @@ impl Check<crate::config::IdiomsConfig> for DerivableError {
 }
 
 fn check_source(source: &str) -> Vec<(String, usize)> {
-    let Ok(file) = syn::parse_file(source) else {
-        return Vec::new();
-    };
-    let mut visitor = ErrorVisitor::default();
-    visitor.visit_file(&file);
-    visitor.findings
+    super::runner::parse_file_findings(source, |file| {
+        let mut visitor = ErrorVisitor::default();
+        visitor.visit_file(file);
+        visitor.findings
+    })
 }
 
 #[derive(Default)]

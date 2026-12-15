@@ -2,7 +2,7 @@ use anyhow::Result;
 use kithara_devtools_ratchet::{suppress::Suppressions, violation::Violation};
 use syn::{
     Expr, ExprBreak, ExprCall, ExprForLoop, ExprLoop, ExprMacro, ExprMethodCall, ExprPath,
-    ExprReturn, ExprWhile, Macro, Path,
+    ExprReturn, ExprWhile, Macro,
     spanned::Spanned,
     visit::{self, Visit},
 };
@@ -180,10 +180,10 @@ impl<'ast> Visit<'ast> for LoopVisitor<'_> {
 }
 
 fn format_macro_message(m: &Macro) -> Option<&'static str> {
-    if path_ends_with(&m.path, "vec") {
+    if super::path_ends_with(&m.path, "vec") {
         return Some("L7: `vec![...]` in loop - hoist or reuse a pooled buffer");
     }
-    if path_ends_with(&m.path, "format") {
+    if super::path_ends_with(&m.path, "format") {
         return Some(
             "L1: `format!(...)` in loop — hoist the buffer or use `write!` into a reused `String`",
         );
@@ -257,12 +257,6 @@ fn method_message(mc: &ExprMethodCall) -> Option<&'static str> {
         "to_vec" => Some("L6: `.to_vec()` in loop — allocates a `Vec` per iteration"),
         _ => None,
     }
-}
-
-fn path_ends_with(path: &Path, name: &str) -> bool {
-    path.segments
-        .last()
-        .is_some_and(|seg| seg.ident == name && seg.arguments.is_none())
 }
 
 #[cfg(test)]

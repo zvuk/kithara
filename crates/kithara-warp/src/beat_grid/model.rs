@@ -5,7 +5,8 @@ use kithara_sync::{SourceGrid, SourceGridError};
 
 use super::{
     BeatEstimate, BeatGridId, BeatGridQuery, BeatGridRegion, BeatGridRevision, BeatGridSnapshot,
-    BeatGridSnapshotError, BeatGridState, BeatGridUnavailable, BeatGridView, view::stale,
+    BeatGridSnapshotError, BeatGridState, BeatGridUnavailable, BeatGridView,
+    view::{resolve, stale},
 };
 use crate::{
     AssetAxis, AssetExtent, AssetFrame, Beat, BeatEvidence, BeatOrdinal, FrameUncertainty, MapAxis,
@@ -240,12 +241,12 @@ impl BeatGridView for ModelGridView {
         else {
             return self.missing_position(*position.value());
         };
-        BeatGridQuery::Resolved(BeatEstimate::new(
+        resolve(
+            self,
             MapPoint::new(self.stamp(), beat),
             self.frame_evidence(frame),
             FrameUncertainty::ZERO,
-            self.stamp(),
-        ))
+        )
     }
 
     fn id(&self) -> BeatGridId {
@@ -276,12 +277,7 @@ impl BeatGridView for ModelGridView {
         } else {
             BeatEvidence::Extrapolated
         };
-        BeatGridQuery::Resolved(BeatEstimate::new(
-            meter,
-            evidence,
-            FrameUncertainty::ZERO,
-            self.stamp(),
-        ))
+        resolve(self, meter, evidence, FrameUncertainty::ZERO)
     }
 
     fn position_at(
@@ -309,17 +305,12 @@ impl BeatGridView for ModelGridView {
         } else {
             self.interval_evidence(&frames)
         };
-        BeatGridQuery::Resolved(BeatEstimate::new(
+        resolve(
+            self,
             MapPoint::new(self.stamp(), position),
             evidence,
             FrameUncertainty::ZERO,
-            self.stamp(),
-        ))
-    }
-
-    fn rate_at(&self, position: MapPoint<MapPosition>) -> BeatGridQuery<f64> {
-        self.source_at(position)
-            .and_then(|_| BeatGridQuery::Resolved(1.0))
+        )
     }
 
     fn region_at(&self, position: MapPoint<MapPosition>) -> BeatGridQuery<BeatGridRegion> {
@@ -366,12 +357,12 @@ impl BeatGridView for ModelGridView {
         let Some((frames, _)) = self.source.interval_at_frame(frame) else {
             return self.missing_position(*position.value());
         };
-        BeatGridQuery::Resolved(BeatEstimate::new(
+        resolve(
+            self,
             tempo,
             self.interval_evidence(&frames),
             FrameUncertainty::ZERO,
-            self.stamp(),
-        ))
+        )
     }
 }
 

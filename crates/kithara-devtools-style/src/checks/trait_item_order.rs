@@ -20,24 +20,9 @@ pub(crate) struct TraitItemOrder;
 impl TraitItemOrder {
     fn apply_fix(ctx: &Context<'_>, _apply: bool) -> Result<FixOutcome> {
         let cfg = &ctx.config.thresholds.trait_item_order;
-        let mut outcome = FixOutcome::default();
-        for path in ctx.scan.rs_files(ctx.scope)?.iter() {
-            let Some(src) = ctx.scan.source(path) else {
-                continue;
-            };
-            let Ok(file) = syn::parse_file(&src) else {
-                continue;
-            };
-            let rel = runner::relative_path(ctx.workspace_root, path);
-            let mut rw = SourceRewriter::new(&src);
-            fix_items(cfg, &rel, &src, &file.items, &mut rw, &mut outcome.skipped);
-            if !rw.is_empty() {
-                let new_src = rw.finish()?;
-                ctx.scan.write(path, new_src)?;
-                outcome.writes += 1;
-            }
-        }
-        Ok(outcome)
+        runner::rewrite_rs_files(ctx, |visit, rw, skipped| {
+            fix_items(cfg, visit.rel, visit.src, &visit.file.items, rw, skipped);
+        })
     }
 }
 
@@ -116,11 +101,13 @@ fn fix_trait<'src>(
     if t.items.len() < 2 {
         return Ok(());
     }
-    let keys = build_trait_keys(cfg, &t.items);
-    let item_spans: Vec<Range<usize>> = t.items.iter().map(|it| it.span().byte_range()).collect();
-    let scope_start = t.brace_token.span.open().byte_range().end;
-    let scope_end = t.brace_token.span.close().byte_range().start;
-    apply_reorder(src, scope_start..scope_end, &item_spans, &keys, rw)
+    let spans = item_spans(&t.items);
+    reorder_items(
+        src,
+        (brace_scope(t.brace_token.span), &spans),
+        &build_keys(cfg, &t.items, trait_item_kind_and_name),
+        rw,
+    )
 }
 
 fn fix_impl<'src>(
@@ -132,69 +119,64 @@ fn fix_impl<'src>(
     if im.items.len() < 2 {
         return Ok(());
     }
-    let keys = build_impl_keys(cfg, &im.items);
-    let item_spans: Vec<Range<usize>> = im.items.iter().map(|it| it.span().byte_range()).collect();
-    let scope_start = im.brace_token.span.open().byte_range().end;
-    let scope_end = im.brace_token.span.close().byte_range().start;
-    apply_reorder(src, scope_start..scope_end, &item_spans, &keys, rw)
+    let spans = item_spans(&im.items);
+    reorder_items(
+        src,
+        (brace_scope(im.brace_token.span), &spans),
+        &build_keys(cfg, &im.items, impl_item_kind_and_name),
+        rw,
+    )
 }
 
-fn build_trait_keys(cfg: &TraitItemOrderConfig, items: &[TraitItem]) -> Vec<ItemKey> {
+fn build_keys<T>(
+    cfg: &TraitItemOrderConfig,
+    items: &[T],
+    kind_and_name: impl Fn(&T) -> (&'static str, String),
+) -> Vec<ItemKey> {
     items
         .iter()
         .enumerate()
         .map(|(idx, it)| {
-            let (kind, name) = trait_item_kind_and_name(it);
+            let (kind, name) = kind_and_name(it);
+            let kind_bucket = kind_bucket(&cfg.kind_order, kind);
+            let priority_bucket = priority_bucket(&cfg.priority_fn_names, kind, &name);
             ItemKey {
-                idx,
-                kind_bucket: kind_bucket(&cfg.kind_order, kind),
-                priority_bucket: priority_bucket(&cfg.priority_fn_names, kind, &name),
                 name,
+                idx,
+                kind_bucket,
+                priority_bucket,
             }
         })
         .collect()
 }
 
-fn build_impl_keys(cfg: &TraitItemOrderConfig, items: &[ImplItem]) -> Vec<ItemKey> {
-    items
-        .iter()
-        .enumerate()
-        .map(|(idx, it)| {
-            let (kind, name) = impl_item_kind_and_name(it);
-            ItemKey {
-                idx,
-                kind_bucket: kind_bucket(&cfg.kind_order, kind),
-                priority_bucket: priority_bucket(&cfg.priority_fn_names, kind, &name),
-                name,
-            }
-        })
-        .collect()
+fn item_spans<T: Spanned>(items: &[T]) -> Vec<Range<usize>> {
+    items.iter().map(|it| it.span().byte_range()).collect()
 }
 
-/// Reorder a sequence of sibling items inside a brace-delimited scope.
-/// Returns Ok if no swap is needed or after a successful rewrite; Err
-/// with a human-readable reason if the engine refuses (floating comment,
-/// macro/cfg adjacency).
-fn apply_reorder<'src>(
+fn brace_scope(span: proc_macro2::extra::DelimSpan) -> Range<usize> {
+    span.open().byte_range().end..span.close().byte_range().start
+}
+
+/// Reorder sibling items inside a brace scope when keys are out of order.
+fn reorder_items<'src>(
     src: &'src str,
-    scope_bytes: Range<usize>,
-    item_spans: &[Range<usize>],
+    scope_and_spans: (Range<usize>, &[Range<usize>]),
     keys: &[ItemKey],
     rw: &mut SourceRewriter<'src>,
 ) -> Result<(), String> {
-    let mut expected = keys.to_vec();
-    expected.sort_by(cmp_item_key);
-    if keys
-        .iter()
-        .map(|k| k.idx)
-        .eq(expected.iter().map(|k| k.idx))
-    {
+    let Some(order) = runner::reorder_indices(keys, cmp_item_key, |k| k.idx) else {
         return Ok(());
-    }
-    let blocks = runner::expand_item_blocks(src, scope_bytes, item_spans)?;
-    let order: Vec<usize> = expected.iter().map(|key| key.idx).collect();
-    runner::permute_blocks(src, &blocks, &order, rw);
-    Ok(())
+    };
+    runner::apply_span_reorder(
+        runner::SpanReorder {
+            src,
+            item_spans: scope_and_spans.1,
+            order: &order,
+            scope_bytes: scope_and_spans.0,
+        },
+        rw,
+    )
 }
 
 fn scan_items(
@@ -273,21 +255,17 @@ fn check_trait(
     if t.items.len() < 2 {
         return;
     }
-    let keys: Vec<ItemKey> = t
-        .items
-        .iter()
-        .enumerate()
-        .map(|(idx, it)| {
-            let (kind, name) = trait_item_kind_and_name(it);
-            ItemKey {
-                idx,
-                kind_bucket: kind_bucket(&cfg.kind_order, kind),
-                priority_bucket: priority_bucket(&cfg.priority_fn_names, kind, &name),
-                name,
-            }
-        })
-        .collect();
-    emit_if_misordered(rel, mod_path, &t.ident.to_string(), "trait", &keys, out);
+    let keys = build_keys(cfg, &t.items, trait_item_kind_and_name);
+    emit_if_misordered(
+        MisorderLoc {
+            mod_path,
+            rel,
+            block_kind: "trait",
+            type_name: &t.ident.to_string(),
+        },
+        &keys,
+        out,
+    );
 }
 
 fn check_impl(
@@ -301,20 +279,7 @@ fn check_impl(
     if im.items.len() < 2 {
         return;
     }
-    let keys: Vec<ItemKey> = im
-        .items
-        .iter()
-        .enumerate()
-        .map(|(idx, it)| {
-            let (kind, name) = impl_item_kind_and_name(it);
-            ItemKey {
-                idx,
-                kind_bucket: kind_bucket(&cfg.kind_order, kind),
-                priority_bucket: priority_bucket(&cfg.priority_fn_names, kind, &name),
-                name,
-            }
-        })
-        .collect();
+    let keys = build_keys(cfg, &im.items, impl_item_kind_and_name);
     let target = self_ty_name(&im.self_ty).unwrap_or_else(|| "<anon>".to_string());
     let label = match (bucket, &im.trait_) {
         ("impl_trait", Some((p, _))) => {
@@ -327,45 +292,37 @@ fn check_impl(
         }
         _ => target,
     };
-    emit_if_misordered(rel, mod_path, &label, bucket, &keys, out);
+    emit_if_misordered(
+        MisorderLoc {
+            mod_path,
+            rel,
+            block_kind: bucket,
+            type_name: &label,
+        },
+        &keys,
+        out,
+    );
 }
 
-fn emit_if_misordered(
-    rel: &str,
-    mod_path: &[String],
-    type_name: &str,
-    block_kind: &str,
-    keys: &[ItemKey],
-    out: &mut Vec<Violation>,
-) {
-    let mut expected = keys.to_vec();
-    expected.sort_by(cmp_item_key);
-    if keys
-        .iter()
-        .map(|k| k.idx)
-        .eq(expected.iter().map(|k| k.idx))
-    {
+#[derive(Clone, Copy)]
+struct MisorderLoc<'a> {
+    block_kind: &'a str,
+    mod_path: &'a [String],
+    rel: &'a str,
+    type_name: &'a str,
+}
+
+fn emit_if_misordered(loc: MisorderLoc<'_>, keys: &[ItemKey], out: &mut Vec<Violation>) {
+    let Some(order) = runner::reorder_indices(keys, cmp_item_key, |k| k.idx) else {
         return;
-    }
-    let mod_prefix = if mod_path.is_empty() {
-        String::new()
-    } else {
-        format!("{}::", mod_path.join("::"))
     };
-    let key = format!("{rel}::{mod_prefix}{type_name}");
-    let actual_summary = keys
-        .iter()
-        .map(|k| k.name.as_str())
-        .collect::<Vec<_>>()
-        .join(", ");
-    let expected_summary = expected
-        .iter()
-        .map(|k| k.name.as_str())
-        .collect::<Vec<_>>()
-        .join(", ");
+    let key = runner::qualified_item_key(loc.rel, loc.mod_path, loc.type_name);
+    let actual_summary = runner::name_summary(keys.iter().map(|k| k.name.as_str()));
+    let expected_summary = runner::name_summary(order.iter().map(|&i| keys[i].name.as_str()));
     let msg = format!(
-        "{block_kind} `{type_name}` items should be ordered (kind, name): \
-         expected [{expected_summary}], found [{actual_summary}]"
+        "{} `{}` items should be ordered (kind, name): \
+         expected [{expected_summary}], found [{actual_summary}]",
+        loc.block_kind, loc.type_name,
     );
     out.push(Violation::warn(consts::ID, key, msg));
 }

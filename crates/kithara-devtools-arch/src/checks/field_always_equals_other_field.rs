@@ -61,10 +61,7 @@ fn pair_always_equal(a: &str, b: &str, sites: &[&LiteralSite]) -> Option<String>
     for site in sites {
         let av = site.field_exprs.get(a)?;
         let bv = site.field_exprs.get(b)?;
-        if av != bv {
-            return None;
-        }
-        if av == a || av == b {
+        if av != bv || av == a || av == b {
             return None;
         }
         if sample.is_none() {

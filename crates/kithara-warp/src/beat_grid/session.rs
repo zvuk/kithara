@@ -3,7 +3,7 @@ use kithara_sync::{SessionAnchor, SessionBeat};
 use super::{
     BeatEstimate, BeatGridId, BeatGridQuery, BeatGridRegion, BeatGridRevision, BeatGridState,
     BeatGridUnavailable, BeatGridView,
-    view::{refuse, stale},
+    view::{refuse, resolve, stale},
 };
 use crate::{
     AssetFrame, Beat, BeatEvidence, BeatsPerMinute, FrameUncertainty, MapAxis, MapPoint,
@@ -59,12 +59,12 @@ impl BeatGridView for SessionGridView {
         let Ok(beat) = Beat::new(f64::from(session_beat)) else {
             return BeatGridQuery::OutsideDomain;
         };
-        BeatGridQuery::Resolved(BeatEstimate::new(
+        resolve(
+            self,
             MapPoint::new(self.stamp(), beat),
             BeatEvidence::Declared,
             FrameUncertainty::ZERO,
-            self.stamp(),
-        ))
+        )
     }
 
     fn id(&self) -> BeatGridId {
@@ -79,12 +79,7 @@ impl BeatGridView for SessionGridView {
             return BeatGridQuery::Unavailable(BeatGridUnavailable::NoMeter);
         };
         let (value, evidence, uncertainty) = meter.into_parts();
-        BeatGridQuery::Resolved(BeatEstimate::new(
-            value,
-            evidence,
-            uncertainty,
-            self.stamp(),
-        ))
+        resolve(self, value, evidence, uncertainty)
     }
 
     fn position_at(
@@ -109,12 +104,12 @@ impl BeatGridView for SessionGridView {
         let Ok(uncertainty) = FrameUncertainty::new(residual_frames) else {
             return BeatGridQuery::OutsideDomain;
         };
-        BeatGridQuery::Resolved(BeatEstimate::new(
+        resolve(
+            self,
             MapPoint::new(self.stamp(), MapPosition::Session(frame)),
             BeatEvidence::Declared,
             uncertainty,
-            self.stamp(),
-        ))
+        )
     }
 
     fn rate_at(&self, position: MapPoint<MapPosition>) -> BeatGridQuery<f64> {
@@ -160,12 +155,7 @@ impl BeatGridView for SessionGridView {
         let Ok(tempo) = BeatsPerMinute::try_from(bpm) else {
             return BeatGridQuery::Unavailable(BeatGridUnavailable::NoGeometry);
         };
-        BeatGridQuery::Resolved(BeatEstimate::new(
-            tempo,
-            BeatEvidence::Declared,
-            FrameUncertainty::ZERO,
-            self.stamp(),
-        ))
+        resolve(self, tempo, BeatEvidence::Declared, FrameUncertainty::ZERO)
     }
 }
 

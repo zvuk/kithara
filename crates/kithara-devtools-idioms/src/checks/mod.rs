@@ -47,3 +47,4 @@ pub(crate) mod thin_wrapper_economy;
 
 pub use registry::RedundantAccessorsLookup;
 pub(crate) use registry::{Check, CheckPolicy, Context, Fixer, registry};
+pub(in crate::checks) use runner::{pat_ident_string, path_ends_with, single_ident_path};

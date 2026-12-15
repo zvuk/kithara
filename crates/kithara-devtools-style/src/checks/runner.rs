@@ -1,8 +1,8 @@
-use std::{ops::Range, path::Path};
+use std::{cmp::Ordering, ops::Range, path::Path};
 
 use anyhow::Result;
 use kithara_devtools_ratchet::{
-    fix::{BlockRange, ExpansionError, SourceRewriter, expand_blocks},
+    fix::{BlockRange, ExpansionError, FixOutcome, SourceRewriter, expand_blocks},
     violation::Violation,
     walker::relative_to,
 };
@@ -95,6 +95,96 @@ pub(crate) fn expand_item_blocks(
         }
         Err(other) => Err(format!("engine error: {other:?}")),
     }
+}
+
+/// `{rel}::{mod::path::}{type_name}` key used by order checks.
+pub(crate) fn qualified_item_key(rel: &str, mod_path: &[String], type_name: &str) -> String {
+    if mod_path.is_empty() {
+        format!("{rel}::{type_name}")
+    } else {
+        format!("{rel}::{}::{type_name}", mod_path.join("::"))
+    }
+}
+
+/// Comma-separated display list of item names.
+pub(crate) fn name_summary<'a>(names: impl Iterator<Item = &'a str>) -> String {
+    names.collect::<Vec<_>>().join(", ")
+}
+
+/// Sort `keys` by `cmp`; return each key's `idx` in canonical order when it differs.
+pub(crate) fn reorder_indices<T>(
+    keys: &[T],
+    cmp: impl Fn(&T, &T) -> Ordering,
+    idx: impl Fn(&T) -> usize,
+) -> Option<Vec<usize>> {
+    let mut order: Vec<usize> = (0..keys.len()).collect();
+    order.sort_by(|&a, &b| cmp(&keys[a], &keys[b]));
+    let mapped: Vec<usize> = order.iter().map(|&i| idx(&keys[i])).collect();
+    if mapped.iter().copied().eq(keys.iter().map(idx)) {
+        None
+    } else {
+        Some(mapped)
+    }
+}
+
+/// Inputs for one file visit inside [`rewrite_rs_files`].
+pub(crate) struct RewriteVisit<'a, 'src> {
+    pub(crate) file: &'a syn::File,
+    pub(crate) path: &'a Path,
+    pub(crate) rel: &'a str,
+    pub(crate) src: &'src str,
+}
+
+/// Parse and rewrite scoped `.rs` files, counting writes and collecting skips.
+pub(crate) fn rewrite_rs_files(
+    ctx: &Context<'_>,
+    mut visit: impl for<'src> FnMut(RewriteVisit<'_, 'src>, &mut SourceRewriter<'src>, &mut Vec<String>),
+) -> Result<FixOutcome> {
+    let mut outcome = FixOutcome::default();
+    for path in ctx.scan.rs_files(ctx.scope)?.iter() {
+        let Some(src) = ctx.scan.source(path) else {
+            continue;
+        };
+        let Ok(file) = syn::parse_file(&src) else {
+            continue;
+        };
+        let rel = relative_path(ctx.workspace_root, path);
+        let mut rw = SourceRewriter::new(&src);
+        visit(
+            RewriteVisit {
+                path,
+                file: &file,
+                rel: &rel,
+                src: &src,
+            },
+            &mut rw,
+            &mut outcome.skipped,
+        );
+        if !rw.is_empty() {
+            let new_src = rw.finish()?;
+            ctx.scan.write(path, new_src)?;
+            outcome.writes += 1;
+        }
+    }
+    Ok(outcome)
+}
+
+/// Inputs for [`apply_span_reorder`].
+pub(crate) struct SpanReorder<'a, 'src> {
+    pub(crate) item_spans: &'a [Range<usize>],
+    pub(crate) order: &'a [usize],
+    pub(crate) scope_bytes: Range<usize>,
+    pub(crate) src: &'src str,
+}
+
+/// Reorder sibling spans inside a brace scope when `order` differs from identity.
+pub(crate) fn apply_span_reorder<'src>(
+    args: SpanReorder<'_, 'src>,
+    rw: &mut SourceRewriter<'src>,
+) -> Result<(), String> {
+    let blocks = expand_item_blocks(args.src, args.scope_bytes, args.item_spans)?;
+    permute_blocks(args.src, &blocks, args.order, rw);
+    Ok(())
 }
 
 /// Stage a permutation of expanded block texts into `rw`.

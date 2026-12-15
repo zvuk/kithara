@@ -4,7 +4,6 @@ use std::{
 };
 
 use anyhow::Result;
-use glob::Pattern;
 use kithara_devtools_ratchet::{
     ScanPolicy,
     violation::Violation,
@@ -34,13 +33,13 @@ impl Check<crate::config::StyleConfig> for DeadDocRefs {
         let allow_targets = compile_globs(&cfg.allow_targets);
         let tracked_docs = tracked_doc_targets(ctx.workspace_root)?;
         runner::run_text_files(ctx, |_path, rel, src, out| {
-            if path_excluded(&excludes, rel) {
+            if matches_any(&excludes, Path::new(rel)) {
                 return Ok(());
             }
             let refs = scan_content(rel, src, |target| tracked_docs.contains(target));
             out.extend(
                 refs.into_iter()
-                    .filter(|reference| !target_allowed(&allow_targets, &reference.target))
+                    .filter(|reference| !matches_any(&allow_targets, Path::new(&reference.target)))
                     .map(|reference| reference.into_violation(rel)),
             );
             Ok(())
@@ -57,14 +56,6 @@ fn tracked_doc_targets(workspace_root: &Path) -> Result<HashSet<String>> {
         }
     }
     Ok(out)
-}
-
-fn path_excluded(patterns: &[Pattern], rel: &str) -> bool {
-    matches_any(patterns, Path::new(rel))
-}
-
-fn target_allowed(patterns: &[Pattern], target: &str) -> bool {
-    matches_any(patterns, Path::new(target))
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -405,7 +396,7 @@ mod tests {
         let refs = scan_content("README.md", "docs/local-only.md", |_target| false);
         let violations: Vec<Violation> = refs
             .into_iter()
-            .filter(|reference| !target_allowed(&allow_targets, &reference.target))
+            .filter(|reference| !matches_any(&allow_targets, Path::new(&reference.target)))
             .map(|reference| reference.into_violation("README.md"))
             .collect();
 

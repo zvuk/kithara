@@ -21,12 +21,10 @@ mod contracts {
     mod rejects_undeclared_default {}
 }
 
-use proc_macro::TokenStream;
 use proc_macro2::TokenStream as TokenStream2;
 use quote::{format_ident, quote};
 use syn::{
-    Data, DeriveInput, Error, Expr, Fields, Ident, Lit, Result, Type, UnOp, parse_macro_input,
-    spanned::Spanned,
+    Data, DeriveInput, Error, Expr, Fields, Ident, Lit, Result, Type, UnOp, spanned::Spanned,
 };
 
 #[derive(Clone, Copy, PartialEq)]
@@ -170,13 +168,7 @@ impl Spec {
     }
 }
 
-pub(crate) fn expand(input: TokenStream) -> TokenStream {
-    let input = parse_macro_input!(input as DeriveInput);
-    match derive(&input) {
-        Ok(tokens) => tokens.into(),
-        Err(error) => error.to_compile_error().into(),
-    }
-}
+crate::support::expand_derive!(derive);
 
 fn derive(input: &DeriveInput) -> Result<TokenStream2> {
     if !input.generics.params.is_empty() || input.generics.where_clause.is_some() {

@@ -19,7 +19,6 @@ use super::{
     Check, Context, Fixer,
     derivable_support::{attrs_match_config, crate_manifest, ensure_workspace_deps, item_blocks},
 };
-use crate::config::DerivableSeverity;
 
 pub(crate) mod consts {
     pub(crate) const ID: &str = "derivable_delegation";
@@ -37,29 +36,30 @@ impl DerivableDelegation {
         if !cfg.enabled {
             return Ok(FixOutcome::default());
         }
-        let mut outcome = FixOutcome::default();
         let mut manifests = BTreeSet::new();
-        super::runner::walk_scanned_rs(ctx, |path, src, rel, file| {
-            let mut rewriter = SourceRewriter::new(src);
-            for candidate in candidates(
-                src,
-                file,
-                cfg.trait_min_methods,
-                cfg.inherent_min_methods,
-                &cfg.blocking_impl_attrs,
-                &cfg.keep_manual_method_attrs,
-            ) {
-                if let Some(reason) = &candidate.skip {
-                    outcome.skipped.push(format!(
-                        "{rel}:{}: {}: {reason}",
-                        candidate.line, candidate.target
-                    ));
-                    continue;
-                }
-                for edit in candidate.edits {
-                    rewriter.replace(edit.range, edit.text);
-                }
-                outcome.changes.push(format!(
+        let mut outcome = super::runner::walk_rewrite_outcome(
+            ctx,
+            |path, src, rel, file, outcome| {
+                let mut rewriter = SourceRewriter::new(src);
+                for candidate in candidates(
+                    src,
+                    file,
+                    cfg.trait_min_methods,
+                    cfg.inherent_min_methods,
+                    &cfg.blocking_impl_attrs,
+                    &cfg.keep_manual_method_attrs,
+                ) {
+                    if let Some(reason) = &candidate.skip {
+                        outcome.skipped.push(format!(
+                            "{rel}:{}: {}: {reason}",
+                            candidate.line, candidate.target
+                        ));
+                        continue;
+                    }
+                    for edit in candidate.edits {
+                        rewriter.replace(edit.range, edit.text);
+                    }
+                    outcome.changes.push(format!(
                     "{rel}:{}: normalized {} delegate block(s) and {} new method(s) for {} across {} target(s)",
                     candidate.line,
                     candidate.existing_blocks,
@@ -67,18 +67,19 @@ impl DerivableDelegation {
                     candidate.target,
                     candidate.fields
                 ));
-            }
-            if rewriter.is_empty() {
-                return Ok(());
-            }
-            let rewritten = rewriter.finish().context("apply delegation edits")?;
-            ctx.scan.write(path, rewritten)?;
-            outcome.writes += 1;
-            if let Some(manifest) = crate_manifest(ctx.workspace_root, path) {
-                manifests.insert(manifest);
-            }
-            Ok(())
-        })?;
+                }
+                if rewriter.is_empty() {
+                    return Ok(());
+                }
+                let rewritten = rewriter.finish().context("apply delegation edits")?;
+                ctx.scan.write(path, rewritten)?;
+                outcome.writes += 1;
+                if let Some(manifest) = crate_manifest(ctx.workspace_root, path) {
+                    manifests.insert(manifest);
+                }
+                Ok(())
+            },
+        )?;
         ensure_workspace_deps(ctx, manifests, "delegate", &mut outcome)?;
         Ok(outcome)
     }
@@ -98,8 +99,7 @@ impl Check<crate::config::IdiomsConfig> for DerivableDelegation {
         if !cfg.enabled {
             return Ok(Vec::new());
         }
-        let mut violations = Vec::new();
-        super::runner::walk_scanned_rs(ctx, |_path, src, rel, file| {
+        super::runner::walk_sorted_violations(ctx, |src, rel, file, violations| {
             for candidate in candidates(
                 src,
                 file,
@@ -143,21 +143,16 @@ impl Check<crate::config::IdiomsConfig> for DerivableDelegation {
                         )
                     },
                 );
-                violations.push(emit(
+                violations.push(super::runner::violation_with_severity(
+                    consts::ID,
                     cfg.severity,
                     format!("{rel}:{}:0", candidate.line),
                     detail,
                 ));
             }
             Ok(())
-        })?;
-        violations.sort_by(|a, b| a.key.cmp(&b.key));
-        Ok(violations)
+        })
     }
-}
-
-fn emit(severity: DerivableSeverity, key: String, message: String) -> Violation {
-    super::runner::violation_with_severity(consts::ID, severity, key, message)
 }
 
 struct Candidate {
@@ -1550,7 +1545,7 @@ mod tests {
     use kithara_devtools_ratchet::violation::Severity;
 
     use super::*;
-    use crate::config::DerivableDelegationConfig;
+    use crate::config::{DerivableDelegationConfig, DerivableSeverity};
 
     fn count(source: &str) -> usize {
         count_with_thresholds(source, 2, 2)
@@ -1576,7 +1571,13 @@ mod tests {
     }
 
     fn emitted_severity(severity: DerivableSeverity) -> Severity {
-        emit(severity, String::new(), String::new()).severity
+        crate::checks::runner::violation_with_severity(
+            consts::ID,
+            severity,
+            String::new(),
+            String::new(),
+        )
+        .severity
     }
 
     fn assert_idempotent(fixed: &str) -> Result<()> {

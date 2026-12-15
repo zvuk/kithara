@@ -1,8 +1,8 @@
 use anyhow::Result;
 use kithara_devtools_ratchet::violation::Violation;
-use syn::{Expr, ExprCall, ImplItem, Stmt};
+use syn::{Expr, ExprCall, Stmt};
 
-use super::{Check, Context, derivable_support::check_impls};
+use super::{Check, Context};
 
 pub(crate) struct DerivableDefault;
 
@@ -25,12 +25,7 @@ impl Check<crate::config::IdiomsConfig> for DerivableDefault {
 }
 
 fn check_source(source: &str) -> Vec<(String, usize)> {
-    check_impls(source, "Default", |implementation| {
-        implementation.items.len() == 1
-            && implementation.items.iter().any(|item| {
-                matches!(item, ImplItem::Fn(function) if function.sig.ident == "default" && structural(&function.block.stmts))
-            })
-    })
+    super::derivable_support::default_impl_findings(source, structural)
 }
 
 fn structural(statements: &[Stmt]) -> bool {

@@ -232,8 +232,7 @@ pub(super) fn run(
     if !enabled {
         return Ok(Vec::new());
     }
-    let mut out = Vec::new();
-    super::runner::walk_scanned_rs(ctx, |_path, src, rel, file| {
+    super::runner::walk_sorted_violations(ctx, |src, rel, file, out| {
         for candidate in candidates(src, file, kind) {
             let detail = candidate.skip.map_or_else(
                 || {
@@ -259,17 +258,14 @@ pub(super) fn run(
             ));
         }
         Ok(())
-    })?;
-    out.sort_by(|a, b| a.key.cmp(&b.key));
-    Ok(out)
+    })
 }
 
 pub(super) fn fix(ctx: &Context<'_>, kind: Kind, enabled: bool) -> Result<FixOutcome> {
     if !enabled {
         return Ok(FixOutcome::default());
     }
-    let mut outcome = FixOutcome::default();
-    super::runner::walk_scanned_rs(ctx, |path, src, rel, file| {
+    let outcome = super::runner::walk_rewrite_outcome(ctx, |path, src, rel, file, outcome| {
         let found = candidates(src, file, kind);
         let mut insertions = BTreeMap::<usize, Vec<String>>::new();
         let mut replacements = Vec::<Replacement>::new();
@@ -437,10 +433,37 @@ fn impl_trait(impl_block: &ItemImpl) -> Option<&Path> {
     impl_block.trait_.as_ref().map(|(path, _)| path)
 }
 
+pub(super) fn default_impl_findings(
+    source: &str,
+    stmt_ok: impl Fn(&[Stmt]) -> bool,
+) -> Vec<(String, usize)> {
+    check_impls(source, "Default", |implementation| {
+        implementation.items.len() == 1
+            && implementation.items.iter().any(|item| {
+                matches!(item, ImplItem::Fn(function) if function.sig.ident == "default" && stmt_ok(&function.block.stmts))
+            })
+    })
+}
+
 fn path_ends(path: &Path, expected: &str) -> bool {
     path.segments
         .last()
         .is_some_and(|segment| segment.ident == expected)
+}
+
+fn self_field_member(stmts: &[Stmt], mutable: bool) -> Option<Member> {
+    let [Stmt::Expr(Expr::Reference(reference), None)] = stmts else {
+        return None;
+    };
+    let Expr::Field(field) = reference.expr.as_ref() else {
+        return None;
+    };
+    if reference.mutability.is_some() != mutable
+        || !matches!(field.base.as_ref(), Expr::Path(path) if path.path.is_ident("self"))
+    {
+        return None;
+    }
+    Some(field.member.clone())
 }
 
 pub(super) fn impl_range(src: &str, impl_block: &ItemImpl) -> Range<usize> {
@@ -571,28 +594,14 @@ fn deref_candidate(src: &str, impl_block: &ItemImpl, _impls: &[&ItemImpl]) -> Op
         ImplItem::Fn(value) if value.sig.ident == "deref" => Some(value),
         _ => None,
     })?;
-    let [Stmt::Expr(Expr::Reference(reference), None)] = method.block.stmts.as_slice() else {
-        return None;
-    };
-    let Expr::Field(field) = reference.expr.as_ref() else {
-        return None;
-    };
-    if reference.mutability.is_some()
-        || !matches!(field.base.as_ref(), Expr::Path(path) if path.path.is_ident("self"))
-    {
-        return None;
-    }
+    let member = self_field_member(&method.block.stmts, false)?;
     let type_name = self_ty_name(&impl_block.self_ty)?;
     Some(base_candidate(
         src,
         impl_block,
         CandidateSeed {
             additions: vec![Insertion {
-                text: format!(
-                    "{}|{}",
-                    field.member.to_token_stream(),
-                    target.to_token_stream()
-                ),
+                text: format!("{}|{}", member.to_token_stream(), target.to_token_stream()),
                 at: 0,
             }],
             skip: None,
@@ -1069,18 +1078,9 @@ fn coalesce_deref_mut(
             let ImplItem::Fn(method) = &mutable.items[0] else {
                 continue;
             };
-            let [Stmt::Expr(Expr::Reference(reference), None)] = method.block.stmts.as_slice()
-            else {
+            let Some(member) = self_field_member(&method.block.stmts, true) else {
                 continue;
             };
-            let Expr::Field(field) = reference.expr.as_ref() else {
-                continue;
-            };
-            if reference.mutability.is_none()
-                || !matches!(field.base.as_ref(), Expr::Path(p) if p.path.is_ident("self"))
-            {
-                continue;
-            }
             candidate.impl_ranges.push(impl_range(src, mutable));
             if let Some(item) = find_type_in_scope(&file.items, &scope.path, &type_name) {
                 let item_start = item_declaration_start(src, item);
@@ -1088,7 +1088,7 @@ fn coalesce_deref_mut(
                 if let Item::Struct(value) = item
                     && field_count(&value.fields) > 1
                     && let Some((selected, _)) =
-                        struct_field(value, &field.member.to_token_stream().to_string())
+                        struct_field(value, &member.to_token_stream().to_string())
                 {
                     let field_start = field_declaration_start(src, selected);
                     candidate.additions.push(Insertion {

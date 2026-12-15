@@ -1,13 +1,7 @@
-use proc_macro::TokenStream;
 use quote::quote;
-use syn::{DeriveInput, Error, Expr, LitBool, parse_macro_input};
+use syn::{DeriveInput, Error, Expr, LitBool};
 
-pub(crate) fn expand(input: TokenStream) -> TokenStream {
-    let input = parse_macro_input!(input as DeriveInput);
-    derive(&input)
-        .unwrap_or_else(Error::into_compile_error)
-        .into()
-}
+crate::support::expand_derive!(derive);
 
 fn derive(input: &DeriveInput) -> syn::Result<proc_macro2::TokenStream> {
     let name = &input.ident;

@@ -4,8 +4,8 @@ use proc_macro::TokenStream;
 use proc_macro2::{Span, TokenStream as TokenStream2};
 use quote::{format_ident, quote};
 use syn::{
-    Attribute, Data, DataEnum, DataStruct, DeriveInput, Error, Fields, GenericParam, Generics,
-    Ident, Index, Lifetime, LifetimeParam, Path,
+    Attribute, Data, DeriveInput, Error, Fields, GenericParam, Generics, Ident, Index, Lifetime,
+    LifetimeParam, Path,
 };
 
 #[derive(Default)]
@@ -113,16 +113,7 @@ fn expand_from(input: &DeriveInput, source: &Path, by_ref: bool) -> syn::Result<
     } else {
         quote!(#source)
     };
-    let body = match &input.data {
-        Data::Struct(data) => from_struct(data, source, by_ref)?,
-        Data::Enum(data) => from_enum(data, source, by_ref)?,
-        Data::Union(union) => {
-            return Err(Error::new_spanned(
-                union.union_token,
-                "Mirror does not support unions",
-            ));
-        }
-    };
+    let body = from_data(&input.data, source, by_ref)?;
     Ok(quote! {
         impl #impl_generics ::core::convert::From<#source_ty> for #name #ty_generics #where_clause {
             fn from(value: #source_ty) -> Self { #body }
@@ -147,125 +138,198 @@ fn impl_generics_for_ref(generics: &Generics, by_ref: bool) -> (Generics, TokenS
     (generics, quote!(#lifetime))
 }
 
-fn from_struct(data: &DataStruct, _source: &Path, by_ref: bool) -> syn::Result<TokenStream2> {
-    match &data.fields {
-        Fields::Named(fields) => {
-            let values = fields
-                .named
+fn from_data(data: &Data, source: &Path, by_ref: bool) -> syn::Result<TokenStream2> {
+    match data {
+        Data::Struct(data) => match &data.fields {
+            Fields::Named(fields) => {
+                let values = fields
+                    .named
+                    .iter()
+                    .map(|field| {
+                        let target = field.ident.as_ref().expect("named field");
+                        let options = member_options(&field.attrs)?;
+                        let source_field = options.rename.clone().unwrap_or_else(|| target.clone());
+                        let value = field_value(quote!(value.#source_field), &options, by_ref);
+                        Ok(quote!(#target: #value))
+                    })
+                    .collect::<syn::Result<Vec<_>>>()?;
+                Ok(quote!(Self { #(#values,)* }))
+            }
+            Fields::Unnamed(fields) => {
+                let values = fields
+                    .unnamed
+                    .iter()
+                    .enumerate()
+                    .map(|(index, field)| {
+                        let index = Index::from(index);
+                        let options = member_options(&field.attrs)?;
+                        Ok(field_value(quote!(value.#index), &options, by_ref))
+                    })
+                    .collect::<syn::Result<Vec<_>>>()?;
+                Ok(quote!(Self(#(#values),*)))
+            }
+            Fields::Unit => Ok(quote!(Self)),
+        },
+        Data::Enum(data) => {
+            let arms = data
+                .variants
                 .iter()
-                .map(|field| {
-                    let target = field.ident.as_ref().expect("named field");
-                    let options = member_options(&field.attrs)?;
-                    let source = options.rename.clone().unwrap_or_else(|| target.clone());
-                    let value = field_value(quote!(value.#source), &options, by_ref);
-                    Ok(quote!(#target: #value))
+                .filter_map(|variant| {
+                    let target = &variant.ident;
+                    let variant_options = match member_options(&variant.attrs) {
+                        Ok(options) => options,
+                        Err(error) => return Some(Err(error)),
+                    };
+                    if variant_options.skip {
+                        return None;
+                    }
+                    let source_variant = variant_options.rename.unwrap_or_else(|| target.clone());
+                    let result = enum_variant_arm(
+                        &variant.fields,
+                        EnumArmEndpoints::From {
+                            source,
+                            source_variant: &source_variant,
+                            target_variant: target,
+                            by_ref,
+                            source_tuple: variant_options.tuple,
+                        },
+                    )
+                    .map(|(pattern, value)| quote!(#pattern => #value));
+                    Some(result)
                 })
                 .collect::<syn::Result<Vec<_>>>()?;
-            Ok(quote!(Self { #(#values,)* }))
+            Ok(quote!(match value { #(#arms,)* }))
         }
-        Fields::Unnamed(fields) => {
-            let values = fields
-                .unnamed
-                .iter()
-                .enumerate()
-                .map(|(index, field)| {
-                    let index = Index::from(index);
-                    let options = member_options(&field.attrs)?;
-                    Ok(field_value(quote!(value.#index), &options, by_ref))
-                })
-                .collect::<syn::Result<Vec<_>>>()?;
-            Ok(quote!(Self(#(#values),*)))
-        }
-        Fields::Unit => Ok(quote!(Self)),
+        Data::Union(union) => Err(Error::new_spanned(
+            union.union_token,
+            "Mirror does not support unions",
+        )),
     }
 }
 
-fn from_enum(data: &DataEnum, source: &Path, by_ref: bool) -> syn::Result<TokenStream2> {
-    let arms = data
-        .variants
-        .iter()
-        .filter_map(|variant| {
-            let target = &variant.ident;
-            let variant_options = match member_options(&variant.attrs) {
-                Ok(options) => options,
-                Err(error) => return Some(Err(error)),
-            };
-            if variant_options.skip {
-                return None;
-            }
-            let source_variant = variant_options.rename.unwrap_or_else(|| target.clone());
-            let result = enum_arm_fields(
-                &variant.fields,
-                source,
-                &source_variant,
-                target,
-                by_ref,
-                variant_options.tuple,
-            )
-            .map(|(pattern, value)| quote!(#pattern => #value));
-            Some(result)
-        })
-        .collect::<syn::Result<Vec<_>>>()?;
-    Ok(quote!(match value { #(#arms,)* }))
+#[derive(Clone, Copy)]
+enum EnumArmEndpoints<'a> {
+    From {
+        by_ref: bool,
+        source: &'a Path,
+        source_tuple: bool,
+        source_variant: &'a Ident,
+        target_variant: &'a Ident,
+    },
+    Into {
+        source_type: &'a Ident,
+        source_variant: &'a Ident,
+        target: &'a Path,
+        target_variant: &'a Ident,
+    },
 }
 
-fn enum_arm_fields(
+fn enum_variant_arm(
     fields: &Fields,
-    source: &Path,
-    source_variant: &Ident,
-    target_variant: &Ident,
-    by_ref: bool,
-    source_tuple: bool,
+    endpoints: EnumArmEndpoints<'_>,
 ) -> syn::Result<(TokenStream2, TokenStream2)> {
+    let (by_ref, source_tuple, src, src_variant, tgt, tgt_variant) = match endpoints {
+        EnumArmEndpoints::From {
+            source,
+            source_variant,
+            target_variant,
+            by_ref,
+            source_tuple,
+        } => (
+            Some(by_ref),
+            source_tuple,
+            quote!(#source),
+            source_variant,
+            quote!(Self),
+            target_variant,
+        ),
+        EnumArmEndpoints::Into {
+            source_type,
+            source_variant,
+            target,
+            target_variant,
+        } => (
+            None,
+            false,
+            quote!(#source_type),
+            source_variant,
+            quote!(#target),
+            target_variant,
+        ),
+    };
     match fields {
-        Fields::Unit => Ok((
-            quote!(#source::#source_variant),
-            quote!(Self::#target_variant),
-        )),
+        Fields::Unit => Ok((quote!(#src::#src_variant), quote!(#tgt::#tgt_variant))),
         Fields::Unnamed(fields) => {
             let bindings: Vec<_> = (0..fields.unnamed.len())
                 .map(|index| format_ident!("field_{index}"))
                 .collect();
-            let values = fields
-                .unnamed
-                .iter()
-                .zip(&bindings)
-                .map(|(field, binding)| {
-                    let options = member_options(&field.attrs)?;
-                    Ok(field_value(quote!(#binding), &options, by_ref))
-                })
-                .collect::<syn::Result<Vec<_>>>()?;
+            let tgt_fields: Vec<_> = if let Some(by_ref) = by_ref {
+                fields
+                    .unnamed
+                    .iter()
+                    .zip(&bindings)
+                    .map(|(field, binding)| {
+                        let options = member_options(&field.attrs)?;
+                        Ok(field_value(quote!(#binding), &options, by_ref))
+                    })
+                    .collect::<syn::Result<Vec<_>>>()?
+            } else {
+                bindings.iter().map(|binding| quote!(#binding)).collect()
+            };
             Ok((
-                quote!(#source::#source_variant(#(#bindings),*)),
-                quote!(Self::#target_variant(#(#values),*)),
+                quote!(#src::#src_variant(#(#bindings),*)),
+                quote!(#tgt::#tgt_variant(#(#tgt_fields),*)),
             ))
         }
         Fields::Named(fields) => {
-            let members = fields
-                .named
-                .iter()
-                .map(|field| {
-                    let target = field.ident.as_ref().expect("named field");
-                    let options = member_options(&field.attrs)?;
-                    let source = options.rename.clone().unwrap_or_else(|| target.clone());
-                    let binding = format_ident!("mirror_{target}");
-                    let value = field_value(quote!(#binding), &options, by_ref);
-                    Ok((source, binding, target.clone(), value))
-                })
-                .collect::<syn::Result<Vec<_>>>()?;
-            let named_patterns = members
-                .iter()
-                .map(|(source, binding, _, _)| quote!(#source: #binding));
-            let tuple_patterns = members.iter().map(|(_, binding, _, _)| binding);
-            let values = members
-                .iter()
-                .map(|(_, _, target, value)| quote!(#target: #value));
-            let pattern = if source_tuple {
-                quote!(#source::#source_variant(#(#tuple_patterns),*))
+            if let Some(by_ref) = by_ref {
+                let members = fields
+                    .named
+                    .iter()
+                    .map(|field| {
+                        let target = field.ident.as_ref().expect("named field");
+                        let options = member_options(&field.attrs)?;
+                        let source_field = options.rename.clone().unwrap_or_else(|| target.clone());
+                        let binding = format_ident!("mirror_{target}");
+                        let value = field_value(quote!(#binding), &options, by_ref);
+                        Ok((source_field, binding, target.clone(), value))
+                    })
+                    .collect::<syn::Result<Vec<_>>>()?;
+                let named_patterns = members
+                    .iter()
+                    .map(|(source_field, binding, _, _)| quote!(#source_field: #binding));
+                let tuple_patterns = members.iter().map(|(_, binding, _, _)| binding);
+                let values = members
+                    .iter()
+                    .map(|(_, _, target, value)| quote!(#target: #value));
+                let pattern = if source_tuple {
+                    quote!(#src::#src_variant(#(#tuple_patterns),*))
+                } else {
+                    quote!(#src::#src_variant { #(#named_patterns,)* })
+                };
+                Ok((pattern, quote!(#tgt::#tgt_variant { #(#values,)* })))
             } else {
-                quote!(#source::#source_variant { #(#named_patterns,)* })
-            };
-            Ok((pattern, quote!(Self::#target_variant { #(#values,)* })))
+                let members = fields
+                    .named
+                    .iter()
+                    .map(|field| {
+                        let source_name = field.ident.as_ref().expect("named field");
+                        let options = member_options(&field.attrs)?;
+                        let target_name = options.rename.unwrap_or_else(|| source_name.clone());
+                        let binding = format_ident!("mirror_{source_name}");
+                        Ok((
+                            quote!(#source_name: #binding),
+                            quote!(#target_name: #binding),
+                        ))
+                    })
+                    .collect::<syn::Result<Vec<_>>>()?;
+                let patterns = members.iter().map(|(pattern, _)| pattern);
+                let values = members.iter().map(|(_, value)| value);
+                Ok((
+                    quote!(#src::#src_variant { #(#patterns,)* }),
+                    quote!(#tgt::#tgt_variant { #(#values,)* }),
+                ))
+            }
         }
     }
 }
@@ -283,16 +347,7 @@ fn field_value(value: TokenStream2, options: &MemberOptions, by_ref: bool) -> To
 fn expand_into(input: &DeriveInput, target: &Path) -> syn::Result<TokenStream2> {
     let name = &input.ident;
     let (impl_generics, ty_generics, where_clause) = input.generics.split_for_impl();
-    let body = match &input.data {
-        Data::Struct(data) => into_struct(data, target)?,
-        Data::Enum(data) => into_enum(data, name, target)?,
-        Data::Union(union) => {
-            return Err(Error::new_spanned(
-                union.union_token,
-                "Mirror does not support unions",
-            ));
-        }
-    };
+    let body = into_data(&input.data, name, target)?;
     Ok(quote! {
         impl #impl_generics ::core::convert::From<#name #ty_generics> for #target #where_clause {
             fn from(value: #name #ty_generics) -> Self { #body }
@@ -300,96 +355,60 @@ fn expand_into(input: &DeriveInput, target: &Path) -> syn::Result<TokenStream2> 
     })
 }
 
-fn into_struct(data: &DataStruct, target: &Path) -> syn::Result<TokenStream2> {
-    match &data.fields {
-        Fields::Named(fields) => {
-            let values = fields
-                .named
+fn into_data(data: &Data, source_type: &Ident, target: &Path) -> syn::Result<TokenStream2> {
+    match data {
+        Data::Struct(data) => match &data.fields {
+            Fields::Named(fields) => {
+                let values = fields
+                    .named
+                    .iter()
+                    .filter_map(|field| {
+                        let source = field.ident.as_ref().expect("named field");
+                        let options = match member_options(&field.attrs) {
+                            Ok(options) => options,
+                            Err(error) => return Some(Err(error)),
+                        };
+                        if options.skip {
+                            return None;
+                        }
+                        let target_field = options.rename.unwrap_or_else(|| source.clone());
+                        Some(Ok(quote!(#target_field: value.#source)))
+                    })
+                    .collect::<syn::Result<Vec<_>>>()?;
+                Ok(quote!(#target { #(#values,)* }))
+            }
+            Fields::Unnamed(fields) => {
+                let values = (0..fields.unnamed.len()).map(Index::from);
+                Ok(quote!(#target(#(value.#values),*)))
+            }
+            Fields::Unit => Ok(quote!(#target)),
+        },
+        Data::Enum(data) => {
+            let arms = data
+                .variants
                 .iter()
-                .filter_map(|field| {
-                    let source = field.ident.as_ref().expect("named field");
-                    let options = match member_options(&field.attrs) {
-                        Ok(options) => options,
-                        Err(error) => return Some(Err(error)),
-                    };
-                    if options.skip {
-                        return None;
-                    }
-                    let target = options.rename.unwrap_or_else(|| source.clone());
-                    Some(Ok(quote!(#target: value.#source)))
+                .map(|variant| {
+                    let source = &variant.ident;
+                    let options = member_options(&variant.attrs)?;
+                    let target_variant = options.rename.unwrap_or_else(|| source.clone());
+                    let (pattern, value) = enum_variant_arm(
+                        &variant.fields,
+                        EnumArmEndpoints::Into {
+                            source_type,
+                            source_variant: source,
+                            target,
+                            target_variant: &target_variant,
+                        },
+                    )?;
+                    Ok(quote!(#pattern => #value))
                 })
                 .collect::<syn::Result<Vec<_>>>()?;
-            Ok(quote!(#target { #(#values,)* }))
+            Ok(quote!(match value { #(#arms,)* }))
         }
-        Fields::Unnamed(fields) => {
-            let values = (0..fields.unnamed.len()).map(Index::from);
-            Ok(quote!(#target(#(value.#values),*)))
-        }
-        Fields::Unit => Ok(quote!(#target)),
-    }
-}
-
-fn into_enum(data: &DataEnum, source_type: &Ident, target: &Path) -> syn::Result<TokenStream2> {
-    let arms = data
-        .variants
-        .iter()
-        .map(|variant| {
-            let source = &variant.ident;
-            let options = member_options(&variant.attrs)?;
-            let target_variant = options.rename.unwrap_or_else(|| source.clone());
-            let (pattern, value) = into_enum_arm(
-                &variant.fields,
-                source_type,
-                source,
-                target,
-                &target_variant,
-            )?;
-            Ok(quote!(#pattern => #value))
-        })
-        .collect::<syn::Result<Vec<_>>>()?;
-    Ok(quote!(match value { #(#arms,)* }))
-}
-
-fn into_enum_arm(
-    fields: &Fields,
-    source_type: &Ident,
-    source_variant: &Ident,
-    target: &Path,
-    target_variant: &Ident,
-) -> syn::Result<(TokenStream2, TokenStream2)> {
-    match fields {
-        Fields::Unit => Ok((
-            quote!(#source_type::#source_variant),
-            quote!(#target::#target_variant),
+        Data::Union(union) => Err(Error::new_spanned(
+            union.union_token,
+            "Mirror does not support unions",
         )),
-        Fields::Unnamed(fields) => {
-            let bindings: Vec<_> = (0..fields.unnamed.len())
-                .map(|index| format_ident!("field_{index}"))
-                .collect();
-            Ok((
-                quote!(#source_type::#source_variant(#(#bindings),*)),
-                quote!(#target::#target_variant(#(#bindings),*)),
-            ))
-        }
-        Fields::Named(fields) => {
-            let members = fields
-                .named
-                .iter()
-                .map(|field| {
-                    let source = field.ident.as_ref().expect("named field");
-                    let options = member_options(&field.attrs)?;
-                    let target = options.rename.unwrap_or_else(|| source.clone());
-                    let binding = format_ident!("mirror_{source}");
-                    Ok((quote!(#source: #binding), quote!(#target: #binding)))
-                })
-                .collect::<syn::Result<Vec<_>>>()?;
-            let patterns = members.iter().map(|(pattern, _)| pattern);
-            let values = members.iter().map(|(_, value)| value);
-            Ok((
-                quote!(#source_type::#source_variant { #(#patterns,)* }),
-                quote!(#target::#target_variant { #(#values,)* }),
-            ))
-        }
     }
 }
 

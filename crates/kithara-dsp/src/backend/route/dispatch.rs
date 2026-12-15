@@ -20,6 +20,31 @@ macro_rules! if_routes {
     };
 }
 
+macro_rules! dispatch_platform_first {
+    ($route:ident, $platform:path, $($argument:ident),* $(,)?) => {
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        if let Route::Platform = $route {
+            return $platform($($argument),*);
+        }
+    };
+}
+
+#[cfg(feature = "routes")]
+macro_rules! route_measured_public {
+    ($($name:ident),+ $(,)?) => {$(
+        #[doc = concat!("Execution forms for `", stringify!($name), "`.")]
+        pub mod $name {
+            pub type Kernel = $crate::backend::route::table::$name::Kernel;
+            pub const fn selected() -> &'static str {
+                $crate::backend::route::table::$name::selected()
+            }
+            pub fn routes() -> impl Iterator<Item = (&'static str, Kernel)> {
+                $crate::backend::route::table::$name::routes()
+            }
+        }
+    )+};
+}
+
 macro_rules! dispatch_routes {
     (@public $($name:ident[$($generic:tt)+]($($argument:ident: $ty:ty),* $(,)?) -> $result:ty
     $(where [$($where:tt)+])?
@@ -29,24 +54,9 @@ macro_rules! dispatch_routes {
         $(platform: $platform:path;)?
         entry: $entry:expr;
         targets: [$apple:ident, $x86:ident, $other:ident];
-    })+) => {$(
-        #[doc = concat!("Execution forms for `", stringify!($name), "`.")]
-        pub mod $name {
-            /// Function signature shared by this kernel's measured forms.
-            pub type Kernel = $crate::backend::route::table::$name::Kernel;
-
-            /// Route selected for this target by the route table.
-            #[must_use]
-            pub const fn selected() -> &'static str {
-                $crate::backend::route::table::$name::selected()
-            }
-
-            /// Enumerate available forms and the public entry without allocation.
-            pub fn routes() -> impl Iterator<Item = (&'static str, Kernel)> {
-                $crate::backend::route::table::$name::routes()
-            }
-        }
-    )+};
+    })+) => {
+        $crate::backend::route::dispatch::route_measured_public! { $($name),+ }
+    };
     (@dispatch $($name:ident[$($generic:tt)+]($($argument:ident: $ty:ty),* $(,)?) -> $result:ty
     $(where [$($where:tt)+])?
     => ($($m_arg:ident: $m_ty:ty),* $(,)?) -> $m_ret:ty {
@@ -117,10 +127,11 @@ macro_rules! dispatch_routes {
         }
     )+};
     (@invoke ($($argument:ident),*) ; $simd:path ; ($($scalar:path)?) ; ($platform:path)) => {{
-        #[cfg(any(target_os = "macos", target_os = "ios"))]
-        if let Route::Platform = ROUTE {
-            return $platform($($argument),*);
-        }
+        $crate::backend::route::dispatch::dispatch_platform_first!(
+            ROUTE,
+            $platform,
+            $($argument),*
+        );
         $crate::backend::route::dispatch::dispatch_routes!(
             @invoke_scalar ($($argument),*) ; $simd ; ($($scalar)?)
         )
@@ -160,6 +171,9 @@ macro_rules! dispatch_routes {
     (@scalar ($($m_arg:ident: $m_ty:ty),*) -> $m_ret:ty ;) => { None };
 }
 
+pub(crate) use dispatch_platform_first;
 pub(crate) use dispatch_routes;
 pub(crate) use if_apple_expr;
 pub(crate) use if_routes;
+#[cfg(feature = "routes")]
+pub(crate) use route_measured_public;

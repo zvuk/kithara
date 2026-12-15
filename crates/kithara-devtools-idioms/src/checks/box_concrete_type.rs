@@ -190,7 +190,7 @@ impl<'ast> Visit<'ast> for EscapeScanner {
 /// access (`x.field`), parens, and chained casts.
 fn root_ident(expr: &Expr) -> Option<String> {
     match expr {
-        Expr::Path(p) => single_ident_path(p),
+        Expr::Path(p) => super::single_ident_path(p),
         Expr::MethodCall(m) => root_ident(&m.receiver),
         Expr::Reference(r) => root_ident(&r.expr),
         Expr::Unary(u) if matches!(u.op, syn::UnOp::Deref(_)) => root_ident(&u.expr),
@@ -200,13 +200,6 @@ fn root_ident(expr: &Expr) -> Option<String> {
         Expr::Cast(c) => root_ident(&c.expr),
         _ => None,
     }
-}
-
-fn single_ident_path(p: &ExprPath) -> Option<String> {
-    if p.qself.is_some() || p.path.segments.len() != 1 {
-        return None;
-    }
-    Some(p.path.segments[0].ident.to_string())
 }
 
 fn local_ident(loc: &Local) -> Option<String> {
