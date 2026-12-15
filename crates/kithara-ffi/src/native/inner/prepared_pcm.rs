@@ -1985,7 +1985,11 @@ fn render_mid_overlap_tempo_drop() -> MidOverlapCapture {
     let (_media, player, outgoing_track, incoming_track) = setup_mid_overlap_player(rate);
 
     let bar = host_bar_frames(rate);
-    let limit = bar.saturating_mul(9);
+    let into_fade = bar / 4;
+    let after_drop = bar.saturating_mul(4);
+    // Tempo waits until the fade receipt publishes. Sending it on a rendered
+    // quarter-bar alone races that receipt, and the lane aborts the change.
+    let mut limit = bar.saturating_mul(12);
     let mut pcm = Vec::new();
     let mut cursor = 0_u64;
     let mut loud_at = None;
@@ -2048,7 +2052,8 @@ fn render_mid_overlap_tempo_drop() -> MidOverlapCapture {
         }
 
         if next_at.is_none()
-            && loud_at.is_some_and(|start| cursor >= start + bar / 2)
+            && outgoing_on.is_some()
+            && loud_at.is_some()
             && player.current_item().map(|item| item.track_id().as_u64()) == Some(outgoing_track)
         {
             match player.next(FfiTransition::Crossfade) {
@@ -2059,13 +2064,25 @@ fn render_mid_overlap_tempo_drop() -> MidOverlapCapture {
                 }
             }
         }
+        if let Some(started) = handover {
+            let need = started
+                .saturating_add(into_fade)
+                .saturating_add(after_drop)
+                .saturating_add(bar);
+            if need > limit {
+                limit = need;
+            }
+        }
         if tempo_requested_at.is_some()
             && tempo_changed_at.is_none()
             && player.session_tempo().ok() == Some(MID_OVERLAP_TARGET_BPM)
         {
             tempo_changed_at = Some(cursor);
         }
-        if tempo_requested_at.is_none() && next_at.is_some_and(|at| cursor >= at + bar / 4) {
+        if tempo_requested_at.is_none()
+            && next_at.is_some()
+            && handover.is_some_and(|started| cursor >= started + into_fade)
+        {
             match player.set_session_tempo(MID_OVERLAP_TARGET_BPM) {
                 Ok(()) => {
                     tempo_requested_at = Some(cursor);
@@ -2082,7 +2099,7 @@ fn render_mid_overlap_tempo_drop() -> MidOverlapCapture {
 
         ::kithara::platform::thread::paced_backoff(Duration::from_millis(1));
         if handover.is_some()
-            && tempo_changed_at.is_some_and(|at| cursor >= at + bar.saturating_mul(4))
+            && tempo_changed_at.is_some_and(|at| cursor >= at.saturating_add(after_drop))
         {
             break;
         }
