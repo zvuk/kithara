@@ -1,6 +1,6 @@
 .windows-lane:
   extends: .windows-job
-  interruptible: false
+  interruptible: true
   rules:
     - !reference [.platform-windows, rules]
     - !reference [.rules-nightly, rules]

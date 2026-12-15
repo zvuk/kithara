@@ -5,19 +5,6 @@
   stage: apple
   timeout: 60 minutes
 
-# A draft's test block is checked before any suite runs it: a block the runner
-# would refuse fails the pipeline here, not inside a lane minutes in.
-apple:pr-tests:
-  extends: .macos-job
-  stage: apple
-  timeout: 10 minutes
-  interruptible: true
-  needs: []
-  rules:
-    - if: $KITHARA_PIPELINE_KIND == "branch" && $KITHARA_PR_TESTS
-  script:
-    - just ci pr-tests
-
 # A separate job preserves both suites' JUnit reports. Network units use the
 # Apple HTTP backend and do not play audio, drive the simulator, or hold
 # Safari, so they take no resource group.
@@ -25,10 +12,8 @@ apple:net-units:
   extends:
     - .apple-job
     - .judged
-    - .rules-verify-and-branch
-  needs:
-    - job: apple:pr-tests
-      optional: true
+    - .rules-verify
+  needs: []
   script:
     - just ci run apple-net-units
   artifacts:
@@ -50,12 +35,11 @@ apple:net-units:
 apple:xcframework:
   extends:
     - .apple-job
-    - .rules-verify-and-branch
+    - .rules-verify
   needs: []
   # A repeat of failed jobs builds it whatever failed: the jobs that read it
   # cannot run without it.
   rules:
-    - if: $KITHARA_PIPELINE_KIND == "branch"
     - !reference [.verify-kinds, rules]
   script:
     - just ci run apple-xcframework
@@ -145,10 +129,8 @@ apple:test:
   extends:
     - .apple-job
     - .judged
-    - .rules-verify-and-branch
-  needs:
-    - job: apple:pr-tests
-      optional: true
+    - .rules-verify
+  needs: []
   script:
     - just ci run apple-test
   artifacts:
@@ -165,11 +147,10 @@ apple:test:
 apple:lint:
   extends:
     - .apple-job
-    - .rules-verify-and-branch
+    - .rules-verify
   needs: []
   rules:
-    - !reference [.reused-from-draft, rules]
-    - !reference [.rules-verify-and-branch, rules]
+    - !reference [.rules-verify, rules]
   script:
     - just ci run apple-lint
   artifacts:
@@ -184,12 +165,12 @@ apple:msrv:
   extends: .macos-job
   stage: apple
   timeout: 60 minutes
-  interruptible: false
+  interruptible: true
   needs: []
   rules:
     - !reference [.repeated-jobs, rules]
     - !reference [.rules-integration, rules]
-    - if: $KITHARA_PIPELINE_KIND =~ /^(branch|merge-request|quarantine)$/
+    - if: $KITHARA_PIPELINE_KIND =~ /^(merge-request|quarantine)$/
       when: manual
       allow_failure: true
       interruptible: true
@@ -257,7 +238,7 @@ apple:safari:
   rules:
     - !reference [.repeated-jobs, rules]
     - if: $KITHARA_PIPELINE_KIND == "nightly"
-      interruptible: false
+      interruptible: true
     - if: $KITHARA_PIPELINE_KIND == "merge-request" && $KITHARA_MERGE_REQUEST_BASE_SHA
       changes:
         paths: &safari-paths
@@ -268,12 +249,10 @@ apple:safari:
           - .cargo/config.toml
         compare_to: $KITHARA_MERGE_REQUEST_BASE_SHA
     - if: $KITHARA_PIPELINE_KIND == "quarantine" && $KITHARA_QUARANTINE_BASE_SHA
-      changes: &safari-inputs
+      changes:
         paths: *safari-paths
         compare_to: $KITHARA_QUARANTINE_BASE_SHA
-    - if: $KITHARA_PIPELINE_KIND == "branch" && $KITHARA_QUARANTINE_BASE_SHA
-      changes: *safari-inputs
-    - if: $KITHARA_PIPELINE_KIND =~ /^(branch|merge-request|quarantine)$/
+    - if: $KITHARA_PIPELINE_KIND =~ /^(merge-request|quarantine)$/
       when: manual
       allow_failure: true
       interruptible: true

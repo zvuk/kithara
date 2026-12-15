@@ -11,11 +11,11 @@ include:
 
 workflow:
   auto_cancel:
-    on_new_commit: none
+    on_new_commit: interruptible
   rules:
-    - if: $KITHARA_PIPELINE_KIND == "branch" || $KITHARA_PIPELINE_KIND == "merge-request"
+    - if: $KITHARA_PIPELINE_KIND =~ /^(release|provision)$/
       auto_cancel:
-        on_new_commit: interruptible
+        on_new_commit: none
     - when: always
 
 stages:
@@ -60,6 +60,7 @@ variables:
   SCCACHE_CACHE_SIZE: 50G
 
 default:
+  interruptible: true
   cache: []
   artifacts:
     when: always
