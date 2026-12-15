@@ -1060,16 +1060,10 @@ async fn production_group_fx_rack_four_sends_and_sixteen_inserts_play_retune_and
     }
     let sk = RouteKnob::checked(-0.65).expect("s");
     let ik = RouteKnob::checked(0.65).expect("i");
+    let route = |unit, value| DeckFxChange::Route { unit, value };
     let mixed = |off: usize| -> Vec<DeckFxChange> {
-        let pick = |u: usize| {
-            if (u + off).is_multiple_of(2) { sk } else { ik }
-        };
-        (0..counts.len())
-            .map(|u| DeckFxChange::Route {
-                unit: u,
-                value: pick(u),
-            })
-            .collect()
+        let pick = |u: usize| if (u + off).is_multiple_of(2) { sk } else { ik };
+        (0..counts.len()).map(|u| route(u, pick(u))).collect()
     };
     for (idx, c) in controls.iter().enumerate() {
         let r = mixed(idx);
