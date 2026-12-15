@@ -128,10 +128,12 @@ async fn abr_frozen_during_seek_resumes_after(temp_dir: TestTempDir) {
     seek::abr_frozen_during_seek_resumes_after(temp_dir, false).await;
 }
 
+// The joined worker must delay the next PCM read by over one second of wall time.
 #[kithara::test(
     tokio,
     native,
     serial,
+    flash(false),
     timeout(Long),
     hang_timeout_secs(3),
     tracing("kithara_abr=debug,kithara_abr_seek=debug,kithara_audio=info,kithara_hls=info")

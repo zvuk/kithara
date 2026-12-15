@@ -393,7 +393,7 @@ async fn observe_scrub_outcome(obs: ScrubObservation<'_>) -> ScrubOutcome {
 /// the same `kithara-audio` source FSM and `kithara-queue` advance
 /// path, so the bug — wherever it lives in those layers — must
 /// surface on both.
-#[kithara::test(tokio)]
+#[kithara::test(tokio, timeout(Network))]
 #[case::symphonia(DecoderBackend::Symphonia)]
 #[case::apple(platform = apple, DecoderBackend::Apple)]
 async fn rapid_scrub_does_not_silently_advance(#[case] backend: DecoderBackend) {

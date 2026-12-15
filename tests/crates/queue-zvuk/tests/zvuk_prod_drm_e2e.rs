@@ -44,7 +44,8 @@ static CTX: LazyAppQueueFixture = LazyAppQueueFixture::const_new();
 ///
 /// Lives in `suite_network` because the upstream is VPN-gated and the creds
 /// rot.
-#[kithara::test(tokio)]
+// Playback progression is observed against the external service in real time.
+#[kithara::test(tokio, flash(false), timeout(Network))]
 #[case::symphonia(DecoderBackend::Symphonia)]
 #[case::apple(platform = apple, DecoderBackend::Apple)]
 #[case::android(platform = android, DecoderBackend::Android)]

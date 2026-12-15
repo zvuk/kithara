@@ -23,6 +23,24 @@ use thirtyfour::{
 };
 use tracing::warn;
 
+// Browser playback, worker cleanup and child processes cannot use Rust's virtual clock.
+// Split independent real-time scenarios across cases under the Heavy budget.
+#[derive(Clone, Copy)]
+enum PlayerScenario {
+    Mp3,
+    Hls,
+    Switches,
+}
+
+#[derive(Clone, Copy)]
+enum DiagnosticScenario {
+    Crossfade,
+    SeekHang,
+    PlaylistCrash,
+    HlsPlayback,
+    DrmPlayback,
+}
+
 mod consts {
     use super::{Duration, SignalAsset};
 
@@ -987,21 +1005,15 @@ impl WasmPlayerSelenium {
         Ok(TrackIndexes { drm, hls, mp3 })
     }
 
-    async fn run_diagnostic_suite(&self) -> Result<(), String> {
+    async fn run_diagnostic_scenario(&self, scenario: DiagnosticScenario) -> Result<(), String> {
         let tracks = self.prepare_local_tracks().await?;
-        self.scenario_crossfade(tracks).await?;
-
-        let tracks = self.prepare_local_tracks().await?;
-        self.scenario_seek_hang(tracks).await?;
-
-        let tracks = self.prepare_local_tracks().await?;
-        self.scenario_playlist_crash(tracks).await?;
-
-        let tracks = self.prepare_local_tracks().await?;
-        self.scenario_hls_playback(tracks).await?;
-
-        let tracks = self.prepare_local_tracks().await?;
-        self.scenario_drm_playback(tracks).await
+        match scenario {
+            DiagnosticScenario::Crossfade => self.scenario_crossfade(tracks).await,
+            DiagnosticScenario::SeekHang => self.scenario_seek_hang(tracks).await,
+            DiagnosticScenario::PlaylistCrash => self.scenario_playlist_crash(tracks).await,
+            DiagnosticScenario::HlsPlayback => self.scenario_hls_playback(tracks).await,
+            DiagnosticScenario::DrmPlayback => self.scenario_drm_playback(tracks).await,
+        }
     }
 
     async fn run_hls_log_scenario(&self) -> Result<(), String> {
@@ -1105,17 +1117,18 @@ impl WasmPlayerSelenium {
         Ok(())
     }
 
-    async fn run_player_scenarios(&self) -> Result<(), String> {
+    async fn run_player_scenario(&self, scenario: PlayerScenario) -> Result<(), String> {
         let tracks = self.prepare_local_tracks().await?;
-
-        self.run_track_scenario(tracks.mp3, "MP3").await?;
-        self.run_track_scenario(tracks.hls, "HLS").await?;
-
-        self.select_track_and_wait(tracks.mp3, "MP3").await?;
-        self.wait_between_switches("MP3").await?;
-
-        self.select_track_and_wait(tracks.hls, "HLS").await?;
-        self.wait_between_switches("HLS").await
+        match scenario {
+            PlayerScenario::Mp3 => self.run_track_scenario(tracks.mp3, "MP3").await,
+            PlayerScenario::Hls => self.run_track_scenario(tracks.hls, "HLS").await,
+            PlayerScenario::Switches => {
+                self.select_track_and_wait(tracks.mp3, "MP3").await?;
+                self.wait_between_switches("MP3").await?;
+                self.select_track_and_wait(tracks.hls, "HLS").await?;
+                self.wait_between_switches("HLS").await
+            }
+        }
     }
 
     async fn run_track_scenario(&self, index: usize, label: &str) -> Result<(), String> {
@@ -1876,7 +1889,7 @@ async fn selenium_teardown(session: WasmPlayerSelenium, name: &str, result: Resu
     }
 }
 
-#[kithara::test(selenium)]
+#[kithara::test(selenium, flash(false), timeout(Heavy))]
 async fn selenium_playlist_rows_survive_refresh(
     #[future(awt)] selenium_setup: (SeleniumHarness, WasmPlayerSelenium),
 ) {
@@ -1924,16 +1937,20 @@ async fn selenium_playlist_rows_survive_refresh(
     selenium_teardown(session, "playlist_rows_survive_refresh", result).await;
 }
 
-#[kithara::test(selenium)]
+#[kithara::test(selenium, flash(false), timeout(Heavy))]
+#[case::mp3(PlayerScenario::Mp3)]
+#[case::hls(PlayerScenario::Hls)]
+#[case::switches(PlayerScenario::Switches)]
 async fn selenium_player_scenarios(
     #[future(awt)] selenium_setup: (SeleniumHarness, WasmPlayerSelenium),
+    #[case] scenario: PlayerScenario,
 ) {
     let (_harness, session) = selenium_setup;
-    let result = session.run_player_scenarios().await;
+    let result = session.run_player_scenario(scenario).await;
     selenium_teardown(session, "player_scenarios", result).await;
 }
 
-#[kithara::test(selenium)]
+#[kithara::test(selenium, flash(false), timeout(Heavy))]
 async fn selenium_playback_rate(
     #[future(awt)] selenium_setup: (SeleniumHarness, WasmPlayerSelenium),
 ) {
@@ -1942,16 +1959,22 @@ async fn selenium_playback_rate(
     selenium_teardown(session, "playback_rate", result).await;
 }
 
-#[kithara::test(selenium)]
+#[kithara::test(selenium, flash(false), timeout(Heavy))]
+#[case::crossfade(DiagnosticScenario::Crossfade)]
+#[case::seek_hang(DiagnosticScenario::SeekHang)]
+#[case::playlist_crash(DiagnosticScenario::PlaylistCrash)]
+#[case::hls_playback(DiagnosticScenario::HlsPlayback)]
+#[case::drm_playback(DiagnosticScenario::DrmPlayback)]
 async fn selenium_diagnostic_suite(
     #[future(awt)] selenium_setup: (SeleniumHarness, WasmPlayerSelenium),
+    #[case] scenario: DiagnosticScenario,
 ) {
     let (_harness, session) = selenium_setup;
-    let result = session.run_diagnostic_suite().await;
+    let result = session.run_diagnostic_scenario(scenario).await;
     selenium_teardown(session, "diagnostic_suite", result).await;
 }
 
-#[kithara::test(selenium)]
+#[kithara::test(selenium, flash(false), timeout(Heavy))]
 async fn selenium_hls_log_scenario(
     #[future(awt)] selenium_setup: (SeleniumHarness, WasmPlayerSelenium),
 ) {
@@ -1964,7 +1987,7 @@ async fn selenium_hls_log_scenario(
 /// - After page load: 0 workers (engine starts lazily)
 /// - Steady state after track load: 2 workers (engine + shared audio)
 /// - Ephemeral `spawn_blocking` workers (probe/decoder) cleaned up
-#[kithara::test(selenium)]
+#[kithara::test(selenium, flash(false), timeout(Heavy))]
 async fn selenium_worker_count(
     #[future(awt)] selenium_setup: (SeleniumHarness, WasmPlayerSelenium),
 ) {
