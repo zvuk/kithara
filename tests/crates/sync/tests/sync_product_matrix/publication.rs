@@ -2012,13 +2012,16 @@ async fn conflicting_seek_around_the_frontier_keeps_independent_actions(
 ) {
     let (positions, expected_source, covered, grid, at, expected, start_baseline, closing) = {
         let fixture = Fixture::new(2, 512, Readiness::SoundingSynced).await;
-        // One more delivery lead before the tempo is the scheduling lead its
-        // lane receipt needs before the seek; both seeks keep their offsets.
-        let tempo = fixture.axes.tempo + fixture.axes.lead;
+        // `axes.tempo` is already one delivery lead ahead of the cursor, which
+        // is what makes the change admissible. The lane receipts the speed as
+        // rendering reaches that frame, not 1024 frames earlier, so a seek
+        // before it never observes the receipt. The issued frame is the later
+        // of the requested offset and one callback past the tempo.
+        let tempo = fixture.axes.tempo;
         let warm = fixture.axes.warm;
         let seek_at = usize::try_from(i64::try_from(tempo).expect("tempo frame") + offset)
             .expect("seek frame");
-        let seek_frontier = seek_at.max(warm + 512);
+        let seek_frontier = seek_at.max(tempo + fixture.block).max(warm + 512);
         fixture
             .configure_tempo(60.0, tempo)
             .await
