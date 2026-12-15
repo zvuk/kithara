@@ -602,8 +602,9 @@ mod slot_params_and_production_rack {
         let (h, other_owned) = pair_player(512).await;
         let host = h.host();
         for (s, i, v) in [(1, 0, 1.0), (0, 2, 1.0), (0, 0, 2.5), (0, 1, 1.5)] {
-            let b = vec![ok, FxSlotChange::new(s, i, v)];
-            let res = host.fx(When::Next, b).await;
+            let res = host
+                .fx(When::Next, vec![ok, FxSlotChange::new(s, i, v)])
+                .await;
             assert!(matches!(res, Err(PlayError::FxSlot(_))));
         }
         let late = host.fx(When::At(SessionFrame::new(0)), vec![ok]).await;
@@ -664,8 +665,7 @@ mod slot_params_and_production_rack {
         assert_level(&after[37..], 1.75);
         assert_eq!(receipts.try_recv().ok(), Some(PARAM_0));
         let rs = h.host().fx_snapshot().await;
-        let root_auth = rs.parameter(0, 0).expect("s").authority();
-        let dp = ap();
+        let (root_auth, dp) = (rs.parameter(0, 0).expect("s").authority(), ap());
         assert!(root_auth.is_some() && dp.program().is_none());
         assert_eq!((dp.value(), dp.authority()), (Some(0.25), root_auth));
         drop((manual_owned, auto_owned));
@@ -682,10 +682,8 @@ mod slot_params_and_production_rack {
         let rack_bytes = |mr| {
             let reg = pools_with_budget(usize::MAX);
             let r = production_fx_rack::<TestPools>(r0, mr);
-            let _h: Vec<_> = r
-                .iter()
-                .map(|s| s.prepare(r0, mr, &reg).expect("p"))
-                .collect();
+            let prep_s = |s: &FxSlot| s.prepare(r0, mr, &reg).expect("p");
+            let _h: Vec<_> = r.iter().map(prep_s).collect();
             reg.stats().allocated_bytes
         };
         let (fx_192k, fx_768k) = (5 * rack_bytes(r192), 5 * rack_bytes(r768));
@@ -702,29 +700,25 @@ mod slot_params_and_production_rack {
         let render_exact = out_reg.stats().allocated_bytes + fx_192k;
         drop(b0);
         base.close().await;
-        let rack = || production_fx_rack(r0, r192);
-        let c_low = cfg(pools_with_budget(live_exact - 1), rack());
-        let short = OfflineHostHarness::new(c_low).await.expect("s");
-        let mut held = Vec::new();
-        for _ in 0..3 {
-            held.push(short.insert(q()).await.expect("d"));
+        for (lim, want) in [(live_exact - 1, 3), (render_exact, 4)] {
+            let reg = pools_with_budget(lim);
+            let c = cfg(reg.clone(), production_fx_rack(r0, r192));
+            let host = OfflineHostHarness::new(c).await.expect("h");
+            let mut decks = Vec::new();
+            for _ in 0..want {
+                decks.push(host.insert(q()).await.expect("d"));
+            }
+            if want == 3 {
+                assert!(matches!(host.insert(q()).await, Err(PlayError::Fx(_))));
+            } else {
+                for rate in [r0, r192] {
+                    host.set_sample_rate(rate).await.expect("rate");
+                    host.render(512).await;
+                    assert_eq!(reg.stats().allocated_bytes, render_exact);
+                }
+            }
+            drop(decks);
+            host.close().await;
         }
-        assert!(matches!(short.insert(q()).await, Err(PlayError::Fx(_))));
-        drop(held);
-        short.close().await;
-        let tight = pools_with_budget(render_exact);
-        let ct = cfg(tight.clone(), rack());
-        let host = OfflineHostHarness::new(ct).await.expect("e");
-        let mut decks = Vec::new();
-        for _ in 0..4 {
-            decks.push(host.insert(q()).await.expect("d"));
-        }
-        for rate in [r0, r192] {
-            host.set_sample_rate(rate).await.expect("rate");
-            host.render(512).await;
-            assert_eq!(tight.stats().allocated_bytes, render_exact);
-        }
-        drop(decks);
-        host.close().await;
     }
 }

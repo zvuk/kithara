@@ -1019,13 +1019,9 @@ async fn production_group_fx_rack_four_sends_and_sixteen_inserts_play_retune_and
     let opts = ob.warp(warp).build();
     let hs = HostSettings::builder().sample_rate(rate).build();
     let cb = HostConfig::offline(pools()).fx_rack(production_fx_rack(rate, max_rate));
-    let cfg = cb
-        .max_sample_rate(max_rate)
-        .max_block_frames(block)
-        .settings(hs)
-        .build();
-    let dir = TestTempDir::new();
-    let pcm = 0.25_f32.to_le_bytes().repeat(256 * n);
+    let cb = cb.max_sample_rate(max_rate).max_block_frames(block);
+    let cfg = cb.settings(hs).build();
+    let (dir, pcm) = (TestTempDir::new(), 0.25_f32.to_le_bytes().repeat(256 * n));
     let d = u32::try_from(pcm.len()).expect("wav");
     let [w, fmt, dat] = [*b"WAVE", *b"fmt ", *b"data"].map(u32::from_le_bytes);
     let h0 = [36 + d, w, fmt, 16, 0x0002_0003];
@@ -1047,8 +1043,8 @@ async fn production_group_fx_rack_four_sends_and_sixteen_inserts_play_retune_and
     let fx_p = |unit, target| DeckParameter::Fx { unit, target };
     let deck_snap = h.deck_snapshot();
     for unit in 0..counts.len() {
-        let p = deck_snap.parameter(fx_p(unit, FxTarget::Route)).expect("r");
-        assert_eq!(p.value(), Some(0.0));
+        let p = deck_snap.parameter(fx_p(unit, FxTarget::Route));
+        assert_eq!(p.expect("r").value(), Some(0.0));
     }
     let (mut extras, mut controls) = (Vec::with_capacity(3), vec![h.player().clone()]);
     for _ in 0..3 {
@@ -1065,13 +1061,10 @@ async fn production_group_fx_rack_four_sends_and_sixteen_inserts_play_retune_and
         controls.push(c);
         extras.push(owned);
     }
-    let sk = RouteKnob::checked(-0.65).expect("s");
-    let ik = RouteKnob::checked(0.65).expect("i");
+    let [sk, ik] = [-0.65, 0.65].map(|v| RouteKnob::checked(v).expect("k"));
     let route = |unit, value| DeckFxChange::Route { unit, value };
-    let mixed = |off: usize| -> Vec<DeckFxChange> {
-        let pick = |u: usize| if (u + off).is_multiple_of(2) { sk } else { ik };
-        (0..counts.len()).map(|u| route(u, pick(u))).collect()
-    };
+    let mixed =
+        |off: usize| -> Vec<_> { (0..4).map(|u| route(u, [sk, ik][(u + off) % 2])).collect() };
     for (idx, c) in controls.iter().enumerate() {
         let r = mixed(idx);
         h.run(c, move |q| q.fx(When::Next, r)).await.expect("r");
@@ -1081,9 +1074,11 @@ async fn production_group_fx_rack_four_sends_and_sixteen_inserts_play_retune_and
     for c in &controls {
         h.run(c, QueueControl::tick).await.expect("tick");
     }
-    let pos = h.host().position() + u64::from(block_frames);
-    let s = SessionFrame::new(i64::try_from(pos).expect("f"));
-    let end = SessionFrame::new(i64::from(s) + i64::from(block_frames) * 4);
+    let (pos, bf) = (
+        i64::try_from(h.host().position()).expect("f"),
+        i64::from(block_frames),
+    );
+    let (s, end) = (SessionFrame::new(pos + bf), SessionFrame::new(pos + 5 * bf));
     let k0 = ParameterKnot::new(s, 0.2, CurveShape::LINEAR).expect("s");
     let k1 = ParameterKnot::new(end, 0.7, CurveShape::HOLD).expect("e");
     let progs = vec![DeckProgram::new(fx_p(1, FxTarget::Param(1)), vec![k0, k1]).expect("p")];
@@ -1094,29 +1089,24 @@ async fn production_group_fx_rack_four_sends_and_sixteen_inserts_play_retune_and
     set_slot_fx(&h, u.to_vec(), "update all four production slots").await;
     let budget = Duration::from_secs_f64(f64::from(block_frames) / f64::from(rate_hz));
     let mut max_callback = Duration::ZERO;
-    for phase in 0..2 {
-        if phase == 1 {
-            let mute = DeckMixSettingsChange::Volume(0.0.into());
-            for c in &controls {
+    for step in 0..14 {
+        for c in &controls {
+            if step == 6 {
+                let mute = DeckMixSettingsChange::Volume(0.0.into());
                 h.run(c, move |q| q.mix(When::Next, mute)).await.expect("v");
+            } else if step < 6 {
+                let r = mixed(step + 1);
+                h.run(c, move |q| q.fx(When::Next, r)).await.expect("flip");
             }
         }
-        for step in 0..if phase == 0 { 6 } else { 8 } {
-            if phase == 0 {
-                for c in &controls {
-                    let r = mixed(step + 1);
-                    h.run(c, move |q| q.fx(When::Next, r)).await.expect("flip");
-                }
-            }
-            let (elapsed, chunk) = h.host().render_elapsed(n).await;
-            for c in &controls {
-                h.run(c, QueueControl::tick).await.expect("tick");
-            }
-            let ring = chunk.iter().any(|s| s.abs() > 1e-4);
-            let ok = if phase == 0 { sounds(&chunk) } else { ring };
-            assert!(chunk.iter().all(|s| s.is_finite()) && ok);
-            max_callback = max_callback.max(elapsed);
+        let (elapsed, chunk) = h.host().render_elapsed(n).await;
+        for c in &controls {
+            h.run(c, QueueControl::tick).await.expect("tick");
         }
+        let ring = chunk.iter().any(|s| s.abs() > 1e-4);
+        let ok = if step < 6 { sounds(&chunk) } else { ring };
+        assert!(chunk.iter().all(|s| s.is_finite()) && ok);
+        max_callback = max_callback.max(elapsed);
     }
     assert!(
         cfg!(rtsan) || rate > DEFAULT_MAX_SAMPLE_RATE || max_callback < budget,
@@ -1125,5 +1115,4 @@ async fn production_group_fx_rack_four_sends_and_sixteen_inserts_play_retune_and
     assert_eq!(h.metrics().underruns(), 0);
     drop(extras);
     h.close().await;
-    drop(dir);
 }

@@ -308,3 +308,11 @@ threads-required = "num-test-threads"
 [[profile.ci.overrides]]
 filter = 'binary_id(=kithara-host-tests::host) and test(/^mix_tap::cases::.*production_group_fx_rack_/)'
 threads-required = "num-test-threads"
+
+[[profile.flash.overrides]]
+filter = 'binary_id(=kithara-host-tests::host) and test(/^mix_tap::cases::.*production_group_fx_rack_/)'
+threads-required = "num-test-threads"
+
+[[profile.fast.overrides]]
+filter = 'binary_id(=kithara-host-tests::host) and test(/^mix_tap::cases::.*production_group_fx_rack_/)'
+threads-required = "num-test-threads"
