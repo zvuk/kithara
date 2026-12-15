@@ -319,7 +319,8 @@ where
         let (energy, bounds) = (self.waveform.energy(extent)?, self.waveform.bounds(extent)?);
         #[cfg(not(feature = "analysis-energy"))]
         let (energy, bounds) = (None, None);
-        let loudness = self.loudness.snapshot(&self.pools)?;
+        let finalized = extent.filter(|end| self.settled && self.coverage.covers(&(0..*end)));
+        let loudness = self.loudness.snapshot(&self.pools, finalized)?;
         let bounds = bounds.or(self.loudness.bounds()?);
         let state = self.beat_state();
         let beat = self

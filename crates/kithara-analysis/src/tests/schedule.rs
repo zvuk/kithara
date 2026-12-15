@@ -631,6 +631,39 @@ async fn weighted_preparation_starts_at_zero_and_refuses_a_producer_island(
     }
 }
 
+#[cfg(feature = "analysis-loudness")]
+#[kithara::test]
+async fn ordered_runs_cross_coarse_seek_preroll(analysis_pcm: &'static [f32]) {
+    let frames = consts::SCHEDULE_EXTENT;
+    let second = u64::from(spec().sample_rate.get());
+    let preparation =
+        crate::WeightedPreparation::new(7, std::iter::once(0..frames).collect()).expect("bounds");
+    let builder =
+        AnalyzerBuilder::<NoResamplerBackend, _>::new(pools()).with_weighted_loudness(preparation);
+    let mut pass = Pass::open(
+        Source::new(analysis_pcm, frames).snapping(2 * second),
+        builder,
+    );
+    pass.offer(0, second);
+    assert_eq!(pass.drive(consts::TICKS).await, Drive::Ended);
+    assert_eq!(
+        pass.calls().first(),
+        Some(&Call::Seek {
+            to: second,
+            landed: 0
+        })
+    );
+    let analysis = pass.analysis();
+    assert!(analysis.is_complete());
+    assert_eq!(
+        analysis
+            .weighted_loudness()
+            .expect("weighted")
+            .covered_frames(),
+        frames
+    );
+}
+
 #[kithara::test]
 async fn a_growing_duration_replaces_the_one_the_schedule_had(analysis_pcm: &'static [f32]) {
     // The source holds twice what it first reports, the way a decode path
@@ -1205,6 +1238,42 @@ mod artifacts {
                     .build(),
             )
             .with_beat_detector(beat_detector(), GridParams::default())
+    }
+
+    #[cfg(feature = "analysis-loudness")]
+    #[kithara::test]
+    async fn weighted_pass_revisits_the_producer_beat_prefix(analysis_pcm: &'static [f32]) {
+        let frames = consts::SCHEDULE_EXTENT;
+        let mut reference = None;
+        for opening in [0, frames / 2, frames] {
+            let preparation =
+                crate::WeightedPreparation::new(7, std::iter::once(0..frames).collect())
+                    .expect("bounds");
+            let mut pass = Pass::open(
+                Source::new(analysis_pcm, frames),
+                beat_pass().with_weighted_loudness(preparation),
+            );
+            if opening > 0 {
+                pass.offer(0, opening);
+            }
+            assert_eq!(pass.drive(consts::TICKS).await, Drive::Ended);
+            let analysis = pass.analysis();
+            assert!(analysis.is_complete());
+            let beat = analysis.beat().expect("enabled beat analyzer");
+            assert!(beat.unanalysed().is_empty());
+            assert!(!beat.artifact().beats().is_empty());
+            let weighted = analysis.weighted_loudness().expect("weighted result");
+            assert_eq!(weighted.covered_frames(), frames);
+            if let Some(expected) = &reference {
+                assert_eq!(
+                    weighted, expected,
+                    "replayed beat PCM must not advance K twice"
+                );
+                assert_eq!(targets(&pass.calls()).first(), Some(&0));
+            } else {
+                reference = Some(weighted.clone());
+            }
+        }
     }
 
     async fn covered(source: Source, offer: &[(u64, u64)]) -> Route {

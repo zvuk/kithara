@@ -23,7 +23,7 @@ pub(crate) type SegmentSums = (u64, u32, f64, f64);
 /// Measured frames, per-segment weighted and unweighted power sums, the raw
 /// PCM later measurements still need, and the running true peak.
 pub(crate) struct LoudnessResume {
-    pub(crate) segment: NonZeroU32,
+    pub(crate) sample_rate: NonZeroU32,
     pub(crate) layout: Option<ChannelLayout>,
     pub(crate) measured: Vec<Range<u64>>,
     pub(crate) retained: Vec<RetainedBlock>,
@@ -34,7 +34,7 @@ pub(crate) struct LoudnessResume {
 
 impl LoudnessResume {
     pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, BlobError> {
-        let segment = NonZeroU32::new(reader.read_u32()?).ok_or(BlobError::Corrupt)?;
+        let sample_rate = NonZeroU32::new(reader.read_u32()?).ok_or(BlobError::Corrupt)?;
         let layout = read_layout(reader)?;
         let peak = reader.read_f32()?;
         let measured = read_measured(reader)?;
@@ -42,7 +42,7 @@ impl LoudnessResume {
         let retained = read_retained(reader)?;
         let continuous = ContinuousResume::read(reader)?;
         let resume = Self {
-            segment,
+            sample_rate,
             layout,
             measured,
             retained,
@@ -92,7 +92,7 @@ impl LoudnessResume {
                 .any(|(_, block)| !block.len().is_multiple_of(channels))
             || self.segments.iter().any(|(_, frames, k_power, raw_power)| {
                 *frames == 0
-                    || *frames > self.segment.get()
+                    || *frames > self.sample_rate.get().div_ceil(10)
                     || [k_power, raw_power]
                         .iter()
                         .any(|power| !power.is_finite() || **power < 0.0)
@@ -116,7 +116,10 @@ impl LoudnessResume {
                 return Err(BlobError::Corrupt);
             }
         }
-        let segment = u64::from(self.segment.get());
+        if self.sample_rate != analysis.source_sample_rate() {
+            return Err(BlobError::Corrupt);
+        }
+        let rate = u64::from(self.sample_rate.get());
         let mut counted: BTreeMap<u64, u64> = BTreeMap::new();
         for run in &self.measured {
             if !coverage.covers(run) {
@@ -124,8 +127,11 @@ impl LoudnessResume {
             }
             let mut start = run.start;
             while start < run.end {
-                let index = start / segment;
-                let stop = run.end.min((index + 1) * segment);
+                let index = crate::artifact::weighted::segment_index(start, rate)
+                    .ok_or(BlobError::Corrupt)?;
+                let span = crate::artifact::weighted::segment_range(index, rate)
+                    .ok_or(BlobError::Corrupt)?;
+                let stop = run.end.min(span.end);
                 *counted.entry(index).or_default() += stop - start;
                 start = stop;
             }

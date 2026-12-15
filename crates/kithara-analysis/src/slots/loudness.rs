@@ -69,13 +69,14 @@ impl Slot {
     pub(crate) fn snapshot<S>(
         &self,
         pools: &PoolRegion<S>,
+        finalized: Option<u64>,
     ) -> Result<Option<LoudnessSummary>, BlobError>
     where
         S: HasPool<f32>,
     {
         self.0
             .as_ref()
-            .map(|meter| meter.snapshot(pools))
+            .map(|meter| meter.snapshot(pools, finalized))
             .transpose()
             .map(Option::flatten)
     }

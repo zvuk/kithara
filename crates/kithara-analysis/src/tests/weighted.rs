@@ -441,3 +441,83 @@ fn later_island_is_not_measured_from_a_reset_filter() {
         panic!("island power {power} is {db} dB from a zero-state reset");
     }
 }
+
+#[kithara::test]
+fn a_fractional_rate_closes_the_first_gating_block_at_400_ms() {
+    let source = trace("ties_44105");
+    let frames = 17_642;
+    let pools = pools();
+    let samples = pcm(source);
+    for prepared in [false, true] {
+        let built = if prepared {
+            builder(&pools, source, prepared_bars(source))
+        } else {
+            AnalyzerBuilder::<NoResamplerBackend, _>::new(pools.clone()).with_loudness()
+        };
+        let mut pass = built
+            .build(
+                axis(source),
+                "fractional".into(),
+                0,
+                AnalysisDemand::LOUDNESS,
+            )
+            .expect("pass");
+        push(&mut pass, &pools, source, &samples, 0..8_821);
+        let progress = pass
+            .progress(None, false, NonZeroU64::MIN, Some(frames))
+            .expect("checkpoint");
+        let mut resumed = built.restore(&progress, NonZeroU64::MIN).expect("restore");
+        for meter in [&mut pass, &mut resumed] {
+            push(meter, &pools, source, &samples, 8_821..frames);
+            let analysis = finish(meter, frames);
+            let integrated = analysis
+                .loudness()
+                .expect("complete 400 ms block")
+                .integrated_lufs();
+            let expected = source.integrated_lufs.expect("reference tone loudness");
+            assert!((f64::from(integrated) - expected).abs() <= INTEGRATED_LU);
+        }
+    }
+}
+
+#[kithara::test]
+fn terminal_true_peak_flushes_without_padding_checkpoint_state() {
+    let source = trace("mono_48");
+    let frames = u64::from(source.rate);
+    let end = usize::try_from(frames).expect("frames");
+    let mut samples = vec![0.0; end];
+    samples[end - 2..].fill(0.5);
+    // Ideal sinc interpolation halfway between two unit-spaced half-amplitude samples.
+    let expected = 20.0 * (2.0 / PI).log10();
+    for prepared in [false, true] {
+        let pools = pools();
+        let built = if prepared {
+            builder(&pools, source, std::iter::once(0..frames).collect())
+        } else {
+            AnalyzerBuilder::<NoResamplerBackend, _>::new(pools.clone()).with_loudness()
+        };
+        let mut pass = built
+            .build(axis(source), "terminal".into(), 0, AnalysisDemand::LOUDNESS)
+            .expect("pass");
+        push(&mut pass, &pools, source, &samples, 0..frames);
+        let provisional = finish(&mut pass, frames);
+        let unflushed = provisional
+            .loudness()
+            .expect("pulse summary")
+            .true_peak_dbtp();
+        assert!((unflushed - 20.0 * 0.5_f32.log10()).abs() < 0.001);
+        let progress = pass
+            .progress(None, false, NonZeroU64::MIN, Some(frames))
+            .expect("checkpoint");
+        let mut resumed = built.restore(&progress, NonZeroU64::MIN).expect("restore");
+        for meter in [&mut pass, &mut resumed] {
+            meter.settle();
+            let analysis = finish(meter, frames);
+            let actual = f64::from(analysis.loudness().expect("terminal peak").true_peak_dbtp());
+            assert!(
+                (actual - expected).abs() <= TRUE_PEAK_DB,
+                "{actual} vs {expected}"
+            );
+        }
+    }
+}

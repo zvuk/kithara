@@ -59,6 +59,7 @@ impl Slot {
     pub(crate) fn snapshot<S>(
         &self,
         _pools: &PoolRegion<S>,
+        _finalized: Option<u64>,
     ) -> Result<Option<LoudnessSummary>, BlobError>
     where
         S: HasPool<f32>,

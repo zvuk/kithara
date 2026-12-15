@@ -176,9 +176,9 @@ where
             })
             .maybe_loudness((self.loudness && demand.loudness()).then_some(
                 if self.weighted_loudness.is_some() {
-                    "loudness:bs1770-4:tp4:zero:v2"
+                    "loudness:bs1770-4:tp4:zero:v3"
                 } else {
-                    "loudness:bs1770-4:tp4:v1"
+                    "loudness:bs1770-4:tp4:v2"
                 },
             ))
             .build()

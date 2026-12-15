@@ -31,6 +31,24 @@ pub(crate) fn window_end(step: u64, rate: u64) -> Option<u64> {
     }
 }
 
+/// Cadence cell containing a source frame, including rounded-down boundaries.
+#[cfg(feature = "analysis-loudness")]
+pub(crate) fn segment_index(frame: u64, rate: u64) -> Option<u64> {
+    let mut index = frame
+        .checked_mul(consts::K_CADENCE_STEPS_PER_SECOND)?
+        .checked_div(rate)?;
+    while window_end(index.checked_add(1)?, rate)? <= frame {
+        index = index.checked_add(1)?;
+    }
+    Some(index)
+}
+
+/// Absolute source boundaries of one 100 ms cell.
+#[cfg(feature = "analysis-loudness")]
+pub(crate) fn segment_range(index: u64, rate: u64) -> Option<Range<u64>> {
+    Some(window_end(index, rate)?..window_end(index.checked_add(1)?, rate)?)
+}
+
 fn validate_windows(rate: u64, covered: u64, windows: &[WeightedPower]) -> Result<(), BlobError> {
     let last = covered
         .checked_mul(consts::K_CADENCE_STEPS_PER_SECOND)

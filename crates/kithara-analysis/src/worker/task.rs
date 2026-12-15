@@ -162,6 +162,10 @@ where
             .as_ref()
             .and_then(TrackAnalyzers::ordered_next)
         {
+            // Beat admission can lag producer PCM already measured by the ordered meter.
+            if let Some(gap) = self.schedule.extend(coverage, Some(next)) {
+                return Some(gap);
+            }
             return self.schedule.ordered(next, extent);
         }
         match self.intake() {
@@ -474,6 +478,15 @@ where
             .is_some_and(|extent| self.frontier >= extent)
         {
             return true;
+        }
+        // Ordered filters keep decoding through run boundaries and seek preroll.
+        if self
+            .analyzers
+            .as_ref()
+            .and_then(TrackAnalyzers::ordered_next)
+            .is_some()
+        {
+            return false;
         }
         if run.grew && self.is_covered(self.frontier..self.frontier + 1) {
             return true;
