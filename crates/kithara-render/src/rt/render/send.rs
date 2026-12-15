@@ -83,7 +83,7 @@ impl SendLevel {
 impl RenderPass {
     /// Send the post-fader frames of `range` in `bus` to the output pair of
     /// each unit that sends: unit `k` writes `sends[2k]` and `sends[2k + 1]`.
-    /// A pair is cleared whole the first time it is written in a block.
+    /// Samples outside `range` are cleared the first time a pair is written in a block.
     pub(in crate::rt) fn send_fx(
         &mut self,
         bus: [&[f32]; 2],
@@ -105,8 +105,10 @@ impl RenderPass {
             };
             let bit = 1_u64 << index;
             if self.sent & bit == 0 {
-                left.fill(0.0);
-                right.fill(0.0);
+                left[..range.start].fill(0.0);
+                left[range.end..].fill(0.0);
+                right[..range.start].fill(0.0);
+                right[range.end..].fill(0.0);
                 self.sent |= bit;
             }
             unit.send.write(

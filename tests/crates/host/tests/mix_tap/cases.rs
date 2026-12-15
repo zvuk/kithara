@@ -998,7 +998,7 @@ async fn production_group_fx_rack_four_sends_and_sixteen_inserts_play_retune_and
 
     use kithara::{
         host::{DEFAULT_MAX_SAMPLE_RATE, HostConfig, HostSettings, production_fx_rack},
-        platform::time::{Duration, Instant},
+        platform::time::Duration,
         play::{
             CurveShape, DeckMixSettingsChange, DeckParameter, DeckProgram, FxTarget, ParameterKnot,
         },
@@ -1007,25 +1007,39 @@ async fn production_group_fx_rack_four_sends_and_sixteen_inserts_play_retune_and
         warp::WarpConfig,
     };
     use kithara_integration_tests::offline::append_source_loaded;
-    use kithara_test_utils::bufpool::pools;
+    use kithara_test_utils::{TestTempDir, bufpool::pools};
 
     let rate = NonZeroU32::new(rate_hz).expect("rate");
-    let max_rate = rate.max(DEFAULT_MAX_SAMPLE_RATE);
     let block = NonZeroU32::new(block_frames).expect("block");
+    let max_rate = rate.max(DEFAULT_MAX_SAMPLE_RATE);
+    let n = usize::try_from(block_frames).expect("block");
     let quantum = NonZeroUsize::try_from(block).expect("quantum");
     let warp = WarpConfig::builder().render_quantum_frames(quantum).build();
-    let opts = OfflinePlayerOptions::builder()
-        .block_on_underrun(true)
-        .warp(warp)
-        .build();
-    let cfg = HostConfig::offline(pools())
-        .fx_rack(production_fx_rack(rate, max_rate))
+    let ob = OfflinePlayerOptions::builder().block_on_underrun(true);
+    let opts = ob.warp(warp).build();
+    let hs = HostSettings::builder().sample_rate(rate).build();
+    let cb = HostConfig::offline(pools()).fx_rack(production_fx_rack(rate, max_rate));
+    let cfg = cb
         .max_sample_rate(max_rate)
         .max_block_frames(block)
-        .settings(HostSettings::builder().sample_rate(rate).build())
+        .settings(hs)
         .build();
-    let asset = || asset_source(&assets::fixed_constant_wav_render_quarter_2880000());
-    let h = play_source(OfflinePlayer::with_options(opts, cfg).await, asset().into()).await;
+    let dir = TestTempDir::new();
+    let pcm = 0.25_f32.to_le_bytes().repeat(256 * n);
+    let d = u32::try_from(pcm.len()).expect("wav");
+    let [w, fmt, dat] = [*b"WAVE", *b"fmt ", *b"data"].map(u32::from_le_bytes);
+    let h0 = [36 + d, w, fmt, 16, 0x0002_0003];
+    let h1 = [rate_hz, rate_hz * 8, 0x0020_0008, dat, d];
+    let mut wav = b"RIFF".to_vec();
+    for word in h0.into_iter().chain(h1) {
+        wav.extend_from_slice(&word.to_le_bytes());
+    }
+    wav.extend_from_slice(&pcm);
+    let wav_path = dir.path().join("quarter.wav");
+    std::fs::write(&wav_path, wav).expect("wav");
+    let src = wav_path.to_string_lossy().into_owned();
+    let p0 = OfflinePlayer::with_options(opts, cfg).await;
+    let h = play_source(p0, src.clone().into()).await;
     let rack = h.host().fx_snapshot().await;
     let counts: Vec<_> = rack.slots().iter().map(|s| s.params().len()).collect();
     assert_eq!(counts, vec![3, 3, 4, 4]);
@@ -1039,11 +1053,10 @@ async fn production_group_fx_rack_four_sends_and_sixteen_inserts_play_retune_and
     let (mut extras, mut controls) = (Vec::with_capacity(3), vec![h.player().clone()]);
     for _ in 0..3 {
         let prep = h.resource_prep().clone();
-        let owned = h
-            .insert(Queue::new(QueueConfig::builder().prep(prep).build()))
-            .await;
+        let q = Queue::new(QueueConfig::builder().prep(prep).build());
+        let owned = h.insert(q).await;
         let c = owned.control().clone();
-        let id = append_source_loaded(&h, &c, asset()).await;
+        let id = append_source_loaded(&h, &c, src.clone()).await;
         h.run(&c, move |q| {
             q.select(id, Transition::None).expect("select");
             q.play();
@@ -1063,24 +1076,23 @@ async fn production_group_fx_rack_four_sends_and_sixteen_inserts_play_retune_and
         let r = mixed(idx);
         h.run(c, move |q| q.fx(When::Next, r)).await.expect("r");
     }
-    let n = usize::try_from(block_frames).expect("block");
     let initial = h.render(16 * n).await;
     assert!(initial.iter().all(|s| s.is_finite()) && sounds(&initial));
-
+    for c in &controls {
+        h.run(c, QueueControl::tick).await.expect("tick");
+    }
     let pos = h.host().position() + u64::from(block_frames);
     let s = SessionFrame::new(i64::try_from(pos).expect("f"));
     let end = SessionFrame::new(i64::from(s) + i64::from(block_frames) * 4);
     let k0 = ParameterKnot::new(s, 0.2, CurveShape::LINEAR).expect("s");
     let k1 = ParameterKnot::new(end, 0.7, CurveShape::HOLD).expect("e");
     let progs = vec![DeckProgram::new(fx_p(1, FxTarget::Param(1)), vec![k0, k1]).expect("p")];
-    h.with_queue(move |q| q.deck_programs(progs))
-        .await
-        .expect("p");
+    let pr = h.with_queue(move |q| q.deck_programs(progs)).await;
+    pr.expect("p");
     let updates = [(0, 0, 2.4), (1, 0, 2_400.0), (2, 1, 1.8), (3, 0, 1.5)]
         .map(|(s, i, v)| FxSlotChange::new(s, i, v))
         .to_vec();
     set_slot_fx(&h, updates, "update all four production slots").await;
-
     let budget = Duration::from_secs_f64(f64::from(block_frames) / f64::from(rate_hz));
     let mut max_callback = Duration::ZERO;
     for phase in 0..2 {
@@ -1097,17 +1109,16 @@ async fn production_group_fx_rack_four_sends_and_sixteen_inserts_play_retune_and
                     h.run(c, move |q| q.fx(When::Next, r)).await.expect("flip");
                 }
             }
-            let (t0, chunk, t1) = h.host().render_timed(n, |_| Instant::now()).await;
-            let ok = if phase == 0 {
-                sounds(&chunk)
-            } else {
-                chunk.iter().any(|s| s.abs() > 1e-4)
-            };
+            let (elapsed, chunk) = h.host().render_elapsed(n).await;
+            for c in &controls {
+                h.run(c, QueueControl::tick).await.expect("tick");
+            }
+            let ring = chunk.iter().any(|s| s.abs() > 1e-4);
+            let ok = if phase == 0 { sounds(&chunk) } else { ring };
             assert!(chunk.iter().all(|s| s.is_finite()) && ok);
-            max_callback = max_callback.max(t1.saturating_duration_since(t0));
+            max_callback = max_callback.max(elapsed);
         }
     }
-    h.run(h.player(), QueueControl::tick).await.expect("tick");
     assert!(
         cfg!(rtsan) || rate > DEFAULT_MAX_SAMPLE_RATE || max_callback < budget,
         "{max_callback:?} >= {budget:?} at {rate_hz} Hz / {block_frames} frames"
@@ -1115,4 +1126,5 @@ async fn production_group_fx_rack_four_sends_and_sixteen_inserts_play_retune_and
     assert_eq!(h.metrics().underruns(), 0);
     drop(extras);
     h.close().await;
+    drop(dir);
 }

@@ -183,21 +183,18 @@ impl<T, S> SessionState<T, S> {
             }
         }
         let channel = self.channel.as_mut().ok_or(PlayError::Closed)?;
-        let seq = channel
-            .send(
-                at,
-                Batch {
-                    basis: Vec::new(),
-                    commands: uniq.into_iter().map(HostPart::Fx).collect(),
-                },
-            )
-            .map_err(|error| match error {
-                SendError::Full(_) => SessionError::HostQueueFull.into(),
-                SendError::Closed(_) => PlayError::Closed,
-                SendError::Target(_) => {
-                    PlayError::Internal("a host FX slot batch names a target".to_owned())
-                }
-            })?;
+        let commands = uniq.into_iter().map(HostPart::Fx).collect();
+        let batch = Batch {
+            basis: Vec::new(),
+            commands,
+        };
+        let seq = channel.send(at, batch).map_err(|error| match error {
+            SendError::Full(_) => SessionError::HostQueueFull.into(),
+            SendError::Closed(_) => PlayError::Closed,
+            SendError::Target(_) => {
+                PlayError::Internal("a host FX slot batch names a target".to_owned())
+            }
+        })?;
         Ok(Some(seq))
     }
 
@@ -294,10 +291,8 @@ fn settle_fx_receipt<T, S>(
             Err(Rejection::Refused(PlayError::Internal(r.to_string())))
         }
     };
-    state.settled.push(HostSettled::Batch {
-        seq: receipt.seq(),
-        outcome,
-    });
+    let seq = receipt.seq();
+    state.settled.push(HostSettled::Batch { seq, outcome });
     cmds.iter().all(|p| matches!(p, HostPart::Fx(_)))
 }
 

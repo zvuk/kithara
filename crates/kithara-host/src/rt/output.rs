@@ -28,26 +28,22 @@ pub fn production_fx_rack<S: HasPool<f32> + 'static>(
     sample_rate: NonZeroU32,
     max_sample_rate: NonZeroU32,
 ) -> FxRack<S> {
-    let max_delay_frames = usize::try_from(max_sample_rate.get())
+    let cap_n = usize::try_from(max_sample_rate.get())
         .unwrap_or(usize::MAX)
         .min(8_388_608);
-    let capacity = NonZeroUsize::new(max_delay_frames)
-        .expect("invariant: positive max_sample_rate clamped to DelayTime ceiling is non-zero");
-    let max_delay: f64 = max_delay_frames.as_();
-    let initial_delay = (f64::from(sample_rate.get()) * 0.375)
-        .round()
-        .clamp(f64::from(DelayTime::MIN), max_delay);
+    let cap = NonZeroUsize::new(cap_n).expect("invariant: positive max_sample_rate");
+    let max_d: f64 = cap_n.as_();
+    let raw_init = (f64::from(sample_rate.get()) * 0.375).round();
+    let init = raw_init.clamp(f64::from(DelayTime::MIN), max_d);
+    let t = DelayTime::checked(init).expect("invariant: clamped delay time");
+    let fb = Feedback::checked(0.45).expect("invariant: 0.45 lies in Feedback");
+    let hp =
+        FeedbackHighPass::checked(120.0).expect("invariant: 120.0 Hz lies in FeedbackHighPass");
     let delay = FeedbackDelayConfig::builder()
-        .capacity(capacity)
-        .time(
-            DelayTime::checked(initial_delay)
-                .expect("invariant: clamped delay time lies within DelayTime bounds"),
-        )
-        .feedback(Feedback::checked(0.45).expect("invariant: 0.45 lies in Feedback bounds"))
-        .high_pass(
-            FeedbackHighPass::checked(120.0)
-                .expect("invariant: 120.0 Hz lies in FeedbackHighPass bounds"),
-        )
+        .capacity(cap)
+        .time(t)
+        .feedback(fb)
+        .high_pass(hp)
         .build()
         .expect("invariant: clamped initial delay time fits prepared capacity");
     vec![

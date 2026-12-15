@@ -1,4 +1,4 @@
-use std::num::NonZeroU32;
+use std::{num::NonZeroU32, time::Duration};
 
 use kithara::{
     host::{
@@ -15,11 +15,11 @@ use kithara_command::Seq;
 #[non_exhaustive]
 pub struct RenderClock<O> {
     inner: O,
-    started: watch::Sender<Option<(u64, Instant)>>,
+    started: watch::Sender<Option<(u64, Instant, Duration)>>,
 }
 
 impl<O> RenderClock<O> {
-    pub(super) fn new(inner: O, started: watch::Sender<Option<(u64, Instant)>>) -> Self {
+    pub(super) fn new(inner: O, started: watch::Sender<Option<(u64, Instant, Duration)>>) -> Self {
         Self { inner, started }
     }
 }
@@ -51,8 +51,11 @@ impl<S, O: HostOwner<S>> HostOwner<S> for RenderClock<O> {
         frames: usize,
         output: &mut [f32],
     ) -> Result<(), PlayError> {
-        self.started.send_replace(Some((position, Instant::now())));
-        self.inner.render_offline(position, frames, output)
+        let started = Instant::now();
+        let result = self.inner.render_offline(position, frames, output);
+        let dt = started.elapsed();
+        self.started.send_replace(Some((position, started, dt)));
+        result
     }
 
     delegate::delegate! {

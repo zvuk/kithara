@@ -188,14 +188,10 @@ impl AudioNodeProcessor for SendProcessor {
         extra: &mut ProcExtra,
     ) -> ProcessStatus {
         let silent = info.in_silence_mask.all_channels_silent(MIN_STEREO);
+        let io = (buffers.inputs, buffers.outputs);
         let ran = match read_fx_slots(&extra.store) {
-            Some(store) => self.run_with_store(
-                store,
-                silent,
-                (buffers.inputs, buffers.outputs),
-                info.frames,
-            ),
-            None => self.run(silent, buffers.inputs, buffers.outputs, info.frames),
+            Some(s) => self.run_with_store(s, silent, io, info.frames),
+            None => self.run(silent, io.0, io.1, info.frames),
         };
         if ran {
             ProcessStatus::OutputsModified

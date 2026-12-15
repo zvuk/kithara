@@ -17,12 +17,15 @@ use kithara::{
         time::{Duration, Instant},
         tokio::sync::{broadcast, watch},
     },
-    play::{DeckPass, HostedDeck, MixTapWriter, Outbox, PlayError, PlayWorker, TrackReceipt},
+    play::{
+        DeckPass, FxRackSnapshot, FxSlotChange, HostedDeck, MixTapWriter, Outbox, PlayError,
+        PlayWorker, TrackReceipt,
+    },
     queue::Queue,
-    signal::AudioSpec,
+    signal::{AudioSpec, SessionFrame},
     warp::{BeatGrid, BeatGridSnapshot},
 };
-use kithara_command::Refused;
+use kithara_command::{Refused, When};
 use kithara_render::{
     bridge::{DeckEvent, DeckSnapshot, RtMetricsSnapshot},
     rt::DeckMixerConfig,
@@ -152,7 +155,7 @@ where
     host: Host<S, RenderClock<O>>,
     position: Arc<AtomicU64>,
     progress: watch::Sender<RenderProgress>,
-    render_started: watch::Receiver<Option<(u64, Instant)>>,
+    render_started: watch::Receiver<Option<(u64, Instant, Duration)>>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -201,7 +204,7 @@ where
         assert!(frames > 0 && frames <= self.max_block_frames.get() as usize);
         let start = self.state.position.load(Ordering::Relaxed);
         render_into_on(self.state, frames, out);
-        let (position, started) = (*self.state.render_started.borrow())
+        let (position, started, _) = (*self.state.render_started.borrow())
             .expect("the engine observed the rendered callback");
         assert_eq!(
             position, start,
@@ -479,15 +482,11 @@ where
         self.call(move |state| state.host.detach_outputs(tap)).await
     }
 
-    pub async fn fx(
-        &self,
-        at: kithara_command::When<kithara::signal::SessionFrame>,
-        changes: Vec<kithara::play::FxSlotChange>,
-    ) -> Result<(), PlayError> {
-        self.call(move |state| state.host.fx(at, changes)).await
+    pub async fn fx(&self, at: When<SessionFrame>, c: Vec<FxSlotChange>) -> Result<(), PlayError> {
+        self.call(move |state| state.host.fx(at, c)).await
     }
 
-    pub async fn fx_snapshot(&self) -> kithara::play::FxRackSnapshot {
+    pub async fn fx_snapshot(&self) -> FxRackSnapshot {
         self.call(|state| state.host.fx_snapshot()).await
     }
 
@@ -635,7 +634,7 @@ where
         self.call(move |state| {
             let start = state.position.load(Ordering::Relaxed);
             let samples = render_on(state, frames);
-            let (position, started) = (*state.render_started.borrow())
+            let (position, started, _) = (*state.render_started.borrow())
                 .expect("the engine observed the rendered callback");
             assert_eq!(
                 position, start,
@@ -643,6 +642,19 @@ where
             );
             let observation = observe(&mut state.host);
             (started, samples, observation)
+        })
+        .await
+    }
+
+    /// Render one callback, returning its engine-thread duration beside the samples.
+    pub async fn render_elapsed(&self, frames: usize) -> (Duration, Vec<f32>) {
+        assert!(frames > 0 && frames <= self.max_block_frames.get() as usize);
+        self.call(move |state| {
+            let start = state.position.load(Ordering::Relaxed);
+            let samples = render_on(state, frames);
+            let (pos, _, dt) = (*state.render_started.borrow()).expect("rendered callback");
+            assert_eq!(pos, start);
+            (dt, samples)
         })
         .await
     }
@@ -882,17 +894,14 @@ impl RenderSink for ProgressSink<'_> {
 
 pub type FxSlot = Arc<dyn kithara::effects::FxSlot<crate::bufpool_ext::TestPools>>;
 
-struct FixtureEffect<F> {
-    params: Vec<kithara::effects::FxSlotParam>,
-    build: F,
-}
+struct FixtureEffect<F>(F, Vec<kithara::effects::FxSlotParam>);
 
 impl<F> kithara::effects::FxSlot<crate::bufpool_ext::TestPools> for FixtureEffect<F>
 where
     F: Fn() -> Box<dyn kithara::effects::DeckEffect> + Send + Sync,
 {
     fn parameters(&self) -> Vec<kithara::effects::FxSlotParam> {
-        self.params.clone()
+        self.1.clone()
     }
 
     fn prepare(
@@ -901,7 +910,7 @@ where
         _: NonZeroU32,
         _: &PoolRegion<crate::bufpool_ext::TestPools>,
     ) -> Result<Box<dyn kithara::effects::DeckEffect>, kithara::effects::FxPrepareError> {
-        Ok((self.build)())
+        Ok((self.0)())
     }
 }
 
@@ -917,7 +926,7 @@ pub fn fx_slot_with_params(
     params: Vec<kithara::effects::FxSlotParam>,
     build: impl Fn() -> Box<dyn kithara::effects::DeckEffect> + Send + Sync + 'static,
 ) -> FxSlot {
-    Arc::new(FixtureEffect { params, build })
+    Arc::new(FixtureEffect(build, params))
 }
 
 pub struct TapProbe {

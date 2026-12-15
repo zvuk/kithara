@@ -341,16 +341,12 @@ impl Deck {
             return;
         };
         for e in store.changes_at(offset) {
-            let Some(f) = self
-                .programs
-                .param_field_mut(e.change.slot, e.change.change.index)
-            else {
+            let (s, idx) = (e.change.slot, e.change.change.index);
+            let Some(f) = self.programs.param_field_mut(s, idx) else {
                 continue;
             };
-            let prev = f.program.active();
-            f.program = ProgramState::Manual;
-            f.authority = Some(e.seq);
-            f.seen_revision = e.revision;
+            let prev = std::mem::replace(&mut f.program, ProgramState::Manual).active();
+            (f.authority, f.seen_revision) = (Some(e.seq), e.revision);
             if let Some(seq) = prev {
                 self.complete_output(level, seq);
             }
@@ -379,21 +375,19 @@ impl Deck {
         let units = self.render.fx_units().min(store.slot_count());
         for unit in 0..units {
             for idx in 0..store.param_count(unit) {
-                let (Some((_, auth, rev)), Some(f)) = (
-                    store.before_param(unit, idx),
-                    self.programs.param_field_mut(unit, idx),
-                ) else {
+                let Some((_, auth, rev)) = store.before_param(unit, idx) else {
+                    continue;
+                };
+                let Some(f) = self.programs.param_field_mut(unit, idx) else {
                     continue;
                 };
                 if f.seen_revision == rev {
                     continue;
                 }
                 let was_init = f.seen_revision != 0;
-                f.seen_revision = rev;
-                f.authority = auth;
+                (f.seen_revision, f.authority) = (rev, auth);
                 if was_init {
-                    let prev = f.program.active();
-                    f.program = ProgramState::Manual;
+                    let prev = std::mem::replace(&mut f.program, ProgramState::Manual).active();
                     if let Some(seq) = prev {
                         self.complete_output(level, seq);
                     }

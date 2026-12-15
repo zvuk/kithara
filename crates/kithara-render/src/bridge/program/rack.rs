@@ -93,8 +93,7 @@ impl FxRackSnapshot {
             .get_mut(c.slot)
             .and_then(|s| s.params.get_mut(c.change.index))
         {
-            p.value = c.change.value;
-            p.authority = authority;
+            (p.value, p.authority) = (c.change.value, authority);
         }
     }
 
@@ -110,18 +109,16 @@ impl FxRackSnapshot {
     /// Returns [`FxSlotRefusal`] when a slot or parameter is missing or out of domain.
     pub fn validate(&self, changes: &[FxSlotChange]) -> Result<(), FxSlotRefusal> {
         for &FxSlotChange { change, slot } in changes {
-            let entry = self
+            let s = self
                 .slots
                 .get(slot)
                 .ok_or(FxSlotRefusal::MissingSlot { slot })?;
-            let ok = entry
-                .parameter(change.index)
-                .is_some_and(|p| p.descriptor.contains(change.value));
-            if !ok {
-                return Err(FxSlotRefusal::InvalidParam {
-                    slot,
-                    index: change.index,
-                });
+            let index = change.index;
+            if !s
+                .parameter(index)
+                .is_some_and(|p| p.descriptor.contains(change.value))
+            {
+                return Err(FxSlotRefusal::InvalidParam { slot, index });
             }
         }
         Ok(())
