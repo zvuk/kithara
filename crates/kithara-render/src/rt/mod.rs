@@ -20,7 +20,7 @@ pub use inputs::MixerInputs;
 pub(crate) use processor::mock as processor_fixture;
 pub use processor::{BufferGeometryError, DeckMixer, StreamShape};
 pub(crate) use processor::{OfflineProcessor, PreparedDeck};
-pub(crate) use render::{BlockFxChange, RenderPass};
+pub(crate) use render::RenderPass;
 pub use render::{
     FxSlotStore, converge_fx_slots, install_fx_slots, put_fx_slots, read_fx_slots, take_fx_slots,
 };

@@ -230,26 +230,6 @@ impl<E: SessionInbox> DeckMixer<E> {
         self.snapshot.publish();
     }
 
-    pub(super) fn render_block(
-        &mut self,
-        level: Option<LevelInbox<'_, DeckProtocol>>,
-        context: Option<&RenderContext<'_>>,
-        start: SessionFrame,
-        buffers: &mut ProcBuffers,
-        frames: usize,
-    ) -> bool {
-        self.render_block_with_fx(
-            level,
-            BlockTurn {
-                context,
-                fx_slots: None,
-                start,
-                frames,
-            },
-            buffers,
-        )
-    }
-
     pub(super) fn render_block_with_fx(
         &mut self,
         level: Option<LevelInbox<'_, DeckProtocol>>,
