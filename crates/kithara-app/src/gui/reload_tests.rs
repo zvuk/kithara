@@ -64,6 +64,10 @@ impl Tracks {
 }
 
 impl LibrarySource for Tracks {
+    fn capabilities(&self) -> kithara_app_library::SourceCapabilities {
+        kithara_app_library::SourceCapabilities::default()
+    }
+
     fn analysis_key(&self, _row: usize) -> Option<&str> {
         None
     }
@@ -100,7 +104,7 @@ impl LibrarySource for Tracks {
 
     fn select(&mut self, _node: &str) {}
 
-    fn status(&self) -> PageStatus<'_> {
+    fn status(&self) -> PageStatus {
         PageStatus::Ready
     }
 
@@ -337,6 +341,7 @@ async fn repeated_pointer_drops_replace_the_same_deck(
             if adaptive {
                 track.identity = Some(format!("zvuk:track:{index}"));
                 track.choices.push(PlaybackChoice {
+                    headers: Default::default(),
                     source: Url::parse(source).expect("adaptive source URL"),
                     label: "AUTO".to_owned(),
                     adaptive: true,

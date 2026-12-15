@@ -324,6 +324,18 @@ impl Catalogue {
         self.continuation().or_else(|| self.request())
     }
 
+    pub(super) fn resolve_stream(
+        &self,
+        item_id: &str,
+        quality: Option<&str>,
+    ) -> Result<kithara_app_library::ResolvedStream, kithara_app_library::SourceFault> {
+        self.rows
+            .iter()
+            .find(|row| row.key() == item_id)
+            .ok_or(kithara_app_library::SourceFault::InvalidInput)?
+            .resolve_stream(quality)
+    }
+
     pub(super) fn row_key(&self, row: usize) -> Option<&str> {
         Some(self.rows.get(*self.visible.get(row)?)?.key())
     }

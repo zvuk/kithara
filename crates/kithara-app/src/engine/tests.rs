@@ -983,6 +983,7 @@ async fn a_synced_hls_deck_switches_quality_on_the_host_beat() {
     playable.choices = [(adaptive, "Auto", true), (lossless.clone(), "WAV", false)]
         .into_iter()
         .map(|(source, label, adaptive)| PlaybackChoice {
+            headers: Default::default(),
             source,
             label: label.to_owned(),
             adaptive,

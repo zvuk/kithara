@@ -5,7 +5,7 @@ use std::{
 
 use kithara_app_library::{
     BranchNode, Cause, Context, Environment, Factory, KeyAccess, LibrarySource, PAGES, PageStatus,
-    Registration, SECTIONS, Secrets, worded,
+    Registration, SECTIONS, Secrets, SourceCapabilities, SourceFault, worded,
 };
 use kithara_net::{HttpClient, Net};
 use kithara_platform::{
@@ -93,8 +93,6 @@ pub struct Source<N> {
     pub(super) streaming: Streaming,
     /// Whether the account held a token at the last tick.
     pub(super) has_token: bool,
-    /// What the page states while the account holds no token.
-    not_connected: String,
 }
 
 /// The current node's catalogue and stream-enrichment phases.
@@ -136,7 +134,7 @@ pub(super) enum Operation {
 /// stands beside the page's own.
 #[derive(Default)]
 pub(super) struct Faults {
-    each: BTreeMap<Operation, String>,
+    each: BTreeMap<Operation, (SourceFault, String)>,
     text: String,
 }
 
@@ -154,12 +152,14 @@ impl Faults {
     ) -> Option<T> {
         match &result {
             Ok(_) => self.each.remove(&operation),
-            Err(error) => self.each.insert(operation, error.to_string()),
+            Err(error) => self
+                .each
+                .insert(operation, (SourceFault::from(error), error.to_string())),
         };
         self.text = self
             .each
             .values()
-            .map(String::as_str)
+            .map(|(_, detail)| detail.as_str())
             .collect::<Vec<&str>>()
             .join("; ");
         result.ok()
@@ -167,6 +167,13 @@ impl Faults {
 }
 
 impl<N: Net + Clone + 'static> Source<N> {
+    fn signed_out_fault(&self) -> SourceFault {
+        match self.section.row.fault {
+            Some(crate::account::AccountError::Rejected) => SourceFault::AuthExpired,
+            _ => SourceFault::AuthRequired,
+        }
+    }
+
     /// # Errors
     /// Returns an error if a source caption is absent from the text document.
     fn new(
@@ -202,7 +209,6 @@ impl<N: Net + Clone + 'static> Source<N> {
         unlist_playlists(&mut branch);
         let section = Section::new(text, account.row.borrow_and_update().clone())?;
         let has_token = account.token.borrow().is_some();
-        let not_connected = worded(text, "zvuk.status.not_connected", "source.status")?;
         Ok(Self {
             branch,
             client,
@@ -219,7 +225,6 @@ impl<N: Net + Clone + 'static> Source<N> {
             section,
             streaming,
             has_token,
-            not_connected,
         })
     }
 }
@@ -283,6 +288,15 @@ impl Source<HttpClient> {
 }
 
 impl<N: Net + Clone + 'static> LibrarySource for Source<N> {
+    fn capabilities(&self) -> SourceCapabilities {
+        SourceCapabilities {
+            can_search: true,
+            has_account: true,
+            supports_quality: true,
+            ..SourceCapabilities::default()
+        }
+    }
+
     fn branch(&self) -> &BranchNode {
         &self.branch
     }
@@ -297,6 +311,24 @@ impl<N: Net + Clone + 'static> LibrarySource for Source<N> {
 
     fn id(&self) -> &str {
         consts::ID
+    }
+
+    fn fault(&self) -> Option<SourceFault> {
+        if !self.has_token {
+            return Some(self.signed_out_fault());
+        }
+        self.faults.each.values().next().map(|(fault, _)| *fault)
+    }
+
+    fn resolve_stream(
+        &self,
+        item_id: &str,
+        quality: Option<&str>,
+    ) -> Result<kithara_app_library::ResolvedStream, SourceFault> {
+        if !self.has_token {
+            return Err(self.signed_out_fault());
+        }
+        self.catalogue.resolve_stream(item_id, quality)
     }
 
     fn read(&self, endpoint: &str) -> Option<ReadValue<'_>> {
@@ -326,15 +358,15 @@ impl<N: Net + Clone + 'static> LibrarySource for Source<N> {
     }
 
     /// Projects the current page state without hiding errors alongside rows.
-    fn status(&self) -> PageStatus<'_> {
+    fn status(&self) -> PageStatus {
         if !self.has_token {
-            PageStatus::Unreadable(Some(&self.not_connected))
+            PageStatus::Fault(self.signed_out_fault())
         } else if !self.streaming.loaded() || self.load.is_loading() {
             PageStatus::Loading
         } else if !self.catalogue.is_empty() {
             PageStatus::Ready
-        } else if self.faults.has(Operation::Page) {
-            PageStatus::Unreadable(None)
+        } else if let Some((fault, _)) = self.faults.each.get(&Operation::Page) {
+            PageStatus::Fault(*fault)
         } else {
             PageStatus::Empty
         }

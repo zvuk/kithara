@@ -1,8 +1,11 @@
 use std::collections::{BTreeMap, HashSet};
 
-use serde::Deserialize;
+use kithara_net::Headers;
+use serde::{Deserialize, Deserializer};
 use serde_json::{Value, json};
 use url::Url;
+
+use crate::{ResolvedStream, SourceFault};
 
 mod consts {
     pub(super) const SOURCE: &str = "source";
@@ -19,9 +22,25 @@ mod consts {
 #[serde(deny_unknown_fields)]
 pub struct PlaybackChoice {
     pub source: Url,
+    #[serde(default, deserialize_with = "deserialize_headers")]
+    pub headers: Headers,
     pub label: String,
     /// This source supports automatic adaptation.
     pub adaptive: bool,
+}
+
+fn deserialize_headers<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Headers, D::Error> {
+    std::collections::HashMap::<String, String>::deserialize(deserializer).map(Headers::from)
+}
+
+impl PlaybackChoice {
+    #[must_use]
+    pub fn resolve_stream(&self) -> ResolvedStream {
+        ResolvedStream {
+            url: self.source.clone(),
+            headers: self.headers.clone(),
+        }
+    }
 }
 
 /// The track a source's row hands a deck it is dropped on: what the deck
@@ -56,6 +75,38 @@ impl Playable {
         }
     }
 
+    /// Resolves an already issued URL and its headers from this row snapshot.
+    /// A named quality must exist; resolution failure never opens direct bytes.
+    ///
+    /// # Errors
+    /// Returns invalid input for an unknown quality or a non-HTTP media URL.
+    pub fn resolve_stream(&self, quality: Option<&str>) -> Result<ResolvedStream, SourceFault> {
+        self.validate().map_err(|_| SourceFault::InvalidInput)?;
+        let choice = match quality {
+            Some(quality) => Some(
+                self.choices
+                    .iter()
+                    .find(|choice| choice.label == quality)
+                    .ok_or(SourceFault::InvalidInput)?,
+            ),
+            None => self
+                .choices
+                .iter()
+                .find(|choice| choice.source.as_str() == self.source),
+        };
+        let resolved = match choice {
+            Some(choice) => choice.resolve_stream(),
+            None => ResolvedStream {
+                url: Url::parse(&self.source).map_err(|_| SourceFault::InvalidInput)?,
+                headers: Headers::default(),
+            },
+        };
+        if !matches!(resolved.url.scheme(), "http" | "https") {
+            return Err(SourceFault::Unsupported("resolve_stream"));
+        }
+        Ok(resolved)
+    }
+
     /// Check the initial source and the catalogue's available choices.
     ///
     /// # Errors
@@ -76,10 +127,12 @@ impl Playable {
         }
         let initial = Url::parse(&self.source).map_err(|_| InvalidPlayable)?;
         let mut sources = HashSet::new();
+        let mut labels = HashSet::new();
         let valid = self.choices.iter().all(|choice| {
             matches!(choice.source.scheme(), "http" | "https")
                 && visible_text(&choice.label)
                 && sources.insert(&choice.source)
+                && labels.insert(&choice.label)
         });
         if !valid
             || self.choices.iter().filter(|choice| choice.adaptive).count() > 1
@@ -108,11 +161,16 @@ impl From<Playable> for BTreeMap<String, String> {
                     .choices
                     .into_iter()
                     .map(|choice| {
-                        json!({
+                        let mut record = json!({
                             "adaptive": choice.adaptive,
                             "label": choice.label,
                             "source": choice.source.as_str(),
-                        })
+                        });
+                        if !choice.headers.is_empty() {
+                            record["headers"] =
+                                json!(choice.headers.iter().collect::<BTreeMap<_, _>>());
+                        }
+                        record
                     })
                     .collect(),
             )
@@ -165,6 +223,32 @@ mod tests {
 
     use super::*;
 
+    #[kithara::test]
+    fn resolution_preserves_headers_and_never_uses_an_unknown_quality() {
+        let fields = record(&[
+            ("source", "https://example.com/high.mp3"),
+            ("identity", "catalog:track:1"),
+            (
+                "choices",
+                r#"[{"source":"https://example.com/high.mp3","label":"High","adaptive":false,"headers":{"Authorization":"Bearer synthetic"}}]"#,
+            ),
+        ]);
+        let track = Playable::try_from(fields).expect("valid resolved track");
+        let resolved = track.resolve_stream(Some("High")).expect("known quality");
+        assert_eq!(
+            resolved.headers.get("authorization"),
+            Some("Bearer synthetic")
+        );
+        assert_eq!(resolved.url.as_str(), track.source);
+        assert_eq!(
+            track.resolve_stream(Some("missing")),
+            Err(crate::SourceFault::InvalidInput)
+        );
+        let round_trip =
+            Playable::try_from(BTreeMap::from(track.clone())).expect("drag round trip");
+        assert_eq!(round_trip, track);
+    }
+
     fn record(entries: &[(&str, &str)]) -> BTreeMap<String, String> {
         entries
             .iter()
@@ -188,6 +272,7 @@ mod tests {
     #[kithara::test]
     fn malformed_source_choices_are_rejected() {
         for choices in [
+            r#"[{"adaptive":false,"label":"MP3","source":"https://example.com/high.mp3"},{"adaptive":false,"label":"MP3","source":"https://example.com/mid.mp3"}]"#,
             "not json",
             "{}",
             r#"[{"adaptive":false,"label":"High MP3","source":"file:///private/media"}]"#,
@@ -262,6 +347,7 @@ mod tests {
         let mut track = Playable::new("https://example.com/master.m3u8".to_owned());
         track.identity = Some("zvuk:track:1000".to_owned());
         track.choices.push(PlaybackChoice {
+            headers: Default::default(),
             adaptive,
             source: Url::parse(&track.source).unwrap(),
             label: "Quality".to_owned(),

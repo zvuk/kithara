@@ -1,6 +1,6 @@
 use std::{borrow::Cow, collections::BTreeMap};
 
-use kithara_app_library::{Playable, PlaybackChoice};
+use kithara_app_library::{Playable, PlaybackChoice, ResolvedStream, SourceFault};
 use kithara_ui::{
     module::IconName,
     render::{TableCell, TableRow},
@@ -99,6 +99,19 @@ impl Row {
         Self::entity(format!("album:{}", release.id.0), release.title, &artists)
     }
 
+    pub(super) fn resolve_stream(
+        &self,
+        quality: Option<&str>,
+    ) -> Result<ResolvedStream, SourceFault> {
+        let Self::Track(row) = self else {
+            return Err(SourceFault::InvalidInput);
+        };
+        let record = row.drag.clone().ok_or(SourceFault::UnsupportedMedia)?;
+        Playable::try_from(record)
+            .map_err(|_| SourceFault::InvalidInput)?
+            .resolve_stream(quality)
+    }
+
     pub(super) fn set_adaptive(&mut self, adaptive: bool) {
         if let Self::Track(row) = self {
             row.set_adaptive(adaptive);
@@ -181,6 +194,7 @@ impl TrackRow {
             .and_then(|stream| stream.hls.as_ref())
         {
             self.choices.push(PlaybackChoice {
+                headers: Default::default(),
                 source: url.clone(),
                 label: "AUTO".to_owned(),
                 adaptive: true,
@@ -194,6 +208,7 @@ impl TrackRow {
             ] {
                 if let Some(url) = url {
                     self.choices.push(PlaybackChoice {
+                        headers: Default::default(),
                         source: url.clone(),
                         label: label.to_owned(),
                         adaptive: false,
@@ -330,6 +345,7 @@ mod tests {
         let mut expected = Playable::new("https://example.com/master.m3u8".to_owned());
         expected.identity = Some("zvuk:track:track".to_owned());
         expected.choices = vec![PlaybackChoice {
+            headers: Default::default(),
             source: Url::parse(&expected.source).unwrap(),
             label: "AUTO".to_owned(),
             adaptive: true,

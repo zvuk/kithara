@@ -21,6 +21,34 @@ async fn an_unavailable_playlist_track_is_marked_without_blocking_its_neighbours
     until(&mut *source, PageStatus::Ready).await;
     assert_eq!(source.read("count"), Some(ReadValue::Text("5 / 215")));
     assert_eq!(source.read("fault_hidden"), Some(ReadValue::Bool(true)));
+    let capabilities = source.capabilities();
+    assert!(capabilities.can_search && capabilities.has_account && capabilities.supports_quality);
+    assert!(!capabilities.offline_supported);
+    assert_eq!(
+        capabilities.playlist_ops,
+        kithara_app_library::PlaylistOps::None
+    );
+    assert_eq!(
+        capabilities.radio_seeds,
+        kithara_app_library::RadioSeeds::default()
+    );
+    assert_eq!(
+        source.stream_access(),
+        kithara_app_library::StreamAccess::Url
+    );
+    let resolved = source
+        .resolve_stream("1000", None)
+        .expect("available track resolves");
+    assert!(matches!(resolved.url.scheme(), "http" | "https"));
+    assert!(resolved.headers.is_empty());
+    assert_eq!(
+        source.resolve_stream("1003", None),
+        Err(kithara_app_library::SourceFault::UnsupportedMedia)
+    );
+    assert!(matches!(
+        source.open_stream("1000"),
+        Err(kithara_app_library::SourceFault::Unsupported("open_stream"))
+    ));
     let rows = source.rows(None);
     for (index, row) in rows.iter().enumerate() {
         let unavailable = index == 1;

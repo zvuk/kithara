@@ -160,6 +160,7 @@ async fn quality_menu_keeps_known_catalogue_choices_during_handover() {
     ]
     .into_iter()
     .map(|(source, label, adaptive)| PlaybackChoice {
+        headers: Default::default(),
         source,
         label: label.to_owned(),
         adaptive,
@@ -358,6 +359,7 @@ async fn catalogue_quality_switch_preserves_the_sounding_track(
     ]
     .into_iter()
     .map(|(source, label, adaptive)| PlaybackChoice {
+        headers: Default::default(),
         source,
         label: label.to_owned(),
         adaptive,

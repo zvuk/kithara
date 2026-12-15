@@ -11,7 +11,7 @@ use kithara_app_library::Playable;
 use crate::{
     config::AppConfig,
     pools::{AppQueueControl, AppTrackSource},
-    sources::build_source,
+    sources::{build_resolved_source, build_source},
 };
 
 #[must_use]
@@ -64,7 +64,7 @@ impl Catalog {
         let id = if let Some(id) = existing {
             id
         } else {
-            let id = queue.append(resource(track, &track.source, config))?;
+            let id = queue.append(resource(track, None, config)?)?;
             if !track.choices.is_empty() {
                 self.entries.insert(id, track.clone());
             }
@@ -113,12 +113,23 @@ impl Catalog {
         if current.uri() == Some(choice.source.as_str()) {
             return Ok(());
         }
-        queue.replace_source(id, resource(track, choice.source.as_str(), config))
+        queue.replace_source(id, resource(track, Some(&choice.label), config)?)
     }
 }
 
-fn resource(track: &Playable, url: &str, config: &AppConfig) -> AppTrackSource {
-    let mut source = build_source(url, config);
+fn resource(
+    track: &Playable,
+    quality: Option<&str>,
+    config: &AppConfig,
+) -> Result<AppTrackSource, QueueError> {
+    let mut source = if track.choices.is_empty() {
+        build_source(&track.source, config)
+    } else {
+        track
+            .resolve_stream(quality)
+            .and_then(|stream| build_resolved_source(&stream, config))
+            .map_err(|fault| QueueError::Resource(fault.kind().to_owned()))?
+    };
     if let AppTrackSource::Config(resource) = &mut source {
         resource.set_metadata(TrackMetadata {
             title: track.title.clone(),
@@ -130,7 +141,7 @@ fn resource(track: &Playable, url: &str, config: &AppConfig) -> AppTrackSource {
             resource.set_artwork(ResourceSrc::Url(artwork.clone()));
         }
     }
-    source
+    Ok(source)
 }
 
 #[cfg(test)]

@@ -478,6 +478,7 @@ mod tests {
         ]
         .into_iter()
         .map(|(source, label, adaptive)| PlaybackChoice {
+            headers: Default::default(),
             source: source.parse().unwrap(),
             label: label.to_owned(),
             adaptive,

@@ -44,6 +44,32 @@ impl From<NetError> for Error {
     }
 }
 
+impl From<&Error> for kithara_app_library::SourceFault {
+    fn from(error: &Error) -> Self {
+        use kithara_app_library::RefusalReason;
+
+        match error {
+            Error::AuthenticationRejected => Self::AuthExpired,
+            Error::Status(status) => match status.get() {
+                401 => Self::AuthExpired,
+                404 | 410 | 451 => Self::Refused(RefusalReason::Unavailable),
+                429 => Self::RateLimited {
+                    retry_after_secs: None,
+                },
+                _ => Self::Refused(RefusalReason::ServiceRefused),
+            },
+            Error::Transport(NetError::Cancelled) => Self::Cancelled,
+            Error::Transport(
+                NetError::Timeout | NetError::Network(_) | NetError::RetryExhausted { .. },
+            ) => Self::Connectivity,
+            Error::Transport(NetError::Refused(_)) => Self::Refused(RefusalReason::Network),
+            Error::Transport(_) | Error::GraphQl(_) | Error::Protocol(_) => {
+                Self::Refused(RefusalReason::ServiceRefused)
+            }
+        }
+    }
+}
+
 fn messages(errors: &[GraphQlError]) -> String {
     errors
         .iter()

@@ -32,22 +32,17 @@ async fn a_mismatched_entry_names_the_plugin_and_not_its_value() {
     assert!(!message.contains("hunter2"), "{message}");
 }
 
-/// The page states a missing account in the words of the catalog it is
-/// built with.
+/// A missing account is reported independently of provider-specific wording.
 #[kithara::test(tokio)]
-async fn a_signed_out_page_reads_its_status_from_the_catalog() {
+async fn a_signed_out_page_preserves_the_auth_required_category() {
     let cancel = kithara_test_utils::cancel_token();
     let environment = environment(&cancel, memory());
     let entry: Section = serde_yaml_ng::from_str("{user_agent: agent}").expect("the entry parses");
     let registration = (Source::FACTORY.register)(&environment, Context::new(cancel, entry))
         .expect("the entry registers");
     let shipped = registration.page().texts[0];
-    let mut words = parse_text(shipped.text, &SourceUri(shipped.path.to_owned()))
+    let words = parse_text(shipped.text, &SourceUri(shipped.path.to_owned()))
         .expect("the source's captions parse");
-    words.entries.insert(
-        "zvuk.status.not_connected".to_owned(),
-        "synthetic locale wording".to_owned(),
-    );
 
     let source = registration
         .build(&words)
@@ -55,7 +50,7 @@ async fn a_signed_out_page_reads_its_status_from_the_catalog() {
 
     assert_eq!(
         source.status(),
-        PageStatus::Unreadable(Some("synthetic locale wording"))
+        PageStatus::Fault(kithara_app_library::SourceFault::AuthRequired)
     );
 }
 
