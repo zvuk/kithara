@@ -25,13 +25,14 @@ use crate::{consts, session::processor::SessionProcessor};
 pub(in crate::session::native_engine) struct CpalStream {
     stream: cpal::Stream,
     install: HeapProd<SessionProcessor>,
-    failed: HeapCons<RouteChangeReason>,
+    failed: HeapCons<ErrorKind>,
     pause_supported: bool,
+    stream_id: u64,
     pub(in crate::session::native_engine) info: ActivateInfo,
 }
 
 impl AcquiredOutput {
-    pub(in crate::session::native_engine) fn open(self) -> Result<CpalStream, String> {
+    pub(in crate::session::native_engine) fn open(self) -> Result<CpalStream, cpal::Error> {
         macro_rules! open_converted {
             ($this:ident, $sid:ident, $scope:ident, $cb:ident, $cap:ident, $failed:ident; $($variant:ident => $ty:ty),+ $(,)?) => {
                 match $this.format {
@@ -47,7 +48,7 @@ impl AcquiredOutput {
                     $(SampleFormat::$variant => ConvertedOutput::open::<$ty>(
                         &$this.device, $this.config, $scope(SampleFormatCode::$variant), $cb, $cap, $failed,
                     ),)+
-                    format => return Err(format!("unsupported output sample format {format}")),
+                    format => return Err(cpal::Error::with_message(ErrorKind::UnsupportedConfig, format!("unsupported output sample format {format}"))),
                 }
             };
         }
@@ -70,13 +71,13 @@ impl AcquiredOutput {
         let stream = open_converted!(
             self, stream_id, scope, callback, cap, failure;
             I8 => i8, I16 => i16, I32 => i32, I64 => i64, U8 => u8, U16 => u16, U32 => u32, U64 => u64, F64 => f64
-        )
-        .map_err(|error| error.to_string())?;
+        )?;
         Ok(CpalStream {
             stream,
             install,
             failed,
             pause_supported: true,
+            stream_id,
             info: self.info,
         })
     }
@@ -86,15 +87,28 @@ impl CpalStream {
     pub(in crate::session::native_engine) fn take_route_change(
         &mut self,
     ) -> Option<RouteChangeReason> {
-        let first = self.failed.try_pop()?;
-        let second = self.failed.try_pop();
-        if first == RouteChangeReason::OldDeviceUnavailable
-            || second == Some(RouteChangeReason::OldDeviceUnavailable)
-        {
-            Some(RouteChangeReason::OldDeviceUnavailable)
-        } else {
-            Some(first)
+        let mut reason = None;
+        for _ in 0..2 {
+            let Some(kind) = self.failed.try_pop() else {
+                break;
+            };
+            tracing::error!(
+                stream_id = self.stream_id,
+                ?kind,
+                "native output stream reported error"
+            );
+            let next = match kind {
+                ErrorKind::DeviceNotAvailable | ErrorKind::StreamInvalidated => {
+                    Some(RouteChangeReason::OldDeviceUnavailable)
+                }
+                ErrorKind::DeviceChanged => Some(RouteChangeReason::RouteConfigurationChange),
+                _ => None,
+            };
+            if reason != Some(RouteChangeReason::OldDeviceUnavailable) {
+                reason = next.or(reason);
+            }
         }
+        reason
     }
 
     pub(in crate::session::native_engine) fn reserve_processor(&self) -> Result<(), String> {
@@ -240,7 +254,7 @@ impl ConvertedOutput {
         scope: OutputCallbackScope,
         callback: OutputCallback,
         capacity: usize,
-        mut failed: HeapProd<RouteChangeReason>,
+        mut failed: HeapProd<ErrorKind>,
     ) -> Result<cpal::Stream, cpal::Error> {
         let stream_id = scope.stream_id;
         let mut handler = Self::new(scope, callback, capacity);
@@ -324,16 +338,16 @@ const fn error_kind_code(kind: ErrorKind) -> StreamErrorCode {
     }
 }
 
-fn report_error(stream_id: u64, error: &cpal::Error, failed: &mut HeapProd<RouteChangeReason>) {
-    let reason = match error.kind() {
-        ErrorKind::DeviceNotAvailable | ErrorKind::StreamInvalidated => {
-            Some(RouteChangeReason::OldDeviceUnavailable)
-        }
-        ErrorKind::DeviceChanged => Some(RouteChangeReason::RouteConfigurationChange),
-        _ => None,
-    };
-    if let Some(reason) = reason {
-        let _ = failed.try_push(reason);
+#[kithara::rtsan_forbid_blocking]
+fn report_error(stream_id: u64, error: &cpal::Error, failed: &mut HeapProd<ErrorKind>) {
+    let kind = error.kind();
+    // Reserve one slot for device loss so repeated underruns cannot hide it.
+    if matches!(
+        kind,
+        ErrorKind::DeviceNotAvailable | ErrorKind::StreamInvalidated
+    ) || failed.vacant_len() > 1
+    {
+        let _ = failed.try_push(kind);
     }
     probe::fire_5(
         consts::OP_OUTPUT_STREAM_ERROR,
@@ -343,7 +357,6 @@ fn report_error(stream_id: u64, error: &cpal::Error, failed: &mut HeapProd<Route
         0,
         0,
     );
-    tracing::error!(stream_id, %error, "native output stream failed");
 }
 
 fn pause_if_supported<F>(supported: &mut bool, pause: F) -> Result<bool, String>
@@ -418,37 +431,44 @@ mod tests {
 
     #[kithara::test]
     fn hardware_loss_notifies_owner_while_xrun_keeps_the_route() {
-        let (mut failed, mut received) = HeapRb::new(1).split();
+        let (mut failed, mut received) = HeapRb::new(2).split();
         report_error(1, &cpal::Error::new(ErrorKind::Xrun), &mut failed);
-        assert!(received.try_pop().is_none());
+        assert_eq!(received.try_pop(), Some(ErrorKind::Xrun));
         report_error(
             1,
             &cpal::Error::new(ErrorKind::DeviceNotAvailable),
             &mut failed,
         );
-        assert_eq!(
-            received.try_pop(),
-            Some(RouteChangeReason::OldDeviceUnavailable)
-        );
+        assert_eq!(received.try_pop(), Some(ErrorKind::DeviceNotAvailable));
         report_error(
             1,
             &cpal::Error::new(ErrorKind::StreamInvalidated),
             &mut failed,
         );
-        assert_eq!(
-            received.try_pop(),
-            Some(RouteChangeReason::OldDeviceUnavailable)
-        );
+        assert_eq!(received.try_pop(), Some(ErrorKind::StreamInvalidated));
     }
 
     #[kithara::test]
     fn a_system_default_change_requests_reopen_without_displacing_a_named_selection() {
-        let (mut failed, mut received) = HeapRb::new(1).split();
+        let (mut failed, mut received) = HeapRb::new(2).split();
         report_error(1, &cpal::Error::new(ErrorKind::DeviceChanged), &mut failed);
-        assert_eq!(
-            received.try_pop(),
-            Some(RouteChangeReason::RouteConfigurationChange)
+        assert_eq!(received.try_pop(), Some(ErrorKind::DeviceChanged));
+    }
+
+    #[kithara::test]
+    fn callback_notifications_reserve_room_for_loss_after_repeated_underruns() {
+        let (mut failed, mut received) = HeapRb::new(2).split();
+        for _ in 0..4 {
+            report_error(1, &cpal::Error::new(ErrorKind::Xrun), &mut failed);
+        }
+        report_error(
+            1,
+            &cpal::Error::new(ErrorKind::DeviceNotAvailable),
+            &mut failed,
         );
+        assert_eq!(received.try_pop(), Some(ErrorKind::Xrun));
+        assert_eq!(received.try_pop(), Some(ErrorKind::DeviceNotAvailable));
+        assert!(received.try_pop().is_none());
     }
 
     #[kithara::test]

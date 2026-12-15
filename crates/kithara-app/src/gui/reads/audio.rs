@@ -29,8 +29,19 @@ impl<'a> AudioNode<'a> {
         );
         std::iter::once(default)
             .chain(self.snapshot.output_devices.iter().map(|device| {
+                let name = device.name.trim();
+                let duplicate = self
+                    .snapshot
+                    .output_devices
+                    .iter()
+                    .any(|other| other.id != device.id && other.name.trim() == name);
+                let label = if duplicate {
+                    std::borrow::Cow::Owned(format!("{name} ({})", device.id.as_str()))
+                } else {
+                    std::borrow::Cow::Borrowed(name)
+                };
                 TableRow::new(
-                    vec![TableCell::text("name", device.name.as_str())],
+                    vec![TableCell::text("name", label)],
                     *requested == OutputDeviceSelection::Named(device.id.clone()),
                 )
             }))
@@ -57,7 +68,7 @@ impl<'a, 'b: 'a> Node<'a> for &'a AudioNode<'b> {
 
 #[cfg(test)]
 mod tests {
-    use kithara::host::{OutputDeviceId, OutputDeviceInfo};
+    use ::kithara::host::{OutputDeviceId, OutputDeviceInfo};
     use kithara_test_utils::kithara;
 
     use super::*;
@@ -74,6 +85,7 @@ mod tests {
                 is_default: false,
             })
             .into();
+        snapshot.output_devices[1].name.push(' ');
         snapshot.output_device.requested =
             OutputDeviceSelection::Named(snapshot.output_devices[1].id.clone());
         snapshot.output_device.fell_back_to_default = true;
@@ -83,6 +95,17 @@ mod tests {
         assert_eq!(rows.len(), 3);
         assert!(!rows[1].selected());
         assert!(rows[2].selected());
+        let first = rows[1].cells()[0].value();
+        let second = rows[2].cells()[0].value();
+        assert_ne!(first, second);
+        assert_eq!(
+            first,
+            &::kithara::ui::render::TableValue::Text("USB DAC (usb:1)".into())
+        );
+        assert_eq!(
+            second,
+            &::kithara::ui::render::TableValue::Text("USB DAC (usb:2)".into())
+        );
         let node = (&audio)
             .child("diagnostic", Scope::split("").1)
             .expect("notice node");

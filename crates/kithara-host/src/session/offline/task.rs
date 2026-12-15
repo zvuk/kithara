@@ -185,7 +185,7 @@ where
                           rate: u32,
                           decks: &mut [crate::session::state::DeckNode],
                           _previous,
-                          _output_device| {
+                          _output_device: &mut crate::OutputDeviceSnapshot| {
             let rate = NonZeroU32::new(rate)
                 .ok_or_else(|| "offline sample rate must be non-zero".to_owned())?;
             let backend = BackendConfig::builder()

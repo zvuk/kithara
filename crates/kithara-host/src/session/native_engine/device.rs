@@ -27,43 +27,22 @@ pub(in crate::session::native_engine) struct AcquiredOutput {
 
 impl AcquiredOutput {
     pub(in crate::session::native_engine) fn new(
+        device: cpal::Device,
         request: &CpalConfig,
         max_sample_rate: NonZeroU32,
-        route: &mut crate::OutputDeviceSnapshot,
-    ) -> Result<Self, String> {
-        let host = cpal::default_host();
-        let devices = host
-            .output_devices()
-            .ok()
-            .into_iter()
-            .flatten()
-            .filter_map(|device| {
-                let id = crate::OutputDeviceId::new(device.id().ok()?.to_string());
-                Some((id, device))
-            });
-        let device = route
-            .resolve(devices, || host.default_output_device())
-            .ok_or("no default output device")?;
-        let default_id = host
-            .default_output_device()
-            .and_then(|device| device.id().ok());
-        route.active = crate::output_device::native::info(&device, default_id.as_ref());
-        let default = device
-            .default_output_config()
-            .map_err(|error| error.to_string())?;
-        let supported = device
-            .supported_output_configs()
-            .map_err(|error| error.to_string())?;
+    ) -> Result<Self, cpal::Error> {
+        let default = device.default_output_config()?;
+        let supported = device.supported_output_configs()?;
         let selected = select_format(
             default,
             supported,
             request.output.desired_sample_rate,
             max_sample_rate,
-        )?;
+        )
+        .map_err(|message| {
+            cpal::Error::with_message(cpal::ErrorKind::UnsupportedConfig, message)
+        })?;
         let mut config = selected.config();
-        if let Some(active) = &mut route.active {
-            active.channels = config.channels;
-        }
         #[cfg(not(target_os = "ios"))]
         if let Some(frames) = request.output.desired_block_frames
             && let cpal::SupportedBufferSize::Range { min, max } = *selected.buffer_size()
@@ -71,17 +50,32 @@ impl AcquiredOutput {
         {
             config.buffer_size = BufferSize::Fixed(frames);
         }
-        let sample_rate = NonZeroU32::new(config.sample_rate).ok_or("zero output sample rate")?;
+        let sample_rate = NonZeroU32::new(config.sample_rate).ok_or_else(|| {
+            cpal::Error::with_message(
+                cpal::ErrorKind::UnsupportedConfig,
+                "zero output sample rate",
+            )
+        })?;
         if config.channels == 0 {
-            return Err("zero output channels".into());
+            return Err(cpal::Error::with_message(
+                cpal::ErrorKind::UnsupportedConfig,
+                "zero output channels",
+            ));
         }
         let channels = usize::from(config.channels);
         let conversion_samples = crate::consts::SESSION_OUTPUT_CONVERSION_SAMPLES
             .checked_div(channels)
             .and_then(|frames| frames.checked_mul(channels))
-            .ok_or("output conversion geometry overflow")?;
+            .ok_or_else(|| {
+                cpal::Error::with_message(
+                    cpal::ErrorKind::UnsupportedConfig,
+                    "output conversion geometry overflow",
+                )
+            })?;
         let max_block_frames = match config.buffer_size {
-            BufferSize::Fixed(frames) => NonZeroU32::new(frames).ok_or("zero output block")?,
+            BufferSize::Fixed(frames) => NonZeroU32::new(frames).ok_or_else(|| {
+                cpal::Error::with_message(cpal::ErrorKind::UnsupportedConfig, "zero output block")
+            })?,
             BufferSize::Default => crate::consts::SESSION_OUTPUT_MAX_BLOCK_FRAMES,
         };
         Ok(Self {
@@ -108,12 +102,38 @@ pub(super) fn start_device(
     route: &mut crate::OutputDeviceSnapshot,
 ) -> Result<NativeStream, String> {
     debug!(sample_rate, "starting cpal stream");
-    let device = AcquiredOutput::new(
-        &cpal_config(sample_rate, output_block_frames),
-        max_sample_rate,
+    let host = cpal::default_host();
+    let devices = host
+        .output_devices()
+        .ok()
+        .into_iter()
+        .flatten()
+        .filter_map(|device| {
+            let id = crate::OutputDeviceId::new(device.id().ok()?.to_string());
+            Some((id, device))
+        });
+    let default_id = host
+        .default_output_device()
+        .and_then(|device| device.id().ok());
+    let (device, active) = open_output(
         route,
-    )?
-    .open()?;
+        devices,
+        || host.default_output_device(),
+        |device| {
+            let acquired = AcquiredOutput::new(
+                device,
+                &cpal_config(sample_rate, output_block_frames),
+                max_sample_rate,
+            )?;
+            let mut active =
+                crate::output_device::native::info(&acquired.device, default_id.as_ref());
+            if let Some(active) = &mut active {
+                active.channels = acquired.config.channels;
+            }
+            Ok((acquired.open()?, active))
+        },
+    )
+    .map_err(|error| error.to_string())?;
     device.reserve_processor()?;
     ctx.cycle_detected().map_err(|error| error.to_string())?;
     if ctx.is_active() {
@@ -122,7 +142,39 @@ pub(super) fn start_device(
     let processor = ctx
         .activate(device.info)
         .map_err(|error| error.to_string())?;
-    device.start(processor)
+    let stream = device.start(processor)?;
+    route.active = active;
+    Ok(stream)
+}
+
+/// Resolves and opens one route; only a disappearing pinned device retries default.
+fn open_output<D, T>(
+    route: &mut crate::OutputDeviceSnapshot,
+    devices: impl IntoIterator<Item = (crate::OutputDeviceId, D)>,
+    mut default: impl FnMut() -> Option<D>,
+    mut open: impl FnMut(D) -> Result<T, cpal::Error>,
+) -> Result<T, cpal::Error> {
+    route.active = None;
+    let device = route
+        .resolve(devices, &mut default)
+        .ok_or_else(|| cpal::Error::new(cpal::ErrorKind::DeviceNotAvailable))?;
+    let named = matches!(&route.requested, crate::OutputDeviceSelection::Named(_))
+        && !route.fell_back_to_default;
+    match open(device) {
+        Err(error)
+            if named
+                && matches!(
+                    error.kind(),
+                    cpal::ErrorKind::DeviceNotAvailable | cpal::ErrorKind::StreamInvalidated
+                ) =>
+        {
+            route.unavailable();
+            let device =
+                default().ok_or_else(|| cpal::Error::new(cpal::ErrorKind::DeviceNotAvailable))?;
+            open(device)
+        }
+        result => result,
+    }
 }
 
 /// With the default channels and sample format, prefers the requested rate,
@@ -195,6 +247,109 @@ mod tests {
     use kithara_test_utils::kithara;
 
     use super::*;
+
+    #[kithara::test]
+    #[case::unavailable(cpal::ErrorKind::DeviceNotAvailable)]
+    #[case::invalidated(cpal::ErrorKind::StreamInvalidated)]
+    fn named_device_disappearing_during_open_retries_default_once(#[case] kind: cpal::ErrorKind) {
+        let requested =
+            crate::OutputDeviceSelection::Named(crate::OutputDeviceId::new("usb:lost".into()));
+        let mut route = crate::OutputDeviceSnapshot {
+            requested: requested.clone(),
+            ..Default::default()
+        };
+        let mut opened = Vec::new();
+        let mut default_count = 0;
+        let output = open_output(
+            &mut route,
+            [(crate::OutputDeviceId::new("usb:lost".into()), "named")],
+            || {
+                default_count += 1;
+                Some("default")
+            },
+            |device| {
+                opened.push(device);
+                if device == "named" {
+                    Err(cpal::Error::new(kind))
+                } else {
+                    Ok(device)
+                }
+            },
+        )
+        .expect("default recovers the open-time disappearance");
+        assert_eq!(output, "default");
+        assert_eq!(opened, ["named", "default"]);
+        assert_eq!(default_count, 1);
+        assert_eq!(route.requested, requested);
+        assert!(route.fell_back_to_default);
+        assert!(
+            route.active.is_none(),
+            "opening does not publish active metadata before start"
+        );
+        assert!(
+            route
+                .fallback_reason
+                .as_deref()
+                .is_some_and(|reason| reason.contains("usb:lost"))
+        );
+    }
+
+    #[kithara::test]
+    fn a_failed_default_retry_keeps_metadata_empty_and_does_not_retry_again() {
+        let id = crate::OutputDeviceId::new("usb:lost".into());
+        let mut route = crate::OutputDeviceSnapshot {
+            requested: crate::OutputDeviceSelection::Named(id.clone()),
+            active: Some(crate::OutputDeviceInfo {
+                id: id.clone(),
+                name: "USB DAC".into(),
+                is_default: false,
+                channels: 2,
+                sample_rates: vec![48_000],
+            }),
+            ..Default::default()
+        };
+        let mut opened = Vec::new();
+        let error = open_output(
+            &mut route,
+            [(id, "named")],
+            || Some("default"),
+            |device| {
+                opened.push(device);
+                Err::<(), _>(cpal::Error::new(cpal::ErrorKind::DeviceNotAvailable))
+            },
+        )
+        .expect_err("neither route can open");
+        assert_eq!(opened, ["named", "default"]);
+        assert_eq!(error.kind(), cpal::ErrorKind::DeviceNotAvailable);
+        assert!(route.active.is_none());
+    }
+
+    #[kithara::test]
+    #[case::permissions(cpal::ErrorKind::PermissionDenied)]
+    #[case::configuration(cpal::ErrorKind::UnsupportedConfig)]
+    fn named_output_errors_other_than_disappearance_propagate_without_fallback(
+        #[case] kind: cpal::ErrorKind,
+    ) {
+        let id = crate::OutputDeviceId::new("usb:present".into());
+        let mut route = crate::OutputDeviceSnapshot {
+            requested: crate::OutputDeviceSelection::Named(id.clone()),
+            ..Default::default()
+        };
+        let mut default_count = 0;
+        let error = open_output(
+            &mut route,
+            [(id, ())],
+            || {
+                default_count += 1;
+                Some(())
+            },
+            |_| Err::<(), _>(cpal::Error::new(kind)),
+        )
+        .expect_err("the typed error must propagate");
+        assert_eq!(error.kind(), kind);
+        assert_eq!(default_count, 0);
+        assert!(!route.fell_back_to_default);
+    }
 
     #[kithara::test]
     #[case::wideband(48_000, Some(16_000))]

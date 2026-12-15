@@ -346,7 +346,7 @@ mod tests {
 
     #[kithara::test]
     fn audio_selection_routes_the_displayed_uid_and_refresh_is_an_owner_command() {
-        use kithara::host::{OutputDeviceId, OutputDeviceInfo, OutputDeviceSelection};
+        use ::kithara::host::{OutputDeviceId, OutputDeviceInfo, OutputDeviceSelection};
 
         use crate::engine::{AppCmd, EngineSnapshot};
 
