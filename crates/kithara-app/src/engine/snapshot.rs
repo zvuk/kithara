@@ -56,7 +56,7 @@ impl EngineSnapshot {
     pub(crate) fn unpublished() -> Self {
         Self {
             broadcast: BroadcastPhase::default(),
-            output_device: Default::default(),
+            output_device: OutputDeviceSnapshot::default(),
             output_devices: Vec::new(),
             eq_mode: EqMode::default(),
             mix: MixState::default(),

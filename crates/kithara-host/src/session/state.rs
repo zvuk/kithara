@@ -761,8 +761,9 @@ mod tests {
         let settings = HostSettings::default();
         let view = RootView::new(&root, settings);
         let output_rate = SessionSampleRate::new(None, rate.get());
+        let output_device = OutputDeviceSnapshot::default();
         let original = view.root.load_full();
-        view.publish(&root, settings, None, output_rate);
+        view.publish(&root, settings, None, output_rate, &output_device);
         view.publish_decks(std::iter::empty());
         assert!(Arc::ptr_eq(&original, &view.root.load_full()));
         view.publish(
@@ -770,12 +771,13 @@ mod tests {
             settings,
             None,
             SessionSampleRate::new(Some(48_000), 48_000),
+            &output_device,
         );
         assert!(Arc::ptr_eq(&original, &view.root.load_full()));
         assert_eq!(view.output.get().sample_rate.measured, Some(48_000));
 
         let changed_settings = HostSettings::builder().sample_rate(rate).build();
-        view.publish(&root, changed_settings, None, output_rate);
+        view.publish(&root, changed_settings, None, output_rate, &output_device);
         let configured = view.root.load_full();
         assert!(!Arc::ptr_eq(&original, &configured));
         assert_eq!(configured.settings, changed_settings);
@@ -791,7 +793,7 @@ mod tests {
             rate,
             SessionEpoch::new(1),
         );
-        view.publish(&root, changed_settings, None, output_rate);
+        view.publish(&root, changed_settings, None, output_rate, &output_device);
         let rerouted = view.root.load_full();
         assert!(!Arc::ptr_eq(&configured, &rerouted));
         assert_eq!(rerouted.grid.stamp(), root.grid().stamp());
@@ -814,7 +816,7 @@ mod tests {
             assert_eq!(published.grid.stamp(), root.grid().stamp());
             assert_eq!(published.settings, changed_settings);
             view.publish_decks(ids.iter().copied());
-            view.publish(&root, changed_settings, None, output_rate);
+            view.publish(&root, changed_settings, None, output_rate, &output_device);
             assert!(Arc::ptr_eq(&published, &view.root.load_full()));
             previous = published;
         }
