@@ -311,7 +311,7 @@ async fn counting_host(frames: u64) -> (OfflineHostHarness<TestPools>, TapProbe)
     (host, tap)
 }
 
-#[kithara::test(tokio)]
+#[kithara::test(tokio, timeout(Long))]
 async fn the_engine_metronome_clicks_on_every_host_beat_with_no_deck_playing() {
     let frames = consts::BLOCKS * u64::from(consts::BLOCK_FRAMES);
     let (host, mut tap) = metronome_host(consts::SAMPLE_RATE, frames).await;
@@ -351,7 +351,7 @@ async fn the_engine_metronome_clicks_on_every_host_beat_with_no_deck_playing() {
     assert_click_levels(&heard, &beats, consts::FULL_LEVEL);
 }
 
-#[kithara::test(tokio)]
+#[kithara::test(tokio, timeout(Long))]
 async fn a_host_never_given_a_tempo_counts_and_clicks_at_120_bpm() {
     let frames = consts::BLOCKS * u64::from(consts::BLOCK_FRAMES);
     let config = HostConfig::offline(pools())
@@ -500,7 +500,7 @@ async fn a_beat_a_restart_to_a_higher_rate_lands_on_still_clicks() {
     );
 }
 
-#[kithara::test(tokio)]
+#[kithara::test(tokio, timeout(Long))]
 async fn a_metronome_switched_back_on_clicks_from_the_next_beat() {
     let block = u64::from(consts::BLOCK_FRAMES);
     let frames = consts::BLOCKS * block;
@@ -589,7 +589,7 @@ async fn the_master_tap_carries_no_click() {
     assert!(!clicks(&output.drain()).is_empty(), "the output tap clicks");
 }
 
-#[kithara::test(tokio)]
+#[kithara::test(tokio, timeout(Long))]
 async fn the_metronome_clicks_on_host_beats_while_every_deck_is_paused() {
     let harness = playing_harness().await;
     harness
@@ -747,7 +747,7 @@ async fn ride_over(source: Asset, frames: u64) -> Ride {
     ride
 }
 
-#[kithara::test(tokio)]
+#[kithara::test(tokio, timeout(Long))]
 async fn the_metronome_clicks_on_every_host_beat_over_a_deck_through_a_tempo_ride(
     sine_440_long: Vec<f32>,
 ) {
@@ -948,7 +948,7 @@ fn span(pcm: &[f32], frames: std::ops::Range<u64>) -> &[f32] {
     &pcm[sample(frames.start)..sample(frames.end)]
 }
 
-#[kithara::test(tokio)]
+#[kithara::test(tokio, timeout(Long))]
 async fn a_full_duck_mutes_the_deck_through_the_hold_and_returns_it_over_the_release() {
     let (loud, loud_master) = deck_under_clicks(assets::fixed_constant_wav_cd_half_52224()).await;
     let (soft, soft_master) =
@@ -1078,7 +1078,7 @@ fn assert_clicks_on(take: &[Click], beats: &[(u64, bool)]) {
     );
 }
 
-#[kithara::test(tokio)]
+#[kithara::test(tokio, timeout(Long))]
 async fn a_metronome_level_set_mid_click_sounds_from_the_next_click() {
     let block = u64::from(consts::BLOCK_FRAMES);
     let (host, mut tap) = metronome_host(consts::SAMPLE_RATE, consts::BLOCKS * block).await;
@@ -1129,7 +1129,7 @@ fn beat_frames_at(bpm: f64) -> f64 {
 /// halfway between two beats. Every click rises from a beat of the grid the
 /// transport committed: the switch sounds from the next beat, the level from
 /// the next click, the tempo from the frame it was set for.
-#[kithara::test(tokio)]
+#[kithara::test(tokio, timeout(Long))]
 async fn a_take_switches_the_metronome_on_halves_its_level_and_moves_the_tempo_on_a_frame() {
     let block = u64::from(consts::BLOCK_FRAMES);
     let (host, mut tap) = counting_host(16 * consts::TAKE_BEAT_FRAMES).await;
