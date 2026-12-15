@@ -1,365 +1,21 @@
 use kithara::{
-    abr::{AbrHandle, AbrMode},
-    effects::{
-        GainDb,
-        eq::{EqBandConfig, generate_log_spaced_bands},
-    },
-    events::TrackId,
     host::{DeckId, HostOwned},
     link::LinkedHostCommand,
     platform::CancelToken,
-    play::{
-        CrossfadeLength, CrossfadeSettings, DeckMixSettingsChange, Pitch, PitchStep, PlayError,
-        ResourcePrep, TrackSettings, TrackSettingsChange, WarpControls,
-    },
-    queue::{QueueConfig, QueueConfigPatch, QueueError, Transition},
+    play::{CrossfadeLength, CrossfadeSettings, DeckMixSettingsChange, PlayError},
+    queue::{QueueError, Transition},
 };
-use kithara_app_library::Playable;
 use kithara_command::When;
-use kithara_config::Configure;
 use tracing::{debug, error};
 
+use super::{DeckRecord, EqMode, record::EqModeChange};
 use crate::{
-    catalog::Catalog,
     config::AppConfig,
-    engine::{DeckCmd, DeckSnapshot},
+    engine::DeckCmd,
     mix::{MixState, MixStrip},
-    pools::{self, AppHost, AppQueue, AppQueueControl},
+    pools::{AppHost, AppQueue},
     state::{GridPost, StateController},
 };
-
-/// EQ topology shared by every deck and its player graph.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub enum EqMode {
-    #[default]
-    ThreeBand,
-    FourBand,
-}
-
-impl From<usize> for EqMode {
-    fn from(count: usize) -> Self {
-        if count == Self::FourBand.bands().len() {
-            Self::FourBand
-        } else {
-            Self::ThreeBand
-        }
-    }
-}
-
-impl EqMode {
-    const FOUR_BANDS: [&str; 4] = ["low", "low_mid", "high_mid", "high"];
-    const THREE_BANDS: [&str; 3] = ["low", "mid", "high"];
-
-    #[must_use]
-    pub(crate) fn band(self, name: &str) -> Option<usize> {
-        self.bands().iter().position(|band| *band == name)
-    }
-
-    #[must_use]
-    pub(crate) const fn bands(self) -> &'static [&'static str] {
-        match self {
-            Self::ThreeBand => &Self::THREE_BANDS,
-            Self::FourBand => &Self::FOUR_BANDS,
-        }
-    }
-
-    #[must_use]
-    pub(crate) fn layout(self, gains: &[GainDb]) -> Vec<EqBandConfig> {
-        let mut layout = generate_log_spaced_bands(self.bands().len());
-
-        for (band, gain) in layout.iter_mut().zip(gains) {
-            band.set_gain_db(*gain);
-        }
-
-        layout
-    }
-
-    #[must_use]
-    pub(crate) fn remap(self, next: Self, gains: &[GainDb]) -> Option<Vec<GainDb>> {
-        match (self, next, gains) {
-            (Self::ThreeBand, Self::FourBand, [low, mid, high]) => {
-                Some(vec![*low, *mid, *mid, *high])
-            }
-            (Self::FourBand, Self::ThreeBand, [low, low_mid, high_mid, high]) => {
-                Some(vec![*low, midpoint(*low_mid, *high_mid), *high])
-            }
-            _ => None,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, kithara_derive::Ranged)]
-#[ranged(min = -50.0, max = 50.0, default = 0.0, clamp)]
-pub(crate) struct TempoPercent(pub(crate) f32);
-
-impl TempoPercent {
-    /// The tempo of a track playing at `speed`.
-    pub(crate) fn at_speed(speed: f32) -> Self {
-        Self::from((speed - 1.0) * 100.0)
-    }
-
-    pub(crate) fn speed(self) -> f32 {
-        1.0 + self.0 / 100.0
-    }
-}
-
-/// The gain halfway between two bands, for the four-to-three fold where two
-/// mids collapse into one.
-fn midpoint(low: GainDb, high: GainDb) -> GainDb {
-    GainDb::from(f32::from(low).midpoint(f32::from(high)))
-}
-
-/// One deck on the engine thread. Dropping it cancels the deck's tasks.
-pub struct DeckRecord {
-    queue: HostOwned<AppQueue>,
-    letter: &'static str,
-    cancel: CancelToken,
-    controller: StateController,
-    strip: MixStrip,
-    eq_bands: Vec<GainDb>,
-    tempo: TempoPercent,
-    synced: bool,
-    catalogue: Catalog,
-}
-
-impl DeckRecord {
-    /// `None` when the gains do not fit `current`.
-    fn eq_mode_change(&self, current: EqMode, next: EqMode) -> Option<EqModeChange> {
-        let Some(gains) = current.remap(next, &self.eq_bands) else {
-            error!(
-                deck = %self.id(),
-                ?current,
-                requested = ?next,
-                bands = self.eq_bands.len(),
-                "EQ mode state does not match its band layout"
-            );
-            return None;
-        };
-
-        Some(EqModeChange {
-            previous: current.layout(&self.eq_bands),
-            next: next.layout(&gains),
-            gains,
-        })
-    }
-
-    pub(crate) fn load(&mut self, track: &Playable, config: &AppConfig) -> Result<(), QueueError> {
-        self.catalogue
-            .load_onto(self.queue.control(), track, config)
-    }
-
-    /// Registers a new queue with the Host.
-    ///
-    /// # Errors
-    /// Returns [`PlayError`] when the Host rejects the new deck.
-    fn open(
-        letter: &'static str,
-        strip: MixStrip,
-        config: &AppConfig,
-        host: &mut AppHost,
-        controller: impl FnOnce(&HostOwned<AppQueue>, &CancelToken, GridPost) -> StateController,
-    ) -> Result<Self, PlayError> {
-        let cancel = config.shutdown.child();
-
-        let prep = ResourcePrep::builder()
-            .worker(config.worker.clone())
-            .warp(config.warp.clone())
-            .block_on_underrun(host.is_offline())
-            .cancel(cancel.child())
-            .build();
-
-        let mut queue_config = QueueConfig::with_factory(pools::factory(host.settings()))
-            .prep(prep)
-            .store(config.store.clone())
-            .cancel(cancel.clone())
-            .track(
-                TrackSettings::builder()
-                    .controls(
-                        config
-                            .warp
-                            .available_controls(WarpControls::builder().pitch(Pitch::HELD).build())
-                            .unwrap_or_default(),
-                    )
-                    .build(),
-            )
-            .build();
-
-        let mut layout = QueueConfigPatch::default();
-        layout.mixer.eq_bands = Some(if config.eq_bands == EqMode::ThreeBand.bands().len() {
-            EqMode::FourBand.bands().len()
-        } else {
-            config.eq_bands
-        });
-        for patch in [config.queue.clone(), layout] {
-            queue_config
-                .apply(patch)
-                .map_err(|error| PlayError::InvalidConfiguration {
-                    reason: error.to_string(),
-                })?;
-        }
-
-        let queue = host.insert(AppQueue::new(queue_config))?;
-        let grids = GridPost::new(queue.id(), host.poster());
-        let controller = controller(&queue, &cancel, grids);
-        let eq_bands = vec![GainDb::default(); config.eq_bands];
-
-        Ok(Self {
-            queue,
-            letter,
-            cancel,
-            controller,
-            strip,
-            eq_bands,
-            tempo: TempoPercent::DEFAULT,
-            synced: false,
-            catalogue: Catalog::default(),
-        })
-    }
-
-    pub(crate) fn refresh(&self) {
-        self.controller.refresh_continuous();
-    }
-
-    /// Seeks by the queue's own duration: the UI copy lags a tick behind.
-    fn seek(&self, fraction: f64) {
-        let queue = self.queue();
-        let Some(duration) = queue.duration_seconds() else {
-            debug!(fraction, "seek dropped: the track has no duration yet");
-            return;
-        };
-
-        let target = fraction.clamp(0.0, 1.0) * duration.max(0.0);
-
-        if let Err(e) = queue.seek(target) {
-            error!("seek failed: {e:?}");
-        }
-    }
-
-    fn set_eq_gain(&mut self, band: usize, gain: GainDb) {
-        let Some(slot) = self.eq_bands.get_mut(band) else {
-            return;
-        };
-        *slot = gain;
-
-        if let Err(e) = self.queue().set_eq_gain(band, f32::from(gain)) {
-            debug!(band, db = f32::from(gain), error = ?e, "set EQ gain deferred");
-        }
-    }
-
-    /// True when the queue took `layout`.
-    fn set_eq_layout(&self, layout: &[EqBandConfig]) -> bool {
-        self.queue()
-            .set_eq_layout(layout.to_vec())
-            .inspect_err(|error| error!(deck = %self.id(), ?error, "EQ layout refused"))
-            .is_ok()
-    }
-
-    fn set_quality(&self, track: TrackId, variant: Option<usize>, config: &AppConfig) {
-        let queue = self.queue();
-        if queue.current().is_none_or(|current| current.id != track) {
-            return;
-        }
-        if self.catalogue.get(track).is_some() {
-            if let Err(error) = self.catalogue.select_quality(queue, track, variant, config) {
-                error!(%error, "source quality change refused");
-            }
-            return;
-        }
-        let handle = queue.current_abr_handle();
-        let requested = variant.map_or(AbrMode::Auto(None), AbrMode::manual);
-
-        if let Some(handle) = &handle
-            && let Err(error) = handle.set_mode(requested)
-        {
-            error!("abr mode failed: {error:?}");
-        }
-
-        let mode = handle.as_ref().and_then(AbrHandle::mode);
-        self.controller.mutate(|state| state.abr_mode = mode);
-    }
-
-    /// Keeps `tempo` only once the deck took its speed.
-    fn set_tempo(&mut self, tempo: TempoPercent) {
-        match self
-            .queue()
-            .configure_track(TrackSettingsChange::Speed(tempo.speed()))
-        {
-            Ok(()) => self.tempo = tempo,
-            Err(e) => error!(speed = tempo.speed(), error = %e, "tempo refused"),
-        }
-    }
-
-    /// The SYNC state the deck shows: whether the host drives the current
-    /// track, or the accepted SYNC state while the deck is empty.
-    fn shows_sync(&self) -> bool {
-        self.queue().follows_host().unwrap_or(self.synced)
-    }
-
-    pub(crate) fn snapshot(&self) -> DeckSnapshot {
-        let synced = self.shows_sync();
-        let queue = self.queue();
-        self.controller.read(|state| {
-            let tempo = if self.synced && !synced {
-                TempoPercent::at_speed(state.speed)
-            } else {
-                self.tempo
-            };
-            DeckSnapshot::builder()
-                .id(self.id())
-                .letter(self.letter)
-                .strip(self.strip)
-                .eq_bands(self.eq_bands.clone())
-                .tempo(tempo)
-                .synced(synced)
-                .settings(queue.track_settings())
-                .warp_controls_available(queue.warp_controls().is_some())
-                .state(state)
-                .maybe_catalogue(
-                    state
-                        .current_track_index
-                        .and_then(|index| state.tracks.get(index))
-                        .and_then(|track| self.catalogue.get(track.id)),
-                )
-                .build()
-        })
-    }
-
-    fn step_pitch(&self, step: PitchStep) {
-        if let Err(error) = self.queue().step_pitch(step) {
-            error!(deck = %self.id(), ?step, %error, "pitch step refused");
-        }
-    }
-
-    /// Keeps the SYNC state the host accepted. Turned off, the deck takes the
-    /// speed its track plays at as its tempo.
-    fn sync_landed(&mut self, on: bool) {
-        self.synced = on;
-        if !on {
-            self.set_tempo(TempoPercent::at_speed(self.queue().default_rate()));
-        }
-    }
-
-    delegate::delegate! {
-        to self.queue {
-            #[must_use]
-            pub fn id(&self) -> DeckId;
-            #[call(control)]
-            pub(crate) fn queue(&self) -> &AppQueueControl;
-        }
-    }
-}
-
-impl Drop for DeckRecord {
-    fn drop(&mut self) {
-        self.cancel.cancel();
-    }
-}
-
-struct EqModeChange {
-    gains: Vec<GainDb>,
-    next: Vec<EqBandConfig>,
-    previous: Vec<EqBandConfig>,
-}
 
 /// Owns the deck records and the global mix. A rejected mix edit changes nothing.
 #[derive(fieldwork::Fieldwork)]
@@ -637,20 +293,25 @@ mod tests {
     use std::convert::Infallible;
 
     use kithara::{
-        host::HostConfig,
+        host::{DeckId, HostConfig},
         platform::{
+            CancelToken,
             sync::{Arc, Mutex},
             thread,
             time::{Duration, WallInstant},
         },
+        play::PlayError,
+        queue::{QueueError, Transition},
     };
     use kithara_test_utils::off_thread::OffThread;
 
-    use super::*;
+    use super::{DeckRecord, DeckSet, mock};
     use crate::{
         analysis::fixtures::{self, constant_fifth_wav, constant_tenth_wav},
+        deck::EqMode,
         gui::rig::Rig,
         mock::Capture,
+        pools,
         state::{UiState, test_fixture::controller_on},
     };
 
@@ -763,45 +424,6 @@ mod tests {
             })
             .await;
         restarted.close().await;
-    }
-
-    #[kithara::test]
-    fn speed_is_one_percent_per_tempo_point() {
-        let speed = |tempo| TempoPercent::from(tempo).speed();
-
-        assert!((speed(0.0) - 1.0).abs() < f32::EPSILON);
-        assert!((speed(TempoPercent::MAX.0) - 1.5).abs() < 1e-6);
-        assert!((speed(TempoPercent::MIN.0) - 0.5).abs() < 1e-6);
-    }
-
-    #[kithara::test]
-    fn a_played_speed_is_kept_as_its_tempo() {
-        let played = 124.0 / 120.0;
-        assert!((TempoPercent::at_speed(played).speed() - played).abs() < 1e-6);
-    }
-
-    #[kithara::test]
-    fn tempo_percent_clamps_controls_and_rejects_non_finite_documents() {
-        assert_eq!(TempoPercent::from(-80.0), TempoPercent::MIN);
-        assert_eq!(TempoPercent::from(80.0), TempoPercent::MAX);
-        assert_eq!(TempoPercent::from(f32::NAN), TempoPercent::DEFAULT);
-        assert!(TempoPercent::checked(f32::INFINITY).is_none());
-    }
-
-    #[kithara::test(native)]
-    fn eq_mode_maps_the_middle_band_without_moving_the_outer_bands() {
-        let four = EqMode::ThreeBand
-            .remap(EqMode::FourBand, &[-6.0f32, 2.0, 5.0].map(GainDb::from))
-            .unwrap();
-        assert_eq!(four, [-6.0f32, 2.0, 2.0, 5.0].map(GainDb::from));
-
-        let three = EqMode::FourBand
-            .remap(
-                EqMode::ThreeBand,
-                &[-6.0f32, -2.0, 4.0, 5.0].map(GainDb::from),
-            )
-            .unwrap();
-        assert_eq!(three, [-6.0f32, 1.0, 5.0].map(GainDb::from));
     }
 
     #[kithara::test(native, tokio)]
