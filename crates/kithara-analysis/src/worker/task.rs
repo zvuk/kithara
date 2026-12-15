@@ -162,7 +162,6 @@ where
             .as_ref()
             .and_then(TrackAnalyzers::ordered_next)
         {
-            // Beat admission can lag producer PCM already measured by the ordered meter.
             if let Some(gap) = self.schedule.extend(coverage, Some(next)) {
                 return Some(gap);
             }
@@ -479,7 +478,6 @@ where
         {
             return true;
         }
-        // Ordered filters keep decoding through run boundaries and seek preroll.
         if self
             .analyzers
             .as_ref()
