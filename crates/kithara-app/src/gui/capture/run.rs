@@ -49,5 +49,7 @@ fn capture(dir: &Path) -> Result<(), String> {
     let masonry_dir = dir.join("masonry");
     shoot_set(&mut retained, &film, &masonry_dir)?;
     write(masonry_dir.join("draw-pools.txt"), &retained.pools)
-        .map_err(|error| format!("write masonry draw-pools.txt: {error}"))
+        .map_err(|error| format!("write masonry draw-pools.txt: {error}"))?;
+    write(masonry_dir.join("layout.txt"), &retained.layout)
+        .map_err(|error| format!("write masonry layout.txt: {error}"))
 }

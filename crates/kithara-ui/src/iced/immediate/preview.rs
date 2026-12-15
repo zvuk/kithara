@@ -10,18 +10,20 @@ use iced::{
 };
 
 use crate::{
-    compile::{CompiledNode, CompiledUi},
     iced::immediate::cache::Cache,
-    layout::Axis,
-    render::{Skin, theme::RenderPalette},
+    render::{
+        Skin,
+        geometry::{AreaKind, LayoutGeometry},
+        theme::RenderPalette,
+    },
     skin::LayoutPreviewSkin,
 };
 
-/// Small canvas representation of compiled split and module geometry.
+/// Small canvas representation of solved split and module geometry.
 #[derive(bon::Builder)]
 #[non_exhaustive]
 pub struct LayoutPreview<'a> {
-    ui: &'a CompiledUi,
+    layout: &'a LayoutGeometry,
     skin: &'a Skin,
 }
 
@@ -29,7 +31,7 @@ impl LayoutPreview<'_> {
     #[must_use]
     pub fn view<Message: 'static>(self) -> Element<'static, Message> {
         Canvas::new(Preview {
-            geometry: PreviewGeometry::new(&self.ui.root),
+            geometry: PreviewGeometry::new(self.layout),
             metrics: self.skin.layout_preview,
             palette: *self.skin.palette,
         })
@@ -122,10 +124,21 @@ impl<Message> canvas::Program<Message> for Preview {
 struct PreviewGeometry(Vec<PreviewArea>);
 
 impl PreviewGeometry {
-    fn new(root: &CompiledNode) -> Self {
-        let mut areas = Vec::new();
-        collect_areas(root, UnitRect::root(), &mut areas);
-        areas.into()
+    fn new(layout: &LayoutGeometry) -> Self {
+        Self(
+            layout
+                .normalized()
+                .map(|(kind, bounds)| PreviewArea {
+                    kind,
+                    bounds: UnitRect {
+                        x: bounds.x,
+                        y: bounds.y,
+                        width: bounds.w,
+                        height: bounds.h,
+                    },
+                })
+                .collect(),
+        )
     }
 }
 
@@ -133,12 +146,6 @@ impl PreviewGeometry {
 struct PreviewArea {
     kind: AreaKind,
     bounds: UnitRect,
-}
-
-#[derive(Clone, Copy, Eq, PartialEq)]
-enum AreaKind {
-    Split,
-    Module,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -149,422 +156,151 @@ struct UnitRect {
     y: f32,
 }
 
-impl UnitRect {
-    const fn root() -> Self {
-        Self {
-            x: 0.0,
-            y: 0.0,
-            width: 1.0,
-            height: 1.0,
-        }
-    }
-}
-
-fn collect_areas(node: &CompiledNode, bounds: UnitRect, areas: &mut Vec<PreviewArea>) {
-    match node {
-        CompiledNode::Optional { child, .. } => collect_areas(child, bounds, areas),
-        CompiledNode::Adaptive { base, .. } => collect_areas(base, bounds, areas),
-        CompiledNode::Split { axis, children, .. } => {
-            areas.push(PreviewArea {
-                bounds,
-                kind: AreaKind::Split,
-            });
-            let total = children
-                .iter()
-                .map(|cell| cell.weight.max(0.0))
-                .sum::<f32>();
-            if total <= f32::EPSILON {
-                return;
-            }
-            let mut cursor = 0.0_f32;
-            for (index, cell) in children.iter().enumerate() {
-                let fraction = if index + 1 == children.len() {
-                    (1.0 - cursor).max(0.0)
-                } else {
-                    cell.weight.max(0.0) / total
-                };
-                let child_bounds = match axis {
-                    Axis::Horizontal => UnitRect {
-                        x: bounds.x + bounds.width * cursor,
-                        width: bounds.width * fraction,
-                        ..bounds
-                    },
-                    Axis::Vertical => UnitRect {
-                        y: bounds.y + bounds.height * cursor,
-                        height: bounds.height * fraction,
-                        ..bounds
-                    },
-                };
-                collect_areas(&cell.node, child_bounds, areas);
-                cursor += fraction;
-            }
-        }
-        CompiledNode::Module { .. } => areas.push(PreviewArea {
-            bounds,
-            kind: AreaKind::Module,
-        }),
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
-
     use kithara_test_utils::kithara;
 
     use super::*;
-    use crate::{
-        builtin,
-        compile::compile,
-        ids::EndpointId,
-        registry::{EndpointCategory, EndpointDesc, EndpointRegistry, ValueKind},
-        source::UiConfig,
-        view,
-    };
+    use crate::{draw::Rect, render::geometry::PlacedArea};
 
-    #[derive(Default)]
-    struct Registry {
-        endpoints: BTreeMap<(EndpointCategory, String), EndpointDesc>,
-    }
-
-    impl Registry {
-        fn add(
-            &mut self,
-            category: EndpointCategory,
-            ids: &[&'static str],
-            kind: ValueKind,
-            scopes: &[&str],
-        ) {
-            let desc = scopes.iter().fold(EndpointDesc::new(kind), |desc, scope| {
-                desc.with_scope(scope)
-            });
-            for id in ids {
-                self.endpoints
-                    .insert((category, (*id).to_owned()), desc.clone());
-            }
-        }
-
-        fn bar(&mut self) {
-            use EndpointCategory::{Command, Model, Telemetry};
-            self.add(Telemetry, &["engine.load"], ValueKind::Scalar, &[]);
-            self.add(Telemetry, &["engine.latency"], ValueKind::Text, &[]);
-            self.add(Model, &["ui.set.recording"], ValueKind::Bool, &[]);
-            self.add(
-                Model,
-                &["ui.set.record_hint", "ui.set.record_time"],
-                ValueKind::Text,
-                &[],
-            );
-            self.add(Command, &["ui.set.toggle_record"], ValueKind::Trigger, &[]);
-        }
-
-        fn clock(&mut self) {
-            use EndpointCategory::{Command, Model, Parameter};
-            self.add(
-                Model,
-                &[
-                    "clock.family.step",
-                    "clock.family.leap",
-                    "clock.grid.quantize",
-                    "clock.grid.snap",
-                    "clock.grid.click",
-                    "clock.link.enabled",
-                    "clock.midi.send",
-                ],
-                ValueKind::Bool,
-                &[],
-            );
-            self.add(
-                Model,
-                &[
-                    "clock.bpm",
-                    "clock.source",
-                    "clock.warning",
-                    "clock.grid.division",
-                    "clock.link.peers",
-                    "clock.midi.input",
-                    "clock.midi.output",
-                ],
-                ValueKind::Text,
-                &[],
-            );
-            self.add(
-                Model,
-                &["clock.limit", "clock.tolerance"],
-                ValueKind::Scalar,
-                &[],
-            );
-            self.add(Parameter, &["clock.tempo"], ValueKind::Scalar, &[]);
-            self.add(
-                Model,
-                &["clock.source.active", "clock.source.synced"],
-                ValueKind::Bool,
-                &["source"],
-            );
-            self.add(
-                Model,
-                &[
-                    "clock.source.name",
-                    "clock.source.tempo",
-                    "clock.source.mode",
-                    "clock.source.pulse",
-                    "clock.source.stretch",
-                ],
-                ValueKind::Text,
-                &["source"],
-            );
-            self.add(
-                Command,
-                &[
-                    "clock.nudge_up",
-                    "clock.nudge_down",
-                    "clock.family.step",
-                    "clock.family.leap",
-                    "clock.grid.toggle_quantize",
-                    "clock.grid.toggle_snap",
-                    "clock.grid.toggle_click",
-                    "clock.link.toggle",
-                    "clock.midi.toggle_send",
-                    "clock.tap",
-                    "clock.half",
-                    "clock.double",
-                    "clock.reset",
-                ],
-                ValueKind::Trigger,
-                &[],
-            );
-            self.add(
-                Command,
-                &["clock.source.select"],
-                ValueKind::Trigger,
-                &["source"],
-            );
-        }
-
-        fn deck(&mut self) {
-            use EndpointCategory::{Command, Model, Telemetry};
-            self.add(
-                Command,
-                &[
-                    "deck.transport.jump_back",
-                    "deck.transport.jump_forward",
-                    "deck.transport.set_cue",
-                    "deck.transport.toggle_loop",
-                    "deck.transport.toggle_play",
-                    "deck.transport.toggle_reverse",
-                    "deck.transport.toggle_sync",
-                    "deck.view.zoom_in",
-                    "deck.view.zoom_out",
-                ],
-                ValueKind::Trigger,
-                &["deck"],
-            );
-            self.add(
-                Command,
-                &[
-                    "deck.transport.loop_end",
-                    "deck.transport.loop_start",
-                    "deck.transport.seek_normalized",
-                ],
-                ValueKind::Scalar,
-                &["deck"],
-            );
-            self.add(
-                Telemetry,
-                &[
-                    "deck.playback.position_normalized",
-                    "deck.playback.cached_normalized",
-                ],
-                ValueKind::Scalar,
-                &["deck"],
-            );
-            self.add(
-                Telemetry,
-                &[
-                    "deck.playback.looping",
-                    "deck.playback.playing",
-                    "deck.playback.reverse",
-                    "deck.playback.synced",
-                    "deck.stream.quality_hidden",
-                    "deck.stream.quality_ready",
-                    "deck.stream.error_hidden",
-                    "deck.stream.auto_hidden",
-                ],
-                ValueKind::Bool,
-                &["deck"],
-            );
-            self.add(
-                Telemetry,
-                &["deck.playback.waveform"],
-                ValueKind::Waveform,
-                &["deck"],
-            );
-            self.add(
-                Telemetry,
-                &["deck.track.title", "deck.playback.tempo"],
-                ValueKind::Text,
-                &["deck"],
-            );
-            self.add(Model, &["deck.stream.quality"], ValueKind::Text, &["deck"]);
-            self.add(Model, &["deck.view.zoom"], ValueKind::Scalar, &[]);
-            self.add(
-                Telemetry,
-                &["deck.stream.variant_hidden"],
-                ValueKind::Bool,
-                &["deck", "variant"],
-            );
-            self.add(
-                Model,
-                &["deck.stream.variant_active"],
-                ValueKind::Bool,
-                &["deck", "variant"],
-            );
-            self.add(
-                Telemetry,
-                &["deck.stream.variant_label", "deck.stream.variant_sub"],
-                ValueKind::Text,
-                &["deck", "variant"],
-            );
-            self.add(
-                Command,
-                &["deck.stream.select_variant"],
-                ValueKind::Trigger,
-                &["deck", "variant"],
-            );
-        }
-
-        fn menu(&mut self) {
-            use EndpointCategory::{Command, Model};
-            self.add(
-                Model,
-                &[
-                    "ui.window.can_open",
-                    "ui.prefs.wave_follow",
-                    "ui.prefs.autogain",
-                    "ui.prefs.mono",
-                    "ui.set.casting",
-                ],
-                ValueKind::Bool,
-                &[],
-            );
-            self.add(
-                Model,
-                &[
-                    "ui.window.count",
-                    "ui.modules.title",
-                    "ui.modules.count",
-                    "ui.layouts.active",
-                    "ui.set.cast_hint",
-                ],
-                ValueKind::Text,
-                &[],
-            );
-            self.add(
-                Model,
-                &[
-                    "ui.window.active",
-                    "ui.window.hidden",
-                    "ui.window.close_hidden",
-                ],
-                ValueKind::Bool,
-                &["window"],
-            );
-            self.add(
-                Model,
-                &["ui.window.title", "ui.window.caption"],
-                ValueKind::Text,
-                &["window"],
-            );
-            self.add(Model, &["ui.module.on"], ValueKind::Bool, &["module"]);
-            self.add(Model, &["ui.layout.selected"], ValueKind::Bool, &["layout"]);
-            self.add(
-                Command,
-                &[
-                    "ui.window.open",
-                    "ui.window.toggle_full_screen",
-                    "ui.prefs.toggle_wave_follow",
-                    "ui.prefs.toggle_autogain",
-                    "ui.prefs.toggle_mono",
-                    "ui.set.toggle_cast",
-                    "ui.library.add_folder",
-                    "ui.settings.open",
-                ],
-                ValueKind::Trigger,
-                &[],
-            );
-            self.add(
-                Command,
-                &[
-                    "ui.window.focus",
-                    "ui.window.cycle_display",
-                    "ui.window.close",
-                ],
-                ValueKind::Trigger,
-                &["window"],
-            );
-            self.add(
-                Command,
-                &["ui.module.toggle"],
-                ValueKind::Trigger,
-                &["module"],
-            );
-            self.add(
-                Command,
-                &["ui.layout.apply"],
-                ValueKind::Trigger,
-                &["layout"],
-            );
-        }
-
-        fn player(&mut self) {
-            use EndpointCategory::{Command, Model, Parameter, Telemetry};
-            self.add(Telemetry, &["player.output.levels"], ValueKind::Stereo, &[]);
-            self.add(Parameter, &["player.output.volume"], ValueKind::Scalar, &[]);
-            self.add(Parameter, &["ui.preset"], ValueKind::Text, &[]);
-            self.add(Model, &["library.visible_tracks"], ValueKind::Table, &[]);
-            self.add(Command, &["library.select_track"], ValueKind::Index, &[]);
-        }
-
-        fn preset_surface() -> Self {
-            let mut registry = Self::default();
-            registry.deck();
-            registry.player();
-            registry.bar();
-            registry.menu();
-            registry.clock();
-            registry
+    fn area(kind: AreaKind, x: f32, y: f32, w: f32, h: f32) -> PlacedArea {
+        PlacedArea {
+            kind,
+            bounds: Rect { x, y, w, h },
         }
     }
 
-    impl EndpointRegistry for Registry {
-        fn endpoint(&self, category: EndpointCategory, id: &EndpointId) -> Option<&EndpointDesc> {
-            self.endpoints.get(&(category, id.0.clone()))
-        }
-    }
-
+    /// The preview draws the solved bounds scaled to the unit rectangle of the
+    /// source viewport, so a boundary the document layout moved off its weight
+    /// share stays moved in the preview.
     #[kithara::test]
-    fn builtin_presets_build_preview_geometry() {
-        let registry = Registry::preset_surface();
-        let geometry = [builtin::MICRO_PRESET, builtin::PLAYER_PRESET].map(|preset| {
-            let ui = compile(
-                preset,
-                &builtin::resolver(),
-                &registry,
-                builtin::skin_doc(),
-                builtin::text_doc(),
-                &UiConfig::default(),
-                &view::EMPTY,
-            )
-            .unwrap_or_else(|error| panic!("{preset} must compile: {error}"));
-            PreviewGeometry::new(&ui.root)
-        });
-        let module_counts = geometry.map(|preview| {
-            preview
-                .iter()
-                .filter(|area| area.kind == AreaKind::Module)
-                .count()
-        });
+    fn solved_bounds_are_projected_into_the_unit_square() {
+        let geometry = LayoutGeometry::new(
+            Rect {
+                x: 0.0,
+                y: 0.0,
+                w: 500.0,
+                h: 100.0,
+            },
+            vec![
+                area(AreaKind::Split, 0.0, 0.0, 500.0, 100.0),
+                area(AreaKind::Module, 0.0, 0.0, 100.0, 100.0),
+                area(AreaKind::Module, 100.0, 0.0, 400.0, 100.0),
+            ],
+        );
 
-        assert_eq!(module_counts, [1, 3]);
+        assert_eq!(
+            geometry.normalized().collect::<Vec<_>>(),
+            [
+                (
+                    AreaKind::Split,
+                    Rect {
+                        x: 0.0,
+                        y: 0.0,
+                        w: 1.0,
+                        h: 1.0
+                    }
+                ),
+                (
+                    AreaKind::Module,
+                    Rect {
+                        x: 0.0,
+                        y: 0.0,
+                        w: 0.2,
+                        h: 1.0
+                    }
+                ),
+                (
+                    AreaKind::Module,
+                    Rect {
+                        x: 0.2,
+                        y: 0.0,
+                        w: 0.8,
+                        h: 1.0
+                    }
+                ),
+            ],
+            "the moved boundary is the boundary the preview shows"
+        );
+    }
+
+    /// The preview takes the source origin out of the placed rectangles before
+    /// it scales them, so a layout solved at an origin is projected the same.
+    #[kithara::test]
+    fn the_source_origin_is_taken_out_of_the_placed_rectangles() {
+        let geometry = LayoutGeometry::new(
+            Rect {
+                x: 40.0,
+                y: 20.0,
+                w: 200.0,
+                h: 100.0,
+            },
+            vec![area(AreaKind::Module, 40.0, 20.0, 200.0, 100.0)],
+        );
+
+        assert_eq!(
+            geometry.normalized().collect::<Vec<_>>(),
+            [(
+                AreaKind::Module,
+                Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    w: 1.0,
+                    h: 1.0
+                }
+            )],
+            "a rectangle at the source origin fills the unit square"
+        );
+    }
+
+    /// A viewport with no width or no height has no unit square to project
+    /// into: it projects no areas at all rather than dividing by zero into
+    /// coordinates nothing can draw.
+    #[kithara::test]
+    fn a_degenerate_viewport_projects_no_areas() {
+        for viewport in [
+            Rect {
+                x: 0.0,
+                y: 0.0,
+                w: 0.0,
+                h: 100.0,
+            },
+            Rect {
+                x: 0.0,
+                y: 0.0,
+                w: 100.0,
+                h: 0.0,
+            },
+        ] {
+            let geometry = LayoutGeometry::new(
+                viewport,
+                vec![area(AreaKind::Module, 0.0, 0.0, 100.0, 100.0)],
+            );
+
+            assert!(
+                geometry.normalized().next().is_none(),
+                "a viewport with neither width nor height must project no areas"
+            );
+        }
+    }
+
+    /// Only the branches the source layout placed are drawn: the areas are the
+    /// ones the solved layout answers with, never the ones it skipped.
+    #[kithara::test]
+    fn only_the_placed_areas_are_drawn() {
+        let geometry = LayoutGeometry::new(
+            Rect {
+                x: 0.0,
+                y: 0.0,
+                w: 300.0,
+                h: 100.0,
+            },
+            vec![area(AreaKind::Module, 0.0, 0.0, 300.0, 100.0)],
+        );
+
+        let preview = PreviewGeometry::new(&geometry);
+
+        assert_eq!(preview.len(), 1);
+        assert_eq!(preview[0].kind, AreaKind::Module);
     }
 }

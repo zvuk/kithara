@@ -5,7 +5,7 @@ use iced::{
 
 use super::{
     control::{Placed, render_control},
-    geometry::{Rendered, apply_size, bordered, filled, length_for, padding},
+    geometry::{Rendered, apply_box, apply_size, bordered, filled, padding},
     host,
     measure::{Flex, Measured},
 };
@@ -13,7 +13,7 @@ use crate::{
     draw::Transform,
     engine::Presses,
     expand::{Binding, ControlSpec, ExpandedNode, SurfaceSpec, header_path},
-    hosts::surface::entry_value,
+    hosts::{controls::declared_box, solve, surface::entry_value},
     iced::{
         immediate::{
             Anchored, Modal, ModuleChrome, Placement, Viewport, WheelSurface, drop_outline,
@@ -59,7 +59,7 @@ impl<'a> DocumentHost for IcedHost<'a, '_> {
         size: Option<SizeSpec>,
         transform: Transform,
     ) -> Self::Output {
-        apply_size(
+        apply_box(
             render_control(
                 path,
                 spec,
@@ -68,7 +68,7 @@ impl<'a> DocumentHost for IcedHost<'a, '_> {
                 self.skin,
                 Placed { owner, transform },
             ),
-            size,
+            size.map(|size| declared_box(spec, Some(size), self.skin)),
         )
     }
 
@@ -119,8 +119,8 @@ impl<'a> DocumentHost for IcedHost<'a, '_> {
 
     fn measured(&mut self, plan: MeasuredPlan, branches: Vec<Self::Output>) -> Self::Output {
         let size = Size::new(
-            length_for(plan.size.w, Length::Fill),
-            length_for(plan.size.h, Length::Fill),
+            Length::from(solve::over(plan.size.w, solve::Length::Fill)),
+            Length::from(solve::over(plan.size.h, solve::Length::Fill)),
         );
         Measured::new(branches, plan, size).into()
     }
@@ -367,8 +367,8 @@ fn stage<'a>(
     layers.push(Element::from(Space::new()));
     layers.extend(children);
     Stack::with_children(layers)
-        .width(length_for(size.w, Length::Shrink))
-        .height(length_for(size.h, Length::Shrink))
+        .width(Length::from(solve::over(size.w, solve::Length::Shrink)))
+        .height(Length::from(solve::over(size.h, solve::Length::Shrink)))
         .into()
 }
 
@@ -384,8 +384,8 @@ fn main_length(dim: Dim) -> Length {
 fn content_size(size: Option<SizeSpec>) -> (Length, Length) {
     size.map_or((Length::Fill, Length::Fill), |size| {
         (
-            length_for(size.w, Length::Fill),
-            length_for(size.h, Length::Fill),
+            Length::from(solve::over(size.w, solve::Length::Fill)),
+            Length::from(solve::over(size.h, solve::Length::Fill)),
         )
     })
 }
