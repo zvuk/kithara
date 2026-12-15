@@ -716,13 +716,15 @@ mod slot_params_and_production_rack {
             OfflineHostHarness::new(HostConfig::offline(reg).fx_rack(rack).settings(set).build())
         };
         let base = host_with(out_reg.clone(), Vec::new()).await.expect("b");
+        let b0 = base.insert(q()).await.expect("b0");
+        let live_exact = out_reg.stats().allocated_bytes + fx_192k;
         base.render(512).await;
-        let exact = out_reg.stats().allocated_bytes + fx_192k;
+        let render_exact = out_reg.stats().allocated_bytes + fx_192k;
+        drop(b0);
         base.close().await;
         let rack = || production_fx_rack(r0, r192);
-        let low = pools_with_budget(exact - 1);
+        let low = pools_with_budget(live_exact - 1);
         let short = host_with(low, rack()).await.expect("s");
-        short.render(512).await;
         let mut held = Vec::new();
         for _ in 0..3 {
             held.push(short.insert(q()).await.expect("d"));
@@ -730,7 +732,7 @@ mod slot_params_and_production_rack {
         assert!(matches!(short.insert(q()).await, Err(PlayError::Fx(_))));
         drop(held);
         short.close().await;
-        let tight = pools_with_budget(exact);
+        let tight = pools_with_budget(render_exact);
         let host = host_with(tight.clone(), rack()).await.expect("e");
         let mut decks = Vec::new();
         for _ in 0..4 {
@@ -739,7 +741,7 @@ mod slot_params_and_production_rack {
         for rate in [r0, r192] {
             host.set_sample_rate(rate).await.expect("rate");
             host.render(512).await;
-            assert_eq!(tight.stats().allocated_bytes, exact);
+            assert_eq!(tight.stats().allocated_bytes, render_exact);
         }
         drop(decks);
         host.close().await;
