@@ -1,0 +1,282 @@
+//! Immutable analytical fixtures, authored for the support contract (no detector
+//! or external audio/model). Source axis: 48 kHz raw frames, media zero at frame
+//! 48,000, token fixture-v1, revision 9, fingerprint support-fixture:v1. Markers
+//! lie on a 120 BPM lattice unless a test explicitly changes their positions.
+//! Coverage is half-open; observed hull/spans include the final marker frame.
+//! Inliers use the owner's existing tolerance in seconds, never confidence.
+
+use std::{num::NonZeroU32, ops::Range};
+
+use kithara_platform::time::Duration;
+use kithara_test_utils::kithara;
+
+use crate::{
+    AnalysisFingerprint, BeatArtifact, BeatGridModel, BeatGridState, BeatSnapshot, BeatState,
+    GRID_SCHEMA_VERSION, GridBeat, RawBeatGrid, TrackAnalysis,
+};
+
+const ORIGIN: u64 = 48_000;
+const PERIOD: u64 = 24_000;
+
+fn publication(
+    marks: Vec<(u64, Option<f32>)>,
+    coverage: Vec<Range<u64>>,
+    unanalysed: Vec<Range<u64>>,
+    geometry: Vec<GridBeat>,
+) -> TrackAnalysis {
+    let grid = BeatGridModel::try_from(RawBeatGrid {
+        state: BeatGridState::Final,
+        duration: None,
+        meter: None,
+        model_id: "fixture-v1".into(),
+        beats: geometry,
+        bpm: 120.0,
+        schema_version: GRID_SCHEMA_VERSION,
+        revision: 9,
+    })
+    .expect("ordered analytical geometry");
+    TrackAnalysis::builder()
+        .token("fixture-v1".into())
+        .revision(9)
+        .source_sample_rate(NonZeroU32::new(48_000).expect("nonzero fixture rate"))
+        .media_origin(Duration::new(1, 0))
+        .extent(ORIGIN + 80 * PERIOD)
+        .coverage(coverage.into_iter().collect())
+        .settled(true)
+        .fingerprint(
+            AnalysisFingerprint::builder()
+                .beat("support-fixture:v1")
+                .build(),
+        )
+        .grid(grid)
+        .beat(BeatSnapshot::new(
+            BeatArtifact::new(120.0, marks, Vec::new()),
+            BeatState::Final,
+            unanalysed,
+        ))
+        .build()
+}
+
+fn marks(count: u32) -> Vec<(u64, Option<f32>)> {
+    (0..count)
+        .map(|i| (ORIGIN + u64::from(i) * PERIOD, Some(1.0)))
+        .collect()
+}
+
+fn geometry(count: u32) -> Vec<GridBeat> {
+    (0..count)
+        .map(|i| GridBeat {
+            at: f64::from(i) * 0.5,
+            ordinal: i64::from(i),
+        })
+        .collect()
+}
+
+fn full_coverage() -> Vec<Range<u64>> {
+    std::iter::once(0..ORIGIN + 80 * PERIOD).collect()
+}
+
+fn round_trip(want: &TrackAnalysis) -> TrackAnalysis {
+    let mut bytes = Vec::new();
+    want.write_to(&mut bytes)
+        .expect("canonical document encodes");
+    let got = TrackAnalysis::try_from(bytes.as_slice()).expect("canonical document decodes");
+    assert_eq!(got.grid_support(), want.grid_support());
+    got
+}
+
+#[kithara::test]
+fn final_high_confidence_outliers_do_not_become_coherent() {
+    let mut observations = marks(64);
+    // High confidence, but half the observations are a tenth second off-grid.
+    for (index, (frame, _)) in observations.iter_mut().enumerate() {
+        if index % 2 == 1 {
+            *frame += 4_800;
+        }
+    }
+    let analysis = publication(observations, full_coverage(), Vec::new(), geometry(64));
+    let support = analysis.grid_support();
+    assert!(analysis.is_complete());
+    assert!(analysis.is_settled());
+    assert_eq!(analysis.beat().unwrap().state(), BeatState::Final);
+    assert_eq!(analysis.beat().unwrap().confidence(), Some(1.0));
+    assert_eq!(support.observed_beats(), 64);
+    assert_eq!(support.inlier_beats(), Some(32));
+    assert_eq!(support.coherence(), Some(0.5));
+    assert!(support.inlier_tolerance_seconds() < 0.1);
+    assert!(support.clean_spans().is_empty());
+    assert_eq!(support.phase_drift_seconds(), None);
+    round_trip(&analysis);
+}
+
+#[kithara::test]
+fn clean_spans_stop_at_coverage_extrapolation_and_unanalysed_gaps() {
+    let mut observations = marks(12);
+    observations[3].1 = None;
+    let gap = ORIGIN + 6 * PERIOD..ORIGIN + 7 * PERIOD;
+    let analysis = publication(
+        observations,
+        vec![0..gap.start, gap.end..ORIGIN + 80 * PERIOD],
+        std::iter::once(ORIGIN + 9 * PERIOD..ORIGIN + 10 * PERIOD).collect(),
+        geometry(12),
+    );
+    let support = analysis.grid_support();
+    assert!(analysis.grid().is_some(), "geometry projects over all gaps");
+    assert!(!analysis.is_complete());
+    assert_eq!(support.observed_beats(), 9);
+    assert_eq!(support.inlier_beats(), Some(9));
+    assert_eq!(
+        support.observed_bounds(),
+        &Some(ORIGIN..ORIGIN + 11 * PERIOD + 1)
+    );
+    assert_eq!(
+        support.clean_spans(),
+        &vec![
+            ORIGIN..ORIGIN + 2 * PERIOD + 1,
+            ORIGIN + 4 * PERIOD..ORIGIN + 5 * PERIOD + 1,
+            ORIGIN + 7 * PERIOD..ORIGIN + 8 * PERIOD + 1,
+            ORIGIN + 10 * PERIOD..ORIGIN + 11 * PERIOD + 1,
+        ]
+    );
+    assert_eq!(support.phase_drift_seconds(), None);
+    round_trip(&analysis);
+}
+
+#[kithara::test]
+fn absent_beats_and_missing_ordinals_cannot_claim_measured_continuity() {
+    let observations = vec![marks(5)[0], marks(5)[1], marks(5)[4]];
+    let analysis = publication(observations, full_coverage(), Vec::new(), geometry(5));
+    assert_eq!(
+        analysis.grid_support().clean_spans(),
+        &vec![ORIGIN..ORIGIN + PERIOD + 1]
+    );
+    for observations in [Vec::new(), vec![(ORIGIN, None), (ORIGIN + PERIOD, None)]] {
+        let analysis = publication(observations, full_coverage(), Vec::new(), geometry(5));
+        let support = analysis.grid_support();
+        assert_eq!(support.observed_bounds(), &None);
+        assert_eq!(support.observed_beats(), 0);
+        assert_eq!(support.coherence(), None);
+        assert_eq!(support.phase_drift_seconds(), None);
+        assert!(support.clean_spans().is_empty());
+    }
+}
+
+#[kithara::test]
+fn declared_drift_window_measures_fitted_tempo_departure_in_seconds() {
+    // First 16 intervals: 0.5s, next 16: 0.51s. Continuing the first half's
+    // tempo would arrive 0.16s early at beat 32. Observations match geometry.
+    let grid: Vec<_> = (0_i32..=32)
+        .map(|i| GridBeat {
+            at: f64::from(i.min(16)) * 0.5 + f64::from((i - 16).max(0)) * 0.51,
+            ordinal: i64::from(i),
+        })
+        .collect();
+    let observations = (0_u32..=32)
+        .map(|i| {
+            let frame =
+                ORIGIN + u64::from(i.min(16)) * PERIOD + u64::from(i.saturating_sub(16)) * 24_480;
+            (frame, Some(0.0))
+        })
+        .collect();
+    let analysis = publication(observations, full_coverage(), Vec::new(), grid);
+    let support = analysis.grid_support();
+    assert_eq!(
+        support.coherence(),
+        Some(1.0),
+        "zero confidence is still observed"
+    );
+    assert_eq!(support.drift_window_beats(), 32);
+    assert_eq!(support.drift_step_beats(), 16);
+    assert!((support.phase_drift_seconds().unwrap() - 0.16).abs() < 1e-9);
+    round_trip(&analysis);
+}
+
+#[kithara::test]
+fn canonical_document_round_trips_support_and_provenance_without_a_verdict_codec() {
+    // Too short (32 markers), steady (65), and unsupported (empty)
+    // observations. Every comparison uses the exact canonical document codec.
+    for count in [0, 32, 65] {
+        let want = publication(marks(count), full_coverage(), Vec::new(), geometry(65));
+        let got = round_trip(&want);
+        assert_eq!(got.source_sample_rate(), want.source_sample_rate());
+        assert_eq!(got.media_origin(), want.media_origin());
+        assert_eq!(got.coverage(), want.coverage());
+        assert_eq!(got.fingerprint(), want.fingerprint());
+        assert_eq!(got.revision(), 9);
+        if count <= 32 {
+            assert_eq!(got.grid_support().phase_drift_seconds(), None);
+        } else {
+            assert_eq!(got.grid_support().phase_drift_seconds(), Some(0.0));
+        }
+    }
+}
+
+#[kithara::test]
+fn clean_bounds_keep_observed_jitter_in_source_frames() {
+    let mut observations = marks(3);
+    observations[0].0 += 48;
+    observations[2].0 += 48;
+    let analysis = publication(observations, full_coverage(), Vec::new(), geometry(3));
+    let support = analysis.grid_support();
+    assert_eq!(support.coherence(), Some(1.0));
+    assert_eq!(
+        support.clean_spans(),
+        &vec![ORIGIN + 48..ORIGIN + 2 * PERIOD + 49]
+    );
+    assert_eq!(support.fingerprint(), analysis.fingerprint());
+    assert_eq!(support.token(), analysis.token());
+    assert_eq!(support.revision(), analysis.revision());
+    assert_eq!(support.source_sample_rate(), analysis.source_sample_rate());
+    round_trip(&analysis);
+}
+
+#[kithara::test]
+fn absent_geometry_keeps_support_but_no_coherence_or_drift() {
+    // Zero tempo cannot produce geometry. Observations still have source-frame
+    // identity and coverage, so they remain reported without a steady verdict.
+    let analysis = TrackAnalysis::builder()
+        .token("no-tempo".into())
+        .revision(1)
+        .source_sample_rate(NonZeroU32::new(48_000).unwrap())
+        .media_origin(Duration::ZERO)
+        .coverage(full_coverage().into_iter().collect())
+        .beat(BeatSnapshot::new(
+            BeatArtifact::new(0.0, marks(3), Vec::new()),
+            BeatState::Final,
+            Vec::new(),
+        ))
+        .build();
+    assert!(analysis.grid().is_none());
+    let support = analysis.grid_support();
+    assert_eq!(support.observed_beats(), 3);
+    assert_eq!(support.inlier_beats(), None);
+    assert_eq!(support.coherence(), None);
+    assert_eq!(support.phase_drift_seconds(), None);
+    round_trip(&analysis);
+}
+
+#[kithara::test]
+fn support_uses_the_canonical_projection_without_an_explicit_grid() {
+    let analysis = TrackAnalysis::builder()
+        .token("canonical-fit".into())
+        .revision(2)
+        .source_sample_rate(NonZeroU32::new(48_000).unwrap())
+        .media_origin(Duration::new(1, 0))
+        .coverage(full_coverage().into_iter().collect())
+        .beat(BeatSnapshot::new(
+            BeatArtifact::new(120.0, marks(65), Vec::new()),
+            BeatState::Provisional,
+            Vec::new(),
+        ))
+        .build();
+    let support = analysis.grid_support();
+    assert_eq!(support.inlier_beats(), Some(65));
+    assert_eq!(support.coherence(), Some(1.0));
+    assert!(support.phase_drift_seconds().unwrap() < 1e-8);
+    assert_eq!(
+        support.clean_spans(),
+        &vec![ORIGIN..ORIGIN + 64 * PERIOD + 1]
+    );
+    assert_eq!(analysis.beat().unwrap().state(), BeatState::Provisional);
+    round_trip(&analysis);
+}

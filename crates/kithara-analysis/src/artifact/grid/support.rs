@@ -1,0 +1,200 @@
+use std::{num::NonZeroU32, ops::Range};
+
+use kithara_beat::GridBeat;
+use kithara_signal::{AudioSpec, ChannelLayout, FrameCoverage};
+use num_traits::ToPrimitive;
+
+use crate::{AnalysisFingerprint, AnalysisToken, TrackAnalysis, consts};
+
+/// Measurements derived from one immutable publication, never an admission policy.
+/// Source positions are raw source frames; confidence and finality remain on the
+/// publication. An absent metric means insufficient observations or geometry.
+#[derive(Clone, Debug, PartialEq, fieldwork::Fieldwork)]
+#[non_exhaustive]
+#[fieldwork(get)]
+pub struct GridSupport<'a> {
+    /// Analyzer configuration and model tags, borrowed from the publication.
+    #[field(get, copy)]
+    fingerprint: &'a AnalysisFingerprint,
+    /// Identity and provenance of the publication used for these measurements.
+    #[field(get, copy)]
+    token: &'a AnalysisToken,
+    /// Denominator for all source-frame positions below.
+    #[field(get, copy)]
+    source_sample_rate: NonZeroU32,
+    /// Inliers divided by observed beats; absent without geometry or observations.
+    #[field(get, copy)]
+    coherence: Option<f64>,
+    /// Detected markers within `inlier_tolerance_seconds` of published geometry.
+    #[field(get, copy)]
+    inlier_beats: Option<usize>,
+    /// Half-open hull of covered, detected markers, including outliers.
+    /// The hull can contain holes; only `clean_spans` claims continuous support.
+    observed_bounds: Option<Range<u64>>,
+    /// Maximum absolute phase departure in seconds over 32 beat intervals,
+    /// sampled every 16 intervals within each clean span. For fitted times t,
+    /// departure is |t[32] - 2*t[16] + t[0]|: the second half's departure from
+    /// continuation of the first half's tempo. No full window means `None`.
+    #[field(get, copy)]
+    phase_drift_seconds: Option<f64>,
+    /// Half-open spans of consecutive observed inlier ordinals. Coverage holes,
+    /// unanalysed ranges, missing beats and extrapolated markers break a span.
+    clean_spans: Vec<Range<u64>>,
+    /// Maximum absolute marker-to-grid displacement admitted as an inlier.
+    #[field(get, copy)]
+    inlier_tolerance_seconds: f64,
+    /// Revision of the publication, independent of confidence and finality.
+    #[field(get, copy)]
+    revision: u64,
+    /// Spacing between drift windows in beat intervals.
+    #[field(get, copy)]
+    drift_step_beats: usize,
+    /// Width of each drift window in beat intervals.
+    #[field(get, copy)]
+    drift_window_beats: usize,
+    /// Covered detected markers, independent of their confidence magnitude.
+    #[field(get, copy)]
+    observed_beats: usize,
+}
+
+impl TrackAnalysis {
+    /// Measure covered observations against this publication's existing grid.
+    /// No detector, refit, cache or scenario-specific threshold is run here.
+    /// A grid-only publication has no observed support, even when final.
+    #[must_use]
+    pub fn grid_support(&self) -> GridSupport<'_> {
+        let mut support = GridSupport {
+            fingerprint: self.fingerprint(),
+            token: self.token(),
+            source_sample_rate: self.source_sample_rate(),
+            coherence: None,
+            inlier_beats: self.grid().map(|_| 0),
+            observed_bounds: None,
+            phase_drift_seconds: None,
+            clean_spans: Vec::new(),
+            inlier_tolerance_seconds: consts::STEADY_TOLERANCE_SECONDS,
+            revision: self.revision(),
+            drift_step_beats: 16,
+            drift_window_beats: 32,
+            observed_beats: 0,
+        };
+        let Some(snapshot) = self.beat() else {
+            return support;
+        };
+        let spec = AudioSpec::new(ChannelLayout::unspecified(1), self.source_sample_rate());
+        let origin = self
+            .media_origin()
+            .and_then(|origin| spec.frame_at(origin).ok());
+        if origin.is_none() {
+            support.inlier_beats = None;
+        }
+        let mut run: Vec<(u64, GridBeat)> = Vec::new();
+        for (&frame, confidence) in snapshot
+            .artifact()
+            .beats()
+            .iter()
+            .zip(snapshot.artifact().beat_confidence().iter())
+        {
+            let Some(end) = frame.checked_add(1) else {
+                continue;
+            };
+            if confidence.is_none() || !measured(self, &(frame..end)) {
+                finish_run(&mut support, &mut run);
+                continue;
+            }
+            support.observed_beats += 1;
+            match &mut support.observed_bounds {
+                Some(bounds) => {
+                    bounds.start = bounds.start.min(frame);
+                    bounds.end = bounds.end.max(end);
+                }
+                bounds @ None => *bounds = Some(frame..end),
+            }
+            let at = origin
+                .and_then(|origin| frame.checked_sub(origin))
+                .and_then(|frame| frame.to_f64())
+                .map(|frame| frame / f64::from(self.source_sample_rate().get()));
+            let placed = at.and_then(|at| {
+                nearest(self, at)
+                    .filter(|beat| (at - beat.at).abs() <= support.inlier_tolerance_seconds)
+            });
+            let Some(beat) = placed else {
+                finish_run(&mut support, &mut run);
+                continue;
+            };
+            support.observe(self, &mut run, frame, beat);
+        }
+        finish_run(&mut support, &mut run);
+        support.coherence = support.inlier_beats.and_then(|inliers| {
+            if support.observed_beats == 0 {
+                return None;
+            }
+            Some(inliers.to_f64()? / support.observed_beats.to_f64()?)
+        });
+        support
+    }
+}
+
+impl GridSupport<'_> {
+    fn observe(
+        &mut self,
+        analysis: &TrackAnalysis,
+        run: &mut Vec<(u64, GridBeat)>,
+        frame: u64,
+        beat: GridBeat,
+    ) {
+        if let Some(count) = &mut self.inlier_beats {
+            *count += 1;
+        }
+        if let Some(&(previous, last)) = run.last()
+            && (last.ordinal.checked_add(1) != Some(beat.ordinal)
+                || previous >= frame
+                || !measured(analysis, &(previous..frame + 1)))
+        {
+            finish_run(self, run);
+        }
+        run.push((frame, beat));
+    }
+}
+
+fn measured(analysis: &TrackAnalysis, range: &Range<u64>) -> bool {
+    analysis.extent().is_none_or(|extent| range.end <= extent)
+        && analysis.coverage().covers(range)
+        && analysis.beat().is_some_and(|beat| {
+            !beat
+                .unanalysed()
+                .iter()
+                .any(|gap| gap.start < range.end && range.start < gap.end)
+        })
+}
+
+fn nearest(analysis: &TrackAnalysis, at: f64) -> Option<GridBeat> {
+    let beats = &analysis.grid()?.as_raw().beats;
+    let index = beats.partition_point(|beat| beat.at < at);
+    beats
+        .get(index.saturating_sub(1)..=index.min(beats.len().checked_sub(1)?))?
+        .iter()
+        .min_by(|left, right| (left.at - at).abs().total_cmp(&(right.at - at).abs()))
+        .copied()
+}
+
+fn finish_run(support: &mut GridSupport<'_>, run: &mut Vec<(u64, GridBeat)>) {
+    if let (Some(first), Some(last)) = (run.first(), run.last())
+        && run.len() >= 2
+    {
+        // Every accepted marker has a representable exclusive end.
+        support.clean_spans.push(first.0..last.0 + 1);
+        for window in run
+            .windows(support.drift_window_beats + 1)
+            .step_by(support.drift_step_beats)
+        {
+            let drift = (window[32].1.at - 2.0 * window[16].1.at + window[0].1.at).abs();
+            support.phase_drift_seconds = Some(
+                support
+                    .phase_drift_seconds
+                    .map_or(drift, |previous| previous.max(drift)),
+            );
+        }
+    }
+    run.clear();
+}
