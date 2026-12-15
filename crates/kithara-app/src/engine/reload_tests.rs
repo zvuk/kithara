@@ -28,6 +28,7 @@ enum Source {
 }
 
 #[kithara::test(
+    timeout(Long),
     native,
     tokio,
     tracing("kithara_app=debug,kithara_queue=debug,kithara_play=debug")

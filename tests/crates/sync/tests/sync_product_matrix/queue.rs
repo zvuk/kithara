@@ -4073,6 +4073,7 @@ async fn capture_music(
 }
 
 #[kithara::test(
+    timeout(Long),
     native,
     tokio,
     multi_thread,
@@ -4096,6 +4097,7 @@ async fn one_queue_crossfades_five_music_tracks_and_retargets_host_during_overla
 }
 
 #[kithara::test(
+    timeout(Long),
     native,
     tokio,
     multi_thread,

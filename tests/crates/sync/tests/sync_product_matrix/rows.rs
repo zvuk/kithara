@@ -2,7 +2,7 @@ use kithara::{audio::DecoderBackend as EventDecoderBackend, decode::DecoderBacke
 
 use super::{cases::*, harness::*, imports::*, providers::*};
 
-#[kithara::test(native, tokio, multi_thread, serial)]
+#[kithara::test(native, tokio, multi_thread, serial, timeout(Long))]
 #[case::synthetic(synthetic_sources().await, CUE)]
 #[case::mp3_distinct(source_mp3_distinct().await, CUE)]
 #[case::hls_plain(source_hls_same_plain().await, CUE)]

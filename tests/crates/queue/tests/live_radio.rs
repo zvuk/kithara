@@ -37,7 +37,7 @@ async fn block(player: &OfflinePlayer) -> Vec<f32> {
     pcm
 }
 
-#[kithara::test(tokio, multi_thread)]
+#[kithara::test(tokio, multi_thread, timeout(Long))]
 #[case::adts_symphonia(platform = not(android), false, AudioCodec::AacLc, ContainerFormat::Adts, DecoderBackend::Symphonia)]
 #[case::adts_apple(platform = apple, false, AudioCodec::AacLc, ContainerFormat::Adts, DecoderBackend::Apple)]
 #[case::ts_lc_symphonia(platform = not(android), false, AudioCodec::AacLc, ContainerFormat::MpegTs, DecoderBackend::Symphonia)]

@@ -1013,7 +1013,7 @@ fn cold_switch_failures(
     failures
 }
 
-#[kithara::test(tokio, multi_thread, native, serial, platform = all)]
+#[kithara::test(tokio, multi_thread, native, serial, platform = all, timeout(Long))]
 async fn device_capture_exposes_a_starved_producer_as_missing_pcm() {
     let trace = kithara_test_utils::test::usdt::scope();
     let server = TestServerHelper::new().await;

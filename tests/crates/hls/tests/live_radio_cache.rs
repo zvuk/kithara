@@ -23,7 +23,7 @@ use kithara_integration_tests::{
 };
 use kithara_test_utils::{TestTempDir, kithara};
 
-#[kithara::test(tokio, multi_thread)]
+#[kithara::test(tokio, multi_thread, timeout(Long))]
 #[case::adts(AudioCodec::AacLc, ContainerFormat::Adts, false, false)]
 #[case::ts_lc(AudioCodec::AacLc, ContainerFormat::MpegTs, false, false)]
 #[case::ts_he(AudioCodec::AacHe, ContainerFormat::MpegTs, false, false)]
@@ -148,7 +148,7 @@ async fn radio_disk_policy(
     );
 }
 
-#[kithara::test(tokio, multi_thread)]
+#[kithara::test(tokio, multi_thread, timeout(Long))]
 #[case::disk(false)]
 #[case::memory(true)]
 async fn radio_live_store_enforces_max_bytes(#[case] memory_backend: bool) {

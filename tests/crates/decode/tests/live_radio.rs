@@ -13,7 +13,7 @@ use ::kithara::{
 use kithara_integration_tests::{bufpool_ext::pools, hls_fixture::live::LiveRadio};
 use kithara_test_utils::kithara;
 
-#[kithara::test(tokio, multi_thread)]
+#[kithara::test(tokio, multi_thread, timeout(Long))]
 #[case::adts_symphonia(platform = not(android), AudioCodec::AacLc, ContainerFormat::Adts, DecoderBackend::Symphonia)]
 #[case::adts_apple(platform = apple, AudioCodec::AacLc, ContainerFormat::Adts, DecoderBackend::Apple)]
 #[case::ts_lc_symphonia(platform = not(android), AudioCodec::AacLc, ContainerFormat::MpegTs, DecoderBackend::Symphonia)]

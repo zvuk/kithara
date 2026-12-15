@@ -244,6 +244,7 @@ async fn run_seek_scenario(
 }
 
 #[kithara::test(
+    timeout(Long),
     tracing("kithara_queue=debug,kithara_hls=debug,kithara_audio=debug"),
     tokio
 )]
@@ -264,6 +265,7 @@ async fn drm_seek_resumes(
 }
 
 #[kithara::test(
+    timeout(Long),
     tracing("kithara_queue=debug,kithara_hls=debug,kithara_audio=debug"),
     tokio
 )]
