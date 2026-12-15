@@ -159,7 +159,10 @@ async fn encrypted_ladder() -> (TestServerHelper, Url) {
 /// be bounded. Each iteration leaks at most a constant number of threads;
 /// iteration-over-iteration growth indicates a real thread/task leak tied
 /// to the DRM seek path.
-#[kithara::test(native, tokio, timeout(Heavy), hang_timeout_secs(10))]
+///
+/// Flash collapses `timeout(Heavy)` to 1s. These cycles are real DRM work,
+/// so the literal keeps Heavy's 90s real allowance.
+#[kithara::test(native, tokio, timeout(Duration::from_secs(90)), hang_timeout_secs(10))]
 async fn red_leak_native_drm_seek_resume_thread_budget(
     #[future(awt)] encrypted_ladder: (TestServerHelper, Url),
 ) -> Result<(), Box<dyn StdError + Send + Sync>> {
