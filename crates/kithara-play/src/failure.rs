@@ -8,7 +8,7 @@ use kithara_audio::{DecodeErrorKind, TrackFailureKind};
 use kithara_decode::DecodeError;
 use kithara_drm::DrmError;
 use kithara_file::FileError;
-use kithara_hls::{HlsError, HlsFailure, OtherFailure};
+use kithara_hls::{HlsError, HlsFailure};
 use kithara_net::NetError;
 use kithara_render::{LoadRefusal, bridge::PlaybackFault};
 use kithara_storage::StorageError;
@@ -423,6 +423,7 @@ mod tests {
 
     use SourceFailureKind::*;
     use kithara_file::FileIoError;
+    use kithara_hls::OtherFailure;
     use kithara_stream::AudioCodec;
     use kithara_test_utils::kithara;
 
