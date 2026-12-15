@@ -79,6 +79,9 @@ open class KitharaPlayer: KitharaPlayerProtocol, @unchecked Sendable {
                 itemId: itemId.flatMap(audioId(for:)),
                 failure: SourceFailure(ffi: failure)
             )
+        case .trackMetadataChanged(let itemId):
+            guard let audioId = audioId(for: itemId) else { return nil }
+            return .trackMetadataChanged(itemId: audioId)
         case .trackStatusChanged(let itemId, let status):
             guard let audioId = audioId(for: itemId) else { return nil }
             return .trackStatusChanged(itemId: audioId, status: status)

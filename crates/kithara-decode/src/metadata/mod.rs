@@ -192,12 +192,39 @@ impl TrackMetadata {
     fn picture(&mut self, bytes: &[u8], mime: &str) {
         if bytes.len() > MAX_EMBEDDED_ARTWORK_BYTES {
             oversized(bytes.len());
-        } else if !bytes.is_empty() && mime.starts_with("image/") && self.artwork.is_none() {
-            self.artwork = Some(Arc::new(bytes.to_vec()));
-            self.artwork_mime = sanitize(mime);
-        } else if bytes.is_empty() || !mime.starts_with("image/") {
-            tracing::warn!("skipping malformed embedded artwork");
+        } else if let Some(detected_mime) = artwork_mime(bytes) {
+            if self.artwork.is_none() {
+                self.artwork = Some(Arc::new(bytes.to_vec()));
+                self.artwork_mime = Some(detected_mime.to_owned());
+            }
+        } else {
+            tracing::warn!(declared_mime = ?sanitize(mime), "skipping malformed embedded artwork");
         }
+    }
+}
+
+fn artwork_mime(bytes: &[u8]) -> Option<&'static str> {
+    match bytes {
+        [0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1a, b'\n', ..] => Some("image/png"),
+        [0xff, 0xd8, 0xff, ..] => Some("image/jpeg"),
+        [
+            b'R',
+            b'I',
+            b'F',
+            b'F',
+            _,
+            _,
+            _,
+            _,
+            b'W',
+            b'E',
+            b'B',
+            b'P',
+            ..,
+        ] => Some("image/webp"),
+        [b'G', b'I', b'F', b'8', b'7' | b'9', b'a', ..] => Some("image/gif"),
+        [b'B', b'M', ..] => Some("image/bmp"),
+        _ => None,
     }
 }
 

@@ -199,6 +199,24 @@ impl From<&kithara::decode::TrackMetadata> for FfiTrackMetadata {
     }
 }
 
+impl From<FfiTrackMetadata> for kithara::decode::TrackMetadata {
+    fn from(metadata: FfiTrackMetadata) -> Self {
+        Self {
+            album: metadata.album,
+            album_artist: metadata.album_artist,
+            artist: metadata.artist,
+            artwork: metadata.artwork.map(Arc::new),
+            artwork_mime: metadata.artwork_mime,
+            bpm: metadata.bpm,
+            initial_key: metadata.initial_key,
+            replaygain_album_gain_db: metadata.replaygain_album_gain_db,
+            replaygain_track_gain_db: metadata.replaygain_track_gain_db,
+            title: metadata.title,
+            track_number: metadata.track_number,
+        }
+    }
+}
+
 /// Snapshot of everything an item knows about itself. One getter so a
 /// caller reads a consistent set instead of three independently locked
 /// values.

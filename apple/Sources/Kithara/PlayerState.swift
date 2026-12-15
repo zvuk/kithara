@@ -323,6 +323,9 @@ public enum DuckingMode: Sendable, Equatable {
 /// Item event from Rust — use with ``KitharaPlayerItem/eventPublisher``.
 public typealias ItemEvent = FfiItemEvent
 
+/// Sanitized track tags resolved by the decoder.
+public typealias TrackMetadata = FfiTrackMetadata
+
 /// Loading/playback status of a track inside the queue.
 ///
 /// Surfaced through `PlayerEvent.trackStatusChanged(itemId:status:)`.
@@ -352,6 +355,7 @@ public enum PlayerEvent: Sendable, Equatable {
     case muteChanged(muted: Bool)
     case itemDidPlayToEnd
     case itemDidFail(itemId: TrackId?, failure: SourceFailure)
+    case trackMetadataChanged(itemId: TrackId)
     case trackStatusChanged(itemId: TrackId, status: TrackStatus)
     case queueEnded
     case crossfadeStarted(settings: CrossfadeSettings)

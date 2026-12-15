@@ -520,6 +520,9 @@ class KitharaPlayer(config: Config = Config()) : AutoCloseable {
                     eventsFlow.tryEmit(KitharaPlayerEvent.CurrentItemChanged(event.itemId?.toString()))
                 }
 
+                is FfiPlayerEvent.TrackMetadataChanged ->
+                    eventsFlow.tryEmit(KitharaPlayerEvent.TrackMetadataChanged(event.itemId.toString()))
+
                 is FfiPlayerEvent.TrackStatusChanged ->
                     eventsFlow.tryEmit(
                         KitharaPlayerEvent.TrackStatusChanged(

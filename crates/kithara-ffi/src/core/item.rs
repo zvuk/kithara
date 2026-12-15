@@ -76,8 +76,11 @@ pub(crate) mod native {
         if !view.resolve_metadata(duration_seconds, has_protected_content, is_live) {
             return;
         }
-        let tags = crate::types::FfiTrackMetadata::from(&metadata.metadata);
-        let changed = tags != view.metadata;
+        let mut resolved = kithara::decode::TrackMetadata::from(std::mem::take(&mut view.metadata));
+        let previous_tags = resolved.clone();
+        resolved.fill_missing_from(&metadata.metadata);
+        let changed = resolved != previous_tags;
+        let tags = crate::types::FfiTrackMetadata::from(&resolved);
         view.metadata = tags.clone();
         let emit_duration = duration_seconds.filter(|seconds| {
             previous.is_none_or(|prev| (prev - *seconds).abs() > consts::DURATION_UPDATE_THRESHOLD)
@@ -1484,6 +1487,52 @@ mod tests {
             assert_eq!(item.state().metadata, expected);
             assert!(observer.0.lock().iter().any(|event| matches!(event,
                 FfiItemEvent::TrackMetadataChanged { metadata } if metadata == &expected)));
+        }
+
+        #[kithara::test]
+        fn metadata_settlement_fills_missing_fields_without_erasing_resolved_tags() {
+            let item = item_for("https://example.com/tagged.mp3");
+            let observer = Arc::new(RecordingObserver::default());
+            item.add_observer(Arc::clone(&observer) as Arc<dyn ItemObserver>);
+            let original = kithara::decode::TrackMetadata {
+                title: Some("Resolved title".into()),
+                artwork: Some(Arc::new(vec![1, 2, 3])),
+                artwork_mime: Some("image/png".into()),
+                ..Default::default()
+            };
+            item.deliver(FfiItemEvent::TrackMetadataChanged {
+                metadata: FfiTrackMetadata::from(&original),
+            });
+            observer.0.lock().clear();
+            let missing = kithara::decode::TrackMetadata {
+                title: Some("Later title".into()),
+                album: Some("Album".into()),
+                bpm: Some(128.0),
+                ..Default::default()
+            };
+            let mut expected = original;
+            expected.fill_missing_from(&missing);
+            for metadata in [missing, kithara::decode::TrackMetadata::default()] {
+                settle_metadata(
+                    item.state.lock(),
+                    item.observers.as_ref(),
+                    ResourceMetadata::builder()
+                        .has_protected_content(false)
+                        .is_live(false)
+                        .metadata(metadata)
+                        .build(),
+                );
+                assert_eq!(item.state().metadata, FfiTrackMetadata::from(&expected));
+            }
+            assert_eq!(
+                observer
+                    .0
+                    .lock()
+                    .iter()
+                    .filter(|event| matches!(event, FfiItemEvent::TrackMetadataChanged { .. }))
+                    .count(),
+                1
+            );
         }
 
         #[kithara::test]

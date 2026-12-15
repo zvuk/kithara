@@ -186,6 +186,7 @@ class KitharaPlayerItem internal constructor(
     }.buffer(EVENT_BUFFER, BufferOverflow.DROP_OLDEST)
 
     private fun FfiItemEvent.toKitharaItemEvent(): KitharaItemEvent? = when (this) {
+        is FfiItemEvent.TrackMetadataChanged -> KitharaItemEvent.TrackMetadataChanged(metadata)
         is FfiItemEvent.DurationChanged -> KitharaItemEvent.DurationChanged(seconds)
         is FfiItemEvent.VariantsDiscovered -> KitharaItemEvent.VariantsDiscovered(variants.map { it.toKitharaVariant() })
         is FfiItemEvent.VariantSelected -> KitharaItemEvent.VariantSelected(variant.toKitharaVariant())
@@ -201,6 +202,7 @@ class KitharaPlayerItem internal constructor(
     private fun snapshot(): ItemState {
         val state = inner.state()
         return ItemState(
+            metadata = state.metadata,
             loadedRanges = state.loadedRanges.map {
                 ItemLoadedRange(start = it.startSeconds, duration = it.durationSeconds)
             },
@@ -224,6 +226,7 @@ data class ItemLoadedRange(
 )
 
 private fun FfiItemEvent.changesState(): Boolean = when (this) {
+    is FfiItemEvent.TrackMetadataChanged,
     is FfiItemEvent.StatusChanged,
     is FfiItemEvent.DurationChanged,
     is FfiItemEvent.LoadedRangesChanged,

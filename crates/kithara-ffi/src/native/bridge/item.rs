@@ -958,6 +958,35 @@ mod tests {
     }
 
     #[kithara::test]
+    fn playlists_loaded_preserves_already_resolved_track_tags() {
+        let item = AudioPlayerItem::new(FfiItemConfig::for_test("https://example.com/live.m3u8"));
+        let state = Arc::clone(&item.state);
+        let observer_impl = Arc::new(CollectingItemObserver::default());
+        let observer: Arc<dyn ItemObserver> = observer_impl.clone();
+        let tags = crate::types::FfiTrackMetadata::from(&kithara::decode::TrackMetadata {
+            title: Some("Resolved title".into()),
+            artist: Some("Artist".into()),
+            ..Default::default()
+        });
+        state.lock().absorb(&FfiItemEvent::TrackMetadataChanged {
+            metadata: tags.clone(),
+        });
+        ItemTracker::new(observer, state).dispatch(&ItemBusEvent::Hls(HlsEvent::PlaylistsLoaded {
+            duration: Some(Duration::from_secs(90)),
+            has_protected_content: false,
+            is_live: true,
+        }));
+        assert_eq!(item.state().metadata, tags);
+        assert_eq!(item.state().duration_seconds, Some(90.0));
+        assert!(
+            !observer_impl
+                .take_events()
+                .iter()
+                .any(|event| matches!(event, FfiItemEvent::TrackMetadataChanged { .. }))
+        );
+    }
+
+    #[kithara::test]
     fn decoder_changed_updates_duration_and_wakes_waiters() {
         let observer_impl = Arc::new(CollectingItemObserver::default());
         let observer: Arc<dyn ItemObserver> = observer_impl.clone();
