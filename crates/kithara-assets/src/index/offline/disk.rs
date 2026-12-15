@@ -18,8 +18,9 @@ use crate::{
 };
 
 impl OfflinePinIndex {
-    /// Hydrate `path` without replacing it. A missing file starts empty. A
-    /// corrupt file is kept byte-for-byte and remembered on the index.
+    /// Hydrate `path` without replacing it. A missing file starts empty. An
+    /// existing empty or corrupt file is kept byte-for-byte and remembered
+    /// on the index.
     pub(crate) fn with_persist_at(path: PathBuf, mut buffer: ByteBuffer) -> Self {
         let file = IndexFile::new(path);
         let initial = load_state(&file, &mut buffer);
@@ -32,11 +33,15 @@ impl OfflinePinIndex {
 }
 
 fn load_state(file: &IndexFile, buf: &mut ByteBuffer) -> OfflineState {
-    if let Err(error) = file.read_into(buf) {
-        return corrupt(&error.to_string());
+    let existing = match file.read_existing_into(buf) {
+        Ok(existing) => existing,
+        Err(error) => return corrupt(&error.to_string()),
+    };
+    if !existing {
+        return OfflineState::default();
     }
     if buf.is_empty() {
-        return OfflineState::default();
+        return corrupt("offline pin manifest is empty");
     }
     let owned = {
         let archived = match rkyv::access::<ArchivedOfflinePinsFile, RkyvError>(buf) {

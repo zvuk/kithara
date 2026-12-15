@@ -8,7 +8,7 @@ use kithara_platform::{CancelScope, CancelToken, sync::Arc};
 
 use super::{AssetStore, builder::AssetStoreConfig, chain::StoreChain, handle::StoreBackendInner};
 use crate::{
-    backend::{AssetDeleter, DiskAssetDeleter, DiskAssetStore, indexed_path},
+    backend::{AssetDeleter, DiskAssetDeleter, DiskAssetStore},
     decorator::{EvictDeps, EvictionEvents},
     index::{AvailabilityIndex, FlushHub, FlushPolicy, LruIndex, OfflinePinIndex, PinsIndex},
 };
@@ -63,7 +63,7 @@ where
     offline_index.attach_to(&hub);
 
     availability.enable_persistence(index_dir.join("availability.bin"), pools.get::<u8>());
-    availability.retain(|root, rel| indexed_path(&root_dir, root, rel).is_some_and(|p| p.exists()));
+    availability.reconcile_files(&root_dir);
     availability.attach_to(&hub);
     if offline_index.corruption().is_none()
         && let Err(error) = offline_index.reconcile(&availability)
@@ -86,6 +86,7 @@ where
         availability,
         Arc::clone(&deleter),
         Arc::clone(&config),
+        offline_index.clone(),
     ));
     let base = Arc::clone(&disk);
     let store = AssetStore::<S>::decorate_backend(

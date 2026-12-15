@@ -39,10 +39,15 @@ impl IndexFile {
     /// Read the whole snapshot into `buf`, which ends up holding exactly the
     /// bytes read. A file that does not exist yet reads as empty.
     pub(crate) fn read_into(&self, buf: &mut ByteBuffer) -> AssetsResult<()> {
+        self.read_existing_into(buf).map(|_| ())
+    }
+
+    /// Read an existing snapshot, returning false only when its path is absent.
+    pub(crate) fn read_existing_into(&self, buf: &mut ByteBuffer) -> AssetsResult<bool> {
         buf.clear();
         let mut file = match File::open(&self.path) {
             Ok(file) => file,
-            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(false),
             Err(error) => {
                 self.report_io_error("open", &error);
                 return Err(error.into());
@@ -66,7 +71,7 @@ impl IndexFile {
             }
         }
         buf.truncate(read);
-        Ok(())
+        Ok(true)
     }
 
     fn report_io_error(&self, operation: &'static str, error: &Error) {

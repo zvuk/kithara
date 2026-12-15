@@ -3,8 +3,8 @@
 use std::{fs, path::Path};
 
 use kithara_assets::{
-    AssetStore, AssetsError, OfflinePinKey, OfflinePinRecord, OfflinePinState, StorageBackend,
-    WriteSide,
+    AssetResourceState, AssetStore, AssetsError, OfflinePinKey, OfflinePinRecord, OfflinePinState,
+    StorageBackend, WriteSide,
 };
 use kithara_test_utils::{
     bufpool::{TestPools, pools},
@@ -655,4 +655,149 @@ fn offline_reservation_sum_cannot_wrap_at_the_largest_quota(
             quota: u64::MAX
         }
     ));
+}
+
+/// Damage applied to a committed payload between a clean close and reopen.
+enum PayloadDamage {
+    Truncated,
+    Grown,
+    Directory,
+}
+
+fn damage_payload(path: &Path, damage: PayloadDamage) {
+    match damage {
+        PayloadDamage::Truncated => {
+            fs::OpenOptions::new()
+                .write(true)
+                .open(path)
+                .unwrap()
+                .set_len(1)
+                .unwrap();
+        }
+        PayloadDamage::Grown => {
+            let mut bytes = fs::read(path).unwrap();
+            bytes.extend_from_slice(b"more");
+            fs::write(path, bytes).unwrap();
+        }
+        PayloadDamage::Directory => {
+            fs::remove_file(path).unwrap();
+            fs::create_dir(path).unwrap();
+        }
+    }
+}
+
+#[kithara::test(native, timeout(Long))]
+#[case::truncated(PayloadDamage::Truncated)]
+#[case::grown(PayloadDamage::Grown)]
+#[case::directory(PayloadDamage::Directory)]
+fn reopened_pin_fails_when_committed_payload_no_longer_matches(
+    #[case] damage: PayloadDamage,
+    temp_dir: kithara_test_utils::TestTempDir,
+) {
+    let dir = temp_dir.path();
+    let manifest = dir.join("_index").join("offline_pins.bin");
+    let (pinned, payload) = {
+        let store = open_store(dir, None, None, None);
+        let root = layout_root(&store, "track");
+        write_bytes(&store, "track", "track.bin", b"data");
+        let pinned = record(
+            "track",
+            None,
+            &root,
+            OfflinePinState::AvailableOffline { bytes: 4 },
+            &["track.bin"],
+        );
+        store.pin_offline(pinned.clone()).unwrap();
+        let payload = dir.join(&root).join("track.bin");
+        drop(store);
+        (pinned, payload)
+    };
+    let before = fs::read(&manifest).unwrap();
+    damage_payload(&payload, damage);
+
+    let store = open_store(dir, None, None, None);
+    let restored = store.offline_pin(&pinned.key).unwrap();
+    assert_eq!(
+        restored.state,
+        OfflinePinState::Failed {
+            reason: "missing committed payload on recovery".to_string(),
+        }
+    );
+    let scope = store.scope::<LiteralLayout>(&source("track")).unwrap();
+    let key = scope.key(&resource("track.bin")).unwrap();
+    assert_eq!(store.final_len(&key), None);
+    assert!(!store.contains_range(&key, 0..4));
+    assert!(matches!(
+        store.resource_state(&key).unwrap(),
+        AssetResourceState::Missing
+    ));
+    assert!(store.open_resource(&key, None).is_err());
+    assert!(store.offline_manifest_error().is_none());
+    assert_ne!(fs::read(&manifest).unwrap(), before);
+    assert!(payload.exists());
+}
+
+#[kithara::test(native, timeout(Long))]
+fn zero_byte_offline_manifest_blocks_mutation_and_keeps_payload(
+    temp_dir: kithara_test_utils::TestTempDir,
+) {
+    let dir = temp_dir.path();
+    let manifest = dir.join("_index").join("offline_pins.bin");
+    let root = {
+        let store = open_store(dir, None, None, None);
+        let root = layout_root(&store, "pinned");
+        write_bytes(&store, "pinned", "track.bin", b"keep");
+        drop(store);
+        root
+    };
+    fs::write(&manifest, b"").unwrap();
+
+    let store = open_store(dir, Some(1), None, None);
+    assert!(store.offline_manifest_error().is_some());
+    assert!(matches!(
+        store
+            .pin_offline(record(
+                "pinned",
+                None,
+                &root,
+                OfflinePinState::AvailableOffline { bytes: 4 },
+                &["track.bin"],
+            ))
+            .unwrap_err(),
+        AssetsError::CorruptOfflineManifest { .. }
+    ));
+    let other = store.scope::<LiteralLayout>(&source("other")).unwrap();
+    let other_key = other.key(&resource("track.bin")).unwrap();
+    let writer = pending(store.acquire_resource(&other_key, None).unwrap());
+    assert!(writer.write_at(0, b"next").is_err());
+    writer.abandon();
+    assert!(file_exists(dir, &root, "track.bin"));
+    let scope = store.scope::<LiteralLayout>(&source("pinned")).unwrap();
+    assert!(matches!(
+        scope.delete_asset().unwrap_err(),
+        AssetsError::CorruptOfflineManifest { .. }
+    ));
+    assert!(file_exists(dir, &root, "track.bin"));
+    assert!(fs::read(&manifest).unwrap().is_empty());
+}
+
+#[kithara::test(native, timeout(Long))]
+fn missing_offline_manifest_admits_a_pin(temp_dir: kithara_test_utils::TestTempDir) {
+    let dir = temp_dir.path();
+    let manifest = dir.join("_index").join("offline_pins.bin");
+    let store = open_store(dir, None, None, None);
+    assert!(!manifest.exists());
+    let pinned = record(
+        "track",
+        None,
+        "root",
+        OfflinePinState::AvailableOffline { bytes: 4 },
+        &["track.bin"],
+    );
+
+    store.pin_offline(pinned.clone()).unwrap();
+
+    assert!(store.offline_manifest_error().is_none());
+    assert_eq!(store.offline_pin(&pinned.key), Some(pinned));
+    assert!(!fs::read(&manifest).unwrap().is_empty());
 }

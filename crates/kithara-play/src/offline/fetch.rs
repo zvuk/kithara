@@ -206,10 +206,17 @@ where
         .publish(launch.generation, launch.record.clone())
 }
 
+/// Checkpoint availability, which barriers the committed payloads, before the
+/// pin is published as [`OfflinePinState::AvailableOffline`].
 pub(super) fn finish<S>(launch: &mut Launch<S>, bytes: u64) -> Result<bool, crate::PlayError>
 where
     S: HasPool<u8> + Send + Sync + 'static,
 {
+    launch
+        .inner
+        .store
+        .checkpoint()
+        .map_err(|error| offline(&error))?;
     launch.record.state = OfflinePinState::AvailableOffline { bytes };
     launch
         .inner
@@ -276,9 +283,10 @@ where
         u64::MAX,
     )
     .await?;
-    let Some((_, body)) = fetched else {
+    let Some((headers, body)) = fetched else {
         return Ok(None);
     };
+    full_object(&headers, &body)?;
     if !note(
         launch,
         progress(launch).saturating_add(body.len() as u64),
@@ -287,6 +295,17 @@ where
     {
         return Ok(None);
     }
+    store_fetched(launch, key, body)
+}
+
+fn store_fetched<S>(
+    launch: &Launch<S>,
+    key: &ResourceKey,
+    body: ByteBuffer,
+) -> Result<Option<ByteBuffer>, crate::PlayError>
+where
+    S: HasPool<u8> + Send + Sync + 'static,
+{
     match launch
         .inner
         .store
@@ -380,6 +399,77 @@ pub(super) fn content_start(headers: &Headers) -> Option<u64> {
     span.split('-').next()?.trim().parse().ok()
 }
 
+/// Require the open-ended object fetch to be that whole representation.
+/// A 200 without `Content-Range` honors `Content-Length` when the header is present.
+fn full_object(headers: &Headers, body: &[u8]) -> Result<(), crate::PlayError> {
+    let len = body_len(body)?;
+    if let Some(header) = headers.get("content-range") {
+        bounded_object(header, len)?;
+    }
+    declared_length(headers, len)
+}
+
+fn bounded_object(header: &str, len: u64) -> Result<(), crate::PlayError> {
+    let span = object_span(header)?;
+    if span.start != 0 || span.total != len || span.end.checked_add(1) != Some(span.total) {
+        return Err(offline("offline object is incomplete"));
+    }
+    Ok(())
+}
+
+fn declared_length(headers: &Headers, len: u64) -> Result<(), crate::PlayError> {
+    let Some(raw) = headers.get("content-length") else {
+        return Ok(());
+    };
+    let declared = raw
+        .trim()
+        .parse::<u64>()
+        .map_err(|_| offline("invalid offline Content-Length"))?;
+    if declared != len {
+        return Err(offline(
+            "offline object length does not match Content-Length",
+        ));
+    }
+    Ok(())
+}
+
+struct ByteSpan {
+    start: u64,
+    end: u64,
+    total: u64,
+}
+
+fn object_span(header: &str) -> Result<ByteSpan, crate::PlayError> {
+    let (unit, value) = header
+        .trim()
+        .split_once(' ')
+        .ok_or_else(|| offline("invalid offline Content-Range"))?;
+    if !unit.eq_ignore_ascii_case("bytes") {
+        return Err(offline("invalid offline Content-Range"));
+    }
+    let (interval, total) = value
+        .split_once('/')
+        .ok_or_else(|| offline("invalid offline Content-Range"))?;
+    let (start, end) = interval
+        .split_once('-')
+        .ok_or_else(|| offline("invalid offline Content-Range"))?;
+    Ok(ByteSpan {
+        start: range_number(start)?,
+        end: range_number(end)?,
+        total: range_number(total)?,
+    })
+}
+
+fn range_number(raw: &str) -> Result<u64, crate::PlayError> {
+    raw.trim()
+        .parse()
+        .map_err(|_| offline("invalid offline Content-Range"))
+}
+
+fn body_len(body: &[u8]) -> Result<u64, crate::PlayError> {
+    u64::try_from(body.len()).map_err(|_| offline("offline object is too large"))
+}
+
 fn read_committed<S>(
     store: &AssetStore<S>,
     key: &ResourceKey,
@@ -468,4 +558,33 @@ where
         .offline_pin(&launch.identity.key)
         .as_ref()
         .map_or(0, noted_bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use kithara_test_utils::kithara;
+
+    use super::{Headers, full_object};
+
+    #[kithara::test]
+    #[case::full_range(Some("bytes 0-3/4"), Some("4"), true)]
+    #[case::mixed_case_unit(Some("Bytes 0-3/4"), Some("4"), true)]
+    #[case::partial_range(Some("bytes 0-3/8"), Some("4"), false)]
+    #[case::unknown_total(Some("bytes 0-3/*"), Some("4"), false)]
+    #[case::truncated_body(None, Some("8"), false)]
+    #[case::full_body(None, Some("4"), true)]
+    fn full_objects_require_complete_representations(
+        #[case] range: Option<&str>,
+        #[case] length: Option<&str>,
+        #[case] valid: bool,
+    ) {
+        let mut headers = Headers::default();
+        if let Some(range) = range {
+            headers.insert("content-range", range);
+        }
+        if let Some(length) = length {
+            headers.insert("content-length", length);
+        }
+        assert_eq!(full_object(&headers, b"data").is_ok(), valid);
+    }
 }

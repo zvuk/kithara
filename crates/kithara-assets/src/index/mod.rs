@@ -11,7 +11,7 @@ mod transaction;
 
 pub(crate) use availability::{AvailabilityIndex, ScopedAvailabilityObserver};
 pub(crate) use lru::{EvictConfig, LruIndex};
-pub(crate) use offline::OfflinePinIndex;
+pub(crate) use offline::{OfflinePinIndex, WriteChange};
 pub use offline::{OfflinePinKey, OfflinePinRecord, OfflinePinState};
 pub(crate) use pending::{DemandEntry, PendingResourceIndex};
 pub(crate) use pending_resource::RemoveResource;
