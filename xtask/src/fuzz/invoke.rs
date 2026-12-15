@@ -281,7 +281,7 @@ fn admit_options_from_help(help: &str, options: &[String]) -> Result<()> {
     Ok(())
 }
 
-fn corpus_identity(root: &Path, dir: &Path) -> Result<CorpusIdentity> {
+pub(crate) fn corpus_identity(root: &Path, dir: &Path) -> Result<CorpusIdentity> {
     let mut files = Vec::new();
     for entry in fs::read_dir(dir).with_context(|| format!("reading {}", dir.display()))? {
         let entry = entry?;

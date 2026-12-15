@@ -8,9 +8,9 @@ use kithara_platform::{CancelScope, CancelToken, sync::Arc};
 
 use super::{AssetStore, builder::AssetStoreConfig, chain::StoreChain, handle::StoreBackendInner};
 use crate::{
-    backend::{AssetDeleter, DiskAssetDeleter, DiskAssetStore, indexed_path},
+    backend::{AssetDeleter, DiskAssetDeleter, DiskAssetStore},
     decorator::{EvictDeps, EvictionEvents},
-    index::{AvailabilityIndex, FlushHub, FlushPolicy, LruIndex, PinsIndex},
+    index::{AvailabilityIndex, FlushHub, FlushPolicy, LruIndex, OfflinePinIndex, PinsIndex},
 };
 
 /// Fully decorated chain over the disk base store.
@@ -56,38 +56,51 @@ where
     let index_dir = root_dir.join("_index");
     let pins = PinsIndex::with_persist_at(index_dir.join("pins.bin"), pools.get::<u8>());
     let lru = LruIndex::with_persist_at(index_dir.join("lru.bin"), pools.get::<u8>());
+    let offline_index =
+        OfflinePinIndex::with_persist_at(index_dir.join("offline_pins.bin"), pools.get::<u8>());
     pins.attach_to(&hub);
     lru.attach_to(&hub);
+    offline_index.attach_to(&hub);
 
-    let deleter: Arc<dyn AssetDeleter> = Arc::new(DiskAssetDeleter::new(
+    availability.enable_persistence(index_dir.join("availability.bin"), pools.get::<u8>());
+    availability.reconcile_files(&root_dir);
+    availability.attach_to(&hub);
+    if offline_index.corruption().is_none()
+        && let Err(error) = offline_index.reconcile(&availability)
+    {
+        tracing::error!(%error, "offline pin reconciliation was not persisted");
+        offline_index.recovery_failed(&availability, error.to_string());
+    }
+
+    let deleter: Arc<dyn AssetDeleter> = Arc::new(DiskAssetDeleter::with_offline(
         root_dir.clone(),
         availability.clone(),
         pins.clone(),
         lru.clone(),
+        offline_index.clone(),
     ));
-
-    availability.enable_persistence(index_dir.join("availability.bin"), pools.get::<u8>());
-    availability.retain(|root, rel| indexed_path(&root_dir, root, rel).is_some_and(|p| p.exists()));
-    availability.attach_to(&hub);
 
     let disk = Arc::new(DiskAssetStore::with_config(
         root_dir,
         cancel.clone(),
-        availability,
+        availability.clone(),
         Arc::clone(&deleter),
         Arc::clone(&config),
+        offline_index.clone(),
     ));
     let base = Arc::clone(&disk);
     let store = AssetStore::<S>::decorate_backend(
         disk,
         EvictDeps {
-            lru,
-            deleter,
+            lru: lru.clone(),
+            deleter: Arc::clone(&deleter),
             config,
             cancel,
             events: EvictionEvents::new(event_bus),
-            pins,
+            offline: offline_index.clone(),
+            pins: pins.clone(),
         },
+        availability,
         None,
         false,
     );
@@ -95,7 +108,21 @@ where
     StoreBackendInner::Disk {
         store,
         base: Some(base),
+        offline: OfflineRuntime {
+            deleter,
+            index: offline_index,
+            lru,
+            pins,
+        },
     }
+}
+
+/// Shared offline-pin handles the disk store and its deleter both use.
+pub(super) struct OfflineRuntime {
+    pub(super) deleter: Arc<dyn AssetDeleter>,
+    pub(super) index: OfflinePinIndex,
+    pub(super) lru: LruIndex,
+    pub(super) pins: PinsIndex,
 }
 
 /// Unique throwaway disk root used when the builder gets no backend.

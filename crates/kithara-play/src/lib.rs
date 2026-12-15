@@ -5,11 +5,13 @@
 mod error;
 mod failure;
 mod guard;
+mod peer;
 #[cfg(test)]
 pub(crate) use kithara_test_utils::bufpool as test_pools;
 use serde as _;
 
 pub mod api;
+pub mod offline;
 pub mod player;
 pub mod policy;
 pub mod resource;
@@ -30,7 +32,9 @@ pub use api::{
 };
 pub use error::PlayError;
 pub use failure::{SourceFailure, SourceFailureKind, find_net_cause};
-pub use kithara_assets::{AssetLayout, DefaultLayout};
+pub use kithara_assets::{
+    AssetLayout, DefaultLayout, OfflinePinKey, OfflinePinRecord, OfflinePinState,
+};
 pub use kithara_audio::SeekOutcome;
 pub use kithara_effects::{
     GainDb,
@@ -61,6 +65,9 @@ pub use kithara_sync::{MIN_SPEED, TempoTrajectory};
 pub use kithara_warp::{
     BeatGrid, BeatGridId, BeatGridSnapshot, Pitch, PitchStep, Semitones, StretchKind, WarpControls,
     WarpControlsChange,
+};
+pub use offline::{
+    OfflineDownloadManager, OfflineDownloadStatus, OfflinePinEntry, OfflinePinRequest,
 };
 pub use player::{
     Bound, DeckControl, DeckPass, HostedDeck, Outbox, Player, PlayerConfig, PlayerFactory,

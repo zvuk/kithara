@@ -1,6 +1,6 @@
 use core::num::NonZeroUsize;
 
-use kithara_dsp::param::{MIN_SETTLE_RATIO, SmootherConfig};
+use kithara_dsp::param::{DEFAULT_SMOOTH_SECONDS, MIN_SETTLE_RATIO, SmootherConfig};
 
 pub(crate) const EQ_BLOCK_FRAMES: usize = 256;
 /// Highest cutoff the deck filter knob map gives, as a share of the sample
@@ -83,3 +83,14 @@ pub(crate) const PHASER_STAGES: usize = 6;
 pub(crate) const PHASER_OCTAVES: f64 = 2.0;
 /// LFO phase lead of the right phaser channel, in turns.
 pub(crate) const PHASER_STEREO_TURNS: f64 = 0.25;
+
+/// Fixed 12 dB per octave rumble cutoff of the sub-mono processor, in hertz.
+pub(crate) const SUB_MONO_LOW_CUT_HZ: f64 = 25.0;
+/// Gain from a stereo sum or difference to its mid or side plane.
+pub(crate) const SUB_MONO_MID_SIDE: f32 = 0.5;
+/// Glide of a sub-mono crossover change: the shared one-pole at its default
+/// time, settling at the finest step so the end of a glide does not step.
+pub(crate) const SUB_MONO_SMOOTHING: SmootherConfig = SmootherConfig {
+    smooth_seconds: DEFAULT_SMOOTH_SECONDS,
+    settle_ratio: MIN_SETTLE_RATIO,
+};

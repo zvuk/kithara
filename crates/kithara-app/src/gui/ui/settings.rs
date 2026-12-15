@@ -1,9 +1,13 @@
 use std::{cell::RefCell, rc::Rc};
 
-use ::kithara::ui::{
-    app::Ui,
-    draw::Pt,
-    interact::{Input, Key, Modifiers},
+use ::kithara::{
+    platform::time::Duration,
+    ui::{
+        app::{App, Ui},
+        draw::Pt,
+        interact::{Input, Key, Modifiers, Scroll},
+        render::ReadValue,
+    },
 };
 use kithara_app_library::Registration;
 use kithara_test_utils::kithara;
@@ -102,4 +106,61 @@ fn the_built_in_playback_section_stands_when_no_source_fills_the_settings() {
             "the crossfade row draws its unit control"
         );
     });
+}
+
+#[kithara::test(native)]
+fn settings_edits_and_reads_the_crossfade_without_waiting_for_the_engine() {
+    for (size, bar) in [(TALL, "bar"), ((1280, 480), "micro-bar")] {
+        studio(Vec::new(), size, |ui| {
+            let path = |id: &str| format!("{bar}/settings/detail/settings-playback/{id}");
+            let scalar = |ui: &Ui<'_, Studio>, endpoint: &str| {
+                ui.app().reads(|reads| match reads.get(endpoint) {
+                    Some(ReadValue::Scalar(value)) => value,
+                    other => panic!("{endpoint}: {other:?}"),
+                })
+            };
+            open(ui, bar);
+            let label = laid(ui, &path("crossfade-label")).expect("the row label stands");
+            let value = laid(ui, &path("value")).expect("the Scalar stands");
+            let unit = laid(ui, &path("crossfade-unit")).expect("the unit stands");
+            assert_eq!(unit.h, 26.0);
+            assert!(label.x + label.w <= value.x);
+            assert!(value.x + value.w <= unit.x);
+            assert_eq!(scalar(ui, "mix.crossfade_duration_unit_index"), 1.0);
+            click(
+                ui,
+                Pt {
+                    x: unit.x + unit.w / 4.0,
+                    y: unit.y + unit.h / 2.0,
+                },
+            );
+            assert_eq!(scalar(ui, "mix.crossfade_duration_unit_index"), 0.0);
+            let before = scalar(ui, "mix.crossfade_duration_value");
+            click(
+                ui,
+                Pt {
+                    x: value.x + value.w / 2.0,
+                    y: value.y + value.h / 2.0,
+                },
+            );
+            ui.input(Input::Wheel(Scroll::lines(-1.0)));
+            assert_eq!(scalar(ui, "mix.crossfade_duration_value"), before + 1.0);
+            for _ in 0..3 {
+                ui.frame(Duration::from_millis(16));
+                assert_eq!(scalar(ui, "mix.crossfade_duration_unit_index"), 0.0);
+                assert_eq!(scalar(ui, "mix.crossfade_duration_value"), before + 1.0);
+            }
+            click(
+                ui,
+                Pt {
+                    x: unit.x + unit.w * 0.75,
+                    y: unit.y + unit.h / 2.0,
+                },
+            );
+            assert_eq!(scalar(ui, "mix.crossfade_duration_unit_index"), 1.0);
+            assert_eq!(scalar(ui, "mix.crossfade_duration_value"), before + 1.0);
+            escape(ui);
+            assert!(standing(ui).is_empty());
+        });
+    }
 }

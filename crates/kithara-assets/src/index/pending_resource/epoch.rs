@@ -199,6 +199,46 @@ where
         state.is_current_writer(&self.identity.claim)
     }
 
+    /// Release writer ownership while keeping the bytes `[0, written_offset)`
+    /// this epoch wrote, for a successor consumer.
+    ///
+    /// The session keeps its writer and outlives its consumers until one of
+    /// them attaches, so the prefix stays in storage and in the availability
+    /// index in between. A store keeps one such session at a time: leaving
+    /// another discards the prefix nobody claimed. The prefix is retained
+    /// under the session's locks, before a successor can observe the released
+    /// writer, so the successor's first write is never truncated.
+    pub fn leave(&self, written_offset: u64) -> WriterOutcome<()> {
+        let session = &self.identity.session;
+        let slot = &session.slot;
+        if !self.is_current() || slot.writer_cancel.is_cancelled() {
+            return WriterOutcome::Stale;
+        }
+        session.inner.discard_retained(&session.key);
+        let Entry::Occupied(occupied) = session.inner.slots.entry(session.key.clone()) else {
+            return WriterOutcome::Stale;
+        };
+        if !Arc::ptr_eq(occupied.get(), slot) {
+            return WriterOutcome::Stale;
+        }
+        let mut state = slot.state.lock();
+        if !state.is_current_writer(&self.identity.claim) {
+            return WriterOutcome::Stale;
+        }
+        state.retained = true;
+        state.writer_claim = None;
+        let wakers = state.peer_wakers();
+        session
+            .inner
+            .availability
+            .retain_prefix(&session.key, written_offset);
+        drop(state);
+        drop(occupied);
+
+        wake(wakers);
+        WriterOutcome::Current(())
+    }
+
     /// Relinquish writer ownership without abandoning the shared writer.
     pub fn relinquish(&self) -> WriterOutcome<()> {
         let session = &self.identity.session;

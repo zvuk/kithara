@@ -1317,4 +1317,134 @@ mod tests {
             ]
         );
     }
+
+    /// A selected CI affected or sandbox route that carries the encoded-media
+    /// fuzz campaign has to declare the target metadata (the target source and
+    /// its `tests/fuzz/Cargo.toml` policy manifest), the prepared seeds, the
+    /// sealed invocation record, and the prepared and working corpus paths as
+    /// inputs and keys. A pass cached from static source alone is never a
+    /// fresh campaign.
+    ///
+    /// Named affected profiles declare the fuzz evidence custody contract
+    /// beside their owners, so a route that carries the campaign declares its
+    /// inputs instead of routing by package alone. A route that covers none of
+    /// the campaign paths may declare nothing; a route that covers one of them
+    /// has to cover every campaign input class with declared inputs and bind
+    /// each class with its trust key.
+    ///
+    /// The generic `**/Cargo.toml` profile routes manifest edits to the
+    /// config-tooling packages and carries no campaign. The campaign enters a
+    /// route through its execution inputs or a fuzz-carrying lane, which is
+    /// what this test watches.
+    #[test]
+    fn no_affected_route_carries_the_encoded_media_campaign_without_its_input_declarations()
+    -> Result<()> {
+        type DeclaredGroup<'a> = (&'a str, &'a BTreeSet<String>, &'a [&'a str]);
+        let root = crate::testing::workspace::root();
+        let project = ProjectConfig::load(&root)?;
+        let profiles: BTreeMap<String, NamedInput> = toml::Value::Table(project.affected.clone())
+            .try_into()
+            .context("parse affected profiles")?;
+        let lanes = KitharaExt::load(&root)?.ci.lanes;
+        let campaign_paths = [
+            "tests/fuzz/fuzz_targets/encoded_media_decode.rs",
+            "tests/fuzz/fuzz_targets",
+            "crates/kithara-test-fixtures/seeds/encoded-media",
+            "crates/kithara-test-fixtures/seeds/encoded-media/wav_pcm16_valid.wav",
+            "tests/fuzz/artifacts",
+            "tests/fuzz/artifacts/encoded_media_decode/receipts/custody.json",
+        ];
+        for (glob, input) in &profiles {
+            let pattern =
+                glob::Pattern::new(glob).with_context(|| format!("parse affected input {glob}"))?;
+            if let Some(custody) = &input.custody {
+                if campaign_paths.iter().any(|path| pattern.matches(path)) {
+                    let declared: [DeclaredGroup<'_>; 4] = [
+                        (
+                            "config",
+                            &custody.config,
+                            &[
+                                "tests/fuzz/fuzz_targets/encoded_media_decode.rs",
+                                "tests/fuzz/Cargo.toml",
+                            ],
+                        ),
+                        (
+                            "corpus",
+                            &custody.corpus,
+                            &[
+                                "crates/kithara-test-fixtures/seeds/encoded-media",
+                                "crates/kithara-test-fixtures/seeds/encoded-media/wav_pcm16_valid.wav",
+                                "tests/fuzz/artifacts/encoded_media_decode/corpus-1/wav_pcm16_valid.wav",
+                            ],
+                        ),
+                        (
+                            "invocation",
+                            &custody.invocation,
+                            &[
+                                "tests/fuzz/artifacts/encoded_media_decode/receipts/invocation-1.json",
+                            ],
+                        ),
+                        (
+                            "retrieval",
+                            &custody.retrieval,
+                            &["tests/fuzz/artifacts/encoded_media_decode/receipts/custody-1.json"],
+                        ),
+                    ];
+                    for (class, inputs, paths) in declared {
+                        for path in paths {
+                            assert!(
+                                inputs.iter().any(|spec| {
+                                    glob::Pattern::new(spec)
+                                        .is_ok_and(|parsed| parsed.matches(path))
+                                }),
+                                "affected profile {glob} carries the encoded-media campaign but \
+                                 declares no {class} input covering {path}"
+                            );
+                        }
+                    }
+                    for key in ["manifest_checksum", "record_checksum", "policy_checksum"] {
+                        assert!(
+                            custody.trust.contains(key),
+                            "affected profile {glob} carries the encoded-media campaign but \
+                             declares no {key} for its inputs"
+                        );
+                    }
+                }
+            } else {
+                for path in campaign_paths {
+                    assert!(
+                        !pattern.matches(path),
+                        "affected profile {glob} covers {path}; a route that covers it must declare \
+                         the target metadata (the target source and its tests/fuzz/Cargo.toml policy \
+                         manifest), the prepared seeds, the sealed invocation record, and the \
+                         prepared and working corpus paths as inputs and keys"
+                    );
+                }
+            }
+            for id in &input.configurations {
+                let lane_name = match id.split_once('/') {
+                    Some((name, _)) => name,
+                    None => id.as_str(),
+                };
+                let lane = lanes.get(lane_name).with_context(|| {
+                    format!("affected profile {glob} references unknown configuration {id}")
+                })?;
+                let runs_campaign = lane.steps.iter().any(|step| {
+                    step.args
+                        .iter()
+                        .any(|arg| arg == "fuzz" || arg == "fuzz-custody")
+                        || step.args_by_kind.values().any(|args| {
+                            args.iter()
+                                .any(|arg| arg == "fuzz" || arg == "fuzz-custody")
+                        })
+                });
+                assert!(
+                    !runs_campaign,
+                    "affected profile {glob} configuration {id} names lane {lane_name}, which \
+                     runs the fuzz campaign"
+                );
+            }
+        }
+        Ok(())
+    }
 }

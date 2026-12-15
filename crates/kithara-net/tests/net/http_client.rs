@@ -436,7 +436,6 @@ async fn test_head_success(client: &HttpClient, url: Url) -> Result<Headers, Net
 #[kithara::test(tokio, timeout(Long), hang_timeout_secs(1), platform = [default, android(feature = "client-host")])]
 #[case("/test", b"Hello, World!")]
 #[case("/headers", b"Headers received")]
-
 async fn test_get_bytes_success_cases(
     #[future] test_server: TestServer,
     http_client: HttpClient,
@@ -501,7 +500,6 @@ async fn test_stream_success_cases(
 #[case(7, Some(11), b"World")]
 #[case(0, Some(4), b"Hello")]
 #[case(7, None, b"World!")]
-
 async fn test_get_range_success_cases(
     #[future] test_server: TestServer,
     http_client: HttpClient,
@@ -530,7 +528,6 @@ async fn test_head_success_case(#[future] test_server: TestServer, http_client: 
 }
 
 #[kithara::test(tokio, timeout(Long), hang_timeout_secs(1), platform = [default, android(feature = "client-host")])]
-
 async fn test_range_on_non_range_supporting_server(
     #[future] test_server: TestServer,
     http_client: HttpClient,
@@ -554,7 +551,6 @@ async fn test_range_on_non_range_supporting_server(
 }
 
 #[kithara::test(tokio, timeout(Quick), hang_timeout_secs(1), platform = [default, android(feature = "client-host")])]
-
 async fn test_invalid_url() {
     let url = Url::parse("http://192.0.2.1:9999/invalid").unwrap();
 
@@ -610,7 +606,6 @@ async fn test_net_builder_with_custom_options() {
     None,
     0xfe
 )]
-
 async fn test_key_request_passthrough(
     #[case] path: &str,
     #[case] bearer: Option<&str>,
@@ -646,7 +641,6 @@ async fn test_key_request_passthrough(
     400,
     "wrong query params"
 )]
-
 async fn test_key_request_rejects_bad_credentials(
     #[case] path: &str,
     #[case] bearer: Option<&str>,
@@ -663,7 +657,6 @@ async fn test_key_request_rejects_bad_credentials(
 }
 
 #[kithara::test(tokio, platform = [default, android(feature = "client-host")])]
-
 async fn test_key_request_range_with_headers() {
     let server = key_test_server().await;
     let client = HttpClient::new(NetOptions::default(), pools(), CancelToken::never());
@@ -757,7 +750,6 @@ impl NetObserver for HeadArrivals {
     TimeoutOp::GetRange { start: 0, end: Some(10) },
     Err(NetError::Timeout),
     0)]
-
 async fn inactivity_timeout_bounds_silence_not_total_time(
     #[case] path: &str,
     #[case] inactivity: Duration,
@@ -839,7 +831,6 @@ impl NetObserver for BackoffStarted {
     hang_timeout_secs(1),
     platform = [default, android(feature = "client-host")],
 )]
-
 async fn cancel_during_backoff_ends_the_call_without_the_delay() {
     let server = TestServer::new(test_router()).await;
     let cancel = CancelToken::root();
@@ -1041,7 +1032,6 @@ async fn call(client: &HttpClient, url: Url, op: Op) -> Result<Vec<u8>, NetError
 #[case::stream(Op::Stream)]
 #[case::range(Op::Range)]
 #[case::head(Op::Head)]
-
 async fn an_observed_handle_reports_every_attempt(#[case] op: Op) {
     let server = TestServer::new(test_router()).await;
     let client = fast_retry_client();

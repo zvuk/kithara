@@ -1,6 +1,8 @@
 package com.kithara.example.ui.player
 
 import android.app.Application
+import android.app.PendingIntent
+import android.content.Intent
 import android.os.SystemClock
 import android.util.Log
 import androidx.lifecycle.AndroidViewModel
@@ -19,10 +21,15 @@ import com.kithara.OutputLevels
 import com.kithara.PlayerStatus
 import com.kithara.TrackStatus
 import com.kithara.Transition
+import com.kithara.example.MainActivity
 import com.kithara.example.drm.ZvukKeyProcessor
 import com.kithara.example.drm.readZvukAuthToken
 import com.kithara.example.drm.readZvukCipherKey
+import com.kithara.example.playback.ExamplePlaybackService
 import com.kithara.ffi.FfiAbrMode
+import com.kithara.media3.KitharaForegroundServiceController
+import com.kithara.media3.KitharaMediaSessionAdapter
+import com.kithara.media3.KitharaTrackMetadata
 import com.kithara.okhttp.OkHttpTransport
 import java.io.File
 import kotlinx.coroutines.Job
@@ -43,6 +50,32 @@ internal class PlayerViewModel(application: Application) : AndroidViewModel(appl
     val uiState: StateFlow<PlayerUiState> = _uiState.asStateFlow()
 
     private val player: KitharaPlayer = createPlayer(application)
+
+    private val sessionActivity: PendingIntent = PendingIntent.getActivity(
+        application,
+        0,
+        Intent(application, MainActivity::class.java),
+        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+    )
+
+    private val mediaSessionAdapter = KitharaMediaSessionAdapter(
+        context = application,
+        player = player,
+        sessionActivity = sessionActivity,
+        metadataProvider = { itemId, url ->
+            val entry = _uiState.value.playlist.firstOrNull { it.id == itemId }
+            KitharaTrackMetadata(
+                title = entry?.name ?: resolveTrackTitle(url),
+                artist = "Kithara",
+            )
+        },
+    )
+
+    private val foregroundServiceController = KitharaForegroundServiceController(
+        context = application,
+        serviceClass = ExamplePlaybackService::class.java,
+        adapter = mediaSessionAdapter,
+    )
 
     /**
      * Per-item event subscriptions keyed by [KitharaPlayerItem.id]. Variant
@@ -95,6 +128,8 @@ internal class PlayerViewModel(application: Application) : AndroidViewModel(appl
         super.onCleared()
         itemSubscriptions.values.forEach { it.cancel() }
         itemSubscriptions.clear()
+        foregroundServiceController.close()
+        mediaSessionAdapter.close()
         player.use {
             it.pause()
             it.removeAllItems()
@@ -228,6 +263,7 @@ internal class PlayerViewModel(application: Application) : AndroidViewModel(appl
         _uiState.update { state ->
             state.copy(playlist = state.playlist.filterNot { it.id == trackId })
         }
+        mediaSessionAdapter.invalidateMetadata()
     }
 
     private fun onSeekStarted() {
@@ -253,7 +289,7 @@ internal class PlayerViewModel(application: Application) : AndroidViewModel(appl
     private fun createPlayer(application: Application): KitharaPlayer {
         Kithara.initialize(
             application,
-            OkHttpTransport(OkHttpClient()),
+            sharedTransport,
             logLevel = LogLevel.Debug,
         )
 
@@ -304,6 +340,7 @@ internal class PlayerViewModel(application: Application) : AndroidViewModel(appl
         val entry = PlaylistEntry(id = item.id, name = name, url = url)
         val wasEmpty = _uiState.value.playlist.isEmpty()
         _uiState.update { it.copy(playlist = it.playlist + entry) }
+        mediaSessionAdapter.invalidateMetadata()
 
         if (autoPlay && wasEmpty) {
             switchTo(entry.id, Transition.Cut)
@@ -385,6 +422,12 @@ internal class PlayerViewModel(application: Application) : AndroidViewModel(appl
             is KitharaPlayerEvent.QueueEnded -> _uiState.update {
                 it.copy(isPlaying = false, errorMessage = "Playlist ended")
             }
+
+            KitharaPlayerEvent.AudioFocusDenied -> _uiState.update {
+                it.copy(isPlaying = false, errorMessage = "Audio focus denied")
+            }
+
+            is KitharaPlayerEvent.AudioRouteChanged -> Unit
 
             is KitharaPlayerEvent.QueueItemRemoved,
             is KitharaPlayerEvent.CrossfadeSettingsChanged,
@@ -482,6 +525,8 @@ internal class PlayerViewModel(application: Application) : AndroidViewModel(appl
     private fun resolveTrackTitle(source: String): String =
         source.substringAfterLast(File.separatorChar).ifBlank { source }
 }
+
+private val sharedTransport by lazy { OkHttpTransport(OkHttpClient()) }
 
 private const val METER_TICK_MILLIS = 34L
 private const val TAG = "KitharaExample"

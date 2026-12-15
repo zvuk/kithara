@@ -568,7 +568,7 @@ async fn a_failure_is_worded_by_its_cause() {
             "Synthetic failure",
         ),
         (
-            reply(include_str!("../../tests/fixtures/graphql_error.json")),
+            reply(r#"{"errors":[{"message":"Synthetic service error"}]}"#),
             "Synthetic service error",
         ),
         (status(401), "Zvuk rejected the authentication token"),
@@ -622,13 +622,17 @@ async fn reads_and_reactions_use_their_own_transports_and_a_reaction_needs_its_c
     let like = Unimock::new(
         NetMock::post_bytes
             .next_call(matching!((_, request, _) if String::from_utf8_lossy(request).contains(r#"addItem(id: \"1000\""#)))
-            .returns(Ok(Bytes::from_static(include_bytes!("../../tests/fixtures/like.json")))),
+            .returns(Ok(Bytes::from_static(
+                br#"{"data":{"collection":{"addItem":null}}}"#,
+            ))),
     );
     assert!(react(like, true).await.is_ok());
     let unlike = Unimock::new(
         NetMock::post_bytes
             .next_call(matching!((_, request, _) if String::from_utf8_lossy(request).contains(r#"removeItem(id: \"1000\""#)))
-            .returns(Ok(Bytes::from_static(include_bytes!("../../tests/fixtures/unlike.json")))),
+            .returns(Ok(Bytes::from_static(
+                br#"{"data":{"collection":{"removeItem":null}}}"#,
+            ))),
     );
     assert!(react(unlike, false).await.is_ok());
     assert!(matches!(

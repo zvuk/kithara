@@ -48,6 +48,7 @@ android {
 
 dependencies {
     implementation(project(":lib"))
+    implementation(project(":media3"))
     implementation(project(":okhttp"))
     implementation(libs.okhttp)
     implementation(platform(libs.androidx.compose.bom))

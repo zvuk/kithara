@@ -37,6 +37,9 @@ pub(crate) struct DemandState<S> {
     pub(crate) reader: Option<AssetReader<S>>,
     pub(crate) phase: SessionPhase,
     pub(crate) entries: Vec<Arc<DemandEntry>>,
+    /// A writer left this session for a successor, so it outlives its
+    /// consumers until one of them attaches or takes the writer.
+    pub(in crate::index) retained: bool,
     pub(super) writer: Option<AssetWriter<S>>,
     pub(super) writer_claim: Option<Arc<WriterClaim>>,
 }
@@ -56,6 +59,7 @@ impl<S> DemandState<S> {
             consumer: Arc::clone(consumer),
         });
         self.writer_claim = Some(Arc::clone(&claim));
+        self.retained = false;
         Some(claim)
     }
 
@@ -126,6 +130,7 @@ where
             state: Mutex::new(DemandState {
                 entries: vec![consumer],
                 phase: SessionPhase::Active,
+                retained: false,
                 writer_claim: None,
                 reader: Some(reader),
                 writer: Some(writer),

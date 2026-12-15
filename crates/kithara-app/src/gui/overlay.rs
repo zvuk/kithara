@@ -111,6 +111,13 @@ mod tests {
             assert_eq!(rig.applied_seq(), before);
             assert_eq!(rig.scalar("mix.crossfade_duration_unit_index"), 0.0);
             assert_eq!(rig.scalar("mix.crossfade_duration_value"), 2.0);
+            for _ in 0..3 {
+                rig.frame();
+                assert_eq!(rig.applied_seq(), before);
+                assert_eq!(rig.scalar("mix.crossfade_duration_unit_index"), 0.0);
+                assert_eq!(rig.scalar("mix.crossfade_duration_value"), 2.0);
+                assert_eq!(rig.text("mix.crossfade_duration_text").as_deref(), Some("2"));
+            }
             assert_eq!(rig.pump().len(), 2);
             rig.frame();
             for queue in &rig.queues {
@@ -132,6 +139,11 @@ mod tests {
             }
             assert!(rig.pump().is_empty());
             assert_eq!(rig.scalar("mix.crossfade_duration_value"), 2.0);
+            for _ in 0..3 {
+                rig.frame();
+                assert_eq!(rig.scalar("mix.crossfade_duration_unit_index"), 0.0);
+            }
+            assert!(rig.pump().is_empty(), "ticks never convert authored bars to seconds");
             rig.send(
                 "bar/settings/detail/settings-playback/crossfade-unit",
                 ControlAction::SelectIndex(1),

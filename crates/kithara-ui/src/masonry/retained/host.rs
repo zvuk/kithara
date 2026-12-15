@@ -14,10 +14,7 @@ use super::{
     flex::{ChildLayout, Flex},
     leaf::{Leaf, TextFace, TextFaces, WindowLeafLayer},
     modal::ModalLayer,
-    mount::{
-        Cx, NodeControl, NodeLayout, Viewport, activates, alignment, control_declared, declared,
-        painted, pointer_owner,
-    },
+    mount::{Cx, NodeControl, NodeLayout, Viewport, activates, alignment, painted, pointer_owner},
     node::{Detent, Face, Faces, Node},
     popover::{PopoverLayer, PopoverState, SurfaceKind},
     shader::ShaderLeaf,
@@ -30,10 +27,10 @@ use crate::{
     engine::Presses,
     expand::{Binding, ColorSpec, ControlSpec, ExpandedNode},
     hosts::{
-        controls::Draws,
+        controls::{Draws, declared_box},
         hosted::HostedControlPlan,
         scroll::{Bar, Window},
-        solve::{self, Alignment, Length, Padding, Size},
+        solve::{self, Alignment, Length, Padding, Size, declared},
         surface::entry_value,
         window::DragGhost,
     },
@@ -49,6 +46,7 @@ use crate::{
             Ctx, Group, GroupMount, Host, Measured, Modal, Module, PlacedMount, Popover,
             SplitMount, StageMount,
         },
+        geometry::AreaKind,
     },
     shaping::TextContext,
     size::SizeSpec,
@@ -71,6 +69,7 @@ pub struct MasonryHost<'a, Action = Published> {
 #[derive(Clone, Default)]
 pub struct MasonryState {
     paths: Rc<RefCell<BTreeMap<String, Vec<WidgetId>>>>,
+    placed: Rc<RefCell<Vec<(AreaKind, WidgetId)>>>,
     popovers: Rc<RefCell<BTreeMap<String, Rc<PopoverState>>>>,
     windows: Rc<RefCell<Windows>>,
     pointer: Rc<Cell<Option<crate::draw::Pt>>>,
@@ -94,6 +93,17 @@ impl MasonryState {
             .entry(path.to_owned())
             .or_default()
             .push(id);
+    }
+
+    /// Records one split or module node whose placed box the layout preview
+    /// draws, in mount order.
+    pub(crate) fn tag_placed(&self, kind: AreaKind, id: WidgetId) {
+        self.placed.borrow_mut().push((kind, id));
+    }
+
+    /// Every split and module node the current tree mounted, in mount order.
+    pub(crate) fn placed(&self) -> Vec<(AreaKind, WidgetId)> {
+        self.placed.borrow().clone()
     }
 
     /// The window one scroll of the document looks through.
@@ -134,6 +144,7 @@ impl<Action> MasonryHost<'_, Action> {
     #[must_use]
     pub fn with_state(mut self, state: MasonryState) -> Self {
         state.paths.borrow_mut().clear();
+        state.placed.borrow_mut().clear();
         self.state = state;
         self
     }
@@ -571,7 +582,7 @@ where
         size: Option<SizeSpec>,
         transform: Transform,
     ) -> Self::Output {
-        let declared = control_declared(spec, size, self.skin);
+        let declared = declared_box(spec, size, self.skin);
         let plan = hosted_control_plan(path, spec, read, self.ctx, self.skin);
         let path_id = path;
         let path = self.ctx.ui.resolve(path);
@@ -694,6 +705,7 @@ where
             output.add_engine_control(crossing, true);
             output.host_engine(Rc::clone(&self.map_event), self.skin);
         }
+        self.state.tag_placed(AreaKind::Module, output.widget_id());
         output
     }
 
@@ -832,14 +844,16 @@ where
             );
             nodes.push(cell.output);
         }
-        MasonryNode::document(
+        let split = MasonryNode::document(
             NodeLayout::Flex(Flex::split(axis, layouts).measure(measure)),
             Size::new(Length::Fill, Length::Fill),
             nodes,
             true,
             None,
             None,
-        )
+        );
+        self.state.tag_placed(AreaKind::Split, split.widget_id());
+        split
     }
 
     fn stage(

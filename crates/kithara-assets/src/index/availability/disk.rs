@@ -2,7 +2,7 @@
 
 use std::{
     collections::{BTreeMap, HashMap},
-    fs::{File, OpenOptions},
+    fs::{self, File, OpenOptions},
     io::{self, Error, ErrorKind},
     path::{Path, PathBuf},
 };
@@ -14,15 +14,42 @@ use same_file::Handle;
 
 use super::core::{AssetTree, Availability, AvailabilityIndex, Entry, InnerIndex};
 use crate::{
-    error::AssetsResult,
+    backend::indexed_path,
+    error::{AssetsError, AssetsResult},
     index::persistence::{
         FlushHub, IndexFile, flush_source, read_archived,
         schema::{AssetAvailabilityFile, AvailabilityFile, ResourceAvailabilityFile},
         write_record,
     },
+    layout::ResourceKey,
 };
 
 impl AvailabilityIndex {
+    /// Validate every required payload and checkpoint only this index. The
+    /// offline owner holds its publication lock, so the hub cannot be used.
+    pub(crate) fn checkpoint_offline(&self, root: &str, required: &[String]) -> AssetsResult<()> {
+        let directory = self
+            .inner
+            .persisted_path()
+            .and_then(Path::parent)
+            .and_then(Path::parent)
+            .ok_or(AssetsError::UnsupportedBackend)?;
+        if required.is_empty() || self.offline_payload_missing(root, required) {
+            return Err(AssetsError::InvalidKey);
+        }
+        for relative in required {
+            let key = ResourceKey::relative(root, relative.as_str());
+            let expected = self.final_len(&key).ok_or(AssetsError::InvalidKey)?;
+            let path = indexed_path(directory, root, relative).ok_or(AssetsError::InvalidKey)?;
+            if !fs::symlink_metadata(path)
+                .is_ok_and(|meta| meta.is_file() && meta.len() == expected)
+            {
+                return Err(AssetsError::InvalidKey);
+            }
+        }
+        flush_source(&*self.inner, true, true).map(|_| ())
+    }
+
     /// Bind this aggregate to a [`FlushHub`] for coordinated flushing.
     /// Called once per `AssetStore` build; subsequent calls are no-ops.
     pub(crate) fn attach_to(&self, hub: &Arc<FlushHub>) {
@@ -43,8 +70,8 @@ impl AvailabilityIndex {
     }
 
     /// Force a synchronous flush. Routes through [`FlushHub::flush_now`]
-    /// when a hub is attached, or runs the inline serialise+write path
-    /// otherwise.
+    /// when a hub is attached, or durably runs the inline serialise+write
+    /// path otherwise.
     ///
     /// # Errors
     ///
@@ -53,7 +80,24 @@ impl AvailabilityIndex {
         if let Some(hub) = self.inner.hub() {
             return hub.flush_now();
         }
-        flush_source(&*self.inner, false, false).map(|_| ())
+        flush_source(&*self.inner, true, false).map(|_| ())
+    }
+
+    /// Drop entries unless a regular file's length equals the committed final length.
+    ///
+    /// Unknown length, a missing path, a symlink, or any other non-regular
+    /// inode does not keep the entry. Length is an immutable snapshot read,
+    /// so it is safe to call from [`Self::retain`].
+    pub(crate) fn reconcile_files(&self, root_dir: &Path) {
+        self.retain(|root, rel| {
+            let Some(expected) = self.final_len(&ResourceKey::relative(root, rel)) else {
+                return false;
+            };
+            indexed_path(root_dir, root, rel).is_some_and(|path| {
+                fs::symlink_metadata(&path)
+                    .is_ok_and(|meta| meta.is_file() && meta.len() == expected)
+            })
+        });
     }
 
     /// Load the availability index from a persistent resource.

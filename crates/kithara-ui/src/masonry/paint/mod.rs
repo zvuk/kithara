@@ -1,4 +1,3 @@
-pub(crate) mod button;
 pub(crate) mod corner;
 pub(crate) mod search;
 pub(crate) mod tree;

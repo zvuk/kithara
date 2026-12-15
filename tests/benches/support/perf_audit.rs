@@ -420,6 +420,45 @@ fn native_source_window<F: FnMut()>(mut work: NativeWork<F>) -> NativeWork<F> {
     work
 }
 
+/// The one measured MP3 decode-to-EOF workload shared by the Criterion and
+/// Metabench registrations: pool-backed file setup and consumption to the
+/// source's real EOF both inside the measured window, with pending input
+/// forwarded to the producer through the integration read harness policy
+/// (`read_to_eof_into` yields on pending and carries the progress watchdog).
+/// Only real EOF completes the sample; stalled or failed input fails the
+/// workload. Fixture preparation stays with each registration.
+fn decode_mp3_to_eof(runtime: &Runtime, file_path: &Path) {
+    runtime.block_on(async {
+        let pools = pools();
+        let file_config = FileConfig::for_src(file_path.to_path_buf().into())
+            .store(
+                AssetStore::builder(pools.clone())
+                    .backend(StorageBackend::Memory)
+                    .build(),
+            )
+            .build();
+        let config = AudioConfig::<File<TestPools>>::for_stream(file_config)
+            .hint("mp3".to_owned())
+            .build();
+        let worker = PlayWorker::new(PlayWorkerConfig::builder(pools).build());
+        let audio = kithara_integration_tests::mock::load_audio(
+            &worker,
+            (
+                config,
+                TrackConfig::builder().block_on_underrun(true).build(),
+            ),
+        )
+        .await
+        .unwrap_or_else(|e| panic!("audio init failed: {e}"));
+        let (_audio, total) = blocking_audio(audio, |audio| {
+            let mut buf = [0.0_f32; 8_192];
+            read_to_eof_into(audio, &mut buf)
+        })
+        .await;
+        std::hint::black_box(total);
+    });
+}
+
 struct GaplessWork {
     runtime: Runtime,
     _temp_dir: TempDir,
@@ -428,49 +467,7 @@ struct GaplessWork {
 
 impl GaplessWork {
     fn run(self) -> Self {
-        self.runtime.block_on(async {
-            let pools = pools();
-            let file_config = FileConfig::for_src(self.file_path.clone().into())
-                .store(
-                    AssetStore::builder(pools.clone())
-                        .backend(StorageBackend::Memory)
-                        .build(),
-                )
-                .build();
-            let config = AudioConfig::<File<TestPools>>::for_stream(file_config)
-                .hint("mp3".to_owned())
-                .build();
-            let worker = PlayWorker::new(PlayWorkerConfig::builder(pools).build());
-            let audio = kithara_integration_tests::mock::load_audio(
-                &worker,
-                (
-                    config,
-                    TrackConfig::builder().block_on_underrun(true).build(),
-                ),
-            )
-            .await
-            .expect("audio init");
-            let (_audio, total) = blocking_audio(audio, |audio| {
-                let mut buf = [0.0_f32; 8_192];
-                let mut total = 0_usize;
-                let mut reached_eof = false;
-                for _ in 0..consts::DECODE_READ_LIMIT {
-                    match audio.read(&mut buf) {
-                        Ok(ReadOutcome::Frames { count, .. }) => total += count.get(),
-                        Ok(ReadOutcome::Pending { .. }) => {}
-                        Ok(ReadOutcome::Eof { .. }) => {
-                            reached_eof = true;
-                            break;
-                        }
-                        Err(error) => panic!("audio read failed: {error}"),
-                    }
-                }
-                assert!(reached_eof, "decode exceeded its bounded read budget");
-                total
-            })
-            .await;
-            std::hint::black_box(total);
-        });
+        decode_mp3_to_eof(&self.runtime, &self.file_path);
         self
     }
 }

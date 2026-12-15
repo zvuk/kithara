@@ -147,7 +147,13 @@ fn build(
     let recipe =
         fs::File::open(dockerfile).with_context(|| format!("reading Dockerfile {dockerfile}"))?;
     let mut command = process.command("docker");
-    command.args(["build", "--tag", tag]);
+    command.args([
+        "build",
+        "--tag",
+        tag,
+        "--label",
+        consts::DOCKER_PROJECT_LABEL,
+    ]);
     secrets.apply(&mut command);
     for (name, value) in arguments {
         command.arg("--build-arg").arg(format!("{name}={value}"));

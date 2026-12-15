@@ -35,6 +35,9 @@ pub(crate) const HASH_PREFIX_BYTES: usize = 16;
 pub(crate) const DEFAULT_CACHE_CAPACITY: NonZeroUsize = NonZeroUsize::new(5).unwrap();
 pub(crate) const DEFAULT_SEGMENT_RESERVATION: u64 = 1024 * 1024;
 
+/// Startup marks an available-offline pin failed when a required payload is gone.
+pub(crate) const MISSING_OFFLINE_PAYLOAD: &str = "missing committed payload on recovery";
+
 /// Asset root the unit tests file their resources under.
 #[cfg(test)]
 pub(crate) const TEST_ASSET_ROOT: &str = "test_asset";

@@ -3,8 +3,10 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 use tracing::info;
 
-use super::runners::path_text;
-use crate::ci::{config::CiConfig, process::Process};
+use crate::ci::{
+    config::CiConfig,
+    process::{Process, path_text},
+};
 
 pub(super) struct SystemSetup<'a> {
     config: &'a CiConfig,

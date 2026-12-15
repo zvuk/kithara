@@ -254,6 +254,13 @@ slow-timeout = { period = "30s", terminate-after = 1 }
 filter = 'binary_id(=kithara-sync-tests::sync) and test(=sync_product_matrix::publication::shared_tempo_control_pcm_stays_clean_under_partition_variance)'
 slow-timeout = { period = "30s", terminate-after = 1 }
 
+# The DRM seek-leak cycle is wall-clock I/O. `flash(false)` keeps
+# `timeout(Heavy)` at 90s; this is the matching process deadline. Every
+# other flash test keeps the 1s threshold.
+[[profile.flash.overrides]]
+filter = 'binary_id(=kithara-hls-tests::hls_stress) and test(=red_leak_native_drm_seek_resume::red_leak_native_drm_seek_resume_thread_budget)'
+slow-timeout = { period = "90s", terminate-after = 1 }
+
 [[profile.fast.overrides]]
 filter = 'binary_id(=kithara-sync-tests::sync) and test(/^sync_product_matrix::queue::/)'
 slow-timeout = { period = "30s", terminate-after = 1 }

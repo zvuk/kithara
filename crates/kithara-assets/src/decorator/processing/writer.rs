@@ -177,6 +177,15 @@ where
         self.guard.disarm();
     }
 
+    /// Hand the raw prefix to a successor. Its commit processes the whole
+    /// resource, so this generation's gate ends here and stays closed: the
+    /// prefix is never readable as ciphertext.
+    fn leave(mut self, written_offset: u64) {
+        self.inner.leave(written_offset);
+        self.guard.fail();
+        self.guard.disarm();
+    }
+
     fn reader(&self) -> ProcessedReader<W::Reader, S> {
         self.build_reader(self.inner.reader())
     }
