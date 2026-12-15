@@ -1,0 +1,151 @@
+use fearless_simd::{Level, dispatch};
+use kithara_test_utils::kithara;
+
+use crate::backend::{conversion, route::table};
+
+fn decode_original(bytes: &[u8]) -> Vec<f32> {
+    bytes
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|pair| f32::from(i16::from_le_bytes(*pair)) / 32768.0)
+        .collect()
+}
+
+fn encode_original(sample: f32) -> i16 {
+    let scaled = (sample * 32768.0)
+        .round()
+        .clamp(f32::from(i16::MIN), f32::from(i16::MAX));
+    num_traits::cast(scaled).unwrap_or(0)
+}
+
+fn fallback_decode(bytes: &[u8], output: &mut [f32]) -> usize {
+    dispatch!(Level::fallback(), simd => conversion::decode_kernel(simd, bytes, output))
+}
+
+fn fallback_encode(input: &[f32], output: &mut [i16]) -> usize {
+    dispatch!(Level::fallback(), simd => conversion::encode_kernel(simd, input, output))
+}
+
+#[kithara::test]
+fn decode_exhausts_signed_pcm16_at_every_byte_offset() {
+    let bytes: Vec<_> = (i16::MIN..=i16::MAX).flat_map(i16::to_le_bytes).collect();
+    let expected = decode_original(&bytes);
+    for offset in 0..64 {
+        let mut storage = vec![0x5a; offset];
+        storage.extend_from_slice(&bytes);
+        storage.push(0x7f);
+        for (name, decode) in table::pcm16le_to_f32::routes()
+            .chain([("fallback", fallback_decode as table::pcm16le_to_f32::Kernel)])
+        {
+            let mut output = vec![7.0; expected.len() + 3];
+            assert_eq!(
+                decode(&storage[offset..], &mut output),
+                expected.len(),
+                "{name}"
+            );
+            for (actual, expected) in output.iter().zip(&expected) {
+                assert_eq!(
+                    actual.to_bits(),
+                    expected.to_bits(),
+                    "{name}, offset {offset}"
+                );
+            }
+            assert_eq!(&output[expected.len()..], &[7.0; 3]);
+        }
+    }
+}
+
+#[kithara::test]
+fn decode_short_shapes_keep_suffix_and_ignore_incomplete_pair() {
+    let bytes: Vec<_> = (0_i16..65)
+        .flat_map(|value| (value - 32).to_le_bytes())
+        .collect();
+    for bytes_len in 0..=bytes.len() {
+        let input = &bytes[..bytes_len];
+        let expected = decode_original(input);
+        for output_len in [0, 1, 3, 4, 7, 8, 15, 16, 17, 31, 32, 33, 64, 67] {
+            for (name, decode) in table::pcm16le_to_f32::routes()
+                .chain([("fallback", fallback_decode as table::pcm16le_to_f32::Kernel)])
+            {
+                let mut output = vec![7.0; output_len];
+                let count = expected.len().min(output_len);
+                assert_eq!(decode(input, &mut output), count, "{name}");
+                for (actual, expected) in output.iter().zip(&expected) {
+                    assert_eq!(actual.to_bits(), expected.to_bits(), "{name}");
+                }
+                assert!(
+                    output[count..]
+                        .iter()
+                        .all(|sample| sample.to_bits() == 7.0_f32.to_bits())
+                );
+            }
+        }
+    }
+}
+
+fn encoding_cases() -> Vec<f32> {
+    let mut values = vec![
+        0.0,
+        -0.0,
+        f32::from_bits(1),
+        -f32::from_bits(1),
+        f32::MIN_POSITIVE,
+        -f32::MIN_POSITIVE,
+        f32::INFINITY,
+        f32::NEG_INFINITY,
+        f32::NAN,
+        f32::from_bits(0xffc12345),
+        f32::MAX,
+        f32::MIN,
+        1.0,
+        -1.0,
+    ];
+    for edge in [-1.0_f32, 32767.0 / 32768.0, 1.0] {
+        values.extend([edge.next_down(), edge, edge.next_up()]);
+    }
+    for integer in i16::MIN..=i16::MAX {
+        let exact = f32::from(integer) / 32768.0;
+        let tie = (f32::from(integer) + 0.5) / 32768.0;
+        values.extend([exact, tie.next_down(), tie, tie.next_up()]);
+    }
+    values
+}
+
+#[kithara::test]
+fn encode_matches_original_rounding_and_saturation_on_all_routes() {
+    let input = encoding_cases();
+    let expected: Vec<_> = input.iter().copied().map(encode_original).collect();
+    for (name, encode) in table::f32_to_pcm16::routes()
+        .chain([("fallback", fallback_encode as table::f32_to_pcm16::Kernel)])
+    {
+        let mut output = vec![123; input.len() + 5];
+        assert_eq!(encode(&input, &mut output), input.len(), "{name}");
+        assert_eq!(&output[..input.len()], expected, "{name}");
+        assert_eq!(&output[input.len()..], &[123; 5]);
+    }
+    let mut ties = [0; 2];
+    super::f32_to_pcm16(&[0.5 / 32768.0, -0.5 / 32768.0], &mut ties);
+    assert_eq!(ties, [1, -1]);
+}
+
+#[kithara::test]
+fn encode_short_shapes_keep_suffix() {
+    let values = encoding_cases();
+    for input_len in 0..=65 {
+        let input = &values[..input_len];
+        for output_len in [0, 1, 3, 4, 7, 8, 15, 16, 17, 31, 32, 33, 64, 67] {
+            for (name, encode) in table::f32_to_pcm16::routes()
+                .chain([("fallback", fallback_encode as table::f32_to_pcm16::Kernel)])
+            {
+                let mut output = vec![123; output_len];
+                let count = input_len.min(output_len);
+                assert_eq!(encode(input, &mut output), count, "{name}");
+                for (actual, sample) in output.iter().zip(input) {
+                    assert_eq!(*actual, encode_original(*sample), "{name}");
+                }
+                assert!(output[count..].iter().all(|sample| *sample == 123));
+            }
+        }
+    }
+}
