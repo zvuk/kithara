@@ -49,6 +49,15 @@ pub(crate) const NANOS_PER_SECOND: f64 = 1e9;
 /// two frames of the 50 fps detector.
 pub(crate) const STEADY_TOLERANCE_SECONDS: f64 = 0.04;
 
+/// Spacing between measured phase-drift windows in beat intervals.
+pub(crate) const DRIFT_STEP_BEATS: usize = 16;
+
+/// Width of a measured phase-drift window in beat intervals.
+pub(crate) const DRIFT_WINDOW_BEATS: usize = 32;
+
+/// Smallest number of consecutive observed inliers forming a clean span.
+pub(crate) const MIN_CLEAN_SPAN_BEATS: usize = 2;
+
 /// The shortest run of beats that states a tempo of its own.
 pub(crate) const MIN_STEADY_BEATS: usize = 16;
 

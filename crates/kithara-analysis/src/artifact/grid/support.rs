@@ -12,13 +12,13 @@ use crate::{AnalysisFingerprint, AnalysisToken, TrackAnalysis, consts};
 #[derive(Clone, Debug, PartialEq, fieldwork::Fieldwork)]
 #[non_exhaustive]
 #[fieldwork(get)]
-pub struct GridSupport<'a> {
+pub struct GridSupport<'analysis> {
     /// Analyzer configuration and model tags, borrowed from the publication.
     #[field(get, copy)]
-    fingerprint: &'a AnalysisFingerprint,
+    fingerprint: &'analysis AnalysisFingerprint,
     /// Identity and provenance of the publication used for these measurements.
     #[field(get, copy)]
-    token: &'a AnalysisToken,
+    token: &'analysis AnalysisToken,
     /// Denominator for all source-frame positions below.
     #[field(get, copy)]
     source_sample_rate: NonZeroU32,
@@ -68,14 +68,14 @@ impl TrackAnalysis {
             token: self.token(),
             source_sample_rate: self.source_sample_rate(),
             coherence: None,
-            inlier_beats: self.grid().map(|_| 0),
+            inlier_beats: None,
             observed_bounds: None,
             phase_drift_seconds: None,
             clean_spans: Vec::new(),
             inlier_tolerance_seconds: consts::STEADY_TOLERANCE_SECONDS,
             revision: self.revision(),
-            drift_step_beats: 16,
-            drift_window_beats: 32,
+            drift_step_beats: consts::DRIFT_STEP_BEATS,
+            drift_window_beats: consts::DRIFT_WINDOW_BEATS,
             observed_beats: 0,
         };
         let Some(snapshot) = self.beat() else {
@@ -85,8 +85,8 @@ impl TrackAnalysis {
         let origin = self
             .media_origin()
             .and_then(|origin| spec.frame_at(origin).ok());
-        if origin.is_none() {
-            support.inlier_beats = None;
+        if self.grid().is_some() && origin.is_some() {
+            support.inlier_beats = Some(0);
         }
         let mut run: Vec<(u64, GridBeat)> = Vec::new();
         for (&frame, confidence) in snapshot
@@ -180,7 +180,7 @@ fn nearest(analysis: &TrackAnalysis, at: f64) -> Option<GridBeat> {
 
 fn finish_run(support: &mut GridSupport<'_>, run: &mut Vec<(u64, GridBeat)>) {
     if let (Some(first), Some(last)) = (run.first(), run.last())
-        && run.len() >= 2
+        && run.len() >= consts::MIN_CLEAN_SPAN_BEATS
     {
         // Every accepted marker has a representable exclusive end.
         support.clean_spans.push(first.0..last.0 + 1);
@@ -188,7 +188,10 @@ fn finish_run(support: &mut GridSupport<'_>, run: &mut Vec<(u64, GridBeat)>) {
             .windows(support.drift_window_beats + 1)
             .step_by(support.drift_step_beats)
         {
-            let drift = (window[32].1.at - 2.0 * window[16].1.at + window[0].1.at).abs();
+            let start = window[0].1.at;
+            let middle = window[support.drift_window_beats / 2].1.at;
+            let end = window[support.drift_window_beats].1.at;
+            let drift = ((end - middle) - (middle - start)).abs();
             support.phase_drift_seconds = Some(
                 support
                     .phase_drift_seconds

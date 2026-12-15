@@ -127,16 +127,16 @@ fn clean_spans_stop_at_coverage_extrapolation_and_unanalysed_gaps() {
     assert_eq!(support.inlier_beats(), Some(9));
     assert_eq!(
         support.observed_bounds(),
-        &Some(ORIGIN..ORIGIN + 11 * PERIOD + 1)
+        Some(&(ORIGIN..ORIGIN + 11 * PERIOD + 1))
     );
     assert_eq!(
         support.clean_spans(),
-        &vec![
+        &[
             ORIGIN..ORIGIN + 2 * PERIOD + 1,
             ORIGIN + 4 * PERIOD..ORIGIN + 5 * PERIOD + 1,
             ORIGIN + 7 * PERIOD..ORIGIN + 8 * PERIOD + 1,
             ORIGIN + 10 * PERIOD..ORIGIN + 11 * PERIOD + 1,
-        ]
+        ][..]
     );
     assert_eq!(support.phase_drift_seconds(), None);
     round_trip(&analysis);
@@ -148,12 +148,12 @@ fn absent_beats_and_missing_ordinals_cannot_claim_measured_continuity() {
     let analysis = publication(observations, full_coverage(), Vec::new(), geometry(5));
     assert_eq!(
         analysis.grid_support().clean_spans(),
-        &vec![ORIGIN..ORIGIN + PERIOD + 1]
+        &[ORIGIN..ORIGIN + PERIOD + 1][..]
     );
     for observations in [Vec::new(), vec![(ORIGIN, None), (ORIGIN + PERIOD, None)]] {
         let analysis = publication(observations, full_coverage(), Vec::new(), geometry(5));
         let support = analysis.grid_support();
-        assert_eq!(support.observed_bounds(), &None);
+        assert_eq!(support.observed_bounds(), None);
         assert_eq!(support.observed_beats(), 0);
         assert_eq!(support.coherence(), None);
         assert_eq!(support.phase_drift_seconds(), None);
@@ -221,7 +221,7 @@ fn clean_bounds_keep_observed_jitter_in_source_frames() {
     assert_eq!(support.coherence(), Some(1.0));
     assert_eq!(
         support.clean_spans(),
-        &vec![ORIGIN + 48..ORIGIN + 2 * PERIOD + 49]
+        &[ORIGIN + 48..ORIGIN + 2 * PERIOD + 49][..]
     );
     assert_eq!(support.fingerprint(), analysis.fingerprint());
     assert_eq!(support.token(), analysis.token());
@@ -275,8 +275,60 @@ fn support_uses_the_canonical_projection_without_an_explicit_grid() {
     assert!(support.phase_drift_seconds().unwrap() < 1e-8);
     assert_eq!(
         support.clean_spans(),
-        &vec![ORIGIN..ORIGIN + 64 * PERIOD + 1]
+        &[ORIGIN..ORIGIN + 64 * PERIOD + 1][..]
     );
     assert_eq!(analysis.beat().unwrap().state(), BeatState::Provisional);
     round_trip(&analysis);
+}
+
+#[kithara::test]
+fn grid_only_publication_has_no_measured_inlier_count() {
+    let source = publication(marks(3), full_coverage(), Vec::new(), geometry(3));
+    let analysis = TrackAnalysis::builder()
+        .token("grid-only".into())
+        .revision(1)
+        .source_sample_rate(source.source_sample_rate())
+        .media_origin(Duration::new(1, 0))
+        .coverage(full_coverage().into_iter().collect())
+        .grid(source.grid().unwrap().clone())
+        .build();
+    assert!(analysis.grid().is_some());
+    assert!(analysis.beat().is_none());
+    let support = analysis.grid_support();
+    assert_eq!(support.inlier_beats(), None);
+    assert_eq!(support.observed_beats(), 0);
+    assert_eq!(support.coherence(), None);
+    assert_eq!(support.phase_drift_seconds(), None);
+    round_trip(&analysis);
+}
+
+#[kithara::test]
+fn gaps_strictly_between_observed_markers_break_clean_spans() {
+    let gap = ORIGIN + 6 * PERIOD + 1..ORIGIN + 7 * PERIOD;
+    for (coverage, unanalysed) in [
+        (
+            vec![0..gap.start, gap.end..ORIGIN + 80 * PERIOD],
+            Vec::new(),
+        ),
+        (full_coverage(), std::iter::once(gap).collect()),
+    ] {
+        let analysis = publication(marks(12), coverage, unanalysed, geometry(12));
+        let support = analysis.grid_support();
+        assert_eq!(
+            support.observed_beats(),
+            12,
+            "both gap endpoints are covered"
+        );
+        assert_eq!(support.inlier_beats(), Some(12));
+        assert_eq!(support.coherence(), Some(1.0));
+        assert_eq!(
+            support.clean_spans(),
+            &[
+                ORIGIN..ORIGIN + 6 * PERIOD + 1,
+                ORIGIN + 7 * PERIOD..ORIGIN + 11 * PERIOD + 1,
+            ][..]
+        );
+        assert_eq!(support.phase_drift_seconds(), None);
+        round_trip(&analysis);
+    }
 }
