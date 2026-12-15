@@ -20,7 +20,11 @@ use syn::{
 };
 
 const STRESS_RAW_DIR: &str = "${{ runner.temp }}/kithara-stress/raw";
-const STRESS_EXECUTE_COMMAND: &str = r#"args=(
+const STRESS_EXECUTE_COMMAND: &str = r#"if [ "$FROZEN_PLAN" = "true" ] && [ -z "$TIER" ]; then
+  echo "Frozen stress contract requires a tier" >&2
+  exit 1
+fi
+args=(
   --subject-root "$RUNNER_TEMP/kithara-stress/subject"
   --output "$RUNNER_TEMP/kithara-stress/raw/shard-$SHARD_INDEX"
   --expected-controller-sha "$CONTROLLER_SHA"
@@ -37,7 +41,11 @@ const STRESS_EXECUTE_COMMAND: &str = r#"args=(
 for mode in $MODE; do args+=(--mode "$mode"); done
 for lane in $LANE; do args+=(--lane "$lane"); done
 just ci cache-exec stress-execute just ci stress "${args[@]}""#;
-const STRESS_REPORT_COMMAND: &str = r#"args=()
+const STRESS_REPORT_COMMAND: &str = r#"if [ "$FROZEN_PLAN" = "true" ] && [ -z "$TIER" ]; then
+  echo "Frozen stress contract requires a tier" >&2
+  exit 1
+fi
+args=()
 # One root per shard: each artifact carries its evidence under `shard-<index>`.
 for raw in "$RUNNER_TEMP"/kithara-stress/raw/shard-*; do args+=(--raw "$raw"); done
 args+=(
@@ -399,11 +407,24 @@ fn assert_ci_entry_inputs(workflow: &Value) {
     for (trigger, expected_keys) in [
         (
             "workflow_call",
-            BTreeSet::from(["fixture-refresh", "required_lanes"]),
+            BTreeSet::from([
+                "fixture-refresh",
+                "required_lanes",
+                "plan",
+                "plan-request",
+                "plan-policy",
+            ]),
         ),
         (
             "workflow_dispatch",
-            BTreeSet::from(["expected_sha", "fixture-refresh", "required_lanes"]),
+            BTreeSet::from([
+                "expected_sha",
+                "fixture-refresh",
+                "required_lanes",
+                "plan",
+                "plan-request",
+                "plan-policy",
+            ]),
         ),
     ] {
         let inputs = mapping_field(
@@ -464,7 +485,9 @@ fn github_ci_is_fail_closed_and_aggregates_every_job() {
     // read.
     assert_eq!(
         mapping_field(authorize, "if").as_str(),
-        Some("github.event.repository.fork || vars.KITHARA_RUNNER_LABELS != ''")
+        Some(
+            "inputs.plan != '' || github.event.repository.fork || vars.KITHARA_RUNNER_LABELS != ''"
+        )
     );
     assert!(
         !jobs.contains_key("gate"),
@@ -552,7 +575,7 @@ fn github_ci_is_fail_closed_and_aggregates_every_job() {
     assert_eq!(
         mapping_field(required, "if").as_str(),
         Some(
-            "${{ always() && (github.event.repository.fork || vars.KITHARA_RUNNER_LABELS != '') }}"
+            "${{ always() && (inputs.plan != '' || github.event.repository.fork || vars.KITHARA_RUNNER_LABELS != '') }}"
         )
     );
     let mut expected = workflow_job_names(jobs);
@@ -924,7 +947,7 @@ fn stress_workflow_is_a_thin_fork_adapter() {
     assert_eq!(
         mapping_field(concurrency, "group").as_str(),
         Some(
-            "stress-${{ github.repository }}-${{ github.ref }}-${{ inputs.revision }}-${{ inputs.filter != '' && github.run_id || '' }}-${{ inputs.count }}-${{ inputs.mode }}-${{ inputs.lane }}-${{ inputs.tier }}"
+            "stress-${{ github.repository }}-${{ github.ref }}-${{ inputs.revision }}-${{ inputs.filter != '' && github.run_id || '' }}-${{ inputs.count }}-${{ inputs.mode }}-${{ inputs.lane }}-${{ inputs.plan == '' && inputs.tier || fromJSON(inputs.plan || '{}').plan.request.parameters.stress.tier || '' }}"
         )
     );
     assert_eq!(
@@ -1202,7 +1225,7 @@ fn stress_execute_runs_the_portable_command_on_the_subject() {
     let stress_env = mapping_field(run, "env")
         .as_mapping()
         .expect("run environment is a mapping");
-    assert_eq!(stress_env.len(), 9);
+    assert_eq!(stress_env.len(), 10);
     for (name, expected) in [
         ("CONTROLLER_SHA", "${{ job.workflow_sha }}"),
         ("COUNT", "${{ inputs.count || vars.KITHARA_STRESS_COUNT }}"),
@@ -1212,7 +1235,11 @@ fn stress_execute_runs_the_portable_command_on_the_subject() {
         ("SUBJECT_SHA", "${{ inputs.revision || github.sha }}"),
         ("SHARD_COUNT", "${{ needs.authorize.outputs.shard-count }}"),
         ("SHARD_INDEX", "${{ matrix.shard }}"),
-        ("TIER", "${{ inputs.tier }}"),
+        ("FROZEN_PLAN", "${{ inputs.plan != '' }}"),
+        (
+            "TIER",
+            "${{ inputs.plan == '' && inputs.tier || fromJSON(inputs.plan || '{}').plan.request.parameters.stress.tier || '' }}",
+        ),
     ] {
         assert_eq!(mapping_field(stress_env, name).as_str(), Some(expected));
     }
@@ -1353,7 +1380,7 @@ fn stress_report_verifies_and_publishes_the_raw_evidence() {
     let verifier_env = mapping_field(verifier, "env")
         .as_mapping()
         .expect("verifier environment is a mapping");
-    assert_eq!(verifier_env.len(), 8);
+    assert_eq!(verifier_env.len(), 9);
     for (name, expected) in [
         ("CONTROLLER_SHA", "${{ job.workflow_sha }}"),
         ("COUNT", "${{ inputs.count || vars.KITHARA_STRESS_COUNT }}"),
@@ -1362,7 +1389,11 @@ fn stress_report_verifies_and_publishes_the_raw_evidence() {
         ("LANE", "${{ inputs.lane }}"),
         ("MODE", "${{ inputs.mode }}"),
         ("SUBJECT_SHA", "${{ inputs.revision || github.sha }}"),
-        ("TIER", "${{ inputs.tier }}"),
+        ("FROZEN_PLAN", "${{ inputs.plan != '' }}"),
+        (
+            "TIER",
+            "${{ inputs.plan == '' && inputs.tier || fromJSON(inputs.plan || '{}').plan.request.parameters.stress.tier || '' }}",
+        ),
     ] {
         assert_eq!(mapping_field(verifier_env, name).as_str(), Some(expected));
     }
@@ -1428,7 +1459,11 @@ fn stress_dispatch_keeps_its_tiers_and_admission_guards() {
     let with = mapping_field(stress, "with")
         .as_mapping()
         .expect("scheduled stress names its tier");
-    assert_eq!(mapping_field(with, "tier").as_str(), Some(cadence.as_str()));
+    let legacy = cadence.trim_start_matches("${{ ").trim_end_matches(" }}");
+    let frozen = format!(
+        "${{{{ inputs.plan == '' && ({legacy}) || fromJSON(inputs.plan || '{{}}').plan.request.parameters.stress.tier || '' }}}}"
+    );
+    assert_eq!(mapping_field(with, "tier").as_str(), Some(frozen.as_str()));
 
     let root = workspace_root();
     let config: toml::Value = toml::from_str(
@@ -1469,6 +1504,7 @@ fn stress_dispatch_omits_only_scheduled_nightly() -> anyhow::Result<()> {
             ] {
                 cases.push(serde_json::json!({
                     "context": {
+                        "inputs.plan": "",
                         "github.event_name": event,
                         "github.event.schedule": if event == "schedule" { cron } else { "" },
                         "inputs.kind": if event == "schedule" { "" } else { kind },
@@ -3322,7 +3358,11 @@ fn a_dispatched_narrowing_reaches_every_lane_it_runs() {
     let calls = local_workflow_calls();
     for (caller, callee, forwarded) in [
         ("dispatch.yml", "run.yml", "${{ inputs.narrow || '' }}"),
-        ("run.yml", "lane.yml", "${{ inputs.narrow }}"),
+        (
+            "run.yml",
+            "lane.yml",
+            "${{ inputs.plan-request == '' && inputs.narrow || matrix.narrow || '' }}",
+        ),
     ] {
         let passed: Vec<_> = calls
             .iter()
@@ -3895,6 +3935,7 @@ fn a_report_lane_uploads_its_job_copy_and_fails_a_missing_one() -> anyhow::Resul
     ] {
         cases.push(serde_json::json!({
             "context": {
+                        "inputs.plan": "",
                 "steps.lane.outcome": outcome,
                 "steps.report.outcome": report,
                 "steps.report.outputs.path": if report == "success" { copy } else { "" },
@@ -3918,6 +3959,7 @@ fn a_report_lane_uploads_its_job_copy_and_fails_a_missing_one() -> anyhow::Resul
     ] {
         cases.push(serde_json::json!({
             "context": {
+                        "inputs.plan": "",
                 "steps.lane.outcome": outcome,
                 "steps.report.outcome": "skipped",
                 "steps.report.outputs.path": "",
@@ -4329,7 +4371,7 @@ fn the_role_runner_reads_its_matrix_from_the_catalog() {
     );
     assert_eq!(
         mapping_field(env, "KIND").as_str(),
-        Some("${{ inputs.kind }}")
+        Some("${{ inputs.manual-scope && inputs.only == 'all' && 'platforms' || inputs.kind }}")
     );
     assert_eq!(
         mapping_field(env, "ONLY").as_str(),
@@ -4465,6 +4507,10 @@ fn failed_catalog_reads_publish_no_selection_outputs() -> anyhow::Result<()> {
 }}
 {script}"#
             ))
+            .env("MANUAL_SCOPE", "false")
+            .env("PLAN_REQUEST", "")
+            .env("PLAN_POLICY", "")
+            .env("PLAN_GENERATION", "")
             .env("ROLE", "quality")
             .env("KIND", "branch")
             .env("ONLY", "all")

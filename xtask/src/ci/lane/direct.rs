@@ -44,7 +44,7 @@ pub(crate) struct LaneArgs {
     #[arg(long, value_enum)]
     kind: PipelineKind,
     /// A nextest filterset the lane's test suite is narrowed to.
-    #[arg(long)]
+    #[arg(long, env = "KITHARA_NARROW")]
     narrow: Option<String>,
 }
 

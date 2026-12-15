@@ -124,8 +124,8 @@ fn inventory_classifies_every_native_entrypoint_and_existing_lane_owner() {
     let catalog = Catalog::load(&root(), &ext.ci).unwrap();
     assert_eq!(ext.ci.lanes.len(), 70);
     assert_eq!(ext.ci.planning.residuals.len(), 8);
-    assert_eq!(catalog.bindings.len(), 130);
-    assert_eq!(catalog.checks.len(), 97);
+    assert_eq!(catalog.bindings.len(), 132);
+    assert_eq!(catalog.checks.len(), 98);
     let qualification = &catalog.checks["deep-affected-parity"];
     assert!(qualification.kinds.is_empty());
     assert_eq!(
@@ -859,4 +859,81 @@ fn checks_with_path_globs_match_declared_sources_and_existing_targets() {
             );
         }
     }
+}
+
+#[test]
+fn frontend_projections_retain_the_plan_and_only_admit_assigned_checks() {
+    let ext = KitharaExt::load(&root()).unwrap();
+    let catalog = Catalog::load(&root(), &ext.ci).unwrap();
+    let request = plan_request(&["linux-lint"]);
+    let policy = policy(&catalog, &request);
+    let plan = resolve(&catalog, &ext.ci, request, &policy).unwrap();
+    let github =
+        super::frontend::project(&catalog, &ext.ci, &plan, Fleet::Github, None, Some("gate"))
+            .unwrap();
+    let gitlab =
+        super::frontend::project(&catalog, &ext.ci, &plan, Fleet::Gitlab, None, None).unwrap();
+    assert_eq!(github["plan"], gitlab["plan"]);
+    let mut forged = github.clone();
+    for admitted in forged["admission"].as_object_mut().unwrap().values_mut() {
+        *admitted = false.into();
+    }
+    assert!(super::frontend::verify_projection(&github, &forged).is_err());
+    forged["plan"]["generation"] = "f".repeat(64).into();
+    assert!(super::frontend::verify_projection(&github, &forged).is_err());
+    assert!(super::frontend::verify_projection(&github, &github).is_ok());
+    assert_eq!(github["matrix"].as_array().unwrap().len(), 1);
+    assert!(gitlab["matrix"].as_array().unwrap().is_empty());
+    assert_eq!(gitlab["variables"]["KITHARA_ADMIT_LINUX_LINT"], "0");
+    assert_eq!(github["matrix"][0]["tree"], "d".repeat(40));
+    assert_eq!(github["matrix"][0]["kind"], "merge-request");
+    assert!(
+        super::frontend::project(
+            &catalog,
+            &ext.ci,
+            &plan,
+            Fleet::Github,
+            Some("not-an-entrypoint"),
+            None
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn dedicated_native_bindings_preserve_frozen_parameters_and_source_contracts() {
+    let ext = KitharaExt::load(&root()).unwrap();
+    let catalog = Catalog::load(&root(), &ext.ci).unwrap();
+    let mut request = plan_request(&["stress"]);
+    request.parameters.insert(
+        "stress".to_owned(),
+        BTreeMap::from([("tier".to_owned(), "monthly".to_owned())]),
+    );
+    let policy = policy(&catalog, &request);
+    let plan = resolve(&catalog, &ext.ci, request, &policy).unwrap();
+    let projection = super::frontend::project(
+        &catalog,
+        &ext.ci,
+        &plan,
+        Fleet::Github,
+        Some(".github/workflows/stress.yml::execute"),
+        None,
+    )
+    .unwrap();
+    assert_eq!(projection["execute"], true);
+    let jobs = projection["entrypoints"][".github/workflows/stress.yml::execute"]
+        .as_array()
+        .unwrap();
+    assert!(
+        jobs.iter()
+            .all(|job| job["contract"]["contract"]["parameters"]["tier"] == "monthly")
+    );
+    assert!(projection["matrix"].as_array().unwrap().is_empty());
+    assert!(
+        projection["plan"]["checks"]
+            .as_object()
+            .unwrap()
+            .values()
+            .all(|check| check["definition"] == "stress")
+    );
 }

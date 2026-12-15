@@ -62,6 +62,7 @@ pub(crate) struct CiExtraCheck {
 #[derive(Debug, Default, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct CiPlanningConfig {
+    pub(crate) scheduled_devices: Vec<String>,
     pub(crate) residuals: BTreeMap<String, CiExtraCheck>,
     pub(crate) dedicated: BTreeMap<String, CiExtraCheck>,
     pub(crate) bindings: BTreeMap<String, BTreeSet<String>>,
@@ -113,11 +114,26 @@ pub(crate) struct CiVerdictConfig {
     pub(crate) id_aliases: BTreeMap<String, String>,
 }
 
+/// Native admission controls supplement catalog scope; they never add a check.
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub(crate) struct CiGitlabSelection {
+    pub(crate) skip_draft: bool,
+    pub(crate) pool: Option<String>,
+    pub(crate) platform: Option<String>,
+    pub(crate) requires: Option<String>,
+    pub(crate) unavailable: Option<String>,
+    pub(crate) offer_review: bool,
+    pub(crate) manual_only: bool,
+    pub(crate) request_if: Option<String>,
+}
+
 /// A CI lane that is nothing but the work it asks the executor for. Lanes that
 /// need more than parameters keep a function; this is what the rest are.
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct CiLaneConfig {
+    pub(crate) gitlab: CiGitlabSelection,
     pub(crate) semantics: Option<CiCheckSemantics>,
     /// The shared cache the lane leases, named the way the runner tags are.
     pub(crate) cache_group: String,
@@ -226,6 +242,11 @@ impl CiLaneConfig {
         let draft = PipelineKind::Branch.name();
         let ready = PipelineKind::Quarantine.name();
         if !self.kinds_gitlab.iter().any(|kind| kind == draft)
+            || self
+                .semantics
+                .as_ref()
+                .and_then(|semantics| semantics.automatic_kinds.as_ref())
+                .is_some_and(|kinds| !kinds.contains(draft))
             || self
                 .steps
                 .iter()

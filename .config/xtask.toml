@@ -4559,6 +4559,7 @@ pr_review_line_limit = 5000
 "kithara-decode-tests::decode::decoder_seek_tests::platform_apple_decoder_file_seek_multiple_case_96" = "kithara-decode-seek-tests::decode::decoder_seek_tests::platform_all_decoder_file_seek_multiple_case_94"
 
 [ext.ci.lanes.deps-deny]
+gitlab = { pool = ".linux-pool", offer_review = false }
 semantics = { kind = "validation", acceptance = "native-exit" }
 cache_group = "host"
 label = "dependency policy audit"
@@ -4589,6 +4590,7 @@ kinds_github = []
 timeout_minutes = 30
 
 [ext.ci.lanes.deps-advisories]
+gitlab = { pool = ".linux-pool", offer_review = true }
 semantics = { kind = "validation", acceptance = "native-exit" }
 cache_group = "host"
 label = "RustSec advisory audit"
@@ -4609,6 +4611,7 @@ path_globs = ["Cargo.lock", "**/Cargo.toml", "deny.toml", ".cargo/config.toml"]
 timeout_minutes = 30
 
 [ext.ci.lanes.deps-unused]
+gitlab = { pool = ".linux-pool", offer_review = false }
 semantics = { kind = "validation", acceptance = "native-exit" }
 cache_group = "host"
 label = "dependency audit"
@@ -4631,6 +4634,7 @@ kinds_github = []
 timeout_minutes = 30
 
 [ext.ci.lanes.crates-publish]
+gitlab = { pool = ".linux-pool", offer_review = true }
 semantics = { kind = "validation", acceptance = "native-exit" }
 cache_group = "host"
 label = "publication"
@@ -4658,6 +4662,7 @@ timeout_minutes = 60
 # bench-only entries - and every one of them would refuse every push. Weekly
 # on GitLab, nightly here, where the report is read rather than blocking.
 [ext.ci.lanes.deps-shear]
+gitlab = { pool = ".linux-pool", offer_review = true }
 semantics = { kind = "validation", acceptance = "native-exit" }
 cache_group = "host"
 label = "dependency audit"
@@ -4671,6 +4676,7 @@ kinds_github = ["nightly"]
 timeout_minutes = 30
 
 [ext.ci.lanes.deps-features-full]
+gitlab = { pool = ".linux-pool", offer_review = true }
 semantics = { kind = "validation", acceptance = "native-exit" }
 cache_group = "host"
 label = "dependency audit"
@@ -4692,6 +4698,7 @@ kinds_github = []
 timeout_minutes = 60
 
 [ext.ci.lanes.deps-features-workspace]
+gitlab = { pool = ".linux-pool", offer_review = true }
 semantics = { kind = "validation", acceptance = "native-exit" }
 cache_group = "linux"
 label = "dependency audit"
@@ -4719,6 +4726,7 @@ kinds_github = ["main", "nightly"]
 timeout_minutes = 60
 
 [ext.ci.lanes.deps-features-invariants]
+gitlab = { pool = ".linux-pool", offer_review = true }
 semantics = { kind = "validation", acceptance = "native-exit" }
 cache_group = "linux"
 label = "dependency audit"
@@ -4744,6 +4752,7 @@ kinds_github = ["main", "nightly"]
 timeout_minutes = 60
 
 [ext.ci.lanes.deps-features-invariants-rest]
+gitlab = { pool = ".linux-pool", offer_review = true }
 semantics = { kind = "validation", acceptance = "native-exit" }
 cache_group = "linux"
 label = "dependency audit"
@@ -4764,6 +4773,7 @@ kinds_github = ["main", "nightly"]
 timeout_minutes = 60
 
 [ext.ci.lanes.deps-semver]
+gitlab = { pool = ".linux-pool", offer_review = true }
 semantics = { kind = "validation", acceptance = "native-exit" }
 cache_group = "host"
 label = "dependency audit"
@@ -4782,6 +4792,7 @@ history = true
 # go through the repository's wasm recipe rather than `wasm-pack`, because the
 # target rebuilds std for shared memory and only the pinned nightly honours it.
 [ext.ci.lanes.web-chromium]
+gitlab = { pool = ".linux-pool", offer_review = true }
 semantics = { kind = "validation", acceptance = "native-exit", capabilities = [
   "browser-chromium",
 ] }
@@ -4812,6 +4823,7 @@ artifact = { name = "web-chromium-driver", report = "chromium", when = "failure"
 # compile for wasm32 today. The lane reports the break every night instead of
 # refusing every push until the suite is fixed.
 [ext.ci.lanes.web-firefox]
+gitlab = { pool = ".linux-pool", offer_review = true }
 semantics = { kind = "validation", acceptance = "native-exit", capabilities = [
   "browser-firefox",
 ] }
@@ -4835,6 +4847,7 @@ kinds_github = ["nightly"]
 timeout_minutes = 60
 
 [ext.ci.lanes.web-size]
+gitlab = { pool = ".linux-pool", offer_review = true }
 semantics = { kind = "validation", acceptance = "native-exit", capabilities = [
   "wasm-tools",
 ] }
@@ -4868,6 +4881,7 @@ artifact = { name = "wasm-slim-report", path = "target/wasm-slim-result.json" }
 # they pin `standalone` themselves. Same detector, two platforms, two
 # backends - not duplication.
 [ext.ci.lanes.deep-rtsan]
+gitlab = { offer_review = true }
 semantics = { kind = "validation", acceptance = "native-exit", automatic_kinds = [
   "nightly",
 ], capabilities = [
@@ -4902,6 +4916,7 @@ kinds_github = []
 timeout_minutes = 120
 
 [ext.ci.lanes.deep-rtsan-fast]
+gitlab = { pool = ".linux-pool", offer_review = true }
 semantics = { kind = "validation", acceptance = "native-exit", capabilities = [
   "rtsan",
 ] }
@@ -4924,6 +4939,7 @@ kinds_github = ["main", "branch", "merge-request", "nightly"]
 timeout_minutes = 120
 
 [ext.ci.lanes.deep-rtsan-file]
+gitlab = { pool = ".linux-pool", offer_review = true }
 semantics = { kind = "validation", acceptance = "native-exit", capabilities = [
   "rtsan",
 ] }
@@ -4946,6 +4962,7 @@ kinds_github = ["main", "branch", "merge-request", "nightly"]
 timeout_minutes = 120
 
 [ext.ci.lanes.deep-rtsan-hls]
+gitlab = { pool = ".linux-pool", offer_review = true }
 semantics = { kind = "validation", acceptance = "native-exit", capabilities = [
   "rtsan",
 ] }
@@ -4968,6 +4985,7 @@ kinds_github = ["main", "branch", "merge-request", "nightly"]
 timeout_minutes = 120
 
 [ext.ci.lanes.deep-perf]
+gitlab = { pool = ".linux-pool", offer_review = true }
 semantics = { kind = "validation", acceptance = "native-exit", automatic_kinds = [
   "nightly",
 ] }
@@ -4992,6 +5010,7 @@ timeout_minutes = 90
 artifact = { name = "perf-results", path = "bench-results.txt\nbench-results/", when = "always" }
 
 [ext.ci.lanes.deep-bench]
+gitlab = { pool = ".linux-pool", offer_review = true, request_if = "$KITHARA_PIPELINE_KIND == \"bench\" && $BENCH_HOST != \"macos\"" }
 semantics = { kind = "validation", acceptance = "native-exit", automatic_kinds = [
   "nightly",
   "bench",
@@ -5009,6 +5028,7 @@ timeout_minutes = 120
 artifact = { name = "bench-results", path = "bench-results.txt\nbench-results/", when = "always" }
 
 [ext.ci.lanes.deep-affected-parity]
+gitlab = { pool = ".linux-pool", offer_review = true }
 semantics = { kind = "validation", acceptance = "native-exit", automatic_kinds = [
 ] }
 cache_group = "linux"
@@ -5045,6 +5065,7 @@ history = true
 artifact = { name = "affected-qualification", path = ".ci-artifacts/affected", when = "always" }
 
 [ext.ci.lanes.deep-bench-macos]
+gitlab = { offer_review = true, request_if = "$KITHARA_PIPELINE_KIND == \"bench\" && $BENCH_HOST == \"macos\"" }
 semantics = { kind = "validation", acceptance = "native-exit", automatic_kinds = [
   "bench",
 ], capabilities = [
@@ -5063,6 +5084,7 @@ timeout_minutes = 120
 artifact = { name = "bench-results-macos", path = "bench-results.txt\nbench-results/", when = "always" }
 
 [ext.ci.lanes.live-network]
+gitlab = { offer_review = false, manual_only = true }
 semantics = { kind = "validation", acceptance = "native-exit", automatic_kinds = [
 ], capabilities = [
   "network-drm",
@@ -5093,6 +5115,7 @@ timeout_minutes = 180
 # `KITHARA_GPU_RUNNER_LABELS` and skips when that variable is empty, and the
 # catalog has no field yet for naming a runner pool.
 [ext.ci.lanes.deep-ui]
+gitlab = { pool = ".linux-pool", requires = "$KITHARA_GPU_POOL != \"on\"", unavailable = "GitLab GPU pool is not qualified", offer_review = true }
 semantics = { kind = "validation", acceptance = "native-exit", capabilities = [
   "ui-renderer",
   "display",
@@ -5113,6 +5136,7 @@ timeout_minutes = 120
 # forbid `unsafe` themselves. The interpreter runs a program hundreds of times
 # slower than the machine does, so this stays weekly rather than nightly.
 [ext.ci.lanes.deep-miri]
+gitlab = { pool = ".linux-pool", offer_review = true }
 semantics = { kind = "validation", acceptance = "native-exit", capabilities = [
   "miri",
 ] }
@@ -5156,6 +5180,7 @@ artifact = { name = "miri-junit", path = "target/nextest/miri/junit.xml", when =
 # findings, the sealed invocation records, the outcomes and the envelopes that
 # describe them.
 [ext.ci.lanes.deep-fuzz]
+gitlab = { pool = ".linux-pool", offer_review = true }
 semantics = { kind = "validation", acceptance = "native-exit" }
 cache_group = "linux"
 label = "Linux"
@@ -5199,6 +5224,7 @@ artifact = { name = "fuzz-custody", path = "tests/fuzz/artifacts", when = "alway
 # lane whose timeout covers the whole suite, about five hours.
 
 [ext.ci.lanes.deep-mutants-stream]
+gitlab = { pool = ".linux-pool", offer_review = true }
 semantics = { kind = "validation", acceptance = "native-exit" }
 cache_group = "linux"
 label = "Linux"
@@ -5224,6 +5250,7 @@ artifact = { name = "mutants-stream", path = "target/mutants-ci" }
 timeout_minutes = 60
 
 [ext.ci.lanes.deep-mutants-playback]
+gitlab = { pool = ".linux-pool", offer_review = true }
 semantics = { kind = "validation", acceptance = "native-exit" }
 cache_group = "linux"
 label = "Linux"
@@ -5249,6 +5276,7 @@ artifact = { name = "mutants-playback", path = "target/mutants-ci" }
 timeout_minutes = 90
 
 [ext.ci.lanes.deep-mutants-analysis]
+gitlab = { pool = ".linux-pool", offer_review = true }
 semantics = { kind = "validation", acceptance = "native-exit" }
 cache_group = "linux"
 label = "Linux"
@@ -5274,6 +5302,7 @@ artifact = { name = "mutants-analysis", path = "target/mutants-ci" }
 timeout_minutes = 60
 
 [ext.ci.lanes.deep-mutants-ui]
+gitlab = { pool = ".linux-pool", offer_review = true }
 semantics = { kind = "validation", acceptance = "native-exit" }
 cache_group = "linux"
 label = "Linux"
@@ -5305,6 +5334,7 @@ timeout_minutes = 360
 # behind the one checked out: a secret added and removed again is still in the
 # history that gets pushed.
 [ext.ci.lanes.linux-secrets]
+gitlab = { pool = ".linux-pool", offer_review = true }
 semantics = { kind = "validation", acceptance = "native-exit" }
 cache_group = "linux"
 label = "Linux"
@@ -5336,6 +5366,7 @@ kinds_github = ["main", "nightly"]
 timeout_minutes = 15
 
 [ext.ci.lanes.linux-check]
+gitlab = { pool = ".linux-pool", offer_review = true }
 semantics = { kind = "validation", acceptance = "native-exit" }
 cache_group = "linux"
 label = "Linux"
@@ -5350,6 +5381,7 @@ kinds_github = ["main", "nightly"]
 timeout_minutes = 60
 
 [ext.ci.lanes.linux-wasm]
+gitlab = { pool = ".linux-pool", offer_review = true }
 semantics = { kind = "validation", acceptance = "native-exit" }
 cache_group = "linux"
 label = "Linux"
@@ -5372,6 +5404,7 @@ timeout_minutes = 60
 # The two clock lanes run one recipe and differ in the clock they ask for and
 # the directory they build in.
 [ext.ci.lanes.linux-test-simulated-clock]
+gitlab = { pool = ".linux-pool", offer_review = true }
 semantics = { kind = "validation", acceptance = "native-exit" }
 cache_group = "linux"
 github_runner = "kithara-test-simulated"
@@ -5425,6 +5458,7 @@ kinds_github = ["main", "branch", "merge-request"]
 timeout_minutes = 120
 
 [ext.ci.lanes.linux-doc]
+gitlab = { pool = ".linux-pool", offer_review = true }
 artifact = { name = "hang-dumps-doc", path = ".ci-artifacts/hang", when = "failure" }
 semantics = { kind = "validation", acceptance = "native-exit" }
 cache_group = "linux"
@@ -5451,6 +5485,7 @@ kinds_github = ["main", "merge-request", "nightly"]
 timeout_minutes = 180
 
 [ext.ci.lanes.linux-loom]
+gitlab = { pool = ".linux-pool", offer_review = true }
 artifact = { name = "hang-dumps-loom", path = ".ci-artifacts/hang", when = "failure" }
 semantics = { kind = "validation", acceptance = "native-exit" }
 cache_group = "linux"
@@ -5476,6 +5511,7 @@ timeout_minutes = 180
 # configuration: whole on a ready pull request, `main` and every night, and
 # the draft scope's part they hold on any other branch push.
 [ext.ci.lanes.linux-tooling]
+gitlab = { pool = ".linux-pool", offer_review = false }
 semantics = { kind = "validation", acceptance = "native-exit" }
 artifact = { name = "hang-dumps-tooling", path = ".ci-artifacts/hang", when = "failure" }
 cache_group = "host"
@@ -5526,6 +5562,7 @@ kinds_github = ["main"]
 timeout_minutes = 180
 
 [ext.ci.lanes.linux-harness]
+gitlab = { pool = ".linux-pool", offer_review = true }
 artifact = { name = "hang-dumps-harness", path = ".ci-artifacts/hang", when = "failure" }
 semantics = { kind = "validation", acceptance = "native-exit" }
 cache_group = "linux"
@@ -5547,6 +5584,7 @@ kinds_github = ["main", "nightly", "branch", "merge-request"]
 timeout_minutes = 180
 
 [ext.ci.lanes.linux-fixtures]
+gitlab = { pool = ".linux-pool", offer_review = true }
 artifact = { name = "hang-dumps-fixtures", path = ".ci-artifacts/hang", when = "failure" }
 semantics = { kind = "validation", acceptance = "native-exit" }
 cache_group = "linux"
@@ -5579,6 +5617,7 @@ kinds_github = ["main", "nightly", "branch", "merge-request"]
 timeout_minutes = 180
 
 [ext.ci.lanes.linux-broadcast]
+gitlab = { pool = ".linux-pool", offer_review = true }
 artifact = { name = "hang-dumps-broadcast", path = ".ci-artifacts/hang", when = "failure" }
 semantics = { kind = "validation", acceptance = "native-exit" }
 cache_group = "linux"
@@ -5602,6 +5641,7 @@ timeout_minutes = 180
 # `kithara-net`'s own tests run on the Linux host under its `client-host`
 # backend only here; Android runs the backend with a real transport.
 [ext.ci.lanes.linux-net-host]
+gitlab = { pool = ".linux-pool", offer_review = true }
 artifact = { name = "hang-dumps-net-host", path = ".ci-artifacts/hang", when = "failure" }
 semantics = { kind = "validation", acceptance = "native-exit" }
 cache_group = "linux"
@@ -5623,6 +5663,7 @@ kinds_github = ["main", "branch", "merge-request"]
 timeout_minutes = 60
 
 [ext.ci.lanes.linux-integration-regressions]
+gitlab = { pool = ".linux-pool", offer_review = true }
 artifact = { name = "hang-dumps-integration-regressions", path = ".ci-artifacts/hang", when = "failure" }
 semantics = { kind = "validation", acceptance = "native-exit" }
 cache_group = "linux"
@@ -5646,6 +5687,7 @@ timeout_minutes = 180
 # calls carries that name into the run, so a run started here and a run started
 # by hand exercise the same browser.
 [ext.ci.lanes.linux-selenium-firefox]
+gitlab = { pool = ".linux-pool", offer_review = true }
 artifact = { name = "hang-dumps-selenium-firefox", path = ".ci-artifacts/hang", when = "failure" }
 semantics = { kind = "validation", acceptance = "native-exit" }
 cache_group = "linux"
@@ -5683,6 +5725,7 @@ timeout_minutes = 180
 # binaries with no cap on the same pool - the cap bought nothing but seven
 # minutes of wall clock, so it left with its stale rationale.
 [ext.ci.lanes.linux-coverage]
+gitlab = { pool = ".linux-pool", offer_review = false }
 semantics = { kind = "validation", acceptance = "native-exit" }
 cache_group = "linux"
 label = "Linux"
@@ -5707,6 +5750,7 @@ timeout_minutes = 120
 # store. Reviews run it on GitLab's Linux pool; GitHub keeps the default-branch
 # run because it is the only publisher for the GitHub fleet's store.
 [ext.ci.lanes.linux-lint]
+gitlab = { pool = ".linux-pool", offer_review = false }
 semantics = { kind = "validation", acceptance = "native-exit" }
 cache_group = "linux"
 target_snapshot = "linux-lint"
@@ -5730,6 +5774,7 @@ kinds_github = ["main"]
 timeout_minutes = 60
 
 [ext.ci.lanes.skills]
+gitlab = { pool = ".linux-pool", offer_review = true }
 semantics = { kind = "validation", acceptance = "native-exit" }
 cache_group = "host"
 label = "skills"
@@ -5750,6 +5795,7 @@ kinds_github = []
 timeout_minutes = 15
 
 [ext.ci.lanes.linux-arch]
+gitlab = { pool = ".linux-pool", offer_review = true }
 semantics = { kind = "validation", acceptance = "native-exit" }
 cache_group = "linux"
 label = "Linux"
@@ -5766,6 +5812,7 @@ timeout_minutes = 30
 # The image knows which toolchain is the minimum supported one, so the version
 # stays owned by the reviewed pins rather than repeated in a workflow.
 [ext.ci.lanes.linux-msrv]
+gitlab = { pool = ".linux-pool", offer_review = true }
 semantics = { kind = "validation", acceptance = "native-exit" }
 cache_group = "linux"
 label = "Linux"
@@ -5786,6 +5833,7 @@ timeout_minutes = 60
 # allocation regressions, a zero-allocation audio hot path, and the resident
 # size of an HLS playback.
 [ext.ci.lanes.linux-perf-memory]
+gitlab = { pool = ".linux-pool", offer_review = true }
 semantics = { kind = "validation", acceptance = "native-exit" }
 cache_group = "linux"
 label = "Linux"
@@ -5805,6 +5853,7 @@ timeout_minutes = 60
 # The rebuild check then asks cargo what the next job of this commit would build.
 # Its recipe is the simulated-clock lane's; see the note there.
 [ext.ci.lanes.linux-test-real-clock]
+gitlab = { pool = ".linux-pool", offer_review = true }
 semantics = { kind = "validation", acceptance = "native-exit" }
 cache_group = "linux"
 github_runner = "kithara-test-real"
@@ -5830,6 +5879,7 @@ kinds_github = ["main", "branch", "merge-request"]
 timeout_minutes = 120
 
 [ext.ci.lanes.linux-usdt]
+gitlab = { pool = ".linux-pool", offer_review = true }
 artifact = { name = "hang-dumps-usdt", path = ".ci-artifacts/hang", when = "failure" }
 semantics = { kind = "validation", acceptance = "native-exit" }
 cache_group = "linux"
@@ -5892,6 +5942,7 @@ timeout_minutes = 60
 # the way `quality-coverage-risk` does, so this lane waits for the producer
 # even on the nights whose assessment has no coverage stage at all.
 [ext.ci.lanes.quality-assess]
+gitlab = { pool = ".linux-pool", offer_review = false }
 semantics = { kind = "validation", acceptance = "native-exit" }
 cache_group = "linux"
 label = "Linux"
@@ -5919,6 +5970,7 @@ needs = ["linux-coverage"]
 timeout_minutes = 360
 
 [ext.ci.lanes.quality-similarity]
+gitlab = { pool = ".linux-pool", offer_review = true }
 semantics = { kind = "validation", acceptance = "native-exit" }
 cache_group = "linux"
 label = "Linux"
@@ -5933,6 +5985,7 @@ kinds_github = ["nightly", "weekly"]
 timeout_minutes = 120
 
 [ext.ci.lanes.quality-architecture]
+gitlab = { pool = ".linux-pool", offer_review = true }
 semantics = { kind = "validation", acceptance = "native-exit" }
 cache_group = "linux"
 label = "Linux"
@@ -5963,6 +6016,7 @@ timeout_minutes = 120
 # request, every GitLab job - the same recipe builds and reports, which is the
 # route the standalone entry point keeps.
 [ext.ci.lanes.quality-coverage-risk]
+gitlab = { pool = ".linux-pool", offer_review = false }
 semantics = { kind = "validation", acceptance = "native-exit" }
 cache_group = "linux"
 label = "Linux"
@@ -5985,6 +6039,7 @@ timeout_minutes = 240
 # `just ci health` fetches the `main` baseline itself before semver compares
 # against it, so the checkout ahead of it only needs the tip.
 [ext.ci.lanes.quality-health]
+gitlab = { pool = ".linux-pool", offer_review = true }
 semantics = { kind = "validation", acceptance = "native-exit" }
 cache_group = "linux"
 label = "Linux"
@@ -6003,6 +6058,7 @@ timeout_minutes = 120
 # where the dispatcher's own download step lands them, not this workflow's
 # `target/quality-artifacts`.
 [ext.ci.lanes.quality-report]
+gitlab = { pool = ".linux-pool", offer_review = false }
 semantics = { kind = "validation", acceptance = "native-exit" }
 cache_group = "linux"
 label = "Linux"
@@ -6050,6 +6106,7 @@ timeout_minutes = 30
 # picks `clang-cl` and needs none of this. The x64 chain has recognised
 # `_M_X64` all along, so its lanes carry neither.
 [ext.ci.lanes.windows-arm64]
+gitlab = { pool = ".platform-windows", unavailable = "GitLab Windows pool is not qualified", offer_review = false }
 semantics = { kind = "validation", acceptance = "native-exit", capabilities = [
   "msvc",
   "arch:aarch64",
@@ -6085,6 +6142,7 @@ timeout_minutes = 120
 # `just ci run windows-x64` still reaches it, and GitLab arms it with
 # KITHARA_WINDOWS_X64_SUITE.
 [ext.ci.lanes.windows-x64]
+gitlab = { pool = ".platform-windows", unavailable = "GitLab Windows pool is not qualified", offer_review = false }
 semantics = { kind = "validation", acceptance = "native-exit", capabilities = [
   "msvc",
   "arch:x86_64",
@@ -6124,6 +6182,7 @@ timeout_minutes = 120
 # it runs on the executor, never on the target, and its own tests reach for
 # `std::os::unix`.
 [ext.ci.lanes.windows-x64-build]
+gitlab = { pool = ".platform-windows", unavailable = "GitLab Windows pool is not qualified", offer_review = false }
 semantics = { kind = "validation", acceptance = "native-exit", capabilities = [
   "msvc",
   "msvc-x64-build",
@@ -6161,6 +6220,7 @@ timeout_minutes = 120
 # emulator through `.github/workflows/android.yml`, which names the runner pool
 # the catalog cannot yet name.
 [ext.ci.lanes.android-build]
+gitlab = { platform = ".platform-android", offer_review = true }
 semantics = { kind = "validation", acceptance = "native-exit", capabilities = [
   "android-sdk",
 ] }
@@ -6189,6 +6249,7 @@ timeout_minutes = 45
 # CI and prepared local runners execute the same complete baseline. The test
 # command builds the JNI libraries before it acquires an emulator.
 [ext.ci.lanes.android-test]
+gitlab = { platform = ".platform-android", offer_review = false }
 cache_group = "host"
 label = "Android"
 os = ["macos", "linux"]
@@ -6370,6 +6431,7 @@ path_globs = [
 # predecessor. Each one is scheduled on its own and can be retried alone, so the
 # uninitialized Xcode fails in the job that would have used it.
 [ext.ci.lanes.apple-lint]
+gitlab = { skip_draft = true, offer_review = false }
 semantics = { kind = "validation", acceptance = "native-exit", capabilities = [
   "apple-sdk",
 ] }
@@ -6410,6 +6472,7 @@ kinds_github = []
 timeout_minutes = 60
 
 [ext.ci.lanes.apple-msrv]
+gitlab = { skip_draft = true, offer_review = true }
 semantics = { kind = "validation", acceptance = "native-exit", capabilities = [
   "apple-sdk",
 ] }
@@ -6439,6 +6502,7 @@ kinds_github = []
 timeout_minutes = 60
 
 [ext.ci.lanes.apple-net-units]
+gitlab = { skip_draft = true, offer_review = false }
 semantics = { kind = "validation", acceptance = "native-exit", capabilities = [
   "apple-sdk",
 ] }
@@ -6483,6 +6547,7 @@ timeout_minutes = 60
 # A review ref asks the same question the default branch asks: what a reviewer
 # would have to fix anyway is cheaper to learn before merge.
 [ext.ci.lanes.apple-test]
+gitlab = { skip_draft = true, offer_review = false }
 semantics = { kind = "validation", acceptance = "native-exit", capabilities = [
   "apple-sdk",
 ] }
@@ -6553,6 +6618,7 @@ timeout_minutes = 60
 # The off-flash suite owns a separate lane slot because its feature set differs
 # from the flash gate. Keep nextest reports at that slot's exposed target root.
 [ext.ci.lanes.apple-test-flash-off]
+gitlab = { skip_draft = true, offer_review = false }
 semantics = { kind = "validation", acceptance = "native-exit", capabilities = [
   "apple-sdk",
 ] }
@@ -6595,6 +6661,7 @@ kinds_github = []
 timeout_minutes = 60
 
 [ext.ci.lanes.apple-xcframework]
+gitlab = { skip_draft = true, offer_review = false }
 semantics = { kind = "validation", acceptance = "native-exit", capabilities = [
   "apple-sdk",
 ] }
@@ -6633,6 +6700,7 @@ kinds_github = []
 timeout_minutes = 60
 
 [ext.ci.lanes.apple-ios]
+gitlab = { skip_draft = true, offer_review = false }
 semantics = { kind = "validation", acceptance = "native-exit", capabilities = [
   "apple-sdk",
   "ios-simulator",
@@ -6674,6 +6742,7 @@ timeout_minutes = 60
 # other browsers do: the target rebuilds std for shared memory, and only the
 # pinned nightly honours that. It needs no Xcode of its own.
 [ext.ci.lanes.apple-safari]
+gitlab = { skip_draft = true, offer_review = true }
 semantics = { kind = "validation", acceptance = "native-exit", capabilities = [
   "apple-sdk",
   "browser-safari",
@@ -6719,6 +6788,7 @@ http_timeout_secs = 20
 user_agent = "kithara-xtask-publish (zvuk_ai@prosoftware.io)"
 
 [ext.ci.lanes.release-app]
+gitlab = { offer_review = false }
 semantics = { kind = "signing", acceptance = "native-exit" }
 cache_group = "host"
 label = "macOS application"
@@ -7177,6 +7247,12 @@ scan_all_rules = [
   "style.no-items-in-lib-or-mod-rs",
 ]
 
+[ext.ci.planning]
+scheduled_devices = [
+  ".gitlab/ci/apple.yml::apple:ios",
+  ".gitlab/ci/apple.yml::apple:ios-test",
+]
+
 [ext.ci.planning.residuals.apple-ios-test]
 owner = "xtask/src/ci/run.rs"
 platforms = ["macos"]
@@ -7633,7 +7709,18 @@ semantics = { kind = "evidence-control", acceptance = "native-exit" }
 sources = [".gitlab/ci/windows.yml"]
 timeout_minutes = 5
 
+[ext.ci.planning.dedicated.release-framework-snapshot]
+owner = "xtask/src/ci/run.rs"
+platforms = ["macos"]
+kinds = ["branch", "merge-request", "main"]
+sources = [".gitlab/ci/release.yml", "xtask/src/ci/run.rs"]
+parameters = ["package"]
+timeout_minutes = 90
+semantics = { kind = "diagnostic", acceptance = "native-exit" }
+
 [ext.ci.planning.bindings]
+".gitlab-ci.yml::dispatch:manual" = ["ci-dispatch"]
+".gitlab/ci/pipeline.yml::catalog:manual" = ["ci-select"]
 ".github/workflows/android.yml::android" = ["android-test"]
 ".github/workflows/ci.yml::android" = ["android-test"]
 ".github/workflows/ci.yml::authorize" = ["ci-authorize"]
@@ -7765,7 +7852,7 @@ timeout_minutes = 5
 ".gitlab/ci/release.yml::release:android" = ["release-android"]
 ".gitlab/ci/release.yml::release:app" = ["release-app"]
 ".gitlab/ci/release.yml::release:docs" = ["release-docs"]
-".gitlab/ci/release.yml::release:framework-snapshot" = ["release-xcframework"]
+".gitlab/ci/release.yml::release:framework-snapshot" = ["release-framework-snapshot"]
 ".gitlab/ci/release.yml::release:publish" = ["release-publish"]
 ".gitlab/ci/release.yml::release:wasm" = ["release-wasm"]
 ".gitlab/ci/release.yml::release:xcframework" = ["release-xcframework"]

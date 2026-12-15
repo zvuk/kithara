@@ -1,4 +1,5 @@
 include:
+  - local: .gitlab/ci/catalog.yml
   - local: .gitlab/ci/common.yml
   - local: .gitlab/ci/host.yml
   - local: .gitlab/ci/apple.yml
@@ -15,17 +16,19 @@ workflow:
   rules:
     - if: $KITHARA_PIPELINE_KIND =~ /^(release|provision)$/
       auto_cancel:
-        on_new_commit: none
+        on_new_commit: interruptible
     - when: always
 
 stages:
+  - catalog
   - apple
   - linux
   - android
   - windows
-  - verdict
   - deep
   - release-build
+  - device-tail
+  - verdict
   - release-publish
 
 # The compiler cache is configured by the lane, not here. Naming it here needs
@@ -36,6 +39,8 @@ stages:
 # root of the filesystem. The bootstrap build it was meant to cover is covered
 # instead by keeping the build directory between jobs.
 variables:
+  KITHARA_SHARED_MACOS_TAG: kithara-macos
+  KITHARA_MACOS_TAG: $KITHARA_SHARED_MACOS_TAG
   CARGO_INCREMENTAL: "0"
   # `GIT_CONFIG_COUNT` below is the git binary's protocol, which libgit2
   # does not read: Cargo's own fetch stayed on the stalling version and
@@ -66,3 +71,17 @@ default:
     when: always
     paths:
       - .ci-artifacts/cache/gitlab-$CI_JOB_ID-*.json
+
+catalog:manual:
+  extends: .linux-pool-job
+  stage: catalog
+  timeout: 5 minutes
+  rules:
+    - !reference [.linux-pool, rules]
+    - if: $KITHARA_ONLY
+  script:
+    - just ci gitlab-manual
+  artifacts:
+    when: always
+    paths:
+      - .ci-artifacts/manual-selection.json

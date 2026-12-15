@@ -14,36 +14,36 @@ use crate::{
 };
 
 #[derive(Serialize)]
-struct Check {
-    id: String,
-    definition: String,
-    purpose: Purpose,
-    platform: Platform,
-    expected_tree: String,
-    timeout_minutes: u32,
-    reports: BTreeSet<String>,
-    needs: BTreeSet<String>,
-    contract: Value,
-    digest: String,
+pub(super) struct Check {
+    pub(super) id: String,
+    pub(super) definition: String,
+    pub(super) purpose: Purpose,
+    pub(super) platform: Platform,
+    pub(super) expected_tree: String,
+    pub(super) timeout_minutes: u32,
+    pub(super) reports: BTreeSet<String>,
+    pub(super) needs: BTreeSet<String>,
+    pub(super) contract: Value,
+    pub(super) digest: String,
 }
 
 #[derive(Serialize)]
-struct Admission {
-    check: String,
-    pool: String,
+pub(super) struct Admission {
+    pub(super) check: String,
+    pub(super) pool: String,
 }
 
 #[derive(Serialize)]
 pub(super) struct Plan {
     schema: u32,
-    request: PlanRequest,
+    pub(super) request: PlanRequest,
     catalog_digest: String,
     contract_digest: String,
-    generation: String,
-    checks: BTreeMap<String, Check>,
+    pub(super) generation: String,
+    pub(super) checks: BTreeMap<String, Check>,
     graph: Value,
     availability: Value,
-    providers: BTreeMap<Fleet, Vec<Admission>>,
+    pub(super) providers: BTreeMap<Fleet, Vec<Admission>>,
 }
 
 pub(super) fn resolve(

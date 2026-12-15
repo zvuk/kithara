@@ -1,0 +1,178 @@
+use std::collections::BTreeMap;
+
+use super::{
+    GitlabConfig, effective_rule_decision, flatten_job_rules, lane_catalog, workspace_root,
+};
+
+#[test]
+fn manual_scope_runs_named_checks_and_does_not_inherit_draft_reuse() {
+    let config = GitlabConfig::load(&workspace_root());
+    let variables = BTreeMap::from([
+        ("KITHARA_PIPELINE_KIND", "platforms"),
+        ("KITHARA_ONLY", "linux-lint apple-lint"),
+        ("KITHARA_QUARANTINE_REUSED", "1"),
+    ]);
+    for job in ["linux:lint", "apple:lint"] {
+        let decision = effective_rule_decision(&config, job, &variables, Some(&[])).unwrap();
+        assert_ne!(decision.when.as_deref(), Some("manual"));
+        assert_eq!(decision.allow_failure, Some(false));
+    }
+    for job in [
+        "apple:test",
+        "linux:tooling",
+        "host:provision",
+        "release:publish",
+        "release:app",
+    ] {
+        assert!(
+            effective_rule_decision(&config, job, &variables, None).is_none(),
+            "{job}"
+        );
+    }
+    let mut disabled = variables;
+    disabled.insert("KITHARA_LINUX_POOL", "off");
+    assert!(effective_rule_decision(&config, "linux:lint", &disabled, None).is_none());
+}
+
+#[test]
+fn frozen_plan_admission_precedes_ordinary_kind_rules() {
+    let config = GitlabConfig::load(&workspace_root());
+    let mut variables = BTreeMap::from([
+        ("KITHARA_PIPELINE_KIND", "merge-request"),
+        ("KITHARA_PLAN_GENERATION", "generation"),
+        ("KITHARA_ADMIT_LINUX_LINT", "0"),
+    ]);
+    assert!(effective_rule_decision(&config, "linux:lint", &variables, None).is_none());
+    variables.insert("KITHARA_ADMIT_LINUX_LINT", "1");
+    assert_eq!(
+        effective_rule_decision(&config, "linux:lint", &variables, None)
+            .unwrap()
+            .interruptible,
+        Some(true)
+    );
+    variables.insert("KITHARA_LINUX_POOL", "off");
+    assert!(effective_rule_decision(&config, "linux:lint", &variables, None).is_none());
+}
+
+#[test]
+fn manual_all_matches_the_catalog_without_external_mutations_or_missing_hardware() {
+    let config = GitlabConfig::load(&workspace_root());
+    let variables = BTreeMap::from([
+        ("KITHARA_ONLY", "all"),
+        ("KITHARA_PIPELINE_KIND", "platforms"),
+    ]);
+    let lanes = lane_catalog(&workspace_root());
+    for (job, name) in config.lane_jobs() {
+        let Some(lane) = lanes.get(&name) else {
+            continue;
+        };
+        let kind = lane["semantics"]["kind"].as_str().unwrap();
+        let absent = lane["gitlab"].get("unavailable").is_some();
+        if absent || !matches!(kind, "validation" | "package-validation") {
+            assert!(
+                effective_rule_decision(&config, &job, &variables, None).is_none(),
+                "{job}"
+            );
+        }
+    }
+}
+
+#[test]
+fn scheduled_devices_wait_for_shared_mac_work_and_run_in_sequence() {
+    let config = GitlabConfig::load(&workspace_root());
+    for job in ["apple:ios", "apple:ios-test"] {
+        let owner = config.rules_owner(job).unwrap();
+        let rules = flatten_job_rules(&config, &owner, &mut Vec::new());
+        let scheduled = rules
+            .iter()
+            .find(|rule| rule.get("variables").is_some())
+            .unwrap();
+        assert_eq!(
+            scheduled["variables"]["KITHARA_MACOS_TAG"].as_str(),
+            Some("kithara-macos-2")
+        );
+        let needs = scheduled["needs"].as_sequence().unwrap();
+        for shared in [
+            "apple:test",
+            "apple:lint",
+            "deep:rtsan",
+            "release:xcframework",
+        ] {
+            assert!(
+                needs
+                    .iter()
+                    .any(|need| need["job"].as_str() == Some(shared)),
+                "{job} misses {shared}"
+            );
+        }
+        assert!(
+            !needs
+                .iter()
+                .any(|need| need["job"].as_str() == Some("release:framework-snapshot"))
+        );
+        if job == "apple:ios-test" {
+            assert!(
+                needs
+                    .iter()
+                    .any(|need| need["job"].as_str() == Some("apple:ios"))
+            );
+        }
+        assert!(config.effective_value(job, "resource_group").is_none());
+    }
+}
+
+#[test]
+fn full_manual_rules_accept_the_same_normalized_scope_as_the_selector() {
+    let config = GitlabConfig::load(&workspace_root());
+    for only in ["all", " all ", "\tall\n", "all all"] {
+        let env = BTreeMap::from([
+            ("KITHARA_ONLY", only),
+            ("KITHARA_PIPELINE_KIND", "platforms"),
+        ]);
+        for job in ["linux:lint", "apple:lint", "apple:test"] {
+            let decision = effective_rule_decision(&config, job, &env, None).unwrap();
+            assert_ne!(decision.when.as_deref(), Some("manual"));
+            assert_eq!(decision.allow_failure, Some(false));
+        }
+    }
+}
+
+#[test]
+fn frozen_scheduled_devices_keep_their_device_binding_and_needs() {
+    let config = GitlabConfig::load(&workspace_root());
+    for (job, admit) in [
+        ("apple:ios", "KITHARA_ADMIT_APPLE_IOS"),
+        ("apple:ios-test", "KITHARA_ADMIT_APPLE_IOS_TEST"),
+    ] {
+        let mut env = BTreeMap::from([
+            ("KITHARA_PIPELINE_KIND", "nightly"),
+            ("KITHARA_PLAN_GENERATION", "generation"),
+            ("KITHARA_SHARED_MACOS_TAG", "kithara-macos-1"),
+            (admit, "1"),
+        ]);
+        let owner = config.rules_owner(job).unwrap();
+        let rules = flatten_job_rules(&config, &owner, &mut Vec::new());
+        let selected = rules
+            .iter()
+            .find(|rule| super::eval_gitlab_if(rule["if"].as_str().unwrap(), &env))
+            .unwrap();
+        assert_eq!(
+            selected["variables"]["KITHARA_MACOS_TAG"].as_str(),
+            Some("kithara-macos-2")
+        );
+        assert!(selected["needs"].as_sequence().is_some());
+        assert_eq!(selected["interruptible"].as_bool(), Some(true));
+        env.insert(admit, "0");
+        assert!(effective_rule_decision(&config, job, &env, None).is_none());
+    }
+    let dispatch = super::yaml(workspace_root().join(".gitlab-ci.yml"));
+    assert!(
+        dispatch["dispatch:nightly"]["variables"]
+            .get("KITHARA_MACOS_TAG")
+            .is_none()
+    );
+    assert_eq!(
+        dispatch["dispatch:nightly"]["variables"]["KITHARA_SHARED_MACOS_TAG"].as_str(),
+        Some("kithara-macos-1")
+    );
+}

@@ -10,6 +10,8 @@
       optional: true
 
 release:xcframework:
+  rules:
+    - !reference [.catalog-native-release:xcframework, rules]
   extends: .release-build
   script:
     - just ci run release-xcframework --package release
@@ -35,7 +37,7 @@ release:framework-snapshot:
   stage: release-build
   timeout: 90 minutes
   rules:
-    - if: $KITHARA_QUARANTINE_DRAFT == "1"
+    - if: $KITHARA_ONLY || $KITHARA_PLAN_GENERATION || $KITHARA_QUARANTINE_DRAFT == "1"
       when: never
     - !reference [.rules-package, rules]
   needs:
@@ -55,6 +57,8 @@ release:framework-snapshot:
 
 release:app:
   interruptible: false
+  rules:
+    - !reference [.catalog-release-app, rules]
   extends:
     - .release-job
     - .rules-release
@@ -65,6 +69,9 @@ release:app:
     name: release
     action: prepare
   needs:
+    - job: catalog:manual
+      optional: true
+      artifacts: false
     - apple:test
     - job: deps:semver
       optional: true
@@ -86,6 +93,8 @@ release:app:
       - Kithara-macos-universal.zip.sha256
 
 release:docs:
+  rules:
+    - !reference [.catalog-native-release:docs, rules]
   extends: .release-build
   timeout: 90 minutes
   script:
@@ -99,6 +108,8 @@ release:docs:
       - Kithara-docs.zip.sha256
 
 release:wasm:
+  rules:
+    - !reference [.catalog-native-release:wasm, rules]
   extends: .release-build
   timeout: 90 minutes
   script:
@@ -114,6 +125,8 @@ release:wasm:
       - kithara-web-docs.zip.sha256
 
 release:android:
+  rules:
+    - !reference [.catalog-native-release:android, rules]
   extends:
     - .android-job
     - .rules-release
@@ -165,6 +178,8 @@ release:publish:
     # that names none fails here rather than delivering the wrong thing.
     - just ci run release-publish --channel "$KITHARA_PIPELINE_KIND"
   rules:
+    - if: $KITHARA_ONLY || $KITHARA_PLAN_GENERATION
+      when: never
     # A release is a decision, so someone presses the button. A nightly is not:
     # it replaces one rolling tag with what the branch builds into today, and
     # waiting for a person would leave that tag stale exactly when it matters.

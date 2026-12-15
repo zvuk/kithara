@@ -1,0 +1,574 @@
+//! Committed native admission rules, derived from the lane catalog.
+
+use std::{collections::BTreeSet, fmt::Write as _, fs, path::Path};
+
+use anyhow::{Result, ensure};
+use clap::Args;
+use kithara_devtools::Ctx;
+
+use crate::config::{AfterDraft, CiCheckKind, CiLaneConfig, CiProjectConfig, KitharaExt};
+
+const OUTPUT: &str = ".gitlab/ci/catalog.yml";
+const REVIEW: [&str; 3] = ["branch", "merge-request", "quarantine"];
+
+#[derive(Debug, Args)]
+pub(crate) struct GitlabArgs {
+    /// Compare the committed output without writing it.
+    #[arg(long)]
+    check: bool,
+}
+
+pub(crate) fn run(args: &GitlabArgs, ctx: &Ctx) -> Result<()> {
+    let ext = KitharaExt::from_ctx(ctx)?;
+    ext.ci.validate()?;
+    let expected = render(&ext.ci, &ctx.root)?;
+    let path = ctx.root.join(OUTPUT);
+    if args.check {
+        ensure!(
+            fs::read_to_string(path)? == expected,
+            "GitLab catalog drift; run just ci gitlab"
+        );
+    } else {
+        fs::write(path, expected)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn manual(ctx: &Ctx) -> Result<()> {
+    let ext = KitharaExt::from_ctx(ctx)?;
+    ext.ci.validate()?;
+    let only = std::env::var("KITHARA_ONLY")?;
+    let selected = manual_lanes(&ext.ci, super::select::Fleet::Gitlab, &only)?;
+    let contracts = selected
+        .iter()
+        .map(|name| {
+            let lane = &ext.ci.lanes[name];
+            (name, super::plan::catalog::commands(lane, "platforms"))
+        })
+        .collect::<std::collections::BTreeMap<_, _>>();
+    let unavailable = ext
+        .ci
+        .lanes
+        .iter()
+        .filter_map(|(name, lane)| {
+            lane.gitlab
+                .unavailable
+                .as_ref()
+                .map(|reason| (name, reason))
+        })
+        .collect::<std::collections::BTreeMap<_, _>>();
+    let directory = ctx.root.join(".ci-artifacts");
+    fs::create_dir_all(&directory)?;
+    fs::write(
+        directory.join("manual-selection.json"),
+        serde_json::to_vec_pretty(
+            &serde_json::json!({"scope": only, "contracts": contracts, "unavailable": unavailable}),
+        )?,
+    )?;
+    Ok(())
+}
+
+enum RuleMode {
+    Protected,
+    Automatic,
+    Required,
+    Manual,
+}
+
+fn rule(output: &mut String, condition: &str, mode: RuleMode) -> Result<()> {
+    let interruptible = !matches!(&mode, RuleMode::Protected);
+    write!(
+        output,
+        "    - {{if: '{}', interruptible: {interruptible}",
+        condition.replace('\'', "''")
+    )?;
+    match mode {
+        RuleMode::Manual => write!(output, ", when: manual, allow_failure: true")?,
+        RuleMode::Required => write!(output, ", allow_failure: false")?,
+        RuleMode::Automatic | RuleMode::Protected => {}
+    }
+    writeln!(output, "}}")?;
+    Ok(())
+}
+
+/// A manual full request has exactly the dispatch `only=all` union, before
+/// provider placement. Explicit names may reach a dedicated validation lane.
+pub(crate) fn full_lane(lane: &CiLaneConfig) -> bool {
+    if !lane.semantics.as_ref().is_some_and(|s| s.kind.validates()) {
+        return false;
+    }
+    lane.kinds_github
+        .iter()
+        .chain(&lane.kinds_gitlab)
+        .any(|kind| {
+            matches!(
+                kind.as_str(),
+                "main" | "platforms" | "nightly" | "weekly" | "release"
+            ) && lane
+                .semantics
+                .as_ref()
+                .and_then(|s| s.automatic_kinds.as_ref())
+                .is_none_or(|kinds| kinds.contains(kind))
+        })
+}
+
+pub(crate) fn manual_lanes(
+    config: &CiProjectConfig,
+    provider: super::select::Fleet,
+    only: &str,
+) -> Result<BTreeSet<String>> {
+    let names: BTreeSet<_> = only.split_ascii_whitespace().collect();
+    ensure!(
+        !names.is_empty(),
+        "manual validation requires lane names or all"
+    );
+    ensure!(
+        !names.contains("all") || names.len() == 1,
+        "all cannot be combined with lane names"
+    );
+    ensure!(
+        names
+            .iter()
+            .all(|name| *name == "all" || config.lanes.contains_key(*name)),
+        "unknown manual lane"
+    );
+    let selected = config
+        .lanes
+        .iter()
+        .filter(|(name, lane)| {
+            (names.contains(name.as_str()) || (names.contains("all") && full_lane(lane)))
+                && (provider != super::select::Fleet::Gitlab || lane.gitlab.unavailable.is_none())
+                && lane.semantics.as_ref().is_some_and(|s| s.kind.validates())
+        })
+        .map(|(name, _)| name.clone())
+        .collect::<BTreeSet<_>>();
+    ensure!(
+        !selected.is_empty(),
+        "manual request has no eligible GitLab validation lanes"
+    );
+    ensure!(
+        names.contains("all") || names.iter().all(|name| selected.contains(*name)),
+        "manual request names unavailable or non-validation lanes"
+    );
+    for name in &selected {
+        ensure!(
+            config.lanes[name]
+                .needs
+                .iter()
+                .all(|need| selected.contains(need)),
+            "manual consumer {name} requires its artifact producers in KITHARA_ONLY"
+        );
+    }
+    Ok(selected)
+}
+
+pub(crate) fn render(config: &CiProjectConfig, root: &Path) -> Result<String> {
+    let mut output =
+        String::from("# Generated by just ci gitlab. Edit .config/xtask.toml instead.\n");
+    for (name, lane) in &config.lanes {
+        render_lane(name, lane, config, &mut output)?;
+    }
+    render_residuals(config, &mut output)?;
+    schedule(config, root, &mut output)?;
+    Ok(output)
+}
+
+fn render_lane(
+    name: &str,
+    lane: &CiLaneConfig,
+    config: &CiProjectConfig,
+    output: &mut String,
+) -> Result<()> {
+    let producer = config
+        .lanes
+        .values()
+        .any(|other| other.needs.iter().any(|need| need == name))
+        || config
+            .planning
+            .residuals
+            .values()
+            .any(|other| other.needs.iter().any(|need| need == name));
+    pool_admission(name, lane, output)?;
+    scheduled_reference(name, config, output)?;
+    frozen_admission(name, output)?;
+    // Producers must survive a repeat that names their consumers.
+    if !producer {
+        writeln!(output, "    - !reference [.repeated-jobs, rules]")?;
+    }
+    manual_admission(name, lane, output)?;
+    if lane.after_draft() == AfterDraft::Nothing && !producer {
+        writeln!(output, "    - !reference [.reused-from-draft, rules]")?;
+    }
+    render_membership(lane, output)
+}
+
+fn pool_admission(name: &str, lane: &CiLaneConfig, output: &mut String) -> Result<()> {
+    let native = &lane.gitlab;
+    writeln!(output, "\n.catalog-{name}:\n  rules:")?;
+    if let Some(pool) = &native.pool {
+        writeln!(output, "    - !reference [{pool}, rules]")?;
+    }
+    if let Some(condition) = &native.requires {
+        writeln!(
+            output,
+            "    - {{if: '{}', when: never}}",
+            condition.replace('\'', "''")
+        )?;
+    }
+    if native.skip_draft {
+        writeln!(
+            output,
+            "    - {{if: '$KITHARA_PIPELINE_KIND == \"branch\"', when: never}}"
+        )?;
+    }
+    Ok(())
+}
+
+fn frozen_admission(name: &str, output: &mut String) -> Result<()> {
+    let admission = super::plan::frontend::admission_variable(name);
+    rule(
+        output,
+        &format!("$KITHARA_PLAN_GENERATION && ${admission} == \"1\""),
+        RuleMode::Required,
+    )?;
+    writeln!(
+        output,
+        "    - {{if: '$KITHARA_PLAN_GENERATION', when: never}}"
+    )?;
+    Ok(())
+}
+
+fn manual_admission(name: &str, lane: &CiLaneConfig, output: &mut String) -> Result<()> {
+    let native = &lane.gitlab;
+    if native.unavailable.is_none() && lane.semantics.as_ref().is_some_and(|s| s.kind.validates()) {
+        let explicit = format!("$KITHARA_ONLY =~ /(^|[[:space:]]){name}([[:space:]]|$)/");
+        let condition = if full_lane(lane) {
+            format!(
+                "$KITHARA_ONLY =~ /^[[:space:]]*all([[:space:]]+all)*[[:space:]]*$/ || {explicit}"
+            )
+        } else {
+            explicit
+        };
+        rule(output, &condition, RuleMode::Required)?;
+    }
+    writeln!(output, "    - {{if: '$KITHARA_ONLY', when: never}}")?;
+    if let Some(platform) = &native.platform {
+        writeln!(output, "    - !reference [{platform}, rules]")?;
+    }
+    Ok(())
+}
+
+fn scheduled_reference(name: &str, config: &CiProjectConfig, output: &mut String) -> Result<()> {
+    for entrypoint in &config.planning.scheduled_devices {
+        if config
+            .planning
+            .bindings
+            .get(entrypoint)
+            .is_some_and(|targets| targets.contains(name))
+        {
+            let (_, job) = entrypoint
+                .split_once("::")
+                .ok_or_else(|| anyhow::anyhow!("device entrypoint must name a job"))?;
+            writeln!(output, "    - !reference [.scheduled-{job}, rules]")?;
+        }
+    }
+    Ok(())
+}
+
+fn render_membership(lane: &CiLaneConfig, output: &mut String) -> Result<()> {
+    let native = &lane.gitlab;
+    if let Some(condition) = &native.request_if {
+        rule(output, condition, RuleMode::Automatic)?;
+    }
+    for kind in &lane.kinds_gitlab {
+        render_kind(lane, kind, output)?;
+    }
+    let mut additional: BTreeSet<_> = lane
+        .kinds_github
+        .iter()
+        .map(String::as_str)
+        .filter(|kind| !lane.kinds_gitlab.iter().any(|own| own.as_str() == *kind))
+        .collect();
+    if lane.kinds_github.iter().any(|kind| kind == "merge-request")
+        && !lane.kinds_gitlab.iter().any(|kind| kind == "quarantine")
+    {
+        additional.insert("quarantine");
+    }
+    for kind in additional {
+        rule(
+            output,
+            &format!(
+                "$KITHARA_CI_PROFILE == \"gitlab-only\" && $KITHARA_PIPELINE_KIND == \"{kind}\""
+            ),
+            RuleMode::Automatic,
+        )?;
+    }
+    if native.offer_review || !lane.path_globs.is_empty() {
+        rule(
+            output,
+            "$KITHARA_PIPELINE_KIND =~ /^(branch|merge-request|quarantine)$/",
+            RuleMode::Manual,
+        )?;
+    }
+    Ok(())
+}
+
+fn render_kind(lane: &CiLaneConfig, kind: &str, output: &mut String) -> Result<()> {
+    let native = &lane.gitlab;
+    let review = REVIEW.contains(&kind);
+    let automatic = lane
+        .semantics
+        .as_ref()
+        .and_then(|s| s.automatic_kinds.as_ref())
+        .is_none_or(|kinds| kinds.contains(kind));
+    if !automatic && !native.manual_only {
+        if review && native.offer_review {
+            rule(
+                output,
+                &format!("$KITHARA_PIPELINE_KIND == \"{kind}\""),
+                RuleMode::Manual,
+            )?;
+        }
+        return Ok(());
+    }
+    let condition = format!("$KITHARA_PIPELINE_KIND == \"{kind}\"");
+    if review && !lane.path_globs.is_empty() {
+        render_paths(lane, kind, output)?;
+    } else if kind != "bench" || native.request_if.is_none() {
+        rule(
+            output,
+            &condition,
+            if native.manual_only {
+                RuleMode::Manual
+            } else if lane.semantics.as_ref().is_some_and(|s| {
+                matches!(
+                    s.kind,
+                    CiCheckKind::Signing | CiCheckKind::Publication | CiCheckKind::Provisioning
+                )
+            }) {
+                RuleMode::Protected
+            } else {
+                RuleMode::Automatic
+            },
+        )?;
+    }
+    Ok(())
+}
+
+fn render_paths(lane: &CiLaneConfig, kind: &str, output: &mut String) -> Result<()> {
+    let condition = format!("$KITHARA_PIPELINE_KIND == \"{kind}\"");
+    let base = if kind == "merge-request" {
+        "$KITHARA_MERGE_REQUEST_BASE_SHA"
+    } else {
+        "$KITHARA_QUARANTINE_BASE_SHA"
+    };
+    writeln!(
+        output,
+        "    - if: '{condition} && {base}'\n      interruptible: true"
+    )?;
+    writeln!(
+        output,
+        "      changes:\n        compare_to: {base}\n        paths:"
+    )?;
+    for path in &lane.path_globs {
+        writeln!(output, "          - {}", serde_json::to_string(path)?)?;
+    }
+    Ok(())
+}
+
+fn render_residuals(config: &CiProjectConfig, output: &mut String) -> Result<()> {
+    for (binding, targets) in &config.planning.bindings {
+        if !binding.starts_with(".gitlab/") {
+            continue;
+        }
+        for name in targets {
+            let Some(extra) = config
+                .planning
+                .residuals
+                .get(name)
+                .filter(|extra| extra.semantics.kind.validates())
+            else {
+                continue;
+            };
+            let (_, job) = binding
+                .split_once("::")
+                .ok_or_else(|| anyhow::anyhow!("native binding must name a job"))?;
+            writeln!(output, "\n.catalog-native-{job}:\n  rules:")?;
+            if config.planning.scheduled_devices.contains(binding) {
+                writeln!(output, "    - !reference [.scheduled-{job}, rules]")?;
+            }
+            let admission = super::plan::frontend::admission_variable(name);
+            rule(
+                output,
+                &format!("$KITHARA_PLAN_GENERATION && ${admission} == \"1\""),
+                RuleMode::Required,
+            )?;
+            writeln!(
+                output,
+                "    - {{if: '$KITHARA_PLAN_GENERATION', when: never}}\n    - {{if: '$KITHARA_ONLY', when: never}}"
+            )?;
+            for kind in &extra.kinds {
+                rule(
+                    output,
+                    &format!("$KITHARA_PIPELINE_KIND == \"{kind}\""),
+                    RuleMode::Automatic,
+                )?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn schedule(config: &CiProjectConfig, root: &Path, output: &mut String) -> Result<()> {
+    let shared = shared_nightly_jobs(config)?;
+    let mut previous = None;
+    for entrypoint in &config.planning.scheduled_devices {
+        ensure!(
+            config.planning.bindings.contains_key(entrypoint),
+            "unknown scheduled device entrypoint"
+        );
+        let (file, job) = entrypoint
+            .split_once("::")
+            .ok_or_else(|| anyhow::anyhow!("device entrypoint must name a job"))?;
+        let document: serde_yaml_ng::Value =
+            serde_yaml_ng::from_slice(&fs::read(root.join(file))?)?;
+        let mut needs = document[job]["needs"]
+            .as_sequence()
+            .cloned()
+            .unwrap_or_default();
+        let mut existing = needs
+            .iter()
+            .filter_map(|need| need.as_str().or_else(|| need["job"].as_str()))
+            .map(str::to_owned)
+            .collect::<BTreeSet<_>>();
+        for name in &shared {
+            if existing.insert(name.to_owned()) {
+                needs.push(serde_yaml_ng::to_value(
+                    serde_json::json!({"job":name,"optional":true,"artifacts":false}),
+                )?);
+            }
+        }
+        if let Some(previous) = previous {
+            needs.push(serde_yaml_ng::to_value(
+                serde_json::json!({"job":previous,"artifacts":false}),
+            )?);
+        }
+        let target = config.planning.bindings[entrypoint]
+            .iter()
+            .next()
+            .ok_or_else(|| anyhow::anyhow!("scheduled device has no check"))?;
+        let admission = super::plan::frontend::admission_variable(target);
+        writeln!(
+            output,
+            "\n.scheduled-{job}:\n  rules:\n    - if: '$KITHARA_PIPELINE_KIND == \"nightly\" && ($KITHARA_PLAN_GENERATION == null || $KITHARA_PLAN_GENERATION == \"\" || ${admission} == \"1\")'\n      interruptible: true\n      variables:\n        KITHARA_MACOS_TAG: kithara-macos-2\n      needs:"
+        )?;
+        for need in needs {
+            let mut need = serde_json::to_value(need)?;
+            need.sort_all_objects();
+            writeln!(output, "        - {}", serde_json::to_string(&need)?)?;
+        }
+        previous = Some(job);
+    }
+    Ok(())
+}
+
+fn shared_nightly_jobs(config: &CiProjectConfig) -> Result<BTreeSet<String>> {
+    let mut jobs = BTreeSet::new();
+    for (binding, targets) in &config.planning.bindings {
+        if !binding.starts_with(".gitlab/") || config.planning.scheduled_devices.contains(binding) {
+            continue;
+        }
+        if targets
+            .iter()
+            .any(|target| shared_nightly_check(config, target))
+        {
+            let (_, name) = binding
+                .split_once("::")
+                .ok_or_else(|| anyhow::anyhow!("native binding must name a job"))?;
+            jobs.insert(name.to_owned());
+        }
+    }
+    Ok(jobs)
+}
+
+fn shared_nightly_check(config: &CiProjectConfig, name: &str) -> bool {
+    if let Some(lane) = config.lanes.get(name) {
+        return lane.os == ["macos"]
+            && lane.kinds_gitlab.iter().any(|kind| kind == "nightly")
+            && lane
+                .semantics
+                .as_ref()
+                .is_some_and(|semantics| semantics.kind.validates());
+    }
+    config.planning.residuals.get(name).is_some_and(|check| {
+        check.semantics.kind.validates()
+            && check.platforms == BTreeSet::from(["macos".to_owned()])
+            && check.kinds.contains("nightly")
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testing::workspace::root;
+
+    #[test]
+    fn committed_rules_match_the_catalog() {
+        let config = KitharaExt::load(&root()).unwrap();
+        assert_eq!(
+            fs::read_to_string(root().join(OUTPUT)).unwrap(),
+            render(&config.ci, &root()).unwrap()
+        );
+    }
+
+    #[test]
+    fn manual_scope_is_checked_and_excludes_declared_unavailable_lanes() {
+        let config = KitharaExt::load(&root()).unwrap();
+        let all = manual_lanes(&config.ci, super::super::select::Fleet::Gitlab, "all").unwrap();
+        for raw in [" all ", "\tall\n", "all all"] {
+            assert_eq!(
+                manual_lanes(&config.ci, super::super::select::Fleet::Gitlab, raw).unwrap(),
+                all
+            );
+        }
+        let unavailable = config
+            .ci
+            .lanes
+            .iter()
+            .filter(|(_, l)| full_lane(l) && l.gitlab.unavailable.is_some())
+            .map(|(n, _)| n.as_str())
+            .collect::<BTreeSet<_>>();
+        assert_eq!(
+            unavailable,
+            BTreeSet::from(["windows-arm64", "windows-x64-build"])
+        );
+        let github = config
+            .ci
+            .lanes
+            .iter()
+            .filter(|(_, l)| full_lane(l))
+            .map(|(n, _)| n.clone())
+            .collect::<BTreeSet<_>>();
+        assert_eq!(
+            all,
+            github
+                .into_iter()
+                .filter(|n| !unavailable.contains(n.as_str()))
+                .collect()
+        );
+        assert_eq!(
+            manual_lanes(
+                &config.ci,
+                super::super::select::Fleet::Gitlab,
+                "linux-lint apple-lint"
+            )
+            .unwrap(),
+            BTreeSet::from(["linux-lint".to_owned(), "apple-lint".to_owned()])
+        );
+        for invalid in ["", "all linux-lint", "typo", "windows-arm64"] {
+            assert!(
+                manual_lanes(&config.ci, super::super::select::Fleet::Gitlab, invalid).is_err()
+            );
+        }
+    }
+}

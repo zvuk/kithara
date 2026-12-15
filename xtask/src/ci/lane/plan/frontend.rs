@@ -1,0 +1,240 @@
+//! Native projections consume a resolved plan without selecting coverage again.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use anyhow::{Result, ensure};
+use serde_json::{Value, json};
+
+use super::{catalog::Catalog, resolve::Plan};
+use crate::{ci::lane::select::Fleet, config::CiProjectConfig};
+
+pub(crate) fn admission_variable(name: &str) -> String {
+    format!(
+        "KITHARA_ADMIT_{}",
+        name.replace('-', "_").to_ascii_uppercase()
+    )
+}
+
+pub(super) fn verify_projection(resolved: &Value, supplied: &Value) -> Result<()> {
+    ensure!(
+        resolved == supplied,
+        "native projection differs from the resolved request and policy"
+    );
+    Ok(())
+}
+
+pub(super) fn project(
+    catalog: &Catalog,
+    config: &CiProjectConfig,
+    plan: &Plan,
+    provider: Fleet,
+    entrypoint: Option<&str>,
+    role: Option<&str>,
+) -> Result<Value> {
+    ensure!(
+        role.is_none_or(|role| crate::consts::LANE_ROLES.contains(&role)),
+        "unknown native lane role"
+    );
+    let prefix = match provider {
+        Fleet::Github => ".github/",
+        Fleet::Gitlab => ".gitlab",
+    };
+    ensure!(
+        entrypoint
+            .is_none_or(|name| name.starts_with(prefix) && catalog.bindings.contains_key(name)),
+        "unknown native entrypoint for this provider"
+    );
+    let admitted: BTreeSet<_> = plan
+        .providers
+        .get(&provider)
+        .into_iter()
+        .flatten()
+        .map(|a| a.check.as_str())
+        .collect();
+    let jobs = native_bindings(catalog, config, plan, &admitted, prefix);
+    let variables = native_variables(catalog, config, plan, &admitted, provider)?;
+    let waves = if provider == Fleet::Github {
+        github_waves(config, plan, &admitted, &jobs, entrypoint, role)?
+    } else {
+        Default::default()
+    };
+    let admission = jobs
+        .iter()
+        .map(|(native, jobs)| {
+            (
+                native.clone(),
+                jobs.iter().any(|job| job["execute"] == true),
+            )
+        })
+        .collect::<BTreeMap<_, _>>();
+    let execute = entrypoint.map(|native| admission[native]);
+    Ok(
+        json!({"provider":provider,"plan":plan,"entrypoints":jobs,"admission":admission,"execute":execute,"variables":variables,"matrix":waves[0],"dependent":waves[1],"dependent_final":waves[2]}),
+    )
+}
+
+fn native_bindings(
+    catalog: &Catalog,
+    config: &CiProjectConfig,
+    plan: &Plan,
+    admitted: &BTreeSet<&str>,
+    prefix: &str,
+) -> BTreeMap<String, Vec<Value>> {
+    let mut jobs = BTreeMap::new();
+    for (native, targets) in &catalog.bindings {
+        if !native.starts_with(prefix) {
+            continue;
+        }
+        let checks = plan.checks.iter().filter(|(_, check)| {
+            targets.contains(&check.definition) || targets.iter().filter_map(|target| target.strip_prefix("catalog:")).any(|role| {
+                config.lanes.get(&check.definition).is_some_and(|lane| role == "all" || lane.role == role)
+            })
+        }).map(|(id, check)| json!({"check": id, "contract": check, "execute": admitted.contains(id.as_str())})).collect::<Vec<_>>();
+        jobs.insert(native.clone(), checks);
+    }
+    jobs
+}
+
+fn native_variables(
+    catalog: &Catalog,
+    config: &CiProjectConfig,
+    plan: &Plan,
+    admitted: &BTreeSet<&str>,
+    provider: Fleet,
+) -> Result<BTreeMap<String, String>> {
+    let mut variables = BTreeMap::from([
+        (
+            "KITHARA_PLAN_GENERATION".to_owned(),
+            plan.generation.clone(),
+        ),
+        (
+            "KITHARA_PIPELINE_KIND".to_owned(),
+            plan.request.kind.name().to_owned(),
+        ),
+        (
+            "KITHARA_PR_TESTS".to_owned(),
+            plan.request.draft_tests.clone().unwrap_or_default(),
+        ),
+    ]);
+    if let Some(narrow) = &plan.request.narrow {
+        variables.insert("KITHARA_NARROW".to_owned(), narrow.clone());
+    }
+    for name in catalog.checks.keys() {
+        if provider == Fleet::Gitlab {
+            let claims = plan
+                .checks
+                .iter()
+                .filter(|(id, check)| check.definition == *name && admitted.contains(id.as_str()))
+                .count();
+            ensure!(
+                claims <= 1,
+                "static GitLab entrypoints require one execution claim per definition; split source/merge or platform admissions into identified pipelines"
+            );
+        }
+        let execute = config
+            .lanes
+            .get(name)
+            .is_none_or(|lane| lane.gitlab.unavailable.is_none())
+            && plan
+                .checks
+                .iter()
+                .any(|(id, check)| check.definition == *name && admitted.contains(id.as_str()));
+        variables.insert(
+            admission_variable(name),
+            if execute { "1" } else { "0" }.to_owned(),
+        );
+    }
+    Ok(variables)
+}
+
+fn dependency_levels(plan: &Plan) -> BTreeMap<String, usize> {
+    let mut levels = BTreeMap::new();
+    for _ in 0..plan.checks.len() {
+        let mut progressed = false;
+        for (id, check) in &plan.checks {
+            if levels.contains_key(id) || check.needs.iter().any(|need| !levels.contains_key(need))
+            {
+                continue;
+            }
+            let level = check
+                .needs
+                .iter()
+                .filter_map(|need| levels.get(need))
+                .max()
+                .map_or(0, |level| level + 1);
+            levels.insert(id.clone(), level);
+            progressed = true;
+        }
+        if !progressed {
+            break;
+        }
+    }
+    levels
+}
+
+fn github_waves(
+    config: &CiProjectConfig,
+    plan: &Plan,
+    admitted: &BTreeSet<&str>,
+    jobs: &BTreeMap<String, Vec<Value>>,
+    entrypoint: Option<&str>,
+    role: Option<&str>,
+) -> Result<[Vec<Value>; 3]> {
+    let mut waves: [Vec<Value>; 3] = Default::default();
+    let levels = dependency_levels(plan);
+    for (id, check) in &plan.checks {
+        if !admitted.contains(id.as_str()) {
+            continue;
+        }
+        let Some(lane) = config.lanes.get(&check.definition) else {
+            continue;
+        };
+        if let Some(native) = entrypoint {
+            let bound = jobs[native]
+                .iter()
+                .any(|job| job["check"].as_str() == Some(id.as_str()));
+            if !bound {
+                continue;
+            }
+        }
+        if role.is_some_and(|role| lane.role != role) {
+            continue;
+        }
+        let level = levels[id];
+        ensure!(
+            level < waves.len(),
+            "native fan-out supports two dependent waves"
+        );
+        let download = check
+            .needs
+            .iter()
+            .filter_map(|need| {
+                config
+                    .lanes
+                    .get(&plan.checks[need].definition)?
+                    .artifact
+                    .as_ref()
+            })
+            .map(|artifact| artifact.name.clone())
+            .collect::<Vec<_>>();
+        let runner = if plan.request.kind == crate::ci::PipelineKind::Main {
+            lane.github_runner_main
+                .as_ref()
+                .or(lane.github_runner.as_ref())
+        } else {
+            lane.github_runner.as_ref()
+        };
+        waves[level].push(json!({"lane":check.definition,"claim":id,"tree":check.expected_tree,"kind":plan.request.kind,"narrow":plan.request.narrow,"draft_tests":plan.request.draft_tests,"timeout":check.timeout_minutes,"history":lane.history,"artifact":lane.artifact,"runner":runner,"os":check.platform.os,"download":download,"needs":check.needs}));
+    }
+    Ok(waves)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn admission_names_are_native_environment_keys() {
+        assert_eq!(admission_variable("apple-test"), "KITHARA_ADMIT_APPLE_TEST");
+    }
+}
