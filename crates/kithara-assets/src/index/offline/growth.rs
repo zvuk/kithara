@@ -39,7 +39,7 @@ impl OfflinePinIndex {
     pub(crate) fn with_write_permit<T>(
         &self,
         key: &ResourceKey,
-        change: WriteChange,
+        change: &WriteChange,
         quota: Option<u64>,
         availability: &AvailabilityIndex,
         operation: impl FnOnce() -> StorageResult<T>,

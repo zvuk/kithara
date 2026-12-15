@@ -64,7 +64,7 @@ impl WriteSide for BaseWriter {
     fn commit(self, final_len: Option<u64>) -> StorageResult<BaseReader> {
         admitted(
             self.admission.as_ref(),
-            WriteChange::Commit(final_len),
+            &WriteChange::Commit(final_len),
             || self.inner.commit(final_len),
         )?;
         Ok(BaseReader {
@@ -157,7 +157,7 @@ fn write_resource(
     let end = offset
         .checked_add(len)
         .ok_or_else(|| IoError::new(ErrorKind::InvalidInput, "write extent overflow"))?;
-    admitted(admission, WriteChange::Write(offset..end), || {
+    admitted(admission, &WriteChange::Write(offset..end), || {
         storage.write_at(offset, data)
     })
 }

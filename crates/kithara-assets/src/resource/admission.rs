@@ -17,7 +17,7 @@ pub(crate) struct WriteAdmission {
 
 pub(super) fn admitted<T>(
     admission: Option<&WriteAdmission>,
-    change: WriteChange,
+    change: &WriteChange,
     operation: impl FnOnce() -> StorageResult<T>,
 ) -> StorageResult<T> {
     match admission {
