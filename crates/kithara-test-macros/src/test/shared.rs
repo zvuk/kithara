@@ -525,7 +525,7 @@ pub(crate) fn wrap_with_soft_fail(
         } else {
             "unknown panic".to_string()
         };
-        if ::kithara_test_utils::hang::soft_fail_matches(&[#(#patterns),*], &__msg) {
+        if ::kithara_test_utils::hang::soft_fail_tolerates(#name_str, &[#(#patterns),*], &__msg) {
             eprintln!("[SOFT FAIL] {}: {}", #name_str, __msg);
         } else {
             std::panic::resume_unwind(__panic);

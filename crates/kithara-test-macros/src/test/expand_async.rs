@@ -143,7 +143,11 @@ pub(crate) fn emit_async_timeout_test(
                 } else {
                     "unknown panic".to_string()
                 };
-                if ::kithara_test_utils::hang::soft_fail_matches(&[#(#patterns),*], &__msg) {
+                if ::kithara_test_utils::hang::soft_fail_tolerates(
+                    #fn_name_str,
+                    &[#(#patterns),*],
+                    &__msg,
+                ) {
                     eprintln!("[SOFT FAIL] {}: {}", #fn_name_str, __msg);
                 } else {
                     ::std::panic::resume_unwind(__panic);

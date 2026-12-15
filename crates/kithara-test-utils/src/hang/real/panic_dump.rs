@@ -41,14 +41,16 @@ pub fn suppress_soft_fail_panic_dumps(patterns: &'static [&'static str]) {
 /// stdout as their only trace. The envelope carries the flight-recorder tail
 /// (`write_dump` attaches it to every dump kind), so a red case brings its
 /// own DEBUG context without a pre-arranged filter.
-/// Idempotent; chains to the previously installed hook.
+/// Idempotent; chains to the previously installed hook first: writing the
+/// envelope can outlast the test's wall budget, and the panic message must
+/// already be out when the timeout verdict ends the test.
 pub fn install_panic_dump() {
     static INSTALL: OnceLock<()> = OnceLock::new();
     INSTALL.get_or_init(|| {
         let previous = panic::take_hook();
         panic::set_hook(Box::new(move |info| {
-            record_panic(info);
             previous(info);
+            record_panic(info);
         }));
     });
 }

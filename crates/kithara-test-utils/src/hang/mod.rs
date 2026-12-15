@@ -15,4 +15,4 @@ pub use noop::*;
 
 mod soft_fail;
 
-pub use soft_fail::soft_fail_matches;
+pub use soft_fail::{soft_fail_matches, soft_fail_tolerates};
