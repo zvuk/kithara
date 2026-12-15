@@ -227,7 +227,7 @@ impl Chorus {
                 );
             }
             ChorusParam::StereoPhase => {
-                self.stereo_phase = StereoPhase::checked(change.value).ok_or_else(invalid)?
+                self.stereo_phase = StereoPhase::checked(change.value).ok_or_else(invalid)?;
             }
         }
         Ok(())

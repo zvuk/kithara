@@ -216,10 +216,10 @@ impl Phaser {
             }
             PhaserParam::Depth => self.depth = Depth::checked(change.value).ok_or_else(invalid)?,
             PhaserParam::Center => {
-                self.center = Center::checked(change.value).ok_or_else(invalid)?
+                self.center = Center::checked(change.value).ok_or_else(invalid)?;
             }
             PhaserParam::Feedback => {
-                self.feedback = PhaserFeedback::checked(change.value).ok_or_else(invalid)?
+                self.feedback = PhaserFeedback::checked(change.value).ok_or_else(invalid)?;
             }
         }
         Ok(())
