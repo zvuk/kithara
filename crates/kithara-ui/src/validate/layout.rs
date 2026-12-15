@@ -115,7 +115,7 @@ fn walk_adaptive(
     };
     let here = path.push(format!("Adaptive({id})"));
     check_id(&id.0, origin)?;
-    check_layout_steps(id, steps, &here, origin)?;
+    check_thresholds(id, steps.iter().map(|step| step.from), &here, origin)?;
     let branches = std::iter::once((0, base.as_ref())).chain(
         steps
             .iter()
@@ -178,15 +178,6 @@ pub(crate) fn check_layout_measure(
 ) -> Result<(), UiDocError> {
     let path = NodePath::default().push(format!("Adaptive({id})"));
     check_measured_box(measure, Some(size), &path, origin)
-}
-
-pub(super) fn check_layout_steps(
-    id: &NodeId,
-    steps: &[crate::layout::AdaptiveStep],
-    path: &NodePath,
-    origin: &SourceUri,
-) -> Result<(), UiDocError> {
-    check_thresholds(id, steps.iter().map(|step| step.from), path, origin)
 }
 
 pub(crate) fn check_layout_block(

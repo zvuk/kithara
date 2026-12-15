@@ -528,11 +528,7 @@ fn multiset_dice(left: &BTreeMap<String, usize>, right: &BTreeMap<String, usize>
                 .map_or(0, |right_count| (*left_count).min(*right_count))
         })
         .sum::<usize>();
-    2.0 * count_f64(common) / count_f64(left_total + right_total)
-}
-
-fn count_f64(value: usize) -> f64 {
-    u32::try_from(value).map_or_else(|_| f64::from(u32::MAX), f64::from)
+    2.0 * crate::count_f64(common) / crate::count_f64(left_total + right_total)
 }
 
 fn add_hashes(fingerprint: &mut BTreeMap<String, usize>, round: usize, hashes: &[u64]) {

@@ -3,8 +3,8 @@ use std::collections::BTreeSet;
 use super::{
     binding::{BindingSide, check_binding},
     measure::{
-        Sibling, check_adaptive_measure, check_adaptive_steps, check_block_position,
-        check_measured_box, check_reveal, walk_branches,
+        Sibling, check_adaptive_measure, check_block_position, check_measured_box, check_reveal,
+        check_thresholds, walk_branches,
     },
     path::{NodePath, check_block_id, check_id},
     placed::{check_placement, placements},
@@ -144,9 +144,15 @@ pub(super) fn walk_module(
         ControlNode::Adaptive { .. } => walk_adaptive(node, path, origin, seen),
         ControlNode::Optional { .. } => walk_optional(node, path, origin, seen, sibling),
         ControlNode::Popover { .. } => walk_popover(node, path, origin, seen),
-        ControlNode::Modal { id, content, .. } => walk_modal(id, content, path, origin, seen),
-        ControlNode::Pressable { id, child, .. } => walk_pressable(id, child, path, origin, seen),
-        ControlNode::Scroll { id, child, .. } => walk_scroll(id, child, path, origin, seen),
+        ControlNode::Modal { id, content, .. } => {
+            walk_named_child("Modal", id, content, (path, origin, seen))
+        }
+        ControlNode::Pressable { id, child, .. } => {
+            walk_named_child("Pressable", id, child, (path, origin, seen))
+        }
+        ControlNode::Scroll { id, child, .. } => {
+            walk_named_child("Scroll", id, child, (path, origin, seen))
+        }
         ControlNode::Object { .. } => walk_object(node, path, origin, seen),
         ControlNode::Stage { id, children, .. } => walk_stage(id, children, path, origin, seen),
         ControlNode::Placed { id, .. } => Err(UiDocError::PlacedOutsideStage {
@@ -240,6 +246,29 @@ fn walk_reveal(
     walk_module(child, &here, origin, seen, Sibling::Only)
 }
 
+fn claim_node(
+    kind: &str,
+    id: &NodeId,
+    path: (&NodePath, &SourceUri),
+    seen: &mut BTreeSet<String>,
+) -> Result<NodePath, UiDocError> {
+    let (path, origin) = path;
+    let here = path.push(format!("{kind}({id})"));
+    record(&id.0, &here, origin, seen)?;
+    Ok(here)
+}
+
+fn walk_named_child(
+    kind: &str,
+    id: &NodeId,
+    child: &ControlNode,
+    at: (&NodePath, &SourceUri, &mut BTreeSet<String>),
+) -> Result<(), UiDocError> {
+    let (path, origin, seen) = at;
+    let here = claim_node(kind, id, (path, origin), seen)?;
+    walk_module(child, &here, origin, seen, Sibling::Only)
+}
+
 fn walk_adaptive(
     node: &ControlNode,
     path: &NodePath,
@@ -256,10 +285,9 @@ fn walk_adaptive(
     else {
         unreachable!("walk_adaptive only receives adaptive nodes")
     };
-    let here = path.push(format!("Adaptive({id})"));
-    record(&id.0, &here, origin, seen)?;
+    let here = claim_node("Adaptive", id, (path, origin), seen)?;
     check_adaptive_measure(id, measure, *size, &here, origin)?;
-    check_adaptive_steps(id, steps, &here, origin)?;
+    check_thresholds(id, steps.iter().map(|step| step.from), &here, origin)?;
     walk_branches(base, steps, &here, origin, seen)
 }
 
@@ -294,46 +322,9 @@ fn walk_popover(
     else {
         unreachable!("walk_popover only receives popovers")
     };
-    let here = path.push(format!("Popover({id})"));
-    record(&id.0, &here, origin, seen)?;
+    let here = claim_node("Popover", id, (path, origin), seen)?;
     walk_module(anchor, &here, origin, seen, Sibling::Only)?;
     walk_module(content, &here, origin, seen, Sibling::Only)
-}
-
-fn walk_modal(
-    id: &NodeId,
-    content: &ControlNode,
-    path: &NodePath,
-    origin: &SourceUri,
-    seen: &mut BTreeSet<String>,
-) -> Result<(), UiDocError> {
-    let here = path.push(format!("Modal({id})"));
-    record(&id.0, &here, origin, seen)?;
-    walk_module(content, &here, origin, seen, Sibling::Only)
-}
-
-fn walk_pressable(
-    id: &NodeId,
-    child: &ControlNode,
-    path: &NodePath,
-    origin: &SourceUri,
-    seen: &mut BTreeSet<String>,
-) -> Result<(), UiDocError> {
-    let here = path.push(format!("Pressable({id})"));
-    record(&id.0, &here, origin, seen)?;
-    walk_module(child, &here, origin, seen, Sibling::Only)
-}
-
-fn walk_scroll(
-    id: &NodeId,
-    child: &ControlNode,
-    path: &NodePath,
-    origin: &SourceUri,
-    seen: &mut BTreeSet<String>,
-) -> Result<(), UiDocError> {
-    let here = path.push(format!("Scroll({id})"));
-    record(&id.0, &here, origin, seen)?;
-    walk_module(child, &here, origin, seen, Sibling::Only)
 }
 
 fn walk_object(
@@ -353,8 +344,7 @@ fn walk_object(
     else {
         unreachable!("walk_object only receives objects")
     };
-    let here = path.push(format!("Object({id})"));
-    record(&id.0, &here, origin, seen)?;
+    let here = claim_node("Object", id, (path, origin), seen)?;
     one_driver(phase.is_some(), motion.is_some(), &here, origin)?;
     single_box(transform, to.as_ref(), child, &here, origin)?;
     walk_module(child, &here, origin, seen, Sibling::Only)

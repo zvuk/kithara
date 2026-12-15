@@ -24,6 +24,7 @@ use super::{
         AnalysisStatus, Assessment, BaselineComparison, CoverageStatus, Finding, Scope,
         StageEvidence, StageStatus, Summary, ToolCoverage, Verdict,
     },
+    path::relative,
 };
 use crate::consts;
 
@@ -842,13 +843,6 @@ pub(super) fn output_directory(
 
 fn normalize(path: &Path) -> String {
     path.to_string_lossy().replace('\\', "/")
-}
-
-fn relative(root: &Path, path: &Path) -> String {
-    path.strip_prefix(root)
-        .unwrap_or(path)
-        .to_string_lossy()
-        .replace('\\', "/")
 }
 
 #[cfg(test)]

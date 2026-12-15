@@ -163,34 +163,10 @@ fn cha() -> ToolSpec {
     }
 }
 
-fn rustqual(workspace_root: &Path) -> ToolSpec {
-    let config = workspace_root.join(".config/quality-lab/rustqual.toml");
-    ToolSpec {
-        program: Tool::Rustqual.program().to_owned(),
-        version_args: &["--version"],
-        invocations: vec![InvocationSpec {
-            name: "test-quality",
-            args: vec![
-                ".".to_owned(),
-                "--config".to_owned(),
-                path_arg(&config),
-                "--format".to_owned(),
-                "json".to_owned(),
-                "--no-fail".to_owned(),
-            ],
-            artifact: "report.json",
-            finding_exit_codes: &[],
-            report: ReportKind::RustqualJson,
-        }],
-        requires_clean_clone: false,
-    }
-}
-
 fn cargo_dupes(workspace_root: &Path) -> ToolSpec {
-    ToolSpec {
-        program: Tool::CargoDupes.program().to_owned(),
-        version_args: &["--version"],
-        invocations: vec![InvocationSpec {
+    path_report_tool(
+        Tool::CargoDupes,
+        InvocationSpec {
             name: "sub-function-duplicates",
             args: vec![
                 "--path".to_owned(),
@@ -210,16 +186,14 @@ fn cargo_dupes(workspace_root: &Path) -> ToolSpec {
             artifact: "report.json-stream",
             finding_exit_codes: &[],
             report: ReportKind::JsonStream,
-        }],
-        requires_clean_clone: false,
-    }
+        },
+    )
 }
 
 fn pmat(workspace_root: &Path) -> ToolSpec {
-    ToolSpec {
-        program: Tool::Pmat.program().to_owned(),
-        version_args: &["--version"],
-        invocations: vec![InvocationSpec {
+    path_report_tool(
+        Tool::Pmat,
+        InvocationSpec {
             name: "repository-score",
             args: vec![
                 "repo-score".to_owned(),
@@ -232,7 +206,36 @@ fn pmat(workspace_root: &Path) -> ToolSpec {
             artifact: "report.json",
             finding_exit_codes: &[],
             report: ReportKind::Json,
-        }],
+        },
+    )
+}
+
+fn rustqual(workspace_root: &Path) -> ToolSpec {
+    let config = workspace_root.join(".config/quality-lab/rustqual.toml");
+    path_report_tool(
+        Tool::Rustqual,
+        InvocationSpec {
+            name: "test-quality",
+            args: vec![
+                ".".to_owned(),
+                "--config".to_owned(),
+                path_arg(&config),
+                "--format".to_owned(),
+                "json".to_owned(),
+                "--no-fail".to_owned(),
+            ],
+            artifact: "report.json",
+            finding_exit_codes: &[],
+            report: ReportKind::RustqualJson,
+        },
+    )
+}
+
+fn path_report_tool(tool: Tool, invocation: InvocationSpec) -> ToolSpec {
+    ToolSpec {
+        program: tool.program().to_owned(),
+        version_args: &["--version"],
+        invocations: vec![invocation],
         requires_clean_clone: false,
     }
 }

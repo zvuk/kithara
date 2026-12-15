@@ -8,19 +8,10 @@ use crate::{
     size::{Dim, SizeSpec},
 };
 
-pub(super) fn check_adaptive_steps(
-    id: &NodeId,
-    steps: &[AdaptiveStep],
-    path: &NodePath,
-    origin: &SourceUri,
-) -> Result<(), UiDocError> {
-    check_thresholds(id, steps.iter().map(|step| step.from), path, origin)
-}
-
 /// Every threshold a set of steps declares, in the order the document wrote
 /// them. Taken as an iterator so a caller reads them straight off its own
 /// steps instead of copying them into a list this only walks once.
-pub(super) fn check_thresholds(
+pub(in crate::validate) fn check_thresholds(
     id: &NodeId,
     steps: impl IntoIterator<Item = f32>,
     path: &NodePath,

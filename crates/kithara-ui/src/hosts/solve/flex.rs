@@ -305,10 +305,7 @@ fn align(item: &mut Item, axis: Axis, alignment: Alignment, cross_extent: f32) {
 }
 
 fn cross(axis: Axis, size: Size) -> f32 {
-    match axis {
-        Axis::Horizontal => size.height,
-        Axis::Vertical => size.width,
-    }
+    pack(axis, size.width, size.height).1
 }
 
 fn cross_fill_factor(axis: Axis, size: Size<Length>) -> u16 {
@@ -319,10 +316,7 @@ fn cross_fill_factor(axis: Axis, size: Size<Length>) -> u16 {
 }
 
 fn main(axis: Axis, size: Size) -> f32 {
-    match axis {
-        Axis::Horizontal => size.width,
-        Axis::Vertical => size.height,
-    }
+    pack(axis, size.width, size.height).0
 }
 
 fn pack<T>(axis: Axis, main: T, cross: T) -> (T, T) {

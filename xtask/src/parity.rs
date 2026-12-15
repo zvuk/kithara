@@ -9,7 +9,7 @@ use clap::Args;
 use kithara_devtools::{Ctx, common::project::TestCommandConfig};
 use tracing::info;
 
-use crate::consts;
+use crate::{ci::process::rooted, consts};
 
 #[derive(Debug, Args)]
 pub(crate) struct ParityArgs {
@@ -71,14 +71,6 @@ fn ui_profile(test: &TestCommandConfig) -> Result<&str> {
         .get("ui")
         .and_then(|lane| lane.cargo.profile.as_deref())
         .context("UI parity requires the UI test lane's Cargo profile")
-}
-
-fn rooted(root: &Path, path: &Path) -> PathBuf {
-    if path.is_absolute() {
-        path.to_path_buf()
-    } else {
-        root.join(path)
-    }
 }
 
 /// The gallery program built with both hosts in it, which is what photographs

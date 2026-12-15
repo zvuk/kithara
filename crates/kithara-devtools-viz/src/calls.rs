@@ -94,46 +94,42 @@ fn meta_requires_test(meta: &Meta) -> bool {
     }
 }
 
-pub(super) fn collect_abstractions(
-    unit: &SourceUnit<'_>,
+pub(super) fn collect_units(
+    units: &[SourceUnit<'_>],
     graph: &mut EvidenceGraph,
     index: &mut CallIndex,
 ) {
-    let mut visitor = AbstractionVisitor {
-        unit,
-        graph,
-        index,
-        inline_modules: Vec::new(),
-    };
-    visitor.visit_file(unit.file);
-}
-
-pub(super) fn collect_definitions(
-    unit: &SourceUnit<'_>,
-    graph: &mut EvidenceGraph,
-    index: &mut CallIndex,
-) {
-    let mut visitor = DefinitionVisitor {
-        unit,
-        graph,
-        index,
-        inline_modules: Vec::new(),
-        impl_type: None,
-        impl_owner: None,
-    };
-    visitor.visit_file(unit.file);
-}
-
-pub(super) fn collect_edges(unit: &SourceUnit<'_>, graph: &mut EvidenceGraph, index: &CallIndex) {
-    let mut visitor = CallVisitor {
-        unit,
-        graph,
-        index,
-        inline_modules: Vec::new(),
-        impl_type: None,
-        caller: None,
-    };
-    visitor.visit_file(unit.file);
+    for unit in units {
+        let mut abstractions = AbstractionVisitor {
+            unit,
+            graph,
+            index,
+            inline_modules: Vec::new(),
+        };
+        abstractions.visit_file(unit.file);
+    }
+    for unit in units {
+        let mut definitions = DefinitionVisitor {
+            unit,
+            graph,
+            index,
+            inline_modules: Vec::new(),
+            impl_type: None,
+            impl_owner: None,
+        };
+        definitions.visit_file(unit.file);
+    }
+    for unit in units {
+        let mut edges = CallVisitor {
+            unit,
+            graph,
+            index,
+            inline_modules: Vec::new(),
+            impl_type: None,
+            caller: None,
+        };
+        edges.visit_file(unit.file);
+    }
 }
 
 struct AbstractionVisitor<'a, 'unit> {
@@ -626,7 +622,14 @@ fn point_origin(relative: &str, line: usize, column: usize) -> String {
     format!("{relative}:{line}:{column}")
 }
 
-fn type_name(ty: &Type) -> String {
+fn returns_owner(signature: &syn::Signature, owner: &str) -> bool {
+    let ReturnType::Type(_, returned) = &signature.output else {
+        return false;
+    };
+    type_owns(returned, owner)
+}
+
+pub(crate) fn type_name(ty: &Type) -> String {
     let Type::Path(path) = ty else {
         return "?".to_string();
     };
@@ -634,13 +637,6 @@ fn type_name(ty: &Type) -> String {
         .segments
         .last()
         .map_or_else(|| "?".to_string(), |segment| segment.ident.to_string())
-}
-
-fn returns_owner(signature: &syn::Signature, owner: &str) -> bool {
-    let ReturnType::Type(_, returned) = &signature.output else {
-        return false;
-    };
-    type_owns(returned, owner)
 }
 
 fn type_owns(ty: &Type, owner: &str) -> bool {
@@ -697,9 +693,7 @@ mod tests {
         };
         let mut graph = EvidenceGraph::default();
         let mut index = CallIndex::default();
-        collect_abstractions(&unit, &mut graph, &mut index);
-        collect_definitions(&unit, &mut graph, &mut index);
-        collect_edges(&unit, &mut graph, &index);
+        collect_units(&[unit], &mut graph, &mut index);
         graph
     }
 
@@ -791,15 +785,45 @@ mod tests {
         };
         let mut graph = EvidenceGraph::default();
         let mut index = CallIndex::default();
-        collect_abstractions(&declaration_unit, &mut graph, &mut index);
-        collect_abstractions(&implementation_unit, &mut graph, &mut index);
-        collect_definitions(&declaration_unit, &mut graph, &mut index);
-        collect_definitions(&implementation_unit, &mut graph, &mut index);
+        collect_units(
+            &[declaration_unit, implementation_unit],
+            &mut graph,
+            &mut index,
+        );
 
         let owner = NodeId::abstraction("demo", "demo", "model", "type", "Worker");
         let method = NodeId::symbol("demo", "demo", "behavior", "Worker::run");
         assert!(graph.edges().any(|edge| {
             edge.kind == EdgeKind::Contains && edge.source == owner && edge.target == method
+        }));
+    }
+
+    #[test]
+    fn cross_file_call_resolves_when_caller_precedes_callee() {
+        let caller_file = syn::parse_file("fn start() { helper(); }").expect("caller parses");
+        let callee_file = syn::parse_file("pub fn helper() {}").expect("callee parses");
+        let caller_unit = SourceUnit {
+            package: "demo",
+            target: "demo",
+            module: "crate",
+            relative: "src/lib.rs",
+            file: &caller_file,
+        };
+        let callee_unit = SourceUnit {
+            package: "demo",
+            target: "demo",
+            module: "helper",
+            relative: "src/helper.rs",
+            file: &callee_file,
+        };
+        let mut graph = EvidenceGraph::default();
+        let mut index = CallIndex::default();
+        collect_units(&[caller_unit, callee_unit], &mut graph, &mut index);
+
+        let start = NodeId::symbol("demo", "demo", "crate", "start");
+        let helper = NodeId::symbol("demo", "demo", "helper", "helper");
+        assert!(graph.edges().any(|edge| {
+            edge.kind == EdgeKind::Calls && edge.source == start && edge.target == helper
         }));
     }
 }

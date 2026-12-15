@@ -18,35 +18,28 @@ use crate::types::{
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct NotForwarded;
 
-impl TryFrom<&ItemBusEvent> for FfiItemEvent {
-    type Error = NotForwarded;
+macro_rules! try_from_bus {
+    ($bus:ident => $out:ty { $($variant:ident),+ $(,)? }) => {
+        impl TryFrom<&$bus> for $out {
+            type Error = NotForwarded;
 
-    fn try_from(event: &ItemBusEvent) -> Result<Self, NotForwarded> {
-        match event {
-            ItemBusEvent::Decoder(e) => Self::try_from(e),
-            ItemBusEvent::Audio(e) => Self::try_from(e),
-            ItemBusEvent::Hls(e) => Self::try_from(e),
-            ItemBusEvent::Downloader(e) => Self::try_from(e),
-            ItemBusEvent::File(e) => Self::try_from(e),
-            ItemBusEvent::Drm(e) => Self::try_from(e),
-            _ => Err(NotForwarded),
+            fn try_from(event: &$bus) -> Result<Self, NotForwarded> {
+                match event {
+                    $($bus::$variant(inner) => Self::try_from(inner),)+
+                    _ => Err(NotForwarded),
+                }
+            }
         }
-    }
+    };
 }
 
-impl TryFrom<&QueueBusEvent> for FfiPlayerEvent {
-    type Error = NotForwarded;
+try_from_bus!(ItemBusEvent => FfiItemEvent {
+    Decoder, Audio, Hls, Downloader, File, Drm,
+});
 
-    fn try_from(event: &QueueBusEvent) -> Result<Self, NotForwarded> {
-        match event {
-            QueueBusEvent::Engine(e) => Self::try_from(e),
-            QueueBusEvent::Session(e) => Self::try_from(e),
-            QueueBusEvent::Dj(e) => Self::try_from(e),
-            QueueBusEvent::Asset(e) => Self::try_from(e),
-            _ => Err(NotForwarded),
-        }
-    }
-}
+try_from_bus!(QueueBusEvent => FfiPlayerEvent {
+    Engine, Session, Dj, Asset,
+});
 
 impl TryFrom<&ItemBusEvent> for FfiError {
     type Error = NotForwarded;

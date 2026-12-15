@@ -78,19 +78,21 @@ where
             size,
             base,
             steps,
-        } => {
-            let mut branches: Vec<H::Output> = Vec::with_capacity(steps.len() + 1);
-            branches.push(compiled(base, ctx, host));
-            branches.extend(steps.iter().map(|(_, node)| compiled(node, ctx, host)));
-            host.measured(
-                Measured {
-                    axis: *axis,
-                    steps: steps.iter().map(|(from, _)| *from).collect(),
-                    size: *size,
-                },
-                branches,
-            )
-        }
+        } => measured_mount(
+            host,
+            Measured {
+                axis: *axis,
+                steps: steps.iter().map(|(from, _)| *from).collect(),
+                size: *size,
+            },
+            |index, host| {
+                if index == 0 {
+                    compiled(base, ctx, host)
+                } else {
+                    compiled(&steps[index - 1].1, ctx, host)
+                }
+            },
+        ),
         CompiledNode::Split {
             axis,
             measure,
@@ -334,23 +336,24 @@ where
     } = adaptive;
     let snapshot: &dyn Snapshot = &ctx;
     match measure.axis() {
-        Some(axis) => {
-            let mut branches: Vec<H::Output> = Vec::with_capacity(steps.len() + 1);
-            branches.push(expanded(base, &address.child(0), branch, ctx, host));
-            branches.extend(steps.iter().enumerate().map(|(index, (_, node))| {
-                expanded(node, &address.child(index + 1), branch, ctx, host)
-            }));
-            host.measured(
-                Measured {
-                    axis,
-                    steps: steps.iter().map(|(from, _)| *from).collect(),
-                    size: size
-                        .or_else(|| effective_size(node, ctx.skin, snapshot))
-                        .unwrap_or(SizeSpec::FILL),
-                },
-                branches,
-            )
-        }
+        Some(axis) => measured_mount(
+            host,
+            Measured {
+                axis,
+                steps: steps.iter().map(|(from, _)| *from).collect(),
+                size: size
+                    .or_else(|| effective_size(node, ctx.skin, snapshot))
+                    .unwrap_or(SizeSpec::FILL),
+            },
+            |index, host| {
+                let child = if index == 0 {
+                    base
+                } else {
+                    &steps[index - 1].1
+                };
+                expanded(child, &address.child(index), branch, ctx, host)
+            },
+        ),
         None => expanded(
             adaptive_branch(measure, base, steps, snapshot),
             &address.child(0),
@@ -533,15 +536,7 @@ where
                     open: ctx.flag(Some(open)),
                     flag: open,
                 },
-                &mut |host| {
-                    let child = expanded(content, &content_address, branch, ctx, host);
-                    hosted_content(
-                        host,
-                        content,
-                        child,
-                        branch.input_owner == InputOwner::Engine,
-                    )
-                },
+                &mut |host| expand_overlay(host, content, &content_address, (branch, ctx)),
             )
         }
         ExpandedNode::Pressable {
@@ -644,15 +639,7 @@ where
             size: node.size,
         },
         anchor,
-        &mut |host| {
-            let child = expanded(node.content, &content, branch, ctx, host);
-            hosted_content(
-                host,
-                node.content,
-                child,
-                branch.input_owner == InputOwner::Engine,
-            )
-        },
+        &mut |host| expand_overlay(host, node.content, &content, (branch, ctx)),
     )
 }
 
@@ -903,8 +890,43 @@ fn main_minimum(
     }
 }
 
+fn expand_overlay<H>(
+    host: &mut H,
+    content: &ExpandedNode,
+    address: &Address<'_>,
+    walk: (Branch, Ctx<'_, '_>),
+) -> H::Output
+where
+    H: Host,
+{
+    let (branch, ctx) = walk;
+    let child = expanded(content, address, branch, ctx, host);
+    hosted_content(
+        host,
+        content,
+        child,
+        branch.input_owner == InputOwner::Engine,
+    )
+}
+
 fn hosts_engine(ui: &CompiledUi, owner: InternId, address: &Address<'_>) -> bool {
     consts::HOSTED_MODULES
         .iter()
         .any(|module| ui.includes_module(owner, address, module))
+}
+
+fn measured_mount<H>(
+    host: &mut H,
+    measured: Measured,
+    mut mount: impl FnMut(usize, &mut H) -> H::Output,
+) -> H::Output
+where
+    H: Host,
+{
+    let branch_count = measured.steps.len();
+    let mut branches: Vec<H::Output> = Vec::with_capacity(branch_count + 1);
+    for index in 0..=branch_count {
+        branches.push(mount(index, host));
+    }
+    host.measured(measured, branches)
 }

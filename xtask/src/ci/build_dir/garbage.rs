@@ -375,11 +375,11 @@ fn file_name(path: &Path) -> Result<&str> {
 fn profiles(dir: &Path) -> Result<Vec<PathBuf>> {
     let mut candidates = vec![dir.to_path_buf()];
     for top in root_subdirectories(dir)? {
-        if is_evicting(&top) {
+        if path_evicting(&top) {
             continue;
         }
         for nested in subdirectories(&top)? {
-            if !is_evicting(&nested) {
+            if !path_evicting(&nested) {
                 candidates.push(nested);
             }
         }
@@ -399,13 +399,13 @@ fn profiles(dir: &Path) -> Result<Vec<PathBuf>> {
 pub(super) fn targets(dir: &Path) -> Result<Vec<PathBuf>> {
     let mut targets: Vec<PathBuf> = root_subdirectories(dir)?
         .into_iter()
-        .filter(|path| !is_evicting(path))
+        .filter(|path| !path_evicting(path))
         .collect();
     targets.push(dir.to_path_buf());
     Ok(targets)
 }
 
-fn is_evicting(path: &Path) -> bool {
+pub(crate) fn path_evicting(path: &Path) -> bool {
     path.file_name().is_some_and(|name| {
         name.as_encoded_bytes()
             .starts_with(consts::EVICTING_PREFIX.as_bytes())

@@ -2,11 +2,11 @@ use std::{
     collections::BTreeMap,
     env,
     ffi::{OsStr, OsString},
-    io::{Read as _, Seek as _},
+    io::{self, Read as _, Seek as _},
     path::{Path as FsPath, PathBuf},
     process::{Child, Command, Output},
     sync::Mutex,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use anyhow::{Context, Result, bail};
@@ -202,11 +202,21 @@ impl Process {
             .map_or_else(|| self.root.join("target"), PathBuf::from)
     }
 
+    pub(crate) fn environment_path(&self, name: &str) -> Option<PathBuf> {
+        self.environment_var(name).map(PathBuf::from)
+    }
+
     pub(crate) fn environment_var(&self, name: &str) -> Option<OsString> {
         self.vars
             .get(OsStr::new(name))
             .cloned()
             .or_else(|| env::var_os(name))
+    }
+
+    pub(crate) fn job_text(&self, name: &str) -> Option<String> {
+        self.job_var(name)
+            .and_then(|value| value.into_string().ok())
+            .filter(|value| !value.is_empty())
     }
 
     /// A variable this job was given. A recording stays inside the variables
@@ -217,10 +227,6 @@ impl Process {
         } else {
             self.environment_var(name)
         }
-    }
-
-    pub(crate) fn environment_path(&self, name: &str) -> Option<PathBuf> {
-        self.environment_var(name).map(PathBuf::from)
     }
 
     /// Where this process's Cargo keeps its registry and git checkouts.
@@ -624,6 +630,14 @@ pub(crate) fn require_platform(os: &str, message: &str) -> Result<()> {
     Ok(())
 }
 
+pub(crate) fn remove_file_if_exists(path: &FsPath) -> Result<()> {
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error).with_context(|| format!("removing {}", path.display())),
+    }
+}
+
 fn executable_extensions(vars: &BTreeMap<OsString, OsString>) -> Vec<String> {
     if cfg!(windows) {
         vars.get(OsStr::new("PATHEXT"))
@@ -703,6 +717,12 @@ pub(crate) fn is_git_sha(value: &str) -> bool {
     value.len() == 40 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
+/// True when `value` is a 64-character lowercase/uppercase hex SHA-256 digest.
+#[must_use]
+pub(crate) fn is_sha256_hex(value: &str) -> bool {
+    value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
 /// True when `value` is a non-empty ASCII token of letters, digits, `-`, `_`, or `.`.
 #[must_use]
 pub(crate) fn is_simple_token(value: &str) -> bool {
@@ -710,6 +730,27 @@ pub(crate) fn is_simple_token(value: &str) -> bool {
         && value
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
+}
+
+pub(crate) fn rooted(root: &FsPath, path: &FsPath) -> PathBuf {
+    if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        root.join(path)
+    }
+}
+
+pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+
+    hex::encode(Sha256::digest(bytes))
+}
+
+pub(crate) fn unix_time_secs() -> Result<u64> {
+    Ok(SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .context("system clock is before Unix epoch")?
+        .as_secs())
 }
 
 #[cfg(test)]

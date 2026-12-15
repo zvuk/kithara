@@ -124,20 +124,21 @@ impl From<Bounds> for Dim {
 }
 
 pub(crate) fn combine_horizontal(sizes: impl IntoIterator<Item = SizeSpec>) -> SizeSpec {
-    let (width, height) = sizes
-        .into_iter()
-        .fold((Bounds::ZERO, Bounds::ZERO), |(width, height), size| {
-            (width.sum(size.w), height.max(size.h))
-        });
-    SizeSpec::new(Dim::from(width), Dim::from(height))
+    combine_flow(sizes, Axis::Horizontal)
 }
 
 pub(crate) fn combine_vertical(sizes: impl IntoIterator<Item = SizeSpec>) -> SizeSpec {
-    let (width, height) = sizes
-        .into_iter()
-        .fold((Bounds::ZERO, Bounds::ZERO), |(width, height), size| {
-            (width.max(size.w), height.sum(size.h))
-        });
+    combine_flow(sizes, Axis::Vertical)
+}
+
+fn combine_flow(sizes: impl IntoIterator<Item = SizeSpec>, axis: Axis) -> SizeSpec {
+    let (width, height) = sizes.into_iter().fold(
+        (Bounds::ZERO, Bounds::ZERO),
+        |(width, height), size| match axis {
+            Axis::Horizontal => (width.sum(size.w), height.max(size.h)),
+            Axis::Vertical => (width.max(size.w), height.sum(size.h)),
+        },
+    );
     SizeSpec::new(Dim::from(width), Dim::from(height))
 }
 

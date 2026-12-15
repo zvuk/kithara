@@ -20,6 +20,7 @@ use tracing::{info, warn};
 
 use super::{environment::process_var, partial, run::PipelineKind};
 use crate::{
+    ci::process::remove_file_if_exists,
     config::{AfterDraft, CiProjectConfig},
     consts,
 };
@@ -289,21 +290,13 @@ pub(crate) fn produced_report(lane: &str) -> Option<&'static str> {
 pub(crate) fn clear(root: &Path, lane: &str) -> Result<()> {
     let directory = root.join(consts::REPORT_DIR);
     if lane == "verdict" {
-        remove_evidence(&directory.join("verdict.xml"))?;
-        remove_evidence(&directory.join("verdict.failed"))?;
+        remove_file_if_exists(&directory.join("verdict.xml"))?;
+        remove_file_if_exists(&directory.join("verdict.failed"))?;
     } else if directory.exists() {
         fs::remove_dir_all(&directory)
             .with_context(|| format!("removing {}", directory.display()))?;
     }
     Ok(())
-}
-
-fn remove_evidence(path: &Path) -> Result<()> {
-    match fs::remove_file(path) {
-        Ok(()) => Ok(()),
-        Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(error).with_context(|| format!("removing {}", path.display())),
-    }
 }
 
 pub(crate) fn mark_failed(root: &Path, lane: &str) -> Result<()> {
@@ -320,7 +313,7 @@ pub(crate) fn with_report(
     raw: &Path,
     dispatch: impl FnOnce() -> Result<()>,
 ) -> Result<()> {
-    remove_evidence(raw)?;
+    remove_file_if_exists(raw)?;
     let outcome = dispatch();
     let staged = stage_report(root, lane, raw);
     if outcome.is_err() {
@@ -1515,7 +1508,7 @@ mod tests {
                     (Some(r#"["workspace"]"#), Some(apple.as_str()), false, true),
                 ] {
                     for path in [&selection, &report, &marker] {
-                        remove_evidence(path).unwrap();
+                        remove_file_if_exists(path).unwrap();
                     }
                     if let Some(selected) = selected {
                         fs::write(&selection, selected).unwrap();

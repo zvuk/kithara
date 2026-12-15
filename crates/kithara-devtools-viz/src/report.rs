@@ -228,9 +228,9 @@ pub(crate) fn render(model: &DiagramModel, budgets: &ArchitectureRenderBudgets) 
             output.push_str(&format!(
                 "- {} --{}{} [{}]--> {}",
                 node_reference(model, &edge.source),
-                relation_name(edge.kind),
+                edge.kind.relation_label(),
                 count,
-                style_name(edge.style),
+                edge.style.style_name(),
                 node_reference(model, &edge.target),
             ));
             if !details.is_empty() {
@@ -270,35 +270,6 @@ pub(crate) fn render(model: &DiagramModel, budgets: &ArchitectureRenderBudgets) 
         output.push('\n');
     }
     output
-}
-
-const fn relation_name(kind: EdgeKind) -> &'static str {
-    match kind {
-        EdgeKind::Contains => "contains",
-        EdgeKind::DependsOn => "depends on",
-        EdgeKind::Implements => "implements",
-        EdgeKind::Starts => "starts",
-        EdgeKind::Calls => "calls",
-        EdgeKind::Spawns => "spawns",
-        EdgeKind::Constructs => "constructs",
-        EdgeKind::Clones => "clones",
-        EdgeKind::Stores => "stores",
-        EdgeKind::Transfers => "transfers",
-        EdgeKind::Sends => "sends",
-        EdgeKind::Drops => "drops",
-    }
-}
-
-const fn style_name(style: EvidenceStyle) -> &'static str {
-    match style {
-        EvidenceStyle::Resolved => "resolved",
-        EvidenceStyle::Conditional => "conditional",
-        EvidenceStyle::Observed => "observed",
-        EvidenceStyle::Manual => "manual",
-        EvidenceStyle::Candidate => "candidate",
-        EvidenceStyle::Unresolved => "unresolved",
-        EvidenceStyle::Conflicting => "conflicting",
-    }
 }
 
 struct Analysis {

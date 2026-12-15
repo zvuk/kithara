@@ -94,18 +94,36 @@ pub(crate) fn ios_test(
     device_name: &str,
 ) -> Result<()> {
     match ios_phase(process)? {
-        IosPhase::Whole => ios_test_held(process, config, tools, device_name),
+        IosPhase::Whole => ios_simulator_tests(
+            process,
+            config,
+            tools,
+            SimulatorRun {
+                device_name,
+                from_archive: false,
+            },
+        ),
         IosPhase::Produce => ios_produce(process, config, tools),
         IosPhase::Consume => ios_consume(process, config, tools, device_name),
     }
 }
 
-fn ios_test_held(
+#[derive(Clone, Copy)]
+struct SimulatorRun<'a> {
+    device_name: &'a str,
+    from_archive: bool,
+}
+
+fn ios_simulator_tests(
     process: &Process,
     config: &CiConfig,
     tools: &ToolsConfig,
-    device_name: &str,
+    run: SimulatorRun<'_>,
 ) -> Result<()> {
+    let SimulatorRun {
+        device_name,
+        from_archive,
+    } = run;
     let artifacts = process.root().join(consts::IOS_ARTIFACTS_DIR);
     if !process.is_recording() {
         match fs::remove_dir_all(&artifacts) {
@@ -132,7 +150,7 @@ fn ios_test_held(
         &formatter,
         nextest_bin.as_deref(),
         &cancel,
-        false,
+        from_archive,
     )
 }
 
@@ -324,33 +342,14 @@ fn ios_consume(
     if !process.is_recording() {
         require_ios_build(process)?;
     }
-    let artifacts = process.root().join(consts::IOS_ARTIFACTS_DIR);
-    if !process.is_recording() {
-        match fs::remove_dir_all(&artifacts) {
-            Ok(()) => {}
-            Err(error) if error.kind() == ErrorKind::NotFound => {}
-            Err(error) => return Err(error).context("remove previous iOS diagnostics"),
-        }
-    }
-    preflight(process, tools)?;
-    let cancel = child::Cancel::install()?;
-    let formatter = prepare_formatter(process, config, &cancel)?;
-    let nextest_bin = nextest::prepare(process, &config.pins, tools.program("cargo"))?;
-    let server = TestServer::start(process, &artifacts.join("test-server.log"), Some(&cancel))?;
-    let simulator = Simulator::create(
+    ios_simulator_tests(
         process,
-        tools.program("xcrun"),
-        device_name,
-        &config.pins.ios_simulator_device_type,
-    )?;
-    run_on_simulator(
-        simulator,
-        server,
+        config,
         tools,
-        &formatter,
-        nextest_bin.as_deref(),
-        &cancel,
-        true,
+        SimulatorRun {
+            device_name,
+            from_archive: true,
+        },
     )?;
     if !process.is_recording() {
         build_cache::release_ios_build(&ios_build_root(process))?;

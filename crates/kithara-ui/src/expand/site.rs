@@ -218,7 +218,7 @@ impl<'a> ControlFields<'a> {
     }
 }
 
-fn substituted(
+pub(in crate::expand) fn substituted(
     declared: Option<&BindingRef>,
     context: &Context<'_>,
     path: &str,

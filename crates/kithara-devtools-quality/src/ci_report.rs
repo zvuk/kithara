@@ -189,13 +189,12 @@ fn duplication(artifacts: &Path, rows: usize, revision: &str) -> Result<String> 
         return Ok(missing("Duplication", "similarity-report"));
     };
     let pairs = chains_start(&text).map_or(text.as_str(), |start| &text[..start]);
-    let mut out = String::from("\n## Duplication\n\n");
-    out.push_str(&capped(
+    Ok(capped_markdown_section(
+        "Duplication",
         pairs,
         rows,
         "the whole report is in the `similarity-report` artifact",
-    ));
-    Ok(out)
+    ))
 }
 
 /// The chains close a similarity report that runs to megabytes, so the cap on
@@ -212,13 +211,14 @@ fn parallel_chains(artifacts: &Path, rows: usize, revision: &str) -> Result<Stri
             kithara_devtools_context::consts::PARALLEL_CHAINS
         );
     };
-    let mut out = String::from("\n");
-    out.push_str(&capped(
-        &text[start..],
-        rows,
-        "the whole table is in the `similarity-report` artifact",
-    ));
-    Ok(out)
+    Ok(format!(
+        "\n{}",
+        capped(
+            &text[start..],
+            rows,
+            "the whole table is in the `similarity-report` artifact",
+        )
+    ))
 }
 
 /// A row budget counts lines, and a fenced block is not one line.
@@ -275,13 +275,16 @@ fn coverage_risk(artifacts: &Path, rows: usize, revision: &str) -> Result<String
         return Ok(missing("Coverage risk (CRAP)", "coverage-risk"));
     };
     let text = read(&report)?;
-    let mut out = String::from("\n## Coverage risk (CRAP)\n\n");
-    out.push_str(&capped(
+    Ok(capped_markdown_section(
+        "Coverage risk (CRAP)",
         &text,
         rows,
         "the whole table is in the `coverage-risk` artifact",
-    ));
-    Ok(out)
+    ))
+}
+
+fn capped_markdown_section(title: &str, text: &str, rows: usize, artifact: &str) -> String {
+    format!("\n## {title}\n\n{}", capped(text, rows, artifact))
 }
 
 fn architecture(artifacts: &Path, top_contours: usize, revision: &str) -> Result<String> {

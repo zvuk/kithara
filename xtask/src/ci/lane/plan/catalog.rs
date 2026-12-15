@@ -8,10 +8,9 @@ use anyhow::{Context, Result, ensure};
 use kithara_devtools::common::project::ProjectConfig;
 use serde::Serialize;
 use serde_json::{Value, json};
-use sha2::{Digest as _, Sha256};
 
 use crate::{
-    ci::run::Lane,
+    ci::{process::sha256_hex, run::Lane},
     config::{CiCheckKind, CiCheckSemantics, CiExtraCheck, CiLaneConfig, CiProjectConfig},
     consts,
 };
@@ -126,7 +125,7 @@ impl Catalog {
                 let sources = extra
                     .sources
                     .iter()
-                    .map(|path| Ok((path.clone(), digest(&source(root, path)?))))
+                    .map(|path| Ok((path.clone(), sha256_hex(&source(root, path)?))))
                     .collect::<Result<BTreeMap<_, _>>>()?;
                 checks.insert(name.clone(), CheckDefinition {
                     kind: extra.semantics.kind,
@@ -182,17 +181,13 @@ impl Catalog {
     }
 }
 
-pub(super) fn digest(bytes: &[u8]) -> String {
-    hex::encode(Sha256::digest(bytes))
-}
-
 /// Digests a value's JSON with every object's keys sorted, so the result
 /// does not depend on field declaration order or on whether a build unifies
 /// `serde_json`'s `preserve_order` feature.
 pub(super) fn canonical_digest(value: &impl Serialize) -> Result<String> {
     let mut value = serde_json::to_value(value)?;
     value.sort_all_objects();
-    Ok(digest(&serde_json::to_vec(&value)?))
+    Ok(sha256_hex(&serde_json::to_vec(&value)?))
 }
 
 pub(super) fn normalize_kind(kind: &str) -> &str {

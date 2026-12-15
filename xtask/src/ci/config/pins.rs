@@ -5,6 +5,8 @@ use kithara_devtools::common::tools::ToolsConfig;
 use serde::{Deserialize, Serialize};
 use toml::Value;
 
+use crate::ci::process::is_sha256_hex;
+
 /// Reviewed build contract: everything a CI job installs, pulls, or pins.
 /// Machine-specific paths and accounts live in [`super::CiHost`].
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -337,7 +339,7 @@ impl CiPins {
                 self.windows_eval_iso_sha256.as_str(),
             ),
         ] {
-            if !is_sha256(digest) {
+            if !is_sha256_hex(digest) {
                 bail!("CI pin {name} must be a SHA-256 digest");
             }
         }
@@ -366,10 +368,6 @@ impl CiPins {
         }
         Ok(())
     }
-}
-
-fn is_sha256(value: &str) -> bool {
-    value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
 /// The pins of a revision a planner reads without building it.
@@ -410,9 +408,9 @@ mod tests {
 
     #[test]
     fn digests_are_bounded() {
-        assert!(is_sha256(&"a".repeat(64)));
-        assert!(!is_sha256(&"a".repeat(63)));
-        assert!(!is_sha256(&"z".repeat(64)));
+        assert!(is_sha256_hex(&"a".repeat(64)));
+        assert!(!is_sha256_hex(&"a".repeat(63)));
+        assert!(!is_sha256_hex(&"z".repeat(64)));
     }
 
     /// The Quality Lab checks the exact version of every tool it runs, and an

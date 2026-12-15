@@ -11,6 +11,8 @@ pub(crate) use tree::Tree;
 pub(crate) mod context_bar;
 pub(crate) mod custom;
 pub(crate) mod lottie;
+#[cfg(any(feature = "iced", feature = "masonry"))]
+pub(crate) mod motion;
 mod portal_map;
 mod search;
 pub(crate) mod shader;

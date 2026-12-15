@@ -163,7 +163,7 @@ fn collect_target(
     parsed.retain(|(_, module, _, _)| {
         !test_modules
             .iter()
-            .any(|test_module| module_within(module, test_module))
+            .any(|test_module| super::filter::module_in_scope(module, test_module))
     });
 
     for (_, module, relative, file) in &parsed {
@@ -173,45 +173,17 @@ fn collect_target(
     }
 
     let mut call_index = super::calls::CallIndex::default();
-    for (_, module, relative, file) in &parsed {
-        super::calls::collect_abstractions(
-            &super::calls::SourceUnit {
-                package,
-                module,
-                relative,
-                file,
-                target: &target.name,
-            },
-            graph,
-            &mut call_index,
-        );
-    }
-    for (_, module, relative, file) in &parsed {
-        super::calls::collect_definitions(
-            &super::calls::SourceUnit {
-                package,
-                module,
-                relative,
-                file,
-                target: &target.name,
-            },
-            graph,
-            &mut call_index,
-        );
-    }
-    for (_, module, relative, file) in &parsed {
-        super::calls::collect_edges(
-            &super::calls::SourceUnit {
-                package,
-                module,
-                relative,
-                file,
-                target: &target.name,
-            },
-            graph,
-            &call_index,
-        );
-    }
+    let units = parsed
+        .iter()
+        .map(|(_, module, relative, file)| super::calls::SourceUnit {
+            package,
+            module,
+            relative,
+            file,
+            target: &target.name,
+        })
+        .collect::<Vec<_>>();
+    super::calls::collect_units(&units, graph, &mut call_index);
     Ok(())
 }
 
@@ -221,13 +193,6 @@ fn child_module(parent: &str, child: &str) -> String {
     } else {
         format!("{parent}::{child}")
     }
-}
-
-fn module_within(module: &str, parent: &str) -> bool {
-    module == parent
-        || module
-            .strip_prefix(parent)
-            .is_some_and(|suffix| suffix.starts_with("::"))
 }
 
 fn module_root(root_file: &Path) -> PathBuf {

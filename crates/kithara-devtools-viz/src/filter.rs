@@ -92,7 +92,7 @@ impl ArchitectureFilter {
     ) -> bool {
         let mut scoped = graph.nodes().filter(|node| {
             package.is_none_or(|package| node.id.package == package)
-                && module_matches(&node.id.module, module)
+                && module_in_scope(&node.id.module, module)
         });
         let Some(first) = scoped.next() else {
             return false;
@@ -159,10 +159,10 @@ fn contains_glob_meta(pattern: &str) -> bool {
         .any(|character| matches!(character, '*' | '?' | '['))
 }
 
-fn module_matches(candidate: &str, selected: &str) -> bool {
-    candidate == selected
-        || candidate
-            .strip_prefix(selected)
+pub(crate) fn module_in_scope(module: &str, scope: &str) -> bool {
+    module == scope
+        || module
+            .strip_prefix(scope)
             .is_some_and(|suffix| suffix.starts_with("::"))
 }
 

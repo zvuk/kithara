@@ -7,6 +7,7 @@ use kithara_devtools_ratchet::source_identity::SourceStamp;
 use super::{
     AssessArgs, AssessmentProfile,
     model::{CoverageStatus, Finding, Signal, StageEvidence, StageStatus},
+    path::relative,
 };
 
 #[derive(Default)]
@@ -102,44 +103,42 @@ fn architecture_coverage(
     coverage: &mut Vec<CoverageEvidence>,
 ) -> Result<bool> {
     let manifest = directory.join("manifest.json");
-    let current = current_artifact(stages, "architecture", &ctx.root, &manifest);
+    let (current, artifact) = stage_artifact_state(&ctx.root, stages, &manifest, "architecture");
     let available = architecture_manifest_compatible(ctx, source, args, &manifest)?;
-    let artifact = existing_artifact(&ctx.root, &manifest);
-    coverage.push(CoverageEvidence {
-        tool: "architecture".to_owned(),
-        status: evidence_status(current && available, available),
-        owner: "architecture".to_owned(),
-        note: compatibility_note(available, "architecture"),
-        artifacts: artifact.clone(),
-    });
-    for tool in ["cargo-depgraph", "cargo-modules-structure"] {
-        coverage.push(CoverageEvidence {
-            tool: tool.to_owned(),
-            status: if available {
-                CoverageStatus::CoveredBy
-            } else {
-                CoverageStatus::EvidenceGap
-            },
-            owner: "architecture".to_owned(),
-            note: "the architecture graph owns the equivalent topology evidence".to_owned(),
-            artifacts: artifact.clone(),
-        });
-    }
+    let status = evidence_status(current && available, available);
+    let note = compatibility_note(available, "architecture");
+    push_coverage(
+        coverage,
+        "architecture",
+        status,
+        CoverageNote {
+            artifacts: &artifact,
+            note: &note,
+            owner: "architecture",
+        },
+    );
+    let alias_status = alias_coverage_status(available);
+    push_coverage_tools(
+        coverage,
+        &["cargo-depgraph", "cargo-modules-structure"],
+        alias_status,
+        CoverageNote {
+            artifacts: &artifact,
+            note: "the architecture graph owns the equivalent topology evidence",
+            owner: "architecture",
+        },
+    );
     if args.profile == AssessmentProfile::Complete {
-        for tool in ["integration-test-surfaces", "tooling-surfaces"] {
-            coverage.push(CoverageEvidence {
-                tool: tool.to_owned(),
-                status: if available {
-                    CoverageStatus::CoveredBy
-                } else {
-                    CoverageStatus::EvidenceGap
-                },
-                owner: "architecture".to_owned(),
-                note: "complete architecture evidence includes normally excluded source surfaces"
-                    .to_owned(),
-                artifacts: artifact.clone(),
-            });
-        }
+        push_coverage_tools(
+            coverage,
+            &["integration-test-surfaces", "tooling-surfaces"],
+            alias_status,
+            CoverageNote {
+                artifacts: &artifact,
+                note: "complete architecture evidence includes normally excluded source surfaces",
+                owner: "architecture",
+            },
+        );
     }
     Ok(available)
 }
@@ -153,18 +152,20 @@ fn similarity_coverage(
     coverage: &mut Vec<CoverageEvidence>,
 ) -> Result<bool> {
     let manifest = directory.join("manifest.json");
-    let current = current_artifact(stages, "similarity", &ctx.root, &manifest);
+    let (current, artifact) = stage_artifact_state(&ctx.root, stages, &manifest, "similarity");
     let available = similarity_manifest_compatible(ctx, source, args, &manifest)?;
-    let artifact = existing_artifact(&ctx.root, &manifest);
-    for tool in ["similarity-native", "similarity-rs"] {
-        coverage.push(CoverageEvidence {
-            tool: tool.to_owned(),
-            status: evidence_status(current && available, available),
-            owner: "similarity".to_owned(),
-            note: compatibility_note(available, "similarity"),
-            artifacts: artifact.clone(),
-        });
-    }
+    let status = evidence_status(current && available, available);
+    let note = compatibility_note(available, "similarity");
+    push_coverage_tools(
+        coverage,
+        &["similarity-native", "similarity-rs"],
+        status,
+        CoverageNote {
+            artifacts: &artifact,
+            note: &note,
+            owner: "similarity",
+        },
+    );
     Ok(available)
 }
 
@@ -648,6 +649,58 @@ fn quality_lab(
     Ok(())
 }
 
+fn alias_coverage_status(available: bool) -> CoverageStatus {
+    if available {
+        CoverageStatus::CoveredBy
+    } else {
+        CoverageStatus::EvidenceGap
+    }
+}
+
+#[derive(Clone, Copy)]
+struct CoverageNote<'a> {
+    artifacts: &'a [String],
+    note: &'a str,
+    owner: &'a str,
+}
+
+fn stage_artifact_state(
+    root: &Path,
+    stages: &[StageEvidence],
+    manifest: &Path,
+    stage_name: &str,
+) -> (bool, Vec<String>) {
+    let current = current_artifact(stages, stage_name, root, manifest);
+    let artifact = existing_artifact(root, manifest);
+    (current, artifact)
+}
+
+fn push_coverage(
+    coverage: &mut Vec<CoverageEvidence>,
+    tool: &str,
+    status: CoverageStatus,
+    detail: CoverageNote<'_>,
+) {
+    coverage.push(CoverageEvidence {
+        status,
+        tool: tool.to_owned(),
+        owner: detail.owner.to_owned(),
+        note: detail.note.to_owned(),
+        artifacts: detail.artifacts.to_vec(),
+    });
+}
+
+fn push_coverage_tools(
+    coverage: &mut Vec<CoverageEvidence>,
+    tools: &[&str],
+    status: CoverageStatus,
+    detail: CoverageNote<'_>,
+) {
+    for tool in tools {
+        push_coverage(coverage, tool, status, detail);
+    }
+}
+
 fn read_json(path: &Path) -> Result<Option<serde_json::Value>> {
     if !path.is_file() {
         return Ok(None);
@@ -657,13 +710,6 @@ fn read_json(path: &Path) -> Result<Option<serde_json::Value>> {
     let value = serde_json::from_str(&text)
         .with_context(|| format!("parse artifact JSON: {}", path.display()))?;
     Ok(Some(value))
-}
-
-fn relative(root: &Path, path: &Path) -> String {
-    path.strip_prefix(root)
-        .unwrap_or(path)
-        .to_string_lossy()
-        .replace('\\', "/")
 }
 
 #[cfg(test)]

@@ -15,10 +15,7 @@ use super::{
     invoke::Classification,
     policy::{Inventory, ResolvedPolicy, Target},
 };
-
-pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
-    hex::encode(Sha256::digest(bytes))
-}
+pub(crate) use crate::ci::process::sha256_hex;
 
 pub(crate) fn sha256_file(path: &Path) -> Result<String> {
     let mut file = fs::File::open(path).with_context(|| format!("opening {}", path.display()))?;

@@ -11,7 +11,7 @@ use kithara_devtools::lock::{FileLock, Wait};
 use serde::{Deserialize, Serialize};
 
 use super::model::{Scope, VerificationState};
-use crate::affected::DisjointCheck;
+use crate::{affected::DisjointCheck, ci::process::unix_time_secs};
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -452,7 +452,7 @@ impl Ledger {
                 .verifications
                 .get_mut(&key)
                 .ok_or_else(|| anyhow::anyhow!("verification {key} has not been reserved"))?;
-            entry.updated_at = entry.updated_at.max(unix_time()?);
+            entry.updated_at = entry.updated_at.max(unix_time_secs()?);
             self.write(data)
         })
     }
@@ -474,7 +474,7 @@ impl Ledger {
             }
             entry.state = state;
             entry.detail = detail;
-            entry.updated_at = entry.updated_at.max(unix_time()?);
+            entry.updated_at = entry.updated_at.max(unix_time_secs()?);
             self.write(data)
         })
     }
@@ -497,7 +497,7 @@ impl Ledger {
             }
             entry.state = VerificationState::Rejected;
             entry.detail = Some(detail);
-            entry.updated_at = entry.updated_at.max(unix_time()?);
+            entry.updated_at = entry.updated_at.max(unix_time_secs()?);
             self.write(data)
         })
     }
@@ -701,7 +701,7 @@ fn reopen(entry: &mut LedgerEntry) -> Result<()> {
     entry.tests = None;
     entry.carried_from = None;
     entry.base_advance = None;
-    entry.updated_at = entry.updated_at.max(unix_time()?);
+    entry.updated_at = entry.updated_at.max(unix_time_secs()?);
     Ok(())
 }
 
@@ -729,7 +729,7 @@ fn fresh(scope: Scope) -> Result<LedgerEntry> {
         announced: false,
         detail: None,
         scope,
-        updated_at: unix_time()?,
+        updated_at: unix_time_secs()?,
         tree: None,
         repeats: None,
         tests: None,
@@ -769,17 +769,10 @@ fn ledger_key(head_sha: &str, base_sha: &str) -> String {
     format!("{head_sha}:{base_sha}")
 }
 
-fn unix_time() -> Result<u64> {
-    Ok(SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .context("system clock is before Unix epoch")?
-        .as_secs())
-}
-
 /// A new receipt of this head sorts after its latest receipt, even when that
 /// receipt sits ahead of the clock or its key sorts later.
 fn admitted_updated_at(data: &LedgerData, head_sha: &str) -> Result<u64> {
-    let now = unix_time()?;
+    let now = unix_time_secs()?;
     let Some(prior) = data
         .verifications
         .iter()
@@ -878,7 +871,7 @@ mod tests {
 
     fn same_head_ahead_of_the_clock(ledger: &Ledger) -> (LedgerEntry, LedgerEntry, u64) {
         finish_entry(ledger, "head", "zz-old", VerificationState::Rejected);
-        let ahead = unix_time().unwrap() + 60;
+        let ahead = unix_time_secs().unwrap() + 60;
         stamp(ledger, "head", "zz-old", ahead);
         let prior = ledger.get("head", "zz-old").unwrap().unwrap();
         finish_entry(ledger, "other", "zz-other", VerificationState::Verified);
@@ -1240,7 +1233,7 @@ mod tests {
                 data.verifications
                     .get_mut("head:zz-old")
                     .unwrap()
-                    .updated_at = unix_time()? + 60;
+                    .updated_at = unix_time_secs()? + 60;
                 ledger.write(data)
             })
             .unwrap();
@@ -1652,7 +1645,7 @@ mod tests {
                 data.verifications
                     .get_mut("head:zz-old")
                     .unwrap()
-                    .updated_at = unix_time()? + 60;
+                    .updated_at = unix_time_secs()? + 60;
                 ledger.write(data)
             })
             .unwrap();

@@ -100,6 +100,18 @@ impl EvidenceStyle {
             (Resolved, Resolved) => Resolved,
         }
     }
+
+    pub(crate) const fn style_name(self) -> &'static str {
+        match self {
+            Self::Resolved => "resolved",
+            Self::Conditional => "conditional",
+            Self::Observed => "observed",
+            Self::Manual => "manual",
+            Self::Candidate => "candidate",
+            Self::Unresolved => "unresolved",
+            Self::Conflicting => "conflicting",
+        }
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
@@ -298,10 +310,12 @@ fn lifted_edges(
             !request.filter.excludes(&edge.source) && !request.filter.excludes(&edge.target)
         })
     {
-        let Some(source) = nearest_visible(&edge.source, visible, parents) else {
+        let Some(source) = super::graph::nearest_listed_ancestor(&edge.source, visible, parents)
+        else {
             continue;
         };
-        let Some(target) = nearest_visible(&edge.target, visible, parents) else {
+        let Some(target) = super::graph::nearest_listed_ancestor(&edge.target, visible, parents)
+        else {
             continue;
         };
         if source == target {
@@ -430,31 +444,13 @@ fn edge_detail(graph: &EvidenceGraph, edge: &Edge) -> String {
     format!("{source} -> {target}")
 }
 
-fn nearest_visible(
-    id: &NodeId,
-    visible: &BTreeSet<NodeId>,
-    parents: &BTreeMap<NodeId, NodeId>,
-) -> Option<NodeId> {
-    let mut current = id;
-    let mut seen = BTreeSet::new();
-    loop {
-        if visible.contains(current) {
-            return Some(current.clone());
-        }
-        if !seen.insert(current.clone()) {
-            return None;
-        }
-        current = parents.get(current)?;
-    }
-}
-
 fn visible_parent(
     id: &NodeId,
     visible: &BTreeSet<NodeId>,
     parents: &BTreeMap<NodeId, NodeId>,
 ) -> Option<NodeId> {
     let parent = parents.get(id)?;
-    nearest_visible(parent, visible, parents)
+    super::graph::nearest_listed_ancestor(parent, visible, parents)
 }
 
 fn module_edge_matches(edge: &Edge, request: &ViewRequest) -> bool {
@@ -589,7 +585,9 @@ fn outgoing_public_ports(
         .filter(|edge| {
             !request.filter.excludes(&edge.source) && !request.filter.excludes(&edge.target)
         })
-        .filter(|edge| nearest_visible(&edge.source, internal, parents).is_some())
+        .filter(|edge| {
+            super::graph::nearest_listed_ancestor(&edge.source, internal, parents).is_some()
+        })
         .filter_map(|edge| {
             graph
                 .node(&edge.target)

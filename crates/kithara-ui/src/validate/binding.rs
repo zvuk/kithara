@@ -21,8 +21,40 @@ pub(super) enum BindingSide {
     ModelWrite,
 }
 
+macro_rules! match_inert {
+    ($scrutinee:expr => $on_inert:expr, $($arm:pat => $value:expr),+ $(,)?) => {
+        match $scrutinee {
+            ControlNode::Include { .. }
+            | ControlNode::Reveal { .. }
+            | ControlNode::Scroll { .. }
+            | ControlNode::Stage { .. }
+            | ControlNode::Brand { .. }
+            | ControlNode::Spacer { .. }
+            | ControlNode::Divider { .. }
+            | ControlNode::WindowDrag { .. }
+            | ControlNode::TitleBar { .. }
+            | ControlNode::WindowControls { .. }
+            | ControlNode::Glyph { .. }
+            | ControlNode::StatusDot { .. }
+            | ControlNode::Swatch { .. }
+            | ControlNode::Cell { .. }
+            | ControlNode::Custom { .. }
+            | ControlNode::Shader { .. } => $on_inert,
+            $($arm => $value,)+
+        }
+    };
+}
+
+pub(super) use match_inert;
+
 pub(crate) const fn read_kind(control: &ControlNode) -> Option<ValueKind> {
-    match control {
+    match_inert!(
+        control => None,
+        ControlNode::Pressable { .. }
+        | ControlNode::PresetSelector { .. }
+        | ControlNode::SettingsButton { .. }
+        | ControlNode::Select { .. }
+        | ControlNode::Slot { select: None, .. } => None,
         ControlNode::DeckSummary { .. }
         | ControlNode::Row { .. }
         | ControlNode::Column { .. }
@@ -61,28 +93,7 @@ pub(crate) const fn read_kind(control: &ControlNode) -> Option<ValueKind> {
         ControlNode::Tree { .. } => Some(ValueKind::Tree),
         ControlNode::VuStereo { .. } | ControlNode::VuVertical { .. } => Some(ValueKind::Stereo),
         ControlNode::Placed { .. } => Some(ValueKind::Point),
-        ControlNode::Pressable { .. }
-        | ControlNode::Include { .. }
-        | ControlNode::Reveal { .. }
-        | ControlNode::Scroll { .. }
-        | ControlNode::Stage { .. }
-        | ControlNode::Slot { .. }
-        | ControlNode::Brand { .. }
-        | ControlNode::Spacer { .. }
-        | ControlNode::Divider { .. }
-        | ControlNode::PresetSelector { .. }
-        | ControlNode::SettingsButton { .. }
-        | ControlNode::WindowDrag { .. }
-        | ControlNode::TitleBar { .. }
-        | ControlNode::WindowControls { .. }
-        | ControlNode::Glyph { .. }
-        | ControlNode::Select { .. }
-        | ControlNode::StatusDot { .. }
-        | ControlNode::Swatch { .. }
-        | ControlNode::Cell { .. }
-        | ControlNode::Custom { .. }
-        | ControlNode::Shader { .. } => None,
-    }
+    )
 }
 
 /// The endpoint one binding addresses: the vocabulary it belongs to, its name,

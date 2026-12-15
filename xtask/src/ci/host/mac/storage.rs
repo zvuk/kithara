@@ -7,7 +7,7 @@ use std::{
     io::{self, Write},
     path::{Component, Path, PathBuf},
     process::Output,
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime},
 };
 
 use anyhow::{Context, Result, bail, ensure};
@@ -25,7 +25,7 @@ use crate::{
         config::CiConfig,
         environment::{CacheTrust, scratch_root},
         kache, log_rotation,
-        process::Process,
+        process::{Process, unix_time_secs},
     },
     consts,
 };
@@ -136,13 +136,6 @@ impl Volume {
     }
 }
 
-fn env_text(process: &Process, name: &str) -> Option<String> {
-    process
-        .job_var(name)
-        .and_then(|value| value.into_string().ok())
-        .filter(|value| !value.is_empty())
-}
-
 /// Refuse a clone path the runner would fetch before checkout.
 ///
 /// Unset is every job except the iOS producer and its consumer. A set path
@@ -150,16 +143,16 @@ fn env_text(process: &Process, name: &str) -> Option<String> {
 /// A recording reads only the variables it was given, so the executor's
 /// checkout is not this job's path.
 pub(super) fn admit_clone_path(process: &Process) -> Result<()> {
-    let Some(raw) = env_text(process, "GIT_CLONE_PATH") else {
+    let Some(raw) = process.job_text("GIT_CLONE_PATH") else {
         return Ok(());
     };
-    let Some(builds) = env_text(process, "CI_BUILDS_DIR") else {
+    let Some(builds) = process.job_text("CI_BUILDS_DIR") else {
         bail!("GIT_CLONE_PATH is set without CI_BUILDS_DIR");
     };
-    let Some(project) = env_text(process, "CI_PROJECT_PATH") else {
+    let Some(project) = process.job_text("CI_PROJECT_PATH") else {
         bail!("GIT_CLONE_PATH is set without CI_PROJECT_PATH");
     };
-    let Some(pipeline) = env_text(process, "CI_PIPELINE_ID") else {
+    let Some(pipeline) = process.job_text("CI_PIPELINE_ID") else {
         bail!("GIT_CLONE_PATH is set without CI_PIPELINE_ID");
     };
     if raw.contains('$') || raw.contains('\0') {
@@ -207,8 +200,10 @@ pub(super) fn admit_clone_path(process: &Process) -> Result<()> {
             "GIT_CLONE_PATH must be $CI_BUILDS_DIR/$CI_PROJECT_PATH/$CI_PIPELINE_ID/apple-ios-test/$CI_JOB_ID"
         );
     }
-    if env_text(process, "KITHARA_CI_PHASE").as_deref() == Some("produce") {
-        let own = env_text(process, "CI_JOB_ID").context("a producer checkout needs CI_JOB_ID")?;
+    if process.job_text("KITHARA_CI_PHASE").as_deref() == Some("produce") {
+        let own = process
+            .job_text("CI_JOB_ID")
+            .context("a producer checkout needs CI_JOB_ID")?;
         if parts[2] != own {
             bail!("a producer retry must check out under its own CI_JOB_ID");
         }
@@ -644,7 +639,7 @@ impl<'a> HostStorage<'a> {
                 volumes,
                 agents,
                 host_pressure: "unavailable",
-                timestamp: unix_time()?,
+                timestamp: unix_time_secs()?,
             },
         )
         .context("writing host health JSON")?;
@@ -1583,13 +1578,6 @@ fn writable_probe(directory: &Path) -> Result<()> {
     let cleanup =
         fs::remove_file(&path).with_context(|| format!("removing write probe {}", path.display()));
     result.and(cleanup)
-}
-
-fn unix_time() -> Result<u64> {
-    Ok(SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .context("system clock is before Unix epoch")?
-        .as_secs())
 }
 
 /// `lsof -t` can report owners and still exit with a search error. Those PIDs

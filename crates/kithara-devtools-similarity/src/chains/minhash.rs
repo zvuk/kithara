@@ -63,11 +63,7 @@ pub(super) fn ratio(part: usize, whole: usize) -> f64 {
     if whole == 0 {
         return 0.0;
     }
-    count_f64(part) / count_f64(whole)
-}
-
-fn count_f64(value: usize) -> f64 {
-    u32::try_from(value).map_or_else(|_| f64::from(u32::MAX), f64::from)
+    crate::count_f64(part) / crate::count_f64(whole)
 }
 
 /// Pairs of ids whose sets agree on every row of at least one band.

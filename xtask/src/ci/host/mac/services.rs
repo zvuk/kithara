@@ -1,5 +1,5 @@
 use std::{
-    fs, io,
+    fs,
     path::{Path, PathBuf},
 };
 
@@ -10,7 +10,7 @@ use crate::{
     ci::{
         bridge,
         config::{CiConfig, StagedToml},
-        process::{Process, path_text, require_platform},
+        process::{Process, path_text, remove_file_if_exists, require_platform},
     },
     consts,
 };
@@ -694,14 +694,6 @@ fn backup_path_for(target: &Path) -> Result<PathBuf> {
 
 fn staged_path_for(target: &Path) -> Result<PathBuf> {
     sibling_path(target, "staged")
-}
-
-fn remove_file_if_exists(path: &Path) -> Result<()> {
-    match fs::remove_file(path) {
-        Ok(()) => Ok(()),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(error).with_context(|| format!("removing {}", path.display())),
-    }
 }
 
 fn backup_existing_file(target: &Path) -> Result<Option<PathBuf>> {

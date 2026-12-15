@@ -50,8 +50,13 @@ fn cargo_global_option_has_value(arg: &str) -> bool {
         || arg.starts_with("--message-format=")
         || arg.starts_with("--target=")
         || arg.starts_with("--target-dir=")
-        || ((arg.starts_with("-C") || arg.starts_with("-Z") || arg.starts_with("-j"))
-            && arg.len() > 2)
+        || option_has_inline_value(arg, &["-C", "-Z", "-j"])
+}
+
+fn option_has_inline_value(arg: &str, short_flags: &[&str]) -> bool {
+    short_flags
+        .iter()
+        .any(|flag| arg.starts_with(flag) && arg.len() > flag.len())
 }
 
 pub(super) fn is_full_test_harness(tokens: &[String]) -> bool {
@@ -106,30 +111,18 @@ fn has_scoping_flag(args: &[String]) -> bool {
 }
 
 fn has_nextest_scope(args: &[String]) -> bool {
-    let mut idx = 0;
-    while let Some(arg) = args.get(idx) {
-        if has_scoping_flag(&args[idx..=idx])
-            || matches!(arg.as_str(), "-E" | "--filter-expr" | "--filterset")
-            || (arg.starts_with("-E") && arg.len() > 2)
-            || arg.starts_with("--filter-expr=")
-            || arg.starts_with("--filterset=")
-        {
-            return true;
-        }
-        if arg == "--" {
-            return has_harness_filter(&args[idx + 1..]);
-        }
-        if nextest_option_takes_value(arg) {
-            idx += 2;
-            continue;
-        }
-        if nextest_option_has_value(arg) || arg.starts_with('-') {
-            idx += 1;
-            continue;
-        }
-        return true;
-    }
-    false
+    args_end_with_filter_target(
+        args,
+        nextest_option_takes_value,
+        nextest_option_has_value,
+        |idx, arg| {
+            has_scoping_flag(&args[idx..=idx])
+                || matches!(arg, "-E" | "--filter-expr" | "--filterset")
+                || (arg.starts_with("-E") && arg.len() > 2)
+                || arg.starts_with("--filter-expr=")
+                || arg.starts_with("--filterset=")
+        },
+    )
 }
 
 fn nextest_option_takes_value(arg: &str) -> bool {
@@ -212,24 +205,37 @@ fn nextest_option_has_value(arg: &str) -> bool {
         || arg.starts_with("--test-threads=")
         || arg.starts_with("--tool-config-file=")
         || arg.starts_with("--workspace-remap=")
-        || ((arg.starts_with("-F")
-            || arg.starts_with("-P")
-            || arg.starts_with("-Z")
-            || arg.starts_with("-j"))
-            && arg.len() > 2)
+        || option_has_inline_value(arg, &["-F", "-P", "-Z", "-j"])
 }
 
 fn has_test_filter(args: &[String]) -> bool {
+    args_end_with_filter_target(
+        args,
+        test_option_takes_value,
+        test_option_has_value,
+        |_, _| false,
+    )
+}
+
+fn args_end_with_filter_target(
+    args: &[String],
+    option_takes_value: fn(&str) -> bool,
+    option_has_value: fn(&str) -> bool,
+    mut scope_hit: impl FnMut(usize, &str) -> bool,
+) -> bool {
     let mut idx = 0;
     while let Some(arg) = args.get(idx) {
+        if scope_hit(idx, arg) {
+            return true;
+        }
         if arg == "--" {
             return has_harness_filter(&args[idx + 1..]);
         }
-        if test_option_takes_value(arg) {
+        if option_takes_value(arg) {
             idx += 2;
             continue;
         }
-        if test_option_has_value(arg) || arg.starts_with('-') {
+        if option_has_value(arg) || arg.starts_with('-') {
             idx += 1;
             continue;
         }
@@ -288,6 +294,5 @@ fn test_option_has_value(arg: &str) -> bool {
         || arg.starts_with("--profile=")
         || arg.starts_with("--target=")
         || arg.starts_with("--target-dir=")
-        || ((arg.starts_with("-F") || arg.starts_with("-Z") || arg.starts_with("-j"))
-            && arg.len() > 2)
+        || option_has_inline_value(arg, &["-F", "-Z", "-j"])
 }

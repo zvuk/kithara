@@ -5,7 +5,7 @@ use serde::Serialize;
 use super::{
     super::{
         contour::ContourIndex,
-        filter::ArchitectureFilter,
+        filter::{ArchitectureFilter, module_in_scope},
         graph::{Certainty, Edge, EdgeKind, EvidenceClass, EvidenceGraph, NodeId, NodeKind},
         view::{DiagramModel, DiagramNode},
     },
@@ -280,8 +280,7 @@ fn external_contours(
 }
 
 fn node_in_scope(node: &DiagramNode, package: Option<&str>, module: Option<&str>) -> bool {
-    package.is_none_or(|package| node.id.package == package)
-        && module.is_none_or(|module| module_contains(module, &node.id.module))
+    id_matches_scope(&node.id, package, module)
 }
 
 fn node_is_static(graph: &EvidenceGraph, node: &DiagramNode) -> bool {
@@ -293,11 +292,8 @@ fn node_is_static(graph: &EvidenceGraph, node: &DiagramNode) -> bool {
     })
 }
 
-fn module_contains(parent: &str, candidate: &str) -> bool {
-    candidate == parent
-        || candidate
-            .strip_prefix(parent)
-            .is_some_and(|suffix| suffix.starts_with("::"))
+fn edge_passes_filter(edge: &Edge, filter: &ArchitectureFilter) -> bool {
+    !filter.excludes(&edge.source) && !filter.excludes(&edge.target)
 }
 
 fn edge_touches_scope(edge: &Edge, request: &MetricsRequest<'_>) -> bool {
@@ -310,10 +306,12 @@ fn edge_touches_scope(edge: &Edge, request: &MetricsRequest<'_>) -> bool {
 }
 
 fn id_in_source_scope(id: &NodeId, request: &MetricsRequest<'_>) -> bool {
-    request.package.is_none_or(|package| id.package == package)
-        && request
-            .module
-            .is_none_or(|module| module_contains(module, &id.module))
+    id_matches_scope(id, request.package, request.module)
+}
+
+fn id_matches_scope(id: &NodeId, package: Option<&str>, module: Option<&str>) -> bool {
+    package.is_none_or(|package| id.package == package)
+        && module.is_none_or(|module| module_in_scope(&id.module, module))
 }
 
 fn crate_surface(subjects: &BTreeSet<NodeId>, package: &str) -> Option<NodeId> {
@@ -335,34 +333,22 @@ fn collect_relations(
         .edges()
         .filter(|edge| edge.kind != EdgeKind::Contains)
         .filter(|edge| edge_touches_scope(edge, request))
-        .filter(|edge| {
-            !request.filter.excludes(&edge.source) && !request.filter.excludes(&edge.target)
-        })
+        .filter(|edge| edge_passes_filter(edge, request.filter))
     {
         let Some(certainty) = static_certainty(edge) else {
             continue;
         };
-        let Some(source) = lift_endpoint(
-            &edge.source,
-            request.package,
-            contours,
-            selected,
-            crate_surface,
+        let Some((source, target)) = lift_relation_endpoints(
+            edge,
+            LiftContext {
+                contours,
+                crate_surface,
+                selected,
+                package: request.package,
+            },
         ) else {
             continue;
         };
-        let Some(target) = lift_endpoint(
-            &edge.target,
-            request.package,
-            contours,
-            selected,
-            crate_surface,
-        ) else {
-            continue;
-        };
-        if source == target {
-            continue;
-        }
         relations
             .entry(Relation {
                 source,
@@ -375,17 +361,28 @@ fn collect_relations(
     relations
 }
 
-fn lift_endpoint(
-    id: &NodeId,
-    package: Option<&str>,
-    contours: &ContourIndex,
-    selected: &BTreeSet<NodeId>,
-    crate_surface: Option<&NodeId>,
-) -> Option<NodeId> {
-    if package.is_some_and(|package| id == &NodeId::package(package)) {
-        return crate_surface.cloned();
+#[derive(Clone, Copy)]
+struct LiftContext<'a> {
+    contours: &'a ContourIndex,
+    crate_surface: Option<&'a NodeId>,
+    package: Option<&'a str>,
+    selected: &'a BTreeSet<NodeId>,
+}
+
+fn lift_endpoint(id: &NodeId, ctx: LiftContext<'_>) -> Option<NodeId> {
+    if ctx
+        .package
+        .is_some_and(|package| id == &NodeId::package(package))
+    {
+        return ctx.crate_surface.cloned();
     }
-    contours.nearest_selected(id, selected)
+    ctx.contours.nearest_selected(id, ctx.selected)
+}
+
+fn lift_relation_endpoints(edge: &Edge, ctx: LiftContext<'_>) -> Option<(NodeId, NodeId)> {
+    let source = lift_endpoint(&edge.source, ctx)?;
+    let target = lift_endpoint(&edge.target, ctx)?;
+    (source != target).then_some((source, target))
 }
 
 fn static_certainty(edge: &Edge) -> Option<Certainty> {
@@ -575,9 +572,7 @@ fn ownership_profile(
                 .is_some_and(|certainty| certainty == Certainty::Resolved || include_candidates)
         })
         .filter(|edge| edge_touches_scope(edge, request))
-        .filter(|edge| {
-            !request.filter.excludes(&edge.source) && !request.filter.excludes(&edge.target)
-        })
+        .filter(|edge| edge_passes_filter(edge, request.filter))
     {
         let (resource, endpoint) = if resources.contains(&edge.target) {
             (&edge.target, &edge.source)
@@ -622,9 +617,7 @@ fn runtime_metrics(
         .graph
         .edges()
         .filter(|edge| edge_touches_scope(edge, request))
-        .filter(|edge| {
-            !request.filter.excludes(&edge.source) && !request.filter.excludes(&edge.target)
-        })
+        .filter(|edge| edge_passes_filter(edge, request.filter))
     {
         let observed = edge
             .evidence
@@ -637,27 +630,17 @@ fn runtime_metrics(
         if !observed && !manual {
             continue;
         }
-        let Some(source) = lift_endpoint(
-            &edge.source,
-            request.package,
-            contours,
-            selected,
-            crate_surface,
+        let Some((source, target)) = lift_relation_endpoints(
+            edge,
+            LiftContext {
+                contours,
+                crate_surface,
+                selected,
+                package: request.package,
+            },
         ) else {
             continue;
         };
-        let Some(target) = lift_endpoint(
-            &edge.target,
-            request.package,
-            contours,
-            selected,
-            crate_surface,
-        ) else {
-            continue;
-        };
-        if source == target {
-            continue;
-        }
         let relation = Relation {
             source,
             target,

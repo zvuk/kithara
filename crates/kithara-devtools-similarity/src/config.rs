@@ -299,7 +299,11 @@ pub fn run(args: &SimilarityArgs, ctx: &Ctx) -> Result<()> {
             chains: &chains,
         },
     )?;
+    let scoreboard = report::prod_scoreboard(&native, &chains);
     writeln!(io::stdout().lock(), "==> {}", artifacts.document.display())?;
+    if !matches!(args.profile, Profile::Strict) {
+        writeln!(io::stdout().lock(), "{}", scoreboard.summary_line())?;
+    }
     if !status.success() {
         return Err(NotClean::reported("similarity-rs"));
     }
@@ -459,6 +463,10 @@ fn default_roots(metadata: &Metadata, excluded: &[String], include_tests: bool) 
     }
     out.sort();
     out
+}
+
+pub(crate) fn count_f64(count: usize) -> f64 {
+    u32::try_from(count).map_or_else(|_| f64::from(u32::MAX), f64::from)
 }
 
 #[cfg(test)]

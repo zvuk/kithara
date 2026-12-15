@@ -27,13 +27,12 @@ pub(crate) mod host {
         pub(crate) seconds: f32,
     }
 
-    use num_traits::cast::AsPrimitive;
-
     use crate::{
         atoms::picture::lottie::{Lottie as Face, Standing},
         expand::Binding,
         hosts::controls::{Draws, Reading},
         lottie::Artwork,
+        mount::panel::motion::seconds,
         render::{Ctx, ReadValue, Skin},
     };
 
@@ -65,14 +64,6 @@ pub(crate) mod host {
 
     pub(crate) fn flagged(value: Option<ReadValue<'_>>) -> bool {
         matches!(value, Some(ReadValue::Bool(true)))
-    }
-
-    /// How far the artwork has run, as its endpoint says.
-    pub(crate) fn seconds(value: Option<&ReadValue<'_>>) -> f32 {
-        match value {
-            Some(ReadValue::Scalar(seconds)) => seconds.as_(),
-            _ => 0.0,
-        }
     }
 
     pub(crate) fn standing(artwork: Option<Arc<Artwork>>, pass: f32, seconds: f32) -> Standing {

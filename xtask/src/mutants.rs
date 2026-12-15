@@ -12,7 +12,7 @@ use kithara_devtools::Ctx;
 use serde::Deserialize;
 use tracing::info;
 
-use crate::consts;
+use crate::{ci::process::rooted, consts};
 
 #[derive(Debug, Args)]
 pub(crate) struct MutantsArgs {
@@ -174,14 +174,6 @@ pub(crate) fn run(args: &MutantsArgs, ctx: &Ctx) -> Result<()> {
             }
             Ok(())
         }
-    }
-}
-
-fn rooted(root: &Path, path: &Path) -> PathBuf {
-    if path.is_absolute() {
-        path.to_path_buf()
-    } else {
-        root.join(path)
     }
 }
 

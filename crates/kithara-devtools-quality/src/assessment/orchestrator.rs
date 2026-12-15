@@ -18,6 +18,7 @@ use kithara_devtools_ratchet::source_identity::{SourceDrift, SourceStamp};
 use super::{
     AssessArgs, AssessmentDepth, AssessmentProfile,
     model::{StageEvidence, StageStatus},
+    path::relative,
 };
 
 #[derive(Clone, Debug)]
@@ -319,36 +320,17 @@ fn architecture_plan(args: &AssessArgs, ctx: &Ctx, revision: &str) -> Result<Sta
         "--runtime".to_owned(),
         "off".to_owned(),
     ];
-    if args.profile == AssessmentProfile::Complete || args.krate.is_some() || args.module.is_some()
-    {
-        command.push("--include-default-excluded".to_owned());
-    }
-    if let Some(krate) = args.krate.as_deref() {
-        command.extend(["--crate".to_owned(), krate.to_owned()]);
-    }
-    if let Some(module) = args.module.as_deref() {
-        let (krate, module) = module
-            .split_once("::")
-            .ok_or_else(|| anyhow::anyhow!("module scope must be `package::module`"))?;
-        command.extend([
-            "--crate".to_owned(),
-            krate.to_owned(),
-            "--module".to_owned(),
-            module.to_owned(),
-        ]);
-    }
-    Ok(StagePlan {
-        command,
-        name: "architecture".to_owned(),
-        tools: vec!["architecture".to_owned(), "cargo-metadata".to_owned()],
-        expected_artifacts: vec![
-            ctx.root
-                .join("target/architecture")
-                .join(revision)
-                .join("manifest.json"),
-        ],
-        hard_invariant: false,
-    })
+    push_viz_scope(args, &mut command)?;
+    Ok(assessment_stage_plan(
+        ctx,
+        revision,
+        StageSpec {
+            command,
+            name: "architecture",
+            target_directory: "target/architecture",
+            tools: &["architecture", "cargo-metadata"],
+        },
+    ))
 }
 
 fn similarity_plan(args: &AssessArgs, ctx: &Ctx, revision: &str) -> Result<StagePlan> {
@@ -357,30 +339,20 @@ fn similarity_plan(args: &AssessArgs, ctx: &Ctx, revision: &str) -> Result<Stage
         "xtask".to_owned(),
         "similarity".to_owned(),
         "--profile".to_owned(),
-        if args.profile == AssessmentProfile::Complete {
-            "strict"
-        } else {
-            "advisory"
-        }
-        .to_owned(),
+        similarity_profile(args).to_owned(),
     ];
-    if args.profile == AssessmentProfile::Complete || args.krate.is_some() || args.module.is_some()
-    {
-        command.push("--include-default-excluded".to_owned());
-    }
+    push_default_excluded(args, &mut command);
     command.extend(similarity_roots(args, ctx)?);
-    Ok(StagePlan {
-        command,
-        name: "similarity".to_owned(),
-        tools: vec!["similarity-native".to_owned(), "similarity-rs".to_owned()],
-        expected_artifacts: vec![
-            ctx.root
-                .join("target/similarity")
-                .join(revision)
-                .join("manifest.json"),
-        ],
-        hard_invariant: false,
-    })
+    Ok(assessment_stage_plan(
+        ctx,
+        revision,
+        StageSpec {
+            command,
+            name: "similarity",
+            target_directory: "target/similarity",
+            tools: &["similarity-native", "similarity-rs"],
+        },
+    ))
 }
 
 pub(super) fn similarity_roots(args: &AssessArgs, ctx: &Ctx) -> Result<Vec<String>> {
@@ -624,11 +596,69 @@ fn platform_matches(platforms: &[String]) -> bool {
             .any(|platform| platform == std::env::consts::OS)
 }
 
-fn relative(root: &Path, path: &Path) -> String {
-    path.strip_prefix(root)
-        .unwrap_or(path)
-        .to_string_lossy()
-        .replace('\\', "/")
+struct StageSpec<'a> {
+    command: Vec<String>,
+    name: &'a str,
+    target_directory: &'a str,
+    tools: &'a [&'a str],
+}
+
+fn assessment_stage_plan(ctx: &Ctx, revision: &str, spec: StageSpec<'_>) -> StagePlan {
+    let StageSpec {
+        command,
+        name,
+        target_directory,
+        tools,
+    } = spec;
+    StagePlan {
+        command,
+        name: name.to_owned(),
+        tools: tools.iter().map(|tool| (*tool).to_owned()).collect(),
+        expected_artifacts: vec![
+            ctx.root
+                .join(target_directory)
+                .join(revision)
+                .join("manifest.json"),
+        ],
+        hard_invariant: false,
+    }
+}
+
+fn push_default_excluded(args: &AssessArgs, command: &mut Vec<String>) {
+    if include_default_excluded(args) {
+        command.push("--include-default-excluded".to_owned());
+    }
+}
+
+fn push_viz_scope(args: &AssessArgs, command: &mut Vec<String>) -> Result<()> {
+    push_default_excluded(args, command);
+    if let Some(krate) = args.krate.as_deref() {
+        command.extend(["--crate".to_owned(), krate.to_owned()]);
+    }
+    if let Some(module) = args.module.as_deref() {
+        let (krate, module) = module
+            .split_once("::")
+            .ok_or_else(|| anyhow::anyhow!("module scope must be `package::module`"))?;
+        command.extend([
+            "--crate".to_owned(),
+            krate.to_owned(),
+            "--module".to_owned(),
+            module.to_owned(),
+        ]);
+    }
+    Ok(())
+}
+
+fn include_default_excluded(args: &AssessArgs) -> bool {
+    args.profile == AssessmentProfile::Complete || args.krate.is_some() || args.module.is_some()
+}
+
+fn similarity_profile(args: &AssessArgs) -> &'static str {
+    if args.profile == AssessmentProfile::Complete {
+        "strict"
+    } else {
+        "advisory"
+    }
 }
 
 #[cfg(test)]

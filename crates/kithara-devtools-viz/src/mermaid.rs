@@ -6,7 +6,7 @@ use std::{
 use anyhow::{Result, bail};
 
 use super::{
-    graph::{EdgeKind, NodeId, NodeKind},
+    graph::{self, NodeId, NodeKind},
     view::{DetailLevel, DiagramEdge, DiagramModel, DiagramNode, EvidenceStyle, merge_edge},
 };
 
@@ -234,7 +234,11 @@ pub(crate) fn render(model: &DiagramModel) -> Result<String> {
         if subgraphs.contains(&node.id) {
             continue;
         }
-        writeln!(output, "    class {rendered_id} {}", style_name(node.style))?;
+        writeln!(
+            output,
+            "    class {rendered_id} {}",
+            node.style.style_name()
+        )?;
         if let Some(location) = &node.location {
             writeln!(
                 output,
@@ -284,10 +288,10 @@ fn reproject(model: &DiagramModel, visible: &BTreeSet<NodeId>) -> DiagramModel {
         .collect::<BTreeMap<_, _>>();
     let mut edges = BTreeMap::new();
     for edge in &model.edges {
-        let Some(source) = nearest_selected(&edge.source, visible, &parents) else {
+        let Some(source) = graph::nearest_listed_ancestor(&edge.source, visible, &parents) else {
             continue;
         };
-        let Some(target) = nearest_selected(&edge.target, visible, &parents) else {
+        let Some(target) = graph::nearest_listed_ancestor(&edge.target, visible, &parents) else {
             continue;
         };
         if source == target {
@@ -316,24 +320,6 @@ fn reproject(model: &DiagramModel, visible: &BTreeSet<NodeId>) -> DiagramModel {
             .cloned()
             .collect(),
         hidden_nodes: 0,
-    }
-}
-
-fn nearest_selected(
-    id: &NodeId,
-    visible: &BTreeSet<NodeId>,
-    parents: &BTreeMap<NodeId, NodeId>,
-) -> Option<NodeId> {
-    let mut current = id;
-    let mut seen = BTreeSet::new();
-    loop {
-        if visible.contains(current) {
-            return Some(current.clone());
-        }
-        if !seen.insert(current.clone()) {
-            return None;
-        }
-        current = parents.get(current)?;
     }
 }
 
@@ -505,36 +491,11 @@ fn escape_link(link: &str) -> String {
 }
 
 fn edge_label(edge: &DiagramEdge) -> String {
-    let label = match edge.kind {
-        EdgeKind::Contains => "contains",
-        EdgeKind::DependsOn => "depends on",
-        EdgeKind::Implements => "implements",
-        EdgeKind::Starts => "starts",
-        EdgeKind::Calls => "calls",
-        EdgeKind::Spawns => "spawns",
-        EdgeKind::Constructs => "constructs",
-        EdgeKind::Clones => "clones",
-        EdgeKind::Stores => "stores",
-        EdgeKind::Transfers => "transfers",
-        EdgeKind::Sends => "sends",
-        EdgeKind::Drops => "drops",
-    };
+    let label = edge.kind.relation_label();
     if edge.count > 1 {
         format!("{label} x{}", edge.count)
     } else {
         label.to_string()
-    }
-}
-
-const fn style_name(style: EvidenceStyle) -> &'static str {
-    match style {
-        EvidenceStyle::Resolved => "resolved",
-        EvidenceStyle::Conditional => "conditional",
-        EvidenceStyle::Observed => "observed",
-        EvidenceStyle::Manual => "manual",
-        EvidenceStyle::Candidate => "candidate",
-        EvidenceStyle::Unresolved => "unresolved",
-        EvidenceStyle::Conflicting => "conflicting",
     }
 }
 

@@ -94,9 +94,7 @@ fn grapheme_boundary_at_or_after(query: &str, index: usize) -> usize {
 }
 
 fn next_grapheme(query: &str, index: usize) -> usize {
-    grapheme_boundaries(query)
-        .find(|candidate| *candidate > index)
-        .unwrap_or(query.len())
+    grapheme_boundary_at_or_after(query, index.saturating_add(1))
 }
 
 fn previous_grapheme(query: &str, index: usize) -> usize {
