@@ -76,6 +76,15 @@ impl SmoothedParam64 {
         self.value
     }
 
+    /// Advance toward the current target with a caller-prepared per-frame step.
+    /// The caller supplies a finite step in `0..=1`; no settling or timing
+    /// reconfiguration occurs. Uses the difference form in double precision.
+    #[inline]
+    pub fn next_with_step(&mut self, step: f64) -> f64 {
+        self.value += step * (self.target - self.value);
+        self.value
+    }
+
     /// Clear smoothing history while retaining the target.
     pub fn reset_to_target(&mut self) {
         self.value = self.target;
@@ -121,6 +130,28 @@ mod tests {
             smooth_seconds: 1.0,
             settle_ratio: 0.25,
         }
+    }
+
+    #[kithara::test]
+    fn double_smoother_explicit_step_preserves_target_and_double_precision() {
+        let low = 800.0 - 1e-9;
+        let high = 800.0 + 1e-9;
+        let mut value = SmoothedParam64::new(
+            low,
+            1.0,
+            half_life(),
+            NonZeroU32::new(2).expect("nonzero rate"),
+        );
+        value.set_value(high);
+        assert_eq!(value.next_with_step(0.0), low);
+        assert_eq!(value.next_with_step(0.5), 800.0);
+        assert!(!value.has_settled());
+        assert_eq!(value.next_with_step(1.0), high);
+        assert!(value.has_settled());
+        value.set_value(low);
+        value.reset_to_target();
+        assert_eq!(value.current_value(), low);
+        assert_eq!(value.next_smoothed(), low);
     }
 
     #[kithara::test]

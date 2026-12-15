@@ -1,5 +1,7 @@
 use std::num::NonZeroU32;
 
+use kithara_dsp::param::{SmoothedParam64, SmootherConfig};
+
 use crate::consts;
 
 /// Two attack poles reach 63.2 percent of a step in 30 ms, preserving the first
@@ -8,9 +10,9 @@ use crate::consts;
 #[derive(Debug)]
 pub(super) struct Dynamics {
     reduction: [f64; 2],
-    learned_makeup_db: f64,
-    input_power: f64,
-    compressed_power: f64,
+    learned_makeup_db: SmoothedParam64,
+    input_power: SmoothedParam64,
+    compressed_power: SmoothedParam64,
     peak_reduction_db: f64,
     attack_step: f64,
     release_step: f64,
@@ -22,9 +24,9 @@ impl Dynamics {
     pub(super) fn new(rate: NonZeroU32, eighth_seconds: f64) -> Self {
         let mut state = Self {
             reduction: [0.0; 2],
-            learned_makeup_db: 0.0,
-            input_power: 0.0,
-            compressed_power: 0.0,
+            learned_makeup_db: SmoothedParam64::new(0.0, 0.0, SmootherConfig::default(), rate),
+            input_power: SmoothedParam64::new(0.0, 0.0, SmootherConfig::default(), rate),
+            compressed_power: SmoothedParam64::new(0.0, 0.0, SmootherConfig::default(), rate),
             peak_reduction_db: 0.0,
             attack_step: 0.0,
             release_step: 0.0,
@@ -48,9 +50,14 @@ impl Dynamics {
     /// Discards processing history at exact bypass, preserving the unconsumed meter.
     pub(super) fn bypass(&mut self) {
         self.reduction = [0.0; 2];
-        self.learned_makeup_db = 0.0;
-        self.input_power = 0.0;
-        self.compressed_power = 0.0;
+        for smoother in [
+            &mut self.learned_makeup_db,
+            &mut self.input_power,
+            &mut self.compressed_power,
+        ] {
+            smoother.set_value(0.0);
+            smoother.reset_to_target();
+        }
     }
 
     pub(super) fn take_reduction_db(&mut self) -> f64 {
@@ -77,22 +84,27 @@ impl Dynamics {
         }
         self.peak_reduction_db = self.peak_reduction_db.max(target * amount);
         let compression_gain = db_gain(-target);
-        self.input_power += self.power_step * (power - self.input_power);
-        self.compressed_power +=
-            self.power_step * (power * compression_gain * compression_gain - self.compressed_power);
+        self.input_power.set_value(power);
+        let input_power = self.input_power.next_with_step(self.power_step);
+        self.compressed_power
+            .set_value(power * compression_gain * compression_gain);
+        self.compressed_power.next_with_step(self.power_step);
         if power <= consts::GLUE_SILENT_POWER {
-            self.compressed_power += self.release_step * (self.input_power - self.compressed_power);
+            self.compressed_power.set_value(input_power);
+            self.compressed_power.next_with_step(self.release_step);
         }
-        let matched = if self.compressed_power > consts::GLUE_SILENT_POWER {
-            (10.0 * (self.input_power / self.compressed_power).log10())
+        let compressed_power = self.compressed_power.current_value();
+        let matched = if compressed_power > consts::GLUE_SILENT_POWER {
+            (10.0 * (input_power / compressed_power).log10())
                 .clamp(0.0, consts::GLUE_MAX_REDUCTION_DB)
         } else {
             0.0
         };
         if power > consts::GLUE_SILENT_POWER {
-            self.learned_makeup_db += self.makeup_step * (matched - self.learned_makeup_db);
-            if self.learned_makeup_db < consts::GLUE_SETTLED_DB {
-                self.learned_makeup_db = 0.0;
+            self.learned_makeup_db.set_value(matched);
+            if self.learned_makeup_db.next_with_step(self.makeup_step) < consts::GLUE_SETTLED_DB {
+                self.learned_makeup_db.set_value(0.0);
+                self.learned_makeup_db.reset_to_target();
             }
         }
         let verified = if requested == 0.0 {
@@ -100,10 +112,12 @@ impl Dynamics {
         } else {
             matched
         };
-        let applied_makeup = self.learned_makeup_db.min(verified);
-        if self.input_power < consts::GLUE_SILENT_POWER {
-            self.input_power = 0.0;
-            self.compressed_power = 0.0;
+        let applied_makeup = self.learned_makeup_db.current_value().min(verified);
+        if input_power < consts::GLUE_SILENT_POWER {
+            for smoother in [&mut self.input_power, &mut self.compressed_power] {
+                smoother.set_value(0.0);
+                smoother.reset_to_target();
+            }
         }
         db_gain((applied_makeup - target) * amount)
     }
