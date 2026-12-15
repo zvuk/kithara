@@ -339,7 +339,8 @@ pub struct OpenedTrack {
     pub src: Arc<str>,
     pub playhead: Arc<dyn kithara_stream::PlayheadRead>,
     pub abr: Option<kithara_abr::AbrHandle>,
-    pub metadata: TrackMetadata,
+    /// Prepared out of line to keep dispatcher receipts compact.
+    pub metadata: Box<TrackMetadata>,
 }
 
 impl Debug for OpenedTrack {
@@ -358,7 +359,7 @@ impl OpenedTrack {
             src,
             playhead: opened.playhead,
             abr: opened.abr,
-            metadata: opened.metadata,
+            metadata: Box::new(opened.metadata),
         }
     }
 }
