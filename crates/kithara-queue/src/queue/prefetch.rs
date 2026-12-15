@@ -19,6 +19,14 @@ where
     pub(crate) config: FileConfig<S>,
 }
 
+struct Candidate<S>
+where
+    S: HasPool<u8> + Send + Sync + 'static,
+{
+    generation: u64,
+    target: PrefetchTarget<S>,
+}
+
 struct ActiveJob {
     key: ResourceKey,
     cancel: CancelToken,
@@ -180,7 +188,11 @@ where
                 drop(taken);
                 return;
             }
-            if let Some((key, generation, store, config)) = self.candidate() {
+            if let Some(Candidate {
+                generation,
+                target: PrefetchTarget { key, store, config },
+            }) = self.candidate()
+            {
                 let ready = matches!(
                     store.resource_state(&key),
                     Ok(AssetResourceState::Committed { .. } | AssetResourceState::Active)
@@ -236,26 +248,29 @@ where
             cancel: cancel.clone(),
             generation,
         });
+        drop(state);
         Some(cancel)
     }
 
-    fn candidate(&self) -> Option<(ResourceKey, u64, AssetStore<S>, FileConfig<S>)> {
+    fn candidate(&self) -> Option<Candidate<S>> {
         let state = self.state.lock();
-        state
+        let candidate = state
             .wanted_queue
             .iter()
             .find(|target| {
                 !state.tried_set.contains(&target.key)
                     && !state.taken_set.iter().any(|taken| taken.key == target.key)
             })
-            .map(|target| {
-                (
-                    target.key.clone(),
-                    state.generation,
-                    target.store.clone(),
-                    target.config.clone(),
-                )
-            })
+            .map(|target| Candidate {
+                generation: state.generation,
+                target: PrefetchTarget {
+                    key: target.key.clone(),
+                    store: target.store.clone(),
+                    config: target.config.clone(),
+                },
+            });
+        drop(state);
+        candidate
     }
 }
 

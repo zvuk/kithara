@@ -523,12 +523,17 @@ async fn takeover_during_unlocked_probe_rejects_the_stale_generation() {
     let coordinator = PrefetchCoordinator::new(Some(fixture.cancel.child()), None);
     let key = fixture.target("racing").key;
     coordinator.update(vec![fixture.target("racing")]);
-    let (_, generation, _, _) = coordinator
+    let candidate = coordinator
         .worker
         .candidate()
         .expect("candidate before probe");
     coordinator.take_over(&key);
-    assert!(coordinator.worker.claim(&key, generation, false).is_none());
+    assert!(
+        coordinator
+            .worker
+            .claim(&key, candidate.generation, false)
+            .is_none()
+    );
     assert!(fixture.endpoint.requests.lock().is_empty());
     assert!(coordinator.worker.state.lock().active_job.is_none());
 }
