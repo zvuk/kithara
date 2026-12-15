@@ -1,4 +1,7 @@
-use std::task::{Context, Poll};
+use std::{
+    collections::VecDeque,
+    task::{Context, Poll},
+};
 
 use bytes::Bytes;
 use futures::future::join_all;
@@ -279,7 +282,7 @@ impl PeerHandle {
             url,
             body,
             _peer: self.clone(),
-            prefix: Default::default(),
+            prefix: VecDeque::new(),
         })
     }
 
@@ -297,10 +300,10 @@ impl PeerHandle {
         InternalCmd,
         oneshot::Receiver<Result<CollectedResponse, NetError>>,
     ) {
-        let cancel = match &cmd.cancel {
-            Some(epoch) => CancelGroup::new(vec![self.inner.cancel.token(), epoch.clone()]),
-            None => CancelGroup::new(vec![self.inner.cancel.token().child()]),
-        };
+        let cancel = cmd.cancel.as_ref().map_or_else(
+            || CancelGroup::new(vec![self.inner.cancel.token().child()]),
+            |epoch| CancelGroup::new(vec![self.inner.cancel.token(), epoch.clone()]),
+        );
         let (resp_tx, resp_rx) = oneshot::channel();
         let request_id = self.inner.downloader.next_request_id();
         let enqueued_at = Instant::now();

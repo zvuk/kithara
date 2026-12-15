@@ -66,6 +66,7 @@ impl From<InitialResponse> for InitialResponseSlot {
 
 impl InitialResponseSlot {
     /// Transfer the response to its consuming stream.
+    #[must_use]
     pub fn take(&self) -> Option<InitialResponse> {
         self.0.lock().take()
     }
