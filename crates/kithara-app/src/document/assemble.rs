@@ -80,7 +80,7 @@ impl AppConfig {
         let mut downloader_config = {
             let config = DownloaderConfig::for_client(net.clone());
             #[cfg(not(target_arch = "wasm32"))]
-            let config = config.runtime(runtime);
+            let config = config.runtime(runtime.clone());
             config.build()
         };
         downloader_config.apply(document.downloader());
@@ -121,6 +121,12 @@ impl AppConfig {
             .tracks(document.tracks().to_vec())
             .maybe_ui_package(ui_package)
             .build();
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            config.preferences = document
+                .preferences()
+                .map(|preferences| preferences.writer(&runtime));
+        }
         config.apply(document.app());
         Ok(config)
     }

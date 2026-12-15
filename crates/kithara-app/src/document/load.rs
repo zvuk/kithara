@@ -35,6 +35,7 @@ use super::{
     env::{MissingEnv, expand},
     layouts::asset_layouts,
     policy::{PolicyError, drm_policy},
+    preferences::Preferences,
     schema::Document,
 };
 use crate::{
@@ -60,6 +61,7 @@ pub struct Config {
     /// references rather than the secrets behind them.
     source: Value,
     disabled_providers: Vec<DisabledProvider>,
+    preferences: Option<Preferences>,
 }
 
 /// A DRM provider left out because a credential it references resolved
@@ -254,14 +256,41 @@ impl Config {
     /// Returns [`LoadError`] when a named file is missing or unreadable, a
     /// document does not match the schema, or a reference resolves nowhere.
     pub fn load(explicit: Option<&Path>, beside: Option<&Path>) -> Result<Self, LoadError> {
-        Self::load_with(explicit, beside, &secret)
+        Self::load_with_preferences(
+            explicit,
+            beside,
+            Preferences::default_path().as_deref(),
+            &secret,
+        )
     }
 
     /// An explicit `null` for a named key blanks that key, but an empty file at the root is treated
     /// as one left to fill in later rather than an override that wipes the document.
+    #[cfg(test)]
     fn load_with(
         explicit: Option<&Path>,
         beside: Option<&Path>,
+        lookup: &dyn Fn(&str) -> Option<String>,
+    ) -> Result<Self, LoadError> {
+        Self::load_with_preferences(explicit, beside, None, lookup)
+    }
+
+    /// Loads desktop preferences from an explicit path instead of the system path.
+    ///
+    /// # Errors
+    /// Returns the same errors as [`Self::load`].
+    pub fn load_at(
+        explicit: Option<&Path>,
+        beside: Option<&Path>,
+        preferences: &Path,
+    ) -> Result<Self, LoadError> {
+        Self::load_with_preferences(explicit, beside, Some(preferences), &secret)
+    }
+
+    pub(super) fn load_with_preferences(
+        explicit: Option<&Path>,
+        beside: Option<&Path>,
+        preferences_path: Option<&Path>,
         lookup: &dyn Fn(&str) -> Option<String>,
     ) -> Result<Self, LoadError> {
         let mut source: Value =
@@ -288,37 +317,67 @@ impl Config {
             }
         }
 
-        let mut expanded = source.clone();
-        let mut providers =
-            Self::providers_mut(&mut expanded).map_or_else(Default::default, mem::take);
-        expand(&mut expanded, "", lookup).map_err(LoadError::Env)?;
-        let disabled_providers = Self::expand_providers(&mut providers, lookup);
-        if let Some(slot) = Self::providers_mut(&mut expanded) {
-            *slot = providers;
+        let preferences_path = if cfg!(target_arch = "wasm32") {
+            None
+        } else {
+            preferences_path
+        };
+        let preferences = preferences_path
+            .map(|path| Preferences::read(path.to_path_buf(), source.clone(), lookup))
+            .transpose()?;
+        if let Some(preferences) = &preferences {
+            merge(&mut source, preferences.patch().clone());
         }
-
-        let resource = overlay_path.as_deref().map_or_else(
-            || consts::BAKED_PATH.to_string(),
-            |path| {
-                format!(
-                    "{BAKED_PATH} merged with {}",
-                    path.display(),
-                    BAKED_PATH = consts::BAKED_PATH
-                )
-            },
-        );
-        let document = serde_yaml_ng::from_value(expanded).map_err(|_| LoadError::Schema {
-            resource,
-            detail: schema_detail(&source),
-        })?;
-
+        let (document, disabled_providers) = Self::decode(&source, lookup)?;
         let overlay = overlay_path.or_else(|| beside.map(Path::to_path_buf));
         Ok(Self {
             document,
             overlay,
             source,
             disabled_providers,
+            preferences,
         })
+    }
+
+    fn decode(
+        source: &Value,
+        lookup: &dyn Fn(&str) -> Option<String>,
+    ) -> Result<(Document, Vec<DisabledProvider>), LoadError> {
+        let mut expanded = source.clone();
+        let mut providers =
+            Self::providers_mut(&mut expanded).map_or_else(Default::default, mem::take);
+        expand(&mut expanded, "", lookup).map_err(LoadError::Env)?;
+        let disabled = Self::expand_providers(&mut providers, lookup);
+        if let Some(slot) = Self::providers_mut(&mut expanded) {
+            *slot = providers;
+        }
+        let document = serde_yaml_ng::from_value(expanded).map_err(|_| LoadError::Schema {
+            resource: "configuration document".to_string(),
+            detail: schema_detail(source),
+        })?;
+        Ok((document, disabled))
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn validate_preferences(
+        base: &Value,
+        patch: &Value,
+        lookup: &dyn Fn(&str) -> Option<String>,
+    ) -> Result<(), LoadError> {
+        let mut candidate = base.clone();
+        merge(&mut candidate, patch.clone());
+        Self::decode(&candidate, lookup).map(|_| ())
+    }
+
+    /// The preferences file on platforms with a file store.
+    #[must_use]
+    pub fn preferences_path(&self) -> Option<&Path> {
+        self.preferences.as_ref().map(Preferences::path)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn preferences(&self) -> Option<Preferences> {
+        self.preferences.clone()
     }
 
     /// The HTTP options the document names.

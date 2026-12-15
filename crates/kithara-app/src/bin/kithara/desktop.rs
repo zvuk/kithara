@@ -133,7 +133,7 @@ pub(super) fn main(shutdown: CancelToken) -> AppResult {
     )?;
     gui::run(
         config,
-        document.overlay(),
+        document.preferences_path().or_else(|| document.overlay()),
         registered,
         args.host,
         host,

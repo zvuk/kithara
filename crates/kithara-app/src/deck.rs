@@ -41,6 +41,15 @@ impl EqMode {
     const THREE_BANDS: [&str; 3] = ["low", "mid", "high"];
 
     #[must_use]
+    pub(crate) fn from_band_count(count: usize) -> Self {
+        if count == Self::FourBand.bands().len() {
+            Self::FourBand
+        } else {
+            Self::ThreeBand
+        }
+    }
+
+    #[must_use]
     pub(crate) fn band(self, name: &str) -> Option<usize> {
         self.bands().iter().position(|band| *band == name)
     }
@@ -162,7 +171,15 @@ impl DeckRecord {
             .prep(prep)
             .store(config.store.clone())
             .cancel(cancel.clone())
-            .mixer(DeckMixerConfig::builder().eq_bands(config.eq_bands).build())
+            .mixer(
+                DeckMixerConfig::builder()
+                    .eq_bands(if config.eq_bands == EqMode::ThreeBand.bands().len() {
+                        EqMode::FourBand.bands().len()
+                    } else {
+                        config.eq_bands
+                    })
+                    .build(),
+            )
             .track(
                 TrackSettings::builder()
                     .controls(
@@ -184,7 +201,7 @@ impl DeckRecord {
         let queue = host.insert(AppQueue::new(queue_config))?;
         let grids = GridPost::new(queue.id(), host.poster());
         let controller = controller(&queue, &cancel, grids);
-        let eq_bands = vec![GainDb::default(); queue.eq_band_count()];
+        let eq_bands = vec![GainDb::default(); config.eq_bands];
 
         Ok(Self {
             queue,
@@ -380,7 +397,7 @@ impl DeckSet {
             })
             .collect::<Result<_, _>>()?;
 
-        Ok(Self {
+        let set = Self {
             host,
             records,
             mix: MixState {
@@ -392,7 +409,18 @@ impl DeckSet {
                     .unwrap_or_else(|| CrossfadeSettings::default().duration),
                 ..MixState::default()
             },
-        })
+        };
+        if config.eq_bands == EqMode::ThreeBand.bands().len() {
+            for record in &set.records {
+                record
+                    .queue()
+                    .set_eq_layout(EqMode::ThreeBand.layout(&record.eq_bands))
+                    .map_err(|error| PlayError::InvalidConfiguration {
+                        reason: error.to_string(),
+                    })?;
+            }
+        }
+        Ok(set)
     }
 
     /// Applies `cmd` to deck `id`.
@@ -652,6 +680,83 @@ mod tests {
             .find(|record| record.letter == letter)
             .map(DeckRecord::id)
             .expect("the set holds the deck")
+    }
+
+    #[kithara::test(native, tokio)]
+    async fn a_mixer_mode_change_restarts_every_deck_in_the_written_mode() {
+        use kithara::platform::tokio::{runtime::Handle, task};
+
+        let dir = tempfile::tempdir().expect("temporary preferences directory");
+        let path = dir.path().join("preferences.yaml");
+        let read_path = path.clone();
+        let preferences = task::spawn_sync(move || {
+            crate::document::Config::load_at(None, None, &read_path)
+                .expect("initial document")
+                .preferences()
+                .expect("desktop preferences")
+        })
+        .await
+        .expect("loader finishes");
+        let writer = preferences.writer(&Handle::current());
+        let commands = writer.clone();
+        let rig = OffThread::spawn("preferences-engine", move || {
+            Ok::<_, Infallible>(Rig::offline_with(|config| {
+                config.eq_bands = EqMode::ThreeBand.bands().len();
+                config.preferences = Some(commands);
+            }))
+        })
+        .await
+        .expect("engine fixture");
+        rig.call(|rig| {
+            rig.engine.apply(crate::engine::Envelope {
+                seq: 1,
+                command: crate::engine::Command::App(crate::engine::AppCmd::SetEqMode(
+                    EqMode::FourBand,
+                )),
+            });
+            rig.engine.publish();
+            assert_eq!(rig.snapshots.load().eq_mode, EqMode::FourBand);
+        })
+        .await;
+        writer.flush().await;
+        rig.close().await;
+
+        let restarted = OffThread::spawn("preferences-restart", move || {
+            let document = crate::document::Config::load_at(None, None, &path)
+                .expect("restart reads persisted preferences");
+            let shutdown = CancelToken::root();
+            let mut config = fixtures::app_config(&shutdown, fixtures::memory_store());
+            config.apply(document.app());
+            assert_eq!(EqMode::from_band_count(config.eq_bands), EqMode::FourBand);
+            let host = pools::host(HostConfig::offline(config.worker.pools().clone()).build())
+                .expect("restart host");
+            Ok::<_, Infallible>(
+                DeckSet::new(&config, host, |queue, cancel, _grids| {
+                    let state = Arc::new(Mutex::new(UiState::new(queue.control())));
+                    controller_on(queue.control().clone(), cancel.child(), state)
+                })
+                .expect("restart decks"),
+            )
+        })
+        .await
+        .expect("restart fixture");
+        restarted
+            .call(|set| {
+                assert_eq!(set.records().len(), DeckSet::LETTERS.len());
+                assert!(
+                    set.records()
+                        .iter()
+                        .all(|record| record.eq_bands.len() == EqMode::FourBand.bands().len())
+                );
+                assert!(
+                    set.records()
+                        .iter()
+                        .all(|record| record.queue().eq_band_count()
+                            == EqMode::FourBand.bands().len())
+                );
+            })
+            .await;
+        restarted.close().await;
     }
 
     #[kithara::test]

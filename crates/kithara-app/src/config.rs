@@ -167,6 +167,14 @@ pub struct AppConfig {
     /// Native peak columns folded into each waveform bucket.
     #[config(builder(default = NonZeroU32::MIN))]
     pub waveform_fold: NonZeroU32,
+    /// Command endpoint to the core preferences file owner.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[config(
+        skip = "owned by the preferences writer",
+        builder(default),
+        patch(skip)
+    )]
+    pub preferences: Option<crate::document::PreferenceWriter>,
     /// Band count of the EQ layout every deck's player graph is built with.
     #[config(builder(default = 3))]
     pub eq_bands: usize,
