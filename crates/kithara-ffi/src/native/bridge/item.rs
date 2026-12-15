@@ -375,9 +375,10 @@ mod tests {
     /// classifies from the typed network cause, the item state retains it,
     /// and the `Retry-After` hint survives into the kind.
     ///
-    /// The track loads as a background load: the queue re-asks a wanted
-    /// track failed on a cause a later ask can answer — a rate limit is
-    /// exactly that — so only an unselected load settles the failure.
+    /// A decoy track takes the queue's automatic first-track attachment:
+    /// a wanted track refused on a cause a later ask can answer is
+    /// re-asked rather than settled, and a rate limit is exactly such a
+    /// cause, so only a track nobody waits for settles the failure.
     #[cfg(all(
         not(target_arch = "wasm32"),
         not(target_os = "ios"),
@@ -467,13 +468,12 @@ mod tests {
         let bus = EventBus::new(64);
         // Subscribe before the load: the bus broadcasts without replay.
         let mut file_events = bus.subscribe::<FileEvent>();
+        let store = AssetStore::builder(region.clone())
+            .backend(StorageBackend::Memory)
+            .build();
         let source: TrackSource<TestPools> = TrackSource::Config(Box::new(
             ResourceConfig::for_src(ResourceSrc::Url(url.clone()))
-                .store(
-                    AssetStore::builder(region.clone())
-                        .backend(StorageBackend::Memory)
-                        .build(),
-                )
+                .store(store.clone())
                 .downloader(downloader.clone())
                 .events(bus.clone())
                 .build(),
@@ -499,6 +499,23 @@ mod tests {
             .expect("offline queue");
         let ticker = QueueTicker::spawn(queue.control(), Duration::from_millis(10));
         let mut queue_events = queue.subscribe::<QueueEvent>();
+        // The queue auto-attaches the first appended track, and a wanted
+        // track refused on a cause a later ask can answer is re-asked
+        // instead of settled — a rate limit is exactly such a cause. A decoy
+        // takes the attachment so the refused load settles the way the
+        // queue's own background-open contract test pins it.
+        let decoy = kithara_test_fixtures::assets::fixed_constant_wav_cd_half_4096()
+            .path()
+            .expect("WAV fixture");
+        let decoy_source: TrackSource<TestPools> = TrackSource::Config(Box::new(
+            ResourceConfig::for_src(ResourceSrc::Path(decoy))
+                .store(store.clone())
+                .build(),
+        ));
+        let _decoy = queue
+            .run(move |q| q.append(decoy_source))
+            .await
+            .expect("append the decoy track");
         let id = queue
             .run(move |q| q.append(source))
             .await
