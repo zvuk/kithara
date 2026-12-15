@@ -1,4 +1,5 @@
 use std::{
+    fmt,
     pin::Pin,
     task::{Context, Poll},
 };
@@ -46,8 +47,16 @@ pub struct InitialResponse {
 
 /// Cloneable configuration transfer slot. Taking it transfers ownership once;
 /// cloning the slot never clones the response or opens another request.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct InitialResponseSlot(Arc<Mutex<Option<InitialResponse>>>);
+
+impl fmt::Debug for InitialResponseSlot {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("InitialResponseSlot")
+            .finish_non_exhaustive()
+    }
+}
 
 impl From<InitialResponse> for InitialResponseSlot {
     fn from(response: InitialResponse) -> Self {

@@ -185,7 +185,7 @@ fn completed_event(
     request_id: RequestId,
     total: u64,
     started: WallInstant,
-    abr: &AbrController,
+    abr: &Arc<AbrController>,
     peer_id: AbrPeerId,
 ) -> DownloaderEvent {
     let elapsed = started.elapsed();

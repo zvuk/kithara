@@ -59,11 +59,11 @@ pub(super) type ResponseValidator = fn(&Headers) -> NetResult<()>;
 #[non_exhaustive]
 #[derive(derive_more::Debug)]
 pub struct FetchCmd {
-    /// Optional per-request retry policy, sharing the configured transport.
-    pub(crate) retry_policy: Option<kithara_net::RetryPolicy>,
     /// URL to fetch.
     #[builder(start_fn)]
     pub(crate) url: Url,
+    /// Optional per-request retry policy, sharing the configured transport.
+    pub(crate) retry_policy: Option<kithara_net::RetryPolicy>,
     /// Epoch cancel token from the Peer. When set, the Downloader
     /// combines it with the track-level cancel via [`CancelGroup`].
     #[debug(skip)]
