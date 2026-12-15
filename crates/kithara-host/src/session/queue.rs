@@ -185,8 +185,8 @@ impl<T, S> SessionState<T, S> {
         let channel = self.channel.as_mut().ok_or(PlayError::Closed)?;
         let commands = uniq.into_iter().map(HostPart::Fx).collect();
         let batch = Batch {
-            basis: Vec::new(),
             commands,
+            basis: Vec::new(),
         };
         let seq = channel.send(at, batch).map_err(|error| match error {
             SendError::Full(_) => SessionError::HostQueueFull.into(),
