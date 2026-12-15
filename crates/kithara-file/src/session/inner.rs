@@ -9,7 +9,6 @@ use kithara_assets::{AssetReader, ReadSide, ResourceLease, WriterEpoch};
 use kithara_bufpool::HasPool;
 use kithara_events::EventBus;
 use kithara_mp4::ReadAt;
-use kithara_net::NetError;
 use kithara_platform::{
     CancelToken,
     sync::{Arc, OnceLock, Weak},
@@ -101,11 +100,6 @@ where
     complete: AtomicBool,
     completion_started: AtomicBool,
     terminal_state: AtomicU8,
-    /// The typed network cause behind the session's terminal failure. Set
-    /// at most once, by the fetch settle that ended the session, so a
-    /// reader classifies a refused request instead of surfacing an unnamed
-    /// terminal failure.
-    pub(crate) fetch_cause: OnceLock<NetError>,
 
     opened_emitted: OnceLock<()>,
 
@@ -139,7 +133,6 @@ where
             segment_index: OnceLock::new(),
             worker_wake: OnceLock::new(),
             reader_waker: OnceLock::new(),
-            fetch_cause: OnceLock::new(),
             completion_started: AtomicBool::new(complete),
             complete: AtomicBool::new(complete),
             terminal_state: AtomicU8::new(terminal_state as u8),

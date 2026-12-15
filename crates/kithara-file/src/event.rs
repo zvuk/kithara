@@ -66,7 +66,10 @@ impl From<&str> for FileIoError {
 
 impl From<String> for FileIoError {
     fn from(message: String) -> Self {
-        Self { message, cause: None }
+        Self {
+            message,
+            cause: None,
+        }
     }
 }
 

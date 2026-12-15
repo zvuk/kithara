@@ -5,6 +5,7 @@ use kithara_bufpool::HasPool;
 use kithara_config::Config;
 use kithara_download::PeerHandle;
 use kithara_events::EventBus;
+use kithara_net::NetError;
 use kithara_platform::{CancelToken, sync::Arc, time::Duration};
 use kithara_storage::{ResourceStatus, StorageError, WaitOutcome};
 use kithara_stream::{
@@ -76,14 +77,17 @@ where
     }
 
     /// The error a reader surfaces for the session's failure: the typed
-    /// network cause when the fetch failed over HTTP — so a refused request
-    /// classifies at the loader instead of arriving as text — and `fallback`
+    /// network cause the fetch settle recorded on the shared resource —
+    /// recovered the same way by every reader — so a refused request
+    /// classifies at the loader instead of arriving as text, and `fallback`
     /// otherwise.
     fn fetch_failure_error(&self, fallback: StreamSourceError) -> StreamSourceError {
         self.inner
-            .fetch_cause
-            .get()
-            .map_or(fallback, |net| StreamSourceError::Net(net.clone()))
+            .resource_lease
+            .as_ref()
+            .and_then(|lease| lease.failure_cause())
+            .and_then(|cause| cause.downcast_ref::<NetError>().cloned())
+            .map_or(fallback, StreamSourceError::Net)
     }
 
     fn ensure_not_cancelled(&self) -> StreamResult<()> {
@@ -428,7 +432,12 @@ where
                 range,
                 reader_cancel.as_ref().unwrap_or(&self.inner.source.cancel),
             )
-            .map_err(|e| StreamError::Source(FileSourceError::Storage(e).into()));
+            .map_err(|e| match e {
+                failed @ StorageError::Failed(_) => StreamError::Source(
+                    self.fetch_failure_error(FileSourceError::Storage(failed).into()),
+                ),
+                other => StreamError::Source(FileSourceError::Storage(other).into()),
+            });
         if let Some(control) = cancel {
             control.clear_pending();
         }

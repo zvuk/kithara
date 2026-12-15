@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-use std::task::Waker;
+use std::{error::Error as StdError, task::Waker};
 
 use kithara_bufpool::HasPool;
 use kithara_platform::{
@@ -99,6 +99,10 @@ impl<S> DemandState<S> {
 pub(crate) struct PendingResource<S> {
     pub(crate) state: Mutex<DemandState<S>>,
     pub(super) declared_len: OnceLock<u64>,
+    /// The typed cause behind the resource's failure, recorded once by the
+    /// fetch settle. Every lease sharing this resource recovers it, so a
+    /// refused request classifies the same way for each reader.
+    pub(super) failure_cause: OnceLock<Arc<dyn StdError + Send + Sync>>,
     pub(super) writer_cancel: CancelToken,
     pub(super) remove: RemoveResource,
 }
@@ -118,6 +122,7 @@ where
             writer_cancel,
             remove,
             declared_len: OnceLock::new(),
+            failure_cause: OnceLock::new(),
             state: Mutex::new(DemandState {
                 entries: vec![consumer],
                 phase: SessionPhase::Active,

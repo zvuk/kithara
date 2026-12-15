@@ -615,9 +615,9 @@ mod tests {
         }
     }
 
+    use std::{num::NonZeroU16, sync::atomic::AtomicU64, task::Waker};
     #[cfg(not(target_arch = "wasm32"))]
     use std::{sync::Barrier, thread};
-    use std::{num::NonZeroU16, sync::atomic::AtomicU64, task::Waker};
 
     use kithara_assets::{
         AcquisitionResult, AssetResourceState, AssetStore, ResourceLease, StorageBackend,
@@ -630,7 +630,7 @@ mod tests {
     use kithara_test_utils::kithara;
 
     use super::*;
-    use crate::{FileError, FileEvent, session::FileSource, test_pools::pools};
+    use crate::{FileError, FileEvent, FileIoError, session::FileSource, test_pools::pools};
 
     /// A worker wake that parks the worker on `entered` until the test releases it.
     #[cfg(not(target_arch = "wasm32"))]

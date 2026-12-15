@@ -243,6 +243,7 @@ mod tests {
     use kithara_audio::{DecoderBackend, DecoderChangeCause, DecoderEvent};
     use kithara_file::{FileError, FileEvent, FileIoError};
     use kithara_hls::{DrmEvent, HlsEvent, KeySource};
+
     use super::{ItemEventBridge, ItemTracker};
     use crate::{
         core::event_set::ItemBusEvent,
@@ -492,7 +493,10 @@ mod tests {
         let _ = queue.run(move |q| q.select(id, Transition::None)).await;
         let status = loop {
             let envelope = queue_events.recv().await.expect("queue stays open");
-            if let QueueEvent::TrackStatusChanged { id: changed, status } = envelope.event
+            if let QueueEvent::TrackStatusChanged {
+                id: changed,
+                status,
+            } = envelope.event
                 && changed == id
                 && matches!(status, TrackStatus::Failed(_) | TrackStatus::Loaded)
             {
