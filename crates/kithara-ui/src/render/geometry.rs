@@ -61,9 +61,11 @@ impl LayoutGeometry {
     /// into, so it projects nothing rather than dividing by zero.
     pub fn normalized(&self) -> impl Iterator<Item = (AreaKind, Rect)> + '_ {
         let viewport = self.viewport;
-        let areas = (viewport.w > 0.0 && viewport.h > 0.0)
-            .then_some(self.areas.as_slice())
-            .unwrap_or_default();
+        let areas = if viewport.w > 0.0 && viewport.h > 0.0 {
+            self.areas.as_slice()
+        } else {
+            &[]
+        };
         areas.iter().map(move |area| {
             (
                 area.kind,
