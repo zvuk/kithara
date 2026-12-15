@@ -24,6 +24,13 @@
 [test-groups.macos-app]
 max-threads = 1
 
+# The no-SYNC captures pace real devices and fail on any underrun, and their
+# under-load cases spin a burst load on purpose. `serial` only locks inside one
+# process, and nextest gives each test its own, so without this group every
+# capture in the module renders beside its siblings' stretchers and bursts.
+[test-groups.warp-realtime-capture]
+max-threads = 1
+
 [profile.default]
 default-filter = """
 not (
@@ -223,6 +230,10 @@ test-group = 'macos-app'
 platform = 'cfg(target_os = "macos")'
 filter = 'package(kithara-app)'
 test-group = 'macos-app'
+
+[[profile.default.overrides]]
+filter = 'binary_id(=kithara-warp-tests::warp_playback) and test(/^no_sync_passthrough::/)'
+test-group = 'warp-realtime-capture'
 
 [[profile.default.overrides]]
 filter = 'package(=kithara-ffi) and test(live_radio_endurance)'
