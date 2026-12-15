@@ -100,6 +100,8 @@ async fn live_radio_endurance(
 // KITHARA_RADIO_TEST_SECONDS; optional URL pairs select external stations.
 macro_rules! radio_soak {
     ($name:ident, $container:ident, $codec:ident, $fixed_sequence:literal) => {
+        // Apply the per-poll mode guard before Tokio rewrites the async entry.
+        #[kithara::flash(false)]
         #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
         #[ignore = "manual radio-soak profile; run with --run-ignored=only"]
         async fn $name() {
@@ -110,15 +112,12 @@ macro_rules! radio_soak {
             );
             kithara::platform::flash::with_ambient(
                 false,
-                kithara::platform::flash::dynamic(
-                    false,
-                    run_live_radio_endurance(
-                        ContainerFormat::$container,
-                        AudioCodec::$codec,
-                        $fixed_sequence,
-                        seconds(),
-                        external_urls(),
-                    ),
+                run_live_radio_endurance(
+                    ContainerFormat::$container,
+                    AudioCodec::$codec,
+                    $fixed_sequence,
+                    seconds(),
+                    external_urls(),
                 ),
             )
             .await;
