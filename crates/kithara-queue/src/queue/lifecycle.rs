@@ -662,7 +662,7 @@ where
     fn update_prefetch(&mut self) {
         let ids = self.track_ids();
         let mut cursor = self.navigation_cursor();
-        let mut upcoming = Vec::new();
+        let mut upcoming: Vec<TrackId> = Vec::new();
         for _ in 0..2 {
             let Some(id) = self.navigation.next(&ids, cursor, false, false) else {
                 break;

@@ -154,7 +154,7 @@ where
 
     pub(crate) fn release(&self, keys: &[ResourceKey]) {
         let mut state = self.worker.state.lock();
-        let mut released = Vec::new();
+        let mut released: Vec<ResourceLease<S>> = Vec::new();
         state.taken_set.retain_mut(|taken| {
             let keep = keys.contains(&taken.key);
             if !keep && let Some(lease) = taken.lease.take() {
