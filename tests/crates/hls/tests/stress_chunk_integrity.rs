@@ -260,7 +260,10 @@ async fn stress_chunk_integrity(#[future(awt)] audio_server: CreatedHls, #[case]
     .await;
 }
 
-#[kithara::test(tokio, native, timeout(Long))]
+/// Flash collapses `timeout(Long)` to 1s. Segment 3 is delayed by 500ms of
+/// real time, so cold setup exceeds that wall budget. The literal keeps
+/// Long's 30s allowance.
+#[kithara::test(tokio, native, timeout(Duration::from_secs(30)))]
 async fn native_delayed_segment_preserves_real_header_wait(
     #[future(awt)] audio_server: CreatedHls,
 ) {
