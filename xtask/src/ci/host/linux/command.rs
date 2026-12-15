@@ -123,6 +123,8 @@ pub(in crate::ci::host) fn provision(
     for step in consts::LINUX_PROVISION_STEPS {
         provision.as_root("linux", step)?;
     }
+    let keep = services::installed_images(&host, &pins)?;
+    cleanup::reclaim_docker_after_provision(process, &host, &keep)?;
     info!(platform = "linux", "host provisioned from this commit");
     Ok(())
 }

@@ -956,6 +956,291 @@ fn split_weights_reach_layout_as_f32() {
     );
 }
 
+/// The preview draws the rectangles a source host placed: the production
+/// collector reads the placements the retained host answered for the split and
+/// module nodes it mounted, and the preview boundary projects those from the
+/// source viewport into its own canvas.
+#[cfg(feature = "masonry")]
+mod placements {
+    use kithara_test_utils::kithara;
+    use kithara_ui::{
+        app::{App, Config, Ui},
+        builtin,
+        geom::Rect,
+        registry::EndpointRegistry,
+        render::{AreaKind, LayoutGeometry, LayoutPreview, ReadValue, Reads, Skin, UiEvent},
+        source::MemResolver,
+    };
+
+    /// A module whose body fills the box its cell stands in.
+    const FILL_MODULE: &str = r#"(schema: "kithara.module", version: 1, id: "fill", chrome: Plain,
+        root: Row(
+            id: "body",
+            size: (w: Fill, h: Fill),
+            gap: 0.0,
+            pad: 0.0,
+            children: [],
+        ))"#;
+
+    /// One document, alone in the window the given size makes for it.
+    struct Source<'a> {
+        document: &'a str,
+        skin: &'a Skin,
+    }
+
+    impl Reads for Source<'_> {
+        fn get(&self, _endpoint: &str) -> Option<ReadValue<'_>> {
+            None
+        }
+    }
+
+    impl App for Source<'_> {
+        fn document(&self) -> &str {
+            self.document
+        }
+
+        fn reads<R>(&self, with: impl FnOnce(&dyn Reads) -> R) -> R {
+            with(self)
+        }
+
+        fn skin(&self) -> &Skin {
+            self.skin
+        }
+
+        fn update(&mut self, _event: UiEvent) {}
+    }
+
+    /// Mounts one document on the retained host, whose placements are the ones
+    /// a source host answers for it.
+    fn mount<'a>(
+        document: &'a str,
+        resolver: &'a MemResolver,
+        endpoints: &'a dyn EndpointRegistry,
+        skin: &'a Skin,
+        size: (u32, u32),
+    ) -> Ui<'a, Source<'a>> {
+        Ui::new(
+            Source { document, skin },
+            Config::builder()
+                .endpoints(endpoints)
+                .resolver(resolver)
+                .text(builtin::text_doc())
+                .build(),
+            size,
+            1.0,
+        )
+        .unwrap_or_else(|error| panic!("the source document must mount: {error}"))
+    }
+
+    /// A weighted split whose minimum moves the boundary off its weight share:
+    /// the cell's own minimum size overrides the raw weight share the preview
+    /// used to draw, and the preview must follow the boundary the source host
+    /// placed.
+    #[kithara::test]
+    fn the_preview_projects_the_solved_split_boundary() {
+        let mut resolver = MemResolver::default();
+        resolver.insert(
+            "moved.klayout.ron",
+            r#"(schema: "kithara.layout", version: 1, id: "moved",
+                root: Split(axis: Horizontal, children: [
+                    (weight: 1.0, node: Module(
+                        instance: "left",
+                        source: "fill.kmodule.ron",
+                        size: (w: Fixed(100.0), h: Fill),
+                    )),
+                    (weight: 1.0, node: Module(
+                        instance: "right",
+                        source: "fill.kmodule.ron",
+                        size: (w: Fill, h: Fill),
+                    )),
+                ]))"#,
+        );
+        resolver.insert("fill.kmodule.ron", FILL_MODULE);
+        let endpoints = kithara_ui::mock::player_registry();
+        let skin = super::fixture_skin();
+        let ui = mount(
+            "moved.klayout.ron",
+            &resolver,
+            &endpoints,
+            &skin,
+            (500, 100),
+        );
+        let geometry = ui.layout_geometry();
+
+        assert_eq!(
+            geometry
+                .areas
+                .iter()
+                .map(|area| area.bounds)
+                .collect::<Vec<_>>(),
+            [
+                // The host mounts the cells before the split that holds them.
+                Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    w: 100.0,
+                    h: 100.0
+                },
+                Rect {
+                    x: 100.0,
+                    y: 0.0,
+                    w: 400.0,
+                    h: 100.0
+                },
+                Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    w: 500.0,
+                    h: 100.0
+                },
+            ],
+            "the cell's minimum size moved the boundary off the 250/250 weight share"
+        );
+        assert_eq!(
+            geometry.normalized().collect::<Vec<_>>(),
+            [
+                (
+                    AreaKind::Module,
+                    Rect {
+                        x: 0.0,
+                        y: 0.0,
+                        w: 0.2,
+                        h: 1.0
+                    }
+                ),
+                (
+                    AreaKind::Module,
+                    Rect {
+                        x: 0.2,
+                        y: 0.0,
+                        w: 0.8,
+                        h: 1.0
+                    }
+                ),
+                (
+                    AreaKind::Split,
+                    Rect {
+                        x: 0.0,
+                        y: 0.0,
+                        w: 1.0,
+                        h: 1.0
+                    }
+                ),
+            ],
+            "the preview areas are the solved bounds scaled to the unit rectangle"
+        );
+        let preview = LayoutPreview::builder()
+            .layout(&geometry)
+            .skin(&skin)
+            .build()
+            .view::<()>();
+        assert_eq!(
+            preview.as_widget().size().height,
+            iced::Length::Fixed(skin.layout_preview.height),
+            "the collected geometry must reach the preview canvas"
+        );
+    }
+
+    /// Each source viewport selects its own adaptive branch, and the preview of
+    /// that viewport holds the rectangles that selection placed - the branch the
+    /// other viewport stands is stashed and absent from its geometry.
+    #[kithara::test]
+    fn each_preview_holds_the_branch_its_source_viewport_selected() {
+        let mut resolver = MemResolver::default();
+        resolver.insert(
+            "branching.klayout.ron",
+            r#"(schema: "kithara.layout", version: 1, id: "branching",
+                root: Adaptive(
+                    id: "body",
+                    measure: Width,
+                    size: (w: Fill, h: Fill),
+                    base: Module(instance: "narrow", source: "fill.kmodule.ron"),
+                    steps: [
+                        (from: 400.0, node: Split(axis: Horizontal, children: [
+                            (weight: 1.0, node: Module(
+                                instance: "wide-a",
+                                source: "fill.kmodule.ron",
+                                size: (w: Fixed(200.0), h: Fill),
+                            )),
+                            (weight: 1.0, node: Module(
+                                instance: "wide-b",
+                                source: "fill.kmodule.ron",
+                                size: (w: Fill, h: Fill),
+                            )),
+                        ])),
+                    ],
+                ))"#,
+        );
+        resolver.insert("fill.kmodule.ron", FILL_MODULE);
+        let endpoints = kithara_ui::mock::player_registry();
+        let skin = super::fixture_skin();
+
+        let narrow = mount(
+            "branching.klayout.ron",
+            &resolver,
+            &endpoints,
+            &skin,
+            (300, 100),
+        )
+        .layout_geometry();
+        assert_eq!(
+            narrow.normalized().collect::<Vec<_>>(),
+            [(
+                AreaKind::Module,
+                Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    w: 1.0,
+                    h: 1.0
+                }
+            )],
+            "the narrow viewport's preview holds the base branch only"
+        );
+
+        let wide = mount(
+            "branching.klayout.ron",
+            &resolver,
+            &endpoints,
+            &skin,
+            (500, 100),
+        )
+        .layout_geometry();
+        assert_eq!(
+            wide.normalized().collect::<Vec<_>>(),
+            [
+                (
+                    AreaKind::Module,
+                    Rect {
+                        x: 0.0,
+                        y: 0.0,
+                        w: 0.4,
+                        h: 1.0
+                    }
+                ),
+                (
+                    AreaKind::Module,
+                    Rect {
+                        x: 0.4,
+                        y: 0.0,
+                        w: 0.6,
+                        h: 1.0
+                    }
+                ),
+                (
+                    AreaKind::Split,
+                    Rect {
+                        x: 0.0,
+                        y: 0.0,
+                        w: 1.0,
+                        h: 1.0
+                    }
+                ),
+            ],
+            "the wide viewport's preview holds the step branch only"
+        );
+    }
+}
+
 /// A band names a room in the box the document declared, not what is left of it
 /// once the flow spends its own padding. `render/masonry/flex.rs` reads the same
 /// number, so a document means one thing on both hosts.

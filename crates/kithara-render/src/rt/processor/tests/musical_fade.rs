@@ -101,7 +101,6 @@ fn render_with_tempos(
         outputs: &mut outputs,
     };
     mixer.inbox.0.drain();
-    let level = mixer.inbox.scope(mixer.mixer.scope).expect("live scope");
     let start_frame = SessionFrame::new(start);
     let output = OutputContext::new(
         start_frame..SessionFrame::new(start + i64::try_from(frames).expect("frames")),
@@ -111,15 +110,23 @@ fn render_with_tempos(
     )
     .expect("output context");
     let context = RenderContext::new(output, tempos).expect("render context");
-    mixer.mixer.render_block(
-        Some(level),
-        Some(&context),
-        start_frame,
-        &mut buffers,
-        frames,
-    );
+    render_tempo_block_realtime(mixer, &context, start_frame, &mut buffers, frames);
     assert_eq!(left, right);
     left
+}
+
+#[kithara::rtsan_forbid_blocking]
+fn render_tempo_block_realtime(
+    mixer: &mut TestMixer,
+    context: &RenderContext<'_>,
+    start: SessionFrame,
+    buffers: &mut ProcBuffers,
+    frames: usize,
+) {
+    let level = mixer.inbox.scope(mixer.mixer.scope).expect("live scope");
+    mixer
+        .mixer
+        .render_block(Some(level), Some(context), start, buffers, frames);
 }
 
 #[kithara::test]

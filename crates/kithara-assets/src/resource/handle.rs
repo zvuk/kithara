@@ -74,6 +74,12 @@ impl WriteSide for BaseWriter {
         })
     }
 
+    /// The storage seam keeps the bytes and waives the failure stamp; the
+    /// layers above decide what the availability index retains.
+    fn leave(self, _written_offset: u64) {
+        self.inner.abandon();
+    }
+
     fn raw_write_handle(&self) -> RawWriteHandle {
         let storage = self.inner.clone();
         let admission = self.admission.clone();

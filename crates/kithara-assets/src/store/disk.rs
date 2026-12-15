@@ -83,7 +83,7 @@ where
     let disk = Arc::new(DiskAssetStore::with_config(
         root_dir,
         cancel.clone(),
-        availability,
+        availability.clone(),
         Arc::clone(&deleter),
         Arc::clone(&config),
         offline_index.clone(),
@@ -100,6 +100,7 @@ where
             offline: offline_index.clone(),
             pins: pins.clone(),
         },
+        availability,
         None,
         false,
     );

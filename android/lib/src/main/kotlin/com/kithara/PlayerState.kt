@@ -113,6 +113,12 @@ sealed interface KitharaPlayerEvent {
     /** Queue reached the end (no more tracks to play). */
     data object QueueEnded : KitharaPlayerEvent
 
+    /** Audio focus was denied, so playback did not start. */
+    data object AudioFocusDenied : KitharaPlayerEvent
+
+    /** Output devices changed. [reason] names the Android callback that reported it. */
+    data class AudioRouteChanged(val reason: String) : KitharaPlayerEvent
+
     data class CrossfadeSettingsChanged(val settings: CrossfadeSettings) : KitharaPlayerEvent
     data class PlaybackOrderChanged(val order: PlaybackOrder) : KitharaPlayerEvent
     data class ActionAtItemEndChanged(val action: ActionAtItemEnd) : KitharaPlayerEvent

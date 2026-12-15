@@ -10,7 +10,7 @@ use kithara::ui::{
 
 use super::{
     fixture::Fixture,
-    page::{Page, PoolSample, pooled},
+    page::{Page, PoolSample, mapped, pooled},
 };
 use crate::gui::ui::package::Package;
 
@@ -18,6 +18,8 @@ use crate::gui::ui::package::Package;
 /// document at a time.
 pub(super) struct Retained<'config> {
     pub(super) pools: String,
+    /// What every page of a set records about the layout it stands in.
+    pub(super) layout: String,
     config: Config<'config>,
     geometry: Geometry,
     off: Offscreen,
@@ -40,6 +42,7 @@ impl<'config> Retained<'config> {
             package,
             pixels: Vec::new(),
             pools: String::new(),
+            layout: String::new(),
         })
     }
 }
@@ -73,6 +76,7 @@ impl Stage for Retained<'_> {
         self.off
             .rasterise(&frame, self.geometry.scale, background, &mut self.pixels)?;
         pooled(&mut self.pools, page, &sample)?;
+        mapped(&mut self.layout, page, &ui.layout_geometry());
         Ok(&self.pixels)
     }
 

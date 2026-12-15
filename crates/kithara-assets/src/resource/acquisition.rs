@@ -183,6 +183,16 @@ pub trait WriteSide: Send + Sync + Debug + 'static {
     /// Mark the resource failed, waking any waiting reader.
     fn fail(self, reason: String);
 
+    /// Release the writer while keeping the contiguous bytes `[0, written_offset)`
+    /// it wrote for a successor that resumes the resource from `written_offset`.
+    ///
+    /// The bytes stay in storage and stay recorded in the store's availability
+    /// index, so a later acquire answers for them and the successor writes from
+    /// `written_offset` instead of `0`. Ranges at or after `written_offset` are
+    /// dropped. A processed (encrypted) writer keeps its prefix raw and gated:
+    /// nothing of it becomes readable before a successor commits.
+    fn leave(self, written_offset: u64);
+
     /// A clone-able raw-write handle for streaming pre-processing bytes into
     /// this writer's generation (see [`RawWriteHandle`]). Lets a `'static`
     /// raw-write closure write while the writer keeps sole ownership of

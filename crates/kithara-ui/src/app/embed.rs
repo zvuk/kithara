@@ -37,6 +37,7 @@ use crate::{
         Published, Reads, Skin, UiEvent, WindowCommand,
         custom::CustomKinds,
         document::{self, Clock, Ctx},
+        geometry::{LayoutGeometry, PlacedArea},
     },
     source::UiConfig,
     view::{Screens, ViewState},
@@ -181,16 +182,6 @@ where
         self.settle();
     }
 
-    /// The colour the control at `path` writes its text in right now.
-    ///
-    /// What a flag lights is a value the document reads rather than a shape it
-    /// stands in, so a harness reads it back the same way it reads a rect: by
-    /// the path the document gave the control.
-    #[cfg(feature = "capture")]
-    pub fn ink_of(&self, path: &str) -> Option<Rgba> {
-        self.root.ink_of(self.visible_widget_id(path)?)
-    }
-
     /// Feeds one neutral input event in. Whatever the document publishes in
     /// response is applied to the application before this returns.
     pub fn input(&mut self, input: Input<'_>) -> Handled {
@@ -298,33 +289,6 @@ where
             })
     }
 
-    /// Resolves one control's document path to the rect its layout gave it, in
-    /// the same logical units [`Self::input`] takes a point in.
-    ///
-    /// A harness names a control by its path and acts at the rect this
-    /// returns instead of computing a pixel by hand: a scenario clicks it,
-    /// and a capture photographs it. A control a hidden block stashed takes
-    /// an empty box.
-    pub fn rect_of(&self, path: &str) -> Option<Rect> {
-        let id = self.visible_widget_id(path)?;
-        let widget = self.root.root().get_widget(id)?;
-        let bounds = widget.ctx().bounding_rect();
-        let corner = Rect {
-            x: bounds.x0.as_(),
-            y: bounds.y0.as_(),
-            w: 0.0,
-            h: 0.0,
-        };
-        if widget.ctx().is_stashed() {
-            return Some(corner);
-        }
-        Some(Rect {
-            w: (bounds.x1 - bounds.x0).as_(),
-            h: (bounds.y1 - bounds.y0).as_(),
-            ..corner
-        })
-    }
-
     /// Draws the current document, in the physical pixels the caller sized it
     /// with. The caller prepares [`crate::masonry::shader::ShaderPass`], binds
     /// every [`Frame::external_images`] declaration to its producer's texture,
@@ -398,26 +362,6 @@ where
         })
     }
 
-    /// The widget a path names on screen right now.
-    ///
-    /// The branches of an adaptive block share the paths of the controls they
-    /// both hold, and only the branch the room reaches stands; the others are
-    /// stashed. A path whose every widget is stashed names the last one
-    /// mounted, as it did before.
-    fn visible_widget_id(&self, path: &str) -> Option<WidgetId> {
-        self.state
-            .widget_ids(path)
-            .into_iter()
-            .rev()
-            .find(|id| {
-                self.root
-                    .root()
-                    .get_widget(*id)
-                    .is_some_and(|widget| !widget.ctx().is_stashed())
-            })
-            .or_else(|| self.state.widget_id(path))
-    }
-
     delegate::delegate! {
         to self.root {
             /// Satisfies the redraw signals covered by a frame the host completed.
@@ -438,6 +382,112 @@ where
             /// drop it, but takes it either way so the queue stays bounded.
             pub fn take_cursor(&mut self) -> Option<CursorIcon>;
         }
+    }
+}
+
+/// Where the mounted document stands: the boxes its layout gave the document
+/// nodes a harness names by path.
+impl<'config, Application> Ui<'config, Application>
+where
+    Application: App,
+{
+    /// The colour the control at `path` writes its text in right now.
+    ///
+    /// What a flag lights is a value the document reads rather than a shape it
+    /// stands in, so a harness reads it back the same way it reads a rect: by
+    /// the path the document gave the control.
+    #[cfg(feature = "capture")]
+    pub fn ink_of(&self, path: &str) -> Option<Rgba> {
+        self.root.ink_of(self.visible_widget_id(path)?)
+    }
+
+    /// Resolves one control's document path to the rect its layout gave it, in
+    /// the same logical units [`Self::input`] takes a point in.
+    ///
+    /// A harness names a control by its path and acts at the rect this
+    /// returns instead of computing a pixel by hand: a scenario clicks it,
+    /// and a capture photographs it. A control a hidden block stashed takes
+    /// an empty box.
+    pub fn rect_of(&self, path: &str) -> Option<Rect> {
+        let id = self.visible_widget_id(path)?;
+        let widget = self.root.root().get_widget(id)?;
+        let bounds = widget.ctx().bounding_rect();
+        let corner = Rect {
+            x: bounds.x0.as_(),
+            y: bounds.y0.as_(),
+            w: 0.0,
+            h: 0.0,
+        };
+        if widget.ctx().is_stashed() {
+            return Some(corner);
+        }
+        Some(Rect {
+            w: (bounds.x1 - bounds.x0).as_(),
+            h: (bounds.y1 - bounds.y0).as_(),
+            ..corner
+        })
+    }
+
+    /// The solved geometry of the mounted document: the viewport this host was
+    /// given, and the split and module rectangles its layout stands in.
+    ///
+    /// The host mounts every split and module the document walk names and
+    /// records the widgets they became; this reads those same widgets' placed
+    /// boxes back out of the tree, the answer [`Self::rect_of`] gives a named
+    /// control. A node the room never reached is stashed and is not part of
+    /// this source layout, so it is left out. [`crate::render::LayoutPreview`]
+    /// draws what this answers.
+    pub fn layout_geometry(&self) -> LayoutGeometry {
+        let width: f32 = self.size.width.as_();
+        let height: f32 = self.size.height.as_();
+        let scale: f32 = self.scale.as_();
+        let viewport = Rect {
+            x: 0.0,
+            y: 0.0,
+            w: width / scale,
+            h: height / scale,
+        };
+        let areas = self
+            .state
+            .placed()
+            .into_iter()
+            .filter_map(|(kind, id)| {
+                let widget = self.root.root().get_widget(id)?;
+                let bounds = widget.ctx().bounding_rect();
+                (!widget.ctx().is_stashed()).then(|| {
+                    PlacedArea::new(
+                        kind,
+                        Rect {
+                            x: bounds.x0.as_(),
+                            y: bounds.y0.as_(),
+                            w: (bounds.x1 - bounds.x0).as_(),
+                            h: (bounds.y1 - bounds.y0).as_(),
+                        },
+                    )
+                })
+            })
+            .collect();
+        LayoutGeometry::new(viewport, areas)
+    }
+
+    /// The widget a path names on screen right now.
+    ///
+    /// The branches of an adaptive block share the paths of the controls they
+    /// both hold, and only the branch the room reaches stands; the others are
+    /// stashed. A path whose every widget is stashed names the last one
+    /// mounted, as it did before.
+    fn visible_widget_id(&self, path: &str) -> Option<WidgetId> {
+        self.state
+            .widget_ids(path)
+            .into_iter()
+            .rev()
+            .find(|id| {
+                self.root
+                    .root()
+                    .get_widget(*id)
+                    .is_some_and(|widget| !widget.ctx().is_stashed())
+            })
+            .or_else(|| self.state.widget_id(path))
     }
 }
 

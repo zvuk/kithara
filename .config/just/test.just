@@ -396,7 +396,8 @@ rtsan-async FILTER="no_block": (_rtsan "-p kithara-harness-tests --test suite_li
 # Render filter tests apply commands and EOF to resident PCM inside a checked RT entry.
 # `slot_output_automation` renders curved slot gain programs inside that entry, and
 # `deck_fx_observes_the_slot_gain_program` reaches the same path through the public Host.
-rtsan FILTER="offline_harness rt_metrics mix_tap fx_programs metronome rt::processor::tests::filter slot_output_automation deck_fx_observes_the_slot_gain_program analysis_offer_is_realtime_safe real_stream_terminal_error_construction_and_drop_are_rt_safe shared_root_callback": (_rtsan "-p kithara-host -p kithara-play -p kithara-render -p kithara-harness-tests -p kithara-host-tests -p kithara-host-metronome-tests -p kithara-analysis-tests --lib --test play --test suite_light --test host --test analysis" "kithara-play/apple-fused-src,kithara-host-tests/apple-fused-src,kithara-host-metronome-tests/apple-fused-src" FILTER)
+# Musical fade cases exercise tempo-boundary slicing and admitted profile execution.
+rtsan FILTER="rt::track::tests::fade rt::processor::tests::musical_fade offline_harness rt_metrics mix_tap fx_programs metronome rt::processor::tests::filter slot_output_automation deck_fx_observes_the_slot_gain_program analysis_offer_is_realtime_safe real_stream_terminal_error_construction_and_drop_are_rt_safe shared_root_callback": (_rtsan "-p kithara-host -p kithara-play -p kithara-render -p kithara-harness-tests -p kithara-host-tests -p kithara-host-metronome-tests -p kithara-analysis-tests --lib --test play --test suite_light --test host --test analysis" "kithara-play/apple-fused-src,kithara-host-tests/apple-fused-src,kithara-host-metronome-tests/apple-fused-src" FILTER)
 
 rtsan-file FILTER="phase_continuity": (_rtsan "-p kithara-decode-tests --test decode_heavy" "apple-fused-src" FILTER)
 
