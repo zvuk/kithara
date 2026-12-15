@@ -12,7 +12,7 @@ use kithara_effects::{
     DeckEffect, FxParamChange, FxParamMapping, FxParamUnit, FxPrepareError, FxSlot,
     phaser::{Center, Depth, Phaser, PhaserConfig, PhaserError, PhaserFeedback, Rate},
 };
-use kithara_test_utils::{bufpool::pools, kithara};
+use kithara_test_utils::{bufpool::pools, kithara, kithara_platform::time::Duration};
 use num_traits::ToPrimitive;
 
 const STAGES: usize = 6;
@@ -419,7 +419,7 @@ fn phaser_is_bit_identical_across_partitions_with_timed_depth_and_rate_changes()
 
 // `timeout(Long)` is 1s under Flash. Sixty seconds of this DSP is about
 // 1.1 to 1.8s of real CPU, so the wall budget stays Long's 30s as a literal.
-#[kithara::test(timeout(std::time::Duration::from_secs(30)))]
+#[kithara::test(timeout(Duration::from_secs(30)))]
 fn phaser_survives_sixty_seconds_of_extrema_and_abrupt_modulation() {
     let fs = 48_000;
     let mut phaser = Phaser::new(rate_of(fs), rate_of(fs), PhaserConfig::default()).unwrap();
