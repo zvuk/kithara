@@ -56,7 +56,7 @@ mod fixture {
                 .settings(settings)
                 .build()
                 .channel_config(),
-            move |ctx, rate, decks, _previous| start(ctx, rate, decks),
+            move |ctx, rate, decks, _previous, _output_device| start(ctx, rate, decks),
         )
     }
 

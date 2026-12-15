@@ -6217,6 +6217,7 @@ dependencies = [
  "num-traits",
  "ringbuf",
  "send_wrapper",
+ "serde",
  "smallvec",
  "thiserror 2.0.21",
  "tracing",

@@ -198,7 +198,9 @@ fn deck_session() -> (Arc<SessionClient<Command>>, JoinHandle<()>, RootView) {
             Live::new(HostSettings::builder().sample_rate(sample_rate).build())
                 .expect("fixture settings"),
             crate::HostConfig::builder(pools()).build().channel_config(),
-            |ctx, rate, decks, _previous| crate::session::offline::mock::start(ctx, rate, decks),
+            |ctx, rate, decks, _previous, _output_device| {
+                crate::session::offline::mock::start(ctx, rate, decks)
+            },
         );
         ready.send(view).expect("owner thread publishes its view");
         engine_thread(&cmd_rx, mailbox, RigOwner(HostCore::new(state, inbox)));
@@ -246,6 +248,7 @@ fn device_output_without_cpal_is_refused_without_activating_output() {
         root,
         view.clone(),
         crate::host::RealtimeStreamConfig {
+            output_device: Default::default(),
             output: crate::RealtimeOutput::Device,
             output_block_frames: None,
         },

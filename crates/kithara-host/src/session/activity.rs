@@ -13,12 +13,21 @@ mod consts {
 
 /// Returns whether the backend stopped its hardware output for idle suspension.
 pub(crate) trait StreamControl {
+    /// Consumes a hardware-loss notification on the session owner.
+    fn take_route_change(&mut self) -> Option<kithara_play::RouteChangeReason> {
+        None
+    }
+
     fn suspend(&mut self) -> Result<bool, String> {
         Ok(false)
     }
 }
 
 impl<T: StreamControl> StreamControl for Box<T> {
+    fn take_route_change(&mut self) -> Option<kithara_play::RouteChangeReason> {
+        (**self).take_route_change()
+    }
+
     fn suspend(&mut self) -> Result<bool, String> {
         (**self).suspend()
     }
@@ -84,6 +93,15 @@ pub(crate) fn sync_stream_activity<T: StreamControl, S>(
     deck_demand: bool,
     held: bool,
 ) -> Result<(), super::SessionError> {
+    if let Some(SessionStream::Realtime { _backend: backend }) = &mut state.stream
+        && let Some(reason) = backend.take_route_change()
+    {
+        if reason == kithara_play::RouteChangeReason::OldDeviceUnavailable {
+            state.output_device.unavailable();
+        }
+        state.pending_route_change = Some(reason);
+        return invalidate_audio_route(state, "output route changed");
+    }
     if !matches!(
         state.output_phase,
         OutputPhase::Running | OutputPhase::Suspended

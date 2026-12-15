@@ -32,6 +32,7 @@ use crate::{
 };
 
 struct PausableStream {
+    failed: bool,
     processor: SessionProcessor,
     suspension: Result<bool, String>,
     frames: u32,
@@ -40,6 +41,11 @@ struct PausableStream {
 }
 
 impl StreamControl for PausableStream {
+    fn take_route_change(&mut self) -> Option<kithara_play::RouteChangeReason> {
+        std::mem::take(&mut self.failed)
+            .then_some(kithara_play::RouteChangeReason::OldDeviceUnavailable)
+    }
+
     fn suspend(&mut self) -> Result<bool, String> {
         self.suspension.clone()
     }
@@ -147,6 +153,7 @@ impl IdleSession {
             })
             .map_err(|error| error.to_string())?;
         Ok(PausableStream {
+            failed: false,
             processor,
             suspension: Ok(true),
             frames: 0,
@@ -412,4 +419,28 @@ fn idle_resume_does_not_report_a_hardware_route_change() {
         }
     }
     panic!("a hardware suspension failure must invalidate the route");
+}
+
+#[kithara::test]
+fn a_native_loss_notification_reopens_even_while_the_old_processor_is_retained() {
+    let bus = EventBus::default();
+    let mut events = bus.subscribe::<kithara_play::SessionEvent>();
+    let mut state = IdleSession::with_start(IdleSession::start);
+    state.output_device.requested =
+        crate::OutputDeviceSelection::Named(crate::OutputDeviceId::new("usb:lost".into()));
+    state
+        .install(BeatGridId::allocate().expect("deck"), bus)
+        .expect("initial route");
+    state.deliver_one_block();
+    state.stream_mut().expect("live stream").failed = true;
+    state.pass();
+    assert!(state.root_view.output_device().fell_back_to_default);
+    assert_eq!(state.output_phase, OutputPhase::Running);
+    assert!(matches!(
+        events.try_recv().expect("recovery event").event,
+        kithara_play::SessionEvent::RouteChanged {
+            reason: kithara_play::RouteChangeReason::OldDeviceUnavailable,
+            ..
+        }
+    ));
 }

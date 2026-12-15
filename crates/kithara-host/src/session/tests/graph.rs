@@ -214,7 +214,7 @@ where
             .settings(settings)
             .build()
             .channel_config(),
-        move |ctx, rate, decks, _previous| start_stream_fn(ctx, rate, decks),
+        move |ctx, rate, decks, _previous, _output_device| start_stream_fn(ctx, rate, decks),
     )
 }
 

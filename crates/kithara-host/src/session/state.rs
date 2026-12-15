@@ -117,6 +117,7 @@ struct RootSnapshot {
     decks: Box<[BeatGridId]>,
     grid: BeatGridSnapshot,
     settings: HostSettings,
+    output_device: crate::OutputDeviceSnapshot,
 }
 
 /// What the session last published: its decks, grid and settings, and the
@@ -132,12 +133,17 @@ impl RootView {
         Self {
             root: Arc::new(ArcSwap::from_pointee(RootSnapshot {
                 applied: None,
+                output_device: crate::OutputDeviceSnapshot::default(),
                 settings,
                 decks: Box::default(),
                 grid: root.grid.clone(),
             })),
             output: SessionOutputView::new(settings.sample_rate()),
         }
+    }
+
+    pub(crate) fn output_device(&self) -> crate::OutputDeviceSnapshot {
+        self.root.load().output_device.clone()
     }
 
     /// Whether the deck `grid_id` is in the session.
@@ -156,12 +162,17 @@ impl RootView {
         settings: HostSettings,
         stream_shape: Option<StreamShape>,
         sample_rate: SessionSampleRate,
+        output_device: &crate::OutputDeviceSnapshot,
     ) {
         {
             let snapshot = self.root.load();
-            if snapshot.settings != settings || snapshot.grid != root.grid {
+            if snapshot.settings != settings
+                || snapshot.grid != root.grid
+                || snapshot.output_device != *output_device
+            {
                 let next = RootSnapshot {
                     applied: snapshot.applied,
+                    output_device: output_device.clone(),
                     settings,
                     decks: snapshot.decks.clone(),
                     grid: root.grid.clone(),
@@ -180,6 +191,7 @@ impl RootView {
         }
         let next = RootSnapshot {
             applied: snapshot.applied,
+            output_device: snapshot.output_device.clone(),
             decks: decks.collect(),
             grid: snapshot.grid.clone(),
             settings: snapshot.settings,
@@ -248,6 +260,8 @@ pub(crate) struct SessionBufferConfig {
 
 pub(crate) struct SessionState<T, S> {
     pub(crate) settled: Vec<crate::HostSettled>,
+    pub(crate) output_device: crate::OutputDeviceSnapshot,
+    pub(crate) pending_route_change: Option<kithara_play::RouteChangeReason>,
     /// The single clock read and delivery leads for the current owner pass.
     pub(crate) iteration_clock: Option<crate::PassClock>,
     /// Wall-time delivery lead, absent for a runtime that drains before rendering.
@@ -325,6 +339,7 @@ impl<T, S> SessionState<T, S> {
                 u32,
                 &mut [DeckNode],
                 Option<SessionStream<T>>,
+                &mut crate::OutputDeviceSnapshot,
             ) -> Result<SessionStream<T>, String>
             + Send
             + 'static,
@@ -333,6 +348,8 @@ impl<T, S> SessionState<T, S> {
         let mut generation = SessionGridGeneration::new(grid_id);
         generation.commit_revision(BeatGridRevision::first());
         let state = Self {
+            output_device: crate::OutputDeviceSnapshot::default(),
+            pending_route_change: None,
             timeline: SessionTimeline::new(settings.config().trajectory()),
             tempo_admission: crate::owner::tempo::TempoAdmission::default(),
             settings,
@@ -438,12 +455,32 @@ impl<T, S> SessionState<T, S> {
         FrameCount::new(publication_frames.saturating_add(block_frames))
     }
 
+    pub(crate) fn publish_route_change(&mut self) {
+        let Some(reason) = self.pending_route_change.take() else {
+            return;
+        };
+        let reason = if self.output_device.fell_back_to_default {
+            kithara_play::RouteChangeReason::OldDeviceUnavailable
+        } else {
+            reason
+        };
+        for deck in &self.deck_nodes {
+            if let Some(bus) = &deck.bus {
+                bus.publish(kithara_play::SessionEvent::RouteChanged {
+                    reason,
+                    previous_route: kithara_play::RouteDescription::default(),
+                });
+            }
+        }
+    }
+
     pub(crate) fn publish_root(&self) {
         self.root_view.publish(
             &self.root,
             *self.settings.config(),
             stream_shape(self),
             sample_rate(self),
+            &self.output_device,
         );
     }
 
@@ -527,6 +564,7 @@ fn create_firewheel_context<T, S>(state: &mut SessionState<T, S>) -> Result<(), 
         sample_rate,
         &mut state.deck_nodes,
         None,
+        &mut state.output_device,
     ) {
         Ok(stream) => stream,
         Err(error) => {
@@ -550,6 +588,9 @@ fn create_firewheel_context<T, S>(state: &mut SessionState<T, S>) -> Result<(), 
     } else {
         OutputPhase::Running
     };
+    if !starting {
+        state.publish_route_change();
+    }
     state.publish_root();
     trace_stream_info(state, "start-stream");
     debug!(sample_rate, "[KITHARA-ROUTE] firewheel context ready");

@@ -2,9 +2,7 @@ use std::num::NonZeroU32;
 
 use kithara_command::{Answer, Post, Seq};
 use kithara_config::ConfigOwner;
-use kithara_play::{
-    HostedDeck, PlayError, RouteChangeReason, RouteDescription, SessionEvent, StreamShape,
-};
+use kithara_play::{HostedDeck, PlayError, RouteChangeReason, StreamShape};
 use kithara_test_utils::kithara;
 use tracing::{debug, trace, warn};
 
@@ -175,6 +173,8 @@ pub(super) fn stream_died<T, S>(state: &SessionState<T, S>) -> bool {
 }
 
 fn restart_dead_stream<T, S>(state: &mut SessionState<T, S>) -> Result<(), SessionError> {
+    state.output_device.unavailable();
+    state.pending_route_change = Some(RouteChangeReason::OldDeviceUnavailable);
     state.reserved_session_grid = None;
     state.output_phase = OutputPhase::Starting;
     state.publish_root();
@@ -183,9 +183,11 @@ fn restart_dead_stream<T, S>(state: &mut SessionState<T, S>) -> Result<(), Sessi
         sample_rate = state.settings.config().sample_rate().get(),
         "[KITHARA-ROUTE] firewheel context went inactive under a live stream"
     );
-    restart_stream(state).map_err(|restart_err| SessionError::RestartFailed {
-        reason: "audio stream stopped".to_owned(),
-        r#source: restart_err.to_string(),
+    invalidate_audio_route(state, "output device unavailable").map_err(|restart_err| {
+        SessionError::RestartFailed {
+            reason: "audio stream stopped".to_owned(),
+            r#source: restart_err.to_string(),
+        }
     })
 }
 
@@ -202,15 +204,14 @@ pub(crate) fn invalidate_audio_route<T, S>(
     if state.ctx.is_none() {
         return Ok(());
     }
+    state
+        .pending_route_change
+        .get_or_insert(if state.output_device.fell_back_to_default {
+            RouteChangeReason::OldDeviceUnavailable
+        } else {
+            RouteChangeReason::Unknown
+        });
     reopen_output(state, reason)?;
-    for deck in &state.deck_nodes {
-        if let Some(bus) = &deck.bus {
-            bus.publish(SessionEvent::RouteChanged {
-                reason: RouteChangeReason::Unknown,
-                previous_route: RouteDescription::default(),
-            });
-        }
-    }
     Ok(())
 }
 
@@ -260,6 +261,7 @@ pub(super) fn restart_stream<T, S>(state: &mut SessionState<T, S>) -> Result<(),
             sample_rate,
             &mut state.deck_nodes,
             previous,
+            &mut state.output_device,
         )?;
         state.stream = Some(stream);
         if !ctx
@@ -271,6 +273,7 @@ pub(super) fn restart_stream<T, S>(state: &mut SessionState<T, S>) -> Result<(),
         }
         ctx.acknowledge_output();
         state.output_phase = OutputPhase::Running;
+        state.publish_route_change();
         state.publish_root();
         return Ok(());
     }
@@ -288,6 +291,7 @@ pub(super) fn restart_stream<T, S>(state: &mut SessionState<T, S>) -> Result<(),
         sample_rate,
         &mut state.deck_nodes,
         None,
+        &mut state.output_device,
     )?;
     state.stream = Some(stream);
     #[cfg(target_arch = "wasm32")]
@@ -302,6 +306,9 @@ pub(super) fn restart_stream<T, S>(state: &mut SessionState<T, S>) -> Result<(),
     } else {
         OutputPhase::Running
     };
+    if !starting {
+        state.publish_route_change();
+    }
     state.publish_root();
     trace_stream_info(state, "restart-stream");
     debug!(
@@ -319,8 +326,9 @@ pub(super) fn start_stream<T>(
     sample_rate: u32,
     decks: &mut [DeckNode],
     previous: Option<SessionStream<T>>,
+    output_device: &mut crate::OutputDeviceSnapshot,
 ) -> Result<SessionStream<T>, SessionError> {
-    start(ctx, sample_rate, decks, previous).map_err(SessionError::StreamStart)
+    start(ctx, sample_rate, decks, previous, output_device).map_err(SessionError::StreamStart)
 }
 
 pub(super) fn trace_stream_info<T, S>(state: &SessionState<T, S>, context: &'static str) {

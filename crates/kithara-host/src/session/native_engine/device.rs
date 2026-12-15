@@ -29,11 +29,25 @@ impl AcquiredOutput {
     pub(in crate::session::native_engine) fn new(
         request: &CpalConfig,
         max_sample_rate: NonZeroU32,
+        route: &mut crate::OutputDeviceSnapshot,
     ) -> Result<Self, String> {
         let host = cpal::default_host();
-        let device = host
-            .default_output_device()
+        let devices = host
+            .output_devices()
+            .ok()
+            .into_iter()
+            .flatten()
+            .filter_map(|device| {
+                let id = crate::OutputDeviceId::new(device.id().ok()?.to_string());
+                Some((id, device))
+            });
+        let device = route
+            .resolve(devices, || host.default_output_device())
             .ok_or("no default output device")?;
+        let default_id = host
+            .default_output_device()
+            .and_then(|device| device.id().ok());
+        route.active = crate::output_device::native::info(&device, default_id.as_ref());
         let default = device
             .default_output_config()
             .map_err(|error| error.to_string())?;
@@ -47,6 +61,9 @@ impl AcquiredOutput {
             max_sample_rate,
         )?;
         let mut config = selected.config();
+        if let Some(active) = &mut route.active {
+            active.channels = config.channels;
+        }
         #[cfg(not(target_os = "ios"))]
         if let Some(frames) = request.output.desired_block_frames
             && let cpal::SupportedBufferSize::Range { min, max } = *selected.buffer_size()
@@ -88,11 +105,13 @@ pub(super) fn start_device(
     sample_rate: u32,
     max_sample_rate: NonZeroU32,
     output_block_frames: Option<NonZeroU32>,
+    route: &mut crate::OutputDeviceSnapshot,
 ) -> Result<NativeStream, String> {
     debug!(sample_rate, "starting cpal stream");
     let device = AcquiredOutput::new(
         &cpal_config(sample_rate, output_block_frames),
         max_sample_rate,
+        route,
     )?
     .open()?;
     device.reserve_processor()?;
@@ -117,6 +136,27 @@ fn select_format(
 ) -> Result<cpal::SupportedStreamConfig, String> {
     let maximum = maximum.get();
     let default_rate = default.sample_rate();
+    let configs: Vec<_> = configs.into_iter().collect();
+    if default_rate <= 24_000 && requested.is_none_or(|rate| rate == default_rate) {
+        for rate in [48_000, 44_100] {
+            if rate > maximum {
+                continue;
+            }
+            if let Some(config) = configs
+                .iter()
+                .filter_map(|config| (*config).try_with_sample_rate(rate))
+                .min_by_key(|config| {
+                    (
+                        config.channels() != default.channels() || config.channels() < 2,
+                        config.channels() < 2,
+                        config.sample_format() != default.sample_format(),
+                    )
+                })
+            {
+                return Ok(config);
+            }
+        }
+    }
     let requested = requested.unwrap_or(default_rate);
     let closest = configs
         .into_iter()
@@ -152,6 +192,30 @@ mod tests {
     use kithara_test_utils::kithara;
 
     use super::*;
+
+    #[kithara::test]
+    #[case::wideband(48_000, Some(16_000))]
+    #[case::music(44_100, Some(16_000))]
+    #[case::unspecified(48_000, None)]
+    fn narrowband_default_recovers_music_rate(#[case] rate: u32, #[case] requested: Option<u32>) {
+        let config = |rate| {
+            cpal::SupportedStreamConfigRange::new(
+                2,
+                rate,
+                rate,
+                cpal::SupportedBufferSize::Unknown,
+                cpal::SampleFormat::F32,
+            )
+        };
+        let selected = select_format(
+            config(16_000).with_max_sample_rate(),
+            [config(rate)],
+            requested,
+            NonZeroU32::new(192_000).expect("nonzero ceiling"),
+        )
+        .expect("music format");
+        assert_eq!(selected.sample_rate(), rate);
+    }
 
     #[kithara::test]
     #[case::requested(95_000, 48_000, &[(48_000, 96_000)], Some(95_000))]

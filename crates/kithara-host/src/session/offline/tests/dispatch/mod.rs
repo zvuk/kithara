@@ -52,6 +52,7 @@ mod membership;
 #[cfg(feature = "mock")]
 mod mock;
 mod output_admission;
+mod output_device;
 mod restart;
 mod restored_engine_config;
 mod restored_graph;

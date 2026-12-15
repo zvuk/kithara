@@ -50,7 +50,11 @@ where
     spawn_named("host-deck-session", move || {
         #[cfg(feature = "backend-cpal")]
         let max_sample_rate = output.max_sample_rate();
-        let start = move |ctx: &mut SessionGraph, rate: u32, _decks: &mut [DeckNode], _previous| {
+        let start = move |ctx: &mut SessionGraph,
+                          rate: u32,
+                          _decks: &mut [DeckNode],
+                          _previous,
+                          output_device: &mut crate::OutputDeviceSnapshot| {
             match stream.output {
                 #[cfg(feature = "backend-cpal")]
                 RealtimeOutput::Device => super::device::start_device(
@@ -58,12 +62,14 @@ where
                     rate,
                     max_sample_rate,
                     stream.output_block_frames,
+                    output_device,
                 ),
                 #[cfg(not(feature = "backend-cpal"))]
                 RealtimeOutput::Device => {
                     Err("native device output requires the backend-cpal feature".to_owned())
                 }
                 RealtimeOutput::Null => {
+                    output_device.active = None;
                     NativeStream::start_paced(ctx, rate, stream.output_block_frames)
                 }
             }
@@ -83,6 +89,8 @@ where
             channel_config,
             start,
         );
+        state.output_device.requested = stream.output_device;
+        state.publish_root();
         state.delivery_delay = Some(consts::SESSION_PUMP_INTERVAL);
         engine_thread(&cmd_rx, mailbox, layer(HostCore::new(state, inbox)));
     });

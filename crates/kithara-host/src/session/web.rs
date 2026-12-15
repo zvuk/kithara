@@ -58,6 +58,7 @@ impl<S, O: HostOwner<S>> HostDispatcher<O::Command> for SessionClient<S, O> {
 pub(crate) fn spawn<S, O>(
     root: HostRoot,
     view: RootView,
+    output_device: crate::OutputDeviceSelection,
     channel_config: ScopedConfig,
     output: crate::rt::SessionOutput<S>,
     settings: Live<HostSettings, HostProtocol>,
@@ -84,11 +85,13 @@ where
         output,
         settings,
         channel_config,
-        |ctx, rate, decks, previous| {
+        |ctx, rate, decks, previous, output_device| {
+            output_device.unavailable();
             super::web_output::WebOutput::start::<S>(ctx, rate, decks, previous)
                 .map(|backend| SessionStream::Realtime { _backend: backend })
         },
     );
+    session.output_device.requested = output_device;
     session.delivery_delay = Some(SESSION_PUMP_INTERVAL);
     session.retains_output = true;
     ensure_ctx(&mut session)?;

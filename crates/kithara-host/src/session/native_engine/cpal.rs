@@ -7,10 +7,11 @@ use firewheel::{
         traits::{DeviceTrait, StreamTrait},
     },
 };
+use kithara_play::RouteChangeReason;
 use kithara_test_utils::{kithara, probe};
 use ringbuf::{
-    HeapProd, HeapRb,
-    traits::{Observer, Producer, Split},
+    HeapCons, HeapProd, HeapRb,
+    traits::{Consumer, Observer, Producer, Split},
 };
 
 use super::{
@@ -24,6 +25,7 @@ use crate::{consts, session::processor::SessionProcessor};
 pub(in crate::session::native_engine) struct CpalStream {
     stream: cpal::Stream,
     install: HeapProd<SessionProcessor>,
+    failed: HeapCons<RouteChangeReason>,
     pause_supported: bool,
     pub(in crate::session::native_engine) info: ActivateInfo,
 }
@@ -31,25 +33,26 @@ pub(in crate::session::native_engine) struct CpalStream {
 impl AcquiredOutput {
     pub(in crate::session::native_engine) fn open(self) -> Result<CpalStream, String> {
         macro_rules! open_converted {
-            ($this:ident, $sid:ident, $scope:ident, $cb:ident, $cap:ident; $($variant:ident => $ty:ty),+ $(,)?) => {
+            ($this:ident, $sid:ident, $scope:ident, $cb:ident, $cap:ident, $failed:ident; $($variant:ident => $ty:ty),+ $(,)?) => {
                 match $this.format {
                     SampleFormat::F32 => {
                         let mut handler = F32Output { scope: $scope(SampleFormatCode::F32), callback: $cb };
                         $this.device.build_output_stream(
                             $this.config,
                             move |data: &mut [f32], info| handler.process(data, info),
-                            move |error| report_error($sid, &error),
+                            move |error| report_error($sid, &error, &mut $failed),
                             None,
                         )
                     }
                     $(SampleFormat::$variant => ConvertedOutput::open::<$ty>(
-                        &$this.device, $this.config, $scope(SampleFormatCode::$variant), $cb, $cap,
+                        &$this.device, $this.config, $scope(SampleFormatCode::$variant), $cb, $cap, $failed,
                     ),)+
                     format => return Err(format!("unsupported output sample format {format}")),
                 }
             };
         }
         let (install, incoming) = HeapRb::new(1).split();
+        let (mut failure, failed) = HeapRb::new(2).split();
         let callback = OutputCallback::new(
             incoming,
             usize::from(self.config.channels),
@@ -65,13 +68,14 @@ impl AcquiredOutput {
             OutputCallbackScope::new(stream_id, rate, channels, code as u16)
         };
         let stream = open_converted!(
-            self, stream_id, scope, callback, cap;
+            self, stream_id, scope, callback, cap, failure;
             I8 => i8, I16 => i16, I32 => i32, I64 => i64, U8 => u8, U16 => u16, U32 => u32, U64 => u64, F64 => f64
         )
         .map_err(|error| error.to_string())?;
         Ok(CpalStream {
             stream,
             install,
+            failed,
             pause_supported: true,
             info: self.info,
         })
@@ -79,6 +83,20 @@ impl AcquiredOutput {
 }
 
 impl CpalStream {
+    pub(in crate::session::native_engine) fn take_route_change(
+        &mut self,
+    ) -> Option<RouteChangeReason> {
+        let first = self.failed.try_pop()?;
+        let second = self.failed.try_pop();
+        if first == RouteChangeReason::OldDeviceUnavailable
+            || second == Some(RouteChangeReason::OldDeviceUnavailable)
+        {
+            Some(RouteChangeReason::OldDeviceUnavailable)
+        } else {
+            Some(first)
+        }
+    }
+
     pub(in crate::session::native_engine) fn reserve_processor(&self) -> Result<(), String> {
         if self.install.is_full() {
             return Err("native processor installation is still occupied".into());
@@ -222,13 +240,14 @@ impl ConvertedOutput {
         scope: OutputCallbackScope,
         callback: OutputCallback,
         capacity: usize,
+        mut failed: HeapProd<RouteChangeReason>,
     ) -> Result<cpal::Stream, cpal::Error> {
         let stream_id = scope.stream_id;
         let mut handler = Self::new(scope, callback, capacity);
         device.build_output_stream(
             config,
             move |output: &mut [T], info| handler.process(output, info),
-            move |error| report_error(stream_id, &error),
+            move |error| report_error(stream_id, &error, &mut failed),
             None,
         )
     }
@@ -305,7 +324,17 @@ const fn error_kind_code(kind: ErrorKind) -> StreamErrorCode {
     }
 }
 
-fn report_error(stream_id: u64, error: &cpal::Error) {
+fn report_error(stream_id: u64, error: &cpal::Error, failed: &mut HeapProd<RouteChangeReason>) {
+    let reason = match error.kind() {
+        ErrorKind::DeviceNotAvailable | ErrorKind::StreamInvalidated => {
+            Some(RouteChangeReason::OldDeviceUnavailable)
+        }
+        ErrorKind::DeviceChanged => Some(RouteChangeReason::RouteConfigurationChange),
+        _ => None,
+    };
+    if let Some(reason) = reason {
+        let _ = failed.try_push(reason);
+    }
     probe::fire_5(
         consts::OP_OUTPUT_STREAM_ERROR,
         stream_id,
@@ -385,6 +414,41 @@ mod tests {
             callback: OutputCallback::new(incoming, 2, NonZeroU32::new(rate).expect("rate")),
         };
         (graph, install, output)
+    }
+
+    #[kithara::test]
+    fn hardware_loss_notifies_owner_while_xrun_keeps_the_route() {
+        let (mut failed, mut received) = HeapRb::new(1).split();
+        report_error(1, &cpal::Error::new(ErrorKind::Xrun), &mut failed);
+        assert!(received.try_pop().is_none());
+        report_error(
+            1,
+            &cpal::Error::new(ErrorKind::DeviceNotAvailable),
+            &mut failed,
+        );
+        assert_eq!(
+            received.try_pop(),
+            Some(RouteChangeReason::OldDeviceUnavailable)
+        );
+        report_error(
+            1,
+            &cpal::Error::new(ErrorKind::StreamInvalidated),
+            &mut failed,
+        );
+        assert_eq!(
+            received.try_pop(),
+            Some(RouteChangeReason::OldDeviceUnavailable)
+        );
+    }
+
+    #[kithara::test]
+    fn a_system_default_change_requests_reopen_without_displacing_a_named_selection() {
+        let (mut failed, mut received) = HeapRb::new(1).split();
+        report_error(1, &cpal::Error::new(ErrorKind::DeviceChanged), &mut failed);
+        assert_eq!(
+            received.try_pop(),
+            Some(RouteChangeReason::RouteConfigurationChange)
+        );
     }
 
     #[kithara::test]

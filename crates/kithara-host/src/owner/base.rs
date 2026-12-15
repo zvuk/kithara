@@ -192,6 +192,14 @@ where
         let prep = deck.resource_prep();
         self.validate_deck_buffers(prep)?;
         let bus = prep.map(|prep| prep.bus.clone());
+        if self.session.output_device.fell_back_to_default
+            && let Some(bus) = &bus
+        {
+            bus.publish(kithara_play::SessionEvent::RouteChanged {
+                reason: kithara_play::RouteChangeReason::OldDeviceUnavailable,
+                previous_route: kithara_play::RouteDescription::default(),
+            });
+        }
         if let Some(delay) = &mut self.session.delivery_delay {
             *delay = (*delay)
                 .max(crate::consts::SESSION_PUMP_INTERVAL.saturating_add(worker.wake_allowance()));
@@ -325,6 +333,20 @@ where
             HostCommand::DetachOutputs { tap } => {
                 tap::detach(&mut self.session, tap);
                 Ok(None)
+            }
+            HostCommand::SetOutputDevice(selection) => {
+                self.session.output_device = crate::OutputDeviceSnapshot {
+                    requested: selection,
+                    ..Default::default()
+                };
+                self.session.pending_route_change = Some(kithara_play::RouteChangeReason::Override);
+                self.session.publish_root();
+                crate::session::dispatch::invalidate_audio_route(
+                    &mut self.session,
+                    "output selection",
+                )
+                .map(|()| None)
+                .map_err(Into::into)
             }
             HostCommand::Restart => self.restart().map(|()| None),
         }

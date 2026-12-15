@@ -14,6 +14,7 @@ pub(crate) type StartStreamFn<T> = Box<
             u32,
             &mut [super::state::DeckNode],
             Option<super::state::SessionStream<T>>,
+            &mut crate::OutputDeviceSnapshot,
         ) -> Result<super::state::SessionStream<T>, String>
         + Send
         + 'static,
