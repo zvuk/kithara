@@ -344,9 +344,14 @@ fn superseded<'a>(listed: &'a str, keep: &[String]) -> Vec<&'a str> {
     listed
         .lines()
         .map(str::trim)
-        .filter(|image| !image.is_empty())
+        .filter(|image| !image.is_empty() && is_project_image(image))
         .filter(|image| !keep.iter().any(|kept| kept == image))
         .collect()
+}
+
+fn is_project_image(image: &str) -> bool {
+    let repo = image.split_once(':').map_or(image, |(repo, _)| repo);
+    repo == "kithara-ci" || repo.starts_with("kithara-ci-")
 }
 
 /// Unattached project volumes that the current host no longer declares.
