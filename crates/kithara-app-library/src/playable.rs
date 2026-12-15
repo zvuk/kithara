@@ -263,7 +263,7 @@ mod tests {
         assert_eq!(resolved.url.as_str(), track.source);
         assert_eq!(
             track.resolve_stream(Some("missing")),
-            Err(crate::SourceFault::InvalidInput)
+            Err(SourceFault::InvalidInput)
         );
         let round_trip =
             Playable::try_from(BTreeMap::from(track.clone())).expect("drag round trip");
@@ -368,7 +368,7 @@ mod tests {
         let mut track = Playable::new("https://example.com/master.m3u8".to_owned());
         track.identity = Some("zvuk:track:1000".to_owned());
         track.choices.push(PlaybackChoice {
-            headers: Default::default(),
+            headers: Headers::default(),
             adaptive,
             source: Url::parse(&track.source).unwrap(),
             label: "Quality".to_owned(),
