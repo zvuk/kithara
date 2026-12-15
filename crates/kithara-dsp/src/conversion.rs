@@ -9,7 +9,7 @@ pub fn pcm16le_to_f32(bytes: &[u8], output: &mut [f32]) -> usize {
 
 /// Convert the common prefix using the streaming encoder's PCM16 law:
 /// multiply by 32768, round ties away from zero, then saturate to i16.
-/// NaN becomes zero; infinities saturate. Returns the written sample count,
+/// `NaN` becomes zero; infinities saturate. Returns the written sample count,
 /// preserving the output suffix without allocation or dithering.
 pub fn f32_to_pcm16(input: &[f32], output: &mut [i16]) -> usize {
     route!(table::f32_to_pcm16 => (input, output))
