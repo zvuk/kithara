@@ -1,5 +1,6 @@
 use std::num::NonZeroU16;
 
+use kithara_app_library::RefusalReason;
 use kithara_net::NetError;
 use serde::Deserialize;
 use serde_json::Value;
@@ -46,8 +47,6 @@ impl From<NetError> for Error {
 
 impl From<&Error> for kithara_app_library::SourceFault {
     fn from(error: &Error) -> Self {
-        use kithara_app_library::RefusalReason;
-
         match error {
             Error::AuthenticationRejected => Self::AuthExpired,
             Error::Status(status) => match status.get() {
