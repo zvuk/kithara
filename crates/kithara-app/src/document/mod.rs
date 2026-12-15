@@ -6,6 +6,7 @@ mod layouts;
 mod load;
 mod policy;
 mod preferences;
+mod read;
 mod schema;
 
 pub use assemble::AssembleError;
