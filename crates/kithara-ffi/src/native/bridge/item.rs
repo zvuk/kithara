@@ -403,7 +403,7 @@ mod tests {
             assets::{AssetStore, StorageBackend},
             download::{Downloader, DownloaderConfig},
             host::HostConfig,
-            net::{HttpClient, NetOptions},
+            net::{HttpClient, NetOptions, RetryPolicy},
             platform::tokio::runtime::Handle,
             play::{PlayWorker, PlayWorkerConfig, ResourceConfig, ResourcePrep, ResourceSrc},
             queue::{Queue, QueueConfig, QueueEvent, TrackSource, TrackStatus, Transition},
@@ -437,7 +437,15 @@ mod tests {
         );
         let downloader = Downloader::new(
             DownloaderConfig::for_client(HttpClient::new_with_transport(
-                NetOptions::default(),
+                NetOptions::builder()
+                    .retry_policy(
+                        RetryPolicy::builder()
+                            .max_retries(0)
+                            .base_delay(Duration::from_millis(1))
+                            .max_delay(Duration::from_millis(5))
+                            .build(),
+                    )
+                    .build(),
                 server.modeled_transport(routes),
                 CancelToken::never(),
             ))
