@@ -1,8 +1,9 @@
 use std::io::{self, Read, Seek, SeekFrom};
 
+use kithara_bufpool::HasPool;
 use kithara_mp4::{BoxHeader, BoxHeaderParse, parse_box_header};
 
-use super::{Reader, invalid, oversized, payload_end};
+use super::extract::{Reader, invalid, oversized, payload_end};
 use crate::{TrackMetadata, consts::MAX_EMBEDDED_ARTWORK_BYTES};
 
 #[derive(Clone, Copy)]
@@ -55,7 +56,7 @@ fn field<'a>(bytes: &mut &'a [u8], little: bool) -> io::Result<&'a [u8]> {
     Ok(value)
 }
 
-impl<R: Read + Seek + ?Sized> Reader<'_, R> {
+impl<R: Read + Seek + ?Sized, S: HasPool<u8>> Reader<'_, R, S> {
     pub(super) fn flac(&mut self) -> io::Result<()> {
         let mut magic = [0; 4];
         self.read(&mut magic)?;
@@ -120,7 +121,7 @@ impl<R: Read + Seek + ?Sized> Reader<'_, R> {
 
     /// Reads only the identification and comment packets, never audio pages.
     pub(super) fn ogg(&mut self) -> io::Result<()> {
-        let mut packet = Vec::new();
+        let mut packet = self.pools.get::<u8>();
         let mut packets = 0;
         let mut serial = None;
         loop {
@@ -135,9 +136,9 @@ impl<R: Read + Seek + ?Sized> Reader<'_, R> {
             }
             serial = Some(page_serial);
             let laces = self.bytes(usize::from(header[26]))?;
-            for size in laces {
+            for &size in laces.iter() {
                 let bytes = self.bytes(usize::from(size))?;
-                packet.extend(bytes);
+                packet.try_extend_from_slice(&bytes).map_err(invalid)?;
                 if size == 255 {
                     continue;
                 }
@@ -225,8 +226,8 @@ impl<R: Read + Seek + ?Sized> Reader<'_, R> {
     }
 }
 
-fn mp4_child<R: Read + Seek + ?Sized>(
-    reader: &mut Reader<'_, R>,
+fn mp4_child<R: Read + Seek + ?Sized, S: HasPool<u8>>(
+    reader: &mut Reader<'_, R, S>,
     scope: Mp4Scope,
     header: BoxHeader,
 ) -> io::Result<()> {

@@ -1,6 +1,8 @@
 use std::io::{self, Read, Seek, SeekFrom};
 
-use super::{Reader, invalid, oversized, payload_end};
+use kithara_bufpool::{ByteBuffer, HasPool};
+
+use super::extract::{Reader, invalid, oversized, payload_end};
 use crate::consts::MAX_EMBEDDED_ARTWORK_BYTES;
 
 #[derive(Clone, Copy)]
@@ -48,20 +50,15 @@ fn text(bytes: &[u8], encoding: Encoding) -> String {
             } else {
                 bytes
             };
-            String::from_utf16_lossy(
-                &bytes
-                    .as_chunks::<2>()
-                    .0
-                    .iter()
-                    .map(|&pair| {
-                        if little {
-                            u16::from_le_bytes(pair)
-                        } else {
-                            u16::from_be_bytes(pair)
-                        }
-                    })
-                    .collect::<Vec<_>>(),
-            )
+            char::decode_utf16(bytes.as_chunks::<2>().0.iter().map(|&pair| {
+                if little {
+                    u16::from_le_bytes(pair)
+                } else {
+                    u16::from_be_bytes(pair)
+                }
+            }))
+            .map(|decoded| decoded.unwrap_or(char::REPLACEMENT_CHARACTER))
+            .collect()
         }
     }
 }
@@ -127,13 +124,20 @@ impl Version {
     }
 }
 
-fn unsync(data: &mut Vec<u8>) {
+fn unsync(data: &mut ByteBuffer) {
     let mut previous = 0;
-    data.retain(|byte| {
-        let keep = previous != 0xff || *byte != 0;
-        previous = *byte;
-        keep
-    });
+    let mut read = 0;
+    let mut write = 0;
+    while read < data.len() {
+        let byte = data[read];
+        if previous != 0xff || byte != 0 {
+            data[write] = byte;
+            write += 1;
+        }
+        previous = byte;
+        read += 1;
+    }
+    data.truncate(write);
 }
 
 fn picture_mime(data: &[u8], legacy: bool) -> io::Result<(String, &[u8])> {
@@ -151,7 +155,7 @@ fn picture_mime(data: &[u8], legacy: bool) -> io::Result<(String, &[u8])> {
     }
 }
 
-impl<R: Read + Seek + ?Sized> Reader<'_, R> {
+impl<R: Read + Seek + ?Sized, S: HasPool<u8>> Reader<'_, R, S> {
     pub(super) fn id3(&mut self, header: &[u8; 10]) -> io::Result<()> {
         let version = Version::try_from(header[3])?;
         let mut remaining = synchsafe(&header[6..10])?;

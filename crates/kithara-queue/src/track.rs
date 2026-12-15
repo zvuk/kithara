@@ -69,7 +69,7 @@ fn search_text(metadata: &TrackMetadata, name: &str) -> String {
     ]
     .into_iter()
     .flatten()
-    .collect::<Vec<_>>()
+    .collect::<Vec<&str>>()
     .join(" ")
     .to_lowercase()
 }

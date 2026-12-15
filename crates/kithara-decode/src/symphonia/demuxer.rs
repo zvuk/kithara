@@ -588,6 +588,7 @@ mod tests {
             codec::{CodecPriming, access_unit_frames, seek_warmup_access_units},
             demuxer::DemuxSeekOutcome,
             symphonia::FileOpen,
+            test_pools::pools,
         };
 
         let bytes = signal_profile_m4a_aac_44100_2ch().bytes().to_vec();
@@ -600,6 +601,7 @@ mod tests {
                 hint: Some("m4a".to_string()),
                 control: ReaderControl::new(None),
             },
+            &pools(),
         )
         .expect("AAC M4A demuxer");
 

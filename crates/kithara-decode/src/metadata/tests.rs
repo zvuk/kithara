@@ -1,11 +1,19 @@
-use std::io::Cursor;
+use std::io::{self, Cursor, Read, Seek};
 
 use kithara_test_utils::kithara;
 
-use super::{extract, sanitize};
-use crate::consts::{MAX_EMBEDDED_ARTWORK_BYTES, MAX_METADATA_READ_BYTES};
+use super::extract::sanitize;
+use crate::{
+    TrackMetadata,
+    consts::{MAX_EMBEDDED_ARTWORK_BYTES, MAX_METADATA_READ_BYTES},
+    test_pools::{pools, pools_with_budget},
+};
 
 const PNG_HEADER: &[u8] = b"\x89PNG\r\n\x1a\n";
+
+fn extract<R: Read + Seek + ?Sized>(source: &mut R) -> io::Result<TrackMetadata> {
+    super::extract::extract(source, &pools())
+}
 
 fn id3(frames: &[(&str, &[u8])]) -> Vec<u8> {
     let mut body = Vec::new();
@@ -36,6 +44,42 @@ fn atom(kind: [u8; 4], bytes: &[u8]) -> Vec<u8> {
     out.extend(kind);
     out.extend(bytes);
     out
+}
+
+#[kithara::test]
+fn metadata_scratch_respects_the_injected_pool_budget_and_restores_source() {
+    let region = pools_with_budget(64);
+    let mut title = [b'a'; 512];
+    title[0] = 3;
+    let bytes = id3(&[("TIT2", &title)]);
+    let mut source = Cursor::new(bytes);
+    let tags = super::extract::extract(&mut source, &region).expect("source restore");
+    assert!(tags.title.is_none());
+    assert_eq!(source.position(), 0);
+    assert!(region.stats().allocated_bytes <= 64);
+}
+
+#[kithara::test]
+fn utf16_tags_preserve_bom_order_and_replace_unpaired_surrogates() {
+    let bytes = id3(&[
+        ("TIT2", b"\x01\xff\xfeT\0i\0t\0l\0e\0"),
+        ("TPE1", b"\x02\0A\xd8\0\0B"),
+    ]);
+    let tags = extract(&mut Cursor::new(bytes)).expect("extract");
+    assert_eq!(tags.title.as_deref(), Some("Title"));
+    assert_eq!(tags.artist.as_deref(), Some("A\u{fffd}B"));
+}
+
+#[kithara::test]
+fn id3_unsynchronization_compacts_pooled_picture_bytes() {
+    let mut bytes = id3(&[("APIC", b"\x03image/jpeg\0\x03\0\xff\xd8\xff\0\xe0")]);
+    bytes[5] = 0x80;
+    let tags = extract(&mut Cursor::new(bytes)).expect("extract");
+    assert_eq!(
+        tags.artwork.as_deref().map(Vec::as_slice),
+        Some(b"\xff\xd8\xff\xe0".as_slice())
+    );
+    assert_eq!(tags.artwork_mime.as_deref(), Some("image/jpeg"));
 }
 
 #[kithara::test]
@@ -238,7 +282,7 @@ fn artwork_requires_a_recognized_image_signature() {
         (b"GIF89a".as_slice(), "image/gif"),
         (b"BM".as_slice(), "image/bmp"),
     ] {
-        let mut tags = crate::TrackMetadata::default();
+        let mut tags = TrackMetadata::default();
         tags.picture(bytes, "image/unknown");
         assert_eq!(tags.artwork.as_deref().map(Vec::as_slice), Some(bytes));
         assert_eq!(tags.artwork_mime.as_deref(), Some(mime));
@@ -252,7 +296,7 @@ fn artwork_requires_a_recognized_image_signature() {
         b"B",
         b"",
     ] {
-        let mut tags = crate::TrackMetadata::default();
+        let mut tags = TrackMetadata::default();
         tags.picture(bytes, "image/png");
         assert!(tags.artwork.is_none());
         assert!(tags.artwork_mime.is_none());

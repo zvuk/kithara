@@ -148,7 +148,7 @@ impl AppleAudioFileDemuxer {
     where
         S: HasPool<u8>,
     {
-        let metadata = crate::metadata::extract(&mut *source)?;
+        let metadata = crate::metadata::extract(&mut *source, pools)?;
         let origin = source.stream_position()?;
         let pcm_data_bytes = Self::pcm_data_bytes(&mut source, hint, codec, open_mode);
         source

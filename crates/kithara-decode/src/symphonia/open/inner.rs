@@ -3,6 +3,7 @@ use std::{
     sync::atomic::AtomicU64,
 };
 
+use kithara_bufpool::{HasPool, PoolRegion};
 use kithara_platform::sync::Arc;
 use kithara_stream::{ByteMap, ContainerFormat, ReaderControl};
 use symphonia_core::formats::FormatOptions;
@@ -36,7 +37,11 @@ impl SymphoniaDemuxer {
     ///
     /// Surfaces probe-side errors verbatim ([`crate::DecodeError::Backend`])
     /// and missing-track errors ([`crate::DecodeError::ProbeFailed`]).
-    pub(crate) fn open_file<R>(source: R, open: FileOpen) -> DecodeResult<(Self, Arc<AtomicU64>)>
+    pub(crate) fn open_file<R, S: HasPool<u8>>(
+        source: R,
+        open: FileOpen,
+        pools: &PoolRegion<S>,
+    ) -> DecodeResult<(Self, Arc<AtomicU64>)>
     where
         R: Read + Seek + Send + Sync + 'static,
     {
@@ -55,9 +60,9 @@ impl SymphoniaDemuxer {
             .build();
         let format_opts = FormatOptions::default();
         let bootstrap: ReaderBootstrap = if let Some(container) = container {
-            new_direct(source, &config, container, format_opts)?
+            new_direct(source, &config, container, format_opts, pools)?
         } else {
-            probe_with_seek(source, &config, format_opts, false)?
+            probe_with_seek(source, &config, format_opts, false, pools)?
         };
         let len_handle = bootstrap.byte_len_handle.clone();
         let mut demuxer = Self::from_reader_with_layout(

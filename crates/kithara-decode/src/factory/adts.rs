@@ -613,7 +613,7 @@ mod tests {
                 hint: None,
                 control: ReaderControl::new(None),
             };
-            SymphoniaDemuxer::open_file(source, open)
+            SymphoniaDemuxer::open_file(source, open, &pools())
                 .expect("software ADTS")
                 .0
         } else {

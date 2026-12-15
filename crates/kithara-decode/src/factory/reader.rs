@@ -26,7 +26,7 @@ where
     B: ResamplerBackend,
     S: HasPool<u8> + HasPool<f32> + Send + Sync + 'static,
 {
-    let metadata = crate::metadata::extract(&mut *source)?;
+    let metadata = crate::metadata::extract(&mut *source, &config.pools)?;
     let control = config
         .reader_control
         .clone()

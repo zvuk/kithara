@@ -43,7 +43,7 @@ where
     let control = super::origin::ensure_reader_control(&mut config.reader_control);
     let (mut source, hold) = super::origin::hold_contract_origin(source, origin, &control);
     let prepared = (|| -> DecodeResult<_> {
-        let metadata = crate::metadata::extract(&mut *source)?;
+        let metadata = crate::metadata::extract(&mut *source, &config.pools)?;
         let audio_start = skip_id3_tags(&mut source, origin)?;
         let range = if wav {
             Some(wav_data_range(&mut source)?)
