@@ -417,7 +417,11 @@ fn phaser_is_bit_identical_across_partitions_with_timed_depth_and_rate_changes()
     assert_near(&whole, &expected, "timed depth and rate changes");
 }
 
-#[kithara::test(flash(false), timeout(Long))]
+#[kithara::test(
+    flash(false),
+    timeout(Long),
+    ignore(flash, "real-clock CPU work; runs in real-clock lane")
+)]
 fn phaser_survives_sixty_seconds_of_extrema_and_abrupt_modulation() {
     let fs = 48_000;
     let mut phaser = Phaser::new(rate_of(fs), rate_of(fs), PhaserConfig::default()).unwrap();
