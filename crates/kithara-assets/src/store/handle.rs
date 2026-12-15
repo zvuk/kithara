@@ -302,7 +302,8 @@ where
     ///
     /// `UnsupportedBackend` on a memory store. `OfflineQuotaExceeded` when the
     /// reservation does not fit. `CorruptOfflineManifest` when the manifest
-    /// file cannot be trusted. `Io` when the publish fails.
+    /// file cannot be trusted. `InvalidKey` when completion's required payloads
+    /// are absent or uncommitted. `Io` when checkpointing or publication fails.
     pub fn pin_offline(&self, record: OfflinePinRecord) -> AssetsResult<()> {
         match &self.inner.backend {
             StoreBackendInner::Disk { offline, .. } => offline.index.pin(

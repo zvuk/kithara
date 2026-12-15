@@ -134,6 +134,7 @@ impl OfflinePinIndex {
     ///
     /// `CorruptOfflineManifest` when the on-disk manifest could not be read.
     /// `OfflineQuotaExceeded` when the reservation does not fit.
+    /// `InvalidKey` when completion has no verified committed required payloads.
     /// `Io` when the durable publish fails; the previous map stays in memory.
     pub(crate) fn pin(
         &self,
@@ -251,6 +252,9 @@ impl OfflinePinIndex {
             if let Some(error) = quota_block(state, quota, &record, availability) {
                 return Err(error);
             }
+            if matches!(record.state, OfflinePinState::AvailableOffline { .. }) {
+                availability.checkpoint_offline(&record.asset_root, &record.required_resources)?;
+            }
             let changed = old.as_ref() != Some(&record);
             state.entries.insert(record.key.clone(), record);
             Ok(changed)
@@ -262,6 +266,13 @@ impl OfflinePinIndex {
         change: impl FnOnce(&mut OfflineState) -> AssetsResult<bool>,
     ) -> AssetsResult<()> {
         let _guard = self.inner.publication_guard();
+        self.commit_locked(change)
+    }
+
+    pub(super) fn commit_locked(
+        &self,
+        change: impl FnOnce(&mut OfflineState) -> AssetsResult<bool>,
+    ) -> AssetsResult<()> {
         let previous = {
             let mut state = self.inner.state.lock();
             if let Some(reason) = state.corrupt.clone() {

@@ -170,16 +170,18 @@ impl AssetDeleter for DiskAssetDeleter {
             }
             ResourceKeyKind::Absolute(_) => return Err(AssetsError::InvalidKey),
         };
-        match fs::remove_file(&path) {
-            Ok(()) => {}
-            Err(e) if e.kind() == ErrorKind::NotFound => {}
-            Err(error) => {
-                tracing::error!(operation = "remove-resource", path = %path.display(), error = ?error, "asset resource I/O failed");
-                return Err(error.into());
+        self.offline.with_resource_removal(key, || {
+            match fs::remove_file(&path) {
+                Ok(()) => {}
+                Err(e) if e.kind() == ErrorKind::NotFound => {}
+                Err(error) => {
+                    tracing::error!(operation = "remove-resource", path = %path.display(), error = ?error, "asset resource I/O failed");
+                    return Err(error.into());
+                }
             }
-        }
-        self.availability.remove(key);
-        Ok(())
+            self.availability.remove(key);
+            Ok(())
+        })
     }
 }
 
@@ -853,7 +855,10 @@ mod tests {
                         variant: None,
                     },
                     asset_root: asset_root.to_string(),
-                    state: crate::OfflinePinState::AvailableOffline { bytes: 4 },
+                    state: crate::OfflinePinState::Downloading {
+                        bytes: 4,
+                        total: Some(4),
+                    },
                     required_resources: vec!["track.bin".to_string()],
                 },
                 None,

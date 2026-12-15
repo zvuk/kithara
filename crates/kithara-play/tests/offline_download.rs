@@ -385,7 +385,9 @@ async fn hls_resume_skips_a_committed_segment() {
 }
 
 #[kithara::test(tokio, native)]
-async fn hls_pin_caches_every_variant_playlist_but_only_selected_media() {
+#[case::reopen(false)]
+#[case::remove_and_repin(true)]
+async fn hls_pin_caches_every_variant_playlist_but_only_selected_media(#[case] remove: bool) {
     let wav = assets::fixed_constant_wav_cd_half_1024().bytes().to_vec();
     let middle = 44 + (wav.len() - 44) / 2;
     let gate = Arc::new(Gate {
@@ -442,6 +444,45 @@ async fn hls_pin_caches_every_variant_playlist_but_only_selected_media() {
             .all(|(path, _)| !path.starts_with("/low-")),
         "the unselected rendition's media was requested"
     );
+    if remove {
+        let scope = store
+            .scope::<Hls<TestPools>>(&AssetSource::Remote {
+                url: source.clone(),
+                discriminator: None,
+            })
+            .expect("HLS scope");
+        let missing = scope
+            .key(&AssetResource::Url(server.url("/high-seg0.wav")))
+            .expect("segment key");
+        store
+            .remove_resource(&missing)
+            .expect("remove required segment");
+        assert!(matches!(
+            manager.status(&key),
+            OfflineDownloadStatus::Failed { .. }
+        ));
+        assert!(!matches!(
+            store.resource_state(&missing).unwrap(),
+            AssetResourceState::Committed { .. }
+        ));
+        assert_eq!(
+            manager
+                .pin(OfflinePinRequest {
+                    source: source.clone(),
+                    variant: Some("high.m3u8".to_owned()),
+                })
+                .expect("repin"),
+            key
+        );
+        until_status(&manager, &key, |status| {
+            matches!(status, OfflineDownloadStatus::AvailableOffline)
+        })
+        .await;
+        assert_eq!(starts_at(&gate, "/high-seg0.wav", 0), 2);
+        assert_eq!(starts_at(&gate, "/high-seg1.wav", 0), 1);
+        assert_eq!(starts_at(&gate, "/high-init.wav", 0), 1);
+        drop(scope);
+    }
     let hits = gate.hits.lock().expect("hit log").len();
     gate.refuse.store(true, Ordering::Relaxed);
     manager.shutdown().await;

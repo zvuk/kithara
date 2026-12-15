@@ -15,7 +15,7 @@ use same_file::Handle;
 use super::core::{AssetTree, Availability, AvailabilityIndex, Entry, InnerIndex};
 use crate::{
     backend::indexed_path,
-    error::AssetsResult,
+    error::{AssetsError, AssetsResult},
     index::persistence::{
         FlushHub, IndexFile, flush_source, read_archived,
         schema::{AssetAvailabilityFile, AvailabilityFile, ResourceAvailabilityFile},
@@ -25,6 +25,31 @@ use crate::{
 };
 
 impl AvailabilityIndex {
+    /// Validate every required payload and checkpoint only this index. The
+    /// offline owner holds its publication lock, so the hub cannot be used.
+    pub(crate) fn checkpoint_offline(&self, root: &str, required: &[String]) -> AssetsResult<()> {
+        let directory = self
+            .inner
+            .persisted_path()
+            .and_then(Path::parent)
+            .and_then(Path::parent)
+            .ok_or(AssetsError::UnsupportedBackend)?;
+        if required.is_empty() || self.offline_payload_missing(root, required) {
+            return Err(AssetsError::InvalidKey);
+        }
+        for relative in required {
+            let key = ResourceKey::relative(root, relative);
+            let expected = self.final_len(&key).ok_or(AssetsError::InvalidKey)?;
+            let path = indexed_path(directory, root, relative).ok_or(AssetsError::InvalidKey)?;
+            if !fs::symlink_metadata(path)
+                .is_ok_and(|meta| meta.is_file() && meta.len() == expected)
+            {
+                return Err(AssetsError::InvalidKey);
+            }
+        }
+        flush_source(&*self.inner, true, true).map(|_| ())
+    }
+
     /// Bind this aggregate to a [`FlushHub`] for coordinated flushing.
     /// Called once per `AssetStore` build; subsequent calls are no-ops.
     pub(crate) fn attach_to(&self, hub: &Arc<FlushHub>) {

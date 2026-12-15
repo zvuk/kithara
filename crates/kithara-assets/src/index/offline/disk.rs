@@ -15,9 +15,41 @@ use crate::{
         persistence::{IndexCell, IndexFile, schema::OfflinePinsFile, write_record},
         schema::{ArchivedOfflinePinsFile, OfflinePinEntryFile, OfflinePinStateFile},
     },
+    layout::ResourceKey,
 };
 
 impl OfflinePinIndex {
+    /// Persist invalidation before removing a required payload. Publication
+    /// and protected writes cannot race between that invalidation and deletion.
+    pub(crate) fn with_resource_removal(
+        &self,
+        key: &ResourceKey,
+        remove: impl FnOnce() -> AssetsResult<()>,
+    ) -> AssetsResult<()> {
+        let _guard = self.inner.publication_guard();
+        self.commit_locked(|state| {
+            let mut changed = false;
+            for record in state.entries.values_mut() {
+                if Some(record.asset_root.as_str()) == key.asset_root()
+                    && key.rel_path().is_some_and(|path| {
+                        record
+                            .required_resources
+                            .iter()
+                            .any(|required| required == path)
+                    })
+                    && matches!(record.state, OfflinePinState::AvailableOffline { .. })
+                {
+                    record.state = OfflinePinState::Failed {
+                        reason: "required offline resource removed".to_owned(),
+                    };
+                    changed = true;
+                }
+            }
+            Ok(changed)
+        })?;
+        remove()
+    }
+
     /// Hydrate `path` without replacing it. A missing file starts empty. An
     /// existing empty or corrupt file is kept byte-for-byte and remembered
     /// on the index.

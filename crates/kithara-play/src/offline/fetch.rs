@@ -206,17 +206,11 @@ where
         .publish(launch.generation, launch.record.clone())
 }
 
-/// Checkpoint availability, which barriers the committed payloads, before the
-/// pin is published as [`OfflinePinState::AvailableOffline`].
+/// Publish completion through the store's payload verification and durability gate.
 pub(super) fn finish<S>(launch: &mut Launch<S>, bytes: u64) -> Result<bool, crate::PlayError>
 where
     S: HasPool<u8> + Send + Sync + 'static,
 {
-    launch
-        .inner
-        .store
-        .checkpoint()
-        .map_err(|error| offline(&error))?;
     launch.record.state = OfflinePinState::AvailableOffline { bytes };
     launch
         .inner

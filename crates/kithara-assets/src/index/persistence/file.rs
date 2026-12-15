@@ -120,6 +120,10 @@ impl<S> IndexTarget<S> {
 }
 
 impl<S> IndexCell<S> {
+    pub(crate) fn persisted_path(&self) -> Option<&std::path::Path> {
+        self.target.get().map(|target| target.file.path.as_path())
+    }
+
     /// Points the index at its file; the first target stays.
     pub(crate) fn persist_to(&self, file: IndexFile, write: WriteIndex<S>) {
         let _ = self.target.set(IndexTarget { file, write });

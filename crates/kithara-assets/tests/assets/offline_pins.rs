@@ -159,13 +159,7 @@ fn failed_offline_manifest_write_keeps_no_pin(temp_dir: kithara_test_utils::Test
     let blocker = dir.join("_index").join("offline_pins.bin");
     fs::create_dir_all(blocker.parent().unwrap()).unwrap();
     fs::create_dir(&blocker).unwrap();
-    let pinned = record(
-        "track",
-        None,
-        "root",
-        OfflinePinState::AvailableOffline { bytes: 4 },
-        &["track.bin"],
-    );
+    let pinned = record("track", None, "root", reserving(4), &["track.bin"]);
 
     let error = store.pin_offline(pinned.clone()).unwrap_err();
 
@@ -261,20 +255,8 @@ fn offline_bytes_do_not_consume_streaming_quota(temp_dir: kithara_test_utils::Te
 fn offline_quota_refuses_overflow_and_unpin_releases_it(temp_dir: kithara_test_utils::TestTempDir) {
     let dir = temp_dir.path();
     let store = open_store(dir, None, None, Some(10));
-    let first = record(
-        "first",
-        None,
-        "root-a",
-        OfflinePinState::AvailableOffline { bytes: 6 },
-        &["a.bin"],
-    );
-    let second = record(
-        "second",
-        None,
-        "root-b",
-        OfflinePinState::AvailableOffline { bytes: 6 },
-        &["b.bin"],
-    );
+    let first = record("first", None, "root-a", reserving(6), &["a.bin"]);
+    let second = record("second", None, "root-b", reserving(6), &["b.bin"]);
     store.pin_offline(first.clone()).unwrap();
 
     let error = store.pin_offline(second.clone()).unwrap_err();
@@ -581,13 +563,7 @@ fn failed_download_keeps_its_stored_bytes_in_offline_quota(
         reason: "interrupted".to_owned(),
     };
     store.update_offline(failed.clone()).unwrap();
-    let next = record(
-        "next",
-        None,
-        "next",
-        OfflinePinState::AvailableOffline { bytes: 6 },
-        &["track.bin"],
-    );
+    let next = record("next", None, "next", reserving(6), &["track.bin"]);
     assert!(matches!(
         store.pin_offline(next.clone()),
         Err(AssetsError::OfflineQuotaExceeded { available: 4, .. })
@@ -781,23 +757,216 @@ fn zero_byte_offline_manifest_blocks_mutation_and_keeps_payload(
     assert!(fs::read(&manifest).unwrap().is_empty());
 }
 
+fn completion_store(root: &Path) -> AssetStore<TestPools> {
+    let hub = kithara_assets::FlushHub::new(
+        kithara_platform::CancelScope::new(None).token(),
+        kithara_assets::FlushPolicy {
+            debounce: kithara_platform::time::Duration::from_secs(3_600),
+            force_every_n_ops: std::num::NonZeroUsize::MAX,
+        },
+    );
+    AssetStore::builder(pools())
+        .backend(StorageBackend::Disk {
+            root: root.to_path_buf(),
+        })
+        .layouts(literal_layouts())
+        .flush_hub(hub)
+        .build()
+}
+
+fn publish_completion(
+    store: &AssetStore<TestPools>,
+    pin: OfflinePinRecord,
+    update: bool,
+) -> Result<(), AssetsError> {
+    if update {
+        store.update_offline(pin)
+    } else {
+        store.pin_offline(pin)
+    }
+}
+
 #[kithara::test(native, timeout(Long))]
-fn missing_offline_manifest_admits_a_pin(temp_dir: kithara_test_utils::TestTempDir) {
+#[case::pin(false)]
+#[case::update(true)]
+fn offline_completion_requires_committed_payload_and_persists_availability(
+    #[case] update: bool,
+    temp_dir: kithara_test_utils::TestTempDir,
+) {
     let dir = temp_dir.path();
-    let manifest = dir.join("_index").join("offline_pins.bin");
-    let store = open_store(dir, None, None, None);
+    let store = completion_store(dir);
+    let manifest = dir.join("_index/offline_pins.bin");
     assert!(!manifest.exists());
     let pinned = record(
         "track",
         None,
-        "root",
+        "track",
         OfflinePinState::AvailableOffline { bytes: 4 },
         &["track.bin"],
     );
+    if update {
+        let mut downloading = pinned.clone();
+        downloading.state = reserving(4);
+        store.pin_offline(downloading).unwrap();
+    }
+    assert!(matches!(
+        publish_completion(&store, pinned.clone(), update),
+        Err(AssetsError::InvalidKey)
+    ));
+    let scope = store.scope::<LiteralLayout>(&source("track")).unwrap();
+    let key = scope.key(&resource("track.bin")).unwrap();
+    let writer = pending(store.acquire_resource(&key, None).unwrap());
+    writer.write_at(0, b"data").unwrap();
+    assert!(matches!(
+        publish_completion(&store, pinned.clone(), update),
+        Err(AssetsError::InvalidKey)
+    ));
+    assert!(!matches!(
+        store.offline_pin(&pinned.key).map(|pin| pin.state),
+        Some(OfflinePinState::AvailableOffline { .. })
+    ));
+    drop(writer.commit(Some(4)).unwrap());
+    let availability = dir.join("_index/availability.bin");
+    assert!(
+        !availability.exists(),
+        "background publication must be deferred"
+    );
+    let payload_path = dir.join("track/track.bin");
+    let withheld = dir.join("track/withheld.bin");
+    fs::rename(&payload_path, &withheld).unwrap();
+    assert!(matches!(
+        publish_completion(&store, pinned.clone(), update),
+        Err(AssetsError::InvalidKey)
+    ));
+    fs::rename(&withheld, &payload_path).unwrap();
+    let mut empty = pinned.clone();
+    empty.required_resources.clear();
+    assert!(matches!(
+        publish_completion(&store, empty, update),
+        Err(AssetsError::InvalidKey)
+    ));
+    publish_completion(&store, pinned.clone(), update).unwrap();
+    let bytes = fs::read(&availability).unwrap();
+    let archived = rkyv::access::<
+        kithara_assets::index::schema::ArchivedAvailabilityFile,
+        rkyv::rancor::Error,
+    >(&bytes)
+    .unwrap();
+    let payload = archived
+        .assets
+        .get("track")
+        .unwrap()
+        .resources
+        .get("track.bin")
+        .unwrap();
+    assert!(payload.is_committed);
+    assert_eq!(
+        payload.final_len.as_ref().map(|len| len.to_native()),
+        Some(4)
+    );
+    assert_eq!(store.offline_pin(&pinned.key), Some(pinned.clone()));
+    drop(scope);
+    drop(store);
+    assert_eq!(
+        open_store(dir, None, None, None).offline_pin(&pinned.key),
+        Some(pinned)
+    );
+}
 
-    store.pin_offline(pinned.clone()).unwrap();
+#[kithara::test(native, timeout(Long))]
+#[case::pin(false)]
+#[case::update(true)]
+fn offline_completion_fails_when_availability_cannot_be_checkpointed(
+    #[case] update: bool,
+    temp_dir: kithara_test_utils::TestTempDir,
+) {
+    let dir = temp_dir.path();
+    let store = completion_store(dir);
+    write_bytes(&store, "track", "track.bin", b"data");
+    let pinned = record(
+        "track",
+        None,
+        "track",
+        OfflinePinState::AvailableOffline { bytes: 4 },
+        &["track.bin"],
+    );
+    if update {
+        let mut downloading = pinned.clone();
+        downloading.state = reserving(4);
+        store.pin_offline(downloading).unwrap();
+    }
+    let blocker = dir.join("_index/availability.bin");
+    fs::create_dir_all(&blocker).unwrap();
+    assert!(matches!(
+        publish_completion(&store, pinned.clone(), update),
+        Err(AssetsError::Io(_))
+    ));
+    assert!(!matches!(
+        store.offline_pin(&pinned.key).map(|pin| pin.state),
+        Some(OfflinePinState::AvailableOffline { .. })
+    ));
+    assert!(blocker.is_dir());
+}
 
-    assert!(store.offline_manifest_error().is_none());
-    assert_eq!(store.offline_pin(&pinned.key), Some(pinned));
-    assert!(!fs::read(&manifest).unwrap().is_empty());
+#[kithara::test(native, timeout(Long))]
+#[case::removed(false)]
+#[case::manifest_publish_failed(true)]
+fn required_resource_removal_invalidates_only_dependent_pins(
+    #[case] block_manifest: bool,
+    temp_dir: kithara_test_utils::TestTempDir,
+) {
+    let dir = temp_dir.path();
+    let store = completion_store(dir);
+    write_bytes(&store, "track", "high.bin", b"high");
+    write_bytes(&store, "track", "low.bin", b"low");
+    let high = record(
+        "track",
+        Some("high"),
+        "track",
+        OfflinePinState::AvailableOffline { bytes: 4 },
+        &["high.bin"],
+    );
+    let shared = record(
+        "track",
+        Some("shared"),
+        "track",
+        OfflinePinState::AvailableOffline { bytes: 4 },
+        &["high.bin"],
+    );
+    let low = record(
+        "track",
+        Some("low"),
+        "track",
+        OfflinePinState::AvailableOffline { bytes: 3 },
+        &["low.bin"],
+    );
+    for pin in [&high, &shared, &low] {
+        store.pin_offline(pin.clone()).unwrap();
+    }
+    let manifest = dir.join("_index/offline_pins.bin");
+    if block_manifest {
+        fs::remove_file(&manifest).unwrap();
+        fs::create_dir(&manifest).unwrap();
+    }
+    let scope = store.scope::<LiteralLayout>(&source("track")).unwrap();
+    let key = scope.key(&resource("high.bin")).unwrap();
+    let result = store.remove_resource(&key);
+    if block_manifest {
+        assert!(matches!(result, Err(AssetsError::Io(_))));
+        assert_eq!(store.offline_pin(&high.key), Some(high));
+        assert_eq!(store.offline_pin(&shared.key), Some(shared));
+        assert!(file_exists(dir, "track", "high.bin"));
+    } else {
+        result.unwrap();
+        for pin in [&high, &shared] {
+            assert!(matches!(
+                store.offline_pin(&pin.key).unwrap().state,
+                OfflinePinState::Failed { .. }
+            ));
+        }
+        assert!(!file_exists(dir, "track", "high.bin"));
+        assert_eq!(store.final_len(&key), None);
+    }
+    assert_eq!(store.offline_pin(&low.key), Some(low));
+    assert!(file_exists(dir, "track", "low.bin"));
 }
