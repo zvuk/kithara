@@ -490,6 +490,7 @@ fn draft_identity_excludes_verdict_and_full_verification_keeps_it() {
     for kind in ["quarantine", "merge-request", "main"] {
         let env = BTreeMap::from([("KITHARA_PIPELINE_KIND", kind)]);
         let decision = scheduled(&config, "verdict", &env).expect("full verdict");
-        assert_blocking(&decision, "verdict");
+        assert_eq!(decision.when.as_deref(), Some("always"), "{kind}");
+        assert_ne!(decision.allow_failure, Some(true), "{kind}");
     }
 }

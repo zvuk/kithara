@@ -3207,19 +3207,26 @@ fn manual_jobs_never_block_verdict_or_strand_dependent_jobs_in_created_state() {
                 })
                 .collect();
 
-            let verdict = decisions
-                .get("verdict")
-                .unwrap_or_else(|| panic!("{kind}/{profile}: verdict must run"));
-            assert_eq!(
-                verdict.when.as_deref(),
-                Some("always"),
-                "{kind}/{profile}: verdict must always run"
-            );
-            for needed in &verdict_needs {
+            if kind == "branch" {
                 assert!(
-                    !manual_jobs.contains(needed),
-                    "{kind}/{profile}: manual `{needed}` would block verdict"
+                    !decisions.contains_key("verdict"),
+                    "{kind}/{profile}: draft must not schedule verdict"
                 );
+            } else {
+                let verdict = decisions
+                    .get("verdict")
+                    .unwrap_or_else(|| panic!("{kind}/{profile}: verdict must run"));
+                assert_eq!(
+                    verdict.when.as_deref(),
+                    Some("always"),
+                    "{kind}/{profile}: verdict must always run"
+                );
+                for needed in &verdict_needs {
+                    assert!(
+                        !manual_jobs.contains(needed),
+                        "{kind}/{profile}: manual `{needed}` would block verdict"
+                    );
+                }
             }
 
             for job in decisions.keys() {
