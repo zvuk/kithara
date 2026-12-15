@@ -8,7 +8,7 @@ use kithara::{
     hls::{Hls, HlsConfig, HlsEvent, HlsFailure},
     net::NetError,
     platform::{CancelToken, sync::Arc},
-    play::{LoadRefusal, PlayWorker, PlayWorkerConfig, SourceFailure, SourceFailureKind, TrackConfig},
+    play::{PlayWorker, PlayWorkerConfig, SourceFailure, SourceFailureKind, TrackConfig},
     stream::{AudioCodec, ContainerFormat, MediaInfo},
 };
 use kithara_integration_tests::{
@@ -153,7 +153,7 @@ async fn assert_refused_segment_settles_typed(
     assert!(
         matches!(
             other.cause.as_deref(),
-            Some(NetError::Status { status: got, .. }) if *got == status
+            Some(NetError::Status { status: got, .. }) if got.get() == status
         ),
         "the typed network cause must survive the settlement, got {:?}",
         other.cause
