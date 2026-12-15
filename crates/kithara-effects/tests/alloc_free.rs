@@ -44,21 +44,19 @@ fn reverb_process_reset_and_tail_retirement_never_allocate() {
             (2, f64::from(Width::MIN)),
             (0, f64::from(Decay::MIN)),
         ] {
-            reverb
-                .set(kithara_effects::FxParamChange { index, value })
-                .unwrap();
+            reverb.set(FxParamChange { index, value }).unwrap();
         }
         reverb
             .process([&[1.0], &[-0.5]], [&mut left[..1], &mut right[..1]])
             .unwrap();
         reverb
-            .set(kithara_effects::FxParamChange {
+            .set(FxParamChange {
                 index: 0,
                 value: f64::from(Decay::MAX),
             })
             .unwrap();
         reverb
-            .set(kithara_effects::FxParamChange {
+            .set(FxParamChange {
                 index: 0,
                 value: f64::from(Decay::MIN),
             })
@@ -109,9 +107,7 @@ fn chorus_process_set_retune_and_tail_retirement_never_allocate() {
             (0, f64::from(BaseDelay::MIN)),
             (2, f64::from(Depth::MIN)),
         ] {
-            chorus
-                .set(kithara_effects::FxParamChange { index, value })
-                .unwrap();
+            chorus.set(FxParamChange { index, value }).unwrap();
         }
         chorus
             .process(
@@ -162,9 +158,7 @@ fn phaser_process_set_retune_and_tail_retirement_never_allocate() {
             (2, f64::from(phaser::Center::MAX)),
             (3, f64::from(phaser::PhaserFeedback::MIN)),
         ] {
-            phaser
-                .set(kithara_effects::FxParamChange { index, value })
-                .unwrap();
+            phaser.set(FxParamChange { index, value }).unwrap();
         }
         phaser
             .process(
@@ -213,7 +207,7 @@ fn sub_mono_process_set_retune_reset_and_tail_retirement_never_allocate() {
         }
         for value in [Frequency::MIN, Frequency::DEFAULT, Frequency::MAX] {
             sub_mono
-                .set(kithara_effects::FxParamChange {
+                .set(FxParamChange {
                     index: 0,
                     value: f64::from(value),
                 })
@@ -226,7 +220,7 @@ fn sub_mono_process_set_retune_reset_and_tail_retirement_never_allocate() {
             )
             .unwrap();
         sub_mono
-            .set(kithara_effects::FxParamChange {
+            .set(FxParamChange {
                 index: 0,
                 value: f64::from(Frequency::MIN),
             })
