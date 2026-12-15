@@ -39,7 +39,6 @@ pub(crate) fn get_u64(val: &JsValue, key: &str) -> Option<u64> {
     if let Some(big) = raw.dyn_ref::<js_sys::BigInt>() {
         return u64::try_from(big.clone()).ok();
     }
-    // Beyond MAX_SAFE_INTEGER a `Number` no longer names whole integers.
     const MAX_SAFE_INTEGER: f64 = 9_007_199_254_740_991.0;
     let number = raw.as_f64()?;
     if number.is_finite() && number >= 0.0 && number.fract() == 0.0 && number <= MAX_SAFE_INTEGER {
