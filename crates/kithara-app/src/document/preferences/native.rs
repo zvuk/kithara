@@ -1,5 +1,9 @@
-use std::path::{Path, PathBuf};
+use std::{
+    io::Write,
+    path::{Path, PathBuf},
+};
 
+use kithara::platform::time::SystemTime;
 use serde_yaml_ng::{Mapping, Value};
 
 use super::{
@@ -7,8 +11,12 @@ use super::{
     ApplyClass,
 };
 
-/// The admitted document keys and their application contract.
-const KEYS: &[(&str, ApplyClass)] = &[("app.eq_bands", ApplyClass::Now)];
+mod consts {
+    use super::ApplyClass;
+
+    /// The admitted document keys and their application contract.
+    pub(super) const KEYS: &[(&str, ApplyClass)] = &[("app.eq_bands", ApplyClass::Now)];
+}
 
 /// The user layer, validated against the same schema as the lower layers.
 #[derive(Clone, Debug)]
@@ -32,7 +40,8 @@ impl Preferences {
     }
 
     fn class(key: &str) -> Result<ApplyClass, LoadError> {
-        KEYS.iter()
+        consts::KEYS
+            .iter()
             .find_map(|(admitted, class)| (*admitted == key).then_some(*class))
             .ok_or_else(|| LoadError::Schema {
                 resource: "preferences".to_string(),
@@ -52,9 +61,9 @@ impl Preferences {
             } else {
                 format!("{prefix}.{name}")
             };
-            if KEYS.iter().any(|(key, _)| *key == path) {
+            if consts::KEYS.iter().any(|(key, _)| *key == path) {
                 admitted.insert(key, value);
-            } else if KEYS
+            } else if consts::KEYS
                 .iter()
                 .any(|(key, _)| key.starts_with(&format!("{path}.")))
             {
@@ -71,7 +80,7 @@ impl Preferences {
         base: Value,
         lookup: &dyn Fn(&str) -> Option<String>,
     ) -> Result<(Self, Vec<String>), LoadError> {
-        let mut warnings = Vec::new();
+        let mut warnings: Vec<String> = Vec::new();
         let patch = match std::fs::read_to_string(&path) {
             Ok(text) => {
                 let parsed = serde_yaml_ng::from_str::<Value>(&text)
@@ -96,8 +105,8 @@ impl Preferences {
                             &Value::Mapping(Mapping::new()),
                             lookup,
                         )?;
-                        let timestamp = std::time::SystemTime::now()
-                            .duration_since(std::time::UNIX_EPOCH)
+                        let timestamp = SystemTime::now()
+                            .duration_since(SystemTime::UNIX_EPOCH)
                             .map_err(|error| LoadError::Schema {
                                 resource: "preferences quarantine timestamp".to_string(),
                                 detail: error.to_string(),
@@ -142,11 +151,9 @@ impl Preferences {
     }
 
     fn edit(&mut self, key: &str, value: Option<Value>) -> Result<ApplyClass, LoadError> {
-        use std::io::Write;
-
         let class = Self::class(key)?;
         let mut candidate = self.patch.clone();
-        Self::edit_path(&mut candidate, &key.split('.').collect::<Vec<_>>(), value);
+        Self::edit_path(&mut candidate, key, value);
         Config::validate_preferences(&self.base, &candidate, &crate::baked::secret)?;
         let text = serde_yaml_ng::to_string(&candidate).map_err(|source| LoadError::Parse {
             path: self.path.clone(),
@@ -180,17 +187,15 @@ impl Preferences {
         Ok(class)
     }
 
-    fn edit_path(tree: &mut Value, path: &[&str], value: Option<Value>) {
-        let Some((head, tail)) = path.split_first() else {
-            return;
-        };
+    fn edit_path(tree: &mut Value, path: &str, value: Option<Value>) {
+        let (head, tail) = path.split_once('.').unwrap_or((path, ""));
         if !tree.is_mapping() {
             *tree = Value::Mapping(Mapping::new());
         }
         let Value::Mapping(mapping) = tree else {
             return;
         };
-        let key = Value::String((*head).to_string());
+        let key = Value::String(head.to_string());
         if tail.is_empty() {
             if let Some(value) = value {
                 mapping.insert(key, value);

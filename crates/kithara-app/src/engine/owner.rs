@@ -62,7 +62,7 @@ impl Engine {
             event_bus,
             &config.shutdown,
         );
-        let eq_mode = EqMode::from_band_count(config.eq_bands);
+        let eq_mode = EqMode::from(config.eq_bands);
         let engine = Self {
             accepted_tempo,
             broadcast,

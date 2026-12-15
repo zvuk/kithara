@@ -36,18 +36,19 @@ pub enum EqMode {
     FourBand,
 }
 
-impl EqMode {
-    const FOUR_BANDS: [&str; 4] = ["low", "low_mid", "high_mid", "high"];
-    const THREE_BANDS: [&str; 3] = ["low", "mid", "high"];
-
-    #[must_use]
-    pub(crate) fn from_band_count(count: usize) -> Self {
+impl From<usize> for EqMode {
+    fn from(count: usize) -> Self {
         if count == Self::FourBand.bands().len() {
             Self::FourBand
         } else {
             Self::ThreeBand
         }
     }
+}
+
+impl EqMode {
+    const FOUR_BANDS: [&str; 4] = ["low", "low_mid", "high_mid", "high"];
+    const THREE_BANDS: [&str; 3] = ["low", "mid", "high"];
 
     #[must_use]
     pub(crate) fn band(self, name: &str) -> Option<usize> {
@@ -732,7 +733,7 @@ mod tests {
             config.apply(document.app());
             config.queue = document.queue();
             assert_eq!(config.queue.mixer.eq_bands, Some(3));
-            assert_eq!(EqMode::from_band_count(config.eq_bands), EqMode::FourBand);
+            assert_eq!(EqMode::from(config.eq_bands), EqMode::FourBand);
             let host = pools::host(HostConfig::offline(config.worker.pools().clone()).build())
                 .expect("restart host");
             Ok::<_, Infallible>(
