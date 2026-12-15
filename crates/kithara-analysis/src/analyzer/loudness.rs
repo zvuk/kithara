@@ -12,7 +12,7 @@ use kithara_dsp::{
     interp::sinc_hann_weights,
     scale_add, sum_squares,
 };
-use kithara_signal::{ChannelLayout, Speakers};
+use kithara_signal::{ChannelLayout, FrameCoverage, Speakers};
 use num_traits::ToPrimitive;
 use rangemap::RangeSet;
 

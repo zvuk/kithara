@@ -144,6 +144,12 @@ impl LoudnessResume {
         if stored != counted {
             return Err(BlobError::Corrupt);
         }
+        self.validate_continuous_prefix(analysis)
+    }
+
+    /// Continuous filter state must stand at the snapshot's measured source prefix.
+    #[cfg(feature = "analysis-loudness")]
+    fn validate_continuous_prefix(&self, analysis: &TrackAnalysis) -> Result<(), BlobError> {
         if let Some(state) = &self.continuous {
             let prefix = match self.measured.as_slice() {
                 [] => 0,
