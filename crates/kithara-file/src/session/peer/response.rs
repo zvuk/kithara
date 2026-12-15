@@ -146,6 +146,9 @@ where
     }
 
     pub(super) fn fail_current_epoch(&self, epoch: &WriterEpoch<S>, reason: FileIoError) {
+        if let Some(cause) = reason.cause.as_deref() {
+            let _ = self.fetch_cause.set(cause.clone());
+        }
         let text = reason.message;
         if let Some(result) = epoch.fail(text.clone()).current() {
             let message = match result {

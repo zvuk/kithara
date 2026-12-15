@@ -75,6 +75,17 @@ where
         StreamError::Source(FileSourceError::Storage(StorageError::Cancelled).into())
     }
 
+    /// The error a reader surfaces for the session's failure: the typed
+    /// network cause when the fetch failed over HTTP — so a refused request
+    /// classifies at the loader instead of arriving as text — and `fallback`
+    /// otherwise.
+    fn fetch_failure_error(&self, fallback: StreamSourceError) -> StreamSourceError {
+        self.inner
+            .fetch_cause
+            .get()
+            .map_or(fallback, |net| StreamSourceError::Net(net.clone()))
+    }
+
     fn ensure_not_cancelled(&self) -> StreamResult<()> {
         if self.inner.source.cancel.is_cancelled() {
             return Err(Self::cancelled_error());
@@ -85,9 +96,9 @@ where
     fn ensure_realtime_not_terminal(&self) -> StreamResult<()> {
         self.inner.refresh_unmanaged_terminal();
         match self.inner.terminal_state() {
-            FileTerminalState::Failed => {
-                Err(StreamError::Source(StreamSourceError::SegmentUnavailable))
-            }
+            FileTerminalState::Failed => Err(StreamError::Source(
+                self.fetch_failure_error(StreamSourceError::SegmentUnavailable),
+            )),
             FileTerminalState::Cancelled => Err(Self::cancelled_error()),
             FileTerminalState::Active | FileTerminalState::Committed => Ok(()),
         }
@@ -95,9 +106,9 @@ where
 
     fn ensure_storage_not_terminal(&self) -> StreamResult<()> {
         match self.inner.asset.reader.status() {
-            ResourceStatus::Failed(reason) => Err(StreamError::Source(
+            ResourceStatus::Failed(reason) => Err(StreamError::Source(self.fetch_failure_error(
                 FileSourceError::Storage(StorageError::Failed(reason)).into(),
-            )),
+            ))),
             ResourceStatus::Cancelled => Err(Self::cancelled_error()),
             ResourceStatus::Active | ResourceStatus::Committed { .. } => Ok(()),
         }
@@ -184,9 +195,9 @@ where
                 NotReadyCause::SourcePending,
             ))),
             ResourceStatus::Committed { .. } => Ok(ReadOutcome::Eof),
-            ResourceStatus::Failed(reason) => Err(StreamError::Source(
+            ResourceStatus::Failed(reason) => Err(StreamError::Source(self.fetch_failure_error(
                 FileSourceError::Storage(StorageError::Failed(reason)).into(),
-            )),
+            ))),
             ResourceStatus::Cancelled => Err(StreamError::Source(
                 FileSourceError::Storage(StorageError::Cancelled).into(),
             )),
