@@ -537,6 +537,10 @@ impl<'a> HostStorage<'a> {
                     if !is_idle(&pipeline_path, deadline) {
                         continue;
                     }
+                    let Ok(Some(eviction)) = kithara_devtools::lease::evict(&pipeline_path) else {
+                        info!(path = %pipeline_path.display(), "keeping leased or unfenced pipeline checkout");
+                        continue;
+                    };
                     if self.pipeline_checkout_is_protected(&pipeline_path, age) {
                         info!(path = %pipeline_path.display(), "keeping pipeline checkout published during liveness check");
                         continue;
@@ -551,14 +555,15 @@ impl<'a> HostStorage<'a> {
                     if fs::rename(&pipeline_path, &retired).is_err() {
                         continue;
                     }
-                    if self.pipeline_checkout_is_protected(&retired, age)
-                        || !is_idle(&retired, Instant::now() + Duration::from_secs(15))
+                    if !is_idle(&retired, Instant::now() + Duration::from_secs(15))
+                        || self.pipeline_checkout_is_protected(&retired, age)
                     {
                         let _ = fs::rename(&retired, &pipeline_path);
                         continue;
                     }
                     info!(path = %pipeline_path.display(), "removing stale pipeline checkout");
                     self.remove_path(&retired)?;
+                    drop(eviction);
                 }
             }
         }
@@ -2628,6 +2633,47 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn cleanup_retains_pipeline_checkout_published_during_second_lsof_probe() {
+        let directory = tempfile::tempdir().unwrap();
+        let host_root = directory.path().join("host");
+        let build_root = directory.path().join("builds");
+        fs::create_dir_all(&host_root).unwrap();
+        fs::create_dir_all(&build_root).unwrap();
+        let mut cfg = config(&host_root);
+        cfg.host.build_root = Some(build_root.clone());
+        cfg.host.pipeline_checkout_cleanup = None;
+
+        let pipeline = build_root.join("workspaces/gitlab/disrupt/kithara/2382115");
+        let job_dir = pipeline.join("apple-ios-test/1");
+        fs::create_dir_all(&job_dir).unwrap();
+        age_tree(&pipeline, SystemTime::now() - 2 * HostStorage::DAY);
+
+        let process = Process::new(directory.path(), BTreeMap::new());
+        let storage = HostStorage::for_test(&cfg, &process).unwrap();
+        let probes = std::cell::Cell::new(0_usize);
+
+        storage
+            .prune_stale_pipeline_checkouts_with(HostStorage::DAY, &|path, _| {
+                let count = probes.get() + 1;
+                probes.set(count);
+                if count == 2 {
+                    fs::write(
+                        path.join("apple-ios-test/1")
+                            .join(consts::IOS_BUILD_RETENTION_MARKER),
+                        "",
+                    )
+                    .unwrap();
+                }
+                true
+            })
+            .unwrap();
+
+        assert_eq!(probes.get(), 2);
+        assert!(pipeline.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn cleanup_retains_pipeline_checkout_published_during_lsof_probe() {
         let directory = tempfile::tempdir().unwrap();
         let host_root = directory.path().join("host");
@@ -2655,6 +2701,47 @@ mod tests {
             })
             .unwrap();
 
+        assert!(pipeline.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cleanup_retains_pipeline_checkout_published_during_second_lsof_probe() {
+        let directory = tempfile::tempdir().unwrap();
+        let host_root = directory.path().join("host");
+        let build_root = directory.path().join("builds");
+        fs::create_dir_all(&host_root).unwrap();
+        fs::create_dir_all(&build_root).unwrap();
+        let mut cfg = config(&host_root);
+        cfg.host.build_root = Some(build_root.clone());
+        cfg.host.pipeline_checkout_cleanup = None;
+
+        let pipeline = build_root.join("workspaces/gitlab/disrupt/kithara/2382115");
+        let job_dir = pipeline.join("apple-ios-test/1");
+        fs::create_dir_all(&job_dir).unwrap();
+        age_tree(&pipeline, SystemTime::now() - 2 * HostStorage::DAY);
+
+        let process = Process::new(directory.path(), BTreeMap::new());
+        let storage = HostStorage::for_test(&cfg, &process).unwrap();
+        let probes = std::cell::Cell::new(0_usize);
+
+        storage
+            .prune_stale_pipeline_checkouts_with(HostStorage::DAY, &|path, _| {
+                let count = probes.get() + 1;
+                probes.set(count);
+                if count == 2 {
+                    fs::write(
+                        path.join("apple-ios-test/1")
+                            .join(consts::IOS_BUILD_RETENTION_MARKER),
+                        "",
+                    )
+                    .unwrap();
+                }
+                true
+            })
+            .unwrap();
+
+        assert_eq!(probes.get(), 2);
         assert!(pipeline.exists());
     }
 
