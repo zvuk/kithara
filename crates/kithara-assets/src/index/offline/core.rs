@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, HashSet};
 
 use kithara_platform::sync::{Arc, Mutex};
 
+use super::quota::quota_block;
 use crate::{
     consts::MISSING_OFFLINE_PAYLOAD,
     error::{AssetsError, AssetsResult},
@@ -291,36 +292,6 @@ impl OfflinePinIndex {
 
 fn publish_durable(cell: &IndexCell<Mutex<OfflineState>>) -> AssetsResult<()> {
     Flushable::flush_durable(cell)
-}
-
-fn quota_block(
-    state: &OfflineState,
-    quota: Option<u64>,
-    next: &OfflinePinRecord,
-    availability: &AvailabilityIndex,
-) -> Option<AssetsError> {
-    let quota = quota?;
-    let reservation = |record: &OfflinePinRecord| {
-        record
-            .state
-            .reserved_bytes()
-            .max(availability.offline_bytes(&record.asset_root, &[]))
-    };
-    let retained = state
-        .entries
-        .values()
-        .filter(|record| record.key != next.key)
-        .map(reservation)
-        .fold(0u64, u64::saturating_add);
-    let new_bytes = reservation(next);
-    if new_bytes <= quota.saturating_sub(retained) && retained <= quota {
-        return None;
-    }
-    Some(AssetsError::OfflineQuotaExceeded {
-        required: new_bytes,
-        available: quota.saturating_sub(retained),
-        quota,
-    })
 }
 
 pub(super) fn validate_record(record: &OfflinePinRecord) -> AssetsResult<()> {

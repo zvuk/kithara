@@ -16,6 +16,7 @@ use axum::{
     response::Response,
     routing::get,
 };
+use kithara_abr::AbrMode;
 use kithara_assets::{AssetLayoutRegistry, AssetStore, StorageBackend};
 use kithara_audio::{AudioReader, ChunkOutcome};
 use kithara_download::{Downloader, DownloaderConfig};
@@ -331,10 +332,94 @@ async fn hls_resume_skips_a_committed_segment() {
     manager.shutdown().await;
     drop(manager);
     assert_eq!(
-        pull_frames(source, disk_store(dir.path(), layouts), downloader()).await,
+        pull_frames(
+            source,
+            disk_store(dir.path(), layouts),
+            downloader(),
+            AbrMode::default(),
+        )
+        .await,
         1_024,
     );
     assert_eq!(gate.hits.lock().expect("hit log").len(), hits);
+}
+
+#[kithara::test(tokio, native)]
+async fn hls_pin_caches_every_variant_playlist_but_only_selected_media() {
+    let wav = assets::fixed_constant_wav_cd_half_1024().bytes().to_vec();
+    let middle = 44 + (wav.len() - 44) / 2;
+    let gate = Arc::new(Gate {
+        hits: std::sync::Mutex::new(Vec::new()),
+        block_tail: AtomicBool::new(false),
+        fail_suffix: std::sync::Mutex::new(String::new()),
+        refuse: AtomicBool::new(false),
+        delay: AtomicBool::new(false),
+    });
+    let mut files = HashMap::new();
+    files.insert(
+        "/master.m3u8".to_string(),
+        b"#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-STREAM-INF:BANDWIDTH=64000\nlow.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=128000\nhigh.m3u8\n".to_vec(),
+    );
+    for rendition in ["low", "high"] {
+        files.insert(
+            format!("/{rendition}.m3u8"),
+            format!("#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:1\n#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-MAP:URI=\"{rendition}-init.wav\"\n#EXTINF:0.012,\n{rendition}-seg0.wav\n#EXTINF:0.012,\n{rendition}-seg1.wav\n#EXT-X-ENDLIST\n").into_bytes(),
+        );
+        files.insert(format!("/{rendition}-init.wav"), wav[..44].to_vec());
+        files.insert(format!("/{rendition}-seg0.wav"), wav[44..middle].to_vec());
+        files.insert(format!("/{rendition}-seg1.wav"), wav[middle..].to_vec());
+    }
+    let server = TestHttpServer::new(files_router(files, Arc::clone(&gate))).await;
+    let dir = kithara_test_utils::TestTempDir::new();
+    let layouts = AssetLayoutRegistry::default();
+    let store = disk_store(dir.path(), layouts.clone());
+    let manager = manager(store.clone());
+    let source = server.url("/master.m3u8");
+    let key = manager
+        .pin(OfflinePinRequest {
+            source: source.clone(),
+            variant: Some("high.m3u8".to_string()),
+        })
+        .expect("pin");
+    until_status(&manager, &key, |status| {
+        matches!(status, OfflineDownloadStatus::AvailableOffline)
+    })
+    .await;
+    assert_eq!(
+        starts_at(&gate, "/low.m3u8", 0),
+        1,
+        "the unselected media playlist is cached"
+    );
+    for path in ["/high-init.wav", "/high-seg0.wav", "/high-seg1.wav"] {
+        assert_eq!(starts_at(&gate, path, 0), 1, "{path} was not downloaded");
+    }
+    assert!(
+        gate.hits
+            .lock()
+            .expect("hit log")
+            .iter()
+            .all(|(path, _)| !path.starts_with("/low-")),
+        "the unselected rendition's media was requested"
+    );
+    let hits = gate.hits.lock().expect("hit log").len();
+    gate.refuse.store(true, Ordering::Relaxed);
+    manager.shutdown().await;
+    store.checkpoint().expect("checkpoint");
+    drop(manager);
+    drop(store);
+    let frames = pull_frames(
+        source,
+        disk_store(dir.path(), layouts),
+        downloader(),
+        AbrMode::manual(1),
+    )
+    .await;
+    assert_eq!(frames, 1_024);
+    assert_eq!(
+        gate.hits.lock().expect("hit log").len(),
+        hits,
+        "offline playback issued a network request"
+    );
 }
 
 #[kithara::test(tokio, native)]
@@ -373,7 +458,7 @@ async fn refreshed_query_token_decodes_offline_with_the_network_refusing() {
     drop(manager);
     drop(store);
     let reopened = disk_store(&root, layouts);
-    let frames = pull_frames(refreshed, reopened, downloader()).await;
+    let frames = pull_frames(refreshed, reopened, downloader(), AbrMode::default()).await;
     assert_eq!(frames, 4_096);
     assert_eq!(
         gate.hits.lock().expect("hit log").len(),
@@ -382,8 +467,14 @@ async fn refreshed_query_token_decodes_offline_with_the_network_refusing() {
     );
 }
 
-async fn pull_frames(url: Url, store: AssetStore<TestPools>, downloader: Downloader) -> usize {
+async fn pull_frames(
+    url: Url,
+    store: AssetStore<TestPools>,
+    downloader: Downloader,
+    mode: AbrMode,
+) -> usize {
     let config: ResourceConfig<TestPools> = ResourceConfig::for_src(ResourceSrc::Url(url))
+        .initial_abr_mode(mode)
         .store(store)
         .downloader(downloader)
         .events(EventBus::new(16))

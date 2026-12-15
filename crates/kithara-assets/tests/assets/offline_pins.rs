@@ -70,6 +70,27 @@ fn file_exists(dir: &Path, asset_root: &str, rel: &str) -> bool {
     dir.join(asset_root).join(rel).is_file()
 }
 
+fn reserving(total: u64) -> OfflinePinState {
+    OfflinePinState::Downloading {
+        bytes: 0,
+        total: Some(total),
+    }
+}
+
+fn other_root_reservation() -> OfflinePinRecord {
+    record("other", None, "other", reserving(5), &["other.bin"])
+}
+
+fn assert_quota_refused(store: &AssetStore<TestPools>, refused: OfflinePinRecord) {
+    let key = refused.key.clone();
+    let error = store.pin_offline(refused).unwrap_err();
+    assert!(
+        matches!(error, AssetsError::OfflineQuotaExceeded { quota: 10, .. }),
+        "{error:?}"
+    );
+    assert!(store.offline_pin(&key).is_none());
+}
+
 #[kithara::test(timeout(Long))]
 fn memory_backend_refuses_durable_offline_pins() {
     let store = AssetStore::builder(pools())
@@ -325,6 +346,103 @@ fn update_offline_enforces_quota_as_bytes_grow(temp_dir: kithara_test_utils::Tes
 }
 
 #[kithara::test(native, timeout(Long))]
+#[case::unpin_first(true)]
+#[case::unpin_second(false)]
+fn variants_of_one_cached_root_charge_its_bytes_once(
+    #[case] unpin_first: bool,
+    temp_dir: kithara_test_utils::TestTempDir,
+) {
+    let dir = temp_dir.path();
+    let store = open_store(dir, Some(1), None, Some(10));
+    let root = layout_root(&store, "shared");
+    write_bytes(&store, "shared", "track.bin", b"stored");
+    let [first, second] = ["hq", "lq"].map(|variant| {
+        record(
+            "track",
+            Some(variant),
+            &root,
+            OfflinePinState::AvailableOffline { bytes: 6 },
+            &["track.bin"],
+        )
+    });
+    store.pin_offline(first.clone()).unwrap();
+    store.pin_offline(second.clone()).unwrap();
+    assert_quota_refused(&store, other_root_reservation());
+
+    let (unpinned, remaining) = if unpin_first {
+        (first, second)
+    } else {
+        (second, first)
+    };
+    store.unpin_offline(&unpinned.key).unwrap();
+    assert_eq!(store.offline_pin(&remaining.key), Some(remaining.clone()));
+    for name in ["s0", "s1", "s2"] {
+        write_bytes(&store, name, "track.bin", name.as_bytes());
+    }
+    assert!(file_exists(dir, &root, "track.bin"));
+    assert!(!file_exists(dir, "s0", "track.bin"));
+    assert_quota_refused(&store, other_root_reservation());
+
+    store.unpin_offline(&remaining.key).unwrap();
+    store.pin_offline(other_root_reservation()).unwrap();
+}
+
+#[kithara::test(native, timeout(Long))]
+#[case::both_missing(false)]
+#[case::first_stored(true)]
+fn distinct_resources_of_one_root_keep_separate_reservations(
+    #[case] first_stored: bool,
+    temp_dir: kithara_test_utils::TestTempDir,
+) {
+    let store = open_store(temp_dir.path(), None, None, Some(10));
+    let root = layout_root(&store, "shared");
+    let first_state = if first_stored {
+        write_bytes(&store, "shared", "hq.bin", b"stored");
+        OfflinePinState::AvailableOffline { bytes: 6 }
+    } else {
+        reserving(6)
+    };
+    let first = record("track", Some("hq"), &root, first_state, &["hq.bin"]);
+    store.pin_offline(first.clone()).unwrap();
+
+    assert_quota_refused(
+        &store,
+        record("track", Some("lq"), &root, reserving(6), &["lq.bin"]),
+    );
+    assert_eq!(store.offline_pin(&first.key), Some(first));
+}
+
+#[kithara::test(native, timeout(Long))]
+#[case::unpin_first(true)]
+#[case::unpin_second(false)]
+fn identical_missing_resources_share_one_reservation(
+    #[case] unpin_first: bool,
+    temp_dir: kithara_test_utils::TestTempDir,
+) {
+    let store = open_store(temp_dir.path(), None, None, Some(10));
+    let root = layout_root(&store, "shared");
+    let [mut first, second] = ["hq", "lq"]
+        .map(|variant| record("track", Some(variant), &root, reserving(6), &["track.bin"]));
+    store.pin_offline(first.clone()).unwrap();
+    store.pin_offline(second.clone()).unwrap();
+    first.state = reserving(9);
+    store.update_offline(first.clone()).unwrap();
+    assert_quota_refused(&store, other_root_reservation());
+
+    let (unpinned, remaining) = if unpin_first {
+        (first, second)
+    } else {
+        (second, first)
+    };
+    store.unpin_offline(&unpinned.key).unwrap();
+    assert_eq!(store.offline_pin(&remaining.key), Some(remaining.clone()));
+    assert_quota_refused(&store, other_root_reservation());
+
+    store.unpin_offline(&remaining.key).unwrap();
+    store.pin_offline(other_root_reservation()).unwrap();
+}
+
+#[kithara::test(native, timeout(Long))]
 fn unpin_returns_unleased_root_to_eviction(temp_dir: kithara_test_utils::TestTempDir) {
     let dir = temp_dir.path();
     let store = open_store(dir, Some(1), None, None);
@@ -504,4 +622,37 @@ fn offline_pin_rejects_paths_outside_the_store(temp_dir: kithara_test_utils::Tes
         Err(AssetsError::InvalidKey)
     ));
     assert!(store.offline_pins().is_empty());
+}
+
+#[kithara::test(native, timeout(Long))]
+fn offline_reservation_sum_cannot_wrap_at_the_largest_quota(
+    temp_dir: kithara_test_utils::TestTempDir,
+) {
+    let store = open_store(temp_dir.path(), None, None, Some(u64::MAX));
+    store
+        .pin_offline(record(
+            "first",
+            None,
+            "first",
+            reserving(u64::MAX),
+            &["first.bin"],
+        ))
+        .unwrap();
+    let error = store
+        .pin_offline(record(
+            "second",
+            None,
+            "second",
+            reserving(1),
+            &["second.bin"],
+        ))
+        .unwrap_err();
+    assert!(matches!(
+        error,
+        AssetsError::OfflineQuotaExceeded {
+            required: 1,
+            available: 0,
+            quota: u64::MAX
+        }
+    ));
 }

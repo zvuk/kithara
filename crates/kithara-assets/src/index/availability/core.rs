@@ -1,6 +1,10 @@
 #![forbid(unsafe_code)]
 
-use std::{collections::HashMap, ops::Range, path::PathBuf};
+use std::{
+    collections::{BTreeMap, HashMap},
+    ops::Range,
+    path::PathBuf,
+};
 
 use arc_swap::ArcSwap;
 use dashmap::DashMap;
@@ -28,6 +32,13 @@ impl Availability {
             return true;
         }
         self.ranges.gaps(range).next().is_none()
+    }
+
+    fn present_bytes(&self) -> u64 {
+        self.ranges
+            .iter()
+            .map(|range| range.end - range.start)
+            .fold(0u64, u64::saturating_add)
     }
 
     pub(super) fn insert(&mut self, range: Range<u64>) -> bool {
@@ -310,6 +321,18 @@ impl AvailabilityIndex {
         }
     }
 
+    /// One coherent byte-count snapshot per resource under an asset root.
+    pub(crate) fn offline_resource_bytes(&self, root: &str) -> BTreeMap<String, u64> {
+        let tree = self.inner.state.assets.load();
+        let Some(asset) = tree.get(root) else {
+            return BTreeMap::new();
+        };
+        asset
+            .iter()
+            .map(|(path, entry)| (path.clone(), entry.load().present_bytes()))
+            .collect()
+    }
+
     /// Verified present bytes, including an active transfer's ranges.
     pub(crate) fn offline_bytes(&self, root: &str, required: &[String]) -> u64 {
         let tree = self.inner.state.assets.load();
@@ -319,14 +342,7 @@ impl AvailabilityIndex {
         asset
             .iter()
             .filter(|(path, _)| required.is_empty() || required.contains(path))
-            .map(|(_, entry)| {
-                entry
-                    .load()
-                    .ranges
-                    .iter()
-                    .map(|range| range.end - range.start)
-                    .fold(0u64, u64::saturating_add)
-            })
+            .map(|(_, entry)| entry.load().present_bytes())
             .fold(0u64, u64::saturating_add)
     }
 

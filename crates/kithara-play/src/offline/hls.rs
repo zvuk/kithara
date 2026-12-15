@@ -23,7 +23,6 @@ where
     let Some(media) = load_media(launch, &scope, &session).await? else {
         return Ok(End::Stopped);
     };
-    validate(&media)?;
     if let Some(init) = media.init_segment.as_ref() {
         let url = resolve_url(&media.url, &init.uri)?;
         let key = scope
@@ -48,15 +47,17 @@ where
 fn select_variant<'a>(
     variants: &'a [VariantStream],
     wanted: Option<&str>,
-) -> Result<&'a VariantStream, crate::PlayError> {
+) -> Result<(usize, &'a VariantStream), crate::PlayError> {
     let Some(wanted) = wanted else {
         return variants
             .first()
+            .map(|variant| (0, variant))
             .ok_or_else(|| offline("master playlist has no variant"));
     };
     variants
         .iter()
-        .find(|variant| variant_matches(variant, wanted))
+        .enumerate()
+        .find(|(_, variant)| variant_matches(variant, wanted))
         .ok_or_else(|| {
             offline(&format!(
                 "offline variant {wanted} is not in the master playlist"
@@ -78,6 +79,8 @@ fn resolve_url(base: &Url, target: &str) -> Result<Url, crate::PlayError> {
     base.join(target).map_err(|error| offline(&error))
 }
 
+/// Persistent master reuse requires finished playlists for every advertised
+/// variant, even though only the selected variant's payload is downloaded.
 async fn load_media<S>(
     launch: &mut Launch<S>,
     scope: &AssetScope<S>,
@@ -99,21 +102,54 @@ where
     else {
         return Ok(None);
     };
+    let source = launch.identity.source.clone();
     let media = match parse_master_playlist(&playlist) {
         Ok(master) if !master.variants.is_empty() => {
-            let variant = select_variant(&master.variants, launch.identity.key.variant.as_deref())?;
-            let media_url = resolve_url(&launch.identity.source, &variant.uri)?;
-            let media_key = scope
-                .key(&AssetResource::Url(media_url.clone()))
-                .map_err(|error| offline(&error))?;
-            let Some(bytes) = load_object(launch, session, &media_key, &media_url).await? else {
+            let (selected, variant) =
+                select_variant(&master.variants, launch.identity.key.variant.as_deref())?;
+            let Some(media) = load_variant(launch, scope, session, &source, &variant.uri).await?
+            else {
                 return Ok(None);
             };
-            parse_media_playlist(media_url, &bytes).map_err(|error| offline(&error))?
+            for (index, other) in master.variants.iter().enumerate() {
+                if index != selected
+                    && load_variant(launch, scope, session, &source, &other.uri)
+                        .await?
+                        .is_none()
+                {
+                    return Ok(None);
+                }
+            }
+            media
         }
-        _ => parse_media_playlist(launch.identity.source.clone(), &playlist)
-            .map_err(|error| offline(&error))?,
+        _ => {
+            let media = parse_media_playlist(source, &playlist).map_err(|error| offline(&error))?;
+            validate(&media)?;
+            media
+        }
     };
+    Ok(Some(media))
+}
+
+async fn load_variant<S>(
+    launch: &mut Launch<S>,
+    scope: &AssetScope<S>,
+    session: &Session,
+    master_url: &Url,
+    uri: &str,
+) -> Result<Option<MediaPlaylist>, crate::PlayError>
+where
+    S: HasPool<u8> + Send + Sync + 'static,
+{
+    let url = resolve_url(master_url, uri)?;
+    let key = scope
+        .key(&AssetResource::Url(url.clone()))
+        .map_err(|error| offline(&error))?;
+    let Some(bytes) = load_object(launch, session, &key, &url).await? else {
+        return Ok(None);
+    };
+    let media = parse_media_playlist(url, &bytes).map_err(|error| offline(&error))?;
+    validate(&media)?;
     Ok(Some(media))
 }
 
