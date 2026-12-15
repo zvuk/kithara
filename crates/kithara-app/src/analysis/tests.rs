@@ -22,7 +22,9 @@ use ::kithara::{
     },
     play::{ArtifactState, PlayWorkerConfig},
 };
-use kithara_test_utils::{TestTempDir, kithara, off_thread::OffThread, temp_dir};
+use kithara_test_utils::{
+    TestBudget, TestTempDir, kithara, off_thread::OffThread, temp_dir, test::timeout_for_clock,
+};
 
 use super::{
     AnalysisService, GridState, TrackArtifacts,
@@ -42,6 +44,8 @@ use crate::{
     },
     wave_cache::{AnalysisTarget, TrackAnalysisCache, token_for},
 };
+
+const PASS_STALL: Duration = Duration::from_secs(2);
 
 fn owner_in(cancel: &CancelToken, store: AppStore) -> Owner {
     let config = app_config(cancel, store);
@@ -1078,8 +1082,16 @@ async fn a_stalled_analysis_pass_uses_the_virtual_progress_budget() {
     }
 }
 
+/// A live pass publishes nothing while its trailing beat inference runs, which
+/// costs real seconds on the real clock. The virtual clock keeps the 2s stall
+/// budget, since busy compute does not advance it.
 async fn drive_once(owner: &mut Owner) {
-    if let Err(error) = try_drive_once(owner.drive()).await {
+    let budget = timeout_for_clock(
+        TestBudget::Long.timeout(false),
+        PASS_STALL,
+        ::kithara::platform::flash::ambient_snapshot(),
+    );
+    if let Err(error) = time::timeout(budget, owner.drive()).await {
         match owner.active.as_ref() {
             Some(Activity::Running(run)) => {
                 let changed = run.rx.has_changed();
@@ -1108,11 +1120,7 @@ async fn drive_once(owner: &mut Owner) {
 #[kithara::hang_watchdog(timeout = Duration::from_secs(2), ctx = String)]
 async fn try_drive_once(progress: impl Future<Output = bool>) -> Result<bool, time::TimeoutError> {
     hang_tick!("analysis pass awaits executor progress".to_owned());
-    let result = time::timeout(
-        Duration::from_secs(2).min(__hang_detector.remaining()),
-        progress,
-    )
-    .await;
+    let result = time::timeout(PASS_STALL.min(__hang_detector.remaining()), progress).await;
     hang_reset!();
     result
 }
