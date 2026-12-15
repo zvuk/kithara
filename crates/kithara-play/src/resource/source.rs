@@ -11,6 +11,7 @@ use kithara_platform::{CancelScope, CancelToken, sync::Arc};
 use url::Url;
 
 use super::ResourceConfig;
+use crate::consts;
 
 /// Source of an audio resource: either a URL or a local file path.
 #[derive(Clone, Debug, derive_more::Display, derive_more::From, PartialEq, Eq)]
@@ -98,8 +99,6 @@ impl SourceType {
     }
 }
 
-const PROBE_PREFIX_BYTES: usize = 512;
-
 #[derive(Debug, PartialEq, Eq)]
 enum HeaderClass {
     Hls,
@@ -175,13 +174,13 @@ fn network_error(error: NetError) -> DecodeError {
 }
 
 async fn read_prefix(response: &mut InitialResponse) -> Result<Bytes, DecodeError> {
-    let mut prefix = BytesMut::with_capacity(PROBE_PREFIX_BYTES);
-    while prefix.len() < PROBE_PREFIX_BYTES {
+    let mut prefix = BytesMut::with_capacity(consts::PROBE_PREFIX_BYTES);
+    while prefix.len() < consts::PROBE_PREFIX_BYTES {
         let Some(chunk) = response.next().await else {
             break;
         };
         let chunk = chunk.map_err(network_error)?;
-        let inspected = chunk.len().min(PROBE_PREFIX_BYTES - prefix.len());
+        let inspected = chunk.len().min(consts::PROBE_PREFIX_BYTES - prefix.len());
         prefix.extend_from_slice(&chunk[..inspected]);
         if inspected < chunk.len() {
             response.prepend(chunk.slice(inspected..));

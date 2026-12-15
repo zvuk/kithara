@@ -1,3 +1,4 @@
+use futures::StreamExt;
 use kithara_abr::{AbrController, AbrPeerId, BandwidthSource};
 use kithara_events::EventBus;
 use kithara_net::{NetError, Retryability};
@@ -234,8 +235,6 @@ async fn pump_body(
     mut body: crate::BodyStream,
     tx: kithara_platform::tokio::sync::mpsc::Sender<Result<bytes::Bytes, NetError>>,
 ) -> Result<u64, NetError> {
-    use futures::StreamExt;
-
     let mut total = 0_u64;
     loop {
         let chunk = body.next().await;
