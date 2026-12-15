@@ -96,11 +96,11 @@ pub(super) fn process_transport(
     store: &mut ProcStore,
 ) -> Result<TransportFrame, TransportProcessError> {
     let mut fx = take_fx_slots(store);
-    let result = if let Some(transport) = store.try_get_mut::<TransportState>() {
-        transport.process(info, fx.as_mut())
-    } else {
-        Err(TransportProcessError::MissingState)
-    };
+    let result = store
+        .try_get_mut::<TransportState>()
+        .map_or(Err(TransportProcessError::MissingState), |transport| {
+            transport.process(info, fx.as_mut())
+        });
     if let Some(fx) = fx {
         put_fx_slots(store, fx);
     }

@@ -69,8 +69,8 @@ impl Protocol for HostProtocol {
     /// sent after it on the same frame runs after it; only a later tempo that
     /// steps before the proposal's frame invalidates it.
     fn conflicts(
-        (seq, when, proposal): (Seq, When<SessionFrame>, &kithara_command::Batch<Self>),
-        (other_seq, other_when, retained): (Seq, When<SessionFrame>, &kithara_command::Batch<Self>),
+        (seq, when, proposal): (Seq, When<SessionFrame>, &Batch<Self>),
+        (other_seq, other_when, retained): (Seq, When<SessionFrame>, &Batch<Self>),
     ) -> bool {
         other_seq > seq
             && other_when < when
