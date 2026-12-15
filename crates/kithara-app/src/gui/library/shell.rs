@@ -41,6 +41,11 @@ impl NodeAt {
 struct StatusWords {
     empty: String,
     loading: String,
+    faults: FaultWords,
+}
+
+/// The catalog's deterministic wording for source fault categories.
+struct FaultWords {
     auth_required: String,
     auth_expired: String,
     connectivity: String,
@@ -61,6 +66,23 @@ impl StatusWords {
         Ok(Self {
             empty: worded(text, "library.status.empty", "source.status")?,
             loading: worded(text, "library.status.loading", "source.status")?,
+            faults: FaultWords::new(text)?,
+        })
+    }
+
+    fn of(&self, status: PageStatus) -> &str {
+        match status {
+            PageStatus::Ready => "",
+            PageStatus::Loading => &self.loading,
+            PageStatus::Empty => &self.empty,
+            PageStatus::Fault(fault) => self.faults.of(fault),
+        }
+    }
+}
+
+impl FaultWords {
+    fn new(text: &TextDoc) -> Result<Self, UiDocError> {
+        Ok(Self {
             auth_required: worded(text, "library.fault.auth_required", "source.status")?,
             auth_expired: worded(text, "library.fault.auth_expired", "source.status")?,
             connectivity: worded(text, "library.fault.connectivity", "source.status")?,
@@ -77,26 +99,21 @@ impl StatusWords {
         })
     }
 
-    fn of(&self, status: PageStatus) -> &str {
-        match status {
-            PageStatus::Ready => "",
-            PageStatus::Loading => &self.loading,
-            PageStatus::Empty => &self.empty,
-            PageStatus::Fault(fault) => match fault {
-                SourceFault::AuthRequired => &self.auth_required,
-                SourceFault::AuthExpired => &self.auth_expired,
-                SourceFault::Connectivity => &self.connectivity,
-                SourceFault::RateLimited { .. } => &self.rate_limited,
-                SourceFault::Refused(RefusalReason::ServiceRefused) => &self.service_refused,
-                SourceFault::Refused(RefusalReason::Network) => &self.network_refused,
-                SourceFault::Refused(RefusalReason::Unavailable) => &self.unavailable,
-                SourceFault::DrmKeyRefused => &self.drm_key_refused,
-                SourceFault::UnsupportedRange => &self.unsupported_range,
-                SourceFault::UnsupportedMedia => &self.unsupported_media,
-                SourceFault::Unsupported(_) => &self.unsupported,
-                SourceFault::Cancelled => &self.cancelled,
-                SourceFault::InvalidInput => &self.invalid_input,
-            },
+    fn of(&self, fault: SourceFault) -> &str {
+        match fault {
+            SourceFault::AuthRequired => &self.auth_required,
+            SourceFault::AuthExpired => &self.auth_expired,
+            SourceFault::Connectivity => &self.connectivity,
+            SourceFault::RateLimited { .. } => &self.rate_limited,
+            SourceFault::Refused(RefusalReason::ServiceRefused) => &self.service_refused,
+            SourceFault::Refused(RefusalReason::Network) => &self.network_refused,
+            SourceFault::Refused(RefusalReason::Unavailable) => &self.unavailable,
+            SourceFault::DrmKeyRefused => &self.drm_key_refused,
+            SourceFault::UnsupportedRange => &self.unsupported_range,
+            SourceFault::UnsupportedMedia => &self.unsupported_media,
+            SourceFault::Unsupported(_) => &self.unsupported,
+            SourceFault::Cancelled => &self.cancelled,
+            SourceFault::InvalidInput => &self.invalid_input,
         }
     }
 }
