@@ -1061,7 +1061,9 @@ async fn production_group_fx_rack_four_sends_and_sixteen_inserts_play_retune_and
     let sk = RouteKnob::checked(-0.65).expect("s");
     let ik = RouteKnob::checked(0.65).expect("i");
     let mixed = |off: usize| -> Vec<DeckFxChange> {
-        let pick = |u: usize| if (u + off) % 2 == 0 { sk } else { ik };
+        let pick = |u: usize| {
+            if (u + off).is_multiple_of(2) { sk } else { ik }
+        };
         (0..counts.len())
             .map(|u| DeckFxChange::Route {
                 unit: u,

@@ -432,7 +432,7 @@ mod slot_params_and_production_rack {
     use std::num::NonZeroUsize;
 
     use kithara::{
-        effects::{FxParamMapping, FxParamUnit, FxSlot as _, FxSlotParam},
+        effects::{FxParamMapping, FxParamUnit, FxSlotParam},
         host::{DeckControl, HostOwned, MetronomeConfig, production_fx_rack},
         platform::{
             sync::Mutex,
@@ -571,7 +571,7 @@ mod slot_params_and_production_rack {
 
     async fn pair_player(b: u32) -> (OfflinePlayer, HostOwned<Queue<TestPools>>) {
         let h = scale_player(0.5, b).await;
-        let (owned, c) = super::second_deck(&h).await;
+        let (owned, c) = second_deck(&h).await;
         set_fx(&h, route_to(0, RouteKnob::MIN)).await;
         open_deck(&h, &c, RouteKnob::MAX).await;
         let _ = h.render(1024).await;
@@ -590,9 +590,9 @@ mod slot_params_and_production_rack {
                 dst.extend(h.render(chunk).await);
                 rem -= chunk;
             }
-            let p = h.host().fx_snapshot().await.parameter(0, 0).cloned();
-            assert_eq!(p.as_ref().map(|x| x.value()), Some(1.5));
-            assert!(p.and_then(|x| x.authority()).is_some());
+            let snap = h.host().fx_snapshot().await;
+            let p = snap.parameter(0, 0).expect("param");
+            assert!(p.value() == 1.5 && p.authority().is_some());
             drop(other);
             h.close().await;
         }
@@ -660,7 +660,7 @@ mod slot_params_and_production_rack {
             q.play();
         })
         .await;
-        let (manual_owned, manual_c) = super::second_deck(&h).await;
+        let (manual_owned, manual_c) = second_deck(&h).await;
         open_deck(&h, &manual_c, RouteKnob::MAX).await;
 
         let _ = h.render(512).await;
@@ -670,8 +670,7 @@ mod slot_params_and_production_rack {
         let k0 = ParameterKnot::new(s, 1.5, CurveShape::LINEAR).expect("s");
         let k1 = ParameterKnot::new(e, 1.5, CurveShape::HOLD).expect("e");
         let prog = DeckProgram::new(PARAM_0, vec![k0, k1]).expect("program");
-        let _ = h
-            .run(&auto_c, move |q| q.deck_programs(vec![prog]))
+        h.run(&auto_c, move |q| q.deck_programs(vec![prog]))
             .await
             .expect("p");
 
