@@ -5,9 +5,10 @@ use std::num::{NonZeroU32, NonZeroUsize};
 
 use assert_no_alloc::{AllocDisabler, assert_no_alloc};
 use kithara_effects::{
-    GainDb, LimiterConfig, LookaheadMs, PeakLimiter,
+    DeckEffect, FxParamChange, GainDb, LimiterConfig, LookaheadMs, PeakLimiter,
     chorus::{BaseDelay, Chorus, ChorusConfig, Depth, Rate, StereoPhase},
     eq::{EqConfig, EqLayout, StereoEq, generate_log_spaced_bands},
+    glue_compressor::{GlueCompressor, GlueCompressorConfig, GlueCompressorParam},
     phaser::{self, Phaser, PhaserConfig},
     reverb::{Decay, Reverb, ReverbConfig, Width},
     sub_mono::{Frequency, SubMono, SubMonoConfig},
@@ -366,4 +367,42 @@ fn eq_stereo_process_retune_gain_moves_and_layout_swap_never_allocate() {
     drop(retired);
     assert!(left.iter().chain(&right).all(|sample| sample.is_finite()));
     assert_eq!(&right[512..], &[SENTINEL; 3]);
+}
+
+#[kithara::test(native)]
+fn glue_compressor_process_controls_reports_and_retune_never_allocate() {
+    let mut effect = GlueCompressor::new(
+        NonZeroU32::new(48_000).unwrap(),
+        NonZeroU32::new(96_000).unwrap(),
+        GlueCompressorConfig::default(),
+    )
+    .unwrap();
+    let input = [0.75; 513];
+    let mut left = [0.0; 513];
+    let mut right = [0.0; 513];
+    assert_no_alloc(|| {
+        for hz in [44_100, 48_000, 96_000, 1] {
+            DeckEffect::update_sample_rate(&mut effect, NonZeroU32::new(hz).unwrap());
+            for bpm in [100.0, 125.0, 150.0] {
+                effect.set_tempo_bpm(bpm).unwrap();
+                for amount in [0.0, 1.0, 0.3] {
+                    DeckEffect::set(
+                        &mut effect,
+                        FxParamChange {
+                            index: GlueCompressorParam::Amount as usize,
+                            value: amount,
+                        },
+                    );
+                    for frames in [0, 1, 37, 513] {
+                        DeckEffect::process(
+                            &mut effect,
+                            [&input[..frames], &input[..frames]],
+                            [&mut left[..frames], &mut right[..frames]],
+                        );
+                        assert!(effect.take_gain_reduction_db() <= 6.0);
+                    }
+                }
+            }
+        }
+    });
 }
