@@ -29,6 +29,17 @@ impl FxSlotParam {
             initial,
         })
     }
+
+    pub(crate) fn from_domains<const N: usize>(
+        domains: [FxParamDescriptor; N],
+        values: [f64; N],
+    ) -> Vec<Self> {
+        domains
+            .into_iter()
+            .zip(values)
+            .map(|(d, v)| Self::checked(d, v).expect("config value fits declared domain"))
+            .collect()
+    }
 }
 
 /// An immutable definition that prepares a fresh processor for each deck and shared send.

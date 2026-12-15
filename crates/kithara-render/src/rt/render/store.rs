@@ -12,11 +12,7 @@ pub(crate) struct BlockFxChange {
 }
 
 #[derive(Clone, Copy, Debug)]
-struct ParamCell {
-    authority: Option<Seq>,
-    value: f64,
-    revision: u64,
-}
+struct ParamCell(Option<Seq>, f64, u64);
 
 /// Preallocated processor-store state carrying effective manual parameter values
 /// for every FX slot in the session rack, plus timed changes of the current block.
@@ -48,11 +44,11 @@ impl FxSlotStore {
         offsets.push(0);
         let mut cells = Vec::new();
         for slot in initial.slots() {
-            cells.extend(slot.params().iter().map(|p| ParamCell {
-                authority: p.authority(),
-                value: p.value(),
-                revision: 1,
-            }));
+            let iter = slot
+                .params()
+                .iter()
+                .map(|p| ParamCell(p.authority(), p.value(), 1));
+            cells.extend(iter);
             offsets.push(cells.len());
         }
         let cap = root_capacity.saturating_mul(cells.len());
@@ -70,20 +66,18 @@ impl FxSlotStore {
     }
 
     pub(crate) fn before_param(&self, slot: usize, idx: usize) -> Option<(f64, Option<Seq>, u64)> {
-        let flat = self.flat_index(slot, idx)?;
         let src = if self.has_block_changes {
             &self.before
         } else {
             &self.current
         };
-        let cell = src[flat];
-        Some((cell.value, cell.authority, cell.revision))
+        let ParamCell(auth, val, rev) = src[self.flat_index(slot, idx)?];
+        Some((val, auth, rev))
     }
 
     /// Clears block-local change flags in O(1) before transport processes due root batches.
     pub fn begin_block(&mut self) {
-        self.has_block_changes = false;
-        self.before_revision = self.revision;
+        (self.has_block_changes, self.before_revision) = (false, self.revision);
     }
 
     pub(crate) fn changes_at(&self, offset: usize) -> impl Iterator<Item = BlockFxChange> + '_ {
@@ -97,20 +91,14 @@ impl FxSlotStore {
     pub(crate) fn converge(&mut self, settled: &FxRackSnapshot) {
         self.revision = self.revision.saturating_add(1);
         let rev = self.revision;
-        self.before_revision = rev;
-        self.has_block_changes = false;
+        (self.before_revision, self.has_block_changes) = (rev, false);
         self.block_changes.clear();
         self.slot_revisions.fill(rev);
         for (s_idx, slot) in settled.slots().iter().enumerate() {
             for (p_idx, p) in slot.params().iter().enumerate() {
                 if let Some(flat) = self.flat_index(s_idx, p_idx) {
-                    let cell = ParamCell {
-                        authority: p.authority(),
-                        value: p.value(),
-                        revision: rev,
-                    };
-                    self.current[flat] = cell;
-                    self.before[flat] = cell;
+                    let cell = ParamCell(p.authority(), p.value(), rev);
+                    (self.current[flat], self.before[flat]) = (cell, cell);
                 }
             }
         }
@@ -127,20 +115,22 @@ impl FxSlotStore {
         if !self.has_block_changes {
             return frames.saturating_sub(cursor);
         }
-        self.block_changes
+        let next = self
+            .block_changes
             .iter()
-            .find(|e| e.offset > cursor && e.offset < frames)
-            .map_or_else(|| frames.saturating_sub(cursor), |e| e.offset - cursor)
+            .find(|e| e.offset > cursor && e.offset < frames);
+        next.map_or_else(|| frames.saturating_sub(cursor), |e| e.offset - cursor)
     }
 
     pub(crate) fn next_slot_change_offset(&self, slot: usize, cur: usize, frames: usize) -> usize {
         if !self.has_block_changes {
             return frames;
         }
-        self.block_changes
+        let next = self
+            .block_changes
             .iter()
-            .find(|e| e.change.slot == slot && e.offset > cur && e.offset < frames)
-            .map_or(frames, |e| e.offset)
+            .find(|e| e.change.slot == slot && e.offset > cur && e.offset < frames);
+        next.map_or(frames, |e| e.offset)
     }
 
     pub(crate) fn param_count(&self, slot: usize) -> usize {
@@ -180,21 +170,16 @@ impl FxSlotStore {
         if let Some(slot_rev) = self.slot_revisions.get_mut(change.slot) {
             *slot_rev = rev;
         }
-        self.current[flat] = ParamCell {
-            authority: Some(seq),
-            value: change.change.value,
-            revision: rev,
-        };
+        self.current[flat] = ParamCell(Some(seq), change.change.value, rev);
         let entry = BlockFxChange {
             change,
             seq,
             revision: rev,
             offset,
         };
-        if let Some(i) = pos {
-            self.block_changes[i] = entry;
-        } else {
-            self.block_changes.push(entry);
+        match pos {
+            Some(i) => self.block_changes[i] = entry,
+            None => self.block_changes.push(entry),
         }
     }
 
@@ -209,14 +194,14 @@ impl FxSlotStore {
     pub(crate) fn value_at(&self, slot: usize, index: usize, offset: usize) -> Option<f64> {
         let flat = self.flat_index(slot, index)?;
         if !self.has_block_changes {
-            return Some(self.current[flat].value);
+            return Some(self.current[flat].1);
         }
         let val = self
             .block_changes
             .iter()
             .rev()
             .find(|e| e.offset <= offset && e.change.slot == slot && e.change.change.index == index)
-            .map_or(self.before[flat].value, |e| e.change.change.value);
+            .map_or(self.before[flat].1, |e| e.change.change.value);
         Some(val)
     }
 }

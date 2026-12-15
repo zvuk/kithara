@@ -987,22 +987,21 @@ impl DeckEffect for ParameterGain {
 }
 
 async fn take_slot_params(
-    harness: OfflinePlayer,
+    h: OfflinePlayer,
     asset: Asset,
     setup: Vec<DeckFxChange>,
     timed: Vec<(usize, Vec<kithara::play::FxSlotChange>)>,
     frames: usize,
 ) -> Vec<f32> {
-    set_up(&harness, setup).await;
-    let harness = load_source(harness, asset_source(&asset).into()).await;
-    let base = harness.host().position();
-    let mut out = render(&harness, LEAD).await;
+    set_up(&h, setup).await;
+    let h = load_source(h, asset_source(&asset).into()).await;
+    let (base, mut out) = (h.host().position(), render(&h, LEAD).await);
     for (off, changes) in timed {
-        harness.host().fx(at(base, off), changes).await.expect("fx");
+        h.host().fx(at(base, off), changes).await.expect("fx");
     }
-    out.extend(render(&harness, frames - out.len() / CHANNELS).await);
-    assert_eq!(harness.metrics().underruns(), 0);
-    harness.close().await;
+    out.extend(render(&h, frames - out.len() / CHANNELS).await);
+    assert_eq!(h.metrics().underruns(), 0);
+    h.close().await;
     out
 }
 
@@ -1012,19 +1011,20 @@ async fn refuse_slot_take(
     ok: kithara::play::FxSlotChange,
     invalid: &[kithara::play::FxSlotChange],
 ) -> Vec<f32> {
-    let harness = deck(units, DeckMixSettings::default()).await;
-    set_up(&harness, wet_units(2)).await;
-    let harness = load_source(harness, asset_source(&asset).into()).await;
-    let base = harness.host().position();
-    let mut out = render(&harness, LEAD).await;
+    let h = deck(units, DeckMixSettings::default()).await;
+    set_up(&h, wet_units(2)).await;
+    let h = load_source(h, asset_source(&asset).into()).await;
+    let (base, mut out) = (h.host().position(), render(&h, LEAD).await);
     for (idx, &bad) in invalid.iter().enumerate() {
-        let t = at(base, LEAD + 500 + idx * 1000);
-        let res = harness.host().fx(t, vec![ok, bad]).await;
+        let res = h
+            .host()
+            .fx(at(base, LEAD + 500 + idx * 1000), vec![ok, bad])
+            .await;
         assert!(matches!(res, Err(kithara::play::PlayError::FxSlot(_))));
     }
-    out.extend(render(&harness, TAKE - out.len() / CHANNELS).await);
-    assert_eq!(harness.metrics().underruns(), 0);
-    harness.close().await;
+    out.extend(render(&h, TAKE - out.len() / CHANNELS).await);
+    assert_eq!(h.metrics().underruns(), 0);
+    h.close().await;
     out
 }
 

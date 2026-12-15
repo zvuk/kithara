@@ -1,5 +1,5 @@
 use kithara_command::{Due, LevelInbox, ScopeId, Seq};
-use kithara_effects::{DeckEffect, FxParamMapping};
+use kithara_effects::{FxParamDescriptor, FxParamMapping};
 use kithara_signal::{SessionEpoch, SessionFrame};
 
 use super::{
@@ -83,25 +83,22 @@ pub(in crate::rt) struct DeckPrograms {
 impl DeckPrograms {
     /// Room for `bands` EQ bands and for every parameter `fx` declare, one
     /// unit per effect, each row `capacity` frames long.
-    pub(in crate::rt) fn new(
+    pub(in crate::rt) fn new<'a>(
         scope: ScopeId,
         bands: usize,
-        fx: &[Box<dyn DeckEffect>],
+        fx: impl IntoIterator<Item = &'a [FxParamDescriptor]>,
         capacity: usize,
     ) -> Self {
+        let fx: Vec<&[FxParamDescriptor]> = fx.into_iter().collect();
         let slots = Slots {
             bands,
             units: fx.len(),
-            params: fx
-                .iter()
-                .map(|effect| effect.parameters().len())
-                .max()
-                .unwrap_or(0),
+            params: fx.iter().map(|params| params.len()).max().unwrap_or(0),
         };
         let count = slots.count();
         let mut fields = vec![ParameterState::default(); count];
-        for (unit, effect) in fx.iter().enumerate() {
-            for (index, descriptor) in effect.parameters().iter().enumerate() {
+        for (unit, params) in fx.iter().enumerate() {
+            for (index, descriptor) in params.iter().enumerate() {
                 if let Some(field) = slots.param(unit, index).and_then(|at| fields.get_mut(at)) {
                     field.logarithmic = descriptor.mapping() == Some(FxParamMapping::Log);
                 }

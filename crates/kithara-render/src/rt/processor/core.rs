@@ -179,7 +179,12 @@ impl<E: SessionInbox> DeckMixer<E> {
                 pools.get_with_len::<f32>(capacity)?,
             ],
             render: RenderPass::new(pools, shape, config)?,
-            programs: DeckPrograms::new(inputs.scope, config.eq_bands(), &inputs.fx, capacity),
+            programs: DeckPrograms::new(
+                inputs.scope,
+                config.eq_bands(),
+                inputs.fx.iter().map(|e| e.parameters()),
+                capacity,
+            ),
             tracks: TrackSlots::new(slots),
             armed: vec![None; slots.get()],
             held: vec![None; slots.get()],

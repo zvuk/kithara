@@ -271,18 +271,20 @@ fn units_with_one_and_four_parameters_take_changes_and_programs_on_each() {
         outputs: &mut outputs,
     };
     mixer.inbox.0.drain();
-    let level = mixer.inbox.0.scope(mixer.mixer.scope);
+    let (level, fx_slots) = (mixer.inbox.0.scope(mixer.mixer.scope), Some(&store));
     let turn = super::super::core::BlockTurn {
         context: None,
-        fx_slots: Some(&store),
+        fx_slots,
         start: frame_at(BLOCK),
         frames: BLOCK,
     };
     mixer.mixer.render_block_with_fx(level, turn, &mut buffers);
     let snap = ends.deck.snapshot.read().clone();
     let p13 = snap.parameter(param(1, 3)).expect("p13");
-    assert_eq!(p13.value(), Some(1.5));
-    assert_eq!((p13.authority(), p13.program()), (Some(slot_seq), None));
+    assert_eq!(
+        (p13.value(), p13.authority(), p13.program()),
+        (Some(1.5), Some(slot_seq), None)
+    );
     assert_eq!(snap.parameter(param(1, 1)).expect("p11").value(), Some(1.0));
 
     let epoch = live_epoch(&mut ends);
@@ -298,15 +300,17 @@ fn units_with_one_and_four_parameters_take_changes_and_programs_on_each() {
         .collect();
     let programmed = send(&mut ends, at(2 * BLOCK), programs);
     render(&mut mixer, 2 * BLOCK);
-    let snapshot = ends.deck.snapshot.read().clone();
+    let s2 = ends.deck.snapshot.read().clone();
     for (unit, index) in [(0, 0), (1, 0), (1, 3)] {
-        let f = snapshot.parameter(param(unit, index)).expect("a record");
+        let f = s2.parameter(param(unit, index)).expect("a record");
         assert_eq!((f.value(), f.program()), (Some(0.5), Some(programmed)));
     }
-    assert_eq!(snapshot.parameter(param(0, 1)), None);
     assert_eq!(
-        snapshot.parameter(param(1, 1)).expect("p11").value(),
-        Some(1.0)
+        (
+            s2.parameter(param(0, 1)),
+            s2.parameter(param(1, 1)).expect("p").value()
+        ),
+        (None, Some(1.0))
     );
 }
 

@@ -71,13 +71,13 @@ pub struct FxRackSnapshot {
 
 impl FxRackSnapshot {
     /// Updates one parameter's confirmed value and root batch authority.
-    pub fn apply(&mut self, change: FxSlotChange, authority: Option<Seq>) {
+    pub fn apply(&mut self, c: FxSlotChange, authority: Option<Seq>) {
         if let Some(p) = self
             .slots
-            .get_mut(change.slot)
-            .and_then(|s| s.params.get_mut(change.change.index))
+            .get_mut(c.slot)
+            .and_then(|s| s.params.get_mut(c.change.index))
         {
-            p.value = change.change.value;
+            p.value = c.change.value;
             p.authority = authority;
         }
     }
@@ -85,16 +85,16 @@ impl FxRackSnapshot {
     /// Builds the initial rack snapshot from each slot's declared parameters.
     #[must_use]
     pub fn from_slots(slots: Vec<Vec<FxSlotParam>>) -> Self {
-        let to_param = |p: FxSlotParam| FxSlotParamSnapshot {
+        let param = |p: FxSlotParam| FxSlotParamSnapshot {
             descriptor: p.descriptor().clone(),
             authority: None,
             value: p.initial(),
         };
-        let to_slot = |ps: Vec<FxSlotParam>| FxSlotSnapshot {
-            params: ps.into_iter().map(to_param).collect(),
+        let slot = |ps: Vec<FxSlotParam>| FxSlotSnapshot {
+            params: ps.into_iter().map(param).collect(),
         };
         Self {
-            slots: slots.into_iter().map(to_slot).collect(),
+            slots: slots.into_iter().map(slot).collect(),
         }
     }
 
@@ -110,11 +110,11 @@ impl FxRackSnapshot {
     /// Returns [`FxSlotRefusal`] when a slot or parameter is missing or out of domain.
     pub fn validate(&self, changes: &[FxSlotChange]) -> Result<(), FxSlotRefusal> {
         for e in changes {
-            let slot = self
+            let s = self
                 .slots
                 .get(e.slot)
                 .ok_or(FxSlotRefusal::MissingSlot { slot: e.slot })?;
-            if !slot
+            if !s
                 .parameter(e.change.index)
                 .is_some_and(|p| p.descriptor.contains(e.change.value))
             {

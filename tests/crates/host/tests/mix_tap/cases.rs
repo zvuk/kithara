@@ -998,6 +998,7 @@ async fn production_group_fx_rack_four_sends_and_sixteen_inserts_play_retune_and
 
     use kithara::{
         host::{HostConfig, HostSettings, production_fx_rack},
+        platform::time::{Duration, Instant},
         play::{CurveShape, DeckParameter, DeckProgram, FxTarget, ParameterKnot, ResourcePrep},
         queue::{Queue, QueueConfig, Transition},
         signal::SessionFrame,
@@ -1010,12 +1011,13 @@ async fn production_group_fx_rack_four_sends_and_sixteen_inserts_play_retune_and
     let rate = NonZeroU32::new(rate_hz).expect("rate");
     let block = NonZeroU32::new(block_frames).expect("block");
     let quantum = NonZeroUsize::try_from(block).expect("quantum");
+    let warp = WarpConfig::builder().render_quantum_frames(quantum).build();
     let opts = OfflinePlayerOptions::builder()
         .block_on_underrun(true)
-        .warp(WarpConfig::builder().render_quantum_frames(quantum).build())
+        .warp(warp.clone())
         .build();
     let cfg = HostConfig::offline(pools())
-        .fx_rack(production_fx_rack(max_rate))
+        .fx_rack(production_fx_rack(rate, max_rate))
         .max_sample_rate(max_rate)
         .max_block_frames(block)
         .settings(HostSettings::builder().sample_rate(rate).build())
@@ -1025,6 +1027,7 @@ async fn production_group_fx_rack_four_sends_and_sixteen_inserts_play_retune_and
     let rack = h.host().fx_snapshot().await;
     let counts: Vec<_> = rack.slots().iter().map(|s| s.params().len()).collect();
     assert_eq!(counts, vec![3, 3, 4, 4]);
+    assert_eq!(rack.value(1, 0), Some((f64::from(rate_hz) * 0.375).round()));
     let deck_snap = h.deck_snapshot();
     for unit in 0..counts.len() {
         let r = DeckParameter::Fx {
@@ -1035,7 +1038,11 @@ async fn production_group_fx_rack_four_sends_and_sixteen_inserts_play_retune_and
     }
     let (mut extras, mut controls) = (Vec::with_capacity(3), vec![h.control().clone()]);
     for _ in 0..3 {
-        let prep = ResourcePrep::builder().worker(h.worker().clone()).build();
+        let prep = ResourcePrep::builder()
+            .worker(h.worker().clone())
+            .warp(warp.clone())
+            .block_on_underrun(true)
+            .build();
         let q = Queue::new(QueueConfig::builder().prep(prep).build());
         let owned = h.insert(q).await;
         let c = owned.control().clone();
@@ -1048,16 +1055,14 @@ async fn production_group_fx_rack_four_sends_and_sixteen_inserts_play_retune_and
         controls.push(c);
         extras.push(owned);
     }
-
-    let (send_k, ins_k) = (
-        RouteKnob::checked(-0.65).expect("send"),
-        RouteKnob::checked(0.65).expect("insert"),
-    );
+    let sk = RouteKnob::checked(-0.65).expect("s");
+    let ik = RouteKnob::checked(0.65).expect("i");
     let mixed = |off: usize| -> Vec<DeckFxChange> {
+        let pick = |u: usize| if (u + off) % 2 == 0 { sk } else { ik };
         (0..counts.len())
-            .map(|unit| DeckFxChange::Route {
-                unit,
-                value: if (unit + off) % 2 == 0 { send_k } else { ins_k },
+            .map(|u| DeckFxChange::Route {
+                unit: u,
+                value: pick(u),
             })
             .collect()
     };
@@ -1065,51 +1070,67 @@ async fn production_group_fx_rack_four_sends_and_sixteen_inserts_play_retune_and
         let r = mixed(idx);
         h.run(c, move |q| q.fx(When::Next, r)).await.expect("r");
     }
-
     let n = usize::try_from(block_frames).expect("block");
     let initial = h.render(8 * n).await;
     assert!(initial.iter().all(|s| s.is_finite()) && sounds(&initial));
 
     let pos = h.host().position() + u64::from(block_frames);
     let s = SessionFrame::new(i64::try_from(pos).expect("f"));
+    let end = SessionFrame::new(i64::from(s) + i64::from(block_frames) * 4);
     let k0 = ParameterKnot::new(s, 0.2, CurveShape::LINEAR).expect("s");
-    let k1 = ParameterKnot::new(
-        SessionFrame::new(i64::from(s) + i64::from(block_frames) * 4),
-        0.7,
-        CurveShape::HOLD,
-    )
-    .expect("e");
-    let prog = DeckProgram::new(
-        DeckParameter::Fx {
-            unit: 1,
-            target: FxTarget::Param(1),
-        },
-        vec![k0, k1],
-    )
-    .expect("p");
+    let k1 = ParameterKnot::new(end, 0.7, CurveShape::HOLD).expect("e");
+    let pt = DeckParameter::Fx {
+        unit: 1,
+        target: FxTarget::Param(1),
+    };
+    let prog = DeckProgram::new(pt, vec![k0, k1]).expect("p");
     h.with_queue(move |q| q.deck_programs(vec![prog]))
         .await
         .expect("p");
-
     let updates = [(0, 0, 2.4), (1, 0, 2_400.0), (2, 1, 1.8), (3, 0, 1.5)]
         .map(|(s, i, v)| FxSlotChange::new(s, i, v))
         .to_vec();
     set_slot_fx(&h, updates, "update all four production slots").await;
 
-    for step in 0..6 {
-        for c in &controls {
-            let r = mixed(step + 1);
-            h.run(c, move |q| q.fx(When::Next, r)).await.expect("flip");
+    let budget = Duration::from_secs_f64(f64::from(block_frames) / f64::from(rate_hz));
+    let mut max_cb = [Duration::MAX; 2];
+    for (phase, slot) in max_cb.iter_mut().enumerate() {
+        if phase == 1 {
+            for c in &controls {
+                h.run(c, |q| q.set_volume(0.0)).await.expect("fader");
+            }
         }
-        let chunk = h.render(n).await;
-        assert!(chunk.iter().all(|s| s.is_finite()) && sounds(&chunk));
+        for _ in 0..3 {
+            let mut pass = Duration::ZERO;
+            for step in 0..if phase == 0 { 6 } else { 4 } {
+                if phase == 0 {
+                    for c in &controls {
+                        let r = mixed(step + 1);
+                        h.run(c, move |q| q.fx(When::Next, r)).await.expect("flip");
+                    }
+                }
+                let c0 = h.control().clone();
+                let obs = move |_: &mut _| {
+                    let t = Instant::now();
+                    c0.tick().expect("tick");
+                    t
+                };
+                let (t0, chunk, t1) = h.host().render_timed(n, obs).await;
+                let ok = if phase == 0 {
+                    sounds(&chunk)
+                } else {
+                    chunk.iter().any(|s| s.abs() > 1e-4)
+                };
+                assert!(chunk.iter().all(|s| s.is_finite()) && ok);
+                pass = pass.max(t1.saturating_duration_since(t0));
+            }
+            *slot = (*slot).min(pass);
+            if *slot < budget || cfg!(rtsan) {
+                break;
+            }
+        }
     }
-
-    for c in &controls {
-        h.run(c, |q| q.set_volume(0.0)).await.expect("fader");
-    }
-    let ring_out = h.render(8 * n).await;
-    assert!(ring_out.iter().all(|s| s.is_finite()) && ring_out.iter().any(|s| s.abs() > 1e-4));
+    assert!(cfg!(rtsan) || max_cb[0].max(max_cb[1]) < budget);
     assert_eq!(h.metrics().underruns(), 0);
     drop(extras);
     h.close().await;

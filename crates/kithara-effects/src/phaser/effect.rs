@@ -49,20 +49,13 @@ pub struct Phaser {
 impl<S> crate::FxSlot<S> for PhaserConfig {
     fn parameters(&self) -> Vec<crate::FxSlotParam> {
         let domains = parameter_domains().expect("phaser parameter domains");
-        let values = [
+        let vals = [
             f64::from(self.rate()),
             f64::from(self.depth()),
             f64::from(self.center()),
             f64::from(self.feedback()),
         ];
-        domains
-            .into_iter()
-            .zip(values)
-            .map(|(descriptor, initial)| {
-                crate::FxSlotParam::checked(descriptor, initial)
-                    .expect("phaser config initial values fit declared domains")
-            })
-            .collect()
+        crate::FxSlotParam::from_domains(domains, vals)
     }
 
     fn prepare(

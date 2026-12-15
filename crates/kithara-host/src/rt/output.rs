@@ -19,19 +19,22 @@ use crate::{PlayError, consts};
 pub type FxRack<S> = Vec<Arc<dyn FxSlot<S>>>;
 
 /// Builds the canonical 4-slot production FX rack (`Reverb`, `FeedbackDelay`, `Chorus`, `Phaser`)
-/// sized for sample rates up to `max_sample_rate`.
+/// tuned to `sample_rate` with delay storage sized for sample rates up to `max_sample_rate`.
 ///
 /// # Panics
 /// Panics only if an internal compile-time delay bound invariant is broken.
 #[must_use]
-pub fn production_fx_rack<S: HasPool<f32> + 'static>(max_sample_rate: NonZeroU32) -> FxRack<S> {
+pub fn production_fx_rack<S: HasPool<f32> + 'static>(
+    sample_rate: NonZeroU32,
+    max_sample_rate: NonZeroU32,
+) -> FxRack<S> {
     let max_delay_frames = usize::try_from(max_sample_rate.get())
         .unwrap_or(usize::MAX)
         .min(8_388_608);
     let capacity = NonZeroUsize::new(max_delay_frames)
         .expect("invariant: positive max_sample_rate clamped to DelayTime ceiling is non-zero");
     let max_delay: f64 = max_delay_frames.as_();
-    let initial_delay = (f64::from(max_sample_rate.get()) * 0.375)
+    let initial_delay = (f64::from(sample_rate.get()) * 0.375)
         .round()
         .clamp(f64::from(DelayTime::MIN), max_delay);
     let delay = FeedbackDelayConfig::builder()

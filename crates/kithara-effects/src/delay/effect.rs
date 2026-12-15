@@ -26,20 +26,12 @@ pub struct FeedbackDelay {
 
 impl<S: HasPool<f32>> crate::FxSlot<S> for FeedbackDelayConfig {
     fn parameters(&self) -> Vec<crate::FxSlotParam> {
-        let domains = parameter_domains(self.capacity());
-        let values = [
+        let vals = [
             f64::from(self.time()),
             f64::from(f32::from(self.feedback())),
             f64::from(f32::from(self.high_pass())),
         ];
-        domains
-            .into_iter()
-            .zip(values)
-            .map(|(descriptor, initial)| {
-                crate::FxSlotParam::checked(descriptor, initial)
-                    .expect("validated delay config initial values fit declared domains")
-            })
-            .collect()
+        crate::FxSlotParam::from_domains(parameter_domains(self.capacity()), vals)
     }
 
     fn prepare(

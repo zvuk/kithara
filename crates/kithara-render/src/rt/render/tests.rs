@@ -162,10 +162,18 @@ fn play(
     blocks: &[usize],
     changes: &[(usize, TestChange)],
 ) -> Vec<f32> {
-    let slots: Vec<Vec<FxSlotParam>> = (0..render.fx_units())
+    let params: Vec<Vec<FxParamDescriptor>> = (0..render.fx_units())
         .map(|u| {
             (0..)
                 .map_while(|i| render.fx_param(u, i))
+                .cloned()
+                .collect()
+        })
+        .collect();
+    let slots = params
+        .iter()
+        .map(|ds| {
+            ds.iter()
                 .map(|d| FxSlotParam::checked(d.clone(), *d.range().end()).expect("end"))
                 .collect()
         })
@@ -174,7 +182,8 @@ fn play(
     let ch = kithara_command::ChannelConfig::builder().targets(1).build();
     let sc = kithara_command::ScopedConfig::builder().scope(ch).build();
     let (mut sender, _inbox) = kithara_command::scoped_channel::<DeckProtocol, DeckProtocol>(sc);
-    let programs = DeckPrograms::new(sender.open(1).expect("scope"), 0, &[], BLOCK);
+    let scope = sender.open(1).expect("scope");
+    let programs = DeckPrograms::new(scope, 0, params.iter().map(Vec::as_slice), BLOCK);
     let (mut left, mut right) = (input.to_vec(), input.to_vec());
     let mut sizes = blocks.iter().cycle();
     let mut pending = changes.iter().peekable();

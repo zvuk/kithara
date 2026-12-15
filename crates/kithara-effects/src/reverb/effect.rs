@@ -252,19 +252,12 @@ pub struct Reverb {
 impl<S: HasPool<f32>> crate::FxSlot<S> for ReverbConfig {
     fn parameters(&self) -> Vec<crate::FxSlotParam> {
         let domains = parameter_domains().expect("reverb parameter domains");
-        let values = [
+        let vals = [
             f64::from(self.decay()),
             f64::from(self.damping()),
             f64::from(self.width()),
         ];
-        domains
-            .into_iter()
-            .zip(values)
-            .map(|(descriptor, initial)| {
-                crate::FxSlotParam::checked(descriptor, initial)
-                    .expect("reverb config initial values fit declared domains")
-            })
-            .collect()
+        crate::FxSlotParam::from_domains(domains, vals)
     }
 
     fn prepare(
