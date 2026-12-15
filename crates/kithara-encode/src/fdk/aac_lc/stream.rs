@@ -1,8 +1,8 @@
 use fdk_aac_sys as sys;
 
-use super::encoder::{Encoder, EncoderParams};
 use crate::{
     error::{EncodeError, EncodeResult},
+    fdk::encoder::{Encoder, EncoderParams},
     stream::{AacStream, StreamEncoder, StreamParams},
     types::EncodedAccessUnit,
 };
@@ -181,4 +181,5 @@ impl FdkStream {
 }
 
 #[cfg(test)]
+#[path = "tests.rs"]
 mod tests;

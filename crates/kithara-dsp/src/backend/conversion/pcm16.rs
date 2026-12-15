@@ -31,7 +31,7 @@ pub(in crate::backend) fn decode_kernel<S: Simd>(
                 .get(lane)
                 .map_or(0, |pair| i32::from(i16::from_le_bytes(*pair)))
         });
-        super::simd::store::<S>(values.to_float::<S::f32s>().div(scale), output);
+        crate::backend::simd::store::<S>(values.to_float::<S::f32s>().div(scale), output);
     }
     count
 }
@@ -57,7 +57,7 @@ pub(in crate::backend) fn encode_kernel<S: Simd>(
         .chunks(S::f32s::LEN)
         .zip(output.chunks_mut(S::f32s::LEN))
     {
-        let scaled = super::simd::vector::<S>(simd, input).mul(scale);
+        let scaled = crate::backend::simd::vector::<S>(simd, input).mul(scale);
         for (slot, sample) in output.iter_mut().zip(scaled.as_slice()) {
             *slot = quantize(*sample);
         }
@@ -74,6 +74,3 @@ fn quantize(scaled: f32) -> i16 {
     )
     .unwrap_or(0)
 }
-
-#[cfg(test)]
-mod tests;
