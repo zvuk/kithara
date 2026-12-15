@@ -120,25 +120,26 @@ fn native_variables(
         variables.insert("KITHARA_NARROW".to_owned(), narrow.clone());
     }
     for name in catalog.checks.keys() {
+        let claims = plan
+            .checks
+            .iter()
+            .filter(|(id, check)| check.definition == *name && admitted.contains(id.as_str()))
+            .count();
         if provider == Fleet::Gitlab {
-            let claims = plan
-                .checks
-                .iter()
-                .filter(|(id, check)| check.definition == *name && admitted.contains(id.as_str()))
-                .count();
             ensure!(
                 claims <= 1,
                 "static GitLab entrypoints require one execution claim per definition; split source/merge or platform admissions into identified pipelines"
             );
+            if claims != 0
+                && let Some(reason) = config
+                    .lanes
+                    .get(name)
+                    .and_then(|lane| lane.gitlab.unavailable.as_deref())
+            {
+                anyhow::bail!("assigned GitLab check {name} is unavailable: {reason}");
+            }
         }
-        let execute = config
-            .lanes
-            .get(name)
-            .is_none_or(|lane| lane.gitlab.unavailable.is_none())
-            && plan
-                .checks
-                .iter()
-                .any(|(id, check)| check.definition == *name && admitted.contains(id.as_str()));
+        let execute = claims != 0;
         variables.insert(
             admission_variable(name),
             if execute { "1" } else { "0" }.to_owned(),

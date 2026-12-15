@@ -176,3 +176,67 @@ fn frozen_scheduled_devices_keep_their_device_binding_and_needs() {
         Some("kithara-macos-1")
     );
 }
+
+#[test]
+fn frozen_validation_cannot_admit_signing_even_with_a_forwarded_signing_flag() {
+    let config = GitlabConfig::load(&workspace_root());
+    for kind in ["platforms", "branch", "nightly", "release"] {
+        let env = BTreeMap::from([
+            ("KITHARA_PIPELINE_KIND", kind),
+            ("KITHARA_PLAN_GENERATION", "generation"),
+            ("KITHARA_ADMIT_RELEASE_APP", "1"),
+            ("KITHARA_VERIFY_RELEASE_LANES", "1"),
+            ("CI_COMMIT_REF_PROTECTED", "true"),
+        ]);
+        assert!(effective_rule_decision(&config, "release:app", &env, None).is_none());
+    }
+    let nightly = BTreeMap::from([("KITHARA_PIPELINE_KIND", "nightly")]);
+    assert_eq!(
+        effective_rule_decision(&config, "release:app", &nightly, None)
+            .unwrap()
+            .interruptible,
+        Some(false)
+    );
+}
+
+#[test]
+fn manual_ios_admits_its_framework_producer() {
+    let config = GitlabConfig::load(&workspace_root());
+    let env = BTreeMap::from([
+        ("KITHARA_ONLY", "apple-ios"),
+        ("KITHARA_PIPELINE_KIND", "platforms"),
+    ]);
+    for job in ["apple:ios", "apple:xcframework"] {
+        let decision = effective_rule_decision(&config, job, &env, None).unwrap();
+        assert_ne!(decision.when.as_deref(), Some("manual"));
+        assert_eq!(decision.allow_failure, Some(false));
+    }
+}
+
+#[test]
+fn release_build_verification_requires_both_opt_in_and_a_protected_ref() {
+    let config = GitlabConfig::load(&workspace_root());
+    for (enabled, protected, admitted) in [
+        ("1", "true", true),
+        ("0", "true", false),
+        ("1", "false", false),
+    ] {
+        let env = BTreeMap::from([
+            ("KITHARA_PIPELINE_KIND", "platforms"),
+            ("KITHARA_VERIFY_RELEASE_LANES", enabled),
+            ("CI_COMMIT_REF_PROTECTED", protected),
+        ]);
+        for job in [
+            "release:xcframework",
+            "release:docs",
+            "release:wasm",
+            "release:android",
+        ] {
+            assert_eq!(
+                effective_rule_decision(&config, job, &env, None).is_some(),
+                admitted,
+                "{job}"
+            );
+        }
+    }
+}

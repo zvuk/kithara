@@ -1705,7 +1705,7 @@ fn the_dispatcher_has_one_cron_per_cadence() {
     // A month is the stress tier's cadence alone: the fan-out has no monthly
     // selection, and the night and the week already run every other job.
     for name in workflow_job_names(jobs) {
-        if name == "stress" {
+        if name == "stress" || name == "verify-plan" {
             continue;
         }
         let condition = mapping_field(workflow_job(jobs, &name), "if")
@@ -1721,6 +1721,9 @@ fn the_dispatcher_has_one_cron_per_cadence() {
     // A copy of the repository without the runners spends a scheduled run
     // doing nothing, rather than a machine's night doing nothing.
     for name in workflow_job_names(jobs) {
+        if name == "verify-plan" {
+            continue;
+        }
         let job = workflow_job(jobs, &name);
         let condition = mapping_field(job, "if")
             .as_str()
@@ -5242,5 +5245,33 @@ fn declared_lanes_receive_zvuk_fixture_tokens_without_drm_cipher_key() {
             Some(expected.as_str()),
             "lane.yml Run the lane must expose {token}"
         );
+    }
+}
+
+#[test]
+fn dispatch_verifies_the_plan_before_any_caller_admission_flags_are_used() {
+    let workflow = github_workflow("dispatch.yml");
+    let jobs = workflow_jobs(&workflow);
+    let verify = workflow_job(jobs, "verify-plan");
+    assert!(!verify.contains_key("if"));
+    assert!(job_needs(verify).is_empty());
+    assert_eq!(
+        mapping_field(verify, "runs-on").as_str(),
+        Some("ubuntu-latest")
+    );
+    let step = named_step(verify, "Verify frozen frontend admission");
+    assert!(
+        mapping_field(step, "run")
+            .as_str()
+            .unwrap()
+            .contains("--verify-projection .ci-artifacts/plan/supplied.json")
+    );
+    for job in workflow_job_names(jobs) {
+        if job != "verify-plan" {
+            assert!(
+                job_needs(workflow_job(jobs, &job)).contains("verify-plan"),
+                "{job}"
+            );
+        }
     }
 }

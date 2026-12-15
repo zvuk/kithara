@@ -6727,6 +6727,7 @@ steps = [
   ], label = "iOS Simulator build", env = { KITHARA_LOCAL_DEV = "1" } },
 ]
 role = "platforms"
+needs = ["apple-xcframework"]
 kinds_gitlab = [
   "merge-request",
   "quarantine",
@@ -7719,6 +7720,7 @@ timeout_minutes = 90
 semantics = { kind = "diagnostic", acceptance = "native-exit" }
 
 [ext.ci.planning.bindings]
+".github/workflows/dispatch.yml::verify-plan" = ["ci-select"]
 ".gitlab-ci.yml::dispatch:manual" = ["ci-dispatch"]
 ".gitlab/ci/pipeline.yml::catalog:manual" = ["ci-select"]
 ".github/workflows/android.yml::android" = ["android-test"]

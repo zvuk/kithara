@@ -169,6 +169,10 @@
   rules:
     - if: $KITHARA_PIPELINE_KIND == "weekly"
 
+.release-verification:
+  rules:
+    - if: $KITHARA_VERIFY_RELEASE_LANES == "1" && $CI_COMMIT_REF_PROTECTED == "true"
+
 .rules-release:
   interruptible: true
   rules:
@@ -184,7 +188,7 @@
     # holds the pipeline's resource group until it times out. `release:publish`
     # carries its own rule and stays out of reach: it is the only job that
     # leaves this machine.
-    - if: $KITHARA_VERIFY_RELEASE_LANES == "1" && $CI_COMMIT_REF_PROTECTED == "true"
+    - !reference [.release-verification, rules]
 
 # Packaging a commit for someone to install by hand is a question a review
 # asks, not a release. It stays off the release rule because opening that one

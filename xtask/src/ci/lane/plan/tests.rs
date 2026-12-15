@@ -124,7 +124,7 @@ fn inventory_classifies_every_native_entrypoint_and_existing_lane_owner() {
     let catalog = Catalog::load(&root(), &ext.ci).unwrap();
     assert_eq!(ext.ci.lanes.len(), 70);
     assert_eq!(ext.ci.planning.residuals.len(), 8);
-    assert_eq!(catalog.bindings.len(), 132);
+    assert_eq!(catalog.bindings.len(), 133);
     assert_eq!(catalog.checks.len(), 98);
     let qualification = &catalog.checks["deep-affected-parity"];
     assert!(qualification.kinds.is_empty());
@@ -418,8 +418,13 @@ fn a_digest_does_not_depend_on_serialized_key_order() {
 }
 
 #[test]
-fn execution_contracts_match_the_recorded_legacy_selector() {
-    let ext = KitharaExt::load(&root()).unwrap();
+fn recorded_legacy_contracts_change_only_for_the_corrected_ios_dependency() {
+    let mut ext = KitharaExt::load(&root()).unwrap();
+    let ios = ext.ci.lanes.get_mut("apple-ios").unwrap();
+    assert_eq!(ios.needs, ["apple-xcframework".to_owned()]);
+    // Reconstruct the recorded selector before its missing producer edge was fixed.
+    // Native closure tests below exercise the corrected dependency.
+    ios.needs.clear();
     let expected: BTreeMap<String, String> = serde_json::from_str(include_str!(
         "../../../../tests/fixtures/ci-plan-legacy.json"
     ))
@@ -936,4 +941,21 @@ fn dedicated_native_bindings_preserve_frozen_parameters_and_source_contracts() {
             .values()
             .all(|check| check["definition"] == "stress")
     );
+}
+
+#[test]
+fn native_gitlab_projection_rejects_assigned_unavailable_checks() {
+    let ext = KitharaExt::load(&root()).unwrap();
+    let catalog = Catalog::load(&root(), &ext.ci).unwrap();
+    let request = plan_request(&["windows-arm64"]);
+    let mut placement = policy(&catalog, &request);
+    let plan = resolve(&catalog, &ext.ci, request.clone(), &placement).unwrap();
+    assert!(ext.ci.lanes["windows-arm64"].gitlab.unavailable.is_some());
+    assert!(super::frontend::project(&catalog, &ext.ci, &plan, Fleet::Gitlab, None, None).is_err());
+    for pool in placement.pools.values_mut() {
+        pool.provider = Fleet::Github;
+    }
+    let plan = resolve(&catalog, &ext.ci, request, &placement).unwrap();
+    assert!(super::frontend::project(&catalog, &ext.ci, &plan, Fleet::Github, None, None).is_ok());
+    assert!(super::frontend::project(&catalog, &ext.ci, &plan, Fleet::Gitlab, None, None).is_ok());
 }

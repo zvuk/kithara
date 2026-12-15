@@ -2,7 +2,7 @@
 
 use std::{collections::BTreeSet, fmt::Write as _, fs, path::Path};
 
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use clap::Args;
 use kithara_devtools::Ctx;
 
@@ -150,16 +150,51 @@ pub(crate) fn manual_lanes(
         names.contains("all") || names.iter().all(|name| selected.contains(*name)),
         "manual request names unavailable or non-validation lanes"
     );
+    let selected = dependency_closure(config, &selected)?;
     for name in &selected {
+        let lane = &config.lanes[name];
         ensure!(
-            config.lanes[name]
-                .needs
-                .iter()
-                .all(|need| selected.contains(need)),
-            "manual consumer {name} requires its artifact producers in KITHARA_ONLY"
+            lane.semantics.as_ref().is_some_and(|s| s.kind.validates())
+                && (provider != super::select::Fleet::Gitlab || lane.gitlab.unavailable.is_none()),
+            "manual dependency {name} is unavailable or requires separate authorization"
         );
     }
     Ok(selected)
+}
+
+fn dependency_closure(
+    config: &CiProjectConfig,
+    requested: &BTreeSet<String>,
+) -> Result<BTreeSet<String>> {
+    let mut selected = requested.clone();
+    let mut pending = requested.iter().cloned().collect::<Vec<_>>();
+    while let Some(name) = pending.pop() {
+        let lane = config
+            .lanes
+            .get(&name)
+            .with_context(|| format!("unknown manual dependency {name}"))?;
+        for need in &lane.needs {
+            if selected.insert(need.clone()) {
+                pending.push(need.clone());
+            }
+        }
+    }
+    Ok(selected)
+}
+
+fn manual_requesters<'a>(
+    config: &'a CiProjectConfig,
+    dependency: &str,
+) -> Result<BTreeSet<&'a str>> {
+    let mut names = BTreeSet::new();
+    for (name, lane) in &config.lanes {
+        if lane.semantics.as_ref().is_some_and(|s| s.kind.validates())
+            && dependency_closure(config, &BTreeSet::from([name.clone()]))?.contains(dependency)
+        {
+            names.insert(name.as_str());
+        }
+    }
+    Ok(names)
 }
 
 pub(crate) fn render(config: &CiProjectConfig, root: &Path) -> Result<String> {
@@ -190,12 +225,19 @@ fn render_lane(
             .any(|other| other.needs.iter().any(|need| need == name));
     pool_admission(name, lane, output)?;
     scheduled_reference(name, config, output)?;
-    frozen_admission(name, output)?;
+    if lane.semantics.as_ref().is_some_and(|s| s.kind.validates()) {
+        frozen_admission(name, output)?;
+    } else {
+        writeln!(
+            output,
+            "    - {{if: '$KITHARA_PLAN_GENERATION', when: never}}"
+        )?;
+    }
     // Producers must survive a repeat that names their consumers.
     if !producer {
         writeln!(output, "    - !reference [.repeated-jobs, rules]")?;
     }
-    manual_admission(name, lane, output)?;
+    manual_admission(name, lane, config, output)?;
     if lane.after_draft() == AfterDraft::Nothing && !producer {
         writeln!(output, "    - !reference [.reused-from-draft, rules]")?;
     }
@@ -238,11 +280,23 @@ fn frozen_admission(name: &str, output: &mut String) -> Result<()> {
     Ok(())
 }
 
-fn manual_admission(name: &str, lane: &CiLaneConfig, output: &mut String) -> Result<()> {
+fn manual_admission(
+    name: &str,
+    lane: &CiLaneConfig,
+    config: &CiProjectConfig,
+    output: &mut String,
+) -> Result<()> {
     let native = &lane.gitlab;
     if native.unavailable.is_none() && lane.semantics.as_ref().is_some_and(|s| s.kind.validates()) {
-        let explicit = format!("$KITHARA_ONLY =~ /(^|[[:space:]]){name}([[:space:]]|$)/");
-        let condition = if full_lane(lane) {
+        let requests = manual_requesters(config, name)?;
+        let names = requests.iter().copied().collect::<Vec<_>>().join("|");
+        let pattern = if requests.len() > 1 {
+            format!("({names})")
+        } else {
+            names
+        };
+        let explicit = format!("$KITHARA_ONLY =~ /(^|[[:space:]]){pattern}([[:space:]]|$)/");
+        let condition = if requests.iter().any(|name| full_lane(&config.lanes[*name])) {
             format!(
                 "$KITHARA_ONLY =~ /^[[:space:]]*all([[:space:]]+all)*[[:space:]]*$/ || {explicit}"
             )
@@ -282,6 +336,9 @@ fn render_membership(lane: &CiLaneConfig, output: &mut String) -> Result<()> {
     }
     for kind in &lane.kinds_gitlab {
         render_kind(lane, kind, output)?;
+    }
+    if lane.role == "release" {
+        writeln!(output, "    - !reference [.release-verification, rules]")?;
     }
     let mut additional: BTreeSet<_> = lane
         .kinds_github
@@ -414,6 +471,9 @@ fn render_residuals(config: &CiProjectConfig, output: &mut String) -> Result<()>
                     RuleMode::Automatic,
                 )?;
             }
+            if extra.semantics.kind == CiCheckKind::PackageValidation {
+                writeln!(output, "    - !reference [.release-verification, rules]")?;
+            }
         }
     }
     Ok(())
@@ -531,6 +591,10 @@ mod tests {
                 all
             );
         }
+        assert_eq!(
+            manual_lanes(&config.ci, super::super::select::Fleet::Gitlab, "apple-ios").unwrap(),
+            BTreeSet::from(["apple-ios".to_owned(), "apple-xcframework".to_owned()])
+        );
         let unavailable = config
             .ci
             .lanes
