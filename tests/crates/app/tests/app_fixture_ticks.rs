@@ -11,7 +11,7 @@ use kithara::{
     abr::AbrMode,
     decode::DecoderBackend,
     download::{Downloader, DownloaderConfig},
-    net::{HttpClient, NetError, NetOptions},
+    net::{Headers, HttpClient, NetError, NetOptions},
     platform::{sync::Arc, time::Duration, tokio::task::spawn_blocking},
     queue::Transition,
 };
@@ -134,16 +134,19 @@ async fn source_startup_quality_yields_to_each_deck_and_existing_resources(
     let hls = media.master_url();
     let choices = vec![
         PlaybackChoice {
+            headers: Headers::default(),
             source: hls.clone(),
             label: "AUTO".to_owned(),
             adaptive: true,
         },
         PlaybackChoice {
+            headers: Headers::default(),
             source: mp3.clone(),
             label: "MP3 High".to_owned(),
             adaptive: false,
         },
         PlaybackChoice {
+            headers: Headers::default(),
             source: flac.clone(),
             label: "FLAC".to_owned(),
             adaptive: false,
