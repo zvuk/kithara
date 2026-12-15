@@ -1,3 +1,5 @@
+use std::ops::{Add, Div, Mul, Neg};
+
 use fearless_simd::{Level, dispatch};
 use kithara_test_utils::kithara;
 
@@ -8,12 +10,13 @@ fn decode_original(bytes: &[u8]) -> Vec<f32> {
         .as_chunks::<2>()
         .0
         .iter()
-        .map(|pair| f32::from(i16::from_le_bytes(*pair)) / 32768.0)
+        .map(|pair| f32::from(i16::from_le_bytes(*pair)).div(32768.0))
         .collect()
 }
 
 fn encode_original(sample: f32) -> i16 {
-    let scaled = (sample * 32768.0)
+    let scaled = sample
+        .mul(32768.0)
         .round()
         .clamp(f32::from(i16::MIN), f32::from(i16::MAX));
     num_traits::cast(scaled).unwrap_or(0)
@@ -38,9 +41,12 @@ fn decode_exhausts_signed_pcm16_at_every_byte_offset() {
         for (name, decode) in table::pcm16le_to_f32::routes()
             .chain([("fallback", fallback_decode as table::pcm16le_to_f32::Kernel)])
         {
-            let mut output = vec![7.0; expected.len() + 3];
+            let mut output = vec![7.0; expected.len().saturating_add(3)];
             assert_eq!(
-                decode(&storage[offset..], &mut output),
+                decode(
+                    storage.get(offset..).expect("fixture contains byte offset"),
+                    &mut output,
+                ),
                 expected.len(),
                 "{name}"
             );
@@ -51,7 +57,12 @@ fn decode_exhausts_signed_pcm16_at_every_byte_offset() {
                     "{name}, offset {offset}"
                 );
             }
-            assert_eq!(&output[expected.len()..], &[7.0; 3]);
+            assert_eq!(
+                output
+                    .get(expected.len()..)
+                    .expect("output contains suffix"),
+                &[7.0; 3]
+            );
         }
     }
 }
@@ -59,10 +70,12 @@ fn decode_exhausts_signed_pcm16_at_every_byte_offset() {
 #[kithara::test]
 fn decode_short_shapes_keep_suffix_and_ignore_incomplete_pair() {
     let bytes: Vec<_> = (0_i16..65)
-        .flat_map(|value| (value - 32).to_le_bytes())
+        .flat_map(|value| value.saturating_sub(32).to_le_bytes())
         .collect();
     for bytes_len in 0..=bytes.len() {
-        let input = &bytes[..bytes_len];
+        let input = bytes
+            .get(..bytes_len)
+            .expect("fixture contains byte prefix");
         let expected = decode_original(input);
         for output_len in [0, 1, 3, 4, 7, 8, 15, 16, 17, 31, 32, 33, 64, 67] {
             for (name, decode) in table::pcm16le_to_f32::routes()
@@ -75,8 +88,9 @@ fn decode_short_shapes_keep_suffix_and_ignore_incomplete_pair() {
                     assert_eq!(actual.to_bits(), expected.to_bits(), "{name}");
                 }
                 assert!(
-                    output[count..]
+                    output
                         .iter()
+                        .skip(count)
                         .all(|sample| sample.to_bits() == 7.0_f32.to_bits())
                 );
             }
@@ -89,9 +103,9 @@ fn encoding_cases() -> Vec<f32> {
         0.0,
         -0.0,
         f32::from_bits(1),
-        -f32::from_bits(1),
+        f32::from_bits(1).neg(),
         f32::MIN_POSITIVE,
-        -f32::MIN_POSITIVE,
+        f32::MIN_POSITIVE.neg(),
         f32::INFINITY,
         f32::NEG_INFINITY,
         f32::NAN,
@@ -101,12 +115,12 @@ fn encoding_cases() -> Vec<f32> {
         1.0,
         -1.0,
     ];
-    for edge in [-1.0_f32, 32767.0 / 32768.0, 1.0] {
+    for edge in [-1.0_f32, 32767.0_f32.div(32768.0), 1.0] {
         values.extend([edge.next_down(), edge, edge.next_up()]);
     }
     for integer in i16::MIN..=i16::MAX {
-        let exact = f32::from(integer) / 32768.0;
-        let tie = (f32::from(integer) + 0.5) / 32768.0;
+        let exact = f32::from(integer).div(32768.0);
+        let tie = f32::from(integer).add(0.5).div(32768.0);
         values.extend([exact, tie.next_down(), tie, tie.next_up()]);
     }
     values
@@ -119,13 +133,22 @@ fn encode_matches_original_rounding_and_saturation_on_all_routes() {
     for (name, encode) in table::f32_to_pcm16::routes()
         .chain([("fallback", fallback_encode as table::f32_to_pcm16::Kernel)])
     {
-        let mut output = vec![123; input.len() + 5];
+        let mut output = vec![123; input.len().saturating_add(5)];
         assert_eq!(encode(&input, &mut output), input.len(), "{name}");
-        assert_eq!(&output[..input.len()], expected, "{name}");
-        assert_eq!(&output[input.len()..], &[123; 5]);
+        assert_eq!(
+            output
+                .get(..input.len())
+                .expect("output contains input prefix"),
+            expected,
+            "{name}"
+        );
+        assert_eq!(
+            output.get(input.len()..).expect("output contains suffix"),
+            &[123; 5]
+        );
     }
     let mut ties = [0; 2];
-    crate::f32_to_pcm16(&[0.5 / 32768.0, -0.5 / 32768.0], &mut ties);
+    crate::f32_to_pcm16(&[0.5_f32.div(32768.0), (-0.5_f32).div(32768.0)], &mut ties);
     assert_eq!(ties, [1, -1]);
 }
 
@@ -133,7 +156,9 @@ fn encode_matches_original_rounding_and_saturation_on_all_routes() {
 fn encode_short_shapes_keep_suffix() {
     let values = encoding_cases();
     for input_len in 0..=65 {
-        let input = &values[..input_len];
+        let input = values
+            .get(..input_len)
+            .expect("fixture contains input prefix");
         for output_len in [0, 1, 3, 4, 7, 8, 15, 16, 17, 31, 32, 33, 64, 67] {
             for (name, encode) in table::f32_to_pcm16::routes()
                 .chain([("fallback", fallback_encode as table::f32_to_pcm16::Kernel)])
@@ -144,7 +169,7 @@ fn encode_short_shapes_keep_suffix() {
                 for (actual, sample) in output.iter().zip(input) {
                     assert_eq!(*actual, encode_original(*sample), "{name}");
                 }
-                assert!(output[count..].iter().all(|sample| *sample == 123));
+                assert!(output.iter().skip(count).all(|sample| *sample == 123));
             }
         }
     }
