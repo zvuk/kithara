@@ -415,12 +415,15 @@ fn drafts_schedule_no_apple_jobs_and_ready_runs_require_full_apple_work() {
     let draft = BTreeMap::from([
         ("KITHARA_PIPELINE_KIND", "branch"),
         ("KITHARA_QUARANTINE_DRAFT", "1"),
-        ("CI_COMMIT_REF_NAME", "quarantine/gh/head-base/draft-attempt-1"),
+        (
+            "CI_COMMIT_REF_NAME",
+            "quarantine/gh/head-base/draft-attempt-1",
+        ),
         ("KITHARA_PR_TESTS", "filter = \"all()\""),
     ]);
     for job in jobs(&config)
         .into_iter()
-        .filter(|job| job.starts_with("apple:"))
+        .filter(|job| job.starts_with("apple:") || *job == "verdict")
     {
         assert!(
             scheduled(&config, job, &draft).is_none(),
@@ -435,6 +438,7 @@ fn drafts_schedule_no_apple_jobs_and_ready_runs_require_full_apple_work() {
         "apple:xcframework",
         "apple:ios-test-build",
         "apple:ios-test",
+        "verdict",
     ] {
         assert!(
             scheduled(&config, job, &reused).is_some(),
@@ -467,5 +471,25 @@ fn normal_main_ci_is_interruptible_and_publication_keeps_its_protection() {
             Some(Value::Bool(false)),
             "{job}"
         );
+    }
+}
+
+#[test]
+fn draft_identity_excludes_verdict_and_full_verification_keeps_it() {
+    let config = GitlabConfig::load(&workspace_root());
+    for identity in [
+        ("KITHARA_QUARANTINE_DRAFT", "1"),
+        (
+            "CI_COMMIT_REF_NAME",
+            "quarantine/gh/head-base/draft-attempt-1",
+        ),
+    ] {
+        let env = BTreeMap::from([("KITHARA_PIPELINE_KIND", "quarantine"), identity]);
+        assert!(scheduled(&config, "verdict", &env).is_none());
+    }
+    for kind in ["quarantine", "merge-request", "main"] {
+        let env = BTreeMap::from([("KITHARA_PIPELINE_KIND", kind)]);
+        let decision = scheduled(&config, "verdict", &env).expect("full verdict");
+        assert_blocking(&decision, "verdict");
     }
 }

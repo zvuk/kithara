@@ -919,10 +919,13 @@ fn stress_workflow_is_a_thin_fork_adapter() {
     let workflow: Value = serde_yaml_ng::from_str(&text).expect("stress workflow is valid YAML");
     assert_no_key(&workflow, "continue-on-error");
     let concurrency = workflow_concurrency(&workflow);
-    // A newer run supersedes the same ref and selection.
+    // Standard selections supersede; custom filters get unique run IDs because
+    // GitHub concurrency folds case but nextest expressions do not.
     assert_eq!(
         mapping_field(concurrency, "group").as_str(),
-        Some("stress-${{ github.repository }}-${{ github.ref }}-${{ inputs.revision }}-${{ inputs.filter }}-${{ inputs.count }}-${{ inputs.mode }}-${{ inputs.lane }}-${{ inputs.tier }}")
+        Some(
+            "stress-${{ github.repository }}-${{ github.ref }}-${{ inputs.revision }}-${{ inputs.filter != '' && github.run_id || '' }}-${{ inputs.count }}-${{ inputs.mode }}-${{ inputs.lane }}-${{ inputs.tier }}"
+        )
     );
     assert_eq!(
         mapping_field(concurrency, "cancel-in-progress").as_bool(),

@@ -13,7 +13,9 @@ verdict:
   interruptible: true
   rules:
     - !reference [.linux-pool, rules]
-    - !reference [.rules-verify-and-branch, rules]
+    - if: $KITHARA_QUARANTINE_DRAFT == "1" || $CI_COMMIT_REF_NAME =~ /^quarantine\/gh\/.*\/draft-attempt-[0-9]+$/
+      when: never
+    - !reference [.rules-verify, rules]
   variables:
     KITHARA_VERDICT_JOURNAL: /cache/fixtures/verdict/journal.json
   # Every lane it judges, and every one of them optional: platforms are opt-in,

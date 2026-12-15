@@ -746,9 +746,7 @@ mod tests {
         let pipelines = ["pending", "running", "success", "failed", "canceled"]
             .iter()
             .enumerate()
-            .map(|(id, status)| {
-                serde_json::json!({"id": id, "ref": reference, "status": status})
-            })
+            .map(|(id, status)| serde_json::json!({"id": id, "ref": reference, "status": status}))
             .collect::<Vec<_>>();
         let mut cancelled = Vec::new();
         cancel_ref_pipelines(reference, &pipelines, |id| {

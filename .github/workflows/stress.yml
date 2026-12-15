@@ -62,10 +62,12 @@ on:
         required: false
         type: string
 
-# Supersede the same selection on the same ref; other branches and selections
-# keep their own evidence runs. An explicit revision is an independent subject.
+# Supersede standard runs of the same selection on the same ref. GitHub folds
+# concurrency groups to lowercase, but nextest filters are case-sensitive:
+# isolate every custom-filter run by its run ID, including identical filters.
+# An explicit revision is an independent subject.
 concurrency:
-  group: stress-${{ github.repository }}-${{ github.ref }}-${{ inputs.revision }}-${{ inputs.filter }}-${{ inputs.count }}-${{ inputs.mode }}-${{ inputs.lane }}-${{ inputs.tier }}
+  group: stress-${{ github.repository }}-${{ github.ref }}-${{ inputs.revision }}-${{ inputs.filter != '' && github.run_id || '' }}-${{ inputs.count }}-${{ inputs.mode }}-${{ inputs.lane }}-${{ inputs.tier }}
   cancel-in-progress: true
 
 permissions:
