@@ -125,7 +125,7 @@ fn encode_matches_original_rounding_and_saturation_on_all_routes() {
         assert_eq!(&output[input.len()..], &[123; 5]);
     }
     let mut ties = [0; 2];
-    super::f32_to_pcm16(&[0.5 / 32768.0, -0.5 / 32768.0], &mut ties);
+    crate::f32_to_pcm16(&[0.5 / 32768.0, -0.5 / 32768.0], &mut ties);
     assert_eq!(ties, [1, -1]);
 }
 

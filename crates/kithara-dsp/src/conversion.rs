@@ -14,6 +14,3 @@ pub fn pcm16le_to_f32(bytes: &[u8], output: &mut [f32]) -> usize {
 pub fn f32_to_pcm16(input: &[f32], output: &mut [i16]) -> usize {
     route!(table::f32_to_pcm16 => (input, output))
 }
-
-#[cfg(test)]
-mod tests;
