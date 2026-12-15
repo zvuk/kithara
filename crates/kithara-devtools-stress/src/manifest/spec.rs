@@ -1,15 +1,15 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt,
-    fs::{self, File, OpenOptions},
-    io::{Read, Write},
+    fs::{self, File},
+    io::Read,
     path::{Component, Path, PathBuf},
     time::SystemTime,
 };
 
 use anyhow::{Context, Result, bail, ensure};
 use clap::ValueEnum;
-use kithara_devtools_context::common::project::StressEvidenceConfig;
+use kithara_devtools_context::{common::project::StressEvidenceConfig, publication::replace_file};
 use kithara_devtools_test::ResolvedLane;
 use serde::{Deserialize, Serialize};
 
@@ -551,11 +551,8 @@ impl Manifest {
         }
 
         let temporary = temporary_path(path)?;
-        let publication = write_and_publish(&temporary, path, &contents);
-        if publication.is_err() {
-            let _cleanup = fs::remove_file(&temporary);
-        }
-        publication
+        replace_file(&temporary, path, &contents)
+            .with_context(|| format!("publish stress manifest {}", path.display()))
     }
 }
 
@@ -667,26 +664,6 @@ fn safe_relative_path(value: &str) -> bool {
         && Path::new(value)
             .components()
             .all(|component| matches!(component, Component::Normal(_)))
-}
-
-fn write_and_publish(temporary: &Path, destination: &Path, contents: &[u8]) -> Result<()> {
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(temporary)
-        .with_context(|| format!("create temporary stress manifest {}", temporary.display()))?;
-    file.write_all(contents)
-        .with_context(|| format!("write temporary stress manifest {}", temporary.display()))?;
-    file.sync_all()
-        .with_context(|| format!("sync temporary stress manifest {}", temporary.display()))?;
-    drop(file);
-    fs::rename(temporary, destination).with_context(|| {
-        format!(
-            "publish stress manifest {} as {}",
-            temporary.display(),
-            destination.display()
-        )
-    })
 }
 
 fn temporary_path(path: &Path) -> Result<PathBuf> {
@@ -872,6 +849,34 @@ mod tests {
         assert_eq!(json["schema"], consts::MANIFEST_SCHEMA);
         assert_eq!(json["selection"]["count"], 50);
         assert_eq!(json["pressure"]["sampler_healthy"], true);
+    }
+
+    #[test]
+    fn failed_staging_preserves_the_manifest_and_the_other_writer() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let path = temp.path().join("manifest.json");
+        let manifest = Manifest::start(spec(), system()).expect("start manifest");
+        manifest.write_atomic(&path).expect("initial manifest");
+        let before = fs::read(&path).expect("read initial bytes");
+        let temporary = super::temporary_path(&path).expect("staging path");
+        fs::write(&temporary, b"another writer").expect("occupy staging");
+        let mut finalized = manifest.clone();
+        finalized.finalize(0, true).expect("finalize manifest");
+
+        let error = finalized.write_atomic(&path).expect_err("occupied staging");
+
+        assert!(format!("{error:#}").contains("create staged file"));
+        assert_eq!(fs::read(&path).expect("retained bytes"), before);
+        assert_eq!(Manifest::read(&path).expect("retained manifest"), manifest);
+        assert_eq!(
+            fs::read(&temporary).expect("other writer"),
+            b"another writer"
+        );
+        fs::remove_file(temporary).expect("release staging");
+        finalized
+            .write_atomic(&path)
+            .expect("publish after release");
+        assert_eq!(Manifest::read(&path).expect("new manifest"), finalized);
     }
 
     #[test]
