@@ -56,9 +56,15 @@ impl LayoutGeometry {
     /// The placed rectangles projected into the unit square of the source
     /// viewport: the source origin is taken out of them, and they are scaled
     /// to the viewport they were placed in.
+    ///
+    /// A viewport with no width or no height has no unit square to project
+    /// into, so it projects nothing rather than dividing by zero.
     pub fn normalized(&self) -> impl Iterator<Item = (AreaKind, Rect)> + '_ {
         let viewport = self.viewport;
-        self.areas.iter().map(move |area| {
+        let areas = (viewport.w > 0.0 && viewport.h > 0.0)
+            .then_some(self.areas.as_slice())
+            .unwrap_or_default();
+        areas.iter().map(move |area| {
             (
                 area.kind,
                 Rect {

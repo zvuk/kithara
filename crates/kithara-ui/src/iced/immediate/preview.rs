@@ -253,6 +253,37 @@ mod tests {
         );
     }
 
+    /// A viewport with no width or no height has no unit square to project
+    /// into: it projects no areas at all rather than dividing by zero into
+    /// coordinates nothing can draw.
+    #[kithara::test]
+    fn a_degenerate_viewport_projects_no_areas() {
+        for viewport in [
+            Rect {
+                x: 0.0,
+                y: 0.0,
+                w: 0.0,
+                h: 100.0,
+            },
+            Rect {
+                x: 0.0,
+                y: 0.0,
+                w: 100.0,
+                h: 0.0,
+            },
+        ] {
+            let geometry = LayoutGeometry::new(
+                viewport,
+                vec![area(AreaKind::Module, 0.0, 0.0, 100.0, 100.0)],
+            );
+
+            assert!(
+                geometry.normalized().next().is_none(),
+                "a viewport with neither width nor height must project no areas"
+            );
+        }
+    }
+
     /// Only the branches the source layout placed are drawn: the areas are the
     /// ones the solved layout answers with, never the ones it skipped.
     #[kithara::test]
