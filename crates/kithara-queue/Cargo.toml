@@ -92,9 +92,9 @@ kithara-test-fixtures = { workspace = true, default-features = false, features =
 kithara-test-utils = { path = "../kithara-test-utils", features = ["http-server"] }
 
 async-trait = { workspace = true }
-futures = { workspace = true }
 axum = { workspace = true }
 bytes = { workspace = true }
+futures = { workspace = true }
 http = { workspace = true }
 serde_yaml_ng = { workspace = true }
 
