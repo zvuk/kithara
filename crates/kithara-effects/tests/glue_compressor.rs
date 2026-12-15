@@ -10,15 +10,18 @@ use kithara_test_utils::{bufpool::pools, kithara};
 use num_traits::ToPrimitive;
 
 fn rate(hz: u32) -> NonZeroU32 {
-    NonZeroU32::new(hz).unwrap()
+    NonZeroU32::new(hz).expect("test sample rate must be non-zero")
 }
 
 fn compressor(hz: u32, amount: f64, bpm: f64) -> GlueCompressor {
     let config = GlueCompressorConfig::builder()
-        .amount(Amount::checked(amount).unwrap())
+        .amount(Amount::checked(amount).expect("test amount must be within 0..=1"))
         .build();
-    let mut effect = GlueCompressor::new(rate(hz), rate(96_000), config).unwrap();
-    effect.set_tempo_bpm(bpm).unwrap();
+    let mut effect =
+        GlueCompressor::new(rate(hz), rate(96_000), config).expect("valid glue compressor config");
+    effect
+        .set_tempo_bpm(bpm)
+        .expect("test BPM must be within valid range");
     effect
 }
 
@@ -170,7 +173,9 @@ fn stress_corpus(kind: Corpus, hz: u32) -> [Vec<f32>; 2] {
                     }
                 }
             };
-            value.to_f32().unwrap()
+            value
+                .to_f32()
+                .expect("finite corpus sample converts to f32")
         })
         .collect();
     let right = left
