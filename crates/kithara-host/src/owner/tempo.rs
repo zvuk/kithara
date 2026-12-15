@@ -77,6 +77,8 @@ impl TempoAdmission {
         })
     }
 
+    /// Records a root receipt. An earliest change whose frame the lane
+    /// missed is placed again; an exact frame ends here.
     pub(crate) fn receipt(&mut self, receipt: &Receipt<HostProtocol>) -> bool {
         let Some(index) = self.requests.iter().position(|request| {
             request
@@ -89,8 +91,6 @@ impl TempoAdmission {
         let mut request = self.requests.remove(index);
         request.prepared = None;
         tracing::debug!(seq = ?receipt.seq(), outcome = ?receipt.outcome(), "tempo root receipt");
-        // An earliest change whose frame the lane missed is placed again. An
-        // exact frame still ends here: its caller asked for that frame.
         let retry = request.when == When::Next
             && matches!(
                 receipt.outcome(),
