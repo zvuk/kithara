@@ -13,11 +13,48 @@ use super::module_inputs;
 
 type UnitPaths<T> = BTreeMap<PathBuf, BTreeSet<T>>;
 
+/// The fuzz evidence custody contract one affected route declares: the input
+/// classes a campaign and its retrieval consume, and the trust/key scope that
+/// binds them. Declared inputs are paths; the trust scope names the identities
+/// in the sealed custody envelope, so a verdict keyed only on static source can
+/// never satisfy a campaign.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct CustodyDeclaration {
+    pub(crate) corpus: BTreeSet<String>,
+    pub(crate) config: BTreeSet<String>,
+    pub(crate) invocation: BTreeSet<String>,
+    pub(crate) retrieval: BTreeSet<String>,
+    pub(crate) trust: BTreeSet<String>,
+}
+
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
-pub(super) struct NamedInput {
+pub(crate) struct NamedInput {
     packages: BTreeSet<String>,
     pub(super) configurations: BTreeSet<String>,
+    pub(crate) custody: Option<CustodyDeclaration>,
+}
+
+impl NamedInput {
+    fn validate_custody(&self, glob: &str) -> Result<()> {
+        let Some(custody) = &self.custody else {
+            return Ok(());
+        };
+        for (group, values) in [
+            ("corpus", &custody.corpus),
+            ("config", &custody.config),
+            ("invocation", &custody.invocation),
+            ("retrieval", &custody.retrieval),
+            ("trust", &custody.trust),
+        ] {
+            ensure!(
+                !values.is_empty(),
+                "affected input {glob} declares an empty custody {group}"
+            );
+        }
+        Ok(())
+    }
 }
 
 #[derive(fieldwork::Fieldwork)]
@@ -143,6 +180,7 @@ impl Workspace {
                         "affected input {glob} references unknown package {package}"
                     );
                 }
+                owner.validate_custody(glob)?;
                 Ok((
                     Pattern::new(glob).with_context(|| format!("parse affected input {glob}"))?,
                     owner,
@@ -350,6 +388,62 @@ mod tests {
             assert!(
                 reason.contains(path) && reason.contains(category),
                 "{reason}"
+            );
+        }
+    }
+
+    #[test]
+    fn named_input_parses_custody_declaration() {
+        let named = toml::from_str::<BTreeMap<String, NamedInput>>(
+            r#"
+[route]
+packages = ["product"]
+custody.corpus = ["corpus/"]
+custody.config = ["fuzz.toml"]
+custody.invocation = ["run.sh"]
+custody.retrieval = ["out/"]
+custody.trust = ["ci"]
+"#,
+        )
+        .unwrap();
+        let custody = named["route"].custody.as_ref().unwrap();
+        assert_eq!(custody.corpus, BTreeSet::from(["corpus/".to_owned()]));
+        assert_eq!(custody.config, BTreeSet::from(["fuzz.toml".to_owned()]));
+        assert_eq!(custody.invocation, BTreeSet::from(["run.sh".to_owned()]));
+        assert_eq!(custody.retrieval, BTreeSet::from(["out/".to_owned()]));
+        assert_eq!(custody.trust, BTreeSet::from(["ci".to_owned()]));
+    }
+
+    #[test]
+    fn validate_custody_requires_non_empty_groups() {
+        let complete = NamedInput {
+            packages: BTreeSet::from(["product".to_owned()]),
+            configurations: BTreeSet::new(),
+            custody: Some(CustodyDeclaration {
+                corpus: BTreeSet::from(["corpus/".to_owned()]),
+                config: BTreeSet::from(["fuzz.toml".to_owned()]),
+                invocation: BTreeSet::from(["run.sh".to_owned()]),
+                retrieval: BTreeSet::from(["out/".to_owned()]),
+                trust: BTreeSet::from(["ci".to_owned()]),
+            }),
+        };
+        complete.validate_custody("route").unwrap();
+
+        for group in ["corpus", "config", "invocation", "retrieval", "trust"] {
+            let mut empty = complete.clone();
+            let custody = empty.custody.as_mut().unwrap();
+            match group {
+                "corpus" => custody.corpus.clear(),
+                "config" => custody.config.clear(),
+                "invocation" => custody.invocation.clear(),
+                "retrieval" => custody.retrieval.clear(),
+                "trust" => custody.trust.clear(),
+                _ => unreachable!(),
+            }
+            let err = empty.validate_custody("route").unwrap_err();
+            assert!(
+                err.to_string().contains(&format!("empty custody {group}")),
+                "{err}"
             );
         }
     }
