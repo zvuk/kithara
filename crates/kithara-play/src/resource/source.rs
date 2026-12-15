@@ -314,7 +314,7 @@ mod tests {
     #[kithara::test]
     fn credential_filter_is_case_insensitive_and_preserves_other_headers() {
         let mut headers = kithara_net::Headers::default();
-        for name in ["aUtHoRiZaTiOn", "pRoXy-AuThOrIzAtIoN", "CoOkIe"] {
+        for name in ["aUtHoRiZaTiOn", "Proxy-AUTHORIZATION", "CoOkIe"] {
             headers.insert(name, "source-only");
         }
         headers.insert("x-request-id", "retained");

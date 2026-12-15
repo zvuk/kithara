@@ -337,7 +337,7 @@ async fn playlist_marker_past_the_prefix_limit_is_not_inspected() {
 fn credentials() -> kithara_net::Headers {
     let mut headers = kithara_net::Headers::default();
     headers.insert("aUtHoRiZaTiOn", "Bearer source-only");
-    headers.insert("pRoXy-AuThOrIzAtIoN", "Basic source-only");
+    headers.insert("Proxy-AUTHORIZATION", "Basic source-only");
     headers.insert("CoOkIe", "session=source-only");
     headers.insert("x-source-test", "retained");
     headers
