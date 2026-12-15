@@ -254,6 +254,17 @@ slow-timeout = { period = "30s", terminate-after = 1 }
 filter = 'binary_id(=kithara-sync-tests::sync) and test(=sync_product_matrix::publication::shared_tempo_control_pcm_stays_clean_under_partition_variance)'
 slow-timeout = { period = "30s", terminate-after = 1 }
 
+# These captures are real CPU on crates that declare no `flash` feature, so a
+# `cfg(feature = "flash")` ignore cannot select them. The 1s profile threshold
+# stays for every other test. Each body budget is `timeout(Long)` (30s).
+[[profile.flash.overrides]]
+filter = 'package(=kithara-effects) and test(=phaser_survives_sixty_seconds_of_extrema_and_abrupt_modulation)'
+slow-timeout = { period = "30s", terminate-after = 1 }
+
+[[profile.flash.overrides]]
+filter = 'package(=kithara-ffi) and test(=native::inner::prepared_pcm::synced_bars_crossfade_follows_mid_overlap_tempo_change)'
+slow-timeout = { period = "30s", terminate-after = 1 }
+
 [[profile.fast.overrides]]
 filter = 'binary_id(=kithara-sync-tests::sync) and test(/^sync_product_matrix::queue::/)'
 slow-timeout = { period = "30s", terminate-after = 1 }

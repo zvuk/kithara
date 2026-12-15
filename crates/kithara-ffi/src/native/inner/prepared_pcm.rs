@@ -2433,11 +2433,7 @@ fn verify_mid_overlap_alignment_and_pitch(
     );
 }
 
-#[kithara::test(
-    flash(false),
-    timeout(Heavy),
-    ignore(flash, "real-clock CPU work; runs in real-clock lane")
-)]
+#[kithara::test(flash(false), timeout(Long))]
 fn synced_bars_crossfade_follows_mid_overlap_tempo_change() {
     let capture = render_mid_overlap_tempo_drop();
     verify_mid_overlap_tempo_drop(&capture);
