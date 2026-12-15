@@ -1,6 +1,7 @@
 use std::num::NonZeroU32;
 
 use kithara_bufpool::PoolRegion;
+use kithara_dsp::param::{MIN_SETTLE_RATIO, SmoothedParam64, SmootherConfig};
 use num_traits::ToPrimitive;
 
 use super::{Amount, GlueCompressorConfig, GlueCompressorParam, dynamics::Dynamics};
@@ -26,14 +27,15 @@ pub enum GlueCompressorError {
 /// cap and slow power-matched automatic make-up. This processor has no lookahead
 /// or limiting. The reduction meter measures attenuation before make-up.
 /// Tempo defaults to 120 BPM; the caller supplies session tempo before a block.
-/// Amount changes preserve history and slew through the gain envelope; zero
-/// becomes bit-exact bypass after that envelope settles.
+/// Effective amount uses a 30 ms smoother, settling within 0.075 percent of
+/// its span. Each frame advances and settles the amount before processing;
+/// the first zero frame copies input bits and discards stale processing history.
 #[derive(Debug)]
 #[non_exhaustive]
 pub struct GlueCompressor {
     sample_rate: NonZeroU32,
     max_rate: NonZeroU32,
-    amount: Amount,
+    amount: SmoothedParam64,
     eighth_seconds: f64,
     dynamics: Dynamics,
     parameters: [FxParamDescriptor; 1],
@@ -73,7 +75,15 @@ impl GlueCompressor {
         Ok(Self {
             sample_rate: rate,
             max_rate,
-            amount: config.amount(),
+            amount: SmoothedParam64::new(
+                f64::from(config.amount()),
+                1.0,
+                SmootherConfig {
+                    smooth_seconds: 0.030,
+                    settle_ratio: MIN_SETTLE_RATIO,
+                },
+                rate,
+            ),
             eighth_seconds,
             dynamics: Dynamics::new(rate, eighth_seconds),
             parameters: [amount],
@@ -86,7 +96,8 @@ impl GlueCompressor {
         &self.parameters
     }
 
-    /// Applies a user control without resetting detector or loudness history.
+    /// Retargets effective amount without a step in gain. Reaching zero discards
+    /// detector and power history at the first bypass frame.
     ///
     /// # Errors
     /// Refuses undeclared indices or non-finite/out-of-range amounts unchanged.
@@ -97,7 +108,8 @@ impl GlueCompressor {
         };
         match GlueCompressorParam::try_from(change.index).map_err(|_| invalid())? {
             GlueCompressorParam::Amount => {
-                self.amount = Amount::checked(change.value).ok_or_else(invalid)?;
+                let amount = Amount::checked(change.value).ok_or_else(invalid)?;
+                self.amount.set_value(f64::from(amount));
             }
         }
         Ok(())
@@ -132,11 +144,13 @@ impl GlueCompressor {
             return Err(GlueCompressorError::SampleRate(rate));
         }
         self.sample_rate = rate;
+        self.amount.update_sample_rate(rate);
         self.dynamics.retune(rate, self.eighth_seconds);
         Ok(())
     }
 
-    /// Writes linked stereo compression. At settled zero, copies every input bit.
+    /// Writes linked stereo compression. The first zero effective-amount frame
+    /// copies every input bit, independently of residual detector state.
     /// Non-finite active frames become stereo silence without poisoning history.
     ///
     /// # Errors
@@ -151,9 +165,12 @@ impl GlueCompressor {
         if second.len() != first.len() || left.len() != first.len() || right.len() != first.len() {
             return Err(GlueCompressorError::Shape);
         }
-        let amount = f64::from(self.amount);
         for (((&a, &b), l), r) in first.iter().zip(second).zip(left).zip(right) {
-            if amount == 0.0 && self.dynamics.is_neutral() {
+            self.amount.next_smoothed();
+            self.amount.settle();
+            let amount = self.amount.current_value();
+            if amount == 0.0 {
+                self.dynamics.bypass();
                 *l = a;
                 *r = b;
                 continue;

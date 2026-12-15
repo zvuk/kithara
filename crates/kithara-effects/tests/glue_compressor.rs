@@ -93,22 +93,20 @@ fn glue_compressor_kick_first_ten_ms_pass_within_one_db() {
 }
 
 #[kithara::test]
-fn glue_compressor_recovers_within_an_eighth_note_and_tracks_tempo_changes() {
+fn glue_compressor_output_recovers_within_an_eighth_note_from_release_onset() {
     for hz in [44_100, 48_000, 96_000] {
         for bpm in [100.0, 125.0, 150.0] {
-            let mut effect = compressor(hz, 1.0, 100.0);
+            let mut effect = compressor(hz, 1.0, bpm);
             let burst = vec![1.0; usize::try_from(hz / 2).unwrap()];
             let _ = render(&mut effect, [&burst, &burst], 257);
             assert!(effect.take_gain_reduction_db() > 5.0);
-            let silence = vec![0.0; usize::try_from(hz / 20).unwrap()];
-            let _ = render(&mut effect, [&silence, &silence], 37);
-            effect.set_tempo_bpm(bpm).unwrap();
             let frames = (30.0 / bpm * f64::from(hz)).ceil().to_usize().unwrap();
-            let silence = vec![0.0; frames];
-            let _ = render(&mut effect, [&silence, &silence], 64);
-            let _ = effect.take_gain_reduction_db();
-            let _ = render(&mut effect, [&[0.0], &[0.0]], 1);
-            assert!(effect.take_gain_reduction_db() < 1.0, "{hz} Hz, {bpm} BPM");
+            let reference = vec![0.001; frames];
+            let output = render(&mut effect, [&reference, &reference], 37);
+            let onset_db = 20.0 * f64::from(output[0][0] / reference[0]).log10();
+            assert!(onset_db < -1.0, "release must start attenuated: {onset_db}");
+            let final_db = 20.0 * f64::from(output[0][frames - 1] / reference[frames - 1]).log10();
+            assert!(final_db.abs() < 1.0, "{hz} Hz, {bpm} BPM: {final_db} dB");
         }
     }
 }
@@ -265,7 +263,11 @@ fn glue_compressor_controls_are_ranged_and_amount_changes_are_continuous() {
     let bypass = render(&mut effect, [&input, &input], 64);
     assert!((bypass[0][0] - active[0][47_999]).abs() < 0.001);
     assert!(bypass[0].windows(2).all(|w| (w[1] - w[0]).abs() < 0.001));
-    assert_eq!(bypass[0][47_999].to_bits(), 0.75_f32.to_bits());
+    assert!(
+        bypass[0][1439..]
+            .iter()
+            .all(|sample| sample.to_bits() == 0.75_f32.to_bits())
+    );
     effect.retune(rate(96_000)).unwrap();
     assert_eq!(effect.parameters(), domains);
 }
@@ -334,4 +336,114 @@ fn glue_compressor_idle_active_input_reports_zero_reduction() {
     let output = render(&mut effect, [&input, &input], 64);
     assert_eq!(output[0], input);
     assert_eq!(effect.take_gain_reduction_db(), 0.0);
+}
+
+#[kithara::test]
+fn glue_compressor_first_zero_effective_amount_frame_is_bit_exact() {
+    for hz in [44_100, 48_000, 96_000] {
+        for block in [1, 37, 5000] {
+            let mut effect = compressor(hz, 1.0, 125.0);
+            let burst = vec![0.75; usize::try_from(hz / 2).unwrap()];
+            let _ = render(&mut effect, [&burst, &burst], 257);
+            effect
+                .set(FxParamChange {
+                    index: GlueCompressorParam::Amount as usize,
+                    value: 0.0,
+                })
+                .unwrap();
+            let first_zero = usize::try_from(hz * 3 / 100).unwrap() - 1;
+            let mut input = vec![0.75; first_zero + 32];
+            for (slot, value) in input[first_zero..].iter_mut().zip(
+                [f32::from_bits(0x7fc0_1234), -0.0, f32::INFINITY, -0.25]
+                    .into_iter()
+                    .cycle(),
+            ) {
+                *slot = value;
+            }
+            let output = render(&mut effect, [&input, &input], block);
+            assert_ne!(
+                output[0][first_zero - 1].to_bits(),
+                input[first_zero - 1].to_bits()
+            );
+            for channel in output {
+                assert!(
+                    channel[first_zero..]
+                        .iter()
+                        .zip(&input[first_zero..])
+                        .all(|(wet, dry)| wet.to_bits() == dry.to_bits()),
+                    "{hz} Hz, block {block}: drift after the zero boundary"
+                );
+            }
+        }
+    }
+}
+
+#[kithara::test]
+fn glue_compressor_loud_silence_quiet_and_kick_do_not_inherit_makeup_boost() {
+    for bpm in [100.0, 125.0, 150.0] {
+        for silence_seconds in [30.0 / bpm, 1.0] {
+            for quiet in [true, false] {
+                let mut effect = compressor(48_000, 1.0, bpm);
+                let loud = vec![1.0; 48_000 * 8];
+                let _ = render(&mut effect, [&loud, &loud], 257);
+                let silence = vec![0.0; (48_000.0 * silence_seconds).ceil().to_usize().unwrap()];
+                let _ = render(&mut effect, [&silence, &silence], 37);
+                let input: Vec<f32> = (0..480)
+                    .map(|frame| {
+                        if quiet {
+                            0.001
+                        } else {
+                            (0.95 * (-f64::from(frame) / 3200.0).exp())
+                                .to_f32()
+                                .unwrap()
+                        }
+                    })
+                    .collect();
+                let output = render(&mut effect, [&input, &input], 37);
+                for (&wet, &dry) in output[0].iter().zip(&input) {
+                    let db = 20.0 * f64::from(wet / dry).log10();
+                    assert!(
+                        db <= 1.0,
+                        "{bpm} BPM, silence {silence_seconds}, quiet {quiet}: {db} dB"
+                    );
+                    if quiet {
+                        assert!(db.abs() <= 1.0, "quiet passage has {db} dB gain");
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[kithara::test]
+fn glue_compressor_bypass_discards_power_history_before_reactivation() {
+    let mut used = compressor(48_000, 1.0, 125.0);
+    let loud = vec![1.0; 48_000 * 8];
+    let _ = render(&mut used, [&loud, &loud], 257);
+    used.set(FxParamChange {
+        index: GlueCompressorParam::Amount as usize,
+        value: 0.0,
+    })
+    .unwrap();
+    let transition = vec![0.001; 1440];
+    let _ = render(&mut used, [&transition, &transition], 37);
+    let bypass_input = vec![0.01; 2400];
+    let bypass = render(&mut used, [&bypass_input, &bypass_input], 257);
+    assert_eq!(bypass[0], bypass_input);
+    assert!(used.take_gain_reduction_db() > 5.0);
+    assert_eq!(used.take_gain_reduction_db(), 0.0);
+    let mut fresh = compressor(48_000, 0.0, 125.0);
+    for effect in [&mut used, &mut fresh] {
+        effect
+            .set(FxParamChange {
+                index: GlueCompressorParam::Amount as usize,
+                value: 1.0,
+            })
+            .unwrap();
+    }
+    let input = vec![0.001; 4800];
+    let actual = render(&mut used, [&input, &input], 37);
+    let expected = render(&mut fresh, [&input, &input], 257);
+    assert_eq!(actual, expected);
+    assert_eq!(actual[0], input);
 }

@@ -46,18 +46,26 @@ impl Dynamics {
         self.loudness_step = -(-seconds_per_frame / LOUDNESS_SECONDS).exp_m1();
     }
 
-    pub(super) fn is_neutral(&self) -> bool {
-        self.reduction == [0.0; 2] && self.makeup_db == 0.0
+    /// Discards processing history at exact bypass, preserving the unconsumed meter.
+    pub(super) fn bypass(&mut self) {
+        self.reduction = [0.0; 2];
+        self.makeup_db = 0.0;
+        self.input_power = 0.0;
+        self.compressed_power = 0.0;
     }
 
     pub(super) fn take_reduction_db(&mut self) -> f64 {
         std::mem::take(&mut self.peak_reduction_db)
     }
 
+    /// Inactive detectors bound make-up by the releasing first pole; silence
+    /// targets unity. Falling make-up follows release, so old compensation
+    /// cannot outlive the attenuation it matched.
     pub(super) fn gain(&mut self, peak: f64, power: f64, amount: f64) -> f64 {
-        let mut target = reduction_db(peak, amount);
+        let requested = reduction_db(peak, amount);
+        let mut target = requested;
         for stage in &mut self.reduction {
-            let step = if target > *stage || amount == 0.0 {
+            let step = if target > *stage {
                 self.attack_step
             } else {
                 self.release_step
@@ -68,18 +76,26 @@ impl Dynamics {
             }
             target = *stage;
         }
-        self.peak_reduction_db = self.peak_reduction_db.max(target);
+        self.peak_reduction_db = self.peak_reduction_db.max(target * amount);
         let compression_gain = db_gain(-target);
         self.input_power += self.loudness_step * (power - self.input_power);
         self.compressed_power += self.loudness_step
             * (power * compression_gain * compression_gain - self.compressed_power);
-        let makeup_target = if amount > 0.0 && self.compressed_power > SILENT_POWER {
-            (10.0 * (self.input_power / self.compressed_power).log10()).clamp(0.0, MAX_REDUCTION_DB)
+        let makeup_target = if power <= SILENT_POWER {
+            0.0
+        } else if self.compressed_power > SILENT_POWER {
+            let matched = (10.0 * (self.input_power / self.compressed_power).log10())
+                .clamp(0.0, MAX_REDUCTION_DB);
+            if requested == 0.0 {
+                matched.min(self.reduction[0])
+            } else {
+                matched
+            }
         } else {
             0.0
         };
-        let step = if amount == 0.0 {
-            self.attack_step
+        let step = if makeup_target < self.makeup_db {
+            self.release_step
         } else {
             self.loudness_step
         };
@@ -91,7 +107,7 @@ impl Dynamics {
             self.input_power = 0.0;
             self.compressed_power = 0.0;
         }
-        db_gain(self.makeup_db - target)
+        db_gain((self.makeup_db - target) * amount)
     }
 }
 

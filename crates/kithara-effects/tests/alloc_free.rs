@@ -377,9 +377,10 @@ fn glue_compressor_process_controls_reports_and_retune_never_allocate() {
         GlueCompressorConfig::default(),
     )
     .unwrap();
-    let input = [0.75; 513];
-    let mut left = [0.0; 513];
-    let mut right = [0.0; 513];
+    let input = [0.75; 4096];
+    let silence = [0.0; 4096];
+    let mut left = [0.0; 4096];
+    let mut right = [0.0; 4096];
     assert_no_alloc(|| {
         for hz in [44_100, 48_000, 96_000, 1] {
             DeckEffect::update_sample_rate(&mut effect, NonZeroU32::new(hz).unwrap());
@@ -393,7 +394,7 @@ fn glue_compressor_process_controls_reports_and_retune_never_allocate() {
                             value: amount,
                         },
                     );
-                    for frames in [0, 1, 37, 513] {
+                    for frames in [0, 1, 37, 513, 4096] {
                         DeckEffect::process(
                             &mut effect,
                             [&input[..frames], &input[..frames]],
@@ -401,6 +402,7 @@ fn glue_compressor_process_controls_reports_and_retune_never_allocate() {
                         );
                         assert!(effect.take_gain_reduction_db() <= 6.0);
                     }
+                    DeckEffect::process(&mut effect, [&silence, &silence], [&mut left, &mut right]);
                 }
             }
         }
