@@ -113,7 +113,11 @@ pub(crate) fn set_failure(obj: &Object, key: &str, failure: &FfiSourceFailure) {
     set_str(&wire, consts::KIND, source_failure_kind_str(failure.kind));
     set_str(&wire, consts::DETAIL, &failure.detail);
     if let FfiSourceFailureKind::RateLimited { retry_after_secs } = failure.kind {
-        set_retry_after(&wire, retry_after_secs);
+        let value = match retry_after_secs {
+            Some(secs) => JsValue::from_f64(num_traits::cast(secs).unwrap_or(0.0)),
+            None => JsValue::NULL,
+        };
+        let _ = Reflect::set(&wire, &JsValue::from_str(consts::RETRY_AFTER_SECS), &value);
     }
     let _ = Reflect::set(obj, &JsValue::from_str(key), &wire);
 }
@@ -162,12 +166,4 @@ fn decode_source_failure_kind(name: &str, val: &JsValue) -> FfiSourceFailureKind
         "Cancelled" => FfiSourceFailureKind::Cancelled,
         _ => FfiSourceFailureKind::Other,
     }
-}
-
-fn set_retry_after(obj: &Object, retry_after_secs: Option<u64>) {
-    let value = match retry_after_secs {
-        Some(secs) => JsValue::from_f64(num_traits::cast(secs).unwrap_or(0.0)),
-        None => JsValue::NULL,
-    };
-    let _ = Reflect::set(obj, &JsValue::from_str(consts::RETRY_AFTER_SECS), &value);
 }
