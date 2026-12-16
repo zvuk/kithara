@@ -553,6 +553,22 @@ fn every_walker_reaches_the_nodes_the_documents_declare() {
     for layout in LAYOUTS {
         let ui = compile_ui(layout).unwrap();
         let dual = layout == DeckLayout::Dual;
+        let expected = match layout {
+            DeckLayout::Single => vec![
+                ("overview", "ui.module.hidden@module=ov"),
+                ("library", "ui.module.hidden@module=lib"),
+            ],
+            DeckLayout::Dual => vec![
+                ("overview", "ui.module.hidden@module=ov"),
+                ("mixer", "ui.module.hidden@module=mix"),
+                ("library", "ui.module.hidden@module=lib"),
+            ],
+        };
+        assert_eq!(
+            optional_modules(&ui, "ui.module.hidden"),
+            expected,
+            "{layout:?}"
+        );
 
         for (walker, found, floor) in [
             (
@@ -572,11 +588,6 @@ fn every_walker_reaches_the_nodes_the_documents_declare() {
                 layout.letters().len(),
             ),
             ("guarded_by", guarded_by(&ui, "ui.module.hidden").len(), 4),
-            (
-                "optional_modules",
-                optional_modules(&ui, "ui.module.hidden").len(),
-                3,
-            ),
         ] {
             assert!(
                 found >= floor,
@@ -665,7 +676,12 @@ fn the_bar_owns_the_window_chrome() {
 
         assert_eq!(
             seen,
-            ["bar/drag", "bar/window", "micro-bar/window"],
+            [
+                "bar/drag",
+                "bar/window",
+                "micro-bar/drag",
+                "micro-bar/window"
+            ],
             "{layout:?}",
         );
         assert!(
@@ -727,12 +743,20 @@ impl BandReads {
 
         drop(tree::render(
             &ui.root,
-            &ui,
-            &reads,
-            &view::EMPTY,
+            Ctx::new(
+                &ui,
+                &reads,
+                &view::EMPTY,
+                builtin::skin().document(),
+                Clock::default(),
+            )
+            .with_viewport(Some(::kithara::ui::geom::Rect {
+                x: 0.0,
+                y: 0.0,
+                w: 1280.0,
+                h: 760.0,
+            })),
             builtin::skin(),
-            Clock::default(),
-            None,
         ));
 
         reads.seen.take()
@@ -1879,6 +1903,36 @@ fn compiled_from(root: &Path) -> Result<AppUi, UiDocError> {
 }
 
 #[kithara::test]
+fn cpu_state_follows_the_packages_reveal_instead_of_a_host_threshold() {
+    use super::modules::Visibility;
+
+    let root = edited_package(&[("modules/app-bar.kmodule.ron", |text| {
+        text.replace("Reveal(from: 1120.0", "Reveal(from: 1000.0")
+    })]);
+    let mut app = compiled_from(root.path()).unwrap();
+    for layout in LAYOUTS {
+        app.cache.set_layout(layout);
+        for (width, height, expected) in [
+            (999.0, 760.0, Visibility::NoRoom),
+            (1000.0, 760.0, Visibility::Shown),
+            (1001.0, 760.0, Visibility::Shown),
+            (1280.0, 42.0, Visibility::NoRoom),
+        ] {
+            app.cache.window.set_size(iced::Size::new(width, height));
+            assert_eq!(
+                app.module_states()[3],
+                expected,
+                "{layout:?} {width}x{height}"
+            );
+        }
+        app.cache.modules.toggle("cpu");
+        app.cache.window.set_size(iced::Size::new(1280.0, 760.0));
+        assert_eq!(app.module_states()[3], Visibility::Off);
+        app.cache.modules.toggle("cpu");
+    }
+}
+
+#[kithara::test]
 fn a_package_renaming_the_play_control_still_compiles() {
     let root = edited_package(&[("modules/app-deck.kmodule.ron", |text| {
         text.replace("id: \"play\"", "id: \"start\"")
@@ -2810,6 +2864,69 @@ mod stage_visibility {
                 );
             }
             assert_eq!(names.contains(&"micro-bar/progress"), width < 540.0);
+        }
+    }
+
+    #[kithara::test]
+    fn the_micro_bar_keeps_a_nonzero_drag_region_at_minimum_size() {
+        for layout in LAYOUTS {
+            let ui = compile_ui(layout).unwrap();
+            let modules = Modules::default();
+            let rect = viewport(ui.min.w.min(), ui.min.h.min());
+            let ctx = frame(&ui, &modules, rect);
+            let placed = ctx.modules_at(rect);
+            let (_, bounds) = placed
+                .iter()
+                .find(|(name, _)| *name == "micro-bar")
+                .unwrap();
+            let mut drawn = Vec::new();
+            controls(module_root(&ui, "micro-bar"), ctx, bounds.w, &mut drawn);
+            let size = drawn
+                .iter()
+                .find_map(|node| match node {
+                    ExpandedNode::Control {
+                        spec: ControlSpec::WindowDrag,
+                        size,
+                        ..
+                    } => *size,
+                    _ => None,
+                })
+                .expect("compact window must keep its drag handle");
+            assert!(size.w.min() > 0.0 && size.w.min() <= bounds.w);
+            assert!(bounds.h > 0.0);
+            assert_eq!(size.h, ::kithara::ui::size::Dim::Fill);
+        }
+    }
+
+    #[kithara::test]
+    fn listen_mode_never_shows_compact_bpm_or_sync() {
+        struct Listen(Modules);
+        impl ::kithara::ui::render::Reads for Listen {
+            fn get(&self, key: &str) -> Option<::kithara::ui::render::ReadValue<'_>> {
+                if key == "ui.layout.selected@layout=1" {
+                    return Some(::kithara::ui::render::ReadValue::Bool(true));
+                }
+                ::kithara::ui::render::Reads::get(&self.0, key)
+            }
+        }
+        let ui = compile_ui(DeckLayout::Single).unwrap();
+        let reads = Listen(Modules::default());
+        for width in [859.0, 860.0, 861.0, 1280.0] {
+            let ctx = Ctx::new(
+                &ui,
+                &reads,
+                &view::EMPTY,
+                kithara::ui::builtin::skin_doc(),
+                Clock::default(),
+            )
+            .with_viewport(Some(viewport(width, 42.0)));
+            let mut drawn = Vec::new();
+            controls(module_root(&ui, "micro-bar"), ctx, width, &mut drawn);
+            for node in drawn {
+                if let ExpandedNode::Control { path, .. } = node {
+                    assert!(!["micro-bar/bpm", "micro-bar/sync"].contains(&ui.resolve(*path)));
+                }
+            }
         }
     }
 

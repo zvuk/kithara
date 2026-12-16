@@ -6,12 +6,12 @@ use crate::{
     compile::{CompiledNode, CompiledUi},
     draw::{Pt, Rect},
     expand::{Binding, BindingKind, BlockSpec, ColorSpec},
-    hosts::solve::{self, Alignment, Input, Item, Length, Limits, Measure, Padding, Size},
     module::MeasureAxis,
     registry::SECONDS,
     render::{DEFAULT_ZOOM, ReadValue, Reads, custom::CustomKinds},
     size::{Snapshot, compiled_node_size_with_hidden, is_hidden},
     skin::{ColorRole, SkinDoc},
+    solve::{self, Alignment, Input, Item, Length, Limits, Measure, Padding, Size},
     view::ViewState,
 };
 

@@ -4,9 +4,10 @@ use iced::{Element, Size};
 use kithara::{
     platform::{time::Duration, tokio::runtime::Handle},
     ui::{
-        compile::{CompiledUi, compile},
+        compile::{CompiledNode, CompiledUi, compile},
         draw::Rect,
         error::UiDocError,
+        expand::ExpandedNode,
         ids::SourceUri,
         render::{Clock, Ctx, Published, UiEvent, Walk, tree},
         source::UiConfig,
@@ -69,14 +70,14 @@ impl AppUi {
 
     pub(in crate::gui) fn module_states(&self) -> [super::modules::Visibility; 4] {
         let size = self.cache.window.size();
-        let placed = Ctx::new(
+        let ctx = Ctx::new(
             self.compiled(self.cache.layout()),
             &self.cache.modules,
             &self.view,
             self.package.skin().document(),
             self.clock,
-        )
-        .modules_at(Rect {
+        );
+        let placed = ctx.modules_at(Rect {
             x: 0.0,
             y: 0.0,
             w: size.width,
@@ -89,8 +90,9 @@ impl AppUi {
             ("cpu", "bar"),
         ]
         .map(|(key, instance)| {
-            let shown = placed.iter().any(|(name, _)| *name == instance)
-                && (key != "cpu" || size.width >= 1120.0);
+            let shown = placed.iter().any(|(name, bounds)| {
+                *name == instance && (key != "cpu" || cpu_visible(&ctx.ui.root, ctx, bounds.w))
+            });
             self.cache.modules.state(key, shown)
         })
     }
@@ -100,6 +102,36 @@ impl AppUi {
             self.single.min.w.min().max(self.dual.min.w.min()),
             self.single.min.h.min().max(self.dual.min.h.min()),
         )
+    }
+}
+
+// The bar's width reveals and hidden block are the visibility authority for CPU.
+fn cpu_visible(node: &CompiledNode, ctx: Ctx<'_, '_>, width: f32) -> bool {
+    match node {
+        CompiledNode::Split { children, .. } => children
+            .iter()
+            .any(|cell| cpu_visible(&cell.node, ctx, width)),
+        CompiledNode::Module { instance, root, .. } if ctx.ui.resolve(*instance) == "bar" => {
+            cpu_block_visible(root, ctx, width)
+        }
+        _ => false,
+    }
+}
+
+fn cpu_block_visible(node: &ExpandedNode, ctx: Ctx<'_, '_>, width: f32) -> bool {
+    match node {
+        ExpandedNode::Row { children, .. } => children
+            .iter()
+            .any(|child| cpu_block_visible(child, ctx, width)),
+        ExpandedNode::Reveal { from, until, child } => {
+            *from <= width
+                && until.is_none_or(|until| width < until)
+                && cpu_block_visible(child, ctx, width)
+        }
+        ExpandedNode::Optional { block, .. } => {
+            ctx.ui.resolve(block.path) == "bar/cpu-block" && !ctx.flag(Some(&block.hidden))
+        }
+        _ => false,
     }
 }
 
@@ -185,5 +217,5 @@ pub(crate) fn view(state: &Kithara) -> Element<'_, Message> {
         w: size.width,
         h: size.height,
     }));
-    tree::render_frame(&compiled.root, ctx, skin).map(Message::Ui)
+    tree::render(&compiled.root, ctx, skin).map(Message::Ui)
 }

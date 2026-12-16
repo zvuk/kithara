@@ -11,7 +11,7 @@ use kithara_ui::{
     builtin,
     compile::compile,
     draw::Rect,
-    render::{Clock, ReadValue, Reads, Skin, UiEvent, tree},
+    render::{Clock, Ctx, ReadValue, Reads, Skin, UiEvent, tree},
     source::{MemResolver, UiConfig},
     view,
 };
@@ -69,12 +69,20 @@ impl Squeeze {
         let viewport = Size::new(width.as_(), Self::HEIGHT.as_());
         let mut element = tree::render(
             &ui.root,
-            &ui,
-            &Strip,
-            &view::EMPTY,
+            Ctx::new(
+                &ui,
+                &Strip,
+                &view::EMPTY,
+                builtin::skin().document(),
+                Clock::default(),
+            )
+            .with_viewport(Some(kithara_ui::geom::Rect {
+                x: 0.0,
+                y: 0.0,
+                w: viewport.width,
+                h: viewport.height,
+            })),
             builtin::skin(),
-            Clock::default(),
-            None,
         );
         let mut state = Tree::new(element.as_widget());
         let node = element.as_widget_mut().layout(

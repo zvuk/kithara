@@ -73,6 +73,9 @@ impl Fixture {
 
 impl Reads for Fixture {
     fn get(&self, endpoint: &str) -> Option<ReadValue<'_>> {
+        if endpoint == "ui.layout.selected@layout=1" {
+            return Some(ReadValue::Bool(self.layout == DeckLayout::Single));
+        }
         /// The startup branch, selected, so both hosts draw a row.
         const TREE: [TreeRow<'static>; 1] = [TreeRow {
             label: "Startup",

@@ -102,7 +102,7 @@ fn stand_in_reads_placement_at_the_exact_boundary_and_returns_when_user_hides_ta
             ctx.get("ui.module.placed@instance=overview"),
             Some(ReadValue::Bool(expected))
         );
-        drop(tree::render_frame(&ui.root, ctx, builtin::skin()));
+        drop(tree::render(&ui.root, ctx, builtin::skin()));
         assert_eq!(
             reads.seen.borrow().contains("test.wave"),
             !expected,

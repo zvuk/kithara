@@ -13,4 +13,4 @@ mod window;
 pub(crate) use event::{
     Widget, activate, drag, engine, index, publish, scalar, scalar_child, step, window,
 };
-pub use window::{render, render_frame};
+pub use window::render;

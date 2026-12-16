@@ -21,7 +21,7 @@ use kithara_ui::{
     builtin,
     compile::CompiledUi,
     draw::Pt,
-    render::{Clock, Published, fonts::SANS, tree},
+    render::{Clock, Ctx, Published, fonts::SANS, tree},
     view::{self, ViewState},
 };
 
@@ -82,12 +82,20 @@ impl Immediate {
         let element = self.app.reads(|reads| {
             tree::render(
                 &self.ui.root,
-                &self.ui,
-                reads,
-                &view::EMPTY,
+                Ctx::new(
+                    &self.ui,
+                    reads,
+                    &view::EMPTY,
+                    builtin::skin().document(),
+                    Clock::default(),
+                )
+                .with_viewport(Some(kithara_ui::geom::Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    w: bounds.width,
+                    h: bounds.height,
+                })),
                 builtin::skin(),
-                Clock::default(),
-                None,
             )
         });
         let mut interface = UserInterface::build(
