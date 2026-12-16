@@ -182,7 +182,7 @@ pub struct PortDescription {
 
 impl PortDescription {
     #[must_use]
-    pub fn new(port_type: PortType, name: impl Into<String>, uid: impl Into<String>) -> Self {
+    pub fn new<N: Into<String>, U: Into<String>>(port_type: PortType, name: N, uid: U) -> Self {
         Self {
             port_type,
             name: name.into(),
