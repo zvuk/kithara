@@ -229,6 +229,7 @@ pub fn update(state: &mut Gallery, message: Message) -> Task<Message> {
     }
 }
 
+#[must_use]
 pub fn view(state: &Gallery, _window: Id) -> Element<'_, Message> {
     iced::widget::responsive(move |size| {
         tree::render(

@@ -16,6 +16,7 @@ use crate::{
 };
 
 /// Draws one frame using the host's document context, including its viewport.
+#[must_use]
 pub fn render<'a>(node: &CompiledNode, ctx: Ctx<'a, '_>, skin: &'a Skin) -> Element<'a, Published> {
     drag_root(document::render(node, ctx, IcedHost::new(ctx, skin)), skin)
 }

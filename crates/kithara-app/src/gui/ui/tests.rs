@@ -2471,7 +2471,7 @@ fn zvuk_documents_bind_search_and_streaming_to_their_source() {
 mod stage_visibility {
     use std::{collections::BTreeMap, fmt::Write};
 
-    use kithara::ui::{
+    use ::kithara::ui::{
         compile::{CompiledNode, CompiledUi},
         draw::Rect,
         expand::{ControlSpec, ExpandedNode},
@@ -2506,7 +2506,7 @@ mod stage_visibility {
             ui,
             modules,
             &view::EMPTY,
-            kithara::ui::builtin::skin_doc(),
+            ::kithara::ui::builtin::skin_doc(),
             Clock::default(),
         )
         .with_viewport(Some(rect))
@@ -2734,7 +2734,7 @@ mod stage_visibility {
     #[kithara::test]
     #[should_panic(expected = "duplicate")]
     fn the_stage_check_names_a_duplicate_view_even_when_the_control_paths_differ() {
-        fn duplicate_read(node: &mut ExpandedNode, source: &kithara::ui::expand::Binding) {
+        fn duplicate_read(node: &mut ExpandedNode, source: &::kithara::ui::expand::Binding) {
             match node {
                 ExpandedNode::Row { children, .. } | ExpandedNode::Column { children, .. } => {
                     for child in children {
@@ -2998,19 +2998,19 @@ mod stage_visibility {
 
     #[kithara::test(native)]
     fn the_micro_bar_keeps_a_nonzero_drag_region_at_minimum_size() {
+        use ::kithara::ui::{
+            builtin,
+            render::{
+                fonts::{SANS, load_once},
+                tree,
+            },
+        };
         use iced::{
             Renderer, Size,
             advanced::{
                 layout::{Layout, Limits},
                 renderer::Headless,
                 widget::Tree,
-            },
-        };
-        use kithara::ui::{
-            builtin,
-            render::{
-                fonts::{SANS, load_once},
-                tree,
             },
         };
 
@@ -3082,7 +3082,7 @@ mod stage_visibility {
                 &ui,
                 &reads,
                 &view::EMPTY,
-                kithara::ui::builtin::skin_doc(),
+                builtin::skin_doc(),
                 Clock::default(),
             )
             .with_viewport(Some(viewport(width, 42.0)));
@@ -3137,7 +3137,7 @@ mod stage_visibility {
 
     #[kithara::test(native, timeout(Long))]
     fn the_module_menu_reads_live_placement_without_changing_user_switches() {
-        use kithara::ui::render::{ReadValue, Reads, Walk};
+        use ::kithara::ui::render::{ReadValue, Reads, Walk};
 
         use crate::gui::reads::ReadRoot;
 

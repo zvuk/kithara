@@ -237,7 +237,7 @@ pub(crate) fn check_placements(
             }
             CompiledNode::Optional { child, .. } => stack.push(child),
             CompiledNode::Split { children, .. } => {
-                stack.extend(children.iter().map(|cell| &cell.node))
+                stack.extend(children.iter().map(|cell| &cell.node));
             }
             CompiledNode::Adaptive { base, steps, .. } => {
                 stack.push(base);

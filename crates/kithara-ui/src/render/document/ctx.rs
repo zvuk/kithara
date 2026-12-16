@@ -301,7 +301,7 @@ fn walk<'a>(node: &CompiledNode, rect: Rect, ctx: Ctx<'a, '_>, out: &mut Vec<(&'
                 .iter()
                 .rev()
                 .find(|(from, _)| extent(*axis, rect) >= *from)
-                .map_or(base.as_ref(), |(_, node)| node);
+                .map_or_else(|| base.as_ref(), |(_, node)| node);
             walk(branch, rect, ctx, out);
         }
         CompiledNode::Split {
