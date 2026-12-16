@@ -2,16 +2,15 @@ use std::path::PathBuf;
 
 use bytes::{Bytes, BytesMut};
 use futures::StreamExt;
-use kithara_abr::Abr;
 use kithara_bufpool::HasPool;
 use kithara_decode::DecodeError;
-use kithara_download::{FetchCmd, InitialResponse, InitialResponseSlot, Peer};
+use kithara_download::{FetchCmd, InitialResponse, InitialResponseSlot};
 use kithara_net::NetError;
-use kithara_platform::{CancelScope, CancelToken, sync::Arc};
+use kithara_platform::{CancelScope, sync::Arc};
 use url::Url;
 
 use super::ResourceConfig;
-use crate::consts;
+use crate::{consts, peer::FetchPeer};
 
 /// Source of an audio resource: either a URL or a local file path.
 #[derive(Clone, Debug, derive_more::Display, derive_more::From, PartialEq, Eq)]
@@ -133,16 +132,6 @@ fn playlist_start(bytes: &[u8]) -> &[u8] {
         .trim_ascii_start()
 }
 
-struct DetectionPeer(CancelToken);
-
-impl Abr for DetectionPeer {
-    fn cancel(&self) -> CancelToken {
-        self.0.clone()
-    }
-}
-
-impl Peer for DetectionPeer {}
-
 pub(crate) enum ResolvedSource {
     File {
         src: ResourceSrc,
@@ -261,7 +250,12 @@ where
     })?;
     let scope = CancelScope::new(config.cancel.clone());
     let cancel = scope.token();
-    let peer = downloader.register(Arc::new(DetectionPeer(cancel.clone())), config.bus.clone());
+    let peer = downloader.register(
+        Arc::new(FetchPeer {
+            cancel: cancel.clone(),
+        }),
+        config.bus.clone(),
+    );
     let response = peer
         .open(
             FetchCmd::get(url.clone())
