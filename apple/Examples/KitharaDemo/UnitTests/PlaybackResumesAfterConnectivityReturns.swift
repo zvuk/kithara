@@ -1,4 +1,3 @@
-import AVFAudio
 import Combine
 import Foundation
 import Kithara
@@ -7,27 +6,8 @@ import Testing
 extension IntegrationRegressionsIOS {
     @Test("Transient HTTP 503 does not fail the current item and playback resumes")
     func transient503DoesNotFailCurrentItemAndPlaybackResumes() async throws {
-        try await TestServerFixture.withRestoredNetwork {
-            let audioSession = AVAudioSession.sharedInstance()
-            try audioSession.setCategory(.playback)
-            try audioSession.setActive(true)
-            defer {
-                try? audioSession.setActive(false, options: .notifyOthersOnDeactivation)
-            }
-
-            let cacheURL = FileManager.default.temporaryDirectory
-                .appendingPathComponent(
-                    "connectivity-resume-\(UUID().uuidString)",
-                    isDirectory: true
-                )
-            try FileManager.default.createDirectory(
-                at: cacheURL,
-                withIntermediateDirectories: true
-            )
-            defer { try? FileManager.default.removeItem(at: cacheURL) }
-
-            let player = KitharaPlayer(config: .init(store: AssetStore(root: cacheURL.path)))
-            player.isMuted = true
+        try await withOutagePlayback(cacheName: "connectivity-resume") { fixture in
+            let player = fixture.player
             let item = KitharaPlayerItem(
                 url: try await TestServerFixture.pacedHlsMasterURL().absoluteString
             )
@@ -37,12 +17,14 @@ extension IntegrationRegressionsIOS {
             defer {
                 itemEvents.cancel()
                 playerEvents.cancel()
-                player.stop()
             }
 
             try player.insert(item)
             player.play()
-            try await waitForConnectivityFact("paced HLS playback before the outage") {
+            try await waitForOutageFact(
+                description: "paced HLS playback before the outage",
+                timeoutError: OutageFactTimeout.init
+            ) {
                 player.currentAudioItem === item
                     && player.currentRate > 0
                     && player.currentTime > 1
@@ -50,7 +32,10 @@ extension IntegrationRegressionsIOS {
             }
 
             try await TestServerFixture.setNetwork(.unavailable)
-            try await waitForConnectivityFact("public HTTP 503 retry exhaustion") {
+            try await waitForOutageFact(
+                description: "public HTTP 503 retry exhaustion",
+                timeoutError: OutageFactTimeout.init
+            ) {
                 observation.sawRetryExhausted503
                     || observation.terminalFailure != nil
             }
@@ -63,7 +48,10 @@ extension IntegrationRegressionsIOS {
                 "transient HTTP 503 became terminal: \(observation.terminalFailure ?? "none")"
             )
 
-            try await waitForConnectivityFact("an active underrun after HTTP 503") {
+            try await waitForOutageFact(
+                description: "an active underrun after HTTP 503",
+                timeoutError: OutageFactTimeout.init
+            ) {
                 observation.activeUnderrun != nil
                     || observation.terminalFailure != nil
             }
@@ -82,9 +70,10 @@ extension IntegrationRegressionsIOS {
 
             try await TestServerFixture.setNetwork(.online)
             let resumeTarget = underrun.position + 1
-            try await waitForConnectivityFact(
-                "the same item to recover after connectivity returned",
-                timeout: .seconds(45)
+            try await waitForOutageFact(
+                description: "the same item to recover after connectivity returned",
+                timeout: .seconds(45),
+                timeoutError: OutageFactTimeout.init
             ) {
                 observation.terminalFailure != nil
                     || (
@@ -134,26 +123,6 @@ extension IntegrationRegressionsIOS {
         #expect(observation.didEndUnderrun(eventOrder: current.eventOrder))
         #expect(observation.didEndUnderrun(eventOrder: earlier.eventOrder))
         #expect(observation.activeUnderrun == nil)
-    }
-
-
-    private func waitForConnectivityFact(
-        _ description: String,
-        timeout: Duration = .seconds(75),
-        condition: () -> Bool
-    ) async throws {
-        let clock = ContinuousClock()
-        let deadline = clock.now.advanced(by: timeout)
-        while true {
-            try Task.checkCancellation()
-            if condition() {
-                return
-            }
-            guard clock.now < deadline else {
-                throw ConnectivityFactTimeout(description)
-            }
-            try await Task.sleep(nanoseconds: 20_000_000)
-        }
     }
 }
 
@@ -237,13 +206,5 @@ private final class ConnectivityRecoveryObservation: @unchecked Sendable {
         if failure == nil {
             failure = description
         }
-    }
-}
-
-private struct ConnectivityFactTimeout: Error, CustomStringConvertible {
-    let description: String
-
-    init(_ description: String) {
-        self.description = "Timed out waiting for \(description)"
     }
 }

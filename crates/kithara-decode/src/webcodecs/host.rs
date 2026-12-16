@@ -155,6 +155,46 @@ struct DecoderState {
     out_tx: mpsc::Sender<HostOut>,
 }
 
+/// How an addressed command relates to the generation this decoder is running.
+#[derive(Clone, Copy)]
+enum Admission {
+    /// Configure and reset accept this generation or a newer one and clear the announcement.
+    SameOrNewer,
+    /// Decode and flush run only when the command names the current generation.
+    Equal,
+}
+
+impl DecoderState {
+    fn admit(&self, generation: u64, policy: Admission) -> bool {
+        admit_generation(
+            &self.generation,
+            &self.announced_generation,
+            generation,
+            policy,
+        )
+    }
+}
+
+fn admit_generation(
+    current: &Cell<u64>,
+    announced: &Cell<Option<u64>>,
+    generation: u64,
+    policy: Admission,
+) -> bool {
+    let stored = current.get();
+    match policy {
+        Admission::SameOrNewer => {
+            if generation < stored {
+                return false;
+            }
+            current.set(generation);
+            announced.set(None);
+            true
+        }
+        Admission::Equal => generation == stored,
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 enum HostError {
     #[error("WebCodecs {op} failed: {detail}")]
@@ -236,11 +276,9 @@ where
                 );
                 return;
             };
-            if generation < state.generation.get() {
+            if !state.admit(generation, Admission::SameOrNewer) {
                 return;
             }
-            state.generation.set(generation);
-            state.announced_generation.set(None);
             if let Err(err) =
                 state
                     .host
@@ -265,7 +303,7 @@ where
                 );
                 return;
             };
-            if generation != state.generation.get() {
+            if !state.admit(generation, Admission::Equal) {
                 return;
             }
             let result = state.host.decode(&data, pts, key);
@@ -286,11 +324,9 @@ where
                 );
                 return;
             };
-            if generation < state.generation.get() {
+            if !state.admit(generation, Admission::SameOrNewer) {
                 return;
             }
-            state.generation.set(generation);
-            state.announced_generation.set(None);
             state.host.clock.borrow_mut().take();
             if let Err(err) = state.host.decoder.reset() {
                 let err = api_error("reset", &err);
@@ -310,7 +346,7 @@ where
                 );
                 return;
             };
-            if generation != state.generation.get() {
+            if !state.admit(generation, Admission::Equal) {
                 return;
             }
             let result = JsFuture::from(state.host.decoder.flush())
@@ -676,6 +712,8 @@ fn send_error(out_tx: &mpsc::Sender<HostOut>, err: &DecodeError, generation: u64
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
+
     use kithara_platform::time::{Duration, Instant};
     use kithara_test_utils::kithara;
 
@@ -754,5 +792,45 @@ mod tests {
             );
             time::sleep(Duration::from_millis(100)).await;
         }
+    }
+
+    #[kithara::test]
+    fn same_or_newer_admits_equal_and_newer_generations_and_clears_announcement() {
+        let current = Cell::new(4);
+        let announced = Cell::new(Some(4));
+        assert!(!admit_generation(
+            &current,
+            &announced,
+            3,
+            Admission::SameOrNewer
+        ));
+        assert_eq!((current.get(), announced.get()), (4, Some(4)));
+
+        assert!(admit_generation(
+            &current,
+            &announced,
+            4,
+            Admission::SameOrNewer
+        ));
+        assert_eq!((current.get(), announced.get()), (4, None));
+
+        announced.set(Some(4));
+        assert!(admit_generation(
+            &current,
+            &announced,
+            5,
+            Admission::SameOrNewer
+        ));
+        assert_eq!((current.get(), announced.get()), (5, None));
+    }
+
+    #[kithara::test]
+    fn equal_admission_keeps_only_the_running_generation() {
+        let current = Cell::new(4);
+        let announced = Cell::new(Some(4));
+        assert!(!admit_generation(&current, &announced, 3, Admission::Equal));
+        assert!(!admit_generation(&current, &announced, 5, Admission::Equal));
+        assert!(admit_generation(&current, &announced, 4, Admission::Equal));
+        assert_eq!((current.get(), announced.get()), (4, Some(4)));
     }
 }

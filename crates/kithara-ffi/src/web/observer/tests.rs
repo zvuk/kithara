@@ -1,6 +1,6 @@
 #![cfg(target_arch = "wasm32")]
 
-use std::sync::Once;
+use std::{cell::Cell, rc::Rc, sync::Once};
 
 use js_sys::{Array, Function, Reflect, Uint8Array};
 use kithara::{
@@ -19,13 +19,14 @@ use kithara_ffi::{
     player::AudioPlayer,
 };
 use kithara_test_utils::{test::OutputStartupProbe, wait_until};
-use wasm_bindgen::{JsCast, JsValue};
+use wasm_bindgen::{JsCast, JsValue, closure::Closure};
 use wasm_bindgen_test::wasm_bindgen_test;
 
 mod decode;
 mod decode_item;
 mod encode;
 mod encode_item;
+mod enums;
 mod marshal;
 
 mod types {
@@ -766,4 +767,1199 @@ fn track_failure_preserves_kind_offset_and_epoch() {
             }) if decoded_reason == reason
         ));
     }
+}
+
+macro_rules! roundtrip {
+    (
+        $encode_fn:path,
+        $decode_fn:path,
+        $mk:expr,
+        $extract:expr,
+        $kind:literal,
+        $field:literal,
+        [ $(($variant:expr, $lit:literal)),+ $(,)? ]
+    ) => {{
+        $({
+            let encoded = $encode_fn(&$mk($variant));
+            assert_eq!(
+                marshal::get_str(&encoded, "kind").as_deref(),
+                Some($kind),
+                "kind mismatch for {}",
+                $lit
+            );
+            assert_eq!(
+                marshal::get_str(&encoded, $field).as_deref(),
+                Some($lit),
+                "{} mismatch for {}",
+                $field,
+                $lit
+            );
+            let decoded = $decode_fn(&encoded).expect("decode event");
+            assert_eq!($extract(decoded), $variant, "roundtrip mismatch for {}", $lit);
+        })+
+    }};
+}
+
+macro_rules! required_fallback {
+    (
+        $encode_fn:path, $decode_fn:path, $base:expr, $extract:expr, $fallback:expr, $field:literal
+    ) => {{
+        {
+            let obj = $encode_fn(&$base);
+            let _ = Reflect::set(
+                &obj,
+                &JsValue::from_str($field),
+                &JsValue::from_str("__no_such_variant__"),
+            );
+            assert_eq!($extract($decode_fn(&obj).expect("decode")), $fallback);
+        }
+        {
+            let obj = $encode_fn(&$base);
+            let _ = Reflect::delete_property(&obj, &JsValue::from_str($field));
+            assert_eq!($extract($decode_fn(&obj).expect("decode")), $fallback);
+        }
+        {
+            let obj = $encode_fn(&$base);
+            let _ = Reflect::set(&obj, &JsValue::from_str($field), &JsValue::from_f64(3.0));
+            assert_eq!($extract($decode_fn(&obj).expect("decode")), $fallback);
+        }
+    }};
+}
+
+macro_rules! optional_enum {
+    ($mk_some:expr, $mk_none:expr, $field:literal, $extract:expr, $some_unknown:expr) => {{
+        {
+            let obj = encode_item::encode_item_event(&$mk_some);
+            let _ = Reflect::set(
+                &obj,
+                &JsValue::from_str($field),
+                &JsValue::from_str("__no_such_variant__"),
+            );
+            assert_eq!(
+                $extract(decode_item::decode_item_event(&obj).expect("decode")),
+                $some_unknown
+            );
+        }
+        {
+            let obj = encode_item::encode_item_event(&$mk_some);
+            let _ = Reflect::set(&obj, &JsValue::from_str($field), &JsValue::NULL);
+            assert_eq!(
+                $extract(decode_item::decode_item_event(&obj).expect("decode")),
+                None
+            );
+        }
+        {
+            let obj = encode_item::encode_item_event(&$mk_some);
+            let _ = Reflect::set(&obj, &JsValue::from_str($field), &JsValue::from_f64(3.0));
+            assert_eq!(
+                $extract(decode_item::decode_item_event(&obj).expect("decode")),
+                None
+            );
+        }
+        {
+            let obj = encode_item::encode_item_event(&$mk_some);
+            let _ = Reflect::delete_property(&obj, &JsValue::from_str($field));
+            assert_eq!(
+                $extract(decode_item::decode_item_event(&obj).expect("decode")),
+                None
+            );
+        }
+        {
+            let obj = encode_item::encode_item_event(&$mk_none);
+            assert!(
+                !Reflect::has(&obj, &JsValue::from_str($field)).expect("property presence"),
+                "encoder must omit {} when None",
+                $field
+            );
+        }
+    }};
+}
+
+#[wasm_bindgen_test]
+fn player_string_enums_roundtrip_and_decoder_fallback() {
+    roundtrip!(
+        encode::encode,
+        decode::decode,
+        |v| types::FfiPlayerEvent::ActionAtItemEndChanged { action: v },
+        |d| match d {
+            types::FfiPlayerEvent::ActionAtItemEndChanged { action } => action,
+            _ => panic!("unexpected player event"),
+        },
+        "ActionAtItemEndChanged",
+        "action",
+        [
+            (types::FfiActionAtItemEnd::Advance, "Advance"),
+            (types::FfiActionAtItemEnd::Pause, "Pause"),
+            (types::FfiActionAtItemEnd::None, "None"),
+            (types::FfiActionAtItemEnd::Unknown, "Unknown"),
+        ]
+    );
+    required_fallback!(
+        encode::encode,
+        decode::decode,
+        types::FfiPlayerEvent::ActionAtItemEndChanged {
+            action: types::FfiActionAtItemEnd::Advance
+        },
+        |d| match d {
+            types::FfiPlayerEvent::ActionAtItemEndChanged { action } => action,
+            _ => panic!("unexpected player event"),
+        },
+        types::FfiActionAtItemEnd::Unknown,
+        "action"
+    );
+
+    roundtrip!(
+        encode::encode,
+        decode::decode,
+        |v| types::FfiPlayerEvent::CurrentItemAdvanced {
+            item_id: None,
+            reason: v
+        },
+        |d| match d {
+            types::FfiPlayerEvent::CurrentItemAdvanced { reason, .. } => reason,
+            _ => panic!("unexpected player event"),
+        },
+        "CurrentItemAdvanced",
+        "reason",
+        [
+            (types::FfiAdvanceReason::InitialLoad, "InitialLoad"),
+            (types::FfiAdvanceReason::NaturalEof, "NaturalEof"),
+            (types::FfiAdvanceReason::CrossfadePreArm, "CrossfadePreArm"),
+            (types::FfiAdvanceReason::UserSelect, "UserSelect"),
+            (types::FfiAdvanceReason::UserNext, "UserNext"),
+            (types::FfiAdvanceReason::UserPrev, "UserPrev"),
+            (types::FfiAdvanceReason::TrackFailed, "TrackFailed"),
+            (types::FfiAdvanceReason::RemovedCurrent, "RemovedCurrent"),
+            (types::FfiAdvanceReason::Repeat, "Repeat"),
+            (types::FfiAdvanceReason::Cancelled, "Cancelled"),
+            (types::FfiAdvanceReason::Unknown, "Unknown"),
+        ]
+    );
+    required_fallback!(
+        encode::encode,
+        decode::decode,
+        types::FfiPlayerEvent::CurrentItemAdvanced {
+            item_id: None,
+            reason: types::FfiAdvanceReason::UserNext,
+        },
+        |d| match d {
+            types::FfiPlayerEvent::CurrentItemAdvanced { reason, .. } => reason,
+            _ => panic!("unexpected player event"),
+        },
+        types::FfiAdvanceReason::Unknown,
+        "reason"
+    );
+
+    let crossfade_base = |curve| types::FfiCrossfadeSettings {
+        duration: types::FfiCrossfadeLength::Seconds(4.0),
+        curve,
+        depth: 0.5,
+        position: 0.0,
+    };
+    roundtrip!(
+        encode::encode,
+        decode::decode,
+        |v| types::FfiPlayerEvent::CrossfadeSettingsChanged {
+            settings: crossfade_base(v)
+        },
+        |d| match d {
+            types::FfiPlayerEvent::CrossfadeSettingsChanged { settings } => settings.curve,
+            _ => panic!("unexpected player event"),
+        },
+        "CrossfadeSettingsChanged",
+        "curve",
+        [
+            (types::FfiCrossfadeCurve::Linear, "Linear"),
+            (types::FfiCrossfadeCurve::EqualPower, "EqualPower"),
+            (types::FfiCrossfadeCurve::Unknown, "Unknown"),
+        ]
+    );
+    roundtrip!(
+        encode::encode,
+        decode::decode,
+        |v| types::FfiPlayerEvent::CrossfadeStarted {
+            settings: crossfade_base(v)
+        },
+        |d| match d {
+            types::FfiPlayerEvent::CrossfadeStarted { settings } => settings.curve,
+            _ => panic!("unexpected player event"),
+        },
+        "CrossfadeStarted",
+        "curve",
+        [
+            (types::FfiCrossfadeCurve::Linear, "Linear"),
+            (types::FfiCrossfadeCurve::EqualPower, "EqualPower"),
+            (types::FfiCrossfadeCurve::Unknown, "Unknown"),
+        ]
+    );
+    required_fallback!(
+        encode::encode,
+        decode::decode,
+        types::FfiPlayerEvent::CrossfadeSettingsChanged {
+            settings: crossfade_base(types::FfiCrossfadeCurve::Linear)
+        },
+        |d| match d {
+            types::FfiPlayerEvent::CrossfadeSettingsChanged { settings } => settings.curve,
+            _ => panic!("unexpected player event"),
+        },
+        types::FfiCrossfadeCurve::Unknown,
+        "curve"
+    );
+
+    roundtrip!(
+        encode::encode,
+        decode::decode,
+        |v| types::FfiPlayerEvent::AssetEvicted {
+            asset_root: "root".to_owned(),
+            reason: v
+        },
+        |d| match d {
+            types::FfiPlayerEvent::AssetEvicted { reason, .. } => reason,
+            _ => panic!("unexpected player event"),
+        },
+        "AssetEvicted",
+        "reason",
+        [
+            (types::FfiEvictReason::QuotaBytes, "QuotaBytes"),
+            (types::FfiEvictReason::QuotaAssets, "QuotaAssets"),
+            (types::FfiEvictReason::Displaced, "Displaced"),
+            (types::FfiEvictReason::Unknown, "Unknown"),
+        ]
+    );
+    required_fallback!(
+        encode::encode,
+        decode::decode,
+        types::FfiPlayerEvent::AssetEvicted {
+            asset_root: "root".to_owned(),
+            reason: types::FfiEvictReason::QuotaBytes
+        },
+        |d| match d {
+            types::FfiPlayerEvent::AssetEvicted { reason, .. } => reason,
+            _ => panic!("unexpected player event"),
+        },
+        types::FfiEvictReason::Unknown,
+        "reason"
+    );
+
+    roundtrip!(
+        encode::encode,
+        decode::decode,
+        |v| types::FfiPlayerEvent::PlaybackOrderChanged { order: v },
+        |d| match d {
+            types::FfiPlayerEvent::PlaybackOrderChanged { order } => order,
+            _ => panic!("unexpected player event"),
+        },
+        "PlaybackOrderChanged",
+        "order",
+        [
+            (types::FfiPlaybackOrder::Sequential, "Sequential"),
+            (types::FfiPlaybackOrder::Shuffle, "Shuffle"),
+            (types::FfiPlaybackOrder::Unknown, "Unknown"),
+        ]
+    );
+    required_fallback!(
+        encode::encode,
+        decode::decode,
+        types::FfiPlayerEvent::PlaybackOrderChanged {
+            order: types::FfiPlaybackOrder::Shuffle
+        },
+        |d| match d {
+            types::FfiPlayerEvent::PlaybackOrderChanged { order } => order,
+            _ => panic!("unexpected player event"),
+        },
+        types::FfiPlaybackOrder::Unknown,
+        "order"
+    );
+
+    roundtrip!(
+        encode::encode,
+        decode::decode,
+        |v| types::FfiPlayerEvent::RepeatModeChanged { mode: v },
+        |d| match d {
+            types::FfiPlayerEvent::RepeatModeChanged { mode } => mode,
+            _ => panic!("unexpected player event"),
+        },
+        "RepeatModeChanged",
+        "mode",
+        [
+            (types::FfiRepeatMode::Off, "Off"),
+            (types::FfiRepeatMode::One, "One"),
+            (types::FfiRepeatMode::All, "All"),
+            (types::FfiRepeatMode::Unknown, "Unknown"),
+        ]
+    );
+    required_fallback!(
+        encode::encode,
+        decode::decode,
+        types::FfiPlayerEvent::RepeatModeChanged {
+            mode: types::FfiRepeatMode::All
+        },
+        |d| match d {
+            types::FfiPlayerEvent::RepeatModeChanged { mode } => mode,
+            _ => panic!("unexpected player event"),
+        },
+        types::FfiRepeatMode::Unknown,
+        "mode"
+    );
+
+    roundtrip!(
+        encode::encode,
+        decode::decode,
+        |v| types::FfiPlayerEvent::AudioRouteChanged { reason: v },
+        |d| match d {
+            types::FfiPlayerEvent::AudioRouteChanged { reason } => reason,
+            _ => panic!("unexpected player event"),
+        },
+        "AudioRouteChanged",
+        "reason",
+        [
+            (
+                types::FfiRouteChangeReason::NewDeviceAvailable,
+                "NewDeviceAvailable"
+            ),
+            (
+                types::FfiRouteChangeReason::OldDeviceUnavailable,
+                "OldDeviceUnavailable"
+            ),
+            (
+                types::FfiRouteChangeReason::CategoryChange,
+                "CategoryChange"
+            ),
+            (types::FfiRouteChangeReason::Override, "Override"),
+            (types::FfiRouteChangeReason::WakeFromSleep, "WakeFromSleep"),
+            (
+                types::FfiRouteChangeReason::NoSuitableRouteForCategory,
+                "NoSuitableRouteForCategory"
+            ),
+            (
+                types::FfiRouteChangeReason::RouteConfigurationChange,
+                "RouteConfigurationChange"
+            ),
+            (types::FfiRouteChangeReason::Unknown, "Unknown"),
+        ]
+    );
+    required_fallback!(
+        encode::encode,
+        decode::decode,
+        types::FfiPlayerEvent::AudioRouteChanged {
+            reason: types::FfiRouteChangeReason::Override
+        },
+        |d| match d {
+            types::FfiPlayerEvent::AudioRouteChanged { reason } => reason,
+            _ => panic!("unexpected player event"),
+        },
+        types::FfiRouteChangeReason::Unknown,
+        "reason"
+    );
+
+    roundtrip!(
+        encode::encode,
+        decode::decode,
+        |v| types::FfiPlayerEvent::DjStretchBackendChanged { kind: v },
+        |d| match d {
+            types::FfiPlayerEvent::DjStretchBackendChanged { kind } => kind,
+            _ => panic!("unexpected player event"),
+        },
+        "DjStretchBackendChanged",
+        "kind",
+        [
+            (types::FfiStretchBackendKind::Signalsmith, "Signalsmith"),
+            (types::FfiStretchBackendKind::Bungee, "Bungee"),
+            (types::FfiStretchBackendKind::Unknown, "Unknown"),
+        ]
+    );
+    required_fallback!(
+        encode::encode,
+        decode::decode,
+        types::FfiPlayerEvent::DjStretchBackendChanged {
+            kind: types::FfiStretchBackendKind::Bungee
+        },
+        |d| match d {
+            types::FfiPlayerEvent::DjStretchBackendChanged { kind } => kind,
+            _ => panic!("unexpected player event"),
+        },
+        types::FfiStretchBackendKind::Unknown,
+        "kind"
+    );
+
+    // SyncStatus lives inside tracks[].status, so it round-trips and falls back
+    // through the snapshot's nested entries rather than a top-level field.
+    for (variant, lit) in [
+        (types::FfiSyncStatus::Off, "Off"),
+        (types::FfiSyncStatus::On, "On"),
+        (types::FfiSyncStatus::WaitingForGrid, "WaitingForGrid"),
+        (types::FfiSyncStatus::Unsyncable, "Unsyncable"),
+        (types::FfiSyncStatus::Correcting, "Correcting"),
+    ] {
+        let event = types::FfiPlayerEvent::SynchronizationChanged {
+            state: types::FfiSyncSnapshot {
+                requested: true,
+                key_lock: None,
+                tracks: vec![types::FfiTrackSync {
+                    item: TrackId(1),
+                    status: variant,
+                    reason: None,
+                }],
+            },
+        };
+        let encoded = encode::encode(&event);
+        let tracks = Reflect::get(&encoded, &JsValue::from_str("tracks"))
+            .expect("tracks field")
+            .dyn_into::<Array>()
+            .expect("tracks array");
+        assert_eq!(
+            marshal::get_str(&tracks.get(0), "status").as_deref(),
+            Some(lit),
+            "status literal for {}",
+            lit
+        );
+        let decoded = match decode::decode(&encoded).expect("decode sync") {
+            types::FfiPlayerEvent::SynchronizationChanged { state } => state,
+            _ => panic!("expected SynchronizationChanged"),
+        };
+        assert_eq!(decoded.tracks[0].status, variant);
+    }
+
+    let sync_base = types::FfiPlayerEvent::SynchronizationChanged {
+        state: types::FfiSyncSnapshot {
+            requested: true,
+            key_lock: None,
+            tracks: vec![types::FfiTrackSync {
+                item: TrackId(1),
+                status: types::FfiSyncStatus::On,
+                reason: None,
+            }],
+        },
+    };
+    let sync_entry = |obj: &JsValue| {
+        Reflect::get(obj, &JsValue::from_str("tracks"))
+            .expect("tracks field")
+            .dyn_into::<Array>()
+            .expect("tracks array")
+            .get(0)
+    };
+    {
+        let obj = encode::encode(&sync_base);
+        let _ = Reflect::set(
+            &sync_entry(&obj),
+            &JsValue::from_str("status"),
+            &JsValue::from_str("__no_such_status__"),
+        );
+        let decoded = match decode::decode(&obj).expect("decode unknown status") {
+            types::FfiPlayerEvent::SynchronizationChanged { state } => state,
+            _ => panic!("expected SynchronizationChanged"),
+        };
+        assert_eq!(decoded.tracks[0].status, types::FfiSyncStatus::Off);
+    }
+    {
+        let obj = encode::encode(&sync_base);
+        let _ = Reflect::delete_property(&sync_entry(&obj), &JsValue::from_str("status"));
+        let decoded = match decode::decode(&obj).expect("decode absent status") {
+            types::FfiPlayerEvent::SynchronizationChanged { state } => state,
+            _ => panic!("expected SynchronizationChanged"),
+        };
+        assert_eq!(decoded.tracks[0].status, types::FfiSyncStatus::Off);
+    }
+    {
+        let obj = encode::encode(&sync_base);
+        let _ = Reflect::set(
+            &sync_entry(&obj),
+            &JsValue::from_str("status"),
+            &JsValue::from_f64(3.0),
+        );
+        let decoded = match decode::decode(&obj).expect("decode wrong-type status") {
+            types::FfiPlayerEvent::SynchronizationChanged { state } => state,
+            _ => panic!("expected SynchronizationChanged"),
+        };
+        assert_eq!(decoded.tracks[0].status, types::FfiSyncStatus::Off);
+    }
+}
+
+#[wasm_bindgen_test]
+fn item_string_enums_roundtrip_and_decoder_fallback() {
+    let decoder_changed = |backend, cause, codec, container| types::FfiItemEvent::DecoderChanged {
+        backend,
+        codec,
+        container,
+        sample_rate: 44100,
+        channels: 2,
+        bit_depth: None,
+        bitrate: None,
+        cause,
+        variant: None,
+        base_offset: 0,
+        duration_seconds: None,
+        gapless_leading: 0,
+        gapless_trailing: 0,
+        has_gapless: false,
+    };
+    let decode_error = |class, kind, codec| types::FfiItemEvent::DecodeError {
+        class,
+        kind,
+        codec,
+        detail: String::new(),
+    };
+
+    // DecoderBackend (required).
+    roundtrip!(
+        encode_item::encode_item_event,
+        decode_item::decode_item_event,
+        |v| decoder_changed(v, types::FfiDecoderChangeCause::Initial, None, None),
+        |d| match d {
+            types::FfiItemEvent::DecoderChanged { backend, .. } => backend,
+            _ => panic!("unexpected item event"),
+        },
+        "DecoderChanged",
+        "backend",
+        [
+            (types::FfiDecoderBackend::Symphonia, "Symphonia"),
+            (types::FfiDecoderBackend::Apple, "Apple"),
+            (types::FfiDecoderBackend::Android, "Android"),
+            (types::FfiDecoderBackend::Unknown, "Unknown"),
+        ]
+    );
+    required_fallback!(
+        encode_item::encode_item_event,
+        decode_item::decode_item_event,
+        decoder_changed(
+            types::FfiDecoderBackend::Symphonia,
+            types::FfiDecoderChangeCause::Initial,
+            None,
+            None
+        ),
+        |d| match d {
+            types::FfiItemEvent::DecoderChanged { backend, .. } => backend,
+            _ => panic!("unexpected item event"),
+        },
+        types::FfiDecoderBackend::Unknown,
+        "backend"
+    );
+
+    // DecoderChangeCause (required).
+    roundtrip!(
+        encode_item::encode_item_event,
+        decode_item::decode_item_event,
+        |v| decoder_changed(types::FfiDecoderBackend::Symphonia, v, None, None),
+        |d| match d {
+            types::FfiItemEvent::DecoderChanged { cause, .. } => cause,
+            _ => panic!("unexpected item event"),
+        },
+        "DecoderChanged",
+        "cause",
+        [
+            (types::FfiDecoderChangeCause::Initial, "Initial"),
+            (types::FfiDecoderChangeCause::VariantSwitch, "VariantSwitch"),
+            (
+                types::FfiDecoderChangeCause::FormatBoundary,
+                "FormatBoundary"
+            ),
+            (
+                types::FfiDecoderChangeCause::HostRateChange,
+                "HostRateChange"
+            ),
+            (types::FfiDecoderChangeCause::Unknown, "Unknown"),
+        ]
+    );
+    required_fallback!(
+        encode_item::encode_item_event,
+        decode_item::decode_item_event,
+        decoder_changed(
+            types::FfiDecoderBackend::Symphonia,
+            types::FfiDecoderChangeCause::Initial,
+            None,
+            None
+        ),
+        |d| match d {
+            types::FfiItemEvent::DecoderChanged { cause, .. } => cause,
+            _ => panic!("unexpected item event"),
+        },
+        types::FfiDecoderChangeCause::Unknown,
+        "cause"
+    );
+
+    // AudioCodecKind (optional `codec`).
+    roundtrip!(
+        encode_item::encode_item_event,
+        decode_item::decode_item_event,
+        |v| decoder_changed(
+            types::FfiDecoderBackend::Symphonia,
+            types::FfiDecoderChangeCause::Initial,
+            Some(v),
+            None
+        ),
+        |d| match d {
+            types::FfiItemEvent::DecoderChanged { codec, .. } => codec,
+            _ => panic!("unexpected item event"),
+        },
+        "DecoderChanged",
+        "codec",
+        [
+            (types::FfiAudioCodecKind::AacLc, "AacLc"),
+            (types::FfiAudioCodecKind::AacHe, "AacHe"),
+            (types::FfiAudioCodecKind::AacHeV2, "AacHeV2"),
+            (types::FfiAudioCodecKind::Mp3, "Mp3"),
+            (types::FfiAudioCodecKind::Flac, "Flac"),
+            (types::FfiAudioCodecKind::Vorbis, "Vorbis"),
+            (types::FfiAudioCodecKind::Opus, "Opus"),
+            (types::FfiAudioCodecKind::Alac, "Alac"),
+            (types::FfiAudioCodecKind::Pcm, "Pcm"),
+            (types::FfiAudioCodecKind::Adpcm, "Adpcm"),
+            (types::FfiAudioCodecKind::Ape, "Ape"),
+            (types::FfiAudioCodecKind::Unknown, "Unknown"),
+        ]
+    );
+    optional_enum!(
+        decoder_changed(
+            types::FfiDecoderBackend::Symphonia,
+            types::FfiDecoderChangeCause::Initial,
+            Some(types::FfiAudioCodecKind::AacLc),
+            None
+        ),
+        decoder_changed(
+            types::FfiDecoderBackend::Symphonia,
+            types::FfiDecoderChangeCause::Initial,
+            None,
+            None
+        ),
+        "codec",
+        |d| match d {
+            types::FfiItemEvent::DecoderChanged { codec, .. } => codec,
+            _ => panic!("unexpected item event"),
+        },
+        Some(types::FfiAudioCodecKind::Unknown)
+    );
+
+    // ContainerKind (optional `container`).
+    roundtrip!(
+        encode_item::encode_item_event,
+        decode_item::decode_item_event,
+        |v| decoder_changed(
+            types::FfiDecoderBackend::Symphonia,
+            types::FfiDecoderChangeCause::Initial,
+            None,
+            Some(v)
+        ),
+        |d| match d {
+            types::FfiItemEvent::DecoderChanged { container, .. } => container,
+            _ => panic!("unexpected item event"),
+        },
+        "DecoderChanged",
+        "container",
+        [
+            (types::FfiContainerKind::Mp4, "Mp4"),
+            (types::FfiContainerKind::Fmp4, "Fmp4"),
+            (types::FfiContainerKind::MpegTs, "MpegTs"),
+            (types::FfiContainerKind::MpegAudio, "MpegAudio"),
+            (types::FfiContainerKind::Adts, "Adts"),
+            (types::FfiContainerKind::Flac, "Flac"),
+            (types::FfiContainerKind::Wav, "Wav"),
+            (types::FfiContainerKind::Ogg, "Ogg"),
+            (types::FfiContainerKind::Caf, "Caf"),
+            (types::FfiContainerKind::Mkv, "Mkv"),
+            (types::FfiContainerKind::Aiff, "Aiff"),
+            (types::FfiContainerKind::Ape, "Ape"),
+            (types::FfiContainerKind::Unknown, "Unknown"),
+        ]
+    );
+    optional_enum!(
+        decoder_changed(
+            types::FfiDecoderBackend::Symphonia,
+            types::FfiDecoderChangeCause::Initial,
+            None,
+            Some(types::FfiContainerKind::Mp4)
+        ),
+        decoder_changed(
+            types::FfiDecoderBackend::Symphonia,
+            types::FfiDecoderChangeCause::Initial,
+            None,
+            None
+        ),
+        "container",
+        |d| match d {
+            types::FfiItemEvent::DecoderChanged { container, .. } => container,
+            _ => panic!("unexpected item event"),
+        },
+        Some(types::FfiContainerKind::Unknown)
+    );
+
+    // DecodeErrorClass (required).
+    roundtrip!(
+        encode_item::encode_item_event,
+        decode_item::decode_item_event,
+        |v| decode_error(v, types::FfiDecodeErrorKind::Io, None),
+        |d| match d {
+            types::FfiItemEvent::DecodeError { class, .. } => class,
+            _ => panic!("unexpected item event"),
+        },
+        "DecodeError",
+        "class",
+        [
+            (types::FfiDecodeErrorClass::Interrupted, "Interrupted"),
+            (types::FfiDecodeErrorClass::VariantChange, "VariantChange"),
+            (types::FfiDecodeErrorClass::Other, "Other"),
+            (types::FfiDecodeErrorClass::Unknown, "Unknown"),
+        ]
+    );
+    required_fallback!(
+        encode_item::encode_item_event,
+        decode_item::decode_item_event,
+        decode_error(
+            types::FfiDecodeErrorClass::Other,
+            types::FfiDecodeErrorKind::Io,
+            None
+        ),
+        |d| match d {
+            types::FfiItemEvent::DecodeError { class, .. } => class,
+            _ => panic!("unexpected item event"),
+        },
+        types::FfiDecodeErrorClass::Unknown,
+        "class"
+    );
+
+    // DecodeErrorKind (required, `decode_kind` field).
+    roundtrip!(
+        encode_item::encode_item_event,
+        decode_item::decode_item_event,
+        |v| decode_error(types::FfiDecodeErrorClass::Other, v, None),
+        |d| match d {
+            types::FfiItemEvent::DecodeError { kind, .. } => kind,
+            _ => panic!("unexpected item event"),
+        },
+        "DecodeError",
+        "decode_kind",
+        [
+            (types::FfiDecodeErrorKind::Io, "Io"),
+            (
+                types::FfiDecodeErrorKind::UnsupportedCodec,
+                "UnsupportedCodec"
+            ),
+            (
+                types::FfiDecodeErrorKind::UnsupportedContainer,
+                "UnsupportedContainer"
+            ),
+            (types::FfiDecodeErrorKind::InvalidData, "InvalidData"),
+            (types::FfiDecodeErrorKind::SeekFailed, "SeekFailed"),
+            (types::FfiDecodeErrorKind::SeekOutOfRange, "SeekOutOfRange"),
+            (types::FfiDecodeErrorKind::Parse, "Parse"),
+            (types::FfiDecodeErrorKind::ProbeFailed, "ProbeFailed"),
+            (
+                types::FfiDecodeErrorKind::BackendUnavailable,
+                "BackendUnavailable"
+            ),
+            (
+                types::FfiDecodeErrorKind::InvalidSampleRate,
+                "InvalidSampleRate"
+            ),
+            (types::FfiDecodeErrorKind::BackendStatus, "BackendStatus"),
+            (types::FfiDecodeErrorKind::Interrupted, "Interrupted"),
+            (types::FfiDecodeErrorKind::Backend, "Backend"),
+            (types::FfiDecodeErrorKind::Unknown, "Unknown"),
+        ]
+    );
+    required_fallback!(
+        encode_item::encode_item_event,
+        decode_item::decode_item_event,
+        decode_error(
+            types::FfiDecodeErrorClass::Other,
+            types::FfiDecodeErrorKind::Io,
+            None
+        ),
+        |d| match d {
+            types::FfiItemEvent::DecodeError { kind, .. } => kind,
+            _ => panic!("unexpected item event"),
+        },
+        types::FfiDecodeErrorKind::Unknown,
+        "decode_kind"
+    );
+
+    // FrameDomain (required).
+    roundtrip!(
+        encode_item::encode_item_event,
+        decode_item::decode_item_event,
+        |v| types::FfiItemEvent::GaplessResolved {
+            leading_frames: 0,
+            trailing_frames: 0,
+            domain: v,
+            codec: None,
+            sample_rate: 44100,
+        },
+        |d| match d {
+            types::FfiItemEvent::GaplessResolved { domain, .. } => domain,
+            _ => panic!("unexpected item event"),
+        },
+        "GaplessResolved",
+        "domain",
+        [
+            (types::FfiFrameDomain::Source, "Source"),
+            (types::FfiFrameDomain::Output, "Output"),
+            (types::FfiFrameDomain::Unknown, "Unknown"),
+        ]
+    );
+    required_fallback!(
+        encode_item::encode_item_event,
+        decode_item::decode_item_event,
+        types::FfiItemEvent::GaplessResolved {
+            leading_frames: 0,
+            trailing_frames: 0,
+            domain: types::FfiFrameDomain::Source,
+            codec: None,
+            sample_rate: 44100,
+        },
+        |d| match d {
+            types::FfiItemEvent::GaplessResolved { domain, .. } => domain,
+            _ => panic!("unexpected item event"),
+        },
+        types::FfiFrameDomain::Unknown,
+        "domain"
+    );
+
+    // ResamplerKind (required).
+    roundtrip!(
+        encode_item::encode_item_event,
+        decode_item::decode_item_event,
+        |v| types::FfiItemEvent::ResamplerConfigured {
+            backend: v,
+            input_rate: 44100,
+            output_rate: 48000,
+            channels: 2,
+            bypassed: false,
+        },
+        |d| match d {
+            types::FfiItemEvent::ResamplerConfigured { backend, .. } => backend,
+            _ => panic!("unexpected item event"),
+        },
+        "ResamplerConfigured",
+        "backend",
+        [
+            (types::FfiResamplerKind::Rubato, "Rubato"),
+            (types::FfiResamplerKind::Apple, "Apple"),
+            (types::FfiResamplerKind::Glide, "Glide"),
+            (types::FfiResamplerKind::None, "None"),
+            (types::FfiResamplerKind::Unknown, "Unknown"),
+        ]
+    );
+    required_fallback!(
+        encode_item::encode_item_event,
+        decode_item::decode_item_event,
+        types::FfiItemEvent::ResamplerConfigured {
+            backend: types::FfiResamplerKind::Rubato,
+            input_rate: 44100,
+            output_rate: 48000,
+            channels: 2,
+            bypassed: false,
+        },
+        |d| match d {
+            types::FfiItemEvent::ResamplerConfigured { backend, .. } => backend,
+            _ => panic!("unexpected item event"),
+        },
+        types::FfiResamplerKind::Unknown,
+        "backend"
+    );
+
+    // PlaybackResamplerKind (required).
+    roundtrip!(
+        encode_item::encode_item_event,
+        decode_item::decode_item_event,
+        |v| types::FfiItemEvent::PlaybackResamplerConfigured {
+            backend: v,
+            host_sample_rate: 48000,
+            source_sample_rate: 44100,
+            active: true,
+        },
+        |d| match d {
+            types::FfiItemEvent::PlaybackResamplerConfigured { backend, .. } => backend,
+            _ => panic!("unexpected item event"),
+        },
+        "PlaybackResamplerConfigured",
+        "backend",
+        [
+            (types::FfiPlaybackResamplerKind::Rubato, "Rubato"),
+            (types::FfiPlaybackResamplerKind::Glide, "Glide"),
+            (types::FfiPlaybackResamplerKind::None, "None"),
+            (types::FfiPlaybackResamplerKind::Unknown, "Unknown"),
+        ]
+    );
+    required_fallback!(
+        encode_item::encode_item_event,
+        decode_item::decode_item_event,
+        types::FfiItemEvent::PlaybackResamplerConfigured {
+            backend: types::FfiPlaybackResamplerKind::Rubato,
+            host_sample_rate: 48000,
+            source_sample_rate: 44100,
+            active: true,
+        },
+        |d| match d {
+            types::FfiItemEvent::PlaybackResamplerConfigured { backend, .. } => backend,
+            _ => panic!("unexpected item event"),
+        },
+        types::FfiPlaybackResamplerKind::Unknown,
+        "backend"
+    );
+
+    // TotalBytesSource (required).
+    roundtrip!(
+        encode_item::encode_item_event,
+        decode_item::decode_item_event,
+        |v| types::FfiItemEvent::FileTotalBytesResolved {
+            total_bytes: 1024,
+            source: v
+        },
+        |d| match d {
+            types::FfiItemEvent::FileTotalBytesResolved { source, .. } => source,
+            _ => panic!("unexpected item event"),
+        },
+        "FileTotalBytesResolved",
+        "source",
+        [
+            (types::FfiTotalBytesSource::CommittedLen, "CommittedLen"),
+            (types::FfiTotalBytesSource::ContentLength, "ContentLength"),
+            (types::FfiTotalBytesSource::Unknown, "Unknown"),
+        ]
+    );
+    required_fallback!(
+        encode_item::encode_item_event,
+        decode_item::decode_item_event,
+        types::FfiItemEvent::FileTotalBytesResolved {
+            total_bytes: 1024,
+            source: types::FfiTotalBytesSource::CommittedLen
+        },
+        |d| match d {
+            types::FfiItemEvent::FileTotalBytesResolved { source, .. } => source,
+            _ => panic!("unexpected item event"),
+        },
+        types::FfiTotalBytesSource::Unknown,
+        "source"
+    );
+
+    // KeyFailureStage (required).
+    roundtrip!(
+        encode_item::encode_item_event,
+        decode_item::decode_item_event,
+        |v| types::FfiItemEvent::DrmKeyFetchFailed {
+            key_host: None,
+            stage: v,
+            detail: String::new(),
+        },
+        |d| match d {
+            types::FfiItemEvent::DrmKeyFetchFailed { stage, .. } => stage,
+            _ => panic!("unexpected item event"),
+        },
+        "DrmKeyFetchFailed",
+        "stage",
+        [
+            (types::FfiKeyFailureStage::Network, "Network"),
+            (types::FfiKeyFailureStage::BodyCollect, "BodyCollect"),
+            (types::FfiKeyFailureStage::Processor, "Processor"),
+            (types::FfiKeyFailureStage::Missing, "Missing"),
+            (types::FfiKeyFailureStage::Unknown, "Unknown"),
+        ]
+    );
+    required_fallback!(
+        encode_item::encode_item_event,
+        decode_item::decode_item_event,
+        types::FfiItemEvent::DrmKeyFetchFailed {
+            key_host: None,
+            stage: types::FfiKeyFailureStage::Network,
+            detail: String::new(),
+        },
+        |d| match d {
+            types::FfiItemEvent::DrmKeyFetchFailed { stage, .. } => stage,
+            _ => panic!("unexpected item event"),
+        },
+        types::FfiKeyFailureStage::Unknown,
+        "stage"
+    );
+
+    // KeySource (required).
+    roundtrip!(
+        encode_item::encode_item_event,
+        decode_item::decode_item_event,
+        |v| types::FfiItemEvent::DrmKeyAcquired {
+            key_host: None,
+            source: v,
+            bytes: 1024,
+            latency_ms: None,
+        },
+        |d| match d {
+            types::FfiItemEvent::DrmKeyAcquired { source, .. } => source,
+            _ => panic!("unexpected item event"),
+        },
+        "DrmKeyAcquired",
+        "source",
+        [
+            (types::FfiKeySource::Network, "Network"),
+            (types::FfiKeySource::DiskCache, "DiskCache"),
+            (types::FfiKeySource::MemCache, "MemCache"),
+            (types::FfiKeySource::Unknown, "Unknown"),
+        ]
+    );
+    required_fallback!(
+        encode_item::encode_item_event,
+        decode_item::decode_item_event,
+        types::FfiItemEvent::DrmKeyAcquired {
+            key_host: None,
+            source: types::FfiKeySource::Network,
+            bytes: 1024,
+            latency_ms: None,
+        },
+        |d| match d {
+            types::FfiItemEvent::DrmKeyAcquired { source, .. } => source,
+            _ => panic!("unexpected item event"),
+        },
+        types::FfiKeySource::Unknown,
+        "source"
+    );
+
+    // CancelReason (manual, non-macro): positive round-trip.
+    for (variant, lit) in [
+        (types::FfiCancelReason::EpochCancel, "EpochCancel"),
+        (types::FfiCancelReason::PeerCancel, "PeerCancel"),
+        (
+            types::FfiCancelReason::DownloaderShutdown,
+            "DownloaderShutdown",
+        ),
+        (types::FfiCancelReason::BeforeStart, "BeforeStart"),
+    ] {
+        let event = types::FfiItemEvent::DownloadCancelled {
+            request_id: 1,
+            reason: variant,
+            bytes_transferred: 0,
+        };
+        let encoded = encode_item::encode_item_event(&event);
+        assert_eq!(
+            marshal::get_str(&encoded, "kind").as_deref(),
+            Some("DownloadCancelled")
+        );
+        assert_eq!(marshal::get_str(&encoded, "reason").as_deref(), Some(lit));
+        let decoded = decode_item::decode_item_event(&encoded).expect("decode cancel");
+        assert!(
+            matches!(decoded, types::FfiItemEvent::DownloadCancelled { reason: r, .. } if r == variant),
+            "cancel roundtrip mismatch for {}",
+            lit
+        );
+    }
+
+    // CancelReason: unknown / absent / wrong-type drops the whole event.
+    let cancel_base = types::FfiItemEvent::DownloadCancelled {
+        request_id: 1,
+        reason: types::FfiCancelReason::EpochCancel,
+        bytes_transferred: 0,
+    };
+    {
+        let obj = encode_item::encode_item_event(&cancel_base);
+        let _ = Reflect::set(
+            &obj,
+            &JsValue::from_str("reason"),
+            &JsValue::from_str("__no_such_reason__"),
+        );
+        assert!(
+            decode_item::decode_item_event(&obj).is_none(),
+            "unknown cancel reason drops the whole event"
+        );
+    }
+    {
+        let obj = encode_item::encode_item_event(&cancel_base);
+        let _ = Reflect::delete_property(&obj, &JsValue::from_str("reason"));
+        assert!(
+            decode_item::decode_item_event(&obj).is_none(),
+            "absent cancel reason drops the whole event"
+        );
+    }
+    {
+        let obj = encode_item::encode_item_event(&cancel_base);
+        let _ = Reflect::set(&obj, &JsValue::from_str("reason"), &JsValue::from_f64(3.0));
+        assert!(
+            decode_item::decode_item_event(&obj).is_none(),
+            "wrong-type cancel reason drops the whole event"
+        );
+    }
+
+    // Repeated use: FfiDecodeErrorKind also flows through TrackFailed::Decode.
+    {
+        let event = types::FfiItemEvent::TrackFailed {
+            reason: types::FfiTrackFailureKind::Decode {
+                kind: types::FfiDecodeErrorKind::Io,
+            },
+        };
+        let encoded = encode_item::encode_item_event(&event);
+        assert_eq!(
+            marshal::get_str(&encoded, "reason").as_deref(),
+            Some("Decode")
+        );
+        assert_eq!(
+            marshal::get_str(&encoded, "decode_kind").as_deref(),
+            Some("Io")
+        );
+        let decoded = decode_item::decode_item_event(&encoded).expect("decode track failed");
+        assert!(matches!(
+            decoded,
+            types::FfiItemEvent::TrackFailed {
+                reason: types::FfiTrackFailureKind::Decode {
+                    kind: types::FfiDecodeErrorKind::Io
+                }
+            }
+        ));
+    }
+
+    // Repeated use: codec/container also flow through FileOpened.
+    {
+        let event = types::FfiItemEvent::FileOpened {
+            codec: Some(types::FfiAudioCodecKind::Flac),
+            container: Some(types::FfiContainerKind::Flac),
+            total_bytes: None,
+            cached: true,
+        };
+        let encoded = encode_item::encode_item_event(&event);
+        assert_eq!(marshal::get_str(&encoded, "codec").as_deref(), Some("Flac"));
+        assert_eq!(
+            marshal::get_str(&encoded, "container").as_deref(),
+            Some("Flac")
+        );
+        let decoded = decode_item::decode_item_event(&encoded).expect("decode file opened");
+        assert!(matches!(
+            decoded,
+            types::FfiItemEvent::FileOpened {
+                codec: Some(types::FfiAudioCodecKind::Flac),
+                container: Some(types::FfiContainerKind::Flac),
+                ..
+            }
+        ));
+    }
+}
+
+#[wasm_bindgen_test]
+async fn surface_set_playback_order_js_publishes_shuffle() {
+    let player = Arc::new(surface_player());
+    let seen = Rc::new(Cell::new(false));
+    let observed = Rc::clone(&seen);
+    let callback = Closure::wrap(Box::new(move |event: JsValue| {
+        if marshal::get_str(&event, "kind").as_deref() == Some("PlaybackOrderChanged")
+            && marshal::get_str(&event, "order").as_deref() == Some("Shuffle")
+        {
+            observed.set(true);
+        }
+    }) as Box<dyn FnMut(JsValue)>);
+    player
+        .set_observer_js(callback.as_ref().clone())
+        .expect("callable JS observer");
+    let command = player.set_playback_order_js("shuffle".to_owned());
+    let publication = if command.is_ok() {
+        wait_until(Duration::from_secs(5), "shuffle order publication", || {
+            player.tick_js();
+            player.playback_order_js() == "shuffle" && seen.get()
+        })
+        .await
+    } else {
+        Err("shuffle command was refused".to_owned())
+    };
+    player.set_observer(Arc::new(Events(Arc::new(Mutex::new(Vec::new())))));
+    drop(callback);
+    assert!(
+        command.is_ok(),
+        "admit shuffle command: {:?}",
+        command.err()
+    );
+    publication.expect("owner publishes raw JS shuffle event");
+    assert_eq!(player.playback_order_js(), "shuffle");
+    assert!(seen.get());
 }

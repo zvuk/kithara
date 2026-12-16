@@ -279,34 +279,29 @@ fn app() -> Router {
         .route("/seg/{variant}/{segment}", get(hls_segment_endpoint))
 }
 
+const RESAMPLER_PROCESS_CASES: [(&str, u32, u32, usize); 2] = [
+    ("unity_ratio_process", 44_100, 44_100, 4_096),
+    ("fixed_ratio_process", 48_000, 44_100, 8_192),
+];
+
 fn bench_resampler_process(c: &mut Criterion) {
     let mut group = c.benchmark_group("refactor_resampler");
     group.sample_size(20);
     group.measurement_time(Duration::from_secs(8));
 
-    group.bench_function(BenchmarkId::new("case", "unity_ratio_process"), |b| {
-        let mut resampler = build_resampler(44_100, 44_100, 4_096);
-        let input = make_planar(4_096);
-        let mut output = make_output(&*resampler);
+    for (name, source_rate, target_rate, frames) in RESAMPLER_PROCESS_CASES {
+        group.bench_function(BenchmarkId::new("case", name), |b| {
+            let mut resampler = build_resampler(source_rate, target_rate, frames);
+            let input = make_planar(frames);
+            let mut output = make_output(&*resampler);
 
-        b.iter(|| {
-            let frames = process_stereo(&mut *resampler, &input, &mut output);
-            std::hint::black_box(frames);
-            resampler.reset();
+            b.iter(|| {
+                let frames = process_stereo(&mut *resampler, &input, &mut output);
+                std::hint::black_box(frames);
+                resampler.reset();
+            });
         });
-    });
-
-    group.bench_function(BenchmarkId::new("case", "fixed_ratio_process"), |b| {
-        let mut resampler = build_resampler(48_000, 44_100, 8_192);
-        let input = make_planar(8_192);
-        let mut output = make_output(&*resampler);
-
-        b.iter(|| {
-            let frames = process_stereo(&mut *resampler, &input, &mut output);
-            std::hint::black_box(frames);
-            resampler.reset();
-        });
-    });
+    }
 
     group.finish();
 }

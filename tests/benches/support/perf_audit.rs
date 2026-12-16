@@ -17,30 +17,7 @@ fn backend(index: usize) -> StretchKind {
     StretchKind::all()[index]
 }
 
-fn observe_allocator_identity(identity: &str) {
-    let Some(path) = std::env::var_os("KITHARA_BENCH_OBSERVATIONS") else {
-        return;
-    };
-    let mut file = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(path)
-        .expect("open benchmark observations");
-    serde_json::to_writer(
-        &mut file,
-        &serde_json::json!({
-            "identity": identity,
-            "observation": {
-                "timing": {
-                    "policy": ALLOCATOR_POLICY,
-                    "inner_backend": ALLOCATOR_POLICY,
-                }
-            }
-        }),
-    )
-    .expect("write benchmark observation");
-    file.write_all(b"\n").expect("terminate observation");
-}
+include!("observations.rs");
 
 fn observe_stretch_prepare<F>(work: NativeWork<F>) {
     observe_allocator_identity(&format!(

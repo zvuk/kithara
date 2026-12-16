@@ -46,187 +46,120 @@ struct DecodeSummary {
     non_empty_chunks: usize,
 }
 
+async fn run_codec_worker(
+    name: &str,
+    asset: &str,
+    codec: &str,
+    check: impl FnOnce(&'static [u8]) + Send + 'static,
+) {
+    let bytes = fetch_signal(asset).await;
+    prepare_webcodecs(codec, bytes).await;
+    thread::spawn_named(name, move || check(bytes))
+        .join_async()
+        .await
+        .expect("WebCodecs scenario worker failed");
+}
+
 #[kithara::test(wasm, timeout(Duration::from_secs(300)))]
 async fn mp3_parity() {
-    let signal_mp3_track_sine440_187s = fetch_signal("signal_mp3_track_sine440_187s.mp3").await;
-    prepare_webcodecs("mp3", signal_mp3_track_sine440_187s).await;
+    run_codec_worker(
+        "webcodecs-mp3-parity",
+        "signal_mp3_track_sine440_187s.mp3",
+        "mp3",
+        |bytes| {
+            let webcodecs = decode_file(bytes, "mp3", DecoderBackend::WebCodecs);
+            let symphonia = decode_file(bytes, "mp3", DecoderBackend::Symphonia);
 
-    thread::spawn_named("webcodecs-mp3-parity", move || {
-        let webcodecs = decode_file(
-            signal_mp3_track_sine440_187s,
-            "mp3",
-            DecoderBackend::WebCodecs,
-        );
-        let symphonia = decode_file(
-            signal_mp3_track_sine440_187s,
-            "mp3",
-            DecoderBackend::Symphonia,
-        );
-
-        assert_common_parity("mp3", &webcodecs, &symphonia, MP3_FRAME_TOLERANCE);
-        tracing::info!(
-            webcodecs_frames = webcodecs.frames,
-            symphonia_frames = symphonia.frames,
-            frame_delta = webcodecs.frames.abs_diff(symphonia.frames),
-            "WebCodecs MP3 priming/tail frame-count probe"
-        );
-    })
-    .join_async()
-    .await
-    .expect("WebCodecs scenario worker failed");
+            assert_common_parity("mp3", &webcodecs, &symphonia, MP3_FRAME_TOLERANCE);
+            tracing::info!(
+                webcodecs_frames = webcodecs.frames,
+                symphonia_frames = symphonia.frames,
+                frame_delta = webcodecs.frames.abs_diff(symphonia.frames),
+                "WebCodecs MP3 priming/tail frame-count probe"
+            );
+        },
+    )
+    .await;
 }
 
 #[kithara::test(wasm, timeout(Duration::from_secs(120)))]
 async fn flac_parity_direction() {
-    let flac_unknown_length_saw_6s = fetch_signal("flac_unknown_length_saw_6s.flac").await;
-    prepare_webcodecs("flac", flac_unknown_length_saw_6s).await;
+    run_codec_worker(
+        "webcodecs-flac-parity-direction",
+        "flac_unknown_length_saw_6s.flac",
+        "flac",
+        |bytes| {
+            let webcodecs = decode_file(bytes, "flac", DecoderBackend::WebCodecs);
+            let symphonia = decode_file(bytes, "flac", DecoderBackend::Symphonia);
 
-    thread::spawn_named("webcodecs-flac-parity-direction", move || {
-        let webcodecs = decode_file(
-            flac_unknown_length_saw_6s,
-            "flac",
-            DecoderBackend::WebCodecs,
-        );
-        let symphonia = decode_file(
-            flac_unknown_length_saw_6s,
-            "flac",
-            DecoderBackend::Symphonia,
-        );
-
-        assert_common_parity("flac", &webcodecs, &symphonia, MP3_FRAME_TOLERANCE);
-        if webcodecs.frames != symphonia.frames {
-            tracing::warn!(
-                webcodecs_frames = webcodecs.frames,
-                symphonia_frames = symphonia.frames,
-                frame_delta = webcodecs.frames.abs_diff(symphonia.frames),
-                "WebCodecs FLAC frame count differs from lossless reference"
+            assert_common_parity("flac", &webcodecs, &symphonia, MP3_FRAME_TOLERANCE);
+            if webcodecs.frames != symphonia.frames {
+                tracing::warn!(
+                    webcodecs_frames = webcodecs.frames,
+                    symphonia_frames = symphonia.frames,
+                    frame_delta = webcodecs.frames.abs_diff(symphonia.frames),
+                    "WebCodecs FLAC frame count differs from lossless reference"
+                );
+            }
+            assert!(
+                webcodecs.saw_ascending,
+                "WebCodecs FLAC PCM must preserve the ascending sawtooth direction"
             );
-        }
-        assert!(
-            webcodecs.saw_ascending,
-            "WebCodecs FLAC PCM must preserve the ascending sawtooth direction"
-        );
-    })
-    .join_async()
-    .await
-    .expect("WebCodecs scenario worker failed");
+        },
+    )
+    .await;
 }
 
 #[kithara::test(wasm, timeout(Duration::from_secs(120)))]
 async fn seek_generation() {
-    let signal_mp3_track_sine440_187s = fetch_signal("signal_mp3_track_sine440_187s.mp3").await;
-    prepare_webcodecs("mp3", signal_mp3_track_sine440_187s).await;
-
-    thread::spawn_named("webcodecs-seek-generation", move || {
-        let mut decoder = create_file_decoder(
-            signal_mp3_track_sine440_187s,
-            "mp3",
-            DecoderBackend::WebCodecs,
-        );
-        let spec = decoder.spec();
-        let mut warmup_chunks = 0usize;
-        while warmup_chunks < 4 {
-            match decoder.next_chunk().expect("decode MP3 warmup chunk") {
-                DecoderChunkOutcome::Chunk(chunk) => warmup_chunks += usize::from(chunk.frames() > 0),
-                DecoderChunkOutcome::Pending(_) => {}
-                DecoderChunkOutcome::Advanced => continue,
-                DecoderChunkOutcome::Eof => panic!("MP3 reached EOF during seek warmup"),
-            }
-        }
-
-        let Some(kithara_decode::DecoderDuration::RawLength(duration)) = decoder.duration() else {
-            panic!("standalone MP3 must declare a raw PCM length");
-        };
-        let target = Duration::from_secs_f64(duration.as_secs_f64() * 0.6);
-        assert!(
-            matches!(
-                decoder.seek(target).expect("seek WebCodecs MP3"),
-                DecoderSeekOutcome::Landed { .. }
-            ),
-            "60% MP3 seek must land before EOF"
-        );
-
-        let earliest = target.saturating_sub(
-            spec.duration_for(1)
-                .expect("single-frame duration is representable"),
-        );
-        let mut post_seek_chunks = 0usize;
-        for _ in 0..MAX_DECODE_OUTCOMES {
-            match decoder.next_chunk().expect("decode post-seek MP3 chunk") {
-                DecoderChunkOutcome::Chunk(chunk) => {
-                    assert!(
-                        chunk.meta.timestamp >= earliest,
-                        "stale WebCodecs generation leaked timestamp {:?} before seek threshold {:?}",
-                        chunk.meta.timestamp,
-                        earliest
-                    );
-                    post_seek_chunks += 1;
-                    if post_seek_chunks == 16 {
-                        break;
+    run_codec_worker(
+        "webcodecs-seek-generation",
+        "signal_mp3_track_sine440_187s.mp3",
+        "mp3",
+        |bytes| {
+            let mut decoder = create_file_decoder(bytes, "mp3", DecoderBackend::WebCodecs);
+            let spec = decoder.spec();
+            let mut warmup_chunks = 0usize;
+            while warmup_chunks < 4 {
+                match decoder.next_chunk().expect("decode MP3 warmup chunk") {
+                    DecoderChunkOutcome::Chunk(chunk) => {
+                        warmup_chunks += usize::from(chunk.frames() > 0);
                     }
+                    DecoderChunkOutcome::Pending(_) => {}
+                    DecoderChunkOutcome::Advanced => continue,
+                    DecoderChunkOutcome::Eof => panic!("MP3 reached EOF during seek warmup"),
                 }
-                DecoderChunkOutcome::Pending(_) => {}
-                DecoderChunkOutcome::Advanced => continue,
-                DecoderChunkOutcome::Eof => break,
             }
-        }
-        assert!(
-            post_seek_chunks > 0,
-            "WebCodecs MP3 must produce PCM after seek"
-        );
-    })
-    .join_async()
-    .await
-    .expect("WebCodecs scenario worker failed");
-}
 
-#[kithara::test(wasm, timeout(Duration::from_secs(300)))]
-async fn seek_trim_no_preroll_leak() {
-    let signal_mp3_track_sine440_187s = fetch_signal("signal_mp3_track_sine440_187s.mp3").await;
-    prepare_webcodecs("mp3", signal_mp3_track_sine440_187s).await;
-
-    thread::spawn_named("webcodecs-seek-trim-no-preroll-leak", move || {
-        let mut decoder = create_file_decoder(
-            signal_mp3_track_sine440_187s,
-            "mp3",
-            DecoderBackend::WebCodecs,
-        );
-        let Some(kithara_decode::DecoderDuration::RawLength(duration)) = decoder.duration() else {
-            panic!("standalone MP3 must declare a raw PCM length");
-        };
-        let spec = decoder.spec();
-
-        for ratio in [0.17, 0.37, 0.73] {
-            let target = mid_packet_target(duration, spec, ratio);
+            let Some(kithara_decode::DecoderDuration::RawLength(duration)) = decoder.duration()
+            else {
+                panic!("standalone MP3 must declare a raw PCM length");
+            };
+            let target = Duration::from_secs_f64(duration.as_secs_f64() * 0.6);
             assert!(
                 matches!(
                     decoder.seek(target).expect("seek WebCodecs MP3"),
                     DecoderSeekOutcome::Landed { .. }
                 ),
-                "MP3 seek at ratio {ratio} must land before EOF"
+                "60% MP3 seek must land before EOF"
             );
 
-            let mut chunks = 0usize;
-            let mut decoded_frames = 0usize;
+            let earliest = target.saturating_sub(
+                spec.duration_for(1)
+                    .expect("single-frame duration is representable"),
+            );
+            let mut post_seek_chunks = 0usize;
             for _ in 0..MAX_DECODE_OUTCOMES {
                 match decoder.next_chunk().expect("decode post-seek MP3 chunk") {
                     DecoderChunkOutcome::Chunk(chunk) => {
-                        if chunks == 0 {
-                            assert!(
-                                chunk.meta.timestamp >= target,
-                                "post-seek PCM timestamp {:?} precedes target {:?} at ratio {ratio}",
-                                chunk.meta.timestamp,
-                                target
-                            );
-                        }
-                        assert!(!chunk.samples.is_empty(), "post-seek PCM must be non-empty");
                         assert!(
-                            chunk.samples.iter().all(|sample| sample.is_finite()),
-                            "post-seek PCM must be finite"
+                            chunk.meta.timestamp >= earliest,
+                            "stale WebCodecs generation leaked timestamp {:?} before seek threshold {:?}",
+                            chunk.meta.timestamp,
+                            earliest
                         );
-                        decoded_frames = decoded_frames.saturating_add(chunk.frames());
-                        chunks += 1;
-                        if chunks == 4 {
+                        post_seek_chunks += 1;
+                        if post_seek_chunks == 16 {
                             break;
                         }
                     }
@@ -235,24 +168,81 @@ async fn seek_trim_no_preroll_leak() {
                     DecoderChunkOutcome::Eof => break,
                 }
             }
-            assert_eq!(chunks, 4, "WebCodecs MP3 must continue after seek");
-            assert!(decoded_frames > 0, "post-seek PCM must contain frames");
-        }
-    })
-    .join_async()
-    .await
-    .expect("WebCodecs scenario worker failed");
+            assert!(
+                post_seek_chunks > 0,
+                "WebCodecs MP3 must produce PCM after seek"
+            );
+        },
+    )
+    .await;
+}
+
+#[kithara::test(wasm, timeout(Duration::from_secs(300)))]
+async fn seek_trim_no_preroll_leak() {
+    run_codec_worker(
+        "webcodecs-seek-trim-no-preroll-leak",
+        "signal_mp3_track_sine440_187s.mp3",
+        "mp3",
+        |bytes| {
+            let mut decoder = create_file_decoder(bytes, "mp3", DecoderBackend::WebCodecs);
+            let Some(kithara_decode::DecoderDuration::RawLength(duration)) = decoder.duration()
+            else {
+                panic!("standalone MP3 must declare a raw PCM length");
+            };
+            let spec = decoder.spec();
+
+            for ratio in [0.17, 0.37, 0.73] {
+                let target = mid_packet_target(duration, spec, ratio);
+                assert!(
+                    matches!(
+                        decoder.seek(target).expect("seek WebCodecs MP3"),
+                        DecoderSeekOutcome::Landed { .. }
+                    ),
+                    "MP3 seek at ratio {ratio} must land before EOF"
+                );
+
+                let mut chunks = 0usize;
+                let mut decoded_frames = 0usize;
+                for _ in 0..MAX_DECODE_OUTCOMES {
+                    match decoder.next_chunk().expect("decode post-seek MP3 chunk") {
+                        DecoderChunkOutcome::Chunk(chunk) => {
+                            if chunks == 0 {
+                                assert!(
+                                    chunk.meta.timestamp >= target,
+                                    "post-seek PCM timestamp {:?} precedes target {:?} at ratio {ratio}",
+                                    chunk.meta.timestamp,
+                                    target
+                                );
+                            }
+                            assert!(!chunk.samples.is_empty(), "post-seek PCM must be non-empty");
+                            assert!(
+                                chunk.samples.iter().all(|sample| sample.is_finite()),
+                                "post-seek PCM must be finite"
+                            );
+                            decoded_frames = decoded_frames.saturating_add(chunk.frames());
+                            chunks += 1;
+                            if chunks == 4 {
+                                break;
+                            }
+                        }
+                        DecoderChunkOutcome::Pending(_) => {}
+                        DecoderChunkOutcome::Advanced => continue,
+                        DecoderChunkOutcome::Eof => break,
+                    }
+                }
+                assert_eq!(chunks, 4, "WebCodecs MP3 must continue after seek");
+                assert!(decoded_frames > 0, "post-seek PCM must contain frames");
+            }
+        },
+    )
+    .await;
 }
 
 #[kithara::test(wasm, timeout(Duration::from_secs(120)))]
 async fn aac_parity() {
     const AAC_FRAME_TOLERANCE: usize = 2 * 1_024;
 
-    let aac_lc = fetch_signal("aac_lc.mp4").await;
-    prepare_webcodecs("mp4a.40.2", aac_lc).await;
-
-    thread::spawn_named("webcodecs-aac-parity", move || {
-        let bytes = aac_lc;
+    run_codec_worker("webcodecs-aac-parity", "aac_lc.mp4", "mp4a.40.2", |bytes| {
         let webcodecs = decode_aac(bytes, DecoderBackend::WebCodecs);
         let symphonia = decode_aac(bytes, DecoderBackend::Symphonia);
 
@@ -264,147 +254,146 @@ async fn aac_parity() {
             "WebCodecs AAC-LC priming/tail frame-count probe"
         );
     })
-    .join_async()
-    .await
-    .expect("WebCodecs scenario worker failed");
+    .await;
 }
 
 #[kithara::test(wasm, timeout(Duration::from_secs(120)))]
 async fn he_aac_v1_decode() {
-    let he_aac_v1 = fetch_signal("he_aac_v1.mp4").await;
-    prepare_webcodecs("mp4a.40.5", he_aac_v1).await;
+    run_codec_worker(
+        "webcodecs-he-aac-v1-decode",
+        "he_aac_v1.mp4",
+        "mp4a.40.5",
+        |bytes| {
+            let decoded = decode_he_aac_v1(bytes);
 
-    thread::spawn_named("webcodecs-he-aac-v1-decode", move || {
-        let decoded = decode_he_aac_v1(he_aac_v1);
-
-        assert!(decoded.eof, "WebCodecs HE-AAC v1 must reach explicit EOF");
-        assert!(
-            decoded.non_empty_chunks > 0,
-            "WebCodecs HE-AAC v1 PCM must be non-empty"
-        );
-        assert!(
-            decoded.frames > 1_024,
-            "WebCodecs HE-AAC v1 decoded too few frames: {}",
-            decoded.frames
-        );
-        assert_eq!(decoded.spec.channels(), EXPECTED_CHANNELS);
-        assert_eq!(decoded.spec.sample_rate.get(), EXPECTED_SAMPLE_RATE);
-        tracing::info!(
-            frames = decoded.frames,
-            channels = decoded.spec.channels(),
-            sample_rate = decoded.spec.sample_rate.get(),
-            "WebCodecs HE-AAC v1 resolved output spec"
-        );
-    })
-    .join_async()
-    .await
-    .expect("WebCodecs scenario worker failed");
+            assert!(decoded.eof, "WebCodecs HE-AAC v1 must reach explicit EOF");
+            assert!(
+                decoded.non_empty_chunks > 0,
+                "WebCodecs HE-AAC v1 PCM must be non-empty"
+            );
+            assert!(
+                decoded.frames > 1_024,
+                "WebCodecs HE-AAC v1 decoded too few frames: {}",
+                decoded.frames
+            );
+            assert_eq!(decoded.spec.channels(), EXPECTED_CHANNELS);
+            assert_eq!(decoded.spec.sample_rate.get(), EXPECTED_SAMPLE_RATE);
+            tracing::info!(
+                frames = decoded.frames,
+                channels = decoded.spec.channels(),
+                sample_rate = decoded.spec.sample_rate.get(),
+                "WebCodecs HE-AAC v1 resolved output spec"
+            );
+        },
+    )
+    .await;
 }
 
 #[kithara::test(wasm, timeout(Duration::from_secs(120)))]
 async fn he_aac_v2_decode() {
-    let he_aac_v2 = fetch_signal("he_aac_v2.mp4").await;
-    prepare_webcodecs("mp4a.40.29", he_aac_v2).await;
+    run_codec_worker(
+        "webcodecs-he-aac-v2-decode",
+        "he_aac_v2.mp4",
+        "mp4a.40.29",
+        |bytes| {
+            let decoded = decode_he_aac_v2(bytes);
 
-    thread::spawn_named("webcodecs-he-aac-v2-decode", move || {
-        let decoded = decode_he_aac_v2(he_aac_v2);
-
-        assert!(decoded.eof, "WebCodecs HE-AAC v2 must reach explicit EOF");
-        assert!(
-            decoded.non_empty_chunks > 0,
-            "WebCodecs HE-AAC v2 PCM must be non-empty"
-        );
-        assert!(
-            decoded.frames > 1_024,
-            "WebCodecs HE-AAC v2 decoded too few frames: {}",
-            decoded.frames
-        );
-        assert_eq!(decoded.spec.channels(), EXPECTED_CHANNELS);
-        assert_eq!(decoded.spec.sample_rate.get(), EXPECTED_SAMPLE_RATE);
-        tracing::info!(
-            frames = decoded.frames,
-            channels = decoded.spec.channels(),
-            sample_rate = decoded.spec.sample_rate.get(),
-            "WebCodecs HE-AAC v2 resolved output spec"
-        );
-    })
-    .join_async()
-    .await
-    .expect("WebCodecs scenario worker failed");
+            assert!(decoded.eof, "WebCodecs HE-AAC v2 must reach explicit EOF");
+            assert!(
+                decoded.non_empty_chunks > 0,
+                "WebCodecs HE-AAC v2 PCM must be non-empty"
+            );
+            assert!(
+                decoded.frames > 1_024,
+                "WebCodecs HE-AAC v2 decoded too few frames: {}",
+                decoded.frames
+            );
+            assert_eq!(decoded.spec.channels(), EXPECTED_CHANNELS);
+            assert_eq!(decoded.spec.sample_rate.get(), EXPECTED_SAMPLE_RATE);
+            tracing::info!(
+                frames = decoded.frames,
+                channels = decoded.spec.channels(),
+                sample_rate = decoded.spec.sample_rate.get(),
+                "WebCodecs HE-AAC v2 resolved output spec"
+            );
+        },
+    )
+    .await;
 }
 
 #[kithara::test(wasm, timeout(Duration::from_secs(120)))]
 async fn implicit_sbr_trim_follows_configured_output_across_seek() {
-    let declared = fetch_signal("he_aac_implicit_declared.mp4").await;
     let undeclared = fetch_signal("he_aac_implicit_undeclared.mp4").await;
-    prepare_webcodecs("mp4a.40.2", declared).await;
-    thread::spawn_named("webcodecs-implicit-sbr", move || {
-        let mut reference = None;
-        for (bytes, declared) in [(declared, true), (undeclared, false)] {
-            let info = MediaInfo::builder()
-                .codec(AudioCodec::AacLc)
-                .container(ContainerFormat::Fmp4)
-                .sample_rate(22_050)
-                .channels(2)
-                .build();
-            let mut decoder = DecoderFactory::create_from_media_info(
-                Cursor::new(bytes),
-                &info,
-                decoder_config(DecoderBackend::WebCodecs),
-            )
-            .expect("implicit HE WebCodecs decoder");
-            assert_eq!(decoder.spec().sample_rate.get(), 22_050);
-            let original = decoder.track_info().gapless;
-            assert_eq!(original.is_some(), declared);
-            let expected = original.map(|trim| {
-                trim.rescaled(
-                    decoder.spec().sample_rate,
-                    std::num::NonZeroU32::new(44_100).unwrap(),
+    run_codec_worker(
+        "webcodecs-implicit-sbr",
+        "he_aac_implicit_declared.mp4",
+        "mp4a.40.2",
+        move |declared| {
+            let mut reference = None;
+            for (bytes, declared) in [(declared, true), (undeclared, false)] {
+                let info = MediaInfo::builder()
+                    .codec(AudioCodec::AacLc)
+                    .container(ContainerFormat::Fmp4)
+                    .sample_rate(22_050)
+                    .channels(2)
+                    .build();
+                let mut decoder = DecoderFactory::create_from_media_info(
+                    Cursor::new(bytes),
+                    &info,
+                    decoder_config(DecoderBackend::WebCodecs),
                 )
-                .unwrap()
-            });
-            for pass in 0..2 {
-                if pass != 0 {
-                    assert!(matches!(
-                        decoder.seek(Duration::ZERO).expect("seek implicit HE"),
-                        DecoderSeekOutcome::Landed { .. }
-                    ));
-                }
-                let mut frames = 0;
-                let mut first_pts = None;
-                let mut eof = false;
-                for _ in 0..MAX_DECODE_OUTCOMES {
-                    match decoder.next_chunk().expect("decode implicit HE WebCodecs") {
-                        DecoderChunkOutcome::Chunk(chunk) => {
-                            assert_eq!(chunk.spec().sample_rate.get(), 44_100);
-                            assert_eq!(decoder.track_info().gapless, expected, "pass {pass}");
-                            assert!(chunk.samples.iter().all(|s| s.is_finite()));
-                            first_pts.get_or_insert(chunk.meta.timestamp);
-                            frames += chunk.frames();
-                        }
-                        DecoderChunkOutcome::Pending(_) => {}
-                        DecoderChunkOutcome::Advanced => continue,
-                        DecoderChunkOutcome::Eof => {
-                            eof = true;
-                            break;
+                .expect("implicit HE WebCodecs decoder");
+                assert_eq!(decoder.spec().sample_rate.get(), 22_050);
+                let original = decoder.track_info().gapless;
+                assert_eq!(original.is_some(), declared);
+                let expected = original.map(|trim| {
+                    trim.rescaled(
+                        decoder.spec().sample_rate,
+                        std::num::NonZeroU32::new(44_100).unwrap(),
+                    )
+                    .unwrap()
+                });
+                for pass in 0..2 {
+                    if pass != 0 {
+                        assert!(matches!(
+                            decoder.seek(Duration::ZERO).expect("seek implicit HE"),
+                            DecoderSeekOutcome::Landed { .. }
+                        ));
+                    }
+                    let mut frames = 0;
+                    let mut first_pts = None;
+                    let mut eof = false;
+                    for _ in 0..MAX_DECODE_OUTCOMES {
+                        match decoder.next_chunk().expect("decode implicit HE WebCodecs") {
+                            DecoderChunkOutcome::Chunk(chunk) => {
+                                assert_eq!(chunk.spec().sample_rate.get(), 44_100);
+                                assert_eq!(decoder.track_info().gapless, expected, "pass {pass}");
+                                assert!(chunk.samples.iter().all(|s| s.is_finite()));
+                                first_pts.get_or_insert(chunk.meta.timestamp);
+                                frames += chunk.frames();
+                            }
+                            DecoderChunkOutcome::Pending(_) => {}
+                            DecoderChunkOutcome::Advanced => continue,
+                            DecoderChunkOutcome::Eof => {
+                                eof = true;
+                                break;
+                            }
                         }
                     }
+                    assert!(eof && frames > 0, "actual browser PCM and EOS");
+                    let summary = (frames, first_pts.expect("first native PCM"));
+                    if let Some(reference) = reference {
+                        assert_eq!(
+                            summary, reference,
+                            "declaration and seek preserve native PCM extent"
+                        );
+                    }
+                    reference = Some(summary);
                 }
-                assert!(eof && frames > 0, "actual browser PCM and EOS");
-                let summary = (frames, first_pts.expect("first native PCM"));
-                if let Some(reference) = reference {
-                    assert_eq!(
-                        summary, reference,
-                        "declaration and seek preserve native PCM extent"
-                    );
-                }
-                reference = Some(summary);
             }
-        }
-    })
-    .join_async()
-    .await
-    .expect("WebCodecs scenario worker failed");
+        },
+    )
+    .await;
 }
 
 async fn prepare_webcodecs(codec: &str, bytes: &'static [u8]) {

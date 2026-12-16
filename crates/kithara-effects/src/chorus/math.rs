@@ -8,7 +8,7 @@ use num_traits::ToPrimitive;
 
 use super::{BaseDelay, ChorusError, Depth, Rate, StereoPhase};
 pub(super) use crate::dsp::{phase_increment, wrap_phase};
-use crate::{FxParamDescriptor, FxParamMapping, FxParamUnit, consts};
+use crate::{FxParamDescriptor, FxParamMapping, FxParamUnit, consts, deck_effect::checked_domains};
 
 #[derive(Debug)]
 pub(super) struct Geometry {
@@ -19,7 +19,7 @@ pub(super) struct Geometry {
 }
 
 pub(super) fn parameter_domains() -> Result<[FxParamDescriptor; 4], ChorusError> {
-    let domains = [
+    checked_domains([
         (
             f64::from(BaseDelay::MIN)..=f64::from(BaseDelay::MAX),
             FxParamUnit::Seconds,
@@ -40,18 +40,8 @@ pub(super) fn parameter_domains() -> Result<[FxParamDescriptor; 4], ChorusError>
             FxParamUnit::Ratio,
             FxParamMapping::Linear,
         ),
-    ]
-    .map(|(range, unit, mapping)| FxParamDescriptor::checked(range, unit, Some(mapping)));
-    let [
-        Some(base_delay),
-        Some(rate),
-        Some(depth),
-        Some(stereo_phase),
-    ] = domains
-    else {
-        return Err(ChorusError::ParameterDomain);
-    };
-    Ok([base_delay, rate, depth, stereo_phase])
+    ])
+    .ok_or(ChorusError::ParameterDomain)
 }
 
 pub(super) fn capacity_frames(max_rate: NonZeroU32) -> Result<NonZeroUsize, ChorusError> {

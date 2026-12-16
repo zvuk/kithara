@@ -1,6 +1,5 @@
 use std::{
-    fs::{self, OpenOptions},
-    io::Write,
+    fs,
     num::{NonZeroU32, NonZeroU64, NonZeroUsize},
     path::Path,
 };

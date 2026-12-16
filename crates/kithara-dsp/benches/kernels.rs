@@ -80,6 +80,33 @@ fn last_loud(c: &mut Criterion) {
     group.finish();
 }
 
+struct SvfFixedInput {
+    rate: NonZeroU32,
+    planes: [Vec<f32>; 2],
+    cutoffs: Vec<f64>,
+    design: SvfDesign,
+    coefficients: [f64; 4],
+}
+
+fn svf_fixed_input(frames: usize, response: Response) -> SvfFixedInput {
+    let rate = NonZeroU32::new(48_000).expect("rate");
+    let samples: Vec<_> = tone(frames)
+        .into_iter()
+        .map(|sample| 0.25 * sample)
+        .collect();
+    let gain = (std::f64::consts::PI * 4000.0 / f64::from(rate.get())).tan();
+    let damping = FRAC_1_SQRT_2.recip();
+    let a1 = (1.0 + gain * (gain + damping)).recip();
+    let a2 = gain * a1;
+    SvfFixedInput {
+        rate,
+        planes: [samples.clone(), samples],
+        cutoffs: vec![4000.0; frames],
+        design: SvfDesign::new(rate, 4000.0, FRAC_1_SQRT_2, response).expect("design"),
+        coefficients: [a1, a2, gain * a2, damping],
+    }
+}
+
 fn scalar_svf_fixed(
     planes: &mut [Vec<f32>; 2],
     state: &mut [[f64; 2]; 2],
@@ -110,19 +137,18 @@ fn scalar_svf_fixed(
 fn svf_fixed(c: &mut Criterion) {
     let mut group = c.benchmark_group("svf_fixed");
     group.sample_size(20);
-    let rate = NonZeroU32::new(48_000).expect("rate");
     for frames in [128, 512] {
-        let samples: Vec<_> = tone(frames)
-            .into_iter()
-            .map(|sample| 0.25 * sample)
-            .collect();
-        let template = [samples.clone(), samples];
-        let cutoffs = vec![4000.0; frames];
         group.throughput(Throughput::Elements(
             u64::try_from(frames * 2).expect("stereo"),
         ));
         for response in [Response::LowPass, Response::HighPass] {
-            let design = SvfDesign::new(rate, 4000.0, FRAC_1_SQRT_2, response).expect("design");
+            let SvfFixedInput {
+                rate,
+                planes: template,
+                cutoffs,
+                design,
+                coefficients,
+            } = svf_fixed_input(frames, response);
             let mut fixed = template.clone();
             let mut dynamic = template.clone();
             StateVariableFilter::<2>::new()
@@ -186,11 +212,6 @@ fn svf_fixed(c: &mut Criterion) {
                 );
             }
 
-            let gain = (std::f64::consts::PI * 4000.0 / f64::from(rate.get())).tan();
-            let damping = FRAC_1_SQRT_2.recip();
-            let a1 = (1.0 + gain * (gain + damping)).recip();
-            let a2 = gain * a1;
-            let coefficients = [a1, a2, gain * a2, damping];
             let mut scalar = template.clone();
             scalar_svf_fixed(&mut scalar, &mut [[0.0; 2]; 2], &coefficients, response);
             assert!(fixed.iter().flatten().zip(scalar.iter().flatten()).all(

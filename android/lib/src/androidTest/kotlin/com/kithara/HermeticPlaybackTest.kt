@@ -1,22 +1,13 @@
 package com.kithara
 
-import android.content.Context
 import android.util.Log
-import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
-import java.io.File
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
-import kotlinx.coroutines.flow.onSubscription
-import kotlinx.coroutines.launch
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -36,13 +27,11 @@ class HermeticPlaybackTest {
         private const val LOADED_TIMEOUT_SECONDS = 20L
         private const val ADVANCE_TIMEOUT_MS = 15_000L
         private const val ADVANCE_POLL_MS = 250L
-        private const val SUBSCRIBE_TIMEOUT_SECONDS = 2L
 
         @JvmStatic
         @BeforeClass
         fun setUpClass() {
-            val context = ApplicationProvider.getApplicationContext<Context>()
-            Kithara.initialize(context, TestTransport.okHttp, logLevel = LogLevel.Debug)
+            initializeDebugKithara()
         }
     }
 
@@ -53,62 +42,36 @@ class HermeticPlaybackTest {
 
     @Test
     fun positionAdvancesOnALocalMp3() {
-        val context = ApplicationProvider.getApplicationContext<Context>()
-        val cacheDir = File(context.filesDir, "kithara-cache-playback").apply {
-            deleteRecursively()
-            mkdirs()
-        }
-        KitharaPlayer(
-            config = KitharaPlayer.Config(store = AssetStore(root = cacheDir.absolutePath)),
-        ).use { player ->
-            val loaded = CountDownLatch(1)
-            val failure = AtomicReference<String?>(null)
-            val subscribed = CountDownLatch(1)
-            val scope = CoroutineScope(Dispatchers.Default)
-            val collectJob: Job = scope.launch {
-                player.events.onSubscription { subscribed.countDown() }.collect { event ->
-                    if (event is KitharaPlayerEvent.TrackStatusChanged) {
-                        Log.i(TAG, "status: ${event.itemId} -> ${event.status}")
-                        when (val status = event.status) {
-                            is TrackStatus.Loaded -> loaded.countDown()
-                            is TrackStatus.Failed -> {
-                                failure.compareAndSet(null, "load failed: ${status.reason}")
-                                loaded.countDown()
-                            }
-                            else -> Unit
-                        }
+        val loaded = CountDownLatch(1)
+        val failure = AtomicReference<String?>(null)
+        withObservedPlayer("kithara-cache-playback", { event ->
+            if (event is KitharaPlayerEvent.TrackStatusChanged) {
+                Log.i(TAG, "status: ${event.itemId} -> ${event.status}")
+                when (val status = event.status) {
+                    is TrackStatus.Loaded -> loaded.countDown()
+                    is TrackStatus.Failed -> {
+                        failure.compareAndSet(null, "load failed: ${status.reason}")
+                        loaded.countDown()
                     }
+                    else -> Unit
                 }
             }
+        }) { player ->
+            player.insert(KitharaPlayerItem(HermeticFixtures.mp3()))
+            assertTrue(
+                "track must reach a terminal status within ${LOADED_TIMEOUT_SECONDS}s",
+                loaded.await(LOADED_TIMEOUT_SECONDS, TimeUnit.SECONDS),
+            )
+            assertNull(failure.get(), failure.get())
 
-            try {
-                assertTrue(
-                    "the collector must be registered on the event flow before insert(); " +
-                        "a status published while loading is otherwise dropped",
-                    subscribed.await(SUBSCRIBE_TIMEOUT_SECONDS, TimeUnit.SECONDS),
-                )
-
-                player.insert(KitharaPlayerItem(HermeticFixtures.mp3()))
-                assertTrue(
-                    "track must reach a terminal status within ${LOADED_TIMEOUT_SECONDS}s",
-                    loaded.await(LOADED_TIMEOUT_SECONDS, TimeUnit.SECONDS),
-                )
-                assertNull(failure.get(), failure.get())
-
-                player.play()
-                val advanced = awaitAdvance(player)
-                assertNull("player reported ${player.error}", player.error)
-                assertNull(failure.get(), failure.get())
-                assertTrue(
-                    "position must move after play(); it stayed at ${player.currentTime}s",
-                    advanced,
-                )
-            } finally {
-                collectJob.cancel()
-                scope.cancel()
-                player.pause()
-                player.removeAllItems()
-            }
+            player.play()
+            val advanced = awaitAdvance(player)
+            assertNull("player reported ${player.error}", player.error)
+            assertNull(failure.get(), failure.get())
+            assertTrue(
+                "position must move after play(); it stayed at ${player.currentTime}s",
+                advanced,
+            )
         }
     }
 

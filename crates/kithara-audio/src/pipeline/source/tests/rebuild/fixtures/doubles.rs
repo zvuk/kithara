@@ -18,6 +18,7 @@ pub(in crate::pipeline::source) struct TestDecoder {
     pub(in crate::pipeline::source) preparations: Arc<AtomicU64>,
     pub(in crate::pipeline::source) prepare_at_byte: Option<(SharedStream<TestStream>, u64)>,
     pub(in crate::pipeline::source) id: u64,
+    pub(in crate::pipeline::source) output_spec: AudioSpec,
     pub(in crate::pipeline::source) defer_seek: bool,
     pub(in crate::pipeline::source) pending_reason: kithara_stream::PendingReason,
     pub(in crate::pipeline::source) input_state: Arc<Mutex<kithara_decode::InputState>>,
@@ -37,6 +38,7 @@ impl TestDecoder {
         Self {
             drops,
             id,
+            output_spec: AudioSpec::stereo(NonZeroU32::MIN),
             preparations: Arc::new(AtomicU64::new(0)),
             prepare_at_byte: None,
             seek_error: None,
@@ -70,6 +72,16 @@ impl Decoder for TestDecoder {
 
     fn input_state(&self) -> kithara_decode::InputState {
         *self.input_state.lock()
+    }
+
+    fn release_input(&mut self) -> kithara_decode::InputState {
+        let mut state = self.input_state.lock();
+        *state = match *state {
+            kithara_decode::InputState::Busy => kithara_decode::InputState::Retiring,
+            kithara_decode::InputState::Retiring => kithara_decode::InputState::Retired,
+            other => other,
+        };
+        *state
     }
 
     fn next_chunk(&mut self) -> DecodeResult<DecoderChunkOutcome> {
@@ -133,7 +145,7 @@ impl Decoder for TestDecoder {
     }
 
     fn spec(&self) -> AudioSpec {
-        AudioSpec::stereo(NonZeroU32::MIN)
+        self.output_spec
     }
 
     fn update_byte_len(&self, _len: u64) {}

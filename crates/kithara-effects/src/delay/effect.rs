@@ -11,7 +11,10 @@ use kithara_dsp::{
 use num_traits::{AsPrimitive, ToPrimitive};
 
 use super::{DelayTime, Feedback, FeedbackDelayConfig, FeedbackHighPass, comb::FeedbackComb};
-use crate::{DeckEffect, FxParamChange, FxParamDescriptor, FxParamMapping, FxParamUnit, consts};
+use crate::{
+    DeckEffect, FxParamChange, FxParamDescriptor, FxParamMapping, FxParamUnit, consts,
+    deck_effect::checked_domains,
+};
 
 /// Stereo deck FX delay: unfiltered first echo, then a Butterworth high-pass on each repeat.
 /// Time/capacity count frames; time changes cross over 20 ms.
@@ -50,7 +53,7 @@ impl FeedbackDelay {
         pools: &PoolRegion<S>,
     ) -> Result<Self, PoolError> {
         let capacity: f64 = config.capacity().get().as_();
-        let parameters = [
+        let parameters = checked_domains([
             (
                 f64::from(DelayTime::MIN)..=capacity.min(f64::from(DelayTime::MAX)),
                 FxParamUnit::Frames,
@@ -67,11 +70,8 @@ impl FeedbackDelay {
                 FxParamUnit::Hertz,
                 FxParamMapping::Log,
             ),
-        ]
-        .map(|(range, unit, mapping)| {
-            FxParamDescriptor::checked(range, unit, Some(mapping))
-                .expect("prepared parameter domain")
-        });
+        ])
+        .expect("prepared parameter domain");
         let line = DelayLine::new(consts::STEREO, config.capacity(), pools)?;
         let tap = line
             .tap(f64::from(config.time()))

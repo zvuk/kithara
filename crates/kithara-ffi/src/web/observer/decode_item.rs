@@ -1,12 +1,17 @@
 use js_sys::{Array, Reflect};
 use wasm_bindgen::{JsCast, JsValue};
 
-use super::marshal::{discriminant, get_bool, get_f64, get_str, narrow_f32};
+use super::{
+    enums::{
+        decode_audio_codec_kind, decode_container_kind, decode_decode_error_class,
+        decode_decode_error_kind, decode_decoder_backend, decode_decoder_change_cause,
+        decode_frame_domain, decode_key_failure_stage, decode_key_source,
+        decode_playback_resampler_kind, decode_resampler_kind, decode_total_bytes_source,
+    },
+    marshal::{discriminant, get_bool, get_f64, get_str, narrow_f32},
+};
 use crate::types::{
-    FfiAudioCodecKind, FfiCancelReason, FfiContainerKind, FfiDecodeErrorClass, FfiDecodeErrorKind,
-    FfiDecoderBackend, FfiDecoderChangeCause, FfiFrameDomain, FfiItemEvent, FfiItemStatus,
-    FfiKeyFailureStage, FfiKeySource, FfiPlaybackResamplerKind, FfiResamplerKind, FfiTimeRange,
-    FfiTotalBytesSource, FfiTrackFailureKind, FfiVariant,
+    FfiCancelReason, FfiItemEvent, FfiItemStatus, FfiTimeRange, FfiTrackFailureKind, FfiVariant,
 };
 
 pub(crate) fn decode_item_event(data: &JsValue) -> Option<FfiItemEvent> {
@@ -37,16 +42,14 @@ pub(crate) fn decode_item_event(data: &JsValue) -> Option<FfiItemEvent> {
             error: get_str(data, "error").unwrap_or_default(),
         },
         "DecoderChanged" => FfiItemEvent::DecoderChanged {
-            backend: ItemDecode::decode_decoder_backend(get_str(data, "backend")),
-            codec: get_str(data, "codec")
-                .map(|value| ItemDecode::decode_audio_codec_kind(Some(value))),
-            container: get_str(data, "container")
-                .map(|value| ItemDecode::decode_container_kind(Some(value))),
+            backend: decode_decoder_backend(get_str(data, "backend")),
+            codec: get_str(data, "codec").map(|value| decode_audio_codec_kind(Some(value))),
+            container: get_str(data, "container").map(|value| decode_container_kind(Some(value))),
             sample_rate: ItemDecode::narrow_u32(get_f64(data, "sample_rate")?),
             channels: ItemDecode::narrow_u16(get_f64(data, "channels")?),
             bit_depth: get_f64(data, "bit_depth").map(ItemDecode::narrow_u16),
             bitrate: get_f64(data, "bitrate").map(ItemDecode::narrow_u32),
-            cause: ItemDecode::decode_decoder_change_cause(get_str(data, "cause")),
+            cause: decode_decoder_change_cause(get_str(data, "cause")),
             variant: get_f64(data, "variant").map(ItemDecode::narrow_u32),
             base_offset: ItemDecode::narrow_u64(get_f64(data, "base_offset")?),
             duration_seconds: get_f64(data, "duration_seconds"),
@@ -55,22 +58,20 @@ pub(crate) fn decode_item_event(data: &JsValue) -> Option<FfiItemEvent> {
             has_gapless: get_bool(data, "has_gapless")?,
         },
         "DecodeError" => FfiItemEvent::DecodeError {
-            class: ItemDecode::decode_decode_error_class(get_str(data, "class")),
-            kind: ItemDecode::decode_decode_error_kind(get_str(data, "decode_kind")),
-            codec: get_str(data, "codec")
-                .map(|value| ItemDecode::decode_audio_codec_kind(Some(value))),
+            class: decode_decode_error_class(get_str(data, "class")),
+            kind: decode_decode_error_kind(get_str(data, "decode_kind")),
+            codec: get_str(data, "codec").map(|value| decode_audio_codec_kind(Some(value))),
             detail: get_str(data, "detail").unwrap_or_default(),
         },
         "GaplessResolved" => FfiItemEvent::GaplessResolved {
             leading_frames: ItemDecode::narrow_u64(get_f64(data, "leading_frames")?),
             trailing_frames: ItemDecode::narrow_u64(get_f64(data, "trailing_frames")?),
-            domain: ItemDecode::decode_frame_domain(get_str(data, "domain")),
-            codec: get_str(data, "codec")
-                .map(|value| ItemDecode::decode_audio_codec_kind(Some(value))),
+            domain: decode_frame_domain(get_str(data, "domain")),
+            codec: get_str(data, "codec").map(|value| decode_audio_codec_kind(Some(value))),
             sample_rate: ItemDecode::narrow_u32(get_f64(data, "sample_rate")?),
         },
         "ResamplerConfigured" => FfiItemEvent::ResamplerConfigured {
-            backend: ItemDecode::decode_resampler_kind(get_str(data, "backend")),
+            backend: decode_resampler_kind(get_str(data, "backend")),
             input_rate: ItemDecode::narrow_u32(get_f64(data, "input_rate")?),
             output_rate: ItemDecode::narrow_u32(get_f64(data, "output_rate")?),
             channels: ItemDecode::narrow_u16(get_f64(data, "channels")?),
@@ -115,7 +116,7 @@ pub(crate) fn decode_item_event(data: &JsValue) -> Option<FfiItemEvent> {
             realtime_factor: narrow_f32(get_f64(data, "realtime_factor")?),
         },
         "PlaybackResamplerConfigured" => FfiItemEvent::PlaybackResamplerConfigured {
-            backend: ItemDecode::decode_playback_resampler_kind(get_str(data, "backend")),
+            backend: decode_playback_resampler_kind(get_str(data, "backend")),
             host_sample_rate: ItemDecode::narrow_u32(get_f64(data, "host_sample_rate")?),
             source_sample_rate: ItemDecode::narrow_u32(get_f64(data, "source_sample_rate")?),
             active: get_bool(data, "active")?,
@@ -174,28 +175,26 @@ pub(crate) fn decode_item_event(data: &JsValue) -> Option<FfiItemEvent> {
             bytes_transferred: ItemDecode::narrow_u64(get_f64(data, "bytes_transferred")?),
         },
         "FileOpened" => FfiItemEvent::FileOpened {
-            codec: get_str(data, "codec")
-                .map(|value| ItemDecode::decode_audio_codec_kind(Some(value))),
-            container: get_str(data, "container")
-                .map(|value| ItemDecode::decode_container_kind(Some(value))),
+            codec: get_str(data, "codec").map(|value| decode_audio_codec_kind(Some(value))),
+            container: get_str(data, "container").map(|value| decode_container_kind(Some(value))),
             total_bytes: get_f64(data, "total_bytes").map(ItemDecode::narrow_u64),
             cached: get_bool(data, "cached")?,
         },
         "FileTotalBytesResolved" => FfiItemEvent::FileTotalBytesResolved {
             total_bytes: ItemDecode::narrow_u64(get_f64(data, "total_bytes")?),
-            source: ItemDecode::decode_total_bytes_source(get_str(data, "source")),
+            source: decode_total_bytes_source(get_str(data, "source")),
         },
         "FileCacheComplete" => FfiItemEvent::FileCacheComplete {
             total_bytes: ItemDecode::narrow_u64(get_f64(data, "total_bytes")?),
         },
         "DrmKeyFetchFailed" => FfiItemEvent::DrmKeyFetchFailed {
             key_host: get_str(data, "key_host"),
-            stage: ItemDecode::decode_key_failure_stage(get_str(data, "stage")),
+            stage: decode_key_failure_stage(get_str(data, "stage")),
             detail: get_str(data, "detail").unwrap_or_default(),
         },
         "DrmKeyAcquired" => FfiItemEvent::DrmKeyAcquired {
             key_host: get_str(data, "key_host"),
-            source: ItemDecode::decode_key_source(get_str(data, "source")),
+            source: decode_key_source(get_str(data, "source")),
             bytes: ItemDecode::narrow_u64(get_f64(data, "bytes")?),
             latency_ms: get_f64(data, "latency_ms").map(ItemDecode::narrow_u64),
         },
@@ -250,23 +249,6 @@ fn decode_time_range(value: &JsValue) -> Option<FfiTimeRange> {
 struct ItemDecode;
 
 impl ItemDecode {
-    fn decode_audio_codec_kind(value: Option<String>) -> FfiAudioCodecKind {
-        match value.as_deref() {
-            Some("AacLc") => FfiAudioCodecKind::AacLc,
-            Some("AacHe") => FfiAudioCodecKind::AacHe,
-            Some("AacHeV2") => FfiAudioCodecKind::AacHeV2,
-            Some("Mp3") => FfiAudioCodecKind::Mp3,
-            Some("Flac") => FfiAudioCodecKind::Flac,
-            Some("Vorbis") => FfiAudioCodecKind::Vorbis,
-            Some("Opus") => FfiAudioCodecKind::Opus,
-            Some("Alac") => FfiAudioCodecKind::Alac,
-            Some("Pcm") => FfiAudioCodecKind::Pcm,
-            Some("Adpcm") => FfiAudioCodecKind::Adpcm,
-            Some("Ape") => FfiAudioCodecKind::Ape,
-            _ => FfiAudioCodecKind::Unknown,
-        }
-    }
-
     fn decode_cancel_reason(value: Option<String>) -> Option<FfiCancelReason> {
         match value.as_deref() {
             Some("EpochCancel") => Some(FfiCancelReason::EpochCancel),
@@ -274,79 +256,6 @@ impl ItemDecode {
             Some("DownloaderShutdown") => Some(FfiCancelReason::DownloaderShutdown),
             Some("BeforeStart") => Some(FfiCancelReason::BeforeStart),
             _ => None,
-        }
-    }
-
-    fn decode_container_kind(value: Option<String>) -> FfiContainerKind {
-        match value.as_deref() {
-            Some("Mp4") => FfiContainerKind::Mp4,
-            Some("Fmp4") => FfiContainerKind::Fmp4,
-            Some("MpegTs") => FfiContainerKind::MpegTs,
-            Some("MpegAudio") => FfiContainerKind::MpegAudio,
-            Some("Adts") => FfiContainerKind::Adts,
-            Some("Flac") => FfiContainerKind::Flac,
-            Some("Wav") => FfiContainerKind::Wav,
-            Some("Ogg") => FfiContainerKind::Ogg,
-            Some("Caf") => FfiContainerKind::Caf,
-            Some("Mkv") => FfiContainerKind::Mkv,
-            Some("Aiff") => FfiContainerKind::Aiff,
-            Some("Ape") => FfiContainerKind::Ape,
-            _ => FfiContainerKind::Unknown,
-        }
-    }
-
-    fn decode_decode_error_class(value: Option<String>) -> FfiDecodeErrorClass {
-        match value.as_deref() {
-            Some("Interrupted") => FfiDecodeErrorClass::Interrupted,
-            Some("VariantChange") => FfiDecodeErrorClass::VariantChange,
-            Some("Other") => FfiDecodeErrorClass::Other,
-            _ => FfiDecodeErrorClass::Unknown,
-        }
-    }
-
-    fn decode_decode_error_kind(value: Option<String>) -> FfiDecodeErrorKind {
-        match value.as_deref() {
-            Some("Io") => FfiDecodeErrorKind::Io,
-            Some("UnsupportedCodec") => FfiDecodeErrorKind::UnsupportedCodec,
-            Some("UnsupportedContainer") => FfiDecodeErrorKind::UnsupportedContainer,
-            Some("InvalidData") => FfiDecodeErrorKind::InvalidData,
-            Some("SeekFailed") => FfiDecodeErrorKind::SeekFailed,
-            Some("SeekOutOfRange") => FfiDecodeErrorKind::SeekOutOfRange,
-            Some("Parse") => FfiDecodeErrorKind::Parse,
-            Some("ProbeFailed") => FfiDecodeErrorKind::ProbeFailed,
-            Some("BackendUnavailable") => FfiDecodeErrorKind::BackendUnavailable,
-            Some("InvalidSampleRate") => FfiDecodeErrorKind::InvalidSampleRate,
-            Some("BackendStatus") => FfiDecodeErrorKind::BackendStatus,
-            Some("Interrupted") => FfiDecodeErrorKind::Interrupted,
-            Some("Backend") => FfiDecodeErrorKind::Backend,
-            _ => FfiDecodeErrorKind::Unknown,
-        }
-    }
-
-    fn decode_decoder_backend(value: Option<String>) -> FfiDecoderBackend {
-        match value.as_deref() {
-            Some("Symphonia") => FfiDecoderBackend::Symphonia,
-            Some("Apple") => FfiDecoderBackend::Apple,
-            Some("Android") => FfiDecoderBackend::Android,
-            _ => FfiDecoderBackend::Unknown,
-        }
-    }
-
-    fn decode_decoder_change_cause(value: Option<String>) -> FfiDecoderChangeCause {
-        match value.as_deref() {
-            Some("Initial") => FfiDecoderChangeCause::Initial,
-            Some("VariantSwitch") => FfiDecoderChangeCause::VariantSwitch,
-            Some("FormatBoundary") => FfiDecoderChangeCause::FormatBoundary,
-            Some("HostRateChange") => FfiDecoderChangeCause::HostRateChange,
-            _ => FfiDecoderChangeCause::Unknown,
-        }
-    }
-
-    fn decode_frame_domain(value: Option<String>) -> FfiFrameDomain {
-        match value.as_deref() {
-            Some("Source") => FfiFrameDomain::Source,
-            Some("Output") => FfiFrameDomain::Output,
-            _ => FfiFrameDomain::Unknown,
         }
     }
 
@@ -358,57 +267,11 @@ impl ItemDecode {
         }
     }
 
-    fn decode_key_failure_stage(value: Option<String>) -> FfiKeyFailureStage {
-        match value.as_deref() {
-            Some("Network") => FfiKeyFailureStage::Network,
-            Some("BodyCollect") => FfiKeyFailureStage::BodyCollect,
-            Some("Processor") => FfiKeyFailureStage::Processor,
-            Some("Missing") => FfiKeyFailureStage::Missing,
-            _ => FfiKeyFailureStage::Unknown,
-        }
-    }
-
-    fn decode_key_source(value: Option<String>) -> FfiKeySource {
-        match value.as_deref() {
-            Some("Network") => FfiKeySource::Network,
-            Some("DiskCache") => FfiKeySource::DiskCache,
-            Some("MemCache") => FfiKeySource::MemCache,
-            _ => FfiKeySource::Unknown,
-        }
-    }
-
-    fn decode_playback_resampler_kind(value: Option<String>) -> FfiPlaybackResamplerKind {
-        match value.as_deref() {
-            Some("Rubato") => FfiPlaybackResamplerKind::Rubato,
-            Some("Glide") => FfiPlaybackResamplerKind::Glide,
-            Some("None") => FfiPlaybackResamplerKind::None,
-            _ => FfiPlaybackResamplerKind::Unknown,
-        }
-    }
-
-    fn decode_resampler_kind(value: Option<String>) -> FfiResamplerKind {
-        match value.as_deref() {
-            Some("Rubato") => FfiResamplerKind::Rubato,
-            Some("Apple") => FfiResamplerKind::Apple,
-            Some("Glide") => FfiResamplerKind::Glide,
-            Some("None") => FfiResamplerKind::None,
-            _ => FfiResamplerKind::Unknown,
-        }
-    }
-
-    fn decode_total_bytes_source(value: Option<String>) -> FfiTotalBytesSource {
-        match value.as_deref() {
-            Some("CommittedLen") => FfiTotalBytesSource::CommittedLen,
-            Some("ContentLength") => FfiTotalBytesSource::ContentLength,
-            _ => FfiTotalBytesSource::Unknown,
-        }
-    }
-
     fn decode_track_failure_kind(data: &JsValue) -> Option<FfiTrackFailureKind> {
         let value = get_str(data, "reason");
         Some(match value.as_deref() {
             Some("Decode") => FfiTrackFailureKind::Decode {
-                kind: Self::decode_decode_error_kind(get_str(data, "decode_kind")),
+                kind: decode_decode_error_kind(get_str(data, "decode_kind")),
             },
             Some("RecreateFailed") => FfiTrackFailureKind::RecreateFailed {
                 offset: Self::narrow_u64(get_f64(data, "offset")?),

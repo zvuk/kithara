@@ -7,6 +7,7 @@ use super::{
     consts,
     pages::{mixer, stress},
     reads::FONT_FAMILIES,
+    static_reads,
 };
 
 fn insert_output_levels(registry: &mut MapEndpoints) {
@@ -188,13 +189,6 @@ pub fn registry() -> impl EndpointRegistry {
             EndpointDesc::new(ValueKind::Scalar),
         );
     }
-    for id in ["shader.energy", "shader.level"] {
-        registry.insert(
-            EndpointCategory::Model,
-            id,
-            EndpointDesc::new(ValueKind::Scalar),
-        );
-    }
     for id in ["vis.next", "vis.previous"] {
         registry.insert(
             EndpointCategory::Command,
@@ -223,6 +217,7 @@ pub fn registry() -> impl EndpointRegistry {
         );
     }
     insert_table_endpoints(&mut registry);
+    static_reads::insert(&mut registry);
     registry.insert(
         EndpointCategory::Model,
         "demo.levels",
@@ -236,26 +231,8 @@ pub fn registry() -> impl EndpointRegistry {
 /// answers with.
 fn insert_page_endpoints(registry: &mut MapEndpoints) {
     for id in [
-        "gallery.label.knobs",
-        "gallery.label.meters",
-        "gallery.label.toggles",
-        "gallery.label.readouts",
-        "gallery.label.chips",
-        "gallery.label.transport",
-        "gallery.label.regular",
-        "gallery.label.text",
-        "gallery.label.faders",
-        "gallery.label.scalar",
         "demo.track.title",
         "demo.track.artist",
-        "demo.bpm",
-        "demo.key",
-        "demo.remain",
-        "gallery.footer.deck",
-        "gallery.footer.deck_micro",
-        "gallery.footer.global_bar",
-        "gallery.footer.telemetry",
-        "gallery.footer.layout",
         "gallery.footer.tokens_anatomy",
         "vis.preset_index",
         "vis.preset_name",
@@ -326,7 +303,6 @@ fn insert_page_endpoints(registry: &mut MapEndpoints) {
         "demo.button.play",
         "demo.button.cue",
         "demo.button.sync",
-        "vis.badge",
     ] {
         registry.insert(
             EndpointCategory::Model,
@@ -464,7 +440,6 @@ fn insert_library_endpoints(registry: &mut MapEndpoints) {
         ("library.breadcrumb", ValueKind::Text),
         ("library.query", ValueKind::Text),
         ("library.scope", ValueKind::Scalar),
-        ("ui.preset", ValueKind::Text),
     ] {
         registry.insert(EndpointCategory::Model, id, EndpointDesc::new(kind));
     }

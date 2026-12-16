@@ -1,14 +1,19 @@
 use js_sys::{Array, Object, Reflect};
 use wasm_bindgen::JsValue;
 
-use super::marshal::{
-    consts::KIND, encode_crossfade_duration, set_bool, set_f64, set_opt_f64, set_opt_id,
-    set_opt_str, set_str,
+use super::{
+    enums::{
+        action_at_item_end_str, advance_reason_str, crossfade_curve_str, evict_reason_str,
+        playback_order_str, repeat_mode_str, route_change_reason_str, stretch_backend_kind_str,
+        sync_status_str,
+    },
+    marshal::{
+        consts::KIND, encode_crossfade_duration, set_bool, set_f64, set_opt_f64, set_opt_id,
+        set_opt_str, set_str,
+    },
 };
 use crate::types::{
-    FfiActionAtItemEnd, FfiAdvanceReason, FfiCrossfadeCurve, FfiEvictReason, FfiPlaybackOrder,
-    FfiPlayerEvent, FfiPlayerStatus, FfiRepeatMode, FfiRouteChangeReason, FfiStretchBackendKind,
-    FfiSyncSnapshot, FfiSyncStatus, FfiTimeControlStatus, FfiTrackStatus,
+    FfiPlayerEvent, FfiPlayerStatus, FfiSyncSnapshot, FfiTimeControlStatus, FfiTrackStatus,
 };
 
 pub(crate) fn encode(event: &FfiPlayerEvent) -> JsValue {
@@ -77,57 +82,24 @@ pub(crate) fn encode(event: &FfiPlayerEvent) -> JsValue {
         FfiPlayerEvent::CrossfadeStarted { settings } => {
             set_str(&obj, KIND, "CrossfadeStarted");
             let _ = encode_crossfade_duration(&obj, settings.duration);
-            set_str(
-                &obj,
-                "curve",
-                match settings.curve {
-                    FfiCrossfadeCurve::Linear => "Linear",
-                    FfiCrossfadeCurve::EqualPower => "EqualPower",
-                    FfiCrossfadeCurve::Unknown => "Unknown",
-                },
-            );
+            set_str(&obj, "curve", crossfade_curve_str(settings.curve));
             set_f64(&obj, "depth", f64::from(settings.depth));
             set_f64(&obj, "position", f64::from(settings.position));
         }
         FfiPlayerEvent::CrossfadeSettingsChanged { settings } => {
             set_str(&obj, KIND, "CrossfadeSettingsChanged");
             let _ = encode_crossfade_duration(&obj, settings.duration);
-            set_str(
-                &obj,
-                "curve",
-                match settings.curve {
-                    FfiCrossfadeCurve::Linear => "Linear",
-                    FfiCrossfadeCurve::EqualPower => "EqualPower",
-                    FfiCrossfadeCurve::Unknown => "Unknown",
-                },
-            );
+            set_str(&obj, "curve", crossfade_curve_str(settings.curve));
             set_f64(&obj, "depth", f64::from(settings.depth));
             set_f64(&obj, "position", f64::from(settings.position));
         }
         FfiPlayerEvent::PlaybackOrderChanged { order } => {
             set_str(&obj, KIND, "PlaybackOrderChanged");
-            set_str(
-                &obj,
-                "order",
-                match order {
-                    FfiPlaybackOrder::Sequential => "Sequential",
-                    FfiPlaybackOrder::Shuffle => "Shuffle",
-                    FfiPlaybackOrder::Unknown => "Unknown",
-                },
-            );
+            set_str(&obj, "order", playback_order_str(order));
         }
         FfiPlayerEvent::ActionAtItemEndChanged { action } => {
             set_str(&obj, KIND, "ActionAtItemEndChanged");
-            set_str(
-                &obj,
-                "action",
-                match action {
-                    FfiActionAtItemEnd::Advance => "Advance",
-                    FfiActionAtItemEnd::Pause => "Pause",
-                    FfiActionAtItemEnd::None => "None",
-                    FfiActionAtItemEnd::Unknown => "Unknown",
-                },
-            );
+            set_str(&obj, "action", action_at_item_end_str(action));
         }
         FfiPlayerEvent::TrackAdded { item_id, index } => {
             set_str(&obj, KIND, "TrackAdded");
@@ -278,61 +250,6 @@ fn time_control_code(status: FfiTimeControlStatus) -> f64 {
     }
 }
 
-fn advance_reason_str(reason: FfiAdvanceReason) -> &'static str {
-    match reason {
-        FfiAdvanceReason::InitialLoad => "InitialLoad",
-        FfiAdvanceReason::NaturalEof => "NaturalEof",
-        FfiAdvanceReason::CrossfadePreArm => "CrossfadePreArm",
-        FfiAdvanceReason::UserSelect => "UserSelect",
-        FfiAdvanceReason::UserNext => "UserNext",
-        FfiAdvanceReason::UserPrev => "UserPrev",
-        FfiAdvanceReason::TrackFailed => "TrackFailed",
-        FfiAdvanceReason::RemovedCurrent => "RemovedCurrent",
-        FfiAdvanceReason::Repeat => "Repeat",
-        FfiAdvanceReason::Cancelled => "Cancelled",
-        FfiAdvanceReason::Unknown => "Unknown",
-    }
-}
-
-fn repeat_mode_str(mode: FfiRepeatMode) -> &'static str {
-    match mode {
-        FfiRepeatMode::Off => "Off",
-        FfiRepeatMode::One => "One",
-        FfiRepeatMode::All => "All",
-        FfiRepeatMode::Unknown => "Unknown",
-    }
-}
-
-fn route_change_reason_str(reason: FfiRouteChangeReason) -> &'static str {
-    match reason {
-        FfiRouteChangeReason::NewDeviceAvailable => "NewDeviceAvailable",
-        FfiRouteChangeReason::OldDeviceUnavailable => "OldDeviceUnavailable",
-        FfiRouteChangeReason::CategoryChange => "CategoryChange",
-        FfiRouteChangeReason::Override => "Override",
-        FfiRouteChangeReason::WakeFromSleep => "WakeFromSleep",
-        FfiRouteChangeReason::NoSuitableRouteForCategory => "NoSuitableRouteForCategory",
-        FfiRouteChangeReason::RouteConfigurationChange => "RouteConfigurationChange",
-        FfiRouteChangeReason::Unknown => "Unknown",
-    }
-}
-
-fn stretch_backend_kind_str(kind: FfiStretchBackendKind) -> &'static str {
-    match kind {
-        FfiStretchBackendKind::Signalsmith => "Signalsmith",
-        FfiStretchBackendKind::Bungee => "Bungee",
-        FfiStretchBackendKind::Unknown => "Unknown",
-    }
-}
-
-fn evict_reason_str(reason: FfiEvictReason) -> &'static str {
-    match reason {
-        FfiEvictReason::QuotaBytes => "QuotaBytes",
-        FfiEvictReason::QuotaAssets => "QuotaAssets",
-        FfiEvictReason::Displaced => "Displaced",
-        FfiEvictReason::Unknown => "Unknown",
-    }
-}
-
 fn encode_sync_snapshot(obj: &Object, state: &FfiSyncSnapshot) {
     set_str(obj, KIND, "SynchronizationChanged");
     set_bool(obj, "requested", state.requested);
@@ -352,14 +269,4 @@ fn encode_sync_snapshot(obj: &Object, state: &FfiSyncSnapshot) {
         tracks.push(&entry);
     }
     let _ = Reflect::set(obj, &JsValue::from_str("tracks"), &tracks);
-}
-
-const fn sync_status_str(status: FfiSyncStatus) -> &'static str {
-    match status {
-        FfiSyncStatus::Off => "Off",
-        FfiSyncStatus::On => "On",
-        FfiSyncStatus::WaitingForGrid => "WaitingForGrid",
-        FfiSyncStatus::Unsyncable => "Unsyncable",
-        FfiSyncStatus::Correcting => "Correcting",
-    }
 }

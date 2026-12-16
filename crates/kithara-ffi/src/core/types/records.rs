@@ -1154,148 +1154,108 @@ mod tests {
         );
     }
 
+    macro_rules! same_variants {
+        ($src:ident => $dst:ident: $($variant:ident),+ $(,)?) => {
+            for (source, expected) in [$(($src::$variant, $dst::$variant)),+] {
+                assert_eq!($dst::from(source), expected);
+            }
+        };
+    }
+
     #[kithara::test]
     fn advance_reason_conversion_preserves_known_variants() {
-        for (source, expected) in [
-            (AdvanceReason::InitialLoad, FfiAdvanceReason::InitialLoad),
-            (AdvanceReason::NaturalEof, FfiAdvanceReason::NaturalEof),
-            (
-                AdvanceReason::CrossfadePreArm,
-                FfiAdvanceReason::CrossfadePreArm,
-            ),
-            (AdvanceReason::UserSelect, FfiAdvanceReason::UserSelect),
-            (AdvanceReason::UserNext, FfiAdvanceReason::UserNext),
-            (AdvanceReason::UserPrev, FfiAdvanceReason::UserPrev),
-            (AdvanceReason::TrackFailed, FfiAdvanceReason::TrackFailed),
-            (
-                AdvanceReason::RemovedCurrent,
-                FfiAdvanceReason::RemovedCurrent,
-            ),
-            (AdvanceReason::Repeat, FfiAdvanceReason::Repeat),
-            (AdvanceReason::Cancelled, FfiAdvanceReason::Cancelled),
-        ] {
-            assert_eq!(FfiAdvanceReason::from(source), expected);
-        }
+        same_variants!(
+            AdvanceReason => FfiAdvanceReason:
+            InitialLoad,
+            NaturalEof,
+            CrossfadePreArm,
+            UserSelect,
+            UserNext,
+            UserPrev,
+            TrackFailed,
+            RemovedCurrent,
+            Repeat,
+            Cancelled,
+        );
     }
 
     #[kithara::test]
     fn audio_codec_conversion_preserves_known_variants() {
-        for (source, expected) in [
-            (AudioCodec::AacLc, FfiAudioCodecKind::AacLc),
-            (AudioCodec::AacHe, FfiAudioCodecKind::AacHe),
-            (AudioCodec::AacHeV2, FfiAudioCodecKind::AacHeV2),
-            (AudioCodec::Mp3, FfiAudioCodecKind::Mp3),
-            (AudioCodec::Flac, FfiAudioCodecKind::Flac),
-            (AudioCodec::Vorbis, FfiAudioCodecKind::Vorbis),
-            (AudioCodec::Opus, FfiAudioCodecKind::Opus),
-            (AudioCodec::Alac, FfiAudioCodecKind::Alac),
-            (AudioCodec::Pcm, FfiAudioCodecKind::Pcm),
-            (AudioCodec::Adpcm, FfiAudioCodecKind::Adpcm),
-            (AudioCodec::Ape, FfiAudioCodecKind::Ape),
-        ] {
-            assert_eq!(FfiAudioCodecKind::from(source), expected);
-        }
+        same_variants!(
+            AudioCodec => FfiAudioCodecKind:
+            AacLc,
+            AacHe,
+            AacHeV2,
+            Mp3,
+            Flac,
+            Vorbis,
+            Opus,
+            Alac,
+            Pcm,
+            Adpcm,
+            Ape,
+        );
     }
 
     #[kithara::test]
     fn container_conversion_preserves_known_variants() {
-        for (source, expected) in [
-            (ContainerFormat::Mp4, FfiContainerKind::Mp4),
-            (ContainerFormat::Fmp4, FfiContainerKind::Fmp4),
-            (ContainerFormat::MpegTs, FfiContainerKind::MpegTs),
-            (ContainerFormat::MpegAudio, FfiContainerKind::MpegAudio),
-            (ContainerFormat::Adts, FfiContainerKind::Adts),
-            (ContainerFormat::Flac, FfiContainerKind::Flac),
-            (ContainerFormat::Wav, FfiContainerKind::Wav),
-            (ContainerFormat::Ogg, FfiContainerKind::Ogg),
-            (ContainerFormat::Caf, FfiContainerKind::Caf),
-            (ContainerFormat::Mkv, FfiContainerKind::Mkv),
-            (ContainerFormat::Aiff, FfiContainerKind::Aiff),
-            (ContainerFormat::Ape, FfiContainerKind::Ape),
-        ] {
-            assert_eq!(FfiContainerKind::from(source), expected);
-        }
+        same_variants!(
+            ContainerFormat => FfiContainerKind:
+            Mp4,
+            Fmp4,
+            MpegTs,
+            MpegAudio,
+            Adts,
+            Flac,
+            Wav,
+            Ogg,
+            Caf,
+            Mkv,
+            Aiff,
+            Ape,
+        );
     }
 
     #[kithara::test]
     fn decoder_change_cause_conversion_preserves_known_variants() {
-        for (source, expected) in [
-            (DecoderChangeCause::Initial, FfiDecoderChangeCause::Initial),
-            (
-                DecoderChangeCause::VariantSwitch,
-                FfiDecoderChangeCause::VariantSwitch,
-            ),
-            (
-                DecoderChangeCause::FormatBoundary,
-                FfiDecoderChangeCause::FormatBoundary,
-            ),
-            (
-                DecoderChangeCause::HostRateChange,
-                FfiDecoderChangeCause::HostRateChange,
-            ),
-        ] {
-            assert_eq!(FfiDecoderChangeCause::from(source), expected);
-        }
+        same_variants!(
+            DecoderChangeCause => FfiDecoderChangeCause:
+            Initial,
+            VariantSwitch,
+            FormatBoundary,
+            HostRateChange,
+        );
     }
 
     #[kithara::test]
     fn decode_error_kind_conversion_preserves_known_variants() {
-        for (source, expected) in [
-            (DecodeErrorKind::Io, FfiDecodeErrorKind::Io),
-            (
-                DecodeErrorKind::UnsupportedCodec,
-                FfiDecodeErrorKind::UnsupportedCodec,
-            ),
-            (
-                DecodeErrorKind::UnsupportedContainer,
-                FfiDecodeErrorKind::UnsupportedContainer,
-            ),
-            (
-                DecodeErrorKind::InvalidData,
-                FfiDecodeErrorKind::InvalidData,
-            ),
-            (DecodeErrorKind::SeekFailed, FfiDecodeErrorKind::SeekFailed),
-            (
-                DecodeErrorKind::SeekOutOfRange,
-                FfiDecodeErrorKind::SeekOutOfRange,
-            ),
-            (DecodeErrorKind::Parse, FfiDecodeErrorKind::Parse),
-            (
-                DecodeErrorKind::ProbeFailed,
-                FfiDecodeErrorKind::ProbeFailed,
-            ),
-            (
-                DecodeErrorKind::BackendUnavailable,
-                FfiDecodeErrorKind::BackendUnavailable,
-            ),
-            (
-                DecodeErrorKind::InvalidSampleRate,
-                FfiDecodeErrorKind::InvalidSampleRate,
-            ),
-            (
-                DecodeErrorKind::BackendStatus,
-                FfiDecodeErrorKind::BackendStatus,
-            ),
-            (
-                DecodeErrorKind::Interrupted,
-                FfiDecodeErrorKind::Interrupted,
-            ),
-            (DecodeErrorKind::Backend, FfiDecodeErrorKind::Backend),
-        ] {
-            assert_eq!(FfiDecodeErrorKind::from(source), expected);
-        }
+        same_variants!(
+            DecodeErrorKind => FfiDecodeErrorKind:
+            Io,
+            UnsupportedCodec,
+            UnsupportedContainer,
+            InvalidData,
+            SeekFailed,
+            SeekOutOfRange,
+            Parse,
+            ProbeFailed,
+            BackendUnavailable,
+            InvalidSampleRate,
+            BackendStatus,
+            Interrupted,
+            Backend,
+        );
     }
 
     #[kithara::test]
     fn resampler_kind_conversion_preserves_known_variants() {
-        for (source, expected) in [
-            (ResamplerKind::Rubato, FfiResamplerKind::Rubato),
-            (ResamplerKind::Apple, FfiResamplerKind::Apple),
-            (ResamplerKind::Glide, FfiResamplerKind::Glide),
-            (ResamplerKind::None, FfiResamplerKind::None),
-        ] {
-            assert_eq!(FfiResamplerKind::from(source), expected);
-        }
+        same_variants!(
+            ResamplerKind => FfiResamplerKind:
+            Rubato,
+            Apple,
+            Glide,
+            None,
+        );
     }
 
     #[kithara::test]

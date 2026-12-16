@@ -172,6 +172,17 @@ pub(crate) fn process_stereo_chunks<const CHUNK: usize, E>(
     Ok(())
 }
 
+/// Checks ordered `(range, unit, mapping)` entries into one fixed descriptor array.
+pub(crate) fn checked_domains<const N: usize>(
+    domains: [(RangeInclusive<f64>, FxParamUnit, FxParamMapping); N],
+) -> Option<[FxParamDescriptor; N]> {
+    let mut checked = [const { None }; N];
+    for (slot, (range, unit, mapping)) in checked.iter_mut().zip(domains) {
+        *slot = Some(FxParamDescriptor::checked(range, unit, Some(mapping))?);
+    }
+    Some(checked.map(|slot| slot.expect("every domain slot populated by the loop above")))
+}
+
 /// Shared stereo plane length when `input` and `wet` agree, otherwise `None`.
 #[inline]
 pub(crate) fn stereo_frame_count(input: [&[f32]; 2], wet: &[&mut [f32]; 2]) -> Option<usize> {
@@ -301,6 +312,49 @@ mod tests {
                 &[&mut matched_left, &mut matched_right]
             ),
             None
+        );
+    }
+
+    #[kithara::test]
+    fn checked_domains_keeps_index_bounds_units_and_mapping() {
+        let domains = checked_domains([
+            (0.0..=1.0, FxParamUnit::Ratio, FxParamMapping::Linear),
+            (20.0..=20_000.0, FxParamUnit::Hertz, FxParamMapping::Log),
+            (1.0..=8.0, FxParamUnit::Frames, FxParamMapping::Linear),
+        ])
+        .expect("finite ordered domains");
+        let expected = [
+            (0.0..=1.0, FxParamUnit::Ratio, Some(FxParamMapping::Linear)),
+            (
+                20.0..=20_000.0,
+                FxParamUnit::Hertz,
+                Some(FxParamMapping::Log),
+            ),
+            (1.0..=8.0, FxParamUnit::Frames, Some(FxParamMapping::Linear)),
+        ];
+        for (index, (descriptor, (range, unit, mapping))) in
+            domains.iter().zip(expected).enumerate()
+        {
+            assert_eq!(descriptor.range(), &range, "index {index}");
+            assert_eq!(descriptor.unit(), unit, "index {index}");
+            assert_eq!(descriptor.mapping(), mapping, "index {index}");
+            assert!(descriptor.contains(*range.start()) && descriptor.contains(*range.end()));
+            assert!(!descriptor.contains(range.start() - 1.0));
+            assert!(!descriptor.contains(range.end() + 1.0));
+            assert!(!descriptor.contains(f64::NAN));
+        }
+        assert!(!domains[1].contains(0.0));
+    }
+
+    #[kithara::test]
+    fn checked_domains_rejects_the_array_when_any_entry_is_invalid() {
+        assert!(checked_domains([(0.0..=1.0, FxParamUnit::Hertz, FxParamMapping::Log)]).is_none());
+        assert!(
+            checked_domains([
+                (0.0..=1.0, FxParamUnit::Ratio, FxParamMapping::Linear),
+                (2.0..=1.0, FxParamUnit::Seconds, FxParamMapping::Linear),
+            ])
+            .is_none()
         );
     }
 }

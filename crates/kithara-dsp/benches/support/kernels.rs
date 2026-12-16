@@ -78,29 +78,23 @@ struct SvfFixedPrepared {
 }
 
 fn prepare_svf_fixed(frames: usize, response: Response, mode: SvfFixedMode) -> SvfFixedPrepared {
-    let rate = NonZeroU32::new(48_000).expect("rate");
-    let samples: Vec<_> = tone(frames)
-        .into_iter()
-        .map(|sample| 0.25 * sample)
-        .collect();
-    let planes = [samples.clone(), samples];
-    let cutoffs = vec![4000.0; frames];
-    let design = SvfDesign::new(rate, 4000.0, FRAC_1_SQRT_2, response).expect("design");
-    let gain = (std::f64::consts::PI * 4000.0 / f64::from(rate.get())).tan();
-    let damping = FRAC_1_SQRT_2.recip();
-    let a1 = (1.0 + gain * (gain + damping)).recip();
-    let a2 = gain * a1;
-    let coefficients = [a1, a2, gain * a2, damping];
-    SvfFixedPrepared {
-        frames,
-        response,
-        mode,
+    let SvfFixedInput {
+        rate: _,
         planes,
         cutoffs,
         design,
         coefficients,
+    } = svf_fixed_input(frames, response);
+    SvfFixedPrepared {
+        frames,
+        response,
+        mode,
         filter: StateVariableFilter::<2>::new(),
+        planes,
+        cutoffs,
+        design,
         state: [[0.0_f64; 2]; 2],
+        coefficients,
     }
 }
 

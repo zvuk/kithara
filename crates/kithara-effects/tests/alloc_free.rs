@@ -17,6 +17,29 @@ use kithara_test_utils::{bufpool::pools, kithara};
 #[global_allocator]
 static ALLOCATOR: AllocDisabler = AllocDisabler;
 
+/// Processes silent stereo sizes inside the allocation guard, then requires positive zero.
+fn exercise_silent_sizes(
+    silence: &[f32; 4096],
+    left: &mut [f32; 4096],
+    right: &mut [f32; 4096],
+    mut process: impl FnMut([&[f32]; 2], [&mut [f32]; 2]),
+) {
+    const FRAMES: [usize; 5] = [0, 1, 17, 513, 4096];
+    assert_no_alloc(|| {
+        for frames in FRAMES {
+            process(
+                [&silence[..frames], &silence[..frames]],
+                [&mut left[..frames], &mut right[..frames]],
+            );
+        }
+    });
+    assert!(
+        left.iter()
+            .chain(right.iter())
+            .all(|sample| sample.to_bits() == 0)
+    );
+}
+
 #[kithara::test(native)]
 fn reverb_process_reset_and_tail_retirement_never_allocate() {
     let config = ReverbConfig::builder()
@@ -67,20 +90,10 @@ fn reverb_process_reset_and_tail_retirement_never_allocate() {
             .unwrap();
         assert!(reverb.tail_exhausted());
         reverb.reset();
-        for frames in [0, 1, 17, 513, 4096] {
-            reverb
-                .process(
-                    [&silence[..frames], &silence[..frames]],
-                    [&mut left[..frames], &mut right[..frames]],
-                )
-                .unwrap();
-        }
     });
-    assert!(
-        left.iter()
-            .chain(&right)
-            .all(|sample| sample.to_bits() == 0)
-    );
+    exercise_silent_sizes(&silence, &mut left, &mut right, |input, wet| {
+        reverb.process(input, wet).unwrap();
+    });
 }
 
 #[kithara::test(native)]
@@ -123,20 +136,10 @@ fn chorus_process_set_retune_and_tail_retirement_never_allocate() {
             .process([&silence, &silence], [&mut left, &mut right])
             .unwrap();
         assert!(chorus.tail_exhausted());
-        for frames in [0, 1, 17, 513, 4096] {
-            chorus
-                .process(
-                    [&silence[..frames], &silence[..frames]],
-                    [&mut left[..frames], &mut right[..frames]],
-                )
-                .unwrap();
-        }
     });
-    assert!(
-        left.iter()
-            .chain(&right)
-            .all(|sample| sample.to_bits() == 0)
-    );
+    exercise_silent_sizes(&silence, &mut left, &mut right, |input, wet| {
+        chorus.process(input, wet).unwrap();
+    });
 }
 
 #[kithara::test(native)]
@@ -177,20 +180,10 @@ fn phaser_process_set_retune_and_tail_retirement_never_allocate() {
                 .process([&silence, &silence], [&mut left, &mut right])
                 .unwrap();
         }
-        for frames in [0, 1, 17, 513, 4096] {
-            phaser
-                .process(
-                    [&silence[..frames], &silence[..frames]],
-                    [&mut left[..frames], &mut right[..frames]],
-                )
-                .unwrap();
-        }
     });
-    assert!(
-        left.iter()
-            .chain(&right)
-            .all(|sample| sample.to_bits() == 0)
-    );
+    exercise_silent_sizes(&silence, &mut left, &mut right, |input, wet| {
+        phaser.process(input, wet).unwrap();
+    });
 }
 
 #[kithara::test(native)]
@@ -237,20 +230,10 @@ fn sub_mono_process_set_retune_reset_and_tail_retirement_never_allocate() {
                 .unwrap();
         }
         sub_mono.reset();
-        for frames in [0, 1, 17, 513, 4096] {
-            sub_mono
-                .process(
-                    [&silence[..frames], &silence[..frames]],
-                    [&mut left[..frames], &mut right[..frames]],
-                )
-                .unwrap();
-        }
     });
-    assert!(
-        left.iter()
-            .chain(&right)
-            .all(|sample| sample.to_bits() == 0)
-    );
+    exercise_silent_sizes(&silence, &mut left, &mut right, |input, wet| {
+        sub_mono.process(input, wet).unwrap();
+    });
 }
 
 #[kithara::test(native)]

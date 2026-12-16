@@ -9,6 +9,7 @@ use kithara_dsp::{
 use super::{Center, Depth, PhaserConfig, PhaserFeedback, Rate};
 use crate::{
     DeckEffect, FxParamChange, FxParamDescriptor, FxParamMapping, FxParamUnit, consts,
+    deck_effect::checked_domains,
     dsp::{phase_increment, wrap_phase},
 };
 
@@ -225,7 +226,7 @@ impl Phaser {
 crate::deck_effect::impl_deck_effect!(Phaser);
 
 fn parameter_domains() -> Result<[FxParamDescriptor; 4], PhaserError> {
-    let domains = [
+    checked_domains([
         (
             f64::from(Rate::MIN)..=f64::from(Rate::MAX),
             FxParamUnit::Hertz,
@@ -246,10 +247,6 @@ fn parameter_domains() -> Result<[FxParamDescriptor; 4], PhaserError> {
             FxParamUnit::Ratio,
             FxParamMapping::Linear,
         ),
-    ]
-    .map(|(range, unit, mapping)| FxParamDescriptor::checked(range, unit, Some(mapping)));
-    let [Some(rate), Some(depth), Some(center), Some(feedback)] = domains else {
-        return Err(PhaserError::ParameterDomain);
-    };
-    Ok([rate, depth, center, feedback])
+    ])
+    .ok_or(PhaserError::ParameterDomain)
 }

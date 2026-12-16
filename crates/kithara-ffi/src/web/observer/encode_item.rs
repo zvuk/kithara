@@ -1,12 +1,16 @@
 use js_sys::{Array, Object, Reflect};
 use wasm_bindgen::JsValue;
 
-use super::marshal::{consts::KIND, set_bool, set_f64, set_opt_f64, set_opt_str, set_str};
+use super::{
+    enums::{
+        audio_codec_kind_str, container_kind_str, decode_error_class_str, decode_error_kind_str,
+        decoder_backend_str, decoder_change_cause_str, frame_domain_str, key_failure_stage_str,
+        key_source_str, playback_resampler_kind_str, resampler_kind_str, total_bytes_source_str,
+    },
+    marshal::{consts::KIND, set_bool, set_f64, set_opt_f64, set_opt_str, set_str},
+};
 use crate::types::{
-    FfiAudioCodecKind, FfiCancelReason, FfiContainerKind, FfiDecodeErrorClass, FfiDecodeErrorKind,
-    FfiDecoderBackend, FfiDecoderChangeCause, FfiFrameDomain, FfiItemEvent, FfiItemStatus,
-    FfiKeyFailureStage, FfiKeySource, FfiPlaybackResamplerKind, FfiResamplerKind, FfiTimeRange,
-    FfiTotalBytesSource, FfiTrackFailureKind, FfiVariant,
+    FfiCancelReason, FfiItemEvent, FfiItemStatus, FfiTimeRange, FfiTrackFailureKind, FfiVariant,
 };
 
 pub(crate) fn encode_item_event(event: &FfiItemEvent) -> JsValue {
@@ -514,106 +518,6 @@ fn item_status_code(status: FfiItemStatus) -> f64 {
     }
 }
 
-fn audio_codec_kind_str(kind: FfiAudioCodecKind) -> &'static str {
-    match kind {
-        FfiAudioCodecKind::AacLc => "AacLc",
-        FfiAudioCodecKind::AacHe => "AacHe",
-        FfiAudioCodecKind::AacHeV2 => "AacHeV2",
-        FfiAudioCodecKind::Mp3 => "Mp3",
-        FfiAudioCodecKind::Flac => "Flac",
-        FfiAudioCodecKind::Vorbis => "Vorbis",
-        FfiAudioCodecKind::Opus => "Opus",
-        FfiAudioCodecKind::Alac => "Alac",
-        FfiAudioCodecKind::Pcm => "Pcm",
-        FfiAudioCodecKind::Adpcm => "Adpcm",
-        FfiAudioCodecKind::Ape => "Ape",
-        FfiAudioCodecKind::Unknown => "Unknown",
-    }
-}
-
-fn container_kind_str(kind: FfiContainerKind) -> &'static str {
-    match kind {
-        FfiContainerKind::Mp4 => "Mp4",
-        FfiContainerKind::Fmp4 => "Fmp4",
-        FfiContainerKind::MpegTs => "MpegTs",
-        FfiContainerKind::MpegAudio => "MpegAudio",
-        FfiContainerKind::Adts => "Adts",
-        FfiContainerKind::Flac => "Flac",
-        FfiContainerKind::Wav => "Wav",
-        FfiContainerKind::Ogg => "Ogg",
-        FfiContainerKind::Caf => "Caf",
-        FfiContainerKind::Mkv => "Mkv",
-        FfiContainerKind::Aiff => "Aiff",
-        FfiContainerKind::Ape => "Ape",
-        FfiContainerKind::Unknown => "Unknown",
-    }
-}
-
-fn decoder_backend_str(kind: FfiDecoderBackend) -> &'static str {
-    match kind {
-        FfiDecoderBackend::Symphonia => "Symphonia",
-        FfiDecoderBackend::Apple => "Apple",
-        FfiDecoderBackend::Android => "Android",
-        FfiDecoderBackend::Unknown => "Unknown",
-    }
-}
-
-fn decoder_change_cause_str(cause: FfiDecoderChangeCause) -> &'static str {
-    match cause {
-        FfiDecoderChangeCause::Initial => "Initial",
-        FfiDecoderChangeCause::VariantSwitch => "VariantSwitch",
-        FfiDecoderChangeCause::FormatBoundary => "FormatBoundary",
-        FfiDecoderChangeCause::HostRateChange => "HostRateChange",
-        FfiDecoderChangeCause::Unknown => "Unknown",
-    }
-}
-
-fn decode_error_class_str(class: FfiDecodeErrorClass) -> &'static str {
-    match class {
-        FfiDecodeErrorClass::Interrupted => "Interrupted",
-        FfiDecodeErrorClass::VariantChange => "VariantChange",
-        FfiDecodeErrorClass::Other => "Other",
-        FfiDecodeErrorClass::Unknown => "Unknown",
-    }
-}
-
-fn decode_error_kind_str(kind: FfiDecodeErrorKind) -> &'static str {
-    match kind {
-        FfiDecodeErrorKind::Io => "Io",
-        FfiDecodeErrorKind::UnsupportedCodec => "UnsupportedCodec",
-        FfiDecodeErrorKind::UnsupportedContainer => "UnsupportedContainer",
-        FfiDecodeErrorKind::InvalidData => "InvalidData",
-        FfiDecodeErrorKind::SeekFailed => "SeekFailed",
-        FfiDecodeErrorKind::SeekOutOfRange => "SeekOutOfRange",
-        FfiDecodeErrorKind::Parse => "Parse",
-        FfiDecodeErrorKind::ProbeFailed => "ProbeFailed",
-        FfiDecodeErrorKind::BackendUnavailable => "BackendUnavailable",
-        FfiDecodeErrorKind::InvalidSampleRate => "InvalidSampleRate",
-        FfiDecodeErrorKind::BackendStatus => "BackendStatus",
-        FfiDecodeErrorKind::Interrupted => "Interrupted",
-        FfiDecodeErrorKind::Backend => "Backend",
-        FfiDecodeErrorKind::Unknown => "Unknown",
-    }
-}
-
-fn frame_domain_str(domain: FfiFrameDomain) -> &'static str {
-    match domain {
-        FfiFrameDomain::Source => "Source",
-        FfiFrameDomain::Output => "Output",
-        FfiFrameDomain::Unknown => "Unknown",
-    }
-}
-
-fn resampler_kind_str(kind: FfiResamplerKind) -> &'static str {
-    match kind {
-        FfiResamplerKind::Rubato => "Rubato",
-        FfiResamplerKind::Apple => "Apple",
-        FfiResamplerKind::Glide => "Glide",
-        FfiResamplerKind::None => "None",
-        FfiResamplerKind::Unknown => "Unknown",
-    }
-}
-
 fn track_failure_kind_str(kind: &FfiTrackFailureKind) -> &'static str {
     match kind {
         FfiTrackFailureKind::Decode { .. } => "Decode",
@@ -625,47 +529,11 @@ fn track_failure_kind_str(kind: &FfiTrackFailureKind) -> &'static str {
     }
 }
 
-fn playback_resampler_kind_str(kind: FfiPlaybackResamplerKind) -> &'static str {
-    match kind {
-        FfiPlaybackResamplerKind::Rubato => "Rubato",
-        FfiPlaybackResamplerKind::Glide => "Glide",
-        FfiPlaybackResamplerKind::None => "None",
-        FfiPlaybackResamplerKind::Unknown => "Unknown",
-    }
-}
-
 fn cancel_reason_str(reason: FfiCancelReason) -> &'static str {
     match reason {
         FfiCancelReason::EpochCancel => "EpochCancel",
         FfiCancelReason::PeerCancel => "PeerCancel",
         FfiCancelReason::DownloaderShutdown => "DownloaderShutdown",
         FfiCancelReason::BeforeStart => "BeforeStart",
-    }
-}
-
-fn total_bytes_source_str(source: FfiTotalBytesSource) -> &'static str {
-    match source {
-        FfiTotalBytesSource::CommittedLen => "CommittedLen",
-        FfiTotalBytesSource::ContentLength => "ContentLength",
-        FfiTotalBytesSource::Unknown => "Unknown",
-    }
-}
-
-fn key_failure_stage_str(stage: FfiKeyFailureStage) -> &'static str {
-    match stage {
-        FfiKeyFailureStage::Network => "Network",
-        FfiKeyFailureStage::BodyCollect => "BodyCollect",
-        FfiKeyFailureStage::Processor => "Processor",
-        FfiKeyFailureStage::Missing => "Missing",
-        FfiKeyFailureStage::Unknown => "Unknown",
-    }
-}
-
-fn key_source_str(source: FfiKeySource) -> &'static str {
-    match source {
-        FfiKeySource::Network => "Network",
-        FfiKeySource::DiskCache => "DiskCache",
-        FfiKeySource::MemCache => "MemCache",
-        FfiKeySource::Unknown => "Unknown",
     }
 }

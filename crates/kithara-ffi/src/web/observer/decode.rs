@@ -1,28 +1,21 @@
 use js_sys::{Array, Reflect};
 use wasm_bindgen::{JsCast, JsValue};
 
-use super::marshal::{
-    crossfade_length, discriminant, get_bool, get_f64, get_id_req, get_opt_id, get_str, narrow_f32,
+use super::{
+    enums::{
+        decode_action_at_item_end, decode_advance_reason, decode_crossfade_curve,
+        decode_evict_reason, decode_playback_order, decode_repeat_mode, decode_route_change_reason,
+        decode_stretch_backend_kind, decode_sync_status,
+    },
+    marshal::{
+        crossfade_length, discriminant, get_bool, get_f64, get_id_req, get_opt_id, get_str,
+        narrow_f32,
+    },
 };
 use crate::types::{
-    FfiActionAtItemEnd, FfiAdvanceReason, FfiCrossfadeCurve, FfiCrossfadeLength,
-    FfiCrossfadeSettings, FfiEvictReason, FfiPlaybackOrder, FfiPlayerEvent, FfiPlayerStatus,
-    FfiRepeatMode, FfiRouteChangeReason, FfiStretchBackendKind, FfiSyncSnapshot, FfiSyncStatus,
+    FfiCrossfadeLength, FfiCrossfadeSettings, FfiPlayerEvent, FfiPlayerStatus, FfiSyncSnapshot,
     FfiTimeControlStatus, FfiTrackStatus, FfiTrackSync,
 };
-
-macro_rules! decode_str_enum {
-    ($fn:ident -> $ty:ty {
-        $($lit:literal => $variant:ident),+ $(,)?
-    } else $fallback:ident) => {
-        fn $fn(value: Option<String>) -> $ty {
-            match value.as_deref() {
-                $(Some($lit) => <$ty>::$variant,)+
-                _ => <$ty>::$fallback,
-            }
-        }
-    };
-}
 
 pub(crate) fn decode(data: &JsValue) -> Option<FfiPlayerEvent> {
     let kind = get_str(data, "kind")?;
@@ -156,22 +149,6 @@ fn decode_crossfade_settings(data: &JsValue) -> Option<FfiCrossfadeSettings> {
     })
 }
 
-decode_str_enum!(decode_crossfade_curve -> FfiCrossfadeCurve {
-    "Linear" => Linear,
-    "EqualPower" => EqualPower,
-} else Unknown);
-
-decode_str_enum!(decode_playback_order -> FfiPlaybackOrder {
-    "Sequential" => Sequential,
-    "Shuffle" => Shuffle,
-} else Unknown);
-
-decode_str_enum!(decode_action_at_item_end -> FfiActionAtItemEnd {
-    "Advance" => Advance,
-    "Pause" => Pause,
-    "None" => None,
-} else Unknown);
-
 fn decode_player_status(code: f64) -> FfiPlayerStatus {
     match discriminant(code) {
         1 => FfiPlayerStatus::ReadyToPlay,
@@ -202,46 +179,6 @@ fn decode_track_status(data: &JsValue) -> FfiTrackStatus {
     }
 }
 
-decode_str_enum!(decode_advance_reason -> FfiAdvanceReason {
-    "InitialLoad" => InitialLoad,
-    "NaturalEof" => NaturalEof,
-    "CrossfadePreArm" => CrossfadePreArm,
-    "UserSelect" => UserSelect,
-    "UserNext" => UserNext,
-    "UserPrev" => UserPrev,
-    "TrackFailed" => TrackFailed,
-    "RemovedCurrent" => RemovedCurrent,
-    "Repeat" => Repeat,
-    "Cancelled" => Cancelled,
-} else Unknown);
-
-decode_str_enum!(decode_repeat_mode -> FfiRepeatMode {
-    "Off" => Off,
-    "One" => One,
-    "All" => All,
-} else Unknown);
-
-decode_str_enum!(decode_route_change_reason -> FfiRouteChangeReason {
-    "NewDeviceAvailable" => NewDeviceAvailable,
-    "OldDeviceUnavailable" => OldDeviceUnavailable,
-    "CategoryChange" => CategoryChange,
-    "Override" => Override,
-    "WakeFromSleep" => WakeFromSleep,
-    "NoSuitableRouteForCategory" => NoSuitableRouteForCategory,
-    "RouteConfigurationChange" => RouteConfigurationChange,
-} else Unknown);
-
-decode_str_enum!(decode_stretch_backend_kind -> FfiStretchBackendKind {
-    "Signalsmith" => Signalsmith,
-    "Bungee" => Bungee,
-} else Unknown);
-
-decode_str_enum!(decode_evict_reason -> FfiEvictReason {
-    "QuotaBytes" => QuotaBytes,
-    "QuotaAssets" => QuotaAssets,
-    "Displaced" => Displaced,
-} else Unknown);
-
 fn decode_crossfade_duration(data: &JsValue) -> Option<FfiCrossfadeLength> {
     crossfade_length(&Reflect::get(data, &"duration".into()).ok()?)
 }
@@ -265,10 +202,3 @@ fn decode_sync_snapshot(data: &JsValue) -> Option<FfiSyncSnapshot> {
         tracks,
     })
 }
-
-decode_str_enum!(decode_sync_status -> FfiSyncStatus {
-    "On" => On,
-    "WaitingForGrid" => WaitingForGrid,
-    "Unsyncable" => Unsyncable,
-    "Correcting" => Correcting,
-} else Off);

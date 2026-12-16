@@ -58,13 +58,13 @@ pub(crate) fn draw(
 ) {
     let zoom = Zoom::from(data.zoom);
     let window = window_bounds(data.position, zoom);
-    let window_width = bounds.w.round();
+    let project = FrameProjection::new(&window, bounds, canvas.scale);
     draw_bars(canvas, bounds, data, &window, metrics, palette);
     bars::draw_coverage(
         canvas.list,
         bounds,
         data.unready,
-        |norm| track_x(norm, &window, 0.0, window_width),
+        |norm| project.coverage_x(norm),
         metrics,
         palette.base.coverage,
     );
@@ -87,6 +87,98 @@ fn track_x(norm: f32, window: &Range<f32>, bounds_x: f32, window_width: f32) -> 
     bounds_x + norm_to_x(norm, window, window_width)
 }
 
+/// Maps this frame's zoom window onto the wave box.
+///
+/// `coverage_x` is the distance from the box's left edge, which is the
+/// coordinate coverage spans consume. `track_x` is the absolute canvas
+/// position of the same track fraction.
+#[derive(Clone)]
+struct FrameProjection {
+    window: Range<f32>,
+    origin_x: f32,
+    window_width: f32,
+    scale: f64,
+    bounds_left_px: f64,
+    bounds_right_px: f64,
+}
+
+impl FrameProjection {
+    fn new(window: &Range<f32>, bounds: Rect, scale: f32) -> Self {
+        let scale = f64::from(if scale.is_finite() && scale > 0.0 {
+            scale
+        } else {
+            1.0
+        });
+        let origin_x = bounds.x;
+        let window_width = bounds.w.round();
+        let bounds_left_px = (f64::from(origin_x) * scale).floor();
+        let bounds_right_px = ((f64::from(origin_x) + f64::from(bounds.w)) * scale).ceil();
+        Self {
+            origin_x,
+            window_width,
+            scale,
+            bounds_left_px,
+            bounds_right_px,
+            window: window.clone(),
+        }
+    }
+
+    fn coverage_x(&self, norm: f32) -> f32 {
+        norm_to_x(norm, &self.window, self.window_width)
+    }
+
+    fn track_x(&self, norm: f32) -> f32 {
+        self.origin_x + self.coverage_x(norm)
+    }
+
+    fn head_px(&self, position: f32) -> f64 {
+        (f64::from(self.track_x(position.clamp(0.0, 1.0))) * self.scale).round()
+    }
+
+    fn strip_core(&self, strip_first: i64, step: f64, win_start_bars: f64) -> Range<f64> {
+        let strip_f64: f64 = strip_first.as_();
+        let start = (strip_f64 - win_start_bars).mul_add(step, f64::from(self.origin_x));
+        let end = AsPrimitive::<f64>::as_(STRIP_BARS).mul_add(step, start);
+        start..end
+    }
+
+    fn clip_px(&self, core: &Range<f64>) -> Range<f64> {
+        let start = (core.start * self.scale).round().max(self.bounds_left_px);
+        let end = (core.end * self.scale).round().min(self.bounds_right_px);
+        start..end
+    }
+}
+
+/// One nonempty half-open device-pixel span of a strip, and the palette that paints it.
+#[derive(Clone)]
+struct StripSpan {
+    px: Range<f64>,
+    colors: [Rgba; 4],
+}
+
+/// Played then unplayed, which is the paint order across the rounded playhead.
+fn strip_spans(
+    clip: Range<f64>,
+    head_px: f64,
+    played: [Rgba; 4],
+    unplayed: [Rgba; 4],
+) -> [Option<StripSpan>; 2] {
+    let played_end = clip.end.min(head_px);
+    let unplayed_start = clip.start.max(head_px);
+    let played_px = clip.start..played_end;
+    let unplayed_px = unplayed_start..clip.end;
+    [
+        (played_end > clip.start).then_some(StripSpan {
+            px: played_px,
+            colors: played,
+        }),
+        (clip.end > unplayed_start).then_some(StripSpan {
+            px: unplayed_px,
+            colors: unplayed,
+        }),
+    ]
+}
+
 fn draw_bars(
     canvas: &mut HeroCanvas<'_>,
     bounds: Rect,
@@ -103,9 +195,9 @@ fn draw_bars(
     let Some(geom) = StripGeometry::new(bounds, metrics, canvas.scale) else {
         return;
     };
-    let window_width = bounds.w.round();
+    let project = FrameProjection::new(window, bounds, geom.scale);
     let zoom = Zoom::from(data.zoom);
-    let Some(grid) = bar_grid(window_width, geom.step_logical, zoom, window) else {
+    let Some(grid) = bar_grid(project.window_width, geom.step_logical, zoom, window) else {
         return;
     };
     if grid.last <= grid.first {
@@ -119,7 +211,7 @@ fn draw_bars(
     };
     let played_colors = unplayed_colors.map(|color| bars::composite(played_overlay, color));
 
-    let width_key: u32 = window_width.max(0.0).as_();
+    let width_key: u32 = project.window_width.max(0.0).as_();
     let source = canvas.strips.bind(data.buckets);
     let scope = StripScope {
         source,
@@ -137,81 +229,42 @@ fn draw_bars(
 
     let first_strip = grid.first.div_euclid(STRIP_BARS) * STRIP_BARS;
     let last_strip = (grid.last - 1).div_euclid(STRIP_BARS) * STRIP_BARS;
-    let scale_f64 = f64::from(geom.scale);
-    let step_f64 = f64::from(geom.step_logical);
-    let norm_width_f64 = f64::from(grid.norm_width);
-    let win_start_bars = f64::from(window.start) / norm_width_f64;
-
-    let head_x = track_x(
-        data.position.clamp(0.0, 1.0),
-        window,
-        bounds.x,
-        window_width,
-    );
-    let head_px = (f64::from(head_x) * scale_f64).round();
-    let bounds_left_px = (f64::from(bounds.x) * scale_f64).floor();
-    let bounds_right_px = ((f64::from(bounds.x) + f64::from(bounds.w)) * scale_f64).ceil();
+    let step = f64::from(geom.step_logical);
+    let win_start_bars = f64::from(window.start) / f64::from(grid.norm_width);
+    let head_px = project.head_px(data.position);
+    let pad_offset = AsPrimitive::<f64>::as_(STRIP_PAD_BARS) * step;
 
     let mut strip_first = first_strip;
     while strip_first <= last_strip {
-        let strip_f64: f64 = strip_first.as_();
-        let core_left = (strip_f64 - win_start_bars).mul_add(step_f64, f64::from(bounds.x));
-        let core_right = AsPrimitive::<f64>::as_(STRIP_BARS).mul_add(step_f64, core_left);
-        let clip_left_px = (core_left * scale_f64).round().max(bounds_left_px);
-        let clip_right_px = (core_right * scale_f64).round().min(bounds_right_px);
-
-        if clip_right_px > clip_left_px {
-            let pad_offset = AsPrimitive::<f64>::as_(STRIP_PAD_BARS) * step_f64;
+        let core = project.strip_core(strip_first, step, win_start_bars);
+        let clip = project.clip_px(&core);
+        if clip.end > clip.start {
             let strip_rect = Rect {
-                x: (core_left - pad_offset).as_(),
-                y: bounds.y,
-                w: geom.strip_width_logical(),
                 h: geom.height_logical,
+                w: geom.strip_width_logical(),
+                x: (core.start - pad_offset).as_(),
+                y: bounds.y,
             };
-
-            if clip_left_px < head_px {
-                let left_end_px = clip_right_px.min(head_px);
-                if left_end_px > clip_left_px {
-                    let req = StripRequest {
-                        buckets,
-                        scope,
+            for span in strip_spans(clip, head_px, played_colors, unplayed_colors)
+                .into_iter()
+                .flatten()
+            {
+                let req = StripRequest {
+                    buckets,
+                    scope,
+                    geom,
+                    norm_width: grid.norm_width,
+                    first_bar: strip_first,
+                    colors: span.colors,
+                };
+                if let Some(tiles) = canvas.strips.strip_images(&req) {
+                    emit_clipped_tiles(
+                        canvas.list,
+                        region_px(span.px.start, span.px.end, project.scale, bounds),
+                        tiles,
+                        strip_rect,
                         geom,
-                        norm_width: grid.norm_width,
-                        first_bar: strip_first,
-                        colors: played_colors,
-                    };
-                    if let Some(tiles) = canvas.strips.strip_images(&req) {
-                        emit_clipped_tiles(
-                            canvas.list,
-                            region_px(clip_left_px, left_end_px, scale_f64, bounds),
-                            tiles,
-                            strip_rect,
-                            geom,
-                        );
-                    }
-                }
-            }
-
-            if clip_right_px > head_px {
-                let right_start_px = clip_left_px.max(head_px);
-                if clip_right_px > right_start_px {
-                    let req = StripRequest {
-                        buckets,
-                        scope,
-                        geom,
-                        norm_width: grid.norm_width,
-                        first_bar: strip_first,
-                        colors: unplayed_colors,
-                    };
-                    if let Some(tiles) = canvas.strips.strip_images(&req) {
-                        emit_clipped_tiles(
-                            canvas.list,
-                            region_px(right_start_px, clip_right_px, scale_f64, bounds),
-                            tiles,
-                            strip_rect,
-                            geom,
-                        );
-                    }
+                    );
                 }
             }
         }

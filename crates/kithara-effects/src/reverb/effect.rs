@@ -10,7 +10,10 @@ use kithara_dsp::{
 use num_traits::ToPrimitive;
 
 use super::{Damping, Decay, ReverbConfig, Width};
-use crate::{DeckEffect, FxParamChange, FxParamDescriptor, FxParamMapping, FxParamUnit, consts};
+use crate::{
+    DeckEffect, FxParamChange, FxParamDescriptor, FxParamMapping, FxParamUnit, consts,
+    deck_effect::checked_domains,
+};
 
 /// Why a reverb could not be prepared or a buffer shape was refused.
 #[derive(Clone, Debug, thiserror::Error)]
@@ -486,7 +489,7 @@ impl Reverb {
 crate::deck_effect::impl_deck_effect!(Reverb);
 
 fn parameter_domains() -> Result<[FxParamDescriptor; 3], ReverbError> {
-    let domains = [
+    checked_domains([
         (
             f64::from(Decay::MIN)..=f64::from(Decay::MAX),
             FxParamUnit::Seconds,
@@ -502,12 +505,8 @@ fn parameter_domains() -> Result<[FxParamDescriptor; 3], ReverbError> {
             FxParamUnit::Ratio,
             FxParamMapping::Linear,
         ),
-    ]
-    .map(|(range, unit, mapping)| FxParamDescriptor::checked(range, unit, Some(mapping)));
-    let [Some(decay), Some(damping), Some(width)] = domains else {
-        return Err(ReverbError::ParameterDomain);
-    };
-    Ok([decay, damping, width])
+    ])
+    .ok_or(ReverbError::ParameterDomain)
 }
 
 fn damping_coefficient(damping: Damping) -> Option<f32> {

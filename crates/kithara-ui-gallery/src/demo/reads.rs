@@ -22,6 +22,7 @@ use super::{
         transport::DeckTransport,
     },
     quality::QualityState,
+    static_reads,
 };
 use crate::sections::{self, Page};
 
@@ -555,32 +556,15 @@ impl Reads for DemoReads {
             return Some(ReadValue::Bool(self.table_columns[index]));
         }
         let value = match endpoint {
-            "gallery.label.knobs" => ReadValue::Text("KNOB · 26 / 28 / 34 / 38"),
-            "gallery.label.meters" => ReadValue::Text("VU · STEREO / VERTICAL"),
-            "gallery.label.toggles" => ReadValue::Text("TOGGLE / CHECKBOX"),
-            "gallery.label.readouts" => ReadValue::Text("READOUT"),
-            "gallery.label.chips" => ReadValue::Text("CHIP"),
-            "gallery.label.transport" => ReadValue::Text("TRANSPORT BUTTONS"),
-            "gallery.label.regular" => ReadValue::Text("BUTTON STYLES"),
-            "gallery.label.text" => ReadValue::Text("TEXT STYLES"),
-            "gallery.label.faders" => ReadValue::Text("HORIZONTAL FADERS"),
-            "gallery.label.scalar" => ReadValue::Text("SCALAR TELEMETRY"),
-            "shader.energy" => ReadValue::Scalar(0.62),
-            "shader.level" => ReadValue::Scalar(0.28),
             "gallery.motion.phase" => ReadValue::Scalar(f64::from(self.motion_phase)),
             "gallery.motion.clock" => ReadValue::Scalar(f64::from(self.motion_clock)),
             "gallery.sprite.scrub" => ReadValue::Scalar(f64::from(self.sprite_scrub)),
             "gallery.lottie.scrub" => ReadValue::Scalar(f64::from(self.lottie_scrub)),
-            "vis.badge" | "deck.focused" => ReadValue::Bool(true),
+            "deck.focused" => ReadValue::Bool(true),
             "vis.preset" => ReadValue::Scalar(self.vis_preset.as_()),
             "vis.time" => ReadValue::Scalar(self.vis_time_secs),
             "vis.preset_index" => ReadValue::Text(CATALOG.vis_indices[self.vis_preset]),
             "vis.preset_name" => ReadValue::Text(CATALOG.vis_presets[self.vis_preset]),
-            "gallery.footer.deck" => ReadValue::Text("48kHz / 24bit"),
-            "gallery.footer.deck_micro" => ReadValue::Text("READY"),
-            "gallery.footer.global_bar" => ReadValue::Text("MASTER READY"),
-            "gallery.footer.telemetry" => ReadValue::Text("LIVE"),
-            "gallery.footer.layout" => ReadValue::Text("5 MODULES"),
             "gallery.footer.tokens_anatomy" => ReadValue::Text(CATALOG.footer_tokens_anatomy),
             "deck.playback.playing" => ReadValue::Bool(self.transport.playing()),
             "deck.playback.position_normalized" => {
@@ -613,7 +597,6 @@ impl Reads for DemoReads {
             "engine.load" => ReadValue::Scalar(consts::ENGINE_LOAD),
             "engine.latency" => ReadValue::Text(consts::LATENCY),
             "ui.set.record_time" => ReadValue::Text(consts::RECORD_TIME),
-            "demo.key" => ReadValue::Text(consts::KEY),
             "deck.view.zoom" => ReadValue::Scalar(self.transport.zoom()),
             "player.output.levels" => ReadValue::Stereo(StereoLevels {
                 l: if self.showing == "vis" {
@@ -635,9 +618,7 @@ impl Reads for DemoReads {
             "library.breadcrumb" => ReadValue::Text(CATALOG.breadcrumb),
             "library.query" => ReadValue::Text(&self.library_query),
             "library.scope" => ReadValue::Scalar(self.library_scope.as_()),
-            "ui.preset" => ReadValue::Text("player"),
-            "demo.bpm" => ReadValue::Text(consts::BPM),
-            "demo.remain" | "deck.playback.remain" => ReadValue::Text(consts::REMAIN),
+            "deck.playback.remain" => ReadValue::Text(consts::REMAIN),
             "demo.levels" => ReadValue::Stereo(StereoLevels {
                 l: 0.66,
                 r: 0.52,
@@ -653,7 +634,10 @@ impl Reads for DemoReads {
             "demo.button.cue" => ReadValue::Bool(self.button_cue),
             "demo.cells.segmented" => ReadValue::Scalar(self.segmented_index),
             "gallery.table.preset" => ReadValue::Scalar(self.table_preset.as_()),
-            id => return knob(id).map(|knob| ReadValue::Scalar(self.knobs[knob])),
+            id => {
+                return static_reads::read(id)
+                    .or_else(|| knob(id).map(|knob| ReadValue::Scalar(self.knobs[knob])));
+            }
         };
         Some(value)
     }

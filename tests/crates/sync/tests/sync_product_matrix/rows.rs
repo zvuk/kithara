@@ -156,49 +156,60 @@ async fn run(case: SyncCase, prepared: PreparedSources, start: Start) {
     run_with_decoder(case, prepared, start, None).await;
 }
 
-#[kithara_test_utils::kithara::hang_watchdog(timeout = Duration::from_secs(5), ctx = String)]
-async fn run_mix_with_decoder(
+/// Constructs the row, checks the decoder, rides tempo, and captures six beats.
+///
+/// The harness stays live so the caller can apply the mix or stem oracle first.
+async fn capture_row(
     case: SyncCase,
     prepared: &PreparedSources,
     start: Start,
+    audible: Audible,
     decoder: Option<(DecoderBackend, EventDecoderBackend)>,
-    expected_samples: usize,
-) -> (Vec<Vec<f32>>, Vec<String>) {
-    let provider = prepared.provider();
-    let wrong_sources: Vec<_> = (0..case.decks)
-        .map(|deck| {
-            kithara_integration_tests::pcm_oracle::prepared(&provider.wrong_control_reference(deck))
-                .expect("independent wrong-source payload")
-        })
-        .collect();
-    hang_tick!(format!("{} {provider:?}: capturing mix", case.id));
+) -> (ProductHarness, Vec<f32>) {
     let mut harness = if let Some((backend, expected)) = decoder {
         let harness =
-            ProductHarness::new_with_decoder(case, prepared, start, Audible::Mix, backend).await;
+            ProductHarness::new_with_decoder(case, prepared, start, audible, backend).await;
         harness.assert_decoder_backend(expected);
         harness
     } else {
-        ProductHarness::new(case, prepared, start, Audible::Mix).await
+        ProductHarness::new(case, prepared, start, audible).await
     };
     harness.run_operations(case).await;
     harness.ride_tempo(case).await;
     let pcm = harness.capture(case).await;
-    assert_eq!(
-        pcm.len(),
-        expected_samples,
-        "{} {provider:?}: mix capture must contain six complete beats",
-        case.id,
-    );
-    let mut request_failures = Vec::new();
-    request_failures.extend(
-        harness
-            .physical_mix_failures(case, &pcm, &wrong_sources)
-            .await,
-    );
+    let expected_samples = case.six_beat_frames() * usize::from(CHANNELS);
+    let provider = prepared.provider();
+    match audible {
+        Audible::Mix => assert_eq!(
+            pcm.len(),
+            expected_samples,
+            "{} {provider:?}: mix capture must contain six complete beats",
+            case.id,
+        ),
+        Audible::Deck(deck) => assert_eq!(
+            pcm.len(),
+            expected_samples,
+            "{} {provider:?}: deck {deck} capture must contain six complete beats",
+            case.id,
+        ),
+    }
+    (harness, pcm)
+}
+
+/// Records grid binding and anchors, then drops the harness before supplemental PCM.
+async fn bind_grid_and_drain(
+    mut harness: ProductHarness,
+    case: SyncCase,
+    provider: Provider,
+    audible: Audible,
+    decoder: Option<(DecoderBackend, EventDecoderBackend)>,
+    pcm: &[f32],
+    request_failures: &mut Vec<String>,
+) {
     request_failures.extend(harness.grid_binding_failures(case).await);
     request_failures.extend(harness.grid_anchor_failures(case, None).await);
-    #[cfg(not(target_os = "android"))]
-    let direct_binding = decoder.is_none()
+    let direct_binding = matches!(audible, Audible::Mix | Audible::Deck(0))
+        && decoder.is_none()
         && matches!(provider, Provider::HlsMp3(_))
         && [TEMPO_DOWN_30.id, SYNC_SEEK_PLAY.id].contains(&case.id);
     #[cfg(not(target_os = "android"))]
@@ -211,12 +222,50 @@ async fn run_mix_with_decoder(
     if direct_binding {
         request_failures.extend(synchronization_failures(
             "supplementary PCM",
-            &[&pcm],
+            &[pcm],
             CHANNELS,
             case.sample_rate,
             case.final_bpm(),
         ));
     }
+    #[cfg(target_os = "android")]
+    {
+        let _ = (direct_binding, pcm.len());
+    }
+}
+
+#[kithara_test_utils::kithara::hang_watchdog(timeout = Duration::from_secs(5), ctx = String)]
+async fn run_mix_with_decoder(
+    case: SyncCase,
+    prepared: &PreparedSources,
+    start: Start,
+    decoder: Option<(DecoderBackend, EventDecoderBackend)>,
+) -> (Vec<Vec<f32>>, Vec<String>) {
+    let provider = prepared.provider();
+    let wrong_sources: Vec<_> = (0..case.decks)
+        .map(|deck| {
+            kithara_integration_tests::pcm_oracle::prepared(&provider.wrong_control_reference(deck))
+                .expect("independent wrong-source payload")
+        })
+        .collect();
+    hang_tick!(format!("{} {provider:?}: capturing mix", case.id));
+    let (mut harness, pcm) = capture_row(case, prepared, start, Audible::Mix, decoder).await;
+    let mut request_failures = Vec::new();
+    request_failures.extend(
+        harness
+            .physical_mix_failures(case, &pcm, &wrong_sources)
+            .await,
+    );
+    bind_grid_and_drain(
+        harness,
+        case,
+        provider,
+        Audible::Mix,
+        decoder,
+        &pcm,
+        &mut request_failures,
+    )
+    .await;
     hang_reset!();
     (vec![pcm], request_failures)
 }
@@ -229,13 +278,9 @@ async fn run_with_decoder(
     decoder: Option<(DecoderBackend, EventDecoderBackend)>,
 ) {
     let provider = prepared.provider();
-    let expected_frames: usize = (f64::from(case.sample_rate) * 60.0 / case.ride.final_bpm() * 6.0)
-        .round()
-        .as_();
-    let expected_samples = expected_frames * usize::from(CHANNELS);
     let (tracks, request_failures) =
         if case.decks > 1 && provider.has_distinct_deck_signals(case.decks) {
-            run_mix_with_decoder(case, &prepared, start, decoder, expected_samples).await
+            run_mix_with_decoder(case, &prepared, start, decoder).await
         } else {
             let mut tracks = Vec::with_capacity(case.decks);
             let mut request_failures = Vec::new();
@@ -248,57 +293,23 @@ async fn run_with_decoder(
                     "{} {provider:?}: capturing deck {audible_deck}",
                     case.id
                 ));
-                let mut harness = if let Some((backend, expected)) = decoder {
-                    let harness = ProductHarness::new_with_decoder(
-                        case,
-                        &prepared,
-                        start,
-                        Audible::Deck(audible_deck),
-                        backend,
-                    )
-                    .await;
-                    harness.assert_decoder_backend(expected);
-                    harness
-                } else {
-                    ProductHarness::new(case, &prepared, start, Audible::Deck(audible_deck)).await
-                };
-                harness.run_operations(case).await;
-                harness.ride_tempo(case).await;
-                let pcm = harness.capture(case).await;
-                assert_eq!(
-                    pcm.len(),
-                    expected_samples,
-                    "{} {provider:?}: deck {audible_deck} capture must contain six complete beats",
-                    case.id,
-                );
+                let (mut harness, pcm) =
+                    capture_row(case, &prepared, start, Audible::Deck(audible_deck), decoder).await;
                 request_failures.extend(
                     harness
                         .physical_failures(case, audible_deck, &pcm, &wrong_source, None)
                         .await,
                 );
-                request_failures.extend(harness.grid_binding_failures(case).await);
-                request_failures.extend(harness.grid_anchor_failures(case, None).await);
-                #[cfg(not(target_os = "android"))]
-                let direct_binding = audible_deck == 0
-                    && decoder.is_none()
-                    && matches!(provider, Provider::HlsMp3(_))
-                    && [TEMPO_DOWN_30.id, SYNC_SEEK_PLAY.id].contains(&case.id);
-                #[cfg(not(target_os = "android"))]
-                if direct_binding {
-                    request_failures.extend(harness.grid_anchor_failures(case, Some(2)).await);
-                }
-                request_failures.append(&mut harness.failures);
-                drop(harness);
-                #[cfg(not(target_os = "android"))]
-                if direct_binding {
-                    request_failures.extend(synchronization_failures(
-                        "supplementary PCM",
-                        &[&pcm],
-                        CHANNELS,
-                        case.sample_rate,
-                        case.final_bpm(),
-                    ));
-                }
+                bind_grid_and_drain(
+                    harness,
+                    case,
+                    provider,
+                    Audible::Deck(audible_deck),
+                    decoder,
+                    &pcm,
+                    &mut request_failures,
+                )
+                .await;
                 tracks.push(pcm);
                 hang_reset!();
             }
