@@ -12,6 +12,7 @@ pub mod recognizers;
 mod text_input;
 
 pub use cursor::{CursorShape, Hover};
+pub(crate) use input::unhandled_input;
 pub use input::{Hit, Input, InputMethod, Key, Scroll, ScrollAxis};
 pub use modifiers::Modifiers;
 pub use outcome::{Outcome, PointerOwnership, Propagation};

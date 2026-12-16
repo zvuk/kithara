@@ -1,5 +1,3 @@
-use std::any::Any;
-
 use iced::{
     Element, Event, Length, Rectangle, Renderer, Size, Theme,
     advanced::{
@@ -7,7 +5,7 @@ use iced::{
         layout::{self, Layout},
         mouse, renderer,
         widget::{
-            self, Operation, Tree,
+            Operation, Tree,
             tree::{State, Tag},
         },
     },
@@ -23,6 +21,7 @@ use crate::{
     atoms::search::input_bounds,
     draw::Rect,
     engine::{Descriptor, Engine, Target, TextInputSnapshot},
+    iced::tree::widget_state_sync,
     interact::{Hit, InputMethodRequest, TextInputLayout, iced as iced_interact},
     render::{InputOwner, Published, Skin},
 };
@@ -62,24 +61,7 @@ pub(crate) fn search_input<'a>(
 }
 
 pub(crate) fn sync_text_input(path: &str, snapshot: TextInputSnapshot) -> impl Operation + '_ {
-    struct Sync<'a> {
-        path: &'a str,
-        snapshot: TextInputSnapshot,
-    }
-
-    impl Operation for Sync<'_> {
-        fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
-            operate(self);
-        }
-
-        fn custom(&mut self, _id: Option<&widget::Id>, _bounds: Rectangle, state: &mut dyn Any) {
-            if let Some(state) = state.downcast_mut::<TextInputState>() {
-                state.sync(self.path, self.snapshot.clone());
-            }
-        }
-    }
-
-    Sync { path, snapshot }
+    widget_state_sync(path, snapshot, TextInputState::sync)
 }
 
 struct TextInputWidget<'a, P>

@@ -75,12 +75,7 @@ impl Carry {
                 self.grab = None;
                 Outcome::IGNORED.with_ownership(PointerOwnership::Release)
             }
-            Input::InputMethod(_)
-            | Input::KeyPressed { .. }
-            | Input::KeyReleased { .. }
-            | Input::ModifiersChanged(_)
-            | Input::Pointer(_)
-            | Input::Wheel(_) => Outcome::IGNORED,
+            crate::unhandled_input!() => Outcome::IGNORED,
         }
     }
 }

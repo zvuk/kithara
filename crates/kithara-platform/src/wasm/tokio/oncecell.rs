@@ -1,5 +1,4 @@
 use std::{
-    convert::Infallible,
     fmt,
     future::Future,
     mem,
@@ -8,7 +7,9 @@ use std::{
 };
 
 use crate::{
-    common::tokio::oncecell::{AbandonGuard, Claim, claim, settle_init},
+    common::tokio::oncecell::{
+        AbandonGuard, Claim, claim, oncecell_get_or_init, oncecell_try_init_loop, settle_init,
+    },
     sync::{Mutex, OnceLock},
 };
 
@@ -61,13 +62,7 @@ impl<T> OnceCell<T> {
         F: FnOnce() -> Fut,
         Fut: Future<Output = T>,
     {
-        match self
-            .get_or_try_init(|| async { Ok::<T, Infallible>(f().await) })
-            .await
-        {
-            Ok(value) => value,
-            Err(never) => match never {},
-        }
+        oncecell_get_or_init!(self, f)
     }
 
     /// Returns the stored value, running `f` if empty and retrying on future errors.
@@ -80,31 +75,15 @@ impl<T> OnceCell<T> {
         F: FnOnce() -> Fut,
         Fut: Future<Output = Result<T, E>>,
     {
-        loop {
-            if let Some(value) = self.value.get() {
-                return Ok(value);
+        oncecell_try_init_loop!(
+            self,
+            f(),
+            AwaitChange {
+                cell: self,
+                pending: None,
             }
-            let claimed = {
-                let mut init = self.init.lock();
-                claim(&mut init.in_progress, self.value.get().is_some())
-            };
-            match claimed {
-                Claim::Ready => continue,
-                Claim::Wait => {
-                    AwaitChange {
-                        cell: self,
-                        pending: None,
-                    }
-                    .await;
-                }
-                Claim::Init => {
-                    let mut guard = AbandonGuard::arm(|| self.finish_init());
-                    let result = f().await;
-                    guard.disarm();
-                    return settle_init(&self.value, result, || self.finish_init());
-                }
-            }
-        }
+            .await
+        )
     }
 
     /// Sets the value if uninitialized, waking any waiting callers.

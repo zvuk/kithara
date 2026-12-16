@@ -240,6 +240,42 @@ where
     ring.pop_slice(&mut scratch[..samples])
 }
 
+/// Shared `LiveOutput::reconfigure` body (`$this`, `$spec`, `$policy`, `$frame`).
+#[macro_export]
+macro_rules! live_output_reconfigure {
+    ($this:ident, $spec:ident, $policy:expr, $frame:expr) => {{
+        if $spec == $this.spec || !$this.control.intake.is_accepting() {
+            return;
+        }
+        let change = $crate::FormatChange {
+            spec: $spec,
+            frame: $frame,
+        };
+        if $this
+            .control
+            .intake
+            .reconfigure(&mut $this.formats, change, $policy)
+        {
+            $this.spec = $spec;
+        }
+        $this.wake.defer();
+    }};
+}
+
+/// Claim the live write latch, or return from the enclosing RT method.
+#[macro_export]
+macro_rules! live_output_write_enter {
+    ($this:ident, $frames:expr) => {{
+        if $frames == 0 {
+            return;
+        }
+        let Some(guard) = $this.control.intake.try_enter_write() else {
+            return;
+        };
+        guard
+    }};
+}
+
 #[cfg(test)]
 mod tests {
     use std::num::NonZeroU32;

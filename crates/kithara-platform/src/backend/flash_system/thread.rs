@@ -1,7 +1,7 @@
 use core::num::NonZeroUsize;
 pub use std::time::Duration;
 
-use crate::common::thread_id::thread_id_hash;
+use crate::common::{thread_id::thread_id_hash, tokio::backend_mirror::std_thread_blockers};
 
 pub type Thread = std::thread::Thread;
 pub type ThreadId = std::thread::ThreadId;
@@ -55,23 +55,7 @@ where
         .expect("BUG: spawn_named must succeed; thread creation exhausted OS resources")
 }
 
-#[track_caller]
-pub(crate) fn sleep(duration: Duration) {
-    crate::no_block::forbid("thread::sleep");
-    std::thread::sleep(duration);
-}
-
-#[track_caller]
-pub fn park() {
-    crate::no_block::forbid("thread::park");
-    std::thread::park();
-}
-
-#[track_caller]
-pub(crate) fn park_timeout(duration: Duration) {
-    crate::no_block::forbid("thread::park_timeout");
-    std::thread::park_timeout(duration);
-}
+std_thread_blockers!(pub(crate), pub, pub(crate));
 
 pub(crate) fn unpark(thread: &Thread) {
     thread.unpark();

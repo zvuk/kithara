@@ -1,5 +1,4 @@
 use std::{
-    convert::Infallible,
     future::Future,
     panic::Location,
     pin::Pin,
@@ -10,7 +9,9 @@ use std::{
 use parking_lot::Mutex;
 
 use crate::{
-    common::tokio::oncecell::{AbandonGuard, Claim, claim, settle_init},
+    common::tokio::oncecell::{
+        AbandonGuard, Claim, claim, oncecell_get_or_init, oncecell_try_init_loop, settle_init,
+    },
     flash::{
         diag::PrimKind,
         flash_ambient,
@@ -76,13 +77,7 @@ impl<T> OnceCell<T> {
         F: FnOnce() -> Fut,
         Fut: Future<Output = T>,
     {
-        match self
-            .get_or_try_init(|| async { Ok::<T, Infallible>(f().await) })
-            .await
-        {
-            Ok(value) => value,
-            Err(never) => match never {},
-        }
+        oncecell_get_or_init!(self, f)
     }
 
     /// Get the value, or run `f` to initialize it. The first caller runs `f`;
@@ -101,25 +96,7 @@ impl<T> OnceCell<T> {
         F: FnOnce() -> Fut,
         Fut: Future<Output = Result<T, E>>,
     {
-        loop {
-            if let Some(value) = self.value.get() {
-                return Ok(value);
-            }
-            let claimed = {
-                let mut init = self.init.lock();
-                claim(&mut init.in_progress, self.value.get().is_some())
-            };
-            match claimed {
-                Claim::Ready => continue,
-                Claim::Wait => AwaitChange::new(self).await,
-                Claim::Init => {
-                    let mut guard = AbandonGuard::arm(|| self.finish_init());
-                    let result = f().await;
-                    guard.disarm();
-                    return settle_init(&self.value, result, || self.finish_init());
-                }
-            }
-        }
+        oncecell_try_init_loop!(self, f(), AwaitChange::new(self).await)
     }
 }
 

@@ -33,6 +33,13 @@ pub(crate) const fn length(dim: Dim) -> Length {
     }
 }
 
+pub(crate) const fn main_length(dim: Dim) -> Length {
+    match dim {
+        Dim::Fixed(value) => Length::Fixed(value),
+        Dim::Range { .. } | Dim::Fill | Dim::Shrink => Length::Fill,
+    }
+}
+
 /// The box a `SizeSpec` composes to in the solver's own vocabulary.
 pub(crate) const fn declared(size: SizeSpec) -> Size<Length> {
     Size::new(length(size.w), length(size.h))

@@ -7,6 +7,7 @@ use masonry::{
 use num_traits::cast::AsPrimitive;
 
 use super::built::StageSize;
+pub(crate) use crate::hosts::solve::{alignment, main_length};
 use crate::{
     atoms::painter::ControlPainter,
     draw::{DrawListBuilder, Rect as DrawRect},
@@ -15,7 +16,7 @@ use crate::{
         controls::{Draws, Reading},
         hosted::HostedControlPlan,
         scroll::{Bar, Window},
-        solve::{Alignment, Length, Limits, Size},
+        solve::{Length, Limits, Size},
         window::{controls::ControlsProgram, title::TitleProgram},
     },
     interact::Input,
@@ -31,7 +32,7 @@ use crate::{
             node::Node,
         },
     },
-    module::{MeasureAxis, TextAlign},
+    module::MeasureAxis,
     mount,
     mount::{
         label::text::host::Text,
@@ -39,7 +40,6 @@ use crate::{
         window::title_bar::host::TitleBar,
     },
     render::{InputOwner, ReadValue, Skin, document::Measured},
-    size::Dim,
 };
 
 /// How one built-in control becomes a leaf of the retained tree.
@@ -426,21 +426,6 @@ fn stack(
         ctx.place_child(child, Point::ORIGIN);
     }
     size
-}
-
-pub(crate) const fn main_length(dim: Dim) -> Length {
-    match dim {
-        Dim::Fixed(value) => Length::Fixed(value),
-        Dim::Range { .. } | Dim::Fill | Dim::Shrink => Length::Fill,
-    }
-}
-
-pub(crate) const fn alignment(value: TextAlign) -> Alignment {
-    match value {
-        TextAlign::Start => Alignment::Start,
-        TextAlign::Center => Alignment::Center,
-        TextAlign::End => Alignment::End,
-    }
 }
 
 /// Who answers the pointer over this control.

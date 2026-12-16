@@ -9,10 +9,13 @@ use wasm_bindgen::JsCast;
 use wasm_safe_thread::Builder as WasmThreadBuilder;
 
 use super::sync::OnceLock;
-use crate::common::thread_id::{counted, thread_id_hash};
 pub use crate::common::{
     thread_class::{ThreadClass, set_current_class},
     thread_id::active_named_thread_count,
+};
+use crate::common::{
+    thread_id::{counted, thread_id_hash},
+    tokio::backend_mirror::thread_gate_backend,
 };
 
 /// Process-wide cell for the wasm-bindgen JS shim filename (without `.js`)
@@ -46,52 +49,7 @@ pub fn keep_worker_alive() {
 pub type Thread = wasm_safe_thread::Thread;
 pub type ThreadId = wasm_safe_thread::ThreadId;
 
-#[derive(Default)]
-pub(crate) enum GateBackend {
-    #[default]
-    Wasm,
-}
-
-impl GateBackend {
-    #[inline]
-    pub(crate) fn park_timeout(&self, duration: Duration, _poll_posts: Option<u64>) {
-        match self {
-            Self::Wasm => park_timeout(duration),
-        }
-    }
-
-    #[inline]
-    pub(crate) const fn post(&self) {
-        match self {
-            Self::Wasm => {}
-        }
-    }
-
-    #[inline]
-    pub(crate) const fn posts(&self) -> u64 {
-        match self {
-            Self::Wasm => 0,
-        }
-    }
-
-    #[inline]
-    pub(crate) fn unpark(&self, _thread_id: u64, thread: Option<&Thread>) {
-        match self {
-            Self::Wasm => {
-                if let Some(thread) = thread {
-                    unpark(thread);
-                }
-            }
-        }
-    }
-}
-
-#[inline]
-pub(crate) fn gate_instant(backend: &GateBackend) -> crate::time::Instant {
-    match backend {
-        GateBackend::Wasm => crate::time::Instant::now(),
-    }
-}
+thread_gate_backend!(Wasm);
 
 #[inline]
 pub fn yield_now() {}

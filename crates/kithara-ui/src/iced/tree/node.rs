@@ -1,5 +1,5 @@
 use iced::{
-    Alignment, Element, Length, Size,
+    Element, Length, Size,
     widget::{Space, Stack, container},
 };
 
@@ -24,7 +24,7 @@ use crate::{
     },
     ids::InternId,
     layout::Axis,
-    module::{MeasureAxis, TextAlign},
+    module::MeasureAxis,
     render::{
         ControlAction, InputOwner, Published, Skin,
         document::{
@@ -33,7 +33,7 @@ use crate::{
             Popover as DocumentPopover, SplitMount, StageMount,
         },
     },
-    size::{Dim, SizeSpec},
+    size::SizeSpec,
 };
 
 pub(super) struct IcedHost<'a, 'r> {
@@ -77,12 +77,12 @@ impl<'a> DocumentHost for IcedHost<'a, '_> {
         let flex = match group.axis() {
             Axis::Horizontal => Flex::row(children)
                 .spacing(group.gap())
-                .align(column_alignment(group.alignment()))
+                .align(solve::alignment(group.alignment()).into())
                 .width(size.0)
                 .height(size.1),
             Axis::Vertical => Flex::column(children)
                 .spacing(group.gap())
-                .align(column_alignment(group.alignment()))
+                .align(solve::alignment(group.alignment()).into())
                 .width(size.0),
         }
         .measure(group.measure())
@@ -301,7 +301,7 @@ impl<'a> DocumentHost for IcedHost<'a, '_> {
             Axis::Horizontal => Flex::row_weighted(children.into_iter().map(|cell| {
                 (
                     cell.output,
-                    Size::new(main_length(cell.size.w), Length::Fill),
+                    Size::new(Length::from(solve::main_length(cell.size.w)), Length::Fill),
                     cell.weight,
                     cell.band,
                 )
@@ -309,7 +309,7 @@ impl<'a> DocumentHost for IcedHost<'a, '_> {
             Axis::Vertical => Flex::column_weighted(children.into_iter().map(|cell| {
                 (
                     cell.output,
-                    Size::new(Length::Fill, main_length(cell.size.h)),
+                    Size::new(Length::Fill, Length::from(solve::main_length(cell.size.h))),
                     cell.weight,
                     cell.band,
                 )
@@ -372,13 +372,6 @@ fn stage<'a>(
         .into()
 }
 
-fn main_length(dim: Dim) -> Length {
-    match dim {
-        Dim::Fixed(value) => Length::Fixed(value),
-        _ => Length::Fill,
-    }
-}
-
 /// The lengths a node hands the toolkit: its declared box where it has one,
 /// and the whole room where it has none.
 fn content_size(size: Option<SizeSpec>) -> (Length, Length) {
@@ -416,14 +409,6 @@ fn wheeled<'a>(
         .into()
 }
 
-const fn column_alignment(align: TextAlign) -> Alignment {
-    match align {
-        TextAlign::Start => Alignment::Start,
-        TextAlign::Center => Alignment::Center,
-        TextAlign::End => Alignment::End,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use iced::{
@@ -443,6 +428,7 @@ mod tests {
         iced::fonts::SANS,
         ids::{Interner, SourceUri},
         render::{ReadValue, Reads, document::probe},
+        size::Dim,
     };
 
     mod consts {

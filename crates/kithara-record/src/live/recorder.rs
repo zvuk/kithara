@@ -60,30 +60,16 @@ impl RecordingOutput {
 
 impl LiveOutput for RecordingOutput {
     fn reconfigure(&mut self, spec: AudioSpec) {
-        if spec == self.spec || !self.control.intake.is_accepting() {
-            return;
-        }
-        let change = FormatChange {
+        kithara_output::live_output_reconfigure!(
+            self,
             spec,
-            frame: self.control.written_frames.load(Ordering::Acquire),
-        };
-        if self.control.intake.reconfigure(
-            &mut self.formats,
-            change,
             ReconfigurePolicy::StopAccepting,
-        ) {
-            self.spec = spec;
-        }
-        self.wake.defer();
+            self.control.written_frames.load(Ordering::Acquire)
+        );
     }
 
     fn write_stereo(&mut self, frames: usize, left: &[f32], right: &[f32]) {
-        if frames == 0 {
-            return;
-        }
-        let Some(guard) = self.control.intake.try_enter_write() else {
-            return;
-        };
+        let guard = kithara_output::live_output_write_enter!(self, frames);
         let Some(samples) = frames.checked_mul(STEREO_CHANNELS) else {
             drop(guard);
             self.overflow();

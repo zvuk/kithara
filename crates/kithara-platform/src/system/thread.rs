@@ -2,61 +2,19 @@
 pub use std::convert::identity as wrap_pool_task;
 pub use std::time::Duration;
 
-use crate::common::thread_id::{counted, thread_id_hash};
 pub use crate::common::{
     thread_class::{ThreadClass, set_current_class},
     thread_id::active_named_thread_count,
+};
+use crate::common::{
+    thread_id::{counted, thread_id_hash},
+    tokio::backend_mirror::{std_thread_blockers, thread_gate_backend},
 };
 
 pub type Thread = std::thread::Thread;
 pub type ThreadId = std::thread::ThreadId;
 
-#[derive(Default)]
-pub(crate) enum GateBackend {
-    #[default]
-    System,
-}
-
-impl GateBackend {
-    #[inline]
-    pub(crate) fn park_timeout(&self, duration: Duration, _poll_posts: Option<u64>) {
-        match self {
-            Self::System => park_timeout(duration),
-        }
-    }
-
-    #[inline]
-    pub(crate) const fn post(&self) {
-        match self {
-            Self::System => {}
-        }
-    }
-
-    #[inline]
-    pub(crate) const fn posts(&self) -> u64 {
-        match self {
-            Self::System => 0,
-        }
-    }
-
-    #[inline]
-    pub(crate) fn unpark(&self, _thread_id: u64, thread: Option<&Thread>) {
-        match self {
-            Self::System => {
-                if let Some(thread) = thread {
-                    unpark(thread);
-                }
-            }
-        }
-    }
-}
-
-#[inline]
-pub(crate) fn gate_instant(backend: &GateBackend) -> crate::time::Instant {
-    match backend {
-        GateBackend::System => crate::time::Instant::now(),
-    }
-}
+thread_gate_backend!(System);
 
 #[inline]
 pub fn yield_now() {
@@ -160,13 +118,7 @@ where
     spawn_named_uncounted(name, f)
 }
 
-/// Block the current thread for at least `duration` (real OS sleep).
-#[inline]
-#[track_caller]
-pub fn sleep(duration: Duration) {
-    crate::no_block::forbid("thread::sleep");
-    std::thread::sleep(duration);
-}
+std_thread_blockers!(pub);
 
 /// Back off a synchronous poll loop whose data is produced by another
 /// engine-visible thread (e.g. the analysis decode loop waiting on the audio
@@ -179,22 +131,6 @@ pub fn sleep(duration: Duration) {
 #[track_caller]
 pub fn paced_backoff(duration: Duration) {
     sleep(duration);
-}
-
-/// Block until the current thread is explicitly unparked.
-#[inline]
-#[track_caller]
-pub fn park() {
-    crate::no_block::forbid("thread::park");
-    std::thread::park();
-}
-
-/// Block until unparked or until `duration` elapses.
-#[inline]
-#[track_caller]
-pub fn park_timeout(duration: Duration) {
-    crate::no_block::forbid("thread::park_timeout");
-    std::thread::park_timeout(duration);
 }
 
 /// Unpark a thread parked in [`park_timeout`] (the OS park slot).

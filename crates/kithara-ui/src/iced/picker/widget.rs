@@ -1,4 +1,4 @@
-use std::{any::Any, cell::RefCell, rc::Rc};
+use std::{cell::RefCell, rc::Rc};
 
 use iced::{
     Element, Event, Length, Rectangle, Renderer, Size, Theme, Vector,
@@ -7,7 +7,7 @@ use iced::{
         layout::Layout,
         mouse, overlay, renderer,
         widget::{
-            self, Operation, Tree,
+            Operation, Tree,
             tree::{State, Tag},
         },
     },
@@ -20,7 +20,10 @@ use crate::{
     draw::Rect,
     engine::{Descriptor, Engine, PickerSnapshot, Target},
     hosts::picker::picker_selected_index,
-    iced::{picker::paint::PickerPaint, tree::engine as engine_event},
+    iced::{
+        picker::paint::PickerPaint,
+        tree::{engine as engine_event, widget_state_sync},
+    },
     interact::iced as iced_interact,
     render::{InputOwner, Published, ReadValue, Skin},
     shaping::TextContext,
@@ -52,24 +55,7 @@ pub(crate) fn scope_picker<'a>(
 }
 
 pub(crate) fn sync_picker(path: &str, snapshot: PickerSnapshot) -> impl Operation + '_ {
-    struct Sync<'a> {
-        path: &'a str,
-        snapshot: PickerSnapshot,
-    }
-
-    impl Operation for Sync<'_> {
-        fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
-            operate(self);
-        }
-
-        fn custom(&mut self, _id: Option<&widget::Id>, _bounds: Rectangle, state: &mut dyn Any) {
-            if let Some(state) = state.downcast_mut::<PickerState>() {
-                state.sync(self.path, self.snapshot);
-            }
-        }
-    }
-
-    Sync { path, snapshot }
+    widget_state_sync(path, snapshot, PickerState::sync)
 }
 
 struct PickerWidget<'a> {

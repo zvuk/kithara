@@ -152,6 +152,56 @@ macro_rules! wgsl_render_pipeline {
 
 pub(crate) use wgsl_render_pipeline;
 
+#[cfg(any(feature = "iced", feature = "masonry"))]
+macro_rules! fullscreen_triangle_pass {
+    ($wgpu:ident, $encoder:expr, $view:expr, $pipeline:expr, $bind_group:expr, $label:expr) => {{
+        let mut pass = $encoder.begin_render_pass(&$wgpu::RenderPassDescriptor {
+            label: Some($label),
+            color_attachments: &[Some($wgpu::RenderPassColorAttachment {
+                view: $view,
+                resolve_target: None,
+                depth_slice: None,
+                ops: $wgpu::Operations {
+                    load: $wgpu::LoadOp::Clear($wgpu::Color::TRANSPARENT),
+                    store: $wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+        });
+        pass.set_pipeline($pipeline);
+        pass.set_bind_group(0, $bind_group, &[]);
+        pass.draw(0..3, 0..1);
+    }};
+}
+
+#[cfg(any(feature = "iced", feature = "masonry"))]
+pub(crate) use fullscreen_triangle_pass;
+
+#[cfg(any(feature = "iced", feature = "masonry"))]
+macro_rules! rgba8_texture {
+    ($wgpu:ident, $device:expr, $size:expr, $usage:expr, $label:expr) => {
+        $device.create_texture(&$wgpu::TextureDescriptor {
+            label: Some($label),
+            size: $wgpu::Extent3d {
+                width: $size[0],
+                height: $size[1],
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: $wgpu::TextureDimension::D2,
+            format: $wgpu::TextureFormat::Rgba8Unorm,
+            usage: $usage,
+            view_formats: &[],
+        })
+    };
+}
+
+#[cfg(any(feature = "iced", feature = "masonry"))]
+pub(crate) use rgba8_texture;
+
 #[cfg(test)]
 mod tests {
     use kithara_test_utils::kithara;

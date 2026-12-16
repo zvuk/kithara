@@ -337,7 +337,7 @@ impl RetainedCanvasState for TableState {
     }
 }
 
-pub(super) fn local_rect(bounds: Rectangle) -> Rect {
+pub(in crate::iced) fn local_rect(bounds: Rectangle) -> Rect {
     Rect {
         h: bounds.height,
         w: bounds.width,

@@ -94,31 +94,16 @@ impl BroadcastOutput {
 
 impl LiveOutput for BroadcastOutput {
     fn reconfigure(&mut self, spec: AudioSpec) {
-        if spec == self.spec || !self.control.intake.is_accepting() {
-            return;
-        }
-        let change = FormatChange {
+        kithara_output::live_output_reconfigure!(
+            self,
             spec,
-            frame: self.written_frames,
-        };
-        if self
-            .control
-            .intake
-            .reconfigure(&mut self.formats, change, ReconfigurePolicy::Finish)
-        {
-            self.spec = spec;
-        }
-        self.wake.defer();
+            ReconfigurePolicy::Finish,
+            self.written_frames
+        );
     }
 
     fn write_stereo(&mut self, frames: usize, left: &[f32], right: &[f32]) {
-        if frames == 0 {
-            return;
-        }
-        let Some(guard) = self.control.intake.try_enter_write() else {
-            return;
-        };
-
+        let guard = kithara_output::live_output_write_enter!(self, frames);
         let (pushed, dropped) = push_stereo_interleaved(&mut self.pcm, frames, left, right);
         if dropped > 0 {
             self.report_drop(dropped);

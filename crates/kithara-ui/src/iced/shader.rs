@@ -5,9 +5,9 @@ use iced::{
     mouse::Cursor,
     wgpu,
     wgpu::{
-        BindingResource, BindingType, Color, FilterMode, LoadOp, SamplerBindingType,
-        SamplerDescriptor, ShaderStages, StoreOp, TextureDimension, TextureFormat,
-        TextureSampleType, TextureUsages, TextureViewDescriptor, TextureViewDimension,
+        BindingResource, BindingType, FilterMode, SamplerBindingType, SamplerDescriptor,
+        ShaderStages, TextureFormat, TextureSampleType, TextureUsages, TextureViewDescriptor,
+        TextureViewDimension,
     },
     widget::{Space, shader, shader::Shader},
 };
@@ -18,7 +18,9 @@ use crate::{
     draw::ImageId,
     hosts::shader::{
         COMPOSITE_WGSL, ShaderFrame, UniformSlotLabels, WgslPipelineConfig,
-        fragment_uniform_layout, logical_extent, uniform_buffer_slot, wgsl_render_pipeline,
+        fragment_uniform_layout, logical_extent,
+        pipeline::{fullscreen_triangle_pass, rgba8_texture},
+        uniform_buffer_slot, wgsl_render_pipeline,
     },
     render::{Published, document::Ctx},
     shader::ShaderSpec,
@@ -94,7 +96,17 @@ impl shader::Primitive for Primitive {
         if !pipeline.programs.contains_key(source) {
             pipeline.programs.insert(
                 source.clone(),
-                program_pipeline(device, &pipeline.uniform_layout, source),
+                wgsl_render_pipeline!(
+                    wgpu,
+                    device,
+                    &pipeline.uniform_layout,
+                    TextureFormat::Rgba8Unorm,
+                    WgslPipelineConfig {
+                        source,
+                        alpha_blend: false,
+                        labels: ["kithara_ui.shader.iced.program"; 3],
+                    }
+                ),
             );
         }
         let slot = pipeline
@@ -144,26 +156,14 @@ fn offscreen(
     let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
         label: Some("kithara_ui.shader.iced.encoder"),
     });
-    {
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("kithara_ui.shader.iced.pass"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: &slot.texture_view,
-                resolve_target: None,
-                depth_slice: None,
-                ops: wgpu::Operations {
-                    load: LoadOp::Clear(Color::TRANSPARENT),
-                    store: StoreOp::Store,
-                },
-            })],
-            depth_stencil_attachment: None,
-            timestamp_writes: None,
-            occlusion_query_set: None,
-        });
-        pass.set_pipeline(program);
-        pass.set_bind_group(0, &slot.uniform_bind_group, &[]);
-        pass.draw(0..3, 0..1);
-    }
+    fullscreen_triangle_pass!(
+        wgpu,
+        encoder,
+        &slot.texture_view,
+        program,
+        &slot.uniform_bind_group,
+        "kithara_ui.shader.iced.pass"
+    );
     queue.submit([encoder.finish()]);
 }
 
@@ -178,7 +178,8 @@ struct Pipeline {
 
 impl shader::Pipeline for Pipeline {
     fn new(device: &wgpu::Device, _queue: &wgpu::Queue, format: TextureFormat) -> Self {
-        let uniform_layout = uniform_layout(device);
+        let uniform_layout =
+            fragment_uniform_layout!(wgpu, device, "kithara_ui.shader.iced.uniform_layout");
         let texture_layout = texture_layout(device);
         let sampler = device.create_sampler(&SamplerDescriptor {
             label: Some("kithara_ui.shader.iced.sampler"),
@@ -266,10 +267,6 @@ impl Slot {
     }
 }
 
-fn uniform_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
-    fragment_uniform_layout!(wgpu, device, "kithara_ui.shader.iced.uniform_layout")
-}
-
 fn texture_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
     device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: Some("kithara_ui.shader.iced.texture_layout"),
@@ -292,24 +289,6 @@ fn texture_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
             },
         ],
     })
-}
-
-fn program_pipeline(
-    device: &wgpu::Device,
-    uniform_layout: &wgpu::BindGroupLayout,
-    source: &str,
-) -> wgpu::RenderPipeline {
-    wgsl_render_pipeline!(
-        wgpu,
-        device,
-        uniform_layout,
-        TextureFormat::Rgba8Unorm,
-        WgslPipelineConfig {
-            alpha_blend: false,
-            labels: ["kithara_ui.shader.iced.program"; 3],
-            source,
-        }
-    )
 }
 
 fn composite_pipeline(
@@ -337,20 +316,13 @@ fn texture(
     size: [u32; 2],
     label: &'static str,
 ) -> (wgpu::TextureView, wgpu::BindGroup) {
-    let texture = device.create_texture(&wgpu::TextureDescriptor {
-        label: Some(label),
-        size: wgpu::Extent3d {
-            width: size[0],
-            height: size[1],
-            depth_or_array_layers: 1,
-        },
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: TextureDimension::D2,
-        format: TextureFormat::Rgba8Unorm,
-        usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
-        view_formats: &[],
-    });
+    let texture = rgba8_texture!(
+        wgpu,
+        device,
+        size,
+        TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
+        label
+    );
     let view = texture.create_view(&TextureViewDescriptor::default());
     let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
         layout,

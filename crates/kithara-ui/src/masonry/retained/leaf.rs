@@ -8,7 +8,7 @@ use masonry::{
         PointerEvent, PropertiesMut, PropertiesRef, QueryCtx, RegisterCtx, UpdateCtx, Widget,
         WidgetId, WidgetRef, find_widget_under_pointer,
     },
-    kurbo::{Affine, Point, Rect as MasonryRect, Size as MasonrySize},
+    kurbo::{Affine, Point, Rect as MasonryRect},
     vello::Scene,
 };
 use num_traits::cast::AsPrimitive;
@@ -29,7 +29,11 @@ use crate::{
         CursorShape, Hit, Input, Outcome, PointerInput, PointerOwnership, PointerPhase,
         masonry::{cursor_icon, pointer_button, portable_pointer_id},
     },
-    masonry::{external::ExternalImageDeclaration, shader::ShaderDeclaration},
+    masonry::{
+        external::ExternalImageDeclaration,
+        shader::ShaderDeclaration,
+        widgets::{draw_rect, empty_layer_widget},
+    },
     module::TextAlign,
     render::{
         CustomSkin, Published, ReadValue, WindowCommand, custom::CustomWidget, document::Ctx,
@@ -527,13 +531,7 @@ where
     /// handed one would draw its row against the window origin instead of
     /// standing aside with the branch it came from.
     fn layer(&self, paint: bool) -> HostLayer<WindowCommand> {
-        let area = self.geometry.get();
-        let bounds = Rect {
-            x: area.x0.as_(),
-            y: area.y0.as_(),
-            w: area.width().as_(),
-            h: area.height().as_(),
-        };
+        let bounds = draw_rect(self.geometry.get());
         if bounds.w <= 0.0 || bounds.h <= 0.0 {
             return HostLayer::new(bounds, DrawList::default(), Vec::new());
         }
@@ -551,22 +549,6 @@ where
 {
     type Action = HostAction;
 
-    fn accessibility(
-        &mut self,
-        _ctx: &mut AccessCtx<'_>,
-        _props: &PropertiesRef<'_>,
-        _node: &mut AccessNode,
-    ) {
-    }
-
-    fn accessibility_role(&self) -> Role {
-        Role::GenericContainer
-    }
-
-    fn children_ids(&self) -> ChildrenIds {
-        ChildrenIds::new()
-    }
-
     fn find_widget_under_pointer<'ctx>(
         &'ctx self,
         ctx: QueryCtx<'ctx>,
@@ -579,15 +561,6 @@ where
 
     fn get_cursor(&self, _ctx: &QueryCtx<'_>, _pos: Point) -> CursorIcon {
         cursor_icon(self.layer(false).cursor_at(self.pointer.get()))
-    }
-
-    fn layout(
-        &mut self,
-        _ctx: &mut LayoutCtx<'_>,
-        _props: &mut PropertiesMut<'_>,
-        constraints: &BoxConstraints,
-    ) -> MasonrySize {
-        constraints.max()
     }
 
     fn make_trace_span(&self, id: WidgetId) -> Span {
@@ -635,7 +608,7 @@ where
         replay_and_append(&mut self.scratch, scene, layer.draw(), bounds);
     }
 
-    fn register_children(&mut self, _ctx: &mut RegisterCtx<'_>) {}
+    empty_layer_widget!(Role::GenericContainer);
 }
 
 pub(crate) struct DragProgram;

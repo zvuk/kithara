@@ -35,6 +35,7 @@ use crate::{
         controls::{Marked, Marks, Probe, snapped},
         immediate::cache,
         paint::PainterLength,
+        table::local_rect,
         tree::{activate, publish, scalar},
     },
     interact::{
@@ -370,7 +371,7 @@ where
             return;
         }
         let bounds = snapped(bounds);
-        let local = local(bounds);
+        let local = local_rect(bounds);
         state.mark(
             self.key(local, state.scale.get(), visual),
             || match visual {
@@ -457,16 +458,6 @@ fn hovered(reads_pointer: bool, bounds: Rectangle, cursor: Cursor) -> VisualStat
         VisualState::Hovered
     } else {
         VisualState::Idle
-    }
-}
-
-/// The box a control was given, in the coordinates its painter draws in.
-const fn local(bounds: Rectangle) -> Rect {
-    Rect {
-        h: bounds.height,
-        w: bounds.width,
-        x: 0.0,
-        y: 0.0,
     }
 }
 

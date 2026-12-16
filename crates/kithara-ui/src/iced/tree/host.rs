@@ -1,3 +1,5 @@
+use std::any::Any;
+
 use iced::{
     Border, Color, Element, Event, Length, Rectangle, Renderer, Size, Theme, Vector,
     advanced::{
@@ -9,6 +11,7 @@ use iced::{
         renderer::Quad,
         widget::{self, Operation, Tree, operation::focusable, tree::Tag},
     },
+    widget::canvas::Action,
     window,
     window::RedrawRequest,
 };
@@ -165,13 +168,8 @@ impl Host<'_> {
             pointer,
             scroll,
         };
-        let action = engine_event(&emission.path, emission.child, emission.outcome);
-        if let Some(action) = action {
-            let (message, redraw_request, _) = action.into_inner();
-            shell.request_redraw_at(redraw_request);
-            if let Some(message) = message {
-                shell.publish(message);
-            }
+        if let Some(action) = engine_event(&emission.path, emission.child, emission.outcome) {
+            publish_action(shell, action);
         }
         captured
     }
@@ -555,11 +553,7 @@ fn route_open_picker(
     };
     let captured = emission.outcome.is_captured();
     if let Some(action) = engine_event(&emission.path, emission.child, emission.outcome) {
-        let (message, redraw, _) = action.into_inner();
-        shell.request_redraw_at(redraw);
-        if let Some(message) = message {
-            shell.publish(message);
-        }
+        publish_action(shell, action);
     }
     if before != layout_tree.picker_snapshots(engine) {
         shell.request_redraw();
@@ -674,6 +668,58 @@ fn control_pointer_answered(engine: &Engine, input: Input<'_>, path: &str, answe
                 if matches!(pointer.phase, PointerPhase::Down | PointerPhase::Move | PointerPhase::Up)
         )
         && (engine.picker_snapshot(path).is_some() || engine.text_input_snapshot(path).is_some())
+}
+
+pub(super) fn absorb_shell(into: &mut Shell<'_, Published>, local: &Shell<'_, Published>) {
+    if local.is_event_captured() {
+        into.capture_event();
+    }
+    if local.is_layout_invalid() {
+        into.invalidate_layout();
+    }
+    if local.are_widgets_invalid() {
+        into.invalidate_widgets();
+    }
+    into.request_redraw_at(local.redraw_request());
+    into.input_method_mut().merge(local.input_method());
+}
+
+fn publish_action(shell: &mut Shell<'_, Published>, action: Action<Published>) {
+    let (message, redraw_request, _) = action.into_inner();
+    shell.request_redraw_at(redraw_request);
+    if let Some(message) = message {
+        shell.publish(message);
+    }
+}
+
+pub(crate) fn widget_state_sync<'a, S, T>(
+    path: &'a str,
+    value: T,
+    apply: fn(&mut S, &str, T),
+) -> impl Operation + 'a
+where
+    S: 'static,
+    T: Clone + Send + 'a,
+{
+    struct Op<'a, S, T> {
+        apply: fn(&mut S, &str, T),
+        path: &'a str,
+        value: T,
+    }
+
+    impl<S: 'static, T: Clone + Send> Operation for Op<'_, S, T> {
+        fn custom(&mut self, _id: Option<&widget::Id>, _bounds: Rectangle, state: &mut dyn Any) {
+            if let Some(state) = state.downcast_mut::<S>() {
+                (self.apply)(state, self.path, self.value.clone());
+            }
+        }
+
+        fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+            operate(self);
+        }
+    }
+
+    Op { apply, path, value }
 }
 
 #[cfg(test)]

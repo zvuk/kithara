@@ -1,7 +1,6 @@
 use core::num::NonZeroUsize;
 pub use std::convert::identity as wrap_pool_task;
 
-use crate::{common::thread_id::counted, loom::thread as backend};
 pub use crate::{
     common::{
         thread_class::{ThreadClass, set_current_class},
@@ -10,61 +9,20 @@ pub use crate::{
     },
     loom::thread::JoinHandle,
 };
+use crate::{
+    common::{
+        thread_id::counted,
+        tokio::backend_mirror::{loom_thread_mirror, thread_gate_backend},
+    },
+    loom::thread as backend,
+};
 
 pub type Thread = ::loom::thread::Thread;
 pub type ThreadId = ::loom::thread::ThreadId;
 
-#[derive(Default)]
-pub(crate) enum GateBackend {
-    #[default]
-    Loom,
-}
+thread_gate_backend!(Loom);
 
-impl GateBackend {
-    #[inline]
-    pub(crate) fn park_timeout(&self, duration: Duration, _poll_posts: Option<u64>) {
-        match self {
-            Self::Loom => backend::park_timeout(duration),
-        }
-    }
-
-    #[inline]
-    pub(crate) const fn post(&self) {
-        match self {
-            Self::Loom => {}
-        }
-    }
-
-    #[inline]
-    pub(crate) const fn posts(&self) -> u64 {
-        match self {
-            Self::Loom => 0,
-        }
-    }
-
-    #[inline]
-    pub(crate) fn unpark(&self, _thread_id: u64, thread: Option<&Thread>) {
-        match self {
-            Self::Loom => {
-                if let Some(thread) = thread {
-                    backend::unpark(thread);
-                }
-            }
-        }
-    }
-}
-
-#[inline]
-pub(crate) fn gate_instant(backend: &GateBackend) -> crate::time::Instant {
-    match backend {
-        GateBackend::Loom => crate::time::Instant::now(),
-    }
-}
-
-#[inline]
-pub fn yield_now() {
-    backend::yield_now();
-}
+loom_thread_mirror!(@yield pub);
 
 /// Give other threads the CPU while this one stays runnable: the fairness
 /// yield of a loop that still has work. Without the flash engine it is the
@@ -74,41 +32,9 @@ pub fn yield_runnable() {
     backend::yield_now();
 }
 
-#[inline]
-#[must_use]
-pub fn is_worker_thread() -> bool {
-    backend::is_worker_thread()
-}
+loom_thread_mirror!(@identity);
 
-#[inline]
-#[must_use]
-pub fn is_main_thread() -> bool {
-    backend::is_main_thread()
-}
-
-#[inline]
-pub fn assert_main_thread(label: &str) {
-    backend::assert_main_thread(label);
-}
-
-#[inline]
-pub fn assert_not_main_thread(label: &str) {
-    backend::assert_not_main_thread(label);
-}
-
-#[inline]
-#[must_use]
-pub fn current() -> Thread {
-    backend::current()
-}
-
-pub fn spawn<F, T>(f: F) -> JoinHandle<T>
-where
-    F: FnOnce() -> T + Send + 'static,
-    T: Send + 'static,
-{
-    backend::spawn(f)
-}
+loom_thread_mirror!(@spawn pub);
 
 pub fn spawn_named<F, T, N: Into<String>>(name: N, f: F) -> JoinHandle<T>
 where
@@ -127,10 +53,7 @@ where
     backend::spawn_named_uncounted(name, f)
 }
 
-#[track_caller]
-pub fn sleep(duration: Duration) {
-    backend::sleep(duration);
-}
+loom_thread_mirror!(@sleep pub);
 
 #[track_caller]
 pub fn paced_backoff(duration: Duration) {
@@ -138,26 +61,6 @@ pub fn paced_backoff(duration: Duration) {
     backend::yield_now();
 }
 
-#[track_caller]
-pub fn park() {
-    backend::park();
-}
+loom_thread_mirror!(@park pub, pub, pub);
 
-#[track_caller]
-pub fn park_timeout(duration: Duration) {
-    backend::park_timeout(duration);
-}
-
-pub fn unpark(thread: &Thread) {
-    backend::unpark(thread);
-}
-
-#[must_use]
-pub fn current_thread_id() -> u64 {
-    backend::current_thread_id()
-}
-
-#[must_use]
-pub fn available_parallelism() -> Option<NonZeroUsize> {
-    backend::available_parallelism()
-}
+loom_thread_mirror!(@thread_ids);

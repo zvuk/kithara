@@ -2,6 +2,47 @@
 
 use crate::sync::OnceLock;
 
+/// `get_or_init` body shared by flash and wasm `OnceCell` implementations.
+macro_rules! oncecell_get_or_init {
+    ($cell:expr, $f:ident) => {
+        match $cell
+            .get_or_try_init(|| async { Ok::<_, ::core::convert::Infallible>($f().await) })
+            .await
+        {
+            Ok(value) => value,
+            Err(never) => match never {},
+        }
+    };
+}
+
+/// `get_or_try_init` contention loop; `$on_wait` is the `Claim::Wait` arm.
+macro_rules! oncecell_try_init_loop {
+    ($cell:expr, $f:expr, $on_wait:expr) => {
+        loop {
+            if let Some(value) = $cell.value.get() {
+                return Ok(value);
+            }
+            let claimed = {
+                let mut init = $cell.init.lock();
+                claim(&mut init.in_progress, $cell.value.get().is_some())
+            };
+            match claimed {
+                Claim::Ready => continue,
+                Claim::Wait => $on_wait,
+                Claim::Init => {
+                    let mut guard = AbandonGuard::arm(|| $cell.finish_init());
+                    let result = ($f).await;
+                    guard.disarm();
+                    return settle_init(&$cell.value, result, || $cell.finish_init());
+                }
+            }
+        }
+    };
+}
+
+pub(crate) use oncecell_get_or_init;
+pub(crate) use oncecell_try_init_loop;
+
 /// Decision taken under the init lock for one `get_or_try_init` turn.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Claim {
