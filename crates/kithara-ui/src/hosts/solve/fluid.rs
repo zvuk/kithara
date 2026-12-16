@@ -182,7 +182,7 @@ fn rebalance_last_overflow(
     );
     last_extent = integer_cap + remaining;
     if last_extent > exact_max {
-        let remaining = shed_excess(
+        let _undistributed = shed_excess(
             items,
             allocations,
             axis,
@@ -190,9 +190,9 @@ fn rebalance_last_overflow(
             last_extent - exact_max,
             |item| maximum(item).map(f64::from),
         );
-        last_extent = exact_max + remaining;
+        last_extent = exact_max;
     }
-    allocations[last].extent = last_extent.as_();
+    allocations[last].extent = last_extent.min(exact_max).as_();
 }
 
 fn shed_excess(
