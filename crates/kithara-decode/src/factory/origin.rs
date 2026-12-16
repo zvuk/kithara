@@ -260,6 +260,7 @@ mod tests {
             source,
             &mut config,
             None,
+            crate::TrackMetadata::default(),
             hold.restore_flag(),
             |mss| {
                 WavReader::try_new(mss, FormatOptions::default())

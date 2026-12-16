@@ -102,11 +102,19 @@ pub struct TrackMetadata {
 
 impl TrackMetadata {
     /// Fill unknown fields from another metadata snapshot, preserving every
-    /// field already supplied by this snapshot.
+    /// field already supplied by this snapshot. Artwork bytes and their media
+    /// type are inherited together, only when this snapshot has no artwork.
     pub fn fill_missing_from(&mut self, missing: &Self) {
         self.album = self.album.take().or_else(|| missing.album.clone());
         self.artist = self.artist.take().or_else(|| missing.artist.clone());
-        self.artwork = self.artwork.take().or_else(|| missing.artwork.clone());
+        if self.artwork.is_none() {
+            self.artwork = missing.artwork.clone();
+            self.artwork_mime = missing
+                .artwork
+                .as_ref()
+                .and(missing.artwork_mime.as_ref())
+                .cloned();
+        }
         self.album_artist = self
             .album_artist
             .take()
@@ -123,10 +131,6 @@ impl TrackMetadata {
         self.replaygain_album_gain_db = self
             .replaygain_album_gain_db
             .or(missing.replaygain_album_gain_db);
-        self.artwork_mime = self
-            .artwork_mime
-            .take()
-            .or_else(|| missing.artwork_mime.clone());
         self.title = self.title.take().or_else(|| missing.title.clone());
     }
 }

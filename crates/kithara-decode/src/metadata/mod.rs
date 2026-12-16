@@ -1,4 +1,5 @@
 //! Bounded optional container tags, read before backend initialization.
+mod artwork;
 mod containers;
 mod extract;
 mod id3;

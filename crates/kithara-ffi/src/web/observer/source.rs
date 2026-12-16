@@ -1,10 +1,11 @@
 use js_sys::Reflect;
 use kithara::{
-    events::{Envelope, EventReceiver},
+    events::{Envelope, EventReceiver, TrackId},
     platform::{
         time::{Duration, sleep},
         tokio::{sync::broadcast::error::RecvError, task::spawn as task_spawn},
     },
+    queue::QueueEvent,
 };
 use wasm_bindgen::JsValue;
 use web_sys::{BroadcastChannel, console};
@@ -32,8 +33,9 @@ pub(crate) fn spawn(queue: &FfiQueueControl) {
     task_spawn(async move {
         run_items(item_rx).await;
     });
+    let worker_queue = queue.clone();
     task_spawn(async move {
-        run(rx).await;
+        run(rx, worker_queue).await;
     });
     spawn_duration_poll(queue);
 }
@@ -69,7 +71,7 @@ fn spawn_duration_poll(queue: &FfiQueueControl) {
     });
 }
 
-async fn run(mut rx: EventReceiver<QueueBusEvent>) {
+async fn run(mut rx: EventReceiver<QueueBusEvent>, queue: FfiQueueControl) {
     let Ok(channel) = BroadcastChannel::new(consts::EVENT_CHANNEL) else {
         console::warn_1(&JsValue::from_str(
             "kithara: BroadcastChannel unavailable in worker; event bridge disabled",
@@ -79,6 +81,17 @@ async fn run(mut rx: EventReceiver<QueueBusEvent>) {
     loop {
         match rx.recv().await {
             Ok(Envelope { event, .. }) => {
+                if let QueueBusEvent::Queue(QueueEvent::TrackMetadataChanged { id }) = &event
+                    && let Some(entry) = queue.track(*id)
+                {
+                    post_item(
+                        &channel,
+                        *id,
+                        &FfiItemEvent::TrackMetadataChanged {
+                            metadata: crate::types::FfiTrackMetadata::from(entry.metadata()),
+                        },
+                    );
+                }
                 if let Some(ffi) = to_ffi(&event) {
                     let _ = channel.post_message(&encode(&ffi));
                 }
@@ -114,22 +127,26 @@ async fn run_items(mut rx: EventReceiver<ItemBusEvent>) {
                     },
                 };
                 if let Some(track) = meta.track {
-                    let msg = encode_item_event(&item_ffi);
-                    let _ = Reflect::set(
-                        &msg,
-                        &JsValue::from_str("scope"),
-                        &JsValue::from_str("item"),
-                    );
-                    let _ = Reflect::set(
-                        &msg,
-                        &JsValue::from_str("track_id"),
-                        &JsValue::from_f64(num_traits::cast(track.as_u64()).unwrap_or(0.0)),
-                    );
-                    let _ = channel.post_message(&msg);
+                    post_item(&channel, track, &item_ffi);
                 }
             }
             Err(RecvError::Lagged(_)) => {}
             Err(RecvError::Closed) => break,
         }
     }
+}
+
+fn post_item(channel: &BroadcastChannel, track: TrackId, event: &FfiItemEvent) {
+    let msg = encode_item_event(event);
+    let _ = Reflect::set(
+        &msg,
+        &JsValue::from_str("scope"),
+        &JsValue::from_str("item"),
+    );
+    let _ = Reflect::set(
+        &msg,
+        &JsValue::from_str("track_id"),
+        &JsValue::from_f64(num_traits::cast(track.as_u64()).unwrap_or(0.0)),
+    );
+    let _ = channel.post_message(&msg);
 }

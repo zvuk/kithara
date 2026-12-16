@@ -485,6 +485,7 @@ where
             return;
         };
         record.metadata.artwork = Some(cover);
+        record.metadata.artwork_mime = None;
         self.events.push(QueueEvent::TrackMetadataChanged { id });
     }
 
@@ -866,6 +867,35 @@ mod tests {
         assert_eq!(tracks.drain_events().filter(|event| matches!(event, QueueEvent::TrackMetadataChanged { id: changed } if *changed == id)).count(), 1);
         assert!(!tracks.loaded(id, &tags));
         assert_eq!(tracks.drain_events().count(), 0);
+    }
+
+    #[kithara::test]
+    fn asynchronous_cover_replacement_clears_the_previous_mime() {
+        let id = TrackId(1);
+        let mut tracks = tracks_with(id);
+        let load = begin(&mut tracks, id);
+        tracks.loaded(
+            id,
+            &TrackMetadata {
+                artwork: Some(Arc::new(vec![1])),
+                artwork_mime: Some("image/png".into()),
+                ..TrackMetadata::default()
+            },
+        );
+        let replacement = Arc::new(vec![2, 3]);
+        tracks.place_cover(id, &load, Arc::clone(&replacement));
+        let rows = tracks.rows();
+        assert_eq!(
+            rows[0].entry.metadata().artwork.as_ref(),
+            Some(&replacement)
+        );
+        assert!(rows[0].entry.metadata().artwork_mime.is_none());
+        load.cancel();
+        tracks.place_cover(id, &load, Arc::new(vec![4]));
+        assert_eq!(
+            tracks.rows()[0].entry.metadata().artwork.as_ref(),
+            Some(&replacement)
+        );
     }
 
     #[kithara::test]

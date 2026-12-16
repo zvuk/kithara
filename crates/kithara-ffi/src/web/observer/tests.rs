@@ -931,3 +931,66 @@ fn track_metadata_item_event_round_trips_all_fields_and_absence() {
         assert_eq!(decoded, expected);
     }
 }
+
+struct ItemEvents(Arc<Mutex<Vec<FfiItemEvent>>>);
+
+impl kithara_ffi::observer::ItemObserver for ItemEvents {
+    fn on_event(&self, event: FfiItemEvent) {
+        self.0.lock().push(event);
+    }
+}
+
+#[wasm_bindgen_test]
+async fn resolved_queue_metadata_reaches_the_item_observer_and_state() {
+    let player = Arc::new(surface_player());
+    let mut body = b"TIT2\0\0\0\x0e\0\0\x03Worker title!".to_vec();
+    let mut bytes = b"ID3\x03\0\0\0\0\0".to_vec();
+    bytes.push(u8::try_from(body.len()).expect("small ID3 tag"));
+    bytes.append(&mut body);
+    bytes.extend(b"RIFF\x26\0\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x80\xbb\0\0\0\x77\x01\0\x02\0\x10\0data\x02\0\0\0\0\0");
+    let blob =
+        web_sys::Blob::new_with_u8_array_sequence(&Array::of1(&Uint8Array::from(bytes.as_slice())))
+            .expect("tagged WAV blob");
+    let url_type = Reflect::get(&js_sys::global(), &JsValue::from_str("URL")).expect("URL type");
+    let create = Reflect::get(&url_type, &JsValue::from_str("createObjectURL"))
+        .expect("createObjectURL")
+        .dyn_into::<Function>()
+        .expect("function");
+    let url = create
+        .call1(&url_type, &blob)
+        .expect("blob URL")
+        .as_string()
+        .expect("URL string");
+    let item = caller_item(&url);
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let observer = item.add_observer(Arc::new(ItemEvents(Arc::clone(&events))));
+    player
+        .append(Arc::clone(&item))
+        .expect("append caller item");
+    player
+        .select(&item, types::FfiTransition::Cut)
+        .expect("select pending item");
+    wait_until(Duration::from_secs(10), "worker metadata delivery", || {
+        player.tick_js();
+        events.lock().iter().any(|event| matches!(event,
+            FfiItemEvent::TrackMetadataChanged { metadata } if metadata.title.as_deref() == Some("Worker title!")))
+    }).await.expect("queue resolves tags and worker publishes them to the item");
+    assert_eq!(
+        item.state().metadata.title.as_deref(),
+        Some("Worker title!")
+    );
+    player.tick_js();
+    assert_eq!(
+        item.state().metadata.title.as_deref(),
+        Some("Worker title!")
+    );
+    item.remove_observer(observer);
+    player.remove_all_items();
+    let revoke = Reflect::get(&url_type, &JsValue::from_str("revokeObjectURL"))
+        .expect("revokeObjectURL")
+        .dyn_into::<Function>()
+        .expect("function");
+    revoke
+        .call1(&url_type, &JsValue::from_str(&url))
+        .expect("revoke fixture URL");
+}

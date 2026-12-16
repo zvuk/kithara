@@ -9,7 +9,11 @@ use crate::{
     test_pools::{pools, pools_with_budget},
 };
 
-const PNG_HEADER: &[u8] = b"\x89PNG\r\n\x1a\n";
+const PNG: &[u8] = include_bytes!("fixtures/cover.png");
+const JPEG: &[u8] = include_bytes!("fixtures/cover.jpg");
+const BMP: &[u8] = include_bytes!("fixtures/cover.bmp");
+const GIF: &[u8] = include_bytes!("fixtures/cover.gif");
+const WEBP: &[u8] = include_bytes!("fixtures/cover.webp");
 
 fn extract<R: Read + Seek + ?Sized>(source: &mut R) -> io::Result<TrackMetadata> {
     super::extract::extract(source, &pools())
@@ -72,18 +76,24 @@ fn utf16_tags_preserve_bom_order_and_replace_unpaired_surrogates() {
 
 #[kithara::test]
 fn id3_unsynchronization_compacts_pooled_picture_bytes() {
-    let mut bytes = id3(&[("APIC", b"\x03image/jpeg\0\x03\0\xff\xd8\xff\0\xe0")]);
+    let mut picture = b"\x03image/jpeg\0\x03\0".to_vec();
+    for &byte in JPEG {
+        picture.push(byte);
+        if byte == 0xff {
+            picture.push(0);
+        }
+    }
+    let mut bytes = id3(&[("APIC", &picture)]);
     bytes[5] = 0x80;
     let tags = extract(&mut Cursor::new(bytes)).expect("extract");
-    assert_eq!(
-        tags.artwork.as_deref().map(Vec::as_slice),
-        Some(b"\xff\xd8\xff\xe0".as_slice())
-    );
+    assert_eq!(tags.artwork.as_deref().map(Vec::as_slice), Some(JPEG));
     assert_eq!(tags.artwork_mime.as_deref(), Some("image/jpeg"));
 }
 
 #[kithara::test]
 fn id3_tags_are_sanitized_and_typed() {
+    let mut picture = b"\x03image/png\0\x03\0".to_vec();
+    picture.extend(PNG);
     let bytes = id3(&[
         ("TIT2", b"\x03 \x1b[31mTitle\x1b[0m\x07\0 "),
         ("TPE1", b"\x03Artist"),
@@ -94,7 +104,7 @@ fn id3_tags_are_sanitized_and_typed() {
         ("TKEY", b"\x03Am"),
         ("TXXX", b"\x03replaygain_track_gain\0-7.5 dB"),
         ("TXXX", b"\x03REPLAYGAIN_ALBUM_GAIN\0+2.0 dB"),
-        ("APIC", b"\x03image/png\0\x03\0\x89PNG\r\n\x1a\n"),
+        ("APIC", &picture),
     ]);
     let mut source = Cursor::new(bytes);
     let tags = extract(&mut source).expect("restored source");
@@ -108,7 +118,7 @@ fn id3_tags_are_sanitized_and_typed() {
     assert_eq!(tags.initial_key.as_deref(), Some("Am"));
     assert_eq!(tags.replaygain_track_gain_db, Some(-7.5));
     assert_eq!(tags.replaygain_album_gain_db, Some(2.0));
-    assert_eq!(tags.artwork.as_deref().map(Vec::as_slice), Some(PNG_HEADER));
+    assert_eq!(tags.artwork.as_deref().map(Vec::as_slice), Some(PNG));
     assert_eq!(tags.artwork_mime.as_deref(), Some("image/png"));
 }
 
@@ -124,11 +134,11 @@ fn flac_comments_and_picture_are_extracted() {
     picture.extend(b"image/png");
     picture.extend([0; 20]);
     picture.extend(
-        u32::try_from(PNG_HEADER.len())
+        u32::try_from(PNG.len())
             .expect("PNG header length")
             .to_be_bytes(),
     );
-    picture.extend(PNG_HEADER);
+    picture.extend(PNG);
     let mut bytes = b"fLaC".to_vec();
     for (kind, data) in [(4u8, comments), (0x86, picture)] {
         bytes.push(kind);
@@ -137,7 +147,7 @@ fn flac_comments_and_picture_are_extracted() {
     }
     let tags = extract(&mut Cursor::new(bytes)).expect("extract");
     assert_eq!(tags.title.as_deref(), Some("Flac title"));
-    assert_eq!(tags.artwork.as_deref().map(Vec::as_slice), Some(PNG_HEADER));
+    assert_eq!(tags.artwork.as_deref().map(Vec::as_slice), Some(PNG));
 }
 
 #[kithara::test]
@@ -227,10 +237,30 @@ fn malformed_prefix_corpus_never_panics_and_restores_cursor() {
 
 #[kithara::test]
 fn exact_artwork_limit_is_retained_and_larger_payload_is_rejected() {
+    // A legal ancillary chunk fills the image to the exact artwork budget.
+    let mut image = PNG[..PNG.len() - 12].to_vec();
+    let padding = MAX_EMBEDDED_ARTWORK_BYTES - PNG.len() - 12;
+    image.extend(
+        u32::try_from(padding)
+            .expect("bounded padding")
+            .to_be_bytes(),
+    );
+    image.extend(b"paDd");
+    image.resize(image.len() + padding, 0);
+    let crc = image[image.len() - padding - 4..]
+        .iter()
+        .fold(0xffff_ffffu32, |mut crc, byte| {
+            crc ^= u32::from(*byte);
+            for _ in 0..8 {
+                crc = (crc >> 1) ^ (0xedb8_8320 & (0u32.wrapping_sub(crc & 1)));
+            }
+            crc
+        })
+        ^ 0xffff_ffff;
+    image.extend(crc.to_be_bytes());
+    image.extend(&PNG[PNG.len() - 12..]);
     let mut picture = b"\x03image/png\0\x03\0".to_vec();
-    let size = picture.len() + MAX_EMBEDDED_ARTWORK_BYTES;
-    picture.extend(PNG_HEADER);
-    picture.resize(size, 1);
+    picture.extend(image);
     let tags = extract(&mut Cursor::new(id3(&[("APIC", &picture)]))).expect("extract");
     assert_eq!(
         tags.artwork.as_ref().map(|bytes| bytes.len()),
@@ -275,34 +305,100 @@ fn malformed_artwork_is_omitted_without_losing_text_tags() {
 }
 
 #[kithara::test]
-fn artwork_requires_a_recognized_image_signature() {
+fn artwork_requires_complete_image_framing() {
     for (bytes, mime) in [
-        (PNG_HEADER, "image/png"),
-        (b"\xff\xd8\xff".as_slice(), "image/jpeg"),
-        (b"RIFF\0\0\0\0WEBP".as_slice(), "image/webp"),
-        (b"GIF87a".as_slice(), "image/gif"),
-        (b"GIF89a".as_slice(), "image/gif"),
-        (b"BM".as_slice(), "image/bmp"),
+        (PNG, "image/png"),
+        (JPEG, "image/jpeg"),
+        (BMP, "image/bmp"),
+        (GIF, "image/gif"),
+        (WEBP, "image/webp"),
     ] {
         let mut tags = TrackMetadata::default();
         tags.picture(bytes, "image/unknown");
         assert_eq!(tags.artwork.as_deref().map(Vec::as_slice), Some(bytes));
         assert_eq!(tags.artwork_mime.as_deref(), Some(mime));
+        for end in 0..bytes.len() {
+            let mut picture = b"\x03image/unknown\0\x03\0".to_vec();
+            picture.extend(&bytes[..end]);
+            let tags = extract(&mut Cursor::new(id3(&[
+                ("APIC", &picture),
+                ("TIT2", b"\x03Retained"),
+            ])))
+            .expect("extract");
+            assert!(tags.artwork.is_none(), "{mime} prefix {end}");
+            assert!(tags.artwork_mime.is_none());
+            assert_eq!(tags.title.as_deref(), Some("Retained"));
+        }
     }
-    for bytes in [
-        b"PNG".as_slice(),
-        b"\x89PNG\r\n\x1a",
-        b"\xff\xd8",
-        b"RIFF\0\0\0\0WEB",
-        b"GIF89",
-        b"B",
-        b"",
-    ] {
-        let mut tags = TrackMetadata::default();
-        tags.picture(bytes, "image/png");
+    let mut malformed_png = PNG.to_vec();
+    malformed_png[8..12].copy_from_slice(&u32::MAX.to_be_bytes());
+    let mut malformed_jpeg = JPEG.to_vec();
+    malformed_jpeg[4..6].copy_from_slice(&u16::MAX.to_be_bytes());
+    let mut malformed_bmp = BMP.to_vec();
+    malformed_bmp[2..6].copy_from_slice(&54u32.to_le_bytes());
+    for image in [malformed_png, malformed_jpeg, malformed_bmp] {
+        let mut picture = b"\x03image/unknown\0\x03\0".to_vec();
+        picture.extend(image);
+        let tags = extract(&mut Cursor::new(id3(&[
+            ("APIC", &picture),
+            ("TIT2", b"\x03Retained"),
+        ])))
+        .expect("extract");
         assert!(tags.artwork.is_none());
-        assert!(tags.artwork_mime.is_none());
+        assert_eq!(tags.title.as_deref(), Some("Retained"));
     }
+}
+
+#[kithara::test]
+fn mp4_text_respects_the_data_type_indicator() {
+    for (kind, payload, expected) in [
+        (
+            2u8,
+            "\u{41c}\u{443}\u{437}\u{44b}\u{43a}\u{430} \u{1f3b5}"
+                .encode_utf16()
+                .flat_map(u16::to_be_bytes)
+                .collect::<Vec<_>>(),
+            Some("\u{41c}\u{443}\u{437}\u{44b}\u{43a}\u{430} \u{1f3b5}"),
+        ),
+        (1, "Caf\u{e9}".as_bytes().to_vec(), Some("Caf\u{e9}")),
+        (2, vec![0, 65, 0], None),
+        (21, vec![0, 65], None),
+    ] {
+        let mut data = vec![0, 0, 0, kind, 0, 0, 0, 0];
+        data.extend(payload);
+        let mut meta = vec![0; 4];
+        meta.extend(atom(*b"ilst", &atom(*b"\xa9nam", &atom(*b"data", &data))));
+        let mut bytes = atom(*b"ftyp", b"M4A \0\0\0\0");
+        bytes.extend(atom(*b"moov", &atom(*b"meta", &meta)));
+        let tags = extract(&mut Cursor::new(bytes)).expect("extract");
+        assert_eq!(tags.title.as_deref(), expected);
+    }
+}
+
+#[kithara::test]
+fn artwork_merge_preserves_the_bytes_and_mime_pair() {
+    let embedded = TrackMetadata {
+        artwork: Some(kithara_platform::sync::Arc::new(PNG.to_vec())),
+        artwork_mime: Some("image/png".into()),
+        ..TrackMetadata::default()
+    };
+    for mime in [None, Some("image/jpeg".to_owned())] {
+        let mut explicit = TrackMetadata {
+            artwork: Some(kithara_platform::sync::Arc::new(JPEG.to_vec())),
+            artwork_mime: mime.clone(),
+            ..TrackMetadata::default()
+        };
+        explicit.fill_missing_from(&embedded);
+        assert_eq!(explicit.artwork.as_deref().map(Vec::as_slice), Some(JPEG));
+        assert_eq!(explicit.artwork_mime, mime);
+    }
+    let mut absent = TrackMetadata {
+        artwork_mime: Some("image/jpeg".into()),
+        ..TrackMetadata::default()
+    };
+    absent.fill_missing_from(&embedded);
+    assert_eq!(absent.artwork, embedded.artwork);
+    assert_eq!(absent.artwork_mime, embedded.artwork_mime);
 }
 
 #[cfg(all(not(target_arch = "wasm32"), any(feature = "symphonia", apple_backend)))]

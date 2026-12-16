@@ -16,9 +16,10 @@ use crate::{
 };
 
 pub(super) fn open_reader<B, S>(
-    mut source: BoxedSource,
+    source: BoxedSource,
     config: &mut DecoderConfig<B, S>,
     block_align: Option<NonZeroU16>,
+    metadata: crate::TrackMetadata,
     origin_restore: Option<Arc<AtomicBool>>,
     open: impl FnOnce(MediaSourceStream<'static>) -> DecodeResult<Box<dyn FormatReader>>,
 ) -> DecodeResult<SymphoniaDemuxer>
@@ -26,7 +27,6 @@ where
     B: ResamplerBackend,
     S: HasPool<u8> + HasPool<f32> + Send + Sync + 'static,
 {
-    let metadata = crate::metadata::extract(&mut *source, &config.pools)?;
     let control = config
         .reader_control
         .clone()

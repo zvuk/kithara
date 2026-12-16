@@ -267,7 +267,24 @@ fn mp4_value(tags: &mut TrackMetadata, kind: [u8; 4], bytes: &[u8]) -> Option<St
         b"tmpo" if payload.len() >= 2 => {
             tags.bpm = Some(f32::from(u16::from_be_bytes([payload[0], payload[1]])));
         }
-        _ => return Some(String::from_utf8_lossy(payload).into_owned()),
+        _ => {
+            return match u32::from_be_bytes([0, bytes[1], bytes[2], bytes[3]]) {
+                1 => Some(String::from_utf8_lossy(payload).into_owned()),
+                2 if payload.len().is_multiple_of(2) => Some(
+                    char::decode_utf16(
+                        payload
+                            .as_chunks::<2>()
+                            .0
+                            .iter()
+                            .copied()
+                            .map(u16::from_be_bytes),
+                    )
+                    .map(|ch| ch.unwrap_or(char::REPLACEMENT_CHARACTER))
+                    .collect(),
+                ),
+                _ => None,
+            };
+        }
     }
     None
 }
