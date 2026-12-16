@@ -5830,6 +5830,7 @@ dependencies = [
  "kithara-bufpool",
  "kithara-config",
  "kithara-decode",
+ "kithara-dsp",
  "kithara-resampler",
  "kithara-stream",
  "kithara-test-fixtures",
