@@ -38,25 +38,55 @@ pub struct OutputDeviceSnapshot {
     pub reroute_reason: Option<String>,
 }
 
+#[cfg(any(test, all(feature = "backend-cpal", not(target_arch = "wasm32"))))]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum ResolvedOutput<T> {
+    Selected(T),
+    Fallback(T),
+}
+
 impl OutputDeviceSnapshot {
     #[cfg(any(test, all(feature = "backend-cpal", not(target_arch = "wasm32"))))]
     pub(crate) fn resolve<T>(
         &mut self,
         devices: impl IntoIterator<Item = (OutputDeviceId, T)>,
         default: impl FnOnce() -> Option<T>,
-    ) -> Option<T> {
-        if let OutputDeviceSelection::Named(id) = &self.requested
-            && !self.fell_back_to_default
-        {
-            if let Some((_, device)) = devices.into_iter().find(|(uid, _)| uid == id) {
-                return Some(device);
+    ) -> Option<ResolvedOutput<T>> {
+        if let OutputDeviceSelection::Named(id) = &self.requested {
+            if !self.fell_back_to_default
+                && let Some((_, device)) = devices.into_iter().find(|(uid, _)| uid == id)
+            {
+                return Some(ResolvedOutput::Selected(device));
             }
-            self.unavailable();
+            return match default() {
+                Some(device) => Some(ResolvedOutput::Fallback(device)),
+                None => {
+                    self.unavailable();
+                    None
+                }
+            };
         }
-        default()
+        match default() {
+            Some(device) => Some(ResolvedOutput::Selected(device)),
+            None => {
+                self.unavailable();
+                None
+            }
+        }
     }
 
     pub(crate) fn unavailable(&mut self) {
+        self.fell_back_to_default = false;
+        self.reroute_reason = Some(match &self.requested {
+            OutputDeviceSelection::Named(id) => {
+                format!("Audio output {} is unavailable", id.as_ref())
+            }
+            OutputDeviceSelection::Default => "Audio output is unavailable".to_owned(),
+        });
+        self.active = None;
+    }
+
+    pub(crate) fn commit_fallback(&mut self) {
         if let OutputDeviceSelection::Named(id) = &self.requested {
             self.fell_back_to_default = true;
             self.reroute_reason = Some(format!(
@@ -64,7 +94,6 @@ impl OutputDeviceSnapshot {
                 id.as_ref()
             ));
         }
-        self.active = None;
     }
 }
 
@@ -152,22 +181,30 @@ mod tests {
         let mut route = OutputDeviceSnapshot::default();
         assert_eq!(
             route.resolve(devices(), || Some(("OS default", 0))),
-            Some(("OS default", 0))
+            Some(ResolvedOutput::Selected(("OS default", 0)))
         );
         route.requested = OutputDeviceSelection::Named(OutputDeviceId::from("uid:2".to_owned()));
         let resolved = route.resolve(devices(), || None);
-        assert_eq!(resolved, Some(("USB DAC", 2)));
+        assert_eq!(resolved, Some(ResolvedOutput::Selected(("USB DAC", 2))));
         assert!(!route.fell_back_to_default);
         route.requested = OutputDeviceSelection::Named(OutputDeviceId::from("missing".to_owned()));
         assert_eq!(
             route.resolve(devices(), || Some(("OS default", 0))),
-            Some(("OS default", 0))
+            Some(ResolvedOutput::Fallback(("OS default", 0)))
         );
+        assert!(!route.fell_back_to_default);
+        assert!(route.reroute_reason.is_none());
+        route.commit_fallback();
         assert!(route.fell_back_to_default);
+        assert!(
+            route.reroute_reason.as_deref().is_some_and(
+                |reason| reason.contains("missing") && reason.contains("System Default")
+            )
+        );
     }
 
     #[kithara::test]
-    fn missing_route_preserves_requested_uid_and_names_the_displaced_device() {
+    fn missing_route_preserves_requested_uid_and_commits_fallback_after_startup() {
         let requested = OutputDeviceSelection::Named(OutputDeviceId::from("usb:42".to_owned()));
         let mut snapshot = OutputDeviceSnapshot {
             requested: requested.clone(),
@@ -175,13 +212,15 @@ mod tests {
         };
         snapshot.unavailable();
         assert_eq!(snapshot.requested, requested);
+        assert!(!snapshot.fell_back_to_default);
+        assert!(snapshot.reroute_reason.as_deref().is_some_and(|reason| {
+            reason.contains("usb:42") && !reason.contains("System Default")
+        }));
+        snapshot.commit_fallback();
         assert!(snapshot.fell_back_to_default);
-        assert!(
-            snapshot
-                .reroute_reason
-                .as_deref()
-                .is_some_and(|reason| reason.contains("usb:42"))
-        );
+        assert!(snapshot.reroute_reason.as_deref().is_some_and(|reason| {
+            reason.contains("usb:42") && reason.contains("System Default")
+        }));
     }
 
     #[kithara::test]

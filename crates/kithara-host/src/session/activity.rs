@@ -96,10 +96,14 @@ pub(crate) fn sync_stream_activity<T: StreamControl, S>(
     if let Some(SessionStream::Realtime { _backend: backend }) = &mut state.stream
         && let Some(reason) = backend.take_route_change()
     {
+        state.record_route_change(reason);
         if reason == kithara_play::RouteChangeReason::OldDeviceUnavailable {
+            state.pending_fallback = matches!(
+                state.output_device.requested,
+                crate::OutputDeviceSelection::Named(_)
+            );
             state.output_device.unavailable();
         }
-        state.pending_route_change = Some(reason);
         return invalidate_audio_route(state, "output route changed");
     }
     if !matches!(

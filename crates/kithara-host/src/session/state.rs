@@ -258,10 +258,17 @@ pub(crate) struct SessionBufferConfig {
     pub(crate) declick_frames: Option<NonZeroU32>,
 }
 
+#[derive(Clone, Debug)]
+pub(crate) struct PendingRouteChange {
+    pub(crate) reason: kithara_play::RouteChangeReason,
+    pub(crate) previous_route: kithara_play::RouteDescription,
+}
+
 pub(crate) struct SessionState<T, S> {
     pub(crate) settled: Vec<crate::HostSettled>,
     pub(crate) output_device: crate::OutputDeviceSnapshot,
-    pub(crate) pending_route_change: Option<kithara_play::RouteChangeReason>,
+    pub(crate) pending_route_change: Option<PendingRouteChange>,
+    pub(crate) pending_fallback: bool,
     /// The single clock read and delivery leads for the current owner pass.
     pub(crate) iteration_clock: Option<crate::PassClock>,
     /// Wall-time delivery lead, absent for a runtime that drains before rendering.
@@ -324,14 +331,14 @@ impl<T, S> SessionState<T, S> {
     /// Creates session state with its own musical-grid topology, asking for
     /// the output at the sample rate its settings name.
     #[must_use]
-    pub(crate) fn new<F>(
+    pub(crate) fn new<F, E>(
         root: HostRoot,
         root_view: RootView,
         buffers: SessionBufferConfig,
         output: SessionOutput<S>,
         settings: Live<HostSettings, HostProtocol>,
         channel_config: ScopedConfig,
-        start_stream_fn: F,
+        mut start_stream_fn: F,
     ) -> Self
     where
         F: FnMut(
@@ -340,9 +347,10 @@ impl<T, S> SessionState<T, S> {
                 &mut [DeckNode],
                 Option<SessionStream<T>>,
                 &mut crate::OutputDeviceSnapshot,
-            ) -> Result<SessionStream<T>, String>
+            ) -> Result<SessionStream<T>, E>
             + Send
             + 'static,
+        E: Into<super::protocol::StreamStartError>,
     {
         let grid_id = root.id();
         let mut generation = SessionGridGeneration::new(grid_id);
@@ -350,6 +358,7 @@ impl<T, S> SessionState<T, S> {
         let state = Self {
             output_device: crate::OutputDeviceSnapshot::default(),
             pending_route_change: None,
+            pending_fallback: false,
             timeline: SessionTimeline::new(settings.config().trajectory()),
             tempo_admission: crate::owner::tempo::TempoAdmission::default(),
             settings,
@@ -360,7 +369,9 @@ impl<T, S> SessionState<T, S> {
             session_metronome_node_id: None,
             root,
             root_view,
-            start_stream_fn: Box::new(start_stream_fn),
+            start_stream_fn: Box::new(move |ctx, rate, decks, previous, output_device| {
+                start_stream_fn(ctx, rate, decks, previous, output_device).map_err(Into::into)
+            }),
             ctx: None,
             retired_contexts: Vec::new(),
             stream: None,
@@ -455,20 +466,36 @@ impl<T, S> SessionState<T, S> {
         FrameCount::new(publication_frames.saturating_add(block_frames))
     }
 
+    pub(crate) fn record_route_change(&mut self, reason: kithara_play::RouteChangeReason) {
+        let previous_route = self.active_route_description();
+        self.pending_route_change = Some(PendingRouteChange {
+            reason,
+            previous_route,
+        });
+    }
+
+    fn active_route_description(&self) -> kithara_play::RouteDescription {
+        self.output_device.active.as_ref().map_or_else(
+            kithara_play::RouteDescription::default,
+            |device| {
+                kithara_play::RouteDescription::new(vec![kithara_play::PortDescription::new(
+                    kithara_play::PortType::LineOut,
+                    device.name.clone(),
+                    device.id.as_ref().to_owned(),
+                )])
+            },
+        )
+    }
+
     pub(crate) fn publish_route_change(&mut self) {
-        let Some(reason) = self.pending_route_change.take() else {
+        let Some(change) = self.pending_route_change.take() else {
             return;
-        };
-        let reason = if self.output_device.fell_back_to_default {
-            kithara_play::RouteChangeReason::OldDeviceUnavailable
-        } else {
-            reason
         };
         for deck in &self.deck_nodes {
             if let Some(bus) = &deck.bus {
                 bus.publish(kithara_play::SessionEvent::RouteChanged {
-                    reason,
-                    previous_route: kithara_play::RouteDescription::default(),
+                    reason: change.reason,
+                    previous_route: change.previous_route.clone(),
                 });
             }
         }
@@ -569,7 +596,7 @@ fn create_firewheel_context<T, S>(state: &mut SessionState<T, S>) -> Result<(), 
         Ok(stream) => stream,
         Err(error) => {
             state.reserved_session_grid = Some(session_grid);
-            return Err(error);
+            return Err(SessionError::StreamStart(error.to_string()));
         }
     };
     state.ctx = Some(ctx);

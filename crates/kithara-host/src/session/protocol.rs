@@ -8,6 +8,40 @@ pub(crate) use kithara_play::{SessionError, SessionSampleRate};
 
 use crate::session::context::SessionGraph;
 
+#[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
+#[error("{message}")]
+pub(crate) struct StreamStartError {
+    message: String,
+    recoverable: bool,
+}
+
+impl StreamStartError {
+    pub(crate) fn recoverable(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            recoverable: true,
+        }
+    }
+
+    #[cfg(any(test, not(target_arch = "wasm32")))]
+    pub(crate) fn terminal(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            recoverable: false,
+        }
+    }
+
+    pub(crate) const fn is_recoverable(&self) -> bool {
+        self.recoverable
+    }
+}
+
+impl From<String> for StreamStartError {
+    fn from(message: String) -> Self {
+        Self::recoverable(message)
+    }
+}
+
 pub(crate) type StartStreamFn<T> = Box<
     dyn FnMut(
             &mut SessionGraph,
@@ -15,7 +49,7 @@ pub(crate) type StartStreamFn<T> = Box<
             &mut [super::state::DeckNode],
             Option<super::state::SessionStream<T>>,
             &mut crate::OutputDeviceSnapshot,
-        ) -> Result<super::state::SessionStream<T>, String>
+        ) -> Result<super::state::SessionStream<T>, StreamStartError>
         + Send
         + 'static,
 >;

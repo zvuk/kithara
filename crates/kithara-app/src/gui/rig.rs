@@ -161,6 +161,7 @@ impl Rig {
             broadcast,
             Arc::clone(&snapshots),
             analysis,
+            Vec::new,
         );
         let ui = Kithara::mounted(boot, Id::unique());
 

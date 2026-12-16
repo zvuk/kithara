@@ -14,7 +14,10 @@ use firewheel::{
 use tracing::debug;
 
 use super::{config::cpal_config, stream::NativeStream};
-use crate::session::context::SessionGraph;
+use crate::{
+    output_device::ResolvedOutput,
+    session::{context::SessionGraph, protocol::StreamStartError},
+};
 
 /// The selected device and its supported output format, before graph activation.
 pub(in crate::session::native_engine) struct AcquiredOutput {
@@ -94,13 +97,56 @@ impl AcquiredOutput {
     }
 }
 
+#[derive(Debug)]
+enum StartDeviceError {
+    Cpal(cpal::Error),
+    Graph(String),
+}
+
+impl StartDeviceError {
+    fn is_device_loss(&self) -> bool {
+        matches!(
+            self,
+            Self::Cpal(error)
+                if matches!(
+                    error.kind(),
+                    cpal::ErrorKind::DeviceNotAvailable | cpal::ErrorKind::StreamInvalidated
+                )
+        )
+    }
+
+    fn into_stream_start_error(self) -> StreamStartError {
+        match self {
+            Self::Cpal(error) => {
+                if matches!(
+                    error.kind(),
+                    cpal::ErrorKind::PermissionDenied
+                        | cpal::ErrorKind::UnsupportedConfig
+                        | cpal::ErrorKind::UnsupportedOperation
+                ) {
+                    StreamStartError::terminal(error.to_string())
+                } else {
+                    StreamStartError::recoverable(error.to_string())
+                }
+            }
+            Self::Graph(message) => StreamStartError::recoverable(message),
+        }
+    }
+}
+
+impl From<cpal::Error> for StartDeviceError {
+    fn from(error: cpal::Error) -> Self {
+        Self::Cpal(error)
+    }
+}
+
 pub(super) fn start_device(
     ctx: &mut SessionGraph,
     sample_rate: u32,
     max_sample_rate: NonZeroU32,
     output_block_frames: Option<NonZeroU32>,
     route: &mut crate::OutputDeviceSnapshot,
-) -> Result<NativeStream, String> {
+) -> Result<NativeStream, StreamStartError> {
     debug!(sample_rate, "starting cpal stream");
     let host = cpal::default_host();
     let devices = host
@@ -115,7 +161,7 @@ pub(super) fn start_device(
     let default_id = host
         .default_output_device()
         .and_then(|device| device.id().ok());
-    let (device, active) = open_output(
+    start_output(
         route,
         devices,
         || host.default_output_device(),
@@ -130,50 +176,83 @@ pub(super) fn start_device(
             if let Some(active) = &mut active {
                 active.channels = acquired.config.channels;
             }
-            Ok((acquired.open()?, active))
+            let device = acquired.open()?;
+            device
+                .reserve_processor()
+                .map_err(StartDeviceError::Graph)?;
+            ctx.cycle_detected()
+                .map_err(|error| StartDeviceError::Graph(error.to_string()))?;
+            if ctx.is_active() {
+                return Err(StartDeviceError::Graph(
+                    ActivateError::AlreadyActive.to_string(),
+                ));
+            }
+            let processor = ctx
+                .activate(device.info)
+                .map_err(|error| StartDeviceError::Graph(error.to_string()))?;
+            let stream = device.start(processor)?;
+            Ok((stream, active))
         },
     )
-    .map_err(|error| error.to_string())?;
-    device.reserve_processor()?;
-    ctx.cycle_detected().map_err(|error| error.to_string())?;
-    if ctx.is_active() {
-        return Err(ActivateError::AlreadyActive.to_string());
-    }
-    let processor = ctx
-        .activate(device.info)
-        .map_err(|error| error.to_string())?;
-    let stream = device.start(processor)?;
-    route.active = active;
-    Ok(stream)
+    .map_err(StartDeviceError::into_stream_start_error)
 }
 
-/// Resolves and opens one route; only a disappearing pinned device retries default.
-fn open_output<D, T>(
+/// Resolves, opens, and starts one route; only a disappearing pinned device retries default once.
+fn start_output<D, T>(
     route: &mut crate::OutputDeviceSnapshot,
     devices: impl IntoIterator<Item = (crate::OutputDeviceId, D)>,
     mut default: impl FnMut() -> Option<D>,
-    mut open: impl FnMut(D) -> Result<T, cpal::Error>,
-) -> Result<T, cpal::Error> {
+    mut start: impl FnMut(D) -> Result<(T, Option<crate::OutputDeviceInfo>), StartDeviceError>,
+) -> Result<T, StartDeviceError> {
     route.active = None;
-    let device = route
-        .resolve(devices, &mut default)
-        .ok_or_else(|| cpal::Error::new(cpal::ErrorKind::DeviceNotAvailable))?;
-    let named = matches!(&route.requested, crate::OutputDeviceSelection::Named(_))
-        && !route.fell_back_to_default;
-    match open(device) {
-        Err(error)
-            if named
-                && matches!(
-                    error.kind(),
-                    cpal::ErrorKind::DeviceNotAvailable | cpal::ErrorKind::StreamInvalidated
-                ) =>
-        {
-            route.unavailable();
-            let device =
-                default().ok_or_else(|| cpal::Error::new(cpal::ErrorKind::DeviceNotAvailable))?;
-            open(device)
+    let Some(resolved) = route.resolve(devices, &mut default) else {
+        return Err(StartDeviceError::Cpal(cpal::Error::new(
+            cpal::ErrorKind::DeviceNotAvailable,
+        )));
+    };
+    match resolved {
+        ResolvedOutput::Fallback(device) => match start(device) {
+            Ok((stream, active)) => {
+                route.commit_fallback();
+                route.active = active;
+                Ok(stream)
+            }
+            Err(error) => {
+                route.unavailable();
+                Err(error)
+            }
+        },
+        ResolvedOutput::Selected(device) => {
+            let named = matches!(&route.requested, crate::OutputDeviceSelection::Named(_));
+            match start(device) {
+                Ok((stream, active)) => {
+                    route.fell_back_to_default = false;
+                    route.reroute_reason = None;
+                    route.active = active;
+                    Ok(stream)
+                }
+                Err(error) if named && error.is_device_loss() => {
+                    let Some(fallback) = default() else {
+                        route.unavailable();
+                        return Err(StartDeviceError::Cpal(cpal::Error::new(
+                            cpal::ErrorKind::DeviceNotAvailable,
+                        )));
+                    };
+                    match start(fallback) {
+                        Ok((stream, active)) => {
+                            route.commit_fallback();
+                            route.active = active;
+                            Ok(stream)
+                        }
+                        Err(fallback_error) => {
+                            route.unavailable();
+                            Err(fallback_error)
+                        }
+                    }
+                }
+                Err(error) => Err(error),
+            }
         }
-        result => result,
     }
 }
 
@@ -248,6 +327,16 @@ mod tests {
 
     use super::*;
 
+    fn default_info() -> crate::OutputDeviceInfo {
+        crate::OutputDeviceInfo {
+            id: crate::OutputDeviceId::from("system:default".to_owned()),
+            name: "Built-in Output".into(),
+            is_default: true,
+            channels: 2,
+            sample_rates: vec![48_000],
+        }
+    }
+
     #[kithara::test]
     #[case::unavailable(cpal::ErrorKind::DeviceNotAvailable)]
     #[case::invalidated(cpal::ErrorKind::StreamInvalidated)]
@@ -260,7 +349,7 @@ mod tests {
         };
         let mut opened = Vec::new();
         let mut default_count = 0;
-        let output = open_output(
+        let output = start_output(
             &mut route,
             [(crate::OutputDeviceId::from("usb:lost".to_owned()), "named")],
             || {
@@ -270,9 +359,9 @@ mod tests {
             |device| {
                 opened.push(device);
                 if device == "named" {
-                    Err(cpal::Error::new(kind))
+                    Err(cpal::Error::new(kind).into())
                 } else {
-                    Ok(device)
+                    Ok((device, Some(default_info())))
                 }
             },
         )
@@ -282,16 +371,65 @@ mod tests {
         assert_eq!(default_count, 1);
         assert_eq!(route.requested, requested);
         assert!(route.fell_back_to_default);
-        assert!(
-            route.active.is_none(),
-            "opening does not publish active metadata before start"
-        );
-        assert!(
-            route
-                .reroute_reason
-                .as_deref()
-                .is_some_and(|reason| reason.contains("usb:lost"))
-        );
+        assert_eq!(route.active, Some(default_info()));
+        assert!(route.reroute_reason.as_deref().is_some_and(|reason| {
+            reason.contains("usb:lost") && reason.contains("System Default")
+        }));
+    }
+
+    #[kithara::test]
+    #[case::unavailable(cpal::ErrorKind::DeviceNotAvailable)]
+    #[case::invalidated(cpal::ErrorKind::StreamInvalidated)]
+    fn named_device_disappearing_during_play_releases_processor_and_retries_default_once(
+        #[case] kind: cpal::ErrorKind,
+    ) {
+        let requested =
+            crate::OutputDeviceSelection::Named(crate::OutputDeviceId::from("usb:lost".to_owned()));
+        let mut route = crate::OutputDeviceSnapshot {
+            requested: requested.clone(),
+            ..Default::default()
+        };
+        let mut ctx = SessionGraph::new(firewheel::FirewheelConfig::default());
+        let info = ActivateInfo {
+            sample_rate: NonZeroU32::new(48_000).expect("rate"),
+            max_block_frames: NonZeroU32::new(512).expect("block"),
+            num_stream_in_channels: 0,
+            num_stream_out_channels: 2,
+            input_to_output_latency_seconds: 0.0,
+        };
+        let mut attempts = Vec::new();
+        let mut default_count = 0;
+        let processor = start_output(
+            &mut route,
+            [(crate::OutputDeviceId::from("usb:lost".to_owned()), "named")],
+            || {
+                default_count += 1;
+                Some("default")
+            },
+            |device| {
+                attempts.push(device);
+                let processor = ctx
+                    .activate(info)
+                    .map_err(|error| StartDeviceError::Graph(error.to_string()))?;
+                assert!(ctx.is_active());
+                if device == "named" {
+                    drop(processor);
+                    return Err(cpal::Error::new(kind).into());
+                }
+                Ok((processor, Some(default_info())))
+            },
+        )
+        .expect("default recovers a play-time device loss after processor release");
+        assert!(ctx.is_active());
+        assert_eq!(attempts, ["named", "default"]);
+        assert_eq!(default_count, 1);
+        assert_eq!(route.requested, requested);
+        assert!(route.fell_back_to_default);
+        assert_eq!(route.active, Some(default_info()));
+        assert!(route.reroute_reason.as_deref().is_some_and(|reason| {
+            reason.contains("usb:lost") && reason.contains("System Default")
+        }));
+        drop(processor);
     }
 
     #[kithara::test]
@@ -309,19 +447,26 @@ mod tests {
             ..Default::default()
         };
         let mut opened = Vec::new();
-        let error = open_output(
+        let error = start_output(
             &mut route,
             [(id, "named")],
             || Some("default"),
             |device| {
                 opened.push(device);
-                Err::<(), _>(cpal::Error::new(cpal::ErrorKind::DeviceNotAvailable))
+                Err::<((), _), _>(cpal::Error::new(cpal::ErrorKind::DeviceNotAvailable).into())
             },
         )
         .expect_err("neither route can open");
         assert_eq!(opened, ["named", "default"]);
-        assert_eq!(error.kind(), cpal::ErrorKind::DeviceNotAvailable);
+        assert!(matches!(
+            error,
+            StartDeviceError::Cpal(error) if error.kind() == cpal::ErrorKind::DeviceNotAvailable
+        ));
         assert!(route.active.is_none());
+        assert!(!route.fell_back_to_default);
+        assert!(route.reroute_reason.as_deref().is_some_and(|reason| {
+            reason.contains("usb:lost") && !reason.contains("System Default")
+        }));
     }
 
     #[kithara::test]
@@ -336,17 +481,21 @@ mod tests {
             ..Default::default()
         };
         let mut default_count = 0;
-        let error = open_output(
+        let error = start_output(
             &mut route,
             [(id, ())],
             || {
                 default_count += 1;
                 Some(())
             },
-            |_| Err::<(), _>(cpal::Error::new(kind)),
+            |_| Err::<((), _), _>(cpal::Error::new(kind).into()),
         )
         .expect_err("the typed error must propagate");
-        assert_eq!(error.kind(), kind);
+        assert!(matches!(
+            &error,
+            StartDeviceError::Cpal(cpal_error) if cpal_error.kind() == kind
+        ));
+        assert!(!error.into_stream_start_error().is_recoverable());
         assert_eq!(default_count, 0);
         assert!(!route.fell_back_to_default);
     }

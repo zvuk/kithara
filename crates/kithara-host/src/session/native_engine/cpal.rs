@@ -121,13 +121,19 @@ impl CpalStream {
     pub(in crate::session::native_engine) fn start(
         mut self,
         processor: SessionProcessor,
-    ) -> Result<NativeStream, String> {
+    ) -> Result<NativeStream, cpal::Error> {
         if let Err(processor) = self.install.try_push(processor) {
             drop(processor);
-            return Err("native processor installation is still occupied".into());
+            return Err(cpal::Error::with_message(
+                ErrorKind::BackendError,
+                "native processor installation is still occupied",
+            ));
         }
         probe::register_probes();
-        self.stream.play().map_err(|error| error.to_string())?;
+        if let Err(error) = self.stream.play() {
+            drop(self);
+            return Err(error);
+        }
         Ok(self.into())
     }
 

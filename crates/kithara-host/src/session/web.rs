@@ -86,9 +86,11 @@ where
         settings,
         channel_config,
         |ctx, rate, decks, previous, output_device| {
-            output_device.unavailable();
-            super::web_output::WebOutput::start::<S>(ctx, rate, decks, previous)
+            let stream = super::web_output::WebOutput::start::<S>(ctx, rate, decks, previous)
                 .map(|backend| SessionStream::Realtime { _backend: backend })
+                .inspect_err(|_| output_device.unavailable())?;
+            output_device.commit_fallback();
+            Ok(stream)
         },
     );
     session.output_device.requested = output_device;

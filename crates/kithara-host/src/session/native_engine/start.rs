@@ -50,33 +50,38 @@ where
     spawn_named("host-deck-session", move || {
         #[cfg(feature = "backend-cpal")]
         let max_sample_rate = output.max_sample_rate();
-        let start = move |ctx: &mut SessionGraph,
-                          rate: u32,
-                          _decks: &mut [DeckNode],
-                          _previous,
-                          output_device: &mut crate::OutputDeviceSnapshot| {
-            match stream.output {
-                #[cfg(feature = "backend-cpal")]
-                RealtimeOutput::Device => super::device::start_device(
-                    ctx,
-                    rate,
-                    max_sample_rate,
-                    stream.output_block_frames,
-                    output_device,
-                ),
-                #[cfg(not(feature = "backend-cpal"))]
-                RealtimeOutput::Device => {
-                    Err("native device output requires the backend-cpal feature".to_owned())
+        let start =
+            move |ctx: &mut SessionGraph,
+                  rate: u32,
+                  _decks: &mut [DeckNode],
+                  _previous,
+                  output_device: &mut crate::OutputDeviceSnapshot|
+                  -> Result<SessionStream, crate::session::protocol::StreamStartError> {
+                match stream.output {
+                    #[cfg(feature = "backend-cpal")]
+                    RealtimeOutput::Device => super::device::start_device(
+                        ctx,
+                        rate,
+                        max_sample_rate,
+                        stream.output_block_frames,
+                        output_device,
+                    ),
+                    #[cfg(not(feature = "backend-cpal"))]
+                    RealtimeOutput::Device => {
+                        Err(crate::session::protocol::StreamStartError::terminal(
+                            "native device output requires the backend-cpal feature",
+                        ))
+                    }
+                    RealtimeOutput::Null => {
+                        output_device.active = None;
+                        NativeStream::start_paced(ctx, rate, stream.output_block_frames)
+                            .map_err(crate::session::protocol::StreamStartError::recoverable)
+                    }
                 }
-                RealtimeOutput::Null => {
-                    output_device.active = None;
-                    NativeStream::start_paced(ctx, rate, stream.output_block_frames)
-                }
-            }
-            .map(|backend| SessionStream::Realtime {
-                _backend: Box::new(backend),
-            })
-        };
+                .map(|backend| SessionStream::Realtime {
+                    _backend: Box::new(backend),
+                })
+            };
         let mut state = SessionState::new(
             root,
             view,

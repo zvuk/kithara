@@ -345,18 +345,9 @@ where
                 Ok(None)
             }
             HostCommand::SetOutputDevice(selection) => {
-                self.session.output_device = crate::OutputDeviceSnapshot {
-                    requested: selection,
-                    ..Default::default()
-                };
-                self.session.pending_route_change = Some(kithara_play::RouteChangeReason::Override);
-                self.session.publish_root();
-                crate::session::dispatch::invalidate_audio_route(
-                    &mut self.session,
-                    "output selection",
-                )
-                .map(|()| None)
-                .map_err(Into::into)
+                crate::session::dispatch::select_output_device(&mut self.session, selection)
+                    .map(|()| None)
+                    .map_err(Into::into)
             }
             HostCommand::Restart => self.restart().map(|()| None),
         }
