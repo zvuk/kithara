@@ -701,6 +701,7 @@ async fn http_failures_keep_their_source_fault(
         status: NonZeroU16::new(status).expect("test status is nonzero"),
         url: None,
         body: None,
+        retry_after_secs: None,
     }));
     let error = client
         .search(&token(), "test", SearchScope::Tracks, None)
