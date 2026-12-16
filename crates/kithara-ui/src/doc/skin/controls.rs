@@ -10,6 +10,7 @@ use crate::{layout::FrameSides, module::text_roles, size::SizeSpec};
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize, kithara_derive::SkinWalk)]
 #[serde(deny_unknown_fields)]
 #[non_exhaustive]
+#[skin(patch = KnobPatch)]
 pub struct KnobSkin {
     pub body_border: ColorRole,
     pub body_fill: ColorRole,
@@ -31,59 +32,6 @@ pub struct KnobSkin {
     pub track_alpha: f32,
     pub track_width: f32,
     pub wheel_step: f32,
-}
-
-/// What a skin may restate of [`KnobSkin`].
-#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
-#[serde(default, deny_unknown_fields)]
-#[non_exhaustive]
-pub struct KnobPatch {
-    pub body_border: Option<ColorRole>,
-    pub body_border_width: Option<f32>,
-    pub body_fill: Option<ColorRole>,
-    pub body_ratio: Option<f32>,
-    pub drag_range: Option<f32>,
-    pub indicator_color: Option<ColorRole>,
-    pub indicator_width: Option<f32>,
-    pub label_gap: Option<f32>,
-    pub label_height: Option<f32>,
-    pub label_text: Option<TextRoleSkin>,
-    pub neutral_angle: Option<f32>,
-    pub outer_inset: Option<f32>,
-    pub size: Option<SizeSpec>,
-    pub start_angle: Option<f32>,
-    pub sweep_angle: Option<f32>,
-    pub track_alpha: Option<f32>,
-    pub track_color: Option<ColorRole>,
-    pub track_width: Option<f32>,
-    pub value_color: Option<ColorRole>,
-    pub wheel_step: Option<f32>,
-}
-
-impl KnobSkin {
-    /// Takes every field the patch restates, keeping the rest.
-    pub(crate) fn patch(&mut self, patch: KnobPatch) {
-        super::patch::patch_field(&mut self.body_border, patch.body_border);
-        super::patch::patch_field(&mut self.body_fill, patch.body_fill);
-        super::patch::patch_field(&mut self.indicator_color, patch.indicator_color);
-        super::patch::patch_field(&mut self.track_color, patch.track_color);
-        super::patch::patch_field(&mut self.value_color, patch.value_color);
-        super::patch::patch_field(&mut self.size, patch.size);
-        super::patch::patch_field(&mut self.label_text, patch.label_text);
-        super::patch::patch_field(&mut self.body_border_width, patch.body_border_width);
-        super::patch::patch_field(&mut self.body_ratio, patch.body_ratio);
-        super::patch::patch_field(&mut self.drag_range, patch.drag_range);
-        super::patch::patch_field(&mut self.indicator_width, patch.indicator_width);
-        super::patch::patch_field(&mut self.label_gap, patch.label_gap);
-        super::patch::patch_field(&mut self.label_height, patch.label_height);
-        super::patch::patch_field(&mut self.neutral_angle, patch.neutral_angle);
-        super::patch::patch_field(&mut self.outer_inset, patch.outer_inset);
-        super::patch::patch_field(&mut self.start_angle, patch.start_angle);
-        super::patch::patch_field(&mut self.sweep_angle, patch.sweep_angle);
-        super::patch::patch_field(&mut self.track_alpha, patch.track_alpha);
-        super::patch::patch_field(&mut self.track_width, patch.track_width);
-        super::patch::patch_field(&mut self.wheel_step, patch.wheel_step);
-    }
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize, kithara_derive::SkinWalk)]
@@ -658,6 +606,7 @@ impl ChipSkin {
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize, kithara_derive::SkinWalk)]
 #[serde(deny_unknown_fields)]
 #[non_exhaustive]
+#[skin(patch = ButtonPatch)]
 pub struct ButtonSkin {
     /// What a button that is present but not asking to be read draws its
     /// word and its mark in.
@@ -682,57 +631,6 @@ pub struct ButtonSkin {
     pub transport_icon_size: f32,
     pub primary_portion: u16,
     pub transport_portion: u16,
-}
-
-/// What a skin may restate of [`ButtonSkin`].
-#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
-#[serde(default, deny_unknown_fields)]
-#[non_exhaustive]
-pub struct ButtonPatch {
-    pub dim_text_color: Option<ColorRole>,
-    pub fill: Option<StateColors>,
-    pub frame: Option<FrameSkin>,
-    pub icon_gap: Option<f32>,
-    pub icon_size: Option<f32>,
-    pub micro_icon_size: Option<f32>,
-    pub micro_size: Option<f32>,
-    pub padding_x: Option<f32>,
-    pub padding_y: Option<f32>,
-    pub primary_fill: Option<StateColors>,
-    pub primary_frame: Option<FrameSkin>,
-    pub primary_portion: Option<u16>,
-    pub primary_text: Option<TextRoleSkin>,
-    pub size: Option<SizeSpec>,
-    pub text: Option<TextRoleSkin>,
-    pub transport_fill: Option<StateColors>,
-    pub transport_icon_size: Option<f32>,
-    pub transport_portion: Option<u16>,
-    pub transport_sides: Option<FrameSides>,
-}
-
-impl ButtonSkin {
-    /// Takes every field the patch restates, keeping the rest.
-    pub(crate) fn patch(&mut self, patch: ButtonPatch) {
-        super::patch::patch_field(&mut self.primary_text, patch.primary_text);
-        super::patch::patch_field(&mut self.text, patch.text);
-        super::patch::patch_field(&mut self.dim_text_color, patch.dim_text_color);
-        super::patch::patch_field(&mut self.fill, patch.fill);
-        super::patch::patch_field(&mut self.primary_fill, patch.primary_fill);
-        super::patch::patch_field(&mut self.transport_fill, patch.transport_fill);
-        super::patch::patch_field(&mut self.transport_sides, patch.transport_sides);
-        super::patch::patch_field(&mut self.frame, patch.frame);
-        super::patch::patch_field(&mut self.primary_frame, patch.primary_frame);
-        super::patch::patch_field(&mut self.size, patch.size);
-        super::patch::patch_field(&mut self.icon_gap, patch.icon_gap);
-        super::patch::patch_field(&mut self.icon_size, patch.icon_size);
-        super::patch::patch_field(&mut self.micro_icon_size, patch.micro_icon_size);
-        super::patch::patch_field(&mut self.micro_size, patch.micro_size);
-        super::patch::patch_field(&mut self.padding_x, patch.padding_x);
-        super::patch::patch_field(&mut self.padding_y, patch.padding_y);
-        super::patch::patch_field(&mut self.transport_icon_size, patch.transport_icon_size);
-        super::patch::patch_field(&mut self.primary_portion, patch.primary_portion);
-        super::patch::patch_field(&mut self.transport_portion, patch.transport_portion);
-    }
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize, kithara_derive::SkinWalk)]

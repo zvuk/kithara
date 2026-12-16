@@ -43,6 +43,7 @@ pub fn patch(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
 ui_derives!();
 
 /// Implements ordered traversal of frame and text-role fields in a skin structure.
+/// `#[skin(patch = Name)]` also generates a partial-update type and application method.
 #[cfg(feature = "skin-walk")]
 #[proc_macro_derive(SkinWalk, attributes(skin))]
 pub fn skin_walk(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
