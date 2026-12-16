@@ -1,4 +1,5 @@
 use std::{
+    collections::BTreeSet,
     fs,
     path::{Path, PathBuf},
 };
@@ -336,10 +337,22 @@ fn write_fixtures(root: &Path, files: &[(&str, &str)]) -> Vec<PathBuf> {
 }
 
 fn scan(files: &[(&str, &str)]) -> Vec<Violation> {
+    scan_with_targets(files, &[])
+}
+
+fn scan_with_targets(files: &[(&str, &str)], target_roots: &[&str]) -> Vec<Violation> {
     let root = tempfile::tempdir().expect("tempdir");
     let paths = write_fixtures(root.path(), files);
-    let test_files = cfg_test_module_globs(root.path());
-    inspect_files(root.path(), &paths, &test_files).expect("scan")
+    let roots: BTreeSet<_> = target_roots
+        .iter()
+        .map(|rel| root.path().join(rel))
+        .collect();
+    let test_files = if roots.is_empty() {
+        cfg_test_module_globs(root.path())
+    } else {
+        cfg_test_module_globs_for_targets(root.path(), roots.iter().map(PathBuf::as_path))
+    };
+    inspect_files(root.path(), &paths, &test_files, &roots).expect("scan")
 }
 
 #[test]
@@ -471,7 +484,8 @@ fn workspace_scan_checks_crates_tests_and_xtask_by_default() {
     let scope = PlatformCfg.policy().scope(&Scope::default());
     let scan = Scan::new(root.path());
     let paths = scan.rs_files(&scope).expect("workspace sources");
-    let violations = inspect_files(root.path(), &paths, &[]).expect("inspect workspace");
+    let violations =
+        inspect_files(root.path(), &paths, &[], &BTreeSet::new()).expect("inspect workspace");
     assert_eq!(violations.len(), 3, "{violations:?}");
     for (rel, _) in &files[..3] {
         assert!(
@@ -504,7 +518,8 @@ fn workspace_scan_preserves_an_explicit_path() {
         .scope(&Scope::new(Vec::new(), vec![selected.into()]));
     let scan = Scan::new(root.path());
     let paths = scan.rs_files(&scope).expect("selected source");
-    let violations = inspect_files(root.path(), &paths, &[]).expect("inspect selection");
+    let violations =
+        inspect_files(root.path(), &paths, &[], &BTreeSet::new()).expect("inspect selection");
     assert_eq!(violations.len(), 1, "{violations:?}");
     assert!(violations[0].key.starts_with(&format!("{selected}:")));
 }
@@ -529,7 +544,9 @@ fn keeps_cargo_target_test_context_outside_crates() {
     );
     let test_files =
         cfg_test_module_globs_for_targets(root.path(), [&paths[0]].map(PathBuf::as_path));
-    let violations = inspect_files(root.path(), &paths, &test_files).expect("inspect target");
+    let target_roots = BTreeSet::from([paths[0].clone()]);
+    let violations =
+        inspect_files(root.path(), &paths, &test_files, &target_roots).expect("inspect target");
     assert_eq!(violations.len(), 1, "{violations:?}");
     assert!(violations[0].message.contains("stacked"));
 }
@@ -785,5 +802,56 @@ fn resolves_an_inline_modules_explicit_directory() {
         ),
     ]);
     assert_eq!(violations.len(), 1, "{violations:?}");
+    assert!(violations[0].message.contains("trivial"));
+}
+
+#[test]
+fn resolves_external_modules_beside_an_example_target_root() {
+    let root = "crates/kithara-storage/examples/demo.rs";
+    let violations = scan_with_targets(
+        &[
+            (root, "#[cfg(unix)] mod helper;"),
+            (
+                "crates/kithara-storage/examples/helper.rs",
+                "fn helper() {}",
+            ),
+        ],
+        &[root],
+    );
+    assert_eq!(violations.len(), 1, "{violations:?}");
+    assert!(violations[0].key.starts_with(&format!("{root}:")));
+    assert!(violations[0].message.contains("trivial"));
+}
+
+#[test]
+fn resolves_external_modules_beside_a_bench_target_root() {
+    let root = "crates/kithara-resampler/benches/perf.rs";
+    let violations = scan_with_targets(
+        &[
+            (root, "#[cfg(unix)] mod helper;"),
+            (
+                "crates/kithara-resampler/benches/helper.rs",
+                "fn helper() {}",
+            ),
+        ],
+        &[root],
+    );
+    assert_eq!(violations.len(), 1, "{violations:?}");
+    assert!(violations[0].key.starts_with(&format!("{root}:")));
+    assert!(violations[0].message.contains("trivial"));
+}
+
+#[test]
+fn resolves_external_modules_beside_a_build_script_target_root() {
+    let root = "crates/kithara-storage/build.rs";
+    let violations = scan_with_targets(
+        &[
+            (root, "#[cfg(unix)] mod helper;"),
+            ("crates/kithara-storage/helper.rs", "fn helper() {}"),
+        ],
+        &[root],
+    );
+    assert_eq!(violations.len(), 1, "{violations:?}");
+    assert!(violations[0].key.starts_with(&format!("{root}:")));
     assert!(violations[0].message.contains("trivial"));
 }

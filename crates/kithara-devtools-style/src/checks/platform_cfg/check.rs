@@ -35,7 +35,7 @@ impl Check<crate::config::StyleConfig> for PlatformCfg {
     }
 
     fn run(&self, ctx: &Context<'_>) -> Result<Vec<Violation>> {
-        let targets = ctx
+        let targets: Vec<_> = ctx
             .metadata
             .workspace_packages()
             .into_iter()
@@ -44,12 +44,16 @@ impl Check<crate::config::StyleConfig> for PlatformCfg {
                     .targets
                     .iter()
                     .map(|target| target.src_path.as_std_path())
-            });
-        let test_files = cfg_test_module_globs_for_targets(ctx.workspace_root, targets);
+            })
+            .collect();
+        let test_files =
+            cfg_test_module_globs_for_targets(ctx.workspace_root, targets.iter().copied());
+        let target_roots: BTreeSet<_> = targets.into_iter().map(Path::to_path_buf).collect();
         inspect_files(
             ctx.workspace_root,
             ctx.scan.rs_files(ctx.scope)?.as_ref(),
             &test_files,
+            &target_roots,
         )
     }
 }
@@ -58,7 +62,12 @@ pub(super) fn inspect_files(
     root: &Path,
     paths: &[PathBuf],
     test_files: &[String],
+    target_roots: &BTreeSet<PathBuf>,
 ) -> Result<Vec<Violation>> {
+    let target_roots: BTreeSet<_> = target_roots
+        .iter()
+        .map(|path| fs::canonicalize(path).unwrap_or_else(|_| path.clone()))
+        .collect();
     let mut violations = Vec::new();
     for path in paths {
         let rel = relative_to(root, path).to_string_lossy().replace('\\', "/");
@@ -74,7 +83,8 @@ pub(super) fn inspect_files(
         } else {
             violations.extend(inspect_source(&rel, &source));
         }
-        let dir = module_dir(path);
+        let canonical = fs::canonicalize(path).unwrap_or_else(|_| path.clone());
+        let dir = module_dir(path, target_roots.contains(&canonical));
         inspect_external(
             &rel,
             &file.items,
@@ -86,12 +96,14 @@ pub(super) fn inspect_files(
     Ok(violations)
 }
 
-fn module_dir(path: &Path) -> PathBuf {
+fn module_dir(path: &Path, is_target_root: bool) -> PathBuf {
     let parent = path.parent().unwrap_or_else(|| Path::new(""));
-    if matches!(
-        path.file_stem().and_then(|s| s.to_str()),
-        Some("lib" | "main" | "mod")
-    ) {
+    if is_target_root
+        || matches!(
+            path.file_stem().and_then(|s| s.to_str()),
+            Some("lib" | "main" | "mod")
+        )
+    {
         parent.to_owned()
     } else {
         parent.join(path.file_stem().unwrap_or_default())
