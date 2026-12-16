@@ -9,7 +9,7 @@ use crate::{
     },
     draw::Rect,
     engine::{Engine, Target},
-    hosts::hosted::{TableFramePaths, TableFrameView, TablePlan, append_table_frame_targets},
+    hosts::hosted::{TableFrameView, TablePlan, append_table_frame_targets},
     interact::Hit,
     module::TableFrame,
     skin::TableSkin,
@@ -18,41 +18,21 @@ use crate::{
 pub(super) struct TableHost {
     skin: TableSkin,
     frame: TableFrame,
-    horizontal_path: String,
-    path: String,
-    row_target: String,
     columns: Vec<ColumnLayout>,
-    divider_paths: Vec<(String, String)>,
     row_count: usize,
     viewport_width: Rc<Cell<f32>>,
 }
 
 impl TableHost {
     pub(super) fn new(
-        path: &str,
         columns: Vec<ColumnLayout>,
         row_count: usize,
         table: TableMetrics<'_>,
         viewport_width: Rc<Cell<f32>>,
     ) -> Self {
-        let divider_paths = columns
-            .iter()
-            .enumerate()
-            .filter(|(index, _)| column_resizable(&columns, *index))
-            .map(|(_, column)| {
-                (
-                    column.column.id().to_owned(),
-                    format!("{path}/width/{}", column.column.id()),
-                )
-            })
-            .collect();
         Self {
             columns,
-            divider_paths,
             row_count,
-            horizontal_path: format!("{path}/scroll-x"),
-            path: path.to_owned(),
-            row_target: format!("{path}/rows"),
             skin: *table.skin,
             frame: table.frame,
             viewport_width,
@@ -60,13 +40,13 @@ impl TableHost {
     }
 
     /// Appends the table's targets, with a target for each pressable cell of
-    /// `actions` under the cursor.
+    /// `plan` under the cursor.
     pub(super) fn append_targets<'a>(
-        &'a self,
+        &self,
         layout: Layout<'_>,
         cursor: mouse::Cursor,
         engine: Option<&Engine>,
-        actions: Option<&'a TablePlan<()>>,
+        plan: &'a TablePlan<()>,
         targets: &mut Vec<Target<'a>>,
     ) {
         let bounds: Rect = layout.bounds().into();
@@ -76,11 +56,12 @@ impl TableHost {
             frame: self.frame,
         };
         let point = cursor.position().map(Into::into);
+        let frame = plan.frame_paths();
         let horizontal = engine
-            .and_then(|engine| engine.scroll_offset(&self.horizontal_path))
+            .and_then(|engine| engine.scroll_offset(frame.horizontal))
             .unwrap_or(0.0);
         let vertical = engine
-            .and_then(|engine| engine.scroll_offset(&self.path))
+            .and_then(|engine| engine.scroll_offset(frame.path))
             .unwrap_or(0.0);
         let hovered = table_row_at(
             point,
@@ -92,11 +73,7 @@ impl TableHost {
             table,
         );
         append_table_frame_targets(
-            TableFramePaths {
-                horizontal: &self.horizontal_path,
-                path: &self.path,
-                rows: &self.row_target,
-            },
+            frame,
             TableFrameView {
                 bounds,
                 columns: &self.columns,
@@ -109,25 +86,27 @@ impl TableHost {
             },
             targets,
         );
-        if let Some(actions) = actions {
-            actions.append_action_targets(
-                bounds,
-                point,
-                &self.columns,
-                (horizontal, vertical),
-                targets,
-            );
-        }
+        plan.append_action_targets(
+            bounds,
+            point,
+            &self.columns,
+            (horizontal, vertical),
+            targets,
+        );
         let dividers = table_dividers(bounds, &self.columns, horizontal, table);
-        for (id, divider_path) in &self.divider_paths {
+        for (index, column) in self.columns.iter().enumerate() {
+            if !column_resizable(&self.columns, index) {
+                continue;
+            }
+            let path = plan.divider_path(&column.column);
             let hit = table_divider_hit(
                 bounds,
                 &dividers,
-                id,
-                engine.is_some_and(|engine| engine.captures(divider_path)),
+                column.column.id(),
+                engine.is_some_and(|engine| engine.captures(path)),
             );
             if let Some(hit) = hit {
-                targets.push(Target::new(divider_path, Hit::new(point, hit)));
+                targets.push(Target::new(path, Hit::new(point, hit)));
             }
         }
     }
@@ -145,6 +124,7 @@ mod tests {
 
     use super::*;
     use crate::{
+        atoms::table::face::TableFace,
         builtin,
         draw::Pt,
         engine::Descriptor,
@@ -217,11 +197,24 @@ mod tests {
         ]
     }
 
+    fn table_plan(columns: Vec<ColumnLayout>) -> TablePlan<()> {
+        TablePlan::new(
+            "library/tracks",
+            TableFace::new(
+                Vec::new(),
+                columns,
+                builtin::skin(),
+                TableFrame::new(0.0, 0.0, true),
+            ),
+        )
+    }
+
     #[kithara::test]
     fn hosted_dividers_clip_partial_hits_and_omit_offscreen_hits() {
+        let columns = divider_columns(98.0);
+        let plan = table_plan(columns.clone());
         let host = TableHost::new(
-            "library/tracks",
-            divider_columns(98.0),
+            columns,
             8,
             TableMetrics {
                 skin: &builtin::skin_doc().table,
@@ -235,7 +228,7 @@ mod tests {
             Layout::new(&node),
             Cursor::Unavailable,
             None,
-            None,
+            &plan,
             &mut targets,
         );
 
@@ -256,9 +249,10 @@ mod tests {
     fn captured_divider_keeps_a_release_watcher_after_resize_moves_it_offscreen() {
         let path = "library/tracks/width/index";
         let node = Node::new(Size::new(100.0, 120.0));
+        let columns = divider_columns(98.0);
+        let plan = table_plan(columns.clone());
         let host = TableHost::new(
-            "library/tracks",
-            divider_columns(98.0),
+            columns,
             8,
             TableMetrics {
                 skin: &builtin::skin_doc().table,
@@ -273,7 +267,7 @@ mod tests {
             Layout::new(&node),
             Cursor::Available(Point::new(96.0, 11.0)),
             Some(&engine),
-            None,
+            &plan,
             &mut targets,
         );
         let now = Instant::now();
@@ -286,9 +280,10 @@ mod tests {
         );
         assert!(moved.is_some(), "the resize must publish its wider value");
 
+        let resized_columns = divider_columns(300.0);
+        let resized_plan = table_plan(resized_columns.clone());
         let resized = TableHost::new(
-            "library/tracks",
-            divider_columns(300.0),
+            resized_columns,
             8,
             TableMetrics {
                 skin: &builtin::skin_doc().table,
@@ -302,7 +297,7 @@ mod tests {
             Layout::new(&node),
             Cursor::Unavailable,
             Some(&engine),
-            None,
+            &resized_plan,
             &mut release_targets,
         );
         let watcher = release_targets

@@ -291,7 +291,7 @@ impl HostedLayout {
         self.for_each_layout(&mut |node| match node {
             Self::Chrome { drop, header, .. } => {
                 if let Some(plan) = drop {
-                    descriptors.append(&mut plan.descriptors());
+                    plan.append_descriptors(descriptors);
                 }
                 if let Some(path) = header {
                     descriptors.push(Descriptor::pressable(path.clone(), Presses::default()));
@@ -300,7 +300,7 @@ impl HostedLayout {
             Self::Control(Some(control)) | Self::SelfMeasuredControl(Some(control)) => {
                 append_control_descriptors(control, descriptors);
             }
-            Self::Pressable { plan, .. } => descriptors.append(&mut plan.descriptors()),
+            Self::Pressable { plan, .. } => plan.append_descriptors(descriptors),
             Self::Group { .. }
             | Self::Measured { .. }
             | Self::Slot { .. }

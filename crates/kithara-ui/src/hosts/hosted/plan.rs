@@ -296,7 +296,7 @@ impl DividerPaths {
 }
 
 impl<S: HostedState> HostedControlPlan<S> {
-    fn append_descriptors(&self, descriptors: &mut Vec<Descriptor>) {
+    pub(crate) fn append_descriptors(&self, descriptors: &mut Vec<Descriptor>) {
         match self {
             Self::Activation { path, presses } => {
                 descriptors.push(Descriptor::pressable(path.clone(), *presses));
@@ -364,22 +364,6 @@ impl<S: HostedState> HostedControlPlan<S> {
         Self::Crossing {
             path: drop_path(instance),
         }
-    }
-
-    fn descriptor_count(&self) -> usize {
-        if let Self::Tree(plan) = self {
-            return plan.descriptor_count();
-        }
-        if let Self::Table(plan) = self {
-            return plan.descriptor_count();
-        }
-        1
-    }
-
-    pub(crate) fn descriptors(&self) -> Vec<Descriptor> {
-        let mut descriptors = Vec::with_capacity(self.descriptor_count());
-        self.append_descriptors(&mut descriptors);
-        descriptors
     }
 
     pub(crate) fn path(&self) -> &str {
@@ -680,10 +664,6 @@ impl<S: HostedState> TreePlan<S> {
         });
     }
 
-    fn descriptor_count(&self) -> usize {
-        1 + usize::from(self.search_path.is_some()) + usize::from(self.toggle_path.is_some())
-    }
-
     pub(crate) fn picture(&self) -> Ref<'_, Tree> {
         self.picture.borrow()
     }
@@ -778,27 +758,10 @@ impl<S: HostedState> TablePlan<S> {
         }
     }
 
-    fn descriptor_count(&self) -> usize {
-        let picture = self.picture.borrow();
-        picture
-            .columns()
-            .iter()
-            .enumerate()
-            .filter(|(index, _)| column_resizable(picture.columns(), *index))
-            .count()
-            + picture
-                .columns()
-                .iter()
-                .filter(|column| column.column.write().is_some())
-                .count()
-            + 3
-    }
-
     pub(crate) fn divider_path(&self, column: &TableColumn) -> &str {
         self.divider_paths.get(column)
     }
 
-    #[cfg(feature = "masonry")]
     pub(crate) fn frame_paths(&self) -> TableFramePaths<'_> {
         TableFramePaths {
             horizontal: &self.horizontal_path,

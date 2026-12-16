@@ -17,7 +17,7 @@ use crate::{
         tree::Tree,
     },
     draw::{Pt, Rect},
-    engine::{Engine, Target, TextInputSnapshot},
+    engine::{Descriptor, Engine, Target, TextInputSnapshot},
     expand::{Binding, ControlSpec},
     hosts::{
         hosted::{
@@ -180,6 +180,22 @@ pub(crate) struct TreeSource {
 }
 
 impl HostedControlPlan<MasonryHostedState> {
+    fn descriptor_count(&self) -> usize {
+        if let Self::Tree(plan) = self {
+            return plan.descriptor_count();
+        }
+        if let Self::Table(plan) = self {
+            return plan.descriptor_count();
+        }
+        1
+    }
+
+    pub(crate) fn descriptors(&self) -> Vec<Descriptor> {
+        let mut descriptors = Vec::with_capacity(self.descriptor_count());
+        self.append_descriptors(&mut descriptors);
+        descriptors
+    }
+
     pub(crate) fn append_targets<'a>(
         &'a self,
         bounds: Rect,
@@ -264,6 +280,10 @@ impl HostedControlPlan<MasonryHostedState> {
 }
 
 impl TreePlan<MasonryHostedState> {
+    fn descriptor_count(&self) -> usize {
+        1 + usize::from(self.search_path.is_some()) + usize::from(self.toggle_path.is_some())
+    }
+
     fn append_targets<'a>(
         &'a self,
         bounds: Rect,
@@ -370,6 +390,22 @@ impl TreePlan<MasonryHostedState> {
 }
 
 impl TablePlan<MasonryHostedState> {
+    fn descriptor_count(&self) -> usize {
+        let picture = self.picture.borrow();
+        picture
+            .columns()
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| column_resizable(picture.columns(), *index))
+            .count()
+            + picture
+                .columns()
+                .iter()
+                .filter(|column| column.column.write().is_some())
+                .count()
+            + 3
+    }
+
     fn append_targets<'a>(
         &'a self,
         bounds: Rect,
@@ -872,9 +908,117 @@ mod tests {
     use crate::{
         atoms::table::{ColumnLayout, TableRowData, table_body},
         builtin,
+        engine::{Descriptor, Presses},
         interact::{Input, PointerPhase, Scroll, mouse as mouse_input},
         module::{TableColumn, TableFrame},
     };
+
+    #[kithara::test]
+    fn hosted_plan_descriptors_carry_stable_paths_and_counts() {
+        let activation = HostedControlPlan::<MasonryHostedState>::Activation {
+            path: "module/deck".to_owned(),
+            presses: Presses::default(),
+        }
+        .descriptors();
+        assert_eq!(activation.len(), 1);
+        let Descriptor::Activation { path, .. } = &activation[0] else {
+            panic!("activation plan must emit an activation descriptor");
+        };
+        assert_eq!(path.as_str(), "module/deck");
+
+        let segmented = HostedControlPlan::<MasonryHostedState>::Segmented {
+            path: "mode".to_owned(),
+            item_count: 3,
+        }
+        .descriptors();
+        assert_eq!(segmented.len(), 1);
+        let Descriptor::Segmented { path, item_count } = &segmented[0] else {
+            panic!("segmented plan must emit a segmented descriptor");
+        };
+        assert_eq!(path.as_str(), "mode");
+        assert_eq!(*item_count, 3);
+    }
+
+    #[kithara::test]
+    fn table_plan_descriptors_list_scroll_item_and_resizable_dividers_in_column_order() {
+        let columns = vec![
+            ColumnLayout {
+                resizable: true,
+                column: TableColumn::new(
+                    "index",
+                    "#",
+                    crate::module::TableColumnStyle::Index,
+                    28.0,
+                    false,
+                ),
+                width: 28.0,
+            },
+            ColumnLayout {
+                resizable: true,
+                column: TableColumn::new(
+                    "name",
+                    "NAME",
+                    crate::module::TableColumnStyle::Primary,
+                    180.0,
+                    true,
+                ),
+                width: 180.0,
+            },
+            ColumnLayout {
+                resizable: false,
+                column: TableColumn::new(
+                    "fixed",
+                    "FIXED",
+                    crate::module::TableColumnStyle::Secondary,
+                    120.0,
+                    false,
+                ),
+                width: 120.0,
+            },
+        ];
+        let plan = TablePlan::<MasonryHostedState>::new(
+            "library/tracks",
+            TableFace::new(
+                Vec::new(),
+                columns.clone(),
+                builtin::skin(),
+                TableFrame::new(0.0, 0.0, true),
+            ),
+        );
+        assert_eq!(plan.horizontal_path, "library/tracks/scroll-x");
+        assert_eq!(plan.path, "library/tracks");
+        assert_eq!(plan.row_target, "library/tracks/rows");
+        assert_eq!(
+            plan.divider_path(&columns[0].column),
+            "library/tracks/width/index"
+        );
+        assert_eq!(
+            plan.divider_path(&columns[1].column),
+            "library/tracks/width/name"
+        );
+
+        let descriptors =
+            HostedControlPlan::<MasonryHostedState>::Table(Box::new(plan)).descriptors();
+        let paths: Vec<&str> = descriptors
+            .iter()
+            .map(|descriptor| match descriptor {
+                Descriptor::Scroll { path, .. } => path.as_str(),
+                Descriptor::Item { target, .. } => target.as_str(),
+                Descriptor::ColumnDivider { path, .. } => path.as_str(),
+                _ => panic!("unexpected table descriptor"),
+            })
+            .collect();
+        assert_eq!(
+            paths,
+            vec![
+                "library/tracks/scroll-x",
+                "library/tracks",
+                "library/tracks/rows",
+                "library/tracks/width/index",
+                "library/tracks/width/name",
+            ]
+        );
+    }
 
     #[kithara::test]
     fn tree_targets_keep_search_and_rows_disjoint() {
