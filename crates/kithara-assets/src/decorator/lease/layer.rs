@@ -104,12 +104,11 @@ where
     A: Assets<Context = ProcessCtx>,
     C: CachePolicy,
 {
-    pub(crate) fn invalidate_unopenable(&self, key: &ResourceKey) -> AssetsResult<bool> {
-        self.inner.invalidate_unopenable(key)
-    }
-
-    pub(crate) fn cache_capacity(&self) -> NonZeroUsize {
-        self.inner.cache_capacity()
+    delegate::delegate! {
+        to self.inner {
+            pub(crate) fn invalidate_unopenable(&self, key: &ResourceKey) -> AssetsResult<bool>;
+            pub(crate) fn cache_capacity(&self) -> NonZeroUsize;
+        }
     }
 }
 
