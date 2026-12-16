@@ -7411,6 +7411,7 @@ dependencies = [
  "cookie",
  "crc32fast",
  "crossbeam-utils",
+ "dasp_frame",
  "dasp_sample",
  "derive_more",
  "derive_more-impl",
