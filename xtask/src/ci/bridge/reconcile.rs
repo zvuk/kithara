@@ -858,6 +858,28 @@ fn settled_status(entry: &LedgerEntry) -> Option<(&'static str, &str)> {
     Some((state, detail))
 }
 
+fn preserved_disjoint_valid<B: PullBridge>(
+    bridge: &B,
+    ledger: &Ledger,
+    pull: &PullRequest,
+    base_sha: &str,
+    entry: &LedgerEntry,
+) -> Result<bool> {
+    let Some(base_advance) = entry.base_advance.as_ref() else {
+        return Ok(true);
+    };
+    if entry.state != VerificationState::Verified {
+        return Ok(true);
+    }
+    Ok(
+        base_advance.disjoint_check.classification() == "LOW_RISK_DISJOINT"
+            && ledger
+                .answering_pipeline(&pull.head_sha, base_sha)?
+                .is_some()
+            && bridge.merge_tree(base_sha, &pull.head_sha)?.is_some(),
+    )
+}
+
 fn verify_pull<B: PullBridge>(
     bridge: &B,
     ledger: &Ledger,
@@ -872,13 +894,17 @@ fn verify_pull<B: PullBridge>(
         && !(entry.scope == Scope::Draft && pull.scope == Scope::Full)
         && (entry.pipeline_id.is_none() || size.is_err())
     {
-        if let Some((state, detail)) = settled_status(&entry) {
-            let url = entry
-                .pipeline_id
-                .map(|id| bridge.config().gitlab_pipeline_url(id));
-            bridge.report_status(&pull.head_sha, state, detail, url.as_deref())?;
+        if size.is_ok() && !preserved_disjoint_valid(bridge, ledger, pull, base_sha, &entry)? {
+            ledger.retry(&pull.head_sha, base_sha)?;
+        } else {
+            if let Some((state, detail)) = settled_status(&entry) {
+                let url = entry
+                    .pipeline_id
+                    .map(|id| bridge.config().gitlab_pipeline_url(id));
+                bridge.report_status(&pull.head_sha, state, detail, url.as_deref())?;
+            }
+            return size;
         }
-        return size;
     }
     size?;
     let entry = admit_pull(
@@ -4610,73 +4636,73 @@ mod tests {
         bridge
     }
 
-    /// Retaining a preserved `LOW_RISK_DISJOINT` receipt on the current base
-    /// does not satisfy the ready gate for a draft turning ready without its
-    /// own qualifying verification, even when the merge tree matches the
-    /// receipt's `merge_tree`.
+    fn mutate_ledger_entry(
+        state_dir: &Path,
+        head: &str,
+        base: &str,
+        mutate: impl FnOnce(&mut serde_json::Map<String, serde_json::Value>),
+    ) {
+        let path = state_dir.join("verification-ledger.json");
+        let mut persisted: serde_json::Value =
+            serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        let key = format!("{head}:{base}");
+        let entry = persisted["verifications"][key.as_str()]
+            .as_object_mut()
+            .expect("ledger entry exists");
+        mutate(entry);
+        fs::write(&path, serde_json::to_vec_pretty(&persisted).unwrap()).unwrap();
+    }
+
+    /// A preserved `LOW_RISK_DISJOINT` receipt on `(PULL_HEAD, CURRENT_BASE)`
+    /// does not satisfy the ready gate on that same pair when independent Ready
+    /// scope is withheld, even when the merge tree matches the receipt's
+    /// `merge_tree`.
     #[test]
     fn a_preserved_low_risk_disjoint_status_does_not_satisfy_the_ready_gate() {
         let directory = tempfile::tempdir().unwrap();
         let ledger = Ledger::new(directory.path()).unwrap();
         let bridge = preserved_disjoint_pull(&ledger);
         let head = consts::PULL_HEAD;
-        let draft_head = "b".repeat(40);
         let preserved_tree = "a".repeat(40);
-        bridge.pulls.borrow_mut().push(pull_with(
-            2,
-            &draft_head,
-            1001,
-            "owner",
-            Some("owner/repo"),
-            Some(1001),
-            true,
-        ));
-        ledger
-            .reserve(&draft_head, consts::CURRENT_BASE, Scope::Draft)
-            .unwrap();
+        mutate_ledger_entry(directory.path(), head, consts::CURRENT_BASE, |entry| {
+            entry.insert("scope".to_owned(), serde_json::json!("draft"));
+        });
+        let before = ledger.get(head, consts::CURRENT_BASE).unwrap().unwrap();
+        assert_eq!(before.scope, Scope::Draft);
+        assert_eq!(before.state, VerificationState::Verified);
+        assert_eq!(
+            before.base_advance.unwrap().disjoint_check.classification(),
+            "LOW_RISK_DISJOINT"
+        );
         bridge
             .tree_per_head
             .borrow_mut()
-            .insert(draft_head.clone(), preserved_tree.clone());
+            .insert(head.to_owned(), preserved_tree.clone());
 
         verify_open_pulls_with(&bridge, &ledger, consts::CURRENT_BASE).unwrap();
 
-        let retained = ledger.get(head, consts::CURRENT_BASE).unwrap().unwrap();
-        assert_eq!(
-            retained
-                .base_advance
-                .unwrap()
-                .disjoint_check
-                .classification(),
-            "LOW_RISK_DISJOINT"
-        );
-        assert_eq!(
-            ledger
-                .answering_pipeline(head, consts::CURRENT_BASE)
-                .unwrap(),
-            Some(41)
-        );
         assert!(ledger.verified_tree(&preserved_tree).unwrap().is_none());
         assert_eq!(
             *bridge.dispatches.borrow(),
             [(
                 "owner/repo".to_owned(),
-                "feature-2".to_owned(),
-                draft_head.clone()
+                "feature-1".to_owned(),
+                head.to_owned()
             )]
         );
         assert_eq!(bridge.created_pipelines.borrow().len(), 1);
+        assert_eq!(bridge.created_pipelines.borrow()[0].1, head);
+        assert_eq!(bridge.created_pipelines.borrow()[0].2, consts::CURRENT_BASE);
         assert_eq!(*bridge.created_runs.borrow(), [None]);
-        let draft_entry = ledger
-            .get(&draft_head, consts::CURRENT_BASE)
-            .unwrap()
-            .unwrap();
-        assert_eq!(draft_entry.scope, Scope::Full);
-        assert_eq!(draft_entry.state, VerificationState::Testing);
-        assert_eq!(draft_entry.repeats, None);
-        assert_eq!(draft_entry.carried_from, None);
-        assert_eq!(draft_entry.base_advance, None);
-        assert_eq!(draft_entry.tree.as_deref(), Some(preserved_tree.as_str()));
+        assert_eq!(bridge.statuses.borrow()[head].0, "pending");
+        let entry = ledger.get(head, consts::CURRENT_BASE).unwrap().unwrap();
+        assert_eq!(entry.attempt, 2);
+        assert_eq!(entry.scope, Scope::Full);
+        assert_eq!(entry.state, VerificationState::Testing);
+        assert_eq!(entry.repeats, None);
+        assert_eq!(entry.carried_from, None);
+        assert_eq!(entry.base_advance, None);
+        assert_eq!(entry.tree.as_deref(), Some(preserved_tree.as_str()));
     }
 
     /// A `LOW_RISK_DISJOINT` check cannot promote a draft verification past the
@@ -4752,10 +4778,11 @@ mod tests {
         assert_eq!(entry.base_advance, None);
     }
 
-    /// Retaining a preserved `LOW_RISK_DISJOINT` receipt on the current base
-    /// does not satisfy full CI for a head lacking independent full-CI proof,
-    /// even when its merge tree matches the receipt's `merge_tree`: a red
-    /// GitHub CI holds it pending, and a green one starts a fresh whole run.
+    /// A preserved `LOW_RISK_DISJOINT` receipt on `(PULL_HEAD, CURRENT_BASE)`
+    /// does not satisfy full CI on that same pair when an independent answering
+    /// full-CI pipeline is withheld, even when the merge tree matches the
+    /// receipt's `merge_tree`: a red GitHub CI holds it pending, and a green
+    /// one starts a fresh whole run.
     #[test]
     fn a_preserved_low_risk_disjoint_status_does_not_satisfy_full_ci() {
         for source_failed in [true, false] {
@@ -4763,32 +4790,14 @@ mod tests {
             let ledger = Ledger::new(directory.path()).unwrap();
             let bridge = preserved_disjoint_pull(&ledger);
             let head = consts::PULL_HEAD;
-            let other_head = "b".repeat(40);
             let preserved_tree = "a".repeat(40);
-            bridge.pulls.borrow_mut().push(pull_with(
-                2,
-                &other_head,
-                1001,
-                "owner",
-                Some("owner/repo"),
-                Some(1001),
-                true,
-            ));
-            bridge
-                .tree_per_head
-                .borrow_mut()
-                .insert(other_head.clone(), preserved_tree.clone());
-            bridge.source_failed.set(source_failed);
-
-            verify_open_pulls_with(&bridge, &ledger, consts::CURRENT_BASE).unwrap();
-
-            let retained = ledger.get(head, consts::CURRENT_BASE).unwrap().unwrap();
+            mutate_ledger_entry(directory.path(), head, consts::CURRENT_BASE, |entry| {
+                entry.remove("carried_from");
+            });
+            let before = ledger.get(head, consts::CURRENT_BASE).unwrap().unwrap();
+            assert_eq!(before.state, VerificationState::Verified, "{source_failed}");
             assert_eq!(
-                retained
-                    .base_advance
-                    .unwrap()
-                    .disjoint_check
-                    .classification(),
+                before.base_advance.unwrap().disjoint_check.classification(),
                 "LOW_RISK_DISJOINT",
                 "{source_failed}"
             );
@@ -4796,9 +4805,17 @@ mod tests {
                 ledger
                     .answering_pipeline(head, consts::CURRENT_BASE)
                     .unwrap(),
-                Some(41),
+                None,
                 "{source_failed}"
             );
+            bridge
+                .tree_per_head
+                .borrow_mut()
+                .insert(head.to_owned(), preserved_tree.clone());
+            bridge.source_failed.set(source_failed);
+
+            verify_open_pulls_with(&bridge, &ledger, consts::CURRENT_BASE).unwrap();
+
             if source_failed {
                 assert!(
                     bridge.created_pipelines.borrow().is_empty(),
@@ -4806,29 +4823,47 @@ mod tests {
                 );
                 assert!(bridge.pushes.borrow().is_empty(), "{source_failed}");
                 let statuses = bridge.statuses.borrow();
-                let (state, detail, _) = &statuses[&other_head];
+                let (state, detail, _) = &statuses[head];
                 assert_eq!(*state, "pending", "{source_failed}");
                 assert!(detail.contains("GitHub CI failed"), "{detail}");
+                assert_eq!(
+                    bridge.pull_checks.borrow().last().unwrap().1,
+                    GitlabTarget::Pending,
+                    "{source_failed}"
+                );
             } else {
                 assert_eq!(
                     bridge.created_pipelines.borrow().len(),
                     1,
                     "{source_failed}"
                 );
+                assert_eq!(
+                    bridge.created_pipelines.borrow()[0].1,
+                    head,
+                    "{source_failed}"
+                );
+                assert_eq!(
+                    bridge.created_pipelines.borrow()[0].2,
+                    consts::CURRENT_BASE,
+                    "{source_failed}"
+                );
                 assert_eq!(*bridge.created_runs.borrow(), [None], "{source_failed}");
                 assert_eq!(bridge.pushes.borrow().len(), 1, "{source_failed}");
+                assert_eq!(
+                    bridge.statuses.borrow()[head].0,
+                    "pending",
+                    "{source_failed}"
+                );
             }
-            let other = ledger
-                .get(&other_head, consts::CURRENT_BASE)
-                .unwrap()
-                .unwrap();
-            assert_eq!(other.state, VerificationState::Testing, "{source_failed}");
-            assert_eq!(other.repeats, None, "{source_failed}");
-            assert_eq!(other.carried_from, None, "{source_failed}");
-            assert_eq!(other.base_advance, None, "{source_failed}");
+            let entry = ledger.get(head, consts::CURRENT_BASE).unwrap().unwrap();
+            assert_eq!(entry.attempt, 2, "{source_failed}");
+            assert_eq!(entry.state, VerificationState::Testing, "{source_failed}");
+            assert_eq!(entry.repeats, None, "{source_failed}");
+            assert_eq!(entry.carried_from, None, "{source_failed}");
+            assert_eq!(entry.base_advance, None, "{source_failed}");
             if !source_failed {
                 assert_eq!(
-                    other.tree.as_deref(),
+                    entry.tree.as_deref(),
                     Some(preserved_tree.as_str()),
                     "{source_failed}"
                 );
@@ -4922,35 +4957,25 @@ mod tests {
         }
     }
 
-    /// Retaining a preserved `LOW_RISK_DISJOINT` receipt and keeping the moved
-    /// domains disjoint still cannot waive a merge conflict when clean
-    /// mergeability (`merge_tree`) is withheld.
+    /// A preserved `LOW_RISK_DISJOINT` receipt on `(PULL_HEAD, CURRENT_BASE)`
+    /// cannot waive a merge conflict on that same pair when clean mergeability
+    /// is withheld.
     #[test]
     fn a_preserved_low_risk_disjoint_status_does_not_waive_a_merge_conflict() {
         let directory = tempfile::tempdir().unwrap();
         let ledger = Ledger::new(directory.path()).unwrap();
         let bridge = preserved_disjoint_pull(&ledger);
         let head = consts::PULL_HEAD;
-        let unmergeable = crate::affected::DisjointCheck {
-            domains_disjoint: true,
-            merge_tree: None,
-        };
-        assert_eq!(unmergeable.classification(), "RERUN_REQUIRED");
-        assert!(
-            ledger
-                .carry_forward(
-                    head,
-                    consts::CURRENT_BASE,
-                    "next-base",
-                    "disjoint".to_owned(),
-                    &unmergeable,
-                )
-                .is_err()
+        let before = ledger.get(head, consts::CURRENT_BASE).unwrap().unwrap();
+        assert_eq!(before.state, VerificationState::Verified);
+        assert_eq!(
+            before.base_advance.unwrap().disjoint_check.classification(),
+            "LOW_RISK_DISJOINT"
         );
 
         bridge.merge_clean.set(false);
         bridge.judged_conflict.set(true);
-        verify_open_pulls_with(&bridge, &ledger, "next-base").unwrap();
+        verify_open_pulls_with(&bridge, &ledger, consts::CURRENT_BASE).unwrap();
 
         let statuses = bridge.statuses.borrow();
         let (state, detail, _) = &statuses[head];
@@ -4961,24 +4986,20 @@ mod tests {
         );
         assert!(bridge.created_pipelines.borrow().is_empty());
         assert!(bridge.pushes.borrow().is_empty());
-        let entry = ledger.get(head, "next-base").unwrap().unwrap();
+        let entry = ledger.get(head, consts::CURRENT_BASE).unwrap().unwrap();
+        assert_eq!(entry.attempt, 2);
         assert_eq!(entry.state, VerificationState::Rejected);
         assert_eq!(entry.carried_from, None);
         assert_eq!(entry.base_advance, None);
-        let retained = ledger.get(head, consts::CURRENT_BASE).unwrap().unwrap();
-        assert_eq!(
-            retained
-                .base_advance
-                .unwrap()
-                .disjoint_check
-                .classification(),
-            "LOW_RISK_DISJOINT"
-        );
         assert_eq!(
             ledger
                 .answering_pipeline(head, consts::CURRENT_BASE)
                 .unwrap(),
-            Some(41)
+            None
+        );
+        assert_eq!(
+            bridge.pull_checks.borrow().last().unwrap().1,
+            GitlabTarget::Pending
         );
     }
 
