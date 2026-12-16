@@ -200,9 +200,18 @@ pub(crate) fn check_layout_block(
     origin: &SourceUri,
     endpoints: &dyn EndpointRegistry,
 ) -> Result<(), UiDocError> {
-    if matches!(hidden, BindingRef::Model { id, .. } if id.0 == crate::registry::consts::MODULE_PLACED)
+    if let BindingRef::Model { id, .. } = hidden
+        && id.0 == crate::registry::consts::MODULE_PLACED
     {
-        return Err(UiDocError::InvalidId { origin: origin.clone(), id: path.to_owned(), reason: "a layout module cannot depend on its own placement; declare a stand-in inside a module".to_owned() });
+        return Err(UiDocError::InvalidId {
+            origin: origin.clone(),
+            id: path.to_owned(),
+            reason: concat!(
+                "a layout module cannot depend on its own placement; ",
+                "declare a stand-in inside a module"
+            )
+            .to_owned(),
+        });
     }
     check_binding(
         hidden,

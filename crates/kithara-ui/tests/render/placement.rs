@@ -114,7 +114,9 @@ fn stand_in_reads_placement_at_the_exact_boundary_and_returns_when_user_hides_ta
 #[kithara::test]
 fn a_stand_in_naming_an_unknown_module_is_rejected() {
     let error = document("missing").unwrap_err();
-    assert!(
-        matches!(error, UiDocError::InvalidId { id, reason, .. } if id == "missing" && reason.contains("unknown module"))
-    );
+    assert!(matches!(
+        error,
+        UiDocError::InvalidId { id, reason, .. }
+            if id == "missing" && reason.contains("unknown module")
+    ));
 }

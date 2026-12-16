@@ -75,37 +75,44 @@
                     ),
                 ],
             )),
-            Reveal(from: 740.0, child: Optional(
-                id: "broadcast-block",
-                hidden: Telemetry(id: "broadcast.hidden"),
-                child: Row(
-                    id: "broadcast-group",
-                    gap: 0.0,
-                    size: (w: Shrink, h: Fill),
-                    children: [
-                        Divider(id: "before-broadcast"),
-                        Pressable(
-                            id: "broadcast",
-                            press: Command(id: "broadcast.toggle"),
-                            child: Row(
-                                id: "broadcast-cell",
-                                gap: 6.0,
-                                pad: 11.0,
-                                size: (w: Shrink, h: Fill),
-                                children: [
-                                    StatusDot(
-                                        id: "broadcast-dot",
-                                        label: "@bar.rec",
-                                        tone: Neutral,
+            Reveal(from: 740.0, child: Row(
+                gap: 0.0,
+                pad: 0.0,
+                size: (w: Shrink, h: Fill),
+                children: [
+                    Optional(
+                        id: "broadcast-block",
+                        hidden: Telemetry(id: "broadcast.hidden"),
+                        child: Row(
+                            id: "broadcast-group",
+                            gap: 0.0,
+                            size: (w: Shrink, h: Fill),
+                            children: [
+                                Divider(id: "before-broadcast"),
+                                Pressable(
+                                    id: "broadcast",
+                                    press: Command(id: "broadcast.toggle"),
+                                    child: Row(
+                                        id: "broadcast-cell",
+                                        gap: 6.0,
+                                        pad: 11.0,
                                         size: (w: Shrink, h: Fill),
-                                        active: Telemetry(id: "broadcast.on_air"),
-                                        active_tone: Danger,
+                                        children: [
+                                            StatusDot(
+                                                id: "broadcast-dot",
+                                                label: "@bar.rec",
+                                                tone: Neutral,
+                                                size: (w: Shrink, h: Fill),
+                                                active: Telemetry(id: "broadcast.on_air"),
+                                                active_tone: Danger,
+                                            ),
+                                        ],
                                     ),
-                                ],
-                            ),
+                                ),
+                            ],
                         ),
-                    ],
-                ),
+                    ),
+                ],
             )),
             Row(
                 id: "settings-group",
