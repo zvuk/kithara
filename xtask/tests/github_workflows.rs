@@ -486,7 +486,7 @@ fn github_ci_is_fail_closed_and_aggregates_every_job() {
     assert_eq!(
         mapping_field(authorize, "if").as_str(),
         Some(
-            "inputs.plan != '' || github.event.repository.fork || vars.KITHARA_RUNNER_LABELS != ''"
+            "(inputs.plan != '' || inputs.plan-request != '' || inputs.plan-policy != '') || github.event.repository.fork || vars.KITHARA_RUNNER_LABELS != ''"
         )
     );
     assert!(
@@ -575,7 +575,7 @@ fn github_ci_is_fail_closed_and_aggregates_every_job() {
     assert_eq!(
         mapping_field(required, "if").as_str(),
         Some(
-            "${{ always() && (inputs.plan != '' || github.event.repository.fork || vars.KITHARA_RUNNER_LABELS != '') }}"
+            "${{ always() && ((inputs.plan != '' || inputs.plan-request != '' || inputs.plan-policy != '') || github.event.repository.fork || vars.KITHARA_RUNNER_LABELS != '') }}"
         )
     );
     let mut expected = workflow_job_names(jobs);
@@ -1461,7 +1461,7 @@ fn stress_dispatch_keeps_its_tiers_and_admission_guards() {
         .expect("scheduled stress names its tier");
     let legacy = cadence.trim_start_matches("${{ ").trim_end_matches(" }}");
     let frozen = format!(
-        "${{{{ inputs.plan == '' && ({legacy}) || fromJSON(inputs.plan || '{{}}').plan.request.parameters.stress.tier || '' }}}}"
+        "${{{{ needs.verify-plan.outputs.plan == '' && ({legacy}) || fromJSON(needs.verify-plan.outputs.plan || '{{}}').plan.request.parameters.stress.tier || '' }}}}"
     );
     assert_eq!(mapping_field(with, "tier").as_str(), Some(frozen.as_str()));
 
@@ -1504,7 +1504,7 @@ fn stress_dispatch_omits_only_scheduled_nightly() -> anyhow::Result<()> {
             ] {
                 cases.push(serde_json::json!({
                     "context": {
-                        "inputs.plan": "",
+                        "needs.verify-plan.outputs.plan": "",
                         "github.event_name": event,
                         "github.event.schedule": if event == "schedule" { cron } else { "" },
                         "inputs.kind": if event == "schedule" { "" } else { kind },
@@ -5267,18 +5267,39 @@ fn dispatch_verifies_the_plan_before_any_caller_admission_flags_are_used() {
         Some("ubuntu-latest")
     );
     let step = named_step(verify, "Verify frozen frontend admission");
-    assert!(
-        mapping_field(step, "run")
-            .as_str()
-            .unwrap()
-            .contains("--verify-projection .ci-artifacts/plan/supplied.json")
-    );
+    let step_if = mapping_field(step, "if").as_str().unwrap();
+    for input in ["inputs.plan", "inputs.plan-request", "inputs.plan-policy"] {
+        assert!(step_if.contains(input), "verify-plan must guard {input}");
+    }
+    let script = mapping_field(step, "run").as_str().unwrap();
+    assert!(script.contains("--verify-projection .ci-artifacts/plan/supplied.json"));
+    assert!(script.contains("--write-compact .ci-artifacts/plan/compact.json"));
+    assert!(script.contains(
+        r#"if [ -z "$PLAN_REQUEST" ] || [ -z "$PLAN_POLICY" ] || [ -z "$PLAN_PROJECTION" ]; then"#
+    ));
+    let retain = named_step(verify, "Retain verified plan contract");
+    assert_action_repository(retain, "actions/upload-artifact");
     for job in workflow_job_names(jobs) {
         if job != "verify-plan" {
+            let def = workflow_job(jobs, &job);
+            assert!(job_needs(def).contains("verify-plan"), "{job}");
+            let cond = mapping_field(def, "if").as_str().unwrap();
             assert!(
-                job_needs(workflow_job(jobs, &job)).contains("verify-plan"),
-                "{job}"
+                cond.contains("needs.verify-plan.outputs.plan"),
+                "{job} must derive admission from verify-plan output"
+            );
+            assert!(
+                !cond.contains("inputs.plan"),
+                "{job} must not read unverified inputs.plan directly"
             );
         }
     }
+    let run_wf = github_workflow("run.yml");
+    let select = workflow_job(workflow_jobs(&run_wf), "select");
+    let render = named_step(select, "Render the jobs this role schedules");
+    let render_script = mapping_field(render, "run").as_str().unwrap();
+    assert!(render_script.contains(
+        r#"if [ -z "$PLAN_REQUEST" ] || [ -z "$PLAN_POLICY" ] || [ -z "$PLAN_GENERATION" ]; then"#
+    ));
+    assert!(render_script.contains(r#"--generation "$PLAN_GENERATION""#));
 }

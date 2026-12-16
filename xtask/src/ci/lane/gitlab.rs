@@ -203,7 +203,7 @@ pub(crate) fn render(config: &CiProjectConfig, root: &Path) -> Result<String> {
     for (name, lane) in &config.lanes {
         render_lane(name, lane, config, &mut output)?;
     }
-    render_residuals(config, &mut output)?;
+    render_residuals(config, root, &mut output)?;
     schedule(config, root, &mut output)?;
     Ok(output)
 }
@@ -230,7 +230,7 @@ fn render_lane(
     } else {
         writeln!(
             output,
-            "    - {{if: '$KITHARA_PLAN_GENERATION', when: never}}"
+            "    - {{if: '$KITHARA_PLAN_GENERATION || $KITHARA_PLAN_VERIFIED', when: never}}"
         )?;
     }
     // Producers must survive a repeat that names their consumers.
@@ -270,12 +270,14 @@ fn frozen_admission(name: &str, output: &mut String) -> Result<()> {
     let admission = super::plan::frontend::admission_variable(name);
     rule(
         output,
-        &format!("$KITHARA_PLAN_GENERATION && ${admission} == \"1\""),
+        &format!(
+            "$KITHARA_PLAN_VERIFIED == \"1\" && $KITHARA_PLAN_GENERATION && ${admission} == \"1\""
+        ),
         RuleMode::Required,
     )?;
     writeln!(
         output,
-        "    - {{if: '$KITHARA_PLAN_GENERATION', when: never}}"
+        "    - {{if: '$KITHARA_PLAN_GENERATION || $KITHARA_PLAN_VERIFIED', when: never}}"
     )?;
     Ok(())
 }
@@ -306,9 +308,6 @@ fn manual_admission(
         rule(output, &condition, RuleMode::Required)?;
     }
     writeln!(output, "    - {{if: '$KITHARA_ONLY', when: never}}")?;
-    if let Some(platform) = &native.platform {
-        writeln!(output, "    - !reference [{platform}, rules]")?;
-    }
     Ok(())
 }
 
@@ -331,6 +330,17 @@ fn scheduled_reference(name: &str, config: &CiProjectConfig, output: &mut String
 
 fn render_membership(lane: &CiLaneConfig, output: &mut String) -> Result<()> {
     let native = &lane.gitlab;
+    let offer_before_platform = native.platform.is_some() && native.offer_review;
+    if offer_before_platform {
+        rule(
+            output,
+            "$KITHARA_PIPELINE_KIND =~ /^(branch|merge-request|quarantine)$/",
+            RuleMode::Manual,
+        )?;
+    }
+    if let Some(platform) = &native.platform {
+        writeln!(output, "    - !reference [{platform}, rules]")?;
+    }
     if let Some(condition) = &native.request_if {
         rule(output, condition, RuleMode::Automatic)?;
     }
@@ -360,7 +370,7 @@ fn render_membership(lane: &CiLaneConfig, output: &mut String) -> Result<()> {
             RuleMode::Automatic,
         )?;
     }
-    if native.offer_review || !lane.path_globs.is_empty() {
+    if !offer_before_platform && (native.offer_review || !lane.path_globs.is_empty()) {
         rule(
             output,
             "$KITHARA_PIPELINE_KIND =~ /^(branch|merge-request|quarantine)$/",
@@ -433,7 +443,47 @@ fn render_paths(lane: &CiLaneConfig, kind: &str, output: &mut String) -> Result<
     Ok(())
 }
 
-fn render_residuals(config: &CiProjectConfig, output: &mut String) -> Result<()> {
+fn native_producers(root: &Path) -> Result<BTreeSet<String>> {
+    let mut producers = BTreeSet::new();
+    for entry in fs::read_dir(root.join(".gitlab/ci"))? {
+        let path = entry?.path();
+        if path.extension().is_none_or(|ext| ext != "yml")
+            || path.file_name().is_some_and(|name| name == "catalog.yml")
+        {
+            continue;
+        }
+        let document: serde_yaml_ng::Value = serde_yaml_ng::from_slice(&fs::read(&path)?)?;
+        let Some(mapping) = document.as_mapping() else {
+            continue;
+        };
+        for (key, value) in mapping {
+            if key.as_str().is_none_or(|name| name.starts_with('.')) {
+                continue;
+            }
+            let Some(needs) = value
+                .get("needs")
+                .and_then(serde_yaml_ng::Value::as_sequence)
+            else {
+                continue;
+            };
+            for need in needs {
+                if need.get("optional").and_then(serde_yaml_ng::Value::as_bool) == Some(true) {
+                    continue;
+                }
+                if let Some(job) = need
+                    .as_str()
+                    .or_else(|| need.get("job").and_then(serde_yaml_ng::Value::as_str))
+                {
+                    producers.insert(job.to_owned());
+                }
+            }
+        }
+    }
+    Ok(producers)
+}
+
+fn render_residuals(config: &CiProjectConfig, root: &Path, output: &mut String) -> Result<()> {
+    let producers = native_producers(root)?;
     for (binding, targets) in &config.planning.bindings {
         if !binding.starts_with(".gitlab/") {
             continue;
@@ -457,13 +507,19 @@ fn render_residuals(config: &CiProjectConfig, output: &mut String) -> Result<()>
             let admission = super::plan::frontend::admission_variable(name);
             rule(
                 output,
-                &format!("$KITHARA_PLAN_GENERATION && ${admission} == \"1\""),
+                &format!(
+                    "$KITHARA_PLAN_VERIFIED == \"1\" && $KITHARA_PLAN_GENERATION && ${admission} == \"1\""
+                ),
                 RuleMode::Required,
             )?;
             writeln!(
                 output,
-                "    - {{if: '$KITHARA_PLAN_GENERATION', when: never}}\n    - {{if: '$KITHARA_ONLY', when: never}}"
+                "    - {{if: '$KITHARA_PLAN_GENERATION || $KITHARA_PLAN_VERIFIED', when: never}}"
             )?;
+            if !producers.contains(job) {
+                writeln!(output, "    - !reference [.repeated-jobs, rules]")?;
+            }
+            writeln!(output, "    - {{if: '$KITHARA_ONLY', when: never}}")?;
             for kind in &extra.kinds {
                 rule(
                     output,
@@ -508,7 +564,9 @@ fn schedule(config: &CiProjectConfig, root: &Path, output: &mut String) -> Resul
                 )?);
             }
         }
-        if let Some(previous) = previous {
+        if let Some(previous) = previous
+            && existing.insert(previous.to_owned())
+        {
             needs.push(serde_yaml_ng::to_value(
                 serde_json::json!({"job":previous,"artifacts":false}),
             )?);
@@ -520,7 +578,7 @@ fn schedule(config: &CiProjectConfig, root: &Path, output: &mut String) -> Resul
         let admission = super::plan::frontend::admission_variable(target);
         writeln!(
             output,
-            "\n.scheduled-{job}:\n  rules:\n    - if: '$KITHARA_PIPELINE_KIND == \"nightly\" && ($KITHARA_PLAN_GENERATION == null || $KITHARA_PLAN_GENERATION == \"\" || ${admission} == \"1\")'\n      interruptible: true\n      variables:\n        KITHARA_MACOS_TAG: kithara-macos-2\n      needs:"
+            "\n.scheduled-{job}:\n  rules:\n    - if: '$KITHARA_PIPELINE_KIND == \"nightly\" && (($KITHARA_PLAN_GENERATION == null || $KITHARA_PLAN_GENERATION == \"\") && ($KITHARA_PLAN_VERIFIED == null || $KITHARA_PLAN_VERIFIED == \"\") || ($KITHARA_PLAN_VERIFIED == \"1\" && $KITHARA_PLAN_GENERATION && ${admission} == \"1\"))'\n      interruptible: true\n      variables:\n        KITHARA_MACOS_TAG: kithara-macos-2\n      needs:"
         )?;
         for need in needs {
             let mut need = serde_json::to_value(need)?;

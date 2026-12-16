@@ -124,7 +124,7 @@ fn inventory_classifies_every_native_entrypoint_and_existing_lane_owner() {
     let catalog = Catalog::load(&root(), &ext.ci).unwrap();
     assert_eq!(ext.ci.lanes.len(), 70);
     assert_eq!(ext.ci.planning.residuals.len(), 8);
-    assert_eq!(catalog.bindings.len(), 133);
+    assert_eq!(catalog.bindings.len(), 134);
     assert_eq!(catalog.checks.len(), 98);
     let qualification = &catalog.checks["deep-affected-parity"];
     assert!(qualification.kinds.is_empty());
@@ -958,4 +958,74 @@ fn native_gitlab_projection_rejects_assigned_unavailable_checks() {
     let plan = resolve(&catalog, &ext.ci, request, &placement).unwrap();
     assert!(super::frontend::project(&catalog, &ext.ci, &plan, Fleet::Github, None, None).is_ok());
     assert!(super::frontend::project(&catalog, &ext.ci, &plan, Fleet::Gitlab, None, None).is_ok());
+}
+
+#[test]
+fn compact_github_dispatch_projection_stays_well_under_workflow_dispatch_limit() {
+    let ext = KitharaExt::load(&root()).unwrap();
+    let catalog = Catalog::load(&root(), &ext.ci).unwrap();
+    let mut request = plan_request(&[]);
+    request.full = true;
+    let placement = policy(&catalog, &request);
+    let plan = resolve(&catalog, &ext.ci, request.clone(), &placement).unwrap();
+    let github =
+        super::frontend::project(&catalog, &ext.ci, &plan, Fleet::Github, None, None).unwrap();
+    let compact = super::frontend::compact_projection(&github).unwrap();
+
+    let compact_bytes = serde_json::to_string(&compact).unwrap().len();
+    let request_bytes = serde_json::to_string(&request).unwrap().len();
+    let policy_bytes = serde_json::to_string(&placement).unwrap().len();
+    // GitHub workflow_dispatch caps total input payload at 65,535 characters.
+    assert!(
+        compact_bytes < 16_384,
+        "compact dispatch projection too large: {compact_bytes} bytes"
+    );
+    assert!(
+        compact_bytes + request_bytes + policy_bytes < 55_000,
+        "combined workflow_dispatch inputs approach 65,535-byte limit: compact={compact_bytes}, request={request_bytes}, policy={policy_bytes}"
+    );
+    assert!(super::frontend::verify_projection(&github, &compact).is_ok());
+
+    let mut tampered = compact.clone();
+    tampered["admission"][".github/workflows/dispatch.yml::gate"] = false.into();
+    assert!(super::frontend::verify_projection(&github, &tampered).is_err());
+
+    let mut forged_generation = compact;
+    forged_generation["plan"]["generation"] = "f".repeat(64).into();
+    assert!(super::frontend::verify_projection(&github, &forged_generation).is_err());
+}
+
+#[test]
+fn gitlab_env_verification_rejects_forged_admission_flags_and_emits_verified_dotenv() {
+    let ext = KitharaExt::load(&root()).unwrap();
+    let catalog = Catalog::load(&root(), &ext.ci).unwrap();
+    let request = plan_request(&["linux-lint"]);
+    let placement = policy(&catalog, &request);
+    let plan = resolve(&catalog, &ext.ci, request, &placement).unwrap();
+    let gitlab =
+        super::frontend::project(&catalog, &ext.ci, &plan, Fleet::Gitlab, None, None).unwrap();
+
+    let matching = BTreeMap::from([
+        ("KITHARA_ADMIT_LINUX_LINT".to_owned(), "0".to_owned()),
+        (
+            "KITHARA_PIPELINE_KIND".to_owned(),
+            "merge-request".to_owned(),
+        ),
+    ]);
+    assert!(super::frontend::verify_gitlab_vars(&gitlab, &matching).is_ok());
+
+    let forged_flag = BTreeMap::from([("KITHARA_ADMIT_LINUX_LINT".to_owned(), "1".to_owned())]);
+    assert!(super::frontend::verify_gitlab_vars(&gitlab, &forged_flag).is_err());
+
+    let unknown_flag = BTreeMap::from([("KITHARA_ADMIT_NONEXISTENT".to_owned(), "1".to_owned())]);
+    assert!(super::frontend::verify_gitlab_vars(&gitlab, &unknown_flag).is_err());
+
+    let forged_kind = BTreeMap::from([("KITHARA_PIPELINE_KIND".to_owned(), "main".to_owned())]);
+    assert!(super::frontend::verify_gitlab_vars(&gitlab, &forged_kind).is_err());
+
+    let dotenv = super::frontend::gitlab_dotenv(&gitlab).unwrap();
+    assert!(dotenv.starts_with("KITHARA_PLAN_VERIFIED=1\n"));
+    assert!(dotenv.contains(&format!("KITHARA_PLAN_GENERATION={}\n", plan.generation)));
+    assert!(dotenv.contains("KITHARA_ADMIT_LINUX_LINT=0\n"));
+    assert!(!dotenv.contains("KITHARA_PR_TESTS="));
 }

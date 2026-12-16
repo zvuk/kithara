@@ -5115,7 +5115,7 @@ timeout_minutes = 180
 # `KITHARA_GPU_RUNNER_LABELS` and skips when that variable is empty, and the
 # catalog has no field yet for naming a runner pool.
 [ext.ci.lanes.deep-ui]
-gitlab = { pool = ".linux-pool", requires = "$KITHARA_GPU_POOL != \"on\"", unavailable = "GitLab GPU pool is not qualified", offer_review = true }
+gitlab = { pool = ".linux-pool", requires = "$KITHARA_GPU_POOL != \"on\"", unavailable = "GitLab GPU pool is not qualified", request_if = "$KITHARA_PIPELINE_KIND == \"merge-request\"", offer_review = true }
 semantics = { kind = "validation", acceptance = "native-exit", capabilities = [
   "ui-renderer",
   "display",
@@ -7251,6 +7251,7 @@ scan_all_rules = [
 [ext.ci.planning]
 scheduled_devices = [
   ".gitlab/ci/apple.yml::apple:ios",
+  ".gitlab/ci/apple.yml::apple:ios-test-build",
   ".gitlab/ci/apple.yml::apple:ios-test",
 ]
 
@@ -7766,6 +7767,7 @@ semantics = { kind = "diagnostic", acceptance = "native-exit" }
 ".gitlab-ci.yml::dispatch:quarantine" = ["ci-dispatch"]
 ".gitlab-ci.yml::dispatch:release" = ["ci-dispatch"]
 ".gitlab-ci.yml::dispatch:weekly" = ["ci-dispatch"]
+".gitlab-ci.yml::verify:plan" = ["ci-dispatch"]
 ".gitlab/ci/android.yml::android:build" = ["android-build"]
 ".gitlab/ci/android.yml::android:test" = ["android-test"]
 ".gitlab/ci/apple.yml::apple:ios" = ["apple-ios"]
@@ -7854,7 +7856,9 @@ semantics = { kind = "diagnostic", acceptance = "native-exit" }
 ".gitlab/ci/release.yml::release:android" = ["release-android"]
 ".gitlab/ci/release.yml::release:app" = ["release-app"]
 ".gitlab/ci/release.yml::release:docs" = ["release-docs"]
-".gitlab/ci/release.yml::release:framework-snapshot" = ["release-framework-snapshot"]
+".gitlab/ci/release.yml::release:framework-snapshot" = [
+  "release-framework-snapshot",
+]
 ".gitlab/ci/release.yml::release:publish" = ["release-publish"]
 ".gitlab/ci/release.yml::release:wasm" = ["release-wasm"]
 ".gitlab/ci/release.yml::release:xcframework" = ["release-xcframework"]

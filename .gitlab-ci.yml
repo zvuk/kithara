@@ -1,4 +1,5 @@
 stages:
+  - verify
   - dispatch
 
 workflow:
@@ -30,8 +31,40 @@ workflow:
     - if: ($CI_PIPELINE_SOURCE == "web" || $CI_PIPELINE_SOURCE == "api") && $KITHARA_ONLY
     - when: never
 
+verify:plan:
+  stage: verify
+  image: kithara-ci:linux-latest
+  tags:
+    - kithara-cloud-linux
+  timeout: 10 minutes
+  interruptible: true
+  variables:
+    GIT_CLONE_PATH: $CI_BUILDS_DIR/$CI_PROJECT_PATH
+  rules:
+    - if: $KITHARA_PLAN_REQUEST || $KITHARA_PLAN_POLICY || $KITHARA_PLAN_GENERATION || $KITHARA_PLAN_VERIFIED
+  script:
+    - |
+      set -euo pipefail
+      if [ -z "${KITHARA_PLAN_REQUEST:-}" ] || [ -z "${KITHARA_PLAN_POLICY:-}" ] || [ -z "${KITHARA_PLAN_GENERATION:-}" ]; then
+        echo "frozen plan requires KITHARA_PLAN_REQUEST, KITHARA_PLAN_POLICY, and KITHARA_PLAN_GENERATION together" >&2
+        exit 1
+      fi
+      mkdir -p .ci-artifacts/plan
+      printf '%s' "$KITHARA_PLAN_REQUEST" > .ci-artifacts/plan/request.json
+      printf '%s' "$KITHARA_PLAN_POLICY" > .ci-artifacts/plan/policy.json
+      just ci plan --request .ci-artifacts/plan/request.json --policy .ci-artifacts/plan/policy.json --frontend gitlab --generation "$KITHARA_PLAN_GENERATION" --verify-gitlab-env --write-gitlab-dotenv .ci-artifacts/plan/verified.env > .ci-artifacts/plan/verified.json
+  artifacts:
+    when: always
+    reports:
+      dotenv: .ci-artifacts/plan/verified.env
+    paths:
+      - .ci-artifacts/plan/verified.json
+
 .dispatch:
   stage: dispatch
+  needs:
+    - job: verify:plan
+      optional: true
   trigger:
     include:
       - local: .gitlab/ci/pipeline.yml
@@ -42,6 +75,7 @@ workflow:
     # stays the literal `$NAME`, and every rule reads that as a value.
     forward:
       pipeline_variables: true
+      yaml_variables: true
 
 dispatch:bench:
   extends: .dispatch

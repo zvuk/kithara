@@ -36,6 +36,18 @@ pub(crate) struct PlanArgs {
     /// Require the supplied native projection to equal this resolved plan.
     #[arg(long, requires = "frontend")]
     verify_projection: Option<PathBuf>,
+    /// Emit the compact admission projection sized for workflow dispatch inputs.
+    #[arg(long, requires = "frontend")]
+    compact: bool,
+    /// Write the compact admission projection to a file while emitting the full projection.
+    #[arg(long, requires = "frontend")]
+    write_compact: Option<PathBuf>,
+    /// Verify caller-supplied GitLab frozen admission variables against the resolved plan.
+    #[arg(long, requires = "frontend")]
+    verify_gitlab_env: bool,
+    /// Write verified GitLab admission flags as a dotenv file.
+    #[arg(long, requires = "frontend")]
+    write_gitlab_dotenv: Option<PathBuf>,
 }
 
 pub(crate) fn run(args: &PlanArgs, ctx: &Ctx) -> Result<()> {
@@ -79,6 +91,29 @@ pub(crate) fn run(args: &PlanArgs, ctx: &Ctx) -> Result<()> {
         let supplied = serde_json::from_slice(&fs::read(path)?)?;
         frontend::verify_projection(&output, &supplied)?;
     }
-    println!("{}", serde_json::to_string(&output)?);
+    if args.verify_gitlab_env {
+        ensure!(
+            args.frontend == Some(Fleet::Gitlab),
+            "--verify-gitlab-env requires --frontend gitlab"
+        );
+        frontend::verify_gitlab_env(&output)?;
+    }
+    if let Some(path) = &args.write_gitlab_dotenv {
+        ensure!(
+            args.frontend == Some(Fleet::Gitlab),
+            "--write-gitlab-dotenv requires --frontend gitlab"
+        );
+        fs::write(path, frontend::gitlab_dotenv(&output)?)?;
+    }
+    if let Some(path) = &args.write_compact {
+        let compact = frontend::compact_projection(&output)?;
+        fs::write(path, serde_json::to_string(&compact)?)?;
+    }
+    let printed = if args.compact {
+        frontend::compact_projection(&output)?
+    } else {
+        output
+    };
+    println!("{}", serde_json::to_string(&printed)?);
     Ok(())
 }

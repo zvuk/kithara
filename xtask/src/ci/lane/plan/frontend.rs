@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 
 use super::{catalog::Catalog, resolve::Plan};
@@ -15,12 +15,114 @@ pub(crate) fn admission_variable(name: &str) -> String {
     )
 }
 
+pub(super) fn compact_projection(resolved: &Value) -> Result<Value> {
+    let provider = resolved["provider"]
+        .as_str()
+        .context("projection missing provider")?;
+    let plan = &resolved["plan"];
+    let github_checks: Vec<Value> = plan["providers"]["github"]
+        .as_array()
+        .context("projection missing github provider admissions")?
+        .iter()
+        .map(|entry| entry["check"].clone())
+        .collect();
+    Ok(json!({
+        "provider": provider,
+        "plan": {
+            "generation": plan["generation"],
+            "contract_digest": plan["contract_digest"],
+            "catalog_digest": plan["catalog_digest"],
+            "request": {
+                "identity": plan["request"]["identity"],
+                "kind": plan["request"]["kind"],
+                "parameters": plan["request"]["parameters"],
+            },
+            "providers": {
+                "github": github_checks,
+            },
+        },
+        "admission": resolved["admission"],
+    }))
+}
+
 pub(super) fn verify_projection(resolved: &Value, supplied: &Value) -> Result<()> {
+    let compact = compact_projection(resolved)?;
     ensure!(
-        resolved == supplied,
+        resolved == supplied || &compact == supplied,
         "native projection differs from the resolved request and policy"
     );
     Ok(())
+}
+
+pub(super) fn verify_gitlab_env(resolved: &Value) -> Result<()> {
+    let vars: BTreeMap<String, String> = std::env::vars().collect();
+    verify_gitlab_vars(resolved, &vars)
+}
+
+pub(super) fn verify_gitlab_vars(resolved: &Value, vars: &BTreeMap<String, String>) -> Result<()> {
+    let expected = resolved["variables"]
+        .as_object()
+        .context("GitLab projection missing variables")?;
+    for (key, value) in vars {
+        if key.starts_with("KITHARA_ADMIT_") {
+            let want = expected
+                .get(key)
+                .and_then(Value::as_str)
+                .with_context(|| format!("unexpected frozen admission flag: {key}"))?;
+            ensure!(
+                value == want,
+                "frozen admission flag {key} does not match the resolved plan"
+            );
+        }
+    }
+    if let Some(kind) = vars
+        .get("KITHARA_PIPELINE_KIND")
+        .filter(|value| !value.is_empty())
+    {
+        let want = expected
+            .get("KITHARA_PIPELINE_KIND")
+            .and_then(Value::as_str)
+            .context("GitLab projection missing KITHARA_PIPELINE_KIND")?;
+        ensure!(
+            kind == want,
+            "KITHARA_PIPELINE_KIND does not match the resolved plan"
+        );
+    }
+    if let Some(narrow) = vars.get("KITHARA_NARROW").filter(|value| !value.is_empty()) {
+        let want = expected
+            .get("KITHARA_NARROW")
+            .and_then(Value::as_str)
+            .context("unexpected KITHARA_NARROW for frozen plan")?;
+        ensure!(
+            narrow == want,
+            "KITHARA_NARROW does not match the resolved plan"
+        );
+    }
+    Ok(())
+}
+
+pub(super) fn gitlab_dotenv(resolved: &Value) -> Result<String> {
+    let variables = resolved["variables"]
+        .as_object()
+        .context("GitLab projection missing variables")?;
+    let mut output = String::from("KITHARA_PLAN_VERIFIED=1\n");
+    for (key, value) in variables {
+        if key == "KITHARA_PR_TESTS" {
+            continue;
+        }
+        let value = value
+            .as_str()
+            .with_context(|| format!("GitLab projection variable {key} must be a string"))?;
+        ensure!(
+            !value.contains('\n') && !value.contains('\r'),
+            "GitLab dotenv variable {key} cannot contain newlines"
+        );
+        output.push_str(key);
+        output.push('=');
+        output.push_str(value);
+        output.push('\n');
+    }
+    Ok(output)
 }
 
 pub(super) fn project(

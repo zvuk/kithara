@@ -37,8 +37,19 @@ fn manual_scope_runs_named_checks_and_does_not_inherit_draft_reuse() {
 #[test]
 fn frozen_plan_admission_precedes_ordinary_kind_rules() {
     let config = GitlabConfig::load(&workspace_root());
+    let unverified = BTreeMap::from([
+        ("KITHARA_PIPELINE_KIND", "merge-request"),
+        ("KITHARA_PLAN_GENERATION", "generation"),
+        ("KITHARA_ADMIT_LINUX_LINT", "1"),
+    ]);
+    assert!(
+        effective_rule_decision(&config, "linux:lint", &unverified, None).is_none(),
+        "unverified frozen admission flags must be rejected"
+    );
+
     let mut variables = BTreeMap::from([
         ("KITHARA_PIPELINE_KIND", "merge-request"),
+        ("KITHARA_PLAN_VERIFIED", "1"),
         ("KITHARA_PLAN_GENERATION", "generation"),
         ("KITHARA_ADMIT_LINUX_LINT", "0"),
     ]);
@@ -52,6 +63,26 @@ fn frozen_plan_admission_precedes_ordinary_kind_rules() {
     );
     variables.insert("KITHARA_LINUX_POOL", "off");
     assert!(effective_rule_decision(&config, "linux:lint", &variables, None).is_none());
+
+    let dispatch = super::yaml(workspace_root().join(".gitlab-ci.yml"));
+    let stages: Vec<&str> = dispatch["stages"]
+        .as_sequence()
+        .unwrap()
+        .iter()
+        .filter_map(serde_yaml_ng::Value::as_str)
+        .collect();
+    assert_eq!(stages, ["verify", "dispatch"]);
+    assert_eq!(dispatch["verify:plan"]["stage"].as_str(), Some("verify"));
+    let verify_script = dispatch["verify:plan"]["script"][0].as_str().unwrap();
+    assert!(verify_script.contains("--verify-gitlab-env"));
+    assert!(verify_script.contains("--write-gitlab-dotenv"));
+    let dispatch_needs = dispatch[".dispatch"]["needs"].as_sequence().unwrap();
+    assert!(
+        dispatch_needs
+            .iter()
+            .any(|need| need["job"].as_str() == Some("verify:plan")
+                && need["optional"].as_bool() == Some(true))
+    );
 }
 
 #[test]
@@ -80,7 +111,7 @@ fn manual_all_matches_the_catalog_without_external_mutations_or_missing_hardware
 #[test]
 fn scheduled_devices_wait_for_shared_mac_work_and_run_in_sequence() {
     let config = GitlabConfig::load(&workspace_root());
-    for job in ["apple:ios", "apple:ios-test"] {
+    for job in ["apple:ios", "apple:ios-test-build", "apple:ios-test"] {
         let owner = config.rules_owner(job).unwrap();
         let rules = flatten_job_rules(&config, &owner, &mut Vec::new());
         let scheduled = rules
@@ -110,12 +141,20 @@ fn scheduled_devices_wait_for_shared_mac_work_and_run_in_sequence() {
                 .iter()
                 .any(|need| need["job"].as_str() == Some("release:framework-snapshot"))
         );
-        if job == "apple:ios-test" {
+        if job == "apple:ios-test-build" {
             assert!(
                 needs
                     .iter()
                     .any(|need| need["job"].as_str() == Some("apple:ios"))
             );
+        }
+        if job == "apple:ios-test" {
+            let producer_needs: Vec<_> = needs
+                .iter()
+                .filter(|need| need["job"].as_str() == Some("apple:ios-test-build"))
+                .collect();
+            assert_eq!(producer_needs.len(), 1);
+            assert_eq!(producer_needs[0]["artifacts"].as_bool(), Some(true));
         }
         assert!(config.effective_value(job, "resource_group").is_none());
     }
@@ -142,10 +181,22 @@ fn frozen_scheduled_devices_keep_their_device_binding_and_needs() {
     let config = GitlabConfig::load(&workspace_root());
     for (job, admit) in [
         ("apple:ios", "KITHARA_ADMIT_APPLE_IOS"),
+        ("apple:ios-test-build", "KITHARA_ADMIT_APPLE_IOS_TEST"),
         ("apple:ios-test", "KITHARA_ADMIT_APPLE_IOS_TEST"),
     ] {
+        let unverified = BTreeMap::from([
+            ("KITHARA_PIPELINE_KIND", "nightly"),
+            ("KITHARA_PLAN_GENERATION", "generation"),
+            ("KITHARA_SHARED_MACOS_TAG", "kithara-macos-1"),
+            (admit, "1"),
+        ]);
+        assert!(
+            effective_rule_decision(&config, job, &unverified, None).is_none(),
+            "{job} must reject unverified frozen nightly admission"
+        );
         let mut env = BTreeMap::from([
             ("KITHARA_PIPELINE_KIND", "nightly"),
+            ("KITHARA_PLAN_VERIFIED", "1"),
             ("KITHARA_PLAN_GENERATION", "generation"),
             ("KITHARA_SHARED_MACOS_TAG", "kithara-macos-1"),
             (admit, "1"),
@@ -183,6 +234,7 @@ fn frozen_validation_cannot_admit_signing_even_with_a_forwarded_signing_flag() {
     for kind in ["platforms", "branch", "nightly", "release"] {
         let env = BTreeMap::from([
             ("KITHARA_PIPELINE_KIND", kind),
+            ("KITHARA_PLAN_VERIFIED", "1"),
             ("KITHARA_PLAN_GENERATION", "generation"),
             ("KITHARA_ADMIT_RELEASE_APP", "1"),
             ("KITHARA_VERIFY_RELEASE_LANES", "1"),
@@ -197,6 +249,41 @@ fn frozen_validation_cannot_admit_signing_even_with_a_forwarded_signing_flag() {
             .interruptible,
         Some(false)
     );
+}
+
+#[test]
+fn review_coverage_precedence_preserves_gpu_mr_android_manual_and_ios_repeats() {
+    let config = GitlabConfig::load(&workspace_root());
+
+    // 1. Android build manual offer precedes .platform-android exclusion on review kinds.
+    for kind in ["branch", "merge-request", "quarantine"] {
+        let env = BTreeMap::from([("KITHARA_PIPELINE_KIND", kind)]);
+        let decision = effective_rule_decision(&config, "android:build", &env, None)
+            .unwrap_or_else(|| panic!("android:build must be offered manually on {kind}"));
+        assert_eq!(decision.when.as_deref(), Some("manual"));
+        assert_eq!(decision.allow_failure, Some(true));
+        assert_eq!(decision.interruptible, Some(true));
+    }
+
+    // 2. Residual iOS consumer honors repeated-jobs filtering while its producer survives.
+    let unrelated_repeat = BTreeMap::from([
+        ("KITHARA_PIPELINE_KIND", "quarantine"),
+        ("KITHARA_QUARANTINE_JOBS", "^(linux:lint)$"),
+    ]);
+    assert!(
+        effective_rule_decision(&config, "apple:ios-test", &unrelated_repeat, None).is_none(),
+        "apple:ios-test consumer must not run on unrelated repeats"
+    );
+    assert!(
+        effective_rule_decision(&config, "apple:ios-test-build", &unrelated_repeat, None).is_some(),
+        "apple:ios-test-build producer stays available for dependent repeats"
+    );
+    let ios_repeat = BTreeMap::from([
+        ("KITHARA_PIPELINE_KIND", "quarantine"),
+        ("KITHARA_QUARANTINE_JOBS", "^(apple:ios-test)$"),
+    ]);
+    assert!(effective_rule_decision(&config, "apple:ios-test", &ios_repeat, None).is_some());
+    assert!(effective_rule_decision(&config, "apple:ios-test-build", &ios_repeat, None).is_some());
 }
 
 #[test]

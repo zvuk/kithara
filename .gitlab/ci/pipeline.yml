@@ -16,7 +16,7 @@ workflow:
   rules:
     - if: $KITHARA_PIPELINE_KIND =~ /^(release|provision)$/
       auto_cancel:
-        on_new_commit: interruptible
+        on_new_commit: none
     - when: always
 
 stages:

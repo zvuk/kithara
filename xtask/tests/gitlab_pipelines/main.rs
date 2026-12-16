@@ -980,7 +980,7 @@ fn only_a_merge_replaces_the_host_executable_and_a_build_slot_builds_it() {
     let tags = job_tags(&config, job);
     assert!(
         tags.iter()
-            .all(|tag| (tag == "$KITHARA_MACOS_TAG" || MAC_BUILD_TAGS.contains(&tag.as_str()))),
+            .all(|tag| tag == "$KITHARA_MACOS_TAG" || MAC_BUILD_TAGS.contains(&tag.as_str())),
         "`{job}` builds the executable, so it takes a build registration: {tags:?}"
     );
     let script = config
@@ -1002,7 +1002,7 @@ fn mac_build_registrations_run_only_lanes_the_catalog_places_on_macos() {
     for (job, lane) in config.lane_jobs() {
         if !job_tags(&config, &job)
             .iter()
-            .any(|tag| (tag == "$KITHARA_MACOS_TAG" || MAC_BUILD_TAGS.contains(&tag.as_str())))
+            .any(|tag| tag == "$KITHARA_MACOS_TAG" || MAC_BUILD_TAGS.contains(&tag.as_str()))
         {
             continue;
         }
@@ -2349,7 +2349,7 @@ fn non_sdk_deep_jobs_run_on_the_linux_pool_while_apple_deep_routes_stay_on_mac()
         assert!(
             job_tags(&config, job)
                 .iter()
-                .any(|tag| (tag == "$KITHARA_MACOS_TAG" || MAC_BUILD_TAGS.contains(&tag.as_str()))),
+                .any(|tag| tag == "$KITHARA_MACOS_TAG" || MAC_BUILD_TAGS.contains(&tag.as_str())),
             "`{job}` must stay on macOS for Apple SDK/Accelerate/AudioConverter coverage"
         );
     }

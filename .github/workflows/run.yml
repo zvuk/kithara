@@ -169,10 +169,14 @@ jobs:
           fi
           # Assignment preserves selector failure before publishing an output.
           if [ -n "$PLAN_REQUEST" ] || [ -n "$PLAN_POLICY" ] || [ -n "$PLAN_GENERATION" ]; then
+            if [ -z "$PLAN_REQUEST" ] || [ -z "$PLAN_POLICY" ] || [ -z "$PLAN_GENERATION" ]; then
+              echo "frozen plan requires plan-request, plan-policy, and plan-generation together" >&2
+              exit 1
+            fi
             mkdir -p .ci-artifacts/plan
             printf '%s' "$PLAN_REQUEST" > .ci-artifacts/plan/request.json
             printf '%s' "$PLAN_POLICY" > .ci-artifacts/plan/policy.json
-            selection=$(just ci plan --request .ci-artifacts/plan/request.json --policy .ci-artifacts/plan/policy.json --frontend github --role "$ROLE" ${PLAN_GENERATION:+--generation "$PLAN_GENERATION"})
+            selection=$(just ci plan --request .ci-artifacts/plan/request.json --policy .ci-artifacts/plan/policy.json --frontend github --role "$ROLE" --generation "$PLAN_GENERATION")
             printf '%s' "$selection" > .ci-artifacts/plan/frontend.json
           else
             selection=$(just ci lanes --role "$ROLE" --kind "$KIND" --pool "${LINUX_POOL:-},${MACOS_POOL:-}" ${ONLY:+--only "$ONLY"} "$@")

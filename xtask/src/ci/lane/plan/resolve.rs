@@ -234,6 +234,8 @@ fn instantiate_checks(
     policy: &PlanningPolicy,
     selected: &BTreeSet<String>,
 ) -> Result<BTreeMap<String, Check>> {
+    let test_and_build_digest = canonical_digest(&catalog.build_and_test)?;
+    let pins_digest = canonical_digest(&catalog.pins)?;
     let mut checks = BTreeMap::new();
     for id in selected {
         let definition = &catalog.checks[id];
@@ -260,7 +262,7 @@ fn instantiate_checks(
                 if let Some(lane) = config.lanes.get(id) {
                     contract["steps"] = commands(lane, normalize_kind(request.kind.name()));
                 }
-                let contract = json!({"definition":contract,"parameters":request.parameters.get(id),"verification":request.identity,"context":request.kind,"test_and_build":catalog.build_and_test,"pins":catalog.pins,"selection":{"narrow":request.narrow,"draft_tests":request.draft_tests},"job_retries":0,"timeout_minutes":timeout_minutes,"purpose":purpose,"platform":platform,"tree":tree});
+                let contract = json!({"definition":contract,"parameters":request.parameters.get(id),"verification":request.identity,"context":request.kind,"test_and_build_digest":test_and_build_digest,"pins_digest":pins_digest,"selection":{"narrow":request.narrow,"draft_tests":request.draft_tests},"job_retries":0,"timeout_minutes":timeout_minutes,"purpose":purpose,"platform":platform,"tree":tree});
                 let needs = definition.needs.intersection(selected).cloned().collect();
                 let check = Check {
                     id: key.clone(),
