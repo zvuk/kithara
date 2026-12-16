@@ -955,7 +955,7 @@ mod tests {
             );
             assert_eq!(store.final_len(&key), None);
             let error = NetError::Status {
-                status: std::num::NonZeroU16::new(416).expect("nonzero status"),
+                status: NonZeroU16::new(416).expect("nonzero status"),
                 url: None,
                 body: None,
                 retry_after_secs: None,
@@ -1048,7 +1048,7 @@ mod tests {
             assert_eq!(plan.end_exclusive, Some(100));
 
             let error = NetError::Status {
-                status: std::num::NonZeroU16::new(416).expect("nonzero status"),
+                status: NonZeroU16::new(416).expect("nonzero status"),
                 url: None,
                 body: None,
                 retry_after_secs: None,
@@ -1111,7 +1111,7 @@ mod tests {
                     .is_some_and(|result| result.is_ok())
             );
             let error = NetError::Status {
-                status: std::num::NonZeroU16::new(416).expect("nonzero status"),
+                status: NonZeroU16::new(416).expect("nonzero status"),
                 url: None,
                 body: None,
                 retry_after_secs: None,
@@ -1625,7 +1625,7 @@ mod tests {
             assert!(!first_epoch.is_current());
             if total == 4 {
                 let error = NetError::Status {
-                    status: std::num::NonZeroU16::new(416).expect("nonzero status"),
+                    status: NonZeroU16::new(416).expect("nonzero status"),
                     url: None,
                     body: None,
                     retry_after_secs: None,
