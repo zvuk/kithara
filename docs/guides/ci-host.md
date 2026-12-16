@@ -12,12 +12,11 @@ Write the machine profile first, outside the repository; its fields are in
 `xtask/tests/fixtures/ci-mac-host.toml` (`ci-linux-host.toml` for GitHub Linux,
 `ci-linux-gitlab-host.toml` for GitLab Linux).
 
-`xtask ci host mac` owns the procedure. From a reviewed GitLab commit, with
-`KITHARA_CI_HOST_CONFIG` exported and `sudo -E` where root is needed, run
-`bootstrap`, `install-host-tools`, `finish`; `finish` installs binary, profile
-and pins under `/Volumes/KitharaCI/services` and publishes the profile where the
-lanes read it. Run the rest in the logged-in `kithara-ci` GUI session, against
-those installed copies.
+`xtask ci host mac` owns setup. From a reviewed GitLab commit, export
+`KITHARA_CI_HOST_CONFIG` and run `bootstrap`, `install-host-tools`, `finish`
+(with `sudo -E` where needed). `finish` installs binary, profile and pins under
+`/Volumes/KitharaCI/services` and publishes the lane profile. Continue with
+those installed copies in the logged-in `kithara-ci` GUI session.
 
 Linux images use pinned `RUST_VERSION`, `RUST_BASE_DIGEST` and tool build
 arguments. Runners select floating tags; image builds advance those tags so
@@ -83,10 +82,10 @@ reissuing. `measured.toml` takes one job with tag `kithara-macos-measured`, issu
 paused; provisioning rejects unpaused measurement runners. Health monitors all
 four processes.
 
-Control and periodic agents run `shared-bin/kithara-ci`; `host:replace-binary`
-updates it after relevant main merges. Native Apple and dependency-audit jobs
-share filesystem/cache roots. Linux and browser placement is separate; the Mac
-has no Linux runner, Docker builder or Colima agent.
+Control and periodic agents use `shared-bin/kithara-ci`, updated by
+`host:replace-binary` after relevant main merges. Native Apple and dependency
+audits share roots; Linux/browser placement is separate. The Mac runs no Linux
+runner, Docker builder or Colima agent.
 
 Set `build_root` when checkouts need a separate storage location from
 `host_root`; every runner uses it for `builds_dir`.
@@ -97,19 +96,15 @@ fault to fix upstream.
 
 ## Apple USDT observer
 
-`apple:usdt` is required on every branch and review pipeline. It runs an
-external observer with `sudo -n /usr/sbin/dtrace`, attaches it to a same-user
-child, and parses the raw `kithara:::probe_0` through `probe_5` records. This
-is the acceptance boundary for the provider ABI; an in-process collector does
-not prove that DTrace can discover or read the probes.
+`apple:usdt`, required on branch and review pipelines, attaches
+`sudo -n /usr/sbin/dtrace` to a same-user child and parses raw
+`kithara:::probe_0` through `probe_5` records. This proves external provider ABI
+discovery and reading; in-process capture cannot. The job also runs product
+contracts, including HLS seek stress, with the external-observer feature closure.
 
-The same job runs the feature-gated product contracts, including HLS seek
-stress, under the external-observer feature closure.
-
-The `kithara-ci` runner account needs a narrowly scoped passwordless sudoers
-entry for `/usr/sbin/dtrace`, and macOS must permit DTrace attachment to a
-same-user process. Install or upgrade the runner only after this succeeds in
-the logged-in `kithara-ci` session:
+Grant `kithara-ci` narrowly scoped passwordless sudo for `/usr/sbin/dtrace`
+and permit same-user attachment. Before installing or upgrading the runner,
+verify in its logged-in session:
 
 ```sh
 sudo -n /usr/sbin/dtrace -q -n 'syscall:::entry { exit(0); }' -c '/bin/true'
@@ -119,9 +114,8 @@ If SIP, Developer Mode, or the runner's entitlement blocks that command, fix
 the host policy. Do not mark the lane optional or replace it with tracing
 capture.
 
-The runner's launch agent uses launchd's `Interactive` process type and host
-shell jobs inherit that scheduling policy, so marking the parent `Background`
-throttles Cargo and the single-threaded source linters.
+The runner launch agent must use launchd's `Interactive` process type; host
+shell jobs inherit it. `Background` throttles Cargo and source linters.
 
 ## Pipeline scheduling
 
