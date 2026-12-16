@@ -573,6 +573,29 @@ impl Fixture {
         self.log.lock().settlements(seq)
     }
 
+    /// The peer applies the prior tempo before a later hold. One block is not
+    /// enough when that vote is still queued: the hold then captures it, and
+    /// the replacement has not been admitted.
+    #[kithara::flash(io)]
+    #[kithara_test_utils::kithara::hang_watchdog(ctx = String)]
+    async fn render_until_speed(&self, deck: usize, at: usize) {
+        let at_frame = frame(at);
+        for _ in 0..32 {
+            let applied = self.decks[deck].observe(|observation| {
+                observation
+                    .speeds
+                    .iter()
+                    .any(|speed| speed.at == When::At(at_frame))
+            });
+            if applied {
+                return;
+            }
+            hang_tick!(format!("wait for deck {deck} speed at {at}"));
+            self.host.render(self.block).await;
+        }
+        panic!("deck {deck} did not apply a speed at {at}");
+    }
+
     #[kithara::flash(io)]
     #[kithara_test_utils::kithara::hang_watchdog(ctx = String)]
     async fn render_until_vote(&self, deck: usize, state: PublicationState) {
@@ -1717,7 +1740,7 @@ async fn a_refused_tempo_replacement_keeps_the_prior_accepted_tempo() {
             .publication_guard()
             .expect("published far tempo");
         assert_eq!(prior.state(), PublicationState::Published);
-        fixture.render_blocks(1, fixture.block).await;
+        fixture.render_until_speed(1, far).await;
         assert!(fixture.cursor() < far);
         assert!(fixture.root_settlements(old.seq).is_empty());
         fixture.decks[1].hold_tempo_vote();

@@ -1,6 +1,6 @@
 use std::{
     assert_matches,
-    num::{NonZeroU16, NonZeroU64},
+    num::{NonZeroU16, NonZeroU64, NonZeroUsize},
     sync::{Barrier, OnceLock, atomic::Ordering},
     thread,
 };
@@ -4360,6 +4360,107 @@ async fn a_ready_gate_never_outruns_the_bytes() {
         !(matches!(gate, Ok(WaitOutcome::Ready)) && matches!(read, ReadOutcome::Pending(_))),
         "gate and read disagree, so the reader spins with no exit: \
          gate={gate:?} read={read:?}"
+    );
+}
+
+/// The live index still names a file the store can no longer open. The wait
+/// must stop claiming those bytes, and the slot must be fetched again.
+#[kithara::test(tokio)]
+#[case::settled(false)]
+#[case::downloading(true)]
+async fn a_missing_file_behind_a_live_index_is_refetched(#[case] downloading: bool) {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let ctx = ctx_over(
+        &AssetStore::builder(crate::test_pools::pools())
+            .backend(StorageBackend::Disk {
+                root: dir.path().into(),
+            })
+            .cache_capacity(NonZeroUsize::new(1).expect("cache holds one entry"))
+            .cancel(CancelToken::never())
+            .build(),
+        "disk",
+        1,
+    );
+    let v = make_var(0, 0, &[64], &ctx);
+    write_seg_bytes(&v, &ctx, 0, 64);
+    settle_seg(&v, &ctx, 0, 64);
+    let key = v.segments()[0].resource_id().clone();
+    // The disk cache is not volatile, so displacing the entry leaves the
+    // availability index in place. Deleting the file then is the hole a
+    // reader spins on: the index says present, `open` returns nothing.
+    let other = ctx
+        .scope
+        .key(&AssetResource::Url(
+            "https://example.com/displace-cache".parse().expect("url"),
+        ))
+        .expect("cache-displacement key");
+    let AcquisitionResult::Pending(writer) = ctx
+        .scope
+        .store()
+        .acquire_resource(&other, None)
+        .expect("acquire displacement")
+    else {
+        panic!("displacement resource must be pending");
+    };
+    writer.write_at(0, &[1]).expect("write displacement");
+    writer.commit(Some(1)).expect("commit displacement");
+    let path = dir
+        .path()
+        .join(ctx.scope.asset_root())
+        .join(key.rel_path().expect("relative key"));
+    std::fs::remove_file(&path).expect("drop the file behind the index");
+    assert!(
+        v.segments()[0].contains(&ctx.scope, 0..1),
+        "precondition: the index still vouches for the deleted file"
+    );
+
+    let claim = downloading.then(|| {
+        v.segments()[0].state().mark_missing();
+        claim_segment_zero(&v, &ctx)
+    });
+
+    let mut buf = [0_u8; 8];
+    let read = v.read_at(0, &mut buf).expect("read");
+    if let Some(claim) = claim {
+        assert!(matches!(read, ReadOutcome::Pending(_)));
+        assert!(
+            v.segments()[0].contains(&ctx.scope, 0..1),
+            "a read must preserve the active download's availability"
+        );
+        write_seg_bytes(&v, &ctx, 0, 64);
+        claim.into_loaded(64);
+        assert!(
+            v.segments()[0].state().is_loaded(),
+            "a read must not evict the active claim before it settles"
+        );
+        assert!(matches!(
+            v.read_at(0, &mut buf).expect("read committed bytes"),
+            ReadOutcome::Bytes(_)
+        ));
+        return;
+    }
+    let gate = v.wait_range(0..8, Some(Duration::ZERO));
+
+    assert!(
+        matches!(read, ReadOutcome::Pending(_)),
+        "the missing file is not bytes, got {read:?}"
+    );
+    assert!(
+        !matches!(gate, Ok(WaitOutcome::Ready)),
+        "a vouched miss must not stay ready, or the reader spins: gate={gate:?}"
+    );
+    assert!(
+        !v.segments()[0].contains(&ctx.scope, 0..1),
+        "the stale availability entry must be dropped"
+    );
+    assert!(
+        !v.segments()[0].state().is_loaded(),
+        "the slot must return to missing so dispatch will fetch it"
+    );
+    assert_eq!(
+        queue_seg_indices(&v),
+        vec![0],
+        "the lost segment must be back on the plan"
     );
 }
 
