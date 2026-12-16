@@ -14,9 +14,7 @@ use crate::types::{
 pub(crate) fn decode_item_event(data: &JsValue) -> Option<FfiItemEvent> {
     let kind = get_str(data, "kind")?;
     match kind.as_str() {
-        "TrackMetadataChanged" => Some(FfiItemEvent::TrackMetadataChanged {
-            metadata: decode_metadata(&Reflect::get(data, &JsValue::from_str("metadata")).ok()?)?,
-        }),
+        "TrackMetadataChanged" => decode_metadata_event(data),
         "DurationChanged"
         | "LoadedRangesChanged"
         | "StatusChanged"
@@ -554,7 +552,8 @@ impl ItemDecode {
     }
 }
 
-fn decode_metadata(data: &JsValue) -> Option<FfiTrackMetadata> {
+fn decode_metadata_event(event: &JsValue) -> Option<FfiItemEvent> {
+    let data = &Reflect::get(event, &JsValue::from_str("metadata")).ok()?;
     if !data.is_object() || data.is_null() {
         return None;
     }
@@ -566,17 +565,19 @@ fn decode_metadata(data: &JsValue) -> Option<FfiTrackMetadata> {
             artwork.dyn_into::<Uint8Array>().ok()?.to_vec(),
         ))
     };
-    Some(FfiTrackMetadata::from(&kithara::decode::TrackMetadata {
-        album: get_str(data, "album"),
-        album_artist: get_str(data, "album_artist"),
-        artist: get_str(data, "artist"),
-        artwork,
-        artwork_mime: get_str(data, "artwork_mime"),
-        bpm: get_f64(data, "bpm").map(narrow_f32),
-        initial_key: get_str(data, "initial_key"),
-        replaygain_album_gain_db: get_f64(data, "replaygain_album_gain_db").map(narrow_f32),
-        replaygain_track_gain_db: get_f64(data, "replaygain_track_gain_db").map(narrow_f32),
-        title: get_str(data, "title"),
-        track_number: get_f64(data, "track_number").map(ItemDecode::narrow_u32),
-    }))
+    Some(FfiItemEvent::TrackMetadataChanged {
+        metadata: FfiTrackMetadata::from(&kithara::decode::TrackMetadata {
+            album: get_str(data, "album"),
+            album_artist: get_str(data, "album_artist"),
+            artist: get_str(data, "artist"),
+            artwork,
+            artwork_mime: get_str(data, "artwork_mime"),
+            bpm: get_f64(data, "bpm").map(narrow_f32),
+            initial_key: get_str(data, "initial_key"),
+            replaygain_album_gain_db: get_f64(data, "replaygain_album_gain_db").map(narrow_f32),
+            replaygain_track_gain_db: get_f64(data, "replaygain_track_gain_db").map(narrow_f32),
+            title: get_str(data, "title"),
+            track_number: get_f64(data, "track_number").map(ItemDecode::narrow_u32),
+        }),
+    })
 }
