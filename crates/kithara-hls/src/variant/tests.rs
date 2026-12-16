@@ -12,6 +12,7 @@ use kithara_assets::{
 };
 use kithara_drm::DecryptContext;
 use kithara_events::EventBus;
+use kithara_net::NetError;
 use kithara_platform::{
     CancelToken,
     sync::{Arc, Mutex},
@@ -22,6 +23,7 @@ use kithara_storage::WaitOutcome;
 use kithara_stream::{
     AudioCodec, ByteMap as _, ContainerFormat, ReadOutcome, ReaderInput, ReaderProfile,
     ReaderWarmup, SourceError, SourcePhase, StreamError, VariantTransition, VariantTransitionId,
+    net_refusal,
 };
 use kithara_test_utils::{kithara, test::usdt};
 use url::Url;
@@ -1170,7 +1172,7 @@ async fn failed_init_prevents_loaded_media_from_satisfying_the_read(#[case] init
             ctx.signal.clone(),
         )
         .expect("init claim");
-    claim.into_failed();
+    claim.into_failed(None);
     assert!(v.init_failed());
 
     let range = 0..16;
@@ -1189,6 +1191,48 @@ async fn failed_init_prevents_loaded_media_from_satisfying_the_read(#[case] init
         v.poll_range(range),
         Err(StreamError::Source(SourceError::SegmentUnavailable))
     ));
+}
+
+/// A terminal fetch failure surfaces the typed cause it settled with: a
+/// refused segment reports its HTTP status and `Retry-After` through the
+/// reader, so the loader classifies the refusal instead of an untyped
+/// absence.
+#[kithara::test(tokio)]
+async fn a_refused_segment_surfaces_its_typed_fetch_cause() {
+    let ctx = test_ctx(3);
+    let v = VariantParts {
+        init: Some(make_placeholder_init(0, &ctx.scope)),
+        segments: vec![make_seg(0, 64, &ctx.scope)],
+        codec: None,
+        container: None,
+    }
+    .into_variant(0, &ctx, PlaylistTail::Complete);
+    let claim = v
+        .segments()
+        .segment(0)
+        .expect("segment")
+        .state()
+        .try_claim(
+            PlannedFetch::Segment(0),
+            v.flow.queue.revision(),
+            Arc::downgrade(&v),
+            ctx.signal.clone(),
+        )
+        .expect("segment claim");
+    claim.into_failed(Some(NetError::Status {
+        status: NonZeroU16::new(401).expect("non-zero HTTP status"),
+        url: None,
+        body: None,
+        retry_after_secs: Some(30),
+    }));
+
+    let range = 0..16;
+    let error = v
+        .wait_range(range.clone(), Some(Duration::ZERO))
+        .expect_err("the refused segment settles the wait");
+    assert_eq!(net_refusal(&error), Some((401, Some(30))));
+    let error = v.poll_range(range).expect_err("the refusal is not ready");
+    assert_eq!(net_refusal(&error), Some((401, Some(30))));
 }
 
 #[kithara::test(tokio)]
@@ -3515,7 +3559,7 @@ async fn an_init_prefix_reader_keeps_media_lookahead_cancellable(#[case] positio
     ));
     stale
         .take_on_complete()
-        .expect("cancelled fetch completion")(0, None, Some(&kithara_net::NetError::Cancelled));
+        .expect("cancelled fetch completion")(0, None, Some(&NetError::Cancelled));
     let mut next = session.dispatch_owed(&ctx, 4, Duration::ZERO);
     assert_eq!(next.len(), 1, "new reader debt survives stale completion");
     let command = next.first_mut().expect("owed successor");
@@ -4377,10 +4421,11 @@ async fn live_media_404_waits_for_publication(
         command.take_writer().expect("body writer")(&[9; 32]).expect("body");
         command.take_on_complete().expect("completion")(32, None, None);
     }
-    let error = kithara_net::NetError::Status {
+    let error = NetError::Status {
         status: NonZeroU16::new(404).expect("HTTP status"),
-        url: Some(target.url().clone()),
+        url: Some(Box::new(target.url().clone())),
         body: None,
+        retry_after_secs: None,
     };
     pending.take_on_complete().expect("404 completion")(0, None, Some(&error));
     assert_eq!(target.state().is_failed(), finite);
@@ -4441,10 +4486,11 @@ async fn expired_live_404_stays_terminal() {
     let mut command = session.dispatch(&ctx, 1).pop().expect("announced fetch");
     let target = variant.segments()[0].clone();
     refresh_live(&variant, &ctx, &live_manifest(1, 1, false), 0);
-    let error = kithara_net::NetError::Status {
+    let error = NetError::Status {
         status: NonZeroU16::new(404).expect("HTTP status"),
-        url: Some(target.url().clone()),
+        url: Some(Box::new(target.url().clone())),
         body: None,
+        retry_after_secs: None,
     };
     command.take_on_complete().expect("late 404")(0, None, Some(&error));
     assert!(

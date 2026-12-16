@@ -47,3 +47,26 @@ pub struct ResourceAvailabilityFile {
     pub ranges: Vec<(u64, u64)>,
     pub is_committed: bool,
 }
+
+/// Persisted durable offline-pin manifest. Distinct from [`PinsIndexFile`].
+#[derive(Archive, Deserialize, Serialize, Debug, Default, Clone)]
+pub struct OfflinePinsFile {
+    pub entries: BTreeMap<String, OfflinePinEntryFile>,
+    pub version: u32,
+}
+
+#[derive(Archive, Deserialize, Serialize, Debug, Clone, PartialEq, Eq)]
+pub struct OfflinePinEntryFile {
+    pub source_identity: String,
+    pub variant: Option<String>,
+    pub asset_root: String,
+    pub state: OfflinePinStateFile,
+    pub required_resources: Vec<String>,
+}
+
+#[derive(Archive, Deserialize, Serialize, Debug, Clone, PartialEq, Eq)]
+pub enum OfflinePinStateFile {
+    Downloading { bytes: u64, total: Option<u64> },
+    AvailableOffline { bytes: u64 },
+    Failed { reason: String },
+}

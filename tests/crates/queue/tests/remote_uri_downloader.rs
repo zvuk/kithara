@@ -34,7 +34,7 @@ async fn a_remote_uri_track_takes_the_queue_downloader(#[case] present: bool) {
         let TrackStatus::Failed(error) = status else {
             panic!("a remote URI loaded without a Downloader");
         };
-        assert!(error.contains("requires a Downloader"), "{error}");
+        assert!(error.detail.contains("requires a Downloader"), "{error}");
     }
 }
 

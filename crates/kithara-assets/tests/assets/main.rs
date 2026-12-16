@@ -11,6 +11,8 @@ mod eviction_integration;
 mod index_persistence;
 mod integration_storage_assets;
 mod memory_store;
+mod offline_growth;
+mod offline_pins;
 #[cfg(not(target_arch = "wasm32"))]
 mod pins_index_integration;
 mod processing_integration;

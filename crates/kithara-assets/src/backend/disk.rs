@@ -8,7 +8,7 @@ use std::{
 };
 
 use kithara_bufpool::HasPool;
-use kithara_platform::{CancelToken, sync::Arc};
+use kithara_platform::{CancelToken, sync::Arc, tokio::sync::watch};
 use kithara_storage::{
     AtomicChunked, AvailabilityObserver, MmapDriver, MmapOptions, MmapResource, OpenIntent,
     OpenMode, Resource, ResourceRead, ResourceStatus, StorageError, StorageResource,
@@ -19,14 +19,21 @@ use crate::{
     consts,
     decorator::{Assets, Capabilities},
     error::{AssetsError, AssetsResult},
-    index::{AvailabilityIndex, PinDurability},
+    index::{AvailabilityIndex, OfflinePinIndex, PinDurability},
     layout::{ResourceKey, ResourceKeyKind},
-    resource::{AcquisitionResult, AssetResourceState, BaseReader, BaseWriter, RequestIdentity},
+    resource::{
+        AcquisitionResult, AssetResourceState, BaseReader, BaseWriter, RequestIdentity,
+        WriteAdmission,
+    },
     store::AssetStoreConfig,
 };
 
 trait DiskPolicy: Send + Sync {
     fn segment_reservation(&self) -> u64;
+
+    fn offline_quota_bytes(&self) -> Option<u64> {
+        None
+    }
 }
 
 impl DiskPolicy for u64 {
@@ -43,6 +50,10 @@ where
         self.segment_reservation
             .unwrap_or(consts::DEFAULT_SEGMENT_RESERVATION)
     }
+
+    fn offline_quota_bytes(&self) -> Option<u64> {
+        self.offline_quota_bytes
+    }
 }
 
 /// Concrete on-disk [`Assets`] implementation.
@@ -55,6 +66,7 @@ pub struct DiskAssetStore {
     /// the [`AvailabilityIndex`]. See [`AssetDeleter`] for the contract.
     deleter: Arc<dyn AssetDeleter>,
     availability: AvailabilityIndex,
+    offline: OfflinePinIndex,
     cancel: CancelToken,
     root_dir: PathBuf,
     /// Bytes a fresh segment's temp file is sized to on open. A segment
@@ -66,6 +78,9 @@ pub struct DiskAssetStore {
     /// nothing else.
     #[debug(skip)]
     policy: Arc<dyn DiskPolicy>,
+    /// Declared last so release waiters wake after checkpointing and field teardown.
+    #[debug(skip)]
+    released: watch::Sender<()>,
 }
 
 impl Drop for DiskAssetStore {
@@ -92,20 +107,38 @@ impl Drop for DiskAssetStore {
 pub(crate) struct DiskAssetDeleter {
     availability: AvailabilityIndex,
     lru: crate::index::LruIndex,
+    offline: OfflinePinIndex,
     root_dir: PathBuf,
     pins: crate::index::PinsIndex,
 }
 
 impl DiskAssetDeleter {
-    pub(crate) const fn new(
+    pub(crate) fn new(
         root_dir: PathBuf,
         availability: AvailabilityIndex,
         pins: crate::index::PinsIndex,
         lru: crate::index::LruIndex,
     ) -> Self {
+        Self::with_offline(
+            root_dir,
+            availability,
+            pins,
+            lru,
+            OfflinePinIndex::ephemeral(),
+        )
+    }
+
+    pub(crate) fn with_offline(
+        root_dir: PathBuf,
+        availability: AvailabilityIndex,
+        pins: crate::index::PinsIndex,
+        lru: crate::index::LruIndex,
+        offline: OfflinePinIndex,
+    ) -> Self {
         Self {
             availability,
             lru,
+            offline,
             root_dir,
             pins,
         }
@@ -114,14 +147,16 @@ impl DiskAssetDeleter {
 
 impl AssetDeleter for DiskAssetDeleter {
     fn delete_asset(&self, asset_root: &str) -> AssetsResult<()> {
-        delete_asset_dir(&self.root_dir, asset_root).map_err(AssetsError::from)?;
-        self.availability.clear_root(asset_root);
-        let pins_result = self
-            .pins
-            .remove(asset_root, PinDurability::Durable)
-            .map(|_| ());
-        let lru_result = self.lru.remove(asset_root);
-        pins_result.and(lru_result)
+        self.offline.with_deletion_permit(asset_root, || {
+            delete_asset_dir(&self.root_dir, asset_root).map_err(AssetsError::from)?;
+            self.availability.clear_root(asset_root);
+            let pins_result = self
+                .pins
+                .remove(asset_root, PinDurability::Durable)
+                .map(|_| ());
+            let lru_result = self.lru.remove(asset_root);
+            pins_result.and(lru_result)
+        })
     }
 
     fn remove_resource(&self, key: &ResourceKey) -> AssetsResult<()> {
@@ -139,16 +174,18 @@ impl AssetDeleter for DiskAssetDeleter {
             }
             ResourceKeyKind::Absolute(_) => return Err(AssetsError::InvalidKey),
         };
-        match fs::remove_file(&path) {
-            Ok(()) => {}
-            Err(e) if e.kind() == ErrorKind::NotFound => {}
-            Err(error) => {
-                tracing::error!(operation = "remove-resource", path = %path.display(), error = ?error, "asset resource I/O failed");
-                return Err(error.into());
+        self.offline.with_resource_removal(key, || {
+            match fs::remove_file(&path) {
+                Ok(()) => {}
+                Err(e) if e.kind() == ErrorKind::NotFound => {}
+                Err(error) => {
+                    tracing::error!(operation = "remove-resource", path = %path.display(), error = ?error, "asset resource I/O failed");
+                    return Err(error.into());
+                }
             }
-        }
-        self.availability.remove(key);
-        Ok(())
+            self.availability.remove(key);
+            Ok(())
+        })
     }
 }
 
@@ -198,13 +235,16 @@ impl DiskAssetStore {
         availability: AvailabilityIndex,
         deleter: Arc<dyn AssetDeleter>,
         policy: Arc<dyn DiskPolicy>,
+        offline: OfflinePinIndex,
     ) -> Self {
         Self {
             cancel,
             availability,
             deleter,
             policy,
+            offline,
             root_dir: root_dir.into(),
+            released: watch::channel(()).0,
         }
     }
 
@@ -214,8 +254,10 @@ impl DiskAssetStore {
     /// the right length over unwritten blocks. The availability manifest is
     /// written only after that barrier, and is therefore the authority.
     fn is_confirmed(&self, key: &ResourceKey, path: &Path) -> bool {
-        self.availability.final_len(key).is_some()
-            && path.metadata().is_ok_and(|meta| meta.len() > 0)
+        self.availability.final_len(key).is_some_and(|len| {
+            path.symlink_metadata()
+                .is_ok_and(|meta| meta.is_file() && meta.len() == len)
+        })
     }
 
     fn open_absolute_resource(&self, key: &ResourceKey) -> AssetsResult<Option<BaseReader>> {
@@ -263,10 +305,11 @@ impl DiskAssetStore {
         path: PathBuf,
         mode: OpenMode,
     ) -> AssetsResult<MmapResource> {
+        let observer = self.segment_observer(key, path.clone());
         let resource = Resource::open_with_observer(
             self.cancel.clone(),
             MmapOptions::for_path(path).mode(mode).build(),
-            Some(self.scoped_observer(key)),
+            Some(observer),
         )?;
         if let ResourceStatus::Committed {
             final_len: Some(len),
@@ -275,6 +318,11 @@ impl DiskAssetStore {
             self.availability.record_commit(key, len);
         }
         Ok(resource)
+    }
+
+    /// Disconnects after the last backend owner finishes its final checkpoint.
+    pub(crate) fn released(&self) -> watch::Receiver<()> {
+        self.released.subscribe()
     }
 
     fn resource_path(&self, key: &ResourceKey) -> AssetsResult<PathBuf> {
@@ -297,11 +345,7 @@ impl DiskAssetStore {
         &self.root_dir
     }
 
-    fn scoped_observer(&self, key: &ResourceKey) -> Arc<dyn AvailabilityObserver> {
-        crate::index::ScopedAvailabilityObserver::new(key.clone(), self.availability.clone())
-    }
-
-    /// Observer for a segment: its commit hands the file to the manifest's
+    /// Observer for a disk payload: its commit hands the file to the manifest's
     /// durability barrier instead of paying one inline.
     fn segment_observer(&self, key: &ResourceKey, path: PathBuf) -> Arc<dyn AvailabilityObserver> {
         crate::index::ScopedAvailabilityObserver::for_file(
@@ -328,6 +372,7 @@ impl DiskAssetStore {
             availability,
             deleter,
             Arc::new(segment_reservation),
+            OfflinePinIndex::ephemeral(),
         )
     }
 
@@ -337,11 +382,21 @@ impl DiskAssetStore {
         availability: AvailabilityIndex,
         deleter: Arc<dyn AssetDeleter>,
         config: Arc<AssetStoreConfig<S>>,
+        offline: OfflinePinIndex,
     ) -> Self
     where
         S: HasPool<u8> + Send + Sync + 'static,
     {
-        Self::from_policy(root_dir, cancel, availability, deleter, config)
+        Self::from_policy(root_dir, cancel, availability, deleter, config, offline)
+    }
+
+    fn write_admission(&self, key: &ResourceKey) -> WriteAdmission {
+        WriteAdmission::new(
+            self.offline.clone(),
+            self.availability.clone(),
+            key.clone(),
+            self.policy.offline_quota_bytes(),
+        )
     }
 }
 
@@ -367,16 +422,23 @@ impl Assets for DiskAssetStore {
             let storage =
                 StorageResource::from(self.open_storage_resource(key, path, OpenMode::Auto)?);
             if matches!(storage.status(), ResourceStatus::Committed { .. }) {
-                return Ok(AcquisitionResult::Ready(BaseReader::new(storage)));
+                return Ok(AcquisitionResult::Ready(BaseReader::with_admission(
+                    storage,
+                    self.write_admission(key),
+                )));
             }
-            return Ok(AcquisitionResult::Pending(BaseWriter::new(storage)));
+            return Ok(AcquisitionResult::Pending(BaseWriter::with_admission(
+                storage,
+                self.write_admission(key),
+            )));
         }
         if path.exists() {
             let _ = fs::remove_file(&path);
         }
         let chunked = self.open_atomic_chunked_resource(key, path)?;
-        Ok(AcquisitionResult::Pending(BaseWriter::new(
+        Ok(AcquisitionResult::Pending(BaseWriter::with_admission(
             StorageResource::from(chunked),
+            self.write_admission(key),
         )))
     }
 
@@ -402,11 +464,16 @@ impl Assets for DiskAssetStore {
         }
 
         let path = self.resource_path(key)?;
-        if !path.exists() {
-            return Err(IoError::new(ErrorKind::NotFound, "resource missing").into());
+        if !self.is_confirmed(key, &path) {
+            return Err(
+                IoError::new(ErrorKind::NotFound, "resource missing or unconfirmed").into(),
+            );
         }
         let mmap = self.open_storage_resource(key, path, OpenMode::ReadOnly)?;
-        Ok(BaseReader::new(StorageResource::from(mmap)))
+        Ok(BaseReader::with_admission(
+            StorageResource::from(mmap),
+            self.write_admission(key),
+        ))
     }
 
     fn remove_resource(&self, key: &ResourceKey) -> AssetsResult<()> {
@@ -416,9 +483,14 @@ impl Assets for DiskAssetStore {
     fn resource_state(&self, key: &ResourceKey) -> AssetsResult<AssetResourceState> {
         let path = self.resource_path(key)?;
         match fs::metadata(&path) {
-            Ok(metadata) => Ok(AssetResourceState::Committed {
-                final_len: Some(metadata.len()),
-            }),
+            Ok(metadata)
+                if metadata.is_file() && (key.is_absolute() || self.is_confirmed(key, &path)) =>
+            {
+                Ok(AssetResourceState::Committed {
+                    final_len: Some(metadata.len()),
+                })
+            }
+            Ok(_) => Ok(AssetResourceState::Missing),
             Err(error) if error.kind() == ErrorKind::NotFound => Ok(AssetResourceState::Missing),
             Err(error) => {
                 tracing::error!(operation = "metadata", path = %path.display(), error = ?error, "asset resource I/O failed");
@@ -549,6 +621,40 @@ mod tests {
             !acquired.is_ready(),
             "a file the manifest never confirmed must not be handed out as committed"
         );
+    }
+
+    #[kithara::test]
+    fn recommitting_a_reopened_payload_requires_a_file_barrier() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = DiskAssetStore::new(dir.path().to_path_buf(), CancelToken::never());
+        let pools = crate::test_pools::pools();
+        store.availability.enable_persistence(
+            dir.path().join("_index/availability.bin"),
+            crate::test_pools::byte_buffer(&pools),
+        );
+        let key = ResourceKey::relative("asset", "segment.bin");
+        let AcquisitionResult::Pending(writer) = store.acquire_resource(&key, None).unwrap() else {
+            panic!("a fresh resource must acquire a writer");
+        };
+        writer.write_at(0, b"old").unwrap();
+        drop(writer.commit(Some(3)).unwrap());
+        store.checkpoint().unwrap();
+
+        let AcquisitionResult::Ready(reader) = store.acquire_resource(&key, None).unwrap() else {
+            panic!("the committed payload must reopen as ready");
+        };
+        let writer = reader.reactivate().unwrap();
+        writer.write_at(0, b"new").unwrap();
+        drop(writer.commit(Some(3)).unwrap());
+        let path = dir.path().join("asset/segment.bin");
+        fs::remove_file(&path).unwrap();
+
+        assert!(
+            store.checkpoint().is_err(),
+            "the rewritten payload still needs its barrier"
+        );
+        fs::write(&path, b"new").unwrap();
+        store.checkpoint().unwrap();
     }
 
     /// A media segment arrives in many small chunks. If the backing file
@@ -709,6 +815,7 @@ mod tests {
                     max_bytes: None,
                 },
                 &HashSet::new(),
+                &HashSet::new(),
             ),
             vec![asset_root.to_string()]
         );
@@ -737,6 +844,48 @@ mod tests {
             Err(AssetsError::Io(_))
         ));
         assert!(resource_path.is_dir());
+        assert!(availability.contains_range(&key, 0..4));
+    }
+
+    #[kithara::test]
+    fn delete_asset_keeps_an_offline_pinned_root() {
+        let dir = tempfile::tempdir().unwrap();
+        let asset_root = "offline-asset";
+        let asset_path = dir.path().join(asset_root);
+        fs::create_dir_all(&asset_path).unwrap();
+        let availability = AvailabilityIndex::new();
+        let key = ResourceKey::relative(asset_root, "track.bin");
+        availability.record_commit(&key, 4);
+        let offline = OfflinePinIndex::ephemeral();
+        offline
+            .pin(
+                crate::OfflinePinRecord {
+                    key: crate::OfflinePinKey {
+                        source_identity: "track".to_string(),
+                        variant: None,
+                    },
+                    asset_root: asset_root.to_string(),
+                    state: crate::OfflinePinState::Downloading {
+                        bytes: 4,
+                        total: Some(4),
+                    },
+                    required_resources: vec!["track.bin".to_string()],
+                },
+                None,
+                &availability,
+            )
+            .unwrap();
+        let deleter = DiskAssetDeleter::with_offline(
+            dir.path().into(),
+            availability.clone(),
+            PinsIndex::ephemeral(),
+            LruIndex::ephemeral(),
+            offline,
+        );
+
+        deleter.delete_asset(asset_root).unwrap();
+
+        assert!(asset_path.is_dir(), "an offline pin blocks root deletion");
         assert!(availability.contains_range(&key, 0..4));
     }
 }

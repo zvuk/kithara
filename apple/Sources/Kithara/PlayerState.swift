@@ -37,14 +37,92 @@ public enum TimeControlStatus: Sendable {
     case playing
 }
 
+// MARK: - Source Failure
+
+/// Recovery classification of a source, transport, DRM, or media failure.
+public enum SourceFailureKind: Sendable, Equatable, Hashable {
+    /// Credentials were rejected because they expired.
+    case authExpired
+    /// The source refused access.
+    case forbidden
+    /// The source is missing or no longer available.
+    case unavailable
+    /// The source asked the client to slow down.
+    ///
+    /// `retryAfterSecs` is the delay the source supplied, when it supplied one.
+    case rateLimited(retryAfterSecs: UInt64?)
+    /// The device has no usable network path.
+    case offline
+    /// A network failure that may succeed on retry.
+    case transientNetwork
+    /// The source cannot satisfy a byte-range request.
+    case unsupportedRange
+    /// DRM key retrieval or processing was refused.
+    case drmKeyRefused
+    /// The media cannot be decoded or played.
+    case unsupportedMedia
+    /// Loading or playback was cancelled.
+    case cancelled
+    /// A failure outside the more specific classifications.
+    case other
+
+    /// Convert an FFI failure kind into the Swift-side enum.
+    public init(ffi: FfiSourceFailureKind) {
+        switch ffi {
+        case .authExpired:
+            self = .authExpired
+        case .forbidden:
+            self = .forbidden
+        case .unavailable:
+            self = .unavailable
+        case .rateLimited(let retryAfterSecs):
+            self = .rateLimited(retryAfterSecs: retryAfterSecs)
+        case .offline:
+            self = .offline
+        case .transientNetwork:
+            self = .transientNetwork
+        case .unsupportedRange:
+            self = .unsupportedRange
+        case .drmKeyRefused:
+            self = .drmKeyRefused
+        case .unsupportedMedia:
+            self = .unsupportedMedia
+        case .cancelled:
+            self = .cancelled
+        case .other:
+            self = .other
+        }
+    }
+}
+
+/// Item load or playback failure: a recovery classification plus diagnostic detail.
+public struct SourceFailure: Error, Sendable, Equatable, Hashable {
+    /// Recovery classification.
+    public let kind: SourceFailureKind
+    /// Human-readable diagnostic detail.
+    public let detail: String
+
+    /// Creates a failure with an explicit classification and diagnostic detail.
+    public init(kind: SourceFailureKind, detail: String) {
+        self.kind = kind
+        self.detail = detail
+    }
+
+    /// Convert an FFI failure into the Swift-side value.
+    public init(ffi: FfiSourceFailure) {
+        self.kind = SourceFailureKind(ffi: ffi.kind)
+        self.detail = ffi.detail
+    }
+}
+
 // MARK: - Kithara Error
 
 /// Public error type surfaced by the Kithara Swift layer.
 public enum KitharaError: Error, Sendable {
     /// Operation requires a prepared item or a ready player state.
     case notReady
-    /// Item playback or loading failed. The associated value is a human-readable reason.
-    case itemFailed(String)
+    /// Item playback or loading failed.
+    case itemFailed(SourceFailure)
     /// Seek request failed. The associated value is a human-readable reason.
     case seekFailed(String)
     /// The audio engine is not running.
@@ -91,9 +169,8 @@ public enum KitharaPlayerError: Error, Sendable {
 /// is what reactive Combine subscribers see when a problem is observed
 /// during playback or item loading.
 public enum PlayerError: Error, Sendable, Equatable {
-    /// An item failed mid-load or mid-playback. The reason is the
-    /// native-side error string.
-    case itemFailed(String)
+    /// An item failed mid-load or mid-playback.
+    case itemFailed(SourceFailure)
     /// A player-wide error was reported (decoder / pipeline). The
     /// reason is the native-side error string.
     case playerError(String)
@@ -274,7 +351,7 @@ public enum PlayerEvent: Sendable, Equatable {
     case volumeChanged(volume: Float)
     case muteChanged(muted: Bool)
     case itemDidPlayToEnd
-    case itemDidFail(itemId: TrackId?)
+    case itemDidFail(itemId: TrackId?, failure: SourceFailure)
     case trackStatusChanged(itemId: TrackId, status: TrackStatus)
     case queueEnded
     case crossfadeStarted(settings: CrossfadeSettings)
@@ -450,8 +527,8 @@ extension KitharaError {
         switch ffi {
         case .NotReady:
             self = .notReady
-        case let .ItemFailed(reason):
-            self = .itemFailed(reason)
+        case let .ItemFailed(failure):
+            self = .itemFailed(SourceFailure(ffi: failure))
         case let .SeekFailed(reason):
             self = .seekFailed(reason)
         case .EngineNotRunning:

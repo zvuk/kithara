@@ -8,6 +8,7 @@ use kithara_render::{InvalidCrossfade, bridge::DeckRefusal, rt::BufferGeometryEr
 
 use crate::{
     api::{SlotId, TrackId},
+    failure::SourceFailure,
     session::SessionError,
 };
 
@@ -46,8 +47,8 @@ pub enum PlayError {
     #[error("eq band out of range: {band} (bands: {bands})")]
     EqBandOutOfRange { band: usize, bands: usize },
 
-    #[error("item failed to load: {reason}")]
-    ItemFailed { reason: String },
+    #[error("item failed to load: {0}")]
+    ItemFailed(SourceFailure),
 
     #[error("seek failed to position {position:?}")]
     SeekFailed { position: Duration },
@@ -132,6 +133,10 @@ pub enum PlayError {
 
     #[error("{0}")]
     Internal(String),
+
+    /// A durable offline download could not be admitted or updated.
+    #[error("offline download failed: {reason}")]
+    Offline { reason: String },
 }
 
 impl From<EqError> for PlayError {

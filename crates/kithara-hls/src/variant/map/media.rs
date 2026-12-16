@@ -1,6 +1,7 @@
 use std::ops::Range;
 
 use kithara_bufpool::HasPool;
+use kithara_net::NetError;
 use kithara_platform::{sync::Arc, time::Duration};
 use kithara_stream::{MediaInfo, StreamResult};
 
@@ -127,6 +128,14 @@ where
         self.segments()
             .segment(seg_idx as usize)
             .is_some_and(|s| s.state().is_failed())
+    }
+
+    /// The typed fetch cause segment `seg_idx` settled with, when it failed on
+    /// one — a refused request names its HTTP status for the reader.
+    pub(in crate::variant) fn segment_fetch_cause(&self, seg_idx: u32) -> Option<NetError> {
+        self.segments()
+            .segment(seg_idx as usize)
+            .and_then(|s| s.state().failure_cause().cloned())
     }
 
     fn segment_is_cached(&self, seg: &Segment) -> bool {

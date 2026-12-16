@@ -18,8 +18,9 @@ impl From<BackendError> for NetError {
                 || Self::Network(error_chain(&e)),
                 |status| Self::Status {
                     status,
-                    url: error_url(&e),
+                    url: error_url(&e).map(Box::new),
                     body: None,
+                    retry_after_secs: None,
                 },
             )
     }

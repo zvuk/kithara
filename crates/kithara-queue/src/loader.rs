@@ -1,4 +1,4 @@
-use std::{error::Error as StdError, io::Error};
+use std::error::Error as StdError;
 
 use kithara_analysis::TrackAnalysis;
 use kithara_assets::AssetStore;
@@ -6,7 +6,6 @@ use kithara_audio::AudioObserver;
 use kithara_bufpool::HasPool;
 use kithara_download::{Downloader, DownloaderEvent};
 use kithara_events::{Envelope, EventReceiver, RecvError, ScopeLabel, TrackId};
-use kithara_net::NetError;
 use kithara_platform::{
     CancelToken,
     sync::Arc,
@@ -15,7 +14,7 @@ use kithara_platform::{
 };
 use kithara_play::{
     ArtifactLoadError, Cover, LoadRefusal, OutputSnapshot, ResourceConfig, ResourceLoad,
-    ResourcePrep, ResourceSrc,
+    ResourcePrep, ResourceSrc, SourceFailureKind, find_net_cause,
 };
 use tracing::{debug, warn};
 
@@ -346,41 +345,27 @@ pub(crate) fn asks_again(refusal: &LoadRefusal) -> bool {
     }
 }
 
-/// Retry only when the error's typed network cause can answer later.
-/// Error chains, not messages or asynchronous bus events, provide the verdict.
-/// Parser/codec failures and stalled transfers are never connectivity retries.
+/// Retry only when the error's typed network cause can answer later and is
+/// not a rate limit: a 429 is an answer, not an outage, so asking again would
+/// hammer the server past its `Retry-After`, and the settled failure carries
+/// the hint for whoever decides to try later. Error chains, not messages or
+/// asynchronous bus events, provide the verdict. Parser/codec failures and
+/// stalled transfers are never connectivity retries.
 fn can_answer_later(error: &(dyn StdError + 'static)) -> bool {
-    net_cause(error).is_some_and(NetError::can_answer_later)
-}
-
-/// The network failure behind a load error, if the load failed on the network at
-/// all.
-///
-/// [`io::Error`] hides its payload from [`StdError::source`] — it reports the
-/// payload's *own* source instead — so a plain chain walk steps straight over a
-/// wrapped `NetError`. This looks inside one explicitly.
-#[kithara_test_utils::kithara::hang_watchdog]
-fn net_cause<'e>(error: &'e (dyn StdError + 'static)) -> Option<&'e NetError> {
-    let mut current = Some(error);
-    while let Some(err) = current {
-        hang_tick!();
-        if let Some(net) = err.downcast_ref::<NetError>() {
-            hang_reset!();
-            return Some(net);
-        }
-        current = err
-            .downcast_ref::<Error>()
-            .and_then(Error::get_ref)
-            .map_or_else(|| err.source(), |payload| Some(payload));
-    }
-    hang_reset!();
-    None
+    find_net_cause(error).is_some_and(|net| {
+        net.can_answer_later()
+            && !matches!(
+                SourceFailureKind::classify(net),
+                SourceFailureKind::RateLimited { .. }
+            )
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use std::{
         future::Future,
+        io::Error,
         num::{NonZeroU16, NonZeroU64},
         pin::pin,
         task::{Context, Waker},
@@ -391,7 +376,7 @@ mod tests {
     use kithara_command::{ChannelConfig, Mailbox, channel, mailbox};
     use kithara_download::RequestId;
     use kithara_events::EventBus;
-    use kithara_net::Headers;
+    use kithara_net::{Headers, NetError};
     use kithara_platform::time::{Duration, WallInstant, sleep, timeout};
     use kithara_play::{ArtifactRequest, PlayWorker, PlayWorkerConfig, mock};
     use kithara_render::{LaneProtocol, LaneStart, Open};
@@ -791,10 +776,31 @@ mod tests {
                 status: NonZeroU16::new(503).expect("503 is not zero"),
                 url: None,
                 body: Some("network offline".to_string()),
+                retry_after_secs: None,
             }),
         };
         // `io::Error` hides its payload from the source chain; the classifier looks inside.
         assert!(can_answer_later(&Error::other(refused)));
+    }
+
+    /// A rate limit is an answer rather than an outage: asking again right
+    /// away hammers the server past its `Retry-After`, and the settled failure
+    /// carries the hint for whoever decides to try later.
+    #[kithara::test]
+    fn a_rate_limit_is_not_asked_again() {
+        let limited = |retry_after_secs| NetError::Status {
+            status: NonZeroU16::new(429).expect("429 is not zero"),
+            url: None,
+            body: None,
+            retry_after_secs,
+        };
+        assert!(!can_answer_later(&Error::other(limited(Some(30)))));
+        assert!(!can_answer_later(&Error::other(limited(None))));
+        let exhausted = NetError::RetryExhausted {
+            max_retries: 3,
+            source: Box::new(limited(Some(30))),
+        };
+        assert!(!can_answer_later(&Error::other(exhausted)));
     }
 
     /// A vanished transport is the same answer: nothing was reached, so the whole
@@ -824,6 +830,7 @@ mod tests {
             status: NonZeroU16::new(404).expect("404 is not zero"),
             url: None,
             body: None,
+            retry_after_secs: None,
         };
         assert!(!can_answer_later(&Error::other(missing)));
     }

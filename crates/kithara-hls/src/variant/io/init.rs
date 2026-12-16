@@ -5,6 +5,7 @@ use kithara_assets::AssetResource;
 use kithara_assets::ResourceKey;
 use kithara_bufpool::HasPool;
 use kithara_drm::DecryptContext;
+use kithara_net::NetError;
 use kithara_stream::{StreamResult, needs_exact_byte_sizes};
 
 use crate::{
@@ -84,6 +85,15 @@ where
             .init
             .as_ref()
             .is_some_and(|seg| seg.state().is_failed())
+    }
+
+    /// The typed fetch cause the declared init settled with, when it failed on
+    /// one.
+    pub(crate) fn init_fetch_cause(&self) -> Option<NetError> {
+        self.resources
+            .init
+            .as_ref()
+            .and_then(|seg| seg.state().failure_cause().cloned())
     }
 
     /// A declared unsized init reserves the addressable prefix even after a terminal failure.

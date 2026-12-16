@@ -780,6 +780,8 @@ fn every_table_kernel_declares_valid_selected_route_and_entry() {
         layout_interleave,
         layout_deinterleave_major,
         layout_downmix,
+        pcm16le_to_f32,
+        f32_to_pcm16,
         ramp,
         div,
         mul_add,
