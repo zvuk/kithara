@@ -86,7 +86,7 @@ impl NativeInner {
         } = config;
         let cancel = CancelToken::root();
         let pools = store.pools().clone();
-        let queue_store = store.handle().clone();
+        let queue_store = store.handle()?;
         let playback_order = playback_order.try_into()?;
         let action_at_item_end = action_at_item_end.try_into()?;
         let crossfade = crossfade_settings.try_into()?;

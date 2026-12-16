@@ -13,7 +13,7 @@ extension IntegrationRegressionsIOS {
     /// Runs `body` over a fresh cache-backed player and tears the fixture down
     /// on every body exit: the player stops first, `teardown` runs caller-owned
     /// work such as audio-session deactivation, then the fixture's owners are
-    /// released before the cache directory is removed.
+    /// released before the store is explicitly shut down and its directory removed.
     func withPlaybackFixture<Prepared>(
         cacheName: String,
         prepare: (PlaybackFixture) async throws -> Prepared,
@@ -26,19 +26,29 @@ extension IntegrationRegressionsIOS {
             at: cacheURL,
             withIntermediateDirectories: true
         )
-        defer {
-            do {
-                try FileManager.default.removeItem(at: cacheURL)
-            } catch {
-                Issue.record("fixture cache removal failed at \(cacheURL.path): \(error)")
-            }
+        let store = AssetStore(root: cacheURL.path)
+        let outcome: Result<Void, Error>
+        do {
+            try await runPlaybackFixture(
+                cacheURL: cacheURL,
+                store: store,
+                prepare: prepare,
+                teardown: teardown,
+                body: body
+            )
+            outcome = .success(())
+        } catch {
+            outcome = .failure(error)
         }
-        try await runPlaybackFixture(
-            cacheURL: cacheURL,
-            prepare: prepare,
-            teardown: teardown,
-            body: body
-        )
+        await Task.detached {
+            await store.shutdown()
+        }.value
+        do {
+            try FileManager.default.removeItem(at: cacheURL)
+        } catch {
+            Issue.record("fixture cache removal failed at \(cacheURL.path): \(error)")
+        }
+        try outcome.get()
     }
 
     /// Waits for `condition` on a 20 millisecond poll and throws `timeoutError`
@@ -65,11 +75,12 @@ extension IntegrationRegressionsIOS {
 /// Keeps the player, store, and caller's prepared handles inside the playback scope.
 private func runPlaybackFixture<Prepared>(
     cacheURL: URL,
+    store: AssetStore,
     prepare: (PlaybackFixture) async throws -> Prepared,
     teardown: (PlaybackFixture, Prepared) -> Void,
     body: (PlaybackFixture, Prepared) async throws -> Void
 ) async throws {
-    let player = KitharaPlayer(config: .init(store: AssetStore(root: cacheURL.path)))
+    let player = KitharaPlayer(config: .init(store: store))
     player.isMuted = true
     let fixture = PlaybackFixture(cacheURL: cacheURL, player: player)
     let prepared = try await prepare(fixture)

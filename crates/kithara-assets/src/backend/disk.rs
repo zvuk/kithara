@@ -2,16 +2,13 @@
 #![cfg(not(target_arch = "wasm32"))]
 
 use std::{
-    fmt, fs,
+    fs,
     io::{self, Error as IoError, ErrorKind},
     path::{Path, PathBuf},
 };
 
 use kithara_bufpool::HasPool;
-use kithara_platform::{
-    CancelToken,
-    sync::{Arc, Mutex, mpsc},
-};
+use kithara_platform::{CancelToken, sync::Arc, tokio::sync::watch};
 use kithara_storage::{
     AtomicChunked, AvailabilityObserver, MmapDriver, MmapOptions, MmapResource, OpenIntent,
     OpenMode, Resource, ResourceRead, ResourceStatus, StorageError, StorageResource,
@@ -82,18 +79,8 @@ pub struct DiskAssetStore {
     #[debug(skip)]
     policy: Arc<dyn DiskPolicy>,
     /// Declared last so release waiters wake after checkpointing and field teardown.
-    released: Arc<ReleaseWaiters>,
-}
-
-#[derive(Default)]
-struct ReleaseWaiters {
-    waiters: Mutex<Vec<mpsc::Sender<()>>>,
-}
-
-impl fmt::Debug for ReleaseWaiters {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("ReleaseWaiters").finish_non_exhaustive()
-    }
+    #[debug(skip)]
+    released: watch::Sender<()>,
 }
 
 impl Drop for DiskAssetStore {
@@ -257,7 +244,7 @@ impl DiskAssetStore {
             policy,
             offline,
             root_dir: root_dir.into(),
-            released: Arc::default(),
+            released: watch::channel(()).0,
         }
     }
 
@@ -334,10 +321,8 @@ impl DiskAssetStore {
     }
 
     /// Disconnects after the last backend owner finishes its final checkpoint.
-    pub(crate) fn released(&self) -> mpsc::Receiver<()> {
-        let (sender, receiver) = mpsc::channel();
-        self.released.waiters.lock().push(sender);
-        receiver
+    pub(crate) fn released(&self) -> watch::Receiver<()> {
+        self.released.subscribe()
     }
 
     fn resource_path(&self, key: &ResourceKey) -> AssetsResult<PathBuf> {

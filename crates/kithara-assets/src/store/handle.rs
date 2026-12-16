@@ -3,7 +3,10 @@
 use std::{future::Future, num::NonZeroUsize, ops::Range, path::Path, sync::atomic::AtomicU64};
 
 use kithara_bufpool::HasPool;
-use kithara_platform::{sync::Arc, tokio::sync::mpsc};
+use kithara_platform::{
+    sync::Arc,
+    tokio::sync::{mpsc, watch},
+};
 use kithara_storage::StorageError;
 use rangemap::RangeSet;
 
@@ -163,21 +166,20 @@ where
         }
     }
 
-    /// Releases this handle and waits for the disk backend's final checkpoint.
+    /// Releases this handle without waiting for other store or resource owners.
     ///
-    /// Other store and resource handles must be released independently. Calling
-    /// this while retaining one on the same thread would prevent completion.
-    /// An in-memory store only releases the handle.
+    /// The returned watch disconnects after the final disk backend owner has
+    /// checkpointed and released its fields. Await `changed()` only after the
+    /// caller has released any other handles it owns. Memory stores disconnect
+    /// immediately. No value is sent through this completion watch.
     #[cfg(not(target_arch = "wasm32"))]
-    pub fn close(self) {
+    pub fn close(self) -> watch::Receiver<()> {
         let finished = match &self.inner.backend {
             StoreBackendInner::Disk { base, .. } => base.as_ref().map(|base| base.released()),
             StoreBackendInner::Memory { .. } => None,
         };
         drop(self);
-        if let Some(finished) = finished {
-            finished.recv().ok();
-        }
+        finished.unwrap_or_else(|| watch::channel(()).1)
     }
 
     /// Delete the entire asset directory.
@@ -544,11 +546,7 @@ mod tests {
 
     #[cfg(not(target_arch = "wasm32"))]
     #[kithara::test(native, flash(false))]
-    fn close_waits_for_store_and_resource_owners_before_cache_removal() {
-        use std::{sync::mpsc, thread};
-
-        use kithara_platform::time::Duration;
-
+    fn close_notifies_after_store_and_resource_owners_release() {
         use crate::{AcquisitionResult, ResourceKey, WriteSide};
 
         let dir = tempfile::tempdir().expect("cache directory");
@@ -564,26 +562,22 @@ mod tests {
         else {
             panic!("a new resource has a writer");
         };
-        let (started, starting) = mpsc::channel();
-        let (finished, closed) = mpsc::channel();
-        let closer = thread::spawn(move || {
-            started.send(()).expect("announce close");
-            store.close();
-            finished.send(()).expect("announce completion");
-        });
-        starting.recv().expect("close starts");
-        assert!(matches!(
-            closed.recv_timeout(Duration::from_millis(100)),
-            Err(mpsc::RecvTimeoutError::Timeout)
-        ));
+        let finished = store.close();
+        assert!(
+            finished.has_changed().is_ok(),
+            "close returns with another owner live"
+        );
         drop(other);
-        assert!(matches!(closed.try_recv(), Err(mpsc::TryRecvError::Empty)));
+        assert!(
+            finished.has_changed().is_ok(),
+            "the writer still owns the backend"
+        );
         writer.write_at(0, b"persisted").expect("write");
         drop(writer.commit(Some(9)).expect("commit"));
-        closed
-            .recv_timeout(Duration::from_secs(2))
-            .expect("last resource release completes close");
-        closer.join().expect("close thread exits");
+        assert!(
+            finished.has_changed().is_err(),
+            "last release finishes the checkpoint"
+        );
         assert_eq!(
             std::fs::read(dir.path().join("close-test/segment.bin")).expect("committed bytes"),
             b"persisted"
