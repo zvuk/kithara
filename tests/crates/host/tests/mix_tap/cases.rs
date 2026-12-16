@@ -1134,6 +1134,176 @@ fn counted_production_rack(
         .collect()
 }
 
+type StressPools = kithara_test_utils::bufpool::TestPools;
+type StressControl = kithara::queue::QueueControl<StressPools>;
+type StressOwned = kithara::host::HostOwned<kithara::queue::Queue<StressPools>>;
+
+fn all_finite(take: &[f32]) -> bool {
+    take.iter().all(|sample| sample.is_finite())
+}
+
+fn finite_and_sounds(take: &[f32]) -> bool {
+    all_finite(take) && sounds(take)
+}
+
+fn loaded_block_ok(step: usize, chunk: &[f32]) -> bool {
+    let audible = if step < 6 {
+        sounds(chunk)
+    } else {
+        chunk.iter().any(|sample| sample.abs() > 1e-4)
+    };
+    all_finite(chunk) && audible
+}
+
+async fn assert_idle_production_rack(h: &OfflinePlayer, rate_hz: u32) {
+    use kithara::play::{DeckParameter, FxTarget};
+
+    let rack = h.host().fx_snapshot().await;
+    let counts: Vec<_> = rack
+        .slots()
+        .iter()
+        .map(|slot| slot.params().len())
+        .collect();
+    assert_eq!(counts, vec![3, 3, 4, 4]);
+    assert_eq!(rack.value(1, 0), Some((f64::from(rate_hz) * 0.375).round()));
+    let deck = h.deck_snapshot();
+    for unit in 0..counts.len() {
+        let parameter = deck.parameter(DeckParameter::Fx {
+            unit,
+            target: FxTarget::Route,
+        });
+        assert_eq!(parameter.expect("r").value(), Some(0.0));
+    }
+}
+
+async fn play_companion_decks(
+    h: &OfflinePlayer,
+    src: &str,
+) -> (Vec<StressOwned>, Vec<StressControl>) {
+    use kithara::queue::{Queue, QueueConfig, Transition};
+    use kithara_integration_tests::offline::append_source_loaded;
+
+    let (mut extras, mut controls) = (Vec::with_capacity(3), vec![h.player().clone()]);
+    for _ in 0..3 {
+        let prep = h.resource_prep().clone();
+        let queue = Queue::new(QueueConfig::builder().prep(prep).build());
+        let owned = h.insert(queue).await;
+        let control = owned.control().clone();
+        let id = append_source_loaded(h, &control, src.to_owned()).await;
+        h.run(&control, move |queue| {
+            queue.select(id, Transition::None).expect("select");
+            queue.play();
+        })
+        .await;
+        controls.push(control);
+        extras.push(owned);
+    }
+    (extras, controls)
+}
+
+async fn route_decks(h: &OfflinePlayer, controls: &[StressControl], knob: RouteKnob, what: &str) {
+    for control in controls {
+        let routed = (0..4)
+            .map(|unit| DeckFxChange::Route { unit, value: knob })
+            .collect::<Vec<_>>();
+        h.run(control, move |queue| queue.fx(When::Next, routed))
+            .await
+            .expect(what);
+    }
+}
+
+async fn tick_decks(h: &OfflinePlayer, controls: &[StressControl]) {
+    use kithara::queue::QueueControl;
+
+    for control in controls {
+        h.run(control, QueueControl::tick).await.expect("tick");
+    }
+}
+
+async fn arm_delay_feedback(h: &OfflinePlayer, block_frames: u32) {
+    use kithara::{
+        play::{CurveShape, DeckParameter, DeckProgram, FxTarget, ParameterKnot},
+        signal::SessionFrame,
+    };
+
+    let pos = i64::try_from(h.host().position()).expect("f");
+    let block = i64::from(block_frames);
+    let start = SessionFrame::new(pos + block);
+    let end = SessionFrame::new(pos + 5 * block);
+    let start_knot = ParameterKnot::new(start, 0.2, CurveShape::LINEAR).expect("s");
+    let end_knot = ParameterKnot::new(end, 0.7, CurveShape::HOLD).expect("e");
+    let programs = vec![
+        DeckProgram::new(
+            DeckParameter::Fx {
+                unit: 1,
+                target: FxTarget::Param(1),
+            },
+            vec![start_knot, end_knot],
+        )
+        .expect("p"),
+    ];
+    h.with_queue(move |queue| queue.deck_programs(programs))
+        .await
+        .expect("p");
+}
+
+async fn mute_decks(h: &OfflinePlayer, controls: &[StressControl]) {
+    use kithara::play::DeckMixSettingsChange;
+
+    for control in controls {
+        let mute = DeckMixSettingsChange::Volume(0.0.into());
+        h.run(control, move |queue| queue.mix(When::Next, mute))
+            .await
+            .expect("v");
+    }
+}
+
+async fn sample_loaded_rack(
+    h: &OfflinePlayer,
+    controls: &[StressControl],
+    counters: &ProcessorCounters,
+    frames: usize,
+) -> kithara::platform::time::Duration {
+    counters.reset();
+    let (mut max_callback, first_chunk) = h.host().render_elapsed(frames).await;
+    tick_decks(h, controls).await;
+    assert_eq!(
+        counters.active_count(),
+        PRODUCTION_FX_PROCESSORS,
+        "all 4 SENDs and 16 INSERTs must execute simultaneously in the measured block"
+    );
+    assert!(finite_and_sounds(&first_chunk));
+    for step in 1..14 {
+        if step == 6 {
+            mute_decks(h, controls).await;
+        }
+        let (elapsed, chunk) = h.host().render_elapsed(frames).await;
+        tick_decks(h, controls).await;
+        assert!(loaded_block_ok(step, &chunk));
+        max_callback = max_callback.max(elapsed);
+    }
+    max_callback
+}
+
+fn assert_callback_within_budget(
+    rate: std::num::NonZeroU32,
+    max_callback: kithara::platform::time::Duration,
+    rate_hz: u32,
+    block_frames: u32,
+) {
+    use kithara::{host::DEFAULT_MAX_SAMPLE_RATE, platform::time::Duration};
+
+    let budget = Duration::from_secs_f64(f64::from(block_frames) / f64::from(rate_hz));
+    assert!(
+        rate <= DEFAULT_MAX_SAMPLE_RATE,
+        "realtime callback deadline qualification applies up to DEFAULT_MAX_SAMPLE_RATE"
+    );
+    assert!(
+        cfg!(rtsan) || max_callback < budget,
+        "{max_callback:?} >= {budget:?} at {rate_hz} Hz / {block_frames} frames"
+    );
+}
+
 async fn run_production_group_fx_rack_stress(
     rate_hz: u32,
     block_frames: u32,
@@ -1143,136 +1313,52 @@ async fn run_production_group_fx_rack_stress(
 
     use kithara::{
         host::{DEFAULT_MAX_SAMPLE_RATE, HostConfig, HostSettings},
-        platform::time::Duration,
-        play::{
-            CurveShape, DeckMixSettingsChange, DeckParameter, DeckProgram, FxTarget, ParameterKnot,
-        },
-        queue::{Queue, QueueConfig, QueueControl, Transition},
-        signal::SessionFrame,
         warp::WarpConfig,
     };
-    use kithara_integration_tests::offline::append_source_loaded;
     use kithara_test_utils::bufpool::pools;
 
     let rate = NonZeroU32::new(rate_hz).expect("rate");
     let block = NonZeroU32::new(block_frames).expect("block");
     let max_rate = rate.max(DEFAULT_MAX_SAMPLE_RATE);
-    let n = usize::try_from(block_frames).expect("block");
+    let frames = usize::try_from(block_frames).expect("block");
     let quantum = NonZeroUsize::try_from(block).expect("quantum");
     let warp = WarpConfig::builder().render_quantum_frames(quantum).build();
     let opts = OfflinePlayerOptions::builder()
         .block_on_underrun(true)
         .warp(warp)
         .build();
-    let hs = HostSettings::builder().sample_rate(rate).build();
+    let settings = HostSettings::builder().sample_rate(rate).build();
     let counters = Arc::new(ProcessorCounters::new());
     let cfg = HostConfig::offline(pools())
         .fx_rack(counted_production_rack(rate, max_rate, &counters))
         .max_sample_rate(max_rate)
         .max_block_frames(block)
-        .settings(hs)
+        .settings(settings)
         .build();
-    let (_dir, src) = write_quarter_wav(rate_hz, n);
-    let p0 = OfflinePlayer::with_options(opts, cfg).await;
-    let h = play_source(p0, src.clone().into()).await;
-    let rack = h.host().fx_snapshot().await;
-    let counts: Vec<_> = rack.slots().iter().map(|s| s.params().len()).collect();
-    assert_eq!(counts, vec![3, 3, 4, 4]);
-    assert_eq!(rack.value(1, 0), Some((f64::from(rate_hz) * 0.375).round()));
-    let fx_p = |unit, target| DeckParameter::Fx { unit, target };
-    let deck_snap = h.deck_snapshot();
-    for unit in 0..counts.len() {
-        let p = deck_snap.parameter(fx_p(unit, FxTarget::Route));
-        assert_eq!(p.expect("r").value(), Some(0.0));
-    }
-    let (mut extras, mut controls) = (Vec::with_capacity(3), vec![h.player().clone()]);
-    for _ in 0..3 {
-        let prep = h.resource_prep().clone();
-        let q = Queue::new(QueueConfig::builder().prep(prep).build());
-        let owned = h.insert(q).await;
-        let c = owned.control().clone();
-        let id = append_source_loaded(&h, &c, src.clone()).await;
-        h.run(&c, move |q| {
-            q.select(id, Transition::None).expect("select");
-            q.play();
-        })
-        .await;
-        controls.push(c);
-        extras.push(owned);
-    }
+    let (_dir, src) = write_quarter_wav(rate_hz, frames);
+    let player = OfflinePlayer::with_options(opts, cfg).await;
+    let h = play_source(player, src.clone().into()).await;
+    assert_idle_production_rack(&h, rate_hz).await;
+    let (extras, controls) = play_companion_decks(&h, &src).await;
     assert_eq!(
         counters.prepared(),
         PRODUCTION_FX_PROCESSORS,
         "4 SENDs plus 16 INSERTs must be prepared"
     );
-    let [sk, ik] = [-0.65, 0.65].map(|v| RouteKnob::checked(v).expect("k"));
-    let route = |unit, value| DeckFxChange::Route { unit, value };
-    let all_to = |knob| -> Vec<_> { (0..4).map(|u| route(u, knob)).collect() };
-    for c in &controls {
-        let r = all_to(sk);
-        h.run(c, move |q| q.fx(When::Next, r)).await.expect("send");
-    }
-    let prefill = h.render(4 * n).await;
-    assert!(prefill.iter().all(|s| s.is_finite()) && sounds(&prefill));
-    for c in &controls {
-        h.run(c, QueueControl::tick).await.expect("tick");
-    }
-    let (pos, bf) = (
-        i64::try_from(h.host().position()).expect("f"),
-        i64::from(block_frames),
-    );
-    let (s, end) = (SessionFrame::new(pos + bf), SessionFrame::new(pos + 5 * bf));
-    let k0 = ParameterKnot::new(s, 0.2, CurveShape::LINEAR).expect("s");
-    let k1 = ParameterKnot::new(end, 0.7, CurveShape::HOLD).expect("e");
-    let progs = vec![DeckProgram::new(fx_p(1, FxTarget::Param(1)), vec![k0, k1]).expect("p")];
-    let pr = h.with_queue(move |q| q.deck_programs(progs)).await;
-    pr.expect("p");
-    let u = [(0, 0, 2.4), (1, 0, 2_400.0), (2, 1, 1.8), (3, 0, 1.5)]
-        .map(|(s, i, v)| FxSlotChange::new(s, i, v));
-    set_slot_fx(&h, u.to_vec(), "update all four production slots").await;
-    for c in &controls {
-        let r = all_to(ik);
-        h.run(c, move |q| q.fx(When::Next, r))
-            .await
-            .expect("insert");
-    }
-    let budget = Duration::from_secs_f64(f64::from(block_frames) / f64::from(rate_hz));
-    counters.reset();
-    let (mut max_callback, first_chunk) = h.host().render_elapsed(n).await;
-    for c in &controls {
-        h.run(c, QueueControl::tick).await.expect("tick");
-    }
-    assert_eq!(
-        counters.active_count(),
-        PRODUCTION_FX_PROCESSORS,
-        "all 4 SENDs and 16 INSERTs must execute simultaneously in the measured block"
-    );
-    assert!(first_chunk.iter().all(|s| s.is_finite()) && sounds(&first_chunk));
-    for step in 1..14 {
-        if step == 6 {
-            for c in &controls {
-                let mute = DeckMixSettingsChange::Volume(0.0.into());
-                h.run(c, move |q| q.mix(When::Next, mute)).await.expect("v");
-            }
-        }
-        let (elapsed, chunk) = h.host().render_elapsed(n).await;
-        for c in &controls {
-            h.run(c, QueueControl::tick).await.expect("tick");
-        }
-        let ring = chunk.iter().any(|s| s.abs() > 1e-4);
-        let ok = if step < 6 { sounds(&chunk) } else { ring };
-        assert!(chunk.iter().all(|s| s.is_finite()) && ok);
-        max_callback = max_callback.max(elapsed);
-    }
+    let send = RouteKnob::checked(-0.65).expect("k");
+    let insert = RouteKnob::checked(0.65).expect("k");
+    route_decks(&h, &controls, send, "send").await;
+    let prefill = h.render(4 * frames).await;
+    assert!(finite_and_sounds(&prefill));
+    tick_decks(&h, &controls).await;
+    arm_delay_feedback(&h, block_frames).await;
+    let updates = [(0, 0, 2.4), (1, 0, 2_400.0), (2, 1, 1.8), (3, 0, 1.5)]
+        .map(|(slot, index, value)| FxSlotChange::new(slot, index, value));
+    set_slot_fx(&h, updates.to_vec(), "update all four production slots").await;
+    route_decks(&h, &controls, insert, "insert").await;
+    let max_callback = sample_loaded_rack(&h, &controls, &counters, frames).await;
     if enforce_deadline {
-        assert!(
-            rate <= DEFAULT_MAX_SAMPLE_RATE,
-            "realtime callback deadline qualification applies up to DEFAULT_MAX_SAMPLE_RATE"
-        );
-        assert!(
-            cfg!(rtsan) || max_callback < budget,
-            "{max_callback:?} >= {budget:?} at {rate_hz} Hz / {block_frames} frames"
-        );
+        assert_callback_within_budget(rate, max_callback, rate_hz, block_frames);
     }
     assert_eq!(h.metrics().underruns(), 0);
     drop(extras);
