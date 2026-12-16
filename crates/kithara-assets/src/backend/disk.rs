@@ -2,8 +2,7 @@
 #![cfg(not(target_arch = "wasm32"))]
 
 use std::{
-    fmt,
-    fs,
+    fmt, fs,
     io::{self, Error as IoError, ErrorKind},
     path::{Path, PathBuf},
 };
