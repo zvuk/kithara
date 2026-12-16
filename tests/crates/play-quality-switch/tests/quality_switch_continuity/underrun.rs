@@ -769,8 +769,10 @@ async fn target_rebuild_keeps_player_output_continuous(
     multi_thread,
     native,
     serial,
-    timeout(Duration::from_secs(30)),
+    flash(false),
+    timeout(Long),
     hang_timeout_secs(3),
+    ignore(flash, "real-clock CPU work; runs in real-clock lane"),
     tracing(
         "kithara_audio=debug,kithara_decode=debug,kithara_hls=debug,kithara_play=debug,kithara_audio::pipeline::decode::transition=trace,kithara_audio::pipeline::source::variant=trace"
     )
@@ -873,7 +875,8 @@ async fn cold_target_variant_switch_keeps_playback_uninterrupted(
     serial,
     flash(false),
     timeout(Long),
-    hang_timeout_secs(3)
+    hang_timeout_secs(3),
+    ignore(flash, "real-clock CPU work; runs in real-clock lane")
 )]
 #[case::symphonia(platform = not(android), DecoderBackend::Symphonia)]
 #[case::android(platform = android, DecoderBackend::default())]

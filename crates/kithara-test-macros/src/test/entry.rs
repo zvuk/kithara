@@ -26,8 +26,8 @@ use super::{
 
 /// Unified async/wasm test attribute.
 ///
-/// Flags (`tokio`, `wasm`, `native`, `browser`, `loom`, `timeout`, `env`,
-/// `tracing`, `soft_fail`, `serial`, `multi_thread`, `selenium`) can be
+/// Flags (`tokio`, `wasm`, `native`, `browser`, `loom`, `timeout`, `ignore`,
+/// `env`, `tracing`, `soft_fail`, `serial`, `multi_thread`, `selenium`) can be
 /// combined and support `#[case]` parameterization plus fixture injection.
 /// Native `#[by_ref]` fixtures are owned outside the async poll and borrowed by the body.
 pub(crate) fn expand(attr: TokenStream, item: TokenStream) -> TokenStream {
@@ -62,6 +62,10 @@ fn generate(args: TestArgs, func: ItemFn) -> syn::Result<TokenStream2> {
         .filter(|a| !is_case_attr(a))
         .cloned()
         .collect();
+    if let Some((condition, reason)) = args.ignore() {
+        let ignore: syn::Meta = parse_quote!(cfg_attr(#condition, ignore = #reason));
+        attributes.push(parse_quote!(#[#ignore]));
+    }
     if let Some(feature) = args.feature() {
         attributes.push(parse_quote!(#[cfg(feature = #feature)]));
     }
@@ -1318,6 +1322,24 @@ mod tests {
                 "{name}: {text}"
             );
         }
+        Ok(())
+    }
+
+    #[test]
+    fn test_ignore_applies_to_the_emitted_test() -> syn::Result<()> {
+        let tests = emitted_test_sources(
+            r#"native, flash(false), timeout(Long), ignore(flash, "real-clock CPU work; runs in real-clock lane")"#,
+            "fn contract() {}",
+        )?;
+        let [(_, source)] = &tests[..] else {
+            panic!("one test: {tests:?}");
+        };
+        assert!(
+            source.contains(
+                "# [cfg_attr (feature = \"flash\" , ignore = \"real-clock CPU work; runs in real-clock lane\")]"
+            ),
+            "{source}"
+        );
         Ok(())
     }
 
