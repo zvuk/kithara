@@ -417,7 +417,7 @@ async fn a_cached_file_resolves_without_a_network_probe(#[case] committed: bool)
             extension: "wav".to_owned(),
         })
         .expect("file cache key");
-    let AcquisitionResult::Pending(mut writer) = input
+    let AcquisitionResult::Pending(writer) = input
         .store
         .acquire_resource(&key, None)
         .expect("cache acquisition")
@@ -437,6 +437,116 @@ async fn a_cached_file_resolves_without_a_network_probe(#[case] committed: bool)
         ResolvedSource::File { response: None, .. }
     ));
     assert_eq!(requests.load(Ordering::SeqCst), 0);
+}
+
+/// Hold the first GET before its headers so a second file opener enters the
+/// exact window between source classification and progressive-file creation.
+#[kithara::test(native, tokio)]
+#[case::file("file")]
+#[case::hls("hls")]
+#[case::error("error")]
+#[case::cancel("cancel")]
+async fn source_detection_claims_the_file_session_before_response_headers(
+    #[case] outcome: &'static str,
+) {
+    use kithara_assets::{AcquisitionResult, AssetResource, AssetResourceState, ReadSide};
+    use kithara_platform::sync::Notify;
+    use kithara_storage::ResourceStatus;
+    use kithara_stream::StreamType;
+
+    let requests = Arc::new(AtomicUsize::new(0));
+    let release = Arc::new(Notify::new());
+    let (entered, mut entry) = mpsc::unbounded_channel();
+    let captured = Arc::clone(&requests);
+    let gate = Arc::clone(&release);
+    let server = TestHttpServer::new(Router::new().fallback(move || {
+        let captured = Arc::clone(&captured);
+        let gate = Arc::clone(&gate);
+        let entered = entered.clone();
+        async move {
+            captured.fetch_add(1, Ordering::SeqCst);
+            entered.send(()).expect("GET observer");
+            gate.notified().await;
+            match outcome {
+                "hls" => {
+                    ([("content-type", "application/vnd.apple.mpegurl")], MEDIA).into_response()
+                }
+                "error" => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+                _ => ([("content-type", "audio/mpeg")], vec![7_u8; 4096]).into_response(),
+            }
+        }
+    }))
+    .await;
+    let mut input = config(server.url("/entry"));
+    let cancel = CancelToken::never().child();
+    input.cancel = Some(cancel.clone());
+    let sibling = input.build_file_stream_config(None).0;
+    let store = input.store.clone();
+    let key = input
+        .asset_key(&AssetResource::Source {
+            extension: "bin".to_owned(),
+        })
+        .expect("file cache key");
+    let (resolved, reader, _follower) = {
+        let resolution = resolve_source(&mut input);
+        kithara_platform::tokio::pin!(resolution);
+        kithara_platform::tokio::select! {
+            result = &mut resolution => panic!("headers must still be gated: {}", result.is_ok()),
+            entry = entry.recv() => entry.expect("initial GET entered"),
+        }
+        assert_eq!(
+            store.resource_state(&key).expect("reserved state"),
+            AssetResourceState::Active
+        );
+        let AcquisitionResult::Joined(reader) =
+            store.acquire_resource(&key, None).expect("joined reader")
+        else {
+            panic!("detection must already own the file writer");
+        };
+        let follower = kithara_file::File::<TestPools>::create(sibling)
+            .await
+            .expect("joined file source");
+        if outcome == "cancel" {
+            cancel.cancel();
+        } else {
+            release.notify_one();
+        }
+        (resolution.await, reader, follower)
+    };
+    match outcome {
+        "file" => {
+            let ResolvedSource::File { src, response } = resolved.expect("progressive source")
+            else {
+                panic!("expected a file");
+            };
+            input.src = src;
+            let audio = input.build_file_config(None, response);
+            let _producer = kithara_file::File::<TestPools>::create(audio.stream().clone())
+                .await
+                .expect("reserved file source");
+            wait_for_cached(&store, &key, 0..4096).await;
+            let mut bytes = [0; 4];
+            assert_eq!(reader.read_at(0, &mut bytes).expect("shared bytes"), 4);
+            assert_eq!(bytes, [7; 4]);
+        }
+        "hls" => {
+            assert!(matches!(resolved, Ok(ResolvedSource::Hls { .. })));
+            assert!(matches!(reader.status(), ResourceStatus::Failed(_)));
+            assert!(
+                reader.wait_range(0..1).is_err(),
+                "joined wait must terminate"
+            );
+        }
+        _ => {
+            assert!(resolved.is_err());
+            assert!(matches!(reader.status(), ResourceStatus::Failed(_)));
+            assert!(
+                reader.wait_range(0..1).is_err(),
+                "joined wait must terminate"
+            );
+        }
+    }
+    assert_eq!(requests.load(Ordering::SeqCst), 1, "one shared GET");
 }
 
 type FileSource = <kithara_file::File<TestPools> as kithara_stream::StreamType>::Source;

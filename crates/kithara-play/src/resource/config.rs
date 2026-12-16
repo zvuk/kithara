@@ -37,6 +37,9 @@ where
     /// Initial ABR mode passed to the HLS stream.
     #[config(value, builder(default))]
     pub(crate) initial_abr_mode: AbrMode,
+    /// File session claimed during source resolution and transferred to playback.
+    #[config(skip = "transferred once to the file stream")]
+    pub(crate) file_reservation: Option<kithara_file::FileReservation<S>>,
     /// Shared asset store used by playback and derived resources.
     #[config(skip = "transferred to the selected stream")]
     pub(crate) store: AssetStore<S>,

@@ -245,14 +245,16 @@ where
             response: None,
         });
     }
-    // Existing file resources belong to the shared file session, including
-    // active downloads whose writer must remain the only network producer.
+    // Claim the canonical file writer before the first network await. A
+    // concurrent File::create joins this session instead of opening a second GET.
     let (file_config, _) = config.build_file_stream_config(None);
-    if matches!(
-        kithara_file::File::<S>::resource_state(&file_config).map_err(DecodeError::backend)?,
-        kithara_assets::AssetResourceState::Active
-            | kithara_assets::AssetResourceState::Committed { .. }
-    ) {
+    let reservation =
+        kithara_file::File::<S>::reserve_remote(&file_config).map_err(DecodeError::backend)?;
+    if !reservation
+        .as_ref()
+        .is_some_and(kithara_file::FileReservation::is_writer)
+    {
+        config.file_reservation = reservation;
         return Ok(ResolvedSource::File {
             src: ResourceSrc::Url(url),
             response: None,
@@ -300,6 +302,7 @@ where
         })
     } else {
         response.prepend(prefix);
+        config.file_reservation = reservation;
         Ok(ResolvedSource::File {
             src: ResourceSrc::Url(url),
             response: Some(response.into()),

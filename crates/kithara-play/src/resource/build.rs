@@ -46,6 +46,7 @@ where
         let extension = named_extension.or(configured_extension);
         let mut file_config = FileConfig::for_src(file_src)
             .maybe_initial_response(initial_response)
+            .maybe_reservation(self.file_reservation.clone())
             .store(self.store.clone())
             .maybe_downloader(self.downloader.clone())
             .maybe_headers(self.headers.clone())

@@ -42,6 +42,9 @@ where
     /// Initial response transferred once from protocol detection.
     #[config(skip = "transferred once to the file peer", patch(skip), get(ref))]
     pub(crate) initial_response: Option<kithara_download::InitialResponseSlot>,
+    /// Pending file session transferred once from protocol detection.
+    #[config(skip = "transferred once to the file session", patch(skip), get(ref))]
+    pub(crate) reservation: Option<crate::FileReservation<S>>,
     /// Shared asset store used by local and remote sources.
     #[config(
         skip = "retained asset store handle has no patch representation",
