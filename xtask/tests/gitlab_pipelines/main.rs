@@ -409,6 +409,7 @@ fn declared_kind(condition: &str) -> Option<&str> {
     condition
         .strip_prefix("$KITHARA_PIPELINE_KIND == \"")?
         .strip_suffix('"')
+        .filter(|kind| !kind.contains('"'))
 }
 
 /// The lane catalog both CI providers read.
@@ -1904,6 +1905,9 @@ fn needed(config: &GitlabConfig, job: &str) -> Vec<(String, bool)> {
 
 fn suite_producers(config: &GitlabConfig, job: &str) -> Vec<(String, bool)> {
     needed(config, job)
+        .into_iter()
+        .filter(|(name, _)| name != "catalog:manual")
+        .collect()
 }
 
 /// A run names platforms, or a release version, in the variables it is started
@@ -2370,32 +2374,12 @@ fn non_sdk_deep_jobs_run_on_the_linux_pool_while_apple_deep_routes_stay_on_mac()
             .contains("nightly"),
         "macOS benchmark route is explicit/manual so nightly stays on Linux"
     );
-    let linux_rules = config.definition("deep:bench")["rules"]
-        .as_sequence()
-        .unwrap();
-    assert!(
-        linux_rules
-            .iter()
-            .filter_map(Value::as_mapping)
-            .any(|rule| {
-                rule.get("if").and_then(Value::as_str)
-                    == Some("$KITHARA_PIPELINE_KIND == \"bench\" && $BENCH_HOST == \"macos\"")
-                    && rule.get("when").and_then(Value::as_str) == Some("never")
-            })
-    );
-    let macos_rules = config.definition("deep:bench-macos")["rules"]
-        .as_sequence()
-        .unwrap();
-    assert!(
-        macos_rules
-            .iter()
-            .filter_map(Value::as_mapping)
-            .any(|rule| {
-                rule.get("if").and_then(Value::as_str)
-                    == Some("$KITHARA_PIPELINE_KIND == \"bench\" && $BENCH_HOST != \"macos\"")
-                    && rule.get("when").and_then(Value::as_str) == Some("never")
-            })
-    );
+    let bench_macos = BTreeMap::from([("KITHARA_PIPELINE_KIND", "bench"), ("BENCH_HOST", "macos")]);
+    assert!(effective_rule_decision(&config, "deep:bench", &bench_macos, None).is_none());
+    assert!(effective_rule_decision(&config, "deep:bench-macos", &bench_macos, None).is_some());
+    let bench_linux = BTreeMap::from([("KITHARA_PIPELINE_KIND", "bench"), ("BENCH_HOST", "linux")]);
+    assert!(effective_rule_decision(&config, "deep:bench", &bench_linux, None).is_some());
+    assert!(effective_rule_decision(&config, "deep:bench-macos", &bench_linux, None).is_none());
 }
 
 fn flatten_job_rules<'a>(
@@ -2674,7 +2658,7 @@ fn job_admitted_for_env(config: &GitlabConfig, job: &str, env: &BTreeMap<&str, &
         let matched = rule
             .get("if")
             .and_then(Value::as_str)
-            .is_none_or(|condition| eval_gitlab_if(condition, env));
+            .is_none_or(|condition| eval_gitlab_if_inner(condition, env, true));
         if matched {
             return rule.get("when").and_then(Value::as_str) != Some("never");
         }

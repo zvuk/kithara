@@ -17,6 +17,9 @@ workflow:
     - if: $KITHARA_PIPELINE_KIND =~ /^(release|provision)$/
       auto_cancel:
         on_new_commit: none
+    - if: $KITHARA_SHARED_MACOS_TAG == "kithara-macos-1"
+      variables:
+        KITHARA_MACOS_TAG: kithara-macos-1
     - when: always
 
 stages:
@@ -40,7 +43,7 @@ stages:
 # instead by keeping the build directory between jobs.
 variables:
   KITHARA_SHARED_MACOS_TAG: kithara-macos
-  KITHARA_MACOS_TAG: $KITHARA_SHARED_MACOS_TAG
+  KITHARA_MACOS_TAG: kithara-macos
   CARGO_INCREMENTAL: "0"
   # `GIT_CONFIG_COUNT` below is the git binary's protocol, which libgit2
   # does not read: Cargo's own fetch stayed on the stalling version and

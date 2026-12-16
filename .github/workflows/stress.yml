@@ -13,8 +13,8 @@ on:
     inputs:
       plan:
         description: Native projection of the frozen shared validation plan.
+        required: false
         type: string
-        default: ""
       revision:
         description: full commit SHA to test; empty uses the triggering commit
         required: false
@@ -43,8 +43,8 @@ on:
     inputs:
       plan:
         description: Native projection of the frozen shared validation plan.
+        required: false
         type: string
-        default: ""
       revision:
         description: full commit SHA to test; empty uses the triggering commit
         required: false

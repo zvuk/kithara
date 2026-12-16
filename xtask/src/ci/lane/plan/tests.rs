@@ -1075,7 +1075,7 @@ fn gitlab_env_verification_rejects_forged_admission_flags_and_emits_verified_dot
     let mut multiline_request = plan_request(&["linux-lint"]);
     multiline_request.kind = PipelineKind::Branch;
     multiline_request.draft_tests =
-        Some("crates = [\"kithara-net\"]\nfilter = \"all()\"".to_owned());
+        Some("packages = [\"kithara-net\"]\nfilter = \"all()\"".to_owned());
     let multiline_policy = policy(&catalog, &multiline_request);
     let multiline_plan = resolve(&catalog, &ext.ci, multiline_request, &multiline_policy).unwrap();
     let multiline_gitlab = super::frontend::project(

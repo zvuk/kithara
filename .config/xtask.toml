@@ -5725,7 +5725,7 @@ timeout_minutes = 180
 # binaries with no cap on the same pool - the cap bought nothing but seven
 # minutes of wall clock, so it left with its stale rationale.
 [ext.ci.lanes.linux-coverage]
-gitlab = { pool = ".linux-pool", offer_review = false }
+gitlab = { pool = ".linux-pool", offer_review = true }
 semantics = { kind = "validation", acceptance = "native-exit" }
 cache_group = "linux"
 label = "Linux"
@@ -5942,7 +5942,7 @@ timeout_minutes = 60
 # the way `quality-coverage-risk` does, so this lane waits for the producer
 # even on the nights whose assessment has no coverage stage at all.
 [ext.ci.lanes.quality-assess]
-gitlab = { pool = ".linux-pool", offer_review = false }
+gitlab = { pool = ".linux-pool", offer_review = true }
 semantics = { kind = "validation", acceptance = "native-exit" }
 cache_group = "linux"
 label = "Linux"
@@ -6016,7 +6016,7 @@ timeout_minutes = 120
 # request, every GitLab job - the same recipe builds and reports, which is the
 # route the standalone entry point keeps.
 [ext.ci.lanes.quality-coverage-risk]
-gitlab = { pool = ".linux-pool", offer_review = false }
+gitlab = { pool = ".linux-pool", offer_review = true }
 semantics = { kind = "validation", acceptance = "native-exit" }
 cache_group = "linux"
 label = "Linux"

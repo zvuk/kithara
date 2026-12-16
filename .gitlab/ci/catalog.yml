@@ -558,6 +558,7 @@
     - {if: '$KITHARA_ONLY', when: never}
     - {if: '$KITHARA_CI_PROFILE == "gitlab-only" && $KITHARA_PIPELINE_KIND == "nightly"', interruptible: true}
     - {if: '$KITHARA_CI_PROFILE == "gitlab-only" && $KITHARA_PIPELINE_KIND == "weekly"', interruptible: true}
+    - {if: '$KITHARA_PIPELINE_KIND =~ /^(branch|merge-request|quarantine)$/', interruptible: true, when: manual, allow_failure: true}
 
 .catalog-linux-doc:
   rules:
@@ -808,6 +809,7 @@
     - {if: '$KITHARA_ONLY', when: never}
     - {if: '$KITHARA_CI_PROFILE == "gitlab-only" && $KITHARA_PIPELINE_KIND == "nightly"', interruptible: true}
     - {if: '$KITHARA_CI_PROFILE == "gitlab-only" && $KITHARA_PIPELINE_KIND == "weekly"', interruptible: true}
+    - {if: '$KITHARA_PIPELINE_KIND =~ /^(branch|merge-request|quarantine)$/', interruptible: true, when: manual, allow_failure: true}
 
 .catalog-quality-coverage-risk:
   rules:
@@ -818,6 +820,7 @@
     - {if: '$KITHARA_ONLY', when: never}
     - {if: '$KITHARA_CI_PROFILE == "gitlab-only" && $KITHARA_PIPELINE_KIND == "nightly"', interruptible: true}
     - {if: '$KITHARA_CI_PROFILE == "gitlab-only" && $KITHARA_PIPELINE_KIND == "weekly"', interruptible: true}
+    - {if: '$KITHARA_PIPELINE_KIND =~ /^(branch|merge-request|quarantine)$/', interruptible: true, when: manual, allow_failure: true}
 
 .catalog-quality-health:
   rules:

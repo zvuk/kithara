@@ -998,9 +998,13 @@ fn stress_workflow_inputs_own_no_defaults() {
                 .keys()
                 .map(|name| name.as_str().expect("input name is a string"))
                 .collect::<BTreeSet<_>>(),
-            BTreeSet::from(["count", "filter", "lane", "mode", "revision", "tier"])
+            BTreeSet::from([
+                "count", "filter", "lane", "mode", "plan", "revision", "tier",
+            ])
         );
-        for name in ["count", "filter", "lane", "mode", "revision", "tier"] {
+        for name in [
+            "count", "filter", "lane", "mode", "plan", "revision", "tier",
+        ] {
             let input = mapping_field(inputs, name)
                 .as_mapping()
                 .unwrap_or_else(|| panic!("{trigger} input `{name}` is a mapping"));
@@ -5261,7 +5265,7 @@ fn dispatch_verifies_the_plan_before_any_caller_admission_flags_are_used() {
     let jobs = workflow_jobs(&workflow);
     let verify = workflow_job(jobs, "verify-plan");
     assert!(!verify.contains_key("if"));
-    assert!(job_needs(verify).is_empty());
+    assert!(!verify.contains_key("needs"));
     assert_eq!(
         mapping_field(verify, "runs-on").as_str(),
         Some("ubuntu-latest")

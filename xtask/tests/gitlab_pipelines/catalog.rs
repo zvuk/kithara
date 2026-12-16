@@ -226,6 +226,23 @@ fn frozen_scheduled_devices_keep_their_device_binding_and_needs() {
         dispatch["dispatch:nightly"]["variables"]["KITHARA_SHARED_MACOS_TAG"].as_str(),
         Some("kithara-macos-1")
     );
+    let pipeline = super::yaml(workspace_root().join(".gitlab/ci/pipeline.yml"));
+    assert_eq!(
+        pipeline["variables"]["KITHARA_MACOS_TAG"].as_str(),
+        Some("kithara-macos"),
+        "job tags do not expand nested variables; KITHARA_MACOS_TAG must stay literal"
+    );
+    assert!(
+        pipeline["workflow"]["rules"]
+            .as_sequence()
+            .unwrap()
+            .iter()
+            .any(|rule| {
+                rule["if"].as_str() == Some("$KITHARA_SHARED_MACOS_TAG == \"kithara-macos-1\"")
+                    && rule["variables"]["KITHARA_MACOS_TAG"].as_str() == Some("kithara-macos-1")
+            }),
+        "scheduled pipelines must map KITHARA_SHARED_MACOS_TAG to a literal KITHARA_MACOS_TAG in workflow rules"
+    );
 }
 
 #[test]
