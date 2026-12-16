@@ -1,7 +1,4 @@
-use std::{
-    io::Write,
-    path::{Path, PathBuf},
-};
+use std::{io::Write, path::PathBuf};
 
 use kithara::platform::time::SystemTime;
 use serde_yaml_ng::{Mapping, Value};
@@ -158,7 +155,7 @@ impl Preferences {
             .path
             .parent()
             .filter(|path| !path.as_os_str().is_empty())
-            .unwrap_or_else(|| Path::new("."));
+            .unwrap_or_else(|| std::path::Path::new("."));
         let persist = || -> std::io::Result<()> {
             std::fs::create_dir_all(parent)?;
             let mut temporary = tempfile::NamedTempFile::new_in(parent)?;
