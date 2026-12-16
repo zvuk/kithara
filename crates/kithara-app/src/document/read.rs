@@ -24,6 +24,7 @@ impl Config {
     fn decode(
         source: &Value,
         lookup: &dyn Fn(&str) -> Option<String>,
+        resource: &str,
     ) -> Result<(Document, Vec<DisabledProvider>), LoadError> {
         let mut expanded = source.clone();
         let mut providers =
@@ -34,7 +35,7 @@ impl Config {
             *slot = providers;
         }
         let document = serde_yaml_ng::from_value(expanded).map_err(|_| LoadError::Schema {
-            resource: "configuration document".to_string(),
+            resource: resource.to_string(),
             detail: schema_detail(source),
         })?;
         Ok((document, disabled))
@@ -143,6 +144,10 @@ impl Config {
             }
         }
 
+        let resource = overlay_path.as_deref().map_or_else(
+            || consts::BAKED_PATH.to_string(),
+            |path| format!("{} merged with {}", consts::BAKED_PATH, path.display()),
+        );
         let preferences_path = if cfg!(target_arch = "wasm32") {
             None
         } else {
@@ -151,7 +156,15 @@ impl Config {
         let (preferences, preference_warnings) = match preferences_path {
             Some(path) => {
                 let (preferences, warnings) =
-                    Preferences::read(path.to_path_buf(), source.clone(), lookup)?;
+                    Preferences::read(path.to_path_buf(), source.clone(), lookup).map_err(
+                        |error| match error {
+                            LoadError::Schema { detail, .. } => LoadError::Schema {
+                                detail,
+                                resource: resource.clone(),
+                            },
+                            error => error,
+                        },
+                    )?;
                 (Some(preferences), warnings)
             }
             None => (None, Vec::new()),
@@ -159,7 +172,7 @@ impl Config {
         if let Some(preferences) = &preferences {
             merge(&mut source, preferences.patch().clone());
         }
-        let (document, disabled_providers) = Self::decode(&source, lookup)?;
+        let (document, disabled_providers) = Self::decode(&source, lookup, &resource)?;
         let overlay = overlay_path.or_else(|| beside.map(Path::to_path_buf));
         Ok(Self {
             document,
@@ -211,7 +224,7 @@ impl Config {
     ) -> Result<(), LoadError> {
         let mut candidate = base.clone();
         merge(&mut candidate, patch.clone());
-        Self::decode(&candidate, lookup).map(|_| ())
+        Self::decode(&candidate, lookup, "preferences").map(|_| ())
     }
 }
 

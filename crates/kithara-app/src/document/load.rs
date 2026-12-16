@@ -1065,6 +1065,23 @@ mod tests {
     }
 
     #[kithara::test(native)]
+    fn a_malformed_overlay_keeps_its_path_when_preferences_are_present() {
+        let dir = tempdir();
+        let path = write(&dir, "malformed", "hls: [not, a, mapping]\n");
+        let preferences = write(&dir, "preferences", "{}\n");
+
+        for (explicit, beside) in [(Some(path.as_path()), None), (None, Some(path.as_path()))] {
+            let error = Config::load_with_preferences(explicit, beside, Some(&preferences), &env)
+                .expect_err("preferences cannot validate a malformed lower layer");
+            let report = error.to_string();
+            assert!(matches!(error, LoadError::Schema { .. }), "{report}");
+            assert!(report.contains("malformed.yaml"), "{report}");
+            assert!(report.contains("<baked app.yaml>"), "{report}");
+            assert!(preferences.exists(), "a valid preference file is preserved");
+        }
+    }
+
+    #[kithara::test(native)]
     fn a_reference_in_a_typed_field_reports_the_reference_not_its_value() {
         let dir = tempdir();
         let path = write(
