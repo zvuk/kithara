@@ -236,7 +236,7 @@ impl TileCanvas<'_> {
         segments: &[LineSegment],
         color_of: impl Fn(usize) -> [u8; 4],
     ) -> Option<([(Range<f32>, [u8; 4]); 4], usize, Range<f32>)> {
-        let mut ranges = [(0.0..0.0, [0_u8; 4]); 4];
+        let mut ranges = [const { (0.0..0.0, [0_u8; 4]) }; 4];
         let mut count = 0_usize;
         let mut min_y = f32::INFINITY;
         let mut max_y = f32::NEG_INFINITY;

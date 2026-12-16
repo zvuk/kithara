@@ -120,8 +120,11 @@ pub(super) fn fold_bucket_range(
             }
         });
     let span = range.end.saturating_sub(range.start);
-    let trail = lookback.saturating_sub(span.saturating_sub(1));
-    let floor_start = range.start.saturating_sub(trail);
+    let floor_start = if span > lookback {
+        range.start
+    } else {
+        range.start.saturating_sub(lookback)
+    };
     let floor_slice = buckets.get(floor_start..range.end)?;
     let floor_first = floor_slice.first().copied()?;
     let floor = floor_slice
@@ -169,7 +172,11 @@ pub(crate) fn visible_mark_range(marks: &[f32], window: &Range<f32>) -> Range<us
 }
 
 pub(crate) fn window_bounds(position: f32, zoom: impl Into<Zoom>) -> Range<f32> {
-    let position = position.clamp(0.0, 1.0);
+    let position = if position.is_finite() {
+        position.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
     let half_zoom = f32::from(zoom.into()) / 2.0;
     position - half_zoom..position + half_zoom
 }
@@ -383,5 +390,42 @@ mod tests {
             .expect("wide bar folds");
         assert_eq!(folded.peak.left, [204, 204, 204, 204]);
         assert_eq!(folded.floor.left, [204, 204, 204, 204]);
+    }
+
+    #[kithara::test]
+    fn intermediate_width_bar_keeps_full_lookback_window_before_bar_start() {
+        let lookback = lookback_buckets(60.0);
+        assert_eq!(lookback, 41);
+        let bar_width = 20;
+        let bar_start = lookback;
+        let mut buckets = vec![
+            WaveBucket {
+                left: [150, 150, 150, 150],
+                right: [150, 150, 150, 150],
+            };
+            bar_start + bar_width
+        ];
+        // 35 buckets before bar_start: inside the 41-bucket lookback, outside a shrunk 22-bucket trail.
+        buckets[bar_start - 35] = WaveBucket {
+            left: [51, 51, 51, 51],
+            right: [51, 51, 51, 51],
+        };
+        for bucket in &mut buckets[bar_start..bar_start + bar_width] {
+            *bucket = WaveBucket {
+                left: [204, 204, 204, 204],
+                right: [204, 204, 204, 204],
+            };
+        }
+
+        let folded = fold_bucket_range(
+            &buckets,
+            bar_start..bar_start + bar_width,
+            lookback,
+            WaveBands::Four,
+        )
+        .expect("intermediate-width bar folds");
+        assert_eq!(folded.peak.left, [204, 204, 204, 204]);
+        assert_eq!(folded.floor.left, [51, 51, 51, 51]);
+        assert_eq!(folded.floor.right, [51, 51, 51, 51]);
     }
 }

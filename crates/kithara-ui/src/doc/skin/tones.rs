@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 use super::{
+    palette::{PaletteDoc, parse_color},
     panels::{WavePatch, WaveSkin},
     patch::patch_field,
 };
@@ -74,7 +75,11 @@ impl WaveSkin {
         patch_field(&mut self.transient_rise, patch.transient_rise);
     }
 
-    pub(super) fn validate(&self, origin: &SourceUri) -> Result<(), UiDocError> {
+    pub(super) fn validate(
+        &self,
+        palette: &PaletteDoc,
+        origin: &SourceUri,
+    ) -> Result<(), UiDocError> {
         check_unit_share("wave.line_width", self.line_width, origin)?;
         check_unit_share("wave.transient_rise", self.transient_rise, origin)?;
         check_non_negative("wave.attack_lookback_ms", self.attack_lookback_ms, origin)?;
@@ -88,6 +93,37 @@ impl WaveSkin {
                 "shape tone must be darker than line tone",
                 origin,
             ));
+        }
+        for role in [
+            self.band_low_color,
+            self.band_mid_color,
+            self.band_low_mid_color,
+            self.band_high_mid_color,
+            self.band_high_color,
+        ] {
+            let base_rgba =
+                parse_color(palette.color(role), origin)?.map(|byte| f32::from(byte) / 255.0);
+            let [shape_rgba, line_rgba, hit_rgba] =
+                oklch::derive_band_tones(base_rgba, self.shape_tone, self.line_tone, self.hit_tone);
+            let shape_l = oklch::srgb_to_oklch([shape_rgba[0], shape_rgba[1], shape_rgba[2]]).l;
+            let line_l = oklch::srgb_to_oklch([line_rgba[0], line_rgba[1], line_rgba[2]]).l;
+            let hit_l = oklch::srgb_to_oklch([hit_rgba[0], hit_rgba[1], hit_rgba[2]]).l;
+            if !shape_l.is_finite() || !line_l.is_finite() || shape_l >= line_l {
+                return Err(bad_metric(
+                    "wave.shape_tone.lightness",
+                    shape_l,
+                    "derived shape tone must be darker than line tone",
+                    origin,
+                ));
+            }
+            if !line_l.is_finite() || !hit_l.is_finite() || line_l >= hit_l {
+                return Err(bad_metric(
+                    "wave.hit_tone.lightness",
+                    hit_l,
+                    "derived hit tone must be lighter than line tone",
+                    origin,
+                ));
+            }
         }
         Ok(())
     }
@@ -139,7 +175,6 @@ fn check_tone(
     check_non_negative(field, tone.chroma, origin)
 }
 
-#[cfg(any(test, feature = "iced", feature = "masonry"))]
 pub(crate) mod oklch {
     use std::f32::consts::TAU;
 
@@ -159,23 +194,21 @@ pub(crate) mod oklch {
         hit: WaveToneSkin,
     ) -> [[f32; 4]; 3] {
         let base = srgb_to_oklch([color[0], color[1], color[2]]);
-        let alpha = color[3];
         let shape_rgb = oklch_to_srgb(Oklch {
             c: base.c * shape.chroma,
             h: base.h,
             l: (base.l * shape.lightness).clamp(0.0, 1.0),
         });
-        let line_rgba = if (line.lightness - 1.0).abs() <= f32::EPSILON
+        let line_rgb = if (line.lightness - 1.0).abs() <= f32::EPSILON
             && (line.chroma - 1.0).abs() <= f32::EPSILON
         {
-            color
+            [color[0], color[1], color[2]]
         } else {
-            let rgb = oklch_to_srgb(Oklch {
+            oklch_to_srgb(Oklch {
                 c: base.c * line.chroma,
                 h: base.h,
                 l: (base.l * line.lightness).clamp(0.0, 1.0),
-            });
-            [rgb[0], rgb[1], rgb[2], alpha]
+            })
         };
         let hit_rgb = oklch_to_srgb(Oklch {
             c: base.c * hit.chroma,
@@ -183,9 +216,9 @@ pub(crate) mod oklch {
             l: hit.lightness.clamp(0.0, 1.0),
         });
         [
-            [shape_rgb[0], shape_rgb[1], shape_rgb[2], alpha],
-            line_rgba,
-            [hit_rgb[0], hit_rgb[1], hit_rgb[2], alpha],
+            [shape_rgb[0], shape_rgb[1], shape_rgb[2], 1.0],
+            [line_rgb[0], line_rgb[1], line_rgb[2], 1.0],
+            [hit_rgb[0], hit_rgb[1], hit_rgb[2], 1.0],
         ]
     }
 
@@ -506,5 +539,57 @@ mod tests {
             parse_skin(&dark, &origin),
             Err(UiDocError::BadSkinMetric { .. })
         ));
+    }
+
+    #[kithara::test]
+    fn band_tones_normalize_semi_transparent_hex_colors_to_full_opacity() {
+        let wave = builtin::skin_doc().wave;
+        let opaque = derive_band_tones(
+            parse_rgba("#d8456b"),
+            wave.shape_tone,
+            wave.line_tone,
+            wave.hit_tone,
+        );
+        let semi_transparent = derive_band_tones(
+            parse_rgba("#d8456b80"),
+            wave.shape_tone,
+            wave.line_tone,
+            wave.hit_tone,
+        );
+
+        assert_eq!(semi_transparent, opaque);
+        for tone in semi_transparent {
+            assert!((tone[3] - 1.0).abs() < f32::EPSILON);
+        }
+    }
+
+    #[kithara::test]
+    fn strict_validation_rejects_light_band_color_above_hit_lightness() {
+        let origin = SourceUri("light-band.kskin.ron".to_owned());
+        let light_rgba = parse_rgba("#f5f5f5");
+        assert!(srgb_to_oklch([light_rgba[0], light_rgba[1], light_rgba[2]]).l > 0.88);
+
+        let invalid = r##"(
+            schema: "kithara.skin",
+            version: 1,
+            id: "light-band-invalid",
+            palette: (wave_low: "#f5f5f5"),
+        )"##;
+        assert!(matches!(
+            parse_skin_over(builtin::skin_doc(), invalid, &origin),
+            Err(UiDocError::BadSkinMetric {
+                field: "wave.hit_tone.lightness",
+                ..
+            })
+        ));
+
+        let compatible = r##"(
+            schema: "kithara.skin",
+            version: 1,
+            id: "light-band-compatible",
+            palette: (wave_low: "#f5f5f5"),
+            wave: (hit_tone: (lightness: 0.99, chroma: 0.6)),
+        )"##;
+        assert!(parse_skin_over(builtin::skin_doc(), compatible, &origin).is_ok());
     }
 }

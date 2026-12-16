@@ -91,6 +91,14 @@ impl WavePaint<'_> {
         matches!(self.style, WaveStyle::Hero)
     }
 
+    fn normalized_progress(&self) -> f32 {
+        if self.progress.is_finite() {
+            self.progress.clamp(0.0, 1.0)
+        } else {
+            0.0
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn paint(
         &self,
@@ -109,7 +117,12 @@ impl WavePaint<'_> {
     fn paint_cache_strip(&self, list: &mut DrawListBuilder, bounds: Rect, head_x: f32) {
         let h = self.metrics.cache_strip_height;
         let y = bounds.y + (bounds.h - h).max(0.0);
-        let cached_x = bounds.x + self.cached.clamp(0.0, 1.0) * bounds.w;
+        let cached = if self.cached.is_finite() {
+            self.cached.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let cached_x = bounds.x + cached * bounds.w;
         let mut fill = |x: f32, w: f32, color| {
             if w > 0.0 {
                 list.fill_rect(Rect { h, w, x, y }, color);
@@ -128,7 +141,7 @@ impl WavePaint<'_> {
         show_overlay: bool,
     ) {
         if !self.hero() {
-            let head_x = bounds.x + self.progress.clamp(0.0, 1.0) * bounds.w;
+            let head_x = bounds.x + self.normalized_progress() * bounds.w;
             rule(
                 list,
                 bounds,
@@ -183,7 +196,7 @@ impl WavePaint<'_> {
                         downbeats: waveform.downbeats,
                         unready: waveform.unready,
                         loop_region: waveform.r#loop,
-                        position: self.progress,
+                        position: self.normalized_progress(),
                         zoom: self.zoom,
                     },
                     self.metrics,
@@ -197,7 +210,7 @@ impl WavePaint<'_> {
             } else {
                 let played = (self.style == WaveStyle::Default).then(|| {
                     Played::new(
-                        bounds.x + self.progress.clamp(0.0, 1.0) * bounds.w,
+                        bounds.x + self.normalized_progress() * bounds.w,
                         self.metrics.overview_played_alpha,
                         self.palette.trough,
                     )

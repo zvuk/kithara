@@ -204,7 +204,10 @@ impl Drawn {
             _ => None,
         };
         let progress = match reads.get(&derived("deck.playback.position_normalized", scope)) {
-            Some(ReadValue::Scalar(value)) => value.as_(),
+            Some(ReadValue::Scalar(value)) => {
+                let value: f32 = value.as_();
+                if value.is_finite() { value } else { 0.0 }
+            }
             _ => 0.0,
         };
         Self {
@@ -275,7 +278,11 @@ fn overlay_palette(skin: &Skin) -> OverlayPalette {
 /// the playhead is the floor, so a wave with no cache endpoint draws the
 /// played part alone.
 pub(crate) fn cached_extent(reads: &dyn Reads, scope: &str, progress: f32) -> f32 {
-    let played = progress.clamp(0.0, 1.0);
+    let played = if progress.is_finite() {
+        progress.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
     match reads.get(&derived("deck.playback.cached_normalized", scope)) {
         Some(ReadValue::Scalar(cached)) => {
             let cached: f32 = cached.as_();

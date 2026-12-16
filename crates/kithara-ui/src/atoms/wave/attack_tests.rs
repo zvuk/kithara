@@ -587,3 +587,129 @@ fn stored_waveform_buckets_render_three_layers_in_overview_and_hero_without_rean
         )));
     }
 }
+
+#[kithara::test]
+fn constant_signal_triggers_no_hits_with_tiny_transient_rise() {
+    let tones = distinct_tones();
+    let metrics = WaveSkin {
+        transient_rise: 0.000_000_1,
+        ..builtin::skin().wave
+    };
+    let sustained = vec![mono_low(128); 16];
+    let bounds = bounds_for_columns(sustained.len(), metrics);
+    let mut list = DrawListBuilder::default();
+    layers::draw_overview(
+        &mut list,
+        bounds,
+        OverviewWave {
+            metrics,
+            tones,
+            bands: WaveBands::Three,
+            buckets: &sustained,
+            played: None,
+        },
+    );
+    assert!(hit_rects(&list.finish(), &tones).is_empty());
+}
+
+#[kithara::test]
+fn nan_progress_normalizes_to_zero_without_emitting_nan_geometry() {
+    struct NanProgressReads<'wave>(&'wave [WaveBucket]);
+
+    impl Reads for NanProgressReads<'_> {
+        fn get(&self, endpoint: &str) -> Option<ReadValue<'_>> {
+            match endpoint.split_once('@').map_or(endpoint, |(id, _)| id) {
+                "deck.playback.waveform" => Some(ReadValue::Waveform(WaveformView {
+                    bands: WaveBands::Three,
+                    beats: &[],
+                    bpm: None,
+                    buckets: self.0,
+                    cues: &[],
+                    downbeats: &[],
+                    r#loop: None,
+                    revision: 1,
+                    unready: &[],
+                })),
+                "deck.playback.position_normalized" => Some(ReadValue::Scalar(f64::NAN)),
+                _ => None,
+            }
+        }
+    }
+
+    let assert_all_finite = |list: &DrawList| {
+        assert!(!list.commands().is_empty());
+        for cmd in list.commands() {
+            match cmd {
+                DrawCmd::Fill {
+                    geom: Geom::Rect(rect),
+                    ..
+                } => {
+                    assert!(
+                        rect.x.is_finite()
+                            && rect.y.is_finite()
+                            && rect.w.is_finite()
+                            && rect.h.is_finite(),
+                        "non-finite rect: {rect:?}"
+                    );
+                }
+                DrawCmd::Fill {
+                    geom: Geom::Path(path),
+                    ..
+                } => {
+                    for verb in path.verbs() {
+                        if let Verb::MoveTo(pt) | Verb::LineTo(pt) = verb {
+                            assert!(
+                                pt.x.is_finite() && pt.y.is_finite(),
+                                "non-finite pt: {pt:?}"
+                            );
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    };
+
+    let tones = distinct_tones();
+    let metrics = builtin::skin().wave;
+    let buckets = vec![mono_low(128); 8];
+    let bounds = bounds_for_columns(buckets.len(), metrics);
+    let overlay = Rgba {
+        a: 1.0,
+        b: 0.05,
+        g: 0.05,
+        r: 0.05,
+    };
+    let mut direct_list = DrawListBuilder::default();
+    layers::draw_overview(
+        &mut direct_list,
+        bounds,
+        OverviewWave {
+            metrics,
+            tones,
+            bands: WaveBands::Three,
+            buckets: &buckets,
+            played: Some(Played::new(f32::NAN, 0.5, overlay)),
+        },
+    );
+    assert_all_finite(&direct_list.finish());
+
+    let skin = builtin::skin();
+    let reads = NanProgressReads(&buckets);
+    let value = reads.get("deck.playback.waveform").expect("waveform");
+    let mut data = Drawn::read(
+        WaveStyle::Default,
+        1.0,
+        None,
+        Some(&value),
+        &reads,
+        "@deck=a",
+    );
+    assert_eq!(data.progress, 0.0);
+    data.progress = f32::NAN;
+    let wave = Wave::new(WaveStyle::Default, skin);
+    let mut text = TextContext::from(skin.text_resources.as_ref());
+    let mut list = DrawListBuilder::default();
+    wave.paint(&mut list, &mut text, &data, bounds, false);
+    assert_all_finite(&list.finish());
+}

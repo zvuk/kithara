@@ -141,7 +141,10 @@ pub(super) fn band_hits(
     let Some(prev) = prev else {
         return [false; 4];
     };
-    let threshold = rise * 255.0 - 1e-4;
+    if !rise.is_finite() || rise <= 0.0 {
+        return [false; 4];
+    }
+    let threshold = (rise * 255.0 - 1e-4).max(f32::MIN_POSITIVE);
     let mut hits = [false; 4];
     for band in 0..count {
         hits[band] = side_jumped(
@@ -568,7 +571,7 @@ fn emit_band_quad(list: &mut DrawListBuilder, quad: QuadSpan, color: Rgba, playe
         return;
     };
     let split = played.end_x();
-    if split <= quad.xa {
+    if !split.is_finite() || split <= quad.xa {
         emit_quad(list, quad, color);
     } else if split >= quad.xb {
         emit_quad(list, quad, played.composited_color(color));

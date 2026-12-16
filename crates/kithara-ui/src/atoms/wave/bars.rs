@@ -58,7 +58,7 @@ impl Played {
     }
 
     pub(super) fn tones(self, center_x: f32, tones: WaveBandTones) -> WaveBandTones {
-        if center_x >= self.end_x {
+        if !self.end_x.is_finite() || center_x >= self.end_x {
             return tones;
         }
         tones.map(|color| composite(self.overlay, color))
