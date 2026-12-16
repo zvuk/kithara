@@ -708,14 +708,7 @@ where
                 .tracks
                 .records()
                 .iter()
-                .find(|record| {
-                    record.status == TrackStatus::Pending
-                        && self.loader.as_ref().is_none_or(|loader| {
-                            loader
-                                .prefetch_target(record.source.clone())
-                                .is_none_or(|target| target.store.final_len(&target.key).is_some())
-                        })
-                })
+                .find(|record| record.status == TrackStatus::Pending)
                 .map(|record| record.id)
             else {
                 break;

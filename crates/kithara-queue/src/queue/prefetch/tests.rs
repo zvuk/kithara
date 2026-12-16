@@ -1,4 +1,7 @@
-use std::{num::NonZeroU16, sync::atomic::AtomicU64};
+use std::{
+    num::{NonZeroU16, NonZeroUsize},
+    sync::atomic::AtomicU64,
+};
 
 use async_trait::async_trait;
 use bytes::Bytes;
@@ -421,6 +424,84 @@ async fn eviction_does_not_retry_until_the_target_leaves_the_window() {
 }
 
 #[kithara::test(tokio)]
+#[case::uri(false)]
+#[case::configured(true)]
+async fn uncached_sources_enter_loading_before_cache_completion(
+    #[by_ref] worker_owner: &WorkerOwner,
+    #[case] configured: bool,
+) {
+    use kithara_events::TrackId;
+    use kithara_play::{Player, Position};
+
+    use crate::{QueueCommand, TrackSource, TrackStatus, Transition, queue::mock};
+
+    let fixture = Fixture::new(EndpointMode::Stalled);
+    let (mut queue, mut rig, directory) = mock::queue_with_load_settings(
+        &worker_owner.0,
+        NonZeroUsize::new(1).expect("one background load"),
+        false,
+    );
+    let first = TrackId::allocate();
+    let second = TrackId::allocate();
+    let distant = TrackId::allocate();
+    for (id, path) in [(first, "first"), (second, "second"), (distant, "distant")] {
+        let source = if configured {
+            TrackSource::Config(Box::new(fixture.resource(path)))
+        } else {
+            TrackSource::Uri(format!("https://prefetch.invalid/{path}.mp3"))
+        };
+        let target = queue
+            .loader
+            .as_ref()
+            .expect("loader")
+            .prefetch_target(source.clone())
+            .expect("remote prefetch target");
+        assert_eq!(target.store.final_len(&target.key), None);
+        mock::with_outbox(&mut queue, &mut rig, |queue, out| {
+            Player::apply(
+                queue,
+                QueueCommand::Append {
+                    id,
+                    position: Position::ZERO,
+                    source,
+                },
+                out,
+            )
+            .expect("append uncached source");
+        });
+        assert_eq!(target.store.final_len(&target.key), None);
+    }
+    for id in [first, second] {
+        assert_eq!(
+            queue.track(id).expect("queued track").status,
+            TrackStatus::Loading
+        );
+    }
+    assert_eq!(queue.active.parked_len(), 1);
+    assert_eq!(
+        queue.track(distant).expect("distant track").status,
+        TrackStatus::Pending
+    );
+    mock::with_outbox(&mut queue, &mut rig, |queue, out| {
+        Player::apply(
+            queue,
+            QueueCommand::Select {
+                id: distant,
+                transition: Transition::None,
+            },
+            out,
+        )
+        .expect("selection bypasses saturated background admission");
+    });
+    assert_eq!(
+        queue.track(distant).expect("selected track").status,
+        TrackStatus::Loading
+    );
+    drop((queue, rig));
+    directory.finish().await;
+}
+
+#[kithara::test(tokio)]
 #[case(false)]
 #[case(true)]
 async fn next_and_select_cancel_inflight_prefetch_and_preserve_its_prefix(
@@ -429,28 +510,28 @@ async fn next_and_select_cancel_inflight_prefetch_and_preserve_its_prefix(
 ) {
     use kithara_command::When;
     use kithara_events::TrackId;
-    use kithara_play::{Player, Position};
+    use kithara_play::Player;
 
     use crate::{QueueCommand, TrackSource, Transition, queue::mock};
 
     let fixture = Fixture::new(EndpointMode::Stalled);
-    let (mut queue, _first, second, mut rig, directory) =
+    let (mut queue, first, _second, mut rig, directory) =
         mock::selected(&worker_owner.0, mock::FixtureSource::Synthetic).await;
+    queue.config.max_concurrent_loads = NonZeroUsize::new(1).expect("one background load");
+    assert_eq!(queue.active.parked_len(), 1);
     let selected = TrackId::allocate();
     mock::with_outbox(&mut queue, &mut rig, |queue, out| {
-        Player::apply(queue, QueueCommand::Remove(second), out).expect("remove seeded next item");
         Player::apply(
             queue,
-            QueueCommand::Append {
+            QueueCommand::Insert {
                 id: selected,
-                position: Position::ZERO,
+                after: Some(first),
                 source: TrackSource::Config(Box::new(fixture.resource("selected"))),
             },
             out,
         )
-        .expect("append remote target");
+        .expect("insert remote target behind the current track");
     });
-    mock::tick_fixture(&mut queue, &mut rig);
     let target = fixture.target("selected");
     fixture.prefix(&target.key).await;
     let cancel = queue
