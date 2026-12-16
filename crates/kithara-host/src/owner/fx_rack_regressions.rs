@@ -1,4 +1,8 @@
-use std::{num::NonZeroU32, task::Waker};
+use std::{
+    num::NonZeroU32,
+    sync::atomic::{AtomicU64, Ordering},
+    task::Waker,
+};
 
 use kithara_bufpool::PoolRegion;
 use kithara_command::{Live, When};
@@ -271,7 +275,7 @@ fn an_offline_fx_rack_with_no_decks_stays_prepared_through_quiet_renders() {
 
 struct RateDelayProbeEffect {
     params: [FxParamDescriptor; 1],
-    delivered: Arc<Mutex<Vec<f64>>>,
+    delivered: Arc<AtomicU64>,
 }
 
 impl DeckEffect for RateDelayProbeEffect {
@@ -287,7 +291,8 @@ impl DeckEffect for RateDelayProbeEffect {
 
     fn set(&mut self, change: FxParamChange) {
         if change.index == 0 {
-            self.delivered.lock().push(change.value);
+            self.delivered
+                .store(change.value.to_bits(), Ordering::Relaxed);
         }
     }
 
@@ -301,11 +306,11 @@ impl DeckEffect for RateDelayProbeEffect {
 struct RateDelayProbe {
     descriptor: FxParamDescriptor,
     initial_rate: NonZeroU32,
-    delivered: Arc<Mutex<Vec<f64>>>,
+    delivered: Arc<AtomicU64>,
 }
 
 impl RateDelayProbe {
-    fn new(initial_rate: NonZeroU32, delivered: Arc<Mutex<Vec<f64>>>) -> Self {
+    fn new(initial_rate: NonZeroU32, delivered: Arc<AtomicU64>) -> Self {
         let descriptor = FxParamDescriptor::checked(
             1.0..=192_000.0,
             FxParamUnit::Frames,
@@ -386,7 +391,7 @@ fn production_fx2_delay_initializes_from_negotiated_rate_and_preserves_user_over
 #[kithara::test]
 fn first_activation_syncs_negotiated_default_and_user_override_to_rt_store() {
     let requested = NonZeroU32::new(44_100).expect("requested rate");
-    let delivered = Arc::new(Mutex::new(Vec::new()));
+    let delivered = Arc::new(AtomicU64::new(f64::NAN.to_bits()));
     let probe: FxRack<TestPools> = vec![Arc::new(RateDelayProbe::new(
         requested,
         Arc::clone(&delivered),
@@ -394,13 +399,14 @@ fn first_activation_syncs_negotiated_default_and_user_override_to_rt_store() {
     let mut host = RackHost::with_rack_and_rates(44_100, 48_000, probe);
     host.owner.prepare_offline().expect("prepare at 48 kHz");
     render_quiet(&mut host, 0);
+    let delivered_value = f64::from_bits(delivered.load(Ordering::Relaxed));
     assert_eq!(
-        delivered.lock().last().copied(),
+        (!delivered_value.is_nan()).then_some(delivered_value),
         Some(18_000.0),
         "RT FX slot store receives the negotiated-rate default synchronously on first activation"
     );
 
-    let custom_delivered = Arc::new(Mutex::new(Vec::new()));
+    let custom_delivered = Arc::new(AtomicU64::new(f64::NAN.to_bits()));
     let custom_probe: FxRack<TestPools> = vec![Arc::new(RateDelayProbe::new(
         requested,
         Arc::clone(&custom_delivered),
@@ -415,8 +421,9 @@ fn first_activation_syncs_negotiated_default_and_user_override_to_rt_store() {
         .expect("explicit delay before activation");
     custom.owner.prepare_offline().expect("prepare at 48 kHz");
     render_quiet(&mut custom, 0);
+    let custom_value = f64::from_bits(custom_delivered.load(Ordering::Relaxed));
     assert_eq!(
-        custom_delivered.lock().last().copied(),
+        (!custom_value.is_nan()).then_some(custom_value),
         Some(12_345.0),
         "RT FX slot store preserves the explicit user value on first activation"
     );
