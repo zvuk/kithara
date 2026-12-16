@@ -213,11 +213,11 @@ fn nearest(analysis: &TrackAnalysis, at: f64) -> Option<GridBeat> {
         .copied()
 }
 
+/// Every accepted marker has a representable exclusive end.
 fn finish_run(support: &mut GridSupport<'_>, run: &mut Vec<(u64, GridBeat)>) {
     if let (Some(first), Some(last)) = (run.first(), run.last())
         && run.len() >= consts::MIN_CLEAN_SPAN_BEATS
     {
-        // Every accepted marker has a representable exclusive end.
         support.clean_spans.push(first.0..last.0 + 1);
         for window in run
             .windows(support.drift_window_beats + 1)
