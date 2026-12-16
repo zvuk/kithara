@@ -126,7 +126,13 @@ fn valid_jpeg(bytes: &[u8]) -> bool {
     false
 }
 
-fn next_riff_chunk(rest: &[u8]) -> Option<(&[u8; 4], &[u8], &[u8])> {
+struct RiffChunk<'a> {
+    kind: &'a [u8; 4],
+    payload: &'a [u8],
+    tail: &'a [u8],
+}
+
+fn next_riff_chunk(rest: &[u8]) -> Option<RiffChunk<'_>> {
     let header = rest.get(..8)?;
     let kind: &[u8; 4] = header[..4].try_into().ok()?;
     let len = usize::try_from(u32::from_le_bytes([
@@ -137,7 +143,11 @@ fn next_riff_chunk(rest: &[u8]) -> Option<(&[u8; 4], &[u8], &[u8])> {
     let end = payload_end.checked_add(len % 2)?;
     let payload = rest.get(8..payload_end)?;
     let tail = rest.get(end..)?;
-    Some((kind, payload, tail))
+    Some(RiffChunk {
+        kind,
+        payload,
+        tail,
+    })
 }
 
 fn valid_vp8_payload(payload: &[u8]) -> bool {
@@ -187,7 +197,12 @@ fn valid_anmf_payload(payload: &[u8]) -> bool {
     };
     let mut has_image = false;
     while !rest.is_empty() {
-        let Some((kind, chunk_payload, tail)) = next_riff_chunk(rest) else {
+        let Some(RiffChunk {
+            kind,
+            payload: chunk_payload,
+            tail,
+        }) = next_riff_chunk(rest)
+        else {
             return false;
         };
         match kind {
@@ -222,7 +237,12 @@ fn valid_webp(bytes: &[u8]) -> bool {
     {
         return false;
     }
-    let Some((first_kind, first_payload, mut rest)) = next_riff_chunk(&bytes[12..]) else {
+    let Some(RiffChunk {
+        kind: first_kind,
+        payload: first_payload,
+        tail: mut rest,
+    }) = next_riff_chunk(&bytes[12..])
+    else {
         return false;
     };
     match first_kind {
@@ -236,7 +256,12 @@ fn valid_webp(bytes: &[u8]) -> bool {
             let mut has_anim = false;
             let mut has_image = false;
             while !rest.is_empty() {
-                let Some((kind, payload, tail)) = next_riff_chunk(rest) else {
+                let Some(RiffChunk {
+                    kind,
+                    payload,
+                    tail,
+                }) = next_riff_chunk(rest)
+                else {
                     return false;
                 };
                 match kind {
