@@ -92,12 +92,8 @@ fn live_switch_pins_uid_and_stream_loss_recovers_default_with_event() {
         }
     ));
     render_block(&mut state, 0);
-    state
-        .ctx
-        .as_mut()
-        .expect("running graph")
-        .request_deactivate();
-    render_block(&mut state, 512);
+    // Losing the backend drops its stream; no offline turn runs on a stopped processor.
+    state.stream = None;
     tick_session(&mut state).expect("recover disconnected output");
     let snapshot = state.root_view.output_device();
     assert_eq!(snapshot.requested, requested);
@@ -113,4 +109,5 @@ fn live_switch_pins_uid_and_stream_loss_recovers_default_with_event() {
             ..
         }
     ));
+    render_block(&mut state, 0);
 }
