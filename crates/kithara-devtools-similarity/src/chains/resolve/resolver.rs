@@ -13,7 +13,7 @@ use super::{
         body::{Desc, Local, Site, SiteKind},
         facts::{
             AliasFact, EnumFact, Facts, FnFact, ImplFact, Import, Place, StructFact, TraitFact,
-            path_segs,
+            path_segment_names,
         },
         standard,
         ty::{Bindings, ItemPath, Scope, Ty},
@@ -624,7 +624,7 @@ impl<'f> Resolver<'f> {
             return PathFound::default();
         };
         let scope = Scope::from(f);
-        let segs = path_segs(path);
+        let segs = path_segment_names(path);
         let Some((name, _)) = segs.split_last() else {
             return PathFound::default();
         };

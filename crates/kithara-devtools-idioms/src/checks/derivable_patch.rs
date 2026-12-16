@@ -1,29 +1,13 @@
-use anyhow::Result;
-use kithara_devtools_ratchet::violation::Violation;
 use quote::ToTokens;
 use syn::{Attribute, visit, visit::Visit};
 
-use super::{Check, Context};
+use super::runner::define_derivable_check;
 
 pub(crate) struct DerivablePatch;
 
-impl Check<crate::config::IdiomsConfig> for DerivablePatch {
-    fn id(&self) -> &'static str {
-        "derivable_patch"
-    }
-
-    fn run(&self, ctx: &Context<'_>) -> Result<Vec<Violation>> {
-        let config = &ctx.config.thresholds.derivable_patch;
-        super::runner::DerivableRule {
-            id: self.id(),
-            enabled: config.enabled,
-            severity: config.severity,
-        }
-        .run(ctx, check_source, |_| {
-            "verbose humantime patch attribute: use #[patch(humantime)]".to_owned()
-        })
-    }
-}
+define_derivable_check!(DerivablePatch, derivable_patch, check_source, |_| {
+    "verbose humantime patch attribute: use #[patch(humantime)]".to_owned()
+});
 
 fn check_source(source: &str) -> Vec<(String, usize)> {
     let Ok(file) = syn::parse_file(source) else {

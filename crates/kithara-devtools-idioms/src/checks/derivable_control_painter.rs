@@ -1,30 +1,17 @@
-use anyhow::Result;
-use kithara_devtools_ratchet::violation::Violation;
 use syn::{Expr, ExprMethodCall, ImplItem, ItemImpl, Stmt};
 
-use super::{Check, Context, derivable_support::check_impls};
+use super::{derivable_support::check_impls, runner::define_derivable_check};
 
 pub(crate) struct DerivableControlPainter;
 
-impl Check<crate::config::IdiomsConfig> for DerivableControlPainter {
-    fn id(&self) -> &'static str {
-        "derivable_control_painter"
-    }
-
-    fn run(&self, ctx: &Context<'_>) -> Result<Vec<Violation>> {
-        let config = &ctx.config.thresholds.derivable_control_painter;
-        super::runner::DerivableRule {
-            id: self.id(),
-            enabled: config.enabled,
-            severity: config.severity,
-        }
-        .run(ctx, check_source, |name| {
-            format!(
-                "structural ControlPainter implementation for {name}: use #[derive(kithara_derive::ControlPainter)]"
-            )
-        })
-    }
-}
+define_derivable_check!(
+    DerivableControlPainter,
+    derivable_control_painter,
+    check_source,
+    |name| format!(
+        "structural ControlPainter implementation for {name}: use #[derive(kithara_derive::ControlPainter)]"
+    )
+);
 
 fn check_source(source: &str) -> Vec<(String, usize)> {
     check_impls(source, "ControlPainter", |implementation| {

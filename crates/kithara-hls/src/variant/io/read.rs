@@ -147,6 +147,42 @@ where
         self.range_ready_with(range, || {})
     }
 
+    /// Walks `[start, end)` over init and segments; `on_missing` sees each piece whose bytes are
+    /// absent and returns whether to keep walking. Returns `true` only when the walk reaches `end`.
+    fn walk_published(
+        &self,
+        start: u64,
+        end: u64,
+        mut on_missing: impl FnMut(PlannedFetch) -> bool,
+    ) -> bool {
+        let mut cursor = start;
+        while let Some(init_range) = self.init_descriptor_at(cursor) {
+            if cursor >= init_range.end {
+                break;
+            }
+            let (local, slice_end) = coverage_slice(cursor, end, init_range.start, init_range.end);
+            if !self.init_contains(local) && !on_missing(PlannedFetch::Init) {
+                return false;
+            }
+            cursor = slice_end;
+            if cursor >= end {
+                return true;
+            }
+        }
+        while cursor < end {
+            let Some((seg_idx, seg_off, seg_size)) = self.find_at_offset(cursor) else {
+                return false;
+            };
+            let (local, slice_end) = coverage_slice(cursor, end, seg_off, seg_off + seg_size);
+            if !self.segment_contains(seg_idx, local) && !on_missing(PlannedFetch::Segment(seg_idx))
+            {
+                return false;
+            }
+            cursor = slice_end;
+        }
+        true
+    }
+
     /// Treats an incomplete total as only a lower bound: treating it as EOF would admit a
     /// zero-width ready range before an unsized segment arrives.
     fn range_ready_published_with(&self, range: &Range<u64>, after_total: impl FnOnce()) -> bool {
@@ -164,35 +200,7 @@ where
             return false;
         }
 
-        let mut cursor = range.start;
-        while let Some(init_range) = self.init_descriptor_at(cursor) {
-            if cursor >= init_range.end {
-                break;
-            }
-            let (local, slice_end) = coverage_slice(cursor, end, init_range.start, init_range.end);
-            if !self.init_contains(local) {
-                return false;
-            }
-            cursor = slice_end;
-            if cursor >= end {
-                return true;
-            }
-        }
-        if cursor >= end {
-            return true;
-        }
-
-        while cursor < end {
-            let Some((seg_idx, seg_off, seg_size)) = self.find_at_offset(cursor) else {
-                return false;
-            };
-            let (local, slice_end) = coverage_slice(cursor, end, seg_off, seg_off + seg_size);
-            if !self.segment_contains(seg_idx, local) {
-                return false;
-            }
-            cursor = slice_end;
-        }
-        cursor >= end
+        self.walk_published(range.start, end, |_| false)
     }
 
     #[cfg(test)]
@@ -236,45 +244,18 @@ where
             };
         }
         let mut waiting_on_demand = false;
-        let mut cursor = range.start;
-        while let Some(init_range) = self.init_descriptor_at(cursor) {
-            if cursor >= init_range.end {
-                break;
-            }
-            let (local, slice_end) = coverage_slice(cursor, end, init_range.start, init_range.end);
-            if !self.init_contains(local) {
-                if !self.init_has_demand() {
-                    return SourcePhase::Waiting;
-                }
-                on_demand(PlannedFetch::Init);
-                waiting_on_demand = true;
-            }
-            cursor = slice_end;
-            if cursor >= end {
-                return if waiting_on_demand {
-                    SourcePhase::WaitingDemand
-                } else {
-                    SourcePhase::Waiting
-                };
-            }
-        }
-
-        while cursor < end {
-            let Some((seg_idx, seg_off, seg_size)) = self.find_at_offset(cursor) else {
-                return SourcePhase::Waiting;
+        let walked = self.walk_published(range.start, end, |fetch| {
+            let demanded = match fetch {
+                PlannedFetch::Init => self.init_has_demand(),
+                PlannedFetch::Segment(seg_idx) => self.segment_has_demand(seg_idx),
             };
-            let (local, slice_end) = coverage_slice(cursor, end, seg_off, seg_off + seg_size);
-            if !self.segment_contains(seg_idx, local) {
-                if !self.segment_has_demand(seg_idx) {
-                    return SourcePhase::Waiting;
-                }
-                on_demand(PlannedFetch::Segment(seg_idx));
+            if demanded {
+                on_demand(fetch);
                 waiting_on_demand = true;
             }
-            cursor = slice_end;
-        }
-
-        if waiting_on_demand {
+            demanded
+        });
+        if walked && waiting_on_demand {
             SourcePhase::WaitingDemand
         } else {
             SourcePhase::Waiting

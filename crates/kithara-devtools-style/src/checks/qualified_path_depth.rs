@@ -8,6 +8,7 @@ use anyhow::{Context as _, Result};
 use kithara_devtools_ratchet::{
     exclude::item_attrs,
     fix::{FixOutcome, SourceRewriter},
+    parse::{path_segment_names, starts_uppercase},
     violation::Violation,
     walker::{compile_globs, matches_any},
 };
@@ -310,7 +311,7 @@ fn settle(proposed: Vec<Import>, skipped: &mut Vec<String>) -> BTreeMap<String, 
 
 /// The import that shortens one path, or why the path keeps its qualification.
 fn propose(scope: &Scope, path: &Path) -> Result<Import, String> {
-    let names = path_names(path);
+    let names = path_segment_names(path);
     let head = &names[0];
     let full_head = scope
         .resolve_head(head)
@@ -354,7 +355,7 @@ fn keep_from(names: &[String]) -> usize {
         .iter()
         .enumerate()
         .skip(1)
-        .find(|(_, name)| starts_upper(name))
+        .find(|(_, name)| starts_uppercase(name))
         .map_or(names.len() - 2, |(idx, _)| idx)
 }
 
@@ -476,7 +477,7 @@ impl Pass<'_> {
         let here = stack.len() - 1;
         stack[here].live.extend(visitor.attr_names);
         for found in &visitor.found {
-            let names = path_names(found.path);
+            let names = path_segment_names(found.path);
             let starts = path_starts(found.path);
             self.consider(&names, &starts, Some(found.path), stack, cutting);
         }
@@ -933,13 +934,6 @@ fn carries_arguments(path: &Path, keep: usize) -> bool {
         .any(|segment| !segment.arguments.is_none())
 }
 
-fn path_names(path: &Path) -> Vec<String> {
-    path.segments
-        .iter()
-        .map(|segment| segment.ident.to_string())
-        .collect()
-}
-
 fn path_starts(path: &Path) -> Vec<usize> {
     path.segments
         .iter()
@@ -947,12 +941,8 @@ fn path_starts(path: &Path) -> Vec<usize> {
         .collect()
 }
 
-fn starts_upper(name: &str) -> bool {
-    name.chars().next().is_some_and(char::is_uppercase)
-}
-
 fn print_path(path: &Path) -> String {
-    path_names(path).join("::")
+    path_segment_names(path).join("::")
 }
 
 /// The end of the file's last top-level `use`, where a new one can go. The
@@ -1213,7 +1203,7 @@ fn is_deep(cfg: &QualifiedPathDepthConfig, path: &Path) -> bool {
         return false;
     }
     let head = path.segments[0].ident.to_string();
-    !cfg.exempt_roots.contains(&head) && !starts_upper(&head)
+    !cfg.exempt_roots.contains(&head) && !starts_uppercase(&head)
 }
 
 impl QualifiedPathDepthConfig {

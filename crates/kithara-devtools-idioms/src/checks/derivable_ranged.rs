@@ -1,37 +1,22 @@
-use anyhow::Result;
-use kithara_devtools_ratchet::{
-    parse::{collect_scopes, self_ty_name},
-    violation::Violation,
-};
+use kithara_devtools_ratchet::parse::{collect_scopes, self_ty_name};
 use syn::{
     Expr, ExprMethodCall, Fields, ImplItem, ItemImpl, Lit, Path, RangeLimits, Token, Type, UnOp,
     punctuated::Punctuated,
     visit::{self, Visit},
 };
 
-use super::{Check, Context};
+use super::runner::define_derivable_check;
 
 pub(crate) struct DerivableRanged;
 
-impl Check<crate::config::IdiomsConfig> for DerivableRanged {
-    fn id(&self) -> &'static str {
-        "derivable_ranged"
-    }
-
-    fn run(&self, ctx: &Context<'_>) -> Result<Vec<Violation>> {
-        let config = &ctx.config.thresholds.derivable_ranged;
-        super::runner::DerivableRule {
-            id: self.id(),
-            enabled: config.enabled,
-            severity: config.severity,
-        }
-        .run(ctx, check_source, |name| {
-            format!(
-                "bounded newtype {name}: replace manual bounds with #[derive(Ranged)]; choose clamp only for a knob"
-            )
-        })
-    }
-}
+define_derivable_check!(
+    DerivableRanged,
+    derivable_ranged,
+    check_source,
+    |name| format!(
+        "bounded newtype {name}: replace manual bounds with #[derive(Ranged)]; choose clamp only for a knob"
+    )
+);
 
 fn check_source(source: &str) -> Vec<(String, usize)> {
     let Ok(file) = syn::parse_file(source) else {

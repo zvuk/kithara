@@ -50,6 +50,32 @@ impl DerivableRule {
     }
 }
 
+/// Implement `Check<IdiomsConfig>` for a check that runs [`DerivableRule`].
+macro_rules! define_derivable_check {
+    ($check:ident, $id:ident, $scan:expr, $message:expr) => {
+        impl $crate::checks::Check<$crate::config::IdiomsConfig> for $check {
+            fn id(&self) -> &'static str {
+                stringify!($id)
+            }
+
+            fn run(
+                &self,
+                ctx: &$crate::checks::Context<'_>,
+            ) -> anyhow::Result<Vec<kithara_devtools_ratchet::violation::Violation>> {
+                let config = &ctx.config.thresholds.$id;
+                $crate::checks::runner::DerivableRule {
+                    id: stringify!($id),
+                    enabled: config.enabled,
+                    severity: config.severity,
+                }
+                .run(ctx, $scan, $message)
+            }
+        }
+    };
+}
+
+pub(super) use define_derivable_check;
+
 /// Where suppression comments are read from for an exempt-file walk.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum SuppressSource {

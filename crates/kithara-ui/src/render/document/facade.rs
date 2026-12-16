@@ -78,21 +78,9 @@ where
             size,
             base,
             steps,
-        } => measured_mount(
-            host,
-            Measured {
-                axis: *axis,
-                steps: steps.iter().map(|(from, _)| *from).collect(),
-                size: *size,
-            },
-            |index, host| {
-                if index == 0 {
-                    compiled(base, ctx, host)
-                } else {
-                    compiled(&steps[index - 1].1, ctx, host)
-                }
-            },
-        ),
+        } => mount_measured_branches(host, *axis, *size, &**base, steps, |_, child, host| {
+            compiled(child, ctx, host)
+        }),
         CompiledNode::Split {
             axis,
             measure,
@@ -336,24 +324,14 @@ where
     } = adaptive;
     let snapshot: &dyn Snapshot = &ctx;
     match measure.axis() {
-        Some(axis) => measured_mount(
-            host,
-            Measured {
-                axis,
-                steps: steps.iter().map(|(from, _)| *from).collect(),
-                size: size
-                    .or_else(|| effective_size(node, ctx.skin, snapshot))
-                    .unwrap_or(SizeSpec::FILL),
-            },
-            |index, host| {
-                let child = if index == 0 {
-                    base
-                } else {
-                    &steps[index - 1].1
-                };
+        Some(axis) => {
+            let size = size
+                .or_else(|| effective_size(node, ctx.skin, snapshot))
+                .unwrap_or(SizeSpec::FILL);
+            mount_measured_branches(host, axis, size, base, steps, |index, child, host| {
                 expanded(child, &address.child(index), branch, ctx, host)
-            },
-        ),
+            })
+        }
         None => expanded(
             adaptive_branch(measure, base, steps, snapshot),
             &address.child(0),
@@ -446,7 +424,8 @@ where
         branch.round,
         ctx,
     );
-    mount_group(group, children, address, branch, snapshot, ctx, host)
+    let children = expanded_group_children(children, axis, address, branch, snapshot, ctx, host);
+    host.group(group, children)
 }
 
 /// How one node becomes host output, once the engine question is settled.
@@ -627,23 +606,6 @@ where
         anchor,
         &mut |host| expand_overlay(host, node.content, &content, (branch, ctx)),
     )
-}
-
-fn mount_group<H>(
-    group: Group<'_>,
-    children: &[ExpandedNode],
-    address: &Address<'_>,
-    branch: Branch,
-    snapshot: &dyn Snapshot,
-    ctx: Ctx<'_, '_>,
-    host: &mut H,
-) -> H::Output
-where
-    H: Host,
-{
-    let children =
-        expanded_group_children(children, group.axis, address, branch, snapshot, ctx, host);
-    host.group(group, children)
 }
 
 fn expanded_group_children<H>(
@@ -901,18 +863,22 @@ fn hosts_engine(ui: &CompiledUi, owner: InternId, address: &Address<'_>) -> bool
         .any(|module| ui.includes_module(owner, address, module))
 }
 
-fn measured_mount<H>(
+fn mount_measured_branches<H, T>(
     host: &mut H,
-    measured: Measured,
-    mut mount: impl FnMut(usize, &mut H) -> H::Output,
+    axis: MeasureAxis,
+    size: SizeSpec,
+    base: &T,
+    steps: &[(f32, T)],
+    mut mount: impl FnMut(usize, &T, &mut H) -> H::Output,
 ) -> H::Output
 where
     H: Host,
 {
-    let branch_count = measured.steps.len();
-    let mut branches: Vec<H::Output> = Vec::with_capacity(branch_count + 1);
-    for index in 0..=branch_count {
-        branches.push(mount(index, host));
-    }
-    host.measured(measured, branches)
+    let branches = std::iter::once(base)
+        .chain(steps.iter().map(|(_, step)| step))
+        .enumerate()
+        .map(|(index, child)| mount(index, child, host))
+        .collect();
+    let steps = steps.iter().map(|(from, _)| *from).collect();
+    host.measured(Measured { axis, size, steps }, branches)
 }

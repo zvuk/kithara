@@ -1,30 +1,18 @@
-use anyhow::Result;
-use kithara_devtools_ratchet::{parse::self_ty_name, violation::Violation};
+use kithara_devtools_ratchet::parse::self_ty_name;
 use syn::{Expr, ImplItem, ItemImpl, Stmt, visit, visit::Visit};
 
-use super::{Check, Context};
+use super::runner::define_derivable_check;
 
 pub(crate) struct DerivablePhase;
 
-impl Check<crate::config::IdiomsConfig> for DerivablePhase {
-    fn id(&self) -> &'static str {
-        "derivable_phase"
-    }
-
-    fn run(&self, ctx: &Context<'_>) -> Result<Vec<Violation>> {
-        let config = &ctx.config.thresholds.derivable_phase;
-        super::runner::DerivableRule {
-            id: self.id(),
-            enabled: config.enabled,
-            severity: config.severity,
-        }
-        .run(ctx, check_source, |name| {
-            format!(
-                "structural typestate implementation for {name}: use #[derive(kithara_derive::Phase)]"
-            )
-        })
-    }
-}
+define_derivable_check!(
+    DerivablePhase,
+    derivable_phase,
+    check_source,
+    |name| format!(
+        "structural typestate implementation for {name}: use #[derive(kithara_derive::Phase)]"
+    )
+);
 
 fn check_source(source: &str) -> Vec<(String, usize)> {
     super::runner::parse_file_findings(source, |file| {

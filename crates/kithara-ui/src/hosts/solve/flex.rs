@@ -139,25 +139,17 @@ impl Pass {
                     } else {
                         max_main
                     };
-                    let (min_width, min_height) = pack(axis, min_main, 0.0);
-                    let (max_width, max_height) = pack(
-                        axis,
-                        max_main,
-                        if fill_cross_factor == 0 {
-                            max_cross
-                        } else {
-                            self.cross_extent
-                        },
+                    let cross_room = if fill_cross_factor == 0 {
+                        max_cross
+                    } else {
+                        self.cross_extent
+                    };
+                    self.fit(
+                        (axis, Some(child_compression)),
+                        (index, item),
+                        (min_main, max_main, cross_room),
+                        measure,
                     );
-                    let child_limits = Limits::with_compression(
-                        Size::new(min_width, min_height),
-                        Size::new(max_width, max_height),
-                        child_compression,
-                    );
-                    let size = measure.measure(index, &child_limits);
-
-                    self.cross_extent = self.cross_extent.max(cross(axis, size));
-                    item.size = size;
                 }
             }
         }
@@ -174,14 +166,33 @@ impl Pass {
                 let Length::Fixed(main_extent) = main_size else {
                     continue;
                 };
-                let (max_width, max_height) = pack(axis, main_extent, self.cross_extent);
-                let child_limits = Limits::new(Size::ZERO, Size::new(max_width, max_height));
-                let size = measure.measure(index, &child_limits);
-
-                self.cross_extent = self.cross_extent.max(cross(axis, size));
-                item.size = size;
+                let room = (0.0, main_extent, self.cross_extent);
+                self.fit((axis, None), (index, item), room, measure);
             }
         }
+    }
+
+    /// Measures one child between `min_main` and `(max_main, max_cross)` along
+    /// `axis`, keeps its size, and widens the cross extent to hold it.
+    fn fit(
+        &mut self,
+        (axis, compression): (Axis, Option<Size<bool>>),
+        (index, item): (usize, &mut Item),
+        (min_main, max_main, max_cross): (f32, f32, f32),
+        measure: &mut impl Measure,
+    ) -> Size {
+        let (min_width, min_height) = pack(axis, min_main, 0.0);
+        let (max_width, max_height) = pack(axis, max_main, max_cross);
+        let min = Size::new(min_width, min_height);
+        let max = Size::new(max_width, max_height);
+        let child_limits = compression.map_or_else(
+            || Limits::new(min, max),
+            |compression| Limits::with_compression(min, max, compression),
+        );
+        let size = measure.measure(index, &child_limits);
+        self.cross_extent = self.cross_extent.max(cross(axis, size));
+        item.size = size;
+        size
     }
 
     fn measure_cross_fill(
@@ -205,17 +216,14 @@ impl Pass {
                         continue;
                     }
 
-                    let (max_width, max_height) = pack(axis, self.available, self.cross_extent);
-                    let child_limits = Limits::with_compression(
-                        Size::ZERO,
-                        Size::new(max_width, max_height),
-                        child_compression,
+                    let room = (0.0, self.available, self.cross_extent);
+                    let size = self.fit(
+                        (axis, Some(child_compression)),
+                        (index, item),
+                        room,
+                        measure,
                     );
-                    let size = measure.measure(index, &child_limits);
-
                     self.available -= main(axis, size);
-                    self.cross_extent = self.cross_extent.max(cross(axis, size));
-                    item.size = size;
                 }
             }
         }
@@ -239,25 +247,19 @@ impl Pass {
             if (main_compress || fill_main_weight == 0.0)
                 && (!cross_compress || fill_cross_factor == 0)
             {
-                let (max_width, max_height) = pack(
-                    axis,
-                    self.available,
-                    if fill_cross_factor == 0 {
-                        max_cross
-                    } else {
-                        self.cross_extent
-                    },
+                let cross_room = if fill_cross_factor == 0 {
+                    max_cross
+                } else {
+                    self.cross_extent
+                };
+                let room = (0.0, self.available, cross_room);
+                let size = self.fit(
+                    (axis, Some(child_compression)),
+                    (index, item),
+                    room,
+                    measure,
                 );
-                let child_limits = Limits::with_compression(
-                    Size::ZERO,
-                    Size::new(max_width, max_height),
-                    child_compression,
-                );
-                let size = measure.measure(index, &child_limits);
-
                 self.available -= main(axis, size);
-                self.cross_extent = self.cross_extent.max(cross(axis, size));
-                item.size = size;
             } else {
                 self.some_fill_cross = self.some_fill_cross || fill_cross_factor != 0;
             }

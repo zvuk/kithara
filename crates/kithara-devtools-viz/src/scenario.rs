@@ -229,8 +229,8 @@ fn run_scenario(
                 trace,
                 name: name.to_string(),
                 exit_code: outcome.status.code(),
-                stdout: Some(relative(request.output, &stdout_path)),
-                stderr: Some(relative(request.output, &stderr_path)),
+                stdout: Some(relative_display_path(request.output, &stdout_path)),
+                stderr: Some(relative_display_path(request.output, &stderr_path)),
             })
         }
         other => bail!("unsupported runtime scenario `{name}`: {other:?}"),
@@ -343,10 +343,6 @@ const fn scenario_state(state: TraceState) -> ScenarioState {
         TraceState::Truncated => ScenarioState::Truncated,
         TraceState::Failed => ScenarioState::Failed,
     }
-}
-
-fn relative(root: &Path, path: &Path) -> String {
-    relative_display_path(root, path)
 }
 
 #[cfg(test)]

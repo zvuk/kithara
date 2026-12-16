@@ -141,9 +141,29 @@ pub(super) fn walk_module(
         ControlNode::Include { id, .. } => {
             record(&id.0, &path.push(format!("Include({id})")), origin, seen)
         }
-        ControlNode::Adaptive { .. } => walk_adaptive(node, path, origin, seen),
+        ControlNode::Adaptive {
+            id,
+            measure,
+            size,
+            base,
+            steps,
+        } => {
+            let here = claim_node("Adaptive", id, (path, origin), seen)?;
+            check_adaptive_measure(id, measure, *size, &here, origin)?;
+            check_thresholds(id, steps.iter().map(|step| step.from), &here, origin)?;
+            walk_branches(base, steps, &here, origin, seen)
+        }
         ControlNode::Optional { .. } => walk_optional(node, path, origin, seen, sibling),
-        ControlNode::Popover { .. } => walk_popover(node, path, origin, seen),
+        ControlNode::Popover {
+            id,
+            anchor,
+            content,
+            ..
+        } => {
+            let here = claim_node("Popover", id, (path, origin), seen)?;
+            walk_module(anchor, &here, origin, seen, Sibling::Only)?;
+            walk_module(content, &here, origin, seen, Sibling::Only)
+        }
         ControlNode::Modal { id, content, .. } => {
             walk_named_child("Modal", id, content, (path, origin, seen))
         }
@@ -153,7 +173,19 @@ pub(super) fn walk_module(
         ControlNode::Scroll { id, child, .. } => {
             walk_named_child("Scroll", id, child, (path, origin, seen))
         }
-        ControlNode::Object { .. } => walk_object(node, path, origin, seen),
+        ControlNode::Object {
+            id,
+            transform,
+            to,
+            phase,
+            motion,
+            child,
+        } => {
+            let here = claim_node("Object", id, (path, origin), seen)?;
+            one_driver(phase.is_some(), motion.is_some(), &here, origin)?;
+            single_box(transform, to.as_ref(), child, &here, origin)?;
+            walk_module(child, &here, origin, seen, Sibling::Only)
+        }
         ControlNode::Stage { id, children, .. } => walk_stage(id, children, path, origin, seen),
         ControlNode::Placed { id, .. } => Err(UiDocError::PlacedOutsideStage {
             origin: origin.clone(),
@@ -269,28 +301,6 @@ fn walk_named_child(
     walk_module(child, &here, origin, seen, Sibling::Only)
 }
 
-fn walk_adaptive(
-    node: &ControlNode,
-    path: &NodePath,
-    origin: &SourceUri,
-    seen: &mut BTreeSet<String>,
-) -> Result<(), UiDocError> {
-    let ControlNode::Adaptive {
-        id,
-        measure,
-        size,
-        base,
-        steps,
-    } = node
-    else {
-        unreachable!("walk_adaptive only receives adaptive nodes")
-    };
-    let here = claim_node("Adaptive", id, (path, origin), seen)?;
-    check_adaptive_measure(id, measure, *size, &here, origin)?;
-    check_thresholds(id, steps.iter().map(|step| step.from), &here, origin)?;
-    walk_branches(base, steps, &here, origin, seen)
-}
-
 fn walk_optional(
     node: &ControlNode,
     path: &NodePath,
@@ -304,49 +314,6 @@ fn walk_optional(
     let here = path.push(format!("Optional({id})"));
     check_block_position(id, &here, origin, sibling)?;
     record_block(id, &here, origin, seen)?;
-    walk_module(child, &here, origin, seen, Sibling::Only)
-}
-
-fn walk_popover(
-    node: &ControlNode,
-    path: &NodePath,
-    origin: &SourceUri,
-    seen: &mut BTreeSet<String>,
-) -> Result<(), UiDocError> {
-    let ControlNode::Popover {
-        id,
-        anchor,
-        content,
-        ..
-    } = node
-    else {
-        unreachable!("walk_popover only receives popovers")
-    };
-    let here = claim_node("Popover", id, (path, origin), seen)?;
-    walk_module(anchor, &here, origin, seen, Sibling::Only)?;
-    walk_module(content, &here, origin, seen, Sibling::Only)
-}
-
-fn walk_object(
-    node: &ControlNode,
-    path: &NodePath,
-    origin: &SourceUri,
-    seen: &mut BTreeSet<String>,
-) -> Result<(), UiDocError> {
-    let ControlNode::Object {
-        id,
-        transform,
-        to,
-        phase,
-        motion,
-        child,
-    } = node
-    else {
-        unreachable!("walk_object only receives objects")
-    };
-    let here = claim_node("Object", id, (path, origin), seen)?;
-    one_driver(phase.is_some(), motion.is_some(), &here, origin)?;
-    single_box(transform, to.as_ref(), child, &here, origin)?;
     walk_module(child, &here, origin, seen, Sibling::Only)
 }
 

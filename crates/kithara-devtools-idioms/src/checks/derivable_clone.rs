@@ -1,31 +1,18 @@
-use anyhow::Result;
-use kithara_devtools_ratchet::violation::Violation;
 use syn::{
     Expr, ExprCall, ExprField, GenericArgument, GenericParam, ImplItem, ItemImpl, Member,
     PathArguments, Stmt, Type,
 };
 
-use super::{Check, Context, derivable_support::check_impls};
+use super::{derivable_support::check_impls, runner::define_derivable_check};
 
 pub(crate) struct DerivableClone;
 
-impl Check<crate::config::IdiomsConfig> for DerivableClone {
-    fn id(&self) -> &'static str {
-        "derivable_clone"
-    }
-
-    fn run(&self, ctx: &Context<'_>) -> Result<Vec<Violation>> {
-        let config = &ctx.config.thresholds.derivable_clone;
-        super::runner::DerivableRule {
-            id: self.id(),
-            enabled: config.enabled,
-            severity: config.severity,
-        }
-        .run(ctx, check_source, |name| {
-            format!("structural Clone for {name}: use #[derive(Clone)] or derive_where instead")
-        })
-    }
-}
+define_derivable_check!(
+    DerivableClone,
+    derivable_clone,
+    check_source,
+    |name| format!("structural Clone for {name}: use #[derive(Clone)] or derive_where instead")
+);
 
 fn check_source(source: &str) -> Vec<(String, usize)> {
     check_impls(source, "Clone", |implementation| {

@@ -1,30 +1,18 @@
 use std::collections::BTreeSet;
 
-use anyhow::Result;
-use kithara_devtools_ratchet::{parse::self_ty_name, violation::Violation};
+use kithara_devtools_ratchet::parse::self_ty_name;
 use syn::{Expr, Fields, ImplItem, Item, ItemImpl, Lit, Stmt, visit, visit::Visit};
 
-use super::{Check, Context};
+use super::runner::define_derivable_check;
 
 pub(crate) struct DerivableSerialize;
 
-impl Check<crate::config::IdiomsConfig> for DerivableSerialize {
-    fn id(&self) -> &'static str {
-        "derivable_serialize"
-    }
-
-    fn run(&self, ctx: &Context<'_>) -> Result<Vec<Violation>> {
-        let config = &ctx.config.thresholds.derivable_serialize;
-        super::runner::DerivableRule {
-            id: self.id(),
-            enabled: config.enabled,
-            severity: config.severity,
-        }
-        .run(ctx, check_source, |name| {
-            format!("unit-struct Serialize for {name}: use #[derive(Serialize)]")
-        })
-    }
-}
+define_derivable_check!(
+    DerivableSerialize,
+    derivable_serialize,
+    check_source,
+    |name| format!("unit-struct Serialize for {name}: use #[derive(Serialize)]")
+);
 
 fn check_source(source: &str) -> Vec<(String, usize)> {
     let Ok(file) = syn::parse_file(source) else {

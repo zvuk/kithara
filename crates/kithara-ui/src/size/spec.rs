@@ -385,20 +385,8 @@ pub(crate) fn compute_size(
             pad_x,
             pad_y,
             ..
-        } => {
-            let laid_out: Vec<_> = in_flow(children, snapshot).collect();
-            inset(
-                combine_horizontal(
-                    laid_out
-                        .iter()
-                        .map(|child| compute_size(child, skin, snapshot)),
-                ),
-                gap_total(gap.unwrap_or(skin.layout.grid_gap), laid_out.len()),
-                0.0,
-                Pad::new(*pad, *pad_x, *pad_y, skin.layout.grid_pad),
-            )
         }
-        ExpandedNode::Column {
+        | ExpandedNode::Column {
             children,
             gap,
             pad,
@@ -407,16 +395,16 @@ pub(crate) fn compute_size(
             ..
         } => {
             let laid_out: Vec<_> = in_flow(children, snapshot).collect();
-            inset(
-                combine_vertical(
-                    laid_out
-                        .iter()
-                        .map(|child| compute_size(child, skin, snapshot)),
-                ),
-                0.0,
-                gap_total(gap.unwrap_or(skin.layout.grid_gap), laid_out.len()),
-                Pad::new(*pad, *pad_x, *pad_y, skin.layout.grid_pad),
-            )
+            let sizes = laid_out
+                .iter()
+                .map(|child| compute_size(child, skin, snapshot));
+            let gap = gap_total(gap.unwrap_or(skin.layout.grid_gap), laid_out.len());
+            let pad = Pad::new(*pad, *pad_x, *pad_y, skin.layout.grid_pad);
+            if matches!(node, ExpandedNode::Row { .. }) {
+                inset(combine_horizontal(sizes), gap, 0.0, pad)
+            } else {
+                inset(combine_vertical(sizes), 0.0, gap, pad)
+            }
         }
         ExpandedNode::Stage { children, .. } => in_flow(children, snapshot)
             .next()

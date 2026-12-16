@@ -1,38 +1,23 @@
 use std::collections::BTreeMap;
 
-use anyhow::Result;
-use kithara_devtools_ratchet::{
-    parse::{collect_scopes, self_ty_name},
-    violation::Violation,
-};
+use kithara_devtools_ratchet::parse::{collect_scopes, self_ty_name};
 use syn::{Expr, ImplItem, ItemImpl, Stmt};
 
-use super::{Check, Context};
+use super::runner::define_derivable_check;
 
 pub(crate) struct DerivableSkinWalk;
 
 type TraversalKey = (Vec<String>, String);
 type TraversalLines = (Option<usize>, Option<usize>);
 
-impl Check<crate::config::IdiomsConfig> for DerivableSkinWalk {
-    fn id(&self) -> &'static str {
-        "derivable_skin_walk"
-    }
-
-    fn run(&self, ctx: &Context<'_>) -> Result<Vec<Violation>> {
-        let config = &ctx.config.thresholds.derivable_skin_walk;
-        super::runner::DerivableRule {
-            id: self.id(),
-            enabled: config.enabled,
-            severity: config.severity,
-        }
-        .run(ctx, check_source, |name| {
-            format!(
-                "structural skin traversal for {name}: replace manual Frames/Roles impls with #[derive(SkinWalk)]"
-            )
-        })
-    }
-}
+define_derivable_check!(
+    DerivableSkinWalk,
+    derivable_skin_walk,
+    check_source,
+    |name| format!(
+        "structural skin traversal for {name}: replace manual Frames/Roles impls with #[derive(SkinWalk)]"
+    )
+);
 
 fn check_source(source: &str) -> Vec<(String, usize)> {
     let Ok(file) = syn::parse_file(source) else {

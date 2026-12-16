@@ -12,7 +12,7 @@ use kithara_assets::{
 use kithara_bufpool::{ByteBuffer, HasPool, PoolRegion};
 use kithara_config::ConfigOwner;
 use kithara_download::{FetchCmd, PeerHandle};
-use kithara_file::File;
+use kithara_file::{File, source_extension};
 use kithara_hls::Hls;
 use kithara_net::{Headers, RangeSpec};
 use kithara_platform::{
@@ -139,7 +139,7 @@ where
         .scope::<File<S>>(&remote(url))
         .map_err(|error| offline(&error))?
         .key(&AssetResource::Source {
-            extension: source_extension(url),
+            extension: source_extension(url, None),
         })
         .map_err(|error| offline(&error))
 }
@@ -148,23 +148,6 @@ fn rel_path(key: &ResourceKey) -> Result<String, crate::PlayError> {
     key.rel_path()
         .map(ToString::to_string)
         .ok_or_else(|| offline("offline resource has no cache path"))
-}
-
-fn source_extension(url: &Url) -> String {
-    url.path_segments()
-        .and_then(Iterator::last)
-        .and_then(|leaf| leaf.rsplit_once('.'))
-        .filter(|(stem, _)| !stem.is_empty())
-        .and_then(|(_, extension)| valid_extension(extension))
-        .unwrap_or_else(|| "bin".to_string())
-}
-
-fn valid_extension(extension: &str) -> Option<String> {
-    let extension = extension.strip_prefix('.').unwrap_or(extension);
-    (!extension.is_empty()
-        && extension.len() <= 16
-        && extension.bytes().all(|byte| byte.is_ascii_alphanumeric()))
-    .then(|| extension.to_ascii_lowercase())
 }
 
 pub(super) fn session<S>(launch: &Launch<S>) -> Session

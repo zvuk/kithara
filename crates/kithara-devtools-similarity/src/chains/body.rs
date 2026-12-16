@@ -2,6 +2,7 @@
 //! themselves with their line span and inline tokens, and the local bindings
 //! whose types the resolver infers receivers from.
 
+use kithara_devtools_ratchet::parse::starts_uppercase;
 use proc_macro2::{Delimiter, Span, TokenStream, TokenTree};
 use quote::ToTokens;
 use serde::Serialize;
@@ -12,7 +13,7 @@ use syn::{
     visit::{self, Visit},
 };
 
-use super::facts::{Import, cfgs_of, path_segs, use_tree};
+use super::facts::{Import, cfgs_of, path_segment_names, use_tree};
 
 mod consts {
     /// Methods whose arguments run only when the receiver holds no value.
@@ -313,7 +314,7 @@ impl Body {
     fn describe(&self, expr: &Expr) -> Desc {
         match expr {
             Expr::Path(path) if path.path.segments.len() == 1 && path.qself.is_none() => {
-                let name = path_segs(&path.path).concat();
+                let name = path_segment_names(&path.path).concat();
                 if name == "self" {
                     Desc::SelfValue
                 } else {
@@ -503,7 +504,7 @@ impl Body {
                 self.site(SiteKind::Call, path, None, line);
             }
         } else if path.len() >= 2
-            && path.last().is_some_and(|last| is_upper(last))
+            && path.last().is_some_and(|last| starts_uppercase(last))
             && let Some(path) = syntax_path(path)
         {
             self.site(SiteKind::Variant, path, None, line);
@@ -824,10 +825,10 @@ impl<'ast> Visit<'ast> for Body {
     }
 
     fn visit_expr_path(&mut self, path: &'ast syn::ExprPath) {
-        let segs = path_segs(&path.path);
+        let segs = path_segment_names(&path.path);
         let line = path.path.span().start().line;
         let last = segs.last().cloned().unwrap_or_default();
-        let upper = is_upper(&last);
+        let upper = starts_uppercase(&last);
         if segs.len() == 1 {
             if !upper && self.local(&last).is_none() && last != "self" {
                 self.site(SiteKind::Ref, path.path.clone(), None, line);
@@ -840,8 +841,11 @@ impl<'ast> Visit<'ast> for Body {
     }
 
     fn visit_expr_struct(&mut self, strukt: &'ast syn::ExprStruct) {
-        let segs = path_segs(&strukt.path);
-        let variant = segs.len() >= 2 && segs.get(segs.len() - 2).is_some_and(|s| is_upper(s));
+        let segs = path_segment_names(&strukt.path);
+        let variant = segs.len() >= 2
+            && segs
+                .get(segs.len() - 2)
+                .is_some_and(|s| starts_uppercase(s));
         let kind = if variant {
             SiteKind::Variant
         } else {
@@ -912,10 +916,6 @@ pub(super) fn lines_of(span: Span) -> (usize, usize) {
     (span.start().line, span.end().line)
 }
 
-fn is_upper(name: &str) -> bool {
-    name.chars().next().is_some_and(char::is_uppercase)
-}
-
 fn is_punct(tree: Option<&TokenTree>, ch: char) -> bool {
     matches!(tree, Some(TokenTree::Punct(p)) if p.as_char() == ch)
 }
@@ -947,7 +947,7 @@ fn pat_variants(pat: &Pat, out: &mut Vec<syn::Path>) {
         Pat::Ident(ident) => {
             if let Some((_, sub)) = &ident.subpat {
                 pat_variants(sub, out);
-            } else if is_upper(&ident.ident.to_string()) {
+            } else if starts_uppercase(&ident.ident.to_string()) {
                 let name = &ident.ident;
                 out.push(syn::parse_quote!(#name));
             }

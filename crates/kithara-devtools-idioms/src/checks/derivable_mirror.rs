@@ -1,30 +1,18 @@
-use anyhow::Result;
-use kithara_devtools_ratchet::{parse::self_ty_name, violation::Violation};
+use kithara_devtools_ratchet::parse::self_ty_name;
 use syn::{Expr, ImplItem, ItemImpl, Member, Pat, Path, Stmt, visit, visit::Visit};
 
-use super::{Check, Context};
+use super::runner::define_derivable_check;
 
 pub(crate) struct DerivableMirror;
 
-impl Check<crate::config::IdiomsConfig> for DerivableMirror {
-    fn id(&self) -> &'static str {
-        "derivable_mirror"
-    }
-
-    fn run(&self, ctx: &Context<'_>) -> Result<Vec<Violation>> {
-        let config = &ctx.config.thresholds.derivable_mirror;
-        super::runner::DerivableRule {
-            id: self.id(),
-            enabled: config.enabled,
-            severity: config.severity,
-        }
-        .run(ctx, check_source, |name| {
-            format!(
-                "complete structural conversion for {name}: use #[derive(kithara_derive::Mirror)]"
-            )
-        })
-    }
-}
+define_derivable_check!(
+    DerivableMirror,
+    derivable_mirror,
+    check_source,
+    |name| format!(
+        "complete structural conversion for {name}: use #[derive(kithara_derive::Mirror)]"
+    )
+);
 
 fn check_source(source: &str) -> Vec<(String, usize)> {
     let Ok(file) = syn::parse_file(source) else {

@@ -14,7 +14,7 @@ use regex::Regex;
 use super::demo;
 use crate::{
     apple_docgen,
-    ci::process::Process,
+    ci::process::{Process, require_ext_str},
     config::{AppleConfig, KitharaExt, ReleaseConfig},
     consts,
 };
@@ -1704,13 +1704,13 @@ fn run_app(
 ) -> Result<()> {
     let scheme = match scheme {
         Some(scheme) => scheme.to_owned(),
-        None => require_apple_str(&apple.default_scheme, "default_scheme")?.to_owned(),
+        None => require_ext_str("apple", &apple.default_scheme, "default_scheme")?.to_owned(),
     };
     let simulator = match simulator {
         Some(simulator) => simulator.to_owned(),
-        None => require_apple_str(&apple.default_simulator, "default_simulator")?.to_owned(),
+        None => require_ext_str("apple", &apple.default_simulator, "default_simulator")?.to_owned(),
     };
-    let bundle_id = require_apple_str(&apple.demo_bundle_id, "demo_bundle_id")?;
+    let bundle_id = require_ext_str("apple", &apple.demo_bundle_id, "demo_bundle_id")?;
 
     let metadata = MetadataCommand::new()
         .exec()
@@ -1945,14 +1945,6 @@ fn parse_launch_pid(stdout: &str) -> Option<u32> {
     stdout
         .lines()
         .find_map(|line| line.split(':').nth(1)?.trim().parse::<u32>().ok())
-}
-
-fn require_apple_str<'a>(value: &'a str, key: &str) -> Result<&'a str> {
-    let trimmed = value.trim();
-    if trimmed.is_empty() {
-        bail!("ext.apple.{key} is not set; fill in the [ext.apple] section of .config/xtask.toml");
-    }
-    Ok(trimmed)
 }
 
 fn require_apple_needles<'a>(needles: &'a [String], key: &str) -> Result<&'a [String]> {

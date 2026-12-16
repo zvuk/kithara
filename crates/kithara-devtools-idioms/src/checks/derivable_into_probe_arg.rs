@@ -1,33 +1,18 @@
-use anyhow::Result;
-use kithara_devtools_ratchet::{
-    parse::{collect_scopes, self_ty_name},
-    violation::Violation,
-};
+use kithara_devtools_ratchet::parse::{collect_scopes, self_ty_name};
 use syn::{Expr, ImplItem, ItemImpl, Stmt, Type};
 
-use super::{Check, Context};
+use super::runner::define_derivable_check;
 
 pub(crate) struct DerivableIntoProbeArg;
 
-impl Check<crate::config::IdiomsConfig> for DerivableIntoProbeArg {
-    fn id(&self) -> &'static str {
-        "derivable_into_probe_arg"
-    }
-
-    fn run(&self, ctx: &Context<'_>) -> Result<Vec<Violation>> {
-        let config = &ctx.config.thresholds.derivable_into_probe_arg;
-        super::runner::DerivableRule {
-            id: self.id(),
-            enabled: config.enabled,
-            severity: config.severity,
-        }
-        .run(ctx, check_source, |name| {
-            format!(
-                "one-way IntoProbeArg adapter for {name}: use #[derive(IntoProbeArg)] with #[probe_arg(encode_only)]"
-            )
-        })
-    }
-}
+define_derivable_check!(
+    DerivableIntoProbeArg,
+    derivable_into_probe_arg,
+    check_source,
+    |name| format!(
+        "one-way IntoProbeArg adapter for {name}: use #[derive(IntoProbeArg)] with #[probe_arg(encode_only)]"
+    )
+);
 
 fn check_source(source: &str) -> Vec<(String, usize)> {
     let Ok(file) = syn::parse_file(source) else {

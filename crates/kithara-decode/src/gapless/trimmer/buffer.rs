@@ -86,14 +86,10 @@ pub(super) fn trim_leading(
 
         let trim_frames = usize_from_u64_saturating(*leading_remaining);
         *leading_remaining = 0;
-        trim_chunk_start(&mut chunk, trim_frames)?;
+        chunk.trim_start(trim_frames).ok_or_else(geometry_error)?;
     }
 
     Ok(Some(chunk))
-}
-
-fn trim_chunk_start(chunk: &mut AudioChunk, trim_frames: usize) -> DecodeResult<()> {
-    chunk.trim_start(trim_frames).ok_or_else(geometry_error)
 }
 
 fn trim_chunk_end(chunk: &mut AudioChunk, trim_frames: u64) -> DecodeResult<()> {

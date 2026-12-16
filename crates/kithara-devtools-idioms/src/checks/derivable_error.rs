@@ -1,30 +1,18 @@
-use anyhow::Result;
-use kithara_devtools_ratchet::{parse::self_ty_name, violation::Violation};
+use kithara_devtools_ratchet::parse::self_ty_name;
 use syn::{Expr, ImplItem, ItemImpl, Stmt, visit, visit::Visit};
 
-use super::{Check, Context};
+use super::runner::define_derivable_check;
 
 pub(crate) struct DerivableError;
 
-impl Check<crate::config::IdiomsConfig> for DerivableError {
-    fn id(&self) -> &'static str {
-        "derivable_error"
-    }
-
-    fn run(&self, ctx: &Context<'_>) -> Result<Vec<Violation>> {
-        let config = &ctx.config.thresholds.derivable_error;
-        super::runner::DerivableRule {
-            id: self.id(),
-            enabled: config.enabled,
-            severity: config.severity,
-        }
-        .run(ctx, check_source, |name| {
-            format!(
-                "mechanical Error for {name}: use derive_more::Error with explicit source fields"
-            )
-        })
-    }
-}
+define_derivable_check!(
+    DerivableError,
+    derivable_error,
+    check_source,
+    |name| format!(
+        "mechanical Error for {name}: use derive_more::Error with explicit source fields"
+    )
+);
 
 fn check_source(source: &str) -> Vec<(String, usize)> {
     super::runner::parse_file_findings(source, |file| {

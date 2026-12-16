@@ -107,6 +107,16 @@ pub fn self_ty_name(ty: &Type) -> Option<String> {
 }
 
 #[must_use]
+pub fn path_segment_names(path: &syn::Path) -> Vec<String> {
+    path.segments.iter().map(|s| s.ident.to_string()).collect()
+}
+
+#[must_use]
+pub fn starts_uppercase(name: &str) -> bool {
+    name.chars().next().is_some_and(char::is_uppercase)
+}
+
+#[must_use]
 pub fn qualified(scope: &[String], name: &str) -> String {
     if scope.is_empty() {
         name.to_string()

@@ -39,7 +39,10 @@ mod consts {
     pub(super) const DEREF_TARGET: &str = "Target";
 }
 
-pub(super) use kithara_devtools_ratchet::imports::{Import, use_tree};
+pub(super) use kithara_devtools_ratchet::{
+    imports::{Import, use_tree},
+    parse::path_segment_names,
+};
 use syn::punctuated::Punctuated;
 
 #[derive(Debug)]
@@ -333,10 +336,6 @@ fn is_test_item(attrs: &[Attribute]) -> bool {
             .last()
             .is_some_and(|s| matches!(s.ident.to_string().as_str(), "test" | "rstest" | "bench"))
     }) || cfgs_of(attrs).iter().any(|c| is_test_cfg(c))
-}
-
-pub(super) fn path_segs(path: &syn::Path) -> Vec<String> {
-    path.segments.iter().map(|s| s.ident.to_string()).collect()
 }
 
 fn bounds_idents<'a>(bounds: impl Iterator<Item = &'a TypeParamBound>, out: &mut Vec<syn::Path>) {

@@ -1,27 +1,13 @@
-use anyhow::Result;
-use kithara_devtools_ratchet::violation::Violation;
-
-use super::{Check, Context, derivable_support};
+use super::{derivable_support, runner::define_derivable_check};
 
 pub(crate) struct DerivableEnumStr;
 
-impl Check<crate::config::IdiomsConfig> for DerivableEnumStr {
-    fn id(&self) -> &'static str {
-        "derivable_enum_str"
-    }
-
-    fn run(&self, ctx: &Context<'_>) -> Result<Vec<Violation>> {
-        let config = &ctx.config.thresholds.derivable_enum_str;
-        super::runner::DerivableRule {
-            id: self.id(),
-            enabled: config.enabled,
-            severity: config.severity,
-        }
-        .run(ctx, check_source, |name| {
-            format!("enum vocabulary macro {name}: use #[derive(kithara_derive::EnumStr)]")
-        })
-    }
-}
+define_derivable_check!(
+    DerivableEnumStr,
+    derivable_enum_str,
+    check_source,
+    |name| format!("enum vocabulary macro {name}: use #[derive(kithara_derive::EnumStr)]")
+);
 
 fn check_source(source: &str) -> Vec<(String, usize)> {
     derivable_support::collect_named_macros(source, |tokens| {
