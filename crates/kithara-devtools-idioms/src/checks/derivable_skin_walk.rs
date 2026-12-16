@@ -19,12 +19,9 @@ define_derivable_check!(
     )
 );
 
-fn check_source(source: &str) -> Vec<(String, usize)> {
-    let Ok(file) = syn::parse_file(source) else {
-        return Vec::new();
-    };
+fn check_source(file: &syn::File) -> Vec<(String, usize)> {
     let mut candidates = BTreeMap::<TraversalKey, TraversalLines>::new();
-    for scope in collect_scopes(&file) {
+    for scope in collect_scopes(file) {
         for implementation in scope.impls {
             let Some((trait_path, _)) = &implementation.trait_ else {
                 continue;
@@ -80,7 +77,9 @@ fn is_projection(implementation: &ItemImpl) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::check_source;
+    fn check_source(source: &str) -> Vec<(String, usize)> {
+        super::super::runner::parsed_findings(source, super::check_source)
+    }
 
     #[test]
     fn finds_paired_structural_traversal() {

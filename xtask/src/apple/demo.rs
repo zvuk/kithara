@@ -50,7 +50,8 @@ fn execute(command: AppleCommand, process: &Process, tools: &ToolsConfig) -> Res
             prepare(skip_build, process, tools)?;
             let derived = prepare_derived_data(process)?;
             process.run_command(
-                xcodebuild(process, tools, &scheme, &destination, derived.path())
+                derived
+                    .xcodebuild(process, tools, &scheme, &destination)
                     .args(["ARCHS=arm64", "build"]),
                 "build iOS demo",
             )
@@ -98,13 +99,8 @@ fn execute(command: AppleCommand, process: &Process, tools: &ToolsConfig) -> Res
             if !building {
                 fs::create_dir_all(process.root().join(results))?;
             }
-            let mut command = xcodebuild(
-                process,
-                tools,
-                "KitharaDemoUnitTests_iOS",
-                &destination,
-                derived.path(),
-            );
+            let mut command =
+                derived.xcodebuild(process, tools, "KitharaDemoUnitTests_iOS", &destination);
             if building {
                 command.args([
                     "build-for-testing",
@@ -298,6 +294,28 @@ pub(super) struct PreparedDerivedData {
     #[field(get, vis = "pub(super)")]
     path: PathBuf,
     _lease: Option<Lease>,
+}
+
+impl PreparedDerivedData {
+    pub(super) fn apply_xcodebuild_args(
+        &self,
+        command: &mut Command,
+        project: &FsPath,
+        scheme: &str,
+        destination: &str,
+    ) {
+        apply_xcodebuild_args(command, project, scheme, destination, &self.path);
+    }
+
+    fn xcodebuild(
+        &self,
+        process: &Process,
+        tools: &ToolsConfig,
+        scheme: &str,
+        destination: &str,
+    ) -> Command {
+        xcodebuild(process, tools, scheme, destination, &self.path)
+    }
 }
 
 struct DerivedDataLayout {
@@ -507,6 +525,26 @@ pub(crate) fn xctestrun_present(root: &FsPath) -> Result<bool> {
     walk(root, 0)
 }
 
+fn apply_xcodebuild_args(
+    command: &mut Command,
+    project: &FsPath,
+    scheme: &str,
+    destination: &str,
+    derived_data: &FsPath,
+) {
+    command
+        .arg("-project")
+        .arg(project)
+        .args([
+            "-scheme",
+            scheme,
+            "-destination",
+            destination,
+            "-derivedDataPath",
+        ])
+        .arg(derived_data);
+}
+
 fn xcodebuild(
     process: &Process,
     tools: &ToolsConfig,
@@ -515,18 +553,14 @@ fn xcodebuild(
     derived_data: &FsPath,
 ) -> Command {
     let mut command = process.command(tools.program("xcodebuild"));
-    command
-        .args([
-            "-project",
-            "apple/Examples/KitharaDemo/KitharaDemo.xcodeproj",
-            "-scheme",
-            scheme,
-            "-destination",
-            destination,
-            "-derivedDataPath",
-        ])
-        .arg(derived_data)
-        .env("KITHARA_LOCAL_DEV", "1");
+    apply_xcodebuild_args(
+        &mut command,
+        FsPath::new("apple/Examples/KitharaDemo/KitharaDemo.xcodeproj"),
+        scheme,
+        destination,
+        derived_data,
+    );
+    command.env("KITHARA_LOCAL_DEV", "1");
     command
 }
 
@@ -562,18 +596,13 @@ fn integration_regressions(
     prepare(skip_framework, process, tools)?;
     let derived = prepare_derived_data(process)?;
     process.run_command(
-        xcodebuild(
-            process,
-            tools,
-            "KitharaDemoUnitTests_iOS",
-            &destination,
-            derived.path(),
-        )
-        .args([
-            "build-for-testing",
-            "ARCHS=arm64",
-            "SWIFT_ENABLE_EXPLICIT_MODULES=NO",
-        ]),
+        derived
+            .xcodebuild(process, tools, "KitharaDemoUnitTests_iOS", &destination)
+            .args([
+                "build-for-testing",
+                "ARCHS=arm64",
+                "SWIFT_ENABLE_EXPLICIT_MODULES=NO",
+            ]),
         "build iOS integration regressions",
     )?;
     let log = process
@@ -582,17 +611,12 @@ fn integration_regressions(
         .join(filename);
     let file = fs::File::create(&log).context("create integration regression log")?;
     let result = process.run_command(
-        xcodebuild(
-            process,
-            tools,
-            "KitharaDemoUnitTests_iOS",
-            &destination,
-            derived.path(),
-        )
-        .args(["test-without-building", &selection])
-        .env("TEST_RUNNER_KITHARA_TEST_SERVER_URL", server)
-        .stdout(file.try_clone()?)
-        .stderr(file),
+        derived
+            .xcodebuild(process, tools, "KitharaDemoUnitTests_iOS", &destination)
+            .args(["test-without-building", &selection])
+            .env("TEST_RUNNER_KITHARA_TEST_SERVER_URL", server)
+            .stdout(file.try_clone()?)
+            .stderr(file),
         "test iOS integration regressions",
     );
     let output = fs::read_to_string(&log).context("read integration regression log")?;

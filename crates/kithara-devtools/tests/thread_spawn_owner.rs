@@ -1,13 +1,12 @@
 //! The thread-spawn owner gate runs through the repo ast-grep wrapper.
 
-use std::{fs, path::PathBuf};
+mod common;
 
+use std::fs;
+
+use common::package_root;
 use kithara_devtools::{CoreCommand, Ctx, ast_grep::AstGrepArgs, run, verdict::NotClean};
 use tempfile::{TempDir, tempdir};
-
-fn package_root() -> PathBuf {
-    PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("Cargo test package directory"))
-}
 
 /// One workspace holding every case source, scanned through the repo wrapper.
 fn workspace(cases: &[(String, &str)]) -> (TempDir, Ctx) {

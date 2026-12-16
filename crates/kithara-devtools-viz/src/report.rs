@@ -157,39 +157,23 @@ pub(crate) fn render(model: &DiagramModel, budgets: &ArchitectureRenderBudgets) 
         analysis.styles[&EvidenceStyle::Unresolved],
         analysis.styles[&EvidenceStyle::Conflicting],
     ));
-    let crates = model
-        .nodes
-        .iter()
-        .filter(|node| node.kind == NodeKind::Package)
-        .count();
-    let modules = model
-        .nodes
-        .iter()
-        .filter(|node| node.kind == NodeKind::Module)
-        .count();
-    let abstractions = model
-        .nodes
-        .iter()
-        .filter(|node| {
-            matches!(
-                node.kind,
-                NodeKind::ConcreteType | NodeKind::Trait | NodeKind::ModuleFunctions
-            )
-        })
-        .count();
-    let boundary_nodes = model
-        .nodes
-        .iter()
-        .filter(|node| {
-            matches!(
-                node.kind,
-                NodeKind::Constructor
-                    | NodeKind::PublicFunction
-                    | NodeKind::Task
-                    | NodeKind::Resource
-            )
-        })
-        .count();
+    let mut labels = BTreeMap::new();
+    let (mut crates, mut modules, mut abstractions, mut boundary_nodes) = (0, 0, 0, 0);
+    for node in &model.nodes {
+        labels.insert(&node.id, node.label.as_str());
+        match node.kind {
+            NodeKind::Package => crates += 1,
+            NodeKind::Module => modules += 1,
+            NodeKind::ConcreteType | NodeKind::Trait | NodeKind::ModuleFunctions => {
+                abstractions += 1;
+            }
+            NodeKind::Constructor
+            | NodeKind::PublicFunction
+            | NodeKind::Task
+            | NodeKind::Resource => boundary_nodes += 1,
+            _ => {}
+        }
+    }
     output.push_str(&format!(
         "Architecture contours: {crates} crates, {modules} modules, {abstractions} abstractions, \
          and {boundary_nodes} explicit boundary/resource nodes.\n"
@@ -203,7 +187,7 @@ pub(crate) fn render(model: &DiagramModel, budgets: &ArchitectureRenderBudgets) 
             if index > 0 {
                 output.push_str(", ");
             }
-            output.push_str(&node_reference(model, node));
+            output.push_str(&node_reference(&labels, node));
         }
         output.push_str(".\n\n");
     }
@@ -227,11 +211,11 @@ pub(crate) fn render(model: &DiagramModel, budgets: &ArchitectureRenderBudgets) 
                 .join("; ");
             output.push_str(&format!(
                 "- {} --{}{} [{}]--> {}",
-                node_reference(model, &edge.source),
+                node_reference(&labels, &edge.source),
                 edge.kind.relation_label(),
                 count,
                 edge.style.style_name(),
-                node_reference(model, &edge.target),
+                node_reference(&labels, &edge.target),
             ));
             if !details.is_empty() {
                 output.push_str(&format!(": {details}"));
@@ -255,7 +239,7 @@ pub(crate) fn render(model: &DiagramModel, budgets: &ArchitectureRenderBudgets) 
             output.push_str(&format!(
                 "- **{}** at {}: {}",
                 finding.kind,
-                node_reference(model, &finding.node),
+                node_reference(&labels, &finding.node),
                 finding.message
             ));
             output.push('\n');
@@ -312,6 +296,7 @@ fn analyze(model: &DiagramModel) -> Analysis {
         outgoing.entry(node.id.clone()).or_default();
         incoming.entry(node.id.clone()).or_default();
     }
+    let mut owned_resources = BTreeSet::new();
     for edge in &model.edges {
         outgoing
             .entry(edge.source.clone())
@@ -321,6 +306,16 @@ fn analyze(model: &DiagramModel) -> Analysis {
             .entry(edge.target.clone())
             .or_default()
             .push(edge.source.clone());
+        if matches!(
+            edge.kind,
+            EdgeKind::Constructs
+                | EdgeKind::Clones
+                | EdgeKind::Stores
+                | EdgeKind::Transfers
+                | EdgeKind::Sends
+        ) {
+            owned_resources.insert(&edge.target);
+        }
     }
     for targets in outgoing.values_mut() {
         targets.sort();
@@ -363,19 +358,7 @@ fn analyze(model: &DiagramModel) -> Analysis {
                 message: format!("{fan_in} visible upstream paths converge on one abstraction"),
             });
         }
-        if node.kind == NodeKind::Resource
-            && !model.edges.iter().any(|edge| {
-                edge.target == node.id
-                    && matches!(
-                        edge.kind,
-                        EdgeKind::Constructs
-                            | EdgeKind::Clones
-                            | EdgeKind::Stores
-                            | EdgeKind::Transfers
-                            | EdgeKind::Sends
-                    )
-            })
-        {
+        if node.kind == NodeKind::Resource && !owned_resources.contains(&node.id) {
             findings.push(Finding {
                 kind: "Unclear owner",
                 node: node.id.clone(),
@@ -457,12 +440,11 @@ fn longest_from(
     visiting.remove(node);
 }
 
-fn node_reference(model: &DiagramModel, id: &NodeId) -> String {
-    let label = model
-        .nodes
-        .iter()
-        .find(|node| node.id == *id)
-        .map_or("unknown", |node| node.label.as_str())
+fn node_reference(labels: &BTreeMap<&NodeId, &str>, id: &NodeId) -> String {
+    let label = labels
+        .get(id)
+        .copied()
+        .unwrap_or("unknown")
         .replace('`', "'");
     format!("`{}` (`{label}`)", mermaid::node_id(id))
 }

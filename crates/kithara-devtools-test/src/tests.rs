@@ -24,6 +24,7 @@ use super::{
     consts,
     request::TestRequest,
     selection::{lane_features, requested, select_lane, validate_config},
+    testing::args_of,
     *,
 };
 
@@ -33,12 +34,6 @@ fn lane_command(
     request: &TestRequest,
 ) -> Result<Command> {
     requested_lane(test, lane_name, request)?.command(NextestAction::Run, &request.passthrough)
-}
-
-fn args_of(cmd: &Command) -> Vec<String> {
-    cmd.get_args()
-        .map(|arg| arg.to_string_lossy().into_owned())
-        .collect()
 }
 
 fn envs_of(cmd: &Command) -> Vec<(String, String)> {

@@ -837,52 +837,45 @@ fn area() -> usize {
     }
 
     #[test]
-    fn genuine_single_fn_is_flagged() {
-        let src = "\
+    fn const_locality_classifies_single_file_references() {
+        for (label, src, expected, reason) in [
+            (
+                "genuine_single_fn_is_flagged",
+                "\
 const ONLY_HERE: u64 = 7;
 fn one() {
     let _ = ONLY_HERE + 1;
 }
-";
-        assert_eq!(
-            run(src),
-            vec!["fixture.rs::ONLY_HERE"],
-            "a const used in exactly one fn body (expression position) must fire"
-        );
-    }
-
-    #[test]
-    fn genuine_single_impl_is_flagged() {
-        let src = "\
+",
+                &["fixture.rs::ONLY_HERE"][..],
+                "a const used in exactly one fn body (expression position) must fire",
+            ),
+            (
+                "genuine_single_impl_is_flagged",
+                "\
 const ONLY_IMPL: u64 = 7;
 struct S;
 impl S {
     fn a(&self) -> u64 { ONLY_IMPL }
     fn b(&self) -> u64 { ONLY_IMPL + 1 }
 }
-";
-        assert_eq!(
-            run(src),
-            vec!["fixture.rs::ONLY_IMPL"],
-            "a const used only by methods of one impl must fire"
-        );
-    }
-
-    #[test]
-    fn used_in_two_fns_is_not_flagged() {
-        let src = "\
+",
+                &["fixture.rs::ONLY_IMPL"][..],
+                "a const used only by methods of one impl must fire",
+            ),
+            (
+                "used_in_two_fns_is_not_flagged",
+                "\
 const SHARED: u64 = 7;
 fn a() { let _ = SHARED; }
 fn b() { let _ = SHARED; }
-";
-        assert!(run(src).is_empty(), "two-fn use is genuinely spread");
-    }
-
-    #[test]
-    fn test_module_ref_is_not_flagged() {
-        // `subscription.rs::TICK_INTERVAL_*` shape: used by one prod fn AND
-        // a `#[cfg(test)]` module (both in a macro attr and a test fn body).
-        let src = "\
+",
+                &[][..],
+                "two-fn use is genuinely spread",
+            ),
+            (
+                "test_module_ref_is_not_flagged",
+                "\
 pub(crate) const TICK: u64 = 100;
 pub(crate) const fn cfg(playing: bool) -> u64 {
     if playing { TICK } else { 0 }
@@ -893,42 +886,139 @@ mod tests {
     #[test]
     fn t() { assert!(TICK > 0); }
 }
-";
-        assert!(
-            run(src).is_empty(),
-            "a const also referenced from a test module must not be flagged"
-        );
-    }
-
-    #[test]
-    fn macro_arg_ref_is_not_flagged() {
-        // `abr.rs::ABR_MODE_AUTO_THRESHOLD` shape: one fn body reference is
-        // inside a `debug_assert!` macro token stream.
-        let src = "\
+",
+                &[][..],
+                "a const also referenced from a test module must not be flagged",
+            ),
+            (
+                "macro_arg_ref_is_not_flagged",
+                "\
 const THRESHOLD: usize = 100;
 fn check(v: usize) {
     debug_assert!(v < THRESHOLD, \"too large\");
 }
-";
-        assert!(
-            run(src).is_empty(),
-            "a const referenced only inside a macro token stream is unprovable — must not flag"
-        );
-    }
-
-    #[test]
-    fn format_capture_ref_is_not_flagged() {
-        // `envelope.rs::MAX_ENVELOPE_DIRECTORY_ENTRIES` shape: the second fn
-        // names the const only as an inline capture inside a format string.
-        let src = "\
+",
+                &[][..],
+                "a const referenced only inside a macro token stream is unprovable -- must not flag",
+            ),
+            (
+                "format_capture_ref_is_not_flagged",
+                "\
 const LIMIT: usize = 100;
 fn check(n: usize) -> bool { n >= LIMIT }
 fn explain() -> String { format!(\"limit of {LIMIT} entries, {{LIMIT}} escaped\") }
-";
-        assert!(
-            run(src).is_empty(),
-            "a format-string capture is a use the fixer must not move away from"
-        );
+",
+                &[][..],
+                "a format-string capture is a use the fixer must not move away from",
+            ),
+            (
+                "attr_macro_arg_ref_is_not_flagged",
+                "\
+const DEADLINE: u64 = 5;
+#[some::test(timeout(DEADLINE))]
+fn t() {
+    let _ = DEADLINE;
+}
+",
+                &[][..],
+                "a const referenced in an attribute token stream must not be flagged",
+            ),
+            (
+                "cross_module_ref_is_not_flagged",
+                "\
+pub(crate) const GAIN: f32 = 1.0;
+fn clamp(x: f32) -> f32 { x.min(GAIN) }
+mod other {
+    use super::GAIN;
+    pub fn also(x: f32) -> f32 { x.max(GAIN) }
+}
+",
+                &[][..],
+                "a const referenced from another module must not be flagged",
+            ),
+        ] {
+            assert_eq!(run(src), expected, "{label}: {reason}");
+        }
+    }
+
+    #[test]
+    fn const_locality_skips_type_position_and_public_references() {
+        for (label, src, expected, reason) in [
+            (
+                "fixture_module_const_used_by_parent_is_not_flagged",
+                "\
+mod tests {
+    mod fixtures {
+        pub(super) const DATA: &[u8] = b\"x\";
+    }
+    fn t() {
+        let _ = fixtures::DATA;
+    }
+}
+",
+                &[][..],
+                "a fixture const used only by a parent-module fn must not be flagged",
+            ),
+            (
+                "type_position_ref_is_not_flagged",
+                "\
+const SLOT_COUNT: usize = 4;
+struct Reg {
+    slots: [u8; SLOT_COUNT],
+}
+fn enqueue(slots: &mut [u8; SLOT_COUNT]) {
+    for i in 0..SLOT_COUNT {
+        slots[i] = 0;
+    }
+}
+",
+                &[][..],
+                "a const used in a type / array-length position must not be flagged",
+            ),
+            (
+                "array_length_in_body_is_not_flagged",
+                "\
+const BLOCK: usize = 16;
+fn process(input: &[u8]) {
+    let mut iv = [0u8; BLOCK];
+    iv[0] = input.len() as u8;
+}
+",
+                &[][..],
+                "an array-length reference (even inside the single fn) must not be flagged",
+            ),
+            (
+                "signature_only_ref_is_not_flagged",
+                "\
+const N: usize = 4;
+fn takes(_x: [u8; N]) {}
+",
+                &[][..],
+                "a reference only in a fn signature must not be flagged",
+            ),
+            (
+                "doc_link_ref_is_not_flagged",
+                "\
+const SALT_LEN: usize = 16;
+/// Produces a salt of [`SALT_LEN`] bytes.
+fn salt() -> usize { SALT_LEN }
+",
+                &[][..],
+                "an intra-doc-link reference must not be flagged",
+            ),
+            (
+                "pub_const_is_not_considered",
+                "\
+pub const EXPORTED: u64 = 7;
+fn one() { let _ = EXPORTED; }
+",
+                &[][..],
+                "fully public consts are part of the API surface, not locality candidates",
+            ),
+        ] as [(&str, &str, &[&str], &str); 6]
+        {
+            assert_eq!(run(src), expected, "{label}: {reason}");
+        }
     }
 
     #[test]
@@ -947,40 +1037,6 @@ fn check(n: usize) -> bool { n >= LIMIT }
     }
 
     #[test]
-    fn attr_macro_arg_ref_is_not_flagged() {
-        // `dl/tests.rs::SLOW_DEADLINE_SECS` shape: referenced in a
-        // `#[kithara::test(timeout(NAME))]` attribute and a fn body.
-        let src = "\
-const DEADLINE: u64 = 5;
-#[some::test(timeout(DEADLINE))]
-fn t() {
-    let _ = DEADLINE;
-}
-";
-        assert!(
-            run(src).is_empty(),
-            "a const referenced in an attribute token stream must not be flagged"
-        );
-    }
-
-    #[test]
-    fn cross_module_ref_is_not_flagged() {
-        // Referenced by a sibling module in the same file.
-        let src = "\
-pub(crate) const GAIN: f32 = 1.0;
-fn clamp(x: f32) -> f32 { x.min(GAIN) }
-mod other {
-    use super::GAIN;
-    pub fn also(x: f32) -> f32 { x.max(GAIN) }
-}
-";
-        assert!(
-            run(src).is_empty(),
-            "a const referenced from another module must not be flagged"
-        );
-    }
-
-    #[test]
     fn cross_file_ref_is_not_flagged() {
         // `shared_eq.rs::EQ_*` shape: single in-file fn use, but the const is
         // also referenced from another file of the same crate (passed via the
@@ -996,104 +1052,6 @@ fn clamp(x: f32) -> f32 { x.min(GAIN) }
         assert!(
             run_with_external(src, &external).is_empty(),
             "a const referenced from another file of the same crate must not be flagged"
-        );
-    }
-
-    #[test]
-    fn fixture_module_const_used_by_parent_is_not_flagged() {
-        // `parsing.rs::tests::fixtures::*` shape: const lives in a child
-        // module, referenced by a fn in the parent module — cross-module.
-        let src = "\
-mod tests {
-    mod fixtures {
-        pub(super) const DATA: &[u8] = b\"x\";
-    }
-    fn t() {
-        let _ = fixtures::DATA;
-    }
-}
-";
-        assert!(
-            run(src).is_empty(),
-            "a fixture const used only by a parent-module fn must not be flagged"
-        );
-    }
-
-    #[test]
-    fn type_position_ref_is_not_flagged() {
-        // `registry.rs::SLOT_COUNT` shape: array-length in a fn signature
-        // and a struct field type, plus one expression-position loop use.
-        let src = "\
-const SLOT_COUNT: usize = 4;
-struct Reg {
-    slots: [u8; SLOT_COUNT],
-}
-fn enqueue(slots: &mut [u8; SLOT_COUNT]) {
-    for i in 0..SLOT_COUNT {
-        slots[i] = 0;
-    }
-}
-";
-        assert!(
-            run(src).is_empty(),
-            "a const used in a type / array-length position must not be flagged"
-        );
-    }
-
-    #[test]
-    fn array_length_in_body_is_not_flagged() {
-        // `decrypt.rs::AES_BLOCK_SIZE` shape: all refs in one fn, but one is
-        // an array-length / type position inside the body.
-        let src = "\
-const BLOCK: usize = 16;
-fn process(input: &[u8]) {
-    let mut iv = [0u8; BLOCK];
-    iv[0] = input.len() as u8;
-}
-";
-        assert!(
-            run(src).is_empty(),
-            "an array-length reference (even inside the single fn) must not be flagged"
-        );
-    }
-
-    #[test]
-    fn signature_only_ref_is_not_flagged() {
-        // Reference appears only in a fn signature (const-generic default-ish
-        // / array param) — never in any body.
-        let src = "\
-const N: usize = 4;
-fn takes(_x: [u8; N]) {}
-";
-        assert!(
-            run(src).is_empty(),
-            "a reference only in a fn signature must not be flagged"
-        );
-    }
-
-    #[test]
-    fn doc_link_ref_is_not_flagged() {
-        // `ffi/player.rs::SALT_LEN` shape: intra-doc link plus a test ref.
-        let src = "\
-const SALT_LEN: usize = 16;
-/// Produces a salt of [`SALT_LEN`] bytes.
-fn salt() -> usize { SALT_LEN }
-";
-        assert!(
-            run(src).is_empty(),
-            "an intra-doc-link reference must not be flagged"
-        );
-    }
-
-    #[test]
-    fn pub_const_is_not_considered() {
-        let src = "\
-pub const EXPORTED: u64 = 7;
-fn one() { let _ = EXPORTED; }
-";
-        assert!(
-            run(src).is_empty(),
-            "fully public consts are part of the API surface, not locality candidates"
         );
     }
 }

@@ -14,12 +14,10 @@ define_derivable_check!(
     )
 );
 
-fn check_source(source: &str) -> Vec<(String, usize)> {
-    super::runner::parse_file_findings(source, |file| {
-        let mut visitor = PhaseVisitor::default();
-        visitor.visit_file(file);
-        visitor.findings
-    })
+fn check_source(file: &syn::File) -> Vec<(String, usize)> {
+    let mut visitor = PhaseVisitor::default();
+    visitor.visit_file(file);
+    visitor.findings
 }
 
 #[derive(Default)]
@@ -75,7 +73,9 @@ fn track_shape(implementation: &ItemImpl) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::check_source;
+    fn check_source(source: &str) -> Vec<(String, usize)> {
+        super::super::runner::parsed_findings(source, super::check_source)
+    }
 
     #[test]
     fn reports_all_supported_shapes() {

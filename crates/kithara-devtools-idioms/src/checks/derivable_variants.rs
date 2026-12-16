@@ -9,15 +9,17 @@ define_derivable_check!(
     |name| format!("enum/list macro {name}: use #[derive(kithara_derive::Variants)]")
 );
 
-fn check_source(source: &str) -> Vec<(String, usize)> {
-    derivable_support::collect_named_macros(source, |tokens| {
+fn check_source(file: &syn::File) -> Vec<(String, usize)> {
+    derivable_support::collect_named_macros(file, |tokens| {
         tokens.contains("enum") && tokens.contains("const ALL")
     })
 }
 
 #[cfg(test)]
 mod tests {
-    use super::check_source;
+    fn check_source(source: &str) -> Vec<(String, usize)> {
+        super::super::runner::parsed_findings(source, super::check_source)
+    }
 
     #[test]
     fn reports_one_list_for_an_enum_and_all() {

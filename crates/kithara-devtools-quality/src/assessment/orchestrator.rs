@@ -21,10 +21,51 @@ use super::{
     path::relative,
 };
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum DepthScope {
+    All,
+    DeepOnly,
+}
+
+impl DepthScope {
+    pub(super) const fn applies(self, depth: AssessmentDepth) -> bool {
+        match self {
+            Self::All => true,
+            Self::DeepOnly => matches!(depth, AssessmentDepth::Deep),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum ProfileScope {
+    All,
+    CompleteOnly,
+}
+
+impl ProfileScope {
+    pub(super) const fn applies(self, profile: AssessmentProfile) -> bool {
+        match self {
+            Self::All => true,
+            Self::CompleteOnly => matches!(profile, AssessmentProfile::Complete),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(super) struct ToolExpectation {
+    pub(super) depth: DepthScope,
+    pub(super) owner: Option<String>,
+    pub(super) product_exclusion_note: Option<String>,
+    pub(super) profile: ProfileScope,
+    pub(super) tool: String,
+    pub(super) aliases: Vec<String>,
+}
+
 #[derive(Clone, Debug)]
 struct StagePlan {
     name: String,
     command: Vec<String>,
+    expectations: Vec<ToolExpectation>,
     expected_artifacts: Vec<PathBuf>,
     tools: Vec<String>,
     hard_invariant: bool,
@@ -148,39 +189,88 @@ fn plan(args: &AssessArgs, ctx: &Ctx, source: &SourceStamp) -> Result<Vec<StageP
     Ok(stages)
 }
 
+pub(super) fn tool_expectations(ctx: &Ctx) -> Vec<ToolExpectation> {
+    let mut expectations = Vec::new();
+    let mut push_unique = |candidate: ToolExpectation| {
+        if !expectations
+            .iter()
+            .any(|existing: &ToolExpectation| existing.tool == candidate.tool)
+        {
+            expectations.push(candidate);
+        }
+    };
+    for stage in standard_plans(ctx) {
+        for expectation in stage.expectations {
+            push_unique(expectation);
+        }
+    }
+    for expectation in health_plan(ctx).expectations {
+        push_unique(expectation);
+    }
+    for expectation in architecture_expectations() {
+        push_unique(expectation);
+    }
+    for expectation in similarity_expectations() {
+        push_unique(expectation);
+    }
+    for configured in &ctx.config.quality.assessment.deep_stages {
+        for expectation in configured_expectations(configured) {
+            push_unique(expectation);
+        }
+    }
+    for expectation in evidence_only_expectations() {
+        push_unique(expectation);
+    }
+    expectations
+}
+
 fn health_plan(ctx: &Ctx) -> StagePlan {
+    const STANDARD_TOOLS: &[&str] = &[
+        "rustfmt",
+        "cargo-sort",
+        "taplo",
+        "tidy-json",
+        "md-formatter",
+        "cargo-check",
+        "clippy",
+        "rustdoc",
+        "ast-grep",
+        "typos",
+        "arch-lint",
+        "style-lint",
+        "idioms-lint",
+        "cargo-modules-orphans",
+        "quality-report",
+        "workspace-tests",
+        "cargo-nextest",
+        "doc-tests",
+    ];
+    const DEEP_TOOLS: &[&str] = &[
+        "cargo-deny",
+        "cargo-machete",
+        "cargo-hack",
+        "cargo-semver-checks",
+        "cargo-geiger",
+        "lockbud",
+    ];
+    let mut expectations =
+        stage_expectations("health", DepthScope::All, ProfileScope::All, STANDARD_TOOLS);
+    expectations.extend(stage_expectations(
+        "health",
+        DepthScope::DeepOnly,
+        ProfileScope::All,
+        DEEP_TOOLS,
+    ));
+    let tools = STANDARD_TOOLS
+        .iter()
+        .chain(DEEP_TOOLS)
+        .map(|tool| (*tool).to_owned())
+        .collect();
     StagePlan {
+        expectations,
+        tools,
         name: "health".to_owned(),
         command: vec!["cargo".to_owned(), "xtask".to_owned(), "health".to_owned()],
-        tools: vec![
-            "rustfmt",
-            "cargo-sort",
-            "taplo",
-            "tidy-json",
-            "md-formatter",
-            "cargo-check",
-            "clippy",
-            "rustdoc",
-            "ast-grep",
-            "typos",
-            "arch-lint",
-            "style-lint",
-            "idioms-lint",
-            "cargo-modules-orphans",
-            "cargo-deny",
-            "cargo-machete",
-            "cargo-hack",
-            "cargo-semver-checks",
-            "cargo-geiger",
-            "quality-report",
-            "workspace-tests",
-            "cargo-nextest",
-            "doc-tests",
-            "lockbud",
-        ]
-        .into_iter()
-        .map(str::to_owned)
-        .collect(),
         expected_artifacts: vec![
             ctx.root.join(&ctx.config.health.report_path),
             ctx.root.join("target/quality-report.md"),
@@ -285,11 +375,13 @@ fn supplemental_plans(ctx: &Ctx, include_report: bool) -> Vec<StagePlan> {
 fn shared_plan(name: &str, stage: SharedStage, tools: &[&str]) -> StagePlan {
     let StageCommand { program, args } = stage.health_command();
     let command = std::iter::once(program.to_owned()).chain(args).collect();
+    let expectations = stage_expectations(name, DepthScope::All, ProfileScope::All, tools);
     StagePlan {
         command,
+        expectations,
         name: name.to_owned(),
-        tools: tools.iter().map(|tool| (*tool).to_owned()).collect(),
         expected_artifacts: Vec::new(),
+        tools: tools.iter().map(|tool| (*tool).to_owned()).collect(),
         hard_invariant: true,
     }
 }
@@ -301,12 +393,14 @@ fn direct_plan(
     expected_artifacts: &[PathBuf],
     hard_invariant: bool,
 ) -> StagePlan {
+    let expectations = stage_expectations(name, DepthScope::All, ProfileScope::All, tools);
     StagePlan {
+        expectations,
         hard_invariant,
         name: name.to_owned(),
         command: command.iter().map(|part| (*part).to_owned()).collect(),
-        tools: tools.iter().map(|tool| (*tool).to_owned()).collect(),
         expected_artifacts: expected_artifacts.to_vec(),
+        tools: tools.iter().map(|tool| (*tool).to_owned()).collect(),
     }
 }
 
@@ -326,9 +420,10 @@ fn architecture_plan(args: &AssessArgs, ctx: &Ctx, revision: &str) -> Result<Sta
         revision,
         StageSpec {
             command,
+            tools: &["architecture", "cargo-metadata"],
             name: "architecture",
             target_directory: "target/architecture",
-            tools: &["architecture", "cargo-metadata"],
+            expectations: architecture_expectations(),
         },
     ))
 }
@@ -348,11 +443,119 @@ fn similarity_plan(args: &AssessArgs, ctx: &Ctx, revision: &str) -> Result<Stage
         revision,
         StageSpec {
             command,
+            tools: &["similarity-native", "similarity-rs"],
             name: "similarity",
             target_directory: "target/similarity",
-            tools: &["similarity-native", "similarity-rs"],
+            expectations: similarity_expectations(),
         },
     ))
+}
+
+fn stage_expectations(
+    owner: &str,
+    depth: DepthScope,
+    profile: ProfileScope,
+    tools: &[&str],
+) -> Vec<ToolExpectation> {
+    tools
+        .iter()
+        .map(|tool| ToolExpectation {
+            depth,
+            profile,
+            owner: Some(owner.to_owned()),
+            product_exclusion_note: None,
+            tool: (*tool).to_owned(),
+            aliases: Vec::new(),
+        })
+        .collect()
+}
+
+fn architecture_expectations() -> Vec<ToolExpectation> {
+    vec![
+        ToolExpectation {
+            depth: DepthScope::All,
+            owner: Some("architecture".to_owned()),
+            product_exclusion_note: None,
+            profile: ProfileScope::All,
+            tool: "architecture".to_owned(),
+            aliases: vec![
+                "cargo-depgraph".to_owned(),
+                "cargo-modules-structure".to_owned(),
+            ],
+        },
+        ToolExpectation {
+            depth: DepthScope::All,
+            owner: Some("architecture".to_owned()),
+            product_exclusion_note: None,
+            profile: ProfileScope::All,
+            tool: "cargo-metadata".to_owned(),
+            aliases: Vec::new(),
+        },
+        ToolExpectation {
+            depth: DepthScope::All,
+            owner: Some("architecture".to_owned()),
+            product_exclusion_note: Some("excluded by the product profile".to_owned()),
+            profile: ProfileScope::CompleteOnly,
+            tool: "integration-test-surfaces".to_owned(),
+            aliases: Vec::new(),
+        },
+        ToolExpectation {
+            depth: DepthScope::All,
+            owner: Some("architecture".to_owned()),
+            product_exclusion_note: Some(
+                "xtask, devtools, and test utilities are excluded by the product profile"
+                    .to_owned(),
+            ),
+            profile: ProfileScope::CompleteOnly,
+            tool: "tooling-surfaces".to_owned(),
+            aliases: Vec::new(),
+        },
+    ]
+}
+
+fn similarity_expectations() -> Vec<ToolExpectation> {
+    vec![ToolExpectation {
+        depth: DepthScope::All,
+        owner: Some("similarity".to_owned()),
+        product_exclusion_note: None,
+        profile: ProfileScope::All,
+        tool: "similarity-native".to_owned(),
+        aliases: vec!["similarity-rs".to_owned()],
+    }]
+}
+
+fn configured_expectations(config: &QualityAssessmentStageConfig) -> Vec<ToolExpectation> {
+    let profile = if config.complete_only {
+        ProfileScope::CompleteOnly
+    } else {
+        ProfileScope::All
+    };
+    config
+        .tools
+        .iter()
+        .map(|tool| ToolExpectation {
+            profile,
+            depth: DepthScope::DeepOnly,
+            owner: Some(config.name.clone()),
+            product_exclusion_note: None,
+            tool: tool.clone(),
+            aliases: Vec::new(),
+        })
+        .collect()
+}
+
+fn evidence_only_expectations() -> Vec<ToolExpectation> {
+    ["cargo-shear", "cargo-mutants", "perf-compare", "cargo-crap"]
+        .into_iter()
+        .map(|tool| ToolExpectation {
+            depth: DepthScope::DeepOnly,
+            owner: None,
+            product_exclusion_note: None,
+            profile: ProfileScope::All,
+            tool: tool.to_owned(),
+            aliases: Vec::new(),
+        })
+        .collect()
 }
 
 pub(super) fn similarity_roots(args: &AssessArgs, ctx: &Ctx) -> Result<Vec<String>> {
@@ -449,12 +652,13 @@ fn configured_plan(
             .iter()
             .map(|part| expand(part, revision, short_revision))
             .collect(),
-        tools: config.tools.clone(),
+        expectations: configured_expectations(config),
         expected_artifacts: config
             .expected_artifacts
             .iter()
             .map(|artifact| root.join(expand(artifact, revision, short_revision)))
             .collect(),
+        tools: config.tools.clone(),
         hard_invariant: config.hard_invariant,
     }
 }
@@ -597,29 +801,32 @@ fn platform_matches(platforms: &[String]) -> bool {
 }
 
 struct StageSpec<'a> {
-    command: Vec<String>,
+    tools: &'a [&'a str],
     name: &'a str,
     target_directory: &'a str,
-    tools: &'a [&'a str],
+    command: Vec<String>,
+    expectations: Vec<ToolExpectation>,
 }
 
 fn assessment_stage_plan(ctx: &Ctx, revision: &str, spec: StageSpec<'_>) -> StagePlan {
     let StageSpec {
-        command,
+        tools,
         name,
         target_directory,
-        tools,
+        command,
+        expectations,
     } = spec;
     StagePlan {
         command,
+        expectations,
         name: name.to_owned(),
-        tools: tools.iter().map(|tool| (*tool).to_owned()).collect(),
         expected_artifacts: vec![
             ctx.root
                 .join(target_directory)
                 .join(revision)
                 .join("manifest.json"),
         ],
+        tools: tools.iter().map(|tool| (*tool).to_owned()).collect(),
         hard_invariant: false,
     }
 }
@@ -876,6 +1083,103 @@ complete_only = true
         assert!(error.to_string().contains("broken.json"));
     }
 
+    #[test]
+    fn expectations_include_unavailable_platform_and_preserve_plan_filter() {
+        let (_temp, ctx) = context(
+            r#"
+[[quality.assessment.deep_stages]]
+name = "unavailable-platform"
+command = ["just", "platform", "unavailable"]
+tools = ["host-specific-tool"]
+platforms = ["unavailable-os"]
+"#,
+        );
+        let args = AssessArgs {
+            depth: AssessmentDepth::Deep,
+            profile: AssessmentProfile::Complete,
+            baseline: None,
+            krate: None,
+            module: None,
+            reuse_existing: false,
+        };
+        let source = super::super::collect::capture_source(&ctx).expect("source");
+        let stages = plan(&args, &ctx, &source).expect("plan");
+        assert!(
+            !stages
+                .iter()
+                .any(|stage| stage.name == "unavailable-platform")
+        );
+
+        let expectations = tool_expectations(&ctx);
+        let expected = expectations
+            .iter()
+            .find(|item| item.tool == "host-specific-tool")
+            .expect("unavailable-platform expectation");
+        assert_eq!(expected.depth, DepthScope::DeepOnly);
+        assert_eq!(expected.profile, ProfileScope::All);
+        assert_eq!(expected.owner.as_deref(), Some("unavailable-platform"));
+    }
+
+    #[test]
+    fn built_in_stage_plans_attach_typed_expectations_and_aliases() {
+        let (_temp, ctx) = context("");
+        let args = AssessArgs {
+            depth: AssessmentDepth::Deep,
+            profile: AssessmentProfile::Complete,
+            baseline: None,
+            krate: None,
+            module: None,
+            reuse_existing: false,
+        };
+        let source = super::super::collect::capture_source(&ctx).expect("source");
+        let stages = plan(&args, &ctx, &source).expect("plan");
+
+        let architecture = stages
+            .iter()
+            .find(|stage| stage.name == "architecture")
+            .expect("architecture stage");
+        let arch_tool = architecture
+            .expectations
+            .iter()
+            .find(|item| item.tool == "architecture")
+            .expect("architecture expectation");
+        assert_eq!(
+            arch_tool.aliases,
+            ["cargo-depgraph", "cargo-modules-structure"]
+        );
+        let integration = architecture
+            .expectations
+            .iter()
+            .find(|item| item.tool == "integration-test-surfaces")
+            .expect("integration surface expectation");
+        assert_eq!(integration.profile, ProfileScope::CompleteOnly);
+
+        let similarity = stages
+            .iter()
+            .find(|stage| stage.name == "similarity")
+            .expect("similarity stage");
+        let sim_tool = similarity
+            .expectations
+            .iter()
+            .find(|item| item.tool == "similarity-native")
+            .expect("similarity expectation");
+        assert_eq!(sim_tool.aliases, ["similarity-rs"]);
+
+        let health = health_plan(&ctx);
+        let clippy = health
+            .expectations
+            .iter()
+            .find(|item| item.tool == "clippy")
+            .expect("clippy expectation");
+        let deny = health
+            .expectations
+            .iter()
+            .find(|item| item.tool == "cargo-deny")
+            .expect("cargo-deny expectation");
+        assert_eq!(clippy.depth, DepthScope::All);
+        assert_eq!(deny.depth, DepthScope::DeepOnly);
+    }
+
     #[cfg(unix)]
     mod native {
         use super::*;
@@ -897,6 +1201,7 @@ complete_only = true
                             "printf '%s' '{{\"status\":\"incomplete\"}}' > manifest.json; exit {exit}"
                         ),
                     ],
+                    expectations: Vec::new(),
                     expected_artifacts: vec![root.join("manifest.json")],
                     tools: vec!["architecture".to_owned()],
                     hard_invariant: false,

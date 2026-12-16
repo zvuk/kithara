@@ -9,8 +9,8 @@ define_derivable_check!(
     |name| format!("enum vocabulary macro {name}: use #[derive(kithara_derive::EnumStr)]")
 );
 
-fn check_source(source: &str) -> Vec<(String, usize)> {
-    derivable_support::collect_named_macros(source, |tokens| {
+fn check_source(file: &syn::File) -> Vec<(String, usize)> {
+    derivable_support::collect_named_macros(file, |tokens| {
         tokens.contains("const")
             && tokens.contains("fn")
             && tokens.contains("match")
@@ -20,7 +20,9 @@ fn check_source(source: &str) -> Vec<(String, usize)> {
 
 #[cfg(test)]
 mod tests {
-    use super::check_source;
+    fn check_source(source: &str) -> Vec<(String, usize)> {
+        super::super::runner::parsed_findings(source, super::check_source)
+    }
 
     #[test]
     fn reports_parallel_names_and_match() {

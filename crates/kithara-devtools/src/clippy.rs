@@ -227,7 +227,10 @@ mod tests {
     use std::path::PathBuf;
 
     use super::*;
-    use crate::common::project::{ProjectConfig, TestLaneConfig};
+    use crate::{
+        common::project::{ProjectConfig, TestLaneConfig},
+        testing::args_of,
+    };
 
     const FIXTURE_APPLE_TARGETS: AppleCfgScan = |roots| {
         Ok(roots
@@ -246,19 +249,13 @@ mod tests {
         Ctx::new(PathBuf::from("/workspace"), config)
     }
 
-    fn argv(cmd: &Command) -> Vec<String> {
-        cmd.get_args()
-            .map(|arg| arg.to_string_lossy().into_owned())
-            .collect()
-    }
-
     #[test]
     fn clippy_defaults_to_workspace() {
         let ctx = ctx_with_apple_lane();
         let cmd = build_clippy_command(&ctx, &ClippyArgs::default(), false, FIXTURE_APPLE_TARGETS)
             .unwrap();
         assert_eq!(
-            argv(&cmd),
+            args_of(&cmd),
             [
                 "clippy",
                 "--workspace",
@@ -325,7 +322,7 @@ mod tests {
         };
         let cmd = build_clippy_command(&ctx, &args, true, FIXTURE_APPLE_TARGETS).unwrap();
         assert_eq!(
-            argv(&cmd),
+            args_of(&cmd),
             [
                 "clippy",
                 "-p",
@@ -340,7 +337,7 @@ mod tests {
         let cmd = build_clippy_command(&ctx, &ClippyArgs::default(), true, FIXTURE_APPLE_TARGETS)
             .unwrap();
         assert_eq!(
-            argv(&cmd),
+            args_of(&cmd),
             [
                 "clippy",
                 "--workspace",
@@ -364,7 +361,7 @@ mod tests {
         };
         let cmd = build_clippy_command(&ctx, &args, true, FIXTURE_APPLE_TARGETS).unwrap();
         assert_eq!(
-            argv(&cmd),
+            args_of(&cmd),
             [
                 "clippy",
                 "-p",
@@ -385,11 +382,11 @@ mod tests {
     fn check_narrows_to_lane_packages_with_macos_features() {
         let ctx = ctx_with_apple_lane();
         assert_eq!(
-            argv(&build_check_command(&ctx, None, true).unwrap()),
+            args_of(&build_check_command(&ctx, None, true).unwrap()),
             ["check", "--workspace"]
         );
         assert_eq!(
-            argv(&build_check_command(&ctx, Some("apple"), true).unwrap()),
+            args_of(&build_check_command(&ctx, Some("apple"), true).unwrap()),
             [
                 "check",
                 "-p",

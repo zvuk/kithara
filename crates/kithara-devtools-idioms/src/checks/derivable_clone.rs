@@ -14,8 +14,8 @@ define_derivable_check!(
     |name| format!("structural Clone for {name}: use #[derive(Clone)] or derive_where instead")
 );
 
-fn check_source(source: &str) -> Vec<(String, usize)> {
-    check_impls(source, "Clone", |implementation| {
+fn check_source(file: &syn::File) -> Vec<(String, usize)> {
+    check_impls(file, "Clone", |implementation| {
         unspecialized(implementation)
             && implementation.items.len() == 1
             && implementation.items.iter().any(|item| {
@@ -84,7 +84,9 @@ fn self_field(expression: &Expr) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::check_source;
+    fn check_source(source: &str) -> Vec<(String, usize)> {
+        super::super::runner::parsed_findings(source, super::check_source)
+    }
 
     #[test]
     fn reports_fieldwise_clone() {

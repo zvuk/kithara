@@ -14,11 +14,8 @@ define_derivable_check!(
     )
 );
 
-fn check_source(source: &str) -> Vec<(String, usize)> {
-    let Ok(file) = syn::parse_file(source) else {
-        return Vec::new();
-    };
-    collect_scopes(&file)
+fn check_source(file: &syn::File) -> Vec<(String, usize)> {
+    collect_scopes(file)
         .into_iter()
         .flat_map(|scope| scope.impls.into_iter().filter_map(candidate))
         .collect()
@@ -85,7 +82,9 @@ fn rooted_in_self(expression: &Expr) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::check_source;
+    fn check_source(source: &str) -> Vec<(String, usize)> {
+        super::super::runner::parsed_findings(source, super::check_source)
+    }
 
     #[test]
     fn finds_newtype_unit_enum_and_projection_adapters() {

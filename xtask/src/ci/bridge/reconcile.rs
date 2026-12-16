@@ -1781,9 +1781,11 @@ mod tests {
         );
     }
 
-    #[test]
-    fn starting_or_recovering_a_pipeline_reports_the_current_merge_base_and_url() {
-        for discovered in [Vec::new(), vec![42]] {
+    fn assert_start_verification_reports(last_pass: Option<&str>, expected_description: &str) {
+        for (label, discovered) in [
+            ("start new pipeline", &[][..]),
+            ("recover existing pipeline", &[42][..]),
+        ] {
             let reports = RefCell::new(Vec::new());
             start_verification(
                 &VerificationAttempt {
@@ -1794,14 +1796,14 @@ mod tests {
                     config: &status_config(),
                     ready_follows: false,
                 },
-                &discovered,
-                None,
+                discovered,
+                last_pass,
                 || {
-                    assert!(discovered.is_empty());
+                    assert!(discovered.is_empty(), "{label}");
                     Ok(42)
                 },
                 |attempt, id| {
-                    assert_eq!((attempt, id), (1, 42));
+                    assert_eq!((attempt, id), (1, 42), "{label}");
                     Ok(())
                 },
                 |sha, state, description, url| {
@@ -1814,7 +1816,7 @@ mod tests {
                     Ok(())
                 },
                 |attempt, id| {
-                    assert_eq!((attempt, id), (1, 42));
+                    assert_eq!((attempt, id), (1, 42), "{label}");
                     Ok(())
                 },
             )
@@ -1825,56 +1827,28 @@ mod tests {
                 [(
                     "head".into(),
                     "pending".into(),
-                    "GitLab verification of the merge with release 0123456789ab running".into(),
+                    expected_description.into(),
                     Some(consts::STATUS_URL.into()),
-                )]
+                )],
+                "{label}",
             );
         }
     }
 
     #[test]
-    fn starting_or_recovering_a_pipeline_reports_the_older_pass_and_merge_risk() {
-        for discovered in [Vec::new(), vec![42]] {
-            let reports = RefCell::new(Vec::new());
-            start_verification(
-                &VerificationAttempt {
-                    head_sha: "head",
-                    base_sha: consts::STATUS_BASE,
-                    attempt: 1,
-                    scope: Scope::Full,
-                    config: &status_config(),
-                    ready_follows: false,
-                },
-                &discovered,
-                Some(consts::STATUS_OLD_BASE),
-                || {
-                    assert!(discovered.is_empty());
-                    Ok(42)
-                },
-                |_, _| Ok(()),
-                |sha, state, description, url| {
-                    reports.borrow_mut().push((
-                        sha.to_owned(),
-                        state.to_owned(),
-                        description.to_owned(),
-                        url.map(str::to_owned),
-                    ));
-                    Ok(())
-                },
-                |_, _| Ok(()),
-            )
-            .unwrap();
+    fn starting_or_recovering_a_pipeline_reports_the_current_merge_base_and_url() {
+        assert_start_verification_reports(
+            None,
+            "GitLab verification of the merge with release 0123456789ab running",
+        );
+    }
 
-            assert_eq!(
-                *reports.borrow(),
-                [(
-                    "head".into(),
-                    "pending".into(),
-                    "Merging now is at risk: release moved to 0123456789ab after the pass on 89abcdef0123; re-checking the merge".into(),
-                    Some(consts::STATUS_URL.into()),
-                )]
-            );
-        }
+    #[test]
+    fn starting_or_recovering_a_pipeline_reports_the_older_pass_and_merge_risk() {
+        assert_start_verification_reports(
+            Some(consts::STATUS_OLD_BASE),
+            "Merging now is at risk: release moved to 0123456789ab after the pass on 89abcdef0123; re-checking the merge",
+        );
     }
 
     fn observed_pr_reports(

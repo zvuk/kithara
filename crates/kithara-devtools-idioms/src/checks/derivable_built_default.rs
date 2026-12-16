@@ -13,8 +13,8 @@ define_derivable_check!(
     )
 );
 
-fn check_source(source: &str) -> Vec<(String, usize)> {
-    super::derivable_support::default_impl_findings(source, builder_build)
+fn check_source(file: &syn::File) -> Vec<(String, usize)> {
+    super::derivable_support::default_impl_findings(file, builder_build)
 }
 
 fn builder_build(statements: &[Stmt]) -> bool {
@@ -33,7 +33,9 @@ fn builder_build(statements: &[Stmt]) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::check_source;
+    fn check_source(source: &str) -> Vec<(String, usize)> {
+        super::super::runner::parsed_findings(source, super::check_source)
+    }
 
     #[test]
     fn reports_plain_builder_default() {

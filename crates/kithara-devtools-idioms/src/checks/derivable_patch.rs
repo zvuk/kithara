@@ -9,12 +9,9 @@ define_derivable_check!(DerivablePatch, derivable_patch, check_source, |_| {
     "verbose humantime patch attribute: use #[patch(humantime)]".to_owned()
 });
 
-fn check_source(source: &str) -> Vec<(String, usize)> {
-    let Ok(file) = syn::parse_file(source) else {
-        return Vec::new();
-    };
+fn check_source(file: &syn::File) -> Vec<(String, usize)> {
     let mut visitor = PatchVisitor::default();
-    visitor.visit_file(&file);
+    visitor.visit_file(file);
     visitor
         .findings
         .into_iter()
@@ -41,7 +38,9 @@ impl<'ast> Visit<'ast> for PatchVisitor {
 
 #[cfg(test)]
 mod tests {
-    use super::check_source;
+    fn check_source(source: &str) -> Vec<(String, usize)> {
+        super::super::runner::parsed_findings(source, super::check_source)
+    }
 
     #[test]
     fn reports_verbose_humantime_attribute() {

@@ -14,12 +14,9 @@ define_derivable_check!(
     )
 );
 
-fn check_source(source: &str) -> Vec<(String, usize)> {
-    let Ok(file) = syn::parse_file(source) else {
-        return Vec::new();
-    };
+fn check_source(file: &syn::File) -> Vec<(String, usize)> {
     let mut visitor = MirrorVisitor::default();
-    visitor.visit_file(&file);
+    visitor.visit_file(file);
     visitor.findings
 }
 
@@ -176,7 +173,9 @@ fn last(path: &Path) -> Option<&syn::Ident> {
 
 #[cfg(test)]
 mod tests {
-    use super::check_source;
+    fn check_source(source: &str) -> Vec<(String, usize)> {
+        super::super::runner::parsed_findings(source, super::check_source)
+    }
 
     #[test]
     fn reports_structs_and_complete_enum_matches() {

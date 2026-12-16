@@ -249,8 +249,18 @@ mod tests {
     }
 
     #[test]
-    fn cfg_density_ignores_test_only_item_ranges() {
-        let source = r#"
+    fn cfg_density_rejects_invalid_rust() {
+        let source = "#[cfg(unix)]\nfn broken( {\n#[cfg_attr(test, ignore)]\n";
+
+        assert!(count_cfg_attributes(source).is_err());
+    }
+
+    #[test]
+    fn cfg_density_counts_production_attributes() {
+        for (label, source, expected) in [
+            (
+                "ignores test-only item ranges",
+                r#"
 #[cfg(target_arch = "wasm32")]
 fn production() {}
 
@@ -262,14 +272,12 @@ mod tests {
     #[cfg_attr(feature = "fixture-b", ignore)]
     fn fixture_b() {}
 }
-"#;
-
-        assert_eq!(count_cfg_attributes(source).unwrap(), 1);
-    }
-
-    #[test]
-    fn cfg_density_counts_unknown_production_predicates() {
-        let source = r#"
+"#,
+                1,
+            ),
+            (
+                "counts unknown production predicates",
+                r#"
 #[cfg(not(test))]
 fn non_test_build() {}
 
@@ -278,21 +286,12 @@ fn native() {}
 
 #[cfg_attr(feature = "trace", derive(Debug))]
 struct Trace;
-"#;
-
-        assert_eq!(count_cfg_attributes(source).unwrap(), 1);
-    }
-
-    #[test]
-    fn cfg_density_rejects_invalid_rust() {
-        let source = "#[cfg(unix)]\nfn broken( {\n#[cfg_attr(test, ignore)]\n";
-
-        assert!(count_cfg_attributes(source).is_err());
-    }
-
-    #[test]
-    fn cfg_density_counts_nested_conditional_existence() {
-        let source = r#"
+"#,
+                1,
+            ),
+            (
+                "counts nested conditional existence",
+                r#"
 #[cfg_attr(feature = "bindings", derive(uniffi::Record))]
 struct Record;
 #[cfg_attr(unix, cfg(feature = "native"))]
@@ -301,14 +300,12 @@ fn native() {}
 fn codec() {}
 #[cfg_attr(feature = "bindings", derive(Debug), cfg(feature = "record"))]
 struct OptionalRecord;
-"#;
-
-        assert_eq!(count_cfg_attributes(source).unwrap(), 3);
-    }
-
-    #[test]
-    fn cfg_density_respects_production_and_nested_test_predicates() {
-        let source = r#"
+"#,
+                3,
+            ),
+            (
+                "respects production and nested test predicates",
+                r#"
 #[cfg(any(test, feature = "mock"))]
 fn production_mock() {}
 #[cfg_attr(all(), cfg(test))]
@@ -318,28 +315,24 @@ fn test_fixture() {
 }
 #[cfg(not(not(test)))]
 fn double_negated_test() {}
-"#;
-
-        assert_eq!(count_cfg_attributes(source).unwrap(), 1);
-    }
-
-    #[test]
-    fn cfg_density_ignores_test_only_attribute_effects() {
-        let source = r#"
+"#,
+                1,
+            ),
+            (
+                "ignores test-only attribute effects",
+                r#"
 #[cfg_attr(test, cfg(unix))]
 fn test_only_attribute() {}
 #[cfg_attr(test, cfg_attr(feature = "native", cfg(unix)))]
 fn nested_test_only_attribute() {}
 #[cfg_attr(any(test, feature = "native"), cfg(unix))]
 fn production_attribute() {}
-"#;
-
-        assert_eq!(count_cfg_attributes(source).unwrap(), 1);
-    }
-
-    #[test]
-    fn cfg_density_excludes_boundaries_but_keeps_scattered_gates() {
-        let source = r#"
+"#,
+                1,
+            ),
+            (
+                "excludes boundaries but keeps scattered gates",
+                r#"
 #[cfg(feature = "file")]
 mod file;
 #[cfg_attr(unix, cfg(feature = "file"))]
@@ -362,28 +355,30 @@ pub mod audio {
         descriptor: u64,
     }
 }
-"#;
-
-        assert_eq!(count_cfg_attributes(source).unwrap(), 4);
+"#,
+                4,
+            ),
+        ] {
+            assert_eq!(count_cfg_attributes(source).unwrap(), expected, "{label}");
+        }
     }
 
     #[test]
-    fn cfg_density_counts_all_attributes_on_the_same_line() {
-        let source = "#[cfg(unix)] #[cfg(feature = \"native\")] fn native() {}";
-
-        assert_eq!(count_cfg_attributes(source).unwrap(), 2);
-    }
-
-    #[test]
-    fn cfg_density_keeps_production_gates_beside_test_items() {
-        let source = "#[cfg(test)] fn fixture() {} #[cfg(unix)] fn native() {}";
-
-        assert_eq!(count_cfg_attributes(source).unwrap(), 1);
-    }
-
-    #[test]
-    fn cfg_density_keeps_macro_gates_but_ignores_quoted_text() {
-        let source = r##"
+    fn cfg_density_counts_inline_and_macro_attributes() {
+        for (label, source, expected) in [
+            (
+                "counts all attributes on the same line",
+                "#[cfg(unix)] #[cfg(feature = \"native\")] fn native() {}",
+                2,
+            ),
+            (
+                "keeps production gates beside test items",
+                "#[cfg(test)] fn fixture() {} #[cfg(unix)] fn native() {}",
+                1,
+            ),
+            (
+                "keeps macro gates but ignores quoted text",
+                r##"
 macro_rules! dispatch {
     ($resource:expr) => {
         match $resource {
@@ -394,14 +389,12 @@ macro_rules! dispatch {
     };
 }
 const DOCUMENTATION: &str = "#[cfg(unix)]";
-"##;
-
-        assert_eq!(count_cfg_attributes(source).unwrap(), 1);
-    }
-
-    #[test]
-    fn cfg_density_ignores_test_only_rust_items_inside_macros() {
-        let source = r#"
+"##,
+                1,
+            ),
+            (
+                "ignores test-only rust items inside macros",
+                r#"
 macro_rules! declarations {
     () => {
         #[cfg(test)]
@@ -421,14 +414,12 @@ macro_rules! declarations {
         }
     };
 }
-"#;
-
-        assert_eq!(count_cfg_attributes(source).unwrap(), 2);
-    }
-
-    #[test]
-    fn cfg_density_uses_test_ownership_inside_macro_impl_trait_and_foreign_items() {
-        let source = r#"
+"#,
+                2,
+            ),
+            (
+                "uses test ownership inside macro impl trait and foreign items",
+                r#"
 macro_rules! declarations {
     () => {
         impl State {
@@ -458,8 +449,11 @@ macro_rules! declarations {
         }
     };
 }
-"#;
-
-        assert_eq!(count_cfg_attributes(source).unwrap(), 3);
+"#,
+                3,
+            ),
+        ] {
+            assert_eq!(count_cfg_attributes(source).unwrap(), expected, "{label}");
+        }
     }
 }

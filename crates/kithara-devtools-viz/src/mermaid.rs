@@ -89,14 +89,28 @@ pub(crate) fn render_set(model: &DiagramModel, details: Vec<DetailDiagram>) -> R
         });
     }
 
-    let children = model_children(model);
+    let nodes = model
+        .nodes
+        .iter()
+        .map(|node| (&node.id, node))
+        .collect::<BTreeMap<_, _>>();
+    let parents = model
+        .nodes
+        .iter()
+        .filter_map(|node| {
+            node.parent
+                .as_ref()
+                .map(|parent| (node.id.clone(), parent.clone()))
+        })
+        .collect::<BTreeMap<_, _>>();
+    let children = model_children(model, &nodes);
     let roots = model
         .nodes
         .iter()
         .filter(|node| {
             node.parent
                 .as_ref()
-                .is_none_or(|parent| !model.nodes.iter().any(|candidate| &candidate.id == parent))
+                .is_none_or(|parent| !nodes.contains_key(parent))
         })
         .map(|node| node.id.clone())
         .collect::<BTreeSet<_>>();
@@ -106,7 +120,7 @@ pub(crate) fn render_set(model: &DiagramModel, details: Vec<DetailDiagram>) -> R
             index_nodes.extend(descendants.iter().cloned());
         }
     }
-    let index = render(&reproject(model, &index_nodes))?;
+    let index = render(&reproject(model, &parents, &index_nodes))?;
 
     let mut covered = index_nodes;
     let mut pages = Vec::new();
@@ -117,9 +131,9 @@ pub(crate) fn render_set(model: &DiagramModel, details: Vec<DetailDiagram>) -> R
         let visible = descendants.iter().cloned().collect::<BTreeSet<_>>();
         covered.extend(visible.iter().cloned());
         let suffix = node_id(&node.id).trim_start_matches("n_").to_string();
-        let page_model = reproject(model, &visible);
+        let page_model = reproject(model, &parents, &visible);
         pages.push(DiagramPage {
-            label: contour_label(model, &node.id),
+            label: contour_label(&nodes, &node.id),
             path: format!("contours/{suffix}"),
             parent: None,
             document_file: format!("contours/{suffix}.md"),
@@ -251,18 +265,16 @@ pub(crate) fn render(model: &DiagramModel) -> Result<String> {
     Ok(output)
 }
 
-fn model_children(model: &DiagramModel) -> BTreeMap<NodeId, Vec<NodeId>> {
-    let visible = model
-        .nodes
-        .iter()
-        .map(|node| node.id.clone())
-        .collect::<BTreeSet<_>>();
+fn model_children(
+    model: &DiagramModel,
+    nodes: &BTreeMap<&NodeId, &DiagramNode>,
+) -> BTreeMap<NodeId, Vec<NodeId>> {
     let mut children = BTreeMap::<NodeId, Vec<NodeId>>::new();
     for node in &model.nodes {
         if let Some(parent) = node
             .parent
             .as_ref()
-            .filter(|parent| visible.contains(*parent))
+            .filter(|parent| nodes.contains_key(*parent))
         {
             children
                 .entry(parent.clone())
@@ -276,22 +288,17 @@ fn model_children(model: &DiagramModel) -> BTreeMap<NodeId, Vec<NodeId>> {
     children
 }
 
-fn reproject(model: &DiagramModel, visible: &BTreeSet<NodeId>) -> DiagramModel {
-    let parents = model
-        .nodes
-        .iter()
-        .filter_map(|node| {
-            node.parent
-                .as_ref()
-                .map(|parent| (node.id.clone(), parent.clone()))
-        })
-        .collect::<BTreeMap<_, _>>();
+fn reproject(
+    model: &DiagramModel,
+    parents: &BTreeMap<NodeId, NodeId>,
+    visible: &BTreeSet<NodeId>,
+) -> DiagramModel {
     let mut edges = BTreeMap::new();
     for edge in &model.edges {
-        let Some(source) = graph::nearest_listed_ancestor(&edge.source, visible, &parents) else {
+        let Some(source) = graph::nearest_listed_ancestor(&edge.source, visible, parents) else {
             continue;
         };
-        let Some(target) = graph::nearest_listed_ancestor(&edge.target, visible, &parents) else {
+        let Some(target) = graph::nearest_listed_ancestor(&edge.target, visible, parents) else {
             continue;
         };
         if source == target {
@@ -323,12 +330,7 @@ fn reproject(model: &DiagramModel, visible: &BTreeSet<NodeId>) -> DiagramModel {
     }
 }
 
-fn contour_label(model: &DiagramModel, id: &NodeId) -> String {
-    let nodes = model
-        .nodes
-        .iter()
-        .map(|node| (&node.id, node))
-        .collect::<BTreeMap<_, _>>();
+fn contour_label(nodes: &BTreeMap<&NodeId, &DiagramNode>, id: &NodeId) -> String {
     let mut labels = Vec::new();
     let mut current = Some(id);
     while let Some(node_id) = current {

@@ -11,8 +11,8 @@ define_derivable_check!(
     |name| format!("structural Default for {name}: use #[derive(Default)] or derive_where")
 );
 
-fn check_source(source: &str) -> Vec<(String, usize)> {
-    super::derivable_support::default_impl_findings(source, structural)
+fn check_source(file: &syn::File) -> Vec<(String, usize)> {
+    super::derivable_support::default_impl_findings(file, structural)
 }
 
 fn structural(statements: &[Stmt]) -> bool {
@@ -78,7 +78,9 @@ fn neutral(expression: &Expr) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::check_source;
+    fn check_source(source: &str) -> Vec<(String, usize)> {
+        super::super::runner::parsed_findings(source, super::check_source)
+    }
 
     #[test]
     fn reports_structural_defaults() {

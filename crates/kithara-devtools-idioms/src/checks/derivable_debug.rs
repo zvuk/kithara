@@ -11,8 +11,8 @@ define_derivable_check!(
     |name| format!("mechanical Debug for {name}: use std or derive_more::Debug instead")
 );
 
-fn check_source(source: &str) -> Vec<(String, usize)> {
-    check_impls(source, "Debug", |implementation| {
+fn check_source(file: &syn::File) -> Vec<(String, usize)> {
+    check_impls(file, "Debug", |implementation| {
         implementation.items.len() == 1
             && implementation.items.iter().any(|item| {
                 matches!(item, ImplItem::Fn(function) if function.sig.ident == "fmt" && mechanical(&function.block.stmts))
@@ -47,7 +47,9 @@ fn rooted_in_self(expression: &Expr) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::check_source;
+    fn check_source(source: &str) -> Vec<(String, usize)> {
+        super::super::runner::parsed_findings(source, super::check_source)
+    }
 
     #[test]
     fn reports_transparent_debug() {

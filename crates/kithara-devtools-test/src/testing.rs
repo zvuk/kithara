@@ -11,6 +11,13 @@ pub(crate) fn root() -> PathBuf {
     package().join("../..")
 }
 
+pub(crate) fn args_of(command: &Command) -> Vec<String> {
+    command
+        .get_args()
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .collect()
+}
+
 pub(crate) fn active_toolchain(root: &Path) -> String {
     if let Some(toolchain) = std::env::var("RUSTUP_TOOLCHAIN")
         .ok()

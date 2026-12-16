@@ -14,10 +14,7 @@ define_derivable_check!(
     |name| format!("unit-struct Serialize for {name}: use #[derive(Serialize)]")
 );
 
-fn check_source(source: &str) -> Vec<(String, usize)> {
-    let Ok(file) = syn::parse_file(source) else {
-        return Vec::new();
-    };
+fn check_source(file: &syn::File) -> Vec<(String, usize)> {
     let unit_structs = file
         .items
         .iter()
@@ -32,7 +29,7 @@ fn check_source(source: &str) -> Vec<(String, usize)> {
         unit_structs,
         findings: Vec::new(),
     };
-    visitor.visit_file(&file);
+    visitor.visit_file(file);
     visitor.findings
 }
 
@@ -74,7 +71,9 @@ fn unit_serialization(statements: &[Stmt], type_name: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::check_source;
+    fn check_source(source: &str) -> Vec<(String, usize)> {
+        super::super::runner::parsed_findings(source, super::check_source)
+    }
 
     #[test]
     fn reports_matching_unit_struct_wire() {

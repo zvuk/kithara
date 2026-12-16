@@ -9,6 +9,7 @@ use serde_yaml_ng::{Mapping, Value};
 
 mod changes;
 mod deps_deny;
+mod linux_policy;
 mod throughput;
 
 fn workspace_root() -> PathBuf {

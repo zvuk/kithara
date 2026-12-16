@@ -1,4 +1,5 @@
 use std::{
+    ffi::c_int,
     io::Read as _,
     process::{Child, Command, ExitStatus, Output, Stdio},
     sync::{
@@ -140,8 +141,7 @@ pub(crate) fn stop(child: &mut Child, what: &str) -> Result<ExitStatus> {
 }
 
 pub(crate) fn check(cancel: Option<&Cancel>) -> Result<()> {
-    let signal = cancel.map_or(0, |cancel| cancel.pending.load(Ordering::SeqCst));
-    if signal != 0 {
+    if let Some(signal) = cancel.and_then(Cancel::signal) {
         bail!("run cancelled by signal {signal}");
     }
     Ok(())
@@ -301,7 +301,7 @@ fn reap(child: &mut Child, grace: Duration, what: &str) -> Result<Option<ExitSta
     }
 }
 
-/// Record SIGINT/SIGTERM until the run has released its resources.
+/// Record registered termination signals until the run has released its resources.
 /// Dropping registrations does not restore default signal dispositions.
 pub(crate) struct Cancel {
     pending: Arc<AtomicUsize>,
@@ -310,18 +310,31 @@ pub(crate) struct Cancel {
 
 impl Cancel {
     pub(crate) fn install() -> Result<Self> {
-        let pending = Arc::new(AtomicUsize::new(0));
-        let mut registrations = Vec::new();
-        for signal in [SIGINT, SIGTERM] {
-            let value = usize::try_from(signal).context("signal number out of range")?;
-            let registration = flag::register_usize(signal, Arc::clone(&pending), value)
-                .with_context(|| format!("installing the handler for signal {signal}"))?;
-            registrations.push(registration);
+        Self::install_signals(&[SIGINT, SIGTERM])
+    }
+
+    pub(crate) fn install_signals(signals: &[c_int]) -> Result<Self> {
+        let mut cancel = Self {
+            pending: Arc::new(AtomicUsize::new(0)),
+            registrations: Vec::with_capacity(signals.len()),
+        };
+        for &signal in signals {
+            cancel.register(signal)?;
         }
-        Ok(Self {
-            pending,
-            registrations,
-        })
+        Ok(cancel)
+    }
+
+    pub(crate) fn signal(&self) -> Option<usize> {
+        let signal = self.pending.load(Ordering::SeqCst);
+        (signal != 0).then_some(signal)
+    }
+
+    fn register(&mut self, signal: c_int) -> Result<()> {
+        let value = usize::try_from(signal).context("signal number out of range")?;
+        let registration = flag::register_usize(signal, Arc::clone(&self.pending), value)
+            .with_context(|| format!("installing the handler for signal {signal}"))?;
+        self.registrations.push(registration);
+        Ok(())
     }
 }
 
@@ -330,5 +343,31 @@ impl Drop for Cancel {
         for registration in self.registrations.drain(..) {
             low_level::unregister(registration);
         }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use crate::testing::signals;
+
+    #[test]
+    fn partial_registration_failure_rolls_back_and_drop_unregisters_signals() {
+        let _signals = signals();
+        let mut cancel = Cancel::install_signals(&[SIGINT]).unwrap();
+        assert_eq!(cancel.signal(), None);
+        let registered = cancel.registrations.clone();
+        assert_eq!(registered.len(), 1);
+        assert!(cancel.register(-1).is_err());
+        assert_eq!(cancel.registrations.len(), 1);
+        drop(cancel);
+        for id in registered {
+            assert!(
+                !low_level::unregister(id),
+                "dropping Cancel must unregister every earlier signal handler"
+            );
+        }
+
+        assert!(Cancel::install_signals(&[SIGTERM, -1]).is_err());
     }
 }

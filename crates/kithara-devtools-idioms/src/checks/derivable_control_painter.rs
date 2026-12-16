@@ -13,8 +13,8 @@ define_derivable_check!(
     )
 );
 
-fn check_source(source: &str) -> Vec<(String, usize)> {
-    check_impls(source, "ControlPainter", |implementation| {
+fn check_source(file: &syn::File) -> Vec<(String, usize)> {
+    check_impls(file, "ControlPainter", |implementation| {
         implementation.attrs.is_empty() && structural_painter(implementation)
     })
 }
@@ -44,7 +44,9 @@ fn structural_painter(implementation: &ItemImpl) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::check_source;
+    fn check_source(source: &str) -> Vec<(String, usize)> {
+        super::super::runner::parsed_findings(source, super::check_source)
+    }
 
     #[test]
     fn reports_direct_paint_with_optional_pointer_policy() {

@@ -1,15 +1,15 @@
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
     fmt,
     fs::{self, File, OpenOptions},
     io::{Read, Write},
-    path::{Component, Path, PathBuf},
+    path::{Path, PathBuf},
     time::SystemTime,
 };
 
 use anyhow::{Context, Result, bail, ensure};
 use clap::ValueEnum;
-use kithara_devtools_context::common::project::StressEvidenceConfig;
+use kithara_devtools_context::common::project::{StressEvidenceConfig, validate_stress_env_policy};
 use kithara_devtools_test::ResolvedLane;
 use serde::{Deserialize, Serialize};
 
@@ -560,84 +560,13 @@ impl Manifest {
 }
 
 fn validate_policy(policy: &PolicySnapshot) -> Result<()> {
-    let mut removed = BTreeSet::new();
-    for key in &policy.remove_env {
-        validate_env_key(key)?;
-        ensure!(
-            removed.insert(key.as_str()),
-            "manifest policy environment key {key:?} is removed more than once"
-        );
-    }
-    let mut assigned = BTreeSet::new();
-    for key in policy.set_env.keys() {
-        validate_env_key(key)?;
-        assigned.insert(key.as_str());
-    }
-    for (key, path) in &policy.raw_path_env {
-        validate_env_key(key)?;
-        ensure!(
-            assigned.insert(key.as_str()),
-            "manifest policy environment key {key:?} has conflicting assignments"
-        );
-        ensure!(
-            safe_relative_path(path),
-            "manifest policy raw path for {key:?} is not a safe relative path"
-        );
-    }
-    for (field, value) in [
-        (
-            "envelope_schema",
-            policy.evidence.envelope_schema.as_deref(),
-        ),
-        (
-            "envelope_marker",
-            policy.evidence.envelope_marker.as_deref(),
-        ),
-        (
-            "envelope_text_field",
-            policy.evidence.envelope_text_field.as_deref(),
-        ),
-        ("line_marker", policy.evidence.line_marker.as_deref()),
-        (
-            "primitive_marker",
-            policy.evidence.primitive_marker.as_deref(),
-        ),
-        ("holder_marker", policy.evidence.holder_marker.as_deref()),
-        ("wait_marker", policy.evidence.wait_marker.as_deref()),
-    ] {
-        validate_optional_text(field, value)?;
-    }
-    for marker in policy
-        .evidence
-        .envelope_suffix_markers
-        .iter()
-        .chain(&policy.evidence.direct_markers)
-        .chain(&policy.evidence.source_excludes)
-    {
-        ensure!(
-            !marker.trim().is_empty(),
-            "manifest policy contains an empty evidence marker"
-        );
-    }
-    Ok(())
-}
-
-fn validate_env_key(key: &str) -> Result<()> {
-    ensure!(
-        !key.trim().is_empty(),
-        "manifest policy environment key is empty"
-    );
-    Ok(())
-}
-
-fn validate_optional_text(field: &str, value: Option<&str>) -> Result<()> {
-    if let Some(value) = value {
-        ensure!(
-            !value.trim().is_empty(),
-            "manifest policy field {field} is empty"
-        );
-    }
-    Ok(())
+    validate_stress_env_policy(
+        "manifest policy",
+        &policy.remove_env,
+        &policy.set_env,
+        &policy.raw_path_env,
+    )?;
+    policy.evidence.validate("manifest policy evidence")
 }
 
 fn validate_timing_state(timing: &Timing, pressure: &Pressure) -> Result<()> {
@@ -660,13 +589,6 @@ fn validate_timing_state(timing: &Timing, pressure: &Pressure) -> Result<()> {
         }
         _ => bail!("manifest finalization fields are inconsistent"),
     }
-}
-
-fn safe_relative_path(value: &str) -> bool {
-    !value.trim().is_empty()
-        && Path::new(value)
-            .components()
-            .all(|component| matches!(component, Component::Normal(_)))
 }
 
 fn write_and_publish(temporary: &Path, destination: &Path, contents: &[u8]) -> Result<()> {

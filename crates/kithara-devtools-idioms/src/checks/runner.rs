@@ -12,7 +12,7 @@ use syn::{ExprForLoop, ExprPath, Pat, PatIdent, spanned::Spanned, visit, visit::
 use super::Context;
 use crate::config::DerivableSeverity;
 
-/// Shared file-walking runner for derivable checks that scan source text.
+/// Shared file-walking runner for derivable checks that scan a captured AST.
 pub(super) struct DerivableRule {
     pub(super) id: &'static str,
     pub(super) enabled: bool,
@@ -20,11 +20,14 @@ pub(super) struct DerivableRule {
 }
 
 impl DerivableRule {
-    /// Walk scoped `.rs` files, emit keyed violations, and sort by `key`.
+    /// Walk scoped `.rs` files from the held scan generation and sort by `key`.
+    ///
+    /// A read failure from that generation is returned. A file that does not
+    /// parse contributes no findings.
     pub(super) fn run(
         &self,
         ctx: &Context<'_>,
-        check_source: impl Fn(&str) -> Vec<(String, usize)>,
+        check_file: impl Fn(&syn::File) -> Vec<(String, usize)>,
         format_message: impl Fn(&str) -> String,
     ) -> Result<Vec<Violation>> {
         if !self.enabled {
@@ -32,9 +35,12 @@ impl DerivableRule {
         }
         let mut out = Vec::new();
         for path in ctx.scan.rs_files(ctx.scope)?.iter() {
-            let source = fs::read_to_string(path)?;
+            let (_source, parsed) = ctx.source_file(path)?;
+            let Some(file) = parsed else {
+                continue;
+            };
             let relative = relative_to(ctx.workspace_root, path).to_string_lossy();
-            for (name, line) in check_source(&source) {
+            for (name, line) in check_file(&file) {
                 let key = format!("{relative}:{line}:0");
                 let message = format_message(&name);
                 out.push(violation_with_severity(
@@ -258,16 +264,6 @@ pub(super) fn run_accumulator_loops(
     })
 }
 
-pub(super) fn parse_file_findings<T>(source: &str, scan: impl FnOnce(&syn::File) -> T) -> T
-where
-    T: Default,
-{
-    let Ok(file) = syn::parse_file(source) else {
-        return T::default();
-    };
-    scan(&file)
-}
-
 /// Collect violations from scanned sources and sort by `key`.
 pub(super) fn walk_sorted_violations(
     ctx: &Context<'_>,
@@ -329,6 +325,18 @@ pub(super) fn single_ident_path(path: &ExprPath) -> Option<String> {
     Some(path.path.segments[0].ident.to_string())
 }
 
+/// Run an AST detector on a string fixture. Unparseable fixtures yield no findings.
+#[cfg(test)]
+pub(super) fn parsed_findings(
+    source: &str,
+    scan: impl FnOnce(&syn::File) -> Vec<(String, usize)>,
+) -> Vec<(String, usize)> {
+    let Ok(file) = syn::parse_file(source) else {
+        return Vec::new();
+    };
+    scan(&file)
+}
+
 #[cfg(test)]
 pub(super) fn suppress_fixture_count(
     src: &str,
@@ -355,8 +363,12 @@ mod tests {
     use super::*;
     use crate::config::IdiomsConfig;
 
-    fn flagged_source(source: &str) -> Vec<(String, usize)> {
-        if source.contains("FLAG") {
+    fn flagged_source(file: &syn::File) -> Vec<(String, usize)> {
+        let flagged = file
+            .items
+            .iter()
+            .any(|item| matches!(item, syn::Item::Const(constant) if constant.ident == "FLAG"));
+        if flagged {
             vec![("Item".into(), 1)]
         } else {
             Vec::new()
@@ -480,6 +492,142 @@ mod tests {
                 "crates/demo/src/z_second.rs:1:0",
             ]
         );
+        assert_eq!(out[0].message, "hit Item");
+        assert_eq!(out[0].check, "test_rule");
+    }
+
+    #[test]
+    fn derivable_rule_analyzes_scan_for_file_held_source_not_disk_replacement() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let src_dir = dir.path().join("crates/demo/src");
+        fs::create_dir_all(&src_dir).expect("mkdir");
+        let path = src_dir.join("held.rs");
+        let old = "const FLAG: u8 = 1;\n";
+        let new = "const CLEAN: u8 = 1;\n";
+        fs::write(&path, old).expect("write captured source");
+
+        let parent = Scan::new(dir.path());
+        let view = parent.for_file(&path);
+        assert_eq!(
+            view.source(&path).expect("held generation").as_str(),
+            old,
+            "precondition: for_file captured the old bytes"
+        );
+        fs::write(&path, new).expect("overwrite physical file");
+        assert_eq!(
+            fs::read_to_string(&path).expect("disk after overwrite"),
+            new,
+            "precondition: disk now holds the replacement"
+        );
+
+        let metadata = MetadataCommand::new()
+            .no_deps()
+            .exec()
+            .expect("workspace metadata");
+        let config = IdiomsConfig::default();
+        let scope = Scope::default();
+        let indexes = kithara_devtools_ratchet::SharedIndexes::default();
+        let ctx = Context {
+            config: &config,
+            metadata: &metadata,
+            workspace_root: dir.path(),
+            scope: &scope,
+            scan: &view,
+            indexes: &indexes,
+            redundant_accessors: None,
+        };
+        let (held, _) = ctx.source_file(&path).expect("source_file");
+        assert_eq!(
+            held.as_str(),
+            old,
+            "Context still exposes the held generation"
+        );
+
+        let rule = DerivableRule {
+            id: "test_rule",
+            enabled: true,
+            severity: DerivableSeverity::Warn,
+        };
+        let out = rule
+            .run(&ctx, flagged_source, |name| format!("hit {name}"))
+            .expect("run");
+        let keys: Vec<&str> = out.iter().map(|v| v.key.as_str()).collect();
+        assert_eq!(keys, vec!["crates/demo/src/held.rs:1:0"]);
+        assert_eq!(out[0].message, "hit Item");
+        assert_eq!(out[0].check, "test_rule");
+    }
+
+    #[test]
+    fn derivable_rule_read_failure_stays_an_error_without_disk_fallback() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let src_dir = dir.path().join("crates/demo/src");
+        fs::create_dir_all(&src_dir).expect("mkdir");
+        let path = src_dir.join("missing.rs");
+        let parent = Scan::new(dir.path());
+        let view = parent.for_file(&path);
+        fs::write(&path, "const FLAG: u8 = 1;\n").expect("write after capture");
+
+        let metadata = MetadataCommand::new()
+            .no_deps()
+            .exec()
+            .expect("workspace metadata");
+        let config = IdiomsConfig::default();
+        let scope = Scope::default();
+        let indexes = kithara_devtools_ratchet::SharedIndexes::default();
+        let ctx = Context {
+            config: &config,
+            metadata: &metadata,
+            workspace_root: dir.path(),
+            scope: &scope,
+            scan: &view,
+            indexes: &indexes,
+            redundant_accessors: None,
+        };
+        let rule = DerivableRule {
+            id: "test_rule",
+            enabled: true,
+            severity: DerivableSeverity::Warn,
+        };
+        let err = rule
+            .run(&ctx, flagged_source, |name| format!("hit {name}"))
+            .expect_err("unreadable generation");
+        assert_eq!(err.to_string(), format!("read {}", path.display()));
+    }
+
+    #[test]
+    fn derivable_rule_malformed_source_yields_no_findings() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let src_dir = dir.path().join("crates/demo/src");
+        fs::create_dir_all(&src_dir).expect("mkdir");
+        fs::write(src_dir.join("bad.rs"), "const FLAG: u8 = 1;\n impl {").expect("write malformed");
+        fs::write(src_dir.join("flag.rs"), "const FLAG: u8 = 1;\n").expect("write flag");
+        let scan = Scan::new(dir.path());
+        let metadata = MetadataCommand::new()
+            .no_deps()
+            .exec()
+            .expect("workspace metadata");
+        let config = IdiomsConfig::default();
+        let scope = Scope::default();
+        let indexes = kithara_devtools_ratchet::SharedIndexes::default();
+        let ctx = Context {
+            config: &config,
+            metadata: &metadata,
+            workspace_root: dir.path(),
+            scope: &scope,
+            scan: &scan,
+            indexes: &indexes,
+            redundant_accessors: None,
+        };
+        let rule = DerivableRule {
+            id: "test_rule",
+            enabled: true,
+            severity: DerivableSeverity::Warn,
+        };
+        let out = rule
+            .run(&ctx, flagged_source, |name| format!("hit {name}"))
+            .expect("run");
+        let keys: Vec<&str> = out.iter().map(|v| v.key.as_str()).collect();
+        assert_eq!(keys, vec!["crates/demo/src/flag.rs:1:0"]);
         assert_eq!(out[0].message, "hit Item");
         assert_eq!(out[0].check, "test_rule");
     }

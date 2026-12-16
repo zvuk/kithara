@@ -13,8 +13,8 @@ define_derivable_check!(
     )
 );
 
-fn check_source(source: &str) -> Vec<(String, usize)> {
-    check_impls(source, "Control", |implementation| {
+fn check_source(file: &syn::File) -> Vec<(String, usize)> {
+    check_impls(file, "Control", |implementation| {
         implementation.attrs.is_empty() && structural_control(implementation)
     })
 }
@@ -52,7 +52,9 @@ fn structural_size(expr: &Expr) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::check_source;
+    fn check_source(source: &str) -> Vec<(String, usize)> {
+        super::super::runner::parsed_findings(source, super::check_source)
+    }
 
     #[test]
     fn reports_field_fixed_and_composition_forms() {

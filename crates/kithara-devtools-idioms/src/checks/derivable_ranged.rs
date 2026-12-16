@@ -18,12 +18,9 @@ define_derivable_check!(
     )
 );
 
-fn check_source(source: &str) -> Vec<(String, usize)> {
-    let Ok(file) = syn::parse_file(source) else {
-        return Vec::new();
-    };
+fn check_source(file: &syn::File) -> Vec<(String, usize)> {
     let mut out = Vec::new();
-    for scope in collect_scopes(&file) {
+    for scope in collect_scopes(file) {
         for item in scope.structs {
             let line = item.ident.span().start().line;
             let Fields::Unnamed(fields) = &item.fields else {
@@ -196,7 +193,9 @@ impl<'ast> Visit<'ast> for RangeScan<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::check_source;
+    fn check_source(source: &str) -> Vec<(String, usize)> {
+        super::super::runner::parsed_findings(source, super::check_source)
+    }
 
     /// The shape `Tempo` had before the derive: a bound pair plus a
     /// `contains` check in the constructor.

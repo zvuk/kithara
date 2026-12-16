@@ -29,30 +29,24 @@ use super::Context;
 use crate::config::DerivableSeverity;
 
 pub(super) fn check_impls(
-    source: &str,
+    file: &syn::File,
     trait_name: &str,
     predicate: impl Fn(&ItemImpl) -> bool,
 ) -> Vec<(String, usize)> {
-    let Ok(file) = syn::parse_file(source) else {
-        return Vec::new();
-    };
     let mut visitor = DerivableVisitor {
         trait_name,
         predicate,
         findings: Vec::new(),
     };
-    visitor.visit_file(&file);
+    visitor.visit_file(file);
     visitor.findings
 }
 
 /// Collect named `macro_rules!` items whose token text matches `predicate`.
 pub(super) fn collect_named_macros(
-    source: &str,
+    file: &syn::File,
     mut predicate: impl FnMut(&str) -> bool,
 ) -> Vec<(String, usize)> {
-    let Ok(file) = syn::parse_file(source) else {
-        return Vec::new();
-    };
     let mut out = Vec::new();
     collect_named_macros_in(&file.items, &mut predicate, &mut out);
     out
@@ -442,10 +436,10 @@ fn impl_trait(impl_block: &ItemImpl) -> Option<&Path> {
 }
 
 pub(super) fn default_impl_findings(
-    source: &str,
+    file: &syn::File,
     stmt_ok: impl Fn(&[Stmt]) -> bool,
 ) -> Vec<(String, usize)> {
-    check_impls(source, "Default", |implementation| {
+    check_impls(file, "Default", |implementation| {
         implementation.items.len() == 1
             && implementation.items.iter().any(|item| {
                 matches!(item, ImplItem::Fn(function) if function.sig.ident == "default" && stmt_ok(&function.block.stmts))
@@ -1101,7 +1095,24 @@ fn coalesce_deref_mut(
 
 #[cfg(test)]
 mod tests {
-    use super::{check_impls, collect_named_macros};
+    fn check_impls(
+        source: &str,
+        trait_name: &str,
+        predicate: impl Fn(&syn::ItemImpl) -> bool,
+    ) -> Vec<(String, usize)> {
+        super::super::runner::parsed_findings(source, |file| {
+            super::check_impls(file, trait_name, &predicate)
+        })
+    }
+
+    fn collect_named_macros(
+        source: &str,
+        mut predicate: impl FnMut(&str) -> bool,
+    ) -> Vec<(String, usize)> {
+        super::super::runner::parsed_findings(source, |file| {
+            super::collect_named_macros(file, &mut predicate)
+        })
+    }
 
     #[test]
     fn visits_nested_impls_in_source_order_with_check_specific_predicates() {
