@@ -955,6 +955,10 @@ mod tests {
                 "executable wildcard fallback dispatch",
                 "fn select(index: usize) -> u32 { match index { 0 => 10, 1 => 20, _ => recover() } }",
             ),
+            (
+                "executable wildcard field-chain dispatch",
+                "fn select(index: usize) -> u32 { match index { 0 => 10, 1 => 20, _ => recover().fallback } }",
+            ),
         ] {
             assert_eq!(
                 rule_hits("idioms.no-raw-index-match.yml", source),

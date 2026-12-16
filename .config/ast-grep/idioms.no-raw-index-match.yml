@@ -46,11 +46,19 @@ utils:
       - kind: return_expression
         has:
           matches: numeric-result
+  passive-field:
+    kind: field_expression
+    has:
+      field: value
+      any:
+        - kind: identifier
+        - kind: self
+        - matches: passive-field
   fallback-result:
     any:
       - matches: numeric-result
       - kind: identifier
-      - kind: field_expression
+      - matches: passive-field
       - kind: scoped_identifier
       - kind: return_expression
         has:
