@@ -195,16 +195,23 @@ where
     /// Leaving the voucher keeps the next wait `Ready`, and the reader spins
     /// on `Pending(Retry)`. An empty range never consulted the index. A live
     /// download still owns its resource and may not be openable until commit.
-    fn reconcile_unopenable(&self, seg: &Segment, range: Range<u64>) -> StreamResult<()> {
+    pub(super) fn reconcile_unopenable(
+        &self,
+        seg: &Segment,
+        range: Range<u64>,
+    ) -> StreamResult<()> {
         if range.start >= range.end || seg.state().is_downloading() {
             return Ok(());
         }
-        self.scope
+        if self
+            .scope
             .store()
-            .remove_resource(seg.resource_id())
-            .map_err(|error| StreamError::Source(HlsError::from(error).into()))?;
-        self.release(seg.resource_id());
-        seg.state().mark_evicted();
+            .invalidate_unopenable(seg.resource_id())
+            .map_err(|error| StreamError::Source(HlsError::from(error).into()))?
+        {
+            self.release(seg.resource_id());
+            seg.state().mark_evicted();
+        }
         Ok(())
     }
 

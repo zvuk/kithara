@@ -232,6 +232,11 @@ slow-timeout = { period = "30s", terminate-after = 1 }
 filter = 'package(=kithara-ffi) and test(=native::inner::prepared_pcm::synced_bars_crossfade_follows_mid_overlap_tempo_change)'
 slow-timeout = { period = "30s", terminate-after = 1 }
 
+# Cold FLAC/fMP4 packaging shares the stress test's literal 30s body budget.
+[[profile.flash.overrides]]
+filter = 'binary_id(=kithara-hls-tests::hls_stress) and test(stress_seek_abr_audio)'
+slow-timeout = { period = "30s", terminate-after = 1 }
+
 [[profile.fast.overrides]]
 platform = 'cfg(target_os = "macos")'
 filter = 'package(kithara-app)'

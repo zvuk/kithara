@@ -583,7 +583,8 @@ async fn flac_abr() -> (TestServerHelper, CreatedHls) {
 /// 4. 200 random seeks with direction + integrity checks
 ///
 /// Flash collapses `timeout(Long)` to 1s. Cold FLAC/fMP4 packaging exceeds
-/// that wall budget once, so the literal keeps Long's 30s real allowance.
+/// that wall budget once, so the literal and targeted nextest override keep
+/// Long's 30s real allowance.
 #[kithara::test(
     native,
     tokio,

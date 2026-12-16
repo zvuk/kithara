@@ -13,7 +13,7 @@ use super::{
 };
 use crate::{
     decorator::{Assets, Capabilities},
-    error::AssetsResult,
+    error::{AssetsError, AssetsResult},
     layout::ResourceKey,
     resource::{AcquisitionResult, AssetResourceState, ReadSide, RequestIdentity, WriteSide},
 };
@@ -113,6 +113,37 @@ where
     A: Assets,
     C: CachePolicy,
 {
+    /// Repair a stale availability voucher without retiring a live or restored generation.
+    /// Acquisition and removal share this cache lock. A writer stays protected through
+    /// commit, so publication either precedes this check or remains owned by that writer.
+    pub(crate) fn invalidate_unopenable(&self, key: &ResourceKey) -> AssetsResult<bool> {
+        if key.is_absolute() {
+            return Err(AssetsError::InvalidKey);
+        }
+        let mut cache = self.cache.lock();
+        if cache.iter().any(|(candidate, entry)| {
+            candidate.key == *key && (Self::is_protected_resource(entry) || entry.is_committed())
+        }) {
+            return Ok(false);
+        }
+        match self.inner.open_resource(key, None) {
+            Ok(_) => return Ok(false),
+            Err(AssetsError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+        self.inner.remove_resource(key)?;
+        let keys: Vec<_> = cache
+            .iter()
+            .filter(|(candidate, _)| candidate.key == *key)
+            .map(|(candidate, _)| candidate.clone())
+            .collect();
+        for candidate in keys {
+            cache.pop(&candidate);
+        }
+        self.pinned.remove(key);
+        Ok(true)
+    }
+
     pub(crate) fn cache_capacity(&self) -> NonZeroUsize {
         self.policy.capacity()
     }
@@ -224,7 +255,7 @@ where
     }
 
     fn is_protected_resource(entry: &CacheEntry<A::ReadyRes>) -> bool {
-        matches!(entry.reader.status(), ResourceStatus::Active)
+        entry.is_writing() || matches!(entry.reader.status(), ResourceStatus::Active)
     }
 
     fn pinned_cache_count(&self, cache: &CacheMap<A>) -> usize {
@@ -265,6 +296,7 @@ where
                 .iter()
                 .filter(|(key, entry)| {
                     Self::committed_bytes(entry).is_some_and(|bytes| bytes > 0)
+                        && !Self::is_protected_resource(entry)
                         && !Self::is_pinned(pinned, key)
                 })
                 .map(|(key, _)| key.clone())

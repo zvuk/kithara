@@ -7,8 +7,8 @@ use std::{
 
 use kithara_abr::{AbrMode, AbrReason, AbrState, VariantIndex};
 use kithara_assets::{
-    AcquisitionResult, AssetResource, AssetScope, AssetSource, AssetStore, StorageBackend,
-    WriteSide,
+    AcquisitionResult, AssetResource, AssetScope, AssetSource, AssetStore, ResourceKey,
+    StorageBackend, WriteSide,
 };
 use kithara_drm::DecryptContext;
 use kithara_events::EventBus;
@@ -4462,6 +4462,113 @@ async fn a_missing_file_behind_a_live_index_is_refetched(#[case] downloading: bo
         vec![0],
         "the lost segment must be back on the plan"
     );
+}
+
+/// A projection's local slot does not own another projection's shared download.
+#[kithara::test(tokio)]
+#[case::active_download(false, false)]
+#[case::download_committed(true, false)]
+#[case::download_committed_and_displaced(true, true)]
+async fn a_failed_open_preserves_another_projections_download(
+    #[case] committed: bool,
+    #[case] displaced: bool,
+) {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let store = AssetStore::builder(crate::test_pools::pools())
+        .backend(StorageBackend::Disk {
+            root: dir.path().into(),
+        })
+        .cache_capacity(NonZeroUsize::new(1).expect("one cache entry"))
+        .cancel(CancelToken::never())
+        .build();
+    let ctx = ctx_over(&store, "disk", 1);
+    let original = make_var(0, 0, &[64], &ctx);
+    write_seg_bytes(&original, &ctx, 0, 64);
+    settle_seg(&original, &ctx, 0, 64);
+    let projection = original
+        .inactive_projection(&ctx)
+        .expect("complete projection");
+    let key = original.segments()[0].resource_id().clone();
+    let other = ResourceKey::relative(ctx.scope.asset_root(), "displace.bin");
+    let AcquisitionResult::Pending(displace) =
+        store.acquire_resource(&other, None).expect("displace")
+    else {
+        panic!("a fresh displacement resource needs a writer");
+    };
+    displace.write_at(0, &[1]).expect("write displacement");
+    drop(displace.commit(Some(1)).expect("commit displacement"));
+    let path = dir
+        .path()
+        .join(ctx.scope.asset_root())
+        .join(key.rel_path().expect("relative key"));
+    std::fs::remove_file(&path).expect("remove the old payload behind its voucher");
+    let segments = original.segments();
+    let segment = &segments[0];
+    assert!(
+        segment.contains(&ctx.scope, 0..1),
+        "the old voucher remains"
+    );
+    assert!(
+        segment
+            .resource(&ctx.scope)
+            .open()
+            .expect("open missing file")
+            .is_none()
+    );
+
+    let claim = claim_segment_zero(&projection, &ctx);
+    assert!(
+        !segment.state().is_downloading(),
+        "the original has independent state"
+    );
+    assert!(projection.segments()[0].state().is_downloading());
+    let AcquisitionResult::Pending(writer) =
+        store.acquire_resource(&key, None).expect("redownload")
+    else {
+        panic!("the missing payload needs a writer");
+    };
+    writer.write_at(0, &[7; 64]).expect("write restored bytes");
+    let writer = if committed {
+        drop(writer.commit(Some(64)).expect("commit before invalidation"));
+        None
+    } else {
+        Some(writer)
+    };
+    if displaced {
+        drop(
+            store
+                .open_resource(&other, None)
+                .expect("displace restored handle"),
+        );
+    }
+    original
+        .resources
+        .reconcile_unopenable(segment, 0..8)
+        .expect("reconcile failed open");
+    assert!(
+        segment.state().is_loaded(),
+        "a competing owner must not evict this slot"
+    );
+    if let Some(writer) = writer {
+        drop(writer.commit(Some(64)).expect("commit after invalidation"));
+    }
+    claim.into_loaded(64);
+    assert_eq!(
+        std::fs::read(path).expect("restored payload survives"),
+        [7; 64]
+    );
+    assert!(
+        store.contains_range(&key, 0..64),
+        "restored availability survives"
+    );
+    for variant in [original, projection] {
+        let mut bytes = [0; 8];
+        assert!(matches!(
+            variant.read_at(0, &mut bytes),
+            Ok(ReadOutcome::Bytes(_))
+        ));
+        assert_eq!(bytes, [7; 8]);
+    }
 }
 
 use crate::variant::PlaylistTail;
