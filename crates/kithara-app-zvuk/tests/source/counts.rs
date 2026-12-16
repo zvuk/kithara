@@ -96,3 +96,53 @@ async fn a_collection_filter_is_local_and_counts_against_the_service_total() {
         ["start:node", "end:node", "start:node", "end:node"]
     );
 }
+
+#[kithara::test]
+async fn resolve_stream_keeps_quality_switching_after_navigating_to_another_page() {
+    let net = DelayedNet::new(Unimock::new((
+        NetMock::post_bytes
+            .next_call(matching!(_, _, _))
+            .returns(Ok(playlist_reply())),
+        NetMock::post_bytes
+            .next_call(matching!(_, _, _))
+            .returns(Ok(stream_reply())),
+    )));
+    let mut source = source(net.clone()).await;
+    source.select("playlist:1023");
+    until(&mut *source, PageStatus::Ready).await;
+    assert_eq!(source.rows(None).len(), 5);
+
+    source.select("search");
+    assert!(source.rows(None).is_empty());
+
+    let flac = source
+        .resolve_stream("zvuk:track:1000", Some("FLAC"))
+        .expect("retained track resolves FLAC after leaving page");
+    assert_eq!(
+        flac.url.as_str(),
+        "https://media.example.invalid/1000/flac.flac"
+    );
+    assert!(flac.cache_scope.is_some());
+
+    let high = source
+        .resolve_stream("zvuk:track:1000", Some("MP3 High"))
+        .expect("retained track resolves MP3 High after leaving page");
+    assert_eq!(
+        high.url.as_str(),
+        "https://media.example.invalid/1000/high.mp3"
+    );
+
+    let auto = source
+        .resolve_stream("zvuk:track:1000", Some("AUTO"))
+        .expect("retained track resolves AUTO after leaving page");
+    assert_eq!(
+        auto.url.as_str(),
+        "https://media.example.invalid/1000/master.m3u8"
+    );
+
+    assert_eq!(
+        source.resolve_stream("zvuk:track:9999", Some("FLAC")),
+        Err(kithara_app_library::SourceFault::InvalidInput)
+    );
+    release(source, &net).await;
+}

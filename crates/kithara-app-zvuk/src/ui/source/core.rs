@@ -136,6 +136,9 @@ struct RecordedFault {
     retry_at: Option<Instant>,
 }
 
+/// Upper bound when a server's `Retry-After` overflows `Instant::checked_add`.
+const MAX_RETRY_AFTER: Duration = Duration::from_secs(86_400);
+
 /// The current failure of each operation; a playlist or reaction failure
 /// stands beside the page's own.
 #[derive(Default)]
@@ -162,10 +165,13 @@ impl Faults {
             Ok(_) => self.each.remove(&operation),
             Err(error) => {
                 let fault = SourceFault::from(error);
+                let now = Instant::now();
                 let retry_at = match fault {
                     SourceFault::RateLimited {
                         retry_after_secs: Some(secs),
-                    } => Some(Instant::now() + Duration::from_secs(secs)),
+                    } => now
+                        .checked_add(Duration::from_secs(secs))
+                        .or_else(|| now.checked_add(MAX_RETRY_AFTER)),
                     _ => None,
                 };
                 self.each.insert(
@@ -463,5 +469,33 @@ impl<N: Net + Clone + 'static> LibrarySource for Source<N> {
             fn rows(&self, selected: Option<&str>) -> Vec<TableRow<'_>>;
             fn row_key(&self, row: usize) -> Option<&str>;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::num::NonZeroU16;
+
+    use kithara_test_utils::kithara;
+
+    use super::*;
+
+    #[kithara::test]
+    fn huge_retry_after_caps_cooldown_without_panicking() {
+        let mut faults = Faults::default();
+        let error = Error::Status {
+            status: NonZeroU16::new(429).expect("429 is nonzero"),
+            retry_after_secs: Some(u64::MAX),
+        };
+        faults.record::<()>(Operation::Page, Err(error));
+        let now = Instant::now();
+        assert_eq!(
+            faults.each.get(&Operation::Page).map(|entry| entry.fault),
+            Some(SourceFault::RateLimited {
+                retry_after_secs: Some(u64::MAX),
+            })
+        );
+        assert!(!faults.can_retry(Operation::Page, now));
+        assert!(faults.can_retry(Operation::Page, now + MAX_RETRY_AFTER));
     }
 }

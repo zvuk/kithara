@@ -1,11 +1,12 @@
 use std::collections::{HashMap, HashSet};
 
+use kithara_app_library::{PlaybackChoice, ResolvedStream, SourceFault};
 use kithara_ui::render::{ReadValue, TableRow};
 
 use super::{
     consts,
     request::{Loaded, Mode, Request},
-    row::Row,
+    row::{Row, resolve_choices},
 };
 use crate::{
     ArtistId, MediaTrack, PlaylistId, ReleaseId, SearchResults, SearchScope, Track, TrackId,
@@ -32,6 +33,8 @@ pub(super) struct Catalogue {
     search: Option<SearchSnapshot>,
     rows: Vec<Row>,
     visible: Vec<usize>,
+    adaptive: bool,
+    retained: HashMap<String, Vec<PlaybackChoice>>,
 }
 
 impl Default for Catalogue {
@@ -47,6 +50,8 @@ impl Default for Catalogue {
             search: None,
             rows: Vec::new(),
             visible: Vec::new(),
+            adaptive: false,
+            retained: HashMap::new(),
         };
         catalogue.filter();
         catalogue
@@ -55,6 +60,7 @@ impl Default for Catalogue {
 
 impl Catalogue {
     pub(super) fn accept(&mut self, loaded: Loaded, adaptive: bool) -> Vec<TrackId> {
+        self.adaptive = adaptive;
         let previous = self.cursor.clone();
         let ids = match loaded {
             Loaded::Tracks(page) => {
@@ -195,6 +201,7 @@ impl Catalogue {
     }
 
     pub(super) fn enrich(&mut self, streams: Vec<MediaTrack>, adaptive: bool) {
+        self.adaptive = adaptive;
         let streams: HashMap<_, _> = streams
             .into_iter()
             .map(|stream| (stream.id.clone(), stream))
@@ -202,6 +209,10 @@ impl Catalogue {
         for row in &mut self.rows {
             if let Some(stream) = row.track_id().and_then(|id| streams.get(id)) {
                 row.enrich(stream, adaptive);
+                if !row.choices().is_empty() {
+                    self.retained
+                        .insert(row.key().to_owned(), row.choices().to_vec());
+                }
             }
         }
     }
@@ -328,13 +339,15 @@ impl Catalogue {
         &self,
         item_id: &str,
         quality: Option<&str>,
-    ) -> Result<kithara_app_library::ResolvedStream, kithara_app_library::SourceFault> {
+    ) -> Result<ResolvedStream, SourceFault> {
         let key = item_id.strip_prefix("zvuk:track:").unwrap_or(item_id);
-        self.rows
-            .iter()
-            .find(|row| row.key() == key)
-            .ok_or(kithara_app_library::SourceFault::InvalidInput)?
-            .resolve_stream(quality)
+        if let Some(row) = self.rows.iter().find(|row| row.key() == key) {
+            return row.resolve_stream(self.adaptive, quality);
+        }
+        self.retained
+            .get(key)
+            .ok_or(SourceFault::InvalidInput)
+            .and_then(|choices| resolve_choices(choices, self.adaptive, quality))
     }
 
     pub(super) fn row_key(&self, row: usize) -> Option<&str> {
@@ -381,6 +394,7 @@ impl Catalogue {
     }
 
     pub(super) fn set_adaptive(&mut self, adaptive: bool) {
+        self.adaptive = adaptive;
         for row in &mut self.rows {
             row.set_adaptive(adaptive);
         }

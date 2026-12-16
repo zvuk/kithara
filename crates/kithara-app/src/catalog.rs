@@ -124,24 +124,6 @@ impl Catalog {
         self.load_onto_resolved(queue, track, None, config)
     }
 
-    /// Resolves `track` through its owning [`LibrarySource`] and loads it onto `queue`.
-    ///
-    /// # Errors
-    /// Returns invalid drag data, a typed source fault, or the queue's refusal.
-    pub fn load_onto_from_source(
-        &mut self,
-        queue: &AppQueueControl,
-        track: &Playable,
-        source: &dyn LibrarySource,
-        config: &AppConfig,
-    ) -> Result<(), CatalogError> {
-        track.validate()?;
-        let item_id = track.identity.as_deref().unwrap_or(track.source.as_str());
-        let active_quality = self.active_quality_for(track);
-        let resolved = resolve_from_source(source, item_id, active_quality.as_deref())?;
-        self.load_onto_resolved(queue, track, Some(resolved), config)
-    }
-
     /// Loads a catalogue track with an optional owner-resolved stream.
     ///
     /// # Errors
@@ -172,24 +154,47 @@ impl Catalog {
             },
         );
         let id = if let Some(id) = existing {
-            if let Some(entry) = self.entries.get_mut(&id) {
-                let next_resolved = match resolved {
+            let next_resolved = if let Some(entry) = self.entries.get(&id) {
+                let candidate = match resolved {
                     Some(stream) => Some(stream),
                     None if !track.choices.is_empty() => {
                         Some(track.resolve_stream(entry.active_quality.as_deref())?)
                     }
                     None => None,
                 };
-                if let Some(next_resolved) = next_resolved
-                    && entry.resolved.as_ref() != Some(&next_resolved)
-                {
-                    let replacement = build_resolved_track_source(track, &next_resolved, config)?;
+                candidate.filter(|next| entry.resolved.as_ref() != Some(next))
+            } else {
+                None
+            };
+            if let Some(next_resolved) = next_resolved {
+                let replacement = build_resolved_track_source(track, &next_resolved, config)?;
+                if queue.current().is_some_and(|current| current.id == id) {
                     queue.replace_source(id, replacement)?;
-                    entry.resolved = Some(next_resolved);
+                    if let Some(entry) = self.entries.get_mut(&id) {
+                        entry.resolved = Some(next_resolved);
+                        entry.playable = track.clone();
+                    }
+                    id
+                } else {
+                    let index = queued
+                        .iter()
+                        .position(|entry| entry.id == id)
+                        .ok_or(QueueError::UnknownTrackId(id))?;
+                    let next_id = TrackId::allocate();
+                    queue.replace_at_with_id(index, next_id, replacement)?;
+                    if let Some(mut updated) = self.entries.remove(&id) {
+                        updated.resolved = Some(next_resolved);
+                        updated.playable = track.clone();
+                        self.entries.insert(next_id, updated);
+                    }
+                    next_id
                 }
-                entry.playable = track.clone();
+            } else {
+                if let Some(entry) = self.entries.get_mut(&id) {
+                    entry.playable = track.clone();
+                }
+                id
             }
-            id
         } else {
             let (source, stored_resolved) = match resolved {
                 Some(stream) => {
@@ -226,14 +231,6 @@ impl Catalog {
         Ok(())
     }
 
-    fn active_quality_for(&self, track: &Playable) -> Option<String> {
-        let identity = track.identity.as_ref()?;
-        self.entries
-            .values()
-            .find(|entry| entry.playable.identity.as_ref() == Some(identity))
-            .and_then(|entry| entry.active_quality.clone())
-    }
-
     #[cfg(feature = "gui")]
     pub(crate) fn remove(&mut self, id: TrackId) {
         self.entries.remove(&id);
@@ -251,29 +248,6 @@ impl Catalog {
         config: &AppConfig,
     ) -> Result<(), CatalogError> {
         self.select_quality_resolved(queue, id, variant, None, config)
-    }
-
-    /// Resolves the requested quality through `source` and switches `id` on `queue`.
-    ///
-    /// # Errors
-    /// Returns a stale/unavailable choice, typed source fault, or the queue's refusal.
-    pub fn select_quality_from_source(
-        &mut self,
-        queue: &AppQueueControl,
-        id: TrackId,
-        variant: Option<usize>,
-        source: &dyn LibrarySource,
-        config: &AppConfig,
-    ) -> Result<(), CatalogError> {
-        let entry = self.entries.get(&id).ok_or(QueueError::NotReady(id))?;
-        let choice = select_choice(&entry.playable, variant).ok_or(QueueError::NotReady(id))?;
-        let item_id = entry
-            .playable
-            .identity
-            .as_deref()
-            .unwrap_or(entry.playable.source.as_str());
-        let resolved = resolve_from_source(source, item_id, Some(&choice.label))?;
-        self.select_quality_resolved(queue, id, variant, Some(resolved), config)
     }
 
     /// Selects an available source for `id` using an optional owner-resolved stream.
@@ -397,6 +371,7 @@ mod tests {
         use kithara_app_library::{
             BranchNode, DirectStream, PageStatus, PlaybackChoice, SourceCapabilities,
         };
+        use kithara_config::Configure;
         use url::Url;
 
         use super::*;
@@ -526,7 +501,7 @@ mod tests {
         }
 
         #[kithara::test(native, tokio)]
-        async fn load_onto_from_source_refreshes_existing_track_when_stream_changes() {
+        async fn load_onto_resolved_refreshes_existing_track_when_stream_changes() {
             let scope = CancelScope::new(None);
             let cancel = scope.token();
             let config = crate::analysis::fixtures::app_config(
@@ -571,8 +546,10 @@ mod tests {
             }));
 
             let mut catalog = Catalog::default();
+            let resolved_v1 = resolve_from_source(&source, "stub:track:1", None)
+                .expect("initial stream resolves");
             catalog
-                .load_onto_from_source(queue.control(), &track, &source, &config)
+                .load_onto_resolved(queue.control(), &track, Some(resolved_v1), &config)
                 .expect("initial source load");
             assert_eq!(queue.control().tracks().len(), 1);
             let id = queue.control().tracks()[0].id;
@@ -591,19 +568,115 @@ mod tests {
                 headers: headers_v2,
                 cache_scope: Some("account:2".to_owned()),
             });
+            let resolved_v2 = resolve_from_source(&source, "stub:track:1", None)
+                .expect("refreshed stream resolves");
             catalog
-                .load_onto_from_source(queue.control(), &track, &source, &config)
+                .load_onto_resolved(queue.control(), &track, Some(resolved_v2), &config)
                 .expect("refreshed source load");
             assert_eq!(queue.control().tracks().len(), 1);
-            assert_eq!(queue.control().tracks()[0].id, id);
+            let refreshed_id = queue.control().tracks()[0].id;
             assert_eq!(
                 queue
                     .control()
-                    .track_source(id)
+                    .track_source(refreshed_id)
                     .and_then(|src| src.uri().map(str::to_owned)),
                 Some(v2.to_string())
             );
             assert_eq!(source.resolve_calls.load(Ordering::SeqCst), 2);
+            let _ = host.remove(&queue);
+        }
+
+        #[kithara::test(native, tokio)]
+        async fn load_onto_resolved_refreshes_non_current_track_with_updated_credentials() {
+            let scope = CancelScope::new(None);
+            let cancel = scope.token();
+            let config = crate::analysis::fixtures::app_config(
+                &cancel,
+                crate::analysis::fixtures::memory_store(),
+            );
+            let mut host =
+                crate::pools::host(HostConfig::offline(config.worker.pools().clone()).build())
+                    .expect("offline host");
+            let prep = ResourcePrep::builder()
+                .worker(config.worker.clone())
+                .warp(config.warp.clone())
+                .block_on_underrun(true)
+                .cancel(cancel.child())
+                .build();
+            let queue_config = QueueConfig::with_factory(crate::pools::factory(host.settings()))
+                .prep(prep)
+                .store(config.store.clone())
+                .cancel(cancel.child())
+                .build();
+            let queue = host
+                .insert(crate::pools::AppQueue::new(queue_config))
+                .expect("queue mounts");
+
+            let track1_v1 = Url::parse("https://media.example/t1-v1.mp3").expect("valid URL");
+            let track1_v2 = Url::parse("https://media.example/t1-v2.mp3").expect("valid URL");
+            let track2_url = Url::parse("https://media.example/t2.mp3").expect("valid URL");
+
+            let mut track1 = Playable::new(track1_v1.to_string());
+            track1.identity = Some("stub:track:1".to_owned());
+            let mut track2 = Playable::new(track2_url.to_string());
+            track2.identity = Some("stub:track:2".to_owned());
+
+            let mut headers_v1 = Headers::default();
+            headers_v1.insert("Authorization", "Bearer token-v1");
+            let mut headers_v2 = Headers::default();
+            headers_v2.insert("Authorization", "Bearer token-v2");
+
+            let mut catalog = Catalog::default();
+            catalog
+                .load_onto_resolved(
+                    queue.control(),
+                    &track1,
+                    Some(ResolvedStream {
+                        url: track1_v1.clone(),
+                        headers: headers_v1.clone(),
+                        cache_scope: Some("account:1".to_owned()),
+                    }),
+                    &config,
+                )
+                .expect("track 1 initial load");
+            catalog
+                .load_onto_resolved(
+                    queue.control(),
+                    &track2,
+                    Some(ResolvedStream {
+                        url: track2_url.clone(),
+                        headers: headers_v1,
+                        cache_scope: Some("account:1".to_owned()),
+                    }),
+                    &config,
+                )
+                .expect("track 2 initial load");
+            let track2_id = queue.control().tracks()[1].id;
+            assert_eq!(queue.control().tracks().len(), 2);
+
+            catalog
+                .load_onto_resolved(
+                    queue.control(),
+                    &track1,
+                    Some(ResolvedStream {
+                        url: track1_v2.clone(),
+                        headers: headers_v2,
+                        cache_scope: Some("account:2".to_owned()),
+                    }),
+                    &config,
+                )
+                .expect("reloading non-current track with updated credentials must succeed");
+
+            let tracks = queue.control().tracks();
+            assert_eq!(tracks.len(), 2);
+            assert_eq!(tracks[1].id, track2_id);
+            assert_eq!(
+                queue
+                    .control()
+                    .track_source(tracks[0].id)
+                    .and_then(|src| src.uri().map(str::to_owned)),
+                Some(track1_v2.to_string())
+            );
             let _ = host.remove(&queue);
         }
     }

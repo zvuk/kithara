@@ -42,6 +42,13 @@ impl Row {
         Self::entity(format!("artist:{}", artist.id.0), artist.title, &[])
     }
 
+    pub(super) fn choices(&self) -> &[PlaybackChoice] {
+        match self {
+            Self::Track(row) => &row.choices,
+            Self::Entity(_) => &[],
+        }
+    }
+
     pub(super) fn confirm_reaction(&mut self, id: &TrackId, liked: bool) {
         if let Self::Track(row) = self
             && row.id == *id
@@ -102,34 +109,13 @@ impl Row {
 
     pub(super) fn resolve_stream(
         &self,
+        adaptive: bool,
         quality: Option<&str>,
     ) -> Result<ResolvedStream, SourceFault> {
         let Self::Track(row) = self else {
             return Err(SourceFault::InvalidInput);
         };
-        let initial_str = row
-            .drag
-            .as_ref()
-            .and_then(|drag| drag.get("source"))
-            .ok_or(SourceFault::UnsupportedMedia)?;
-        let initial = Url::parse(initial_str).map_err(|_| SourceFault::InvalidInput)?;
-        let choice = match quality {
-            Some(quality) => row
-                .choices
-                .iter()
-                .find(|choice| choice.label == quality)
-                .ok_or(SourceFault::InvalidInput)?,
-            None => row
-                .choices
-                .iter()
-                .find(|choice| choice.source == initial)
-                .ok_or(SourceFault::UnsupportedMedia)?,
-        };
-        let resolved = choice.resolve_stream();
-        if !matches!(resolved.url.scheme(), "http" | "https") {
-            return Err(SourceFault::Unsupported("resolve_stream"));
-        }
-        Ok(resolved)
+        resolve_choices(&row.choices, adaptive, quality)
     }
 
     pub(super) fn set_adaptive(&mut self, adaptive: bool) {
@@ -279,6 +265,28 @@ impl EntityRow {
             selected,
         )
     }
+}
+
+pub(super) fn resolve_choices(
+    choices: &[PlaybackChoice],
+    adaptive: bool,
+    quality: Option<&str>,
+) -> Result<ResolvedStream, SourceFault> {
+    let choice = match quality {
+        Some(quality) => choices
+            .iter()
+            .find(|choice| choice.label == quality)
+            .ok_or(SourceFault::InvalidInput)?,
+        None => choices
+            .iter()
+            .find(|choice| choice.adaptive == adaptive)
+            .ok_or(SourceFault::UnsupportedMedia)?,
+    };
+    let resolved = choice.resolve_stream();
+    if !matches!(resolved.url.scheme(), "http" | "https") {
+        return Err(SourceFault::Unsupported("resolve_stream"));
+    }
+    Ok(resolved)
 }
 
 #[cfg(test)]
