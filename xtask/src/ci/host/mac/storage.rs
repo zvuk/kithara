@@ -136,6 +136,14 @@ impl Volume {
     }
 }
 
+/// Every pressure floor is shared, so the least available volume owns the shortfall.
+fn least_free_volume(volumes: Vec<Volume>) -> Result<Volume> {
+    volumes
+        .into_iter()
+        .min_by_key(|volume| volume.available)
+        .context("no CI volume to measure")
+}
+
 fn env_text(process: &Process, name: &str) -> Option<String> {
     process
         .job_var(name)
@@ -696,11 +704,7 @@ impl<'a> HostStorage<'a> {
     /// total ran past the quota it was being compared with. This host reported
     /// 470 GB spent on a 300 GB quota while it had 44 GB free.
     fn free_bytes(&self) -> Result<u64> {
-        self.volumes()?
-            .into_iter()
-            .map(|volume| volume.available)
-            .min()
-            .context("no CI volume to measure")
+        Ok(least_free_volume(self.volumes()?)?.available)
     }
 
     /// Every volume CI storage sits on, in the order they should be reported.
@@ -746,16 +750,8 @@ impl<'a> HostStorage<'a> {
             };
             return Ok((self.pressure_of(&volume), volume));
         }
-        let mut volumes = self.volumes()?.into_iter();
-        let first = volumes.next().context("no CI volume to measure")?;
-        let mut worst = (self.pressure_of(&first), first);
-        for volume in volumes {
-            let pressure = self.pressure_of(&volume);
-            if pressure > worst.0 {
-                worst = (pressure, volume);
-            }
-        }
-        Ok(worst)
+        let volume = least_free_volume(self.volumes()?)?;
+        Ok((self.pressure_of(&volume), volume))
     }
 
     /// Pressure is what is left, not what was spent.
@@ -1663,7 +1659,7 @@ mod tests {
         let process = Process::recording(
             directory.path(),
             Recording::default().with_reply(
-                &["kache", "gc"],
+                &["kache", "gc", "--json"],
                 r#"{"success":true,"skipped":false,"disk":{"store_bytes":3600000000,"store_limit_bytes":4000000000}}"#,
             ),
         );
@@ -1676,7 +1672,7 @@ mod tests {
         let collections = recorded
             .steps()
             .iter()
-            .filter(|step| step.args == ["gc"])
+            .filter(|step| step.args == ["gc", "--json"])
             .collect::<Vec<_>>();
         assert_eq!(collections.len(), 2);
         assert!(
@@ -2160,6 +2156,37 @@ mod tests {
         assert_eq!(pressure_for(60, 60, 30, 15), Pressure::Soft);
         assert_eq!(pressure_for(30, 60, 30, 15), Pressure::Aggressive);
         assert_eq!(pressure_for(15, 60, 30, 15), Pressure::Reject);
+    }
+
+    #[test]
+    fn shared_apfs_container_pressure_uses_real_free_space_below_quota() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut cfg = config(directory.path());
+        cfg.host.quota_bytes = 300_000_000_000;
+        cfg.host.soft_cleanup_bytes = 240_000_000_000;
+        cfg.host.aggressive_cleanup_bytes = 270_000_000_000;
+        cfg.host.reject_bytes = 285_000_000_000;
+        let process = Process::new(directory.path(), BTreeMap::new());
+        let storage = HostStorage::for_test(&cfg, &process).unwrap();
+        let volume = least_free_volume(vec![
+            Volume {
+                path: directory.path().join("ci"),
+                total: 300_000_000_000,
+                available: 25 * 1024 * 1024 * 1024,
+            },
+            Volume {
+                path: directory.path().join("build"),
+                total: 1_000_000_000_000,
+                available: 19 * 1024 * 1024 * 1024,
+            },
+        ])
+        .unwrap();
+        assert_eq!(volume.path, directory.path().join("build"));
+        assert_eq!(storage.pressure_of(&volume), Pressure::Aggressive);
+        assert_eq!(
+            storage.shortfall_to_the_floor(&volume),
+            60_000_000_000 - volume.available
+        );
     }
 
     #[test]

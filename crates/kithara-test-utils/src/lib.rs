@@ -51,7 +51,7 @@ pub mod test;
 pub mod wait;
 
 #[cfg(feature = "test")]
-pub use cancel::{cancel_token, cancel_token_cancelled};
+pub use cancel::{CancelOnDrop, cancel_token, cancel_token_cancelled};
 #[cfg(all(feature = "http-server", not(target_arch = "wasm32")))]
 pub use http_server::{TestHttpServer, free_loopback_port};
 #[cfg(not(target_arch = "wasm32"))]

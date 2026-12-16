@@ -1,6 +1,6 @@
 use std::{
     assert_matches,
-    num::{NonZeroU16, NonZeroU64},
+    num::{NonZeroU16, NonZeroU64, NonZeroUsize},
     sync::{Barrier, OnceLock, atomic::Ordering},
     thread,
 };
@@ -4361,6 +4361,219 @@ async fn a_ready_gate_never_outruns_the_bytes() {
         "gate and read disagree, so the reader spins with no exit: \
          gate={gate:?} read={read:?}"
     );
+}
+
+/// The live index still names a file the store can no longer open. The wait
+/// must stop claiming those bytes, and the slot must be fetched again.
+#[kithara::test(tokio)]
+#[case::settled(false)]
+#[case::downloading(true)]
+async fn a_missing_file_behind_a_live_index_is_refetched(#[case] downloading: bool) {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let ctx = ctx_over(
+        &AssetStore::builder(crate::test_pools::pools())
+            .backend(StorageBackend::Disk {
+                root: dir.path().into(),
+            })
+            .cache_capacity(NonZeroUsize::new(1).expect("cache holds one entry"))
+            .cancel(CancelToken::never())
+            .build(),
+        "disk",
+        1,
+    );
+    let v = make_var(0, 0, &[64], &ctx);
+    write_seg_bytes(&v, &ctx, 0, 64);
+    settle_seg(&v, &ctx, 0, 64);
+    let key = v.segments()[0].resource_id().clone();
+    // The disk cache is not volatile, so displacing the entry leaves the
+    // availability index in place. Deleting the file then is the hole a
+    // reader spins on: the index says present, `open` returns nothing.
+    let other = ctx
+        .scope
+        .key(&AssetResource::Url(
+            "https://example.com/displace-cache".parse().expect("url"),
+        ))
+        .expect("cache-displacement key");
+    let AcquisitionResult::Pending(writer) = ctx
+        .scope
+        .store()
+        .acquire_resource(&other, None)
+        .expect("acquire displacement")
+    else {
+        panic!("displacement resource must be pending");
+    };
+    writer.write_at(0, &[1]).expect("write displacement");
+    writer.commit(Some(1)).expect("commit displacement");
+    let path = dir
+        .path()
+        .join(ctx.scope.asset_root())
+        .join(key.rel_path().expect("relative key"));
+    std::fs::remove_file(&path).expect("drop the file behind the index");
+    assert!(
+        v.segments()[0].contains(&ctx.scope, 0..1),
+        "precondition: the index still vouches for the deleted file"
+    );
+
+    let claim = downloading.then(|| {
+        v.segments()[0].state().mark_missing();
+        claim_segment_zero(&v, &ctx)
+    });
+
+    let mut buf = [0_u8; 8];
+    let read = v.read_at(0, &mut buf).expect("read");
+    if let Some(claim) = claim {
+        assert!(matches!(read, ReadOutcome::Pending(_)));
+        assert!(
+            v.segments()[0].contains(&ctx.scope, 0..1),
+            "a read must preserve the active download's availability"
+        );
+        write_seg_bytes(&v, &ctx, 0, 64);
+        claim.into_loaded(64);
+        assert!(
+            v.segments()[0].state().is_loaded(),
+            "a read must not evict the active claim before it settles"
+        );
+        assert!(matches!(
+            v.read_at(0, &mut buf).expect("read committed bytes"),
+            ReadOutcome::Bytes(_)
+        ));
+        return;
+    }
+    let gate = v.wait_range(0..8, Some(Duration::ZERO));
+
+    assert!(
+        matches!(read, ReadOutcome::Pending(_)),
+        "the missing file is not bytes, got {read:?}"
+    );
+    assert!(
+        !matches!(gate, Ok(WaitOutcome::Ready)),
+        "a vouched miss must not stay ready, or the reader spins: gate={gate:?}"
+    );
+    assert!(
+        !v.segments()[0].contains(&ctx.scope, 0..1),
+        "the stale availability entry must be dropped"
+    );
+    assert!(
+        !v.segments()[0].state().is_loaded(),
+        "the slot must return to missing so dispatch will fetch it"
+    );
+    assert_eq!(
+        queue_seg_indices(&v),
+        vec![0],
+        "the lost segment must be back on the plan"
+    );
+}
+
+/// A projection's local slot does not own another projection's shared download.
+#[kithara::test(tokio)]
+#[case::active_download(false, false)]
+#[case::download_committed(true, false)]
+#[case::download_committed_and_displaced(true, true)]
+async fn a_failed_open_preserves_another_projections_download(
+    #[case] committed: bool,
+    #[case] displaced: bool,
+) {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let store = AssetStore::builder(crate::test_pools::pools())
+        .backend(StorageBackend::Disk {
+            root: dir.path().into(),
+        })
+        .cache_capacity(NonZeroUsize::new(1).expect("one cache entry"))
+        .cancel(CancelToken::never())
+        .build();
+    let ctx = ctx_over(&store, "disk", 1);
+    let original = make_var(0, 0, &[64], &ctx);
+    write_seg_bytes(&original, &ctx, 0, 64);
+    settle_seg(&original, &ctx, 0, 64);
+    let projection = original
+        .inactive_projection(&ctx)
+        .expect("complete projection");
+    let key = original.segments()[0].resource_id().clone();
+    let other = ctx
+        .scope
+        .key(&AssetResource::Url(
+            "https://example.com/displace-cache".parse().expect("url"),
+        ))
+        .expect("cache-displacement key");
+    let AcquisitionResult::Pending(displace) =
+        store.acquire_resource(&other, None).expect("displace")
+    else {
+        panic!("a fresh displacement resource needs a writer");
+    };
+    displace.write_at(0, &[1]).expect("write displacement");
+    drop(displace.commit(Some(1)).expect("commit displacement"));
+    let path = dir
+        .path()
+        .join(ctx.scope.asset_root())
+        .join(key.rel_path().expect("relative key"));
+    std::fs::remove_file(&path).expect("remove the old payload behind its voucher");
+    let segments = original.segments();
+    let segment = &segments[0];
+    assert!(
+        segment.contains(&ctx.scope, 0..1),
+        "the old voucher remains"
+    );
+    assert!(
+        segment
+            .resource(&ctx.scope)
+            .open()
+            .expect("open missing file")
+            .is_none()
+    );
+
+    let claim = claim_segment_zero(&projection, &ctx);
+    assert!(
+        !segment.state().is_downloading(),
+        "the original has independent state"
+    );
+    assert!(projection.segments()[0].state().is_downloading());
+    let AcquisitionResult::Pending(writer) =
+        store.acquire_resource(&key, None).expect("redownload")
+    else {
+        panic!("the missing payload needs a writer");
+    };
+    writer.write_at(0, &[7; 64]).expect("write restored bytes");
+    let writer = if committed {
+        drop(writer.commit(Some(64)).expect("commit before invalidation"));
+        None
+    } else {
+        Some(writer)
+    };
+    if displaced {
+        drop(
+            store
+                .open_resource(&other, None)
+                .expect("displace restored handle"),
+        );
+    }
+    original
+        .resources
+        .reconcile_unopenable(segment, 0..8)
+        .expect("reconcile failed open");
+    assert!(
+        segment.state().is_loaded(),
+        "a competing owner must not evict this slot"
+    );
+    if let Some(writer) = writer {
+        drop(writer.commit(Some(64)).expect("commit after invalidation"));
+    }
+    claim.into_loaded(64);
+    assert_eq!(
+        std::fs::read(path).expect("restored payload survives"),
+        [7; 64]
+    );
+    assert!(
+        store.contains_range(&key, 0..64),
+        "restored availability survives"
+    );
+    for variant in [original, projection] {
+        let mut bytes = [0; 8];
+        assert!(matches!(
+            variant.read_at(0, &mut bytes),
+            Ok(ReadOutcome::Bytes(_))
+        ));
+        assert_eq!(bytes, [7; 8]);
+    }
 }
 
 use crate::variant::PlaylistTail;

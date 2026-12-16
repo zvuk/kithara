@@ -1,6 +1,6 @@
 use std::{
     fs,
-    time::{Duration, SystemTime},
+    time::{Duration, Instant, SystemTime},
 };
 
 use super::{
@@ -98,7 +98,15 @@ fn judge(
     bridges: Vec<BridgeBody>,
     now: SystemTime,
 ) -> Result<super::Qualified, &'static str> {
-    qualify(PROJECT, PIPELINE, pipeline, jobs, bridges, now)
+    qualify(
+        PROJECT,
+        PIPELINE,
+        pipeline,
+        jobs,
+        bridges,
+        now,
+        consts::IOS_BUILD_RETENTION,
+    )
 }
 
 #[test]
@@ -718,12 +726,35 @@ mod api {
         for date in ["Wed, 01 Jan 2020 00:30:00 GMT", "invalid date"] {
             let root = tempfile::tempdir().unwrap();
             let checkout = suite(root.path(), "2379059", 11_509_416);
+            fs::write(
+                checkout.join(crate::consts::IOS_BUILD_RETENTION_MARKER),
+                "published",
+            )
+            .unwrap();
             let server = serve_at(standard, Some(date));
             let token = token_file(root.path(), TOKEN);
             let config = configured(root.path(), &server.origin, &token, 60);
             prune(&config, &process(root.path())).unwrap();
             assert!(checkout.exists());
         }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_recent_terminal_checkout_with_only_an_idle_heartbeat_can_retire() {
+        let root = tempfile::tempdir().unwrap();
+        let checkout = suite(root.path(), "2379059", 11_509_416);
+        let pipeline = checkout.parent().unwrap().parent().unwrap();
+        fs::write(pipeline.join(kithara_devtools::lease::HEARTBEAT), "recent").unwrap();
+        let server = serve_at(standard, Some("Wed, 01 Jan 2020 00:30:00 GMT"));
+        let token = token_file(root.path(), TOKEN);
+        let config = configured(root.path(), &server.origin, &token, 60);
+        assert_eq!(config.host.active_lease_hours, 12);
+        prune(&config, &process(root.path())).unwrap();
+        assert!(
+            !pipeline.exists(),
+            "finished API evidence outranks an idle young heartbeat"
+        );
     }
 
     #[test]
@@ -1476,4 +1507,71 @@ mod api {
             drop(child);
         }
     }
+}
+
+#[test]
+fn terminal_checkout_without_a_handoff_does_not_wait_for_lease_age() {
+    for status in ["success", "failed", "canceled"] {
+        let mut jobs = sample_jobs();
+        jobs[0].status = status.to_owned();
+        for job in &mut jobs {
+            job.pipeline = scope(status);
+        }
+        let qualified = qualify(
+            PROJECT,
+            PIPELINE,
+            pipeline(status, Some(OLD), Some(OLD)),
+            jobs,
+            Vec::new(),
+            aged(Duration::from_secs(60)),
+            Duration::ZERO,
+        )
+        .expect("a completed idle pipeline needs no age lease");
+        assert_eq!(qualified.retention, Duration::ZERO);
+    }
+}
+
+#[test]
+fn a_published_handoff_keeps_retention_and_active_jobs_stay_protected() {
+    let directory = tempfile::tempdir().unwrap();
+    assert_eq!(
+        super::checkout_retention(directory.path(), Instant::now() + Duration::from_secs(10))
+            .unwrap(),
+        Duration::ZERO
+    );
+    let target = directory.path().join("apple-ios-test/target");
+    fs::create_dir_all(&target).unwrap();
+    fs::write(target.join(consts::IOS_BUILD_RETENTION_MARKER), "published").unwrap();
+    let retention =
+        super::checkout_retention(directory.path(), Instant::now() + Duration::from_secs(10))
+            .unwrap();
+    assert_eq!(retention, consts::IOS_BUILD_RETENTION);
+    assert_eq!(
+        qualify(
+            PROJECT,
+            PIPELINE,
+            pipeline("failed", Some(OLD), Some(OLD)),
+            sample_jobs(),
+            Vec::new(),
+            aged(Duration::from_secs(60)),
+            retention
+        )
+        .unwrap_err(),
+        "young"
+    );
+    let mut jobs = sample_jobs();
+    jobs[0].status = "running".to_owned();
+    assert_eq!(
+        qualify(
+            PROJECT,
+            PIPELINE,
+            pipeline("failed", Some(OLD), Some(OLD)),
+            jobs,
+            Vec::new(),
+            aged(Duration::from_secs(60)),
+            Duration::ZERO
+        )
+        .unwrap_err(),
+        "status"
+    );
 }

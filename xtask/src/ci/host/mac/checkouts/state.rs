@@ -105,6 +105,7 @@ pub(super) struct Qualified {
     pub(super) jobs: BTreeMap<u64, Attempt>,
     pub(super) bridges: BTreeMap<u64, Attempt>,
     pub(super) latest: SystemTime,
+    pub(super) retention: Duration,
 }
 
 pub(super) fn qualify(
@@ -114,6 +115,7 @@ pub(super) fn qualify(
     jobs: Vec<JobBody>,
     bridges: Vec<BridgeBody>,
     now: SystemTime,
+    retention: Duration,
 ) -> Result<Qualified, &'static str> {
     if pipeline.id != pipeline_id || pipeline.project_id != project_id || !valid_sha(&pipeline.sha)
     {
@@ -200,7 +202,7 @@ pub(super) fn qualify(
             return Err(reason);
         }
     }
-    let latest = clock.finish(now)?;
+    let latest = clock.finish(now, retention)?;
     Ok(Qualified {
         project_id,
         pipeline_id,
@@ -209,6 +211,7 @@ pub(super) fn qualify(
         jobs: jobs_by_id,
         bridges: bridges_by_id,
         latest,
+        retention,
     })
 }
 
@@ -281,7 +284,7 @@ impl Clock {
         Ok(())
     }
 
-    fn finish(self, now: SystemTime) -> Result<SystemTime, &'static str> {
+    fn finish(self, now: SystemTime, retention: Duration) -> Result<SystemTime, &'static str> {
         let Some(latest) = self.latest else {
             return Err("timestamp");
         };
@@ -292,7 +295,7 @@ impl Clock {
             return Err("future");
         }
         match now.duration_since(latest) {
-            Ok(age) if age >= consts::IOS_BUILD_RETENTION => Ok(latest),
+            Ok(age) if age >= retention => Ok(latest),
             Ok(_) => Err("young"),
             Err(_) => Err("future"),
         }

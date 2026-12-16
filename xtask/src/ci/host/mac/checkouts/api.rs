@@ -134,6 +134,7 @@ impl Gitlab {
         &mut self,
         project_id: u64,
         pipeline_id: u64,
+        retention: Duration,
     ) -> Result<Qualified, Control> {
         let pipeline: PipelineBody = self.get(
             &format!("/api/v4/projects/{project_id}/pipelines/{pipeline_id}"),
@@ -156,7 +157,16 @@ impl Gitlab {
             note_keep(pipeline_id, "server_clock");
             Control::Keep
         })?;
-        qualify(project_id, pipeline_id, pipeline, jobs, bridges, now).map_err(|reason| {
+        qualify(
+            project_id,
+            pipeline_id,
+            pipeline,
+            jobs,
+            bridges,
+            now,
+            retention,
+        )
+        .map_err(|reason| {
             note_keep(pipeline_id, reason);
             Control::Keep
         })

@@ -49,6 +49,10 @@ pub fn install_panic_dump() {}
 #[doc(hidden)]
 pub fn suppress_expected_panic_dumps() {}
 
+/// See [`install_panic_dump`]: nothing records, so nothing to suppress.
+#[doc(hidden)]
+pub fn suppress_soft_fail_panic_dumps(_patterns: &'static [&'static str]) {}
+
 impl<C: HangDump> HangDetector<C> {
     #[inline(always)]
     #[must_use]

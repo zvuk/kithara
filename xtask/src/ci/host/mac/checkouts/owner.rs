@@ -1,6 +1,7 @@
 //! Safe retirement of completed, project-scoped GitLab pipeline checkouts.
 use std::{
     collections::BTreeSet,
+    fs,
     path::Path,
     time::{Duration, Instant},
 };
@@ -137,7 +138,11 @@ fn retire_candidate(
             return Err(Control::Keep);
         }
     };
-    let qualified = api.snapshot(project_id, pipeline_id)?;
+    let retention = checkout_retention(&path, api.deadline).map_err(|error| {
+        warn!(pipeline = pipeline_id, %error, "retaining checkout with unreadable handoff state");
+        Control::Keep
+    })?;
+    let qualified = api.snapshot(project_id, pipeline_id, retention)?;
     if !producers_match(&qualified.jobs, &dirs, candidate.already_retired()) {
         info!(
             pipeline = pipeline_id,
@@ -176,7 +181,8 @@ fn retire(
     } else {
         None
     };
-    let again = api.snapshot(qualified.project_id, qualified.pipeline_id)?;
+    let retention = checkout_retention(path, api.deadline).map_err(|_| Control::Keep)?;
+    let again = api.snapshot(qualified.project_id, qualified.pipeline_id, retention)?;
     if again != *qualified {
         warn!(
             pipeline = qualified.pipeline_id,
@@ -201,6 +207,29 @@ fn retire(
     }
     drop(eviction);
     Ok(())
+}
+
+/// Retain a published iOS handoff; an idle completed checkout has no age lease.
+fn checkout_retention(path: &Path, deadline: Instant) -> Result<Duration> {
+    let mut pending = vec![path.to_path_buf()];
+    while let Some(path) = pending.pop() {
+        if Instant::now() >= deadline {
+            bail!("checkout handoff inspection exceeded its deadline");
+        }
+        for entry in fs::read_dir(&path).with_context(|| format!("inspect {}", path.display()))? {
+            if Instant::now() >= deadline {
+                bail!("checkout handoff inspection exceeded its deadline");
+            }
+            let entry = entry?;
+            if entry.file_name() == consts::IOS_BUILD_RETENTION_MARKER {
+                return Ok(consts::IOS_BUILD_RETENTION);
+            }
+            if entry.file_type()?.is_dir() {
+                pending.push(entry.path());
+            }
+        }
+    }
+    Ok(Duration::ZERO)
 }
 
 fn fence_checkout(path: &Path, pipeline_id: u64) -> Result<lease::Eviction, Control> {

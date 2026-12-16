@@ -242,6 +242,15 @@ where
         delegate_to_store!(self, remove_resource, key)
     }
 
+    /// Invalidate a missing resource only if no shared writer or readable generation owns it.
+    /// Returns whether the stale resource and its availability voucher were removed.
+    ///
+    /// # Errors
+    /// Returns an error for absolute keys or when inspection or removal fails.
+    pub fn invalidate_unopenable(&self, key: &ResourceKey) -> AssetsResult<bool> {
+        delegate_to_store!(self, invalidate_unopenable, key)
+    }
+
     /// Inspect the current resource state.
     ///
     /// # Errors
