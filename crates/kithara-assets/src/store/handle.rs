@@ -173,6 +173,7 @@ where
     /// caller has released any other handles it owns. Memory stores disconnect
     /// immediately. No value is sent through this completion watch.
     #[cfg(not(target_arch = "wasm32"))]
+    #[must_use]
     pub fn close(self) -> watch::Receiver<()> {
         let finished = match &self.inner.backend {
             StoreBackendInner::Disk { base, .. } => base.as_ref().map(|base| base.released()),
