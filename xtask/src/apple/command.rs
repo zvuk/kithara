@@ -321,10 +321,17 @@ fn audit_symbols(xcframework_dir: &FsPath, apple: &AppleConfig, tools: &ToolsCon
             continue;
         }
         let program = symbol_tool(tools);
-        let output = Command::new(&program)
-            .arg(&lib)
-            .output()
-            .with_context(|| format!("invoke symbol audit on {}", lib.display()))?;
+        let output = match Command::new(&program).arg(&lib).output() {
+            Ok(output) => output,
+            Err(err) => {
+                errors.push(format!(
+                    "failed to invoke symbol tool `{}` for slice `{slice}` ({}): {err}",
+                    program.display(),
+                    lib.display(),
+                ));
+                continue;
+            }
+        };
         if !output.status.success() {
             errors.push(format!(
                 "symbol tool `{}` failed for slice `{slice}` ({}): {}\n{}",
@@ -336,7 +343,13 @@ fn audit_symbols(xcframework_dir: &FsPath, apple: &AppleConfig, tools: &ToolsCon
             continue;
         }
         let symbols = String::from_utf8_lossy(&output.stdout);
-        let strings = archive_strings(&lib, tools)?;
+        let strings = match archive_strings(slice, &lib, tools) {
+            Ok(strings) => strings,
+            Err(err) => {
+                errors.push(format!("{err:#}"));
+                continue;
+            }
+        };
         for needle in banned_symbol_needles {
             let count =
                 symbols.matches(needle.as_str()).count() + strings.matches(needle.as_str()).count();
@@ -379,14 +392,21 @@ fn symbol_tool(tools: &ToolsConfig) -> PathBuf {
     crate::sysroot::tool("llvm-nm").unwrap_or_else(|| PathBuf::from(tools.program("nm")))
 }
 
-fn archive_strings(lib: &FsPath, tools: &ToolsConfig) -> Result<String> {
+fn archive_strings(slice: &str, lib: &FsPath, tools: &ToolsConfig) -> Result<String> {
     let program = tools.program("strings");
-    let output = Command::new(program)
-        .arg(lib)
-        .output()
-        .with_context(|| format!("invoke {program} on {}", lib.display()))?;
+    let output = Command::new(program).arg(lib).output().with_context(|| {
+        format!(
+            "failed to invoke strings tool `{program}` for slice `{slice}` ({})",
+            lib.display()
+        )
+    })?;
     if !output.status.success() {
-        bail!("{program} failed for {}", lib.display());
+        bail!(
+            "strings tool `{program}` failed for slice `{slice}` ({}): {}\n{}",
+            lib.display(),
+            output.status,
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
     }
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
@@ -2011,6 +2031,69 @@ mod tests {
         for slice in consts::XCFRAMEWORK_SLICES {
             assert!(error.contains(&format!("slice `{slice}`")), "{error}");
         }
+        assert!(
+            !error.contains("Apple decode backend not linked"),
+            "{error}"
+        );
+        assert!(!error.contains("leaked"), "{error}");
+        Ok(())
+    }
+
+    #[test]
+    fn apple_symbol_audit_preserves_diagnostics_across_mixed_slice_failures() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let apple = KitharaExt::load(&crate::testing::workspace::root())?.apple;
+        let missing_strings = directory.path().join("missing-strings");
+        let tools: ToolsConfig = serde_json::from_value(serde_json::json!({
+            "strings": { "program": missing_strings.display().to_string() }
+        }))?;
+        let program = symbol_tool(&tools);
+
+        let failed_slice = consts::XCFRAMEWORK_SLICES[0];
+        let failed_dir = directory.path().join(failed_slice);
+        fs::create_dir_all(&failed_dir)?;
+        let failed_lib = failed_dir.join("libkithara_ffi.a");
+        fs::write(&failed_lib, "not an archive\n")?;
+
+        let strings_slice = consts::XCFRAMEWORK_SLICES[1];
+        let strings_dir = directory.path().join(strings_slice);
+        fs::create_dir_all(&strings_dir)?;
+        let strings_lib = strings_dir.join("libkithara_ffi.a");
+        fs::write(&strings_lib, "!<arch>\n")?;
+
+        let missing_slice = consts::XCFRAMEWORK_SLICES[2];
+        let missing_lib = directory
+            .path()
+            .join(missing_slice)
+            .join("libkithara_ffi.a");
+
+        let error = audit_symbols(directory.path(), &apple, &tools)
+            .expect_err("mixed inspection failures must fail the audit")
+            .to_string();
+
+        assert!(
+            error.contains(&format!(
+                "symbol tool `{}` failed for slice `{failed_slice}`",
+                program.display()
+            )),
+            "{error}"
+        );
+        assert!(error.contains(&failed_lib.display().to_string()), "{error}");
+        assert!(
+            error.contains(&format!(
+                "failed to invoke strings tool `{}` for slice `{strings_slice}`",
+                missing_strings.display()
+            )),
+            "{error}"
+        );
+        assert!(
+            error.contains(&strings_lib.display().to_string()),
+            "{error}"
+        );
+        assert!(
+            error.contains(&format!("slice missing: {}", missing_lib.display())),
+            "{error}"
+        );
         assert!(
             !error.contains("Apple decode backend not linked"),
             "{error}"
