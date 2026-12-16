@@ -664,6 +664,71 @@ fn fluid_maximum_caps_bounded_item_and_gives_surplus_to_unbounded_sibling() {
 }
 
 #[kithara::test]
+fn fluid_pinning_uses_iteration_pool_snapshot_for_all_active_items() {
+    let case = Case::vertical(
+        Size::new(10.0, 300.0),
+        Length::Shrink,
+        Length::Fill,
+        vec![
+            TestItem::vertical_fill(1)
+                .with_main_minimum(184.0)
+                .with_main_maximum(184.0),
+            TestItem::vertical_fill(1).with_main_minimum(80.0),
+        ],
+    );
+
+    let (distribution, _) = case.run();
+
+    assert_eq!(
+        placements(&distribution),
+        vec![
+            item(Point::new(0.0, 0.0), Size::new(5.0, 184.0)),
+            item(Point::new(0.0, 184.0), Size::new(5.0, 116.0)),
+        ]
+    );
+}
+
+#[kithara::test]
+fn fluid_rounding_does_not_exceed_fractional_maximum() {
+    let case = Case::horizontal(
+        Size::new(101.0, 10.0),
+        Length::Fill,
+        Length::Shrink,
+        vec![TestItem::fill(1).with_main_maximum(50.5), TestItem::fill(1)],
+    );
+
+    let (distribution, _) = case.run();
+
+    assert_eq!(
+        placements(&distribution),
+        vec![
+            item(Point::new(0.0, 0.0), Size::new(50.0, 5.0)),
+            item(Point::new(50.0, 0.0), Size::new(51.0, 5.0)),
+        ]
+    );
+}
+
+#[kithara::test]
+fn fluid_rounding_rebalances_when_last_item_has_fractional_maximum() {
+    let case = Case::horizontal(
+        Size::new(10.0, 10.0),
+        Length::Fill,
+        Length::Shrink,
+        vec![TestItem::fill(1), TestItem::fill(2).with_main_maximum(6.8)],
+    );
+
+    let (distribution, _) = case.run();
+
+    assert_eq!(
+        placements(&distribution),
+        vec![
+            item(Point::new(0.0, 0.0), Size::new(4.0, 5.0)),
+            item(Point::new(4.0, 0.0), Size::new(6.0, 5.0)),
+        ]
+    );
+}
+
+#[kithara::test]
 fn padding_shrinks_vertical_measurement_limits_and_offsets_the_child() {
     let mut case = Case {
         axis: Axis::Vertical,

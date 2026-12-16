@@ -56,6 +56,7 @@ fn pin_bounded(items: &[Item], allocations: &mut [Allocation], axis: Axis, mut p
         };
 
         let mut pinned_any = false;
+        let mut pinned_extent = 0.0;
         for (item, allocation) in items.iter().zip(&mut *allocations) {
             if allocation.is_pinned {
                 continue;
@@ -81,13 +82,14 @@ fn pin_bounded(items: &[Item], allocations: &mut [Allocation], axis: Axis, mut p
                     is_pinned: true,
                     extent,
                 };
-                pool -= f64::from(extent);
+                pinned_extent += f64::from(extent);
                 pinned_any = true;
             }
         }
         if !pinned_any {
             break;
         }
+        pool = (pool - pinned_extent).max(0.0);
     }
 
     pool
@@ -128,25 +130,106 @@ fn distribute_unpinned(items: &[Item], allocations: &mut [Allocation], axis: Axi
     if weight_sum == 0.0 {
         return;
     }
-    let last = items
+    let Some(last) = items
         .iter()
         .zip(&*allocations)
-        .rposition(|(item, allocation)| item.main_weight(axis) != 0.0 && !allocation.is_pinned);
+        .rposition(|(item, allocation)| item.main_weight(axis) != 0.0 && !allocation.is_pinned)
+    else {
+        return;
+    };
     let mut exact = 0.0;
     let mut placed = 0.0;
     for (index, (item, allocation)) in items.iter().zip(&mut *allocations).enumerate() {
         let weight = item.main_weight(axis);
         if weight != 0.0 && !allocation.is_pinned {
             exact += pool * f64::from(weight) / weight_sum;
-            let edge = if Some(index) == last {
+            let edge = if index == last {
                 exact
             } else {
-                exact.round()
+                let rounded = exact.round();
+                rounded_max_cap(item).map_or(rounded, |cap| rounded.min(placed + cap))
             };
             allocation.extent = (edge - placed).as_();
             placed = edge;
         }
     }
+    rebalance_last_overflow(items, allocations, axis, last);
+}
+
+fn rebalance_last_overflow(
+    items: &[Item],
+    allocations: &mut [Allocation],
+    axis: Axis,
+    last: usize,
+) {
+    let Some(exact_max) = maximum(&items[last]).map(f64::from) else {
+        return;
+    };
+    let Some(integer_cap) = rounded_max_cap(&items[last]) else {
+        return;
+    };
+    let mut last_extent = f64::from(allocations[last].extent);
+    if last_extent <= integer_cap {
+        return;
+    }
+    let remaining = shed_excess(
+        items,
+        allocations,
+        axis,
+        last,
+        last_extent - integer_cap,
+        rounded_max_cap,
+    );
+    last_extent = integer_cap + remaining;
+    if last_extent > exact_max {
+        let remaining = shed_excess(
+            items,
+            allocations,
+            axis,
+            last,
+            last_extent - exact_max,
+            |item| maximum(item).map(f64::from),
+        );
+        last_extent = exact_max + remaining;
+    }
+    allocations[last].extent = last_extent.as_();
+}
+
+fn shed_excess(
+    items: &[Item],
+    allocations: &mut [Allocation],
+    axis: Axis,
+    skip: usize,
+    mut excess: f64,
+    cap_of: fn(&Item) -> Option<f64>,
+) -> f64 {
+    for (index, (item, allocation)) in items.iter().zip(allocations).enumerate() {
+        if excess <= 0.0 {
+            break;
+        }
+        if index == skip || allocation.is_pinned || item.main_weight(axis) == 0.0 {
+            continue;
+        }
+        let current = f64::from(allocation.extent);
+        let give = cap_of(item).map_or(excess, |cap| excess.min((cap - current).max(0.0)));
+        if give > 0.0 {
+            allocation.extent = (current + give).as_();
+            excess -= give;
+        }
+    }
+    excess
+}
+
+fn rounded_max_cap(item: &Item) -> Option<f64> {
+    maximum(item).map(|max| {
+        let max = f64::from(max);
+        let floored = max.floor();
+        if floored >= f64::from(minimum(item)) {
+            floored
+        } else {
+            max
+        }
+    })
 }
 
 fn remaining_weight(items: &[Item], allocations: &[Allocation], axis: Axis) -> f64 {
