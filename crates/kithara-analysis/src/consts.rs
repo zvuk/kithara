@@ -44,6 +44,7 @@ pub(crate) const V2_FIXTURE: &[u8] = &[
 
 pub(crate) const SECONDS_PER_MINUTE: f64 = 60.0;
 pub(crate) const NANOS_PER_SECOND: f64 = 1e9;
+pub(crate) const NANOS_PER_SECOND_U128: u128 = 1_000_000_000;
 
 /// How far a beat may sit from a steady tempo and still be read as that tempo:
 /// two frames of the 50 fps detector.

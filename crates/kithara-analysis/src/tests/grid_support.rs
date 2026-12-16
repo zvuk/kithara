@@ -148,16 +148,25 @@ fn absent_beats_and_missing_ordinals_cannot_claim_measured_continuity() {
     let analysis = publication(observations, full_coverage(), Vec::new(), geometry(5));
     assert_eq!(
         analysis.grid_support().clean_spans(),
-        &[ORIGIN..ORIGIN + PERIOD + 1][..]
+        std::slice::from_ref(&(ORIGIN..ORIGIN + PERIOD + 1))
     );
-    for observations in [Vec::new(), vec![(ORIGIN, None), (ORIGIN + PERIOD, None)]] {
-        let analysis = publication(observations, full_coverage(), Vec::new(), geometry(5));
+    for (observations, coverage) in [
+        (Vec::new(), full_coverage()),
+        (
+            vec![(ORIGIN, None), (ORIGIN + PERIOD, None)],
+            full_coverage(),
+        ),
+        (marks(2), Vec::new()),
+    ] {
+        let analysis = publication(observations, coverage, Vec::new(), geometry(5));
         let support = analysis.grid_support();
         assert_eq!(support.observed_bounds(), None);
         assert_eq!(support.observed_beats(), 0);
+        assert_eq!(support.inlier_beats(), None);
         assert_eq!(support.coherence(), None);
         assert_eq!(support.phase_drift_seconds(), None);
         assert!(support.clean_spans().is_empty());
+        assert_eq!(round_trip(&analysis).grid_support().inlier_beats(), None);
     }
 }
 
@@ -221,7 +230,7 @@ fn clean_bounds_keep_observed_jitter_in_source_frames() {
     assert_eq!(support.coherence(), Some(1.0));
     assert_eq!(
         support.clean_spans(),
-        &[ORIGIN + 48..ORIGIN + 2 * PERIOD + 49][..]
+        std::slice::from_ref(&(ORIGIN + 48..ORIGIN + 2 * PERIOD + 49))
     );
     assert_eq!(support.fingerprint(), analysis.fingerprint());
     assert_eq!(support.token(), analysis.token());
@@ -275,7 +284,7 @@ fn support_uses_the_canonical_projection_without_an_explicit_grid() {
     assert!(support.phase_drift_seconds().unwrap() < 1e-8);
     assert_eq!(
         support.clean_spans(),
-        &[ORIGIN..ORIGIN + 64 * PERIOD + 1][..]
+        std::slice::from_ref(&(ORIGIN..ORIGIN + 64 * PERIOD + 1))
     );
     assert_eq!(analysis.beat().unwrap().state(), BeatState::Provisional);
     round_trip(&analysis);
@@ -329,6 +338,60 @@ fn gaps_strictly_between_observed_markers_break_clean_spans() {
             ][..]
         );
         assert_eq!(support.phase_drift_seconds(), None);
+        round_trip(&analysis);
+    }
+}
+
+#[kithara::test]
+fn observed_all_outlier_snapshot_preserves_zero_inliers() {
+    let observations = vec![
+        (ORIGIN + 4_800, Some(1.0)),
+        (ORIGIN + PERIOD + 4_800, Some(1.0)),
+    ];
+    let analysis = publication(observations, full_coverage(), Vec::new(), geometry(4));
+    let support = analysis.grid_support();
+    assert_eq!(support.observed_beats(), 2);
+    assert_eq!(support.inlier_beats(), Some(0));
+    assert_eq!(support.coherence(), Some(0.0));
+    assert!(support.clean_spans().is_empty());
+    assert_eq!(support.phase_drift_seconds(), None);
+    assert_eq!(round_trip(&analysis).grid_support().inlier_beats(), Some(0));
+}
+
+#[kithara::test]
+fn exact_40ms_boundary_is_admitted_and_plus_one_frame_is_rejected() {
+    // Beat 2 lies at 1.0 s (frame ORIGIN + 2 * PERIOD at 48 kHz).
+    // Exact 40 ms tolerance is 1,920 frames; in f64, 1.04 - 1.0 exceeds 0.04.
+    let exact_tolerance_frames: i64 = 1_920;
+    for signed_offset in [exact_tolerance_frames, -exact_tolerance_frames] {
+        let mut observations = marks(3);
+        observations[2].0 = observations[2]
+            .0
+            .checked_add_signed(signed_offset)
+            .expect("valid shifted frame");
+        let analysis = publication(observations, full_coverage(), Vec::new(), geometry(3));
+        let support = analysis.grid_support();
+        assert_eq!(support.observed_beats(), 3);
+        assert_eq!(support.inlier_beats(), Some(3));
+        assert_eq!(support.coherence(), Some(1.0));
+        round_trip(&analysis);
+    }
+
+    let beyond_tolerance_frames = exact_tolerance_frames + 1;
+    for signed_offset in [beyond_tolerance_frames, -beyond_tolerance_frames] {
+        let mut observations = marks(3);
+        observations[2].0 = observations[2]
+            .0
+            .checked_add_signed(signed_offset)
+            .expect("valid shifted frame");
+        let analysis = publication(observations, full_coverage(), Vec::new(), geometry(3));
+        let support = analysis.grid_support();
+        assert_eq!(support.observed_beats(), 3);
+        assert_eq!(support.inlier_beats(), Some(2));
+        assert_eq!(
+            support.clean_spans(),
+            std::slice::from_ref(&(ORIGIN..ORIGIN + PERIOD + 1))
+        );
         round_trip(&analysis);
     }
 }

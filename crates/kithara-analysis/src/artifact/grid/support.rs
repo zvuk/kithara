@@ -81,13 +81,17 @@ impl TrackAnalysis {
         let Some(snapshot) = self.beat() else {
             return support;
         };
-        let spec = AudioSpec::new(ChannelLayout::unspecified(1), self.source_sample_rate());
+        let sample_rate = self.source_sample_rate();
+        let spec = AudioSpec::new(ChannelLayout::unspecified(1), sample_rate);
         let origin = self
             .media_origin()
             .and_then(|origin| spec.frame_at(origin).ok());
-        if self.grid().is_some() && origin.is_some() {
-            support.inlier_beats = Some(0);
-        }
+        let has_grid_and_clock = self
+            .grid()
+            .is_some_and(|grid| !grid.as_raw().beats.is_empty())
+            && origin.is_some();
+        let tolerance_nanos = seconds_to_nanos(support.inlier_tolerance_seconds)
+            .and_then(|nanos| u128::try_from(nanos).ok());
         let mut run: Vec<(u64, GridBeat)> = Vec::new();
         for (&frame, confidence) in snapshot
             .artifact()
@@ -103,6 +107,9 @@ impl TrackAnalysis {
                 continue;
             }
             support.observed_beats += 1;
+            if has_grid_and_clock {
+                support.inlier_beats.get_or_insert(0);
+            }
             match &mut support.observed_bounds {
                 Some(bounds) => {
                     bounds.start = bounds.start.min(frame);
@@ -110,14 +117,12 @@ impl TrackAnalysis {
                 }
                 bounds @ None => *bounds = Some(frame..end),
             }
-            let at = origin
+            let placed = origin
                 .and_then(|origin| frame.checked_sub(origin))
-                .and_then(|frame| frame.to_f64())
-                .map(|frame| frame / f64::from(self.source_sample_rate().get()));
-            let placed = at.and_then(|at| {
-                nearest(self, at)
-                    .filter(|beat| (at - beat.at).abs() <= support.inlier_tolerance_seconds)
-            });
+                .zip(tolerance_nanos)
+                .and_then(|(offset, tolerance_nanos)| {
+                    placed_inlier(self, offset, sample_rate, tolerance_nanos)
+                });
             let Some(beat) = placed else {
                 finish_run(&mut support, &mut run);
                 continue;
@@ -166,6 +171,36 @@ fn measured(analysis: &TrackAnalysis, range: &Range<u64>) -> bool {
                 .iter()
                 .any(|gap| gap.start < range.end && range.start < gap.end)
         })
+}
+
+fn placed_inlier(
+    analysis: &TrackAnalysis,
+    frame_after_origin: u64,
+    sample_rate: NonZeroU32,
+    tolerance_nanos: u128,
+) -> Option<GridBeat> {
+    let at = frame_after_origin.to_f64()? / f64::from(sample_rate.get());
+    let observed_nanos = frame_to_nanos(frame_after_origin, sample_rate)?;
+    nearest(analysis, at).filter(|beat| {
+        seconds_to_nanos(beat.at)
+            .is_some_and(|beat_nanos| observed_nanos.abs_diff(beat_nanos) <= tolerance_nanos)
+    })
+}
+
+fn frame_to_nanos(frame: u64, sample_rate: NonZeroU32) -> Option<i128> {
+    let rate = u128::from(sample_rate.get());
+    let nanos = u128::from(frame)
+        .checked_mul(consts::NANOS_PER_SECOND_U128)?
+        .checked_add(rate / 2)?
+        / rate;
+    i128::try_from(nanos).ok()
+}
+
+fn seconds_to_nanos(seconds: f64) -> Option<i128> {
+    if !seconds.is_finite() {
+        return None;
+    }
+    (seconds * consts::NANOS_PER_SECOND).round().to_i128()
 }
 
 fn nearest(analysis: &TrackAnalysis, at: f64) -> Option<GridBeat> {
