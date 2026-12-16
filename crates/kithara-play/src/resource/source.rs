@@ -245,6 +245,19 @@ where
             response: None,
         });
     }
+    // Existing file resources belong to the shared file session, including
+    // active downloads whose writer must remain the only network producer.
+    let (file_config, _) = config.build_file_stream_config(None);
+    if matches!(
+        kithara_file::File::<S>::resource_state(&file_config).map_err(DecodeError::backend)?,
+        kithara_assets::AssetResourceState::Active
+            | kithara_assets::AssetResourceState::Committed { .. }
+    ) {
+        return Ok(ResolvedSource::File {
+            src: ResourceSrc::Url(url),
+            response: None,
+        });
+    }
     let downloader = config.downloader.as_ref().ok_or(DecodeError::InvalidData {
         detail: "a remote ResourceConfig requires a Downloader",
     })?;

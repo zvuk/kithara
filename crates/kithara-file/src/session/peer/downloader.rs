@@ -287,12 +287,18 @@ where
         };
         let total = inner.source.coord.total_bytes();
         let upper = total.map_or(writer.watermark, |total| total.min(writer.watermark));
-        let cursor = steering_cursor(&inner.source.coord);
-        let Some(gap) = next_gap_from_cursor(&inner.asset.reader, cursor, upper) else {
-            if total.is_some_and(|total| inner.commit_if_complete(&writer.epoch, total)) {
-                return PeerAction::Done;
+        let gap = match total {
+            None if upper > 0 => 0..upper,
+            _ => {
+                let cursor = steering_cursor(&inner.source.coord);
+                let Some(gap) = next_gap_from_cursor(&inner.asset.reader, cursor, upper) else {
+                    if total.is_some_and(|total| inner.commit_if_complete(&writer.epoch, total)) {
+                        return PeerAction::Done;
+                    }
+                    return PeerAction::Pending;
+                };
+                gap
             }
-            return PeerAction::Pending;
         };
         let end_exclusive = (total.is_some() || writer.watermark != u64::MAX).then_some(gap.end);
         PeerAction::Fetch(FetchPlan {
@@ -2204,10 +2210,7 @@ mod tests {
                 panic!("a resource of unknown extent must fetch");
             };
 
-            assert_eq!(
-                plan.start, 512,
-                "resume starts after bytes already received"
-            );
+            assert_eq!(plan.start, 0);
         }
 
         /// A cursor past a known extent has no bytes to ask for, so it steers nothing

@@ -211,6 +211,29 @@ impl<S> File<S>
 where
     S: HasPool<u8> + Send + Sync + 'static,
 {
+    /// Inspect a remote source using the same cache identity as file creation.
+    ///
+    /// # Errors
+    /// Returns an error when the source key or backing store cannot be inspected.
+    pub fn resource_state(
+        config: &FileConfig<S>,
+    ) -> Result<kithara_assets::AssetResourceState, StreamSourceError> {
+        let key = match &config.src {
+            FileSrc::Local(path) => local_key(path.clone()),
+            FileSrc::Remote(url) => remote_key(
+                &config.store,
+                url,
+                config.discriminator.clone(),
+                config.extension.as_deref(),
+            ),
+        }
+        .map_err(StreamSourceError::from)?;
+        config
+            .store
+            .resource_state(&key)
+            .map_err(|error| StreamSourceError::from(SourceError::Assets(error)))
+    }
+
     /// Create a source for a local file.
     fn create_local(
         path: PathBuf,

@@ -394,6 +394,51 @@ async fn cross_origin_hls_redirect_drops_credentials_on_followup_requests() {
     assert_eq!(media_requests.load(Ordering::SeqCst), 1);
 }
 
+/// A known progressive resource uses its existing file session, even when
+/// opening a network request would fail. Both paths use the configured hint.
+#[kithara::test(native, tokio)]
+#[case::active(false)]
+#[case::committed(true)]
+async fn a_cached_file_resolves_without_a_network_probe(#[case] committed: bool) {
+    use kithara_assets::{AcquisitionResult, AssetResource, WriteSide};
+
+    let requests = Arc::new(AtomicUsize::new(0));
+    let captured = Arc::clone(&requests);
+    let server = TestHttpServer::new(Router::new().fallback(move || {
+        captured.fetch_add(1, Ordering::SeqCst);
+        async { StatusCode::SERVICE_UNAVAILABLE }
+    }))
+    .await;
+    let mut input = config(server.url("/entry"));
+    input.hint = Some("wav".to_owned());
+    input.discriminator = Some("cached-track".to_owned());
+    let key = input
+        .asset_key(&AssetResource::Source {
+            extension: "wav".to_owned(),
+        })
+        .expect("file cache key");
+    let AcquisitionResult::Pending(mut writer) = input
+        .store
+        .acquire_resource(&key, None)
+        .expect("cache acquisition")
+    else {
+        panic!("a fresh cache entry needs a writer");
+    };
+    writer.write_at(0, b"RIFF").expect("cached prefix");
+    let (_writer, _reader) = if committed {
+        (None, Some(writer.commit(Some(4)).expect("committed file")))
+    } else {
+        (Some(writer), None)
+    };
+    assert!(matches!(
+        resolve_source(&mut input)
+            .await
+            .expect("cached file resolves"),
+        ResolvedSource::File { response: None, .. }
+    ));
+    assert_eq!(requests.load(Ordering::SeqCst), 0);
+}
+
 type FileSource = <kithara_file::File<TestPools> as kithara_stream::StreamType>::Source;
 
 async fn open_initial_file(
@@ -431,11 +476,11 @@ async fn wait_for_cached(
     key: &kithara_assets::ResourceKey,
     range: std::ops::Range<u64>,
 ) {
-    time::timeout(Duration::from_secs(2), async {
-        while !store.contains_range(key, range.clone()) {
-            time::sleep(Duration::from_millis(1)).await;
-        }
-    })
+    kithara_test_utils::wait_until(
+        Duration::from_secs(2),
+        "initial bytes reached the cache",
+        || store.contains_range(key, range.clone()),
+    )
     .await
     .expect("initial bytes reached the cache");
 }

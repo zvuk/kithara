@@ -21,17 +21,14 @@ fn derive_extension_hint(segment: &str) -> Option<String> {
     Some(extension.to_lowercase())
 }
 
-impl<S, B> ResourceConfig<S, B>
+impl<S, B: Default> ResourceConfig<S, B>
 where
-    B: Default + ResamplerBackend,
-    S: HasPool<u8> + HasPool<f32> + Send + Sync + 'static,
+    S: HasPool<u8> + Send + Sync + 'static,
 {
-    /// Build an `AudioConfig<File<S>>` from this resource configuration.
-    pub(crate) fn build_file_config(
-        self,
-        observer: Option<Box<dyn AudioObserver>>,
+    pub(crate) fn build_file_stream_config(
+        &self,
         initial_response: Option<kithara_download::InitialResponseSlot>,
-    ) -> AudioConfig<kithara_file::File<S>, B> {
+    ) -> (FileConfig<S>, Option<String>) {
         let (file_src, derived_hint) = match self.src {
             ResourceSrc::Url(ref url) => {
                 (FileSrc::Remote(url.clone()), derive_remote_file_hint(url))
@@ -44,7 +41,7 @@ where
             ),
         };
         let named_extension = self.hint.clone().or(derived_hint);
-        let mut file_patch = self.file;
+        let mut file_patch = self.file.clone();
         let configured_extension = file_patch.extension.take();
         let extension = named_extension.or(configured_extension);
         let mut file_config = FileConfig::for_src(file_src)
@@ -58,6 +55,22 @@ where
             .maybe_cancel(self.cancel.clone())
             .build();
         file_config.apply(file_patch);
+        (file_config, extension)
+    }
+}
+
+impl<S, B> ResourceConfig<S, B>
+where
+    B: Default + ResamplerBackend,
+    S: HasPool<u8> + HasPool<f32> + Send + Sync + 'static,
+{
+    /// Build an `AudioConfig<File<S>>` from this resource configuration.
+    pub(crate) fn build_file_config(
+        self,
+        observer: Option<Box<dyn AudioObserver>>,
+        initial_response: Option<kithara_download::InitialResponseSlot>,
+    ) -> AudioConfig<kithara_file::File<S>, B> {
+        let (file_config, extension) = self.build_file_stream_config(initial_response);
 
         let mut audio_config = AudioConfig::<kithara_file::File<S>, B>::for_stream(file_config)
             .maybe_cancel(self.cancel.clone())
