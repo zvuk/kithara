@@ -541,10 +541,6 @@ where
     B: ResamplerBackend,
     S: HasPool<f32> + Send + Sync + 'static,
 {
-    fn metadata(&self) -> crate::TrackMetadata {
-        self.decoder.metadata()
-    }
-
     fn duration(&self) -> Option<crate::DecoderDuration> {
         let declared = self.decoder.duration()?;
         let native_frames = self.native_duration_frames(declared)?;
@@ -711,6 +707,7 @@ where
 
     delegate::delegate! {
         to self.decoder {
+            fn metadata(&self) -> crate::TrackMetadata;
             fn encoder_delay(&self) -> Option<crate::delay::EncoderDelay>;
             fn delay_profile(&self) -> Option<crate::delay::DelayProfile>;
             fn flush_reader_signals(&mut self);
