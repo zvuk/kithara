@@ -49,15 +49,17 @@ impl StructInitOrder {
                 };
                 let mut rw = SourceRewriter::new(&src);
                 let mut pass_skipped = Vec::new();
-                let mut visitor = FixVisitor {
-                    cfg,
-                    rel: &rel,
-                    src: &src,
-                    rw: &mut rw,
-                    skipped: &mut pass_skipped,
+                let mut visitor = InitOrderVisitor {
                     decls: &decls,
+                    cfg,
                     krate: &krate,
+                    rel: &rel,
                     self_ty: None,
+                    op: InitOrderOp::Fix {
+                        src: &src,
+                        rw: &mut rw,
+                        skipped: &mut pass_skipped,
+                    },
                 };
                 visitor.visit_file(&file);
                 skipped.extend(pass_skipped);
@@ -102,13 +104,15 @@ impl Check<crate::config::StyleConfig> for StructInitOrder {
             let rel = runner::relative_path(ctx.workspace_root, path);
             let krate = crate_of(&rel);
 
-            let mut v = InitVisitor {
-                cfg,
-                rel: &rel,
-                out: &mut violations,
+            let mut v = InitOrderVisitor {
                 decls: &decls,
+                cfg,
                 krate: &krate,
+                rel: &rel,
                 self_ty: None,
+                op: InitOrderOp::Detect {
+                    out: &mut violations,
+                },
             };
             v.visit_file(&file);
         }
@@ -116,18 +120,27 @@ impl Check<crate::config::StyleConfig> for StructInitOrder {
     }
 }
 
-struct FixVisitor<'a, 'src> {
-    decls: &'a DeclIndex,
-    rw: &'a mut SourceRewriter<'src>,
-    cfg: &'a StructInitOrderConfig,
-    skipped: &'a mut Vec<String>,
-    krate: &'a str,
-    rel: &'a str,
-    src: &'src str,
-    self_ty: Option<String>,
+enum InitOrderOp<'a, 'src> {
+    Detect {
+        out: &'a mut Vec<Violation>,
+    },
+    Fix {
+        src: &'src str,
+        rw: &'a mut SourceRewriter<'src>,
+        skipped: &'a mut Vec<String>,
+    },
 }
 
-impl<'ast> Visit<'ast> for FixVisitor<'_, '_> {
+struct InitOrderVisitor<'a, 'src> {
+    decls: &'a DeclIndex,
+    cfg: &'a StructInitOrderConfig,
+    krate: &'a str,
+    rel: &'a str,
+    self_ty: Option<String>,
+    op: InitOrderOp<'a, 'src>,
+}
+
+impl<'ast> Visit<'ast> for InitOrderVisitor<'_, '_> {
     /// A reordered struct literal's nested literals travel inside the moved blocks, so touching
     /// them now would stage overlapping edits; the caller's fix loop revisits them on the next
     /// pass.
@@ -138,16 +151,19 @@ impl<'ast> Visit<'ast> for FixVisitor<'_, '_> {
             (self.krate, self.self_ty.as_deref()),
             e,
         );
-        match try_fix_expr_struct(self.src, e, order, self.rw) {
-            Ok(true) => return,
-            Ok(false) => {}
-            Err(reason) => {
-                self.skipped.push(format!(
-                    "{}:{}: {reason}",
-                    self.rel,
-                    e.path.span().start().line
-                ));
-            }
+        match &mut self.op {
+            InitOrderOp::Detect { out } => check_expr_struct(self.rel, e, order, out),
+            InitOrderOp::Fix { src, rw, skipped } => match try_fix_expr_struct(src, e, order, rw) {
+                Ok(true) => return,
+                Ok(false) => {}
+                Err(reason) => {
+                    skipped.push(format!(
+                        "{}:{}: {reason}",
+                        self.rel,
+                        e.path.span().start().line
+                    ));
+                }
+            },
         }
         visit::visit_expr_struct(self, e);
     }
@@ -226,34 +242,6 @@ fn block_with_comma(src: &str, block: &BlockRange) -> String {
         &src[block.bytes.start..block.item_bytes.start],
         &src[block.item_bytes.clone()],
     )
-}
-
-struct InitVisitor<'a> {
-    decls: &'a DeclIndex,
-    cfg: &'a StructInitOrderConfig,
-    out: &'a mut Vec<Violation>,
-    krate: &'a str,
-    rel: &'a str,
-    self_ty: Option<String>,
-}
-
-impl<'ast> Visit<'ast> for InitVisitor<'_> {
-    fn visit_expr_struct(&mut self, e: &'ast ExprStruct) {
-        let order = expected_order(
-            self.cfg,
-            self.decls,
-            (self.krate, self.self_ty.as_deref()),
-            e,
-        );
-        check_expr_struct(self.rel, e, order, self.out);
-        visit::visit_expr_struct(self, e);
-    }
-
-    fn visit_item_impl(&mut self, item: &'ast ItemImpl) {
-        let outer = mem::replace(&mut self.self_ty, impl_self_name(item));
-        visit::visit_item_impl(self, item);
-        self.self_ty = outer;
-    }
 }
 
 #[derive(Debug, Clone)]
@@ -598,15 +586,17 @@ mod fix_tests {
         decls.absorb("fixture", &file);
         let mut rw = SourceRewriter::new(src);
         let mut skipped = Vec::new();
-        let mut visitor = FixVisitor {
-            src,
-            cfg: &cfg,
-            rel: "fixture.rs",
-            rw: &mut rw,
-            skipped: &mut skipped,
+        let mut visitor = InitOrderVisitor {
             decls: &decls,
+            cfg: &cfg,
             krate: "fixture",
+            rel: "fixture.rs",
             self_ty: None,
+            op: InitOrderOp::Fix {
+                src,
+                rw: &mut rw,
+                skipped: &mut skipped,
+            },
         };
         visitor.visit_file(&file);
         let out = if rw.is_empty() {
@@ -966,6 +956,33 @@ fn make(root: PathBuf) -> Self {
 ";
         assert_fix_unchanged_skipping(src, "moved before");
     }
+
+    #[test]
+    fn outer_reorder_postpones_the_nested_rest_skip_to_the_next_pass() {
+        let src = "\
+struct Foo { y: u8, x: Bar }
+struct Bar { a: u8, b: u8, c: u8 }
+fn main() {
+    let _ = Foo { x: Bar { b: 2, a: 1, ..Bar::default() }, y };
+}
+";
+        let (after_first, skipped_first) = run_fix(src);
+        assert!(
+            skipped_first.is_empty(),
+            "the outer reorder carries the nested rest inside the moved block: {skipped_first:?}"
+        );
+        assert!(
+            after_first.contains("Foo { y, x: Bar { b: 2, a: 1, ..Bar::default() }"),
+            "the outer shorthand moves first: {after_first}"
+        );
+        let (after_second, skipped_second) = run_fix(&after_first);
+        assert_eq!(after_second, after_first, "the second pass is a no-op");
+        assert_eq!(skipped_second.len(), 1, "skipped: {skipped_second:?}");
+        assert!(
+            skipped_second[0].contains("contains `..base` rest"),
+            "the nested rest surfaces once the outer is already ordered: {skipped_second:?}"
+        );
+    }
 }
 
 #[cfg(test)]
@@ -990,13 +1007,13 @@ mod detect_tests {
         let mut decls = DeclIndex::default();
         decls.absorb("fixture", &file);
         let mut out = Vec::new();
-        let mut v = InitVisitor {
-            cfg: &cfg,
-            rel: "fixture.rs",
-            out: &mut out,
+        let mut v = InitOrderVisitor {
             decls: &decls,
+            cfg: &cfg,
             krate: "fixture",
+            rel: "fixture.rs",
             self_ty: None,
+            op: InitOrderOp::Detect { out: &mut out },
         };
         v.visit_file(&file);
         out
@@ -1102,6 +1119,114 @@ fn make(value: u32) -> Self {
             detect(src).len(),
             1,
             "`label`'s init reads no local, so `value` may move first - must still flag"
+        );
+    }
+
+    #[test]
+    fn nested_impl_self_resolves_to_the_inner_type_then_restores_the_outer() {
+        let src = "\
+struct Outer { a: u8, b: u8 }
+struct Inner { b: u8, a: u8 }
+impl Outer {
+    fn outer() {
+        impl Inner {
+            fn inner() {
+                let _ = Self { a, b };
+            }
+        }
+        let _ = Self { b, a };
+    }
+}
+";
+        let found = detect(src);
+        assert_eq!(found.len(), 2, "violations: {found:?}");
+        assert!(
+            found.iter().all(|v| v.key.ends_with("::Self")),
+            "both literals spell `Self`: {found:?}"
+        );
+    }
+
+    #[test]
+    fn unresolved_nested_impl_self_does_not_resolve_to_the_outer() {
+        let src = "\
+struct Outer { b: u8, a: u8 }
+impl Outer {
+    fn outer() {
+        impl (Outer, Outer) {
+            fn inner() {
+                let _ = Self { a, b };
+            }
+        }
+    }
+}
+";
+        assert!(
+            detect(src).is_empty(),
+            "a tuple self type must not resolve `Self` back to `Outer`"
+        );
+    }
+
+    #[test]
+    fn out_of_order_key_spells_the_relative_path_line_and_type() {
+        let src = "\
+struct A { b: u8, a: u8 }
+struct B { b: u8, a: u8 }
+fn main() {
+    let (a, b) = (1, 2);
+    let _ = A { a, b };
+    let _ = B { a, b };
+}
+";
+        let keys: Vec<String> = detect(src).into_iter().map(|v| v.key).collect();
+        assert_eq!(keys, vec!["fixture.rs:5::A", "fixture.rs:6::B"]);
+    }
+}
+
+#[cfg(test)]
+mod characterization {
+    use std::fs;
+
+    use cargo_metadata::MetadataCommand;
+    use kithara_devtools_context::common::scope::Scope;
+    use kithara_devtools_ratchet::{SharedIndexes, scan::Scan};
+
+    use super::{Check, Context, StructInitOrder};
+    use crate::config::StyleConfig;
+
+    #[test]
+    fn fix_stops_at_the_pass_limit_and_reports_non_convergence() {
+        let fixture = tempfile::tempdir().expect("fixture directory");
+        let manifest = fixture.path().join("Cargo.toml");
+        fs::write(
+            &manifest,
+            "[package]\nname = \"init-order-char\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n[workspace]\n\n[lib]\npath = \"engine.rs\"\n",
+        )
+        .expect("write manifest");
+        let root_path = fixture.path().join("engine.rs");
+        let source = "struct Foo { y: u8, x: u8 }\nfn main() {\n    let _ = Foo { x: 1, y };\n}\n";
+        fs::write(&root_path, source).expect("write source");
+        let metadata = MetadataCommand::new()
+            .manifest_path(&manifest)
+            .no_deps()
+            .exec()
+            .expect("fixture metadata");
+        let mut config = StyleConfig::default();
+        config.thresholds.struct_init_order.max_fix_passes = 0;
+        let scan = Scan::new(fixture.path());
+        let scope = Scope::new(Vec::new(), vec!["engine.rs".into()]);
+        let indexes = SharedIndexes::default();
+        let context = Context::new(&config, &metadata, fixture.path(), &scope, &scan, &indexes);
+        let outcome =
+            StructInitOrder.fixer().expect("struct-init-order fixer")(&context, true).expect("fix");
+        assert_eq!(outcome.writes, 0, "the pass limit forbids the write");
+        assert_eq!(
+            outcome.skipped,
+            ["engine.rs: nested reorder did not converge"]
+        );
+        assert_eq!(
+            fs::read_to_string(&root_path).expect("read source"),
+            source,
+            "the source is left untouched at the limit"
         );
     }
 }
