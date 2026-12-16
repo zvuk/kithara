@@ -329,22 +329,29 @@ pub(crate) fn wrap_with_timeout(
             {
                 #prekill_guard
                 let __timeout_dur: ::std::time::Duration = #dur;
+                let __wall_started =
+                    ::kithara_test_utils::kithara_platform::time::WallInstant::now();
                 let __body = async { #body };
                 // Wall-clock safety net: must fire on REAL time even under
                 // `flash` (a hung test hangs real time too).
-                ::kithara_test_utils::kithara_platform::time::timeout(__timeout_dur, __body)
-                    .await
-                    .unwrap_or_else(|_| {
-                        let __timeout_diagnostic = format!(
-                            "test `{}` timed out after {:?}",
-                            #fn_name_str, __timeout_dur,
-                        );
-                        ::kithara_test_utils::hang::record_test_hang(
-                            "wall-timeout",
-                            &__timeout_diagnostic,
-                        );
-                        panic!("{}", __timeout_diagnostic)
-                    })
+                let __outcome =
+                    ::kithara_test_utils::kithara_platform::time::timeout(__timeout_dur, __body)
+                        .await;
+                if let Ok(__v) = __outcome
+                    && __wall_started.elapsed() <= __timeout_dur
+                {
+                    __v
+                } else {
+                    let __timeout_diagnostic = format!(
+                        "test `{}` timed out after {:?}",
+                        #fn_name_str, __timeout_dur,
+                    );
+                    ::kithara_test_utils::hang::record_test_hang(
+                        "wall-timeout",
+                        &__timeout_diagnostic,
+                    );
+                    panic!("{}", __timeout_diagnostic)
+                }
             }
         }
     } else {
@@ -736,5 +743,18 @@ mod tests {
         assert!(expanded.contains("record_test_hang"));
         assert!(expanded.contains("wall-timeout"));
         assert!(expanded.contains("timed out after"));
+    }
+
+    #[test]
+    fn async_timeout_checks_wall_elapsed_after_completion() {
+        let name: Ident = parse_quote!(single_slow_poll);
+        let mut args = TestArgs::default();
+        args.set_timeout(Some(parse_quote!(Quick)));
+
+        let expanded =
+            wrap_with_timeout(&quote!({}), &args, true, &name, &ReturnType::Default).to_string();
+
+        assert!(expanded.contains("WallInstant :: now ()"));
+        assert!(expanded.contains("__wall_started . elapsed () <= __timeout_dur"));
     }
 }

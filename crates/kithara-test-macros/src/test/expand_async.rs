@@ -107,6 +107,9 @@ pub(crate) fn emit_async_timeout_test(
                     __rt.block_on(
                         ::kithara_test_utils::kithara_platform::flash::participate(
                             async {
+                                let __wall_started =
+                                    ::kithara_test_utils::kithara_platform::time::WallInstant::now();
+                                let __outcome =
                                     ::kithara_test_utils::kithara_platform::time::timeout(
                                         __timeout_dur,
                                         ::kithara_test_utils::kithara_platform::flash::with_ambient(
@@ -122,18 +125,22 @@ pub(crate) fn emit_async_timeout_test(
                                             ),
                                         ),
                                     )
-                                    .await
-                                    .unwrap_or_else(|_| {
-                                        let __timeout_diagnostic = format!(
-                                            "test `{}` timed out after {:?}",
-                                            #fn_name_str, __timeout_dur,
-                                        );
-                                        ::kithara_test_utils::hang::record_test_hang(
-                                            "wall-timeout",
-                                            &__timeout_diagnostic,
-                                        );
-                                        panic!("{}", __timeout_diagnostic)
-                                    })
+                                    .await;
+                                if let Ok(__v) = __outcome
+                                    && __wall_started.elapsed() <= __timeout_dur
+                                {
+                                    __v
+                                } else {
+                                    let __timeout_diagnostic = format!(
+                                        "test `{}` timed out after {:?}",
+                                        #fn_name_str, __timeout_dur,
+                                    );
+                                    ::kithara_test_utils::hang::record_test_hang(
+                                        "wall-timeout",
+                                        &__timeout_diagnostic,
+                                    );
+                                    panic!("{}", __timeout_diagnostic)
+                                }
                             },
                             ::core::panic::Location::caller(),
                         ),
@@ -341,6 +348,26 @@ mod tests {
                 "residency must precede {deadline}: {expanded}"
             );
         }
+        Ok(())
+    }
+
+    #[test]
+    fn native_timeout_emitter_checks_wall_elapsed_after_completion() -> syn::Result<()> {
+        let args = syn::parse_str::<TestArgs>("tokio, timeout(Quick)")?;
+        let name: Ident = parse_quote!(single_slow_poll);
+        let expanded = emit_async_timeout_test(
+            &name,
+            &Visibility::Inherited,
+            &ReturnType::Default,
+            &[],
+            &make_preamble(&[], None),
+            &args,
+            &TokenStream2::new(),
+        )
+        .to_string();
+
+        assert!(expanded.contains("WallInstant :: now ()"));
+        assert!(expanded.contains("__wall_started . elapsed () <= __timeout_dur"));
         Ok(())
     }
 }

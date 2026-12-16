@@ -592,7 +592,7 @@ async fn queue_playlist_behavior(#[case] backend: DecoderBackend) {
 /// on-device startup is ~4.5s, dominated by serialized variant-playlist
 /// fetches.
 // flash(false): real zvuk prod CDN/keyserver e2e; wall-clock latency IS the assertion.
-#[kithara::test(tokio, platform = apple)]
+#[kithara::test(tokio, flash(false), timeout(Network), platform = apple)]
 #[kithara_test_utils::kithara::flash(io)]
 #[kithara_test_utils::kithara::hang_watchdog(ctx = String)]
 async fn prod_tracks_sequential_startup_latency() {
