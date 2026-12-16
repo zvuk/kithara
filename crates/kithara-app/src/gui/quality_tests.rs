@@ -243,7 +243,9 @@ async fn quality_menu_loads_only_while_the_initial_hls_ladder_is_unknown() {
 }
 
 #[kithara::test(native, tokio)]
-async fn a_progressive_initial_load_keeps_the_quality_menu_hidden() {
+#[case::mp3("progressive.mp3")]
+#[case::extensionless("progressive")]
+async fn a_progressive_initial_load_keeps_the_quality_menu_hidden(#[case] path: &str) {
     let server = PrivateTestServer::start().await;
     let gate = server.helper().register_behavior(FixtureBehavior {
         content: Content::StaticBytes {
@@ -252,7 +254,7 @@ async fn a_progressive_initial_load_keeps_the_quality_menu_hidden() {
         },
         delivery: Delivery::Gated { after_bytes: 0 },
     });
-    let url = gate.child_url("progressive.mp3");
+    let url = gate.child_url(path);
     let rig = OffThread::spawn("app-host", || Ok::<_, Infallible>(Rig::playback()))
         .await
         .expect("the offline rig starts");
