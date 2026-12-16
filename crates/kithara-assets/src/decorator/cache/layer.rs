@@ -140,6 +140,7 @@ where
         for candidate in keys {
             cache.pop(&candidate);
         }
+        drop(cache);
         self.pinned.remove(key);
         Ok(true)
     }
