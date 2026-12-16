@@ -108,7 +108,7 @@ mod tests {
 
     #[kithara::test]
     fn amount_controls_only_threshold_ratio_and_quadratic_knee() {
-        for amount in [0.25, 1.0 / 3.0, 0.5, 0.75, 1.0] {
+        for amount in [0.25_f64, 1.0 / 3.0, 0.5, 0.75, 1.0] {
             let threshold = -12.0 * amount;
             let width = 6.0 * amount;
             let slope = 1.0 - (1.0 + 3.0 * amount).recip();
