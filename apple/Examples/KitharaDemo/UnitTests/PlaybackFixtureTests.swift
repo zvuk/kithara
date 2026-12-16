@@ -26,16 +26,21 @@ extension IntegrationRegressionsIOS {
 
     @Test("A playback fixture stops the player before removing its cache after a cancelled body exit")
     func playbackFixtureTeardownOrderAfterCancelledBodyExit() async throws {
-        do {
+        let waiter = Task { () async throws -> Void in
             try await withCheckedTeardownOrder(cacheName: "fixture-cancelled-exit") { fixture in
                 try fixture.player.insert(KitharaPlayerItem(url: "https://example.invalid/teardown-probe.mp3"))
                 withUnsafeCurrentTask { $0?.cancel() }
+                #expect(Task.isCancelled)
                 try await Task.sleep(for: .seconds(30))
             }
+        }
+        do {
+            try await waiter.value
             Issue.record("the cancellation must escape the fixture")
         } catch is CancellationError {
             // The cancelled sleep is the expected exit.
         }
+        #expect(!Task.isCancelled, "fixture cancellation must not cancel the test runner")
     }
 
     @Test("An already-satisfied fact wait keeps its success instead of a cancellation or deadline error")
@@ -97,7 +102,9 @@ extension IntegrationRegressionsIOS {
         body: (PlaybackFixture) async throws -> Void
     ) async throws {
         var cacheURL: URL?
+        weak var player: KitharaPlayer?
         defer {
+            #expect(player == nil, "the fixture releases its player before returning")
             if let cacheURL {
                 #expect(
                     !FileManager.default.fileExists(atPath: cacheURL.path),
@@ -120,6 +127,7 @@ extension IntegrationRegressionsIOS {
             }
         ) { fixture, _ in
             cacheURL = fixture.cacheURL
+            player = fixture.player
             try await body(fixture)
         }
     }

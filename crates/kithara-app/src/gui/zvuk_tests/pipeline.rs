@@ -267,6 +267,8 @@ fn sounding(rig: &mut Rig, deck: usize) {
 async fn playlist_account_drm_decks_and_quality_share_the_app_pipeline(
     #[case] backend: DecoderBackend,
 ) {
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    kithara_integration_tests::apple_warmup::warm_if_apple(backend);
     let server = PrivateTestServer::start().await;
     let helper = server.helper();
     let hls = helper

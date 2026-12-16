@@ -9,6 +9,7 @@ pub(in crate::backend) mod bins;
     not(any(target_os = "macos", target_os = "ios"))
 ))]
 pub(crate) mod cascade;
+pub(crate) mod conversion;
 pub(crate) mod crossover;
 pub(crate) mod curve;
 pub(crate) mod delay;

@@ -31,6 +31,10 @@ impl Slot {
         }
     }
 
+    pub(crate) fn ordered_next(&self) -> Option<u64> {
+        self.0.as_ref().map(|never| match *never {})
+    }
+
     pub(crate) fn push<S>(
         &mut self,
         _pools: &PoolRegion<S>,
@@ -55,6 +59,7 @@ impl Slot {
     pub(crate) fn snapshot<S>(
         &self,
         _pools: &PoolRegion<S>,
+        _finalized: Option<u64>,
     ) -> Result<Option<LoudnessSummary>, BlobError>
     where
         S: HasPool<f32>,
@@ -62,7 +67,19 @@ impl Slot {
         self.0.as_ref().map_or(Ok(None), |never| match *never {})
     }
 
+    pub(crate) fn weighted_snapshot(&self) -> Result<Option<crate::WeightedLoudness>, BlobError> {
+        self.0.as_ref().map_or(Ok(None), |never| match *never {})
+    }
+
+    pub(crate) fn with_weighted(self, _preparation: Option<crate::WeightedPreparation>) -> Self {
+        self
+    }
+
     pub(crate) fn write_resume(&self) -> Option<Vec<u8>> {
         self.0.as_ref().map(|never| match *never {})
     }
+}
+
+pub(crate) const fn cache_tag(_preparation: Option<&crate::WeightedPreparation>) -> Option<String> {
+    None
 }

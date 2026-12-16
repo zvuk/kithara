@@ -63,14 +63,14 @@ Produce a binary document from a local audio file, then query a source-time
 range using the reader API with analyzer features disabled:
 
 ```sh
-cargo run -p kithara-analysis --no-default-features --features analysis-energy,symphonia --example energy -- track.wav track.kta
+cargo run -p kithara-analysis --no-default-features --features analysis-energy,analysis-loudness,symphonia --example energy -- track.wav track.kta
 cargo run -p kithara-analysis --no-default-features --example read -- track.kta 0 30
 ```
 
 The writer requires a complete pass and preserves the decoder's original time
 mapping. The reader reports five dBFS channels in broadband/low/low-mid/high-mid/high
 order; `None` means no covered energy. Bar profiles require both a stored grid
-and a known media origin. The energy-only writer does not invent a grid, so bar
+and a known media origin. The writer also requests native K windows without bar bounds and does not invent a grid, so bar
 queries use documents delivered by passes that also measured beats.
 
 Examples build with this crate's analyzer-enabled dev-dependencies; check the
@@ -99,6 +99,16 @@ engine-free dependency guarantee in a separate consumer's normal/build graph.
   derives bounds from native broadband windows at -48 dBFS; a loudness pass
   without energy derives them from its unweighted 100 ms segments.
   `with_loudness()` measures the summary.
+- `WeightedPreparation` / `WeightedLoudness` - confirmed exact source-frame bar
+  bounds and their immutable native DeMan mean-channel powers. Configure
+  `with_weighted_loudness(WeightedPreparation::new(clock_revision, bars)?)`
+  before opening the pass. It also retains every complete un-gated 3 s window
+  on a 100 ms media-zero cadence; zero power has no logarithmic value.
+  This demand accepts a contiguous source prefix from zero and changes that
+  pass's schedule to source order. Unprepared bounds return no measurement;
+  incomplete declared bars retain their bounds with unavailable power.
+  `TrackAnalysis` supplies source identity, axis and coverage. Raw ENERGY is
+  an independent request; target levels and active percentiles belong to callers.
 - `BlobError` - format, corruption, and pooled restore errors from the artifact
   and composite byte codecs.
 
@@ -162,6 +172,9 @@ so coarse bins continue without quantization drift. The 3 KiB document budget
 is qualified on a fixed six-case synthetic PCM corpus.
 Loudness section `0x04` stores two f32 levels plus an optional f32 loudness range;
 active-bounds section `0x05` stores two u64 source frames and its f32 threshold.
+Weighted section `0x08` stores native layout, clock revision, valid source prefix
+and exact bar/window powers as optional f64 values. The composite fingerprint
+identifies weighting, zero initial state, window geometry and prepared bounds.
 
 See [crate contracts](https://github.com/zvuk/kithara/wiki/kithara-analysis) for the scheduling, ingest, waveform, and codec
 contracts.

@@ -18,6 +18,8 @@ pub struct AnalysisFingerprint {
     loudness: Option<Arc<str>>,
     #[builder(into)]
     bounds: Option<Arc<str>>,
+    #[builder(into)]
+    weighted_loudness: Option<Arc<str>>,
 }
 
 impl AnalysisFingerprint {
@@ -55,5 +57,11 @@ impl AnalysisFingerprint {
     #[must_use]
     pub fn waveform(&self) -> Option<&str> {
         self.waveform.as_deref()
+    }
+
+    /// K-weighting method, window cadence, and source-state identity.
+    #[must_use]
+    pub fn weighted_loudness(&self) -> Option<&str> {
+        self.weighted_loudness.as_deref()
     }
 }

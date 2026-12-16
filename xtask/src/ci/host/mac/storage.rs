@@ -344,7 +344,7 @@ impl<'a> HostStorage<'a> {
 
         self.prune_host_trees("workspaces/tmp", Self::DAY)?;
         self.prune_scratch_trees(Self::DAY)?;
-        self.prune_pipeline_checkouts();
+        self.prune_pipeline_checkouts(pressure);
         self.prune_host_trees("workspaces/builds", Self::DAY)?;
         self.prune_host_trees("vm/overlays", Self::DAY)?;
         self.prune_host_trees("vm/android/avd", Self::DAY)?;
@@ -459,12 +459,19 @@ impl<'a> HostStorage<'a> {
         Ok((roots, Measured { budget, stores }))
     }
 
-    fn prune_pipeline_checkouts(&self) {
+    fn prune_pipeline_checkouts(&self, pressure: Pressure) {
         if self.config.host.pipeline_checkout_cleanup.is_some() {
             if let Err(error) = super::checkouts::prune(self.config, self.process) {
                 warn!(%error, "pipeline checkouts retained; continuing ordinary storage cleanup");
             }
             return;
+        }
+        if pressure >= Pressure::Aggressive {
+            warn!(
+                path = %self.build_root.join("workspaces/gitlab").display(),
+                ?pressure,
+                "GitLab API pipeline checkout cleanup is disabled; using age-based retirement; configure pipeline_checkout_cleanup to reclaim completed pipeline checkouts"
+            );
         }
         if let Err(error) = self.prune_stale_pipeline_checkouts(Self::DAY) {
             warn!(%error, "stale pipeline checkouts retained; continuing ordinary storage cleanup");
@@ -1682,6 +1689,43 @@ mod tests {
                 fs::read_to_string(directory.path().join(relative).join("index.db")).unwrap(),
                 "owned by kache"
             );
+        }
+    }
+
+    #[test]
+    fn cleanup_warns_about_disabled_pipeline_retirement_under_pressure() {
+        for (available, warns) in [(0, true), (30, true), (60, false), (61, false)] {
+            let directory = tempfile::tempdir().unwrap();
+            let mut cfg = config(directory.path());
+            cfg.host.build_root = Some(directory.path().join("builds"));
+            assert!(cfg.host.pipeline_checkout_cleanup.is_none());
+            let workspaces = cfg.host.build_root().join("workspaces/gitlab");
+            let workspace = workspaces.join("group/project/99/apple-ios-test/7");
+            fs::create_dir_all(&workspace).unwrap();
+            fs::write(workspace.join("source.rs"), b"producer checkout").unwrap();
+            let process = Process::recording(directory.path(), Recording::default());
+            let mut storage = HostStorage::for_test(&cfg, &process).unwrap();
+            storage.set_available_sequence([available, 61, 61]);
+            let log = tempfile::NamedTempFile::new().unwrap();
+            let subscriber = tracing_subscriber::fmt()
+                .without_time()
+                .with_ansi(false)
+                .with_writer(log.reopen().unwrap())
+                .finish();
+
+            tracing::subscriber::with_default(subscriber, || storage.cleanup()).unwrap();
+
+            let output = fs::read_to_string(log.path()).unwrap();
+            assert_eq!(
+                output.contains("pipeline checkout cleanup is disabled"),
+                warns
+            );
+            if warns {
+                assert!(output.contains("configure pipeline_checkout_cleanup"));
+                assert!(output.contains("using age-based retirement"));
+                assert!(output.contains(&workspaces.display().to_string()));
+            }
+            assert!(workspace.join("source.rs").is_file());
         }
     }
 

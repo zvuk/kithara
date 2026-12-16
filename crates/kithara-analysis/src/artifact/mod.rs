@@ -6,6 +6,7 @@ mod meter;
 mod metrics;
 mod snapshot;
 mod track;
+pub(crate) mod weighted;
 
 #[cfg(test)]
 mod energy_tests;
@@ -25,3 +26,4 @@ pub(crate) use meter::voted_bar;
 pub use metrics::{ActiveBounds, LoudnessSummary};
 pub use snapshot::{BeatSnapshot, BeatState};
 pub use track::{AnalysisToken, TrackAnalysis};
+pub use weighted::{WeightedLoudness, WeightedPower, WeightedPreparation};

@@ -26,7 +26,7 @@ struct LiveStreamTests {
         let expectation = item.eventPublisher
             .compactMap { event -> Double? in
                 if case let .durationChanged(seconds) = event { return seconds }
-                if case let .error(msg) = event { Issue.record("item error: \(msg)"); return nil }
+                if case let .error(failure) = event { Issue.record("item error: \(failure.detail)"); return nil }
                 return nil
             }
             .first()
@@ -54,7 +54,7 @@ struct LiveStreamTests {
         let expectation = item.eventPublisher
             .compactMap { event -> Double? in
                 if case let .durationChanged(seconds) = event { return seconds }
-                if case let .error(msg) = event { Issue.record("item error: \(msg)"); return nil }
+                if case let .error(failure) = event { Issue.record("item error: \(failure.detail)"); return nil }
                 return nil
             }
             .first()

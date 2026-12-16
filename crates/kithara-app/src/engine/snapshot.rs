@@ -6,7 +6,9 @@ use kithara::{
     effects::GainDb,
     host::{DeckId, api::Tempo},
     platform::sync::Arc,
-    play::{EngineLoadSnapshot, SourceProtocol, TrackSettings},
+    play::{
+        EngineLoadSnapshot, OfflineDownloadStatus, OfflinePinEntry, SourceProtocol, TrackSettings,
+    },
     queue::{TrackEntry, TrackStatus},
 };
 use num_traits::cast::AsPrimitive;
@@ -19,14 +21,23 @@ use crate::{
     state::{AbrVariant, UiState},
 };
 
+/// Read-only view of one durable offline pin and the manager's status for it.
+#[derive(Clone, Debug)]
+pub struct OfflinePinView {
+    pub entry: OfflinePinEntry,
+    pub status: OfflineDownloadStatus,
+}
+
 #[derive(Clone)]
-pub(crate) struct EngineSnapshot {
+pub struct EngineSnapshot {
     pub(crate) broadcast: BroadcastPhase,
     pub(crate) eq_mode: EqMode,
     pub(crate) mix: MixState,
     pub(crate) tempo: Tempo,
     pub(crate) decks: Vec<DeckSnapshot>,
     pub(crate) track_facts: Arc<BTreeMap<String, TrackFacts>>,
+    /// Durable offline entries and their currently projected status.
+    pub offline: Vec<OfflinePinView>,
     pub(crate) applied_seq: u64,
 }
 
@@ -47,6 +58,7 @@ impl EngineSnapshot {
             tempo: Tempo::DEFAULT,
             decks: Vec::new(),
             track_facts: Arc::new(BTreeMap::new()),
+            offline: Vec::new(),
             applied_seq: 0,
         }
     }
@@ -239,7 +251,7 @@ impl AnalysisView {
 
 #[cfg(test)]
 mod tests {
-    use kithara::{play::SourceProtocol, queue::TrackStatus};
+    use ::kithara::{play::SourceProtocol, queue::TrackStatus};
     use kithara_test_utils::kithara;
 
     use super::{AbrVariant, is_awaiting_ladder};

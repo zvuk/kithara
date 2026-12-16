@@ -48,8 +48,8 @@ final class PlaygroundModel: ObservableObject {
         item.eventPublisher
             .receive(on: DispatchQueue.main)
             .sink { [weak self] event in
-                guard case let .error(message) = event else { return }
-                self?.log = "Item error: \(message)"
+                guard case let .error(failure) = event else { return }
+                self?.log = "Item error: \(failure.detail)"
             }
             .store(in: &cancellables)
 

@@ -684,9 +684,9 @@ mod tests {
         }
     }
 
+    use std::{num::NonZeroU16, sync::atomic::AtomicU64, task::Waker};
     #[cfg(not(target_arch = "wasm32"))]
     use std::{sync::Barrier, thread};
-    use std::{sync::atomic::AtomicU64, task::Waker};
 
     use kithara_assets::{
         AcquisitionResult, AssetResourceState, AssetStore, ResourceLease, StorageBackend,
@@ -699,7 +699,7 @@ mod tests {
     use kithara_test_utils::kithara;
 
     use super::*;
-    use crate::{FileEvent, session::FileSource, test_pools::pools};
+    use crate::{FileError, FileEvent, FileIoError, session::FileSource, test_pools::pools};
 
     /// A worker wake that parks the worker on `entered` until the test releases it.
     #[cfg(not(target_arch = "wasm32"))]
@@ -931,6 +931,53 @@ mod tests {
                     ..
                 })
             ));
+        }
+
+        /// A fetch the server refused settles the session with the typed
+        /// network cause on the event, `Retry-After` included: a failure
+        /// classifier reads the kind from the cause, never from the
+        /// formatted reason.
+        #[kithara::test]
+        #[case::auth_expired(401, None)]
+        #[case::rate_limited(429, Some(30))]
+        fn a_refused_fetch_keeps_its_typed_network_cause(
+            #[case] status: u16,
+            #[case] retry_after_secs: Option<u64>,
+        ) {
+            let (_store, _key, inner, writer) = fresh_session(None);
+            let epoch = writer.epoch();
+            let mut events = inner.source.bus.subscribe::<FileEvent>();
+            let refusal = NetError::Status {
+                status: NonZeroU16::new(status).expect("BUG: hard-coded status is non-zero"),
+                url: None,
+                body: Some("server rejected request".to_owned()),
+                retry_after_secs,
+            };
+
+            inner.finalize_fetch(&epoch, completion(0, 0, None, Some(&refusal)));
+
+            let Ok(Envelope {
+                event: FileEvent::Error { error },
+                ..
+            }) = events.try_recv()
+            else {
+                panic!("a refused fetch must publish the file error");
+            };
+            let FileError::Io(io) = error else {
+                panic!("a refused fetch settles as an I/O failure");
+            };
+            let cause = io
+                .cause
+                .as_deref()
+                .expect("the typed network cause must survive the settle");
+            assert!(
+                matches!(
+                    cause,
+                    NetError::Status { status: actual, retry_after_secs: hint, .. }
+                        if actual.get() == status && *hint == retry_after_secs
+                ),
+                "the cause must keep its status and Retry-After hint: {cause:?}"
+            );
         }
 
         #[kithara::test]
@@ -1211,7 +1258,9 @@ mod tests {
             assert!(!inner.asset.reader.contains_range(3..4));
             inner.fail_current_epoch(
                 &epoch,
-                "bounded response did not identify the requested range at offset 3".to_string(),
+                FileIoError::from(
+                    "bounded response did not identify the requested range at offset 3",
+                ),
             );
             assert!(matches!(
                 store.resource_state(&key).expect("resource state"),

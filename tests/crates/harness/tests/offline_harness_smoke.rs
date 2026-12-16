@@ -9,7 +9,10 @@ use kithara::{
         flash::real_io,
         time::{self, Duration},
     },
-    play::{PlayerEvent, ResourceConfig, ResourceSrc, TrackSettingsChange},
+    play::{
+        PlayerEvent, ResourceConfig, ResourceSrc, SourceFailure, SourceFailureKind,
+        TrackSettingsChange,
+    },
     queue::{QueueEvent, TrackSource, TrackStatus},
     warp::{StretchKind, WarpConfig},
 };
@@ -520,7 +523,13 @@ async fn offline_harness_glide_varispeed(drain_tone: &'static [u8], temp_dir: Te
 #[kithara::test(tokio)]
 #[case::loaded(TrackStatus::Loaded, Ok(()))]
 #[case::consumed(TrackStatus::Consumed, Ok(()))]
-#[case::failed(TrackStatus::Failed(INVALID_SOURCE_FAILURE.to_owned()), Err(format!("track entered Failed: {INVALID_SOURCE_FAILURE}")))]
+#[case::failed(
+    TrackStatus::Failed(SourceFailure::new(
+        SourceFailureKind::Other,
+        INVALID_SOURCE_FAILURE,
+    )),
+    Err(format!("track entered Failed: {INVALID_SOURCE_FAILURE}")),
+)]
 async fn loader_wait_returns_the_matching_terminal_outcome(
     #[case] status: TrackStatus,
     #[case] expected: Result<(), String>,

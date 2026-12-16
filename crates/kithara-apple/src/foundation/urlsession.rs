@@ -241,7 +241,7 @@ pub fn data_bytes(data: &NSData) -> &[u8] {
     unsafe { data.as_bytes_unchecked() }
 }
 
-/// Effective URL of the response after URLSession redirects.
+/// Effective URL of the response after `URLSession` redirects.
 pub fn response_url(response: &NSURLResponse) -> Option<String> {
     response.URL()?.absoluteString().map(|url| url.to_string())
 }

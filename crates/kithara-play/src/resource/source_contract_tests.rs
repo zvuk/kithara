@@ -542,13 +542,12 @@ async fn source_detection_claims_the_file_session_before_response_headers(
         let mut waiter = kithara_platform::tokio::task::spawn_blocking(move || {
             reader.wait_range_with_cancel(0..1, &waiter_cancel)
         });
-        let result = match time::timeout(TEST_DEADLINE, &mut waiter).await {
-            Ok(joined) => joined.expect("joined waiter task"),
-            Err(_) => {
-                wait_cancel.cancel();
-                let _ = waiter.await;
-                panic!("joined wait must terminate within {TEST_DEADLINE:?}");
-            }
+        let result = if let Ok(joined) = time::timeout(TEST_DEADLINE, &mut waiter).await {
+            joined.expect("joined waiter task")
+        } else {
+            wait_cancel.cancel();
+            let _ = waiter.await;
+            panic!("joined wait must terminate within {TEST_DEADLINE:?}");
         };
         assert!(result.is_err());
     }

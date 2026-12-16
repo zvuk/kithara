@@ -1,10 +1,11 @@
 use std::sync::{
-    Weak,
+    OnceLock, Weak,
     atomic::{AtomicBool, Ordering},
 };
 
 use bitflags::bitflags;
 use kithara_bufpool::HasPool;
+use kithara_net::NetError;
 use kithara_platform::sync::Arc;
 use portable_atomic::AtomicU8;
 
@@ -57,6 +58,10 @@ pub(crate) struct SegmentSlotState {
     /// acquire succeeds.
     acquire_failures: AtomicU8,
     flags: AtomicU8,
+    /// The typed fetch cause behind [`FAILED`](SlotFlags::FAILED), set once at
+    /// the terminal settle so a reader reports the refusal that ended the
+    /// slot instead of an untyped absence.
+    failure_cause: OnceLock<NetError>,
 }
 
 impl SegmentSlotState {
@@ -112,8 +117,18 @@ impl SegmentSlotState {
             });
     }
 
-    pub(crate) fn mark_failed(&self) {
+    pub(crate) fn mark_failed(&self, cause: Option<NetError>) {
+        if let Some(cause) = cause {
+            let _ = self.failure_cause.set(cause);
+        }
         self.settle(SlotFlags::FAILED);
+    }
+
+    /// The typed fetch cause this slot settled terminally with, when it
+    /// failed on one: a refused request names its HTTP status, which the
+    /// reader propagates instead of an untyped absence.
+    pub(crate) fn failure_cause(&self) -> Option<&NetError> {
+        self.failure_cause.get()
     }
 
     /// Settle `Loaded`, unless an eviction reached the slot while its fetch
@@ -154,6 +169,7 @@ impl SegmentSlotState {
             flags: AtomicU8::new(SlotFlags::empty().bits()),
             acquire_failures: AtomicU8::new(0),
             reader_demand: AtomicBool::new(false),
+            failure_cause: OnceLock::new(),
         })
     }
 

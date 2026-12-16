@@ -273,6 +273,9 @@ where
     }
 }
 
+/// Resolves the source when cancellation is not racing. The probe loop declares
+/// `classification_tx` before `reservation` so cancellation drops `reservation`
+/// (removing the failed slot) before waking followers.
 async fn resolve_uncancelled<S, B: Default + Send + Sync>(
     config: &mut ResourceConfig<S, B>,
 ) -> Result<ResolvedSource, DecodeError>
@@ -301,8 +304,6 @@ where
         });
     }
     loop {
-        // Declare `classification_tx` before `reservation` so cancellation drops
-        // `reservation` (removing the failed slot) before waking followers.
         let (classification_tx, classification_rx) = watch::channel::<Option<Classification>>(None);
         let context: Arc<dyn Any + Send + Sync> = Arc::new(classification_rx);
         let (file_config, _) = config.build_file_stream_config(None);

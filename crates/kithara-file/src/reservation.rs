@@ -53,10 +53,11 @@ impl<S: HasPool<u8> + Send + Sync + 'static> FileReservation<S> {
     }
 }
 
+/// Dropping a reservation that still holds a writer fails the writer's epoch
+/// so HLS, detection failure and cancellation terminate any joined file
+/// readers instead of leaving them waiting for unproduced bytes.
 impl<S: HasPool<u8> + Send + Sync + 'static> Drop for ReservedFile<S> {
     fn drop(&mut self) {
-        // HLS, detection failure and cancellation must terminate any joined
-        // file readers instead of leaving them waiting for unproduced bytes.
         if let Some((_, _, Some(writer))) = &self.attachment
             && let Some(Err(error)) = writer
                 .epoch()
