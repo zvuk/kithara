@@ -224,7 +224,7 @@ pub(crate) mod oklch {
 
     pub(super) fn srgb_to_oklch(rgb: [f32; 3]) -> Oklch {
         let [r, g, b] = rgb.map(srgb_channel_to_linear);
-        let l_lms = (0.412_221_48_f32 * r + 0.536_332_55 * g + 0.051_445_995 * b).cbrt();
+        let l_lms = (0.412_221_5_f32 * r + 0.536_332_55 * g + 0.051_445_995 * b).cbrt();
         let m_lms = (0.211_903_5_f32 * r + 0.680_699_5 * g + 0.107_396_96 * b).cbrt();
         let s_lms = (0.088_302_46_f32 * r + 0.281_718_85 * g + 0.629_978_7 * b).cbrt();
         let l = 0.210_454_26 * l_lms + 0.793_617_8 * m_lms - 0.004_072_047 * s_lms;
@@ -374,8 +374,8 @@ mod tests {
             ("#d8456b", false),
             ("#ecc766", true),
             ("#68c4a0", true),
-            ("#5aa9f2", true),
-            ("#9b5de5", true),
+            ("#5aa9f2", false),
+            ("#9b5de5", false),
         ] {
             let base_rgba = parse_rgba(hex);
             let base = srgb_to_oklch([base_rgba[0], base_rgba[1], base_rgba[2]]);

@@ -180,6 +180,12 @@ pub(crate) struct StripRequest<'wave> {
     pub(crate) first_bar: i64,
 }
 
+struct ProjectedSegments {
+    y_bounds: Range<f32>,
+    ranges: [(Range<f32>, [u8; 4]); 4],
+    count: usize,
+}
+
 struct TileCanvas<'buf> {
     buf: &'buf mut [u8],
     available_h: f32,
@@ -199,7 +205,11 @@ impl TileCanvas<'_> {
         if x.is_empty() || segments.is_empty() {
             return;
         }
-        let Some((ranges, count, y_bounds)) = self.project_segments(above, segments, color_of)
+        let Some(ProjectedSegments {
+            y_bounds,
+            ranges,
+            count,
+        }) = self.project_segments(above, segments, color_of)
         else {
             return;
         };
@@ -235,7 +245,7 @@ impl TileCanvas<'_> {
         above: bool,
         segments: &[LineSegment],
         color_of: impl Fn(usize) -> [u8; 4],
-    ) -> Option<([(Range<f32>, [u8; 4]); 4], usize, Range<f32>)> {
+    ) -> Option<ProjectedSegments> {
         let mut ranges = [const { (0.0..0.0, [0_u8; 4]) }; 4];
         let mut count = 0_usize;
         let mut min_y = f32::INFINITY;
@@ -249,7 +259,12 @@ impl TileCanvas<'_> {
             ranges[count] = (yr, color_of(seg.band));
             count += 1;
         }
-        (count > 0).then_some((ranges, count, min_y..max_y))
+        let y_bounds = min_y..max_y;
+        (count > 0).then_some(ProjectedSegments {
+            y_bounds,
+            ranges,
+            count,
+        })
     }
 
     fn segment_y_range(&self, above: bool, seg: LineSegment) -> Option<Range<f32>> {
