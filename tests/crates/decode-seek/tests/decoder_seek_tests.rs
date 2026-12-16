@@ -27,7 +27,7 @@ use kithara_integration_tests::{
     mock::LaneAudio,
 };
 use kithara_test_fixtures::SignalAsset;
-use kithara_test_utils::{TestTempDir, temp_dir, wait_until};
+use kithara_test_utils::wait_until;
 use url::Url;
 
 async fn source(asset: SignalAsset) -> (TestServerHelper, Url) {
@@ -704,7 +704,6 @@ async fn a_seek_onto_a_decoded_chunk_start_never_reuses_its_identity_for_other_p
     #[case] asset: SignalAsset,
     #[case] backend: DecoderBackend,
     #[case] host_rate: Option<NonZeroU32>,
-    temp_dir: TestTempDir,
 ) {
     let (_server, url) = source(asset).await;
     let identities = Arc::new(Mutex::new(Identities::default()));
@@ -713,9 +712,7 @@ async fn a_seek_onto_a_decoded_chunk_start_never_reuses_its_identity_for_other_p
         .downloader(create_test_downloader())
         .store(
             AssetStore::builder(pools.clone())
-                .backend(StorageBackend::Disk {
-                    root: temp_dir.path().into(),
-                })
+                .backend(StorageBackend::Memory)
                 .build(),
         )
         .build();
