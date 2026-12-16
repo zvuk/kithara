@@ -234,7 +234,7 @@ slow-timeout = { period = "30s", terminate-after = 1 }
 
 # Cold FLAC/fMP4 packaging shares the stress test's literal 30s body budget.
 [[profile.flash.overrides]]
-filter = 'binary_id(=kithara-hls-tests::hls_stress) and test(/^stress_seek_abr_audio::stress_seek_abr_audio::/)'
+filter = 'binary_id(=kithara-hls-tests::hls_stress) and test(/^stress_seek_abr_audio::stress_seek_abr_audio_(wav_file_like|flac_fmp4)$/)'
 slow-timeout = { period = "30s", terminate-after = 1 }
 
 [[profile.fast.overrides]]
