@@ -59,7 +59,6 @@ pub(crate) struct NativeInner {
     /// the same `AudioPlayerItem` instances that Swift handed in (preserves
     /// identity + active per-item observer wiring).
     pub(super) items: Arc<Mutex<ItemRegistry>>,
-    pub(super) resources: ResourceFactory,
     /// Cancellation root for player-owned work; the shared store owns a
     /// separate scope.
     pub(super) shutdown: CancelToken,
@@ -69,6 +68,8 @@ pub(crate) struct NativeInner {
     pub(super) sync: Receiver<crate::types::FfiSyncSnapshot>,
     pub(super) event_bridge: Mutex<Option<EventBridge>>,
     pub(super) observer: Mutex<Option<Arc<dyn PlayerObserver>>>,
+    /// Releases the shared store after queue handles and observers let it go.
+    pub(super) resources: ResourceFactory,
 }
 
 impl NativeInner {
@@ -85,7 +86,7 @@ impl NativeInner {
         } = config;
         let cancel = CancelToken::root();
         let pools = store.pools().clone();
-        let queue_store = store.handle().clone();
+        let queue_store = store.handle()?;
         let playback_order = playback_order.try_into()?;
         let action_at_item_end = action_at_item_end.try_into()?;
         let crossfade = crossfade_settings.try_into()?;

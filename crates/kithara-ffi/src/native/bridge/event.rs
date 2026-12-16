@@ -1416,7 +1416,7 @@ mod tests {
     async fn the_process_host_replays_a_consumed_repeat_one_track_after_eof() {
         crate::mock::offline();
         let store = crate::asset::FfiAssetStore::for_test();
-        let queue_store = store.handle().clone();
+        let queue_store = store.handle().expect("open fixture store");
         // The FFI surface calls the session from the caller's thread, never
         // from a runtime worker.
         let owner = completed(spawn_blocking(move || {
