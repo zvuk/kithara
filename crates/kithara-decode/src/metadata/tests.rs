@@ -400,11 +400,80 @@ fn bmp_validation_checks_required_pixel_payload_length() {
     assert_eq!(tags.artwork_mime.as_deref(), Some("image/bmp"));
 }
 
+fn bmp_rle(compression: u32, bpp: u16, payload: &[u8]) -> Vec<u8> {
+    let mut bytes = vec![0u8; 54 + payload.len()];
+    bytes[0..2].copy_from_slice(b"BM");
+    bytes[2..6].copy_from_slice(
+        &u32::try_from(bytes.len())
+            .expect("fixture size")
+            .to_le_bytes(),
+    );
+    bytes[10..14].copy_from_slice(&54u32.to_le_bytes());
+    bytes[14..18].copy_from_slice(&40u32.to_le_bytes());
+    bytes[18..22].copy_from_slice(&2i32.to_le_bytes());
+    bytes[22..26].copy_from_slice(&2i32.to_le_bytes());
+    bytes[26..28].copy_from_slice(&1u16.to_le_bytes());
+    bytes[28..30].copy_from_slice(&bpp.to_le_bytes());
+    bytes[30..34].copy_from_slice(&compression.to_le_bytes());
+    bytes[54..].copy_from_slice(payload);
+    bytes
+}
+
+#[kithara::test]
+fn bmp_rle_validation_walks_records_and_requires_end_of_bitmap() {
+    for valid in [
+        bmp_rle(1, 8, &[0x00, 0x01]),
+        bmp_rle(2, 4, &[0x00, 0x01]),
+        bmp_rle(
+            1,
+            8,
+            &[
+                0x02, 0x05, 0x00, 0x00, 0x00, 0x02, 0x01, 0x01, 0x00, 0x03, 0xaa, 0xbb, 0xcc, 0x00,
+                0x00, 0x01,
+            ],
+        ),
+        bmp_rle(
+            2,
+            4,
+            &[
+                0x02, 0x12, 0x00, 0x03, 0x12, 0x30, 0x00, 0x05, 0x12, 0x34, 0x50, 0x00, 0x00, 0x01,
+            ],
+        ),
+    ] {
+        let mut tags = TrackMetadata::default();
+        tags.picture(&valid, "image/bmp");
+        assert_eq!(
+            tags.artwork.as_deref().map(Vec::as_slice),
+            Some(valid.as_slice())
+        );
+        assert_eq!(tags.artwork_mime.as_deref(), Some("image/bmp"));
+    }
+
+    for invalid in [
+        bmp_rle(1, 8, &[0x00]),
+        bmp_rle(1, 8, &[0x02, 0x05]),
+        bmp_rle(2, 4, &[0x02, 0x12]),
+        bmp_rle(1, 8, &[0x00, 0x00]),
+        bmp_rle(1, 8, &[0x00, 0x02, 0x01]),
+        bmp_rle(1, 8, &[0x00, 0x02, 0x00, 0x01]),
+        bmp_rle(1, 8, &[0x00, 0x03, 0xaa, 0xbb, 0xcc]),
+        bmp_rle(1, 8, &[0x00, 0x03, 0xaa, 0x00, 0x01, 0x00]),
+        bmp_rle(2, 4, &[0x00, 0x05, 0x12, 0x34, 0x50]),
+    ] {
+        let mut tags = TrackMetadata::default();
+        tags.picture(&invalid, "image/bmp");
+        assert!(tags.artwork.is_none());
+        assert!(tags.artwork_mime.is_none());
+    }
+}
+
 #[kithara::test]
 fn webp_validation_checks_frame_headers_and_extended_chunks() {
     let valid_vp8_chunk = &WEBP[20..];
     let valid_vp8l_chunk = [0x2f, 0x00, 0x00, 0x00, 0x00, 0x10, 0x07, 0x10];
     let valid_vp8x_chunk = [0x00, 0x00, 0x00, 0x00, 0x0f, 0x00, 0x00, 0x0f, 0x00, 0x00];
+    let valid_vp8x_anim_chunk = [0x02, 0x00, 0x00, 0x00, 0x0f, 0x00, 0x00, 0x0f, 0x00, 0x00];
+    let valid_anim_chunk = [0x00; 6];
 
     let mut anmf_valid = vec![0u8; 16];
     anmf_valid.extend_from_slice(b"VP8L");
@@ -418,7 +487,11 @@ fn webp_validation_checks_frame_headers_and_extended_chunks() {
     for valid in [
         riff_webp(&[(b"VP8L", &valid_vp8l_chunk)]),
         riff_webp(&[(b"VP8X", &valid_vp8x_chunk), (b"VP8 ", valid_vp8_chunk)]),
-        riff_webp(&[(b"VP8X", &valid_vp8x_chunk), (b"ANMF", &anmf_valid)]),
+        riff_webp(&[
+            (b"VP8X", &valid_vp8x_anim_chunk),
+            (b"ANIM", &valid_anim_chunk),
+            (b"ANMF", &anmf_valid),
+        ]),
     ] {
         let mut tags = TrackMetadata::default();
         tags.picture(&valid, "image/webp");
@@ -447,7 +520,23 @@ fn webp_validation_checks_frame_headers_and_extended_chunks() {
         riff_webp(&[(b"VP8L", &vp8l_header_only)]),
         riff_webp(&[(b"VP8L", &vp8l_bad_version)]),
         riff_webp(&[(b"VP8X", &valid_vp8x_chunk)]),
-        riff_webp(&[(b"VP8X", &valid_vp8x_chunk), (b"ANMF", &anmf_without_frame)]),
+        riff_webp(&[(b"VP8X", &valid_vp8x_chunk), (b"ANMF", &anmf_valid)]),
+        riff_webp(&[(b"VP8X", &valid_vp8x_anim_chunk), (b"ANMF", &anmf_valid)]),
+        riff_webp(&[
+            (b"VP8X", &valid_vp8x_chunk),
+            (b"ANIM", &valid_anim_chunk),
+            (b"ANMF", &anmf_valid),
+        ]),
+        riff_webp(&[
+            (b"VP8X", &valid_vp8x_anim_chunk),
+            (b"ANIM", &[0u8; 5]),
+            (b"ANMF", &anmf_valid),
+        ]),
+        riff_webp(&[
+            (b"VP8X", &valid_vp8x_anim_chunk),
+            (b"ANIM", &valid_anim_chunk),
+            (b"ANMF", &anmf_without_frame),
+        ]),
     ] {
         let mut tags = TrackMetadata::default();
         tags.picture(&invalid, "image/webp");

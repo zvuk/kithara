@@ -232,6 +232,8 @@ fn valid_webp(bytes: &[u8]) -> bool {
             if !valid_vp8x_payload(first_payload) {
                 return false;
             }
+            let animated = first_payload[0] & 0x02 != 0;
+            let mut has_anim = false;
             let mut has_image = false;
             while !rest.is_empty() {
                 let Some((kind, payload, tail)) = next_riff_chunk(rest) else {
@@ -239,19 +241,25 @@ fn valid_webp(bytes: &[u8]) -> bool {
                 };
                 match kind {
                     b"VP8 " => {
-                        if !valid_vp8_payload(payload) {
+                        if animated || !valid_vp8_payload(payload) {
                             return false;
                         }
                         has_image = true;
                     }
                     b"VP8L" => {
-                        if !valid_vp8l_payload(payload) {
+                        if animated || !valid_vp8l_payload(payload) {
                             return false;
                         }
                         has_image = true;
                     }
+                    b"ANIM" => {
+                        if !animated || has_anim || payload.len() != 6 {
+                            return false;
+                        }
+                        has_anim = true;
+                    }
                     b"ANMF" => {
-                        if !valid_anmf_payload(payload) {
+                        if !animated || !has_anim || !valid_anmf_payload(payload) {
                             return false;
                         }
                         has_image = true;
@@ -261,7 +269,7 @@ fn valid_webp(bytes: &[u8]) -> bool {
                 }
                 rest = tail;
             }
-            has_image
+            has_image && (!animated || has_anim)
         }
         _ => false,
     }
@@ -377,8 +385,47 @@ fn valid_bmp(bytes: &[u8]) -> bool {
                 .checked_add(min_pixel_bytes)
                 .is_some_and(|min_end| min_end <= size)
         }
-        1 => bpp == 8 && offset.checked_add(2).is_some_and(|min_end| min_end <= size),
-        2 => bpp == 4 && offset.checked_add(2).is_some_and(|min_end| min_end <= size),
+        1 => {
+            bpp == 8
+                && bytes
+                    .get(offset..)
+                    .is_some_and(|data| valid_bmp_rle(data, false))
+        }
+        2 => {
+            bpp == 4
+                && bytes
+                    .get(offset..)
+                    .is_some_and(|data| valid_bmp_rle(data, true))
+        }
         _ => false,
     }
+}
+
+fn valid_bmp_rle(mut rest: &[u8], rle4: bool) -> bool {
+    while let [first, second, tail @ ..] = rest {
+        if *first != 0 {
+            rest = tail;
+            continue;
+        }
+        match *second {
+            0x00 => rest = tail,
+            0x01 => return true,
+            0x02 => {
+                let Some(next) = tail.get(2..) else {
+                    return false;
+                };
+                rest = next;
+            }
+            count => {
+                let count = usize::from(count);
+                let data_bytes = if rle4 { count.div_ceil(2) } else { count };
+                let padded = data_bytes + (data_bytes % 2);
+                let Some(next) = tail.get(padded..) else {
+                    return false;
+                };
+                rest = next;
+            }
+        }
+    }
+    false
 }
