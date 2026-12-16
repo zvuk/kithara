@@ -12,38 +12,28 @@ Write the machine profile first, outside the repository; its fields are in
 `xtask/tests/fixtures/ci-mac-host.toml` (`ci-linux-host.toml` for GitHub Linux,
 `ci-linux-gitlab-host.toml` for GitLab Linux).
 
-`xtask ci host mac` owns the procedure. From a reviewed GitLab commit, with
-`KITHARA_CI_HOST_CONFIG` exported and `sudo -E` where root is needed, run
-`bootstrap`, `install-host-tools`, `finish`; `finish` installs binary, profile
-and pins under `/Volumes/KitharaCI/services` and publishes the profile where the
-lanes read it. Run the rest in the logged-in `kithara-ci` GUI session, against
-those installed copies.
+`xtask ci host mac` owns setup. From a reviewed GitLab commit, export
+`KITHARA_CI_HOST_CONFIG` and run `bootstrap`, `install-host-tools`, `finish`
+(with `sudo -E` where needed). `finish` installs binary, profile and pins under
+`/Volumes/KitharaCI/services` and publishes the lane profile. Continue with
+those installed copies in the logged-in `kithara-ci` GUI session.
 
-On the Linux host, the image is built from the pins alone: `RUST_VERSION` and
-`RUST_BASE_DIGEST` select the base, every tool version arrives as a build
-argument. The runners name the floating tag — the toolchain image and
-its runner siblings — never the pin, so a pin bump cannot strand a lane on an image
-nobody built: the pin says what to build, the floating tag says what to run,
-and whatever builds an image moves the tag onto it.
+Linux images use pinned `RUST_VERSION`, `RUST_BASE_DIGEST` and tool build
+arguments. Runners select floating tags; image builds advance those tags so
+a pin bump cannot select an image that has not been built.
 
-Xcode follows the host installation rather than an exact repository version gate.
-Every Apple lane reports its version and requires completed first-launch setup.
-Target snapshot keys include the actual Xcode and macOS SDK builds; dependency
-source snapshots remain independent of the Apple toolchain. After an Xcode
-installation or update, finish its licence and first-launch components through
-host setup before admitting Apple jobs.
+Apple lanes report the installed Xcode version and require its licence and
+first-launch setup, including after updates. Target snapshots include actual
+Xcode and macOS SDK builds; dependency source snapshots do not.
 
-Declared lanes select the checkout's nextest pin in child `PATH` from a
-versioned cache scoped to trust and host platform. A cache miss installs it as
-the CI user into that cache while host setup retains ownership of global tools
-and privileged fleet provisioning.
+Lanes select the checkout's nextest pin in child `PATH` from a trust/platform
+cache, installing misses as the CI user. Host setup owns global tools and
+privileged provisioning.
 
 ## Provisioning
 
-`ci host provision` rolls out the commit it runs on. macOS reinstalls services,
-rewrites native runner config and reloads agents; Linux builds profile images,
-prepares cache mounts for the job user and installs units. Every step is
-idempotent, so no-op runs take seconds.
+`ci host provision` idempotently rolls out its commit: macOS installs services,
+runner config and agents; Linux installs profile images, job cache mounts and units.
 
 Pipelines never run it on a push: GitLab runs `host:provision` only on a default
 branch pipeline with `KITHARA_PROVISION=1`, and GitHub runs the manual `Host`
@@ -92,10 +82,10 @@ reissuing. `measured.toml` takes one job with tag `kithara-macos-measured`, issu
 paused; provisioning rejects unpaused measurement runners. Health monitors all
 four processes.
 
-Control and periodic agents run `shared-bin/kithara-ci`; `host:replace-binary`
-updates it after relevant main merges. Native Apple and dependency-audit jobs
-share filesystem/cache roots. Linux and browser placement is separate; the Mac
-has no Linux runner, Docker builder or Colima agent.
+Control and periodic agents use `shared-bin/kithara-ci`, updated by
+`host:replace-binary` after relevant main merges. Native Apple and dependency
+audits share roots; Linux/browser placement is separate. The Mac runs no Linux
+runner, Docker builder or Colima agent.
 
 Set `build_root` when checkouts need a separate storage location from
 `host_root`; every runner uses it for `builds_dir`.
@@ -106,19 +96,15 @@ fault to fix upstream.
 
 ## Apple USDT observer
 
-`apple:usdt` is required on every branch and review pipeline. It runs an
-external observer with `sudo -n /usr/sbin/dtrace`, attaches it to a same-user
-child, and parses the raw `kithara:::probe_0` through `probe_5` records. This
-is the acceptance boundary for the provider ABI; an in-process collector does
-not prove that DTrace can discover or read the probes.
+`apple:usdt`, required on branch and review pipelines, attaches
+`sudo -n /usr/sbin/dtrace` to a same-user child and parses raw
+`kithara:::probe_0` through `probe_5` records. This proves external provider ABI
+discovery and reading; in-process capture cannot. The job also runs product
+contracts, including HLS seek stress, with the external-observer feature closure.
 
-The same job runs the feature-gated product contracts, including HLS seek
-stress, under the external-observer feature closure.
-
-The `kithara-ci` runner account needs a narrowly scoped passwordless sudoers
-entry for `/usr/sbin/dtrace`, and macOS must permit DTrace attachment to a
-same-user process. Install or upgrade the runner only after this succeeds in
-the logged-in `kithara-ci` session:
+Grant `kithara-ci` narrowly scoped passwordless sudo for `/usr/sbin/dtrace`
+and permit same-user attachment. Before installing or upgrading the runner,
+verify in its logged-in session:
 
 ```sh
 sudo -n /usr/sbin/dtrace -q -n 'syscall:::entry { exit(0); }' -c '/bin/true'
@@ -128,9 +114,8 @@ If SIP, Developer Mode, or the runner's entitlement blocks that command, fix
 the host policy. Do not mark the lane optional or replace it with tracing
 capture.
 
-The runner's launch agent uses launchd's `Interactive` process type and host
-shell jobs inherit that scheduling policy, so marking the parent `Background`
-throttles Cargo and the single-threaded source linters.
+The runner launch agent must use launchd's `Interactive` process type; host
+shell jobs inherit it. `Background` throttles Cargo and source linters.
 
 ## Pipeline scheduling
 
@@ -286,8 +271,10 @@ Refresh the host's source before restarting the stack.
 Policy checks and routine counters read the pinned kache daemon's IPC
 statistics on Unix. They do not run `kache stats --json`, whose disk accounting
 walks blobs and synchronizes Linux extents. Full event reports remain available.
-Maintenance runs `kache gc` and checks its exit status; its JSON rendering also
-probes extents and must not run concurrently with normal CI work.
+Maintenance owns a foreground daemon with a short private runtime and auto-GC
+disabled. One `kache gc --json` result supplies accounting; busy/skipped GC
+fails. Stop failures and timeouts reap only the owned process group, preserving
+foreign locks. Failed scopes keep unknown accounting; other scopes continue.
 
 The compiler cache has no age rule: a hit does not renew an object's date, so
 an age rule expires first the entries every build reads. The evictor keeps
@@ -429,3 +416,11 @@ follows the name is outside it, and the order matters:
 1. Retarget open merge requests, which GitLab closes with their target branch.
 1. Set `gitlab_branch` on the host, then `ci host mac activate-bridge`.
 1. Delete the old branch last.
+
+Terminal checkouts without an iOS retention marker need no age lease. Removal
+still requires unchanged terminal API snapshots, an exclusive lease fence and
+an idle tree. Published handoffs retain their server-clock retention; active
+jobs, lease holders and uncertain evidence remain protected.
+
+Health and cleanup use the least-free volume and its shortfall against the
+free-space floor. APFS shared-container free space is never summed across volumes.
