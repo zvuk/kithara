@@ -34,6 +34,9 @@ struct SnapshotTrack(
     VecDeque<Settled<LaneFrame>>,
     /// Lane-pending state observed by the last owner tick.
     Option<bool>,
+    /// Test-only: flip to Released after the next successful admit, standing in
+    /// for a receipt the real `Track::admit` observes and settles.
+    bool,
 );
 
 struct SnapshotFactory;
@@ -68,6 +71,7 @@ impl TrackFactory for SnapshotFactory {
             Some(0),
             VecDeque::new(),
             None,
+            false,
         ))
     }
 }
@@ -144,6 +148,11 @@ impl Track for SnapshotTrack {
         if matches!(at, When::At(_)) && !matches!(self.0.status, PlayerTrackStatus::Playing { .. })
         {
             return Err(PlayError::Untimed);
+        }
+        if self.5 {
+            self.5 = false;
+            self.0.status = PlayerTrackStatus::Released;
+            self.0.attached = false;
         }
         Ok(self.2)
     }
@@ -556,8 +565,8 @@ fn a_speed_change_on_the_current_track_withdraws_a_sent_automatic_transition(#[c
     }
 }
 
-fn selected_second() -> (TestQueue, TrackId, TrackId) {
-    let config = QueueConfig {
+fn queue_config() -> QueueConfig<TestPools, SnapshotFactory> {
+    QueueConfig {
         factory: SnapshotFactory,
         downloader: None,
         mixer: DeckMixerConfig::default(),
@@ -573,8 +582,33 @@ fn selected_second() -> (TestQueue, TrackId, TrackId) {
         max_history_size: 100,
         playback_order: PlaybackOrder::default(),
         action_at_item_end: ActionAtItemEnd::None,
-    };
-    let mut queue = Queue::new(config);
+    }
+}
+
+fn blank_queue() -> TestQueue {
+    Queue::new(queue_config())
+}
+
+fn park_track(queue: &mut TestQueue, status: PlayerTrackStatus) {
+    let id = TrackId::allocate();
+    let mut track = SnapshotFactory
+        .track(PlayerConfig {
+            item: id,
+            slot: None,
+            settings: TrackSettings::default(),
+        })
+        .expect("parked track");
+    track.0.status = status;
+    track.0.lane_room = 4;
+    queue.active.park(crate::queue::slots::Parked {
+        item: id,
+        track,
+        load: None,
+    });
+}
+
+fn selected_second() -> (TestQueue, TrackId, TrackId) {
+    let mut queue = blank_queue();
     let first = TrackId::allocate();
     let second = TrackId::allocate();
     for (id, slot, role) in [
@@ -1644,4 +1678,244 @@ fn a_replacement_keeps_its_target_until_the_previous_receiver_finishes_leaving(
                 .target
                 .is_some_and(|target| target.continued.is_some())
     );
+}
+
+#[kithara::test]
+fn a_released_parked_receiver_is_skipped_while_a_live_one_is_applied() {
+    let mut queue = blank_queue();
+    park_track(&mut queue, PlayerTrackStatus::Released);
+    queue
+        .active
+        .parked_iter_mut()
+        .next()
+        .expect("released parked")
+        .track
+        .0
+        .lane_room = 0;
+    park_track(&mut queue, PlayerTrackStatus::Loaded);
+    let (mut deck, _deck_inbox) = channel(ChannelConfig::builder().build());
+    let (mut dispatcher, _dispatcher_inbox) = channel(ChannelConfig::builder().build());
+    queue
+        .apply_command(
+            QueueCommand::ConfigureTrack(TrackSettingsChange::Speed(1.5), When::Next),
+            None,
+            &mut Outbox::new(&mut deck, &mut dispatcher),
+        )
+        .expect("live parked receiver admits");
+    let mut parked = queue.active.parked_iter();
+    let released = parked.next().expect("released parked");
+    let live = parked.next().expect("live parked");
+    assert!(
+        released.track.1.is_empty(),
+        "a released receiver admits and applies nothing"
+    );
+    assert!(matches!(
+        live.track.1.as_slice(),
+        [(TrackSettingsChange::Speed(1.5), When::Next)]
+    ));
+    assert_eq!(queue.config.track.speed(), 1.5);
+}
+
+#[kithara::test]
+fn a_parked_receiver_released_by_admit_is_skipped_on_apply() {
+    let mut queue = blank_queue();
+    park_track(&mut queue, PlayerTrackStatus::Loaded);
+    queue
+        .active
+        .parked_iter_mut()
+        .next()
+        .expect("parked")
+        .track
+        .5 = true;
+    let (mut deck, _deck_inbox) = channel(ChannelConfig::builder().build());
+    let (mut dispatcher, _dispatcher_inbox) = channel(ChannelConfig::builder().build());
+    queue
+        .apply_command(
+            QueueCommand::ConfigureTrack(TrackSettingsChange::Speed(1.5), When::Next),
+            None,
+            &mut Outbox::new(&mut deck, &mut dispatcher),
+        )
+        .expect("admission succeeds");
+    let parked = queue.active.parked_iter().next().expect("parked");
+    assert_eq!(
+        parked.track.0.status,
+        PlayerTrackStatus::Released,
+        "admit observed and settled the release receipt"
+    );
+    assert!(
+        parked.track.1.is_empty(),
+        "the receiver released by admit is re-read and skipped on apply"
+    );
+    assert_eq!(queue.config.track.speed(), 1.5);
+}
+
+#[kithara::test]
+fn a_timed_change_with_no_sounding_receiver_is_untimed_before_admission() {
+    let (mut queue, _, _) = selected_second();
+    for index in [0, 1] {
+        let track = &mut queue.active.get_mut(index).expect("receiver").track;
+        track.0.status = PlayerTrackStatus::Loaded;
+        track.0.lane_room = 0;
+    }
+    let (mut deck, _deck_inbox) = channel(ChannelConfig::builder().build());
+    let (mut dispatcher, _dispatcher_inbox) = channel(ChannelConfig::builder().build());
+    let result = queue.apply_command(
+        QueueCommand::ConfigureTrack(
+            TrackSettingsChange::Speed(1.5),
+            When::At(SessionFrame::new(128)),
+        ),
+        None,
+        &mut Outbox::new(&mut deck, &mut dispatcher),
+    );
+    assert!(matches!(result, Err(QueueError::Play(PlayError::Untimed))));
+    for index in [0, 1] {
+        assert!(
+            queue
+                .active
+                .get(index)
+                .expect("receiver")
+                .track
+                .1
+                .is_empty(),
+            "no receiver admits or applies before the timed check"
+        );
+    }
+    assert_eq!(queue.config.track.speed(), 1.0);
+}
+
+#[kithara::test]
+fn a_sounding_outgoing_receiver_keeps_its_timing_when_no_current_is_sounding() {
+    let (mut queue, _, _) = selected_second();
+    for index in [0, 1] {
+        queue
+            .active
+            .get_mut(index)
+            .expect("receiver")
+            .track
+            .0
+            .lane_room = 4;
+    }
+    // The outgoing receiver stays sounding (Playing); the current goes silent.
+    queue.active.get_mut(1).expect("current").track.0.status = PlayerTrackStatus::Loaded;
+    let at = When::At(SessionFrame::new(128));
+    let (mut deck, _deck_inbox) = channel(ChannelConfig::builder().build());
+    let (mut dispatcher, _dispatcher_inbox) = channel(ChannelConfig::builder().build());
+    queue
+        .apply_command(
+            QueueCommand::ConfigureTrack(TrackSettingsChange::Speed(1.5), at),
+            None,
+            &mut Outbox::new(&mut deck, &mut dispatcher),
+        )
+        .expect("sounding outgoing admits");
+    assert!(matches!(
+        queue.active.get(0).expect("outgoing").track.1.as_slice(),
+        [(TrackSettingsChange::Speed(1.5), sent_at)] if *sent_at == at
+    ));
+    assert!(matches!(
+        queue.active.get(1).expect("current").track.1.as_slice(),
+        [(TrackSettingsChange::Speed(1.5), When::Next)]
+    ));
+}
+
+#[kithara::test]
+fn a_late_admission_refusal_keeps_earlier_receipt_effects_without_applying() {
+    let (mut queue, _, _) = selected_second();
+    let receiver = queue.active.get_mut(0).expect("outgoing");
+    receiver.track.0.lane_room = 4;
+    receiver.track.5 = true;
+    queue.active.get_mut(1).expect("current").track.0.lane_room = 0;
+    let (mut deck, _deck_inbox) = channel(ChannelConfig::builder().build());
+    let (mut dispatcher, _dispatcher_inbox) = channel(ChannelConfig::builder().build());
+    let result = queue.apply_command(
+        QueueCommand::ConfigureTrack(TrackSettingsChange::Speed(1.5), When::Next),
+        None,
+        &mut Outbox::new(&mut deck, &mut dispatcher),
+    );
+    assert!(matches!(
+        result,
+        Err(QueueError::Play(PlayError::Full("lane")))
+    ));
+    assert_eq!(
+        queue.active.get(0).expect("outgoing").track.0.status,
+        PlayerTrackStatus::Released,
+        "the earlier admission's receipt effect is retained"
+    );
+    for index in [0, 1] {
+        assert!(
+            queue
+                .active
+                .get(index)
+                .expect("receiver")
+                .track
+                .1
+                .is_empty(),
+            "a refused admission applies nothing"
+        );
+    }
+    assert_eq!(queue.config.track.speed(), 1.0);
+}
+
+#[kithara::test]
+fn a_current_zero_cost_move_still_consumes_the_withdrawal_slot() {
+    let (mut queue, incoming, _) = selected_second();
+    let batch = fixture_seq();
+    let receiver = queue.active.get_mut(0).expect("incoming");
+    receiver.role = Role::Incoming;
+    receiver.track.0.status = PlayerTrackStatus::Loaded;
+    receiver.track.0.lane_room = 4;
+    receiver.track.2 = Some(1);
+    queue.pending_handover = Some(super::super::super::types::PendingHandover {
+        seq: batch,
+        item: incoming,
+        slot: receiver.slot,
+        replacement: false,
+        reason: crate::AdvanceReason::NaturalEof,
+    });
+    let current = queue.active.get_mut(1).expect("current");
+    current.track.0.lane_room = 4;
+    // Zero-cost admission still reserves the pending auto-withdrawal credit.
+    // Capacity is checked before any settings are applied.
+    current.track.2 = Some(0);
+    queue.target = Some(super::super::super::types::Target {
+        to: incoming,
+        bound: Some(TargetBound::Flexible(Bound::AtOrBefore(SessionFrame::new(
+            512,
+        )))),
+        settings: CrossfadeSettings::default(),
+        transition: Transition::None,
+        reason: crate::AdvanceReason::NaturalEof,
+        playing: true,
+        auto: true,
+        stale: None,
+        continued: None,
+        repeat: None,
+        chained: false,
+    });
+    let (mut deck, _deck_inbox) = channel(
+        ChannelConfig::builder()
+            .capacity(std::num::NonZeroUsize::MIN)
+            .build(),
+    );
+    let (mut dispatcher, _dispatcher_inbox) = channel(ChannelConfig::builder().build());
+    let result = queue.apply_command(
+        QueueCommand::ConfigureTrack(TrackSettingsChange::Speed(2.0), When::Next),
+        None,
+        &mut Outbox::new(&mut deck, &mut dispatcher),
+    );
+    assert!(matches!(
+        result,
+        Err(QueueError::Play(PlayError::Full("deck")))
+    ));
+    assert_eq!(queue.config.track.speed(), 1.0);
+    for index in [0, 1] {
+        assert!(
+            queue
+                .active
+                .get(index)
+                .expect("receiver")
+                .track
+                .1
+                .is_empty()
+        );
+    }
 }
