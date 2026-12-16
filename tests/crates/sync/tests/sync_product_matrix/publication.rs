@@ -2039,9 +2039,11 @@ async fn conflicting_seek_around_the_frontier_keeps_independent_actions(
 ) {
     let (positions, expected_source, covered, grid, at, expected, start_baseline, closing) = {
         let fixture = Fixture::new(2, 512, Readiness::SoundingSynced).await;
-        // A timed SetSpeed stays in the lane inbox until its frame (`tempo`), so
-        // `speed_unanswered()` refuses conflicting seeks before `tempo` and
-        // admits them once the lane receipt settles.
+        // The lane answers a timed SetSpeed once its prepared frontier crosses
+        // the speed's frame, and that frontier leads the host cursor by the
+        // deck's ring depth, engine latency, and declick. A seek at
+        // `tempo - 1024` therefore finds the receipt already answered or still
+        // outstanding, and both outcomes keep the actions independent.
         let tempo = fixture.axes.tempo;
         let warm = fixture.axes.warm;
         let seek_at = usize::try_from(i64::try_from(tempo).expect("tempo frame") + offset)
@@ -2071,28 +2073,32 @@ async fn conflicting_seek_around_the_frontier_keeps_independent_actions(
                 fixture.cursor() < tempo,
                 "before-frontier check must precede the tempo frontier"
             );
-            assert!(
-                !fixture.lane_speed_applied(0, tempo),
-                "before the tempo frontier, the lane receipt is still outstanding"
-            );
             let control = fixture.decks[0].control().clone();
             let refused = fixture.host.run(move || control.seek(seek_seconds)).await;
-            assert!(matches!(
-                refused,
-                Err(kithara::queue::QueueError::Play(PlayError::NotReady))
-            ));
-            assert_eq!(fixture.cursor(), seek_frontier, "refusal does not render");
-            fixture
-                .render_until_speed_applied(0, tempo, tempo + 1_024)
-                .await;
-            let admitted_at = fixture.cursor();
-            let control = fixture.decks[0].control().clone();
-            fixture
-                .host
-                .run(move || control.seek(seek_seconds))
-                .await
-                .expect("before-frontier seek is admitted once the lane receipt settles");
-            assert_eq!(fixture.cursor(), admitted_at, "admission does not render");
+            match refused {
+                Err(kithara::queue::QueueError::Play(PlayError::NotReady)) => {
+                    assert_eq!(fixture.cursor(), seek_frontier, "refusal does not render");
+                    fixture
+                        .render_until_speed_applied(0, tempo, tempo + 1_024)
+                        .await;
+                    let admitted_at = fixture.cursor();
+                    let control = fixture.decks[0].control().clone();
+                    fixture
+                        .host
+                        .run(move || control.seek(seek_seconds))
+                        .await
+                        .expect("before-frontier seek is admitted once the lane receipt settles");
+                    assert_eq!(fixture.cursor(), admitted_at, "admission does not render");
+                }
+                Ok(()) => {
+                    assert_eq!(fixture.cursor(), seek_frontier, "admission does not render");
+                    assert!(
+                        fixture.lane_speed_applied(0, tempo),
+                        "an admitted seek implies the lane receipt is in"
+                    );
+                }
+                Err(error) => panic!("seek around the frontier refused with {error:?}"),
+            }
         } else {
             fixture
                 .render_until_speed_applied(0, tempo, seek_frontier)
