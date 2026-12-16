@@ -48,7 +48,7 @@
                                 gap: 0.0,
                                 pad: 0.0,
                                 frame: (top: false, right: false, bottom: true, left: false),
-                                size: (w: Fill, h: Range(min: 184.0, max: None)),
+                                size: (w: Fill, h: Range(min: 184.0, max: Some(184.0))),
                                 children: [
                                     Scroll(
                                         id: "eq-scroll",

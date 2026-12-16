@@ -3259,6 +3259,7 @@ mod strip_geometry {
         let renderer = renderer().await;
         let ui = compile_ui(DeckLayout::Dual).unwrap();
         let window = Size::new(1280.0, 493.0);
+        let thumb_height = builtin::skin().vu_vertical.thumb_height;
 
         for bands in [3_u8, 4_u8] {
             let boxes = lay_out_root_mixer(&ui, &renderer, window, bands);
@@ -3276,8 +3277,10 @@ mod strip_geometry {
                     "{bands}-band deck {deck}: EQ zone must retain non-zero height, got {eq:?}"
                 );
                 assert!(
-                    fader.h > 0.0,
-                    "{bands}-band deck {deck}: fader must retain non-zero working height at 493px window height, got {fader:?}"
+                    fader.h > thumb_height,
+                    "{bands}-band deck {deck}: fader height ({}) must exceed thumb height \
+                     ({thumb_height}) for positive travel at 493px window height, got {fader:?}",
+                    fader.h,
                 );
                 assert!(
                     eq.y + eq.h <= fader.y + 1e-3,
@@ -3287,6 +3290,50 @@ mod strip_geometry {
                     fader.y + fader.h <= xfade.y + 1e-3,
                     "{bands}-band deck {deck}: fader {fader:?} must not overlap crossfader {xfade:?}"
                 );
+            }
+        }
+    }
+
+    #[::kithara::test(native, tokio)]
+    async fn normal_height_strip_caps_eq_at_184px_without_stealing_fader_height() {
+        let renderer = renderer().await;
+        let ui = compile_ui(DeckLayout::Dual).unwrap();
+
+        for bands in [3_u8, 4_u8] {
+            for (label, boxes) in [
+                (
+                    "468px mixer",
+                    lay_out_mixer(&ui, &renderer, Size::new(224.0, 468.0), bands),
+                ),
+                (
+                    "1280x900 root",
+                    lay_out_root_mixer(&ui, &renderer, Size::new(1280.0, 900.0), bands),
+                ),
+            ] {
+                for deck in ["a", "b"] {
+                    let inner = boxes[&format!("mixer/{deck}/inner")];
+                    let eq = boxes[&format!("mixer/{deck}/eq")];
+                    let volume_section = boxes[&format!("mixer/{deck}/volume-section")];
+                    let fader = boxes[&format!("mixer/{deck}/volume")];
+                    assert!(
+                        inner.h >= 400.0,
+                        "{label} {bands}-band deck {deck}: expected >= 400px strip height, got {inner:?}"
+                    );
+                    assert!(
+                        (eq.h - 184.0).abs() < 1e-3,
+                        "{label} {bands}-band deck {deck}: EQ height must stay capped at 184px, got {eq:?}"
+                    );
+                    assert!(
+                        (volume_section.h - (inner.h - 184.0)).abs() < 1e-3,
+                        "{label} {bands}-band deck {deck}: volume section must receive all height \
+                         above 184px EQ cap (inner={inner:?}, eq={eq:?}, volume_section={volume_section:?})"
+                    );
+                    assert!(
+                        (fader.h - (volume_section.h - 16.0)).abs() < 1e-3,
+                        "{label} {bands}-band deck {deck}: fader must fill volume section minus \
+                         vertical padding (volume_section={volume_section:?}, fader={fader:?})"
+                    );
+                }
             }
         }
     }

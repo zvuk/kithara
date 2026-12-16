@@ -9,6 +9,8 @@ struct TestItem {
     #[field(with, option_set_some, vis = "")]
     main_minimum: Option<f32>,
     #[field(with, option_set_some, vis = "")]
+    main_maximum: Option<f32>,
+    #[field(with, option_set_some, vis = "")]
     main_weight: Option<f32>,
     declared: Size<Length>,
     intrinsic: Size,
@@ -17,10 +19,11 @@ struct TestItem {
 impl TestItem {
     const fn new(declared: Size<Length>, intrinsic: Size) -> Self {
         Self {
+            main_minimum: None,
+            main_maximum: None,
+            main_weight: None,
             declared,
             intrinsic,
-            main_minimum: None,
-            main_weight: None,
         }
     }
 
@@ -33,10 +36,11 @@ impl TestItem {
 
     const fn fixed(width: f32, height: f32) -> Self {
         Self {
+            main_minimum: None,
+            main_maximum: None,
+            main_weight: None,
             declared: Size::new(Length::Fixed(width), Length::Fixed(height)),
             intrinsic: Size::new(width, height),
-            main_minimum: None,
-            main_weight: None,
         }
     }
 
@@ -83,7 +87,7 @@ impl Case {
             .iter()
             .map(|item| {
                 item.main_weight.map_or_else(
-                    || Item::new(item.declared, item.main_minimum),
+                    || Item::new(item.declared, item.main_minimum, item.main_maximum),
                     |weight| Item::weighted(item.declared, weight),
                 )
             })
@@ -630,6 +634,31 @@ fn fluid_minimums_equal_to_remaining_extent_are_satisfied_exactly() {
         vec![
             item(Point::new(0.0, 0.0), Size::new(5.0, 30.0)),
             item(Point::new(0.0, 30.0), Size::new(5.0, 70.0)),
+        ]
+    );
+}
+
+#[kithara::test]
+fn fluid_maximum_caps_bounded_item_and_gives_surplus_to_unbounded_sibling() {
+    let case = Case::vertical(
+        Size::new(10.0, 400.0),
+        Length::Shrink,
+        Length::Fill,
+        vec![
+            TestItem::vertical_fill(1)
+                .with_main_minimum(184.0)
+                .with_main_maximum(184.0),
+            TestItem::vertical_fill(1).with_main_minimum(80.0),
+        ],
+    );
+
+    let (distribution, _) = case.run();
+
+    assert_eq!(
+        placements(&distribution),
+        vec![
+            item(Point::new(0.0, 0.0), Size::new(5.0, 184.0)),
+            item(Point::new(0.0, 184.0), Size::new(5.0, 216.0)),
         ]
     );
 }
