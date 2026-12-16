@@ -1,5 +1,6 @@
 use kithara_events::{Event, TrackId};
 use kithara_platform::time::Duration;
+use kithara_play::SourceFailure;
 
 /// Why queue navigation advanced away from the previous current track.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -35,8 +36,8 @@ pub enum TrackStatus {
     Slow,
     /// Loaded and ready for playback.
     Loaded,
-    /// Loading failed. The string renders the underlying error.
-    Failed(String),
+    /// Loading or playback failed with a typed failure classification and detail.
+    Failed(SourceFailure),
     /// Consumed by the engine after playback — needs a fresh load before
     /// it can be selected again.
     Consumed,
@@ -95,7 +96,7 @@ pub enum QueueEvent {
     /// The current track failed to load or continue, and the queue may have skipped it.
     TrackLoadFailed {
         id: TrackId,
-        reason: String,
+        failure: SourceFailure,
         auto_skipped: bool,
     },
     CrossfadeSettingsChanged {

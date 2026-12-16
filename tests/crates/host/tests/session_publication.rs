@@ -809,12 +809,12 @@ async fn a_source_failure_after_acceptance_keeps_the_peer_on_the_accepted_tempo(
         seen = harness.players[0]
             .track(failed_id)
             .map(|entry| entry.status);
-        if matches!(seen, Some(TrackStatus::Failed { .. })) {
+        if matches!(seen, Some(TrackStatus::Failed(_))) {
             break;
         }
     }
     assert!(
-        matches!(seen, Some(TrackStatus::Failed { .. })),
+        matches!(seen, Some(TrackStatus::Failed(_))),
         "cancel injects a real source failure: {seen:?}"
     );
     assert_eq!(

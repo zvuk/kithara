@@ -32,11 +32,11 @@ use crate::{
 /// Prepares track resources from the player-wide store and network policy.
 /// Items snapshot headers and keys when their resource configuration is built.
 pub(super) struct ResourceFactory {
-    /// Released before network handles during player teardown.
-    store: Arc<FfiAssetStore>,
     player_headers: DashMap<String, String>,
     downloader: Downloader,
     key_options: Mutex<KeyOptions>,
+    /// The final store release waits only after network handles are gone.
+    store: Arc<FfiAssetStore>,
 }
 
 impl ResourceFactory {
@@ -68,7 +68,7 @@ impl ResourceFactory {
             .maybe_headers(self.merged_headers(item))
             .maybe_events(events)
             .downloader(self.downloader.clone())
-            .store(self.store.handle().clone())
+            .store(self.store.handle()?)
             .keys(self.key_options.lock().clone())
             .initial_abr_mode(abr_mode_from_item(item).unwrap_or_default())
             .maybe_cancel(cancel)
@@ -365,7 +365,8 @@ mod tests {
                 .resources
                 .store
                 .handle()
-                .is_same(second.resources.store.handle())
+                .expect("open fixture store")
+                .is_same(&second.resources.store.handle().expect("open fixture store"))
         );
 
         drop(store);

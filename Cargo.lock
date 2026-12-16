@@ -5559,7 +5559,6 @@ dependencies = [
  "serde_json",
  "syn 3.0.6",
  "tempfile",
- "toml 1.1.7+spec-1.1.0",
 ]
 
 [[package]]
@@ -5831,6 +5830,7 @@ dependencies = [
  "kithara-bufpool",
  "kithara-config",
  "kithara-decode",
+ "kithara-dsp",
  "kithara-resampler",
  "kithara-stream",
  "kithara-test-fixtures",
@@ -6431,6 +6431,7 @@ dependencies = [
  "flate2",
  "futures",
  "http",
+ "httpdate",
  "kithara-apple",
  "kithara-bufpool",
  "kithara-config",
@@ -6552,6 +6553,7 @@ dependencies = [
  "kithara-play",
  "kithara-render",
  "kithara-signal",
+ "kithara-storage",
  "kithara-stream",
  "kithara-sync",
  "kithara-test-fixtures",

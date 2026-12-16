@@ -159,12 +159,12 @@ struct KitharaPlayerItemTests {
         #expect(!result.isPlayable)
         #expect(errors.withLock { $0 } == 0)
         #expect(item._inner.state().status == .unknown)
-        #expect(item._inner.state().error == nil)
+        #expect(item._inner.state().failure == nil)
         let player = KitharaPlayer()
         let retried = await player.load(item)
         #expect(!retried.isPlayable)
         #expect(item._inner.state().status == .unknown)
-        #expect(item._inner.state().error == nil)
+        #expect(item._inner.state().failure == nil)
     }
 
     @Test("pending item replays empty loadedRanges and stays silent on readyToPlay")
@@ -286,7 +286,7 @@ private final class SnapshotRacingItem: AudioPlayerItem, @unchecked Sendable {
         deliveredFailure = true
         return FfiItemState(
             status: .readyToPlay, durationSeconds: snapshot.durationSeconds,
-            error: snapshot.error, loadedRanges: snapshot.loadedRanges
+            failure: snapshot.failure, loadedRanges: snapshot.loadedRanges
         )
     }
 }

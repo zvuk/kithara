@@ -1463,7 +1463,6 @@ mod tests {
             let retried = apple.replace("/>", "><flakyFailure/></testcase>");
             let failing = apple.replace("/>", "><failure/></testcase>");
             for kind in [
-                PipelineKind::Branch,
                 PipelineKind::MergeRequest,
                 PipelineKind::Quarantine,
                 PipelineKind::Platforms,
@@ -1511,7 +1510,7 @@ mod tests {
                     (Some(r#"["workspace"]"#), Some(PASSING), true, false),
                     (Some("[]"), Some(PASSING), false, false),
                     (Some("[]"), None, true, false),
-                    (Some("[]"), None, false, kind == PipelineKind::Branch),
+                    (Some("[]"), None, false, false),
                     (Some(r#"["workspace"]"#), Some(wrong.as_str()), false, false),
                     (Some(r#"["workspace"]"#), Some(apple.as_str()), false, true),
                 ] {
@@ -1554,11 +1553,9 @@ mod tests {
             (ci, project.test)
         }
 
-        /// After a passed draft of the same merge, a producer's run holds what
-        /// the draft left: nothing, or none of the required cases the draft
-        /// ran, is a pass; a failure is still one.
+        /// Drafts run no Apple producers; promotion must prove their full scope.
         #[test]
-        fn a_ready_run_after_its_draft_judges_only_what_the_draft_left() {
+        fn a_ready_run_after_its_draft_still_requires_full_apple_evidence() {
             let (ci, test) = repository();
             let apple = PASSING.replace("name=\"pass\"", "name=\"backend::apple::tests::pass\"");
             let failing = apple.replace("/>", "><failure/></testcase>");
@@ -1568,9 +1565,10 @@ mod tests {
                 ..Part::default()
             };
             for (part, xml, passes) in [
-                (&after_draft, "<testsuites/>", true),
-                (&after_draft, PASSING, true),
+                (&after_draft, "<testsuites/>", false),
+                (&after_draft, PASSING, false),
                 (&after_draft, failing.as_str(), false),
+                (&after_draft, apple.as_str(), true),
                 (&Part::default(), "<testsuites/>", false),
                 (&Part::default(), PASSING, false),
             ] {

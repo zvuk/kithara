@@ -29,7 +29,10 @@ pub use index::pending_resource::{
     PendingResourceCleanupError, ResourceAttachment, ResourceLease, WriterEpoch, WriterHandle,
     WriterOutcome,
 };
-pub use index::persistence::{FlushHub, FlushPolicy, FlushPolicyPatch};
+pub use index::{
+    OfflinePinKey, OfflinePinRecord, OfflinePinState,
+    persistence::{FlushHub, FlushPolicy, FlushPolicyPatch},
+};
 #[cfg(test)]
 pub(crate) use kithara_test_utils::bufpool as test_pools;
 pub use layout::{

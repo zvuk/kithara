@@ -30,9 +30,12 @@ use crate::{
 };
 
 /// The Warp configuration every FFI player starts its tracks on: keylocked on
-/// Apple.
+/// Apple and Android.
 fn player_warp() -> WarpConfig {
-    let keylock = cfg!(all(feature = "apple", target_vendor = "apple"));
+    let keylock = cfg!(any(
+        all(feature = "apple", target_vendor = "apple"),
+        feature = "android"
+    ));
     WarpConfig::builder()
         .maybe_controls(keylock.then_some(WarpControls::builder().pitch(Pitch::HELD).build()))
         .build()
@@ -59,7 +62,6 @@ pub(crate) struct NativeInner {
     /// the same `AudioPlayerItem` instances that Swift handed in (preserves
     /// identity + active per-item observer wiring).
     pub(super) items: Arc<Mutex<ItemRegistry>>,
-    pub(super) resources: ResourceFactory,
     /// Cancellation root for player-owned work; the shared store owns a
     /// separate scope.
     pub(super) shutdown: CancelToken,
@@ -69,6 +71,8 @@ pub(crate) struct NativeInner {
     pub(super) sync: Receiver<crate::types::FfiSyncSnapshot>,
     pub(super) event_bridge: Mutex<Option<EventBridge>>,
     pub(super) observer: Mutex<Option<Arc<dyn PlayerObserver>>>,
+    /// Releases the shared store after queue handles and observers let it go.
+    pub(super) resources: ResourceFactory,
 }
 
 impl NativeInner {
@@ -85,7 +89,7 @@ impl NativeInner {
         } = config;
         let cancel = CancelToken::root();
         let pools = store.pools().clone();
-        let queue_store = store.handle().clone();
+        let queue_store = store.handle()?;
         let playback_order = playback_order.try_into()?;
         let action_at_item_end = action_at_item_end.try_into()?;
         let crossfade = crossfade_settings.try_into()?;
@@ -213,5 +217,21 @@ impl Drop for NativeInner {
             Ok(runtime) => drop(spawn_blocking_on(&runtime, teardown)),
             Err(_) => teardown(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use kithara_test_utils::kithara;
+
+    use super::*;
+
+    #[kithara::test]
+    fn mobile_players_start_with_pitch_holding() {
+        let mobile = cfg!(any(
+            all(feature = "apple", target_vendor = "apple"),
+            feature = "android"
+        ));
+        assert_eq!(player_warp().controls().pitch().keylock(), mobile);
     }
 }

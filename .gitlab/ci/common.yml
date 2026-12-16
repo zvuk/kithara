@@ -124,14 +124,14 @@
     - if: $KITHARA_PIPELINE_KIND == "quarantine"
     - if: $KITHARA_PIPELINE_KIND == "platforms"
     - if: $KITHARA_PIPELINE_KIND == "main"
-      interruptible: false
+      interruptible: true
     - if: $KITHARA_PIPELINE_KIND == "nightly"
-      interruptible: false
+      interruptible: true
     - if: $KITHARA_PIPELINE_KIND == "release"
-      interruptible: false
+      interruptible: true
 
 .rules-integration:
-  interruptible: false
+  interruptible: true
   rules:
     - if: $KITHARA_PIPELINE_KIND == "platforms"
     - if: $KITHARA_PIPELINE_KIND == "main"
@@ -149,7 +149,7 @@
 # the merge queue as short as it is today; the nightly channel is where they
 # guard the default branch.
 .rules-review-or-nightly:
-  interruptible: false
+  interruptible: true
   rules:
     - if: $KITHARA_PIPELINE_KIND == "branch"
       interruptible: true
@@ -158,17 +158,17 @@
     - if: $KITHARA_PIPELINE_KIND == "nightly"
 
 .rules-nightly:
-  interruptible: false
+  interruptible: true
   rules:
     - if: $KITHARA_PIPELINE_KIND == "nightly"
 
 .rules-weekly:
-  interruptible: false
+  interruptible: true
   rules:
     - if: $KITHARA_PIPELINE_KIND == "weekly"
 
 .rules-release:
-  interruptible: false
+  interruptible: true
   rules:
     - if: $KITHARA_PIPELINE_KIND == "release"
     # The same artifacts feed the rolling nightly channel, so the build lanes
@@ -190,7 +190,7 @@
 # a job no runner may take holds the pipeline's resource group until it times
 # out.
 .rules-package:
-  interruptible: false
+  interruptible: true
   rules:
     - if: $KITHARA_PIPELINE_KIND == "merge-request"
     - if: $KITHARA_PIPELINE_KIND == "branch"

@@ -22,6 +22,18 @@ macro_rules! vector_routes {
                 entry: crate::backend::layout::downmix;
                 targets: [Simd, Simd, Simd];
             }
+            pcm16le_to_f32(bytes: &[u8], output: &mut [f32]) -> usize {
+                simd: crate::backend::conversion::decode_kernel;
+                scalar: crate::backend::conversion::decode_scalar;
+                entry: crate::pcm16le_to_f32;
+                targets: [Simd, Simd, Simd];
+            }
+            f32_to_pcm16(input: &[f32], output: &mut [i16]) -> usize {
+                simd: crate::backend::conversion::encode_kernel;
+                scalar: crate::backend::conversion::encode_scalar;
+                entry: crate::f32_to_pcm16;
+                targets: [Simd, Simd, Simd];
+            }
             ramp(output: &mut [f32], start: f32, step: f32) -> usize {
                 simd: crate::backend::simd::ramp_kernel;
                 entry: crate::ramp;

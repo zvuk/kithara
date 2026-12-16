@@ -1,7 +1,7 @@
 use kithara::{
     assets::AssetEvent,
     download::DownloaderEvent,
-    play::{DjEvent, EngineEvent, PlayerEvent, SessionEvent},
+    play::{DjEvent, EngineEvent, PlayerEvent, SessionEvent, SourceFailure},
     queue::QueueEvent,
 };
 use kithara_audio::{AudioEvent, DecoderEvent};
@@ -54,10 +54,10 @@ impl TryFrom<&ItemBusEvent> for FfiError {
     fn try_from(event: &ItemBusEvent) -> Result<Self, NotForwarded> {
         match event {
             ItemBusEvent::File(FileEvent::Error { error }) => Ok(Self::ItemFailed {
-                reason: error.to_string(),
+                failure: SourceFailure::from(error).into(),
             }),
             ItemBusEvent::Hls(HlsEvent::Error { error }) => Ok(Self::ItemFailed {
-                reason: error.to_string(),
+                failure: SourceFailure::from(error).into(),
             }),
             _ => Err(NotForwarded),
         }
@@ -516,8 +516,9 @@ impl TryFrom<&PlayerEvent> for FfiPlayerEvent {
             PlayerEvent::VolumeChanged { volume } => Self::VolumeChanged { volume: *volume },
             PlayerEvent::MuteChanged { muted } => Self::MuteChanged { muted: *muted },
             PlayerEvent::ItemDidPlayToEnd { .. } => Self::ItemDidPlayToEnd,
-            PlayerEvent::ItemDidFail { item, .. } => Self::ItemDidFail {
+            PlayerEvent::ItemDidFail { item, fault } => Self::ItemDidFail {
                 item_id: Some(item.id()),
+                failure: SourceFailure::from(*fault).into(),
             },
             PlayerEvent::PlaybackStarted { .. }
             | PlayerEvent::CurrentItemChanged { .. }
@@ -554,11 +555,11 @@ impl TryFrom<&QueueEvent> for FfiPlayerEvent {
             QueueEvent::QueueEnded => Self::QueueEnded,
             QueueEvent::TrackLoadFailed {
                 id,
-                reason,
+                failure,
                 auto_skipped,
             } => Self::TrackLoadFailed {
                 item_id: *id,
-                reason: reason.clone(),
+                failure: failure.into(),
                 auto_skipped: *auto_skipped,
             },
             QueueEvent::CrossfadeStarted { settings } => Self::CrossfadeStarted {
@@ -618,8 +619,8 @@ mod tests {
         FfiCrossfadeSettings, FfiDecodeErrorClass, FfiDecodeErrorKind, FfiDecoderBackend,
         FfiDecoderChangeCause, FfiEvictReason, FfiFrameDomain, FfiKeyFailureStage, FfiKeySource,
         FfiPlaybackResamplerKind, FfiPlayerStatus, FfiRepeatMode, FfiResamplerKind,
-        FfiRouteChangeReason, FfiStretchBackendKind, FfiTimeControlStatus, FfiTotalBytesSource,
-        FfiTrackFailureKind, FfiTrackStatus,
+        FfiRouteChangeReason, FfiSourceFailureKind, FfiStretchBackendKind, FfiTimeControlStatus,
+        FfiTotalBytesSource, FfiTrackFailureKind, FfiTrackStatus,
     };
 
     type ItemEventCase<T> = (T, fn(&FfiItemEvent) -> bool);
@@ -997,6 +998,20 @@ mod tests {
                 },
             ),
             (
+                TrackFailureKind::Decode {
+                    kind: DecodeErrorKind::Refused {
+                        status: 429,
+                        retry_after_secs: Some(30),
+                    },
+                },
+                FfiTrackFailureKind::Decode {
+                    kind: FfiDecodeErrorKind::Refused {
+                        status: 429,
+                        retry_after_secs: Some(30),
+                    },
+                },
+            ),
+            (
                 TrackFailureKind::RecreateFailed { offset: 4096 },
                 FfiTrackFailureKind::RecreateFailed { offset: 4096 },
             ),
@@ -1227,7 +1242,15 @@ mod tests {
                         kind: DecodeErrorKind::InvalidData,
                     }),
                 },
-                |event| matches!(event, FfiPlayerEvent::ItemDidFail { item_id: Some(id) } if *id == TrackId::from(11_u64)),
+                |event| {
+                    matches!(
+                        event,
+                        FfiPlayerEvent::ItemDidFail {
+                            item_id: Some(id),
+                            failure,
+                        } if *id == TrackId::from(11_u64) && failure.kind == FfiSourceFailureKind::UnsupportedMedia
+                    )
+                },
             ),
         ];
 
@@ -1277,10 +1300,24 @@ mod tests {
             (
                 QueueEvent::TrackLoadFailed {
                     id,
-                    reason: "decode failed".into(),
+                    failure: kithara::play::SourceFailure::new(
+                        kithara::play::SourceFailureKind::UnsupportedMedia,
+                        "decode failed",
+                    ),
                     auto_skipped: true,
                 },
-                |event| matches!(event, FfiPlayerEvent::TrackLoadFailed { item_id, reason, auto_skipped: true } if *item_id == TrackId::from(21_u64) && reason == "decode failed"),
+                |event| {
+                    matches!(
+                        event,
+                        FfiPlayerEvent::TrackLoadFailed {
+                            item_id,
+                            failure,
+                            auto_skipped: true,
+                        } if *item_id == TrackId::from(21_u64)
+                            && failure.kind == FfiSourceFailureKind::UnsupportedMedia
+                            && failure.detail == "decode failed"
+                    )
+                },
             ),
             (
                 QueueEvent::CrossfadeStarted {
@@ -1601,7 +1638,7 @@ mod tests {
 
         assert!(matches!(
             FfiPlayerEvent::try_from(&event),
-            Ok(FfiPlayerEvent::ItemDidFail { item_id: Some(id) }) if id == TrackId::from(7_u64)
+            Ok(FfiPlayerEvent::ItemDidFail { item_id: Some(id), .. }) if id == TrackId::from(7_u64)
         ));
     }
 
