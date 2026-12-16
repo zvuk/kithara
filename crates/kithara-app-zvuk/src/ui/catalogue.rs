@@ -329,9 +329,10 @@ impl Catalogue {
         item_id: &str,
         quality: Option<&str>,
     ) -> Result<kithara_app_library::ResolvedStream, kithara_app_library::SourceFault> {
+        let key = item_id.strip_prefix("zvuk:track:").unwrap_or(item_id);
         self.rows
             .iter()
-            .find(|row| row.key() == item_id)
+            .find(|row| row.key() == key)
             .ok_or(kithara_app_library::SourceFault::InvalidInput)?
             .resolve_stream(quality)
     }

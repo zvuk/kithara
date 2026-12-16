@@ -113,11 +113,20 @@ fn deck_view_write(
         }
         ("deck.queue.load", WriteValue::Record(record)) => {
             let track = Playable::try_from(record).ok()?;
+            let resolved = match state.library.resolve_stream(&track, None) {
+                Some(Ok(stream)) => Some(stream),
+                Some(Err(error)) => {
+                    tracing::error!(%error, "source stream resolution failed");
+                    return None;
+                }
+                None => None,
+            };
             let deck = state.snapshot.lettered(letter)?.id;
             state.ui.cache.focus(letter);
             state.send(Command::LoadOntoDeck {
                 deck,
                 track: Box::new(track),
+                resolved,
             });
             None
         }

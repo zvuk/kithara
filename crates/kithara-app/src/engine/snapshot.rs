@@ -100,6 +100,7 @@ pub(crate) struct DeckSnapshot {
     pub(crate) playing: bool,
     pub(crate) duration: f64,
     pub(crate) position: f64,
+    pub(crate) catalogue: Option<kithara_app_library::Playable>,
 }
 
 #[derive(Clone)]
@@ -159,6 +160,7 @@ impl DeckSnapshot {
             duration: state.duration,
             position: state.position,
             playing: state.playing,
+            catalogue: catalogue.cloned(),
         }
     }
 }

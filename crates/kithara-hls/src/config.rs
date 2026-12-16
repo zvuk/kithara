@@ -152,6 +152,19 @@ where
     pub(crate) event_channel_capacity: usize,
 }
 
+impl<S> HlsConfig<S>
+where
+    S: HasPool<u8> + Send + Sync + 'static,
+{
+    /// Returns request headers safe to send to `target`, stripping sensitive
+    /// credential headers when `target` is on a different origin than `self.url`.
+    pub(crate) fn headers_for(&self, target: &Url) -> Option<Headers> {
+        self.headers
+            .as_ref()
+            .and_then(|headers| headers.for_target(&self.url, target))
+    }
+}
+
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod document_tests {
     use kithara_assets::{AssetStore, StorageBackend};

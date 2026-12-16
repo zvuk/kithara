@@ -107,10 +107,29 @@ impl Row {
         let Self::Track(row) = self else {
             return Err(SourceFault::InvalidInput);
         };
-        let record = row.drag.clone().ok_or(SourceFault::UnsupportedMedia)?;
-        Playable::try_from(record)
-            .map_err(|_| SourceFault::InvalidInput)?
-            .resolve_stream(quality)
+        let initial_str = row
+            .drag
+            .as_ref()
+            .and_then(|drag| drag.get("source"))
+            .ok_or(SourceFault::UnsupportedMedia)?;
+        let initial = Url::parse(initial_str).map_err(|_| SourceFault::InvalidInput)?;
+        let choice = match quality {
+            Some(quality) => row
+                .choices
+                .iter()
+                .find(|choice| choice.label == quality)
+                .ok_or(SourceFault::InvalidInput)?,
+            None => row
+                .choices
+                .iter()
+                .find(|choice| choice.source == initial)
+                .ok_or(SourceFault::UnsupportedMedia)?,
+        };
+        let resolved = choice.resolve_stream();
+        if !matches!(resolved.url.scheme(), "http" | "https") {
+            return Err(SourceFault::Unsupported("resolve_stream"));
+        }
+        Ok(resolved)
     }
 
     pub(super) fn set_adaptive(&mut self, adaptive: bool) {

@@ -130,17 +130,25 @@ pub(super) enum Operation {
     Like,
 }
 
+struct RecordedFault {
+    fault: SourceFault,
+    detail: String,
+    retry_at: Option<Instant>,
+}
+
 /// The current failure of each operation; a playlist or reaction failure
 /// stands beside the page's own.
 #[derive(Default)]
 pub(super) struct Faults {
-    each: BTreeMap<Operation, (SourceFault, String)>,
+    each: BTreeMap<Operation, RecordedFault>,
     text: String,
 }
 
 impl Faults {
-    fn has(&self, operation: Operation) -> bool {
-        self.each.contains_key(&operation)
+    pub(super) fn can_retry(&self, operation: Operation, now: Instant) -> bool {
+        self.each.get(&operation).is_some_and(|recorded| {
+            recorded.fault.recoverable() && recorded.retry_at.is_none_or(|due| now >= due)
+        })
     }
 
     /// Keeps the failure of `result` as `operation`'s, or clears it, and
@@ -152,14 +160,28 @@ impl Faults {
     ) -> Option<T> {
         match &result {
             Ok(_) => self.each.remove(&operation),
-            Err(error) => self
-                .each
-                .insert(operation, (SourceFault::from(error), error.to_string())),
+            Err(error) => {
+                let fault = SourceFault::from(error);
+                let retry_at = match fault {
+                    SourceFault::RateLimited {
+                        retry_after_secs: Some(secs),
+                    } => Some(Instant::now() + Duration::from_secs(secs)),
+                    _ => None,
+                };
+                self.each.insert(
+                    operation,
+                    RecordedFault {
+                        fault,
+                        detail: error.to_string(),
+                        retry_at,
+                    },
+                )
+            }
         };
         self.text = self
             .each
             .values()
-            .map(|(_, detail)| detail.as_str())
+            .map(|recorded| recorded.detail.as_str())
             .collect::<Vec<&str>>()
             .join("; ");
         result.ok()
@@ -317,7 +339,11 @@ impl<N: Net + Clone + 'static> LibrarySource for Source<N> {
         if !self.has_token {
             return Some(self.signed_out_fault());
         }
-        self.faults.each.values().next().map(|(fault, _)| *fault)
+        self.faults
+            .each
+            .values()
+            .next()
+            .map(|recorded| recorded.fault)
     }
 
     fn resolve_stream(
@@ -325,10 +351,15 @@ impl<N: Net + Clone + 'static> LibrarySource for Source<N> {
         item_id: &str,
         quality: Option<&str>,
     ) -> Result<kithara_app_library::ResolvedStream, SourceFault> {
-        if !self.has_token {
+        let token = self.account.token.borrow();
+        let Some(token) = token.as_ref() else {
             return Err(self.signed_out_fault());
-        }
-        self.catalogue.resolve_stream(item_id, quality)
+        };
+        let mut resolved = self.catalogue.resolve_stream(item_id, quality)?;
+        let mut auth = kithara_net::Headers::default();
+        auth.insert(crate::consts::AUTH_HEADER, token.expose());
+        resolved.cache_scope = auth.sensitive_fingerprint();
+        Ok(resolved)
     }
 
     fn read(&self, endpoint: &str) -> Option<ReadValue<'_>> {
@@ -352,7 +383,8 @@ impl<N: Net + Clone + 'static> LibrarySource for Source<N> {
             self.suggestions = None;
             self.faults.record(Operation::Page, Ok(()));
             self.queue(Instant::now());
-        } else if !self.load.is_loading() && self.faults.has(Operation::Page) {
+        } else if !self.load.is_loading() && self.faults.can_retry(Operation::Page, Instant::now())
+        {
             self.retry_page();
         }
     }
@@ -365,8 +397,8 @@ impl<N: Net + Clone + 'static> LibrarySource for Source<N> {
             PageStatus::Loading
         } else if !self.catalogue.is_empty() {
             PageStatus::Ready
-        } else if let Some((fault, _)) = self.faults.each.get(&Operation::Page) {
-            PageStatus::Fault(*fault)
+        } else if let Some(recorded) = self.faults.each.get(&Operation::Page) {
+            PageStatus::Fault(recorded.fault)
         } else {
             PageStatus::Empty
         }

@@ -118,6 +118,7 @@ async fn repeated_engine_loads_replace_the_same_deck(
                 command: Command::LoadOntoDeck {
                     deck: rig.deck("a"),
                     track: Box::new(tracks[index].clone()),
+                    resolved: None,
                 },
             });
         };

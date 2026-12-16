@@ -722,3 +722,34 @@ async fn a_disconnected_transport_is_connectivity_without_message_inference() {
         kithara_app_library::SourceFault::Connectivity
     );
 }
+
+#[kithara::test]
+#[case::direct_429(false)]
+#[case::retry_exhausted_429(true)]
+async fn rate_limited_retry_after_propagates_for_direct_and_nested_429(#[case] nested: bool) {
+    let base = NetError::Status {
+        status: NonZeroU16::new(429).expect("429 is nonzero"),
+        url: None,
+        body: None,
+        retry_after_secs: Some(30),
+    };
+    let net_error = if nested {
+        NetError::RetryExhausted {
+            max_retries: 3,
+            source: Box::new(base),
+        }
+    } else {
+        base
+    };
+    let client = mock_client(failing(net_error));
+    let error = client
+        .search(&token(), "test", SearchScope::Tracks, None)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        kithara_app_library::SourceFault::from(&error),
+        kithara_app_library::SourceFault::RateLimited {
+            retry_after_secs: Some(30),
+        }
+    );
+}

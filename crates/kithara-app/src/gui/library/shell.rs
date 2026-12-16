@@ -239,6 +239,25 @@ impl Library {
         }
     }
 
+    /// Resolves a track stream through its owning mounted source, if any.
+    pub(in crate::gui) fn resolve_stream(
+        &self,
+        track: &kithara_app_library::Playable,
+        quality: Option<&str>,
+    ) -> Option<Result<kithara_app_library::ResolvedStream, crate::catalog::CatalogError>> {
+        let identity = track.identity.as_deref()?;
+        let mounted = self.sources.iter().find(|mounted| {
+            identity
+                .strip_prefix(mounted.source.id())
+                .is_some_and(|rest| rest.starts_with(':'))
+        })?;
+        Some(crate::catalog::resolve_from_source(
+            mounted.source.as_ref(),
+            identity,
+            quality,
+        ))
+    }
+
     pub(in crate::gui) fn select(&mut self, row: usize) {
         if let Some(at) = self.at(row) {
             self.select_at(at);

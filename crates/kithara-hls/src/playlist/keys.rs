@@ -37,6 +37,8 @@ where
     key_peer: KeyPeer<S>,
     /// Cache-wide headers (typically equal to `HlsConfig::headers`).
     base_headers: Option<Headers>,
+    /// Source playlist URL whose origin owns sensitive `base_headers`.
+    source_url: Option<Url>,
     key_registry: Option<KeyProcessorRegistry>,
     pools: PoolRegion<S>,
 }
@@ -59,6 +61,7 @@ where
             scope,
             bus,
             base_headers,
+            source_url: None,
             key_registry,
             pools,
             keys: Arc::new(DashMap::new()),
@@ -137,7 +140,7 @@ where
         }
 
         let Some(request) = registry.prepare(url) else {
-            let headers = self.merged_headers(None);
+            let headers = self.merged_headers(url, None);
             let key = self
                 .key_peer
                 .fetch_validated_in_transaction(
@@ -262,7 +265,7 @@ where
 
         let cache_key = self.scope.key(&AssetResource::Url(url.clone()))?;
         let Some(registry) = self.key_registry.as_ref() else {
-            let headers = self.merged_headers(None);
+            let headers = self.merged_headers(url, None);
             let key = self
                 .key_peer
                 .fetch_validated(&cache_key, url, headers, validated_key_bytes, |_| true)
@@ -278,11 +281,22 @@ where
             .await
     }
 
-    /// Merge per-rule headers on top of base headers.
+    /// Merge per-rule headers on top of origin-filtered base headers.
     /// Rule-specific entries take precedence on key conflict.
-    fn merged_headers(&self, rule_headers: Option<&HashMap<String, String>>) -> Option<Headers> {
+    fn merged_headers(
+        &self,
+        target: &Url,
+        rule_headers: Option<&HashMap<String, String>>,
+    ) -> Option<Headers> {
+        let base = self
+            .base_headers
+            .as_ref()
+            .and_then(|headers| match self.source_url.as_ref() {
+                Some(origin) => headers.for_target(origin, target),
+                None => Some(headers.clone()),
+            });
         let extra = rule_headers.cloned().map(Headers::from);
-        match (self.base_headers.clone(), extra) {
+        match (base, extra) {
             (None, None) => None,
             (Some(base), None) => Some(base),
             (None, Some(req)) => Some(req),
@@ -316,7 +330,7 @@ where
     }
 
     fn prepared_request(&self, request: PreparedKeyRequest) -> (FetchCmd, KeyProcessor) {
-        let headers = self.merged_headers(Some(&request.headers));
+        let headers = self.merged_headers(&request.url, Some(&request.headers));
         let cmd = FetchCmd::get(request.url).maybe_headers(headers).build();
         (cmd, request.processor)
     }
@@ -379,6 +393,13 @@ where
         self.keys.insert(url.clone(), bytes.clone());
         publish_key_acquired(&self.bus, url, KeySource::DiskCache, bytes.len(), None);
         Ok(Some(bytes))
+    }
+
+    /// Binds sensitive `base_headers` to `origin`'s scheme, host, and port.
+    #[must_use]
+    pub fn with_origin(mut self, origin: Url) -> Self {
+        self.source_url = Some(origin);
+        self
     }
 
     /// Convenience constructor from [`crate::config::KeyOptions`].

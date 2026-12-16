@@ -14,13 +14,13 @@ use kithara::{
     },
     queue::{QueueConfig, QueueError, Transition},
 };
-use kithara_app_library::Playable;
+use kithara_app_library::{Playable, ResolvedStream};
 use kithara_command::When;
 use kithara_config::Configure;
 use tracing::{debug, error};
 
 use crate::{
-    catalog::Catalog,
+    catalog::{Catalog, CatalogError},
     config::AppConfig,
     engine::{DeckCmd, DeckSnapshot},
     mix::{MixState, MixStrip},
@@ -133,9 +133,15 @@ impl DeckRecord {
         })
     }
 
-    pub(crate) fn load(&mut self, track: &Playable, config: &AppConfig) -> Result<(), QueueError> {
+    pub(crate) fn load(
+        &mut self,
+        track: &Playable,
+        resolved: Option<ResolvedStream>,
+        config: &AppConfig,
+    ) -> Result<(), CatalogError> {
+        let queue = self.queue.control().clone();
         self.catalogue
-            .load_onto(self.queue.control(), track, config)
+            .load_onto_resolved(&queue, track, resolved, config)
     }
 
     /// Registers a new queue with the Host.
@@ -237,13 +243,22 @@ impl DeckRecord {
             .is_ok()
     }
 
-    fn set_quality(&self, track: TrackId, variant: Option<usize>, config: &AppConfig) {
-        let queue = self.queue();
+    fn set_quality(
+        &mut self,
+        track: TrackId,
+        variant: Option<usize>,
+        resolved: Option<ResolvedStream>,
+        config: &AppConfig,
+    ) {
+        let queue = self.queue.control().clone();
         if queue.current().is_none_or(|current| current.id != track) {
             return;
         }
         if self.catalogue.get(track).is_some() {
-            if let Err(error) = self.catalogue.select_quality(queue, track, variant, config) {
+            if let Err(error) = self
+                .catalogue
+                .select_quality_resolved(&queue, track, variant, resolved, config)
+            {
                 error!(%error, "source quality change refused");
             }
             return;
@@ -436,7 +451,11 @@ impl DeckSet {
                 }
             }
             DeckCmd::SetTempo(tempo) => record.set_tempo(tempo),
-            DeckCmd::SetQuality { track, variant } => record.set_quality(track, variant, config),
+            DeckCmd::SetQuality {
+                track,
+                variant,
+                resolved,
+            } => record.set_quality(track, variant, resolved, config),
             DeckCmd::ToggleSync => Self::toggle_sync(&self.host, record),
             DeckCmd::Pitch(step) => record.step_pitch(step),
         }

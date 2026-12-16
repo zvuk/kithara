@@ -15,6 +15,8 @@ pub enum StreamAccess {
 pub struct ResolvedStream {
     pub url: Url,
     pub headers: Headers,
+    /// Opaque account/owner discriminator for isolating cached media across accounts.
+    pub cache_scope: Option<String>,
 }
 
 /// Bytes supplied by a provider that cannot issue media URLs.

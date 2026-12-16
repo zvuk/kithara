@@ -22,8 +22,11 @@ pub(crate) enum Error {
     #[error("Zvuk rejected the authentication token")]
     AuthenticationRejected,
     /// Any other non-success HTTP status.
-    #[error("Zvuk HTTP {0}")]
-    Status(NonZeroU16),
+    #[error("Zvuk HTTP {status}")]
+    Status {
+        status: NonZeroU16,
+        retry_after_secs: Option<u64>,
+    },
     /// The HTTP transport failed before returning a response.
     #[error("Zvuk HTTP transport failed")]
     Transport(#[source] NetError),
@@ -37,10 +40,17 @@ pub(crate) enum Error {
 
 impl From<NetError> for Error {
     fn from(error: NetError) -> Self {
-        match error {
+        match error.cause() {
             NetError::Status { status, .. } if status.get() == 401 => Self::AuthenticationRejected,
-            NetError::Status { status, .. } => Self::Status(status),
-            other => Self::Transport(other),
+            NetError::Status {
+                status,
+                retry_after_secs,
+                ..
+            } => Self::Status {
+                status: *status,
+                retry_after_secs: *retry_after_secs,
+            },
+            _ => Self::Transport(error),
         }
     }
 }
@@ -49,23 +59,35 @@ impl From<&Error> for kithara_app_library::SourceFault {
     fn from(error: &Error) -> Self {
         match error {
             Error::AuthenticationRejected => Self::AuthExpired,
-            Error::Status(status) => match status.get() {
-                401 => Self::AuthExpired,
-                404 | 410 | 451 => Self::Refused(RefusalReason::Unavailable),
-                429 => Self::RateLimited {
-                    retry_after_secs: None,
-                },
+            Error::Status {
+                status,
+                retry_after_secs,
+            } => status_fault(*status, *retry_after_secs),
+            Error::Transport(net) => match net.cause() {
+                NetError::Status {
+                    status,
+                    retry_after_secs,
+                    ..
+                } => status_fault(*status, *retry_after_secs),
+                NetError::Cancelled => Self::Cancelled,
+                NetError::Timeout | NetError::Network(_) => Self::Connectivity,
+                NetError::Refused(_) => Self::Refused(RefusalReason::Network),
                 _ => Self::Refused(RefusalReason::ServiceRefused),
             },
-            Error::Transport(NetError::Cancelled) => Self::Cancelled,
-            Error::Transport(
-                NetError::Timeout | NetError::Network(_) | NetError::RetryExhausted { .. },
-            ) => Self::Connectivity,
-            Error::Transport(NetError::Refused(_)) => Self::Refused(RefusalReason::Network),
-            Error::Transport(_) | Error::GraphQl(_) | Error::Protocol(_) => {
-                Self::Refused(RefusalReason::ServiceRefused)
-            }
+            Error::GraphQl(_) | Error::Protocol(_) => Self::Refused(RefusalReason::ServiceRefused),
         }
+    }
+}
+
+fn status_fault(
+    status: NonZeroU16,
+    retry_after_secs: Option<u64>,
+) -> kithara_app_library::SourceFault {
+    match status.get() {
+        401 => kithara_app_library::SourceFault::AuthExpired,
+        404 | 410 | 451 => kithara_app_library::SourceFault::Refused(RefusalReason::Unavailable),
+        429 => kithara_app_library::SourceFault::RateLimited { retry_after_secs },
+        _ => kithara_app_library::SourceFault::Refused(RefusalReason::ServiceRefused),
     }
 }
 

@@ -286,4 +286,35 @@ mod tests {
             );
         }
     }
+
+    #[kithara::test]
+    fn rate_limited_fault_projects_retry_after_to_ui_node() {
+        let node = FaultNode {
+            fault: Some(SourceFault::RateLimited {
+                retry_after_secs: Some(30),
+            }),
+            words: "Too many requests",
+            offline: false,
+        };
+        assert_eq!(
+            node.child("kind", Scope::default())
+                .and_then(|child| child.read()),
+            Some(ReadValue::Text("rate_limited"))
+        );
+        assert_eq!(
+            node.child("recoverable", Scope::default())
+                .and_then(|child| child.read()),
+            Some(ReadValue::Bool(true))
+        );
+        assert_eq!(
+            node.child("retry_after", Scope::default())
+                .and_then(|child| child.read()),
+            Some(ReadValue::Scalar(30.0))
+        );
+        assert_eq!(
+            node.child("retry_after_known", Scope::default())
+                .and_then(|child| child.read()),
+            Some(ReadValue::Bool(true))
+        );
+    }
 }

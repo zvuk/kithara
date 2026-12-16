@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, HashSet};
 
 use kithara_net::Headers;
-use serde::{Deserialize, Deserializer};
+use serde::Deserialize;
 use serde_json::{Value, json};
 use url::Url;
 
@@ -22,15 +22,11 @@ mod consts {
 #[serde(deny_unknown_fields)]
 pub struct PlaybackChoice {
     pub source: Url,
-    #[serde(default, deserialize_with = "deserialize_headers")]
+    #[serde(skip)]
     pub headers: Headers,
     pub label: String,
     /// This source supports automatic adaptation.
     pub adaptive: bool,
-}
-
-fn deserialize_headers<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Headers, D::Error> {
-    std::collections::HashMap::<String, String>::deserialize(deserializer).map(Headers::from)
 }
 
 impl PlaybackChoice {
@@ -39,6 +35,7 @@ impl PlaybackChoice {
         ResolvedStream {
             url: self.source.clone(),
             headers: self.headers.clone(),
+            cache_scope: None,
         }
     }
 }
@@ -96,6 +93,7 @@ impl Playable {
             || ResolvedStream {
                 url: initial,
                 headers: Headers::default(),
+                cache_scope: None,
             },
             PlaybackChoice::resolve_stream,
         );
@@ -159,16 +157,11 @@ impl From<Playable> for BTreeMap<String, String> {
                     .choices
                     .into_iter()
                     .map(|choice| {
-                        let mut record = json!({
+                        json!({
                             "adaptive": choice.adaptive,
                             "label": choice.label,
                             "source": choice.source.as_str(),
-                        });
-                        if !choice.headers.is_empty() {
-                            record["headers"] =
-                                json!(choice.headers.iter().collect::<BTreeMap<_, _>>());
-                        }
-                        record
+                        })
                     })
                     .collect(),
             )
@@ -222,44 +215,70 @@ mod tests {
     use super::*;
 
     #[kithara::test]
-    fn equivalent_initial_urls_preserve_headers_through_the_drag_record() {
-        let fields = record(&[
-            ("source", "HTTPS://Example.COM:443/a.mp3"),
+    fn drag_payload_and_debug_never_expose_canary_bearer_tokens() {
+        let canary = "Bearer canary-secret-token-4242";
+        let mut headers = Headers::default();
+        headers.insert("Authorization", canary);
+        headers.insert("Cookie", "sid=canary-cookie-4242");
+
+        let mut track = Playable::new("HTTPS://Example.COM:443/a.mp3".to_owned());
+        track.identity = Some("catalog:track:1".to_owned());
+        track.choices.push(PlaybackChoice {
+            source: Url::parse("https://example.com/a.mp3").expect("valid URL"),
+            headers,
+            label: "High".to_owned(),
+            adaptive: false,
+        });
+
+        let resolved = track.resolve_stream(None).expect("in-memory URL resolves");
+        assert_eq!(resolved.url.as_str(), "https://example.com/a.mp3");
+        assert_eq!(resolved.headers.get("authorization"), Some(canary));
+
+        let drag = BTreeMap::from(track.clone());
+        for (key, value) in &drag {
+            assert!(!key.contains("canary-secret-token-4242"), "{key}");
+            assert!(!value.contains("canary-secret-token-4242"), "{value}");
+            assert!(!value.contains("canary-cookie-4242"), "{value}");
+            assert!(!value.contains("Authorization"), "{value}");
+        }
+
+        let round_trip = Playable::try_from(drag).expect("drag round trip without secrets");
+        assert!(round_trip.choices[0].headers.is_empty());
+
+        for debug in [
+            format!("{track:?}"),
+            format!("{resolved:?}"),
+            format!("{:?}", resolved.headers),
+        ] {
+            assert!(!debug.contains("canary-secret-token-4242"), "{debug}");
+            assert!(!debug.contains("canary-cookie-4242"), "{debug}");
+            assert!(debug.contains("[REDACTED]"), "{debug}");
+        }
+
+        let injected = record(&[
+            ("source", "https://example.com/a.mp3"),
             ("identity", "catalog:track:1"),
             (
                 "choices",
-                r#"[{"source":"https://example.com/a.mp3","label":"High","adaptive":false,"headers":{"Authorization":"Bearer synthetic"}}]"#,
+                r#"[{"source":"https://example.com/a.mp3","label":"High","adaptive":false,"headers":{"Authorization":"Bearer injected"}}]"#,
             ),
         ]);
-        let track = Playable::try_from(fields).expect("equivalent URLs validate");
-        let round_trip =
-            Playable::try_from(BTreeMap::from(track.clone())).expect("drag round trip");
-        for playable in [track, round_trip] {
-            let resolved = playable.resolve_stream(None).expect("initial URL resolves");
-            assert_eq!(resolved.url.as_str(), "https://example.com/a.mp3");
-            assert_eq!(
-                resolved.headers.get("authorization"),
-                Some("Bearer synthetic")
-            );
-        }
+        assert!(Playable::try_from(injected).is_err());
     }
 
     #[kithara::test]
-    fn resolution_preserves_headers_and_never_uses_an_unknown_quality() {
+    fn resolution_never_uses_an_unknown_quality() {
         let fields = record(&[
             ("source", "https://example.com/high.mp3"),
             ("identity", "catalog:track:1"),
             (
                 "choices",
-                r#"[{"source":"https://example.com/high.mp3","label":"High","adaptive":false,"headers":{"Authorization":"Bearer synthetic"}}]"#,
+                r#"[{"source":"https://example.com/high.mp3","label":"High","adaptive":false}]"#,
             ),
         ]);
         let track = Playable::try_from(fields).expect("valid resolved track");
         let resolved = track.resolve_stream(Some("High")).expect("known quality");
-        assert_eq!(
-            resolved.headers.get("authorization"),
-            Some("Bearer synthetic")
-        );
+        assert!(resolved.headers.is_empty());
         assert_eq!(resolved.url.as_str(), track.source);
         assert_eq!(
             track.resolve_stream(Some("missing")),

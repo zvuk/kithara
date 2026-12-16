@@ -239,7 +239,11 @@ async fn source_startup_quality_yields_to_each_deck_and_existing_resources(
     fixed.close().await;
 }
 
-async fn choose(fixture: &AppQueueFixture, catalogue: Catalog, variant: Option<usize>) -> Catalog {
+async fn choose(
+    fixture: &AppQueueFixture,
+    mut catalogue: Catalog,
+    variant: Option<usize>,
+) -> Catalog {
     let id = fixture
         .queue
         .control()

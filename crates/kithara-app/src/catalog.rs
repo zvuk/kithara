@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, fmt};
 
 use kithara::{
     decode::TrackMetadata,
@@ -6,7 +6,9 @@ use kithara::{
     play::ResourceSrc,
     queue::{QueueError, Transition},
 };
-use kithara_app_library::Playable;
+use kithara_app_library::{
+    InvalidPlayable, LibrarySource, Playable, ResolvedStream, SourceFault, StreamAccess,
+};
 
 use crate::{
     config::AppConfig,
@@ -19,31 +21,139 @@ pub(crate) fn canonical_source(url: &str) -> String {
     ResourceSrc::parse(url).map_or_else(|_| url.to_string(), |src| src.to_string())
 }
 
+/// Typed failure from loading or switching a catalogue track.
+#[derive(Debug)]
+pub enum CatalogError {
+    InvalidPlayable(InvalidPlayable),
+    Source(SourceFault),
+    DirectUnsupported,
+    Queue(QueueError),
+}
+
+impl fmt::Display for CatalogError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidPlayable(error) => write!(f, "{error}"),
+            Self::Source(fault) => write!(f, "source stream resolution failed: {}", fault.kind()),
+            Self::DirectUnsupported => {
+                f.write_str("direct byte stream playback is not supported by the URL queue")
+            }
+            Self::Queue(error) => write!(f, "{error}"),
+        }
+    }
+}
+
+impl std::error::Error for CatalogError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::InvalidPlayable(error) => Some(error),
+            Self::Queue(error) => Some(error),
+            Self::Source(_) | Self::DirectUnsupported => None,
+        }
+    }
+}
+
+impl From<InvalidPlayable> for CatalogError {
+    fn from(error: InvalidPlayable) -> Self {
+        Self::InvalidPlayable(error)
+    }
+}
+
+impl From<SourceFault> for CatalogError {
+    fn from(fault: SourceFault) -> Self {
+        Self::Source(fault)
+    }
+}
+
+impl From<QueueError> for CatalogError {
+    fn from(error: QueueError) -> Self {
+        Self::Queue(error)
+    }
+}
+
+/// Resolves a stream from `source`, selecting URL issuance vs direct byte
+/// access before execution and never falling back from one to the other.
+///
+/// # Errors
+/// Returns the provider's typed [`SourceFault`] or [`CatalogError::DirectUnsupported`].
+pub fn resolve_from_source(
+    source: &dyn LibrarySource,
+    item_id: &str,
+    quality: Option<&str>,
+) -> Result<ResolvedStream, CatalogError> {
+    match source.stream_access() {
+        StreamAccess::Url => source
+            .resolve_stream(item_id, quality)
+            .map_err(CatalogError::Source),
+        StreamAccess::Direct => {
+            let _direct = source.open_stream(item_id).map_err(CatalogError::Source)?;
+            Err(CatalogError::DirectUnsupported)
+        }
+    }
+}
+
+struct CatalogEntry {
+    playable: Playable,
+    active_quality: Option<String>,
+    resolved: Option<ResolvedStream>,
+}
+
 /// Immutable catalogue descriptions of the tracks one deck has loaded.
 #[derive(Default)]
 pub struct Catalog {
-    entries: BTreeMap<TrackId, Playable>,
+    entries: BTreeMap<TrackId, CatalogEntry>,
 }
 
 impl Catalog {
     #[cfg(feature = "gui")]
     pub(crate) fn get(&self, id: TrackId) -> Option<&Playable> {
-        self.entries.get(&id)
+        self.entries.get(&id).map(|entry| &entry.playable)
     }
 
-    /// Loads a catalogue track, retaining an existing resource with the same identity.
+    /// Loads a catalogue track, retaining an existing resource with the same identity
+    /// unless its resolved URL, headers, or cache scope changed.
     ///
     /// # Errors
-    /// Returns invalid drag data or the queue's admission/selection refusal.
+    /// Returns invalid drag data, a typed stream fault, or the queue's refusal.
     pub fn load_onto(
         &mut self,
         queue: &AppQueueControl,
         track: &Playable,
         config: &AppConfig,
-    ) -> Result<(), QueueError> {
-        track
-            .validate()
-            .map_err(|error| QueueError::Resource(error.to_string()))?;
+    ) -> Result<(), CatalogError> {
+        self.load_onto_resolved(queue, track, None, config)
+    }
+
+    /// Resolves `track` through its owning [`LibrarySource`] and loads it onto `queue`.
+    ///
+    /// # Errors
+    /// Returns invalid drag data, a typed source fault, or the queue's refusal.
+    pub fn load_onto_from_source(
+        &mut self,
+        queue: &AppQueueControl,
+        track: &Playable,
+        source: &dyn LibrarySource,
+        config: &AppConfig,
+    ) -> Result<(), CatalogError> {
+        track.validate()?;
+        let item_id = track.identity.as_deref().unwrap_or(track.source.as_str());
+        let active_quality = self.active_quality_for(track);
+        let resolved = resolve_from_source(source, item_id, active_quality.as_deref())?;
+        self.load_onto_resolved(queue, track, Some(resolved), config)
+    }
+
+    /// Loads a catalogue track with an optional owner-resolved stream.
+    ///
+    /// # Errors
+    /// Returns invalid drag data, a typed source fault, or the queue's refusal.
+    pub fn load_onto_resolved(
+        &mut self,
+        queue: &AppQueueControl,
+        track: &Playable,
+        resolved: Option<ResolvedStream>,
+        config: &AppConfig,
+    ) -> Result<(), CatalogError> {
+        track.validate()?;
         let queued = queue.tracks();
         self.entries
             .retain(|id, _| queued.iter().any(|entry| entry.id == *id));
@@ -57,16 +167,53 @@ impl Catalog {
             },
             |identity| {
                 self.entries.iter().find_map(|(id, previous)| {
-                    (previous.identity.as_ref() == Some(identity)).then_some(*id)
+                    (previous.playable.identity.as_ref() == Some(identity)).then_some(*id)
                 })
             },
         );
         let id = if let Some(id) = existing {
+            if let Some(entry) = self.entries.get_mut(&id) {
+                let next_resolved = match resolved {
+                    Some(stream) => Some(stream),
+                    None if !track.choices.is_empty() => {
+                        Some(track.resolve_stream(entry.active_quality.as_deref())?)
+                    }
+                    None => None,
+                };
+                if let Some(next_resolved) = next_resolved
+                    && entry.resolved.as_ref() != Some(&next_resolved)
+                {
+                    let replacement = build_resolved_track_source(track, &next_resolved, config)?;
+                    queue.replace_source(id, replacement)?;
+                    entry.resolved = Some(next_resolved);
+                }
+                entry.playable = track.clone();
+            }
             id
         } else {
-            let id = queue.append(resource(track, None, config)?)?;
-            if !track.choices.is_empty() {
-                self.entries.insert(id, track.clone());
+            let (source, stored_resolved) = match resolved {
+                Some(stream) => {
+                    let built = build_resolved_track_source(track, &stream, config)?;
+                    (built, Some(stream))
+                }
+                None if track.choices.is_empty() => (plain_track_source(track, config), None),
+                None => {
+                    let stream = track.resolve_stream(None)?;
+                    let built = build_resolved_track_source(track, &stream, config)?;
+                    (built, Some(stream))
+                }
+            };
+            let id = queue.append(source)?;
+            if !track.choices.is_empty() || track.identity.is_some() {
+                let initial_quality = initial_choice_label(track);
+                self.entries.insert(
+                    id,
+                    CatalogEntry {
+                        playable: track.clone(),
+                        active_quality: initial_quality,
+                        resolved: stored_resolved,
+                    },
+                );
             }
             id
         };
@@ -75,7 +222,16 @@ impl Catalog {
         } else {
             Transition::None
         };
-        queue.select(id, transition)
+        queue.select(id, transition)?;
+        Ok(())
+    }
+
+    fn active_quality_for(&self, track: &Playable) -> Option<String> {
+        let identity = track.identity.as_ref()?;
+        self.entries
+            .values()
+            .find(|entry| entry.playable.identity.as_ref() == Some(identity))
+            .and_then(|entry| entry.active_quality.clone())
     }
 
     #[cfg(feature = "gui")]
@@ -86,51 +242,119 @@ impl Catalog {
     /// Selects an available source for the named current catalogue track.
     ///
     /// # Errors
-    /// Returns a stale/unavailable choice or the queue's source-change refusal.
+    /// Returns a stale/unavailable choice, typed source fault, or the queue's refusal.
     pub fn select_quality(
-        &self,
+        &mut self,
         queue: &AppQueueControl,
         id: TrackId,
         variant: Option<usize>,
         config: &AppConfig,
-    ) -> Result<(), QueueError> {
+    ) -> Result<(), CatalogError> {
+        self.select_quality_resolved(queue, id, variant, None, config)
+    }
+
+    /// Resolves the requested quality through `source` and switches `id` on `queue`.
+    ///
+    /// # Errors
+    /// Returns a stale/unavailable choice, typed source fault, or the queue's refusal.
+    pub fn select_quality_from_source(
+        &mut self,
+        queue: &AppQueueControl,
+        id: TrackId,
+        variant: Option<usize>,
+        source: &dyn LibrarySource,
+        config: &AppConfig,
+    ) -> Result<(), CatalogError> {
+        let entry = self.entries.get(&id).ok_or(QueueError::NotReady(id))?;
+        let choice = select_choice(&entry.playable, variant).ok_or(QueueError::NotReady(id))?;
+        let item_id = entry
+            .playable
+            .identity
+            .as_deref()
+            .unwrap_or(entry.playable.source.as_str());
+        let resolved = resolve_from_source(source, item_id, Some(&choice.label))?;
+        self.select_quality_resolved(queue, id, variant, Some(resolved), config)
+    }
+
+    /// Selects an available source for `id` using an optional owner-resolved stream.
+    ///
+    /// # Errors
+    /// Returns a stale/unavailable choice, typed source fault, or the queue's refusal.
+    pub fn select_quality_resolved(
+        &mut self,
+        queue: &AppQueueControl,
+        id: TrackId,
+        variant: Option<usize>,
+        resolved: Option<ResolvedStream>,
+        config: &AppConfig,
+    ) -> Result<(), CatalogError> {
         if queue
             .current()
             .is_none_or(|track| track.id != id || track.source_changing)
         {
-            return Err(QueueError::NotReady(id));
+            return Err(QueueError::NotReady(id).into());
         }
-        let track = self.entries.get(&id).ok_or(QueueError::NotReady(id))?;
-        let choice = variant
-            .map_or_else(
-                || track.choices.iter().find(|choice| choice.adaptive),
-                |index| track.choices.get(index).filter(|choice| !choice.adaptive),
-            )
-            .ok_or(QueueError::NotReady(id))?;
+        let entry = self.entries.get_mut(&id).ok_or(QueueError::NotReady(id))?;
+        let choice = select_choice(&entry.playable, variant).ok_or(QueueError::NotReady(id))?;
+        let label = choice.label.clone();
+        let next_resolved = match resolved {
+            Some(stream) => stream,
+            None => entry.playable.resolve_stream(Some(&label))?,
+        };
         let current = queue
             .track_source(id)
             .ok_or(QueueError::UnknownTrackId(id))?;
-        if current.uri() == Some(choice.source.as_str()) {
+        if entry.resolved.as_ref() == Some(&next_resolved)
+            && current.uri() == Some(next_resolved.url.as_str())
+        {
+            entry.active_quality = Some(label);
             return Ok(());
         }
-        queue.replace_source(id, resource(track, Some(&choice.label), config)?)
+        let replacement = build_resolved_track_source(&entry.playable, &next_resolved, config)?;
+        queue.replace_source(id, replacement)?;
+        entry.active_quality = Some(label);
+        entry.resolved = Some(next_resolved);
+        Ok(())
     }
 }
 
-fn resource(
+fn select_choice(
     track: &Playable,
-    quality: Option<&str>,
+    variant: Option<usize>,
+) -> Option<&kithara_app_library::PlaybackChoice> {
+    variant.map_or_else(
+        || track.choices.iter().find(|choice| choice.adaptive),
+        |index| track.choices.get(index).filter(|choice| !choice.adaptive),
+    )
+}
+
+fn initial_choice_label(track: &Playable) -> Option<String> {
+    let initial = url::Url::parse(&track.source).ok()?;
+    track
+        .choices
+        .iter()
+        .find(|choice| choice.source == initial)
+        .map(|choice| choice.label.clone())
+}
+
+fn plain_track_source(track: &Playable, config: &AppConfig) -> AppTrackSource {
+    let mut source = build_source(&track.source, config);
+    attach_metadata(&mut source, track);
+    source
+}
+
+fn build_resolved_track_source(
+    track: &Playable,
+    stream: &ResolvedStream,
     config: &AppConfig,
-) -> Result<AppTrackSource, QueueError> {
-    let mut source = if track.choices.is_empty() {
-        build_source(&track.source, config)
-    } else {
-        track
-            .resolve_stream(quality)
-            .and_then(|stream| build_resolved_source(&stream, config))
-            .map_err(|fault| QueueError::Resource(fault.kind().to_owned()))?
-    };
-    if let AppTrackSource::Config(resource) = &mut source {
+) -> Result<AppTrackSource, CatalogError> {
+    let mut source = build_resolved_source(stream, config)?;
+    attach_metadata(&mut source, track);
+    Ok(source)
+}
+
+fn attach_metadata(source: &mut AppTrackSource, track: &Playable) {
+    if let AppTrackSource::Config(resource) = source {
         resource.set_metadata(TrackMetadata {
             title: track.title.clone(),
             artist: track.artist.clone(),
@@ -141,7 +365,6 @@ fn resource(
             resource.set_artwork(ResourceSrc::Url(artwork.clone()));
         }
     }
-    Ok(source)
 }
 
 #[cfg(test)]
@@ -158,5 +381,230 @@ mod tests {
         );
         assert_eq!(canonical_source("/music/b.mp3"), "/music/b.mp3");
         assert_eq!(canonical_source("not a source"), "not a source");
+    }
+
+    #[cfg(feature = "gui")]
+    mod source_resolution_tests {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use kithara::{
+            host::HostConfig,
+            platform::CancelScope,
+            play::{Headers, ResourcePrep},
+            queue::QueueConfig,
+            ui::{module::IconName, render::TableRow},
+        };
+        use kithara_app_library::{
+            BranchNode, DirectStream, PageStatus, PlaybackChoice, SourceCapabilities,
+        };
+        use url::Url;
+
+        use super::*;
+
+        struct StubSource {
+            branch: BranchNode,
+            access: StreamAccess,
+            resolved: Result<ResolvedStream, SourceFault>,
+            open_fault: Option<SourceFault>,
+            resolve_calls: AtomicUsize,
+            open_calls: AtomicUsize,
+        }
+
+        impl StubSource {
+            fn url_source(resolved: Result<ResolvedStream, SourceFault>) -> Self {
+                Self {
+                    branch: BranchNode::new("stub", "Stub".to_owned(), IconName::Folder),
+                    access: StreamAccess::Url,
+                    resolved,
+                    open_fault: None,
+                    resolve_calls: AtomicUsize::new(0),
+                    open_calls: AtomicUsize::new(0),
+                }
+            }
+
+            fn direct_source(open_fault: Option<SourceFault>) -> Self {
+                Self {
+                    branch: BranchNode::new("stub", "Stub".to_owned(), IconName::Folder),
+                    access: StreamAccess::Direct,
+                    resolved: Err(SourceFault::Unsupported("resolve_stream")),
+                    open_fault,
+                    resolve_calls: AtomicUsize::new(0),
+                    open_calls: AtomicUsize::new(0),
+                }
+            }
+        }
+
+        impl LibrarySource for StubSource {
+            fn analysis_key(&self, _row: usize) -> Option<&str> {
+                None
+            }
+
+            fn branch(&self) -> &BranchNode {
+                &self.branch
+            }
+
+            fn capabilities(&self) -> SourceCapabilities {
+                SourceCapabilities::default()
+            }
+
+            fn expand(&mut self, _node: &str) {}
+
+            fn id(&self) -> &str {
+                "stub"
+            }
+
+            fn row_key(&self, _row: usize) -> Option<&str> {
+                None
+            }
+
+            fn rows(&self, _selected: Option<&str>) -> Vec<TableRow<'_>> {
+                Vec::new()
+            }
+
+            fn select(&mut self, _node: &str) {}
+
+            fn status(&self) -> PageStatus {
+                PageStatus::Ready
+            }
+
+            fn tick(&mut self) {}
+
+            fn stream_access(&self) -> StreamAccess {
+                self.access
+            }
+
+            fn resolve_stream(
+                &self,
+                _item_id: &str,
+                _quality: Option<&str>,
+            ) -> Result<ResolvedStream, SourceFault> {
+                self.resolve_calls.fetch_add(1, Ordering::SeqCst);
+                self.resolved.clone()
+            }
+
+            fn open_stream(&self, _item_id: &str) -> Result<DirectStream, SourceFault> {
+                self.open_calls.fetch_add(1, Ordering::SeqCst);
+                if let Some(fault) = self.open_fault {
+                    return Err(fault);
+                }
+                Ok(Box::new(std::io::Cursor::new(b"audio")))
+            }
+        }
+
+        #[kithara::test(native)]
+        fn resolve_from_source_selects_access_before_execution_and_preserves_typed_fault() {
+            let url_source = StubSource::url_source(Err(SourceFault::RateLimited {
+                retry_after_secs: Some(30),
+            }));
+            let err = resolve_from_source(&url_source, "stub:track:1", None)
+                .expect_err("rate limit fault must propagate");
+            assert!(matches!(
+                err,
+                CatalogError::Source(SourceFault::RateLimited {
+                    retry_after_secs: Some(30)
+                })
+            ));
+            assert_eq!(url_source.resolve_calls.load(Ordering::SeqCst), 1);
+            assert_eq!(url_source.open_calls.load(Ordering::SeqCst), 0);
+
+            let direct_ok = StubSource::direct_source(None);
+            let err = resolve_from_source(&direct_ok, "stub:track:1", None)
+                .expect_err("direct access must not fall back to URL resolution");
+            assert!(matches!(err, CatalogError::DirectUnsupported));
+            assert_eq!(direct_ok.resolve_calls.load(Ordering::SeqCst), 0);
+            assert_eq!(direct_ok.open_calls.load(Ordering::SeqCst), 1);
+
+            let direct_err = StubSource::direct_source(Some(SourceFault::AuthExpired));
+            let err = resolve_from_source(&direct_err, "stub:track:1", None)
+                .expect_err("direct fault must propagate");
+            assert!(matches!(
+                err,
+                CatalogError::Source(SourceFault::AuthExpired)
+            ));
+            assert_eq!(direct_err.resolve_calls.load(Ordering::SeqCst), 0);
+            assert_eq!(direct_err.open_calls.load(Ordering::SeqCst), 1);
+        }
+
+        #[kithara::test(native, tokio)]
+        async fn load_onto_from_source_refreshes_existing_track_when_stream_changes() {
+            let scope = CancelScope::new(None);
+            let cancel = scope.token();
+            let config = crate::analysis::fixtures::app_config(
+                &cancel,
+                crate::analysis::fixtures::memory_store(),
+            );
+            let mut host =
+                crate::pools::host(HostConfig::offline(config.worker.pools().clone()).build())
+                    .expect("offline host");
+            let prep = ResourcePrep::builder()
+                .worker(config.worker.clone())
+                .warp(config.warp.clone())
+                .block_on_underrun(true)
+                .cancel(cancel.child())
+                .build();
+            let queue_config = QueueConfig::with_factory(crate::pools::factory(host.settings()))
+                .prep(prep)
+                .store(config.store.clone())
+                .cancel(cancel.child())
+                .build();
+            let queue = host
+                .insert(crate::pools::AppQueue::new(queue_config))
+                .expect("queue mounts");
+
+            let v1 = Url::parse("https://media.example/v1.mp3").expect("valid URL");
+            let v2 = Url::parse("https://media.example/v2.mp3").expect("valid URL");
+            let mut track = Playable::new(v1.to_string());
+            track.identity = Some("stub:track:1".to_owned());
+            track.choices.push(PlaybackChoice {
+                source: v1.clone(),
+                headers: Headers::default(),
+                label: "High".to_owned(),
+                adaptive: false,
+            });
+
+            let mut headers_v1 = Headers::default();
+            headers_v1.insert("Authorization", "Bearer token-v1");
+            let mut source = StubSource::url_source(Ok(ResolvedStream {
+                url: v1.clone(),
+                headers: headers_v1,
+                cache_scope: Some("account:1".to_owned()),
+            }));
+
+            let mut catalog = Catalog::default();
+            catalog
+                .load_onto_from_source(queue.control(), &track, &source, &config)
+                .expect("initial source load");
+            assert_eq!(queue.control().tracks().len(), 1);
+            let id = queue.control().tracks()[0].id;
+            assert_eq!(
+                queue
+                    .control()
+                    .track_source(id)
+                    .and_then(|src| src.uri().map(str::to_owned)),
+                Some(v1.to_string())
+            );
+
+            let mut headers_v2 = Headers::default();
+            headers_v2.insert("Authorization", "Bearer token-v2");
+            source.resolved = Ok(ResolvedStream {
+                url: v2.clone(),
+                headers: headers_v2,
+                cache_scope: Some("account:2".to_owned()),
+            });
+            catalog
+                .load_onto_from_source(queue.control(), &track, &source, &config)
+                .expect("refreshed source load");
+            assert_eq!(queue.control().tracks().len(), 1);
+            assert_eq!(queue.control().tracks()[0].id, id);
+            assert_eq!(
+                queue
+                    .control()
+                    .track_source(id)
+                    .and_then(|src| src.uri().map(str::to_owned)),
+                Some(v2.to_string())
+            );
+            assert_eq!(source.resolve_calls.load(Ordering::SeqCst), 2);
+            let _ = host.remove(&queue);
+        }
     }
 }
