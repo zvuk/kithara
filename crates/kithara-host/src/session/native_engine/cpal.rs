@@ -124,7 +124,7 @@ impl CpalStream {
     ) -> Result<NativeStream, cpal::Error> {
         let (install, stream) =
             start_with_play(self.install, self.stream, processor, StreamTrait::play)?;
-        Ok(CpalStream {
+        Ok(Self {
             stream,
             install,
             ..self
