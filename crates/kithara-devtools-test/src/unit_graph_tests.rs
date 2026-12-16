@@ -247,6 +247,26 @@ fn native_artifacts_must_cover_the_graph_and_keep_its_feature_sets() {
             .verify_artifacts(encode(&messages[..1]).as_bytes())
             .is_err()
     );
+    for (field, replacement) in [
+        ("package_id", json!("different-package")),
+        ("target", {
+            let mut target = messages[1]["target"].clone();
+            target["name"] = json!("different-target");
+            target
+        }),
+        ("profile", json!({"test": false})),
+        ("features", json!(["extra"])),
+    ] {
+        let mut changed = messages.clone();
+        changed[1][field] = replacement;
+        let error = graph
+            .verify_artifacts(encode(&changed).as_bytes())
+            .expect_err("each D2 identity dimension must reject divergence");
+        assert!(
+            error.to_string().contains("1 missing, 1 unexpected"),
+            "{field}: {error}"
+        );
+    }
     let mut changed = messages.clone();
     changed[1]["features"] = json!(["extra"]);
     let error = graph
@@ -370,28 +390,7 @@ fn proc_macro_doctest_units_match_native_artifacts() {
     let pins: toml::Value =
         toml::from_str(&fs::read_to_string(repo.join(".config/ci-pins.toml")).unwrap()).unwrap();
     let nightly = pins["nightly_toolchain"].as_str().unwrap();
-    let active = std::env::var("RUSTUP_TOOLCHAIN")
-        .ok()
-        .map(|value| value.trim().to_owned())
-        .filter(|value| !value.is_empty())
-        .unwrap_or_else(|| {
-            let output = Command::new("rustup")
-                .args(["show", "active-toolchain"])
-                .current_dir(&repo)
-                .output()
-                .unwrap();
-            assert!(
-                output.status.success(),
-                "{}",
-                String::from_utf8_lossy(&output.stderr)
-            );
-            String::from_utf8(output.stdout)
-                .unwrap()
-                .split_whitespace()
-                .next()
-                .unwrap()
-                .to_owned()
-        });
+    let stable = pins["stable_toolchain"].as_str().unwrap();
     let checkout = tempfile::tempdir().unwrap();
     let root = checkout.path();
     let cargo_home = root.join("cargo-home");
@@ -424,7 +423,7 @@ fn proc_macro_doctest_units_match_native_artifacts() {
     let configure = |command: &mut Command| {
         command
             .current_dir(root)
-            .env("RUSTUP_TOOLCHAIN", &active)
+            .env("RUSTUP_TOOLCHAIN", stable)
             .env("CARGO_TARGET_DIR", &target_dir)
             .env("CARGO_HOME", &cargo_home)
             .env("CARGO_NET_OFFLINE", "true")
@@ -446,7 +445,8 @@ fn proc_macro_doctest_units_match_native_artifacts() {
     ]);
     configure(&mut graph_cmd);
     let graph = UnitGraph::from_command(graph_cmd).unwrap();
-    let mut native_cmd = Command::new("cargo");
+    let native_cargo = pinned_cargo(stable, &BTreeMap::new()).unwrap();
+    let mut native_cmd = Command::new(&native_cargo);
     native_cmd.args([
         "test",
         "--no-run",

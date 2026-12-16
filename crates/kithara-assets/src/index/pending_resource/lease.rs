@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-use std::{fmt, task::Waker};
+use std::{error::Error as StdError, fmt, task::Waker};
 
 use dashmap::mapref::entry::Entry;
 use kithara_bufpool::HasPool;
@@ -44,6 +44,13 @@ where
     #[must_use]
     pub fn declared_len(&self) -> Option<u64> {
         self.session.slot.declared_len.get().copied()
+    }
+
+    /// The typed cause behind this resource's failure, when the failure
+    /// named one.
+    #[must_use]
+    pub fn failure_cause(&self) -> Option<Arc<dyn StdError + Send + Sync>> {
+        self.session.slot.failure_cause.get().cloned()
     }
 
     /// Wake the writer so it re-reads aggregate demand.
@@ -167,38 +174,12 @@ where
             }
             return;
         }
-
-        state.phase = SessionPhase::Finishing;
-        let writer = state.writer.take();
-        let reader = state.reader.take();
-        let wakers = state.terminal_wakers();
+        if state.retained {
+            return;
+        }
         drop(state);
 
-        drop(writer);
-        drop(reader);
-        match (self.session.slot.remove)(&self.session.key) {
-            Ok(()) => {
-                if let Entry::Occupied(occupied) = entry {
-                    occupied.remove();
-                }
-            }
-            Err(source) => {
-                let error = self
-                    .session
-                    .slot
-                    .record_cleanup_failure(&self.session.key, source);
-                drop(entry);
-                tracing::warn!(
-                    %error,
-                    key = ?self.session.key,
-                    "pending resource cleanup failed"
-                );
-            }
-        }
-        self.session.slot.writer_cancel.cancel();
-        for waker in wakers {
-            waker.wake();
-        }
+        self.session.slot.finish(&self.session.key, entry);
     }
 }
 

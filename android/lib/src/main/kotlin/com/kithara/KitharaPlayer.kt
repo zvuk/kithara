@@ -6,6 +6,7 @@ import com.kithara.ffi.FfiActionAtItemEnd
 import com.kithara.ffi.FfiCrossfadeCurve
 import com.kithara.ffi.FfiCrossfadeLength
 import com.kithara.ffi.FfiCrossfadeSettings
+import com.kithara.ffi.FfiInterruptionKind
 import com.kithara.ffi.FfiKeyOptions
 import com.kithara.ffi.FfiKeyProcessor
 import com.kithara.ffi.FfiKeyRule
@@ -74,14 +75,41 @@ class KitharaPlayer(config: Config = Config()) : AutoCloseable {
         val playbackOrder: PlaybackOrder = PlaybackOrder.Sequential,
         val actionAtItemEnd: ActionAtItemEnd = ActionAtItemEnd.Advance,
         val crossfadeSettings: CrossfadeSettings = CrossfadeSettings(),
-    )
+        /** Audio-focus ownership for this player. */
+        val audioFocusPolicy: AudioFocusPolicy = AudioFocusPolicy.Auto,
+        /** When false, the player never requests audio focus. */
+        val audioFocusEnabled: Boolean = true,
+        /** Pause when the audio output is about to become noisy, such as headphones unplugging. */
+        val pauseOnBecomingNoisy: Boolean = true,
+        /** Multiplier applied to the user volume while another app ducks this player. Finite, from 0 to 1. */
+        val duckVolumeFactor: Float = 0.2f,
+    ) {
+        init {
+            require(duckVolumeFactor.isFinite() && duckVolumeFactor in 0f..1f) {
+                "duckVolumeFactor must be finite and in 0..1"
+            }
+        }
+    }
 
     private val inner: FfiAudioPlayer = FfiAudioPlayer(
         config.toFfi()
     )
     private val eventsFlow = MutableSharedFlow<KitharaPlayerEvent>(extraBufferCapacity = 16)
     private val stateFlow = MutableStateFlow(PlayerState())
-    private val observer = PlayerObserverBridge(eventsFlow, stateFlow)
+
+    @Volatile
+    private var playActive: Boolean = false
+
+    private val audioLifecycle = AudioLifecycleController(
+        audioFocusPolicy = config.audioFocusPolicy,
+        audioFocusEnabled = config.audioFocusEnabled,
+        pauseOnBecomingNoisy = config.pauseOnBecomingNoisy,
+        duckVolumeFactor = config.duckVolumeFactor,
+        platform = Kithara.applicationContext?.let(::SystemAndroidAudioPlatform),
+        hooks = PlayerAudioHooks(),
+        initialUserVolume = inner.volume().takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 1.0f,
+    )
+    private val observer = PlayerObserverBridge()
 
     init {
         inner.setObserver(observer)
@@ -89,6 +117,7 @@ class KitharaPlayer(config: Config = Config()) : AutoCloseable {
 
     /** Releases the native player and its Host slot. Safe to call more than once. */
     override fun close() {
+        audioLifecycle.onClose()
         inner.close()
     }
 
@@ -154,6 +183,60 @@ class KitharaPlayer(config: Config = Config()) : AutoCloseable {
             }
         }
 
+    /** Applied per-occurrence alignment from the native linked owner. */
+    val synchronization: PlayerSynchronization
+        get() = inner.syncSnapshot().toPublic(items)
+
+    /** Applied pitch holding; false when renderer controls are unavailable. */
+    val keyLock: Boolean
+        get() = inner.syncSnapshot().keyLock ?: false
+
+    /** Requests alignment on this queue. Synchronization starts off by default. */
+    @Throws(KitharaError::class)
+    fun setSync(enabled: Boolean) {
+        try {
+            inner.setSync(enabled)
+        } catch (error: FfiException) {
+            throw KitharaError.fromFfi(error)
+        }
+    }
+
+    /** Reads the shared Host's confirmed tempo in BPM. */
+    @Throws(KitharaError::class)
+    fun sessionTempo(): Double = try {
+        inner.sessionTempo()
+    } catch (error: FfiException) {
+        throw KitharaError.fromFfi(error)
+    }
+
+    /** Changes the process Host tempo, independently of track selection. */
+    @Throws(KitharaError::class)
+    fun setSessionTempo(beatsPerMinute: Double) {
+        try {
+            inner.setSessionTempo(beatsPerMinute)
+        } catch (error: FfiException) {
+            throw KitharaError.fromFfi(error)
+        }
+    }
+
+    /** Changes pitch holding for current and later items. */
+    @Throws(KitharaError::class)
+    fun setKeyLock(enabled: Boolean) {
+        try {
+            inner.setKeyLock(enabled)
+        } catch (error: FfiException) {
+            throw KitharaError.fromFfi(error)
+        }
+    }
+
+    /** Samples the native renderer's accepted crossfade gain law. */
+    @Throws(KitharaError::class)
+    fun crossfadeGains(progress: Float): CrossfadeGains = try {
+        inner.crossfadeGains(progress).let { CrossfadeGains(it.outgoing, it.incoming) }
+    } catch (error: FfiException) {
+        throw KitharaError.fromFfi(error)
+    }
+
     var crossfadeSettings: CrossfadeSettings
         get() = inner.crossfadeSettings().toPublic()
         set(value) {
@@ -168,12 +251,18 @@ class KitharaPlayer(config: Config = Config()) : AutoCloseable {
         get() = inner.actionAtItemEnd().toPublic()
         set(value) { inner.setActionAtItemEnd(value.toFfi()) }
 
-    /** Volume scalar, usually 0.0 to 1.0; a refused change throws [KitharaError]. */
+    /**
+     * User volume scalar from 0.0 to 1.0.
+     * While ducked, the engine hears a scaled value and this property stays at the user level.
+     * A refused change throws [KitharaError].
+     */
     var volume: Float
-        get() = inner.volume()
+        get() = audioLifecycle.userVolume
         set(value) {
             try {
-                inner.setVolume(value)
+                audioLifecycle.updateUserVolume(value) { effective ->
+                    inner.setVolume(effective)
+                }
             } catch (error: FfiException) {
                 throw KitharaError.fromFfi(error)
             }
@@ -199,14 +288,14 @@ class KitharaPlayer(config: Config = Config()) : AutoCloseable {
             }
         }
 
-    /** Starts or resumes playback. */
+    /** Starts or resumes playback, requesting audio focus when that policy is enabled. */
     fun play() {
-        inner.play()
+        audioLifecycle.onUserPlay()
     }
 
     /** Pauses playback. */
     fun pause() {
-        inner.pause()
+        audioLifecycle.onUserPause()
     }
 
     /**
@@ -214,6 +303,7 @@ class KitharaPlayer(config: Config = Config()) : AutoCloseable {
      * Mirrors `AVPlayer.stop` semantics.
      */
     fun stop() {
+        audioLifecycle.onUserStop()
         inner.stop()
     }
 
@@ -267,6 +357,7 @@ class KitharaPlayer(config: Config = Config()) : AutoCloseable {
         try { inner.next(transition.toFfi()) } catch (error: FfiException) {
             throw KitharaError.fromFfi(error)
         }
+        refreshQueueSnapshot()
     }
 
     @Throws(KitharaError::class)
@@ -274,6 +365,7 @@ class KitharaPlayer(config: Config = Config()) : AutoCloseable {
         try { inner.returnToPreviousItem() } catch (error: FfiException) {
             throw KitharaError.fromFfi(error)
         }
+        refreshQueueSnapshot()
     }
 
     /**
@@ -340,6 +432,7 @@ class KitharaPlayer(config: Config = Config()) : AutoCloseable {
         } catch (error: FfiException) {
             throw KitharaError.fromFfi(error)
         }
+        refreshQueueSnapshot()
     }
 
     /** Adds an item to the tail of the queue. */
@@ -350,6 +443,7 @@ class KitharaPlayer(config: Config = Config()) : AutoCloseable {
         } catch (error: FfiException) {
             throw KitharaError.fromFfi(error)
         }
+        refreshQueueSnapshot()
     }
 
     /** Removes an item from the queue. */
@@ -360,11 +454,13 @@ class KitharaPlayer(config: Config = Config()) : AutoCloseable {
         } catch (error: FfiException) {
             throw KitharaError.fromFfi(error)
         }
+        refreshQueueSnapshot()
     }
 
     /** Clears the queue. */
     fun removeAllItems() {
         inner.removeAllItems()
+        refreshQueueSnapshot()
     }
 
     /** Select the item at the given position of [items]. */
@@ -383,12 +479,57 @@ class KitharaPlayer(config: Config = Config()) : AutoCloseable {
         } catch (error: FfiException) {
             throw KitharaError.fromFfi(error)
         }
+        refreshQueueSnapshot()
     }
 
-    private class PlayerObserverBridge(
-        private val eventsFlow: MutableSharedFlow<KitharaPlayerEvent>,
-        private val stateFlow: MutableStateFlow<PlayerState>,
-    ) : PlayerObserver {
+    private fun refreshQueueSnapshot() {
+        stateFlow.update { it.copy(items = items) }
+    }
+
+    private inner class PlayerAudioHooks : AudioPlayerHooks {
+        override val isCurrentlyPlaying: Boolean
+            get() = playActive || state.value.rate > 0f
+
+        override fun startEnginePlayback() {
+            playActive = true
+            inner.play()
+        }
+
+        override fun pauseEnginePlayback() {
+            playActive = false
+            inner.pause()
+        }
+
+        override fun applyEngineVolume(effectiveVolume: Float) {
+            try {
+                inner.setVolume(effectiveVolume)
+            } catch (_: FfiException) {
+            }
+        }
+
+        override fun onInterruptionBegan() {
+            inner.notifyInterruption(FfiInterruptionKind.Began)
+        }
+
+        override fun onInterruptionEnded(shouldResume: Boolean) {
+            inner.notifyInterruption(FfiInterruptionKind.Ended(shouldResume))
+        }
+
+        override fun onAudioRouteChanged(reason: String) {
+            try {
+                inner.notifyAudioRouteChanged(reason)
+            } catch (_: FfiException) {
+            }
+            eventsFlow.tryEmit(KitharaPlayerEvent.AudioRouteChanged(reason))
+        }
+
+        override fun onAudioFocusDenied() {
+            playActive = false
+            eventsFlow.tryEmit(KitharaPlayerEvent.AudioFocusDenied)
+        }
+    }
+
+    private inner class PlayerObserverBridge : PlayerObserver {
         private fun updateState(update: (PlayerState) -> PlayerState) {
             stateFlow.update(update)
         }
@@ -398,8 +539,12 @@ class KitharaPlayer(config: Config = Config()) : AutoCloseable {
                 is FfiPlayerEvent.TimeChanged ->
                     updateState { it.copy(currentTime = event.seconds) }
 
-                is FfiPlayerEvent.RateChanged ->
+                is FfiPlayerEvent.RateChanged -> {
                     updateState { it.copy(rate = event.rate) }
+                    if (event.rate > 0f) {
+                        playActive = true
+                    }
+                }
 
                 is FfiPlayerEvent.DurationChanged ->
                     updateState { it.copy(duration = event.seconds) }
@@ -413,14 +558,21 @@ class KitharaPlayer(config: Config = Config()) : AutoCloseable {
                         )
                     }
 
-                is FfiPlayerEvent.StatusChanged ->
+                is FfiPlayerEvent.StatusChanged -> {
                     updateState { it.copy(status = event.status.toPlayerStatus()) }
+                    if (event.status == FfiPlayerStatus.FAILED) {
+                        playActive = false
+                        audioLifecycle.onPlaybackEnded()
+                    }
+                }
 
                 is FfiPlayerEvent.Error ->
                     updateState { it.copy(error = KitharaError.Internal(event.error)) }
 
-                is FfiPlayerEvent.CurrentItemChanged ->
+                is FfiPlayerEvent.CurrentItemChanged -> {
+                    refreshQueueSnapshot()
                     eventsFlow.tryEmit(KitharaPlayerEvent.CurrentItemChanged(event.itemId?.toString()))
+                }
 
                 is FfiPlayerEvent.TrackStatusChanged ->
                     eventsFlow.tryEmit(
@@ -430,8 +582,12 @@ class KitharaPlayer(config: Config = Config()) : AutoCloseable {
                         )
                     )
 
-                is FfiPlayerEvent.QueueEnded ->
+                is FfiPlayerEvent.QueueEnded -> {
+                    playActive = false
+                    audioLifecycle.onPlaybackEnded()
+                    refreshQueueSnapshot()
                     eventsFlow.tryEmit(KitharaPlayerEvent.QueueEnded)
+                }
 
                 is FfiPlayerEvent.CrossfadeSettingsChanged ->
                     eventsFlow.tryEmit(KitharaPlayerEvent.CrossfadeSettingsChanged(event.settings.toPublic()))
@@ -442,21 +598,31 @@ class KitharaPlayer(config: Config = Config()) : AutoCloseable {
                 is FfiPlayerEvent.ActionAtItemEndChanged ->
                     eventsFlow.tryEmit(KitharaPlayerEvent.ActionAtItemEndChanged(event.action.toPublic()))
 
+                is FfiPlayerEvent.TrackAdded,
+                is FfiPlayerEvent.TrackRemoved,
+                is FfiPlayerEvent.CurrentItemAdvanced -> refreshQueueSnapshot()
+
+                is FfiPlayerEvent.SynchronizationChanged -> {
+                    val synchronization = event.state.toPublic(items)
+                    updateState { it.copy(synchronization = synchronization) }
+                    eventsFlow.tryEmit(KitharaPlayerEvent.SynchronizationChanged(synchronization))
+                }
+
+                is FfiPlayerEvent.SessionTempoChanged -> {
+                    updateState { it.copy(sessionTempo = event.beatsPerMinute) }
+                    eventsFlow.tryEmit(KitharaPlayerEvent.SessionTempoChanged(event.beatsPerMinute))
+                }
+
                 // Per-track failure is surfaced via TrackStatusChanged(Failed) and item-side DidFail.
                 is FfiPlayerEvent.ItemDidFail,
-                is FfiPlayerEvent.SynchronizationChanged,
-                is FfiPlayerEvent.SessionTempoChanged,
                 is FfiPlayerEvent.TimeControlStatusChanged,
                 is FfiPlayerEvent.VolumeChanged,
                 is FfiPlayerEvent.MuteChanged,
                 is FfiPlayerEvent.ItemDidPlayToEnd,
                 is FfiPlayerEvent.CrossfadeStarted,
-                is FfiPlayerEvent.TrackAdded,
-                is FfiPlayerEvent.TrackRemoved,
                 is FfiPlayerEvent.TrackLoadFailed,
                 is FfiPlayerEvent.RepeatModeChanged,
                 is FfiPlayerEvent.NextTrackReady,
-                is FfiPlayerEvent.CurrentItemAdvanced,
                 is FfiPlayerEvent.EngineStarted,
                 is FfiPlayerEvent.EngineStopped,
                 is FfiPlayerEvent.CrossfadeCompleted,
@@ -493,7 +659,7 @@ private fun FfiTrackStatus.toTrackStatus(): TrackStatus = when (this) {
     is FfiTrackStatus.Loading -> TrackStatus.Loading
     is FfiTrackStatus.Slow -> TrackStatus.Slow
     is FfiTrackStatus.Loaded -> TrackStatus.Loaded
-    is FfiTrackStatus.Failed -> TrackStatus.Failed(reason)
+    is FfiTrackStatus.Failed -> TrackStatus.Failed(failure.toPublic())
     is FfiTrackStatus.Consumed -> TrackStatus.Consumed
     is FfiTrackStatus.Cancelled -> TrackStatus.Cancelled
 }
@@ -504,7 +670,7 @@ private fun Transition.toFfi(): FfiTransition = when (this) {
     is Transition.CrossfadeWith -> FfiTransition.CrossfadeWith(settings.toFfi())
 }
 
-private fun CrossfadeLength.toFfi(): FfiCrossfadeLength = when (this) {
+internal fun CrossfadeLength.toFfi(): FfiCrossfadeLength = when (this) {
     is CrossfadeLength.Seconds -> FfiCrossfadeLength.Seconds(value)
     is CrossfadeLength.Bars -> FfiCrossfadeLength.Bars(value)
 }

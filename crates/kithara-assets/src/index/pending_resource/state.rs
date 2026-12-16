@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-use std::task::Waker;
+use std::{error::Error as StdError, task::Waker};
 
 use kithara_bufpool::HasPool;
 use kithara_platform::{
@@ -37,6 +37,9 @@ pub(crate) struct DemandState<S> {
     pub(crate) reader: Option<AssetReader<S>>,
     pub(crate) phase: SessionPhase,
     pub(crate) entries: Vec<Arc<DemandEntry>>,
+    /// A writer left this session for a successor, so it outlives its
+    /// consumers until one of them attaches or takes the writer.
+    pub(in crate::index) retained: bool,
     pub(super) writer: Option<AssetWriter<S>>,
     pub(super) writer_claim: Option<Arc<WriterClaim>>,
 }
@@ -56,6 +59,7 @@ impl<S> DemandState<S> {
             consumer: Arc::clone(consumer),
         });
         self.writer_claim = Some(Arc::clone(&claim));
+        self.retained = false;
         Some(claim)
     }
 
@@ -99,6 +103,10 @@ impl<S> DemandState<S> {
 pub(crate) struct PendingResource<S> {
     pub(crate) state: Mutex<DemandState<S>>,
     pub(super) declared_len: OnceLock<u64>,
+    /// The typed cause behind the resource's failure, recorded once by the
+    /// fetch settle. Every lease sharing this resource recovers it, so a
+    /// refused request classifies the same way for each reader.
+    pub(super) failure_cause: OnceLock<Arc<dyn StdError + Send + Sync>>,
     pub(super) writer_cancel: CancelToken,
     pub(super) remove: RemoveResource,
 }
@@ -118,9 +126,11 @@ where
             writer_cancel,
             remove,
             declared_len: OnceLock::new(),
+            failure_cause: OnceLock::new(),
             state: Mutex::new(DemandState {
                 entries: vec![consumer],
                 phase: SessionPhase::Active,
+                retained: false,
                 writer_claim: None,
                 reader: Some(reader),
                 writer: Some(writer),

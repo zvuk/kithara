@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-use std::{fmt, task::Waker};
+use std::{error::Error as StdError, fmt, task::Waker};
 
 use dashmap::mapref::entry::{Entry, OccupiedEntry};
 use kithara_bufpool::HasPool;
@@ -173,7 +173,20 @@ where
 
     /// Fail and remove the canonical writer when this epoch is current.
     pub fn fail(&self, reason: String) -> WriterOutcome<AssetsResult<()>> {
-        self.retire(reason)
+        self.fail_with_cause(reason, None)
+    }
+
+    /// Fail and remove the canonical writer when this epoch is current,
+    /// recording the typed cause behind the failure so every lease sharing
+    /// the resource classifies it. Only the current writer's failure
+    /// records: a stale epoch left over from a handoff cannot fill the
+    /// shared cause ahead of the real one.
+    pub fn fail_with_cause(
+        &self,
+        reason: String,
+        cause: Option<Arc<dyn StdError + Send + Sync>>,
+    ) -> WriterOutcome<AssetsResult<()>> {
+        self.retire(reason, cause)
     }
 
     /// Whether this epoch still owns the active writer role.
@@ -184,6 +197,46 @@ where
         }
         let state = self.identity.session.slot.state.lock();
         state.is_current_writer(&self.identity.claim)
+    }
+
+    /// Release writer ownership while keeping the bytes `[0, written_offset)`
+    /// this epoch wrote, for a successor consumer.
+    ///
+    /// The session keeps its writer and outlives its consumers until one of
+    /// them attaches, so the prefix stays in storage and in the availability
+    /// index in between. A store keeps one such session at a time: leaving
+    /// another discards the prefix nobody claimed. The prefix is retained
+    /// under the session's locks, before a successor can observe the released
+    /// writer, so the successor's first write is never truncated.
+    pub fn leave(&self, written_offset: u64) -> WriterOutcome<()> {
+        let session = &self.identity.session;
+        let slot = &session.slot;
+        if !self.is_current() || slot.writer_cancel.is_cancelled() {
+            return WriterOutcome::Stale;
+        }
+        session.inner.discard_retained(&session.key);
+        let Entry::Occupied(occupied) = session.inner.slots.entry(session.key.clone()) else {
+            return WriterOutcome::Stale;
+        };
+        if !Arc::ptr_eq(occupied.get(), slot) {
+            return WriterOutcome::Stale;
+        }
+        let mut state = slot.state.lock();
+        if !state.is_current_writer(&self.identity.claim) {
+            return WriterOutcome::Stale;
+        }
+        state.retained = true;
+        state.writer_claim = None;
+        let wakers = state.peer_wakers();
+        session
+            .inner
+            .availability
+            .retain_prefix(&session.key, written_offset);
+        drop(state);
+        drop(occupied);
+
+        wake(wakers);
+        WriterOutcome::Current(())
     }
 
     /// Relinquish writer ownership without abandoning the shared writer.
@@ -209,7 +262,11 @@ where
         WriterOutcome::Current(())
     }
 
-    fn retire(&self, reason: String) -> WriterOutcome<AssetsResult<()>> {
+    fn retire(
+        &self,
+        reason: String,
+        cause: Option<Arc<dyn StdError + Send + Sync>>,
+    ) -> WriterOutcome<AssetsResult<()>> {
         let session = &self.identity.session;
         let Entry::Occupied(occupied) = session.inner.slots.entry(session.key.clone()) else {
             return WriterOutcome::Stale;
@@ -223,6 +280,9 @@ where
         }
         state.phase = SessionPhase::Finishing;
         state.writer_claim = None;
+        if let Some(cause) = cause {
+            let _ = session.slot.failure_cause.set(cause);
+        }
         let Some(writer) = state.writer.take() else {
             panic!("BUG: active pending resource lost its writer");
         };

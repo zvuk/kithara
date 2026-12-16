@@ -178,6 +178,7 @@ where
             return Ok(None);
         }
         let Some(reader) = self.reader(seg)? else {
+            self.reconcile_unopenable(seg, range)?;
             return Ok(None);
         };
         reader
@@ -187,6 +188,31 @@ where
             .read_at(range.start, dst)
             .map_err(|e| StreamError::Source(HlsError::from(e).into()))?;
         Ok(Some(n))
+    }
+
+    /// The index named bytes the store can no longer open. Clear the voucher
+    /// and return the slot to `Missing`, the same end state as an eviction.
+    /// Leaving the voucher keeps the next wait `Ready`, and the reader spins
+    /// on `Pending(Retry)`. An empty range never consulted the index. A live
+    /// download still owns its resource and may not be openable until commit.
+    pub(super) fn reconcile_unopenable(
+        &self,
+        seg: &Segment,
+        range: Range<u64>,
+    ) -> StreamResult<()> {
+        if range.start >= range.end || seg.state().is_downloading() {
+            return Ok(());
+        }
+        if self
+            .scope
+            .store()
+            .invalidate_unopenable(seg.resource_id())
+            .map_err(|error| StreamError::Source(HlsError::from(error).into()))?
+        {
+            self.release(seg.resource_id());
+            seg.state().mark_evicted();
+        }
+        Ok(())
     }
 
     /// The slot's open resource, opened and held on first use.

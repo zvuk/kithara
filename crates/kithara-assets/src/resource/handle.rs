@@ -9,7 +9,8 @@ use std::{
 use kithara_platform::CancelToken;
 use kithara_storage::{ResourceStatus, StorageResource, StorageResult, WaitOutcome};
 
-use super::{RawWriteHandle, ReadSide, WriteSide};
+use super::{RawWriteHandle, ReadSide, WriteAdmission, WriteSide, admission::admitted};
+use crate::index::WriteChange;
 
 /// Base-layer writer over a `kithara_storage::StorageResource`.
 ///
@@ -19,7 +20,10 @@ use super::{RawWriteHandle, ReadSide, WriteSide};
 /// itself on [`commit`](WriteSide::commit) into a [`BaseReader`]. It is not
 /// `Clone` — a single writer owns the write side.
 #[derive(Debug)]
-pub struct BaseWriter(StorageResource);
+pub struct BaseWriter {
+    inner: StorageResource,
+    admission: Option<WriteAdmission>,
+}
 
 /// Base-layer reader over a `kithara_storage::StorageResource`.
 ///
@@ -30,12 +34,16 @@ pub struct BaseWriter(StorageResource);
 pub struct BaseReader {
     inner: StorageResource,
     read_only: bool,
+    admission: Option<WriteAdmission>,
 }
 
 impl BaseWriter {
     /// Wrap a freshly-acquired (uncommitted) storage resource.
     pub(crate) const fn new(inner: StorageResource) -> Self {
-        Self(inner)
+        Self {
+            inner,
+            admission: None,
+        }
     }
 }
 
@@ -45,6 +53,7 @@ impl BaseReader {
         Self {
             inner,
             read_only: false,
+            admission: None,
         }
     }
 }
@@ -53,23 +62,48 @@ impl WriteSide for BaseWriter {
     type Reader = BaseReader;
 
     fn commit(self, final_len: Option<u64>) -> StorageResult<BaseReader> {
-        self.0.commit(final_len)?;
-        Ok(BaseReader::new(self.0))
+        admitted(
+            self.admission.as_ref(),
+            &WriteChange::Commit(final_len),
+            || self.inner.commit(final_len),
+        )?;
+        Ok(BaseReader {
+            inner: self.inner,
+            read_only: false,
+            admission: self.admission,
+        })
+    }
+
+    /// The storage seam keeps the bytes and waives the failure stamp; the
+    /// layers above decide what the availability index retains.
+    fn leave(self, _written_offset: u64) {
+        self.inner.abandon();
     }
 
     fn raw_write_handle(&self) -> RawWriteHandle {
-        let storage = self.0.clone();
-        RawWriteHandle::new(move |offset, data| storage.write_at(offset, data))
+        let storage = self.inner.clone();
+        let admission = self.admission.clone();
+        RawWriteHandle::new(move |offset, data| {
+            write_resource(&storage, admission.as_ref(), offset, data)
+        })
+    }
+
+    fn reader(&self) -> BaseReader {
+        BaseReader {
+            inner: self.inner.clone(),
+            read_only: false,
+            admission: self.admission.clone(),
+        }
+    }
+
+    fn write_at(&self, offset: u64, data: &[u8]) -> StorageResult<()> {
+        write_resource(&self.inner, self.admission.as_ref(), offset, data)
     }
 
     delegate::delegate! {
-        to self.0 {
+        to self.inner {
             fn abandon(self);
             fn fail(self, reason: String);
-            #[expr(BaseReader::new($))]
-            #[call(clone)]
-            fn reader(&self) -> BaseReader;
-            fn write_at(&self, offset: u64, data: &[u8]) -> StorageResult<()>;
         }
     }
 }
@@ -86,7 +120,10 @@ impl ReadSide for BaseReader {
             .into());
         }
         self.inner.reactivate()?;
-        Ok(BaseWriter(self.inner))
+        Ok(BaseWriter {
+            inner: self.inner,
+            admission: self.admission,
+        })
     }
 
     delegate::delegate! {
@@ -108,6 +145,23 @@ impl ReadSide for BaseReader {
     }
 }
 
+/// Keep direct and detached raw writes on the same admission path.
+fn write_resource(
+    storage: &StorageResource,
+    admission: Option<&WriteAdmission>,
+    offset: u64,
+    data: &[u8],
+) -> StorageResult<()> {
+    let len =
+        u64::try_from(data.len()).map_err(|error| IoError::new(ErrorKind::InvalidInput, error))?;
+    let end = offset
+        .checked_add(len)
+        .ok_or_else(|| IoError::new(ErrorKind::InvalidInput, "write extent overflow"))?;
+    admitted(admission, &WriteChange::Write(offset..end), || {
+        storage.write_at(offset, data)
+    })
+}
+
 /// Read-only access to a file in place, which exists only off wasm.
 #[cfg(not(target_arch = "wasm32"))]
 mod native {
@@ -118,9 +172,26 @@ mod native {
         MmapOptions, MmapResource, OpenMode, Resource, StorageResource, StorageResult,
     };
 
-    use super::BaseReader;
+    use super::{BaseReader, BaseWriter, WriteAdmission};
+
+    impl BaseWriter {
+        pub(crate) fn with_admission(inner: StorageResource, admission: WriteAdmission) -> Self {
+            Self {
+                inner,
+                admission: Some(admission),
+            }
+        }
+    }
 
     impl BaseReader {
+        pub(crate) fn with_admission(inner: StorageResource, admission: WriteAdmission) -> Self {
+            Self {
+                inner,
+                read_only: false,
+                admission: Some(admission),
+            }
+        }
+
         pub(crate) fn open_read_only_file(
             path: &Path,
             cancel: &CancelToken,
@@ -135,6 +206,7 @@ mod native {
             Ok(Self {
                 inner: StorageResource::from(mmap),
                 read_only: true,
+                admission: None,
             })
         }
     }

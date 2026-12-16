@@ -13,7 +13,7 @@ use super::{encode::encode, encode_item::encode_item_event};
 use crate::{
     core::event_set::{ItemBusEvent, QueueBusEvent},
     pools::FfiQueueControl,
-    types::FfiPlayerEvent,
+    types::{FfiError, FfiItemEvent, FfiPlayerEvent},
 };
 
 pub(crate) mod consts {
@@ -97,6 +97,8 @@ fn to_ffi(event: &QueueBusEvent) -> Option<FfiPlayerEvent> {
     }
 }
 
+/// Forwards each item-bus event. A protocol failure is not its own item
+/// event: it is the typed error the item settles on.
 async fn run_items(mut rx: EventReceiver<ItemBusEvent>) {
     let Ok(channel) = BroadcastChannel::new(consts::EVENT_CHANNEL) else {
         return;
@@ -104,9 +106,14 @@ async fn run_items(mut rx: EventReceiver<ItemBusEvent>) {
     loop {
         match rx.recv().await {
             Ok(Envelope { event, meta, .. }) => {
-                if let Ok(item_ffi) = crate::types::FfiItemEvent::try_from(&event)
-                    && let Some(track) = meta.track
-                {
+                let item_ffi = match FfiItemEvent::try_from(&event) {
+                    Ok(item_ffi) => item_ffi,
+                    Err(_) => match FfiError::try_from(&event) {
+                        Ok(FfiError::ItemFailed { failure }) => FfiItemEvent::Error { failure },
+                        _ => continue,
+                    },
+                };
+                if let Some(track) = meta.track {
                     let msg = encode_item_event(&item_ffi);
                     let _ = Reflect::set(
                         &msg,

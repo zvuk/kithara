@@ -980,6 +980,7 @@ mod tests {
             status: NonZeroU16::new(code).expect("non-zero HTTP status"),
             url: None,
             body: None,
+            retry_after_secs: None,
         }
     }
 

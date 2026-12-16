@@ -13,7 +13,7 @@ use super::{
 };
 use crate::{
     decorator::{Assets, Capabilities},
-    error::AssetsResult,
+    error::{AssetsError, AssetsResult},
     layout::ResourceKey,
     resource::{AcquisitionResult, AssetResourceState, ReadSide, RequestIdentity, WriteSide},
 };
@@ -113,6 +113,38 @@ where
     A: Assets,
     C: CachePolicy,
 {
+    /// Repair a stale availability voucher without retiring a live or restored generation.
+    /// Acquisition and removal share this cache lock. A writer stays protected through
+    /// commit, so publication either precedes this check or remains owned by that writer.
+    pub(crate) fn invalidate_unopenable(&self, key: &ResourceKey) -> AssetsResult<bool> {
+        if key.is_absolute() {
+            return Err(AssetsError::InvalidKey);
+        }
+        let mut cache = self.cache.lock();
+        if cache.iter().any(|(candidate, entry)| {
+            candidate.key == *key && (Self::is_protected_resource(entry) || entry.is_committed())
+        }) {
+            return Ok(false);
+        }
+        match self.inner.open_resource(key, None) {
+            Ok(_) => return Ok(false),
+            Err(AssetsError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+        self.inner.remove_resource(key)?;
+        let keys: Vec<_> = cache
+            .iter()
+            .filter(|(candidate, _)| candidate.key == *key)
+            .map(|(candidate, _)| candidate.clone())
+            .collect();
+        for candidate in keys {
+            cache.pop(&candidate);
+        }
+        drop(cache);
+        self.pinned.remove(key);
+        Ok(true)
+    }
+
     pub(crate) fn cache_capacity(&self) -> NonZeroUsize {
         self.policy.capacity()
     }
@@ -224,7 +256,7 @@ where
     }
 
     fn is_protected_resource(entry: &CacheEntry<A::ReadyRes>) -> bool {
-        matches!(entry.reader.status(), ResourceStatus::Active)
+        entry.is_writing() || matches!(entry.reader.status(), ResourceStatus::Active)
     }
 
     fn pinned_cache_count(&self, cache: &CacheMap<A>) -> usize {
@@ -265,6 +297,7 @@ where
                 .iter()
                 .filter(|(key, entry)| {
                     Self::committed_bytes(entry).is_some_and(|bytes| bytes > 0)
+                        && !Self::is_protected_resource(entry)
                         && !Self::is_pinned(pinned, key)
                 })
                 .map(|(key, _)| key.clone())
@@ -530,6 +563,13 @@ where
 
         let res = self.inner.open_resource_with_ctx(key, identity, ctx)?;
         if dead {
+            cache.put(
+                cache_key,
+                CacheEntry {
+                    reader: res.clone(),
+                    writer: WriterWatch::none(),
+                },
+            );
             drop(cache);
             return Ok(self.wrap_reader(key, res));
         }
@@ -581,7 +621,11 @@ where
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
-    use std::{fs, path::Path};
+    use std::{
+        fs,
+        path::Path,
+        sync::atomic::{AtomicUsize, Ordering},
+    };
 
     use kithara_platform::{CancelToken, sync::Arc, thread, tokio::sync::mpsc};
     use kithara_test_utils::kithara;
@@ -986,6 +1030,93 @@ mod tests {
         };
 
         assert_eq!(writer.reader().path(), joined.path());
+    }
+
+    /// Counts disk opens and acquires so a test can see a cache hit skip the store.
+    #[derive(Clone, Debug)]
+    struct CountingDiskStore {
+        inner: DiskAssetStore,
+        opens: Arc<AtomicUsize>,
+        acquires: Arc<AtomicUsize>,
+    }
+
+    impl Assets for CountingDiskStore {
+        type ActiveRes = BaseWriter;
+        type Context = ();
+        type ReadyRes = BaseReader;
+
+        fn acquire_resource_with_ctx(
+            &self,
+            key: &ResourceKey,
+            identity: Option<&RequestIdentity>,
+            ctx: Option<Self::Context>,
+        ) -> AssetsResult<AcquisitionResult<BaseWriter, BaseReader>> {
+            self.acquires.fetch_add(1, Ordering::Relaxed);
+            self.inner.acquire_resource_with_ctx(key, identity, ctx)
+        }
+
+        fn open_resource_with_ctx(
+            &self,
+            key: &ResourceKey,
+            identity: Option<&RequestIdentity>,
+            ctx: Option<Self::Context>,
+        ) -> AssetsResult<BaseReader> {
+            self.opens.fetch_add(1, Ordering::Relaxed);
+            self.inner.open_resource_with_ctx(key, identity, ctx)
+        }
+
+        delegate::delegate! {
+            to self.inner {
+                fn capabilities(&self) -> Capabilities;
+                fn delete_asset(&self, asset_root: &str) -> AssetsResult<()>;
+                fn resource_state(&self, key: &ResourceKey) -> AssetsResult<AssetResourceState>;
+                fn root_dir(&self) -> &Path;
+            }
+        }
+    }
+
+    #[kithara::test(timeout(Long))]
+    fn an_open_over_an_abandoned_generation_is_cached() {
+        let dir = tempfile::tempdir().unwrap();
+        let opens = Arc::new(AtomicUsize::new(0));
+        let counting = CountingDiskStore {
+            inner: DiskAssetStore::new(dir.path(), CancelToken::never()),
+            opens: Arc::clone(&opens),
+            acquires: Arc::new(AtomicUsize::new(0)),
+        };
+        let cached = CachedAssets::new(
+            Arc::new(counting),
+            NonZeroUsize::new(4).unwrap(),
+            None,
+            false,
+        );
+        let key = ResourceKey::relative(consts::TEST_ASSET_ROOT, "seg.m4s");
+
+        // Committing through the cache replaces the abandoned slot, so abandon
+        // the generation the cache still holds. The file stays on disk and the
+        // cached reader is no longer a committed generation.
+        let writer = pending(cached.acquire_resource(&key, None).unwrap());
+        writer
+            .write_at(0, b"data")
+            .expect("invariant: pending test writer accepts payload bytes");
+        let reader = writer
+            .commit(Some(4))
+            .expect("invariant: pending test writer commits its complete payload");
+        reader.reactivate().unwrap().abandon();
+
+        let opens_before = opens.load(Ordering::Relaxed);
+        let reader = cached.open_resource(&key, None).unwrap();
+        drop(cached.open_resource(&key, None).unwrap());
+        drop(cached.open_resource(&key, None).unwrap());
+        assert_eq!(
+            opens.load(Ordering::Relaxed) - opens_before,
+            1,
+            "an open over an abandoned generation must be cached, not re-open the segment each time"
+        );
+
+        let mut buf = [0u8; 4];
+        assert_eq!(reader.read_at(0, &mut buf).unwrap(), 4);
+        assert_eq!(&buf, b"data");
     }
 
     /// Acquires the key the moment it is woken and records what the store
@@ -1428,7 +1559,7 @@ mod tests {
     }
 
     #[kithara::test(timeout(Long))]
-    fn dead_entry_open_bypasses_cache_without_completing() {
+    fn dead_entry_open_replaces_in_place_without_completing() {
         let dir = tempfile::tempdir().unwrap();
         let disk = Arc::new(DiskAssetStore::new(dir.path(), CancelToken::never()));
         let (mut invalidations, cb) = record_invalidations();
@@ -1445,8 +1576,9 @@ mod tests {
         writer.fail("the download ended".to_owned());
 
         // Commit the resource on disk behind the cache's back, then lower
-        // the byte limit below the retained 4 bytes before reopening:
-        // the dead entry must not be served, and the bypass must not complete.
+        // the byte limit below the retained 4 bytes before reopening: the
+        // dead entry must not be served, and replacing it in place must not
+        // run the insertion completion that trims and invalidates.
         commit_writer(disk.acquire_resource(&key, None).unwrap(), b"data");
         policy.set_max_bytes(Some(2));
 
@@ -1456,14 +1588,12 @@ mod tests {
         assert_eq!(&buf, b"data");
         assert!(
             drained(&mut invalidations).is_empty(),
-            "dead-entry open bypass must not invalidate"
+            "replacing a dead entry in place must not invalidate"
         );
         assert!(
             cached.cache.lock().iter().any(|(k, _)| k.key == seeded),
-            "dead-entry open bypass must not trim retained entries"
+            "replacing a dead entry in place must not trim retained entries"
         );
-        // The dead entry must stay dead, not be re-inserted as the reopened
-        // committed resource.
         let cache_key = CacheKey {
             key: key.clone(),
             identity: None,
@@ -1474,8 +1604,8 @@ mod tests {
                 .cache
                 .lock()
                 .peek(&cache_key)
-                .is_some_and(CacheEntry::is_dead),
-            "the dead entry must remain dead, not be replaced by the reopened resource"
+                .is_some_and(CacheEntry::is_committed),
+            "the reopened resource must take the dead entry's slot"
         );
     }
 }

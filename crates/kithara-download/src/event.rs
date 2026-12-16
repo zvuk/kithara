@@ -33,7 +33,6 @@ impl RequestId {
 }
 
 /// HTTP method of a Downloader request.
-
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub enum RequestMethod {
     /// HTTP GET, streaming body. Default — used for large downloads

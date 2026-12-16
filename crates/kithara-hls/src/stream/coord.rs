@@ -29,7 +29,7 @@ use super::{
     transition::SessionSlots,
 };
 use crate::{
-    HlsEvent,
+    HlsEvent, HlsFailure, OtherFailure,
     config::HlsConfig,
     event::HlsEvents,
     signal::SizeSignal,
@@ -198,9 +198,24 @@ where
         self.dispatch_generation.fetch_add(1, Ordering::Release);
     }
 
+    /// A failed live refresh settles as the typed transport failure it
+    /// arrived as: a refused fetch reports its HTTP status and `Retry-After`
+    /// so it classifies, a malformed playlist keeps the `UnsupportedMedia`
+    /// story, and anything else settles untyped rather than as media.
+    fn live_refresh_failure(error: &crate::HlsError) -> HlsFailure {
+        match error {
+            crate::HlsError::Net(net) => HlsFailure::Other(OtherFailure::net(
+                "live playlist refresh failed",
+                net.clone(),
+            )),
+            crate::HlsError::PlaylistParse(_) => HlsFailure::Playlist(error.to_string()),
+            _ => HlsFailure::Other(OtherFailure::from(error.to_string())),
+        }
+    }
+
     pub(crate) fn fail_live_refresh(&self, ctx: &PlanCtx<S>, error: &crate::HlsError) {
         self.emit.enqueue(HlsEvent::Error {
-            error: crate::HlsFailure::Playlist(error.to_string()),
+            error: Self::live_refresh_failure(error),
         });
         self.emit.flush();
         for variant in self.variants.iter() {
@@ -597,6 +612,44 @@ pub(super) mod tests {
     type TestHlsCoord = HlsCoord<crate::test_pools::TestPools>;
     type TestHlsVariant = HlsVariant<crate::test_pools::TestPools>;
     type TestPlanCtx = PlanCtx<crate::test_pools::TestPools>;
+
+    /// A failed live refresh classifies by the failure it arrived as: a
+    /// refused fetch carries its HTTP status and `Retry-After` so it keeps
+    /// its recovery story, a malformed playlist keeps the `UnsupportedMedia`
+    /// story, and nothing else claims to be media.
+    #[kithara::test]
+    fn a_live_refresh_failure_keeps_the_typed_transport_cause() {
+        let refused = crate::HlsError::Net(kithara_net::NetError::Status {
+            status: std::num::NonZeroU16::new(429).expect("non-zero HTTP status"),
+            url: None,
+            body: None,
+            retry_after_secs: Some(30),
+        });
+        let failure = TestHlsCoord::live_refresh_failure(&refused);
+        let HlsFailure::Other(other) = &failure else {
+            panic!("a refused refresh settles typed, got {failure:?}");
+        };
+        assert_eq!(other.message, "live playlist refresh failed");
+        assert!(matches!(
+            other.cause.as_deref(),
+            Some(kithara_net::NetError::Status {
+                retry_after_secs: Some(30),
+                ..
+            })
+        ));
+
+        let malformed = crate::HlsError::PlaylistParse("bad tag".to_owned());
+        assert!(matches!(
+            TestHlsCoord::live_refresh_failure(&malformed),
+            HlsFailure::Playlist(_)
+        ));
+
+        let cancelled = crate::HlsError::Cancelled;
+        assert!(matches!(
+            TestHlsCoord::live_refresh_failure(&cancelled),
+            HlsFailure::Other(other) if other.cause.is_none()
+        ));
+    }
 
     pub(crate) fn switch_coord() -> (Arc<TestHlsCoord>, EventBus, TestPlanCtx, Arc<AbrState>) {
         switch_coord_with_reason(AbrReason::ManualOverride)

@@ -65,17 +65,61 @@ impl AudioPlayer {
 #[cfg(test)]
 mod tests {
     use ::kithara::{
-        platform::{sync::Arc, time::Duration},
+        events::TrackId,
+        platform::{CancelScope, sync::Arc, time::Duration},
         queue::TrackStatus,
     };
-    use kithara_test_utils::{kithara, wait_until_blocking};
+    use axum::{Router, extract::State, http::StatusCode, routing::get};
+    use kithara_platform::{sync::Mutex, tokio::sync::oneshot};
+    use kithara_test_utils::{TestHttpServer, kithara, wait_until_blocking};
 
     use super::*;
     use crate::{
         config::FfiPlayerConfig,
         item::AudioPlayerItem,
-        types::{FfiBeatGridFormat, FfiBeatGridSource, FfiItemConfig, FfiSyncStatus},
+        types::{
+            FfiBeatGridFormat, FfiBeatGridSource, FfiCrossfadeCurve, FfiCrossfadeLength,
+            FfiCrossfadeSettings, FfiItemConfig, FfiSyncStatus, FfiTransition,
+        },
     };
+
+    const VALID_GRID_JSON: &str = r#"{"v":1,"state":"final","model":"gated","rev":1,"bpm":120.0,"dur":10.0,"meter":[4,0],"beats":[[0,0.0,0.5,21]]}"#;
+    const RENDER_BLOCK: u64 = 512;
+    const TEN_SECOND_WAIT_CAP: u64 = 220_500;
+
+    #[cfg(any(all(feature = "apple", target_vendor = "apple"), feature = "android"))]
+    #[kithara::test]
+    #[kithara_test_utils::kithara::hang_watchdog(timeout = Duration::from_secs(2), ctx = String)]
+    fn mobile_key_lock_is_applied_and_can_be_changed() {
+        crate::mock::offline();
+        let player = AudioPlayer::new(FfiPlayerConfig::for_test()).expect("mobile player");
+        let file = kithara_test_fixtures::assets::fixed_constant_wav_cd_half_441000()
+            .path()
+            .expect("WAV fixture");
+        player
+            .append(AudioPlayerItem::new(FfiItemConfig::for_test(
+                &file.to_string_lossy(),
+            )))
+            .expect("append");
+        player.play();
+        let scope = ::kithara::platform::CancelScope::new(None);
+        let mut cursor = 0;
+        for enabled in [true, false, true] {
+            player.set_key_lock(enabled).expect("mobile pitch controls");
+            hang_tick!(format!("waiting for key lock {enabled}"));
+            hang_park!(|budget| {
+                wait_until_blocking(budget, "applied mobile key lock", || {
+                    crate::mock::render(cursor..cursor + 512, &scope.token())
+                        .expect("offline mobile render");
+                    cursor += 512;
+                    player.sync_snapshot().key_lock == Some(enabled)
+                })
+                .expect("renderer confirms key lock");
+            });
+            hang_reset!();
+            assert!(!player.sync_snapshot().requested);
+        }
+    }
 
     #[kithara::test]
     fn refused_queue_mutations_keep_the_registered_occurrence() {
@@ -192,5 +236,215 @@ mod tests {
         }
         player.remove(&item).expect("remove occurrence");
         assert!(player.items().is_empty());
+    }
+
+    #[kithara::test]
+    fn crossfade_gains_sample_the_active_curve_between_endpoints() {
+        crate::mock::offline();
+        let player = AudioPlayer::new(FfiPlayerConfig::for_test()).expect("SDK player");
+        player
+            .set_crossfade_settings(FfiCrossfadeSettings {
+                duration: FfiCrossfadeLength::Bars(2),
+                curve: FfiCrossfadeCurve::Linear,
+                depth: 1.0,
+                position: 0.5,
+            })
+            .expect("linear profile");
+        let start = player.crossfade_gains(0.0).expect("outgoing endpoint");
+        let mid = player.crossfade_gains(0.5).expect("linear midpoint");
+        let end = player.crossfade_gains(1.0).expect("incoming endpoint");
+        assert_eq!((start.outgoing, start.incoming), (1.0, 0.0));
+        assert!((mid.outgoing - 0.5).abs() < 1e-5 && (mid.incoming - 0.5).abs() < 1e-5);
+        assert_eq!((end.outgoing, end.incoming), (0.0, 1.0));
+        player
+            .set_crossfade_settings(FfiCrossfadeSettings {
+                duration: FfiCrossfadeLength::Bars(2),
+                curve: FfiCrossfadeCurve::EqualPower,
+                depth: 1.0,
+                position: 0.5,
+            })
+            .expect("equal-power profile");
+        let equal = player.crossfade_gains(0.5).expect("equal-power midpoint");
+        let expected = std::f32::consts::FRAC_1_SQRT_2;
+        assert!((equal.outgoing - expected).abs() < 1e-3);
+        assert!((equal.incoming - expected).abs() < 1e-3);
+        assert!(
+            (equal
+                .outgoing
+                .mul_add(equal.outgoing, equal.incoming * equal.incoming)
+                - 1.0)
+                .abs()
+                < 1e-3
+        );
+        for progress in [-0.01_f32, 1.01, f32::NAN, f32::INFINITY] {
+            assert!(player.crossfade_gains(progress).is_err());
+        }
+    }
+
+    type GridGate = Arc<Mutex<Option<oneshot::Receiver<()>>>>;
+
+    async fn gated_grid(State(gate): State<GridGate>) -> String {
+        let release = gate.lock().take();
+        if let Some(release) = release {
+            let _ = release.await;
+        }
+        VALID_GRID_JSON.to_owned()
+    }
+
+    #[kithara::test]
+    #[kithara_test_utils::kithara::hang_watchdog(timeout = Duration::from_secs(5), ctx = String)]
+    fn waiting_refused_and_synchronized_states_identify_their_occurrences() {
+        crate::mock::offline();
+        let (release_tx, release_rx) = oneshot::channel();
+        let gate = Arc::new(Mutex::new(Some(release_rx)));
+        let app = Router::new()
+            .route("/gated.json", get(gated_grid))
+            .route("/missing.json", get(|| async { StatusCode::NOT_FOUND }))
+            .with_state(gate);
+        let server = crate::FFI_RUNTIME.block_on(TestHttpServer::new(app));
+        let file = kithara_test_fixtures::assets::fixed_constant_wav_cd_half_441000()
+            .path()
+            .expect("ten-second WAV");
+        let player = AudioPlayer::new(FfiPlayerConfig::for_test()).expect("SDK player");
+        player.set_sync(true).expect("SYNC");
+        let gated_item = AudioPlayerItem::new(FfiItemConfig {
+            beat_grid: Some(FfiBeatGridSource::Url {
+                url: server.url("/gated.json").to_string(),
+                format: FfiBeatGridFormat::BeatGridJson,
+                headers: std::collections::HashMap::new(),
+            }),
+            ..FfiItemConfig::for_test(&file.to_string_lossy())
+        });
+        let refused_item = AudioPlayerItem::new(FfiItemConfig {
+            beat_grid: Some(FfiBeatGridSource::Url {
+                url: server.url("/missing.json").to_string(),
+                format: FfiBeatGridFormat::BeatGridJson,
+                headers: std::collections::HashMap::new(),
+            }),
+            ..FfiItemConfig::for_test(&file.to_string_lossy())
+        });
+        let gated_id = gated_item.track_id();
+        let refused_id = refused_item.track_id();
+        player
+            .append(Arc::clone(&gated_item))
+            .expect("gated insert");
+        player
+            .append(Arc::clone(&refused_item))
+            .expect("refused insert");
+        player
+            .select(&gated_item, FfiTransition::Cut)
+            .expect("select gated");
+        player.play();
+        let scope = CancelScope::new(None);
+        let cancel = scope.token();
+        let mut cursor = 0_u64;
+        hang_tick!(format!(
+            "waiting/refused: gated={gated_id:?} refused={refused_id:?}"
+        ));
+        hang_park!(|budget| {
+            wait_until_blocking(budget, "waiting and refused occurrences", || {
+                if cursor < TEN_SECOND_WAIT_CAP {
+                    let _ = session::mock::render(cursor..cursor + RENDER_BLOCK, &cancel);
+                    cursor = cursor.saturating_add(RENDER_BLOCK);
+                }
+                let snapshot = player.sync_snapshot();
+                let waiting = snapshot.tracks.iter().any(|track| {
+                    track.item == gated_id
+                        && track.status == FfiSyncStatus::WaitingForGrid
+                        && track.reason.is_none()
+                });
+                let refused = snapshot.tracks.iter().any(|track| {
+                    track.item == refused_id
+                        && track.status == FfiSyncStatus::Unsyncable
+                        && track.reason.is_some()
+                });
+                waiting && refused
+            })
+            .expect("waiting and refused states arrive within the watchdog budget");
+        });
+        hang_reset!();
+        let _ = release_tx.send(());
+        hang_tick!(format!("synchronized: gated={gated_id:?}"));
+        hang_park!(|budget| {
+            wait_until_blocking(budget, "gated occurrence synchronizes", || {
+                let _ = session::mock::render(cursor..cursor + RENDER_BLOCK, &cancel);
+                cursor = cursor.saturating_add(RENDER_BLOCK);
+                let snapshot = player.sync_snapshot();
+                let synchronized = snapshot.tracks.iter().any(|track| {
+                    track.item == gated_id
+                        && matches!(track.status, FfiSyncStatus::On | FfiSyncStatus::Correcting)
+                        && track.reason.is_none()
+                });
+                let refused = snapshot.tracks.iter().any(|track| {
+                    track.item == refused_id && track.status == FfiSyncStatus::Unsyncable
+                });
+                synchronized && refused
+            })
+            .expect("gated synchronizes while refused stays unsyncable");
+        });
+        hang_reset!();
+    }
+
+    #[kithara::test]
+    #[kithara_test_utils::kithara::hang_watchdog(timeout = Duration::from_secs(5), ctx = String)]
+    fn two_occurrences_of_one_recording_keep_independent_grid_answers() {
+        crate::mock::offline();
+        let file = kithara_test_fixtures::assets::fixed_constant_wav_cd_half_441000()
+            .path()
+            .expect("ten-second WAV");
+        let url = file.to_string_lossy().into_owned();
+        let first = AudioPlayerItem::new(FfiItemConfig {
+            audio_id: Some(TrackId(42)),
+            beat_grid: Some(FfiBeatGridSource::Json {
+                value: VALID_GRID_JSON.to_owned(),
+            }),
+            ..FfiItemConfig::for_test(&url)
+        });
+        let second = AudioPlayerItem::new(FfiItemConfig {
+            audio_id: Some(TrackId(42)),
+            beat_grid: Some(FfiBeatGridSource::Json {
+                value: "{}".to_owned(),
+            }),
+            ..FfiItemConfig::for_test(&url)
+        });
+        assert_ne!(first.track_id(), second.track_id());
+        let first_id = first.track_id();
+        let second_id = second.track_id();
+        let player = AudioPlayer::new(FfiPlayerConfig::for_test()).expect("SDK player");
+        player.set_sync(true).expect("SYNC");
+        player.append(Arc::clone(&first)).expect("valid occurrence");
+        player
+            .append(Arc::clone(&second))
+            .expect("invalid occurrence");
+        player
+            .select(&first, FfiTransition::Cut)
+            .expect("select valid");
+        player.play();
+        let scope = CancelScope::new(None);
+        let cancel = scope.token();
+        let mut cursor = 0_u64;
+        hang_tick!(format!(
+            "independent grids: first={first_id:?} second={second_id:?}"
+        ));
+        hang_park!(|budget| {
+            wait_until_blocking(budget, "independent occurrence grid answers", || {
+                let _ = session::mock::render(cursor..cursor + RENDER_BLOCK, &cancel);
+                cursor = cursor.saturating_add(RENDER_BLOCK);
+                let snapshot = player.sync_snapshot();
+                let synchronized = snapshot.tracks.iter().any(|track| {
+                    track.item == first_id
+                        && matches!(track.status, FfiSyncStatus::On | FfiSyncStatus::Correcting)
+                        && track.reason.is_none()
+                });
+                let refused = snapshot.tracks.iter().any(|track| {
+                    track.item == second_id
+                        && track.status == FfiSyncStatus::Unsyncable
+                        && track.reason.is_some()
+                });
+                synchronized && refused
+            })
+            .expect("each occurrence keeps its own grid answer");
+        });
+        hang_reset!();
     }
 }

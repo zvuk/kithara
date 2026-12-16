@@ -102,7 +102,7 @@ final class AVQueuePlayerAdapter: AudioPlayerProtocol {
         item.native.preferredPeakBitRateForExpensiveNetworks = expensiveBitrate
         itemSubscriptions[item.uuid] = item.eventPublisher.sink { [weak self, weak item] event in
             guard let self, let item else { return }
-            if case .error(let message) = event { self.fail(message, item: item) }
+            if case .error(let failure) = event { self.fail(failure.detail, item: item) }
             if case .didReachEnd = event { self.retireCompleted(item) }
             guard self.currentAudioItem?.uuid == item.uuid else { return }
             if case .durationChanged(let seconds) = event {

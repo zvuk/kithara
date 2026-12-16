@@ -19,7 +19,7 @@ use url::Url;
 
 use super::segments::FileSegmentIndex;
 use crate::{
-    FileError, FileEvent, TotalBytesSource,
+    FileError, FileEvent, FileIoError, TotalBytesSource,
     config::{FileConfig, FileConfigOwnerAccess, FileSrc},
     consts,
     coord::FileCoord,
@@ -180,7 +180,7 @@ where
             }
             Some(Err(error)) => {
                 self.source.bus.publish(FileEvent::Error {
-                    error: FileError::Io(error.to_string()),
+                    error: FileError::Io(FileIoError::from(error.to_string())),
                 });
                 false
             }

@@ -47,6 +47,10 @@ object Kithara {
     @Volatile
     private var initializedStore: AssetStore? = null
 
+    /** Application context from the latest accepted [initialize] call. */
+    @Volatile
+    internal var applicationContext: Context? = null
+
     private var installedTransport: HttpTransport? = null
 
     val defaultStore: AssetStore
@@ -59,8 +63,8 @@ object Kithara {
      *
      * Must be called before creating any [KitharaPlayer] or [KitharaPlayerItem].
      * The process keeps the transport of the first call: a later call with the
-     * same transport changes nothing, and a later call with another transport
-     * throws.
+     * same transport only refreshes the application context, and a later call
+     * with another transport throws.
      *
      * @param context Any [Context]; the application context is used internally.
      * @param transport The HTTP transport every request runs through; `kithara-okhttp` provides one.
@@ -74,8 +78,10 @@ object Kithara {
                 check(installed === transport) {
                     "Kithara is already initialized with another HttpTransport"
                 }
+                applicationContext = context.applicationContext
                 return
             }
+            applicationContext = context.applicationContext
             System.loadLibrary("kithara_ffi")
             nativeInit(context.applicationContext, logLevel.ordinal)
             NativeHttpTransport.install(transport)

@@ -426,12 +426,19 @@ fn now_secs() -> u64 {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
+    use glob::Pattern;
+    use kithara_devtools::common::project::ProjectConfig;
     use tempfile::tempdir;
 
     use super::*;
-    use crate::fuzz::{
-        policy::Inventory,
-        record::{InvocationMode, test_record},
+    use crate::{
+        affected::{CustodyDeclaration, NamedInput},
+        fuzz::{
+            policy::Inventory,
+            record::{InvocationMode, test_record},
+        },
     };
 
     type Fixture = (tempfile::TempDir, PathBuf, Target, Outcome);
@@ -475,6 +482,31 @@ mod tests {
             outcome_path,
         };
         (guard, root, target, outcome)
+    }
+
+    /// Every declared affected route, straight from the live project config.
+    fn named_inputs() -> BTreeMap<String, NamedInput> {
+        let config =
+            ProjectConfig::load(&crate::testing::workspace::root()).expect("project config");
+        toml::Value::Table(config.affected.clone())
+            .try_into()
+            .expect("affected routes")
+    }
+
+    fn covered(group: &BTreeSet<String>, path: &str) -> bool {
+        group
+            .iter()
+            .any(|glob| Pattern::new(glob).expect("declared glob").matches(path))
+    }
+
+    fn resolves(name: &str, mut value: &serde_json::Value) -> bool {
+        for part in name.split('.') {
+            let Some(next) = value.get(part) else {
+                return false;
+            };
+            value = next;
+        }
+        true
     }
 
     #[test]
@@ -579,5 +611,226 @@ mod tests {
             record::read(&invocation).is_err(),
             "re-sealed record metadata is data, never a command"
         );
+    }
+
+    /// The selection receipt for the fuzz/custody paths: the affected routes
+    /// each path selects and the custody contract those routes declare. The
+    /// generic `**/Cargo.toml` route also owns the fuzz manifest's package
+    /// wiring; it routes packages and declares no evidence inputs.
+    #[test]
+    fn fuzz_custody_routes_declare_their_inputs_and_trust_scope() {
+        let named = named_inputs();
+        let receipt: &[(&str, &[&str])] = &[
+            ("tests/fuzz/Cargo.toml", &["**/Cargo.toml", "tests/fuzz/**"]),
+            ("tests/fuzz/README.md", &["tests/fuzz/**"]),
+            (
+                "tests/fuzz/fuzz_targets/invocation_control.rs",
+                &["tests/fuzz/**"],
+            ),
+            ("xtask/src/fuzz/consts.rs", &["xtask/src/fuzz/**"]),
+            ("xtask/src/fuzz/invoke.rs", &["xtask/src/fuzz/**"]),
+            ("xtask/src/fuzz/custody/manifest.rs", &["xtask/src/fuzz/**"]),
+        ];
+        let mut declarations: BTreeMap<String, CustodyDeclaration> = BTreeMap::new();
+        for (path, routes) in receipt {
+            let mut selected = BTreeSet::new();
+            for (glob, input) in &named {
+                if Pattern::new(glob).expect("route glob").matches(path) {
+                    selected.insert(glob.as_str());
+                    if let Some(custody) = &input.custody {
+                        declarations.insert(glob.clone(), custody.clone());
+                    }
+                }
+            }
+            assert_eq!(
+                &selected,
+                &routes.iter().copied().collect::<BTreeSet<_>>(),
+                "the routes selected for {path}"
+            );
+        }
+        assert_eq!(
+            declarations
+                .keys()
+                .map(String::as_str)
+                .collect::<BTreeSet<_>>(),
+            ["tests/fuzz/**", "xtask/src/fuzz/**"]
+                .into_iter()
+                .collect::<BTreeSet<_>>(),
+            "every route selected for the fuzz/custody paths declares the contract"
+        );
+        for (glob, custody) in &declarations {
+            for (group, values) in [
+                ("corpus", &custody.corpus),
+                ("config", &custody.config),
+                ("invocation", &custody.invocation),
+                ("retrieval", &custody.retrieval),
+                ("trust", &custody.trust),
+            ] {
+                assert!(
+                    !values.is_empty(),
+                    "{glob} declares an empty custody {group}"
+                );
+            }
+        }
+        let mut twins = declarations.values();
+        let contract = twins.next().expect("one declared contract");
+        for twin in twins {
+            assert_eq!(twin, contract, "both routes declare one custody contract");
+        }
+        // The key scope is the sealed envelope's identities: content
+        // checksums and run identity. No verdict or source key exists here,
+        // so a fuzz pass keyed only on static source can never satisfy a
+        // campaign.
+        assert_eq!(
+            contract
+                .trust
+                .iter()
+                .map(String::as_str)
+                .collect::<BTreeSet<_>>(),
+            [
+                "manifest_checksum",
+                "record_checksum",
+                "policy_checksum",
+                "origin.run",
+                "members",
+            ]
+            .into_iter()
+            .collect::<BTreeSet<_>>(),
+            "the trust scope binds content identities"
+        );
+    }
+
+    /// The declared input classes cover what a collected envelope actually
+    /// retains, and the declared keys bind those inputs' content.
+    #[test]
+    fn fuzz_custody_route_inputs_match_the_retained_envelope() {
+        let (_guard, root, target, outcome) = fixture();
+        let envelope = invoke::artifacts_dir(&root, &target.name);
+        // Retain a working corpus snapshot beside the records, so every
+        // member class an envelope can hold is checked against the route.
+        let working = envelope.join("corpus-1");
+        fs::create_dir_all(&working).expect("corpus directory");
+        fs::write(working.join("seed"), b"seed").expect("corpus seed");
+        let mut rebuilt = record::read(&outcome.sealed.path).expect("record").record;
+        rebuilt.corpus = Some(invoke::corpus_identity(&root, &working).expect("corpus identity"));
+        let resealed = rebuilt.seal(&outcome.sealed.path).expect("re-seal");
+        let mut printed: OutcomeRecord =
+            serde_json::from_slice(&fs::read(&outcome.outcome_path).expect("bytes")).expect("json");
+        printed.invocation_checksum = resealed.checksum.clone();
+        record::write_pretty(&outcome.outcome_path, &printed).expect("rewrite outcome");
+        let outcome = Outcome {
+            classification: outcome.classification,
+            sealed: resealed,
+            outcome_path: outcome.outcome_path,
+        };
+        let custody = collect(&root, &target, &outcome).expect("collect");
+        let sealed = read(&custody.path).expect("read");
+        let named = named_inputs();
+        let declared = named
+            .get("tests/fuzz/**")
+            .expect("tests/fuzz/** is a route")
+            .custody
+            .as_ref()
+            .expect("tests/fuzz/** declares custody");
+        let relative = |path: &Path| {
+            path.strip_prefix(&root)
+                .expect("inside the workspace")
+                .to_string_lossy()
+                .into_owned()
+        };
+        for member in &sealed.manifest.members {
+            let path = relative(&envelope.join(&member.path));
+            let group = match member.role {
+                MemberRole::Corpus => &declared.corpus,
+                MemberRole::Invocation | MemberRole::Outcome => &declared.invocation,
+                MemberRole::Finding => &declared.retrieval,
+            };
+            assert!(covered(group, &path), "{path} is not a declared input");
+        }
+        assert!(
+            covered(&declared.retrieval, &relative(&custody.path)),
+            "the retrieved manifest is a declared retrieval input"
+        );
+        assert!(
+            covered(&declared.config, consts::FUZZ_MANIFEST),
+            "the policy inventory is a declared config input"
+        );
+        assert!(
+            covered(
+                &declared.corpus,
+                &format!(
+                    "tests/fuzz/artifacts/{}/{}/custody-fixture",
+                    target.name,
+                    consts::ACCEPTANCE_CORPUS_DIR
+                )
+            ),
+            "the acceptance corpus is a declared corpus input"
+        );
+        let inventory = Inventory::load(&crate::testing::workspace::root()).expect("inventory");
+        let mut targets = inventory.campaign();
+        targets.push(
+            inventory
+                .target(consts::ACCEPTANCE_TARGET)
+                .expect("acceptance target"),
+        );
+        for target in targets {
+            if let Some(corpus) = &target.policy.corpus {
+                assert!(
+                    covered(&declared.corpus, corpus),
+                    "{corpus} is not a declared corpus input"
+                );
+            }
+        }
+        // The declared trust names are exactly the envelope's identity keys,
+        // and each resolves to a sealed field.
+        let identities: &[(&str, &str)] = &[
+            ("manifest_checksum", "manifest_checksum"),
+            ("record_checksum", "manifest.invocation.record_checksum"),
+            (
+                "policy_checksum",
+                "manifest.invocation.record.policy_checksum",
+            ),
+            ("origin.run", "manifest.origin.run"),
+            ("members", "manifest.members"),
+        ];
+        assert_eq!(
+            declared
+                .trust
+                .iter()
+                .map(String::as_str)
+                .collect::<BTreeSet<_>>(),
+            identities
+                .iter()
+                .map(|(name, _)| *name)
+                .collect::<BTreeSet<_>>(),
+            "the trust scope names exactly the sealed identities"
+        );
+        let mut with_run = sealed.manifest.clone();
+        with_run.origin.run = Some("receipt-run".to_owned());
+        let json =
+            serde_json::json!({ "manifest_checksum": &sealed.checksum, "manifest": with_run });
+        for (name, path) in identities {
+            assert!(resolves(path, &json), "{name} is not an envelope identity");
+        }
+        for (group, key) in [
+            (&declared.corpus, "members"),
+            (&declared.config, "policy_checksum"),
+            (&declared.invocation, "record_checksum"),
+            (&declared.retrieval, "manifest_checksum"),
+        ] {
+            assert!(!group.is_empty());
+            assert!(
+                declared.trust.contains(key),
+                "{key} is outside the declared trust scope"
+            );
+        }
+        let hex =
+            |value: &str| value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit());
+        assert!(hex(&sealed.checksum));
+        assert!(hex(&sealed.manifest.invocation.checksum));
+        assert!(hex(&sealed.manifest.invocation.record.policy_checksum));
+        for member in &sealed.manifest.members {
+            assert!(hex(&member.sha256), "{} is not content-bound", member.path);
+        }
     }
 }

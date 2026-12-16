@@ -147,8 +147,10 @@ where
     }
 
     fn unmapped_read(&self, range: Range<u64>, written: usize) -> StreamResult<ReadOutcome> {
-        if written == 0 && self.range_has_failed(&range) {
-            return Err(StreamError::Source(HlsError::SegmentUnavailable.into()));
+        if written == 0
+            && let Some(error) = self.range_failure(&range)
+        {
+            return Err(error);
         }
         Ok(Self::wrap(written))
     }
@@ -180,9 +182,9 @@ where
             Some(RangeGate::Metadata(_) | RangeGate::Pending) => true,
             None => false,
         };
-        if stable_pending && self.range_has_failed(&range) {
+        if stable_pending && let Some(error) = self.range_failure(&range) {
             self.flow.reader.clear_wait();
-            return Err(StreamError::Source(HlsError::SegmentUnavailable.into()));
+            return Err(error);
         }
         self.flow.reader.note_wait(range.end);
         let phase = self.range_wait_phase_with(&range, on_demand);

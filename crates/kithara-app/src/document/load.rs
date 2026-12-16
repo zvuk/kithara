@@ -546,6 +546,27 @@ mod tests {
     }
 
     #[kithara::test(native)]
+    fn a_bars_overlay_keeps_its_authored_unit_when_loaded_and_dumped() {
+        let dir = tempdir();
+        let path = write(
+            &dir,
+            "crossfade-bars",
+            "queue:\n  settings:\n    crossfade:\n      duration: { unit: bars, value: 4 }\n",
+        );
+        let config = Config::load_with(Some(&path), None, &env).expect("the bars overlay loads");
+        assert!(matches!(
+            config.queue().settings.crossfade.duration,
+            Some(kithara::play::CrossfadeLength::Bars(bars)) if bars.get() == 4
+        ));
+        let dumped: super::Document =
+            serde_yaml_ng::from_str(&config.dump()).expect("the dumped document parses");
+        assert!(matches!(
+            dumped.queue.settings.crossfade.duration,
+            Some(kithara::play::CrossfadeLength::Bars(bars)) if bars.get() == 4
+        ));
+    }
+
+    #[kithara::test(native)]
     fn the_browser_overlay_leaves_no_provider_and_four_streams() {
         let overlay = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/app.web.yaml"));
 

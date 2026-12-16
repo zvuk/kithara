@@ -5,16 +5,12 @@ use std::{
     path::Path,
 };
 
-use kithara_platform::{CancelToken, sync::Arc};
+use kithara_platform::CancelToken;
 use kithara_storage::{ResourceStatus, StorageResult, WaitOutcome};
 
-use super::{
-    cleanup::WriterCleanup,
-    layer::LeaseEvents,
-    live::{LiveResource, RemoveFn},
-};
+use super::{cleanup::WriterCleanup, layer::LeaseBinding};
 use crate::{
-    decorator::{ByteRecorder, CachedReader, CachedWriter},
+    decorator::{CachedReader, CachedWriter},
     layout::ResourceKey,
     resource::{AssetResourceState, RawWriteHandle, ReadSide, WriteSide},
 };
@@ -24,26 +20,16 @@ use crate::{
 /// resource if dropped without committing.
 pub struct LeaseWriter<W, L> {
     _lease: L,
-    byte_recorder: Option<Arc<dyn ByteRecorder>>,
     inner: W,
     cleanup: WriterCleanup,
 }
 
 impl<W: WriteSide, L> LeaseWriter<W, L> {
-    pub(super) fn new(
-        inner: W,
-        lease: L,
-        byte_recorder: Option<Arc<dyn ByteRecorder>>,
-        events: LeaseEvents,
-        live: Option<Arc<LiveResource>>,
-        remove: Option<RemoveFn>,
-        resource_key: Option<ResourceKey>,
-    ) -> Self {
+    pub(super) fn new(inner: W, lease: L, binding: LeaseBinding) -> Self {
         Self {
-            byte_recorder,
             inner,
             _lease: lease,
-            cleanup: WriterCleanup::new(events, live, remove, resource_key),
+            cleanup: WriterCleanup::new(binding),
         }
     }
 
@@ -54,36 +40,20 @@ impl<W: WriteSide, L> LeaseWriter<W, L> {
 }
 
 /// Reader (Ready) phase of a leased resource. Pins the asset while any clone is
-/// alive; read-only. Carries the write-side machinery (`byte_recorder`,
-/// `remove`) so [`reactivate`](ReadSide::reactivate) can rebuild a full writer.
+/// alive; read-only. Carries the lease wiring so
+/// [`reactivate`](ReadSide::reactivate) can rebuild a full writer.
 #[derive_where::derive_where(Clone; R: ReadSide, L: Clone)]
 pub struct LeaseReader<R, L> {
     lease: L,
-    events: LeaseEvents,
-    byte_recorder: Option<Arc<dyn ByteRecorder>>,
-    live: Option<Arc<LiveResource>>,
-    remove: Option<RemoveFn>,
-    resource_key: Option<ResourceKey>,
+    binding: LeaseBinding,
     inner: R,
 }
 
 impl<R: ReadSide, L> LeaseReader<R, L> {
-    pub(super) fn new(
-        inner: R,
-        lease: L,
-        byte_recorder: Option<Arc<dyn ByteRecorder>>,
-        events: LeaseEvents,
-        live: Option<Arc<LiveResource>>,
-        remove: Option<RemoveFn>,
-        resource_key: Option<ResourceKey>,
-    ) -> Self {
+    pub(super) fn new(inner: R, lease: L, binding: LeaseBinding) -> Self {
         Self {
             lease,
-            events,
-            byte_recorder,
-            live,
-            remove,
-            resource_key,
+            binding,
             inner,
         }
     }
@@ -93,7 +63,7 @@ impl<W: WriteSide, L> Debug for LeaseWriter<W, L> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("LeaseWriter")
             .field("inner", &self.inner)
-            .field("key", &self.cleanup.resource_key)
+            .field("key", &self.cleanup.binding.resource_key)
             .finish_non_exhaustive()
     }
 }
@@ -102,7 +72,7 @@ impl<R: ReadSide, L> Debug for LeaseReader<R, L> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("LeaseReader")
             .field("inner", &self.inner)
-            .field("key", &self.resource_key)
+            .field("key", &self.binding.resource_key)
             .finish_non_exhaustive()
     }
 }
@@ -154,12 +124,12 @@ where
 
     fn commit(mut self, final_len: Option<u64>) -> StorageResult<LeaseReader<W::Reader, L>> {
         let reader_inner = self.inner.commit(final_len)?;
-        if let Some(live) = &self.cleanup.live {
+        let binding = &self.cleanup.binding;
+        if let Some(live) = &binding.live {
             live.set(AssetResourceState::from(reader_inner.status()));
         }
-        if let Some(ref recorder) = self.byte_recorder
-            && let Some(asset_root) = self
-                .cleanup
+        if let Some(recorder) = &binding.byte_recorder
+            && let Some(asset_root) = binding
                 .resource_key
                 .as_ref()
                 .and_then(ResourceKey::asset_root)
@@ -169,18 +139,14 @@ where
         {
             recorder.record_bytes(asset_root, metadata.len());
         }
-        self.cleanup
+        binding
             .events
-            .publish_committed(self.cleanup.resource_key.as_ref(), final_len);
+            .publish_committed(binding.resource_key.as_ref(), final_len);
         self.cleanup.disarm();
         Ok(LeaseReader::new(
             reader_inner,
             self._lease.clone(),
-            self.byte_recorder.clone(),
-            self.cleanup.events.clone(),
-            self.cleanup.live.clone(),
-            self.cleanup.remove.clone(),
-            self.cleanup.resource_key.clone(),
+            self.cleanup.binding.clone(),
         ))
     }
 
@@ -188,12 +154,23 @@ where
     /// a partial resource.
     fn fail(mut self, reason: String) {
         self.inner.fail(reason.clone());
-        if let Some(live) = &self.cleanup.live {
+        let binding = &self.cleanup.binding;
+        if let Some(live) = &binding.live {
             live.set(AssetResourceState::Failed(reason.clone()));
         }
-        self.cleanup
+        binding
             .events
-            .publish_failed(self.cleanup.resource_key.as_ref(), &reason);
+            .publish_failed(binding.resource_key.as_ref(), &reason);
+        self.cleanup.disarm();
+    }
+
+    /// The prefix stays recorded for the successor that resumes the resource.
+    fn leave(mut self, written_offset: u64) {
+        let binding = &self.cleanup.binding;
+        if let Some(key) = &binding.resource_key {
+            binding.availability.retain_prefix(key, written_offset);
+        }
+        self.inner.leave(written_offset);
         self.cleanup.disarm();
     }
 
@@ -201,11 +178,7 @@ where
         LeaseReader::new(
             self.inner.reader(),
             self._lease.clone(),
-            self.byte_recorder.clone(),
-            self.cleanup.events.clone(),
-            self.cleanup.live.clone(),
-            self.cleanup.remove.clone(),
-            self.cleanup.resource_key.clone(),
+            self.cleanup.binding.clone(),
         )
     }
 
@@ -226,18 +199,10 @@ where
 
     fn reactivate(self) -> StorageResult<LeaseWriter<R::Writer, L>> {
         let writer_inner = self.inner.reactivate()?;
-        if let Some(live) = &self.live {
+        if let Some(live) = &self.binding.live {
             live.set(AssetResourceState::Active);
         }
-        Ok(LeaseWriter::new(
-            writer_inner,
-            self.lease,
-            self.byte_recorder,
-            self.events,
-            self.live,
-            self.remove,
-            self.resource_key,
-        ))
+        Ok(LeaseWriter::new(writer_inner, self.lease, self.binding))
     }
 
     delegate::delegate! {

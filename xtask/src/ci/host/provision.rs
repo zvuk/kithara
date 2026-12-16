@@ -2,7 +2,7 @@ use std::path::Path;
 
 use anyhow::{Context, Result, bail};
 
-use crate::ci::process::Process;
+use crate::ci::process::{Process, path_text};
 
 /// What the provisioning pass is told about the machine it is on.
 pub(super) struct Provision<'a> {
@@ -84,11 +84,6 @@ fn sudoers_rule(
         "{user} ALL=(root) NOPASSWD: {}",
         root_arguments(executable, platform, config, pins, step).join(" ")
     )
-}
-
-fn path_text(path: &Path) -> Result<&str> {
-    path.to_str()
-        .with_context(|| format!("path is not UTF-8: {}", path.display()))
 }
 
 /// Provision the machine this is running on. A machine only ever provisions

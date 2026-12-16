@@ -1,5 +1,6 @@
 use arc_swap::ArcSwap;
 use kithara::{
+    assets::OfflinePinKey,
     host::{DeckId, HostSettingsControl, api::Tempo},
     platform::{
         sync::Arc,
@@ -9,25 +10,30 @@ use kithara::{
             task,
         },
     },
+    play::{OfflineDownloadManager, OfflinePinRequest},
 };
 use kithara_app_library::Playable;
+use kithara_config::ConfigOwner;
 use tracing::{error, info};
+use url::Url;
 
 use super::{
     command::{AppCmd, Command, DeckCmd, Envelope, MixCmd},
-    snapshot::{BroadcastPhase, EngineSnapshot},
+    snapshot::{BroadcastPhase, EngineSnapshot, OfflinePinView},
 };
 use crate::{
     analysis::AnalysisHandle,
     broadcast::Broadcaster,
     config::AppConfig,
     deck::{DeckRecord, DeckSet, EqMode},
+    pools::AppPools,
 };
 
 #[derive(fieldwork::Fieldwork)]
 #[fieldwork(opt_in)]
 pub(crate) struct Engine {
     config: AppConfig,
+    offline: OfflineDownloadManager<AppPools>,
     analysis: AnalysisHandle,
     snapshots: Arc<ArcSwap<EngineSnapshot>>,
     broadcast: Broadcaster,
@@ -49,11 +55,19 @@ impl Engine {
         analysis: AnalysisHandle,
     ) -> Self {
         let accepted_tempo = session.host().tempo();
+        let event_bus = config.store.config().event_bus.clone().unwrap_or_default();
+        let offline = OfflineDownloadManager::new(
+            config.store.clone(),
+            config.downloader.clone(),
+            event_bus,
+            &config.shutdown,
+        );
         let engine = Self {
             accepted_tempo,
             broadcast,
             analysis,
             config,
+            offline,
             session,
             snapshots,
             eq_mode: EqMode::default(),
@@ -82,8 +96,26 @@ impl Engine {
             AppCmd::SetTempo(tempo) => self.set_tempo(tempo),
             AppCmd::StepTempo(steps) => self.step_tempo(steps),
             AppCmd::BroadcastToggle => self.toggle_broadcast(),
+            AppCmd::PinOffline { source, variant } => self.pin_offline(source, variant),
+            AppCmd::UnpinOffline { key } => self.unpin_offline(&key),
             AppCmd::Shutdown => self.shut_down(),
         }
+    }
+
+    fn pin_offline(&self, source: Url, variant: Option<String>) {
+        let request = OfflinePinRequest { source, variant };
+        if let Err(error) = self.offline.pin(request) {
+            error!(%error, "offline pin failed");
+        }
+    }
+
+    fn unpin_offline(&self, key: &OfflinePinKey) {
+        let stopped = self.offline.unpin(key);
+        task::spawn(async move {
+            if let Err(error) = stopped.await {
+                error!(%error, "offline unpin failed");
+            }
+        });
     }
 
     fn apply_deck(&mut self, id: DeckId, cmd: DeckCmd) {
@@ -189,8 +221,20 @@ impl Engine {
             eq_mode: self.eq_mode,
             mix: *self.session.mix(),
             tempo: self.session.host().tempo(),
+            offline: self.offline_projection(),
             applied_seq: self.applied_seq,
         }
+    }
+
+    fn offline_projection(&self) -> Vec<OfflinePinView> {
+        self.offline
+            .list()
+            .into_iter()
+            .map(|entry| {
+                let status = self.offline.status(&entry.key);
+                OfflinePinView { entry, status }
+            })
+            .collect()
     }
 
     fn step_tempo(&mut self, steps: f32) {
@@ -263,16 +307,35 @@ mod tests {
     use std::convert::Infallible;
 
     use ::kithara::{
+        assets::StorageBackend,
         platform::{CancelToken, time::Instant},
+        play::OfflineDownloadStatus,
         queue::QueueControl,
     };
+    use kithara_config::ConfigOwner;
     use kithara_test_utils::{kithara, off_thread::OffThread};
+    use url::Url;
 
     use crate::{
         analysis::fixtures::tone_mp3,
-        engine::{Command, DeckCmd, Envelope},
+        engine::{AppCmd, Command, DeckCmd, Envelope},
         gui::rig::Rig,
+        pools::AppStore,
     };
+
+    fn projects_owner(rig: &Rig) -> bool {
+        let snapshot = rig.snapshots.load();
+        let listed = rig.engine.offline.list();
+        snapshot.offline.len() == listed.len()
+            && snapshot
+                .offline
+                .iter()
+                .zip(&listed)
+                .all(|(projected, entry)| {
+                    projected.entry == *entry
+                        && projected.status == rig.engine.offline.status(&entry.key)
+                })
+    }
 
     fn close(rig: &mut Rig) {
         rig.close_window();
@@ -424,5 +487,101 @@ mod tests {
             (None, true),
             "a deck with no ladder shows no pinned rung"
         );
+    }
+
+    #[kithara::test(native, tokio)]
+    async fn pin_offline_projects_the_owner_record_and_unpin_clears_it() {
+        let rig = OffThread::spawn("engine", || {
+            let directory = tempfile::tempdir().expect("offline pin directory");
+            let root = directory.path().to_path_buf();
+            let rig = Rig::offline_with(move |config| {
+                let pools = config.store.config().pools.clone();
+                let cancel = config.shutdown.child();
+                config.store = AppStore::builder(pools)
+                    .backend(StorageBackend::Disk { root })
+                    .cancel(cancel)
+                    .build();
+            });
+            Ok::<_, Infallible>((directory, rig))
+        })
+        .await
+        .expect("rig fixture is infallible");
+
+        rig.call(|held| {
+            let _directory = &held.0;
+            let rig = &mut held.1;
+            let source = Url::parse("https://example.test/offline.mp3").expect("fixture url");
+            rig.engine.apply(Envelope {
+                command: Command::App(AppCmd::PinOffline {
+                    source,
+                    variant: Some("hq".to_owned()),
+                }),
+                seq: 1,
+            });
+            rig.engine.publish();
+            assert!(
+                rig.snapshots
+                    .load()
+                    .offline
+                    .iter()
+                    .any(|projected| { projected.entry.key.variant.as_deref() == Some("hq") }),
+                "pin admission is projected before the next command"
+            );
+
+            rig.until(
+                "the snapshot projects the pinned record",
+                Rig::DEADLINE,
+                |_| {},
+                |rig| {
+                    projects_owner(rig)
+                        && rig.snapshots.load().offline.iter().any(|projected| {
+                            projected.entry.key.variant.as_deref() == Some("hq")
+                                && !matches!(projected.status, OfflineDownloadStatus::NotPinned)
+                        })
+                },
+            );
+
+            let key = rig
+                .snapshots
+                .load()
+                .offline
+                .iter()
+                .find(|projected| projected.entry.key.variant.as_deref() == Some("hq"))
+                .expect("the pinned record is projected")
+                .entry
+                .key
+                .clone();
+            rig.engine.apply(Envelope {
+                command: Command::App(AppCmd::UnpinOffline { key: key.clone() }),
+                seq: 2,
+            });
+            rig.engine.publish();
+            assert!(
+                projects_owner(rig),
+                "unpin does not clear a snapshot copy ahead of the manager"
+            );
+
+            rig.until(
+                "unpin drops the record from the snapshot",
+                Rig::DEADLINE,
+                |_| {},
+                |rig| {
+                    projects_owner(rig)
+                        && rig
+                            .engine
+                            .offline
+                            .list()
+                            .iter()
+                            .all(|entry| entry.key != key)
+                        && matches!(
+                            rig.engine.offline.status(&key),
+                            OfflineDownloadStatus::NotPinned
+                        )
+                },
+            );
+        })
+        .await;
+
+        rig.close().await;
     }
 }

@@ -1345,48 +1345,119 @@ impl AppliedCurve<'_> {
             .ok_or_else(|| "ordinary law has no checked prefix".to_owned())?
             .0;
         let (law_at, law) = plan.law_at(at)?;
-        let (original_at, actual) = if plan.origin.is_some() && at > 0 && law_at == 0 {
+        // A later frame of the same opening course is that law's own `rate_at`.
+        // `tempo_at` then `scaled` is the seconds-domain blend followed by the
+        // slope, and that association rounds `initial` one ULP away from the
+        // already-scaled course. A different target or time constant is a new
+        // declared law and stays exact, so a dropped boundary still fails.
+        let continued = plan.origin.is_some() && at > 0 && law_at == 0;
+        let (original_at, actual) = if continued {
+            let elapsed = at - law_at;
             let initial = law
-                .rate_at(at.as_())
+                .rate_at(elapsed.as_())
                 .ok_or_else(|| "Applied initial law has no finite continued rate".to_owned())?;
-            let continued = ExponentialApproach::new(initial, law.target(), law.time_constant())
+            let rebased = ExponentialApproach::new(initial, law.target(), law.time_constant())
                 .ok_or_else(|| "Applied initial law cannot be rebased".to_owned())?;
-            (at, continued)
+            (at, rebased)
         } else {
             (law_at, law)
         };
         let correcting = command.landing.is_none();
         let terminal = plan.terminal;
         let deadline = plan.deadline;
+        let anchor_at = if continued { law_at } else { original_at };
         let original_position = prefixes
             .iter()
-            .find_map(|(at, position)| (*at == original_at).then_some(*position))
+            .find_map(|(frame, position)| (*frame == anchor_at).then_some(*position))
             .ok_or_else(|| {
                 "ordinary law has no independently checked original source anchor".to_owned()
             })?;
         let original_slope = source_slope(source, original_position, rate)?;
-        let original_offset = if correcting && original_at < terminal {
+        let original_offset = if correcting && anchor_at < terminal {
             plan.offsets
                 .iter()
                 .rev()
-                .find(|(at, _)| *at <= original_at)
+                .find(|(frame, _)| *frame <= anchor_at)
                 .ok_or_else(|| "ordinary head law has no declared step".to_owned())?
                 .1
                 / original_slope
-        } else if deadline.is_some_and(|end| original_at < end) && original_at >= terminal {
+        } else if deadline.is_some_and(|end| anchor_at < end) && anchor_at >= terminal {
             q.ok_or_else(|| "ordinary terminal law has no independently checked prefix".to_owned())?
         } else {
             0.0
         };
-        let original = match plan.origin.filter(|_| original_at == 0) {
-            Some(from) => ExponentialApproach::new(from, from, 0.0)
-                .ok_or_else(|| "declared initial speed is not finite".to_owned())?,
-            None => declared_law(
+        let original = if continued {
+            let elapsed = at - law_at;
+            let base = declared_law(
                 host,
-                frame_after(self.at, original_at)?,
+                frame_after(self.at, law_at)?,
                 original_slope,
                 original_offset,
-            )?,
+            )?;
+            let checked_position = prefixes
+                .iter()
+                .find_map(|(frame, position)| (*frame == at).then_some(*position))
+                .ok_or_else(|| "ordinary law has no checked source anchor".to_owned())?;
+            let checked_slope = source_slope(source, checked_position, rate)?;
+            let checked_offset = if correcting && at < terminal {
+                plan.offsets
+                    .iter()
+                    .rev()
+                    .find(|(frame, _)| *frame <= at)
+                    .ok_or_else(|| "ordinary checked law has no declared step".to_owned())?
+                    .1
+                    / checked_slope
+            } else if deadline.is_some_and(|end| at < end) && at >= terminal {
+                q.ok_or_else(|| {
+                    "ordinary terminal law has no independently checked prefix".to_owned()
+                })?
+            } else {
+                0.0
+            };
+            let due = declared_law(
+                host,
+                frame_after(self.at, at)?,
+                checked_slope,
+                checked_offset,
+            )?;
+            // Frame 0 can carry only the origin hold, so its slope and offset
+            // are not the course baked into the applied law. The checked frame
+            // still names that course when the target and time constant match.
+            // Rebuild the opening there and continue it with `rate_at`.
+            let opening = if due.target() == base.target()
+                && due.time_constant() == base.time_constant()
+            {
+                base
+            } else if due.target() == law.target() && due.time_constant() == law.time_constant() {
+                declared_law(
+                    host,
+                    frame_after(self.at, law_at)?,
+                    checked_slope,
+                    checked_offset,
+                )?
+            } else {
+                due
+            };
+            if opening.target() == law.target() && opening.time_constant() == law.time_constant() {
+                let initial = opening.rate_at(elapsed.as_()).ok_or_else(|| {
+                    "declared initial law has no finite continued rate".to_owned()
+                })?;
+                ExponentialApproach::new(initial, opening.target(), opening.time_constant())
+                    .ok_or_else(|| "declared initial law cannot be rebased".to_owned())?
+            } else {
+                due
+            }
+        } else {
+            match plan.origin.filter(|_| original_at == 0) {
+                Some(from) => ExponentialApproach::new(from, from, 0.0)
+                    .ok_or_else(|| "declared initial speed is not finite".to_owned())?,
+                None => declared_law(
+                    host,
+                    frame_after(self.at, original_at)?,
+                    original_slope,
+                    original_offset,
+                )?,
+            }
         };
         Ok((actual != original).then(|| format!("Applied {:?} frame {original_at}: analytic law {:?} differs from declared source/Host law {:?}", command.seq, actual, original)))
     }

@@ -21,7 +21,10 @@ use crate::{
         Assets, ByteRecorder, CachedAssets, Capabilities, EvictAssets, EvictDeps, EvictionEvents,
         EvictionRouter, LeaseAssets, LeaseEvents, ProcessingAssets,
     },
-    index::{AvailabilityIndex, FlushHub, PendingResourceIndex, ResourceTransactionIndex},
+    index::{
+        AvailabilityIndex, FlushHub, OfflinePinIndex, PendingResourceIndex,
+        ResourceTransactionIndex,
+    },
     layout::{AssetLayoutRegistry, ResourceKey},
 };
 
@@ -120,6 +123,10 @@ where
     /// Bytes the eviction policy keeps before it drops the coldest asset.
     #[config(get(copy))]
     pub max_bytes: Option<u64>,
+    /// Bytes durable offline pins may reserve. Unset imposes no offline quota.
+    /// These bytes are not counted against `max_bytes` or `max_assets`.
+    #[config(get(copy))]
+    pub offline_quota_bytes: Option<u64>,
     /// Resources one in-memory asset holds. **Memory backend only** — the disk
     /// backend never reads it, so naming it beside `backend: disk` (or beside
     /// no backend at all, which resolves to disk) configures nothing.
@@ -164,6 +171,7 @@ where
     pub(super) fn decorate_backend<A>(
         inner: Arc<A>,
         deps: EvictDeps<S>,
+        availability: AvailabilityIndex,
         on_invalidated: Option<OnInvalidatedFn>,
         volatile: bool,
     ) -> StoreChain<A, S>
@@ -187,20 +195,23 @@ where
             on_invalidated,
             volatile,
         ));
-        LeaseAssets::with_byte_recorder(cached, cancel, byte_recorder, events, pins)
+        LeaseAssets::with_byte_recorder(cached, cancel, availability, byte_recorder, events, pins)
     }
 
     /// Open a ready-to-use asset store.
     ///
     /// The pending-resource index, eviction router, and memory-cache invalidation hook are
-    /// consumer-driven siblings of `availability`, wired here without additional observer or
-    /// decorator threading.
+    /// consumer-driven siblings of `availability`, wired here without additional observer
+    /// threading. The pending-resource index and the lease layer both take the same aggregate:
+    /// a writer that leaves retains its prefix in it.
     #[must_use]
     pub fn open(config: AssetStoreConfig<S>) -> Self {
         let config = Arc::new(config);
         let availability = AvailabilityIndex::new();
-        let pending_resources =
-            PendingResourceIndex::new(CancelScope::new(config.cancel.clone()).token());
+        let pending_resources = PendingResourceIndex::new(
+            CancelScope::new(config.cancel.clone()).token(),
+            availability.clone(),
+        );
         let transactions = ResourceTransactionIndex::default();
         let eviction = EvictionRouter::default();
         let layouts = config.layouts.clone().unwrap_or_default();
@@ -260,8 +271,10 @@ where
                 config: Arc::clone(config),
                 cancel,
                 events: EvictionEvents::new(config.event_bus.clone()),
+                offline: OfflinePinIndex::ephemeral(),
                 pins,
             },
+            availability.clone(),
             Some(on_invalidated),
             true,
         );

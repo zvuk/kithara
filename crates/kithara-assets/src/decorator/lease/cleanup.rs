@@ -1,35 +1,21 @@
 use kithara_platform::sync::Arc;
 
-use super::{
-    layer::LeaseEvents,
-    live::{LiveResource, RemoveFn},
-};
-use crate::{layout::ResourceKey, resource::AssetResourceState};
+use super::layer::LeaseBinding;
+use crate::resource::AssetResourceState;
 
-/// Cleanup hook for an abandoned write handle. Lives as a field so the writer
+/// Cleanup hook for an abandoned writer. Lives as a field so the writer
 /// has no `Drop` impl, allowing its terminal operations to move the inner
 /// handle. A committed resource, or one another handle still views, stays: the
 /// next acquire resumes it through that shared resource and its tmp claim.
 pub(super) struct WriterCleanup {
-    pub(super) events: LeaseEvents,
-    pub(super) live: Option<Arc<LiveResource>>,
-    pub(super) remove: Option<RemoveFn>,
-    pub(super) resource_key: Option<ResourceKey>,
+    pub(super) binding: LeaseBinding,
     armed: bool,
 }
 
 impl WriterCleanup {
-    pub(super) fn new(
-        events: LeaseEvents,
-        live: Option<Arc<LiveResource>>,
-        remove: Option<RemoveFn>,
-        resource_key: Option<ResourceKey>,
-    ) -> Self {
+    pub(super) fn new(binding: LeaseBinding) -> Self {
         Self {
-            events,
-            live,
-            remove,
-            resource_key,
+            binding,
             armed: true,
         }
     }
@@ -44,13 +30,14 @@ impl Drop for WriterCleanup {
         if !self.armed {
             return;
         }
-        if self.live.as_ref().is_some_and(|live| {
+        let binding = &self.binding;
+        if binding.live.as_ref().is_some_and(|live| {
             Arc::strong_count(live) > 1
                 || matches!(live.snapshot(), AssetResourceState::Committed { .. })
         }) {
             return;
         }
-        if let (Some(remove), Some(key)) = (&self.remove, &self.resource_key) {
+        if let (Some(remove), Some(key)) = (&binding.remove, &binding.resource_key) {
             remove(key);
         }
     }

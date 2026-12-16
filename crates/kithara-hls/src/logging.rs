@@ -88,8 +88,9 @@ mod tests {
             .expect("valid URL");
         let status = NetError::Status {
             status: NonZeroU16::new(403).expect("non-zero status"),
-            url: Some(url.clone()),
+            url: Some(Box::new(url.clone())),
             body: Some("secret response".to_string()),
+            retry_after_secs: None,
         };
         let network = NetError::Network(
             "request failed for https://keys.example/key?token=secret".to_string(),
@@ -98,8 +99,9 @@ mod tests {
             max_retries: 3,
             source: Box::new(NetError::Status {
                 status: NonZeroU16::new(503).expect("non-zero status"),
-                url: Some(url),
+                url: Some(Box::new(url)),
                 body: Some("secret response".to_string()),
+                retry_after_secs: None,
             }),
         };
 

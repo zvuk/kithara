@@ -1,6 +1,7 @@
 //! Safe retirement of completed, project-scoped GitLab pipeline checkouts.
 use std::{
     collections::BTreeSet,
+    fs,
     path::Path,
     time::{Duration, Instant},
 };
@@ -137,7 +138,11 @@ fn retire_candidate(
             return Err(Control::Keep);
         }
     };
-    let qualified = api.snapshot(project_id, pipeline_id)?;
+    let retention = checkout_retention(&path, api.deadline).map_err(|error| {
+        warn!(pipeline = pipeline_id, %error, "retaining checkout with unreadable handoff state");
+        Control::Keep
+    })?;
+    let qualified = api.snapshot(project_id, pipeline_id, retention)?;
     if !producers_match(&qualified.jobs, &dirs, candidate.already_retired()) {
         info!(
             pipeline = pipeline_id,
@@ -176,7 +181,8 @@ fn retire(
     } else {
         None
     };
-    let again = api.snapshot(qualified.project_id, qualified.pipeline_id)?;
+    let retention = checkout_retention(path, api.deadline).map_err(|_| Control::Keep)?;
+    let again = api.snapshot(qualified.project_id, qualified.pipeline_id, retention)?;
     if again != *qualified {
         warn!(
             pipeline = qualified.pipeline_id,
@@ -203,6 +209,29 @@ fn retire(
     Ok(())
 }
 
+/// Retain a published iOS handoff; an idle completed checkout has no age lease.
+fn checkout_retention(path: &Path, deadline: Instant) -> Result<Duration> {
+    let mut pending = vec![path.to_path_buf()];
+    while let Some(path) = pending.pop() {
+        if Instant::now() >= deadline {
+            bail!("checkout handoff inspection exceeded its deadline");
+        }
+        for entry in fs::read_dir(&path).with_context(|| format!("inspect {}", path.display()))? {
+            if Instant::now() >= deadline {
+                bail!("checkout handoff inspection exceeded its deadline");
+            }
+            let entry = entry?;
+            if entry.file_name() == consts::IOS_BUILD_RETENTION_MARKER {
+                return Ok(consts::IOS_BUILD_RETENTION);
+            }
+            if entry.file_type()?.is_dir() {
+                pending.push(entry.path());
+            }
+        }
+    }
+    Ok(Duration::ZERO)
+}
+
 fn fence_checkout(path: &Path, pipeline_id: u64) -> Result<lease::Eviction, Control> {
     Ok(match lease::evict(path) {
         Ok(Some(eviction)) => eviction,
@@ -220,12 +249,25 @@ fn fence_checkout(path: &Path, pipeline_id: u64) -> Result<lease::Eviction, Cont
     })
 }
 
-fn tree_is_idle(process: &Process, path: &Path, deadline: Instant) -> bool {
+pub(in crate::ci::host::mac) fn tree_is_idle(
+    process: &Process,
+    path: &Path,
+    deadline: Instant,
+) -> bool {
+    tree_is_idle_with(process, Path::new("/usr/sbin/lsof"), path, deadline)
+}
+
+pub(in crate::ci::host::mac) fn tree_is_idle_with(
+    process: &Process,
+    lsof_program: &Path,
+    path: &Path,
+    deadline: Instant,
+) -> bool {
     let Some(timeout) = probe_budget(deadline) else {
         warn!(path = %path.display(), "pipeline checkout liveness check has no time left; retaining it");
         return false;
     };
-    let mut command = process.command("/usr/sbin/lsof");
+    let mut command = process.command(lsof_program);
     command
         .arg("-t")
         .arg("-a")

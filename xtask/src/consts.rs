@@ -438,6 +438,10 @@ pub(crate) const LANE_PREPARED: &str = "KITHARA_TEST_LANE_PREPARED_ENV_CHILD";
 /// Build cache older than this is rebuilt faster than it is worth keeping.
 pub(crate) const BUILD_CACHE_AGE: &str = "168h";
 
+/// Label applied to every Docker image built by this repository so shared-host
+/// dangling image prunes never touch unrelated stacks.
+pub(crate) const DOCKER_PROJECT_LABEL: &str = "kithara.project=kithara";
+
 #[cfg(test)]
 pub(crate) const LISTED: &str = "kithara-ci:linux-20260729\n\
                       kithara-ci:linux-20260806d\n\

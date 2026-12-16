@@ -515,12 +515,12 @@ fn select_item_without_runtime_errors_without_bookkeeping() {
         let error = player
             .select(item, Transition::None)
             .expect_err("the valid source cannot load without a runtime");
-        let reason = match error {
-            QueueError::Play(PlayError::ItemFailed { reason }) => reason,
+        let failure = match error {
+            QueueError::Play(PlayError::ItemFailed(failure)) => failure,
             other => panic!("load admission must return its typed failure: {other:?}"),
         };
         assert_eq!(
-            reason, cause,
+            failure.detail, cause,
             "a retried select preserves the actual load refusal"
         );
         assert!(player.current().is_none());
@@ -528,7 +528,7 @@ fn select_item_without_runtime_errors_without_bookkeeping() {
         assert_eq!(player.playback_view(), before);
         assert_eq!(
             player.track(item).expect("entry remains queued").status,
-            TrackStatus::Failed(reason.clone())
+            TrackStatus::Failed(failure)
         );
         assert!(
             matches!(events.try_recv(), Err(kithara::events::TryRecvError::Empty)),

@@ -436,7 +436,6 @@ async fn test_head_success(client: &HttpClient, url: Url) -> Result<Headers, Net
 #[kithara::test(tokio, timeout(Long), hang_timeout_secs(1), platform = [default, android(feature = "client-host")])]
 #[case("/test", b"Hello, World!")]
 #[case("/headers", b"Headers received")]
-
 async fn test_get_bytes_success_cases(
     #[future] test_server: TestServer,
     http_client: HttpClient,
@@ -501,7 +500,6 @@ async fn test_stream_success_cases(
 #[case(7, Some(11), b"World")]
 #[case(0, Some(4), b"Hello")]
 #[case(7, None, b"World!")]
-
 async fn test_get_range_success_cases(
     #[future] test_server: TestServer,
     http_client: HttpClient,
@@ -530,7 +528,6 @@ async fn test_head_success_case(#[future] test_server: TestServer, http_client: 
 }
 
 #[kithara::test(tokio, timeout(Long), hang_timeout_secs(1), platform = [default, android(feature = "client-host")])]
-
 async fn test_range_on_non_range_supporting_server(
     #[future] test_server: TestServer,
     http_client: HttpClient,
@@ -554,7 +551,6 @@ async fn test_range_on_non_range_supporting_server(
 }
 
 #[kithara::test(tokio, timeout(Quick), hang_timeout_secs(1), platform = [default, android(feature = "client-host")])]
-
 async fn test_invalid_url() {
     let url = Url::parse("http://192.0.2.1:9999/invalid").unwrap();
 
@@ -610,7 +606,6 @@ async fn test_net_builder_with_custom_options() {
     None,
     0xfe
 )]
-
 async fn test_key_request_passthrough(
     #[case] path: &str,
     #[case] bearer: Option<&str>,
@@ -646,7 +641,6 @@ async fn test_key_request_passthrough(
     400,
     "wrong query params"
 )]
-
 async fn test_key_request_rejects_bad_credentials(
     #[case] path: &str,
     #[case] bearer: Option<&str>,
@@ -663,7 +657,6 @@ async fn test_key_request_rejects_bad_credentials(
 }
 
 #[kithara::test(tokio, platform = [default, android(feature = "client-host")])]
-
 async fn test_key_request_range_with_headers() {
     let server = key_test_server().await;
     let client = HttpClient::new(NetOptions::default(), pools(), CancelToken::never());
@@ -757,7 +750,6 @@ impl NetObserver for HeadArrivals {
     TimeoutOp::GetRange { start: 0, end: Some(10) },
     Err(NetError::Timeout),
     0)]
-
 async fn inactivity_timeout_bounds_silence_not_total_time(
     #[case] path: &str,
     #[case] inactivity: Duration,
@@ -839,7 +831,6 @@ impl NetObserver for BackoffStarted {
     hang_timeout_secs(1),
     platform = [default, android(feature = "client-host")],
 )]
-
 async fn cancel_during_backoff_ends_the_call_without_the_delay() {
     let server = TestServer::new(test_router()).await;
     let cancel = CancelToken::root();
@@ -1041,7 +1032,6 @@ async fn call(client: &HttpClient, url: Url, op: Op) -> Result<Vec<u8>, NetError
 #[case::stream(Op::Stream)]
 #[case::range(Op::Range)]
 #[case::head(Op::Head)]
-
 async fn an_observed_handle_reports_every_attempt(#[case] op: Op) {
     let server = TestServer::new(test_router()).await;
     let client = fast_retry_client();
@@ -1158,4 +1148,53 @@ async fn a_transient_status_is_retried(
 
     assert_eq!(body.expect("the retried request answers"), expected);
     assert_eq!(counter.count.load(Ordering::SeqCst), refusals + 1);
+}
+
+#[kithara::test(tokio, timeout(Long), hang_timeout_secs(1), platform = [default, android(feature = "client-host")])]
+#[case::too_many_requests_integer(StatusCode::TOO_MANY_REQUESTS, Some("30"), Some(30))]
+#[case::service_unavailable_integer(StatusCode::SERVICE_UNAVAILABLE, Some("15"), Some(15))]
+#[case::too_many_requests_malformed(StatusCode::TOO_MANY_REQUESTS, Some("invalid"), None)]
+#[case::not_found_ignores_header(StatusCode::NOT_FOUND, Some("30"), None)]
+async fn status_error_captures_retry_after_header(
+    #[case] status: StatusCode,
+    #[case] retry_after: Option<&'static str>,
+    #[case] expected: Option<u64>,
+) {
+    let router = Router::new().route(
+        "/limited",
+        get(move || async move {
+            let mut response = (status, "rate limited").into_response();
+            if let Some(value) = retry_after {
+                response
+                    .headers_mut()
+                    .insert(header::RETRY_AFTER, header::HeaderValue::from_static(value));
+            }
+            response
+        }),
+    );
+    let server = TestServer::new(router).await;
+    let client = HttpClient::new(
+        NetOptions::builder()
+            .retry_policy(fast_retry_policy(0))
+            .build(),
+        pools(),
+        CancelToken::never(),
+    );
+
+    let err = client
+        .get_bytes(server.url("/limited"), None)
+        .await
+        .expect_err("non-2xx status must error");
+
+    assert!(
+        matches!(
+            err.cause(),
+            NetError::Status {
+                status: actual_status,
+                retry_after_secs,
+                ..
+            } if actual_status.get() == status.as_u16() && *retry_after_secs == expected
+        ),
+        "unexpected error: {err:?}"
+    );
 }

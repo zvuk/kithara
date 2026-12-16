@@ -1613,6 +1613,7 @@ mod tests {
                 ".ci-artifacts/junit/apple-ios-test-rust.xml",
                 ".ci-artifacts/junit/apple-ios-test.xml",
                 ".ci-artifacts/junit/apple-net-units.xml",
+                ".ci-artifacts/junit/apple-swift-test-lifecycle.xml",
                 ".ci-artifacts/junit/apple-swift-test.xml",
                 ".ci-artifacts/junit/apple-test-flash-off.xml",
                 ".ci-artifacts/junit/apple-test.xml",

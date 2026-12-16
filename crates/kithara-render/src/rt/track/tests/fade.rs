@@ -5,6 +5,20 @@ use num_traits::{AsPrimitive, cast};
 
 use crate::{CrossfadeLength::Seconds, CrossfadeSettings, rt::track::fade::TrackFade};
 
+#[kithara::rtsan_forbid_blocking]
+fn render_fade_realtime(
+    fade: &mut TrackFade,
+    context: &kithara_warp::RenderContext<'_>,
+    frame: kithara_signal::SessionFrame,
+    inputs: &mut [&mut [f32]],
+    outputs: &mut [&mut [f32]],
+    frames: usize,
+) {
+    fade.prepare(context, frame);
+    fade.mix_range(inputs, outputs, 0..frames);
+    fade.advance(frames);
+}
+
 #[kithara::test]
 fn a_declick_stop_keeps_its_consumed_fraction_when_the_rate_changes() {
     let rate = NonZeroU32::new(1_000).expect("rate");
@@ -341,7 +355,6 @@ fn tempo_spans_preserve_the_admitted_gain_law_across_partitions(
         let mut at = 0;
         while at < 6_101 {
             let frame = SessionFrame::new(at as i64);
-            fade.prepare(&context, frame);
             let boundary = context.next_tempo(frame).map_or(6_101, |frame| {
                 usize::try_from(i64::from(frame)).expect("frame")
             });
@@ -350,14 +363,16 @@ fn tempo_spans_preserve_the_admitted_gain_law_across_partitions(
             let mut right = left.clone();
             let mut out = vec![0.0; count];
             let mut other = out.clone();
-            fade.mix_range(
+            render_fade_realtime(
+                &mut fade,
+                &context,
+                frame,
                 &mut [&mut left, &mut right],
                 &mut [&mut out, &mut other],
-                0..count,
+                count,
             );
             assert_eq!(out, other);
             take.extend(out);
-            fade.advance(count);
             at += count;
         }
         assert!(fade.settled());
@@ -482,7 +497,6 @@ fn a_seconds_crossfade_is_invariant_to_a_tempo_step_inside_its_span() {
                     saw_step = true;
                 }
                 let frame = SessionFrame::new(at as i64);
-                fade.prepare(&context, frame);
                 let boundary = context.next_tempo(frame).map_or(6_101, |frame| {
                     usize::try_from(i64::from(frame)).expect("frame")
                 });
@@ -491,14 +505,16 @@ fn a_seconds_crossfade_is_invariant_to_a_tempo_step_inside_its_span() {
                 let mut right = left.clone();
                 let mut out = vec![0.0; count];
                 let mut other = out.clone();
-                fade.mix_range(
+                render_fade_realtime(
+                    &mut fade,
+                    &context,
+                    frame,
                     &mut [&mut left, &mut right],
                     &mut [&mut out, &mut other],
-                    0..count,
+                    count,
                 );
                 assert_eq!(out, other);
                 take.extend(out);
-                fade.advance(count);
                 at += count;
             }
             assert!(fade.settled());

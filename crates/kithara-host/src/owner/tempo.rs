@@ -77,6 +77,8 @@ impl TempoAdmission {
         })
     }
 
+    /// Records a root receipt. An earliest change whose frame the lane
+    /// missed is placed again; an exact frame ends here.
     pub(crate) fn receipt(&mut self, receipt: &Receipt<HostProtocol>) -> bool {
         let Some(index) = self.requests.iter().position(|request| {
             request
@@ -89,13 +91,18 @@ impl TempoAdmission {
         let mut request = self.requests.remove(index);
         request.prepared = None;
         tracing::debug!(seq = ?receipt.seq(), outcome = ?receipt.outcome(), "tempo root receipt");
-        let restarted = matches!(
-            receipt.outcome(),
-            Outcome::Rejected(Rejection::Refused(
-                crate::session::transport::TransportProcessError::SessionAxisRestarted
-            ))
-        );
-        if restarted && request.when == When::Next {
+        let needs_placement = request.when == When::Next
+            && matches!(
+                receipt.outcome(),
+                Outcome::Rejected(
+                    Rejection::Aborted
+                        | Rejection::Late
+                        | Rejection::Refused(
+                            crate::session::transport::TransportProcessError::SessionAxisRestarted
+                        )
+                )
+            );
+        if needs_placement {
             self.insert(request);
         } else {
             self.answer(&request, Err(Rejection::Aborted));
@@ -178,6 +185,10 @@ where
                     Poll::Ready(PublicationState::Ready | PublicationState::Published) => {
                         Ok(Some(prepared))
                     }
+                    Poll::Ready(PublicationState::Aborted) if request.when == When::Next => {
+                        drop(prepared);
+                        Ok(None)
+                    }
                     Poll::Ready(PublicationState::Aborted) => Err(Rejection::Aborted),
                     _ => {
                         request.prepared = Some(prepared);
@@ -241,6 +252,29 @@ where
         Ok(sent)
     }
 
+    fn ensure_tempo_reservation(
+        &mut self,
+        request: &mut Request,
+        epoch: SessionEpoch,
+    ) -> Result<bool, Rejection<PlayError>> {
+        if request.epoch != epoch {
+            if let Some(reserved) = request.reserved.take()
+                && let Some(channel) = &mut self.session.channel
+            {
+                channel.cancel_root(reserved);
+            }
+            request.epoch = epoch;
+        }
+        if request.reserved.is_none() {
+            match self.reserve_tempo(request.value, epoch) {
+                Ok((_, reserved)) => request.reserved = Some(reserved),
+                Err(PlayError::Full(_)) => return Ok(false),
+                Err(_) => return Err(Rejection::Unanswered),
+            }
+        }
+        Ok(true)
+    }
+
     fn place_tempo(
         &mut self,
         request: &mut Request,
@@ -267,27 +301,20 @@ where
         if !bounds.ready || self.shared_after(at) {
             return Ok(());
         }
-        if request.epoch != epoch {
-            if let Some(reserved) = request.reserved.take()
-                && let Some(channel) = &mut self.session.channel
-            {
-                channel.cancel_root(reserved);
-            }
-            request.epoch = epoch;
+        if !self.ensure_tempo_reservation(request, epoch)? {
+            return Ok(());
         }
-        if request.reserved.is_none() {
-            match self.reserve_tempo(request.value, epoch) {
-                Ok((_, reserved)) => request.reserved = Some(reserved),
-                Err(PlayError::Full(_)) => return Ok(()),
-                Err(_) => return Err(Rejection::Unanswered),
+        match self.prepare_tempo(request, bounds, at, epoch) {
+            Ok(prepared) => {
+                request.prepared = Some(prepared);
+                Ok(())
+            }
+            Err(PlayError::NotReady | PlayError::Full(_)) if request.when == When::Next => Ok(()),
+            Err(error) => {
+                tracing::debug!(%error, "tempo preparation failed");
+                Err(Rejection::Aborted)
             }
         }
-        request.prepared = Some(
-            self.prepare_tempo(request, bounds, at, epoch)
-                .inspect_err(|error| tracing::debug!(%error, "tempo preparation failed"))
-                .map_err(|_| Rejection::Aborted)?,
-        );
-        Ok(())
     }
 
     /// Runs before receipts are routed: a unanimous decision executes without

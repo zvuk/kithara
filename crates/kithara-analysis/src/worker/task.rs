@@ -157,6 +157,16 @@ where
         let empty = RangeSet::new();
         let coverage = self.target().unwrap_or(&empty);
         let extent = self.extent.frames();
+        if let Some(next) = self
+            .analyzers
+            .as_ref()
+            .and_then(TrackAnalyzers::ordered_next)
+        {
+            if let Some(gap) = self.schedule.extend(coverage, Some(next)) {
+                return Some(gap);
+            }
+            return self.schedule.ordered(next, extent);
+        }
         match self.intake() {
             Intake::Continuing => self.schedule.extend(coverage, extent),
             Intake::Full | Intake::Anywhere => self.schedule.next(coverage, extent, window),
@@ -443,7 +453,12 @@ where
         let Some(run) = self.run.take() else {
             return;
         };
-        if !run.grew && !run.deferred {
+        let ordered = self
+            .analyzers
+            .as_ref()
+            .and_then(TrackAnalyzers::ordered_next)
+            .is_some();
+        if !run.grew && (!run.deferred || ordered) {
             debug!(at = run.chosen, "analysis: position added nothing; retired");
             self.schedule.barren(run.chosen);
         }
@@ -462,6 +477,14 @@ where
             .is_some_and(|extent| self.frontier >= extent)
         {
             return true;
+        }
+        if self
+            .analyzers
+            .as_ref()
+            .and_then(TrackAnalyzers::ordered_next)
+            .is_some()
+        {
+            return false;
         }
         if run.grew && self.is_covered(self.frontier..self.frontier + 1) {
             return true;
