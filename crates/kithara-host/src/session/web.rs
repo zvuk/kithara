@@ -15,7 +15,7 @@ use crate::{
     consts::SESSION_PUMP_INTERVAL,
     session::{
         decks::DeckInbox,
-        protocol::{HostDispatchError, HostDispatcher, HostPostbox, not_taken},
+        protocol::{HostDispatchError, HostDispatcher, HostPostbox, StreamStartError, not_taken},
         queue::HostProtocol,
         state::{HostRoot, RootView, SessionBufferConfig, SessionState, SessionStream, ensure_ctx},
     },
@@ -89,8 +89,10 @@ where
             let stream = super::web_output::WebOutput::start::<S>(ctx, rate, decks, previous)
                 .map(|backend| SessionStream::Realtime { _backend: backend })
                 .inspect_err(|_| output_device.unavailable())?;
-            output_device.commit_fallback();
-            Ok(stream)
+            if matches!(ctx.output_ready(), Ok(true)) {
+                output_device.commit_fallback();
+            }
+            Ok::<_, StreamStartError>(stream)
         },
     );
     session.output_device.requested = output_device;

@@ -130,16 +130,13 @@ fn live_switch_pins_uid_and_stream_loss_recovers_default_with_event() {
     render_block(&mut state, 0);
 }
 
-#[kithara::test]
-fn failed_live_selection_restores_working_device_publishes_rejection_and_stops_retrying() {
-    let denied_attempts = Arc::new(AtomicUsize::new(0));
-    let attempts = Arc::clone(&denied_attempts);
+fn denied_device_state(denied_attempts: Arc<AtomicUsize>) -> TestState {
     let mut state = test_state(start_route_loss_stream);
     state.start_stream_fn = Box::new(move |ctx, rate, decks, _previous, route| {
         if route.requested
             == OutputDeviceSelection::Named(OutputDeviceId::from("usb:denied".to_owned()))
         {
-            attempts.fetch_add(1, Ordering::SeqCst);
+            denied_attempts.fetch_add(1, Ordering::SeqCst);
             return Err(StreamStartError::terminal("permission denied"));
         }
         let resolved = route
@@ -163,6 +160,13 @@ fn failed_live_selection_restores_working_device_publishes_rejection_and_stops_r
         }
         Ok(stream)
     });
+    state
+}
+
+#[kithara::test]
+fn failed_live_selection_restores_working_device_publishes_rejection_and_stops_retrying() {
+    let denied_attempts = Arc::new(AtomicUsize::new(0));
+    let mut state = denied_device_state(Arc::clone(&denied_attempts));
 
     let bus = EventBus::default();
     let mut events = bus.subscribe::<SessionEvent>();
@@ -199,6 +203,63 @@ fn failed_live_selection_restores_working_device_publishes_rejection_and_stops_r
     assert!(
         events.try_recv().is_err(),
         "restoring the previous route after rejection must not emit a route change"
+    );
+
+    for _ in 0..3 {
+        tick_session(&mut state).expect("running restored route must not retry rejected device");
+    }
+    assert_eq!(denied_attempts.load(Ordering::SeqCst), 1);
+    render_block(&mut state, 0);
+}
+
+#[kithara::test]
+fn deferred_pending_selection_terminal_failure_restores_working_device() {
+    let denied_attempts = Arc::new(AtomicUsize::new(0));
+    let mut state = denied_device_state(Arc::clone(&denied_attempts));
+
+    let bus = EventBus::default();
+    let mut events = bus.subscribe::<SessionEvent>();
+    register_with_bus(&mut state, bus);
+
+    let working = OutputDeviceSelection::Named(OutputDeviceId::from("usb:1".to_owned()));
+    ask(&mut state, HostCommand::SetOutputDevice(working.clone())).expect("switch to usb:1");
+    assert!(events.try_recv().is_ok());
+    render_block(&mut state, 0);
+    tick_session(&mut state).expect("commit working route");
+
+    // Hold the active stream so prepare_route_restart defers as Pending.
+    let held_stream = state.stream.take().expect("active working stream");
+    let denied = OutputDeviceSelection::Named(OutputDeviceId::from("usb:denied".to_owned()));
+    ask(&mut state, HostCommand::SetOutputDevice(denied.clone()))
+        .expect("deferred selection stays pending while previous processor is held");
+    assert_eq!(state.output_phase, OutputPhase::Starting);
+    assert!(state.stream.is_none());
+    assert_eq!(state.root_view.output_device().requested, denied);
+    assert_eq!(denied_attempts.load(Ordering::SeqCst), 0);
+
+    drop(held_stream);
+    let err = tick_session(&mut state).expect_err("deferred terminal failure must be surfaced");
+    assert!(matches!(err, SessionError::RestartFailed { .. }));
+
+    let snapshot = state.root_view.output_device();
+    assert_eq!(snapshot.requested, working);
+    assert_eq!(
+        snapshot
+            .active
+            .as_ref()
+            .expect("restored working device")
+            .id
+            .as_ref(),
+        "usb:1"
+    );
+    assert!(snapshot.reroute_reason.as_deref().is_some_and(|reason| {
+        reason.contains("usb:denied") && reason.contains("permission denied")
+    }));
+    assert_eq!(state.output_phase, OutputPhase::Running);
+    assert!(state.stream.is_some());
+    assert!(
+        events.try_recv().is_err(),
+        "restoring the previous route after deferred rejection must not emit a route change"
     );
 
     for _ in 0..3 {

@@ -119,28 +119,45 @@ impl CpalStream {
     }
 
     pub(in crate::session::native_engine) fn start(
-        mut self,
+        self,
         processor: SessionProcessor,
     ) -> Result<NativeStream, cpal::Error> {
-        if let Err(processor) = self.install.try_push(processor) {
-            drop(processor);
-            return Err(cpal::Error::with_message(
-                ErrorKind::BackendError,
-                "native processor installation is still occupied",
-            ));
+        let (install, stream) =
+            start_with_play(self.install, self.stream, processor, StreamTrait::play)?;
+        Ok(CpalStream {
+            stream,
+            install,
+            ..self
         }
-        probe::register_probes();
-        if let Err(error) = self.stream.play() {
-            drop(self);
-            return Err(error);
-        }
-        Ok(self.into())
+        .into())
     }
 
     /// Probes and pauses the CPAL stream with `Stream::pause()` before idle cleanup drops it.
     pub(in crate::session::native_engine) fn suspend(&mut self) -> Result<bool, String> {
         pause_if_supported(&mut self.pause_supported, || self.stream.pause())
     }
+}
+
+pub(in crate::session::native_engine) fn start_with_play<T>(
+    mut install: HeapProd<SessionProcessor>,
+    stream: T,
+    processor: SessionProcessor,
+    play: impl FnOnce(&T) -> Result<(), cpal::Error>,
+) -> Result<(HeapProd<SessionProcessor>, T), cpal::Error> {
+    if let Err(processor) = install.try_push(processor) {
+        drop(processor);
+        return Err(cpal::Error::with_message(
+            ErrorKind::BackendError,
+            "native processor installation is still occupied",
+        ));
+    }
+    probe::register_probes();
+    if let Err(error) = play(&stream) {
+        drop(install);
+        drop(stream);
+        return Err(error);
+    }
+    Ok((install, stream))
 }
 
 fn next_stream_id() -> u64 {

@@ -264,11 +264,18 @@ pub(crate) struct PendingRouteChange {
     pub(crate) previous_route: kithara_play::RouteDescription,
 }
 
+#[derive(Clone, Debug)]
+pub(crate) struct PendingSelectionRollback {
+    pub(crate) previous_device: crate::OutputDeviceSnapshot,
+    pub(crate) previous_fallback: bool,
+}
+
 pub(crate) struct SessionState<T, S> {
     pub(crate) settled: Vec<crate::HostSettled>,
     pub(crate) output_device: crate::OutputDeviceSnapshot,
     pub(crate) pending_route_change: Option<PendingRouteChange>,
     pub(crate) pending_fallback: bool,
+    pub(crate) pending_selection_rollback: Option<PendingSelectionRollback>,
     /// The single clock read and delivery leads for the current owner pass.
     pub(crate) iteration_clock: Option<crate::PassClock>,
     /// Wall-time delivery lead, absent for a runtime that drains before rendering.
@@ -359,6 +366,7 @@ impl<T, S> SessionState<T, S> {
             output_device: crate::OutputDeviceSnapshot::default(),
             pending_route_change: None,
             pending_fallback: false,
+            pending_selection_rollback: None,
             timeline: SessionTimeline::new(settings.config().trajectory()),
             tempo_admission: crate::owner::tempo::TempoAdmission::default(),
             settings,

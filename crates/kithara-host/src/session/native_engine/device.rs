@@ -324,6 +324,7 @@ fn select_format(
 #[cfg(test)]
 mod tests {
     use kithara_test_utils::kithara;
+    use ringbuf::{HeapRb, traits::Split};
 
     use super::*;
 
@@ -399,7 +400,7 @@ mod tests {
         };
         let mut attempts = Vec::new();
         let mut default_count = 0;
-        let processor = start_output(
+        let stream = start_output(
             &mut route,
             [(crate::OutputDeviceId::from("usb:lost".to_owned()), "named")],
             || {
@@ -408,15 +409,24 @@ mod tests {
             },
             |device| {
                 attempts.push(device);
+                let (install, incoming) = HeapRb::new(1).split();
                 let processor = ctx
                     .activate(info)
                     .map_err(|error| StartDeviceError::Graph(error.to_string()))?;
                 assert!(ctx.is_active());
-                if device == "named" {
-                    drop(processor);
-                    return Err(cpal::Error::new(kind).into());
-                }
-                Ok((processor, Some(default_info())))
+                let started = crate::session::native_engine::cpal::start_with_play(
+                    install,
+                    incoming,
+                    processor,
+                    |_| {
+                        if device == "named" {
+                            Err(cpal::Error::new(kind))
+                        } else {
+                            Ok(())
+                        }
+                    },
+                )?;
+                Ok((started, Some(default_info())))
             },
         )
         .expect("default recovers a play-time device loss after processor release");
@@ -429,7 +439,7 @@ mod tests {
         assert!(route.reroute_reason.as_deref().is_some_and(|reason| {
             reason.contains("usb:lost") && reason.contains("System Default")
         }));
-        drop(processor);
+        drop(stream);
     }
 
     #[kithara::test]

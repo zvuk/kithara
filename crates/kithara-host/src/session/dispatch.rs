@@ -9,7 +9,7 @@ use tracing::{debug, trace, warn};
 use super::{
     context::GraphError,
     protocol::{HostMailbox, SessionError, SessionSampleRate, StartStreamFn, StreamStartError},
-    state::{DeckNode, OutputPhase, SessionState, SessionStream},
+    state::{DeckNode, OutputPhase, PendingSelectionRollback, SessionState, SessionStream},
     transport::{self, RouteRestartStatus},
 };
 use crate::{DeckId, HostOwner, HostSettled, session::context::SessionGraph};
@@ -155,10 +155,7 @@ pub(crate) fn tick_session<T, S>(state: &mut SessionState<T, S>) -> Result<(), S
         if let Err(err) = restart_stream_inner(state) {
             warn!(?err, "[KITHARA-ROUTE] deferred stream restart failed");
             if !err.is_recoverable() {
-                state.output_phase = OutputPhase::Idle;
-                state.output_device.reroute_reason = Some(err.to_string());
-                state.pending_route_change = None;
-                state.publish_root();
+                handle_terminal_restart_failure(state, &err, err.to_string());
             }
             return Err(SessionError::RestartFailed {
                 reason: "deferred stream restart".into(),
@@ -242,12 +239,19 @@ pub(crate) fn select_output_device<T, S>(
             ..Default::default()
         };
         state.pending_fallback = false;
+        state.pending_selection_rollback = None;
         state.publish_root();
         return Ok(());
     }
-    let previous_device = state.output_device.clone();
-    let previous_fallback = state.pending_fallback;
-    let had_working_route = previous_device.active.is_some() || state.stream.is_some();
+    let rollback = state.pending_selection_rollback.take().or_else(|| {
+        let had_working_route = state.output_device.active.is_some() || state.stream.is_some();
+        had_working_route.then(|| PendingSelectionRollback {
+            previous_device: state.output_device.clone(),
+            previous_fallback: state.pending_fallback,
+        })
+    });
+    state.pending_selection_rollback =
+        rollback.filter(|entry| entry.previous_device.requested != selection);
     state.record_route_change(RouteChangeReason::Override);
     state.output_device = crate::OutputDeviceSnapshot {
         requested: selection.clone(),
@@ -262,25 +266,7 @@ pub(crate) fn select_output_device<T, S>(
                 "Audio output {} could not be opened: {error}",
                 selection_label(&selection)
             );
-            state.pending_route_change = None;
-            if had_working_route && previous_device.requested != selection {
-                state.output_device = crate::OutputDeviceSnapshot {
-                    requested: previous_device.requested,
-                    active: None,
-                    fell_back_to_default: previous_device.fell_back_to_default,
-                    reroute_reason: Some(rejection.clone()),
-                };
-                state.pending_fallback = previous_fallback;
-                if let Err(restore_err) = reopen_output_inner(state)
-                    && !restore_err.is_recoverable()
-                {
-                    state.output_phase = OutputPhase::Idle;
-                }
-            } else {
-                state.output_phase = OutputPhase::Idle;
-            }
-            state.output_device.reroute_reason = Some(rejection);
-            state.publish_root();
+            handle_terminal_restart_failure(state, &error, rejection);
             Err(SessionError::RestartFailed {
                 reason: "output selection".to_owned(),
                 r#source: error.to_string(),
@@ -293,6 +279,38 @@ pub(crate) fn select_output_device<T, S>(
                 r#source: error.to_string(),
             })
         }
+    }
+}
+
+fn handle_terminal_restart_failure<T, S>(
+    state: &mut SessionState<T, S>,
+    error: &RestartError,
+    fallback_reason: String,
+) {
+    state.pending_route_change = None;
+    if let Some(rollback) = state.pending_selection_rollback.take() {
+        let rejection = format!(
+            "Audio output {} could not be opened: {error}",
+            selection_label(&state.output_device.requested)
+        );
+        state.output_device = crate::OutputDeviceSnapshot {
+            requested: rollback.previous_device.requested,
+            active: None,
+            fell_back_to_default: rollback.previous_device.fell_back_to_default,
+            reroute_reason: Some(rejection.clone()),
+        };
+        state.pending_fallback = rollback.previous_fallback;
+        if let Err(restore_err) = reopen_output_inner(state)
+            && !restore_err.is_recoverable()
+        {
+            state.output_phase = OutputPhase::Idle;
+        }
+        state.output_device.reroute_reason = Some(rejection);
+        state.publish_root();
+    } else {
+        state.output_phase = OutputPhase::Idle;
+        state.output_device.reroute_reason = Some(fallback_reason);
+        state.publish_root();
     }
 }
 
@@ -325,10 +343,7 @@ pub(crate) fn resume_suspended_output<T, S>(
 fn reopen_output<T, S>(state: &mut SessionState<T, S>, reason: &str) -> Result<(), SessionError> {
     reopen_output_inner(state).map_err(|err| {
         if !err.is_recoverable() {
-            state.output_phase = OutputPhase::Idle;
-            state.output_device.reroute_reason = Some(err.to_string());
-            state.pending_route_change = None;
-            state.publish_root();
+            handle_terminal_restart_failure(state, &err, err.to_string());
         }
         SessionError::RestartFailed {
             reason: reason.to_owned(),
@@ -388,6 +403,11 @@ fn restart_stream_inner<T, S>(state: &mut SessionState<T, S>) -> Result<(), Rest
             return Ok(());
         }
         ctx.acknowledge_output();
+        if state.pending_fallback {
+            state.output_device.commit_fallback();
+            state.pending_fallback = false;
+        }
+        state.pending_selection_rollback = None;
         state.output_phase = OutputPhase::Running;
         state.publish_route_change();
         state.publish_root();
@@ -425,15 +445,6 @@ fn restart_stream_inner<T, S>(state: &mut SessionState<T, S>) -> Result<(), Rest
             return Err(error.into());
         }
     };
-    if state.pending_fallback {
-        state.output_device.commit_fallback();
-        state.pending_fallback = false;
-    } else if !was_fell_back
-        && state.output_device.fell_back_to_default
-        && let Some(change) = &mut state.pending_route_change
-    {
-        change.reason = RouteChangeReason::OldDeviceUnavailable;
-    }
     state.stream = Some(stream);
     #[cfg(target_arch = "wasm32")]
     let starting = state
@@ -442,6 +453,19 @@ fn restart_stream_inner<T, S>(state: &mut SessionState<T, S>) -> Result<(), Rest
         .is_some_and(SessionGraph::output_starting);
     #[cfg(not(target_arch = "wasm32"))]
     let starting = false;
+    if starting {
+        if state.pending_fallback {
+            state.output_device.fell_back_to_default = was_fell_back;
+        }
+    } else if state.pending_fallback {
+        state.output_device.commit_fallback();
+        state.pending_fallback = false;
+    } else if !was_fell_back
+        && state.output_device.fell_back_to_default
+        && let Some(change) = &mut state.pending_route_change
+    {
+        change.reason = RouteChangeReason::OldDeviceUnavailable;
+    }
     publish_restarted_output(state, starting);
     trace_stream_info(state, "restart-stream");
     debug!(
@@ -455,6 +479,7 @@ fn restart_stream_inner<T, S>(state: &mut SessionState<T, S>) -> Result<(), Rest
 fn publish_restarted_output<T, S>(state: &mut SessionState<T, S>, starting: bool) {
     if !starting {
         state.reserved_session_grid = None;
+        state.pending_selection_rollback = None;
     }
     state.output_phase = if starting {
         OutputPhase::Starting
