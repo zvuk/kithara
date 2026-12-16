@@ -11,6 +11,7 @@ use kithara_effects::{
     glue_compressor::{GlueCompressor, GlueCompressorConfig, GlueCompressorParam},
     phaser::{self, Phaser, PhaserConfig},
     reverb::{Decay, Reverb, ReverbConfig, Width},
+    saturator::{Drive, Saturator, SaturatorConfig},
     sub_mono::{Frequency, SubMono, SubMonoConfig},
 };
 use kithara_test_utils::{bufpool::pools, kithara};
@@ -252,6 +253,62 @@ fn sub_mono_process_set_retune_reset_and_tail_retirement_never_allocate() {
                 )
                 .unwrap();
         }
+    });
+    assert!(
+        left.iter()
+            .chain(&right)
+            .all(|sample| sample.to_bits() == 0)
+    );
+}
+
+#[kithara::test(native)]
+fn saturator_process_set_retune_reset_silence_and_tail_retirement_never_allocate() {
+    let mut saturator = Saturator::new(
+        NonZeroU32::new(44_100).unwrap(),
+        NonZeroU32::new(96_000).unwrap(),
+        SaturatorConfig::default(),
+    )
+    .unwrap();
+    let active_left = [0.9_f32; 513];
+    let active_right = [-0.7_f32; 513];
+    let silence = [0.0_f32; 4096];
+    let mut left = [0.0_f32; 4096];
+    let mut right = left;
+    assert_no_alloc(|| {
+        for rate in [48_000, 96_000, 1, 44_100] {
+            saturator.retune(NonZeroU32::new(rate).unwrap()).unwrap();
+        }
+        for value in [Drive::MIN, Drive::DEFAULT, Drive::MAX] {
+            saturator
+                .set(kithara_effects::FxParamChange {
+                    index: 0,
+                    value: f64::from(value),
+                })
+                .unwrap();
+        }
+        saturator
+            .process(
+                [&active_left, &active_right],
+                [&mut left[..513], &mut right[..513]],
+            )
+            .unwrap();
+        saturator.retune(NonZeroU32::new(48_000).unwrap()).unwrap();
+        assert!(!saturator.tail_exhausted());
+        while !saturator.tail_exhausted() {
+            saturator
+                .process([&silence, &silence], [&mut left, &mut right])
+                .unwrap();
+        }
+        saturator.reset();
+        for frames in [0, 1, 17, 513, 4096] {
+            saturator
+                .process(
+                    [&silence[..frames], &silence[..frames]],
+                    [&mut left[..frames], &mut right[..frames]],
+                )
+                .unwrap();
+        }
+        assert!(saturator.tail_exhausted());
     });
     assert!(
         left.iter()

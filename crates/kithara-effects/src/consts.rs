@@ -103,3 +103,78 @@ pub(crate) const GLUE_MAKEUP_SECONDS: f64 = 1.0;
 pub(crate) const GLUE_KNEE_DB: f64 = 6.0;
 pub(crate) const GLUE_SETTLED_DB: f64 = 0.01;
 pub(crate) const GLUE_FLUSH_DB: f64 = 1e-12;
+
+/// Factor by which the saturator curve runs above the base rate.
+pub(crate) const SATURATOR_OVERSAMPLING: usize = 8;
+/// Gain that restores the level of a zero-stuffed oversampled plane.
+pub(crate) const SATURATOR_OVERSAMPLING_GAIN: f32 = 8.0;
+/// Base frames per saturator span.
+pub(crate) const SATURATOR_CHUNK_FRAMES: usize = 64;
+/// Oversampled frames per saturator span, the length of its stack scratch.
+pub(crate) const SATURATOR_OVERSAMPLED_FRAMES: usize =
+    SATURATOR_CHUNK_FRAMES * SATURATOR_OVERSAMPLING;
+/// Level raise into the saturator curve at full Drive: 12 dB, `10^(12/20)`.
+/// Drive `d` raises the level by this to the power `d`.
+pub(crate) const SATURATOR_DRIVE_GAIN: f64 = 3.981_071_705_534_972_2;
+/// Time constant of the input and shaped power averages that match loudness.
+pub(crate) const SATURATOR_MATCH_SECONDS: f64 = 0.3;
+/// Power added to both averages, so the matching gain stays finite through
+/// silence: a stereo frame of eight oversampled samples at about -100 dBFS.
+pub(crate) const SATURATOR_POWER_FLOOR: f32 = 1e-9;
+/// Largest input magnitude the saturator takes, +60 dBFS; louder samples are
+/// clamped so oversampled planes and power averages stay finite.
+pub(crate) const SATURATOR_INPUT_LIMIT: f32 = 1024.0;
+/// Glide of a saturator Drive change and of its fade to and from the input:
+/// the shared one-pole at its default time, settling at the finest step.
+pub(crate) const SATURATOR_SMOOTHING: SmootherConfig = SmootherConfig {
+    smooth_seconds: DEFAULT_SMOOTH_SECONDS,
+    settle_ratio: MIN_SETTLE_RATIO,
+};
+/// Twelfth-order elliptic low-pass at eight times the base rate, as
+/// `[b0, b1, b2, a1, a2]` sections with the gain spread evenly: 0.05 dB
+/// ripple up to 0.43 of the base rate and about 110 dB down from 0.55 of it.
+/// The corner scales with the rate, so one set serves every rate.
+pub(crate) const SATURATOR_LOW_PASS: [[f64; 5]; 6] = [
+    [
+        0.14206936164525222,
+        0.06517486380329553,
+        0.1420693616452522,
+        -1.7938320956424354,
+        0.8075300912460315,
+    ],
+    [
+        0.14206936164525222,
+        -0.18960056383103727,
+        0.1420693616452522,
+        -1.8055871916737527,
+        0.8395440509897725,
+    ],
+    [
+        0.14206936164525222,
+        -0.23777626296595097,
+        0.14206936164525225,
+        -1.8230380883271078,
+        0.8858147709259413,
+    ],
+    [
+        0.14206936164525222,
+        -0.25224595693150725,
+        0.14206936164525222,
+        -1.8405262736714731,
+        0.9290093698239679,
+    ],
+    [
+        0.14206936164525222,
+        -0.2577753877807001,
+        0.1420693616452522,
+        -1.8565976778618956,
+        0.9626083916751602,
+    ],
+    [
+        0.14206936164525222,
+        -0.259804748112205,
+        0.14206936164525222,
+        -1.8733947106791387,
+        0.9884222251017979,
+    ],
+];

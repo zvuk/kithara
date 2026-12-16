@@ -4,7 +4,7 @@ use kithara_bufpool::{PoolError, PoolRegion};
 
 use crate::{
     DeckEffect, FxParamDescriptor, chorus::ChorusError, glue_compressor::GlueCompressorError,
-    phaser::PhaserError, reverb::ReverbError, sub_mono::SubMonoError,
+    phaser::PhaserError, reverb::ReverbError, saturator::SaturatorError, sub_mono::SubMonoError,
 };
 
 /// One declared parameter of a rack slot: its immutable domain and initial value.
@@ -83,6 +83,8 @@ pub enum FxPrepareError {
     Phaser(#[from] PhaserError),
     #[error(transparent)]
     SubMono(#[from] SubMonoError),
+    #[error(transparent)]
+    Saturator(#[from] SaturatorError),
     #[error("FX slot {slot} declared parameters disagree with prepared processor")]
     ParameterMismatch { slot: usize },
     #[error(transparent)]
