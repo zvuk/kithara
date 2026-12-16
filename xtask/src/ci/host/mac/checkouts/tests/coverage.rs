@@ -739,6 +739,7 @@ mod api {
         }
     }
 
+    #[cfg(target_os = "macos")]
     #[test]
     fn a_recent_terminal_checkout_with_only_an_idle_heartbeat_can_retire() {
         let root = tempfile::tempdir().unwrap();

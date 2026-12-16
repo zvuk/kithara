@@ -19,31 +19,22 @@ and pins under `/Volumes/KitharaCI/services` and publishes the profile where the
 lanes read it. Run the rest in the logged-in `kithara-ci` GUI session, against
 those installed copies.
 
-On the Linux host, the image is built from the pins alone: `RUST_VERSION` and
-`RUST_BASE_DIGEST` select the base, every tool version arrives as a build
-argument. The runners name the floating tag — the toolchain image and
-its runner siblings — never the pin, so a pin bump cannot strand a lane on an image
-nobody built: the pin says what to build, the floating tag says what to run,
-and whatever builds an image moves the tag onto it.
+Linux images use pinned `RUST_VERSION`, `RUST_BASE_DIGEST` and tool build
+arguments. Runners select floating tags; image builds advance those tags so
+a pin bump cannot select an image that has not been built.
 
-Xcode follows the host installation rather than an exact repository version gate.
-Every Apple lane reports its version and requires completed first-launch setup.
-Target snapshot keys include the actual Xcode and macOS SDK builds; dependency
-source snapshots remain independent of the Apple toolchain. After an Xcode
-installation or update, finish its licence and first-launch components through
-host setup before admitting Apple jobs.
+Apple lanes report the installed Xcode version and require its licence and
+first-launch setup, including after updates. Target snapshots include actual
+Xcode and macOS SDK builds; dependency source snapshots do not.
 
-Declared lanes select the checkout's nextest pin in child `PATH` from a
-versioned cache scoped to trust and host platform. A cache miss installs it as
-the CI user into that cache while host setup retains ownership of global tools
-and privileged fleet provisioning.
+Lanes select the checkout's nextest pin in child `PATH` from a trust/platform
+cache, installing misses as the CI user. Host setup owns global tools and
+privileged provisioning.
 
 ## Provisioning
 
-`ci host provision` rolls out the commit it runs on. macOS reinstalls services,
-rewrites native runner config and reloads agents; Linux builds profile images,
-prepares cache mounts for the job user and installs units. Every step is
-idempotent, so no-op runs take seconds.
+`ci host provision` idempotently rolls out its commit: macOS installs services,
+runner config and agents; Linux installs profile images, job cache mounts and units.
 
 Pipelines never run it on a push: GitLab runs `host:provision` only on a default
 branch pipeline with `KITHARA_PROVISION=1`, and GitHub runs the manual `Host`
@@ -286,13 +277,10 @@ Refresh the host's source before restarting the stack.
 Policy checks and routine counters read the pinned kache daemon's IPC
 statistics on Unix. They do not run `kache stats --json`, whose disk accounting
 walks blobs and synchronizes Linux extents. Full event reports remain available.
-Maintenance owns a foreground daemon in a short private runtime, disables
-its opportunistic auto-GC, and reads one `kache gc --json` result. A busy or
-skipped collector is not recorded as successful collection. No second
-`stats --json` extent walk is needed. Stop failures and timeouts terminate and
-reap only the owned foreground process group; another collector's lock remains
-untouched. Collection failures keep that scope's accounting unknown and do not
-prevent maintenance of other scopes.
+Maintenance owns a foreground daemon with a short private runtime and auto-GC
+disabled. One `kache gc --json` result supplies accounting; busy/skipped GC
+fails. Stop failures and timeouts reap only the owned process group, preserving
+foreign locks. Failed scopes keep unknown accounting; other scopes continue.
 
 The compiler cache has no age rule: a hit does not renew an object's date, so
 an age rule expires first the entries every build reads. The evictor keeps
@@ -435,14 +423,10 @@ follows the name is outside it, and the order matters:
 1. Set `gitlab_branch` on the host, then `ci host mac activate-bridge`.
 1. Delete the old branch last.
 
-Completed project-scoped pipeline checkouts with no published iOS retention
-marker can retire immediately after terminal API evidence, a second unchanged
-snapshot, an exclusive lease fence and idle-tree checks. A young idle heartbeat
-is not an active lease. Published iOS handoffs keep their existing retention;
-running jobs, live lease holders and uncertain API/liveness evidence remain
-protected. The API server clock continues to validate timestamps and retention.
+Terminal checkouts without an iOS retention marker need no age lease. Removal
+still requires unchanged terminal API snapshots, an exclusive lease fence and
+an idle tree. Published handoffs retain their server-clock retention; active
+jobs, lease holders and uncertain evidence remain protected.
 
-When several volumes reach the same pressure tier, health and cleanup select
-the one with the least available space. APFS shared-container free space is
-not summed across volumes, and cache reclamation uses that volume's shortfall
-against the configured free-space floor rather than its logical quota usage.
+Health and cleanup use the least-free volume and its shortfall against the
+free-space floor. APFS shared-container free space is never summed across volumes.
