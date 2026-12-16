@@ -42,6 +42,12 @@ pub enum DecodeErrorKind {
     BackendStatus,
     Interrupted,
     Backend,
+    /// A refused HTTP fetch, with its status and `Retry-After` hint, so a
+    /// recovery classification survives the reduction to a copyable kind.
+    Refused {
+        status: u16,
+        retry_after_secs: Option<u64>,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

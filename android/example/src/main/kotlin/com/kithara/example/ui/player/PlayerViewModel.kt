@@ -460,9 +460,9 @@ internal class PlayerViewModel(application: Application) : AndroidViewModel(appl
             )
         }
         if (status !is TrackStatus.Failed) return
-        Log.w(TAG, "Track $itemId failed: ${status.reason}")
+        Log.w(TAG, "Track $itemId failed: ${status.failure.detail}")
         if (itemId == _uiState.value.currentTrackId) {
-            setLocalError(status.reason)
+            setLocalError(status.failure.detail)
         }
     }
 
@@ -493,7 +493,7 @@ internal class PlayerViewModel(application: Application) : AndroidViewModel(appl
             is KitharaItemEvent.Error -> {
                 val state = _uiState.value
                 if (itemId == state.currentTrackId && state.errorMessage == null) {
-                    setLocalError(event.message)
+                    setLocalError(event.failure.detail)
                 }
             }
         }

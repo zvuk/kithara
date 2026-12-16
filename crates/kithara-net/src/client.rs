@@ -1,12 +1,15 @@
 use async_trait::async_trait;
 use bytes::{Bytes, BytesMut};
 use futures::StreamExt;
-use http::{Method, Request, Response, StatusCode, header::InvalidHeaderValue};
+use http::{
+    Method, Request, Response, StatusCode,
+    header::{InvalidHeaderValue, RETRY_AFTER},
+};
 use kithara_bufpool::{HasPool, PoolRegion};
 use kithara_platform::{
     CancelToken,
     sync::Arc,
-    time::{Duration, Instant, timeout},
+    time::{Duration, Instant, SystemTime, timeout},
 };
 use url::{Position, Url};
 
@@ -184,8 +187,15 @@ impl RawHttp {
 
         let ok = accepts_response_status(status.as_u16(), accept_partial);
         if !ok {
+            let retry_after_secs = NetError::retry_after_for_status(
+                status.as_u16(),
+                resp.headers()
+                    .get(RETRY_AFTER)
+                    .and_then(|value| value.to_str().ok()),
+                SystemTime::now(),
+            );
             let body = error_body(resp, self.options.inactivity_timeout).await;
-            return Err(status_error(url, status.as_u16(), body));
+            return Err(status_error(url, status.as_u16(), body, retry_after_secs));
         }
 
         if consts::ENCODING_HEADER_TRACKS_BODY {

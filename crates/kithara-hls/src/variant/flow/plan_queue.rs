@@ -83,6 +83,13 @@ impl PlanQueue {
         state.retired.retire(displaced);
     }
 
+    /// Put `planned` back on the plan that is current while this lock is held.
+    pub(in crate::variant) fn requeue_current(&self, planned: PlannedFetch) -> bool {
+        let mut guard = self.lock();
+        let revision = PlanRevision(guard.revision.load(Ordering::Relaxed));
+        guard.requeue_if_current(planned, revision)
+    }
+
     pub(in crate::variant) fn lock(&self) -> PlanGuard<'_> {
         let state = self.state.lock();
         PlanGuard {

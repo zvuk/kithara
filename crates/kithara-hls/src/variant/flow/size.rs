@@ -68,7 +68,10 @@ where
     }
 
     fn exact_byte_demand_published(&self, byte: u64) -> Option<ExactByteDemand> {
-        if self.range_has_failed(&(byte..byte.saturating_add(1))) {
+        if self
+            .range_failure(&(byte..byte.saturating_add(1)))
+            .is_some()
+        {
             return None;
         }
         if self.init_descriptor_at(byte).is_some() {

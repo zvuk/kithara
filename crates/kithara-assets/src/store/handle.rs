@@ -3,7 +3,10 @@
 use std::{future::Future, num::NonZeroUsize, ops::Range, path::Path, sync::atomic::AtomicU64};
 
 use kithara_bufpool::HasPool;
-use kithara_platform::{sync::Arc, tokio::sync::mpsc};
+use kithara_platform::{
+    sync::Arc,
+    tokio::sync::{mpsc, watch},
+};
 use kithara_storage::StorageError;
 use rangemap::RangeSet;
 
@@ -67,8 +70,8 @@ where
     #[cfg(not(target_arch = "wasm32"))]
     Disk {
         store: super::disk::DiskStore<S>,
-        base: Option<Arc<crate::backend::DiskAssetStore>>,
         offline: super::disk::OfflineRuntime,
+        base: Option<Arc<crate::backend::DiskAssetStore>>,
     },
     Memory {
         store: MemStore<S>,
@@ -163,6 +166,23 @@ where
         }
     }
 
+    /// Releases this handle without waiting for other store or resource owners.
+    ///
+    /// The returned watch disconnects after the final disk backend owner has
+    /// checkpointed and released its fields. Await `changed()` only after the
+    /// caller has released any other handles it owns. Memory stores disconnect
+    /// immediately. No value is sent through this completion watch.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[must_use]
+    pub fn close(self) -> watch::Receiver<()> {
+        let finished = match &self.inner.backend {
+            StoreBackendInner::Disk { base, .. } => base.as_ref().map(|base| base.released()),
+            StoreBackendInner::Memory { .. } => None,
+        };
+        drop(self);
+        finished.unwrap_or_else(|| watch::channel(()).1)
+    }
+
     /// Delete the entire asset directory.
     ///
     /// # Errors
@@ -220,6 +240,15 @@ where
             return Err(AssetsError::InvalidKey);
         }
         delegate_to_store!(self, remove_resource, key)
+    }
+
+    /// Invalidate a missing resource only if no shared writer or readable generation owns it.
+    /// Returns whether the stale resource and its availability voucher were removed.
+    ///
+    /// # Errors
+    /// Returns an error for absolute keys or when inspection or removal fails.
+    pub fn invalidate_unopenable(&self, key: &ResourceKey) -> AssetsResult<bool> {
+        delegate_to_store!(self, invalidate_unopenable, key)
     }
 
     /// Inspect the current resource state.
@@ -523,5 +552,47 @@ mod tests {
 
         assert!(store.is_same(&clone));
         assert!(!store.is_same(&other));
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[kithara::test(native, flash(false))]
+    fn close_notifies_after_store_and_resource_owners_release() {
+        use crate::{AcquisitionResult, ResourceKey, WriteSide};
+
+        let dir = tempfile::tempdir().expect("cache directory");
+        let store = AssetStore::builder(crate::test_pools::pools())
+            .backend(StorageBackend::Disk {
+                root: dir.path().into(),
+            })
+            .build();
+        let other = store.clone();
+        let key = ResourceKey::relative("close-test", "segment.bin");
+        let AcquisitionResult::Pending(writer) =
+            store.acquire_resource(&key, None).expect("writer")
+        else {
+            panic!("a new resource has a writer");
+        };
+        let finished = store.close();
+        assert!(
+            finished.has_changed().is_ok(),
+            "close returns with another owner live"
+        );
+        drop(other);
+        assert!(
+            finished.has_changed().is_ok(),
+            "the writer still owns the backend"
+        );
+        writer.write_at(0, b"persisted").expect("write");
+        drop(writer.commit(Some(9)).expect("commit"));
+        assert!(
+            finished.has_changed().is_err(),
+            "last release finishes the checkpoint"
+        );
+        assert_eq!(
+            std::fs::read(dir.path().join("close-test/segment.bin")).expect("committed bytes"),
+            b"persisted"
+        );
+        std::fs::remove_dir_all(dir.path()).expect("closed cache is removable");
+        assert!(!dir.path().exists());
     }
 }

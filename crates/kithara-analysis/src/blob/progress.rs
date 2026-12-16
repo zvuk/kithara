@@ -57,6 +57,7 @@ fn narrow(
         .maybe_beat(served(tags.beat(), active.beat()))
         .maybe_key(served(tags.key(), active.key()))
         .maybe_energy(served(tags.energy(), active.energy()))
+        .maybe_weighted_loudness(served(tags.weighted_loudness(), active.weighted_loudness()))
         .maybe_loudness(served(tags.loudness(), active.loudness()))
         .maybe_bounds(served(tags.bounds(), active.bounds()))
         .build();
@@ -68,6 +69,7 @@ fn narrow(
         && stored.key().is_none()
         && stored.energy().is_none()
         && stored.loudness().is_none()
+        && stored.weighted_loudness().is_none()
         && stored.active_bounds().is_none();
     if nothing_served && !(blank && *active == AnalysisFingerprint::default()) {
         return Err(BlobError::Fingerprint);
@@ -93,6 +95,12 @@ fn narrow(
                 .cloned(),
         )
         .maybe_key(stored.key().filter(|_| fingerprint.key().is_some()))
+        .maybe_weighted_loudness(
+            fingerprint
+                .weighted_loudness()
+                .and_then(|_| stored.weighted_loudness())
+                .cloned(),
+        )
         .maybe_loudness(
             stored
                 .loudness()

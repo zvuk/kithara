@@ -247,11 +247,11 @@ private final class SeekBoundaryCapture: @unchecked Sendable {
         case .itemDidPlayToEnd:
             reachedEnd = true
         case let .trackStatusChanged(itemId, status):
-            if case let .failed(reason) = status {
-                failures.append("item \(itemId) failed: \(reason)")
+            if case let .failed(failure) = status {
+                failures.append("item \(itemId) failed: \(failure.detail)")
             }
-        case let .itemDidFail(itemId):
-            failures.append("item \(itemId.map(String.init) ?? "unknown") failed")
+        case let .itemDidFail(itemId, failure):
+            failures.append("item \(itemId.map(String.init) ?? "unknown") failed: \(failure.detail)")
         case let .error(message):
             failures.append(message)
         default:

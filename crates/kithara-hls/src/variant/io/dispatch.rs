@@ -358,7 +358,7 @@ where
                     error = %err,
                     "resource cannot be acquired; settling as failed"
                 );
-                let _ = handle.into_failed();
+                let _ = handle.into_failed(None);
                 ctx.signal.fire();
             }
         }

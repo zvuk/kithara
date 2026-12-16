@@ -3,6 +3,7 @@
 #![cfg_attr(all(rtsan, not(rtsan_standalone)), feature(sanitize))]
 
 mod error;
+mod failure;
 mod guard;
 mod peer;
 #[cfg(test)]
@@ -30,6 +31,7 @@ pub use api::{
     TrackBinding, TrackRef, TransportRevision, WaitingReason,
 };
 pub use error::PlayError;
+pub use failure::{SourceFailure, SourceFailureKind, find_net_cause};
 pub use kithara_assets::{
     AssetLayout, DefaultLayout, OfflinePinKey, OfflinePinRecord, OfflinePinState,
 };

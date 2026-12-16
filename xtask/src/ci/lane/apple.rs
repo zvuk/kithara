@@ -76,8 +76,32 @@ pub(crate) fn swift_test(
         .arg("--cache-path")
         .arg(swiftpm_cache)
         .arg("--xunit-output")
-        .arg(&report);
-    process.run_command(&mut command, "Swift package tests")
+        .arg(&report)
+        .args(["--skip", "PlayerConstructionTests"]);
+    process.run_command(&mut command, "Swift package tests")?;
+
+    // The native scope pool is process-global. A separate runner keeps the
+    // lifecycle regression independent of every other player-owning suite.
+    let lifecycle_report = process
+        .root()
+        .join("target/xcresult/swift-lifecycle.junit.xml");
+    verdict::with_report(
+        process.root(),
+        "apple-swift-test-lifecycle",
+        &lifecycle_report,
+        || {
+            let mut command = process.command(tools.program("swift"));
+            command
+                .env("KITHARA_LOCAL_DEV", "1")
+                .args(["test", "--disable-xctest", "--skip-build"])
+                .arg("--cache-path")
+                .arg(swiftpm_cache)
+                .arg("--xunit-output")
+                .arg(&lifecycle_report)
+                .args(["--filter", "PlayerConstructionTests"]);
+            process.run_command(&mut command, "Swift player construction lifecycle")
+        },
+    )
 }
 
 /// Run simulator tests on a device of their own, with an owned fixture server
@@ -966,10 +990,35 @@ deployment-target = "17.3"
             .iter()
             .filter(|step| step.program == "swift");
         let test = swift.next().unwrap();
-        assert!(swift.next().is_none());
         assert_eq!(test.program, "swift");
         assert_eq!(test.args[..2], ["test", "--disable-xctest"]);
         assert_eq!(test.env["KITHARA_LOCAL_DEV"], "1");
+        assert_eq!(
+            test.args[test.args.len() - 2..],
+            ["--skip", "PlayerConstructionTests"]
+        );
+        let lifecycle = swift.next().unwrap();
+        assert!(swift.next().is_none());
+        assert_eq!(
+            lifecycle.args[..3],
+            ["test", "--disable-xctest", "--skip-build"]
+        );
+        assert_eq!(lifecycle.env["KITHARA_LOCAL_DEV"], "1");
+        assert_eq!(
+            lifecycle.args[lifecycle.args.len() - 2..],
+            ["--filter", "PlayerConstructionTests"]
+        );
+        assert!(
+            test.args
+                .iter()
+                .any(|arg| arg.ends_with("swift-test.junit.xml"))
+        );
+        assert!(
+            lifecycle
+                .args
+                .iter()
+                .any(|arg| arg.ends_with("swift-lifecycle.junit.xml"))
+        );
     }
 
     #[test]
