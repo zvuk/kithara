@@ -1,6 +1,11 @@
 //! Committed native admission rules, derived from the lane catalog.
 
-use std::{collections::BTreeSet, fmt::Write as _, fs, path::Path};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt::Write as _,
+    fs,
+    path::Path,
+};
 
 use anyhow::{Context, Result, ensure};
 use clap::Args;
@@ -535,7 +540,79 @@ fn render_residuals(config: &CiProjectConfig, root: &Path, output: &mut String) 
     Ok(())
 }
 
+fn pipeline_stages(root: &Path) -> Result<BTreeMap<String, usize>> {
+    let pipeline: serde_yaml_ng::Value =
+        serde_yaml_ng::from_slice(&fs::read(root.join(".gitlab/ci/pipeline.yml"))?)?;
+    let stages = pipeline["stages"]
+        .as_sequence()
+        .context(".gitlab/ci/pipeline.yml missing stages")?;
+    let mut order = BTreeMap::new();
+    for (index, stage) in stages.iter().enumerate() {
+        let name = stage
+            .as_str()
+            .context(".gitlab/ci/pipeline.yml stage must be a string")?;
+        order.insert(name.to_owned(), index);
+    }
+    Ok(order)
+}
+
+fn gitlab_definitions(root: &Path) -> Result<BTreeMap<String, serde_yaml_ng::Mapping>> {
+    let mut definitions = BTreeMap::new();
+    for entry in fs::read_dir(root.join(".gitlab/ci"))? {
+        let path = entry?.path();
+        if path.extension().is_none_or(|ext| ext != "yml")
+            || path.file_name().is_some_and(|name| name == "catalog.yml")
+        {
+            continue;
+        }
+        let document: serde_yaml_ng::Value = serde_yaml_ng::from_slice(&fs::read(&path)?)?;
+        let Some(mapping) = document.as_mapping() else {
+            continue;
+        };
+        for (key, value) in mapping {
+            if let (Some(name), Some(entry)) = (key.as_str(), value.as_mapping()) {
+                definitions.insert(name.to_owned(), entry.clone());
+            }
+        }
+    }
+    Ok(definitions)
+}
+
+fn resolve_job_stage(
+    definitions: &BTreeMap<String, serde_yaml_ng::Mapping>,
+    name: &str,
+    seen: &mut BTreeSet<String>,
+) -> Option<String> {
+    if !seen.insert(name.to_owned()) {
+        return None;
+    }
+    let entry = definitions.get(name)?;
+    let mut stage = None;
+    if let Some(extends) = entry.get("extends") {
+        let parents: Vec<&str> = match extends {
+            serde_yaml_ng::Value::String(parent) => vec![parent.as_str()],
+            serde_yaml_ng::Value::Sequence(list) => list
+                .iter()
+                .filter_map(serde_yaml_ng::Value::as_str)
+                .collect(),
+            _ => Vec::new(),
+        };
+        for parent in parents {
+            if let Some(parent_stage) = resolve_job_stage(definitions, parent, seen) {
+                stage = Some(parent_stage);
+            }
+        }
+    }
+    if let Some(own) = entry.get("stage").and_then(serde_yaml_ng::Value::as_str) {
+        stage = Some(own.to_owned());
+    }
+    seen.remove(name);
+    stage
+}
+
 fn schedule(config: &CiProjectConfig, root: &Path, output: &mut String) -> Result<()> {
+    let stages = pipeline_stages(root)?;
+    let definitions = gitlab_definitions(root)?;
     let shared = shared_nightly_jobs(config)?;
     let mut previous = None;
     for entrypoint in &config.planning.scheduled_devices {
@@ -570,6 +647,26 @@ fn schedule(config: &CiProjectConfig, root: &Path, output: &mut String) -> Resul
             needs.push(serde_yaml_ng::to_value(
                 serde_json::json!({"job":previous,"artifacts":false}),
             )?);
+        }
+        let job_stage = resolve_job_stage(&definitions, job, &mut BTreeSet::new())
+            .with_context(|| format!("scheduled job `{job}` has no stage"))?;
+        let job_stage_index = *stages
+            .get(&job_stage)
+            .with_context(|| format!("scheduled job `{job}` uses unknown stage `{job_stage}`"))?;
+        for need in &needs {
+            let dep = need
+                .as_str()
+                .or_else(|| need["job"].as_str())
+                .with_context(|| format!("scheduled job `{job}` has malformed need"))?;
+            let dep_stage = resolve_job_stage(&definitions, dep, &mut BTreeSet::new())
+                .with_context(|| format!("needed job `{dep}` has no stage"))?;
+            let dep_stage_index = *stages
+                .get(&dep_stage)
+                .with_context(|| format!("needed job `{dep}` uses unknown stage `{dep_stage}`"))?;
+            ensure!(
+                dep_stage_index <= job_stage_index,
+                "scheduled job `{job}` (stage `{job_stage}`) cannot depend on `{dep}` in later stage `{dep_stage}`"
+            );
         }
         let target = config.planning.bindings[entrypoint]
             .iter()

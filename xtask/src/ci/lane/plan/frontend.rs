@@ -63,15 +63,25 @@ pub(super) fn verify_gitlab_vars(resolved: &Value, vars: &BTreeMap<String, Strin
     let expected = resolved["variables"]
         .as_object()
         .context("GitLab projection missing variables")?;
-    for (key, value) in vars {
+    for (key, value) in expected {
         if key.starts_with("KITHARA_ADMIT_") {
-            let want = expected
+            let want = value
+                .as_str()
+                .with_context(|| format!("GitLab projection variable {key} must be a string"))?;
+            let actual = vars
                 .get(key)
-                .and_then(Value::as_str)
-                .with_context(|| format!("unexpected frozen admission flag: {key}"))?;
+                .with_context(|| format!("missing frozen admission flag: {key}"))?;
             ensure!(
-                value == want,
+                actual == want,
                 "frozen admission flag {key} does not match the resolved plan"
+            );
+        }
+    }
+    for key in vars.keys() {
+        if key.starts_with("KITHARA_ADMIT_") {
+            ensure!(
+                expected.contains_key(key),
+                "unexpected frozen admission flag: {key}"
             );
         }
     }
@@ -88,16 +98,24 @@ pub(super) fn verify_gitlab_vars(resolved: &Value, vars: &BTreeMap<String, Strin
             "KITHARA_PIPELINE_KIND does not match the resolved plan"
         );
     }
-    if let Some(narrow) = vars.get("KITHARA_NARROW").filter(|value| !value.is_empty()) {
-        let want = expected
-            .get("KITHARA_NARROW")
-            .and_then(Value::as_str)
-            .context("unexpected KITHARA_NARROW for frozen plan")?;
-        ensure!(
-            narrow == want,
-            "KITHARA_NARROW does not match the resolved plan"
-        );
-    }
+    let want_narrow = expected.get("KITHARA_NARROW").and_then(Value::as_str);
+    let actual_narrow = vars
+        .get("KITHARA_NARROW")
+        .map(String::as_str)
+        .filter(|value| !value.is_empty());
+    ensure!(
+        actual_narrow == want_narrow,
+        "KITHARA_NARROW does not match the resolved plan"
+    );
+    let want_pr_tests = expected
+        .get("KITHARA_PR_TESTS")
+        .and_then(Value::as_str)
+        .context("GitLab projection missing KITHARA_PR_TESTS")?;
+    let actual_pr_tests = vars.get("KITHARA_PR_TESTS").map_or("", String::as_str);
+    ensure!(
+        actual_pr_tests == want_pr_tests,
+        "KITHARA_PR_TESTS does not match the resolved plan"
+    );
     Ok(())
 }
 
@@ -107,9 +125,6 @@ pub(super) fn gitlab_dotenv(resolved: &Value) -> Result<String> {
         .context("GitLab projection missing variables")?;
     let mut output = String::from("KITHARA_PLAN_VERIFIED=1\n");
     for (key, value) in variables {
-        if key == "KITHARA_PR_TESTS" {
-            continue;
-        }
         let value = value
             .as_str()
             .with_context(|| format!("GitLab projection variable {key} must be a string"))?;

@@ -1005,27 +1005,70 @@ fn gitlab_env_verification_rejects_forged_admission_flags_and_emits_verified_dot
     let gitlab =
         super::frontend::project(&catalog, &ext.ci, &plan, Fleet::Gitlab, None, None).unwrap();
 
-    let matching = BTreeMap::from([
-        ("KITHARA_ADMIT_LINUX_LINT".to_owned(), "0".to_owned()),
-        (
-            "KITHARA_PIPELINE_KIND".to_owned(),
-            "merge-request".to_owned(),
-        ),
-    ]);
+    let matching: BTreeMap<String, String> = gitlab["variables"]
+        .as_object()
+        .unwrap()
+        .iter()
+        .map(|(key, value)| (key.clone(), value.as_str().unwrap().to_owned()))
+        .collect();
     assert!(super::frontend::verify_gitlab_vars(&gitlab, &matching).is_ok());
 
-    let forged_flag = BTreeMap::from([("KITHARA_ADMIT_LINUX_LINT".to_owned(), "1".to_owned())]);
+    let mut missing_flag = matching.clone();
+    missing_flag.remove("KITHARA_ADMIT_LINUX_LINT");
+    assert!(super::frontend::verify_gitlab_vars(&gitlab, &missing_flag).is_err());
+
+    let mut forged_flag = matching.clone();
+    forged_flag.insert("KITHARA_ADMIT_LINUX_LINT".to_owned(), "1".to_owned());
     assert!(super::frontend::verify_gitlab_vars(&gitlab, &forged_flag).is_err());
 
-    let unknown_flag = BTreeMap::from([("KITHARA_ADMIT_NONEXISTENT".to_owned(), "1".to_owned())]);
+    let mut unknown_flag = matching.clone();
+    unknown_flag.insert("KITHARA_ADMIT_NONEXISTENT".to_owned(), "1".to_owned());
     assert!(super::frontend::verify_gitlab_vars(&gitlab, &unknown_flag).is_err());
 
-    let forged_kind = BTreeMap::from([("KITHARA_PIPELINE_KIND".to_owned(), "main".to_owned())]);
+    let mut forged_kind = matching.clone();
+    forged_kind.insert("KITHARA_PIPELINE_KIND".to_owned(), "main".to_owned());
     assert!(super::frontend::verify_gitlab_vars(&gitlab, &forged_kind).is_err());
+
+    let mut tampered_pr_tests = matching;
+    tampered_pr_tests.insert(
+        "KITHARA_PR_TESTS".to_owned(),
+        r#"filter = "all()""#.to_owned(),
+    );
+    assert!(super::frontend::verify_gitlab_vars(&gitlab, &tampered_pr_tests).is_err());
 
     let dotenv = super::frontend::gitlab_dotenv(&gitlab).unwrap();
     assert!(dotenv.starts_with("KITHARA_PLAN_VERIFIED=1\n"));
     assert!(dotenv.contains(&format!("KITHARA_PLAN_GENERATION={}\n", plan.generation)));
     assert!(dotenv.contains("KITHARA_ADMIT_LINUX_LINT=0\n"));
-    assert!(!dotenv.contains("KITHARA_PR_TESTS="));
+    assert!(dotenv.contains("KITHARA_PR_TESTS=\n"));
+
+    let mut draft_request = plan_request(&["linux-lint"]);
+    draft_request.kind = PipelineKind::Branch;
+    draft_request.draft_tests = Some(r#"filter = "all()""#.to_owned());
+    let draft_policy = policy(&catalog, &draft_request);
+    let draft_plan = resolve(&catalog, &ext.ci, draft_request, &draft_policy).unwrap();
+    let draft_gitlab =
+        super::frontend::project(&catalog, &ext.ci, &draft_plan, Fleet::Gitlab, None, None)
+            .unwrap();
+    let draft_matching: BTreeMap<String, String> = draft_gitlab["variables"]
+        .as_object()
+        .unwrap()
+        .iter()
+        .map(|(key, value)| (key.clone(), value.as_str().unwrap().to_owned()))
+        .collect();
+    assert!(super::frontend::verify_gitlab_vars(&draft_gitlab, &draft_matching).is_ok());
+
+    let mut missing_draft_tests = draft_matching.clone();
+    missing_draft_tests.remove("KITHARA_PR_TESTS");
+    assert!(super::frontend::verify_gitlab_vars(&draft_gitlab, &missing_draft_tests).is_err());
+
+    let mut forged_draft_tests = draft_matching;
+    forged_draft_tests.insert(
+        "KITHARA_PR_TESTS".to_owned(),
+        r#"filter = "none()""#.to_owned(),
+    );
+    assert!(super::frontend::verify_gitlab_vars(&draft_gitlab, &forged_draft_tests).is_err());
+
+    let draft_dotenv = super::frontend::gitlab_dotenv(&draft_gitlab).unwrap();
+    assert!(draft_dotenv.contains("KITHARA_PR_TESTS=filter = \"all()\"\n"));
 }

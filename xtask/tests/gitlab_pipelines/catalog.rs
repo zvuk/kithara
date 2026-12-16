@@ -327,3 +327,80 @@ fn release_build_verification_requires_both_opt_in_and_a_protected_ref() {
         }
     }
 }
+
+#[test]
+fn needs_never_reference_a_later_stage() {
+    let root = workspace_root();
+    let pipeline = super::yaml(root.join(".gitlab/ci/pipeline.yml"));
+    let stage_index: BTreeMap<String, usize> = pipeline["stages"]
+        .as_sequence()
+        .expect("pipeline.yml declares stages")
+        .iter()
+        .enumerate()
+        .map(|(index, stage)| {
+            (
+                stage.as_str().expect("stage name is a string").to_owned(),
+                index,
+            )
+        })
+        .collect();
+
+    let config = GitlabConfig::load(&root);
+    let mut checked_edges = 0usize;
+
+    for job in config.mapping_names() {
+        if job.starts_with('.') {
+            continue;
+        }
+        let Some(job_stage) = config
+            .effective_value(job, "stage")
+            .and_then(|value| value.as_str().map(str::to_owned))
+        else {
+            continue;
+        };
+        let job_stage_index = *stage_index
+            .get(&job_stage)
+            .unwrap_or_else(|| panic!("`{job}` uses unknown stage `{job_stage}`"));
+
+        let mut need_lists: Vec<Vec<serde_yaml_ng::Value>> = Vec::new();
+        if let Some(needs) = config
+            .effective_value(job, "needs")
+            .and_then(|value| value.as_sequence().cloned())
+        {
+            need_lists.push(needs);
+        }
+        if let Some(owner) = config.rules_owner(job) {
+            for rule in flatten_job_rules(&config, &owner, &mut Vec::new()) {
+                if let Some(needs) = rule
+                    .get("needs")
+                    .and_then(serde_yaml_ng::Value::as_sequence)
+                {
+                    need_lists.push(needs.clone());
+                }
+            }
+        }
+
+        for needs in need_lists {
+            for need in needs {
+                let dep = need
+                    .as_str()
+                    .or_else(|| need.get("job").and_then(serde_yaml_ng::Value::as_str))
+                    .unwrap_or_else(|| panic!("`{job}` has malformed need: {need:?}"));
+                let dep_stage = config
+                    .effective_value(dep, "stage")
+                    .and_then(|value| value.as_str().map(str::to_owned))
+                    .unwrap_or_else(|| panic!("`{job}` needs `{dep}` which has no stage"));
+                let dep_stage_index = *stage_index
+                    .get(&dep_stage)
+                    .unwrap_or_else(|| panic!("`{dep}` uses unknown stage `{dep_stage}`"));
+                assert!(
+                    dep_stage_index <= job_stage_index,
+                    "`{job}` (stage `{job_stage}`) cannot depend on `{dep}` in later stage `{dep_stage}`"
+                );
+                checked_edges += 1;
+            }
+        }
+    }
+
+    assert!(checked_edges > 0, "no GitLab needs edges were validated");
+}

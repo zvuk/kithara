@@ -75,7 +75,7 @@ apple:ios-test-build:
   extends:
     - .macos-job
     - .rules-verify
-  stage: apple
+  stage: device-tail
   timeout: 60 minutes
   variables:
     KITHARA_CI_PHASE: produce
