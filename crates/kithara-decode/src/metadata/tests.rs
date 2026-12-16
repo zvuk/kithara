@@ -180,6 +180,7 @@ struct Counted {
     inner: Cursor<Vec<u8>>,
     read: u64,
 }
+
 impl Read for Counted {
     fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
         let count = Read::read(&mut self.inner, out)?;
@@ -187,6 +188,7 @@ impl Read for Counted {
         Ok(count)
     }
 }
+
 impl Seek for Counted {
     fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
         Seek::seek(&mut self.inner, to)

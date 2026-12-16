@@ -11,8 +11,10 @@ enum Version {
     V3,
     V4,
 }
+
 impl TryFrom<u8> for Version {
     type Error = io::Error;
+
     fn try_from(value: u8) -> io::Result<Self> {
         let index = value.checked_sub(2).ok_or_else(|| invalid("ID3 version"))?;
         [Self::V2, Self::V3, Self::V4]
@@ -29,8 +31,10 @@ enum Encoding {
     Utf16Be,
     Utf8,
 }
+
 impl TryFrom<u8> for Encoding {
     type Error = io::Error;
+
     fn try_from(value: u8) -> io::Result<Self> {
         [Self::Latin, Self::Utf16, Self::Utf16Be, Self::Utf8]
             .get(usize::from(value))

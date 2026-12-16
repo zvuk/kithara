@@ -21,6 +21,7 @@ enum FlacBlock {
     Picture,
     Skip,
 }
+
 impl From<u8> for FlacBlock {
     fn from(value: u8) -> Self {
         if value == 4 {
@@ -270,6 +271,7 @@ fn mp4_value(tags: &mut TrackMetadata, kind: [u8; 4], bytes: &[u8]) -> Option<St
     }
     None
 }
+
 fn mp4_key(kind: [u8; 4], name: Option<&str>) -> Option<&str> {
     match &kind {
         b"\xa9nam" => Some("TITLE"),

@@ -426,6 +426,7 @@ impl Demuxer for AppleAudioFileDemuxer {
     fn metadata(&self) -> crate::TrackMetadata {
         self.metadata.clone()
     }
+
     fn duration(&self) -> Option<crate::DecoderDuration> {
         self.track_info.duration
     }
