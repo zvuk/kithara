@@ -73,10 +73,13 @@ impl Preferences {
         lookup: &dyn Fn(&str) -> Option<String>,
     ) -> Result<(Self, Vec<String>), LoadError> {
         let mut warnings: Vec<String> = Vec::new();
-        let patch = match std::fs::read_to_string(&path) {
-            Ok(text) => {
-                let parsed = serde_yaml_ng::from_str::<Value>(&text)
+        let patch = match std::fs::read(&path) {
+            Ok(bytes) => {
+                let parsed = String::from_utf8(bytes)
                     .map_err(|error| error.to_string())
+                    .and_then(|text| {
+                        serde_yaml_ng::from_str::<Value>(&text).map_err(|error| error.to_string())
+                    })
                     .and_then(|value| {
                         if value.is_mapping() {
                             Ok(Self::filter(value, "", &mut warnings))
@@ -106,14 +109,24 @@ impl Preferences {
                             .as_nanos();
                         let mut quarantine = path.as_os_str().to_os_string();
                         quarantine.push(format!(".corrupt-{timestamp}"));
-                        std::fs::rename(&path, &quarantine).map_err(|source| LoadError::Read {
-                            path: path.clone(),
-                            source,
-                        })?;
-                        warnings.push(format!(
-                            "quarantined broken preferences {}: {reason}",
-                            path.display()
-                        ));
+                        match std::fs::rename(&path, &quarantine) {
+                            Ok(()) => warnings.push(format!(
+                                "quarantined broken preferences {}: {reason}",
+                                path.display()
+                            )),
+                            Err(source) => {
+                                tracing::warn!(
+                                    path = %path.display(),
+                                    error = %source,
+                                    %reason,
+                                    "could not quarantine broken preferences"
+                                );
+                                warnings.push(format!(
+                                    "could not quarantine broken preferences {}: {source} ({reason})",
+                                    path.display()
+                                ));
+                            }
+                        }
                         Value::Mapping(Mapping::new())
                     }
                 }
@@ -143,39 +156,59 @@ impl Preferences {
     }
 
     fn edit(&mut self, key: &str, value: Option<Value>) -> Result<ApplyClass, LoadError> {
+        #[cfg(unix)]
+        {
+            self.persist_edit(key, value, std::fs::File::sync_all)
+        }
+        #[cfg(not(unix))]
+        {
+            self.persist_edit(key, value)
+        }
+    }
+
+    fn persist_edit(
+        &mut self,
+        key: &str,
+        value: Option<Value>,
+        #[cfg(unix)] sync_dir: fn(&std::fs::File) -> std::io::Result<()>,
+    ) -> Result<ApplyClass, LoadError> {
         let class = Self::class(key)?;
         let mut candidate = self.patch.clone();
         Self::edit_path(&mut candidate, key, value);
         Config::validate_preferences(&self.base, &candidate, &crate::baked::secret)?;
         let text = serde_yaml_ng::to_string(&candidate).map_err(|source| LoadError::Parse {
-            source,
             path: self.path.clone(),
+            source,
         })?;
         let parent = self
             .path
             .parent()
             .filter(|path| !path.as_os_str().is_empty())
             .unwrap_or_else(|| std::path::Path::new("."));
-        let persist = || -> std::io::Result<()> {
+        let persist = || -> std::io::Result<_> {
             std::fs::create_dir_all(parent)?;
+            #[cfg(unix)]
+            let directory = std::fs::File::open(parent)?;
+            #[cfg(not(unix))]
+            let directory = ();
             let mut temporary = tempfile::NamedTempFile::new_in(parent)?;
             temporary.write_all(text.as_bytes())?;
             temporary.as_file().sync_all()?;
             temporary.persist(&self.path).map_err(|error| error.error)?;
-            Ok(())
+            Ok(directory)
         };
-        persist().map_err(|source| LoadError::Read {
-            source,
+        let directory = persist().map_err(|source| LoadError::Read {
             path: self.path.clone(),
+            source,
         })?;
         self.patch = candidate;
         #[cfg(unix)]
-        std::fs::File::open(parent)
-            .and_then(|directory| directory.sync_all())
-            .map_err(|source| LoadError::Read {
-                source,
-                path: self.path.clone(),
-            })?;
+        sync_dir(&directory).map_err(|source| LoadError::Durability {
+            path: self.path.clone(),
+            source,
+        })?;
+        #[cfg(not(unix))]
+        let () = directory;
         Ok(class)
     }
 
@@ -337,7 +370,7 @@ mod tests {
     use serde_yaml_ng::Value;
     use tempfile::TempDir;
 
-    use super::{ApplyClass, Config, Preferences};
+    use super::{ApplyClass, Config, LoadError, Preferences};
 
     fn load(overlay: Option<&Path>, path: &Path) -> Config {
         Config::load_with_preferences(overlay, None, Some(path), &|_| {
@@ -462,6 +495,10 @@ mod tests {
             ("playlist", Value::Null),
             ("assets.cache_identity", Value::Null),
             ("app.eq_bands", Value::from(-1)),
+            ("app.eq_bands", Value::from(0)),
+            ("app.eq_bands", Value::from(2)),
+            ("app.eq_bands", Value::from(5)),
+            ("app.eq_bands", Value::from(usize::MAX)),
         ] {
             assert!(preferences.set(key, value).is_err(), "{key}");
             assert_eq!(fs::read(&path).expect("previous file"), before);
@@ -493,7 +530,16 @@ mod tests {
 
     #[kithara::test(native)]
     fn broken_files_are_preserved_in_quarantine_and_lower_layers_start() {
-        for contents in ["app: [", "[three, four]", "app:\n  eq_bands: -1\n"] {
+        let max_bands = format!("app:\n  eq_bands: {}\n", usize::MAX);
+        for contents in [
+            "app: [",
+            "[three, four]",
+            "app:\n  eq_bands: -1\n",
+            "app:\n  eq_bands: 0\n",
+            "app:\n  eq_bands: 2\n",
+            "app:\n  eq_bands: 5\n",
+            max_bands.as_str(),
+        ] {
             let (dir, _) = fixture();
             let path = dir.path().join("preferences.yaml");
             fs::write(&path, contents).expect("broken file");
@@ -519,6 +565,65 @@ mod tests {
                 contents
             );
         }
+    }
+
+    #[kithara::test(native)]
+    fn invalid_utf8_preferences_are_quarantined_and_lower_layers_start() {
+        let (dir, _) = fixture();
+        let path = dir.path().join("preferences.yaml");
+        let broken = [0xff, 0xfe, 0xfd];
+        fs::write(&path, broken).expect("invalid UTF-8 file");
+        let config = load(Some(&dir.path().join("operator.yaml")), &path);
+        assert_eq!(config.app().eq_bands, Some(3));
+        assert_eq!(config.preference_warnings().len(), 1);
+        let warning = &config.preference_warnings()[0];
+        assert!(warning.contains("quarantined broken preferences"));
+        assert!(warning.contains(&path.display().to_string()));
+        assert!(!path.exists());
+        let quarantined = fs::read_dir(dir.path())
+            .expect("directory")
+            .map(|entry| entry.expect("entry").path())
+            .find(|path| {
+                path.file_name()
+                    .expect("name")
+                    .to_string_lossy()
+                    .starts_with("preferences.yaml.corrupt-")
+            })
+            .expect("quarantine file");
+        assert_eq!(fs::read(quarantined).expect("preserved bytes"), broken);
+    }
+
+    #[cfg(unix)]
+    #[kithara::test(native)]
+    fn corrupt_preferences_in_a_read_only_directory_do_not_block_startup() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let (dir, _) = fixture();
+        let overlay = dir.path().join("operator.yaml");
+        let path = dir.path().join("preferences.yaml");
+        fs::write(&path, "app: [").expect("broken file");
+        let original = fs::metadata(dir.path())
+            .expect("directory metadata")
+            .permissions();
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o500))
+            .expect("read-only directory");
+        let result = Config::load_with_preferences(Some(&overlay), None, Some(&path), &|_| {
+            Some("test-value".to_string())
+        });
+        fs::set_permissions(dir.path(), original).expect("restore directory permissions");
+        let config = result.expect("startup continues with validated lower layers");
+        assert_eq!(config.app().eq_bands, Some(3));
+        assert_eq!(
+            fs::read_to_string(&path).expect("original file preserved"),
+            "app: ["
+        );
+        assert_eq!(config.preference_warnings().len(), 1);
+        let warning = &config.preference_warnings()[0];
+        assert!(
+            warning.contains("could not quarantine broken preferences"),
+            "CI must run this test as an unprivileged user: {warning}"
+        );
+        assert!(warning.contains(&path.display().to_string()));
     }
 
     #[kithara::test(native)]
@@ -572,6 +677,7 @@ mod tests {
             .set("app.eq_bands", Value::from(3))
             .expect("initial write");
         let before = fs::read(&path).expect("previous file");
+        let before_patch = preferences.patch().clone();
         let original = fs::metadata(dir.path())
             .expect("directory metadata")
             .permissions();
@@ -580,10 +686,36 @@ mod tests {
         let result = preferences.set("app.eq_bands", Value::from(4));
         fs::set_permissions(dir.path(), original).expect("restore directory permissions");
         assert!(
-            result.is_err(),
-            "CI must run this test as an unprivileged user"
+            matches!(result, Err(LoadError::Read { .. })),
+            "CI must run this test as an unprivileged user: {result:?}"
         );
         assert_eq!(fs::read(path).expect("previous file"), before);
+        assert_eq!(preferences.patch(), &before_patch);
+    }
+
+    #[cfg(unix)]
+    #[kithara::test(native)]
+    fn directory_sync_failure_after_commit_reports_durability_error() {
+        let (dir, config) = fixture();
+        let path = dir.path().join("preferences.yaml");
+        let mut preferences = config.preferences().expect("preferences");
+        preferences
+            .set("app.eq_bands", Value::from(3))
+            .expect("initial write");
+        let result = preferences.persist_edit("app.eq_bands", Some(Value::from(4)), |_| {
+            Err(std::io::Error::other("simulated directory sync failure"))
+        });
+        assert!(
+            matches!(result, Err(LoadError::Durability { .. })),
+            "expected post-commit durability error, got {result:?}"
+        );
+        assert_eq!(
+            load(Some(&dir.path().join("operator.yaml")), &path)
+                .app()
+                .eq_bands,
+            Some(4)
+        );
+        assert_eq!(preferences.patch()["app"]["eq_bands"], Value::from(4));
     }
 
     #[kithara::test(native)]

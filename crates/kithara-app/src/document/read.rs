@@ -94,8 +94,7 @@ impl Config {
     ///
     /// # Errors
     /// Returns the same errors as [`Self::load`].
-    #[cfg(test)]
-    pub(crate) fn load_at(
+    pub fn load_at(
         explicit: Option<&Path>,
         beside: Option<&Path>,
         preferences: &Path,

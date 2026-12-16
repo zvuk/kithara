@@ -79,6 +79,17 @@ pub enum LoadError {
         #[error(source)]
         source: io::Error,
     },
+    /// A document replaced the previous file on disk, but syncing its parent
+    /// directory for crash durability failed afterwards.
+    #[display(
+        "saved {}, but failed to sync its directory: {source}",
+        path.display()
+    )]
+    Durability {
+        path: PathBuf,
+        #[error(source)]
+        source: io::Error,
+    },
     /// A document's text is not YAML.
     #[display("cannot parse {}: {source}", path.display())]
     Parse {

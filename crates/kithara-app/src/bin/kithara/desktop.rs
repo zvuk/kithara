@@ -22,6 +22,10 @@ struct Args {
     #[arg(long)]
     config: Option<std::path::PathBuf>,
 
+    /// Preferences document to read and update instead of the system user path.
+    #[arg(long)]
+    preferences: Option<std::path::PathBuf>,
+
     /// Folder holding the UI package to draw from. An override on top of the
     /// document's `app.ui_package`: a path here wins regardless of what the
     /// document says. With neither, the release's packaged resources draw.
@@ -70,9 +74,11 @@ pub(super) type AppResult<T = ()> = Result<T, AppError>;
 
 pub(super) fn main(shutdown: CancelToken) -> AppResult {
     let args = Args::parse();
-    let document = or_exit(Config::load(
-        args.config.as_deref(),
-        default_config().as_deref(),
+    let config_path = args.config.as_deref();
+    let default_path = default_config();
+    let document = or_exit(args.preferences.as_deref().map_or_else(
+        || Config::load(config_path, default_path.as_deref()),
+        |preferences| Config::load_at(config_path, default_path.as_deref(), preferences),
     ));
     if args.dump_config {
         println!("{}", document.dump());
