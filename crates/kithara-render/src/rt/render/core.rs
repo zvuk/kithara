@@ -109,12 +109,16 @@ impl RenderPass {
         programs: &DeckPrograms,
     ) -> Result<(), GainShapeError> {
         self.prepare_output(Some(programs));
-        for (parameter, index) in [
-            (DeckParameter::Trim, DeckParameter::TRIM),
-            (DeckParameter::Volume, DeckParameter::VOLUME),
-            (DeckParameter::Crossfader, DeckParameter::CROSSFADER),
+        for parameter in [
+            DeckParameter::Trim,
+            DeckParameter::Volume,
+            DeckParameter::Crossfader,
         ] {
-            if let Some(value) = programs.values(index, frames).and_then(<[f64]>::last) {
+            if let Some(value) = parameter
+                .fixed()
+                .and_then(|index| programs.values(index, frames))
+                .and_then(<[f64]>::last)
+            {
                 let value: f32 = value.as_();
                 match parameter {
                     DeckParameter::Trim => {

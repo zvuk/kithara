@@ -939,6 +939,18 @@ mod tests {
                 "conversion name is insufficient",
                 "impl Effect { fn from_index(index: usize) -> usize { match index { 0 => a(), 1 => b(), _ => c() } } }",
             ),
+            (
+                "boolean binary and unary dispatch",
+                "fn check(index: usize, a: u32, b: u32, flag: bool) -> bool { match index { 0 => a == b, 1 => !flag, _ => false } }",
+            ),
+            (
+                "or pattern arms",
+                "fn select(index: usize) { match index { 0 | 1 => a(), 2 | 3 => b(), _ => {} } }",
+            ),
+            (
+                "mixed literal and or pattern arms",
+                "fn select(index: usize) { match index { 0 => a(), 1 | 2 => b(), _ => {} } }",
+            ),
         ] {
             assert_eq!(
                 rule_hits("idioms.no-raw-index-match.yml", source),
@@ -958,6 +970,14 @@ mod tests {
             (
                 "TryFrom constructor",
                 "impl TryFrom<usize> for Param { type Error = (); fn try_from(index: usize) -> Result<Self, Self::Error> { match index { 0 => Ok(Self::Delay), 1 => Ok(Self::Rate), _ => Err(()) } } }",
+            ),
+            (
+                "TryFrom constructor with std::result::Result",
+                "impl TryFrom<usize> for Param { type Error = (); fn try_from(index: usize) -> std::result::Result<Self, Self::Error> { match index { 0 => Ok(Self::Delay), 1 => Ok(Self::Rate), _ => Err(()) } } }",
+            ),
+            (
+                "TryFrom constructor with core::result::Result",
+                "impl TryFrom<usize> for Param { type Error = (); fn try_from(index: usize) -> core::result::Result<Self, Self::Error> { match index { 0 => Ok(Self::Delay), 1 => Ok(Self::Rate), _ => Err(()) } } }",
             ),
             (
                 "From constructor",
@@ -984,12 +1004,28 @@ mod tests {
                 "fn value(index: usize) -> u32 { match index { 0 => 44100, 1 => 48000, _ => 96000 } }",
             ),
             (
+                "numeric lookup table with early return fallback",
+                "fn value(index: usize) -> u32 { match index { 0 => 44100, 1 => 48000, _ => return 0 } }",
+            ),
+            (
+                "numeric lookup table with identifier fallback",
+                "fn value(index: usize, fallback: u32) -> u32 { match index { 0 => 44100, 1 => 48000, _ => fallback } }",
+            ),
+            (
                 "arithmetic result",
                 "fn value(index: usize) -> usize { match index { 0 => 0, 1 => 1, _ => index * 2 } }",
             ),
             (
+                "arithmetic and unary negation result",
+                "fn value(index: usize, x: i32) -> i32 { match index { 0 => x + 1, 1 => -x, _ => 0 } }",
+            ),
+            (
                 "one integer arm",
                 "fn select(index: usize) { match index { 0 => a(), _ => b() } }",
+            ),
+            (
+                "one or-pattern arm",
+                "fn select(index: usize) { match index { 0 | 1 => a(), _ => b() } }",
             ),
             (
                 "integers in bodies",

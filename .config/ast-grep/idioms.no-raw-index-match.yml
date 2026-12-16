@@ -19,6 +19,33 @@ ignores:
   - "**/*_test.rs"
   - "**/*_tests.rs"
   - "**/tests.rs"
+utils:
+  integer-pattern:
+    any:
+      - kind: integer_literal
+      - kind: or_pattern
+        has:
+          matches: integer-pattern
+  integer-match-arm:
+    kind: match_arm
+    has:
+      field: pattern
+      kind: match_pattern
+      has:
+        matches: integer-pattern
+  numeric-result:
+    any:
+      - kind: integer_literal
+      - kind: float_literal
+      - kind: binary_expression
+        has:
+          field: operator
+          regex: '^[+\-*/%]$'
+      - kind: unary_expression
+        regex: '^-'
+      - kind: return_expression
+        has:
+          matches: numeric-result
 rule:
   all:
     - kind: match_expression
@@ -41,32 +68,18 @@ rule:
     - has:
         kind: match_block
         has:
-          kind: match_arm
-          has:
-            field: pattern
-            kind: match_pattern
-            has:
-              kind: integer_literal
+          matches: integer-match-arm
           precedes:
-            kind: match_arm
-            has:
-              field: pattern
-              kind: match_pattern
-              has:
-                kind: integer_literal
+            matches: integer-match-arm
             stopBy: end
     - has:
         kind: match_block
         has:
-          kind: match_arm
+          matches: integer-match-arm
           not:
             has:
               field: value
-              any:
-                - kind: integer_literal
-                - kind: float_literal
-                - kind: binary_expression
-                - kind: unary_expression
+              matches: numeric-result
     - not:
         inside:
           kind: function_item
@@ -76,5 +89,5 @@ rule:
                 regex: '^(from|try_from|from_index)$'
             - has:
                 field: return_type
-                regex: '^(Self|Option\s*<\s*Self\s*>|Result\s*<\s*Self\s*,.*>)$'
+                regex: '^(Self|((::)?(std|core)::option::)?Option\s*<\s*Self\s*>|((::)?(std|core)::result::)?Result\s*<\s*Self\s*,[\s\S]*>)$'
           stopBy: end
