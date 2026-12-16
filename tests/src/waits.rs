@@ -7,7 +7,7 @@ use kithara::{
         time::{Duration, Instant, sleep, timeout},
         tokio::sync::broadcast::error::RecvError,
     },
-    queue::{QueueControl, TrackStatus},
+    queue::{QueueControl, QueueEvent, TrackStatus},
 };
 use kithara_test_utils::{wait::POLL_TICK, wait_until};
 
@@ -313,6 +313,57 @@ where
     })?
 }
 
+/// Wait for an initial Loaded snapshot or the requested track's Loaded event.
+/// Consumed does not complete this wait; Failed events return an error.
+/// Closed or lagged receivers keep waiting until the deadline.
+pub async fn wait_for_loaded_event<S>(
+    rx: &mut EventReceiver<TestEvent>,
+    queue: &QueueControl<S>,
+    track_id: TrackId,
+    deadline: Duration,
+    receive_slice: Duration,
+) -> Result<(), String>
+where
+    S: HasPool<u8> + HasPool<f32> + Send + Sync + 'static,
+{
+    let mut last_status = queue.track(track_id).map(|entry| entry.status);
+    if last_status == Some(TrackStatus::Loaded) {
+        return Ok(());
+    }
+    let start = Instant::now();
+    let mut last_lag = None;
+    while start.elapsed() < deadline {
+        match timeout(receive_slice, rx.recv())
+            .await
+            .map(|r| r.map(|env| env.event))
+        {
+            Ok(Ok(TestEvent::Queue(QueueEvent::TrackStatusChanged { id: tid, status })))
+                if tid == track_id =>
+            {
+                last_status = Some(status.clone());
+                if status == TrackStatus::Loaded {
+                    return Ok(());
+                }
+                if let TrackStatus::Failed(err) = status {
+                    return Err(format!(
+                        "track {track_id:?} failed while waiting for Loaded: {err}"
+                    ));
+                }
+            }
+            Ok(Err(RecvError::Lagged(n))) => last_lag = Some(n),
+            Ok(Err(RecvError::Closed)) => {
+                sleep(deadline.saturating_sub(start.elapsed())).await;
+            }
+            _ => {}
+        }
+    }
+    Err(format!(
+        "timeout waiting for Loaded on {track_id:?} after {deadline:?} \
+         (elapsed={:?}, last_status={last_status:?}, last_lag={last_lag:?})",
+        start.elapsed()
+    ))
+}
+
 /// Wait until the named-thread counter goes quiescent — i.e.
 /// `active_named_thread_count()` holds steady across [`QUIESCE_TICKS`]
 /// consecutive polls — then return the settled value.
@@ -415,10 +466,229 @@ pub async fn render_until_position(
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
-    use kithara::{events::EventBus, platform::time::WallInstant, queue::QueueEvent};
+    use kithara::{events::EventBus, platform::time::WallInstant};
 
     use super::*;
     use crate::{HlsFixtureBuilder, TestServerHelper, offline::OfflinePlayerOptions};
+
+    const LOADED_SLICE: Duration = Duration::from_millis(50);
+
+    #[kithara::test(tokio)]
+    async fn loaded_event_accepts_initial_loaded_snapshot() {
+        let server = TestServerHelper::new().await;
+        let fixture = server
+            .create_hls(
+                HlsFixtureBuilder::new()
+                    .variant_count(1)
+                    .segments_per_variant(4)
+                    .segment_duration_secs(1.0)
+                    .packaged_audio_aac_lc(44_100, 2),
+            )
+            .await
+            .expect("HLS fixture");
+        let harness = OfflinePlayer::with_sample_rate(
+            OfflinePlayerOptions::builder()
+                .downloader(crate::hls_fixture::create_test_downloader())
+                .build(),
+            44_100,
+        )
+        .await;
+        let url = fixture.master_url().to_string();
+        let (first, reserve) = harness
+            .with_queue(move |queue| {
+                let first = queue.append(url.clone()).expect("append current track");
+                let reserve = queue.append(url).expect("append reserve track");
+                queue
+                    .select(first, kithara::queue::Transition::None)
+                    .expect("select current track");
+                queue.play();
+                (first, reserve)
+            })
+            .await;
+        harness
+            .render_until_current(first, 512, WallInstant::now() + Duration::from_secs(2))
+            .await;
+        for _ in 0..100 {
+            harness.render(512).await;
+        }
+        harness.with_queue(QueueControl::pause).await;
+        timeout(Duration::from_secs(10), async {
+            loop {
+                harness.render(512).await;
+                if harness
+                    .player()
+                    .track(reserve)
+                    .is_some_and(|entry| entry.status == TrackStatus::Loaded)
+                {
+                    break;
+                }
+                sleep(POLL_TICK).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| {
+            panic!(
+                "reserve track remains Loaded before selection: {:?}",
+                harness.player().track(reserve).map(|entry| entry.status)
+            )
+        });
+        let bus = EventBus::new(4);
+        let mut rx = bus.subscribe();
+        wait_for_loaded_event(
+            &mut rx,
+            harness.player(),
+            reserve,
+            Duration::ZERO,
+            LOADED_SLICE,
+        )
+        .await
+        .expect("initial Loaded succeeds without waiting for an event");
+        harness
+            .with_queue(move |queue| {
+                queue
+                    .select(reserve, kithara::queue::Transition::None)
+                    .expect("select reserve");
+            })
+            .await;
+        harness
+            .render_until_current(reserve, 512, WallInstant::now() + Duration::from_secs(2))
+            .await;
+        assert_eq!(
+            harness.player().track(reserve).expect("reserve").status,
+            TrackStatus::Consumed
+        );
+        assert!(
+            wait_for_loaded_event(
+                &mut rx,
+                harness.player(),
+                reserve,
+                Duration::ZERO,
+                LOADED_SLICE
+            )
+            .await
+            .is_err(),
+            "Consumed snapshot alone cannot complete an exact Loaded wait"
+        );
+        harness.close().await;
+    }
+
+    #[kithara::test(tokio)]
+    async fn loaded_event_accepts_transient_loaded_before_consumed() {
+        let (harness, queue) = crate::offline::offline_queue_fixture(44_100).await;
+        let id = TrackId::allocate();
+        let bus = EventBus::new(8);
+        let mut rx = bus.subscribe();
+        {
+            let mut waiting = std::pin::pin!(wait_for_loaded_event(
+                &mut rx,
+                &queue,
+                id,
+                Duration::from_secs(2),
+                LOADED_SLICE
+            ));
+            assert!(futures::poll!(waiting.as_mut()).is_pending());
+            bus.publish(QueueEvent::TrackStatusChanged {
+                id,
+                status: TrackStatus::Loaded,
+            });
+            bus.publish(QueueEvent::TrackStatusChanged {
+                id,
+                status: TrackStatus::Consumed,
+            });
+            waiting.await.expect("transient Loaded completes the wait");
+        }
+        assert!(
+            matches!(rx.try_recv().expect("Consumed remains unread").event, TestEvent::Queue(QueueEvent::TrackStatusChanged { id: found, status: TrackStatus::Consumed }) if found == id)
+        );
+        harness.close().await;
+    }
+
+    #[kithara::test(tokio)]
+    async fn loaded_event_rejects_wrong_id_and_consumed_only() {
+        let (harness, queue) = crate::offline::offline_queue_fixture(44_100).await;
+        let id = TrackId::allocate();
+        let bus = EventBus::new(8);
+        let mut rx = bus.subscribe();
+        bus.publish(QueueEvent::TrackStatusChanged {
+            id: TrackId::allocate(),
+            status: TrackStatus::Loaded,
+        });
+        bus.publish(QueueEvent::TrackStatusChanged {
+            id,
+            status: TrackStatus::Consumed,
+        });
+        let start = Instant::now();
+        let deadline = Duration::from_millis(75);
+        let err = wait_for_loaded_event(&mut rx, &queue, id, deadline, LOADED_SLICE)
+            .await
+            .expect_err("unrelated Loaded and Consumed cannot complete the wait");
+        assert!(err.contains("timeout waiting for Loaded"), "{err}");
+        assert!(start.elapsed() >= deadline);
+        assert!(start.elapsed() <= deadline + LOADED_SLICE);
+        harness.close().await;
+    }
+
+    #[kithara::test(tokio)]
+    async fn loaded_event_surfaces_failed() {
+        let (harness, queue) = crate::offline::offline_queue_fixture(44_100).await;
+        let id = TrackId::allocate();
+        let bus = EventBus::new(4);
+        let mut rx = bus.subscribe();
+        bus.publish(QueueEvent::TrackStatusChanged {
+            id: TrackId::allocate(),
+            status: TrackStatus::Failed("unrelated".into()),
+        });
+        bus.publish(QueueEvent::TrackStatusChanged {
+            id,
+            status: TrackStatus::Failed("synthetic".into()),
+        });
+        let err = wait_for_loaded_event(&mut rx, &queue, id, Duration::from_secs(1), LOADED_SLICE)
+            .await
+            .expect_err("matching Failed must surface");
+        assert!(err.contains(&format!("{id:?}")), "{err}");
+        assert!(err.contains("synthetic"), "{err}");
+        assert!(!err.contains("unrelated"), "{err}");
+        harness.close().await;
+    }
+
+    #[kithara::test(tokio)]
+    async fn loaded_event_recovers_from_lagged_receiver() {
+        let (harness, queue) = crate::offline::offline_queue_fixture(44_100).await;
+        let id = TrackId::allocate();
+        let bus = EventBus::new(1);
+        let mut rx = bus.subscribe();
+        for _ in 0..8 {
+            bus.publish(QueueEvent::TrackStatusChanged {
+                id,
+                status: TrackStatus::Loading,
+            });
+        }
+        bus.publish(QueueEvent::TrackStatusChanged {
+            id,
+            status: TrackStatus::Loaded,
+        });
+        wait_for_loaded_event(&mut rx, &queue, id, Duration::from_secs(1), LOADED_SLICE)
+            .await
+            .expect("Loaded survives receiver lag");
+        harness.close().await;
+    }
+
+    #[kithara::test(tokio, timeout(Duration::from_secs(2)))]
+    async fn loaded_event_closed_receiver_waits_until_deadline() {
+        let (harness, queue) = crate::offline::offline_queue_fixture(44_100).await;
+        let id = TrackId::allocate();
+        let bus = EventBus::new(1);
+        let mut rx = bus.subscribe();
+        drop(bus);
+        let start = Instant::now();
+        let deadline = Duration::from_millis(75);
+        let err = wait_for_loaded_event(&mut rx, &queue, id, deadline, LOADED_SLICE)
+            .await
+            .expect_err("closed stream waits for the deadline");
+        assert!(err.contains("timeout waiting for Loaded"), "{err}");
+        assert!(start.elapsed() >= deadline);
+        harness.close().await;
+    }
 
     #[kithara::test(tokio, multi_thread, feature = "flash")]
     async fn modeled_render_progress_does_not_turn_fixture_delay_into_wall_time() {

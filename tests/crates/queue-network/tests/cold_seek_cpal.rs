@@ -3,59 +3,24 @@
 use kithara::{
     decode::DecoderBackend,
     download::{Downloader, DownloaderConfig},
-    events::{EventReceiver, TrackId},
     host::{Host, HostConfig},
     net::{HttpClient, NetOptions},
     platform::{
         CancelToken, time,
-        time::{Duration, Instant, timeout},
+        time::{Duration, Instant},
     },
     play::{
         DeckMixSettingsChange, PlayError, PlayWorker, PlayWorkerConfig, ResourceConfig, ResourceSrc,
     },
-    queue::{Queue, QueueConfig, QueueControl, QueueEvent, TrackSource, TrackStatus, Transition},
+    queue::{Queue, QueueConfig, QueueControl, TrackSource, Transition},
 };
 use kithara_command::When;
 use kithara_integration_tests::{
-    event::TestEvent, kithara, offline::QueueTicker, test_server::TestServerHelper,
+    kithara, offline::QueueTicker, test_server::TestServerHelper, waits::wait_for_loaded_event,
 };
 use kithara_test_utils::{off_thread::OffThread, temp_dir};
 
 use crate::bufpool_ext::{TestPools, pools};
-
-async fn wait_for_status(
-    rx: &mut EventReceiver<TestEvent>,
-    queue: &QueueControl<TestPools>,
-    id: TrackId,
-    target: TrackStatus,
-    deadline: Duration,
-) -> Result<(), String> {
-    if let Some(entry) = queue.track(id)
-        && entry.status == target
-    {
-        return Ok(());
-    }
-    let start = Instant::now();
-    while start.elapsed() < deadline {
-        match timeout(Duration::from_millis(500), rx.recv())
-            .await
-            .map(|r| r.map(|env| env.event))
-        {
-            Ok(Ok(TestEvent::Queue(QueueEvent::TrackStatusChanged { id: tid, status })))
-                if tid == id =>
-            {
-                if status == target {
-                    return Ok(());
-                }
-                if let TrackStatus::Failed(err) = status {
-                    return Err(format!("failed: {err}"));
-                }
-            }
-            _ => {}
-        }
-    }
-    Err("timeout".into())
-}
 
 async fn wait_for_position_at_least(
     queue: &QueueControl<TestPools>,
@@ -148,12 +113,12 @@ async fn cpal_cold_seek_catalogue_hls(#[case] backend: DecoderBackend) {
         .call(move |(q, _)| q.append(source))
         .await
         .expect("append catalogue HLS track");
-    wait_for_status(
+    wait_for_loaded_event(
         &mut rx,
         &queue,
         id,
-        TrackStatus::Loaded,
         Duration::from_secs(30),
+        Duration::from_millis(500),
     )
     .await
     .unwrap_or_else(|e| panic!("catalogue track load failed: {e}"));
