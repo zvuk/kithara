@@ -205,6 +205,7 @@ where
 
     /// Drain the original GET through the same writer and completion callbacks
     /// as scheduled range fetches. This needs no second network admission slot.
+    /// A sibling writer releases the unused response so network capacity stays available.
     fn poll_initial(
         &self,
         cx: &mut Context<'_>,
@@ -234,8 +235,6 @@ where
                 return false;
             };
             let Some(writer) = self.writer_snapshot(lease) else {
-                // A sibling owns this resource. Free the initial network slot
-                // so its elected writer can make progress.
                 drop(response);
                 return false;
             };

@@ -39,6 +39,7 @@ impl InitialFetch {
         }
     }
 
+    /// Bound each pass to 16 chunks and stop at the current writer watermark.
     pub(super) fn poll(
         &mut self,
         cx: &mut Context<'_>,
@@ -51,7 +52,6 @@ impl InitialFetch {
         if self.error.is_some() {
             return self.finish();
         }
-        // Bound each pass so another peer can run even with a hot body channel.
         for _ in 0..16 {
             if total.is_some_and(|total| self.written == total) {
                 return self.finish();

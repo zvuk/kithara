@@ -123,9 +123,9 @@ impl CallState {
             Phase::Opening => {
                 reports.phase = Phase::Body;
                 reports.response = Some(Response {
+                    url,
                     headers,
                     status,
-                    url,
                 });
             }
             Phase::Body => reports.violate(format!("a second response, HTTP {status}")),

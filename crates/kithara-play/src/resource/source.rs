@@ -173,6 +173,7 @@ fn network_error(error: NetError) -> DecodeError {
     }
 }
 
+/// Inspect a bounded prefix, stopping as soon as the playlist marker is complete.
 async fn read_prefix(response: &mut InitialResponse) -> Result<Bytes, DecodeError> {
     let mut prefix = BytesMut::with_capacity(consts::PROBE_PREFIX_BYTES);
     while prefix.len() < consts::PROBE_PREFIX_BYTES {
@@ -185,8 +186,6 @@ async fn read_prefix(response: &mut InitialResponse) -> Result<Bytes, DecodeErro
         if inspected < chunk.len() {
             response.prepend(chunk.slice(inspected..));
         }
-        // A complete marker is sufficient; do not wait for 512 bytes from a
-        // slowly streaming playlist after its protocol is already known.
         if playlist_start(&prefix).starts_with(b"#EXTM3U") {
             break;
         }
@@ -194,6 +193,7 @@ async fn read_prefix(response: &mut InitialResponse) -> Result<Bytes, DecodeErro
     Ok(prefix.freeze())
 }
 
+/// Collect the entry playlist and normalize the prefix accepted during classification.
 async fn collect_playlist(
     mut response: InitialResponse,
     prefix: Bytes,
@@ -209,7 +209,6 @@ async fn collect_playlist(
         }
         bytes.extend_from_slice(&chunk);
     }
-    // Playlist parsers receive the same marker the bounded classifier accepted.
     Ok(Bytes::copy_from_slice(playlist_start(&bytes)))
 }
 
