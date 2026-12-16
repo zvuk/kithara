@@ -951,6 +951,10 @@ mod tests {
                 "mixed literal and or pattern arms",
                 "fn select(index: usize) { match index { 0 => a(), 1 | 2 => b(), _ => {} } }",
             ),
+            (
+                "executable wildcard fallback dispatch",
+                "fn select(index: usize) -> u32 { match index { 0 => 10, 1 => 20, _ => recover() } }",
+            ),
         ] {
             assert_eq!(
                 rule_hits("idioms.no-raw-index-match.yml", source),

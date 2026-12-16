@@ -46,6 +46,13 @@ utils:
       - kind: return_expression
         has:
           matches: numeric-result
+  fallback-result:
+    any:
+      - matches: numeric-result
+      - kind: identifier
+      - kind: return_expression
+        has:
+          matches: fallback-result
 rule:
   all:
     - kind: match_expression
@@ -75,11 +82,21 @@ rule:
     - has:
         kind: match_block
         has:
-          matches: integer-match-arm
-          not:
-            has:
-              field: value
-              matches: numeric-result
+          kind: match_arm
+          any:
+            - all:
+                - matches: integer-match-arm
+                - not:
+                    has:
+                      field: value
+                      matches: numeric-result
+            - all:
+                - not:
+                    matches: integer-match-arm
+                - not:
+                    has:
+                      field: value
+                      matches: fallback-result
     - not:
         inside:
           kind: function_item
