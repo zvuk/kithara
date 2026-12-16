@@ -242,13 +242,6 @@ impl DiskAssetStore {
         self.availability.flush()
     }
 
-    /// Disconnects after the last backend owner finishes its final checkpoint.
-    pub(crate) fn released(&self) -> mpsc::Receiver<()> {
-        let (sender, receiver) = mpsc::channel();
-        self.released.waiters.lock().push(sender);
-        receiver
-    }
-
     fn from_policy<P: Into<PathBuf>>(
         root_dir: P,
         cancel: CancelToken,
@@ -338,6 +331,13 @@ impl DiskAssetStore {
             self.availability.record_commit(key, len);
         }
         Ok(resource)
+    }
+
+    /// Disconnects after the last backend owner finishes its final checkpoint.
+    pub(crate) fn released(&self) -> mpsc::Receiver<()> {
+        let (sender, receiver) = mpsc::channel();
+        self.released.waiters.lock().push(sender);
+        receiver
     }
 
     fn resource_path(&self, key: &ResourceKey) -> AssetsResult<PathBuf> {

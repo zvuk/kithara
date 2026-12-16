@@ -31,12 +31,6 @@ pub struct FfiAssetStore {
 }
 
 impl FfiAssetStore {
-    pub(crate) fn handle(&self) -> &FfiStore {
-        self.inner
-            .as_ref()
-            .expect("the store is present until its exclusive destructor takes it")
-    }
-
     fn build(root: Option<String>, layouts: AssetLayoutRegistry) -> Result<Self, PoolError> {
         let backend = root.map_or_else(super::super::storage::default_backend, |root| {
             StorageBackend::Disk {
@@ -74,6 +68,12 @@ impl FfiAssetStore {
     pub(crate) fn for_test() -> Self {
         Self::build(None, AssetLayoutRegistry::default())
             .unwrap_or_else(|error| panic!("test FFI asset store initialization failed: {error}"))
+    }
+
+    pub(crate) fn handle(&self) -> &FfiStore {
+        self.inner
+            .as_ref()
+            .expect("the store is present until its exclusive destructor takes it")
     }
 
     pub(crate) fn memory_store(pools: Pools, cancel: CancelToken) -> FfiStore {

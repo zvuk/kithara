@@ -67,8 +67,8 @@ where
     #[cfg(not(target_arch = "wasm32"))]
     Disk {
         store: super::disk::DiskStore<S>,
-        base: Option<Arc<crate::backend::DiskAssetStore>>,
         offline: super::disk::OfflineRuntime,
+        base: Option<Arc<crate::backend::DiskAssetStore>>,
     },
     Memory {
         store: MemStore<S>,
@@ -79,23 +79,6 @@ impl<S> AssetStore<S>
 where
     S: HasPool<u8> + Send + Sync + 'static,
 {
-    /// Releases this handle and waits for the disk backend's final checkpoint.
-    ///
-    /// Other store and resource handles must be released independently. Calling
-    /// this while retaining one on the same thread would prevent completion.
-    /// An in-memory store only releases the handle.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub fn close(self) {
-        let finished = match &self.inner.backend {
-            StoreBackendInner::Disk { base, .. } => base.as_ref().map(|base| base.released()),
-            StoreBackendInner::Memory { .. } => None,
-        };
-        drop(self);
-        if let Some(finished) = finished {
-            let _ = finished.recv();
-        }
-    }
-
     /// Acquire a resource explicitly for mutation.
     ///
     /// # Errors
@@ -177,6 +160,23 @@ where
                 base.as_ref().map_or(Ok(()), |base| base.checkpoint())
             }
             StoreBackendInner::Memory { .. } => Ok(()),
+        }
+    }
+
+    /// Releases this handle and waits for the disk backend's final checkpoint.
+    ///
+    /// Other store and resource handles must be released independently. Calling
+    /// this while retaining one on the same thread would prevent completion.
+    /// An in-memory store only releases the handle.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn close(self) {
+        let finished = match &self.inner.backend {
+            StoreBackendInner::Disk { base, .. } => base.as_ref().map(|base| base.released()),
+            StoreBackendInner::Memory { .. } => None,
+        };
+        drop(self);
+        if let Some(finished) = finished {
+            finished.recv().ok();
         }
     }
 
@@ -545,7 +545,9 @@ mod tests {
     #[cfg(not(target_arch = "wasm32"))]
     #[kithara::test(native, flash(false))]
     fn close_waits_for_store_and_resource_owners_before_cache_removal() {
-        use std::{sync::mpsc, thread, time::Duration};
+        use std::{sync::mpsc, thread};
+
+        use kithara_platform::time::Duration;
 
         use crate::{AcquisitionResult, ResourceKey, WriteSide};
 
