@@ -144,7 +144,7 @@ mod tests {
                         );
                     }
                     if saw_old && saw_new && !notified {
-                        let _ = saw_both_tx.send(());
+                        saw_both_tx.send(())?;
                         notified = true;
                     }
                     if done_rx.try_recv() != Err(mpsc::TryRecvError::Empty) {
