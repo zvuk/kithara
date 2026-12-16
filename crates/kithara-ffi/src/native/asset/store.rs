@@ -154,6 +154,7 @@ impl fmt::Debug for FfiAssetStore {
             StoreState::Closing(_) => view.field("state", &"closing"),
             StoreState::Closed => view.field("state", &"closed"),
         };
+        drop(state);
         view.finish_non_exhaustive()
     }
 }
