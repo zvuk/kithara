@@ -320,10 +320,21 @@ fn audit_symbols(xcframework_dir: &FsPath, apple: &AppleConfig, tools: &ToolsCon
             ));
             continue;
         }
-        let output = Command::new(symbol_tool(tools))
+        let program = symbol_tool(tools);
+        let output = Command::new(&program)
             .arg(&lib)
             .output()
             .with_context(|| format!("invoke symbol audit on {}", lib.display()))?;
+        if !output.status.success() {
+            errors.push(format!(
+                "symbol tool `{}` failed for slice `{slice}` ({}): {}\n{}",
+                program.display(),
+                lib.display(),
+                output.status,
+                String::from_utf8_lossy(&output.stderr).trim()
+            ));
+            continue;
+        }
         let symbols = String::from_utf8_lossy(&output.stdout);
         let strings = archive_strings(&lib, tools)?;
         for needle in banned_symbol_needles {
@@ -1966,6 +1977,48 @@ fn require_apple_needles<'a>(needles: &'a [String], key: &str) -> Result<&'a [St
 mod tests {
     use super::*;
 
+    #[test]
+    fn apple_symbol_audit_reports_malformed_slices_as_tool_failures() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let apple = KitharaExt::load(&crate::testing::workspace::root())?.apple;
+        let tools = ToolsConfig::default();
+        let program = symbol_tool(&tools);
+        for slice in consts::XCFRAMEWORK_SLICES {
+            let slice_dir = directory.path().join(slice);
+            fs::create_dir_all(&slice_dir)?;
+            fs::write(slice_dir.join("libkithara_ffi.a"), "not an archive\n")?;
+        }
+        let slice = consts::XCFRAMEWORK_SLICES[0];
+        let lib = directory.path().join(slice).join("libkithara_ffi.a");
+        let output = Command::new(&program).arg(&lib).output()?;
+        assert!(
+            !output.status.success(),
+            "malformed archive must fail inspection"
+        );
+
+        let error = audit_symbols(directory.path(), &apple, &tools)
+            .expect_err("malformed slices must fail the audit")
+            .to_string();
+
+        assert!(
+            error.contains(&format!("symbol tool `{}` failed", program.display())),
+            "{error}"
+        );
+        assert!(error.contains(&lib.display().to_string()), "{error}");
+        assert!(error.contains(&output.status.to_string()), "{error}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(error.contains(stderr.trim()), "{error}");
+        for slice in consts::XCFRAMEWORK_SLICES {
+            assert!(error.contains(&format!("slice `{slice}`")), "{error}");
+        }
+        assert!(
+            !error.contains("Apple decode backend not linked"),
+            "{error}"
+        );
+        assert!(!error.contains("leaked"), "{error}");
+        Ok(())
+    }
+
     #[cfg(target_os = "macos")]
     #[test]
     fn merged_framework_emits_a_swift_5_interface() -> Result<()> {
@@ -2339,6 +2392,7 @@ public struct FfiConverterTypeTrackId {
             "tools.program(",
             "symbol_tool(",
             "program)",
+            "&program)",
             "\"cargo\"",
             "\"open\"",
             "\"rustc\"",
