@@ -7,8 +7,8 @@ use std::{
 
 use kithara_abr::{AbrMode, AbrReason, AbrState, VariantIndex};
 use kithara_assets::{
-    AcquisitionResult, AssetResource, AssetScope, AssetSource, AssetStore, ResourceKey,
-    StorageBackend, WriteSide,
+    AcquisitionResult, AssetResource, AssetScope, AssetSource, AssetStore, StorageBackend,
+    WriteSide,
 };
 use kithara_drm::DecryptContext;
 use kithara_events::EventBus;
@@ -4489,7 +4489,12 @@ async fn a_failed_open_preserves_another_projections_download(
         .inactive_projection(&ctx)
         .expect("complete projection");
     let key = original.segments()[0].resource_id().clone();
-    let other = ResourceKey::relative(ctx.scope.asset_root(), "displace.bin");
+    let other = ctx
+        .scope
+        .key(&AssetResource::Url(
+            "https://example.com/displace-cache".parse().expect("url"),
+        ))
+        .expect("cache-displacement key");
     let AcquisitionResult::Pending(displace) =
         store.acquire_resource(&other, None).expect("displace")
     else {
