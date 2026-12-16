@@ -1,9 +1,7 @@
 use arc_swap::ArcSwap;
 use kithara_bufpool::{RingCons, SampleBuffer};
 use kithara_encode::{StreamBackend, StreamEncoder};
-use kithara_output::{
-    FormatQueue, is_stereo_channels, next_format_chunk_frames, pop_stereo_scratch,
-};
+use kithara_output::{FormatQueue, is_stereo_channels, pop_stereo_scratch};
 use kithara_platform::sync::{Arc, atomic::Ordering, mpsc::Sender};
 use kithara_worker::{Task, TickResult};
 use ringbuf::{HeapCons, traits::Observer};
@@ -153,41 +151,30 @@ where
     fn process(&mut self, samples: &[f32]) -> BroadcastResult<()> {
         let mut sample = 0;
         loop {
-            if let Some(change) = self.formats.peek()
-                && change.frame <= self.frames
-            {
+            if let Some(change) = self.formats.due_format(self.frames) {
                 self.reconfigure(change)?;
                 continue;
             }
             if sample >= samples.len() {
                 break;
             }
-            let available = (samples.len() - sample) / 2;
-            let available =
-                u64::try_from(available).map_err(|_| crate::BroadcastError::CapacityOverflow)?;
-            let take = next_format_chunk_frames(available, self.frames, self.formats.peek());
-            let take =
-                usize::try_from(take).map_err(|_| crate::BroadcastError::CapacityOverflow)?;
-            let end = sample
-                .checked_add(
-                    take.checked_mul(2)
-                        .ok_or(crate::BroadcastError::CapacityOverflow)?,
-                )
-                .ok_or(crate::BroadcastError::CapacityOverflow)?;
+            let span = self
+                .formats
+                .next_span(&samples[sample..], self.frames, None);
             if let Some(encoder) = self.encoder.as_mut() {
-                for unit in encoder.push(&samples[sample..end])? {
+                for unit in encoder.push(span)? {
                     if let Some(segment) = self.segmenter.push(&unit)? {
                         self.publish(segment);
                     }
                 }
             }
+            let frames = u64::try_from(span.len() / 2)
+                .map_err(|_| crate::BroadcastError::CapacityOverflow)?;
             self.frames = self
                 .frames
-                .checked_add(
-                    u64::try_from(take).map_err(|_| crate::BroadcastError::CapacityOverflow)?,
-                )
+                .checked_add(frames)
                 .ok_or(crate::BroadcastError::CapacityOverflow)?;
-            sample = end;
+            sample += span.len();
         }
         Ok(())
     }
@@ -263,5 +250,93 @@ where
         } else {
             TickResult::Waiting
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::num::NonZeroU32;
+
+    use kithara_platform::sync::mpsc;
+    use kithara_signal::{AudioSpec, ChannelLayout};
+    use kithara_test_utils::{
+        bufpool::{TestPools, pools},
+        kithara,
+    };
+    use kithara_worker::{Worker, WorkerConfig};
+    use ringbuf::{
+        HeapProd, HeapRb,
+        traits::{Producer, Split},
+    };
+
+    use super::*;
+
+    fn task() -> (BroadcastTask<TestPools>, HeapProd<FormatChange>) {
+        let config = BroadcastConfig::builder(Worker::new(WorkerConfig::new()), pools()).build();
+        let (_, pcm) = config.pools.ring::<f32>(16).expect("test PCM ring");
+        let scratch = config.pools.get_with_len::<f32>(16).expect("test scratch");
+        let (formats, changes) = HeapRb::new(2).split();
+        let (completed, _) = mpsc::channel();
+        let task = BroadcastTask::new(
+            config,
+            pcm,
+            changes,
+            Arc::new(Control::default()),
+            scratch,
+            completed,
+        )
+        .expect("test broadcast task");
+        (task, formats)
+    }
+
+    #[kithara::test(native)]
+    fn a_format_inside_one_block_splits_generations_without_losing_frames() {
+        let (mut task, mut formats) = task();
+        assert!(
+            formats
+                .try_push(FormatChange {
+                    spec: AudioSpec::stereo(NonZeroU32::new(44_100).expect("test rate")),
+                    frame: 1_025,
+                })
+                .is_ok()
+        );
+        task.process(&vec![0.1; 8_192])
+            .expect("process both generations");
+        task.finish().expect("finish both generations");
+        assert_eq!(task.frames, 4_096);
+        let snapshot = task.origin.snapshot.load();
+        assert!(snapshot.is_finished);
+        assert_eq!(snapshot.segments.len(), 2);
+        assert_eq!(snapshot.segments[0].timescale, 48_000);
+        assert_eq!(snapshot.segments[1].timescale, 44_100);
+        assert!(!snapshot.segments[0].discontinuity);
+        assert!(snapshot.segments[1].discontinuity);
+        assert_eq!(task.counters.dropped.load(Ordering::Acquire), 0);
+    }
+
+    #[kithara::test(native)]
+    fn a_failed_format_stops_at_its_boundary_and_remains_pending_on_empty_input() {
+        let (mut task, mut formats) = task();
+        assert!(
+            formats
+                .try_push(FormatChange {
+                    spec: AudioSpec::new(
+                        ChannelLayout::unspecified(1),
+                        NonZeroU32::new(44_100).expect("test rate")
+                    ),
+                    frame: 3,
+                })
+                .is_ok()
+        );
+        assert!(matches!(
+            task.process(&[0.1; 16]),
+            Err(crate::BroadcastError::LiveChannelCount { channels: 1 })
+        ));
+        assert_eq!(task.frames, 3);
+        assert!(matches!(
+            task.process(&[]),
+            Err(crate::BroadcastError::LiveChannelCount { channels: 1 })
+        ));
+        assert_eq!(task.frames, 3);
     }
 }

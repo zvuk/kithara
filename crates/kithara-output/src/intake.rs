@@ -1,3 +1,5 @@
+use std::num::NonZeroU64;
+
 use kithara_platform::sync::atomic::{AtomicBool, Ordering};
 use kithara_signal::AudioSpec;
 use ringbuf::traits::{Consumer, Observer, Producer};
@@ -36,13 +38,41 @@ where
         self.pending = None;
     }
 
-    /// Peek the next format change, pulling from the ring when needed.
-    #[must_use]
-    pub fn peek(&mut self) -> Option<FormatChange> {
+    fn peek(&mut self) -> Option<FormatChange> {
         if self.pending.is_none() {
             self.pending = self.formats.try_pop();
         }
         self.pending
+    }
+
+    /// Return a due format change, retaining it until successful application and `clear`.
+    #[must_use]
+    pub fn due_format(&mut self, current_frame: u64) -> Option<FormatChange> {
+        self.peek().filter(|change| change.frame <= current_frame)
+    }
+
+    /// Borrow whole stereo frames up to the nearest format, positive bound, or PCM end.
+    /// An empty span can indicate a pending boundary; it does not consume PCM or the change.
+    pub fn next_span<'a>(
+        &mut self,
+        pcm: &'a [f32],
+        current_frame: u64,
+        bound: Option<NonZeroU64>,
+    ) -> &'a [f32] {
+        if pcm.len() < STEREO_CHANNELS {
+            return &[];
+        }
+        let mut take = pcm.len() / STEREO_CHANNELS;
+        if let Some(bound) = bound {
+            take = take.min(usize::try_from(bound.get()).unwrap_or(usize::MAX));
+        }
+        if let Some(change) = self.peek() {
+            let distance =
+                usize::try_from(change.frame.saturating_sub(current_frame)).unwrap_or(usize::MAX);
+            take = take.min(distance);
+        }
+        let end = take * STEREO_CHANNELS;
+        &pcm[..end]
     }
 }
 
@@ -178,18 +208,6 @@ pub fn is_stereo_channels(channels: u16) -> bool {
     usize::from(channels) == STEREO_CHANNELS
 }
 
-/// Cap available frames so a chunk ends at the next format boundary.
-#[must_use]
-pub fn next_format_chunk_frames(
-    available_frames: u64,
-    current_frame: u64,
-    next: Option<FormatChange>,
-) -> u64 {
-    next.map_or(available_frames, |change| {
-        available_frames.min(change.frame.saturating_sub(current_frame))
-    })
-}
-
 /// Convert frame capacities into interleaved stereo sample capacities.
 #[must_use]
 pub fn stereo_sample_capacities(
@@ -278,7 +296,7 @@ macro_rules! live_output_write_enter {
 
 #[cfg(test)]
 mod tests {
-    use std::num::NonZeroU32;
+    use std::num::{NonZeroU32, NonZeroU64};
 
     use kithara_test_utils::kithara;
     use ringbuf::{
@@ -388,16 +406,115 @@ mod tests {
     }
 
     #[kithara::test]
-    fn next_format_chunk_frames_caps_at_boundary() {
-        let change = FormatChange {
+    fn format_queue_due_format_keeps_future_changes_pending() {
+        let (mut prod, cons) = HeapRb::<FormatChange>::new(2).split();
+        let at_zero = FormatChange {
             spec: stereo_spec(48_000),
+            frame: 0,
+        };
+        let at_ten = FormatChange {
+            spec: stereo_spec(44_100),
             frame: 10,
         };
-        assert_eq!(next_format_chunk_frames(8, 0, None), 8);
-        assert_eq!(next_format_chunk_frames(8, 0, Some(change)), 8);
-        assert_eq!(next_format_chunk_frames(8, 4, Some(change)), 6);
-        assert_eq!(next_format_chunk_frames(8, 10, Some(change)), 0);
-        assert_eq!(next_format_chunk_frames(8, 12, Some(change)), 0);
+        assert!(prod.try_push(at_zero).is_ok());
+        assert!(prod.try_push(at_ten).is_ok());
+
+        let mut queue = FormatQueue::new(cons);
+        assert_eq!(queue.due_format(0), Some(at_zero));
+        queue.clear();
+        assert_eq!(queue.due_format(9), None);
+        assert_eq!(queue.due_format(10), Some(at_ten));
+    }
+
+    #[kithara::test]
+    fn next_span_ends_at_earliest_boundary() {
+        let (mut prod, cons) = HeapRb::<FormatChange>::new(1).split();
+        assert!(
+            prod.try_push(FormatChange {
+                spec: stereo_spec(48_000),
+                frame: 4,
+            })
+            .is_ok()
+        );
+
+        let mut queue = FormatQueue::new(cons);
+        let pcm = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0];
+        assert_eq!(queue.next_span(&pcm, 0, None), &pcm[..8]);
+        assert_eq!(queue.next_span(&pcm, 2, None), &pcm[..4]);
+        assert_eq!(queue.next_span(&pcm, 0, NonZeroU64::new(1)), &pcm[..2]);
+        assert_eq!(queue.next_span(&pcm[..2], 0, None), &pcm[..2]);
+    }
+
+    #[kithara::test]
+    fn next_span_drains_odd_remainder_and_due_boundary() {
+        let (mut prod, cons) = HeapRb::<FormatChange>::new(1).split();
+        assert!(
+            prod.try_push(FormatChange {
+                spec: stereo_spec(48_000),
+                frame: 0,
+            })
+            .is_ok()
+        );
+
+        let mut queue = FormatQueue::new(cons);
+        assert!(queue.next_span(&[1.0], 0, None).is_empty());
+        assert!(queue.next_span(&[1.0, 2.0], 0, None).is_empty());
+    }
+
+    #[kithara::test]
+    fn next_span_matches_frame_boundary_limits() {
+        let (mut prod, cons) = HeapRb::<FormatChange>::new(1).split();
+        let mut queue = FormatQueue::new(cons);
+        let pcm = [0.0; 16];
+        assert_eq!(queue.next_span(&pcm, 0, None).len() / 2, 8);
+        assert!(
+            prod.try_push(FormatChange {
+                spec: stereo_spec(48_000),
+                frame: 10,
+            })
+            .is_ok()
+        );
+        for (frame, expected) in [(0, 8), (4, 6), (10, 0), (12, 0)] {
+            assert_eq!(queue.next_span(&pcm, frame, None).len() / 2, expected);
+        }
+        queue.clear();
+        assert!(
+            prod.try_push(FormatChange {
+                spec: stereo_spec(48_000),
+                frame: u64::MAX,
+            })
+            .is_ok()
+        );
+        assert_eq!(queue.next_span(&pcm, 0, NonZeroU64::new(u64::MAX)), &pcm);
+    }
+
+    #[kithara::test]
+    fn a_format_published_between_reads_preserves_pending_and_pcm() {
+        let (mut prod, cons) = HeapRb::<FormatChange>::new(1).split();
+        let mut queue = FormatQueue::new(cons);
+        let pcm = [1.0, 2.0, 3.0, 4.0];
+        assert_eq!(queue.due_format(u64::MAX), None);
+        let change = FormatChange {
+            spec: stereo_spec(44_100),
+            frame: u64::MAX,
+        };
+        assert!(prod.try_push(change).is_ok());
+        assert!(queue.next_span(&pcm, u64::MAX, None).is_empty());
+        assert_eq!(queue.due_format(u64::MAX), Some(change));
+        assert_eq!(queue.due_format(u64::MAX), Some(change));
+        queue.clear();
+        let span = queue.next_span(&pcm, u64::MAX, None);
+        assert_eq!(span, &pcm);
+        let frames = u64::try_from(span.len() / 2).expect("two stereo frames fit in u64");
+        assert_eq!(u64::MAX.checked_add(frames), None);
+    }
+
+    #[kithara::test]
+    fn next_span_keeps_pcm_order_and_even_counts() {
+        let (_, cons) = HeapRb::<FormatChange>::new(1).split();
+        let mut queue = FormatQueue::new(cons);
+        let pcm = [0.0, 1.0, 2.0, 3.0, 4.0];
+        assert_eq!(queue.next_span(&pcm, 0, None), &[0.0, 1.0, 2.0, 3.0]);
     }
 
     #[kithara::test]

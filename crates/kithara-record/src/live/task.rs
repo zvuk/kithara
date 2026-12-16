@@ -1,9 +1,7 @@
 use std::num::NonZeroU64;
 
 use kithara_bufpool::{RingCons, SampleBuffer};
-use kithara_output::{
-    FormatChange, FormatQueue, is_stereo_channels, next_format_chunk_frames, pop_stereo_scratch,
-};
+use kithara_output::{FormatChange, FormatQueue, is_stereo_channels, pop_stereo_scratch};
 use kithara_platform::sync::{Arc, atomic::Ordering};
 use kithara_worker::{Task, TickResult};
 use ringbuf::{HeapCons, traits::Observer};
@@ -138,9 +136,7 @@ where
     fn process(&mut self, samples: &[f32]) -> Result<(), LiveRecordingError> {
         let mut sample = 0;
         loop {
-            if let Some(change) = self.formats.peek()
-                && change.frame <= self.frames
-            {
+            if let Some(change) = self.formats.due_format(self.frames) {
                 self.apply_format(change)?;
                 continue;
             }
@@ -153,25 +149,20 @@ where
             if sample >= samples.len() {
                 break;
             }
-            let available_frames = (samples.len() - sample) / consts::STEREO;
-            let mut take = u64::try_from(available_frames)
-                .map_err(|_| LiveRecordingError::FrameCountOverflow)?;
-            if cut_at != consts::NO_CUT {
-                take = take.min(cut_at - self.frames);
-            }
-            take = next_format_chunk_frames(take, self.frames, self.formats.peek());
-            if let Some(rotation) = self.rotation_frames {
-                take = take.min(rotation.get() - self.part_frames);
-            }
-            let take = usize::try_from(take).map_err(|_| LiveRecordingError::FrameCountOverflow)?;
-            let end = sample
-                .checked_add(
-                    take.checked_mul(consts::STEREO)
-                        .ok_or(LiveRecordingError::FrameCountOverflow)?,
-                )
-                .ok_or(LiveRecordingError::FrameCountOverflow)?;
-            self.push(&samples[sample..end])?;
-            sample = end;
+            let cut_bound = (cut_at != consts::NO_CUT).then(|| cut_at - self.frames);
+            let rotation_bound = self
+                .rotation_frames
+                .map(|rotation| rotation.get() - self.part_frames);
+            let bound = cut_bound
+                .into_iter()
+                .chain(rotation_bound)
+                .min()
+                .and_then(NonZeroU64::new);
+            let span = self
+                .formats
+                .next_span(&samples[sample..], self.frames, bound);
+            self.push(span)?;
+            sample += span.len();
 
             let cut_at = self.control.cut_at.load(Ordering::Acquire);
             if cut_at == self.frames {
