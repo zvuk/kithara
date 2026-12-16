@@ -14265,6 +14265,7 @@ dependencies = [
  "filetime",
  "fs4",
  "glob",
+ "guppy",
  "hex",
  "kithara-devtools",
  "kithara-test-args",
