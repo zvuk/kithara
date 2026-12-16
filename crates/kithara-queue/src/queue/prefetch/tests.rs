@@ -67,6 +67,7 @@ impl HttpTransport for Endpoint {
                 status: NonZeroU16::new(416).expect("nonzero status"),
                 url: None,
                 body: None,
+                retry_after_secs: None,
             });
         }
         let bytes = if from == 0 { PREFIX } else { TAIL };

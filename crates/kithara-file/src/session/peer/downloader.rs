@@ -256,9 +256,9 @@ where
         let Some(writer) = self.writer_snapshot(lease) else {
             return PeerAction::Pending;
         };
-        let total = inner.source.coord.total_bytes();
+        let total = inner.declared_total_bytes();
         let upper = total.map_or(writer.watermark, |total| total.min(writer.watermark));
-        let cursor = steering_cursor(&inner.source.coord);
+        let cursor = steering_cursor(&inner.source.coord, total);
         let Some(gap) = next_gap_from_cursor(&inner.asset.reader, cursor, upper) else {
             if total.is_some_and(|total| inner.commit_if_complete(&writer.epoch, total)) {
                 return PeerAction::Done;
@@ -286,15 +286,16 @@ where
             return false;
         };
         let frontier = landed_frontier(&inner.asset.reader, start, end_exclusive);
-        let overtaken = steering_cursor(&inner.source.coord).is_some_and(|cursor| {
-            !inner
-                .asset
-                .reader
-                .contains_range(cursor..cursor.saturating_add(1))
-                && (cursor < start
-                    || cursor > frontier
-                    || end_exclusive.is_some_and(|end| cursor >= end))
-        });
+        let overtaken = steering_cursor(&inner.source.coord, inner.declared_total_bytes())
+            .is_some_and(|cursor| {
+                !inner
+                    .asset
+                    .reader
+                    .contains_range(cursor..cursor.saturating_add(1))
+                    && (cursor < start
+                        || cursor > frontier
+                        || end_exclusive.is_some_and(|end| cursor >= end))
+            });
         if overtaken {
             cancel.cancel();
         }
@@ -401,11 +402,11 @@ where
 /// either. Both leave the head fetch to establish the resource. An origin that
 /// has not shown it serves byte ranges cannot answer a range request either, so
 /// its cursor waits for the sequential body.
-fn steering_cursor(coord: &FileCoord) -> Option<u64> {
+fn steering_cursor(coord: &FileCoord, total: Option<u64>) -> Option<u64> {
     if !coord.accepts_ranges() {
         return None;
     }
-    let total = coord.total_bytes()?;
+    let total = total?;
     let cursor = coord.position();
     (cursor < total).then_some(cursor)
 }
@@ -924,7 +925,13 @@ mod tests {
             headers.insert("content-range", "bytes 6-9/*");
             headers.insert("content-length", "4");
             assert!(inner.capture_content_metadata(&headers, 6, None, &epoch));
-            inner.complete_fetch(&epoch, completion(6, 4, None, None));
+            inner.complete_fetch(
+                &epoch,
+                FetchCompletion {
+                    headers: Some(&headers),
+                    ..completion(6, 4, None, None)
+                },
+            );
             assert!(epoch.is_current());
             assert_eq!(store.final_len(&key), None);
             assert!(matches!(
@@ -939,15 +946,132 @@ mod tests {
                     .current()
                     .is_some_and(|result| result.is_ok())
             );
-            inner.complete_fetch(&epoch, completion(10, 4, None, None));
+            inner.complete_fetch(
+                &epoch,
+                FetchCompletion {
+                    headers: Some(&headers),
+                    ..completion(10, 4, None, None)
+                },
+            );
             assert_eq!(store.final_len(&key), None);
             let error = NetError::Status {
                 status: std::num::NonZeroU16::new(416).expect("nonzero status"),
                 url: None,
                 body: None,
+                retry_after_secs: None,
             };
             inner.complete_fetch(&epoch, completion(14, 0, None, Some(&error)));
             assert_ready_bytes(&store, &key, b"prefixtailmore");
+        }
+
+        #[kithara::test]
+        fn unknown_length_unexpected_drop_is_bounded_to_one_continuation() {
+            let (store, key, inner, writer) = fresh_session(None);
+            let epoch = writer.epoch();
+            let peer = make_peer(&inner, Some(writer));
+            let lease = inner.resource_lease.as_ref().expect("remote lease");
+            assert!(
+                epoch
+                    .write_at(0, b"prefix", None)
+                    .current()
+                    .is_some_and(|result| result.is_ok())
+            );
+            let mut headers = Headers::default();
+            headers.insert("content-range", "bytes 0-15/*");
+            headers.insert("content-length", "16");
+            assert!(inner.capture_content_metadata(&headers, 0, None, &epoch));
+            inner.complete_fetch(
+                &epoch,
+                FetchCompletion {
+                    headers: Some(&headers),
+                    ..completion(0, 6, None, None)
+                },
+            );
+            assert!(epoch.is_current());
+            let PeerAction::Fetch(plan) = peer.next_action(&inner, lease) else {
+                panic!("first unexpected drop must permit one continuation");
+            };
+            assert_eq!(plan.start, 6);
+            assert_eq!(plan.end_exclusive, None);
+            assert!(
+                epoch
+                    .write_at(6, b"tail", None)
+                    .current()
+                    .is_some_and(|result| result.is_ok())
+            );
+            let mut next_headers = Headers::default();
+            next_headers.insert("content-range", "bytes 6-15/*");
+            next_headers.insert("content-length", "10");
+            assert!(inner.capture_content_metadata(&next_headers, 6, None, &epoch));
+            inner.complete_fetch(
+                &epoch,
+                FetchCompletion {
+                    headers: Some(&next_headers),
+                    ..completion(6, 4, None, None)
+                },
+            );
+            assert!(!epoch.is_current());
+            assert_eq!(store.final_len(&key), None);
+            assert!(matches!(
+                inner.asset.reader.status(),
+                ResourceStatus::Failed(_)
+            ));
+            assert!(matches!(peer.next_action(&inner, lease), PeerAction::Done));
+        }
+
+        #[kithara::test]
+        fn http_416_at_short_prefix_does_not_commit_when_lease_declared_len_is_known() {
+            let (store, key, first, first_writer) = fresh_session(None);
+            let first_epoch = first_writer.epoch();
+            assert_eq!(first_epoch.declare_len(100).current(), Some(true));
+            assert!(
+                first_epoch
+                    .write_at(0, b"prefix", Some(100))
+                    .current()
+                    .is_some_and(|result| result.is_ok())
+            );
+            assert!(first_epoch.leave(6).current().is_some());
+            drop((first_writer, first));
+
+            let successor_coord = make_coord();
+            let (reader, lease, writer) = attach_pending(&store, &key, &successor_coord, None);
+            assert_eq!(successor_coord.total_bytes(), None);
+            assert_eq!(lease.declared_len(), Some(100));
+            let successor = make_inner(reader, lease, successor_coord, EventBus::new(16));
+            let mut events = successor.source.bus.subscribe::<FileEvent>();
+            let peer = make_peer(&successor, writer);
+            let lease = successor.resource_lease.as_ref().expect("successor lease");
+            let PeerAction::Fetch(plan) = peer.next_action(&successor, lease) else {
+                panic!("successor must plan bounded fetch from prefix offset");
+            };
+            assert_eq!(plan.start, 6);
+            assert_eq!(plan.end_exclusive, Some(100));
+
+            let error = NetError::Status {
+                status: std::num::NonZeroU16::new(416).expect("nonzero status"),
+                url: None,
+                body: None,
+                retry_after_secs: None,
+            };
+            successor.complete_fetch(
+                &plan.epoch,
+                completion(6, 0, plan.end_exclusive, Some(&error)),
+            );
+            assert!(!plan.epoch.is_current());
+            assert_eq!(store.final_len(&key), None);
+            assert!(matches!(
+                successor.asset.reader.status(),
+                ResourceStatus::Failed(_)
+            ));
+            assert!(matches!(
+                events.try_recv(),
+                Ok(Envelope {
+                    event: FileEvent::Error {
+                        error: FileError::Io(FileIoError { cause: Some(_), .. }),
+                    },
+                    ..
+                })
+            ));
         }
 
         #[kithara::test]
@@ -990,6 +1114,7 @@ mod tests {
                 status: std::num::NonZeroU16::new(416).expect("nonzero status"),
                 url: None,
                 body: None,
+                retry_after_secs: None,
             };
             inner.complete_fetch(&epoch, completion(offset, written, None, Some(&error)));
             assert_eq!(
@@ -1503,6 +1628,7 @@ mod tests {
                     status: std::num::NonZeroU16::new(416).expect("nonzero status"),
                     url: None,
                     body: None,
+                    retry_after_secs: None,
                 };
                 successor.complete_fetch(
                     &plan.epoch,

@@ -47,7 +47,7 @@ where
         let inner = self.inner.upgrade();
         let final_len = inner
             .as_ref()
-            .and_then(|inner| inner.source.coord.total_bytes());
+            .and_then(|inner| inner.declared_total_bytes());
         match self.epoch.write_at(pos, chunk, final_len).current() {
             Some(Ok(())) => {
                 self.offset.store(end, Ordering::Release);
@@ -92,7 +92,7 @@ where
         if contract.invalid {
             return false;
         }
-        let previous_total = self.source.coord.total_bytes();
+        let previous_total = self.declared_total_bytes();
         if previous_total
             .zip(contract.total)
             .is_some_and(|(previous, current)| previous != current)
@@ -103,8 +103,9 @@ where
             if epoch.declare_len(total_bytes).current() != Some(true) {
                 return false;
             }
+            let coord_previous = self.source.coord.total_bytes();
             self.source.coord.set_total_bytes(Some(total_bytes));
-            if previous_total != Some(total_bytes) {
+            if coord_previous != Some(total_bytes) {
                 self.publish_total_bytes_resolved(total_bytes, TotalBytesSource::ContentLength);
             }
         }
@@ -115,7 +116,7 @@ where
         if let Some(i) = info {
             let _ = self.content_type_info.set(i);
         }
-        self.publish_opened(self.source.coord.total_bytes(), false, None);
+        self.publish_opened(self.declared_total_bytes(), false, None);
         true
     }
 
@@ -123,17 +124,18 @@ where
         if !epoch.is_current() {
             return false;
         }
-        let Some(final_len) = self.source.coord.total_bytes() else {
+        let Some(final_len) = self.declared_total_bytes() else {
             return false;
         };
         self.commit_if_complete(epoch, final_len)
     }
 
     pub(super) fn complete_fetch(&self, epoch: &WriterEpoch<S>, completion: FetchCompletion<'_>) {
+        let known_total = self.declared_total_bytes();
         let written_offset = completion.resume_from.checked_add(completion.bytes_written);
-        if written_offset.is_some_and(|offset| offset > 0)
-            && self.source.coord.total_bytes().is_none()
-            && completion.error.is_some_and(is_unsatisfiable)
+        if completion.error.is_some_and(is_unsatisfiable)
+            && written_offset
+                .is_some_and(|offset| offset > 0 && known_total.is_none_or(|total| offset == total))
         {
             if !written_offset.is_some_and(|offset| self.commit_if_complete(epoch, offset)) {
                 self.fail_current_epoch(
@@ -156,7 +158,7 @@ where
         if completion.error.is_none()
             && completion.resume_from == 0
             && completion.end_exclusive.is_none()
-            && self.source.coord.total_bytes().is_none()
+            && known_total.is_none()
             && completion.headers.is_some_and(|headers| {
                 headers.get("content-range").is_none() && headers.get("content-length").is_none()
             })
@@ -199,12 +201,21 @@ where
         if self.settle_fetch_error(epoch, completion) {
             return;
         }
-        if self.source.coord.total_bytes().is_none()
-            && completion.end_exclusive.is_none()
-            && completion.bytes_written == 0
-        {
-            self.fail_current_epoch(epoch, "body EOF did not confirm the resource extent".into());
-            return;
+        if self.declared_total_bytes().is_none() && completion.end_exclusive.is_none() {
+            if completion.bytes_written == 0 {
+                self.fail_current_epoch(
+                    epoch,
+                    "body EOF did not confirm the resource extent".into(),
+                );
+                return;
+            }
+            if !is_complete_unknown_range(completion) && !self.allow_unknown_drop_continuation() {
+                self.fail_current_epoch(
+                    epoch,
+                    "unknown-length body truncated after continuation retry".into(),
+                );
+                return;
+            }
         }
         let _ = self.commit_fetch_if_complete(epoch);
     }
@@ -227,7 +238,7 @@ where
             return true;
         }
         let unknown_exhausted =
-            self.source.coord.total_bytes().is_none() && completion.end_exclusive.is_none();
+            self.declared_total_bytes().is_none() && completion.end_exclusive.is_none();
         if unknown_exhausted
             || error.retryability() == Retryability::Fatal
             || (completion.resume_from == 0 && completion.bytes_written == 0)
@@ -237,6 +248,22 @@ where
         }
         false
     }
+}
+
+fn is_complete_unknown_range(completion: FetchCompletion<'_>) -> bool {
+    let Some(headers) = completion.headers else {
+        return false;
+    };
+    let Some(value) = headers.get("content-range") else {
+        return false;
+    };
+    let Some((start, end, None)) = parse_content_range(value) else {
+        return false;
+    };
+    let Some(span) = end.checked_sub(start).and_then(|span| span.checked_add(1)) else {
+        return false;
+    };
+    start == completion.resume_from && completion.bytes_written == span
 }
 
 fn is_unsatisfiable(error: &NetError) -> bool {
