@@ -286,42 +286,52 @@ pub(crate) fn compiled_node_size_with_hidden(
     }
 }
 
+/// Both sizing queries follow the same wrappers until they reach a box
+/// or a node whose intrinsic size may be different from what it offers.
+enum SizeSource<'a> {
+    Known(SizeSpec),
+    Intrinsic(&'a ExpandedNode),
+}
+
+fn size_source<'a>(node: &'a ExpandedNode, snapshot: &dyn Snapshot) -> SizeSource<'a> {
+    match node {
+        ExpandedNode::Adaptive {
+            measure,
+            size: None,
+            base,
+            steps,
+        } => size_source(branch(measure, base, steps, snapshot), snapshot),
+        ExpandedNode::Object { child, .. }
+        | ExpandedNode::Optional { child, .. }
+        | ExpandedNode::Placed { child, .. }
+        | ExpandedNode::Pressable { child, .. }
+        | ExpandedNode::Reveal { child, .. }
+        | ExpandedNode::Popover { anchor: child, .. } => size_source(child, snapshot),
+        ExpandedNode::Modal { .. } => SizeSource::Known(consts::NOTHING),
+        ExpandedNode::Adaptive { size, .. }
+        | ExpandedNode::Row { size, .. }
+        | ExpandedNode::Column { size, .. }
+        | ExpandedNode::Scroll { size, .. }
+        | ExpandedNode::Stage { size, .. }
+        | ExpandedNode::Slot { size, .. }
+        | ExpandedNode::Control { size, .. } => {
+            size.map_or(SizeSource::Intrinsic(node), SizeSource::Known)
+        }
+    }
+}
+
 pub(crate) fn effective_size(
     node: &ExpandedNode,
     skin: &SkinDoc,
     snapshot: &dyn Snapshot,
 ) -> Option<SizeSpec> {
-    let declared = match node {
-        ExpandedNode::Adaptive {
-            measure,
-            size,
-            base,
-            steps,
-        } => {
-            return size.or_else(|| {
-                effective_size(branch(measure, base, steps, snapshot), skin, snapshot)
-            });
+    match size_source(node, snapshot) {
+        SizeSource::Known(size) => Some(size),
+        SizeSource::Intrinsic(ExpandedNode::Control { spec, .. }) => {
+            mount::controls!(spec, Composed { skin })
         }
-        ExpandedNode::Object { child, .. }
-        | ExpandedNode::Optional { child, .. }
-        | ExpandedNode::Placed { child, .. }
-        | ExpandedNode::Pressable { child, .. }
-        | ExpandedNode::Reveal { child, .. } => {
-            return effective_size(child, skin, snapshot);
-        }
-        ExpandedNode::Popover { anchor, .. } => return effective_size(anchor, skin, snapshot),
-        ExpandedNode::Modal { .. } => Some(consts::NOTHING),
-        ExpandedNode::Row { size, .. }
-        | ExpandedNode::Column { size, .. }
-        | ExpandedNode::Scroll { size, .. }
-        | ExpandedNode::Stage { size, .. }
-        | ExpandedNode::Slot { size, .. }
-        | ExpandedNode::Control { size, .. } => *size,
-    };
-    declared.or_else(|| match node {
-        ExpandedNode::Control { spec, .. } => mount::controls!(spec, Composed { skin }),
-        _ => None,
-    })
+        SizeSource::Intrinsic(_) => None,
+    }
 }
 
 /// Asks whichever control the document named for the size a parent composes
@@ -343,41 +353,13 @@ pub(crate) fn compute_size(
     skin: &SkinDoc,
     snapshot: &dyn Snapshot,
 ) -> SizeSpec {
-    let override_size = match node {
-        ExpandedNode::Object { .. }
-        | ExpandedNode::Optional { .. }
-        | ExpandedNode::Placed { .. }
-        | ExpandedNode::Popover { .. }
-        | ExpandedNode::Pressable { .. }
-        | ExpandedNode::Reveal { .. } => None,
-        ExpandedNode::Modal { .. } => Some(consts::NOTHING),
-        ExpandedNode::Adaptive { size, .. }
-        | ExpandedNode::Scroll { size, .. }
-        | ExpandedNode::Row { size, .. }
-        | ExpandedNode::Column { size, .. }
-        | ExpandedNode::Stage { size, .. }
-        | ExpandedNode::Slot { size, .. }
-        | ExpandedNode::Control { size, .. } => *size,
+    let node = match size_source(node, snapshot) {
+        SizeSource::Known(size) => return size,
+        SizeSource::Intrinsic(node) => node,
     };
-    if let Some(size) = override_size {
-        return size;
-    }
 
     match node {
-        ExpandedNode::Adaptive {
-            measure,
-            base,
-            steps,
-            ..
-        } => compute_size(branch(measure, base, steps, snapshot), skin, snapshot),
-        ExpandedNode::Object { child, .. }
-        | ExpandedNode::Optional { child, .. }
-        | ExpandedNode::Placed { child, .. }
-        | ExpandedNode::Pressable { child, .. }
-        | ExpandedNode::Reveal { child, .. }
-        | ExpandedNode::Scroll { child, .. } => compute_size(child, skin, snapshot),
-        ExpandedNode::Popover { anchor, .. } => compute_size(anchor, skin, snapshot),
-        ExpandedNode::Modal { .. } => consts::NOTHING,
+        ExpandedNode::Scroll { child, .. } => compute_size(child, skin, snapshot),
         ExpandedNode::Row {
             children,
             gap,
@@ -422,6 +404,7 @@ pub(crate) fn compute_size(
             }
         }
         ExpandedNode::Control { spec, .. } => control_size(spec, skin),
+        _ => unreachable!("size_source resolves wrappers and overlays before intrinsic sizing"),
     }
 }
 

@@ -292,13 +292,12 @@ where
     mounted(node, address, branch, ctx, host)
 }
 
-/// An adaptive block: the branches it chooses between and the box it keeps.
+/// An adaptive block and the branches it chooses between.
 struct Adaptive<'a> {
     base: &'a ExpandedNode,
     node: &'a ExpandedNode,
     measure: &'a MeasureSpec,
     steps: &'a [(f32, ExpandedNode)],
-    size: Option<SizeSpec>,
 }
 
 /// How an adaptive block becomes host output.
@@ -318,16 +317,13 @@ where
     let &Adaptive {
         node,
         measure,
-        size,
         base,
         steps,
     } = adaptive;
     let snapshot: &dyn Snapshot = &ctx;
     match measure.axis() {
         Some(axis) => {
-            let size = size
-                .or_else(|| effective_size(node, ctx.skin, snapshot))
-                .unwrap_or(SizeSpec::FILL);
+            let size = effective_size(node, ctx.skin, snapshot).unwrap_or(SizeSpec::FILL);
             mount_measured_branches(host, axis, size, base, steps, |index, child, host| {
                 expanded(child, &address.child(index), branch, ctx, host)
             })
@@ -448,16 +444,15 @@ where
         }
         ExpandedNode::Adaptive {
             measure,
-            size,
             base,
             steps,
+            ..
         } => mount_adaptive(
             &Adaptive {
+                base,
                 node,
                 measure,
-                base,
                 steps,
-                size: *size,
             },
             address,
             branch,

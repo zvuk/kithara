@@ -7,7 +7,7 @@ use crate::{
     builtin,
     compile::{CompiledNode, SplitCell},
     expand::{Binding, BindingKind, BlockSpec, ControlSpec, ExpandedNode, MeasureSpec},
-    ids::{Interner, SourceUri},
+    ids::{InternId, Interner, SourceUri},
     layout::Axis,
     module::{
         ChromeStyle, GlyphStyle, IconName, MeasureAxis, PopoverAlign, PopoverAt, TextAlign,
@@ -29,6 +29,15 @@ fn control(interner: &mut Interner, id: &str, size: SizeSpec) -> ExpandedNode {
 
 fn fixed(w: f32, h: f32) -> SizeSpec {
     SizeSpec::new(Dim::Fixed(w), Dim::Fixed(h))
+}
+
+fn model(id: InternId) -> Binding {
+    Binding {
+        kind: BindingKind::Model,
+        id,
+        key: id,
+        with: BTreeMap::new(),
+    }
 }
 
 fn row(
@@ -335,22 +344,57 @@ fn a_popover_is_the_size_of_its_anchor_and_its_content_never_counts() {
     let origin = SourceUri("size-test.ron".to_owned());
     let node = ExpandedNode::Popover {
         path: interner.intern("menu", &origin).unwrap(),
-        open: Binding {
-            kind: BindingKind::Model,
-            id: interner.intern("ui.menu.open", &origin).unwrap(),
-            key: interner.intern("ui.menu.open", &origin).unwrap(),
-            with: BTreeMap::new(),
-        },
+        open: model(interner.intern("ui.menu.open", &origin).unwrap()),
         at: PopoverAt::Anchor,
         align: PopoverAlign::Start,
         anchor: Box::new(control(&mut interner, "burger", fixed(36.0, 36.0))),
         content: Box::new(control(&mut interner, "pop", fixed(300.0, 400.0))),
     };
 
-    assert_eq!(
-        compute_size(&node, builtin::skin_doc(), DEFAULTS),
-        fixed(36.0, 36.0)
-    );
+    let skin = builtin::skin_doc();
+    let anchor = fixed(36.0, 36.0);
+    assert_eq!(effective_size(&node, skin, DEFAULTS), Some(anchor));
+    assert_eq!(compute_size(&node, skin, DEFAULTS), anchor);
+    assert_eq!(min_size(&node, skin), anchor);
+}
+
+#[kithara::test]
+fn a_modal_offers_zero_even_when_its_content_has_a_box() {
+    let mut interner = Interner::new(1024);
+    let origin = SourceUri("size-test.ron".to_owned());
+    let node = ExpandedNode::Modal {
+        path: interner.intern("dialog", &origin).unwrap(),
+        open: model(interner.intern("open", &origin).unwrap()),
+        content: Box::new(control(&mut interner, "panel", fixed(300.0, 400.0))),
+    };
+
+    let skin = builtin::skin_doc();
+    let zero = fixed(0.0, 0.0);
+    assert_eq!(effective_size(&node, skin, DEFAULTS), Some(zero));
+    assert_eq!(compute_size(&node, skin, DEFAULTS), zero);
+    assert_eq!(min_size(&node, skin), zero);
+}
+
+#[kithara::test]
+fn a_scroll_only_offers_its_own_box_but_measures_its_contents_without_one() {
+    let mut interner = Interner::new(1024);
+    let origin = SourceUri("size-test.ron".to_owned());
+    let id = interner.intern("scroll", &origin).unwrap();
+    let skin = builtin::skin_doc();
+    let content = fixed(80.0, 400.0);
+    let viewport = fixed(100.0, 40.0);
+    for (size, expected) in [(None, content), (Some(viewport), viewport)] {
+        let scroll = ExpandedNode::Scroll {
+            id,
+            size,
+            child: Box::new(control(&mut interner, "list", content)),
+        };
+        let node = optional(&mut interner, "panel", scroll);
+
+        assert_eq!(effective_size(&node, skin, DEFAULTS), size);
+        assert_eq!(compute_size(&node, skin, DEFAULTS), expected);
+        assert_eq!(min_size(&node, skin), expected);
+    }
 }
 
 #[kithara::test]
@@ -462,7 +506,10 @@ fn a_self_measured_node_is_opaque_to_its_parent() {
         steps: vec![(1000.0, control(&mut interner, "wide", fixed(900.0, 600.0)))],
     };
 
-    assert_eq!(compute_size(&node, builtin::skin_doc(), DEFAULTS), declared);
+    let skin = builtin::skin_doc();
+    assert_eq!(effective_size(&node, skin, DEFAULTS), Some(declared));
+    assert_eq!(compute_size(&node, skin, DEFAULTS), declared);
+    assert_eq!(min_size(&node, skin), fixed(40.0, 120.0));
     assert_eq!(
         compute_size(
             &node,
@@ -475,6 +522,29 @@ fn a_self_measured_node_is_opaque_to_its_parent() {
         !has_blocks(&node),
         "an opaque node keeps a constant size, so the renderer may memoise it",
     );
+}
+
+#[kithara::test]
+fn a_read_measure_tracks_each_snapshot_but_its_minimum_stays_at_the_base() {
+    let mut interner = Interner::new(1024);
+    let origin = SourceUri("size-test.ron".to_owned());
+    let base = fixed(30.0, 60.0);
+    let wide = fixed(200.0, 20.0);
+    let node = ExpandedNode::Adaptive {
+        measure: MeasureSpec::Read(model(interner.intern("width", &origin).unwrap())),
+        size: None,
+        base: Box::new(control(&mut interner, "low", base)),
+        steps: vec![(100.0, control(&mut interner, "high", wide))],
+    };
+
+    let skin = builtin::skin_doc();
+    assert!(has_blocks(&node));
+    for (reading, expected) in [(None, base), (Some(100.0), wide), (Some(99.0), base)] {
+        let snapshot = SnapshotFixture::measured(reading);
+        assert_eq!(effective_size(&node, skin, &snapshot), Some(expected));
+        assert_eq!(compute_size(&node, skin, &snapshot), expected);
+    }
+    assert_eq!(min_size(&node, skin), base);
 }
 
 fn reveal(from: f32, until: Option<f32>, child: ExpandedNode) -> ExpandedNode {
@@ -491,12 +561,7 @@ fn optional(interner: &mut Interner, id: &str, child: ExpandedNode) -> ExpandedN
     ExpandedNode::Optional {
         block: BlockSpec {
             path,
-            hidden: Binding {
-                kind: BindingKind::Model,
-                id: path,
-                key: path,
-                with: BTreeMap::new(),
-            },
+            hidden: model(path),
         },
         child: Box::new(child),
     }
@@ -806,11 +871,17 @@ fn a_control_with_no_box_of_its_own_offers_the_one_its_skin_gives_it() {
         Some(skin.knob.size),
         "a knob composes, so a parent may size itself on it",
     );
+    let tab = bare(ControlSpec::TabLarge { label: id });
     assert_eq!(
-        effective_size(&bare(ControlSpec::TabLarge { label: id }), skin, DEFAULTS),
+        effective_size(&tab, skin, DEFAULTS),
         None,
         "a tab fills the strip it sits in, so it offers no box to compose with",
     );
+    assert_eq!(
+        compute_size(&tab, skin, DEFAULTS),
+        SizeSpec::new(Dim::Fill, Dim::Fixed(skin.tab_large.height))
+    );
+    assert_eq!(min_size(&tab, skin), fixed(0.0, skin.tab_large.height));
 }
 
 #[kithara::test]
@@ -818,12 +889,7 @@ fn the_default_snapshot_answers_no_measurement() {
     let mut interner = Interner::new(1024);
     let origin = SourceUri("size-test.ron".to_owned());
     let id = interner.intern("width", &origin).unwrap();
-    let binding = Binding {
-        kind: BindingKind::Model,
-        id,
-        key: id,
-        with: BTreeMap::new(),
-    };
+    let binding = model(id);
 
     assert_eq!(
         DEFAULTS.measure(&binding),
