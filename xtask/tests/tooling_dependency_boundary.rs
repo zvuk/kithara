@@ -47,17 +47,35 @@ fn forbidden(name: &str, hack: &str) -> bool {
     name == hack
         || [
             "alsa",
+            "audio-codec-algorithms",
+            "audioadapter",
+            "biquad",
+            "bungee",
             "cpal",
+            "cudarc",
+            "fearless_simd",
             "firewheel",
+            "fixed-resample",
+            "glide",
             "kithara-audio",
             "kithara-dsp",
             "kithara-effects",
             "kithara-host",
             "kithara-output",
             "kithara-play",
+            "kithara-render",
             "kithara-resampler",
             "kithara-stretch",
             "kithara-warp",
+            "naga",
+            "ort",
+            "realfft",
+            "rten",
+            "rubato",
+            "rustfft",
+            "signalsmith-stretch",
+            "symphonia",
+            "wgpu",
         ]
         .iter()
         .any(|prefix| {
@@ -201,10 +219,17 @@ fn fixture_paths(
     let root = directory.path();
     fs::write(
         root.join("Cargo.toml"),
-        "[workspace]\nmembers = ['tool', 'bridge', 'application-union', 'alsa-sys']\nresolver = '2'\n",
+        "[workspace]\nmembers = [\n    'tool',\n    'bridge',\n    'application-union',\n    'alsa-sys',\n    'rubato',\n    'symphonia-core',\n    'audioadapter-buffers',\n]\nresolver = '2'\n",
     )?;
-    write_package(root, "application-union", "")?;
-    write_package(root, "alsa-sys", "")?;
+    for package in [
+        "application-union",
+        "alsa-sys",
+        "rubato",
+        "symphonia-core",
+        "audioadapter-buffers",
+    ] {
+        write_package(root, package, "")?;
+    }
     write_package(
         root,
         "bridge",
@@ -285,5 +310,24 @@ fn audio_dependency_without_workspace_hack_is_also_rejected() -> Result<()> {
     )?;
     assert_eq!(paths.len(), 1, "{paths:?}");
     assert!(paths[0].contains("alsa-sys [Target]"), "{paths:?}");
+    Ok(())
+}
+
+#[test]
+fn transitive_audio_crates_without_alsa_or_workspace_hack_are_rejected() -> Result<()> {
+    for crate_name in ["rubato", "symphonia-core", "audioadapter-buffers"] {
+        let paths = fixture_paths(
+            "dependencies",
+            false,
+            &format!("[dependencies]\n{crate_name} = {{ path = '../{crate_name}' }}\n"),
+        )?;
+        assert_eq!(paths.len(), 1, "{crate_name}: {paths:?}");
+        assert!(
+            paths[0].contains(&format!(
+                "--normal--> bridge [Target] --normal--> {crate_name} [Target]"
+            )),
+            "{crate_name}: {paths:?}"
+        );
+    }
     Ok(())
 }
