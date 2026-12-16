@@ -12,3 +12,7 @@ pub use real::*;
 mod noop;
 #[cfg(any(not(feature = "hang"), miri))]
 pub use noop::*;
+
+mod soft_fail;
+
+pub use soft_fail::{soft_fail_matches, soft_fail_tolerates};

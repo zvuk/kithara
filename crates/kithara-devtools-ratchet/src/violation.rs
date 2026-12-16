@@ -41,7 +41,7 @@ impl Violation {
         K: Into<String>,
         M: Into<String>,
     {
-        build(Severity::Deny, check, key, message)
+        Severity::Deny.violation(check, key, message)
     }
 
     #[must_use]
@@ -50,27 +50,26 @@ impl Violation {
         K: Into<String>,
         M: Into<String>,
     {
-        build(Severity::Warn, check, key, message)
+        Severity::Warn.violation(check, key, message)
     }
 }
 
-/// Common builder used by both `Violation::deny` and `Violation::warn` to keep
-/// their bodies DRY without exposing a third public-facing constructor on
-/// `impl Violation` (the `multi_constructor` arch lint allows only one
-/// canonical `new`/`default`).
-fn build(
-    severity: Severity,
-    check: &'static str,
-    key: impl Into<String>,
-    message: impl Into<String>,
-) -> Violation {
-    Violation {
-        autofix: None,
-        check,
-        severity,
-        key: key.into(),
-        message: message.into(),
-        explanation: None,
+impl Severity {
+    /// Construct a finding with an explicitly configured severity.
+    #[must_use]
+    pub fn violation<K, M>(self, check: &'static str, key: K, message: M) -> Violation
+    where
+        K: Into<String>,
+        M: Into<String>,
+    {
+        Violation {
+            autofix: None,
+            check,
+            severity: self,
+            key: key.into(),
+            message: message.into(),
+            explanation: None,
+        }
     }
 }
 

@@ -3,6 +3,8 @@ use std::{
     ffi::OsString,
     fs,
     path::{Path, PathBuf},
+    process::{Child, Command, Stdio},
+    thread,
     time::{Duration, Instant},
 };
 
@@ -13,6 +15,7 @@ use tracing::{info, warn};
 use xtask::ci::bootstrap;
 
 use crate::{
+    child,
     ci::{
         capacity::{self, Accounting, StoreAccounting},
         config::CiConfig,
@@ -21,6 +24,57 @@ use crate::{
     },
     consts,
 };
+
+/// A foreground maintenance daemon belongs to this process group, never a job's runtime.
+struct MaintenanceDaemon {
+    child: Option<Child>,
+}
+
+impl MaintenanceDaemon {
+    fn finish(&mut self) -> Result<()> {
+        if let Some(child) = self.child.as_mut()
+            && child.try_wait()?.is_none()
+        {
+            child::terminate(child, Duration::from_secs(2))?;
+        }
+        drop(self.child.take());
+        Ok(())
+    }
+
+    fn start(
+        process: &Process,
+        command: &mut Command,
+        runtime: &Path,
+        deadline: Instant,
+    ) -> Result<Self> {
+        child::isolate(command);
+        let mut daemon = Self {
+            child: process.spawn(command, "start owned maintenance kache daemon")?,
+        };
+        if let Some(child) = &mut daemon.child {
+            while !runtime.join("daemon.sock").exists() {
+                ensure!(
+                    child.try_wait()?.is_none(),
+                    "maintenance daemon exited before readiness"
+                );
+                ensure!(
+                    Instant::now() < deadline,
+                    "maintenance daemon readiness exceeded its deadline"
+                );
+                thread::sleep(Duration::from_millis(10));
+            }
+        }
+        Ok(daemon)
+    }
+}
+
+impl Drop for MaintenanceDaemon {
+    fn drop(&mut self) {
+        if let Err(error) = self.finish() {
+            warn!(%error, "owned maintenance daemon could not be reaped");
+        }
+    }
+}
 
 /// The kache one CI job compiles through.
 ///
@@ -168,6 +222,7 @@ pub(crate) fn reclaim_local_stores(
     let cache = cache.canonicalize().context("resolving host cache root")?;
     let platform = format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH);
     let mut accounted = Vec::new();
+    let deadline = Instant::now() + config.host.cleanup_deadline();
     for scope in CacheTrust::ALL
         .into_iter()
         .map(CacheTrust::as_str)
@@ -207,14 +262,36 @@ pub(crate) fn reclaim_local_stores(
             .into_owned();
         accounted.push(StoreAccounting {
             scope: name,
-            accounting: reclaim_store(process, &store, &config.host.sccache_size)?,
+            accounting: match reclaim_store(process, &store, &config.host.sccache_size,
+                deadline.saturating_duration_since(Instant::now()).min(Duration::from_secs(60))) {
+                Ok(accounting) => accounting,
+                Err(error) => {
+                    warn!(path = %store.display(), %error, "compiler store was not collected; continuing with other scopes");
+                    Accounting::default()
+                }
+            },
         });
     }
     Ok(accounted)
 }
 
-fn reclaim_store(process: &Process, store: &Path, max_size: &str) -> Result<Accounting> {
-    let directory = tempfile::tempdir().context("creating compiler-cache maintenance runtime")?;
+fn reclaim_store(
+    process: &Process,
+    store: &Path,
+    max_size: &str,
+    budget: Duration,
+) -> Result<Accounting> {
+    ensure!(
+        !budget.is_zero(),
+        "compiler-cache maintenance deadline exhausted"
+    );
+    let deadline = Instant::now() + budget;
+    #[cfg(unix)]
+    let directory = tempfile::Builder::new()
+        .prefix("kithara-gc-")
+        .tempdir_in("/tmp")?;
+    #[cfg(not(unix))]
+    let directory = tempfile::tempdir()?;
     let job = KacheJob::prepare(
         &directory.path().join("kache"),
         Some(LocalStore {
@@ -222,6 +299,7 @@ fn reclaim_store(process: &Process, store: &Path, max_size: &str) -> Result<Acco
             max_size,
         }),
     )?;
+    let runtime = job.directory.path().join("runtime");
     let command = |args: &[&str]| {
         let mut command = process.command("kache");
         command
@@ -229,65 +307,52 @@ fn reclaim_store(process: &Process, store: &Path, max_size: &str) -> Result<Acco
             .envs(process.environment_var("PATH").map(|path| ("PATH", path)))
             .env("HOME", directory.path())
             .env("KACHE_CONFIG", job.config())
+            .env("KACHE_RUNTIME_DIR", &runtime)
+            .env("KACHE_AUTO_GC", "0")
             .env("KACHE_LOCAL_ONLY", "1")
             .args(args);
         command
     };
-    // Automatic GC keeps remote imports for six hours even above the size limit.
+    let mut daemon = MaintenanceDaemon::start(
+        process,
+        command(&["daemon", "run"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null()),
+        &runtime,
+        deadline.min(Instant::now() + Duration::from_secs(5)),
+    )?;
     let result = process.capture_bounded_command(
-        &mut command(&["gc"]),
+        &mut command(&["gc", "--json"]),
         "collect the local compiler store",
-        Duration::from_secs(60),
+        deadline.saturating_duration_since(Instant::now()),
         65_536,
     );
-    // What the collection left is measured from the store's own statistics
-    // rather than read out of its report: the numbers this accounts with are
-    // typed, and a value the store does not report stays unknown.
-    let statistics = result.as_ref().ok().map(|_| {
-        process.capture_bounded_command(
-            &mut command(&["stats", "--json"]),
-            "read the local compiler store accounting",
-            Duration::from_secs(60),
-            65_536,
-        )
-    });
     let stopped = process.capture_bounded_command(
         &mut command(&["daemon", "stop"]),
         "stop the maintenance kache daemon",
-        Duration::from_secs(60),
+        deadline
+            .saturating_duration_since(Instant::now())
+            .min(Duration::from_secs(5)),
         65_536,
     );
     if let Err(error) = stopped {
-        warn!(%error, "compiler-cache maintenance daemon did not stop");
+        warn!(%error, "maintenance stop request failed; terminating its owned foreground group");
     }
+    daemon.finish()?;
     let report =
         result.with_context(|| format!("collecting compiler store {}", store.display()))?;
-    info!(path = %store.display(), %report, "local compiler store collected");
-    Ok(accounted(statistics))
-}
-
-/// The store's own accounting, or all-unknown when it could not be read.
-///
-/// An observation that fails is not a collection that failed, and it never
-/// turns one into the other: the values it would have reported stay unknown.
-fn accounted(statistics: Option<Result<String>>) -> Accounting {
-    let Some(statistics) = statistics else {
-        return Accounting::default();
-    };
-    let observed = match statistics {
-        Ok(observed) => observed,
-        Err(error) => {
-            warn!(%error, "compiler store accounting could not be read; keeping its values unknown");
-            return Accounting::default();
-        }
-    };
-    match serde_json::from_str::<Value>(&observed) {
-        Ok(stats) => capacity::store_accounting(&stats),
-        Err(error) => {
-            warn!(%error, "compiler store accounting is not the JSON it was asked for; keeping its values unknown");
-            Accounting::default()
-        }
-    }
+    let report: Value =
+        serde_json::from_str(&report).context("decode compiler-cache collection report")?;
+    ensure!(
+        report["success"] == true,
+        "compiler-cache collection did not succeed"
+    );
+    ensure!(
+        report["skipped"] == false,
+        "compiler-cache GC is busy or skipped; no collection was completed"
+    );
+    info!(path = %store.display(), "requested local compiler store collection completed");
+    Ok(capacity::store_accounting(&report))
 }
 
 /// The kache host layer a runner gives every compile of its jobs, named by
@@ -386,10 +451,11 @@ mod tests {
             &program,
             &format!(
                 "#!/bin/sh\ncase \"$*\" in\n\
-                 'gc') test \"$KACHE_LOCAL_ONLY\" = 1 || exit 2; \
+                 'gc --json') test \"$KACHE_LOCAL_ONLY\" = 1 || exit 2; \
                  test -z \"${{KACHE_CACHE_DIR+x}}\" || exit 2; \
                  test -z \"${{KACHE_SOCKET_PATH+x}}\" || exit 2; \
-                 cp \"$KACHE_CONFIG\" '{}'; printf '%s' '{{\"success\":true}}' ;;\n\
+                 cp \"$KACHE_CONFIG\" '{}'; printf '%s' '{{\"success\":true,\"skipped\":false}}' ;;\n\
+                 'daemon run') mkdir -p \"$KACHE_RUNTIME_DIR\"; touch \"$KACHE_RUNTIME_DIR/daemon.sock\"; exec sleep 30 ;;\n\
                  'daemon stop') touch '{}' ;;\n*) exit 3 ;;\nesac\n",
                 observed.display(),
                 stopped.display(),
@@ -397,14 +463,19 @@ mod tests {
         );
         let process = maintenance_process(directory.path());
 
-        reclaim_store(&process, &store, "2G").unwrap();
+        reclaim_store(&process, &store, "2G", Duration::from_secs(2)).unwrap();
 
         let observed: toml::Table = toml::from_str(&fs::read_to_string(observed).unwrap()).unwrap();
         assert_eq!(observed["cache"]["local_store"].as_str(), store.to_str());
         assert_eq!(observed["cache"]["local_max_size"].as_str(), Some("2G"));
         assert!(!observed["cache"].as_table().unwrap().contains_key("remote"));
         assert!(stopped.is_file());
-        assert!(!Path::new(observed["cache"]["runtime_dir"].as_str().unwrap()).exists());
+        let runtime = observed["cache"]["runtime_dir"].as_str().unwrap();
+        assert!(
+            runtime.len() < 80,
+            "leave room for Darwin's socket and control suffixes"
+        );
+        assert!(!Path::new(runtime).exists());
         assert!(store.is_dir());
     }
 
@@ -419,13 +490,16 @@ mod tests {
             crate::testing::install_script(
                 &program,
                 &format!(
-                    "#!/bin/sh\ncase \"$*\" in\n'gc') {result} ;;\n\
-                     'daemon stop') touch '{}' ;;\n*) exit 3 ;;\nesac\n",
+                    "#!/bin/sh\ncase \"$*\" in\n'gc --json') {result} ;;\n\
+                     'daemon run') mkdir -p \"$KACHE_RUNTIME_DIR\"; touch \"$KACHE_RUNTIME_DIR/daemon.sock\"; exec sleep 30 ;;\n\
+                 'daemon stop') touch '{}' ;;\n*) exit 3 ;;\nesac\n",
                     stopped.display(),
                 ),
             );
 
-            assert!(reclaim_store(&process, directory.path(), "2G").is_err());
+            assert!(
+                reclaim_store(&process, directory.path(), "2G", Duration::from_secs(2)).is_err()
+            );
             assert!(stopped.is_file());
             fs::remove_file(&stopped).unwrap();
         }
@@ -446,26 +520,25 @@ mod tests {
             &program,
             &format!(
                 "#!/bin/sh\ncase \"$*\" in\n\
-                 'gc') printf '%s' '{{\"success\":true}}' ;;\n\
-                 'stats --json') printf '%s' '{{\"disk\":{{\"store_bytes\":100,\"store_limit_bytes\":500}},\
-                 \"gc\":{{\"bytes_held\":30}},\
-                 \"stores\":[{{\"blob_stats\":{{\"total_logical_size\":130}}}}]}}' ;;\n\
+                 'gc --json') printf '%s' '{{\"success\":true,\"skipped\":false,\"disk\":{{\"store_bytes\":100,\"store_limit_bytes\":500}},\
+                 \"entries_dropped\":2}}' ;;\n\
+                 'daemon run') mkdir -p \"$KACHE_RUNTIME_DIR\"; touch \"$KACHE_RUNTIME_DIR/daemon.sock\"; exec sleep 30 ;;\n\
                  'daemon stop') touch '{}' ;;\n*) exit 3 ;;\nesac\n",
                 stopped.display(),
             ),
         );
         let process = maintenance_process(directory.path());
 
-        let accounting = reclaim_store(&process, &store, "2G").unwrap();
+        let accounting = reclaim_store(&process, &store, "2G", Duration::from_secs(2)).unwrap();
 
         assert_eq!(
             accounting,
             Accounting {
                 configured_target_bytes: Some(500),
                 physical_bytes: Some(100),
-                logical_bytes: Some(130),
-                protected_bytes: Some(30),
-                reclaimable_bytes: Some(70),
+                logical_bytes: None,
+                protected_bytes: None,
+                reclaimable_bytes: None,
             }
         );
     }
@@ -485,15 +558,15 @@ mod tests {
             &program,
             &format!(
                 "#!/bin/sh\ncase \"$*\" in\n\
-                 'gc') printf '%s' '{{\"success\":true}}' ;;\n\
-                 'stats --json') printf '%s' 'not the JSON it was asked for' ;;\n\
+                 'gc --json') printf '%s' '{{\"success\":true,\"skipped\":false}}' ;;\n\
+                 'daemon run') mkdir -p \"$KACHE_RUNTIME_DIR\"; touch \"$KACHE_RUNTIME_DIR/daemon.sock\"; exec sleep 30 ;;\n\
                  'daemon stop') touch '{}' ;;\n*) exit 3 ;;\nesac\n",
                 stopped.display(),
             ),
         );
         let process = maintenance_process(directory.path());
 
-        let accounting = reclaim_store(&process, &store, "2G").unwrap();
+        let accounting = reclaim_store(&process, &store, "2G", Duration::from_secs(2)).unwrap();
 
         assert_eq!(accounting, Accounting::default());
     }
@@ -522,8 +595,8 @@ mod tests {
             &program,
             &format!(
                 "#!/bin/sh\ncase \"$*\" in\n\
-                 'gc') printf '%s' '{{\"success\":true}}' ;;\n\
-                 'stats --json') printf '%s' '{{\"disk\":{{}}}}' ;;\n\
+                 'gc --json') printf '%s' '{{\"success\":true,\"skipped\":false,\"disk\":{{}}}}' ;;\n\
+                 'daemon run') mkdir -p \"$KACHE_RUNTIME_DIR\"; touch \"$KACHE_RUNTIME_DIR/daemon.sock\"; exec sleep 30 ;;\n\
                  'daemon stop') touch '{}' ;;\n*) exit 3 ;;\nesac\n",
                 stopped.display(),
             ),
@@ -536,6 +609,50 @@ mod tests {
 
         assert_eq!(accounted.len(), 1);
         assert_eq!(accounted[0].scope, "trusted");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn busy_gc_timeout_and_stop_failure_release_only_the_owned_daemon() {
+        let directory = tempfile::tempdir().unwrap();
+        let program = directory.path().join("kache");
+        let pid_file = directory.path().join("daemon.pid");
+        let process = maintenance_process(directory.path());
+        for (gc, budget, completed) in [
+            (
+                "printf '%s' '{\"success\":true,\"skipped\":true}'",
+                Duration::from_secs(2),
+                false,
+            ),
+            ("sleep 30", Duration::from_millis(100), false),
+            (
+                "printf '%s' '{\"success\":true,\"skipped\":false}'",
+                Duration::from_secs(2),
+                true,
+            ),
+        ] {
+            crate::testing::install_script(
+                &program,
+                &format!(
+                    "#!/bin/sh\ncase \"$*\" in\n\
+                 'daemon run') mkdir -p \"$KACHE_RUNTIME_DIR\"; printf '%s' \"$$\" > '{}'; \
+                 touch \"$KACHE_RUNTIME_DIR/daemon.sock\"; exec sleep 30 ;;\n\
+                 'gc --json') test \"$KACHE_AUTO_GC\" = 0 || exit 4; {gc} ;;\n\
+                 'daemon stop') exit 1 ;;\n*) exit 3 ;;\nesac\n",
+                    pid_file.display()
+                ),
+            );
+            let result = reclaim_store(&process, directory.path(), "2G", budget);
+            assert_eq!(result.is_ok(), completed, "{result:?}");
+            let pid = fs::read_to_string(&pid_file)
+                .unwrap()
+                .parse::<i32>()
+                .unwrap();
+            assert!(
+                nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), None).is_err(),
+                "the owned foreground daemon must be reaped even after timeout/stop failure"
+            );
+        }
     }
 
     #[cfg(unix)]
