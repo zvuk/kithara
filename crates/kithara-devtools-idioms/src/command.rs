@@ -593,6 +593,56 @@ mod tests {
         assert_eq!(restored[0].message, snapshot[0].message);
     }
 
+    #[test]
+    fn a_derivable_clone_verdict_is_cached_for_the_source_snapshot_it_judged() {
+        use checks::derivable_clone::DerivableClone;
+
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("crates/one/src/lib.rs");
+        fs::create_dir_all(src.parent().unwrap()).unwrap();
+        let manual = "struct Handle { inner: usize }\nimpl Clone for Handle { fn clone(&self) -> Self { Self { inner: self.inner.clone() } } }\n";
+        fs::write(&src, manual).unwrap();
+        let metadata = MetadataCommand::new().exec().unwrap();
+        let config = IdiomsConfig::default();
+        let scope = Scope::default();
+        let scan = Scan::new(dir.path());
+        assert_eq!(scan.source(&src).unwrap().as_str(), manual);
+        let ctx = Context {
+            indexes: &kithara_devtools_ratchet::SharedIndexes::default(),
+            config: &config,
+            metadata: &metadata,
+            workspace_root: dir.path(),
+            scan: &scan,
+            scope: &scope,
+            redundant_accessors: Some(fake_redundant_accessors),
+        };
+        let cache = VerdictCache::open(
+            &dir.path().join("target"),
+            "idioms",
+            &std::env::current_exe().unwrap(),
+            dir.path(),
+            "",
+        )
+        .unwrap();
+
+        fs::write(&src, "#[derive(Clone)] struct Handle { inner: usize }\n").unwrap();
+        let snapshot = kithara_devtools_ratchet::run_check(&DerivableClone, &ctx, &cache).unwrap();
+        assert_eq!(snapshot.len(), 1);
+        assert_eq!(snapshot[0].key, "crates/one/src/lib.rs:2:0");
+
+        fs::write(&src, manual).unwrap();
+        let scan = Scan::new(dir.path());
+        let restored = kithara_devtools_ratchet::run_check(
+            &DerivableClone,
+            &Context { scan: &scan, ..ctx },
+            &cache,
+        )
+        .unwrap();
+        assert_eq!(restored.len(), 1);
+        assert_eq!(restored[0].key, snapshot[0].key);
+        assert_eq!(restored[0].message, snapshot[0].message);
+    }
+
     /// A getter is redundant when its declaration's public field already
     /// exposes it, even when that declaration lives in another module.
     #[test]

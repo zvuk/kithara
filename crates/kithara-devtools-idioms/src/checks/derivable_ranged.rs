@@ -1,5 +1,3 @@
-use std::fs;
-
 use anyhow::Result;
 use kithara_devtools_ratchet::{
     parse::{collect_scopes, self_ty_name},
@@ -26,7 +24,7 @@ impl Check<crate::config::IdiomsConfig> for DerivableRanged {
             return Ok(Vec::new());
         }
         ctx.scan.check_rust_files(ctx.scope, |path, relative, out| {
-            let source = fs::read_to_string(path)?;
+            let source = ctx.scan.read_source(path)?;
             let relative = relative.to_string_lossy();
             for (name, line) in check_source(&source) {
                 let key = format!("{relative}:{line}:0");

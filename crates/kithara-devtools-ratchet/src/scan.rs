@@ -3,6 +3,7 @@ use std::{
     collections::HashMap,
     convert::Infallible,
     hash::Hash,
+    io,
     path::{Path, PathBuf},
     result::Result as StdResult,
     sync::{Arc, Mutex, OnceLock, PoisonError, RwLock},
@@ -20,23 +21,44 @@ use crate::{
 #[derive(Debug)]
 struct SourceGeneration {
     digest: OnceLock<Option<[u8; 32]>>,
-    text: Option<Arc<String>>,
+    text: StdResult<Arc<String>, (io::ErrorKind, String)>,
 }
 
 impl SourceGeneration {
     fn digest(&self) -> Option<[u8; 32]> {
         *self.digest.get_or_init(|| {
             self.text
-                .as_deref()
+                .as_ref()
+                .ok()
                 .map(|source| Sha256::digest(source.as_bytes()).into())
         })
     }
 
-    fn from_text(text: Option<Arc<String>>) -> Self {
+    fn from_read(result: io::Result<String>) -> Self {
         Self {
-            text,
+            text: result
+                .map(Arc::new)
+                .map_err(|err| (err.kind(), err.to_string())),
             digest: OnceLock::new(),
         }
+    }
+
+    fn from_text(text: Arc<String>) -> Self {
+        Self {
+            text: Ok(text),
+            digest: OnceLock::new(),
+        }
+    }
+
+    fn read(&self) -> io::Result<Arc<String>> {
+        match &self.text {
+            Ok(text) => Ok(Arc::clone(text)),
+            Err((kind, message)) => Err(io::Error::new(*kind, message.clone())),
+        }
+    }
+
+    fn text(&self) -> Option<Arc<String>> {
+        self.text.as_ref().ok().cloned()
     }
 }
 
@@ -100,9 +122,9 @@ impl Scan {
         }
         let canonical = std::fs::canonicalize(&alias).unwrap_or_else(|_| alias.clone());
         let Ok(mut generation) = Self::memoise(&self.sources, &canonical, || {
-            Ok::<_, Infallible>(SourceGeneration::from_text(
-                std::fs::read_to_string(&canonical).ok().map(Arc::new),
-            ))
+            Ok::<_, Infallible>(SourceGeneration::from_read(std::fs::read_to_string(
+                &canonical,
+            )))
         });
         if let Ok(mut map) = self.sources.write() {
             if let Some(current) = map.get(&canonical) {
@@ -245,7 +267,7 @@ impl Scan {
         std::fs::write(&alias, &contents).with_context(|| format!("write {}", path.display()))?;
         let canonical = std::fs::canonicalize(&alias)
             .with_context(|| format!("resolve written source {}", alias.display()))?;
-        let generation = Arc::new(SourceGeneration::from_text(Some(Arc::new(contents))));
+        let generation = Arc::new(SourceGeneration::from_text(Arc::new(contents)));
         if let Ok(mut map) = self.sources.write() {
             let canonical_previous = map.get(&canonical).cloned();
             for current in map.values_mut() {
@@ -274,9 +296,17 @@ impl Scan {
             #[expr($.digest())]
             #[call(generation)]
             pub fn digest(&self, path: &Path) -> Option<[u8; 32]>;
+            /// The contents of `path`, read once, preserving the captured I/O error.
+            ///
+            /// # Errors
+            ///
+            /// Returns the I/O error captured when `path` was first read.
+            #[expr($.read())]
+            #[call(generation)]
+            pub fn read_source(&self, path: &Path) -> io::Result<Arc<String>>;
             /// The contents of `path`, read once, or `None` if it cannot be read.
             #[must_use]
-            #[expr($.text.clone())]
+            #[expr($.text())]
             #[call(generation)]
             pub fn source(&self, path: &Path) -> Option<Arc<String>>;
         }
@@ -318,6 +348,7 @@ mod tests {
         let path = dir.path().join("lib.rs");
         std::fs::write(&path, [0xff])?;
         let scan = Scan::new(dir.path()).for_file(&path);
+        std::fs::write(&path, "fn rewritten() {}")?;
         let scope = Scope::default();
         let skipped = scan.check_rust_sources(&scope, |_, _, _| {
             anyhow::bail!("unreadable sources must not be handed to the rule")
@@ -325,7 +356,7 @@ mod tests {
         assert!(skipped.is_empty());
         let error = scan
             .check_rust_files(&scope, |path, _, _| {
-                std::fs::read_to_string(path)?;
+                scan.read_source(path)?;
                 Ok(())
             })
             .err()
@@ -540,10 +571,10 @@ mod tests {
         let losing_read = std::thread::scope(|scope| {
             let reader = scope.spawn(|| {
                 let Ok(generation) = Scan::memoise(&scan.sources, path.as_path(), || {
-                    let text = std::fs::read_to_string(&path).ok().map(Arc::new);
+                    let read = std::fs::read_to_string(&path);
                     read_completed.wait();
                     write_published.wait();
-                    Ok::<_, Infallible>(SourceGeneration::from_text(text))
+                    Ok::<_, Infallible>(SourceGeneration::from_read(read))
                 });
                 generation
             });

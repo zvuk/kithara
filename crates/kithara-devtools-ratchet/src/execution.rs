@@ -82,7 +82,7 @@ pub fn run_checks<C: CheckConfig>(
                     &paths,
                     &project.lint_exclude.modules,
                     &test_modules,
-                    ctx.workspace_root,
+                    ctx.scan,
                 );
             }
             if namespace != Namespace::Arch {

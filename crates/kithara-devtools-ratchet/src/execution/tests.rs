@@ -264,3 +264,53 @@ fn fixing_retains_scope_preview_and_outcomes_before_an_error() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn exclusions_keep_production_findings_when_disk_adds_cfg_test_after_capture() -> Result<()> {
+    struct LibFinding;
+
+    impl Check for LibFinding {
+        fn id(&self) -> &'static str {
+            "lib_finding"
+        }
+
+        fn run(&self, _ctx: &CheckContext<'_>) -> Result<Vec<Violation>> {
+            Ok(vec![Violation::deny(
+                "lib_finding",
+                "src/lib.rs:2:0",
+                "prod",
+            )])
+        }
+    }
+
+    let dir = tempfile::tempdir()?;
+    let metadata = metadata(dir.path())?;
+    let lib = dir.path().join("src/lib.rs");
+    fs::write(&lib, "fn prod() {\n    let value = 1;\n}\n")?;
+    let config = Thresholds::default();
+    let scan = Scan::new(dir.path());
+    assert!(scan.source(&lib).is_some());
+
+    fs::write(&lib, "#[cfg(test)]\nmod tests {\n    fn prod() {}\n}\n")?;
+
+    let indexes = SharedIndexes::default();
+    let scope = Scope::default();
+    let ctx = CheckContext::new(&config, &metadata, dir.path(), &scope, &scan, &indexes);
+    let cache = VerdictCache::open(
+        &dir.path().join("target"),
+        "idioms",
+        &std::env::current_exe()?,
+        dir.path(),
+        "",
+    )?;
+    let outcomes = run_checks(
+        &[&LibFinding],
+        &ctx,
+        &ProjectConfig::default(),
+        Namespace::Idioms,
+        &cache,
+    )?;
+    assert_eq!(outcomes[0].1.len(), 1);
+    assert_eq!(outcomes[0].1[0].key, "src/lib.rs:2:0");
+    Ok(())
+}
