@@ -24,6 +24,7 @@ use wasm_bindgen_test::wasm_bindgen_test;
 
 mod decode;
 mod decode_item;
+mod decode_item_values;
 mod encode;
 mod encode_item;
 mod marshal;

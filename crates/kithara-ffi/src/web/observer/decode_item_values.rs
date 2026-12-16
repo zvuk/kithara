@@ -2,7 +2,7 @@
 
 use wasm_bindgen::JsValue;
 
-use super::super::marshal::{discriminant, get_f64, get_str, get_u64};
+use super::marshal::{discriminant, get_f64, get_str, get_u64};
 use crate::types::{
     FfiAudioCodecKind, FfiCancelReason, FfiContainerKind, FfiDecodeErrorClass, FfiDecodeErrorKind,
     FfiDecoderBackend, FfiDecoderChangeCause, FfiFrameDomain, FfiItemStatus, FfiKeyFailureStage,

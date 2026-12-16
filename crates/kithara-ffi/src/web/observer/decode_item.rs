@@ -1,13 +1,11 @@
 use js_sys::{Array, Reflect, Uint8Array};
 use wasm_bindgen::{JsCast, JsValue};
 
-use self::values::ItemDecode;
-use super::marshal::{
-    consts::FAILURE, get_bool, get_f64, get_failure, get_str, get_u64, narrow_f32,
+use super::{
+    decode_item_values::ItemDecode,
+    marshal::{consts::FAILURE, get_bool, get_f64, get_failure, get_str, get_u64, narrow_f32},
 };
 use crate::types::{FfiItemEvent, FfiTimeRange, FfiTrackMetadata, FfiVariant};
-
-mod values;
 
 pub(crate) fn decode_item_event(data: &JsValue) -> Option<FfiItemEvent> {
     let kind = get_str(data, "kind")?;
