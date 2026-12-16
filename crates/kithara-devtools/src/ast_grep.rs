@@ -1016,6 +1016,10 @@ mod tests {
                 "fn value(index: usize, fallback: u32) -> u32 { match index { 0 => 44100, 1 => 48000, _ => fallback } }",
             ),
             (
+                "numeric lookup table with field fallback",
+                "fn value(&self, index: usize) -> u32 { match index { 0 => 44100, 1 => 48000, _ => self.fallback } }",
+            ),
+            (
                 "arithmetic result",
                 "fn value(index: usize) -> usize { match index { 0 => 0, 1 => 1, _ => index * 2 } }",
             ),

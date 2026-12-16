@@ -50,6 +50,8 @@ utils:
     any:
       - matches: numeric-result
       - kind: identifier
+      - kind: field_expression
+      - kind: scoped_identifier
       - kind: return_expression
         has:
           matches: fallback-result
