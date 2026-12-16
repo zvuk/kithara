@@ -51,13 +51,11 @@ impl Owner {
     pub(super) async fn drive(&mut self) -> bool {
         let woke = self.wake().await;
         let changed = !matches!(&woke, Woke::Progress);
+        let pump = matches!(woke, Woke::Finished | Woke::Committed(_));
         match woke {
             Woke::Unheld(index) => self.entries[index].release(),
             Woke::Progress => self.publish(),
-            Woke::Finished => {
-                self.finish_run();
-                self.pump();
-            }
+            Woke::Finished => self.finish_run(),
             Woke::Committed(result) => {
                 match result {
                     Ok(Ok(())) => {}
@@ -65,8 +63,10 @@ impl Owner {
                     Err(error) => warn!(%error, "analysis: final checkpoint task failed"),
                 }
                 self.active = None;
-                self.pump();
             }
+        }
+        if pump {
+            self.pump();
         }
         self.prune_entries();
         changed
@@ -132,8 +132,7 @@ impl Owner {
                 ?track_id,
                 held, "analysis: the cached value settles the track"
             );
-            entry.set_stage(Stage::Ended(axis));
-            entry.release();
+            close_pass(entry, axis);
             return None;
         }
         let demand = demand(fingerprint);
@@ -142,8 +141,7 @@ impl Owner {
                 ?track_id,
                 held, "analysis: this build analyses nothing; no pass opened"
             );
-            entry.set_stage(Stage::Ended(axis));
-            entry.release();
+            close_pass(entry, axis);
             return None;
         }
         let queue = entry.queue().clone();
@@ -269,6 +267,11 @@ async fn closed_publication(entries: &[Entry]) -> usize {
         Poll::Pending
     })
     .await
+}
+
+fn close_pass(entry: &mut Entry, axis: NonZeroU32) {
+    entry.set_stage(Stage::Ended(axis));
+    entry.release();
 }
 
 fn deliver(queue: &AppQueueControl, track_id: TrackId) -> impl FnOnce(AnalysisProducer) {

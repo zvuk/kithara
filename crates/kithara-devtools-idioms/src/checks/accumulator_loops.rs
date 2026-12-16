@@ -3,7 +3,6 @@ use kithara_devtools_ratchet::violation::Violation;
 use syn::{
     BinOp, Block, Expr, ExprAwait, ExprBinary, ExprForLoop, ExprIf, ExprMethodCall, Lit, Pat,
     PatIdent, Stmt,
-    spanned::Spanned,
     visit::{self, Visit},
 };
 
@@ -23,37 +22,9 @@ impl Check<crate::config::IdiomsConfig> for AccumulatorLoops {
 
     fn run(&self, ctx: &Context<'_>) -> Result<Vec<Violation>> {
         let cfg = &ctx.config.thresholds.accumulator_loops;
-        super::runner::run_exempt_rs_files(
-            ctx,
-            &cfg.exempt_files,
-            |_path, rel, file, violations| {
-                let mut v = LoopVisitor {
-                    cfg,
-                    rel,
-                    out: violations,
-                };
-                v.visit_file(file);
-                Ok(())
-            },
-        )
-    }
-}
-
-struct LoopVisitor<'a> {
-    cfg: &'a AccumulatorLoopsConfig,
-    out: &'a mut Vec<Violation>,
-    rel: &'a str,
-}
-
-impl<'ast> Visit<'ast> for LoopVisitor<'_> {
-    fn visit_expr_for_loop(&mut self, e: &'ast ExprForLoop) {
-        if let Some(pattern) = classify_loop(self.cfg, e) {
-            let s = e.for_token.span().start();
-            let key = format!("{}:{}:{}", self.rel, s.line, s.column);
-            self.out
-                .push(Violation::warn(consts::ID, key, pattern.message()));
-        }
-        visit::visit_expr_for_loop(self, e);
+        super::runner::run_accumulator_loops(ctx, &cfg.exempt_files, consts::ID, |expr| {
+            classify_loop(cfg, expr).map(|pattern| pattern.message().to_owned())
+        })
     }
 }
 
@@ -279,14 +250,11 @@ mod tests {
     fn count(src: &str) -> usize {
         let cfg = AccumulatorLoopsConfig::default();
         let file: syn::File = syn::parse_str(src).expect("valid Rust source");
-        let mut out = Vec::new();
-        let mut v = LoopVisitor {
-            cfg: &cfg,
-            rel: "fixture.rs",
-            out: &mut out,
-        };
-        v.visit_file(&file);
-        out.len()
+        let mut count = 0;
+        super::super::runner::visit_for_loops(&file, |expr| {
+            count += usize::from(classify_loop(&cfg, expr).is_some());
+        });
+        count
     }
 
     #[test]

@@ -53,67 +53,47 @@ pub fn count_items(file: &File) -> ItemStats {
 pub fn type_weights(file: &File) -> BTreeMap<String, TypeWeight> {
     let mut local_types: BTreeMap<String, TypeWeight> = BTreeMap::new();
     if !attrs_are_test_only(&file.attrs) {
-        collect_local_types(&file.items, &mut local_types);
-        accumulate_impls(&file.items, &mut local_types);
+        visit_production_items(&file.items, &mut |item| {
+            let ident = match item {
+                Item::Struct(s) => &s.ident,
+                Item::Enum(e) => &e.ident,
+                Item::Trait(t) => &t.ident,
+                Item::Type(t) => &t.ident,
+                _ => return,
+            };
+            local_types.entry(ident.to_string()).or_default();
+        });
+        visit_production_items(&file.items, &mut |item| {
+            if let Item::Impl(im) = item
+                && let Some(name) = self_ty_name(&im.self_ty)
+                && let Some(weight) = local_types.get_mut(&name)
+            {
+                weight.impl_blocks += 1;
+                for it in &im.items {
+                    if let ImplItem::Fn(f) = it
+                        && !attrs_are_test_only(&f.attrs)
+                        && !attrs_have_test_marker(&f.attrs)
+                    {
+                        weight.impl_fns += 1;
+                    }
+                }
+            }
+        });
     }
     local_types
 }
 
-fn collect_local_types(items: &[Item], out: &mut BTreeMap<String, TypeWeight>) {
+fn visit_production_items(items: &[Item], visit: &mut impl FnMut(&Item)) {
     for item in items {
         if item_is_test_only(item) {
             continue;
         }
-        match item {
-            Item::Struct(s) => {
-                out.entry(s.ident.to_string()).or_default();
-            }
-            Item::Enum(e) => {
-                out.entry(e.ident.to_string()).or_default();
-            }
-            Item::Trait(t) => {
-                out.entry(t.ident.to_string()).or_default();
-            }
-            Item::Type(t) => {
-                out.entry(t.ident.to_string()).or_default();
-            }
-            Item::Mod(m) => {
-                if let Some((_, items)) = &m.content {
-                    collect_local_types(items, out);
-                }
-            }
-            _ => {}
-        }
-    }
-}
-
-fn accumulate_impls(items: &[Item], local_types: &mut BTreeMap<String, TypeWeight>) {
-    for item in items {
-        if item_is_test_only(item) {
-            continue;
-        }
-        match item {
-            Item::Impl(im) => {
-                if let Some(name) = self_ty_name(&im.self_ty)
-                    && let Some(w) = local_types.get_mut(&name)
-                {
-                    w.impl_blocks += 1;
-                    for it in &im.items {
-                        if let ImplItem::Fn(f) = it
-                            && !attrs_are_test_only(&f.attrs)
-                            && !attrs_have_test_marker(&f.attrs)
-                        {
-                            w.impl_fns += 1;
-                        }
-                    }
-                }
-            }
-            Item::Mod(m) => {
-                if let Some((_, items)) = &m.content {
-                    accumulate_impls(items, local_types);
-                }
-            }
-            _ => {}
+        if let Item::Mod(module) = item
+            && let Some((_, inner)) = &module.content
+        {
+            visit_production_items(inner, visit);
+        } else {
+            visit(item);
         }
     }
 }
@@ -319,7 +299,7 @@ fn expr_to_passthrough(e: &Expr, opts: &PassthroughOpts) -> Option<AccessPath> {
         Expr::Call(call) if call.args.len() == 1 => {
             let callee_path = path_string(call.func.as_ref())?;
             let arg = call.args.first()?;
-            if ends_with_segment(&callee_path, "clone") {
+            if matches_ctor(&callee_path, "clone") {
                 let Expr::Reference(r) = arg else { return None };
                 let fields = self_chain(&r.expr)?;
                 return Some(AccessPath {
@@ -364,14 +344,17 @@ fn path_string(e: &Expr) -> Option<String> {
     Some(segs.join("::"))
 }
 
-fn ends_with_segment(callee: &str, last: &str) -> bool {
-    callee == last || callee.ends_with(&format!("::{last}"))
+/// Match a path's final identifier independently of generic arguments.
+#[must_use]
+pub fn ends_with_segment(path: &syn::Path, name: &str) -> bool {
+    path.segments.last().is_some_and(|seg| seg.ident == name)
 }
 
-/// Match a wrapper ctor name. Patterns can be plain (`Some`) or path-shaped
-/// (`Box::new`); we accept the suffix.
 fn matches_ctor(callee: &str, pat: &str) -> bool {
-    callee == pat || callee.ends_with(&format!("::{pat}"))
+    callee == pat
+        || callee
+            .strip_suffix(pat)
+            .is_some_and(|prefix| prefix.ends_with("::"))
 }
 
 fn self_chain(e: &Expr) -> Option<Vec<String>> {
@@ -575,7 +558,25 @@ fn walk_items(items: &[Item], s: &mut ItemStats) {
 
 #[cfg(test)]
 mod tests {
-    use super::{count_items, type_weights};
+    use super::{count_items, ends_with_segment, matches_ctor, type_weights};
+
+    #[test]
+    fn path_matching_respects_segment_boundaries_and_generics() {
+        let path: syn::Path = syn::parse_quote!(std::convert::From<u8>);
+        assert!(ends_with_segment(&path, "From"));
+        assert!(!ends_with_segment(&path, "rom"));
+        assert!(matches_ctor("std::boxed::Box::new", "Box::new"));
+        assert!(!matches_ctor("OtherBox::new", "Box::new"));
+    }
+
+    #[test]
+    fn impls_before_nested_declarations_count_once() {
+        let file =
+            syn::parse_file("impl A { fn f() {} } mod nested { struct A; }").expect("fixture");
+        let weights = type_weights(&file);
+        assert_eq!(weights["A"].impl_blocks, 1);
+        assert_eq!(weights["A"].impl_fns, 1);
+    }
 
     fn stats(source: &str) -> (usize, usize) {
         let file = syn::parse_file(source).expect("fixture parses");

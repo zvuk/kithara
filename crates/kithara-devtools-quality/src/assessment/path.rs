@@ -1,8 +1,7 @@
 use std::path::Path;
 
+use kithara_devtools_context::util::relative_display_path;
+
 pub(super) fn relative(root: &Path, path: &Path) -> String {
-    path.strip_prefix(root)
-        .unwrap_or(path)
-        .to_string_lossy()
-        .replace('\\', "/")
+    relative_display_path(root, path)
 }

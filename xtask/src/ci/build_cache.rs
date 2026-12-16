@@ -353,18 +353,16 @@ fn collect(
     Ok((candidates, held))
 }
 
+fn sum_entry_u64(entries: &[CacheEntry], field: fn(&CacheEntry) -> u64) -> u64 {
+    entries.iter().map(field).fold(0_u64, u64::saturating_add)
+}
+
 fn total_bytes(entries: &[CacheEntry]) -> u64 {
-    entries
-        .iter()
-        .map(|entry| entry.size_bytes)
-        .fold(0_u64, u64::saturating_add)
+    sum_entry_u64(entries, |entry| entry.size_bytes)
 }
 
 fn total_logical_bytes(entries: &[CacheEntry]) -> u64 {
-    entries
-        .iter()
-        .map(|entry| entry.logical_bytes)
-        .fold(0_u64, u64::saturating_add)
+    sum_entry_u64(entries, |entry| entry.logical_bytes)
 }
 
 /// Evicts the oldest candidates until what is left fits `budget_bytes`.

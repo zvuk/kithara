@@ -1,27 +1,12 @@
-use std::path::Path;
-
-use anyhow::Result;
-use kithara_devtools_ratchet::thresholds::Thresholds;
 use serde::Deserialize;
 
-#[derive(Debug, Default, Clone)]
+#[derive(Debug, Default, Deserialize, Clone)]
+#[serde(transparent)]
 pub(crate) struct StyleConfig {
     pub(crate) thresholds: ThresholdsConfig,
 }
 
 impl kithara_devtools_ratchet::CheckConfig for StyleConfig {}
-
-impl StyleConfig {
-    pub(crate) fn load_with_thresholds(
-        _dir: &Path,
-        thresholds: &Thresholds,
-        built_ins: &[&str],
-    ) -> Result<Self> {
-        Ok(Self {
-            thresholds: thresholds.built_ins(built_ins)?,
-        })
-    }
-}
 
 #[derive(Debug, Default, Deserialize, Clone)]
 #[serde(default, deny_unknown_fields)]

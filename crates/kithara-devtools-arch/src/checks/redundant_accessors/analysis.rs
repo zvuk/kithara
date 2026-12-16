@@ -4,7 +4,8 @@ use anyhow::Result;
 use kithara_devtools_ratchet::{
     parse::{
         AccessKind, AccessPath, PassthroughOpts, collect_scopes, collect_self_field_writes,
-        extract_passthrough_with, is_strict_pub, pub_methods, returns_handle_type,
+        ends_with_segment, extract_passthrough_with, is_strict_pub, pub_methods,
+        returns_handle_type,
     },
     violation::Violation,
     walker::relative_to,
@@ -113,7 +114,13 @@ impl Check<crate::config::ArchConfig> for RedundantAccessors {
             let pub_fields = pub_fields_by_type
                 .get(identity)
                 .map_or(&[][..], Vec::as_slice);
-            analyze_target_type(cfg, &opts, target_type, sites, pub_fields, &mut violations);
+            let target = Target {
+                cfg,
+                target_type,
+                pub_fields,
+                opts: &opts,
+            };
+            analyze_target_type(&target, sites, &mut violations);
         }
 
         violations.sort_by(|a, b| a.key.cmp(&b.key).then_with(|| a.message.cmp(&b.message)));
@@ -122,18 +129,19 @@ impl Check<crate::config::ArchConfig> for RedundantAccessors {
     }
 }
 
-fn analyze_target_type(
-    cfg: &crate::config::RedundantAccessorsThreshold,
-    opts: &PassthroughOpts,
-    target_type: &str,
-    sites: &[ImplSite<'_>],
-    pub_fields: &[String],
-    out: &mut Vec<Violation>,
-) {
+struct Target<'a> {
+    cfg: &'a crate::config::RedundantAccessorsThreshold,
+    target_type: &'a str,
+    pub_fields: &'a [String],
+    opts: &'a PassthroughOpts,
+}
+
+fn analyze_target_type(target: &Target<'_>, sites: &[ImplSite<'_>], out: &mut Vec<Violation>) {
+    let cfg = target.cfg;
     let mut methods: Vec<MethodEntry<'_>> = Vec::new();
     let mut delegate_sites: Vec<(String, &str)> = Vec::new();
     for site in sites {
-        for facts in collect_method_facts(site.impl_block, cfg.public_only, opts) {
+        for facts in collect_method_facts(site.impl_block, cfg.public_only, target.opts) {
             methods.push((facts, site.file_rel.as_str(), site.mod_prefix.as_str()));
         }
         for field in collect_delegate_targets(site.impl_block) {
@@ -141,17 +149,61 @@ fn analyze_target_type(
         }
     }
 
-    if cfg.detect_field_passthrough {
-        detect_p1(cfg, target_type, pub_fields, &methods, out);
-    }
-    if cfg.detect_nested_shorthand {
-        detect_p2(cfg, target_type, &methods, out);
-    }
-    if cfg.detect_mutation_handle {
-        detect_p3(cfg, target_type, &methods, out);
-    }
-    if cfg.detect_delegate_passthrough {
-        detect_p4(cfg, target_type, &methods, &delegate_sites, out);
+    for method in &methods {
+        let Some(path) = &method.0.passthrough else {
+            continue;
+        };
+        let mut report = |severity, message| {
+            out.push(emit(
+                severity,
+                method_key(target.target_type, method),
+                message,
+            ));
+        };
+        if let [field] = path.fields.as_slice() {
+            if cfg.detect_field_passthrough {
+                for fname in target.pub_fields.iter().filter(|name| *name == field) {
+                    report(cfg.p1_severity, field_message(method, path, fname));
+                }
+            }
+            if !matches!(
+                path.kind,
+                AccessKind::Ref | AccessKind::Clone | AccessKind::Move
+            ) {
+                continue;
+            }
+            if cfg.detect_mutation_handle
+                && returns_handle_type(&method.0.fn_item.sig, &cfg.mutable_handle_types)
+                && let Some(writer) = methods.iter().find(|other| {
+                    other.0.name != method.0.name
+                        && collect_self_field_writes(other.0.fn_item, &cfg.writer_methods)
+                            .iter()
+                            .any(|written| written == field)
+                })
+            {
+                report(cfg.p3_severity, mutation_message(method, writer, field));
+            }
+            if cfg.detect_delegate_passthrough {
+                for (name, file) in &delegate_sites {
+                    if name == field {
+                        report(cfg.p4_severity, delegate_message(method, field, file));
+                    }
+                }
+            }
+        } else if cfg.detect_nested_shorthand && path.fields.len() >= 2 {
+            for other in &methods {
+                if let Some(container) = &other.0.passthrough
+                    && other.0.name != method.0.name
+                    && container.fields.len() < path.fields.len()
+                    && path.fields.starts_with(&container.fields)
+                {
+                    report(
+                        cfg.p2_severity,
+                        nested_message(method, path, other, container),
+                    );
+                }
+            }
+        }
     }
 }
 
@@ -165,16 +217,12 @@ fn collect_delegate_targets(im: &syn::ItemImpl) -> Vec<String> {
         let syn::ImplItem::Macro(macro_item) = item else {
             continue;
         };
-        if !path_ends_with(&macro_item.mac.path, "delegate") {
+        if !ends_with_segment(&macro_item.mac.path, "delegate") {
             continue;
         }
         scan_to_self_field(macro_item.mac.tokens.clone(), &mut out);
     }
     out
-}
-
-fn path_ends_with(path: &syn::Path, name: &str) -> bool {
-    path.segments.last().is_some_and(|seg| seg.ident == name)
 }
 
 fn scan_to_self_field(tokens: proc_macro2::TokenStream, out: &mut Vec<String>) {
@@ -232,150 +280,59 @@ fn method_key(target_type: &str, m: &MethodEntry<'_>) -> String {
     format!("{file_rel}::{mod_prefix}{target_type}::{}", facts.name)
 }
 
-fn detect_p1(
-    cfg: &crate::config::RedundantAccessorsThreshold,
-    target_type: &str,
-    pub_fields: &[String],
-    methods: &[MethodEntry<'_>],
-    out: &mut Vec<Violation>,
-) {
-    for fname in pub_fields {
-        for m in methods {
-            let Some(p) = &m.0.passthrough else { continue };
-            if p.fields.as_slice() == [fname.clone()] {
-                let key = method_key(target_type, m);
-                let msg = format!(
-                    "P1: pub field `{fname}` is also exposed via `pub fn {}(&self)` ({:?}); \
-                     pick one path",
-                    m.0.name, p.kind
-                );
-                out.push(emit(cfg.p1_severity, key, msg));
-            }
-        }
-    }
+fn field_message(m: &MethodEntry<'_>, p: &AccessPath, fname: &str) -> String {
+    format!(
+        "P1: pub field `{fname}` is also exposed via `pub fn {}(&self)` ({:?}); \
+         pick one path",
+        m.0.name, p.kind
+    )
 }
 
-fn detect_p2(
-    cfg: &crate::config::RedundantAccessorsThreshold,
-    target_type: &str,
-    methods: &[MethodEntry<'_>],
-    out: &mut Vec<Violation>,
-) {
-    let with_paths: Vec<(&MethodEntry<'_>, &AccessPath)> = methods
-        .iter()
-        .filter_map(|m| m.0.passthrough.as_ref().map(|p| (m, p)))
-        .collect();
-
-    for &(short_m, short_path) in &with_paths {
-        if short_path.fields.len() < 2 {
-            continue;
-        }
-        for &(container_m, container_path) in &with_paths {
-            if container_m.0.name == short_m.0.name {
-                continue;
-            }
-            if container_path.fields.len() >= short_path.fields.len()
-                || !short_path.fields.starts_with(&container_path.fields)
-            {
-                continue;
-            }
-            let key = method_key(target_type, short_m);
-            let chain = short_path.fields.join(".");
-            let inner = container_path.fields.join(".");
-            let tail = short_path.fields[container_path.fields.len()..].join(".");
-            let msg = format!(
-                "P2: `{}` is a shorthand for `{}().{tail}` \
-                 (data path `self.{chain}` extends `self.{inner}`); pick one path",
-                short_m.0.name, container_m.0.name,
-            );
-            out.push(emit(cfg.p2_severity, key, msg));
-        }
-    }
+fn nested_message(
+    short_m: &MethodEntry<'_>,
+    short_path: &AccessPath,
+    container_m: &MethodEntry<'_>,
+    container_path: &AccessPath,
+) -> String {
+    let chain = short_path.fields.join(".");
+    let inner = container_path.fields.join(".");
+    let tail = short_path.fields[container_path.fields.len()..].join(".");
+    format!(
+        "P2: `{}` is a shorthand for `{}().{tail}` \
+         (data path `self.{chain}` extends `self.{inner}`); pick one path",
+        short_m.0.name, container_m.0.name,
+    )
 }
 
-fn detect_p3(
-    cfg: &crate::config::RedundantAccessorsThreshold,
-    target_type: &str,
-    methods: &[MethodEntry<'_>],
-    out: &mut Vec<Violation>,
-) {
-    for m in methods {
-        let Some(p) = &m.0.passthrough else { continue };
-        if p.fields.len() != 1
-            || !matches!(
-                p.kind,
-                AccessKind::Ref | AccessKind::Clone | AccessKind::Move
-            )
-        {
-            continue;
-        }
-        if !returns_handle_type(&m.0.fn_item.sig, &cfg.mutable_handle_types) {
-            continue;
-        }
-        let exposed_field = &p.fields[0];
-
-        for other in methods {
-            if other.0.name == m.0.name {
-                continue;
-            }
-            let writes = collect_self_field_writes(other.0.fn_item, &cfg.writer_methods);
-            if writes.iter().any(|w| w == exposed_field) {
-                let key = method_key(target_type, m);
-                let msg = format!(
-                    "P3: `{}` returns a handle to `self.{exposed_field}` (interior mutability) \
-                     while `{}` already mutates the same field; external mutation through \
-                     the handle bypasses the setter. \
-                     Fix the *count* of write-paths, not their visibility: \
-                     (a) delete this accessor and replace pull with a push event from the \
-                     legitimate setter, or (b) move ownership of `{exposed_field}` to the \
-                     consumer so the setter becomes a command. \
-                     A read-only newtype wrapper around the same `Arc` does NOT fix this — \
-                     it hides the second write-path behind a thin facade while the underlying \
-                     `Arc<Atomic*/Mutex<...>>` is still cloneable and writable.",
-                    m.0.name, other.0.name
-                );
-                out.push(emit(cfg.p3_severity, key, msg));
-                break;
-            }
-        }
-    }
+fn mutation_message(m: &MethodEntry<'_>, other: &MethodEntry<'_>, exposed_field: &str) -> String {
+    format!(
+        "P3: `{}` returns a handle to `self.{exposed_field}` (interior mutability) \
+         while `{}` already mutates the same field; external mutation through \
+         the handle bypasses the setter. \
+         Fix the *count* of write-paths, not their visibility: \
+         (a) delete this accessor and replace pull with a push event from the \
+         legitimate setter, or (b) move ownership of `{exposed_field}` to the \
+         consumer so the setter becomes a command. \
+         A read-only newtype wrapper around the same `Arc` does NOT fix this \u{2014} \
+         it hides the second write-path behind a thin facade while the underlying \
+         `Arc<Atomic*/Mutex<...>>` is still cloneable and writable.",
+        m.0.name, other.0.name
+    )
 }
 
-fn detect_p4(
-    cfg: &crate::config::RedundantAccessorsThreshold,
-    target_type: &str,
-    methods: &[MethodEntry<'_>],
-    delegate_sites: &[(String, &str)],
-    out: &mut Vec<Violation>,
-) {
-    for (field, delegate_file) in delegate_sites {
-        for m in methods {
-            let Some(p) = &m.0.passthrough else { continue };
-            if p.fields.as_slice() != [field.clone()] {
-                continue;
-            }
-            if !matches!(
-                p.kind,
-                AccessKind::Ref | AccessKind::Clone | AccessKind::Move
-            ) {
-                continue;
-            }
-            let key = method_key(target_type, m);
-            let cross_file_note = if m.1 == *delegate_file {
-                String::new()
-            } else {
-                format!(" (delegate lives in `{delegate_file}`)")
-            };
-            let msg = format!(
-                "P4: `{field}` is exposed both via `pub fn {}(&self)` and via \
-                 `delegate! {{ to self.{field} {{ … }} }}`{cross_file_note}; pick one path \
-                 (drop the accessor and keep `delegate!`, or drop the macro \
-                 and route external callers through the accessor)",
-                m.0.name
-            );
-            out.push(emit(cfg.p4_severity, key, msg));
-        }
-    }
+fn delegate_message(m: &MethodEntry<'_>, field: &str, delegate_file: &str) -> String {
+    let cross_file_note = if m.1 == delegate_file {
+        String::new()
+    } else {
+        format!(" (delegate lives in `{delegate_file}`)")
+    };
+    format!(
+        "P4: `{field}` is exposed both via `pub fn {}(&self)` and via \
+         `delegate! {{ to self.{field} {{ \u{2026} }} }}`{cross_file_note}; pick one path \
+         (drop the accessor and keep `delegate!`, or drop the macro \
+         and route external callers through the accessor)",
+        m.0.name
+    )
 }
 
 fn emit(sev: AccessorSeverity, key: String, message: String) -> Violation {

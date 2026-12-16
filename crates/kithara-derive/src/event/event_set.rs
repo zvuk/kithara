@@ -2,6 +2,8 @@ use proc_macro2::TokenStream;
 use quote::quote;
 use syn::{Data, DeriveInput, Error, Fields, Ident, Index, Result, Type};
 
+use super::derive::require_concrete_type;
+
 struct Member {
     variant: Ident,
     index: Index,
@@ -12,12 +14,7 @@ fn members(input: &DeriveInput) -> Result<Vec<Member>> {
     let Data::Enum(data) = &input.data else {
         return Err(Error::new_spanned(input, "`EventSet` needs an enum"));
     };
-    if !input.generics.params.is_empty() {
-        return Err(Error::new_spanned(
-            &input.generics,
-            "`EventSet` needs a concrete type",
-        ));
-    }
+    require_concrete_type(&input.generics, "EventSet")?;
     if data.variants.is_empty() {
         return Err(Error::new_spanned(
             input,

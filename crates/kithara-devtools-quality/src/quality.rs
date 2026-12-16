@@ -9,6 +9,7 @@ use clap::Subcommand;
 use kithara_devtools_context::{
     Ctx,
     common::{project::ProjectConfig, timestamp::utc_timestamp},
+    util::relative_display_path,
     verdict::NotClean,
 };
 use kithara_devtools_ratchet::walker::walk_rs_files;
@@ -159,28 +160,35 @@ struct GateMetric<'a> {
     value: usize,
 }
 
-fn check_maximum_gate(metric: GateMetric<'_>, maximum: Option<usize>, errors: &mut Vec<String>) {
-    if let Some(maximum) = maximum
-        && metric.value > maximum
-    {
-        println!(
-            "FAILED: {} is {} (maximum: {maximum})",
-            metric.label, metric.value
-        );
-        errors.push(metric.key.to_owned());
+fn check_threshold_gate(
+    metric: GateMetric<'_>,
+    threshold: Option<usize>,
+    is_maximum: bool,
+    errors: &mut Vec<String>,
+) {
+    if let Some(threshold) = threshold {
+        let failed = if is_maximum {
+            metric.value > threshold
+        } else {
+            metric.value < threshold
+        };
+        if failed {
+            let bound = if is_maximum { "maximum" } else { "minimum" };
+            println!(
+                "FAILED: {} is {} ({bound}: {threshold})",
+                metric.label, metric.value
+            );
+            errors.push(metric.key.to_owned());
+        }
     }
 }
 
+fn check_maximum_gate(metric: GateMetric<'_>, maximum: Option<usize>, errors: &mut Vec<String>) {
+    check_threshold_gate(metric, maximum, true, errors);
+}
+
 fn check_minimum_gate(metric: GateMetric<'_>, minimum: Option<usize>, errors: &mut Vec<String>) {
-    if let Some(minimum) = minimum
-        && metric.value < minimum
-    {
-        println!(
-            "FAILED: {} is {} (minimum: {minimum})",
-            metric.label, metric.value
-        );
-        errors.push(metric.key.to_owned());
-    }
+    check_threshold_gate(metric, minimum, false, errors);
 }
 
 fn gate_status(value: usize, threshold: Option<usize>, is_max: bool) -> String {
@@ -365,12 +373,7 @@ fn run_rstest_audit() -> Result<()> {
         total_rstest_cases += rstest;
 
         if plain >= 3 && rstest == 0 {
-            let rel = file
-                .strip_prefix(&root)
-                .unwrap_or(file)
-                .display()
-                .to_string();
-            candidates.push((rel, plain));
+            candidates.push((relative_display_path(&root, file), plain));
         }
     }
 

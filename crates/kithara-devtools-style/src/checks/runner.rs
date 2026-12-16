@@ -1,34 +1,29 @@
-use std::{cmp::Ordering, ops::Range, path::Path};
+use std::{
+    cmp::Ordering,
+    ops::Range,
+    path::{Path, PathBuf},
+};
 
 use anyhow::Result;
+pub(crate) use kithara_devtools_ratchet::command::{gated, relative_path, sort_by_key};
 use kithara_devtools_ratchet::{
     fix::{BlockRange, ExpansionError, FixOutcome, SourceRewriter, expand_blocks},
     violation::Violation,
-    walker::relative_to,
 };
 
 use super::Context;
 
-/// Workspace-relative path using forward slashes.
-pub(crate) fn relative_path(root: &Path, path: &Path) -> String {
-    relative_to(root, path).to_string_lossy().replace('\\', "/")
-}
-
-/// Return no findings when a check is disabled.
-pub(crate) fn gated(
-    enabled: bool,
-    collect: impl FnOnce() -> Result<Vec<Violation>>,
+fn run_files(
+    ctx: &Context<'_>,
+    paths: &[PathBuf],
+    mut visit: impl FnMut(&Path, &str, &mut Vec<Violation>) -> Result<()>,
 ) -> Result<Vec<Violation>> {
-    if !enabled {
-        return Ok(Vec::new());
+    let mut violations: Vec<Violation> = Vec::new();
+    for path in paths {
+        let rel = relative_path(ctx.workspace_root, path);
+        visit(path, &rel, &mut violations)?;
     }
-    collect()
-}
-
-/// Stable report order shared by every style check entrypoint.
-pub(crate) fn sort_by_key(mut violations: Vec<Violation>) -> Vec<Violation> {
-    violations.sort_by(|a, b| a.key.cmp(&b.key));
-    violations
+    Ok(sort_by_key(violations))
 }
 
 /// Walk scoped Rust files, parse each AST, visit, then sort by key.
@@ -36,15 +31,13 @@ pub(crate) fn run_rs_files(
     ctx: &Context<'_>,
     mut visit: impl FnMut(&Path, &str, &syn::File, &mut Vec<Violation>),
 ) -> Result<Vec<Violation>> {
-    let mut violations = Vec::new();
-    for path in ctx.scan.rs_files(ctx.scope)?.iter() {
-        let Ok(file) = ctx.scan.parse_file(path) else {
-            continue;
-        };
-        let rel = relative_path(ctx.workspace_root, path);
-        visit(path, &rel, &file, &mut violations);
-    }
-    Ok(sort_by_key(violations))
+    let paths = ctx.scan.rs_files(ctx.scope)?;
+    run_files(ctx, &paths, |path, rel, out| {
+        if let Some(file) = ctx.parsed_file(path) {
+            visit(path, rel, &file, out);
+        }
+        Ok(())
+    })
 }
 
 /// Walk scoped Rust files with both source text and AST, then sort by key.
@@ -52,18 +45,13 @@ pub(crate) fn run_rs_sources(
     ctx: &Context<'_>,
     mut visit: impl FnMut(&Path, &str, &str, &syn::File, &mut Vec<Violation>),
 ) -> Result<Vec<Violation>> {
-    let mut violations = Vec::new();
-    for path in ctx.scan.rs_files(ctx.scope)?.iter() {
-        let Some(src) = ctx.scan.source(path) else {
-            continue;
-        };
-        let Ok(file) = syn::parse_file(&src) else {
-            continue;
-        };
-        let rel = relative_path(ctx.workspace_root, path);
-        visit(path, &rel, &src, &file, &mut violations);
-    }
-    Ok(sort_by_key(violations))
+    let paths = ctx.scan.rs_files(ctx.scope)?;
+    run_files(ctx, &paths, |path, rel, out| {
+        if let Some((src, file)) = ctx.parsed_source(path) {
+            visit(path, rel, &src, &file, out);
+        }
+        Ok(())
+    })
 }
 
 /// Walk scoped text files with source text, visit, then sort by key.
@@ -71,15 +59,13 @@ pub(crate) fn run_text_files(
     ctx: &Context<'_>,
     mut visit: impl FnMut(&Path, &str, &str, &mut Vec<Violation>) -> Result<()>,
 ) -> Result<Vec<Violation>> {
-    let mut violations = Vec::new();
-    for path in ctx.scan.text_files(ctx.scope)?.iter() {
-        let Some(src) = ctx.scan.source(path) else {
-            continue;
-        };
-        let rel = relative_path(ctx.workspace_root, path);
-        visit(path, &rel, &src, &mut violations)?;
-    }
-    Ok(sort_by_key(violations))
+    let paths = ctx.scan.text_files(ctx.scope)?;
+    run_files(ctx, &paths, |path, rel, out| {
+        if let Some(src) = ctx.scan.source(path) {
+            visit(path, rel, &src, out)?;
+        }
+        Ok(())
+    })
 }
 
 /// Expand sibling spans into movable blocks, mapping engine errors to reasons.

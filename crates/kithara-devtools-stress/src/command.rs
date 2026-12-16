@@ -1752,11 +1752,11 @@ impl ReportArgs {
         let count = self.count.unwrap_or(config.default_count);
         validate_count(count, config.max_count)?;
         ensure!(
-            valid_sha(&self.expected_controller_sha),
+            kithara_devtools_context::util::is_valid_git_sha(&self.expected_controller_sha),
             "expected controller revision must be a full SHA"
         );
         ensure!(
-            valid_sha(&self.expected_subject_sha),
+            kithara_devtools_context::util::is_valid_git_sha(&self.expected_subject_sha),
             "expected subject revision must be a full SHA"
         );
         ensure!(
@@ -2305,7 +2305,7 @@ fn revision(root: &Path, expected: Option<&str>, label: &str) -> Result<String> 
         .trim()
         .to_ascii_lowercase();
     ensure!(
-        valid_sha(&actual),
+        kithara_devtools_context::util::is_valid_git_sha(&actual),
         "{label} revision is not a full SHA: {actual:?}"
     );
     if let Some(expected) = expected {
@@ -2441,22 +2441,14 @@ fn normalize_absolute(path: &Path) -> Result<PathBuf> {
 
 fn absolute_existing_directory(root: &Path, path: &Path, label: &str) -> Result<PathBuf> {
     let path = absolute_from(root, path);
-    ensure!(
-        path.is_dir(),
-        "{label} directory does not exist: {}",
-        path.display()
-    );
+    kithara_devtools_context::util::ensure_existing_directory(&path, label)?;
     Ok(path)
 }
 
 fn absolute_existing_file(root: &Path, path: &Path, label: &str) -> Result<PathBuf> {
     let path = absolute_from(root, path);
-    ensure!(path.is_file(), "{label} does not exist: {}", path.display());
+    kithara_devtools_context::util::ensure_existing_file(&path, label)?;
     Ok(path)
-}
-
-fn valid_sha(value: &str) -> bool {
-    value.len() == 40 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
 fn validate_count(count: usize, max: usize) -> Result<()> {
@@ -3455,9 +3447,15 @@ mod tests {
 
     #[test]
     fn revision_contract_requires_a_full_hex_sha() {
-        assert!(valid_sha("0123456789abcdef0123456789abcdef01234567"));
-        assert!(!valid_sha("0123456789abcdef"));
-        assert!(!valid_sha("g123456789abcdef0123456789abcdef01234567"));
+        assert!(kithara_devtools_context::util::is_valid_git_sha(
+            "0123456789abcdef0123456789abcdef01234567"
+        ));
+        assert!(!kithara_devtools_context::util::is_valid_git_sha(
+            "0123456789abcdef"
+        ));
+        assert!(!kithara_devtools_context::util::is_valid_git_sha(
+            "g123456789abcdef0123456789abcdef01234567"
+        ));
     }
 
     #[test]

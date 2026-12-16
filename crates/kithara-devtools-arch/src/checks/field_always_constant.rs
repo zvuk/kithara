@@ -3,7 +3,7 @@ use kithara_devtools_ratchet::violation::Violation;
 
 use super::{
     Check, Context,
-    struct_index::{LiteralSite, WorkspaceStructIndex, crate_name_from_rel},
+    struct_index::{WorkspaceStructIndex, crate_name_from_rel},
 };
 
 pub(crate) mod consts {
@@ -35,7 +35,7 @@ fn emit(idx: &WorkspaceStructIndex, min_call_sites: usize, out: &mut Vec<Violati
             if assigned {
                 continue;
             }
-            let Some(value) = constant_value(field, full_sites) else {
+            let Some(value) = super::runner::constant_field(field, full_sites) else {
                 continue;
             };
             if sup.is_suppressed(info.line, consts::ID) {
@@ -54,34 +54,6 @@ fn emit(idx: &WorkspaceStructIndex, min_call_sites: usize, out: &mut Vec<Violati
             ));
         }
     });
-}
-
-/// Returns the expression shared by every assignment to `field`, or `None`
-/// for differing expressions, missing fields, or no sites. Shorthand fields
-/// carry local values despite textual agreement, so they are excluded.
-/// Trivial defaults carry no per-site information; requiring struct update
-/// syntax would be invalid for types without `Default`. `PhantomData` tracks
-/// type parameters and variance rather than a foldable runtime value.
-fn constant_value(field: &str, sites: &[&LiteralSite]) -> Option<String> {
-    super::runner::unanimous_site_expr(sites, |site| {
-        let value = site.field_exprs.get(field)?;
-        (!is_no_information_expr(value, field)).then_some(value.as_str())
-    })
-    .map(str::to_string)
-}
-
-fn is_no_information_expr(expr: &str, field: &str) -> bool {
-    if expr == field {
-        return true;
-    }
-    let trimmed = expr.replace(' ', "");
-    trimmed == "Default::default()"
-        || trimmed == "Vec::new()"
-        || trimmed == "HashMap::new()"
-        || trimmed == "HashSet::new()"
-        || trimmed == "PhantomData"
-        || trimmed.ends_with("::default()")
-        || trimmed.ends_with("::new()")
 }
 
 #[cfg(test)]

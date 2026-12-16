@@ -2,7 +2,6 @@ use std::{
     collections::BTreeSet,
     env, fs,
     path::{Component, Path, PathBuf},
-    time::{SystemTime, UNIX_EPOCH},
 };
 
 use anyhow::{Context, Result, bail, ensure};
@@ -419,9 +418,7 @@ fn origin() -> Origin {
 }
 
 fn now_secs() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |elapsed| elapsed.as_secs())
+    kithara_devtools::util::unix_now_secs()
 }
 
 #[cfg(test)]

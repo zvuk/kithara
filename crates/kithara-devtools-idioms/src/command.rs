@@ -1,34 +1,21 @@
-use std::{
-    collections::HashSet,
-    path::{Path, PathBuf},
-    time::{Duration, Instant},
-};
+use std::{collections::HashSet, path::PathBuf};
 
 use anyhow::Result;
 #[cfg(test)]
 use cargo_metadata::MetadataCommand;
 use clap::Args;
-use kithara_devtools_context::{
-    Ctx,
-    common::{project::ProjectConfig, scope::Scope},
-    util::ensure_clean_tree,
-};
+use kithara_devtools_context::{Ctx, common::scope::Scope, util::ensure_clean_tree};
 use kithara_devtools_ratchet::{
     Namespace,
     command::{
-        OutputOptions, RatchetOutput, check_in_filter, resolve_check_filter, select_checks,
-        unknown_check_label,
+        CheckRun, OutputOptions, check_in_filter, prepare_run, registry_filter, select_checks,
     },
-    exclude::{apply_lint_excludes, cfg_test_module_globs},
     scan::Scan,
-    thresholds::{Thresholds, register_plugins},
-    verdict_cache::VerdictCache,
-    violation::{Report, Violation},
+    thresholds::register_plugins,
 };
 use rayon::prelude::*;
 
 use super::{
-    checks,
     checks::{Check, Context, RedundantAccessorsLookup, registry},
     config::IdiomsConfig,
 };
@@ -95,154 +82,40 @@ pub fn run_with_checks(
     let workspace_root = workspace.root.clone();
     let config_dir = workspace_root.join(&args.config_dir);
     let builtins = registry();
-    let built_in_ids: Vec<_> = builtins.iter().map(|check| check.id()).collect();
-    let thresholds = Thresholds::load(
-        &config_dir.join("thresholds.toml"),
-        built_in_ids
-            .iter()
-            .copied()
-            .chain(plugins.iter().map(|check| check.id())),
-    )?;
-    let config = IdiomsConfig::load_with_thresholds(&config_dir, &thresholds, &built_in_ids)?;
+    let (config, thresholds) =
+        prepare_run(&config_dir, &builtins, plugins, |_, thresholds, ids| {
+            thresholds.built_ins(ids)
+        })?;
     let mut registry = builtins;
     register_plugins(&mut registry, &thresholds, plugins)?;
     let scope = Scope::new(args.crates.clone(), args.paths.clone()).with_metadata(metadata);
 
-    let fix_scan = Scan::new(&workspace_root);
-    let fix_indexes = kithara_devtools_ratchet::SharedIndexes::default();
+    let ctx = Context::new(&config, metadata, &workspace_root, &scope, scan, indexes);
     let ctx = Context {
-        indexes: if args.fix { &fix_indexes } else { indexes },
-        metadata,
         redundant_accessors: Some(redundant_accessors),
-        workspace_root: &workspace_root,
-        config: &config,
-        scope: &scope,
-        scan: if args.fix { &fix_scan } else { scan },
-    };
-
-    let known_ids: HashSet<&str> = registry.iter().map(|c| c.id()).collect();
-    let filter = resolve_check_filter(
-        &known_ids,
-        &args.check,
-        unknown_check_label(Namespace::Idioms),
-    )?;
-
-    if args.fix {
-        run_fix(&registry, &filter, &ctx, args.allow_dirty)?;
-    }
-
-    let project = &workspace.config;
-
-    let refreshed_scan = Scan::new(&workspace_root);
-    let refreshed_indexes = kithara_devtools_ratchet::SharedIndexes::default();
-    let ctx = Context {
-        scan: if args.fix { &refreshed_scan } else { scan },
-        indexes: if args.fix {
-            &refreshed_indexes
-        } else {
-            indexes
-        },
         ..ctx
     };
-
+    let filter = registry_filter(Namespace::Idioms, &registry, &args.check)?;
     let selected = select_checks(registry.iter().map(Box::as_ref), &filter);
-    let ran: Vec<&'static str> = selected.iter().map(|check| check.id()).collect();
-
-    let run = RatchetOutput {
-        ran: &ran,
-        ..RatchetOutput::new(Namespace::Idioms, &workspace_root, &config_dir, &scope)
+    let exclude = &workspace.config.lint_exclude;
+    let run = CheckRun {
+        output,
+        namespace: Namespace::Idioms,
+        config_dir: &config_dir,
+        thresholds: &thresholds,
+        exclude_paths: &exclude.runtime_paths(),
+        modules: &exclude.modules,
+        timings: args.timings,
     };
-    let cache = run.open_cache(
-        metadata.target_directory.as_std_path(),
-        &format!("{config:?}{thresholds:?}"),
-    )?;
-    let outcomes = run_checks(&selected, &ctx, &scope, project, &cache)?;
-
-    if args.timings {
-        run.print_timings(outcomes.iter().map(|(elapsed, _)| *elapsed));
-    }
-
-    let mut report = Report::default();
-    for (check, (_, violations)) in selected.iter().zip(outcomes) {
-        report.extend_with_autofix(violations, check.autofix_hint(Namespace::Idioms).as_deref());
-    }
-
-    output.finish(&run, &report)
-}
-
-fn apply_common_exclusions(
-    report: &mut Report,
-    policy: checks::CheckPolicy,
-    path_patterns: &[String],
-    module_patterns: &[String],
-    test_module_paths: &[String],
-    workspace_root: &Path,
-) {
-    if policy.keeps_source_findings() {
-        return;
-    }
-    apply_lint_excludes(
-        report,
-        path_patterns,
-        module_patterns,
-        test_module_paths,
-        workspace_root,
-    );
-}
-
-/// Runs each selected check, returning its wall time and its violations in
-/// registry order, each check's ordered by key.
-///
-/// A parsed `syn::File` holds `proc_macro2` spans and is neither `Send` nor
-/// `Sync`, so a tree can be neither shared between checks nor moved across a
-/// thread; what spreads is the checks themselves. The shared scan means they
-/// no longer each re-walk the tree or re-read the same bytes.
-///
-/// Memory scales with the pool, not the registry: a worker holds one file's
-/// tree at a time. Measured with twelve workers the run peaks at 2.0 GB; a
-/// host with many more cores than memory sets `RAYON_NUM_THREADS`.
-fn run_checks(
-    selected: &[&dyn Check<IdiomsConfig>],
-    ctx: &Context<'_>,
-    scope: &Scope,
-    project: &ProjectConfig,
-    cache: &VerdictCache,
-) -> Result<Vec<(Duration, Vec<Violation>)>> {
-    let test_module_paths = cfg_test_module_globs(ctx.workspace_root);
-    selected
-        .par_iter()
-        .map(|check| {
-            let effective_scope = check.policy().scope(scope);
-            let check_ctx = Context {
-                scope: &effective_scope,
-                ..*ctx
-            };
-            let started = Instant::now();
-            let mut check_report = Report::default();
-            check_report.extend(run_one_check(*check, &check_ctx, cache)?);
-            apply_common_exclusions(
-                &mut check_report,
-                check.policy(),
-                &project.lint_exclude.runtime_paths(),
-                &project.lint_exclude.modules,
-                &test_module_paths,
-                ctx.workspace_root,
-            );
-            check_report.violations.sort_by(|a, b| a.key.cmp(&b.key));
-            Ok((started.elapsed(), check_report.violations))
-        })
-        .collect()
-}
-
-/// Runs `check` over its scope: file by file through the verdict cache when
-/// it declares that its findings about a file depend on that file alone,
-/// and over the whole scope at once when it correlates files.
-fn run_one_check(
-    check: &dyn Check<IdiomsConfig>,
-    ctx: &Context<'_>,
-    cache: &VerdictCache,
-) -> Result<Vec<Violation>> {
-    kithara_devtools_ratchet::run_check(check, ctx, cache)
+    ctx.with_fixes(
+        args.fix,
+        |ctx| run_fix(&registry, &filter, ctx, args.allow_dirty),
+        |ctx| {
+            run.execute(ctx, &selected, |batch| {
+                selected.par_iter().map(|check| batch.run(*check)).collect()
+            })
+        },
+    )
 }
 
 fn run_fix(
@@ -294,12 +167,15 @@ fn run_fix(
 
 #[cfg(test)]
 mod tests {
-    use std::fs;
+    use std::{fs, path::Path};
 
-    use kithara_devtools_context::common::scope::Scope;
-    use kithara_devtools_ratchet::violation::Violation;
+    use kithara_devtools_context::common::{project::ProjectConfig, scope::Scope};
+    use kithara_devtools_ratchet::{
+        run_check, thresholds::Thresholds, verdict_cache::VerdictCache, violation::Violation,
+    };
 
     use super::*;
+    use crate::checks;
 
     #[test]
     fn derivable_policy_adds_tests_and_xtask_only_to_empty_scope() {
@@ -316,38 +192,25 @@ mod tests {
         );
     }
 
-    #[test]
-    fn ordinary_checks_drop_cfg_test_findings_but_derivable_checks_keep_them() {
-        let dir = tempfile::tempdir().unwrap();
-        let source = "#[cfg(test)] mod tests { fn only_test() {} }";
-        fs::write(dir.path().join("fixture.rs"), source).unwrap();
-        let mut ordinary = Report::default();
-        ordinary.extend([Violation::deny("ordinary", "fixture.rs:1:0", "test")]);
-        apply_common_exclusions(
-            &mut ordinary,
-            checks::CheckPolicy::Default,
-            &[],
-            &[],
-            &[],
-            dir.path(),
-        );
-        assert!(ordinary.violations.is_empty());
-
-        let mut derivable = Report::default();
-        derivable.extend([Violation::deny(
-            "derivable_display",
-            "fixture.rs:1:0",
-            "test",
-        )]);
-        apply_common_exclusions(
-            &mut derivable,
-            checks::CheckPolicy::WorkspaceSources,
-            &[],
-            &[],
-            &[],
-            dir.path(),
-        );
-        assert_eq!(derivable.violations.len(), 1);
+    fn driver_findings(
+        check: &dyn Check<IdiomsConfig>,
+        ctx: &Context<'_>,
+        cache: &VerdictCache,
+    ) -> Vec<Violation> {
+        let exclude = ProjectConfig::default().lint_exclude;
+        CheckRun {
+            namespace: Namespace::Idioms,
+            config_dir: ctx.workspace_root,
+            thresholds: &Thresholds::default(),
+            exclude_paths: &exclude.runtime_paths(),
+            modules: &exclude.modules,
+            timings: false,
+            output: OutputOptions::new(None, false, false),
+        }
+        .batch(ctx, cache)
+        .run(check)
+        .expect("check")
+        .1
     }
 
     /// Reports each file of its scope by its path, in key order, as a check
@@ -434,18 +297,10 @@ mod tests {
             .collect();
 
         for run in ["cold", "warm"] {
-            let keys: Vec<String> = run_checks(
-                &[&EveryFile],
-                &ctx,
-                &scope,
-                &ProjectConfig::default(),
-                &cache,
-            )
-            .unwrap()
-            .into_iter()
-            .flat_map(|(_, violations)| violations)
-            .map(|violation| violation.key)
-            .collect();
+            let keys: Vec<String> = driver_findings(&EveryFile, &ctx, &cache)
+                .into_iter()
+                .map(|violation| violation.key)
+                .collect();
             assert_eq!(keys, whole, "{run}");
         }
     }
@@ -488,13 +343,7 @@ mod tests {
             pairs.sort();
             pairs
         };
-        let driver = findings(
-            run_checks(&[check], &ctx, &scope, &ProjectConfig::default(), cache)
-                .unwrap()
-                .into_iter()
-                .flat_map(|(_, violations)| violations)
-                .collect(),
-        );
+        let driver = findings(driver_findings(check, &ctx, cache));
         let effective = check.policy().scope(&scope);
         let whole = findings(
             check
@@ -662,14 +511,14 @@ mod tests {
             "#[derive(Clone, Debug, Event)] pub struct Internal;\n",
         )
         .unwrap();
-        let snapshot = run_one_check(&DerivableEvent, &ctx, &cache).unwrap();
+        let snapshot = run_check(&DerivableEvent, &ctx, &cache).expect("snapshot");
         assert_eq!(snapshot.len(), 1);
         assert_eq!(snapshot[0].key, "crates/one/src/lib.rs::Internal");
 
         fs::write(&src, manual).unwrap();
         let scan = Scan::new(dir.path());
         let restored =
-            run_one_check(&DerivableEvent, &Context { scan: &scan, ..ctx }, &cache).unwrap();
+            run_check(&DerivableEvent, &Context { scan: &scan, ..ctx }, &cache).expect("updated");
         assert_eq!(restored.len(), 1);
         assert_eq!(restored[0].key, snapshot[0].key);
         assert_eq!(restored[0].message, snapshot[0].message);

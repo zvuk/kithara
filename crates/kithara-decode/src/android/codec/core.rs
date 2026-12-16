@@ -478,23 +478,31 @@ fn build_format(
 }
 
 fn append_pcm16(bytes: &[u8], out: &mut SampleBuffer) -> DecodeResult<()> {
-    let start = out.len();
-    let end = start + bytes.len() / 2;
-    out.ensure_len(end)?;
-    for (dst, chunk) in out[start..end].iter_mut().zip(bytes.as_chunks::<2>().0) {
-        let s = i16::from_le_bytes(*chunk);
-        *dst = f32::from(s) / consts::PCM16_SCALE;
-    }
-    out.truncate(end);
-    Ok(())
+    append_pcm_samples::<2, _>(bytes, out, |chunk| {
+        f32::from(i16::from_le_bytes(*chunk)) / consts::PCM16_SCALE
+    })
 }
 
 fn append_pcm_float(bytes: &[u8], out: &mut SampleBuffer) -> DecodeResult<()> {
+    append_pcm_samples::<4, _>(bytes, out, |chunk| f32::from_le_bytes(*chunk))
+}
+
+fn append_pcm_samples<const SAMPLE_BYTES: usize, Decode>(
+    bytes: &[u8],
+    out: &mut SampleBuffer,
+    decode: Decode,
+) -> DecodeResult<()>
+where
+    Decode: Fn(&[u8; SAMPLE_BYTES]) -> f32,
+{
     let start = out.len();
-    let end = start + bytes.len() / 4;
+    let end = start + bytes.len() / SAMPLE_BYTES;
     out.ensure_len(end)?;
-    for (dst, chunk) in out[start..end].iter_mut().zip(bytes.as_chunks::<4>().0) {
-        *dst = f32::from_le_bytes(*chunk);
+    for (dst, chunk) in out[start..end]
+        .iter_mut()
+        .zip(bytes.as_chunks::<SAMPLE_BYTES>().0)
+    {
+        *dst = decode(chunk);
     }
     out.truncate(end);
     Ok(())

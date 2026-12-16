@@ -25,12 +25,10 @@ pub(crate) fn scoped_probe<S>(
 where
     S: HasPool<u8>,
 {
-    let entry = source.stream_position()?;
-    let info = (|| {
+    with_restored_position(source, |source| {
         source.seek(SeekFrom::Start(0))?;
         probe_codec_gapless(codec, source, pools, u64::MAX)
-    })();
-    restore_entry(source, entry, info)
+    })
 }
 
 /// Read encoder trim from the current cursor through `end`, then restore that cursor.
@@ -47,8 +45,17 @@ pub(crate) fn probe_at_cursor<S>(
 where
     S: HasPool<u8>,
 {
+    with_restored_position(source, |source| {
+        probe_codec_gapless(codec, source, pools, end)
+    })
+}
+
+fn with_restored_position(
+    source: &mut dyn DecoderInput,
+    probe: impl FnOnce(&mut dyn DecoderInput) -> crate::error::DecodeResult<Option<DeclaredGapless>>,
+) -> crate::error::DecodeResult<Option<DeclaredGapless>> {
     let entry = source.stream_position()?;
-    let info = probe_codec_gapless(codec, source, pools, end);
+    let info = probe(source);
     restore_entry(source, entry, info)
 }
 

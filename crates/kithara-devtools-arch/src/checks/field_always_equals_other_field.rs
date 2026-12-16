@@ -59,13 +59,13 @@ fn emit(idx: &WorkspaceStructIndex, min_call_sites: usize, out: &mut Vec<Violati
 fn pair_always_equal(a: &str, b: &str, sites: &[&LiteralSite]) -> Option<String> {
     let mut sample: Option<&str> = None;
     for site in sites {
-        let av = site.field_exprs.get(a)?;
-        let bv = site.field_exprs.get(b)?;
-        if av != bv || av == a || av == b {
+        let av = super::runner::explicit_field(site, a)?;
+        let bv = super::runner::explicit_field(site, b)?;
+        if av != bv {
             return None;
         }
         if sample.is_none() {
-            sample = Some(av.as_str());
+            sample = Some(av);
         }
     }
     sample.map(str::to_string)
@@ -114,6 +114,21 @@ mod tests {
             fn z(a: u32, b: u32) -> E { E { a, b, kind: 3 } }
         "#;
         assert_eq!(count(src, 3), 0);
+    }
+
+    #[test]
+    fn matching_pairs_can_vary_between_sites() {
+        let site = |value: &str| LiteralSite {
+            field_exprs: [("a".into(), value.into()), ("b".into(), value.into())].into(),
+            parent_fn: None,
+            has_rest: false,
+        };
+        let sites = [&site("first"), &site("second")];
+        assert_eq!(
+            pair_always_equal("a", "b", &sites).as_deref(),
+            Some("first")
+        );
+        assert_eq!(pair_always_equal("a", "b", &[&site("b")]), None);
     }
 
     #[test]

@@ -164,6 +164,17 @@ fn build(
     Ok(())
 }
 
+fn push_pinned_cargo_tool_versions(
+    args: &mut Vec<(&'static str, String)>,
+    pins: &CiPins,
+    tools: &[(&'static str, &str)],
+) -> Result<()> {
+    for (name, tool) in tools {
+        args.push((*name, pins.cargo_tool_version(tool)?.to_owned()));
+    }
+    Ok(())
+}
+
 /// Build arguments for the toolchain image. Each download that differs by
 /// architecture carries a checksum per slice; the Dockerfile picks between them.
 pub(crate) fn linux_build_args(pins: &CiPins) -> Result<Vec<(&'static str, String)>> {
@@ -232,41 +243,43 @@ pub(crate) fn linux_build_args(pins: &CiPins) -> Result<Vec<(&'static str, Strin
         ("UV_AMD64_SHA256", pins.uv_linux_amd64_sha256.clone()),
         ("UV_ARM64_SHA256", pins.uv_linux_arm64_sha256.clone()),
     ];
-    for (name, tool) in [
-        ("AST_GREP_VERSION", "ast-grep"),
-        ("CARGO_CRAP_VERSION", "cargo-crap"),
-        ("CARGO_DENY_VERSION", "cargo-deny"),
-        ("CARGO_FUZZ_VERSION", "cargo-fuzz"),
-        ("CARGO_GEIGER_VERSION", "cargo-geiger"),
-        ("CARGO_HACK_VERSION", "cargo-hack"),
-        ("CARGO_HAKARI_VERSION", "cargo-hakari"),
-        ("CARGO_LLVM_COV_VERSION", "cargo-llvm-cov"),
-        ("CARGO_MACHETE_VERSION", "cargo-machete"),
-        ("CARGO_MODULES_VERSION", "cargo-modules"),
-        ("CARGO_MUTANTS_VERSION", "cargo-mutants"),
-        ("CARGO_NEXTEST_VERSION", "cargo-nextest"),
-        ("CARGO_SEMVER_CHECKS_VERSION", "cargo-semver-checks"),
-        ("CARGO_SHEAR_VERSION", "cargo-shear"),
-        ("CARGO_SORT_VERSION", "cargo-sort"),
-        (
-            "CARGO_WORKSPACE_UNUSED_PUB_VERSION",
-            "cargo-workspace-unused-pub",
-        ),
-        ("JUST_VERSION", "just"),
-        ("KACHE_VERSION", "kache"),
-        ("MD_FORMATTER_VERSION", "md-formatter"),
-        ("SCCACHE_VERSION", "sccache"),
-        ("SIMILARITY_RS_VERSION", "similarity-rs"),
-        ("TAPLO_CLI_VERSION", "taplo-cli"),
-        ("TIDY_JSON_VERSION", "tidy-json"),
-        ("TRUNK_VERSION", "trunk"),
-        ("TYPOS_CLI_VERSION", "typos-cli"),
-        ("WASM_BINDGEN_CLI_VERSION", "wasm-bindgen-cli"),
-        ("WASM_PACK_VERSION", "wasm-pack"),
-        ("WASM_SLIM_VERSION", "wasm-slim"),
-    ] {
-        args.push((name, pins.cargo_tool_version(tool)?.to_owned()));
-    }
+    push_pinned_cargo_tool_versions(
+        &mut args,
+        pins,
+        &[
+            ("AST_GREP_VERSION", "ast-grep"),
+            ("CARGO_CRAP_VERSION", "cargo-crap"),
+            ("CARGO_DENY_VERSION", "cargo-deny"),
+            ("CARGO_FUZZ_VERSION", "cargo-fuzz"),
+            ("CARGO_GEIGER_VERSION", "cargo-geiger"),
+            ("CARGO_HACK_VERSION", "cargo-hack"),
+            ("CARGO_HAKARI_VERSION", "cargo-hakari"),
+            ("CARGO_LLVM_COV_VERSION", "cargo-llvm-cov"),
+            ("CARGO_MACHETE_VERSION", "cargo-machete"),
+            ("CARGO_MODULES_VERSION", "cargo-modules"),
+            ("CARGO_MUTANTS_VERSION", "cargo-mutants"),
+            ("CARGO_NEXTEST_VERSION", "cargo-nextest"),
+            ("CARGO_SEMVER_CHECKS_VERSION", "cargo-semver-checks"),
+            ("CARGO_SHEAR_VERSION", "cargo-shear"),
+            ("CARGO_SORT_VERSION", "cargo-sort"),
+            (
+                "CARGO_WORKSPACE_UNUSED_PUB_VERSION",
+                "cargo-workspace-unused-pub",
+            ),
+            ("JUST_VERSION", "just"),
+            ("KACHE_VERSION", "kache"),
+            ("MD_FORMATTER_VERSION", "md-formatter"),
+            ("SCCACHE_VERSION", "sccache"),
+            ("SIMILARITY_RS_VERSION", "similarity-rs"),
+            ("TAPLO_CLI_VERSION", "taplo-cli"),
+            ("TIDY_JSON_VERSION", "tidy-json"),
+            ("TRUNK_VERSION", "trunk"),
+            ("TYPOS_CLI_VERSION", "typos-cli"),
+            ("WASM_BINDGEN_CLI_VERSION", "wasm-bindgen-cli"),
+            ("WASM_PACK_VERSION", "wasm-pack"),
+            ("WASM_SLIM_VERSION", "wasm-slim"),
+        ],
+    )?;
     Ok(args)
 }
 
@@ -297,7 +310,7 @@ pub(crate) fn runner_build_args(pins: &CiPins, base: &str) -> Vec<(&'static str,
 /// Two names for one device is a machine that builds an emulator nothing asks
 /// for.
 fn android_build_args(pins: &CiPins) -> Result<Vec<(&'static str, String)>> {
-    Ok(vec![
+    let mut args = vec![
         ("CI_IMAGE", pins.linux_image.clone()),
         ("ANDROID_AVD", pins.android_avd.clone()),
         (
@@ -317,11 +330,9 @@ fn android_build_args(pins: &CiPins) -> Result<Vec<(&'static str, String)>> {
             "ANDROID_PLATFORM_VERSION",
             pins.android_platform_version.to_string(),
         ),
-        (
-            "CARGO_NDK_VERSION",
-            pins.cargo_tool_version("cargo-ndk")?.to_owned(),
-        ),
-    ])
+    ];
+    push_pinned_cargo_tool_versions(&mut args, pins, &[("CARGO_NDK_VERSION", "cargo-ndk")])?;
+    Ok(args)
 }
 
 #[cfg(test)]

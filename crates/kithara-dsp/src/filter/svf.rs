@@ -286,20 +286,14 @@ impl<const CHANNELS: usize> StateVariableFilter<CHANNELS> {
         range: Range<usize>,
         design: &SvfDesign,
     ) -> Result<(), FilterError> {
-        let mut ranges = Self::prepare_fixed(planes, range.clone())?;
-        let mut frames = ranges
-            .each_mut()
-            .map(|range| range.as_deref_mut().unwrap_or_default().iter_mut());
-        for _ in range {
-            let mut samples = frames.each_mut().map(Iterator::next);
+        Self::process_fixed_loop(filter, planes, range, |filter, samples| {
             filter.frame_samples_scalar(
-                &mut samples,
+                samples,
                 || design.coefficients,
                 design.damping,
                 design.response,
             );
-        }
-        Ok(())
+        })
     }
 
     pub(crate) fn process_fixed_simd<S: Simd, P: DerefMut<Target = [f32]>>(
@@ -309,19 +303,34 @@ impl<const CHANNELS: usize> StateVariableFilter<CHANNELS> {
         range: Range<usize>,
         design: &SvfDesign,
     ) -> Result<(), FilterError> {
+        Self::process_fixed_loop(filter, planes, range, |filter, samples| {
+            filter.frame_samples(
+                simd,
+                samples,
+                || design.coefficients,
+                design.damping,
+                design.response,
+            );
+        })
+    }
+
+    fn process_fixed_loop<P, Frame>(
+        filter: &mut Self,
+        planes: &mut [P],
+        range: Range<usize>,
+        mut frame: Frame,
+    ) -> Result<(), FilterError>
+    where
+        P: DerefMut<Target = [f32]>,
+        Frame: FnMut(&mut Self, &mut [Option<&mut f32>]),
+    {
         let mut ranges = Self::prepare_fixed(planes, range.clone())?;
         let mut frames = ranges
             .each_mut()
             .map(|range| range.as_deref_mut().unwrap_or_default().iter_mut());
         for _ in range {
             let mut samples = frames.each_mut().map(Iterator::next);
-            filter.frame_samples(
-                simd,
-                &mut samples,
-                || design.coefficients,
-                design.damping,
-                design.response,
-            );
+            frame(filter, &mut samples);
         }
         Ok(())
     }

@@ -56,14 +56,20 @@ impl Refresh for Wave<'_> {
     }
 }
 
-impl NodeControl for Wave<'_> {
-    fn leaf<A>(&self, host: &MasonryHost<'_, A>, cx: &Cx<'_>) -> MasonryNode<A>
-    where
-        A: std::fmt::Debug + Send + 'static,
-    {
-        refreshing(self, host, cx)
-    }
+macro_rules! refreshing_control {
+    ($ty:ty) => {
+        impl NodeControl for $ty {
+            fn leaf<A>(&self, host: &MasonryHost<'_, A>, cx: &Cx<'_>) -> MasonryNode<A>
+            where
+                A: std::fmt::Debug + Send + 'static,
+            {
+                refreshing(self, host, cx)
+            }
+        }
+    };
 }
+
+refreshing_control!(Wave<'_>);
 
 impl Refresh for Preset {
     fn refresh(
@@ -75,14 +81,7 @@ impl Refresh for Preset {
     }
 }
 
-impl NodeControl for Preset {
-    fn leaf<A>(&self, host: &MasonryHost<'_, A>, cx: &Cx<'_>) -> MasonryNode<A>
-    where
-        A: std::fmt::Debug + Send + 'static,
-    {
-        refreshing(self, host, cx)
-    }
-}
+refreshing_control!(Preset);
 
 fn refresh(data: &mut PresetData, ctx: Ctx<'_, '_>) -> bool {
     let active = Preset::active(data.items, ctx);
@@ -106,14 +105,7 @@ impl Refresh for Summary {
     }
 }
 
-impl NodeControl for Summary {
-    fn leaf<A>(&self, host: &MasonryHost<'_, A>, cx: &Cx<'_>) -> MasonryNode<A>
-    where
-        A: std::fmt::Debug + Send + 'static,
-    {
-        refreshing(self, host, cx)
-    }
-}
+refreshing_control!(Summary);
 
 mod lottie {
     use super::{DataRefresh, Reading, Refresh, replace_if_changed};
@@ -192,23 +184,8 @@ mod sprite {
     }
 }
 
-impl NodeControl for Lottie<'_> {
-    fn leaf<A>(&self, host: &MasonryHost<'_, A>, cx: &Cx<'_>) -> MasonryNode<A>
-    where
-        A: std::fmt::Debug + Send + 'static,
-    {
-        refreshing(self, host, cx)
-    }
-}
-
-impl NodeControl for Sprite {
-    fn leaf<A>(&self, host: &MasonryHost<'_, A>, cx: &Cx<'_>) -> MasonryNode<A>
-    where
-        A: std::fmt::Debug + Send + 'static,
-    {
-        refreshing(self, host, cx)
-    }
-}
+refreshing_control!(Lottie<'_>);
+refreshing_control!(Sprite);
 
 impl Refresh for Glyph<'_> {
     fn refresh(

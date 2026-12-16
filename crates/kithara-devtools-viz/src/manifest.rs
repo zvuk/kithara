@@ -5,7 +5,7 @@ use std::{
 };
 
 use anyhow::{Context, Result};
-use kithara_devtools_context::common::project::ArchitectureRenderBudgets;
+use kithara_devtools_context::{common::project::ArchitectureRenderBudgets, util::write_text_file};
 use kithara_devtools_ratchet::source_identity::{SourceDrift, SourceStamp};
 use serde::Serialize;
 
@@ -392,13 +392,13 @@ fn overall_status(semantic: &SemanticSummary, runtime: &RuntimeSummary) -> &'sta
 }
 
 fn write_text(path: &Path, content: &str) -> Result<()> {
-    fs::write(path, content).with_context(|| format!("write {}", path.display()))
+    write_text_file(path, content.as_bytes(), "write")
 }
 
 fn write_json(path: &Path, value: &impl Serialize) -> Result<()> {
     let mut bytes = serde_json::to_vec_pretty(value)?;
     bytes.push(b'\n');
-    fs::write(path, bytes).with_context(|| format!("write {}", path.display()))
+    write_text_file(path, &bytes, "write")
 }
 
 #[cfg(test)]

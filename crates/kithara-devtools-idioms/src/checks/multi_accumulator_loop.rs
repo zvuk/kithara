@@ -2,11 +2,7 @@ use std::collections::BTreeSet;
 
 use anyhow::Result;
 use kithara_devtools_ratchet::{parse::canonical_subject, violation::Violation};
-use syn::{
-    BinOp, Expr, ExprBinary, ExprForLoop, ExprMethodCall, Stmt,
-    spanned::Spanned,
-    visit::{self, Visit},
-};
+use syn::{BinOp, Expr, ExprBinary, ExprForLoop, ExprMethodCall, Stmt};
 
 use super::{Check, Context, jump::body_has_jump};
 use crate::config::MultiAccumulatorLoopConfig;
@@ -24,43 +20,16 @@ impl Check<crate::config::IdiomsConfig> for MultiAccumulatorLoop {
 
     fn run(&self, ctx: &Context<'_>) -> Result<Vec<Violation>> {
         let cfg = &ctx.config.thresholds.multi_accumulator_loop;
-        super::runner::run_exempt_rs_files(
-            ctx,
-            &cfg.exempt_files,
-            |_path, rel, file, violations| {
-                let mut v = LoopVisitor {
-                    cfg,
-                    rel,
-                    out: violations,
-                };
-                v.visit_file(file);
-                Ok(())
-            },
-        )
-    }
-}
-
-struct LoopVisitor<'a> {
-    cfg: &'a MultiAccumulatorLoopConfig,
-    out: &'a mut Vec<Violation>,
-    rel: &'a str,
-}
-
-impl<'ast> Visit<'ast> for LoopVisitor<'_> {
-    fn visit_expr_for_loop(&mut self, e: &'ast ExprForLoop) {
-        if let Some(targets) = classify_loop(self.cfg, e) {
-            let s = e.for_token.span().start();
-            let key = format!("{}:{}:{}", self.rel, s.line, s.column);
+        super::runner::run_accumulator_loops(ctx, &cfg.exempt_files, consts::ID, |expr| {
+            let targets = classify_loop(cfg, expr)?;
             let summary = targets.iter().cloned().collect::<Vec<_>>().join(", ");
-            let msg = format!(
+            Some(format!(
                 "M1: for-loop accumulates into {} distinct targets (`{summary}`) — \
                  consider splitting into separate iterator chains, or use \
                  `fold((init1, init2), ...)` if the accumulators are coupled",
                 targets.len(),
-            );
-            self.out.push(Violation::warn(consts::ID, key, msg));
-        }
-        visit::visit_expr_for_loop(self, e);
+            ))
+        })
     }
 }
 

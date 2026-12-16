@@ -576,7 +576,7 @@ private fun CrossfadeCurve.toFfi() = when (this) {
 private fun FfiCrossfadeCurve.toPublic() = when (this) {
     FfiCrossfadeCurve.LINEAR -> CrossfadeCurve.Linear
     FfiCrossfadeCurve.EQUAL_POWER -> CrossfadeCurve.EqualPower
-    FfiCrossfadeCurve.UNKNOWN -> throw IllegalStateException("unknown crossfade curve")
+    FfiCrossfadeCurve.UNKNOWN -> unknownFfi("crossfade curve")
 }
 private fun PlaybackOrder.toFfi() = when (this) {
     PlaybackOrder.Sequential -> FfiPlaybackOrder.SEQUENTIAL
@@ -585,7 +585,7 @@ private fun PlaybackOrder.toFfi() = when (this) {
 private fun FfiPlaybackOrder.toPublic() = when (this) {
     FfiPlaybackOrder.SEQUENTIAL -> PlaybackOrder.Sequential
     FfiPlaybackOrder.SHUFFLE -> PlaybackOrder.Shuffle
-    FfiPlaybackOrder.UNKNOWN -> throw IllegalStateException("unknown playback order")
+    FfiPlaybackOrder.UNKNOWN -> unknownFfi("playback order")
 }
 private fun ActionAtItemEnd.toFfi() = when (this) {
     ActionAtItemEnd.Advance -> FfiActionAtItemEnd.ADVANCE
@@ -596,8 +596,11 @@ private fun FfiActionAtItemEnd.toPublic() = when (this) {
     FfiActionAtItemEnd.ADVANCE -> ActionAtItemEnd.Advance
     FfiActionAtItemEnd.PAUSE -> ActionAtItemEnd.Pause
     FfiActionAtItemEnd.NONE -> ActionAtItemEnd.None
-    FfiActionAtItemEnd.UNKNOWN -> throw IllegalStateException("unknown item-end action")
+    FfiActionAtItemEnd.UNKNOWN -> unknownFfi("item-end action")
 }
+
+private fun unknownFfi(label: String): Nothing =
+    throw IllegalStateException("unknown $label")
 
 /**
  * Callback for processing (decrypting) HLS encryption keys.

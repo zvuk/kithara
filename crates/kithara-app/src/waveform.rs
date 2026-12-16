@@ -113,20 +113,8 @@ impl TrackAnalysisRunner {
         D: FnOnce(AnalysisProducer),
     {
         self.clear();
-
-        let (rx, producer, pass) = self.worker.open(token, rate, revision, demand)?;
-        let run = pass.cancel_token().clone();
-        deliver(producer);
-        let task = task::spawn(run_analysis(
-            Arc::clone(&self.worker),
-            config,
-            run.clone(),
-            rate,
-            pass,
-            self.pools.clone(),
-        ));
-        self.current = Some(RunHandle { task, cancel: run });
-        Ok(rx)
+        let opened = self.worker.open(token, rate, revision, demand)?;
+        Ok(self.mount_opened(config, rate, opened, deliver))
     }
 
     /// Cancel the in-flight run.
@@ -160,9 +148,22 @@ impl TrackAnalysisRunner {
         D: FnOnce(AnalysisProducer),
     {
         self.clear();
-
         let rate = progress.analysis().source_sample_rate();
-        let (rx, producer, pass) = self.worker.open_resume(progress)?;
+        let opened = self.worker.open_resume(progress)?;
+        Ok(self.mount_opened(config, rate, opened, deliver))
+    }
+
+    fn mount_opened<D>(
+        &mut self,
+        config: AppResourceConfig,
+        rate: NonZeroU32,
+        opened: kithara::analysis::AnalysisOpen,
+        deliver: D,
+    ) -> watch::Receiver<Option<AnalysisProgress>>
+    where
+        D: FnOnce(AnalysisProducer),
+    {
+        let (rx, producer, pass) = opened;
         let run = pass.cancel_token().clone();
         deliver(producer);
         let task = task::spawn(run_analysis(
@@ -174,7 +175,7 @@ impl TrackAnalysisRunner {
             self.pools.clone(),
         ));
         self.current = Some(RunHandle { task, cancel: run });
-        Ok(rx)
+        rx
     }
 }
 

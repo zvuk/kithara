@@ -10,7 +10,7 @@ name: Stress
 # back to sharing the machine with whatever else was queued.
 on:
   workflow_call:
-    inputs:
+    inputs: &stress_inputs
       revision:
         description: full commit SHA to test; empty uses the triggering commit
         required: false
@@ -36,31 +36,7 @@ on:
         required: false
         type: string
   workflow_dispatch:
-    inputs:
-      revision:
-        description: full commit SHA to test; empty uses the triggering commit
-        required: false
-        type: string
-      filter:
-        description: nextest expression; empty uses the project configuration
-        required: false
-        type: string
-      count:
-        description: repetitions; empty uses the repository variable, then project configuration
-        required: false
-        type: string
-      mode:
-        description: configured stress mode; empty uses the project configuration
-        required: false
-        type: string
-      lane:
-        description: stressed test lane; empty uses the tier's lanes
-        required: false
-        type: string
-      tier:
-        description: configured stress tier; empty uses the project's default tier
-        required: false
-        type: string
+    inputs: *stress_inputs
 
 # Supersede standard runs of the same selection on the same ref. GitHub folds
 # concurrency groups to lowercase, but nextest filters are case-sensitive:

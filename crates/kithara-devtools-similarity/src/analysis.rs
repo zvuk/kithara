@@ -7,7 +7,7 @@ use anyhow::{Context, Result};
 use kithara_devtools_context::consts::BASELINE_SCHEMA_VERSION;
 use kithara_devtools_ratchet::parse;
 use serde::Serialize;
-use syn::{Fields, GenericParam, ImplItem, Item};
+use syn::{Fields, GenericParam, Generics, ImplItem, Item};
 
 use super::{
     SimilarityConfig,
@@ -373,6 +373,19 @@ struct PendingImpl {
     behaviors: Vec<Behavior>,
 }
 
+fn type_generic_name_index(generics: &Generics) -> BTreeMap<String, usize> {
+    generics
+        .params
+        .iter()
+        .filter_map(|parameter| match parameter {
+            GenericParam::Type(parameter) => Some(parameter.ident.to_string()),
+            GenericParam::Lifetime(_) | GenericParam::Const(_) => None,
+        })
+        .enumerate()
+        .map(|(index, name)| (name, index))
+        .collect()
+}
+
 #[derive(Default)]
 struct Collector {
     arena: ShapeArena,
@@ -401,17 +414,7 @@ impl Collector {
                     if !include_tests && cfg.is_test_only() {
                         continue;
                     }
-                    let generic_parameters = item
-                        .generics
-                        .params
-                        .iter()
-                        .filter_map(|parameter| match parameter {
-                            GenericParam::Type(parameter) => Some(parameter.ident.to_string()),
-                            GenericParam::Lifetime(_) | GenericParam::Const(_) => None,
-                        })
-                        .enumerate()
-                        .map(|(index, name)| (name, index))
-                        .collect::<BTreeMap<_, _>>();
+                    let generic_parameters = type_generic_name_index(&item.generics);
                     let fields: Vec<Field> = match &item.fields {
                         Fields::Named(fields) => fields
                             .named
@@ -493,17 +496,7 @@ impl Collector {
             let Some(owner) = parse::self_ty_name(&item.self_ty) else {
                 continue;
             };
-            let owner_generics = item
-                .generics
-                .params
-                .iter()
-                .filter_map(|parameter| match parameter {
-                    GenericParam::Type(parameter) => Some(parameter.ident.to_string()),
-                    GenericParam::Lifetime(_) | GenericParam::Const(_) => None,
-                })
-                .enumerate()
-                .map(|(index, name)| (name, index))
-                .collect::<BTreeMap<_, _>>();
+            let owner_generics = type_generic_name_index(&item.generics);
             let mut behaviors = Vec::new();
             for method in &item.items {
                 let ImplItem::Fn(method) = method else {

@@ -5,7 +5,7 @@ use tracing::info;
 
 use crate::ci::{
     config::CiConfig,
-    process::{Process, path_text, require_platform},
+    process::{Process, path_text, require_platform, require_root_uid},
 };
 
 pub(super) struct SystemSetup<'a> {
@@ -85,13 +85,7 @@ impl<'a> SystemSetup<'a> {
     }
 
     fn require_root(&self) -> Result<()> {
-        let uid = self
-            .process
-            .capture("/usr/bin/id", &["-u"], "current user id")?;
-        if uid != "0" {
-            bail!("run this command with sudo");
-        }
-        Ok(())
+        require_root_uid(self.process)
     }
 
     fn ensure_volume(&self) -> Result<()> {

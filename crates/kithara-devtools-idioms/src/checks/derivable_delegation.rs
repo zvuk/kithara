@@ -17,7 +17,7 @@ use syn::{
 
 use super::{
     Check, Context, Fixer,
-    derivable_support::{attrs_match_config, crate_manifest, ensure_workspace_deps, item_blocks},
+    derivable_support::{apply_dep_rewrite, attrs_match_config, item_blocks},
 };
 
 pub(crate) mod consts {
@@ -36,30 +36,27 @@ impl DerivableDelegation {
         if !cfg.enabled {
             return Ok(FixOutcome::default());
         }
-        let mut manifests = BTreeSet::new();
-        let mut outcome = super::runner::walk_rewrite_outcome(
-            ctx,
-            |path, src, rel, file, outcome| {
-                let mut rewriter = SourceRewriter::new(src);
-                for candidate in candidates(
-                    src,
-                    file,
-                    cfg.trait_min_methods,
-                    cfg.inherent_min_methods,
-                    &cfg.blocking_impl_attrs,
-                    &cfg.keep_manual_method_attrs,
-                ) {
-                    if let Some(reason) = &candidate.skip {
-                        outcome.skipped.push(format!(
-                            "{rel}:{}: {}: {reason}",
-                            candidate.line, candidate.target
-                        ));
-                        continue;
-                    }
-                    for edit in candidate.edits {
-                        rewriter.replace(edit.range, edit.text);
-                    }
-                    outcome.changes.push(format!(
+        apply_dep_rewrite(ctx, "delegate", |src, rel, file, outcome| {
+            let mut rewriter = SourceRewriter::new(src);
+            for candidate in candidates(
+                src,
+                file,
+                cfg.trait_min_methods,
+                cfg.inherent_min_methods,
+                &cfg.blocking_impl_attrs,
+                &cfg.keep_manual_method_attrs,
+            ) {
+                if let Some(reason) = &candidate.skip {
+                    outcome.skipped.push(format!(
+                        "{rel}:{}: {}: {reason}",
+                        candidate.line, candidate.target
+                    ));
+                    continue;
+                }
+                for edit in candidate.edits {
+                    rewriter.replace(edit.range, edit.text);
+                }
+                outcome.changes.push(format!(
                     "{rel}:{}: normalized {} delegate block(s) and {} new method(s) for {} across {} target(s)",
                     candidate.line,
                     candidate.existing_blocks,
@@ -67,21 +64,13 @@ impl DerivableDelegation {
                     candidate.target,
                     candidate.fields
                 ));
-                }
-                if rewriter.is_empty() {
-                    return Ok(());
-                }
-                let rewritten = rewriter.finish().context("apply delegation edits")?;
-                ctx.scan.write(path, rewritten)?;
-                outcome.writes += 1;
-                if let Some(manifest) = crate_manifest(ctx.workspace_root, path) {
-                    manifests.insert(manifest);
-                }
-                Ok(())
-            },
-        )?;
-        ensure_workspace_deps(ctx, manifests, "delegate", &mut outcome)?;
-        Ok(outcome)
+            }
+            if rewriter.is_empty() {
+                return Ok(None);
+            }
+            let rewritten = rewriter.finish().context("apply delegation edits")?;
+            Ok(Some(rewritten))
+        })
     }
 }
 

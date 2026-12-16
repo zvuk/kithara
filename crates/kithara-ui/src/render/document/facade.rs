@@ -376,90 +376,76 @@ where
     H: Host,
 {
     let snapshot: &dyn Snapshot = &ctx;
-    let (group, children) = match node {
+    let (axis, active, active_background, active_frame_color) = match node {
         ExpandedNode::Row {
-            measure,
-            children,
-            gap,
-            align,
-            pad,
-            pad_x,
-            pad_y,
-            frame,
-            background,
-            background_alpha,
             active,
             active_background,
-            frame_color,
             active_frame_color,
-            surface,
             ..
         } => (
-            flow_group(
-                Axis::Horizontal,
-                FlowNode {
-                    active: active.as_ref(),
-                    active_background: active_background.as_ref(),
-                    active_frame_color: *active_frame_color,
-                    background: *background,
-                    background_alpha: *background_alpha,
-                    frame: *frame,
-                    frame_color: *frame_color,
-                    gap: *gap,
-                    measure: *measure,
-                    pad: *pad,
-                    pad_x: *pad_x,
-                    pad_y: *pad_y,
-                    size: effective_size(node, ctx.skin, snapshot),
-                    surface: surface.as_ref(),
-                    align: *align,
-                },
-                branch.round,
-                ctx,
-            ),
-            children,
+            Axis::Horizontal,
+            active.as_ref(),
+            active_background.as_ref(),
+            *active_frame_color,
         ),
-        ExpandedNode::Column {
-            measure,
-            children,
-            gap,
-            align,
-            pad,
-            pad_x,
-            pad_y,
-            frame,
-            frame_color,
-            background,
-            background_alpha,
-            surface,
-            ..
-        } => (
-            flow_group(
-                Axis::Vertical,
-                FlowNode {
-                    active: None,
-                    active_background: None,
-                    active_frame_color: None,
-                    background: *background,
-                    background_alpha: *background_alpha,
-                    frame: *frame,
-                    frame_color: *frame_color,
-                    gap: *gap,
-                    measure: *measure,
-                    pad: *pad,
-                    pad_x: *pad_x,
-                    pad_y: *pad_y,
-                    size: effective_size(node, ctx.skin, snapshot),
-                    surface: surface.as_ref(),
-                    align: *align,
-                },
-                branch.round,
-                ctx,
-            ),
-            children,
-        ),
+        ExpandedNode::Column { .. } => (Axis::Vertical, None, None, None),
         _ => unreachable!("mount_flow is called only for a row or column"),
     };
+    let (ExpandedNode::Row {
+        measure,
+        children,
+        gap,
+        align,
+        pad,
+        pad_x,
+        pad_y,
+        frame,
+        background,
+        background_alpha,
+        frame_color,
+        surface,
+        ..
+    }
+    | ExpandedNode::Column {
+        measure,
+        children,
+        gap,
+        align,
+        pad,
+        pad_x,
+        pad_y,
+        frame,
+        background,
+        background_alpha,
+        frame_color,
+        surface,
+        ..
+    }) = node
+    else {
+        unreachable!("mount_flow is called only for a row or column");
+    };
+    let group = flow_group(
+        axis,
+        FlowNode {
+            active,
+            active_background,
+            active_frame_color,
+            background: *background,
+            background_alpha: *background_alpha,
+            frame: *frame,
+            frame_color: *frame_color,
+            gap: *gap,
+            measure: *measure,
+            pad: *pad,
+            pad_x: *pad_x,
+            pad_y: *pad_y,
+            size: effective_size(node, ctx.skin, snapshot),
+            surface: surface.as_ref(),
+            align: *align,
+        },
+        branch.round,
+        ctx,
+    );
     mount_group(group, children, address, branch, snapshot, ctx, host)
 }
 

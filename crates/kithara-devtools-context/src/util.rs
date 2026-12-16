@@ -1,11 +1,13 @@
 use std::{
+    fs,
     io::{BufRead, BufReader},
     path::{Component, Path, PathBuf},
     process::{Command, Stdio},
     sync::OnceLock,
+    time::{SystemTime, UNIX_EPOCH},
 };
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 
 use crate::Ctx;
 
@@ -138,11 +140,102 @@ pub fn normalize_lexical_path(path: &Path) -> PathBuf {
     out
 }
 
+#[must_use]
+pub fn unix_now_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_secs())
+}
+
+#[must_use]
+pub fn is_valid_git_sha(value: &str) -> bool {
+    value.len() == 40 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+/// # Errors
+///
+/// Returns an error when `path` cannot be written.
+pub fn write_text_file(path: &Path, content: &[u8], action: &str) -> Result<()> {
+    fs::write(path, content).with_context(|| format!("{action} {}", path.display()))
+}
+
+#[must_use]
+pub fn relative_display_path(root: &Path, path: &Path) -> String {
+    path.strip_prefix(root)
+        .unwrap_or(path)
+        .to_string_lossy()
+        .replace('\\', "/")
+}
+
+#[must_use]
+pub fn owned_cmd_args(args: &[&str]) -> Vec<String> {
+    args.iter().map(|arg| (*arg).to_owned()).collect()
+}
+
+/// # Errors
+///
+/// Returns an error when `path` is not an existing directory.
+pub fn ensure_existing_directory(path: &Path, label: &str) -> Result<()> {
+    ensure!(
+        path.is_dir(),
+        "{label} directory does not exist: {}",
+        path.display()
+    );
+    Ok(())
+}
+
+/// # Errors
+///
+/// Returns an error when `path` is not an existing file.
+pub fn ensure_existing_file(path: &Path, label: &str) -> Result<()> {
+    ensure!(path.is_file(), "{label} does not exist: {}", path.display());
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::Path;
 
-    use super::normalize_lexical_path;
+    use super::{
+        is_valid_git_sha, normalize_lexical_path, owned_cmd_args, relative_display_path,
+        write_text_file,
+    };
+
+    #[test]
+    fn is_valid_git_sha_accepts_forty_hex_digits() {
+        assert!(is_valid_git_sha(&"a".repeat(40)));
+        assert!(!is_valid_git_sha(&"a".repeat(39)));
+        assert!(!is_valid_git_sha(&format!("{}g", "a".repeat(39))));
+    }
+
+    #[test]
+    fn owned_cmd_args_collects_strings() {
+        assert_eq!(
+            owned_cmd_args(&["lint", "--quiet"]),
+            vec!["lint".to_owned(), "--quiet".to_owned()]
+        );
+    }
+
+    #[test]
+    fn relative_display_path_normalizes_separators() {
+        let root = Path::new("/repo");
+        let path = Path::new("/repo/crates/demo/src/lib.rs");
+        assert_eq!(relative_display_path(root, path), "crates/demo/src/lib.rs");
+    }
+
+    #[test]
+    fn write_text_file_preserves_action_context() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("out.txt");
+        write_text_file(&path, b"ok", "write similarity artifact:").expect("write");
+        let missing = dir.path().join("missing/out.txt");
+        let error = write_text_file(&missing, b"x", "write").expect_err("missing parent");
+        let expected = format!("write {}", missing.display());
+        assert!(
+            error.to_string().contains(&expected),
+            "unexpected: {error:#}"
+        );
+    }
 
     #[test]
     fn drops_current_directory_components() {

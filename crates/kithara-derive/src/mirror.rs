@@ -52,9 +52,19 @@ fn expand_inner(input: &DeriveInput) -> syn::Result<TokenStream2> {
     Ok(output)
 }
 
+fn for_each_mirror_attr(
+    attrs: &[Attribute],
+    mut visit: impl FnMut(&Attribute) -> syn::Result<()>,
+) -> syn::Result<()> {
+    for attr in attrs.iter().filter(|attr| attr.path().is_ident("mirror")) {
+        visit(attr)?;
+    }
+    Ok(())
+}
+
 fn parse_options(attrs: &[Attribute]) -> syn::Result<Options> {
     let mut options = Options::default();
-    for attr in attrs.iter().filter(|attr| attr.path().is_ident("mirror")) {
+    for_each_mirror_attr(attrs, |attr| {
         attr.parse_nested_meta(|meta| {
             let value = meta.value()?;
             let path: Path = value.parse()?;
@@ -68,14 +78,14 @@ fn parse_options(attrs: &[Attribute]) -> syn::Result<Options> {
                 return Err(meta.error("expected `from`, `from_ref`, or `into`"));
             }
             Ok(())
-        })?;
-    }
+        })
+    })?;
     Ok(options)
 }
 
 fn member_options(attrs: &[Attribute]) -> syn::Result<MemberOptions> {
     let mut options = MemberOptions::default();
-    for attr in attrs.iter().filter(|attr| attr.path().is_ident("mirror")) {
+    for_each_mirror_attr(attrs, |attr| {
         attr.parse_nested_meta(|meta| {
             if meta.path.is_ident("rename") {
                 options.rename = Some(meta.value()?.parse()?);
@@ -91,8 +101,8 @@ fn member_options(attrs: &[Attribute]) -> syn::Result<MemberOptions> {
                 return Err(meta.error("expected `rename`, `copy`, `as_ref`, `skip`, or `tuple`"));
             }
             Ok(())
-        })?;
-    }
+        })
+    })?;
     if options.copy && options.as_ref {
         return Err(Error::new_spanned(
             attrs.first(),

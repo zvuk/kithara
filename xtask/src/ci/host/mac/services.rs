@@ -10,7 +10,7 @@ use crate::{
     ci::{
         bridge,
         config::{CiConfig, StagedToml},
-        process::{Process, path_text, remove_file_if_exists, require_platform},
+        process::{Process, path_text, remove_file_if_exists, require_platform, require_root_uid},
     },
     consts,
 };
@@ -189,13 +189,7 @@ impl<'a> ServiceInstaller<'a> {
     }
 
     fn require_root(&self) -> Result<()> {
-        let uid = self
-            .process
-            .capture("/usr/bin/id", &["-u"], "current user id")?;
-        if uid != "0" {
-            bail!("run this command with sudo");
-        }
-        Ok(())
+        require_root_uid(self.process)
     }
 
     fn ensure_sync_user(&self) -> Result<()> {

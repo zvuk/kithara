@@ -1,28 +1,17 @@
-use std::{
-    collections::HashSet,
-    path::{Path, PathBuf},
-    time::{Duration, Instant},
-};
+use std::{collections::HashSet, path::PathBuf};
 
 use anyhow::Result;
 #[cfg(test)]
 use cargo_metadata::MetadataCommand;
 use clap::Args;
-use kithara_devtools_context::{
-    Ctx,
-    common::{project::ProjectConfig, scope::Scope},
-};
+use kithara_devtools_context::{Ctx, common::scope::Scope};
 use kithara_devtools_ratchet::{
     Namespace,
     command::{
-        OutputOptions, RatchetOutput, check_in_filter, resolve_check_filter, select_checks,
-        unknown_check_label,
+        CheckRun, OutputOptions, check_in_filter, prepare_run, registry_filter, select_checks,
     },
-    exclude::{apply_lint_excludes, cfg_test_module_globs},
     scan::Scan,
-    thresholds::{Thresholds, register_plugins},
-    verdict_cache::VerdictCache,
-    violation::{Report, Violation},
+    thresholds::register_plugins,
 };
 use rayon::prelude::*;
 
@@ -96,121 +85,36 @@ pub fn run_with_checks(
     let workspace_root = workspace.root.clone();
     let config_dir = workspace_root.join(&args.config_dir);
     let builtins = registry();
-    let built_in_ids: Vec<_> = builtins.iter().map(|check| check.id()).collect();
-    let thresholds = Thresholds::load(
-        &config_dir.join("thresholds.toml"),
-        built_in_ids
-            .iter()
-            .copied()
-            .chain(plugins.iter().map(|check| check.id())),
-    )?;
-    let config = StyleConfig::load_with_thresholds(&config_dir, &thresholds, &built_in_ids)?;
+    let (config, thresholds) =
+        prepare_run(&config_dir, &builtins, plugins, |_, thresholds, ids| {
+            thresholds.built_ins(ids)
+        })?;
     let mut registry = builtins;
     register_plugins(&mut registry, &thresholds, plugins)?;
     let scope = Scope::new(args.crates.clone(), args.paths.clone()).with_metadata(metadata);
 
-    let fix_scan = Scan::new(&workspace_root);
-    let fix_indexes = kithara_devtools_ratchet::SharedIndexes::default();
-    let ctx = Context {
-        indexes: if args.fix { &fix_indexes } else { indexes },
-        redundant_accessors: None,
-        workspace_root: &workspace_root,
-        metadata,
-        config: &config,
-        scope: &scope,
-        scan: if args.fix { &fix_scan } else { scan },
-    };
-    let project = &workspace.config;
-
-    let known_ids: HashSet<&str> = registry.iter().map(|c| c.id()).collect();
-    let filter = resolve_check_filter(
-        &known_ids,
-        &args.check,
-        unknown_check_label(Namespace::Style),
-    )?;
-
-    if args.fix {
-        run_fix(&registry, &filter, &ctx, args.allow_dirty)?;
-    }
-
-    let refreshed_scan = Scan::new(&workspace_root);
-    let refreshed_indexes = kithara_devtools_ratchet::SharedIndexes::default();
-    let ctx = Context {
-        scan: if args.fix { &refreshed_scan } else { scan },
-        indexes: if args.fix {
-            &refreshed_indexes
-        } else {
-            indexes
-        },
-        ..ctx
-    };
-
+    let ctx = Context::new(&config, metadata, &workspace_root, &scope, scan, indexes);
+    let filter = registry_filter(Namespace::Style, &registry, &args.check)?;
     let selected = select_checks(registry.iter().map(Box::as_ref), &filter);
-    let ran: Vec<&'static str> = selected.iter().map(|check| check.id()).collect();
-
-    let run = RatchetOutput {
-        ran: &ran,
-        ..RatchetOutput::new(Namespace::Style, &workspace_root, &config_dir, &scope)
+    let exclude = &workspace.config.lint_exclude;
+    let run = CheckRun {
+        output,
+        namespace: Namespace::Style,
+        config_dir: &config_dir,
+        thresholds: &thresholds,
+        exclude_paths: &exclude.paths,
+        modules: &exclude.modules,
+        timings: args.timings,
     };
-    let cache = run.open_cache(
-        metadata.target_directory.as_std_path(),
-        &format!("{config:?}{thresholds:?}"),
-    )?;
-    let outcomes = run_checks(&selected, &ctx, project, &workspace_root, &cache)?;
-
-    if args.timings {
-        run.print_timings(outcomes.iter().map(|(elapsed, _)| *elapsed));
-    }
-
-    let mut report = Report::default();
-    for (check, (_, violations)) in selected.iter().zip(outcomes) {
-        report.extend_with_autofix(violations, check.autofix_hint(Namespace::Style).as_deref());
-    }
-
-    output.finish(&run, &report)
-}
-
-/// Runs each selected check, returning its wall time and its violations in
-/// registry order.
-///
-/// Eleven of the twelve checks walked the tree themselves, so the namespace
-/// scanned the workspace eleven times on one core. The shared scan does that
-/// once and the checks spread over the machine; `collect` preserves registry
-/// order, so the merged report is the one the sequential loop produced.
-fn run_checks(
-    selected: &[&dyn Check<StyleConfig>],
-    ctx: &Context<'_>,
-    project: &ProjectConfig,
-    workspace_root: &Path,
-    cache: &VerdictCache,
-) -> Result<Vec<(Duration, Vec<Violation>)>> {
-    let test_module_paths = cfg_test_module_globs(workspace_root);
-    selected
-        .par_iter()
-        .map(|check| {
-            let started = Instant::now();
-            let scope = check.policy().scope(ctx.scope);
-            let check_ctx = Context {
-                scope: &scope,
-                ..*ctx
-            };
-            let mut violations = kithara_devtools_ratchet::run_check(*check, &check_ctx, cache)?;
-            if !check.policy().keeps_source_findings() {
-                let mut check_report = Report::default();
-                check_report.extend(violations);
-                apply_lint_excludes(
-                    &mut check_report,
-                    &project.lint_exclude.paths,
-                    &project.lint_exclude.modules,
-                    &test_module_paths,
-                    workspace_root,
-                );
-                violations = check_report.violations;
-            }
-            violations.sort_by(|a, b| a.key.cmp(&b.key));
-            Ok((started.elapsed(), violations))
-        })
-        .collect()
+    ctx.with_fixes(
+        args.fix,
+        |ctx| run_fix(&registry, &filter, ctx, args.allow_dirty),
+        |ctx| {
+            run.execute(ctx, &selected, |batch| {
+                selected.par_iter().map(|check| batch.run(*check)).collect()
+            })
+        },
+    )
 }
 
 /// Runs every selected fixer in registry order, then the whole chain again

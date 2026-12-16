@@ -4,6 +4,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail};
+use kithara_devtools_context::util::owned_cmd_args;
 
 use super::manifest::Tool;
 use crate::consts;
@@ -55,7 +56,7 @@ fn cargo_crap(_workspace_root: &Path, options: &AdapterOptions<'_>) -> Result<To
     let lcov = required_file(options.lcov, "cargo-crap requires --lcov <FILE>")?;
     let scoring = crap_scoring(&lcov);
     let mut args = scoring.clone();
-    args.extend(strings(&["--format", "json", "--sort", "file"]));
+    args.extend(owned_cmd_args(&["--format", "json", "--sort", "file"]));
     let (finding_exit_codes, report): (&'static [i32], ReportKind) =
         if let Some(baseline) = options.baseline {
             let baseline = canonical_file(baseline, "cargo-crap baseline")?;
@@ -72,7 +73,7 @@ fn cargo_crap(_workspace_root: &Path, options: &AdapterOptions<'_>) -> Result<To
             (&[], ReportKind::Json)
         };
     let mut readable = scoring;
-    readable.extend(strings(&["--format", "markdown"]));
+    readable.extend(owned_cmd_args(&["--format", "markdown"]));
     Ok(ToolSpec {
         program: Tool::CargoCrap.program().to_owned(),
         version_args: &["--version"],
@@ -117,7 +118,7 @@ fn cha() -> ToolSpec {
         invocations: vec![
             InvocationSpec {
                 name: "hotspot-100",
-                args: strings(&[
+                args: owned_cmd_args(&[
                     "hotspot", "--count", "100", "--top", "50", "--format", "json",
                 ]),
                 artifact: "hotspot-100.json",
@@ -126,7 +127,7 @@ fn cha() -> ToolSpec {
             },
             InvocationSpec {
                 name: "hotspot-500",
-                args: strings(&[
+                args: owned_cmd_args(&[
                     "hotspot", "--count", "500", "--top", "50", "--format", "json",
                 ]),
                 artifact: "hotspot-500.json",
@@ -135,7 +136,7 @@ fn cha() -> ToolSpec {
             },
             InvocationSpec {
                 name: "layers",
-                args: strings(&["layers", "--format", "json"]),
+                args: owned_cmd_args(&["layers", "--format", "json"]),
                 artifact: "layers.json",
                 finding_exit_codes: &[],
                 report: ReportKind::Json,
@@ -264,10 +265,6 @@ fn canonical_file(path: &Path, label: &str) -> Result<PathBuf> {
 
 fn path_arg(path: &Path) -> String {
     path.to_string_lossy().into_owned()
-}
-
-fn strings(values: &[&str]) -> Vec<String> {
-    values.iter().map(|value| (*value).to_owned()).collect()
 }
 
 #[cfg(test)]

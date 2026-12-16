@@ -2,7 +2,7 @@ use anyhow::Result;
 use kithara_devtools_ratchet::{suppress::Suppressions, violation::Violation};
 use syn::{Block, Expr, ExprIf, Pat, PatIdent, PatTupleStruct, Stmt, visit, visit::Visit};
 
-use super::{Check, Context};
+use super::{Check, Context, runner::SuppressedFile};
 use crate::config::NestedIfLetPyramidConfig;
 
 pub(crate) mod consts {
@@ -18,29 +18,13 @@ impl Check<crate::config::IdiomsConfig> for NestedIfLetPyramid {
 
     fn run(&self, ctx: &Context<'_>) -> Result<Vec<Violation>> {
         let cfg = &ctx.config.thresholds.nested_if_let_pyramid;
-        super::runner::run_exempt_suppress(
-            ctx,
-            &cfg.exempt_files,
-            super::runner::ExemptSuppressOpts {
-                normalize_match: false,
-                sort: true,
-                suppress: super::runner::SuppressSource::DiskRequired,
-            },
-            |rel, file, suppress, violations| {
-                analyze_file(rel, file, cfg, suppress, violations);
-                Ok(())
-            },
-        )
+        super::runner::run_suppressed_files(ctx, &cfg.exempt_files, |source, file| {
+            analyze_file(source, file, cfg);
+        })
     }
 }
 
-fn analyze_file(
-    rel: &str,
-    file: &syn::File,
-    cfg: &NestedIfLetPyramidConfig,
-    sup: &Suppressions,
-    out: &mut Vec<Violation>,
-) {
+fn analyze_file(source: SuppressedFile<'_>, file: &syn::File, cfg: &NestedIfLetPyramidConfig) {
     struct V<'a> {
         rel: &'a str,
         cfg: &'a NestedIfLetPyramidConfig,
@@ -81,6 +65,8 @@ fn analyze_file(
             visit::visit_expr_if(self, e);
         }
     }
+
+    let SuppressedFile { rel, sup, out } = source;
     let mut v = V {
         rel,
         cfg,
@@ -157,7 +143,12 @@ mod tests {
         let suppress = Suppressions::parse(src);
         let file: syn::File = syn::parse_str(src).expect("valid Rust source");
         let mut out = Vec::new();
-        analyze_file("fixture.rs", &file, &cfg, &suppress, &mut out);
+        let source = SuppressedFile {
+            rel: "fixture.rs",
+            sup: &suppress,
+            out: &mut out,
+        };
+        analyze_file(source, &file, &cfg);
         out.len()
     }
 

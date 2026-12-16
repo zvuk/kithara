@@ -102,7 +102,9 @@ fn reported_category_lines(ctx: &Context<'_>) -> Result<HashMap<String, HashSet<
         };
         let comments = scan_comments(&src);
         let visible = visible_comments(&src, &comments, &collect_macro_spans(&file));
-        detect_category(cfg, &rel, &src, &visible, &mut report.violations);
+        report
+            .violations
+            .extend(category_findings(cfg, &rel, &src, &visible));
     }
     let project = ProjectConfig::load(ctx.workspace_root)?;
     apply_lint_excludes(
@@ -135,8 +137,8 @@ fn scan_file(
     let comments = scan_comments(src);
     let visible = visible_comments(src, &comments, &collect_macro_spans(file));
 
-    detect_category(cfg, rel, src, &visible, out);
-    detect_size(cfg, rel, &visible, out);
+    out.extend(category_findings(cfg, rel, src, &visible));
+    out.extend(size_findings(cfg, rel, &visible));
 }
 
 /// The comments the checks judge: everything outside macro bodies and the
@@ -464,32 +466,42 @@ fn inside_any(byte_offset: usize, spans: &[Range<usize>]) -> bool {
         .any(|s| byte_offset >= s.start && byte_offset < s.end)
 }
 
-fn detect_category(
-    cfg: &CommentHygieneConfig,
-    rel: &str,
+fn comment_finding(rel: &str, first: &Comment, suffix: &str, message: String) -> Violation {
+    Violation::deny(
+        consts::ID,
+        format!("{rel}:{}:{suffix}", first.line_start),
+        message,
+    )
+}
+
+fn category_findings<'a>(
+    cfg: &'a CommentHygieneConfig,
+    rel: &'a str,
     src: &str,
-    comments: &[&Comment],
-    out: &mut Vec<Violation>,
-) {
-    for block in category_blocks(cfg, src, comments) {
-        let c = block[0];
-        let preview = preview_body(&c.body_trimmed);
-        let kind = match c.kind {
-            CommentKind::Line => "line",
-            CommentKind::Block => "block",
-        };
-        out.push(Violation::deny(
-            consts::ID,
-            format!("{rel}:{}:category", c.line_start),
-            format!(
-                "{kind} comment carrying prose (`{preview}`); a comment survives only \
+    comments: &[&'a Comment],
+) -> impl Iterator<Item = Violation> + 'a {
+    category_blocks(cfg, src, comments)
+        .into_iter()
+        .map(move |block| {
+            let c = block[0];
+            let preview = preview_body(&c.body_trimmed);
+            let kind = match c.kind {
+                CommentKind::Line => "line",
+                CommentKind::Block => "block",
+            };
+            comment_finding(
+                rel,
+                c,
+                "category",
+                format!(
+                    "{kind} comment carrying prose (`{preview}`); a comment survives only \
                  as a doc comment on the item it documents - move it to `///`, fold it \
                  into the code's shape, or remove it. Inline `//` is reserved for \
                  machine markup ({})",
-                cfg.allowed_inline_markers.join(", "),
-            ),
-        ));
-    }
+                    cfg.allowed_inline_markers.join(", "),
+                ),
+            )
+        })
 }
 
 /// The prose the documentation rule forbids, one entry per comment a reader
@@ -544,13 +556,12 @@ fn preview_body(body: &str) -> String {
     }
 }
 
-fn detect_size(
-    cfg: &CommentHygieneConfig,
-    rel: &str,
-    comments: &[&Comment],
-    out: &mut Vec<Violation>,
-) {
-    for run in comment_runs(comments) {
+fn size_findings<'a>(
+    cfg: &'a CommentHygieneConfig,
+    rel: &'a str,
+    comments: &[&'a Comment],
+) -> impl Iterator<Item = Violation> + 'a {
+    comment_runs(comments).into_iter().filter_map(move |run| {
         let doc = matches!(run[0].doc_style, DocStyle::Outer | DocStyle::Inner);
         let lines = if doc {
             prose_lines(&run)
@@ -565,7 +576,7 @@ fn detect_size(
             cfg.inline_max_lines
         };
         if lines <= limit {
-            continue;
+            return None;
         }
         let (suffix, msg) = if doc {
             (
@@ -585,12 +596,8 @@ fn detect_size(
                 ),
             )
         };
-        out.push(Violation::deny(
-            consts::ID,
-            format!("{rel}:{}:{suffix}", run[0].line_start),
-            msg,
-        ));
-    }
+        Some(comment_finding(rel, run[0], suffix, msg))
+    })
 }
 
 /// Prose lines in a doc run. A balanced fenced example does not count. An
@@ -801,7 +808,7 @@ fn size_remove_edits(cfg: &CommentHygieneConfig, src: &str, comments: &[&Comment
 }
 
 /// Contiguous same-style line-comment runs (and each block comment alone), in
-/// source order — the same grouping `detect_size` measures.
+/// source order for size checks.
 fn comment_runs<'a>(comments: &[&'a Comment]) -> Vec<Vec<&'a Comment>> {
     let mut runs: Vec<Vec<&Comment>> = Vec::new();
     for c in comments {

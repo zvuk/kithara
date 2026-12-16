@@ -5,6 +5,7 @@ use std::{
 };
 
 use anyhow::{Context, Result};
+use kithara_devtools_context::util::write_text_file;
 use kithara_devtools_ratchet::source_identity::{SourceDrift, SourceStamp};
 use serde::Serialize;
 
@@ -113,6 +114,17 @@ pub(super) fn prod_scoreboard(report: &AnalysisReport, chains: &ChainReport) -> 
     let prod_candidates = report.candidates.iter().filter(|candidate| {
         is_prod_relative_path(&candidate.left.path) && is_prod_relative_path(&candidate.right.path)
     });
+    let mut native_fn_ge90_pairs = 0usize;
+    let mut struct_twins_ge90 = 0usize;
+    for candidate in prod_candidates {
+        if candidate.left.kind == AbstractionKind::Function && candidate.overall_similarity >= 0.90
+        {
+            native_fn_ge90_pairs += 1;
+        }
+        if candidate.is_twin(0.9) {
+            struct_twins_ge90 += 1;
+        }
+    }
     ProdScoreboard {
         chains_containment_ge70: prod_chains
             .iter()
@@ -127,16 +139,8 @@ pub(super) fn prod_scoreboard(report: &AnalysisReport, chains: &ChainReport) -> 
             .filter(|chain| chain.jaccard >= 0.50)
             .count(),
         chains_total: prod_chains.len(),
-        native_fn_ge90_pairs: prod_candidates
-            .clone()
-            .filter(|candidate| {
-                candidate.left.kind == AbstractionKind::Function
-                    && candidate.overall_similarity >= 0.90
-            })
-            .count(),
-        struct_twins_ge90: prod_candidates
-            .filter(|candidate| candidate.is_twin(0.9))
-            .count(),
+        native_fn_ge90_pairs,
+        struct_twins_ge90,
     }
 }
 
@@ -165,10 +169,16 @@ fn is_prod_relative_path(path: &str) -> bool {
     let Some((file, dirs)) = parts.split_last() else {
         return false;
     };
-    !dirs.iter().any(|dir| EXCLUDED_DIRS.contains(dir))
+    !dirs
+        .iter()
+        .any(|dir| EXCLUDED_DIRS.contains(dir) || is_fixture_test_crate_dir(dir))
         && !EXCLUDED_FILES.contains(file)
         && !file.ends_with("_tests.rs")
         && !file.ends_with("_test.rs")
+}
+
+fn is_fixture_test_crate_dir(dir: &str) -> bool {
+    dir.starts_with("kithara-fixture-") || dir.starts_with("kithara-test-")
 }
 
 pub(super) fn write(request: &ReportRequest<'_>) -> Result<ArtifactSet> {
@@ -488,7 +498,7 @@ fn write_json(path: &Path, value: &impl Serialize) -> Result<()> {
 }
 
 fn write_text(path: &Path, value: &str) -> Result<()> {
-    fs::write(path, value).with_context(|| format!("write similarity artifact: {}", path.display()))
+    write_text_file(path, value.as_bytes(), "write similarity artifact:")
 }
 
 #[cfg(test)]
@@ -503,6 +513,17 @@ mod tests {
         analysis::analyze_source,
         chains::{Chain, ChainConfig, Coverage, Origin, Side},
     };
+
+    #[test]
+    fn is_prod_relative_path_excludes_fixture_and_test_crates() {
+        assert!(!is_prod_relative_path(
+            "crates/kithara-fixture-gen/src/lib.rs"
+        ));
+        assert!(!is_prod_relative_path(
+            "crates/kithara-test-fixtures/src/corpus.rs"
+        ));
+        assert!(is_prod_relative_path("crates/kithara-signal/src/lib.rs"));
+    }
 
     #[test]
     fn writes_revision_scoped_explainable_artifacts() {

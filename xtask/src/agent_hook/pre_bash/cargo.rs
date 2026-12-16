@@ -1,5 +1,22 @@
 use super::shell::argv0;
 
+pub(super) fn subcommand_index(
+    tokens: &[String],
+    mut idx: usize,
+    mut advance: impl FnMut(&str) -> Option<usize>,
+) -> usize {
+    while let Some(arg) = tokens.get(idx) {
+        if arg == "--" {
+            return idx + 1;
+        }
+        let Some(step) = advance(arg) else {
+            break;
+        };
+        idx += step;
+    }
+    idx
+}
+
 pub(super) fn cargo_subcommand(tokens: &[String]) -> Option<(&str, &[String])> {
     if argv0(tokens)? != "cargo" {
         return None;
@@ -8,21 +25,15 @@ pub(super) fn cargo_subcommand(tokens: &[String]) -> Option<(&str, &[String])> {
     if tokens.get(idx).is_some_and(|arg| arg.starts_with('+')) {
         idx += 1;
     }
-    while let Some(arg) = tokens.get(idx) {
-        if arg == "--" {
-            idx += 1;
-            break;
-        }
+    idx = subcommand_index(tokens, idx, |arg| {
         if cargo_global_option_takes_value(arg) {
-            idx += 2;
-            continue;
+            Some(2)
+        } else if cargo_global_option_has_value(arg) || arg.starts_with('-') {
+            Some(1)
+        } else {
+            None
         }
-        if cargo_global_option_has_value(arg) || arg.starts_with('-') {
-            idx += 1;
-            continue;
-        }
-        break;
-    }
+    });
     let subcommand = tokens.get(idx)?.as_str();
     Some((subcommand, &tokens[idx + 1..]))
 }

@@ -6,20 +6,13 @@ use std::{
 use anyhow::Result;
 use cargo_metadata::Metadata;
 use clap::Args;
-use kithara_devtools_context::{
-    Ctx,
-    common::{project::ProjectConfig, scope::Scope},
-};
+use kithara_devtools_context::{Ctx, common::scope::Scope};
 use kithara_devtools_ratchet::{
     Namespace,
     command::{
-        OutputOptions, RatchetOutput, check_in_filter, resolve_check_filter, select_checks,
-        unknown_check_label,
+        CheckRun, OutputOptions, check_in_filter, prepare_run, registry_filter, select_checks,
     },
-    exclude::{apply_lint_excludes, cfg_test_module_globs},
-    thresholds::{Thresholds, register_plugins},
-    verdict_cache::VerdictCache,
-    violation::Report,
+    thresholds::register_plugins,
 };
 use rayon::prelude::*;
 
@@ -120,15 +113,12 @@ pub fn run_with_checks(
     let workspace_root = workspace.root.clone();
     let config_dir = workspace_root.join(&args.config_dir);
     let builtins = registry();
-    let built_in_ids: Vec<_> = builtins.iter().map(|check| check.id()).collect();
-    let thresholds = Thresholds::load(
-        &config_dir.join("thresholds.toml"),
-        built_in_ids
-            .iter()
-            .copied()
-            .chain(plugins.iter().map(|check| check.id())),
+    let (config, thresholds) = prepare_run(
+        &config_dir,
+        &builtins,
+        plugins,
+        ArchConfig::load_with_thresholds,
     )?;
-    let config = ArchConfig::load_with_thresholds(&config_dir, &thresholds, &built_in_ids)?;
     let mut registry = builtins;
     register_plugins(&mut registry, &thresholds, plugins)?;
     let direction_selected = !config.direction.layers.is_empty()
@@ -145,68 +135,26 @@ pub fn run_with_checks(
 
     let ctx = Context::new(&config, metadata, &workspace_root, &scope, scan, indexes);
 
-    let known_ids: HashSet<&str> = registry.iter().map(|c| c.id()).collect();
-    let filter = resolve_check_filter(
-        &known_ids,
-        &args.check,
-        unknown_check_label(Namespace::Arch),
-    )?;
+    let filter = registry_filter(Namespace::Arch, &registry, &args.check)?;
 
     if args.fix {
         return run_fix(&registry, &filter, &ctx, args.apply);
     }
 
     let selected = select_checks(registry.iter().map(Box::as_ref), &filter);
-    let ran: Vec<_> = selected.iter().map(|check| check.id()).collect();
-    let run = RatchetOutput {
-        ran: &ran,
-        ..RatchetOutput::new(Namespace::Arch, &workspace_root, &config_dir, &scope)
-    };
-    let cache = run.open_cache(
-        metadata.target_directory.as_std_path(),
-        &format!("{config:?}{thresholds:?}"),
-    )?;
-    let report = run_checks(&selected, &ctx, &workspace.config, &cache)?;
-    output.finish(&run, &report)
-}
-
-fn run_checks(
-    selected: &[&dyn Check<ArchConfig>],
-    ctx: &Context<'_>,
-    project: &ProjectConfig,
-    cache: &VerdictCache,
-) -> Result<Report> {
-    let test_module_paths = cfg_test_module_globs(ctx.workspace_root);
-    let runtime_paths = project.lint_exclude.runtime_paths();
-    let findings: Result<Vec<_>> = selected
-        .par_iter()
-        .map(|check| {
-            let effective = check.policy().scope(ctx.scope);
-            let check_ctx = Context {
-                scope: &effective,
-                ..*ctx
-            };
-            let mut findings = Report::default();
-            findings.extend(kithara_devtools_ratchet::run_check(
-                *check, &check_ctx, cache,
-            )?);
-            if !check.policy().keeps_source_findings() {
-                apply_lint_excludes(
-                    &mut findings,
-                    &runtime_paths,
-                    &project.lint_exclude.modules,
-                    &test_module_paths,
-                    ctx.workspace_root,
-                );
-            }
-            Ok(findings.violations)
-        })
-        .collect();
-    let mut report = Report::default();
-    for (check, violations) in selected.iter().zip(findings?) {
-        report.extend_with_autofix(violations, check.autofix_hint(Namespace::Arch).as_deref());
+    let exclude = &workspace.config.lint_exclude;
+    CheckRun {
+        output,
+        namespace: Namespace::Arch,
+        config_dir: &config_dir,
+        thresholds: &thresholds,
+        exclude_paths: &exclude.runtime_paths(),
+        modules: &exclude.modules,
+        timings: false,
     }
-    Ok(report)
+    .execute(&ctx, &selected, |batch| {
+        selected.par_iter().map(|check| batch.run(*check)).collect()
+    })
 }
 
 fn run_fix(

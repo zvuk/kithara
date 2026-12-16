@@ -46,11 +46,12 @@ impl Check<crate::config::ArchConfig> for MixedEntities {
                  split into separate modules",
                 cfg.min_fns_per_type, cfg.min_impl_blocks
             );
-            if count >= cfg.deny {
-                violations.push(Violation::deny(consts::ID, rel.to_owned(), msg));
-            } else {
-                violations.push(Violation::warn(consts::ID, rel.to_owned(), msg));
-            }
+            violations.push(super::runner::threshold_violation(
+                consts::ID,
+                rel.to_owned(),
+                msg,
+                count >= cfg.deny,
+            ));
             Ok(())
         })
     }

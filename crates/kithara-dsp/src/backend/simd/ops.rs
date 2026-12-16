@@ -268,6 +268,17 @@ pub(in crate::backend) fn crossfade_linear_kernel<S: Simd>(
 }
 
 #[inline(always)]
+fn crossfade_frame_gain(frame: u128, denominator: f32) -> f32 {
+    let position: f32 = if frame <= u32::MAX.as_() {
+        let frame: u32 = frame.as_();
+        frame.as_()
+    } else {
+        frame.as_()
+    };
+    position.div(denominator)
+}
+
+#[inline(always)]
 fn crossfade_linear_frames<S: Simd>(
     simd: S,
     outgoing: &[f32],
@@ -284,13 +295,7 @@ fn crossfade_linear_frames<S: Simd>(
         let mut gains = S::f32s::splat(simd, 0.0);
         for lane in gains.as_mut_slice() {
             if channel == channels.get() {
-                let position: f32 = if frame <= u32::MAX.as_() {
-                    let frame: u32 = frame.as_();
-                    frame.as_()
-                } else {
-                    frame.as_()
-                };
-                gain = position.div(denominator);
+                gain = crossfade_frame_gain(frame, denominator);
                 frame = frame.wrapping_add(1);
                 channel = 0;
             }
@@ -343,11 +348,9 @@ fn crossfade_linear_channels<S: Simd>(
 ) {
     let offsets = crossfade_lane_offsets::<S>(simd);
     let denominator: f32 = frames.as_();
-    let position: f32 = first.as_();
-    let mut current_gain = position.div(denominator);
+    let mut current_gain = crossfade_frame_gain(first.as_(), denominator);
     let mut next_frame = first.wrapping_add(1);
-    let position: f32 = next_frame.as_();
-    let mut next_gain = position.div(denominator);
+    let mut next_gain = crossfade_frame_gain(next_frame.as_(), denominator);
     let width: u32 = S::f32s::LEN.as_();
     let mut channel = 0_u32;
     crossfade_linear_gains(simd, outgoing, samples, || {
@@ -361,8 +364,7 @@ fn crossfade_linear_channels<S: Simd>(
             channel = channel.wrapping_sub(channels);
             current_gain = next_gain;
             next_frame = next_frame.wrapping_add(1);
-            let position: f32 = next_frame.as_();
-            next_gain = position.div(denominator);
+            next_gain = crossfade_frame_gain(next_frame.as_(), denominator);
         }
         gain
     });

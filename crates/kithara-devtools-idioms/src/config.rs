@@ -1,10 +1,16 @@
-use std::path::{Path, PathBuf};
+#[cfg(test)]
+use std::path::Path;
+use std::path::PathBuf;
 
+#[cfg(test)]
 use anyhow::Result;
-use kithara_devtools_ratchet::{ScanPolicy, thresholds::Thresholds};
+use kithara_devtools_ratchet::ScanPolicy;
+#[cfg(test)]
+use kithara_devtools_ratchet::thresholds::Thresholds;
 use serde::Deserialize;
 
-#[derive(Debug, Default, Clone)]
+#[derive(Debug, Default, Deserialize, Clone)]
+#[serde(transparent)]
 pub(crate) struct IdiomsConfig {
     pub(crate) thresholds: ThresholdsConfig,
 }
@@ -27,17 +33,7 @@ impl IdiomsConfig {
         let registry = crate::checks::registry();
         let ids: Vec<_> = registry.iter().map(|check| check.id()).collect();
         let thresholds = Thresholds::load(&dir.join("thresholds.toml"), ids.iter().copied())?;
-        Self::load_with_thresholds(dir, &thresholds, &ids)
-    }
-
-    pub(crate) fn load_with_thresholds(
-        _dir: &Path,
-        thresholds: &Thresholds,
-        built_ins: &[&str],
-    ) -> Result<Self> {
-        Ok(Self {
-            thresholds: thresholds.built_ins(built_ins)?,
-        })
+        thresholds.built_ins(&ids)
     }
 }
 

@@ -148,6 +148,17 @@ pub(crate) struct HeroWindow {
 }
 
 impl HeroWindow {
+    fn descriptor(self, path: String) -> Descriptor {
+        Descriptor::hero_wave(
+            path,
+            self.scale.into(),
+            self.progress,
+            self.visible(),
+            self.wheel_positive,
+            self.wheel_non_positive,
+        )
+    }
+
     /// What the deck at `scope` is showing this frame.
     fn read(scope: &str, zoom: Option<&Binding>, ctx: Ctx<'_, '_>) -> Self {
         let progress = match ctx.get(&derived("deck.playback.position_normalized", scope)) {
@@ -340,15 +351,7 @@ impl<S: HostedState> HostedControlPlan<S> {
             }
             Self::Wave { path } => descriptors.push(Descriptor::wave(path.clone())),
             Self::HeroWave { path, window, .. } => {
-                let window = window.get();
-                descriptors.push(Descriptor::hero_wave(
-                    path.clone(),
-                    window.scale.into(),
-                    window.progress,
-                    window.visible(),
-                    window.wheel_positive,
-                    window.wheel_non_positive,
-                ));
+                descriptors.push(window.get().descriptor(path.clone()));
             }
         }
     }

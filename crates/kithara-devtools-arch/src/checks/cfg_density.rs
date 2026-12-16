@@ -4,7 +4,6 @@ use anyhow::{Context as _, Result};
 use kithara_devtools_ratchet::{
     exclude::{attr_without_test, attrs_are_test_only, collect_cfg_test_ranges, item_is_test_only},
     violation::Violation,
-    walker::{compile_globs, matches_any, relative_to},
 };
 use proc_macro2::{Delimiter, TokenStream, TokenTree};
 use syn::{Meta, spanned::Spanned, visit, visit::Visit};
@@ -53,48 +52,25 @@ impl Check<crate::config::ArchConfig> for CfgDensity {
 
     fn run(&self, ctx: &Context<'_>) -> Result<Vec<Violation>> {
         let cfg = &ctx.config.thresholds.cfg_density;
-        let exclude = compile_globs(&cfg.exclude_globs);
-        let exempt_crates: Vec<&str> = cfg.exempt_crates.iter().map(String::as_str).collect();
-        let mut violations = Vec::new();
-
-        for path in ctx.scan.rs_files(ctx.scope)?.iter() {
-            let rel = relative_to(ctx.workspace_root, path);
-            if matches_any(&exclude, rel) {
-                continue;
-            }
-            if is_exempt_crate(rel, &exempt_crates) {
-                continue;
-            }
-
-            let content = ctx
-                .scan
-                .source(path)
-                .with_context(|| format!("read {}", path.display()))?;
-            let count = count_cfg_attributes(&content)
-                .with_context(|| format!("cfg_density: parse {}", path.display()))?;
-            let key = rel.to_string_lossy().replace('\\', "/");
-
-            if count >= cfg.deny {
-                violations.push(
-                    Violation::deny(
-                        consts::ID,
-                        &key,
-                        format!("{count} #[cfg] attributes (deny threshold {})", cfg.deny),
-                    )
-                    .with_explanation(consts::EXPLANATION.into()),
-                );
-            } else if count >= cfg.warn {
-                violations.push(
-                    Violation::warn(
-                        consts::ID,
-                        &key,
-                        format!("{count} #[cfg] attributes (warn threshold {})", cfg.warn),
-                    )
-                    .with_explanation(consts::EXPLANATION.into()),
-                );
-            }
-        }
-        Ok(violations)
+        let metric = super::runner::FileMetric {
+            id: consts::ID,
+            unit: "#[cfg] attributes",
+            warn: cfg.warn,
+            deny: cfg.deny,
+        };
+        let exempt: Vec<_> = cfg.exempt_crates.iter().map(String::as_str).collect();
+        super::runner::run_file_metric_threshold(
+            ctx,
+            &cfg.exclude_globs,
+            |rel| is_exempt_crate(rel, &exempt),
+            |path, content, key| {
+                let count = count_cfg_attributes(content)
+                    .with_context(|| format!("cfg_density: parse {}", path.display()))?;
+                Ok(metric
+                    .finding(key, count)
+                    .map(|hit| hit.with_explanation(consts::EXPLANATION.into())))
+            },
+        )
     }
 }
 

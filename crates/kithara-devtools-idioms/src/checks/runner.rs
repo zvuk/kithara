@@ -7,7 +7,7 @@ use kithara_devtools_ratchet::{
     violation::Violation,
     walker::{compile_globs, matches_any, relative_to},
 };
-use syn::{ExprPath, Pat, PatIdent};
+use syn::{ExprForLoop, ExprPath, Pat, PatIdent, spanned::Spanned, visit, visit::Visit};
 
 use super::Context;
 use crate::config::DerivableSeverity;
@@ -178,21 +178,58 @@ pub(super) const LOOP_DISK_SUPPRESS_OPTS: ExemptSuppressOpts = ExemptSuppressOpt
     suppress: SuppressSource::DiskRequired,
 };
 
-/// [`run_exempt_suppress`] with [`LOOP_DISK_SUPPRESS_OPTS`].
-pub(super) fn run_loop_disk_suppress(
+/// File-specific suppression and reporting state.
+pub(super) struct SuppressedFile<'a> {
+    pub(super) rel: &'a str,
+    pub(super) sup: &'a Suppressions,
+    pub(super) out: &'a mut Vec<Violation>,
+}
+
+pub(super) fn run_suppressed_files(
     ctx: &Context<'_>,
     exempt_files: &[String],
-    mut visit: impl FnMut(&str, &syn::File, &Suppressions, &mut Vec<Violation>),
+    mut analyze: impl FnMut(SuppressedFile<'_>, &syn::File),
 ) -> Result<Vec<Violation>> {
     run_exempt_suppress(
         ctx,
         exempt_files,
         LOOP_DISK_SUPPRESS_OPTS,
-        |rel, file, suppress, violations| {
-            visit(rel, file, suppress, violations);
+        |rel, file, sup, out| {
+            analyze(SuppressedFile { rel, sup, out }, file);
             Ok(())
         },
     )
+}
+
+pub(super) fn visit_for_loops(file: &syn::File, visit_loop: impl FnMut(&ExprForLoop)) {
+    struct Loops<F>(F);
+
+    impl<'ast, F: FnMut(&ExprForLoop)> Visit<'ast> for Loops<F> {
+        fn visit_expr_for_loop(&mut self, expr: &'ast ExprForLoop) {
+            (self.0)(expr);
+            visit::visit_expr_for_loop(self, expr);
+        }
+    }
+
+    Loops(visit_loop).visit_file(file);
+}
+
+pub(super) fn run_accumulator_loops(
+    ctx: &Context<'_>,
+    exempt_files: &[String],
+    id: &'static str,
+    classify: impl Fn(&ExprForLoop) -> Option<String>,
+) -> Result<Vec<Violation>> {
+    run_exempt_rs_files(ctx, exempt_files, |_, rel, file, out| {
+        visit_for_loops(file, |expr| {
+            if let Some(message) = classify(expr) {
+                let pos = expr.for_token.span().start();
+                let key = format!("{rel}:{}:{}", pos.line, pos.column);
+                out.push(Violation::warn(id, key, message));
+            }
+        });
+        Ok(())
+    })
 }
 
 pub(super) fn parse_file_findings<T>(source: &str, scan: impl FnOnce(&syn::File) -> T) -> T
@@ -269,12 +306,17 @@ pub(super) fn single_ident_path(path: &ExprPath) -> Option<String> {
 #[cfg(test)]
 pub(super) fn suppress_fixture_count(
     src: &str,
-    analyze: impl FnOnce(&str, &syn::File, &Suppressions, &mut Vec<Violation>),
+    analyze: impl FnOnce(SuppressedFile<'_>, &syn::File),
 ) -> usize {
     let suppress = Suppressions::parse(src);
     let file: syn::File = syn::parse_str(src).expect("valid Rust source");
-    let mut out = Vec::new();
-    analyze("fixture.rs", &file, &suppress, &mut out);
+    let mut out: Vec<Violation> = Vec::new();
+    let source = SuppressedFile {
+        rel: "fixture.rs",
+        sup: &suppress,
+        out: &mut out,
+    };
+    analyze(source, &file);
     out.len()
 }
 
@@ -293,6 +335,14 @@ mod tests {
         } else {
             Vec::new()
         }
+    }
+
+    #[test]
+    fn for_loops_are_visited_once_in_source_order() {
+        let file = syn::parse_file("fn f() { for x in xs {\n for y in ys {} } }").expect("fixture");
+        let mut lines: Vec<usize> = Vec::new();
+        visit_for_loops(&file, |expr| lines.push(expr.for_token.span.start().line));
+        assert_eq!(lines, [1, 2]);
     }
 
     fn fixture_ctx(
@@ -456,6 +506,26 @@ mod tests {
             violation_with_severity("test_rule", DerivableSeverity::Warn, "k".into(), "m".into());
         assert_eq!(deny.severity, Severity::Deny);
         assert_eq!(warn.severity, Severity::Warn);
+    }
+
+    #[test]
+    fn dependency_rewrite_only_writes_changed_sources_once() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (config, metadata, scope, scan, indexes) = fixture_ctx(&dir);
+        let ctx = Context::new(&config, &metadata, dir.path(), &scope, &scan, &indexes);
+        let rewrite = || {
+            super::super::derivable_support::apply_dep_rewrite(
+                &ctx,
+                "delegate",
+                |src, rel, _, _| {
+                    Ok((rel.ends_with("a_first.rs") && src.contains("FLAG"))
+                        .then(|| src.replace("FLAG", "FIRST")))
+                },
+            )
+            .expect("rewrite")
+        };
+        assert_eq!(rewrite().writes, 1);
+        assert_eq!(rewrite().writes, 0);
     }
 
     #[test]

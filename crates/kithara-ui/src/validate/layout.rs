@@ -116,20 +116,23 @@ fn walk_adaptive(
     let here = path.push(format!("Adaptive({id})"));
     check_id(&id.0, origin)?;
     check_thresholds(id, steps.iter().map(|step| step.from), &here, origin)?;
-    let branches = std::iter::once((0, base.as_ref())).chain(
+    let branches = std::iter::once(("[0]".to_owned(), base.as_ref())).chain(
         steps
             .iter()
             .enumerate()
-            .map(|(index, step)| (index + 1, &step.node)),
+            .map(|(index, step)| (format!("[{}]", index + 1), &step.node)),
     );
-    walk_exclusive_branches(branches, seen, |(index, branch), claimed| {
-        walk_layout(
-            branch,
-            &here.push(format!("[{index}]")),
-            origin,
-            claimed,
-            Sibling::Only,
-        )
+    walk_exclusive_layout(&here, branches, origin, seen)
+}
+
+fn walk_exclusive_layout<'a>(
+    here: &NodePath,
+    branches: impl IntoIterator<Item = (String, &'a LayoutNode)>,
+    origin: &SourceUri,
+    seen: &mut BTreeSet<String>,
+) -> Result<(), UiDocError> {
+    walk_exclusive_branches(branches, seen, |(label, branch), claimed| {
+        walk_layout(branch, &here.push(label), origin, claimed, Sibling::Only)
     })
 }
 
@@ -159,15 +162,12 @@ fn walk_tabs(
             path: here.render(),
         });
     }
-    walk_exclusive_branches(pages, seen, |(page, node), claimed| {
-        walk_layout(
-            node,
-            &here.push(format!("[{page}]")),
-            origin,
-            claimed,
-            Sibling::Only,
-        )
-    })
+    walk_exclusive_layout(
+        &here,
+        pages.iter().map(|(page, node)| (format!("[{page}]"), node)),
+        origin,
+        seen,
+    )
 }
 
 pub(crate) fn check_layout_measure(

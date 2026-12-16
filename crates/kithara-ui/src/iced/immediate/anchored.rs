@@ -155,6 +155,19 @@ fn dismisses(event: &Event, popover: Rectangle, cursor: Cursor) -> bool {
     }
 }
 
+macro_rules! with_overlay_child {
+    ($layout:expr, |$child:ident| => $body:expr) => {
+        $layout.children().next().map(|$child| $body)
+    };
+    ($layout:expr, |$child:ident| { $($body:tt)* }) => {
+        if let Some($child) = $layout.children().next() {
+            $($body)*
+        }
+    };
+}
+
+pub(crate) use with_overlay_child;
+
 #[derive(Default)]
 struct State {
     pointer: Option<Point>,
@@ -371,23 +384,21 @@ where
         renderer: &Renderer,
     ) -> Interaction {
         let surface = layout.bounds();
-        let content = layout
-            .children()
-            .next()
-            .map_or(Interaction::None, |content| {
-                self.content
-                    .as_widget()
-                    .mouse_interaction(self.tree, content, cursor, &surface, renderer)
-            });
+        let content = with_overlay_child!(layout, |child| => {
+            self.content
+                .as_widget()
+                .mouse_interaction(self.tree, child, cursor, &surface, renderer)
+        })
+        .unwrap_or(Interaction::None);
         claims(content, surface, cursor)
     }
 
     fn operate(&mut self, layout: Layout<'_>, renderer: &Renderer, operation: &mut dyn Operation) {
-        if let Some(content) = layout.children().next() {
+        with_overlay_child!(layout, |child| {
             self.content
                 .as_widget_mut()
-                .operate(self.tree, content, renderer, operation);
-        }
+                .operate(self.tree, child, renderer, operation);
+        });
     }
 
     fn update(
@@ -400,11 +411,11 @@ where
         shell: &mut Shell<'_, Message>,
     ) {
         let surface = layout.bounds();
-        if let Some(content) = layout.children().next() {
+        with_overlay_child!(layout, |child| {
             self.content.as_widget_mut().update(
-                self.tree, event, content, cursor, renderer, clipboard, shell, &surface,
+                self.tree, event, child, cursor, renderer, clipboard, shell, &surface,
             );
-        }
+        });
         if shell.is_event_captured() || !dismisses(event, surface, cursor) {
             return;
         }

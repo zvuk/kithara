@@ -3,17 +3,204 @@
 
 use std::{
     collections::{BTreeMap, HashSet},
+    fmt::Debug,
     fs,
     path::Path,
+    time::{Duration, Instant},
 };
 
 use anyhow::{Context as _, Result, bail};
 use kithara_devtools_context::common::scope::Scope;
+/// Workspace-relative path using forward slashes.
+pub use kithara_devtools_context::util::relative_display_path as relative_path;
 
 use crate::{
-    Check, CheckConfig, Namespace, baseline::Baseline, report, verdict_cache::VerdictCache,
-    violation::Report,
+    Check, CheckConfig, CheckContext, Namespace, ScanPolicy,
+    baseline::Baseline,
+    exclude::{apply_lint_excludes, cfg_test_module_globs},
+    report, run_check,
+    thresholds::Thresholds,
+    verdict_cache::VerdictCache,
+    violation::{Report, Violation},
 };
+
+/// Return no findings when a check is disabled.
+///
+/// # Errors
+/// Propagates collection errors when enabled.
+pub fn gated<F>(enabled: bool, collect: F) -> Result<Vec<Violation>>
+where
+    F: FnOnce() -> Result<Vec<Violation>>,
+{
+    if !enabled {
+        return Ok(Vec::new());
+    }
+    collect()
+}
+
+/// Stable report order shared by check entrypoints.
+#[must_use]
+pub fn sort_by_key(mut violations: Vec<Violation>) -> Vec<Violation> {
+    violations.sort_by(|a, b| a.key.cmp(&b.key));
+    violations
+}
+
+/// Load the namespace schema after validating built-in and plugin identities.
+///
+/// # Errors
+/// Returns configuration or identity validation errors.
+pub fn prepare_run<C, F>(
+    dir: &Path,
+    registry: &[Box<dyn Check<C> + '_>],
+    plugins: &[&dyn Check],
+    load: F,
+) -> Result<(C, Thresholds)>
+where
+    C: CheckConfig,
+    F: FnOnce(&Path, &Thresholds, &[&str]) -> Result<C>,
+{
+    let ids: Vec<_> = registry.iter().map(|check| check.id()).collect();
+    let thresholds = Thresholds::load(
+        &dir.join("thresholds.toml"),
+        ids.iter()
+            .copied()
+            .chain(plugins.iter().map(|check| check.id())),
+    )?;
+    Ok((load(dir, &thresholds, &ids)?, thresholds))
+}
+
+/// Validate requested check names against the complete registry.
+///
+/// # Errors
+/// Returns the namespace-specific error for an unknown check.
+pub fn registry_filter<'a, C: CheckConfig>(
+    namespace: Namespace,
+    registry: &[Box<dyn Check<C> + '_>],
+    requested: &'a [String],
+) -> Result<Option<HashSet<&'a str>>> {
+    let known = registry.iter().map(|check| check.id()).collect();
+    resolve_check_filter(&known, requested, unknown_check_label(namespace))
+}
+
+/// Exclusions and output settings for one namespace.
+pub struct CheckRun<'a> {
+    pub namespace: Namespace,
+    pub config_dir: &'a Path,
+    pub thresholds: &'a Thresholds,
+    pub exclude_paths: &'a [String],
+    pub modules: &'a [String],
+    pub timings: bool,
+    pub output: OutputOptions<'a>,
+}
+
+/// A shared snapshot and cache for independently scheduled checks.
+pub struct CheckBatch<'a, C> {
+    ctx: &'a CheckContext<'a, C>,
+    cache: &'a VerdictCache,
+    run: &'a CheckRun<'a>,
+    test_modules: Vec<String>,
+}
+
+impl<C: CheckConfig> CheckBatch<'_, C> {
+    /// Run one check within its effective scope before attaching autofix hints.
+    ///
+    /// # Errors
+    /// Propagates check and cache errors.
+    pub fn run(&self, check: &dyn Check<C>) -> Result<(Duration, Vec<Violation>)> {
+        let policy = check.policy();
+        let scope = policy.scope(self.ctx.scope);
+        let ctx = CheckContext {
+            scope: &scope,
+            ..*self.ctx
+        };
+        let started = Instant::now();
+        let violations = run_check(check, &ctx, self.cache)?;
+        let findings = self
+            .run
+            .filter(violations, policy, &self.test_modules, ctx.workspace_root);
+        Ok((started.elapsed(), findings))
+    }
+}
+
+impl CheckRun<'_> {
+    fn filter(
+        &self,
+        violations: Vec<Violation>,
+        policy: ScanPolicy,
+        test_modules: &[String],
+        root: &Path,
+    ) -> Vec<Violation> {
+        let mut report = Report { violations };
+        if !policy.keeps_source_findings() {
+            apply_lint_excludes(
+                &mut report,
+                self.exclude_paths,
+                self.modules,
+                test_modules,
+                root,
+            );
+        }
+        if self.namespace == Namespace::Arch {
+            report.violations
+        } else {
+            sort_by_key(report.violations)
+        }
+    }
+
+    /// Execute checks in registry order using the caller's parallel iterator.
+    ///
+    /// # Errors
+    /// Propagates check, cache, report and baseline errors.
+    pub fn execute<C, F>(
+        &self,
+        ctx: &CheckContext<'_, C>,
+        selected: &[&dyn Check<C>],
+        parallel: F,
+    ) -> Result<()>
+    where
+        C: CheckConfig + Debug,
+        F: FnOnce(&CheckBatch<'_, C>) -> Result<Vec<(Duration, Vec<Violation>)>>,
+    {
+        let ran: Vec<_> = selected.iter().map(|check| check.id()).collect();
+        let run = RatchetOutput {
+            ran: &ran,
+            ..RatchetOutput::new(
+                self.namespace,
+                ctx.workspace_root,
+                self.config_dir,
+                ctx.scope,
+            )
+        };
+        let cache = run.open_cache(
+            ctx.metadata.target_directory.as_std_path(),
+            &format!("{:?}{:?}", ctx.config, self.thresholds),
+        )?;
+        let outcomes = parallel(&self.batch(ctx, &cache))?;
+        if self.timings {
+            run.print_timings(outcomes.iter().map(|(elapsed, _)| *elapsed));
+        }
+        let mut report = Report::default();
+        for (check, (_, violations)) in selected.iter().zip(outcomes) {
+            report.extend_with_autofix(violations, check.autofix_hint(self.namespace).as_deref());
+        }
+        self.output.finish(&run, &report)
+    }
+
+    /// Bind the active source snapshot to an open cache.
+    #[must_use]
+    pub fn batch<'a, C>(
+        &'a self,
+        ctx: &'a CheckContext<'a, C>,
+        cache: &'a VerdictCache,
+    ) -> CheckBatch<'a, C> {
+        CheckBatch {
+            ctx,
+            cache,
+            run: self,
+            test_modules: cfg_test_module_globs(ctx.workspace_root),
+        }
+    }
+}
 
 /// Output flags shared by `arch`, `idioms`, and `style` commands.
 #[derive(Clone, Copy, Debug)]
@@ -186,7 +373,7 @@ impl<'a> RatchetOutput<'a> {
     /// Emit per-check wall times for this namespace, slowest first.
     pub fn print_timings<I>(&self, elapsed: I)
     where
-        I: IntoIterator<Item = std::time::Duration>,
+        I: IntoIterator<Item = Duration>,
     {
         let rows: Vec<_> = self.ran.iter().copied().zip(elapsed).collect();
         report::print_timings(self.namespace.as_str(), &rows);
@@ -371,10 +558,7 @@ mod tests {
             ran: &ran,
             ..RatchetOutput::new(Namespace::Idioms, root, root, &scope)
         };
-        run.print_timings([
-            std::time::Duration::from_millis(10),
-            std::time::Duration::from_millis(20),
-        ]);
+        run.print_timings([Duration::from_millis(10), Duration::from_millis(20)]);
     }
 
     struct StubCheck(&'static str);
@@ -384,8 +568,72 @@ mod tests {
             self.0
         }
 
-        fn run(&self, _ctx: &crate::CheckContext<'_>) -> Result<Vec<crate::violation::Violation>> {
+        fn run(&self, _ctx: &CheckContext<'_>) -> Result<Vec<Violation>> {
             Ok(Vec::new())
+        }
+    }
+
+    #[test]
+    fn ordinary_checks_drop_cfg_test_findings_but_derivable_checks_keep_them() {
+        let dir = tempfile::tempdir().expect("root");
+        let root = dir.path();
+        fs::write(
+            root.join("lib.rs"),
+            "#[cfg(test)] mod tests { fn only_test() {} }",
+        )
+        .expect("fixture");
+        let run = CheckRun {
+            namespace: Namespace::Idioms,
+            config_dir: root,
+            thresholds: &Thresholds::default(),
+            exclude_paths: &[],
+            modules: &[],
+            timings: false,
+            output: OutputOptions::new(None, false, false),
+        };
+        let filtered = |policy| {
+            let findings = vec![Violation::deny("rule", "lib.rs:1:0", "test")];
+            run.filter(findings, policy, &[], root)
+        };
+        assert!(filtered(ScanPolicy::Default).is_empty());
+        assert_eq!(filtered(ScanPolicy::WorkspaceSources).len(), 1);
+    }
+
+    #[test]
+    fn bootstrap_accepts_plugins_without_deserializing_them_as_built_ins() {
+        let dir = tempfile::tempdir().expect("root");
+        fs::write(dir.path().join("thresholds.toml"), "[builtin]\n[plugin]\n").expect("fixture");
+        let registry: Vec<Box<dyn Check>> = vec![Box::new(StubCheck("builtin"))];
+        let plugins: &[&dyn Check] = &[&StubCheck("plugin")];
+        prepare_run(dir.path(), &registry, plugins, |_, raw, ids| {
+            assert_eq!(ids, ["builtin"]);
+            let table: toml::Table = raw.built_ins(ids)?;
+            assert!(table.contains_key("builtin"));
+            assert!(!table.contains_key("plugin"));
+            Ok(Thresholds::default())
+        })
+        .expect("registered plugin");
+    }
+
+    #[test]
+    fn report_attaches_hints_without_changing_severity() {
+        for hint in [None, Some("fix")] {
+            let mut report = Report::default();
+            report.extend_with_autofix(
+                [
+                    Violation::warn("rule", "warning.rs", "warning"),
+                    Violation::deny("rule", "error.rs", "error"),
+                ],
+                hint,
+            );
+            assert_eq!(report.warn_count(), 1);
+            assert_eq!(report.deny_count(), 1);
+            assert!(
+                report
+                    .violations
+                    .iter()
+                    .all(|v| v.autofix.as_deref() == hint)
+            );
         }
     }
 

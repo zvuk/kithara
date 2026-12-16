@@ -292,41 +292,45 @@ fn validate_input<I: Deref<Target = [f32]>>(
     input: &[I],
     channels: usize,
 ) -> Result<usize, ResamplerError> {
-    if input.len() < channels {
-        return Err(ResamplerError::InvalidBuffer {
-            detail: "not enough input channels for glide resampler",
-        });
-    }
-    let frames = input[0].deref().len();
-    if input
-        .iter()
-        .take(channels)
-        .any(|channel| channel.deref().len() != frames)
-    {
-        return Err(ResamplerError::InvalidBuffer {
-            detail: "input channels must have equal frame counts",
-        });
-    }
-    Ok(frames)
+    validate_buffer(
+        input,
+        channels,
+        "not enough input channels for glide resampler",
+        "input channels must have equal frame counts",
+    )
 }
 
 fn validate_output<O: Deref<Target = [f32]>>(
     output: &[O],
     channels: usize,
 ) -> Result<usize, ResamplerError> {
-    if output.len() < channels {
+    validate_buffer(
+        output,
+        channels,
+        "not enough output channels for glide resampler",
+        "output channels must have equal frame counts",
+    )
+}
+
+fn validate_buffer<T: Deref<Target = [f32]>>(
+    planes: &[T],
+    channels: usize,
+    short_detail: &'static str,
+    mismatch_detail: &'static str,
+) -> Result<usize, ResamplerError> {
+    if planes.len() < channels {
         return Err(ResamplerError::InvalidBuffer {
-            detail: "not enough output channels for glide resampler",
+            detail: short_detail,
         });
     }
-    let frames = output[0].deref().len();
-    if output
+    let frames = planes[0].deref().len();
+    if planes
         .iter()
         .take(channels)
         .any(|channel| channel.deref().len() != frames)
     {
         return Err(ResamplerError::InvalidBuffer {
-            detail: "output channels must have equal frame counts",
+            detail: mismatch_detail,
         });
     }
     Ok(frames)

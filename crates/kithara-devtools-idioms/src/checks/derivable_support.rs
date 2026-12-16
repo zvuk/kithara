@@ -1,5 +1,5 @@
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs,
     ops::Range,
     path::{Path as FsPath, PathBuf},
@@ -10,7 +10,7 @@ use kithara_devtools_context::manifest;
 use kithara_devtools_ratchet::{
     exclude::item_attrs,
     fix::{FixOutcome, SourceRewriter, block::BlockRange, expand_blocks, line_start},
-    parse::{collect_scopes, self_ty_name},
+    parse::{collect_scopes, ends_with_segment as path_ends, self_ty_name},
     violation::Violation,
     walker::relative_to,
 };
@@ -84,6 +84,26 @@ fn collect_named_macros_in(
     }
 }
 
+pub(super) fn apply_dep_rewrite(
+    ctx: &Context<'_>,
+    dep: &str,
+    mut rewrite: impl FnMut(&str, &str, &syn::File, &mut FixOutcome) -> Result<Option<String>>,
+) -> Result<FixOutcome> {
+    let mut manifests = BTreeSet::new();
+    let mut outcome = super::runner::walk_rewrite_outcome(ctx, |path, src, rel, file, outcome| {
+        if let Some(rewritten) = rewrite(src, rel, file, outcome)? {
+            ctx.scan.write(path, rewritten)?;
+            outcome.writes += 1;
+            if let Some(manifest) = crate_manifest(ctx.workspace_root, path) {
+                manifests.insert(manifest);
+            }
+        }
+        Ok(())
+    })?;
+    ensure_workspace_deps(ctx, manifests, dep, &mut outcome)?;
+    Ok(outcome)
+}
+
 /// Ensure each crate manifest gains a workspace dependency named `dep`.
 pub(super) fn ensure_workspace_deps(
     ctx: &Context<'_>,
@@ -121,8 +141,7 @@ impl<'ast, Predicate: Fn(&ItemImpl) -> bool> Visit<'ast> for DerivableVisitor<'_
         let matches_trait = implementation
             .trait_
             .as_ref()
-            .and_then(|(path, _)| path.segments.last())
-            .is_some_and(|segment| segment.ident == self.trait_name);
+            .is_some_and(|(path, _)| path_ends(path, self.trait_name));
         if matches_trait
             && (self.predicate)(implementation)
             && let Some(name) = self_ty_name(&implementation.self_ty)
@@ -265,46 +284,22 @@ pub(super) fn fix(ctx: &Context<'_>, kind: Kind, enabled: bool) -> Result<FixOut
     if !enabled {
         return Ok(FixOutcome::default());
     }
-    let outcome = super::runner::walk_rewrite_outcome(ctx, |path, src, rel, file, outcome| {
-        let found = candidates(src, file, kind);
-        let mut insertions = BTreeMap::<usize, Vec<String>>::new();
-        let mut replacements = Vec::<Replacement>::new();
-        let mut rewriter = SourceRewriter::new(src);
-        for candidate in found {
+    super::runner::walk_rewrite_outcome(ctx, |path, src, rel, file, outcome| {
+        let rewriter = plan_edits(src, candidates(src, file, kind), |candidate| {
             if let Some(reason) = candidate.skip {
                 outcome.skipped.push(format!(
                     "{rel}:{}: {}: {reason}",
                     candidate.line, candidate.type_name
                 ));
-                continue;
+            } else {
+                outcome.changes.push(format!(
+                    "{rel}:{}: collapsed {} implementation for {}",
+                    candidate.line,
+                    kind.id().trim_start_matches("derivable_"),
+                    candidate.type_name
+                ));
             }
-            for insertion in candidate.additions {
-                let values = insertions.entry(insertion.at).or_default();
-                if !values.contains(&insertion.text) {
-                    values.push(insertion.text);
-                }
-            }
-            replacements.extend(candidate.replacements);
-            for range in candidate.impl_ranges {
-                rewriter.replace(range, "");
-            }
-            outcome.changes.push(format!(
-                "{rel}:{}: collapsed {} implementation for {}",
-                candidate.line,
-                kind.id().trim_start_matches("derivable_"),
-                candidate.type_name
-            ));
-        }
-        for (at, values) in insertions {
-            rewriter.replace(at..at, values.concat());
-        }
-        replacements.sort_by(|a, b| {
-            (a.range.start, a.range.end, &a.text).cmp(&(b.range.start, b.range.end, &b.text))
         });
-        replacements.dedup();
-        for replacement in replacements {
-            rewriter.replace(replacement.range, replacement.text);
-        }
         if rewriter.is_empty() {
             return Ok(());
         }
@@ -312,20 +307,20 @@ pub(super) fn fix(ctx: &Context<'_>, kind: Kind, enabled: bool) -> Result<FixOut
         ctx.scan.write(path, rewritten)?;
         outcome.writes += 1;
         Ok(())
-    })?;
-    Ok(outcome)
+    })
 }
 
-#[cfg(test)]
-pub(super) fn fix_source(source: &str, kind: Kind) -> Result<(String, FixOutcome)> {
-    let file = syn::parse_file(source)?;
-    let mut outcome = FixOutcome::default();
+fn plan_edits(
+    source: &str,
+    found: Vec<Candidate>,
+    mut report: impl FnMut(&Candidate),
+) -> SourceRewriter<'_> {
     let mut insertions = BTreeMap::<usize, Vec<String>>::new();
     let mut replacements = Vec::<Replacement>::new();
     let mut rewriter = SourceRewriter::new(source);
-    for candidate in candidates(source, &file, kind) {
-        if let Some(reason) = candidate.skip {
-            outcome.skipped.push(reason.to_owned());
+    for candidate in found {
+        report(&candidate);
+        if candidate.skip.is_some() {
             continue;
         }
         for insertion in candidate.additions {
@@ -338,7 +333,6 @@ pub(super) fn fix_source(source: &str, kind: Kind) -> Result<(String, FixOutcome
         for range in candidate.impl_ranges {
             rewriter.replace(range, "");
         }
-        outcome.changes.push(candidate.type_name);
     }
     for (at, values) in insertions {
         rewriter.replace(at..at, values.concat());
@@ -350,6 +344,20 @@ pub(super) fn fix_source(source: &str, kind: Kind) -> Result<(String, FixOutcome
     for replacement in replacements {
         rewriter.replace(replacement.range, replacement.text);
     }
+    rewriter
+}
+
+#[cfg(test)]
+pub(super) fn fix_source(source: &str, kind: Kind) -> Result<(String, FixOutcome)> {
+    let file = syn::parse_file(source)?;
+    let mut outcome = FixOutcome::default();
+    let rewriter = plan_edits(source, candidates(source, &file, kind), |candidate| {
+        if let Some(reason) = candidate.skip {
+            outcome.skipped.push(reason.to_owned());
+        } else {
+            outcome.changes.push(candidate.type_name.clone());
+        }
+    });
     let changed = !rewriter.is_empty();
     let result = rewriter.finish()?;
     outcome.writes = usize::from(changed);
@@ -443,12 +451,6 @@ pub(super) fn default_impl_findings(
                 matches!(item, ImplItem::Fn(function) if function.sig.ident == "default" && stmt_ok(&function.block.stmts))
             })
     })
-}
-
-fn path_ends(path: &Path, expected: &str) -> bool {
-    path.segments
-        .last()
-        .is_some_and(|segment| segment.ident == expected)
 }
 
 fn self_field_member(stmts: &[Stmt], mutable: bool) -> Option<Member> {
@@ -554,31 +556,26 @@ fn from_candidate(src: &str, impl_block: &ItemImpl) -> Option<Candidate> {
 }
 
 fn is_from_ctor(expr: &Expr, param: &syn::Ident, type_name: &str) -> bool {
-    match expr {
+    let (path, arg, max_segments) = match expr {
         Expr::Call(call) if call.args.len() == 1 => {
-            let Some(arg) = call.args.first() else {
+            let Expr::Path(path) = call.func.as_ref() else {
                 return false;
             };
-            if !matches!(arg, Expr::Path(path) if path.path.is_ident(param)) {
-                return false;
-            }
-            matches!(call.func.as_ref(), Expr::Path(path) if {
-                let names: Vec<_> = path.path.segments.iter().map(|s| s.ident.to_string()).collect();
-                names == ["Self"] || names == [type_name] || (names.len() == 2 && (names[0] == "Self" || names[0] == type_name))
-            })
+            (&path.path, call.args.first(), 2)
         }
-        Expr::Struct(value) if value.fields.len() == 1 && value.rest.is_none() => {
-            let names: Vec<_> = value
-                .path
-                .segments
-                .iter()
-                .map(|s| s.ident.to_string())
-                .collect();
-            (names == ["Self"] || names == [type_name])
-                && matches!(value.fields.first().map(|f| &f.expr), Some(Expr::Path(path)) if path.path.is_ident(param))
-        }
-        _ => false,
-    }
+        Expr::Struct(value) if value.fields.len() == 1 && value.rest.is_none() => (
+            &value.path,
+            value.fields.first().map(|field| &field.expr),
+            1,
+        ),
+        _ => return false,
+    };
+    path.segments.len() <= max_segments
+        && path
+            .segments
+            .first()
+            .is_some_and(|segment| segment.ident == "Self" || segment.ident == type_name)
+        && matches!(arg, Some(Expr::Path(path)) if path.path.is_ident(param))
 }
 
 fn deref_candidate(src: &str, impl_block: &ItemImpl, _impls: &[&ItemImpl]) -> Option<Candidate> {

@@ -22,46 +22,39 @@ impl Check<crate::config::IdiomsConfig> for LoopFlagAccumulator {
 
     fn run(&self, ctx: &Context<'_>) -> Result<Vec<Violation>> {
         let cfg = &ctx.config.thresholds.loop_flag_accumulator;
-        super::runner::run_loop_disk_suppress(ctx, &cfg.exempt_files, analyze_file)
+        super::runner::run_suppressed_files(ctx, &cfg.exempt_files, analyze_file)
     }
 }
 
-fn analyze_file(rel: &str, file: &syn::File, sup: &Suppressions, out: &mut Vec<Violation>) {
-    struct V<'a> {
-        rel: &'a str,
-        sup: &'a Suppressions,
-        out: &'a mut Vec<Violation>,
+fn analyze_file(source: super::runner::SuppressedFile<'_>, file: &syn::File) {
+    struct Functions<'a>(super::runner::SuppressedFile<'a>);
+
+    impl Functions<'_> {
+        fn scan(&mut self, block: &Block) {
+            scan_block(
+                self.0.rel,
+                block,
+                &HashSet::new(),
+                &reset_flags(block),
+                self.0.sup,
+                self.0.out,
+            );
+        }
     }
 
-    impl<'ast> Visit<'ast> for V<'_> {
+    impl<'ast> Visit<'ast> for Functions<'_> {
         fn visit_item_fn(&mut self, f: &'ast syn::ItemFn) {
-            let reset = reset_flags(&f.block);
-            scan_block(
-                self.rel,
-                &f.block,
-                &HashSet::new(),
-                &reset,
-                self.sup,
-                self.out,
-            );
+            self.scan(&f.block);
             visit::visit_item_fn(self, f);
         }
 
         fn visit_impl_item_fn(&mut self, f: &'ast syn::ImplItemFn) {
-            let reset = reset_flags(&f.block);
-            scan_block(
-                self.rel,
-                &f.block,
-                &HashSet::new(),
-                &reset,
-                self.sup,
-                self.out,
-            );
+            self.scan(&f.block);
             visit::visit_impl_item_fn(self, f);
         }
     }
-    let mut v = V { rel, sup, out };
-    v.visit_file(file);
+
+    Functions(source).visit_file(file);
 }
 
 /// Identifiers assigned `false` anywhere in the function body. A flag that

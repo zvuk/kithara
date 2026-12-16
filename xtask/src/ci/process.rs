@@ -714,7 +714,18 @@ pub(crate) fn file_sha256(path: &FsPath) -> Result<String> {
 /// True when `value` is a 40-character lowercase/uppercase hex Git object name.
 #[must_use]
 pub(crate) fn is_git_sha(value: &str) -> bool {
-    value.len() == 40 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+    kithara_devtools::util::is_valid_git_sha(value)
+}
+
+/// # Errors
+///
+/// Returns an error when the current user is not root.
+pub(crate) fn require_root_uid(process: &Process) -> Result<()> {
+    let uid = process.capture("/usr/bin/id", &["-u"], "current user id")?;
+    if uid != "0" {
+        bail!("run this command with sudo");
+    }
+    Ok(())
 }
 
 /// True when `value` is a 64-character lowercase/uppercase hex SHA-256 digest.

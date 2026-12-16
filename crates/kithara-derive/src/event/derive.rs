@@ -1,17 +1,22 @@
 use proc_macro2::TokenStream;
 use quote::quote;
-use syn::{Data, DeriveInput, Error, Result};
+use syn::{Data, DeriveInput, Error, Generics, Result};
+
+pub(super) fn require_concrete_type(generics: &Generics, label: &str) -> Result<()> {
+    if !generics.params.is_empty() {
+        return Err(Error::new_spanned(
+            generics,
+            format!("`{label}` needs a concrete type"),
+        ));
+    }
+    Ok(())
+}
 
 pub(crate) fn derive(input: &DeriveInput) -> Result<TokenStream> {
     if matches!(input.data, Data::Union(_)) {
         return Err(Error::new_spanned(input, "`Event` needs a struct or enum"));
     }
-    if !input.generics.params.is_empty() {
-        return Err(Error::new_spanned(
-            &input.generics,
-            "`Event` needs a concrete type",
-        ));
-    }
+    require_concrete_type(&input.generics, "Event")?;
 
     let ident = &input.ident;
 

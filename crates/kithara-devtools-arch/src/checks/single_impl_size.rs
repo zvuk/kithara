@@ -18,15 +18,13 @@ impl Check<crate::config::ArchConfig> for SingleImplSize {
     fn run(&self, ctx: &Context<'_>) -> Result<Vec<Violation>> {
         let cfg = &ctx.config.thresholds.single_impl_size;
         super::runner::run_parsed_files(ctx, |_path, rel, file, violations| {
-            let mut impls = Vec::new();
-            collect_impls(&file.items, &mut impls);
-
-            for im in impls {
+            super::runner::visit_items(&file.items, &mut |item| {
+                let Item::Impl(im) = item else { return };
                 let span = im.span();
                 let start = span.start().line;
                 let end = span.end().line;
                 if start == 0 || end < start {
-                    continue;
+                    return;
                 }
                 let lines = end - start + 1;
                 let label = describe_impl(im);
@@ -45,30 +43,17 @@ impl Check<crate::config::ArchConfig> for SingleImplSize {
                         cfg.warn_lines
                     )
                 } else {
-                    continue;
+                    return;
                 };
-                if lines >= cfg.deny_lines {
-                    violations.push(Violation::deny(consts::ID, key, msg));
-                } else {
-                    violations.push(Violation::warn(consts::ID, key, msg));
-                }
-            }
+                violations.push(super::runner::threshold_violation(
+                    consts::ID,
+                    key,
+                    msg,
+                    lines >= cfg.deny_lines,
+                ));
+            });
             Ok(())
         })
-    }
-}
-
-fn collect_impls<'a>(items: &'a [Item], out: &mut Vec<&'a ItemImpl>) {
-    for item in items {
-        match item {
-            Item::Impl(im) => out.push(im),
-            Item::Mod(m) => {
-                if let Some((_, inner)) = &m.content {
-                    collect_impls(inner, out);
-                }
-            }
-            _ => {}
-        }
     }
 }
 

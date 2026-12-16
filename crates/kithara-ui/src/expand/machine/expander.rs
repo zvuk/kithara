@@ -271,6 +271,15 @@ fn begin_control(
     Ok(child_path(&context.prefix, id))
 }
 
+fn boxed_child(
+    context: &Context<'_>,
+    child: &ControlNode,
+    depth: usize,
+    machine: &mut Expander<'_, '_>,
+) -> Result<Box<ExpandedNode>, UiDocError> {
+    Ok(Box::new(walk_child(context, child, 0, depth, machine)?))
+}
+
 fn finish_control(
     context: &Context<'_>,
     control: &ControlNode,
@@ -432,7 +441,7 @@ fn expand_optional(
             path: machine.interner.intern(&path, &context.origin)?,
             hidden: intern_binding(machine.interner, &hidden, &context.origin)?,
         },
-        child: Box::new(walk_child(context, child, 0, depth, machine)?),
+        child: boxed_child(context, child, depth, machine)?,
     })
 }
 
@@ -581,7 +590,7 @@ fn expand_pressable(
         press: intern_binding(machine.interner, &press, &context.origin)?,
         secondary: intern_optional_binding(machine.interner, secondary.as_ref(), &context.origin)?,
         double: intern_optional_binding(machine.interner, double.as_ref(), &context.origin)?,
-        child: Box::new(walk_child(context, child, 0, depth, machine)?),
+        child: boxed_child(context, child, depth, machine)?,
     })
 }
 
@@ -629,7 +638,7 @@ fn expand_object(
         motion,
         pose: *track.pose,
         to: track.to.copied(),
-        child: Box::new(walk_child(context, child, 0, depth, machine)?),
+        child: boxed_child(context, child, depth, machine)?,
     })
 }
 

@@ -7,7 +7,7 @@ use fearless_simd::{f32x4, prelude::*};
 use kithara_signal::PlanarView;
 use num_traits::ToPrimitive;
 
-use super::{Split, pair};
+use super::{Split, pair, scalar::split_mono_stereo};
 use crate::backend::simd::transpose;
 
 #[inline(always)]
@@ -65,48 +65,31 @@ pub(in crate::backend) fn split_kernel<'a, S: Simd, I: ExactSizeIterator<Item = 
     simd: S,
     mut job: Split<'_, I>,
 ) -> usize {
-    let frames = job.frames();
-    if frames == 0 || job.planes.len() == 0 {
-        return 0;
+    if let Some(frames) = split_mono_stereo(&mut job, |input, left, right| {
+        pair::deinterleave_kernel(simd, input, left, right)
+    }) {
+        return frames;
     }
-    match (job.channels.get(), job.planes.len()) {
-        (1, 1) => {
-            if let Some(plane) = job.planes.next().and_then(|p| p.get_mut(job.range)) {
-                plane.copy_from_slice(job.input);
-            }
-        }
-        (2, 2) => {
-            if let (Some(left), Some(right)) = (
-                job.planes.next().and_then(|p| p.get_mut(job.range.clone())),
-                job.planes.next().and_then(|p| p.get_mut(job.range)),
-            ) {
-                pair::deinterleave_kernel(simd, job.input, left, right);
-            }
-        }
-        _ => {
-            let mut channel = 0;
-            while job.planes.len() > 0 {
-                let mut rows: [Option<&mut [f32]>; 4] = std::array::from_fn(|_| {
-                    job.planes.next().and_then(|p| p.get_mut(job.range.clone()))
-                });
-                let mut frame = 0;
-                for block in job
-                    .input
-                    .chunks(job.channels.get().saturating_mul(f32x4::<S>::LEN))
-                {
-                    let mut inputs = block.chunks_exact(job.channels.get());
-                    let values =
-                        transpose(std::array::from_fn(|_| load4(simd, inputs.next(), channel)));
-                    for (row, value) in rows.iter_mut().zip(values) {
-                        if let Some(row) = row.as_deref_mut().and_then(|p| p.get_mut(frame..)) {
-                            store4(value, row);
-                        }
-                    }
-                    frame = frame.wrapping_add(f32x4::<S>::LEN);
+    let frames = job.frames();
+    let mut channel = 0;
+    while job.planes.len() > 0 {
+        let mut rows: [Option<&mut [f32]>; 4] =
+            std::array::from_fn(|_| job.planes.next().and_then(|p| p.get_mut(job.range.clone())));
+        let mut frame = 0;
+        for block in job
+            .input
+            .chunks(job.channels.get().saturating_mul(f32x4::<S>::LEN))
+        {
+            let mut inputs = block.chunks_exact(job.channels.get());
+            let values = transpose(std::array::from_fn(|_| load4(simd, inputs.next(), channel)));
+            for (row, value) in rows.iter_mut().zip(values) {
+                if let Some(row) = row.as_deref_mut().and_then(|p| p.get_mut(frame..)) {
+                    store4(value, row);
                 }
-                channel = channel.wrapping_add(f32x4::<S>::LEN);
             }
+            frame = frame.wrapping_add(f32x4::<S>::LEN);
         }
+        channel = channel.wrapping_add(f32x4::<S>::LEN);
     }
     frames
 }

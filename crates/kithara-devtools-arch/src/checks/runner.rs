@@ -1,6 +1,7 @@
-use std::path::Path;
+use std::{collections::BTreeMap, path::Path};
 
-use anyhow::Result;
+use anyhow::{Context as _, Result};
+pub(crate) use kithara_devtools_ratchet::command::{gated, relative_path, sort_by_key};
 use kithara_devtools_ratchet::{
     suppress::Suppressions,
     violation::Violation,
@@ -14,26 +15,102 @@ use super::{
     },
 };
 
-/// Workspace-relative path using forward slashes.
-pub(crate) fn relative_path(root: &Path, path: &Path) -> String {
-    relative_to(root, path).to_string_lossy().replace('\\', "/")
-}
-
-/// Return no findings when a check is disabled.
-pub(crate) fn gated(
-    enabled: bool,
-    collect: impl FnOnce() -> Result<Vec<Violation>>,
-) -> Result<Vec<Violation>> {
-    if !enabled {
-        return Ok(Vec::new());
+pub(crate) fn visit_items(items: &[syn::Item], visit: &mut impl FnMut(&syn::Item)) {
+    for item in items {
+        if let syn::Item::Mod(module) = item
+            && let Some((_, nested)) = &module.content
+        {
+            visit_items(nested, visit);
+        } else {
+            visit(item);
+        }
     }
-    collect()
 }
 
-/// Stable report order shared by check entrypoints.
-pub(crate) fn sort_by_key(mut violations: Vec<Violation>) -> Vec<Violation> {
-    violations.sort_by(|a, b| a.key.cmp(&b.key));
-    violations
+#[derive(Clone, Copy)]
+pub(crate) struct CountThreshold {
+    pub(crate) id: &'static str,
+    pub(crate) warn: usize,
+}
+
+pub(crate) fn run_file_count_threshold(
+    ctx: &Context<'_>,
+    threshold: CountThreshold,
+    collect: impl Fn(&[syn::Item], &mut BTreeMap<String, usize>),
+    message: impl Fn(&str, usize) -> String,
+) -> Result<Vec<Violation>> {
+    run_parsed_files(ctx, |_, rel, file, out| {
+        let mut counts = BTreeMap::new();
+        collect(&file.items, &mut counts);
+        for (name, count) in counts {
+            if count >= threshold.warn {
+                out.push(Violation::warn(
+                    threshold.id,
+                    format!("{rel}::{name}"),
+                    message(&name, count),
+                ));
+            }
+        }
+        Ok(())
+    })
+}
+
+pub(crate) struct FileMetric {
+    pub(crate) id: &'static str,
+    pub(crate) unit: &'static str,
+    pub(crate) warn: usize,
+    pub(crate) deny: usize,
+}
+
+impl FileMetric {
+    pub(crate) fn finding(&self, key: String, value: usize) -> Option<Violation> {
+        let (level, limit) = if value >= self.deny {
+            ("deny", self.deny)
+        } else if value >= self.warn {
+            ("warn", self.warn)
+        } else {
+            return None;
+        };
+        let msg = format!("{value} {} ({level} threshold {limit})", self.unit);
+        Some(threshold_violation(self.id, key, msg, value >= self.deny))
+    }
+}
+
+pub(crate) fn threshold_violation(
+    id: &'static str,
+    key: String,
+    message: String,
+    deny: bool,
+) -> Violation {
+    if deny {
+        Violation::deny(id, key, message)
+    } else {
+        Violation::warn(id, key, message)
+    }
+}
+
+pub(crate) fn run_file_metric_threshold(
+    ctx: &Context<'_>,
+    exclude: &[String],
+    exempt: impl Fn(&Path) -> bool,
+    measure: impl Fn(&Path, &str, String) -> Result<Option<Violation>>,
+) -> Result<Vec<Violation>> {
+    let globs = compile_globs(exclude);
+    let mut violations: Vec<Violation> = Vec::new();
+    for path in ctx.scan.rs_files(ctx.scope)?.iter() {
+        let rel = relative_to(ctx.workspace_root, path);
+        if matches_any(&globs, rel) || exempt(rel) {
+            continue;
+        }
+        let src = ctx
+            .scan
+            .source(path)
+            .with_context(|| format!("read {}", path.display()))?;
+        if let Some(hit) = measure(path, &src, relative_path(ctx.workspace_root, path))? {
+            violations.push(hit);
+        }
+    }
+    Ok(violations)
 }
 
 /// Walk scoped `.rs` files with a parsed AST.
@@ -125,6 +202,23 @@ pub(crate) fn for_each_private_literal_struct<'a>(
     }
 }
 
+pub(crate) fn explicit_field<'a>(site: &'a LiteralSite, field: &str) -> Option<&'a str> {
+    let value = site.field_exprs.get(field)?;
+    (value != field).then_some(value.as_str())
+}
+
+pub(crate) fn constant_field(field: &str, sites: &[&LiteralSite]) -> Option<String> {
+    unanimous_site_expr(sites, |site| {
+        let value = explicit_field(site, field)?;
+        let trimmed = value.replace(' ', "");
+        (trimmed != "PhantomData"
+            && !trimmed.ends_with("::default()")
+            && !trimmed.ends_with("::new()"))
+        .then_some(value)
+    })
+    .map(str::to_owned)
+}
+
 /// Expression shared by every site after `project`, or `None` on disagreement / miss.
 pub(crate) fn unanimous_site_expr<'a>(
     sites: &[&'a LiteralSite],
@@ -188,6 +282,39 @@ mod tests {
         let scope = Scope::default();
         let indexes = SharedIndexes::default();
         (config, metadata, scope, scan, indexes)
+    }
+
+    #[test]
+    fn inline_items_keep_declaration_order_including_tests() {
+        let file = syn::parse_file("struct A; #[cfg(test)] mod m { struct B; } struct C;")
+            .expect("fixture");
+        let mut names: Vec<String> = Vec::new();
+        visit_items(&file.items, &mut |item| {
+            if let syn::Item::Struct(item) = item {
+                names.push(item.ident.to_string());
+            }
+        });
+        assert_eq!(names, ["A", "B", "C"]);
+    }
+
+    #[test]
+    fn file_metric_includes_both_thresholds() {
+        let metric = FileMetric {
+            id: "size",
+            unit: "lines",
+            warn: 3,
+            deny: 5,
+        };
+        let finding = |n| metric.finding("a.rs".into(), n);
+        assert!(finding(2).is_none());
+        assert_eq!(
+            finding(3).expect("warn").message,
+            "3 lines (warn threshold 3)"
+        );
+        assert_eq!(
+            finding(5).expect("deny").message,
+            "5 lines (deny threshold 5)"
+        );
     }
 
     #[test]

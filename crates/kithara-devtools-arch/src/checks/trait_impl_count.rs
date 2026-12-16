@@ -1,8 +1,6 @@
-use std::collections::BTreeMap;
-
 use anyhow::Result;
 use kithara_devtools_ratchet::{parse::self_ty_name, violation::Violation};
-use syn::{Item, ItemImpl};
+use syn::Item;
 
 use super::{Check, Context};
 
@@ -19,69 +17,39 @@ impl Check<crate::config::ArchConfig> for TraitImplCount {
 
     fn run(&self, ctx: &Context<'_>) -> Result<Vec<Violation>> {
         let cfg = &ctx.config.thresholds.trait_impl_count;
-        super::runner::run_parsed_files(ctx, |_path, rel, file, violations| {
-            let mut local_types: BTreeMap<String, usize> = BTreeMap::new();
-            collect_local_types(&file.items, &mut local_types);
-            count_trait_impls(&file.items, &mut local_types);
-
-            for (name, n) in &local_types {
-                if *n >= cfg.warn {
-                    let key = format!("{rel}::{name}");
-                    let msg = format!(
-                        "{name}: {n} trait impls in this file (warn threshold {}); \
-                         consider splitting roles via wrapper/embedded types",
-                        cfg.warn
-                    );
-                    violations.push(Violation::warn(consts::ID, key, msg));
-                }
-            }
-            Ok(())
-        })
+        super::runner::run_file_count_threshold(
+            ctx,
+            super::runner::CountThreshold {
+                id: consts::ID,
+                warn: cfg.warn,
+            },
+            |items, counts| {
+                super::runner::visit_items(items, &mut |item| {
+                    let ident = match item {
+                        Item::Struct(s) => &s.ident,
+                        Item::Enum(e) => &e.ident,
+                        Item::Type(t) => &t.ident,
+                        _ => return,
+                    };
+                    counts.entry(ident.to_string()).or_default();
+                });
+                super::runner::visit_items(items, &mut |item| {
+                    if let Item::Impl(im) = item
+                        && im.trait_.is_some()
+                        && let Some(name) = self_ty_name(&im.self_ty)
+                        && let Some(count) = counts.get_mut(&name)
+                    {
+                        *count += 1;
+                    }
+                });
+            },
+            |name, n| {
+                format!(
+                    "{name}: {n} trait impls in this file (warn threshold {}); \
+                     consider splitting roles via wrapper/embedded types",
+                    cfg.warn
+                )
+            },
+        )
     }
-}
-
-fn collect_local_types(items: &[Item], out: &mut BTreeMap<String, usize>) {
-    for item in items {
-        match item {
-            Item::Struct(s) => {
-                out.entry(s.ident.to_string()).or_insert(0);
-            }
-            Item::Enum(e) => {
-                out.entry(e.ident.to_string()).or_insert(0);
-            }
-            Item::Type(t) => {
-                out.entry(t.ident.to_string()).or_insert(0);
-            }
-            Item::Mod(m) => {
-                if let Some((_, inner)) = &m.content {
-                    collect_local_types(inner, out);
-                }
-            }
-            _ => {}
-        }
-    }
-}
-
-fn count_trait_impls(items: &[Item], local_types: &mut BTreeMap<String, usize>) {
-    for item in items {
-        match item {
-            Item::Impl(im) if is_trait_impl(im) => {
-                if let Some(name) = self_ty_name(&im.self_ty)
-                    && let Some(c) = local_types.get_mut(&name)
-                {
-                    *c += 1;
-                }
-            }
-            Item::Mod(m) => {
-                if let Some((_, inner)) = &m.content {
-                    count_trait_impls(inner, local_types);
-                }
-            }
-            _ => {}
-        }
-    }
-}
-
-const fn is_trait_impl(im: &ItemImpl) -> bool {
-    im.trait_.is_some()
 }

@@ -27,7 +27,7 @@ use crate::{
         strips::WaveStrips,
         zoom_math::{window_bounds, zoom_for_wheel},
     },
-    backends::{layer_ranges, replay_slice_ordered_in},
+    backends::{layer_ranges, rect_rectangle, replay_slice_ordered_in},
     draw::{DrawListBuilder, Rect},
     hosts::hosted::finite_scale,
     iced::{
@@ -227,7 +227,7 @@ impl MiniWaveCanvas<'_> {
         cursor: Cursor,
     ) -> Vec<Geometry> {
         let bounds = snapped(placed);
-        let show_overlay = !cursor.is_over(iced_bounds(self.painter.overlay_bounds(
+        let show_overlay = !cursor.is_over(rect_rectangle(self.painter.overlay_bounds(
             &self.data,
             Rect {
                 h: bounds.height,
@@ -389,15 +389,6 @@ const fn local_bounds(bounds: &Rectangle, placed: Rectangle) -> Rect {
         w: bounds.width,
         x: bounds.x - placed.x,
         y: bounds.y - placed.y,
-    }
-}
-
-const fn iced_bounds(bounds: Rect) -> Rectangle {
-    Rectangle {
-        height: bounds.h,
-        width: bounds.w,
-        x: bounds.x,
-        y: bounds.y,
     }
 }
 

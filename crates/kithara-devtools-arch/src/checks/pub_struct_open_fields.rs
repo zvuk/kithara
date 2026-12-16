@@ -1,8 +1,6 @@
-use std::collections::BTreeMap;
-
 use anyhow::Result;
 use kithara_devtools_ratchet::{parse::is_strict_pub, violation::Violation};
-use syn::{Fields, Item, ItemStruct};
+use syn::Item;
 
 use super::{Check, Context};
 
@@ -23,50 +21,32 @@ impl Check<crate::config::ArchConfig> for PubStructOpenFields {
 
     fn run(&self, ctx: &Context<'_>) -> Result<Vec<Violation>> {
         let cfg = &ctx.config.thresholds.pub_struct_open_fields;
-        super::runner::run_parsed_files(ctx, |_path, rel, file, violations| {
-            let mut hits: BTreeMap<String, usize> = BTreeMap::new();
-            collect(&file.items, &mut hits);
-
-            for (name, n) in &hits {
-                if *n >= cfg.warn {
-                    let key = format!("{rel}::{name}");
-                    let msg = format!(
-                        "{name}: {n} pub fields on a pub struct (warn threshold {}); \
-                         consider a builder, encapsulated setters, or grouping into \
-                         a typed value",
-                        cfg.warn
-                    );
-                    violations.push(Violation::warn(consts::ID, key, msg));
-                }
-            }
-            Ok(())
-        })
-    }
-}
-
-fn collect(items: &[Item], out: &mut BTreeMap<String, usize>) {
-    for item in items {
-        match item {
-            Item::Struct(s) if is_strict_pub(&s.vis) => {
-                let n = count_pub_fields(s);
-                if n > 0 {
-                    out.insert(s.ident.to_string(), n);
-                }
-            }
-            Item::Mod(m) => {
-                if let Some((_, inner)) = &m.content {
-                    collect(inner, out);
-                }
-            }
-            _ => {}
-        }
-    }
-}
-
-fn count_pub_fields(s: &ItemStruct) -> usize {
-    match &s.fields {
-        Fields::Named(n) => n.named.iter().filter(|f| is_strict_pub(&f.vis)).count(),
-        Fields::Unnamed(u) => u.unnamed.iter().filter(|f| is_strict_pub(&f.vis)).count(),
-        Fields::Unit => 0,
+        super::runner::run_file_count_threshold(
+            ctx,
+            super::runner::CountThreshold {
+                id: consts::ID,
+                warn: cfg.warn,
+            },
+            |items, counts| {
+                super::runner::visit_items(items, &mut |item| {
+                    if let Item::Struct(s) = item
+                        && is_strict_pub(&s.vis)
+                    {
+                        let n = s.fields.iter().filter(|f| is_strict_pub(&f.vis)).count();
+                        if n > 0 {
+                            counts.insert(s.ident.to_string(), n);
+                        }
+                    }
+                });
+            },
+            |name, n| {
+                format!(
+                    "{name}: {n} pub fields on a pub struct (warn threshold {}); \
+                     consider a builder, encapsulated setters, or grouping into \
+                     a typed value",
+                    cfg.warn
+                )
+            },
+        )
     }
 }

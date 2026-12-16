@@ -370,14 +370,13 @@ impl Body {
         self.facts
     }
 
-    fn guard(&mut self, ifx: &syn::ExprIf, tail: Tail<'_>) {
-        let mark = self.scope.len();
+    fn visit_if_then_branch(&mut self, ifx: &syn::ExprIf, kind: DecisionKind, mark: usize) -> u32 {
         self.visit_expr(&ifx.cond);
         let decision = self.decision();
         let fail = failure_text(&ifx.cond.to_token_stream().to_string());
         let arm = self.push(
             decision,
-            DecisionKind::Guard,
+            kind,
             "then",
             fail,
             lines_of(ifx.then_branch.span()),
@@ -386,6 +385,12 @@ impl Body {
         self.visit_block(&ifx.then_branch);
         self.stack.pop();
         self.scope.truncate(mark);
+        decision
+    }
+
+    fn guard(&mut self, ifx: &syn::ExprIf, tail: Tail<'_>) {
+        let mark = self.scope.len();
+        let decision = self.visit_if_then_branch(ifx, DecisionKind::Guard, mark);
         let arm = self.push(decision, DecisionKind::Guard, "rest", false, tail.lines);
         self.arm_tokens(arm, tail.tokens());
     }
@@ -723,20 +728,7 @@ impl<'ast> Visit<'ast> for Body {
     /// An `else if` ladder is one decision with one arm per rung.
     fn visit_expr_if(&mut self, ifx: &'ast syn::ExprIf) {
         let mark = self.scope.len();
-        self.visit_expr(&ifx.cond);
-        let decision = self.decision();
-        let fail = failure_text(&ifx.cond.to_token_stream().to_string());
-        let arm = self.push(
-            decision,
-            DecisionKind::If,
-            "then",
-            fail,
-            lines_of(ifx.then_branch.span()),
-        );
-        self.arm_tokens(arm, ifx.then_branch.to_token_stream());
-        self.visit_block(&ifx.then_branch);
-        self.stack.pop();
-        self.scope.truncate(mark);
+        let decision = self.visit_if_then_branch(ifx, DecisionKind::If, mark);
         let mut next = ifx.else_branch.as_ref().map(|(_, e)| e.as_ref());
         let mut rung = 0;
         while let Some(branch) = next {

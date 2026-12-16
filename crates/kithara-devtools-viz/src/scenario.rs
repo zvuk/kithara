@@ -2,9 +2,12 @@ use std::{fs, path::Path, time::Duration};
 
 use anyhow::{Context, Result, bail};
 use cargo_metadata::{Metadata, Package, TargetKind};
-use kithara_devtools_context::common::{
-    process::{ProcessRequest, run_process_with_env},
-    project::{ArchitectureConfig, RuntimeScenarioConfig},
+use kithara_devtools_context::{
+    common::{
+        process::{ProcessRequest, run_process_with_env},
+        project::{ArchitectureConfig, RuntimeScenarioConfig},
+    },
+    util::relative_display_path,
 };
 use serde::Serialize;
 
@@ -343,10 +346,7 @@ const fn scenario_state(state: TraceState) -> ScenarioState {
 }
 
 fn relative(root: &Path, path: &Path) -> String {
-    path.strip_prefix(root)
-        .unwrap_or(path)
-        .to_string_lossy()
-        .replace('\\', "/")
+    relative_display_path(root, path)
 }
 
 #[cfg(test)]

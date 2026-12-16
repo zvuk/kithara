@@ -19,8 +19,8 @@ use syn::{
 use super::{
     Check, Context, Fixer,
     derivable_support::{
-        attrs_match_config, cfg_tokens, crate_manifest, ensure_workspace_deps,
-        field_declaration_start, impl_range, indent_attribute, merge_derive, method_blocks,
+        apply_dep_rewrite, attrs_match_config, cfg_tokens, field_declaration_start, impl_range,
+        indent_attribute, merge_derive, method_blocks,
     },
 };
 use crate::config::QualifiedDerefRemap;
@@ -33,60 +33,49 @@ pub(crate) mod consts {
 
 pub(crate) struct DerivableGetter;
 
+fn redundant_keys(ctx: &Context<'_>) -> Result<BTreeSet<String>> {
+    let lookup = ctx
+        .redundant_accessors
+        .context("missing redundant-accessor lookup")?;
+    lookup(ctx.metadata, ctx.workspace_root, ctx.scope)
+}
+
 impl DerivableGetter {
     fn apply_fix(ctx: &Context<'_>, _apply: bool) -> Result<FixOutcome> {
         let cfg = &ctx.config.thresholds.derivable_getter;
         if !cfg.enabled {
             return Ok(FixOutcome::default());
         }
-        let redundant = (ctx
-            .redundant_accessors
-            .context("missing redundant-accessor lookup")?)(
-            ctx.metadata,
-            ctx.workspace_root,
-            ctx.scope,
-        )?;
-        let mut manifests = BTreeSet::new();
-        let mut outcome =
-            super::runner::walk_rewrite_outcome(ctx, |path, src, rel, file, outcome| {
-                let analysis = analyze(
-                    src,
-                    file,
-                    rel,
-                    &redundant,
-                    &cfg.blocking_impl_attrs,
-                    &cfg.qualified_deref_remaps,
-                );
-                for finding in &analysis.findings {
-                    if let Some(reason) = &finding.skip {
-                        outcome.skipped.push(format!(
-                            "{rel}:{}: {}::{}: {reason}",
-                            finding.line, finding.type_name, finding.method
-                        ));
-                    } else {
-                        outcome.changes.push(format!(
-                            "{rel}:{}: derived {}::{} from field `{}`",
-                            finding.line, finding.type_name, finding.method, finding.field
-                        ));
-                    }
+        let redundant = redundant_keys(ctx)?;
+        apply_dep_rewrite(ctx, "fieldwork", |src, rel, file, outcome| {
+            let analysis = analyze(
+                src,
+                file,
+                rel,
+                &redundant,
+                &cfg.blocking_impl_attrs,
+                &cfg.qualified_deref_remaps,
+            );
+            for finding in &analysis.findings {
+                if let Some(reason) = &finding.skip {
+                    outcome.skipped.push(format!(
+                        "{rel}:{}: {}::{}: {reason}",
+                        finding.line, finding.type_name, finding.method
+                    ));
+                } else {
+                    outcome.changes.push(format!(
+                        "{rel}:{}: derived {}::{} from field `{}`",
+                        finding.line, finding.type_name, finding.method, finding.field
+                    ));
                 }
-                if analysis.edits.is_empty() {
-                    return Ok(());
-                }
-                let mut rewriter = SourceRewriter::new(src);
-                for edit in analysis.edits {
-                    rewriter.replace(edit.range, edit.text);
-                }
-                let rewritten = rewriter.finish().context("apply derivable getter edits")?;
-                ctx.scan.write(path, rewritten)?;
-                outcome.writes += 1;
-                if let Some(manifest) = crate_manifest(ctx.workspace_root, path) {
-                    manifests.insert(manifest);
-                }
-                Ok(())
-            })?;
-        ensure_workspace_deps(ctx, manifests, "fieldwork", &mut outcome)?;
-        Ok(outcome)
+            }
+            if analysis.edits.is_empty() {
+                return Ok(None);
+            }
+            let rewriter = getter_rewriter(src, analysis.edits);
+            let rewritten = rewriter.finish().context("apply derivable getter edits")?;
+            Ok(Some(rewritten))
+        })
     }
 }
 
@@ -112,13 +101,7 @@ impl Check<crate::config::IdiomsConfig> for DerivableGetter {
         if !cfg.enabled {
             return Ok(Vec::new());
         }
-        let redundant = (ctx
-            .redundant_accessors
-            .context("missing redundant-accessor lookup")?)(
-            ctx.metadata,
-            ctx.workspace_root,
-            ctx.scope,
-        )?;
+        let redundant = redundant_keys(ctx)?;
         super::runner::walk_sorted_violations(ctx, |src, rel, file, violations| {
             let analysis = analyze(
                 src,
@@ -253,6 +236,14 @@ struct Finding {
 struct Edit {
     range: Range<usize>,
     text: String,
+}
+
+fn getter_rewriter(source: &str, edits: Vec<Edit>) -> SourceRewriter<'_> {
+    let mut rewriter = SourceRewriter::new(source);
+    for edit in edits {
+        rewriter.replace(edit.range, edit.text);
+    }
+    rewriter
 }
 
 struct FileAnalysis {
@@ -446,8 +437,7 @@ fn complete_type<'a>(
         }
     }
     for methods in fields.values() {
-        let Some(field) = methods.field else { continue };
-        add_field_attributes(completion.src, field, methods, &mode, completion.insertions);
+        add_field_attributes(completion, methods, &mode);
     }
 
     for &impl_block in collect_impls(&converted).values() {
@@ -526,14 +516,7 @@ fn conversion_reason<'a>(
         completion.qualified_deref_remaps,
         completion.scoped_names,
     );
-    plan_method(
-        &field.ty,
-        accessor.return_ty,
-        accessor.value_ty,
-        accessor.kind,
-        accessor.body,
-        remap.is_some(),
-    )
+    plan_method(&field.ty, accessor, remap.is_some())
 }
 
 fn qualification_guard_reason(
@@ -648,12 +631,16 @@ fn field_is_line_aligned(src: &str, field: &syn::Field) -> bool {
 
 fn plan_method(
     field_ty: &Type,
-    return_ty: &Type,
-    value_ty: Option<&Type>,
-    kind: AccessorKind,
-    body: BodyKind,
+    accessor: &RawAccessor<'_>,
     path_in_scope: bool,
 ) -> Result<MethodPlan, &'static str> {
+    let RawAccessor {
+        return_ty,
+        value_ty,
+        kind,
+        body,
+        ..
+    } = *accessor;
     if kind == AccessorKind::With {
         if body == BodyKind::Assign && value_ty == Some(field_ty) && is_self_type(return_ty) {
             return Ok(MethodPlan {
@@ -679,12 +666,12 @@ fn plan_method(
         return Err("direct &Option<T> access is outside this autofix");
     }
 
-    let default = match kind {
-        AccessorKind::Get => Some(get_return_type(field_ty, true, true, path_in_scope)),
-        AccessorKind::GetMut => get_mut_return_type(field_ty, true, path_in_scope),
+    let inferred = |deref| match kind {
+        AccessorKind::Get => Some(get_return_type(field_ty, true, deref, path_in_scope)),
+        AccessorKind::GetMut => get_mut_return_type(field_ty, deref, path_in_scope),
         AccessorKind::With => unreachable!(),
     };
-    if default.as_ref().is_some_and(|ty| ty == return_ty) {
+    if inferred(true).as_ref() == Some(return_ty) {
         return Ok(MethodPlan {
             adjustment: Adjustment::Default,
             option_set_some: false,
@@ -705,21 +692,14 @@ fn plan_method(
             });
         }
     }
-    if auto_deref_target(field_ty, kind, path_in_scope).is_some()
+    let auto_deref = auto_deref_target(field_ty, kind, path_in_scope).is_some()
         || option_inner(field_ty)
-            .is_some_and(|inner| auto_deref_target(inner, kind, path_in_scope).is_some())
-    {
-        let deref_false = match kind {
-            AccessorKind::Get => Some(get_return_type(field_ty, true, false, path_in_scope)),
-            AccessorKind::GetMut => get_mut_return_type(field_ty, false, path_in_scope),
-            AccessorKind::With => unreachable!(),
-        };
-        if deref_false.as_ref().is_some_and(|ty| ty == return_ty) {
-            return Ok(MethodPlan {
-                adjustment: Adjustment::DerefFalse,
-                option_set_some: false,
-            });
-        }
+            .is_some_and(|inner| auto_deref_target(inner, kind, path_in_scope).is_some());
+    if auto_deref && inferred(false).as_ref() == Some(return_ty) {
+        return Ok(MethodPlan {
+            adjustment: Adjustment::DerefFalse,
+            option_set_some: false,
+        });
     }
     Err("fieldwork cannot reproduce the exact return type")
 }
@@ -1017,122 +997,64 @@ fn struct_declaration_start(src: &str, strukt: &ItemStruct) -> usize {
 }
 
 fn add_field_attributes(
-    src: &str,
-    field: &syn::Field,
+    completion: &mut Completion<'_, '_>,
     methods: &FieldMethods<'_>,
     mode: &FieldworkMode,
-    insertions: &mut BTreeMap<usize, Vec<String>>,
 ) {
-    let start = field_declaration_start(src, field);
-    let indent = leading_indent(&src[start..]);
-    let mut text = String::new();
-    let config = match mode {
-        FieldworkMode::Concise { default_visibility } => {
-            concise_field_config(methods, default_visibility)
-        }
-        FieldworkMode::OptIn => Some(field_config(methods)),
-    };
-    if let Some(config) = config {
-        text.push_str(&indent);
-        text.push_str("#[field(");
-        text.push_str(&config);
-        text.push_str(")]\n");
-    }
-    if text.is_empty() {
-        return;
-    }
-    insertions.entry(start).or_default().push(text);
-}
-
-fn concise_field_config(methods: &FieldMethods<'_>, default_visibility: &str) -> Option<String> {
-    let field_name = methods
-        .field
-        .and_then(|field| field.ident.as_ref())
+    let Some(field) = methods.field else { return };
+    let name = field
+        .ident
+        .as_ref()
         .map(ToString::to_string)
         .unwrap_or_default();
-    let mut parts = Vec::new();
-    if let Some(get) = methods.get
-        && let Some(config) = method_override_config(
-            AccessorKind::Get,
-            get,
-            &field_name,
-            default_visibility,
-            false,
-        )
-    {
-        parts.push(config);
-    }
-    if let Some(get_mut) = methods.get_mut
-        && let Some(config) = method_override_config(
-            AccessorKind::GetMut,
-            get_mut,
-            &field_name,
-            default_visibility,
-            true,
-        )
-    {
-        parts.push(config);
-    }
-    if let Some(with) = methods.with
-        && let Some(config) = method_override_config(
-            AccessorKind::With,
-            with,
-            &field_name,
-            default_visibility,
-            false,
-        )
-    {
-        parts.push(config);
-    }
-    if methods.with.is_some_and(|with| with.plan.option_set_some) {
-        parts.push("option_set_some".to_owned());
-    }
-    (!parts.is_empty()).then(|| parts.join(", "))
+    let config = match mode {
+        FieldworkMode::Concise { default_visibility } => {
+            let defaults = MethodDefaults {
+                visibility: Some(default_visibility),
+                concise: true,
+                ..MethodDefaults::default()
+            };
+            let mut parts = method_configs(methods, &name, &defaults);
+            if methods.with.is_some_and(|with| with.plan.option_set_some) {
+                parts.push("option_set_some".to_owned());
+            }
+            if parts.is_empty() {
+                return;
+            }
+            parts.join(", ")
+        }
+        FieldworkMode::OptIn => field_config(methods, &name),
+    };
+    let start = field_declaration_start(completion.src, field);
+    let indent = leading_indent(&completion.src[start..]);
+    completion
+        .insertions
+        .entry(start)
+        .or_default()
+        .push(format!("{indent}#[field({config})]\n"));
 }
 
-fn method_override_config(
-    kind: AccessorKind,
-    conversion: &Converted<'_>,
+#[derive(Default)]
+struct MethodDefaults<'a> {
+    visibility: Option<&'a str>,
+    copy: Option<bool>,
+    deref: bool,
+    concise: bool,
+}
+
+fn method_configs(
+    methods: &FieldMethods<'_>,
     field: &str,
-    default_visibility: &str,
-    required: bool,
-) -> Option<String> {
-    let method = match kind {
-        AccessorKind::Get => "get",
-        AccessorKind::GetMut => "get_mut",
-        AccessorKind::With => "with",
-    };
-    let default_name = match kind {
-        AccessorKind::Get => field.to_owned(),
-        AccessorKind::GetMut => format!("{field}_mut"),
-        AccessorKind::With => format!("with_{field}"),
-    };
-    let actual_name = conversion.raw.method.sig.ident.to_string();
-    let visibility = visibility_text(&conversion.raw.method.vis);
-    let mut options = Vec::new();
-    if actual_name != default_name {
-        options.push(format!("name = {actual_name}"));
-    }
-    if visibility != default_visibility {
-        options.push(format!("vis = \"{visibility}\""));
-    }
-    match conversion.plan.adjustment {
-        Adjustment::Default => {}
-        Adjustment::CopyFalse => options.push("copy = false".to_owned()),
-        Adjustment::CopyTrue => options.push("copy".to_owned()),
-        Adjustment::DerefFalse => options.push("deref = false".to_owned()),
-    }
-    if options.is_empty() {
-        return required.then(|| method.to_owned());
-    }
-    if options.len() == 1 && actual_name != default_name {
-        Some(format!("{method} = {actual_name}"))
-    } else {
-        Some(format!("{method}({})", options.join(", ")))
-    }
+    defaults: &MethodDefaults<'_>,
+) -> Vec<String> {
+    [methods.get, methods.get_mut, methods.with]
+        .into_iter()
+        .flatten()
+        .filter_map(|conversion| method_config(conversion, field, defaults))
+        .collect()
 }
 
-fn field_config(methods: &FieldMethods<'_>) -> String {
+fn field_config(methods: &FieldMethods<'_>, field: &str) -> String {
     let get_vis = methods
         .get
         .map(|value| visibility_text(&value.raw.method.vis));
@@ -1158,43 +1080,13 @@ fn field_config(methods: &FieldMethods<'_>) -> String {
         Adjustment::CopyTrue => Some(true),
         _ => None,
     });
-    let field_name = methods
-        .field
-        .and_then(|field| field.ident.as_ref())
-        .map(ToString::to_string)
-        .unwrap_or_default();
-
-    let mut parts = Vec::new();
-    if let Some(get) = methods.get {
-        parts.push(method_config(
-            AccessorKind::Get,
-            get,
-            &field_name,
-            common_vis.as_deref(),
-            common_copy,
-            common_deref,
-        ));
-    }
-    if let Some(get_mut) = methods.get_mut {
-        parts.push(method_config(
-            AccessorKind::GetMut,
-            get_mut,
-            &field_name,
-            common_vis.as_deref(),
-            common_copy,
-            common_deref,
-        ));
-    }
-    if let Some(with) = methods.with {
-        parts.push(method_config(
-            AccessorKind::With,
-            with,
-            &field_name,
-            common_vis.as_deref(),
-            common_copy,
-            common_deref,
-        ));
-    }
+    let defaults = MethodDefaults {
+        visibility: common_vis.as_deref(),
+        copy: common_copy,
+        deref: common_deref,
+        concise: false,
+    };
+    let mut parts = method_configs(methods, field, &defaults);
     if methods.with.is_some_and(|with| with.plan.option_set_some) {
         parts.push("option_set_some".to_owned());
     }
@@ -1213,13 +1105,11 @@ fn field_config(methods: &FieldMethods<'_>) -> String {
 }
 
 fn method_config(
-    kind: AccessorKind,
     conversion: &Converted<'_>,
     field: &str,
-    common_vis: Option<&str>,
-    common_copy: Option<bool>,
-    common_deref: bool,
-) -> String {
+    defaults: &MethodDefaults<'_>,
+) -> Option<String> {
+    let kind = conversion.raw.kind;
     let method = match kind {
         AccessorKind::Get => "get",
         AccessorKind::GetMut => "get_mut",
@@ -1232,27 +1122,29 @@ fn method_config(
     };
     let actual_name = conversion.raw.method.sig.ident.to_string();
     let visibility = visibility_text(&conversion.raw.method.vis);
-    let mut options = Vec::new();
+    let mut options: Vec<String> = Vec::new();
     if actual_name != default_name {
         options.push(format!("name = {actual_name}"));
     }
-    if common_vis != Some(visibility.as_str()) && visibility != "pub" {
+    if defaults.visibility != Some(visibility.as_str()) && (defaults.concise || visibility != "pub")
+    {
         options.push(format!("vis = \"{visibility}\""));
     }
     match conversion.plan.adjustment {
-        Adjustment::CopyFalse if common_copy != Some(false) => {
+        Adjustment::CopyFalse if defaults.copy != Some(false) => {
             options.push("copy = false".to_owned());
         }
-        Adjustment::CopyTrue if common_copy != Some(true) => options.push("copy".to_owned()),
-        Adjustment::DerefFalse if !common_deref => options.push("deref = false".to_owned()),
+        Adjustment::CopyTrue if defaults.copy != Some(true) => options.push("copy".to_owned()),
+        Adjustment::DerefFalse if !defaults.deref => options.push("deref = false".to_owned()),
         _ => {}
     }
     if options.is_empty() {
-        method.to_owned()
-    } else if options.len() == 1 && actual_name != default_name {
-        format!("{method} = {actual_name}")
+        return (!defaults.concise || kind == AccessorKind::GetMut).then(|| method.to_owned());
+    }
+    if options.len() == 1 && actual_name != default_name {
+        Some(format!("{method} = {actual_name}"))
     } else {
-        format!("{method}({})", options.join(", "))
+        Some(format!("{method}({})", options.join(", ")))
     }
 }
 
@@ -1495,10 +1387,7 @@ fn fix_source_with_remaps(
             outcome.changes.push(finding.method.clone());
         }
     }
-    let mut rewriter = SourceRewriter::new(source);
-    for edit in analysis.edits {
-        rewriter.replace(edit.range, edit.text);
-    }
+    let rewriter = getter_rewriter(source, analysis.edits);
     let changed = !rewriter.is_empty();
     let rewritten = rewriter.finish()?;
     outcome.writes = usize::from(changed);
