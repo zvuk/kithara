@@ -896,7 +896,6 @@ fn verify_pull<B: PullBridge>(
     {
         if !preserved_disjoint_valid(bridge, ledger, pull, base_sha, &entry)? {
             ledger.retry(&pull.head_sha, base_sha)?;
-            size?;
         } else {
             if let Some((state, detail)) = settled_status(&entry) {
                 let url = entry
