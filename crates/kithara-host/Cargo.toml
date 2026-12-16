@@ -69,6 +69,7 @@ bevy_platform = { workspace = true }
 bon = { workspace = true }
 delegate = { workspace = true }
 derive-where = { workspace = true }
+derive_more = { workspace = true, features = ["as_ref"] }
 fieldwork = { workspace = true }
 firewheel = { workspace = true }
 num-traits = { workspace = true }

@@ -315,7 +315,7 @@ async fn null_realtime_output_paces_blocks_in_real_time() {
 #[kithara::test]
 fn realtime_builder_retains_physical_output_selection() {
     let selection =
-        crate::OutputDeviceSelection::Named(crate::OutputDeviceId::new("usb:42".into()));
+        crate::OutputDeviceSelection::Named(crate::OutputDeviceId::from("usb:42".to_owned()));
     let config = HostConfig::builder(pools())
         .output_device(selection.clone())
         .build();

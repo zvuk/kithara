@@ -109,7 +109,7 @@ pub(super) fn start_device(
         .into_iter()
         .flatten()
         .filter_map(|device| {
-            let id = crate::OutputDeviceId::new(device.id().ok()?.to_string());
+            let id = crate::OutputDeviceId::from(device.id().ok()?.to_string());
             Some((id, device))
         });
     let default_id = host
@@ -253,7 +253,7 @@ mod tests {
     #[case::invalidated(cpal::ErrorKind::StreamInvalidated)]
     fn named_device_disappearing_during_open_retries_default_once(#[case] kind: cpal::ErrorKind) {
         let requested =
-            crate::OutputDeviceSelection::Named(crate::OutputDeviceId::new("usb:lost".into()));
+            crate::OutputDeviceSelection::Named(crate::OutputDeviceId::from("usb:lost".to_owned()));
         let mut route = crate::OutputDeviceSnapshot {
             requested: requested.clone(),
             ..Default::default()
@@ -262,7 +262,7 @@ mod tests {
         let mut default_count = 0;
         let output = open_output(
             &mut route,
-            [(crate::OutputDeviceId::new("usb:lost".into()), "named")],
+            [(crate::OutputDeviceId::from("usb:lost".to_owned()), "named")],
             || {
                 default_count += 1;
                 Some("default")
@@ -296,7 +296,7 @@ mod tests {
 
     #[kithara::test]
     fn a_failed_default_retry_keeps_metadata_empty_and_does_not_retry_again() {
-        let id = crate::OutputDeviceId::new("usb:lost".into());
+        let id = crate::OutputDeviceId::from("usb:lost".to_owned());
         let mut route = crate::OutputDeviceSnapshot {
             requested: crate::OutputDeviceSelection::Named(id.clone()),
             active: Some(crate::OutputDeviceInfo {
@@ -330,7 +330,7 @@ mod tests {
     fn named_output_errors_other_than_disappearance_propagate_without_fallback(
         #[case] kind: cpal::ErrorKind,
     ) {
-        let id = crate::OutputDeviceId::new("usb:present".into());
+        let id = crate::OutputDeviceId::from("usb:present".to_owned());
         let mut route = crate::OutputDeviceSnapshot {
             requested: crate::OutputDeviceSelection::Named(id.clone()),
             ..Default::default()

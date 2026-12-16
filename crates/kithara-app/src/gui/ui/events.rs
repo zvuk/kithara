@@ -349,7 +349,7 @@ mod tests {
         let mut snapshot = EngineSnapshot::unpublished();
         snapshot.output_devices = ["usb:1", "usb:2"]
             .map(|id| OutputDeviceInfo {
-                id: OutputDeviceId::new(id.into()),
+                id: OutputDeviceId::from(id.to_owned()),
                 name: "USB DAC".into(),
                 channels: 2,
                 sample_rates: vec![48_000],
@@ -360,7 +360,7 @@ mod tests {
         assert!(
             matches!(named, Some(Message::AudioOutput(AppCmd::SetOutputDevice(
             OutputDeviceSelection::Named(id)
-        ))) if id.as_str() == "usb:2")
+        ))) if id.as_ref() == "usb:2")
         );
         assert!(matches!(
             audio_write(&snapshot, "audio.select", &WriteValue::Index(0)),

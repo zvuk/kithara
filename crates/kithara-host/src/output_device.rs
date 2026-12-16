@@ -3,23 +3,12 @@
 use serde::{Deserialize, Serialize};
 
 /// Durable platform hardware identity, independent of the display name.
-#[derive(Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[derive(
+    Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize, derive_more::From, derive_more::AsRef,
+)]
+#[as_ref(str)]
 #[serde(transparent)]
 pub struct OutputDeviceId(String);
-
-impl OutputDeviceId {
-    /// Takes a platform device UID.
-    #[must_use]
-    pub fn new(uid: String) -> Self {
-        Self(uid)
-    }
-
-    /// The platform UID.
-    #[must_use]
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
 
 /// A physical output discovered on the session owner's thread.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -72,7 +61,7 @@ impl OutputDeviceSnapshot {
             self.fell_back_to_default = true;
             self.reroute_reason = Some(format!(
                 "Audio output {} is unavailable; using System Default",
-                id.as_str()
+                id.as_ref()
             ));
         }
         self.active = None;
@@ -120,7 +109,7 @@ pub(crate) mod native {
         });
         let mut info = OutputDeviceInfo {
             is_default: default == Some(&id),
-            id: OutputDeviceId::new(id.to_string()),
+            id: OutputDeviceId::from(id.to_string()),
             name: device.description().ok()?.name().to_owned(),
             channels: config.channels(),
             sample_rates: sample_rates.collect(),
@@ -156,8 +145,8 @@ mod tests {
     fn hardware_identity_disambiguates_names_and_default_is_not_a_pin() {
         let devices = || {
             [
-                (OutputDeviceId::new("uid:1".into()), ("USB DAC", 1)),
-                (OutputDeviceId::new("uid:2".into()), ("USB DAC", 2)),
+                (OutputDeviceId::from("uid:1".to_owned()), ("USB DAC", 1)),
+                (OutputDeviceId::from("uid:2".to_owned()), ("USB DAC", 2)),
             ]
         };
         let mut route = OutputDeviceSnapshot::default();
@@ -165,11 +154,11 @@ mod tests {
             route.resolve(devices(), || Some(("OS default", 0))),
             Some(("OS default", 0))
         );
-        route.requested = OutputDeviceSelection::Named(OutputDeviceId::new("uid:2".into()));
+        route.requested = OutputDeviceSelection::Named(OutputDeviceId::from("uid:2".to_owned()));
         let resolved = route.resolve(devices(), || None);
         assert_eq!(resolved, Some(("USB DAC", 2)));
         assert!(!route.fell_back_to_default);
-        route.requested = OutputDeviceSelection::Named(OutputDeviceId::new("missing".into()));
+        route.requested = OutputDeviceSelection::Named(OutputDeviceId::from("missing".to_owned()));
         assert_eq!(
             route.resolve(devices(), || Some(("OS default", 0))),
             Some(("OS default", 0))
@@ -179,7 +168,7 @@ mod tests {
 
     #[kithara::test]
     fn missing_route_preserves_requested_uid_and_names_the_displaced_device() {
-        let requested = OutputDeviceSelection::Named(OutputDeviceId::new("usb:42".into()));
+        let requested = OutputDeviceSelection::Named(OutputDeviceId::from("usb:42".to_owned()));
         let mut snapshot = OutputDeviceSnapshot {
             requested: requested.clone(),
             ..Default::default()

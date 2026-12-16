@@ -427,7 +427,7 @@ fn a_native_loss_notification_reopens_even_while_the_old_processor_is_retained()
     let mut events = bus.subscribe::<kithara_play::SessionEvent>();
     let mut state = IdleSession::with_start(IdleSession::start);
     state.output_device.requested =
-        crate::OutputDeviceSelection::Named(crate::OutputDeviceId::new("usb:lost".into()));
+        crate::OutputDeviceSelection::Named(crate::OutputDeviceId::from("usb:lost".to_owned()));
     state
         .install(BeatGridId::allocate().expect("deck"), bus)
         .expect("initial route");

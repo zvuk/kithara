@@ -6,7 +6,7 @@ use crate::{OutputDeviceId, OutputDeviceInfo, OutputDeviceSelection};
 
 fn device(uid: &str) -> OutputDeviceInfo {
     OutputDeviceInfo {
-        id: OutputDeviceId::new(uid.into()),
+        id: OutputDeviceId::from(uid.to_owned()),
         name: "USB DAC".into(),
         is_default: false,
         channels: 2,
@@ -45,7 +45,7 @@ fn register_with_bus(state: &mut TestState, bus: EventBus) {
 #[kithara::test]
 fn a_missing_startup_device_opens_default_and_reports_the_lost_uid() {
     let mut state = device_state();
-    let requested = OutputDeviceSelection::Named(OutputDeviceId::new("missing".into()));
+    let requested = OutputDeviceSelection::Named(OutputDeviceId::from("missing".to_owned()));
     ask(&mut state, HostCommand::SetOutputDevice(requested.clone())).expect("initial selection");
     let bus = EventBus::default();
     let mut events = bus.subscribe::<SessionEvent>();
@@ -54,7 +54,7 @@ fn a_missing_startup_device_opens_default_and_reports_the_lost_uid() {
     assert_eq!(snapshot.requested, requested);
     assert!(snapshot.fell_back_to_default);
     assert_eq!(
-        snapshot.active.expect("default device").id.as_str(),
+        snapshot.active.expect("default device").id.as_ref(),
         "system"
     );
     assert!(matches!(
@@ -72,7 +72,7 @@ fn live_switch_pins_uid_and_stream_loss_recovers_default_with_event() {
     let bus = EventBus::default();
     let mut events = bus.subscribe::<SessionEvent>();
     register_with_bus(&mut state, bus);
-    let requested = OutputDeviceSelection::Named(OutputDeviceId::new("usb:2".into()));
+    let requested = OutputDeviceSelection::Named(OutputDeviceId::from("usb:2".to_owned()));
     ask(&mut state, HostCommand::SetOutputDevice(requested.clone())).expect("live switch");
     assert_eq!(
         state
@@ -81,7 +81,7 @@ fn live_switch_pins_uid_and_stream_loss_recovers_default_with_event() {
             .active
             .expect("named device")
             .id
-            .as_str(),
+            .as_ref(),
         "usb:2"
     );
     assert!(matches!(
@@ -103,7 +103,7 @@ fn live_switch_pins_uid_and_stream_loss_recovers_default_with_event() {
     assert_eq!(snapshot.requested, requested);
     assert!(snapshot.fell_back_to_default);
     assert_eq!(
-        snapshot.active.expect("default device").id.as_str(),
+        snapshot.active.expect("default device").id.as_ref(),
         "system"
     );
     assert!(matches!(

@@ -36,7 +36,7 @@ impl<'a> AudioNode<'a> {
                     .iter()
                     .any(|other| other.id != device.id && other.name.trim() == name);
                 let label = if duplicate {
-                    std::borrow::Cow::Owned(format!("{name} ({})", device.id.as_str()))
+                    std::borrow::Cow::Owned(format!("{name} ({})", device.id.as_ref()))
                 } else {
                     std::borrow::Cow::Borrowed(name)
                 };
@@ -78,7 +78,7 @@ mod tests {
         let mut snapshot = EngineSnapshot::unpublished();
         snapshot.output_devices = ["usb:1", "usb:2"]
             .map(|id| OutputDeviceInfo {
-                id: OutputDeviceId::new(id.into()),
+                id: OutputDeviceId::from(id.to_owned()),
                 name: "USB DAC".into(),
                 channels: 2,
                 sample_rates: vec![48_000],

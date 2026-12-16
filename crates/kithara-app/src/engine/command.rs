@@ -91,7 +91,7 @@ mod tests {
         use super::{AppCmd, Command, Envelope};
 
         let mut rig = Rig::offline();
-        let requested = OutputDeviceSelection::Named(OutputDeviceId::new("usb:42".into()));
+        let requested = OutputDeviceSelection::Named(OutputDeviceId::from("usb:42".to_owned()));
         rig.engine.apply(Envelope {
             command: Command::App(AppCmd::SetOutputDevice(requested.clone())),
             seq: 1,
