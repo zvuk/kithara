@@ -48,11 +48,7 @@ pub(crate) fn emit_async_timeout_test(
             Err(__payload) => ::std::panic::resume_unwind(__payload),
         }
     } else {
-        let pattern_strs: Vec<_> = args
-            .soft_fail_patterns()
-            .iter()
-            .map(|p| p.to_lowercase())
-            .collect();
+        let patterns = args.soft_fail_patterns();
         quote! {
             Err(__panic) => {
                 let __msg = if let Some(s) = __panic.downcast_ref::<&str>() {
@@ -62,12 +58,11 @@ pub(crate) fn emit_async_timeout_test(
                 } else {
                     "unknown panic".to_string()
                 };
-                let __lower = __msg.to_lowercase();
-                let __patterns: &[&str] = &[#(#pattern_strs),*];
-                if __patterns.iter().any(|p| {
-                    __lower.contains(p)
-                        || (*p == "timeout" && __lower.contains("timed out"))
-                }) {
+                if ::kithara_test_utils::hang::soft_fail_tolerates(
+                    #fn_name_str,
+                    &[#(#patterns),*],
+                    &__msg,
+                ) {
                     eprintln!("[SOFT FAIL] {}: {}", #fn_name_str, __msg);
                 } else {
                     ::std::panic::resume_unwind(__panic);

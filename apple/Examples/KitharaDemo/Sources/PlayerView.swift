@@ -131,8 +131,8 @@ struct PlayerView: View {
                                     VStack(alignment: .leading, spacing: 8) {
                                         Text(entry.name).lineLimit(2)
                                         if let subtitle = entry.subtitle { Text(subtitle).font(.subheadline).foregroundStyle(.secondary).lineLimit(1) }
-                                        if case .failed(let reason)? = entry.trackStatus {
-                                            Text(reason).font(.subheadline).foregroundStyle(.red).lineLimit(2)
+                                        if case .failed(let failure)? = entry.trackStatus {
+                                            Text(failure.detail).font(.subheadline).foregroundStyle(.red).lineLimit(2)
                                         } else if entry.trackStatus == .slow {
                                             Text("Buffering").font(.subheadline).foregroundStyle(.secondary)
                                         } else if entry.trackStatus == .loading {

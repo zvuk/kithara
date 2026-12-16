@@ -49,10 +49,26 @@ class KitharaPlayerItem internal constructor(
         audioId: ULong? = null,
         uuid: Long? = null,
     ) : this(
+        url, additionalHeaders, preferredPeakBitrate,
+        preferredPeakBitrateForExpensiveNetworks, abrMode, isLiveStream,
+        audioId, uuid, null,
+    )
+
+    constructor(
+        url: String,
+        additionalHeaders: Map<String, String>? = null,
+        preferredPeakBitrate: Double = 0.0,
+        preferredPeakBitrateForExpensiveNetworks: Double = 0.0,
+        abrMode: FfiAbrMode? = null,
+        isLiveStream: Boolean = false,
+        audioId: ULong? = null,
+        uuid: Long? = null,
+        beatGrid: BeatGridSource? = null,
+    ) : this(
         FfiAudioPlayerItem(
             FfiItemConfig(
                 abrMode = abrMode,
-                beatGrid = null,
+                beatGrid = beatGrid?.toFfi(),
                 audioId = audioId,
                 headers = additionalHeaders,
                 uuidI64 = uuid,
@@ -78,7 +94,7 @@ class KitharaPlayerItem internal constructor(
     /** Synonym for [audioId]. */
     val id: String get() = audioId
 
-    private val queueId: ULong = inner.queueId()
+    internal val queueId: ULong = inner.queueId()
 
     /** Two wrappers are equal when they stand for the same queued item. */
     override fun equals(other: Any?): Boolean =
@@ -190,7 +206,7 @@ class KitharaPlayerItem internal constructor(
         is FfiItemEvent.VariantsDiscovered -> KitharaItemEvent.VariantsDiscovered(variants.map { it.toKitharaVariant() })
         is FfiItemEvent.VariantSelected -> KitharaItemEvent.VariantSelected(variant.toKitharaVariant())
         is FfiItemEvent.VariantApplied -> KitharaItemEvent.VariantApplied(variant.toKitharaVariant())
-        is FfiItemEvent.Error -> KitharaItemEvent.Error(error)
+        is FfiItemEvent.Error -> KitharaItemEvent.Error(failure.toPublic())
         else -> null
     }
 
@@ -205,7 +221,7 @@ class KitharaPlayerItem internal constructor(
                 ItemLoadedRange(start = it.startSeconds, duration = it.durationSeconds)
             },
             duration = state.durationSeconds,
-            error = state.error?.let { KitharaError.ItemFailed(it) },
+            error = state.failure?.let { KitharaError.ItemFailed(it.toPublic()) },
             status = state.status.toItemStatus(),
         )
     }

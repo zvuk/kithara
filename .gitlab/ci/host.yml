@@ -8,6 +8,7 @@
 # yet.
 host:provision:
   extends: .macos-job
+  interruptible: false
   stage: apple
   resource_group: kithara-host-mac-mutation
   timeout: 180 minutes

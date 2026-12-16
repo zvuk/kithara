@@ -6244,7 +6244,11 @@ path_globs = [
   ".config/nextest.toml",
   ".config/xtask.toml",
   ".github/workflows/android.yml",
+  ".gitlab-ci.yml",
   ".gitlab/ci/android.yml",
+  ".gitlab/ci/common.yml",
+  ".gitlab/ci/pipeline.yml",
+  ".gitlab/ci/verdict.yml",
   "Cargo.lock",
   "Cargo.toml",
   "android/**/*",
@@ -6399,7 +6403,6 @@ steps = [
 ]
 role = "platforms"
 kinds_gitlab = [
-  "branch",
   "merge-request",
   "quarantine",
   "platforms",
@@ -6471,7 +6474,6 @@ steps = [
 ]
 role = "platforms"
 kinds_gitlab = [
-  "branch",
   "merge-request",
   "quarantine",
   "platforms",
@@ -6542,7 +6544,6 @@ steps = [
 ]
 role = "platforms"
 kinds_gitlab = [
-  "branch",
   "merge-request",
   "quarantine",
   "platforms",
@@ -6625,7 +6626,6 @@ steps = [
 ]
 role = "platforms"
 kinds_gitlab = [
-  "branch",
   "merge-request",
   "quarantine",
   "platforms",
@@ -6699,7 +6699,7 @@ steps = [
 role = "platforms"
 # Reviews run it for changes to the analysis suite, browser runner and its
 # fixtures, the launcher, or the target configuration.
-kinds_gitlab = ["branch", "merge-request", "quarantine", "nightly"]
+kinds_gitlab = ["merge-request", "quarantine", "nightly"]
 kinds_github = []
 path_globs = [
   "tests/crates/ffi-web-analysis/**/*",
@@ -7209,7 +7209,11 @@ path_globs = [
   ".config/just/tooling.just",
   ".config/nextest.toml",
   ".config/xtask.toml",
+  ".gitlab-ci.yml",
   ".gitlab/ci/apple.yml",
+  ".gitlab/ci/common.yml",
+  ".gitlab/ci/pipeline.yml",
+  ".gitlab/ci/verdict.yml",
   "Cargo.lock",
   "Cargo.toml",
   "Package.resolved",
@@ -7689,7 +7693,6 @@ timeout_minutes = 5
 ".gitlab/ci/apple.yml::apple:lint" = ["apple-lint"]
 ".gitlab/ci/apple.yml::apple:msrv" = ["apple-msrv"]
 ".gitlab/ci/apple.yml::apple:net-units" = ["apple-net-units"]
-".gitlab/ci/apple.yml::apple:pr-tests" = ["ci-pr-tests"]
 ".gitlab/ci/apple.yml::apple:safari" = ["apple-safari"]
 ".gitlab/ci/apple.yml::apple:swift-test" = ["apple-swift-test"]
 ".gitlab/ci/apple.yml::apple:test" = ["apple-test"]
@@ -7748,6 +7751,7 @@ timeout_minutes = 5
 ".gitlab/ci/linux.yml::linux:msrv" = ["linux-msrv"]
 ".gitlab/ci/linux.yml::linux:net-host" = ["linux-net-host"]
 ".gitlab/ci/linux.yml::linux:perf-memory" = ["linux-perf-memory"]
+".gitlab/ci/linux.yml::linux:pr-tests" = ["ci-pr-tests"]
 ".gitlab/ci/linux.yml::linux:quality-architecture" = ["quality-architecture"]
 ".gitlab/ci/linux.yml::linux:quality-assess" = ["quality-assess"]
 ".gitlab/ci/linux.yml::linux:quality-coverage-risk" = ["quality-coverage-risk"]

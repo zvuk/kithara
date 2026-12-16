@@ -87,6 +87,40 @@ mod tests {
     const RENDER_BLOCK: u64 = 512;
     const TEN_SECOND_WAIT_CAP: u64 = 220_500;
 
+    #[cfg(any(all(feature = "apple", target_vendor = "apple"), feature = "android"))]
+    #[kithara::test(timeout(Long))]
+    #[kithara_test_utils::kithara::hang_watchdog(timeout = Duration::from_secs(2), ctx = String)]
+    fn mobile_key_lock_is_applied_and_can_be_changed() {
+        crate::mock::offline();
+        let player = AudioPlayer::new(FfiPlayerConfig::for_test()).expect("mobile player");
+        let file = kithara_test_fixtures::assets::fixed_constant_wav_cd_half_441000()
+            .path()
+            .expect("WAV fixture");
+        player
+            .append(AudioPlayerItem::new(FfiItemConfig::for_test(
+                &file.to_string_lossy(),
+            )))
+            .expect("append");
+        player.play();
+        let scope = ::kithara::platform::CancelScope::new(None);
+        let mut cursor = 0;
+        for enabled in [true, false, true] {
+            player.set_key_lock(enabled).expect("mobile pitch controls");
+            hang_tick!(format!("waiting for key lock {enabled}"));
+            hang_park!(|budget| {
+                wait_until_blocking(budget, "applied mobile key lock", || {
+                    crate::mock::render(cursor..cursor + 512, &scope.token())
+                        .expect("offline mobile render");
+                    cursor += 512;
+                    player.sync_snapshot().key_lock == Some(enabled)
+                })
+                .expect("renderer confirms key lock");
+            });
+            hang_reset!();
+            assert!(!player.sync_snapshot().requested);
+        }
+    }
+
     #[kithara::test]
     fn refused_queue_mutations_keep_the_registered_occurrence() {
         crate::mock::offline();

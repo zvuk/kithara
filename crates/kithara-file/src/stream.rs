@@ -15,7 +15,7 @@ use kithara_test_utils::kithara;
 use url::Url;
 
 use crate::{
-    FileError, FileEvent,
+    FileError, FileEvent, FileIoError,
     config::{FileConfig, FileSrc},
     consts,
     coord::FileCoord,
@@ -94,7 +94,10 @@ where
 fn publish_open_error(bus: Option<&EventBus>, error: &SourceError) {
     if let Some(bus) = bus {
         bus.publish(FileEvent::Error {
-            error: FileError::Io(error.to_string()),
+            error: FileError::Io(match error {
+                SourceError::Net(net) => FileIoError::net(net.to_string(), net.clone()),
+                other => FileIoError::from(other.to_string()),
+            }),
         });
     }
 }

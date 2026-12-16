@@ -1,9 +1,11 @@
 use std::{fmt, str::FromStr};
 
-use proc_macro2::Span;
+use proc_macro2::{Span, TokenStream};
+use quote::{ToTokens, quote};
 use syn::{
-    Error, Ident, LitStr, Token,
+    Error, Ident, LitStr, Meta, Token,
     parse::{Parse, ParseStream},
+    punctuated::Punctuated,
     token::{Bracket, Paren},
 };
 
@@ -233,6 +235,44 @@ impl TestPlatform {
 impl fmt::Display for TestPlatform {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.name())
+    }
+}
+
+/// A `cfg` predicate, with `apple`, `android`, `wasm`, and `flash` naming
+/// the platform targets and the crate's `flash` feature.
+pub(crate) fn cfg_predicate(meta: &Meta) -> syn::Result<TokenStream> {
+    match meta {
+        Meta::Path(path) => Ok(match path.get_ident().map(Ident::to_string).as_deref() {
+            Some("apple") => quote!(any(target_os = "macos", target_os = "ios")),
+            Some("android") => quote!(target_os = "android"),
+            Some("wasm") => quote!(target_arch = "wasm32"),
+            Some("flash") => quote!(feature = "flash"),
+            _ => path.to_token_stream(),
+        }),
+        Meta::NameValue(_) => Ok(meta.to_token_stream()),
+        Meta::List(list)
+            if ["not", "any", "all"]
+                .iter()
+                .any(|op| list.path.is_ident(op)) =>
+        {
+            let operator = &list.path;
+            let operands = list
+                .parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated)?
+                .iter()
+                .map(cfg_predicate)
+                .collect::<syn::Result<Vec<_>>>()?;
+            if list.path.is_ident("not") && operands.len() != 1 {
+                return Err(Error::new_spanned(
+                    &list.path,
+                    "`not(...)` takes exactly one predicate",
+                ));
+            }
+            Ok(quote!(#operator(#(#operands),*)))
+        }
+        Meta::List(list) => Err(Error::new_spanned(
+            &list.path,
+            "expected `not`, `any` or `all`",
+        )),
     }
 }
 

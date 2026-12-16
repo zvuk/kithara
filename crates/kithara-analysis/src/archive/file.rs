@@ -666,6 +666,7 @@ fn serves(stored: &AnalysisFingerprint, active: &AnalysisFingerprint) -> bool {
         (stored.energy(), active.energy()),
         (stored.loudness(), active.loudness()),
         (stored.bounds(), active.bounds()),
+        (stored.weighted_loudness(), active.weighted_loudness()),
     ];
     tags.iter().any(|(own, _)| own.is_some())
         && tags
@@ -681,6 +682,7 @@ fn validate_fingerprint(fingerprint: &AnalysisFingerprint) -> Result<(), Analysi
         fingerprint.energy(),
         fingerprint.loudness(),
         fingerprint.bounds(),
+        fingerprint.weighted_loudness(),
     ] {
         if value.is_some_and(str::is_empty) {
             return Err(AnalysisFileError::Config);
@@ -696,7 +698,7 @@ fn validate_fingerprint(fingerprint: &AnalysisFingerprint) -> Result<(), Analysi
     Ok(())
 }
 
-fn tags(fingerprint: &AnalysisFingerprint) -> [(u8, Option<&str>); 6] {
+fn tags(fingerprint: &AnalysisFingerprint) -> [(u8, Option<&str>); 7] {
     [
         (1, fingerprint.beat()),
         (2, fingerprint.key()),
@@ -704,6 +706,10 @@ fn tags(fingerprint: &AnalysisFingerprint) -> [(u8, Option<&str>); 6] {
         (4, fingerprint.loudness()),
         (5, fingerprint.bounds()),
         (6, fingerprint.waveform()),
+        (
+            crate::WeightedLoudness::TLV,
+            fingerprint.weighted_loudness(),
+        ),
     ]
 }
 
@@ -718,9 +724,9 @@ fn header_len(fingerprint: &AnalysisFingerprint) -> usize {
 }
 
 fn read_fingerprints(reader: &mut Reader<'_>) -> Result<AnalysisFingerprint, AnalysisFileError> {
-    let mut tags: [Option<String>; 6] = [None, None, None, None, None, None];
+    let mut tags: [Option<String>; 7] = [None, None, None, None, None, None, None];
     let count = reader.read_u8()?;
-    if count > 6 {
+    if usize::from(count) > tags.len() {
         return Err(AnalysisFileError::Corrupt);
     }
     for _ in 0..count {
@@ -731,6 +737,7 @@ fn read_fingerprints(reader: &mut Reader<'_>) -> Result<AnalysisFingerprint, Ana
             3 => 3,
             4 => 4,
             5 => 5,
+            crate::WeightedLoudness::TLV => 6,
             _ => return Err(AnalysisFileError::Corrupt),
         };
         if tags[index].is_some() {
@@ -746,7 +753,7 @@ fn read_fingerprints(reader: &mut Reader<'_>) -> Result<AnalysisFingerprint, Ana
                 .to_owned(),
         );
     }
-    let [beat, key, waveform, energy, loudness, bounds] = tags;
+    let [beat, key, waveform, energy, loudness, bounds, weighted] = tags;
     Ok(AnalysisFingerprint::builder()
         .maybe_beat(beat)
         .maybe_key(key)
@@ -754,6 +761,7 @@ fn read_fingerprints(reader: &mut Reader<'_>) -> Result<AnalysisFingerprint, Ana
         .maybe_energy(energy)
         .maybe_loudness(loudness)
         .maybe_bounds(bounds)
+        .maybe_weighted_loudness(weighted)
         .build())
 }
 
@@ -763,4 +771,40 @@ fn push_u32(out: &mut BytesMut, value: u32) {
 
 fn push_u64(out: &mut BytesMut, value: u64) {
     out.put_u64_le(value);
+}
+
+#[cfg(test)]
+mod tests {
+    use std::num::{NonZeroU32, NonZeroU64};
+
+    use kithara_test_utils::kithara;
+
+    use super::{AnalysisFingerprint, Header, header_len};
+
+    #[kithara::test]
+    fn weighted_tag_round_trips_in_the_archive_header() {
+        let fingerprint = AnalysisFingerprint::builder()
+            .weighted_loudness("sha256:0123abcd")
+            .build();
+        let header = Header {
+            fingerprint: fingerprint.clone(),
+            source_sample_rate: NonZeroU32::new(48_000).expect("rate"),
+            chunk_frames: NonZeroU64::MIN,
+            settled: false,
+            chunk_count: 1,
+            extent: 1,
+            index_offset: u64::try_from(header_len(&fingerprint)).expect("header len"),
+            latest_payload_len: 0,
+            latest_payload_offset: 0,
+            latest_revision: 0,
+            payload_end: 0,
+            payload_offset: 0,
+        };
+        let bytes = header.encode().expect("header");
+        let decoded = Header::decode(&bytes).expect("decode");
+        assert_eq!(
+            decoded.fingerprint.weighted_loudness(),
+            Some("sha256:0123abcd")
+        );
+    }
 }

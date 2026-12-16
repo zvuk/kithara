@@ -736,8 +736,6 @@ async fn queue_event_watchdog_keeps_a_virtual_deadline() {
     })
     .await;
     let wall_elapsed = wall_start.elapsed();
-    harness.close().await;
-
     let failure = stalled.expect_err("a stalled queue wait must trip its watchdog");
     assert!(
         failure.is_panic(),
@@ -756,6 +754,7 @@ async fn queue_event_watchdog_keeps_a_virtual_deadline() {
         message.contains("real clock leapt the budget"),
         "the watchdog must expire before one real second; full failure handling took {wall_elapsed:?}: {message}",
     );
+    harness.close().await;
 }
 
 #[kithara::fixture]

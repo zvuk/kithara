@@ -175,13 +175,13 @@ private final class PublicNextObservation: @unchecked Sendable {
             switch status {
             case .loaded:
                 loadedAudioIDs.insert(itemId)
-            case let .failed(reason):
-                failures.append("item \(itemId) failed: \(reason)")
+            case let .failed(failure):
+                failures.append("item \(itemId) failed: \(failure.detail)")
             default:
                 break
             }
-        case let .itemDidFail(itemId):
-            failures.append("item \(itemId.map(String.init) ?? "unknown") failed")
+        case let .itemDidFail(itemId, failure):
+            failures.append("item \(itemId.map(String.init) ?? "unknown") failed: \(failure.detail)")
         case let .error(message):
             failures.append(message)
         default:

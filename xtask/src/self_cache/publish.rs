@@ -8,6 +8,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail};
+use kithara_devtools::publication::replace_file;
 
 use super::{layout, lease, manifest::CacheManifest};
 use crate::consts;
@@ -152,22 +153,15 @@ fn activate(root: &Path, generation: &Path, suffix: &str) -> Result<()> {
     let locator = layout::locator(root)?;
     let temporary = locator.with_file_name(format!("active.{suffix}"));
     let body = format!("{}\n", shell_readable(generation));
-    let result = (|| -> Result<()> {
-        write_new(&temporary, body.as_bytes())?;
-        fs::rename(&temporary, &locator)
-            .with_context(|| format!("activate self-cache locator {}", locator.display()))?;
-        #[cfg(unix)]
-        sync_directory(
-            locator
-                .parent()
-                .context("self-cache locator has no parent")?,
-        )?;
-        Ok(())
-    })();
-    if result.is_err() {
-        let _ = fs::remove_file(&temporary);
-    }
-    result
+    replace_file(&temporary, &locator, body.as_bytes())
+        .with_context(|| format!("activate self-cache locator {}", locator.display()))?;
+    #[cfg(unix)]
+    sync_directory(
+        locator
+            .parent()
+            .context("self-cache locator has no parent")?,
+    )?;
+    Ok(())
 }
 
 /// Render a generation path the way the shell that reads the locator can use it.
@@ -297,7 +291,9 @@ mod tests {
 
     use anyhow::{Result, anyhow};
 
-    use super::{CacheManifest, layout, publish, publish_with_activation, shell_readable};
+    use super::{
+        CacheManifest, activate, layout, publish, publish_with_activation, shell_readable,
+    };
     use crate::config::XtaskCacheConfig;
 
     /// The locator is read by the justfile's `sh`, which accepts a leading slash
@@ -347,6 +343,25 @@ generation_grace_secs = 3600
         };
         let manifest = CacheManifest::from_roots(&root, &config, vec![PathBuf::from("xtask")])?;
         Ok((temp, root, manifest))
+    }
+
+    #[test]
+    fn occupied_locator_staging_preserves_the_active_locator() -> Result<()> {
+        let (_temp, root, manifest) = fixture()?;
+        let source = root.join("source");
+        fs::write(&source, b"binary")?;
+        publish(&root, &source, &manifest)?;
+        let locator = layout::locator(&root)?;
+        let before = fs::read(&locator)?;
+        let temporary = locator.with_file_name("active.occupied");
+        fs::write(&temporary, b"another writer")?;
+
+        let error = activate(&root, &root.join("new"), "occupied").unwrap_err();
+
+        assert!(format!("{error:#}").contains("create staged file"));
+        assert_eq!(fs::read(locator)?, before);
+        assert_eq!(fs::read(temporary)?, b"another writer");
+        Ok(())
     }
 
     #[test]

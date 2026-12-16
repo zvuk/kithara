@@ -11,7 +11,7 @@ use num_traits::ToPrimitive;
 use crate::TrackAnalysis;
 use crate::{
     BlobError,
-    blob::{Reader, energy::read_layout},
+    blob::{Blob, Reader, Writer, energy::read_layout},
 };
 
 /// Raw interleaved PCM from its first source frame.
@@ -23,29 +23,32 @@ pub(crate) type SegmentSums = (u64, u32, f64, f64);
 /// Measured frames, per-segment weighted and unweighted power sums, the raw
 /// PCM later measurements still need, and the running true peak.
 pub(crate) struct LoudnessResume {
-    pub(crate) segment: NonZeroU32,
+    pub(crate) sample_rate: NonZeroU32,
     pub(crate) layout: Option<ChannelLayout>,
     pub(crate) measured: Vec<Range<u64>>,
     pub(crate) retained: Vec<RetainedBlock>,
     pub(crate) segments: Vec<SegmentSums>,
     pub(crate) peak: f32,
+    pub(crate) continuous: Option<ContinuousResume>,
 }
 
 impl LoudnessResume {
     pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, BlobError> {
-        let segment = NonZeroU32::new(reader.read_u32()?).ok_or(BlobError::Corrupt)?;
+        let sample_rate = NonZeroU32::new(reader.read_u32()?).ok_or(BlobError::Corrupt)?;
         let layout = read_layout(reader)?;
         let peak = reader.read_f32()?;
         let measured = read_measured(reader)?;
         let segments = read_segments(reader)?;
         let retained = read_retained(reader)?;
+        let continuous = ContinuousResume::read(reader)?;
         let resume = Self {
-            segment,
+            sample_rate,
             layout,
             measured,
             retained,
             segments,
             peak,
+            continuous,
         };
         resume.validate()?;
         Ok(resume)
@@ -89,10 +92,13 @@ impl LoudnessResume {
                 .any(|(_, block)| !block.len().is_multiple_of(channels))
             || self.segments.iter().any(|(_, frames, k_power, raw_power)| {
                 *frames == 0
-                    || *frames > self.segment.get()
+                    || *frames > self.sample_rate.get().div_ceil(10)
                     || [k_power, raw_power]
                         .iter()
                         .any(|power| !power.is_finite() || **power < 0.0)
+            })
+            || self.continuous.as_ref().is_some_and(|state| {
+                state.cursor > 0 && self.layout.is_none() || !state.sane(self.layout)
             })
         {
             return Err(BlobError::Corrupt);
@@ -110,7 +116,10 @@ impl LoudnessResume {
                 return Err(BlobError::Corrupt);
             }
         }
-        let segment = u64::from(self.segment.get());
+        if self.sample_rate != analysis.source_sample_rate() {
+            return Err(BlobError::Corrupt);
+        }
+        let rate = u64::from(self.sample_rate.get());
         let mut counted: BTreeMap<u64, u64> = BTreeMap::new();
         for run in &self.measured {
             if !coverage.covers(run) {
@@ -118,8 +127,11 @@ impl LoudnessResume {
             }
             let mut start = run.start;
             while start < run.end {
-                let index = start / segment;
-                let stop = run.end.min((index + 1) * segment);
+                let index = crate::artifact::weighted::segment_index(start, rate)
+                    .ok_or(BlobError::Corrupt)?;
+                let span = crate::artifact::weighted::segment_range(index, rate)
+                    .ok_or(BlobError::Corrupt)?;
+                let stop = run.end.min(span.end);
                 *counted.entry(index).or_default() += stop - start;
                 start = stop;
             }
@@ -132,8 +144,149 @@ impl LoudnessResume {
         if stored != counted {
             return Err(BlobError::Corrupt);
         }
+        self.validate_continuous_prefix(analysis)
+    }
+
+    /// Continuous filter state must stand at the snapshot's measured source prefix.
+    #[cfg(feature = "analysis-loudness")]
+    fn validate_continuous_prefix(&self, analysis: &TrackAnalysis) -> Result<(), BlobError> {
+        if let Some(state) = &self.continuous {
+            let prefix = match self.measured.as_slice() {
+                [] => 0,
+                [run] if run.start == 0 => run.end,
+                _ => return Err(BlobError::Corrupt),
+            };
+            if state.cursor != prefix
+                || !self.retained.is_empty()
+                || !analysis.coverage().covers(&(0..state.cursor))
+            {
+                return Err(BlobError::Corrupt);
+            }
+        }
         Ok(())
     }
+}
+
+type StoredPower = (Range<u64>, f64);
+
+/// Filter delays, bounded power history and declared bar sums of an ordered K pass.
+pub(crate) struct ContinuousResume {
+    pub(crate) revision: u64,
+    pub(crate) cursor: u64,
+    pub(crate) bars: Vec<StoredPower>,
+    pub(crate) samples: Box<[f64]>,
+    pub(crate) windows: Vec<StoredPower>,
+    pub(crate) delays: Vec<[f64; 4]>,
+    pub(crate) lead: Box<[f32]>,
+}
+
+impl ContinuousResume {
+    fn sane(&self, layout: Option<ChannelLayout>) -> bool {
+        let channels = layout.map_or(0, ChannelLayout::channels);
+        let finite = |value: f64| value.is_finite() && value >= 0.0;
+        (if self.cursor == 0 {
+            self.delays.is_empty()
+        } else {
+            usize::from(channels) == self.delays.len()
+        }) && self.delays.iter().flatten().all(|state| state.is_finite())
+            && self.lead.iter().all(|sample| sample.is_finite())
+            && self.lead.len()
+                == usize::try_from(self.cursor.min(15)).unwrap_or(0) * usize::from(channels)
+            && self.bars.iter().all(|(_, sum)| finite(*sum))
+            && self.samples.iter().all(|sample| finite(*sample))
+            && self.windows.iter().all(|(_, power)| finite(*power))
+    }
+
+    fn read(reader: &mut Reader<'_>) -> Result<Option<Self>, BlobError> {
+        let bytes = reader.read_slice(reader.remaining())?;
+        if bytes.is_empty() {
+            Ok(None)
+        } else {
+            crate::blob::from_bytes(bytes).map(Some)
+        }
+    }
+}
+
+impl Blob for ContinuousResume {
+    const VERSION: u32 = 1;
+
+    fn encode(&self, writer: &mut Writer<'_>) {
+        writer.write_u64(self.revision);
+        writer.write_u64(self.cursor);
+        writer.write_len(self.bars.len());
+        for (range, sum) in &self.bars {
+            writer.write_u64(range.start);
+            writer.write_u64(range.end);
+            writer.write_f64(*sum);
+        }
+        writer.write_len(self.samples.len());
+        for sample in &self.samples {
+            writer.write_f64(*sample);
+        }
+        writer.write_len(self.windows.len());
+        for (range, power) in &self.windows {
+            writer.write_u64(range.start);
+            writer.write_u64(range.end);
+            writer.write_f64(*power);
+        }
+        writer.write_len(self.delays.len());
+        for delay in &self.delays {
+            for state in delay {
+                writer.write_f64(*state);
+            }
+        }
+        writer.write_samples(&self.lead);
+    }
+
+    fn decode(reader: &mut Reader<'_>) -> Result<Self, BlobError> {
+        let revision = reader.read_u64()?;
+        let cursor = reader.read_u64()?;
+        let bars = read_windows(reader)?;
+        let samples = read_series(reader)?;
+        let windows = read_windows(reader)?;
+        let delays = read_delays(reader)?;
+        let lead = reader.read_samples()?;
+        Ok(Self {
+            revision,
+            cursor,
+            bars,
+            samples,
+            windows,
+            delays,
+            lead,
+        })
+    }
+}
+
+/// Owned immutable rolling powers in a retained checkpoint.
+fn read_series(reader: &mut Reader<'_>) -> Result<Box<[f64]>, BlobError> {
+    let count = reader.read_count(8)?;
+    (0..count).map(|_| reader.read_f64()).collect()
+}
+
+fn read_windows(reader: &mut Reader<'_>) -> Result<Vec<StoredPower>, BlobError> {
+    let count = reader.read_count(24)?;
+    let mut windows: Vec<StoredPower> = Vec::with_capacity(Reader::capacity_for(count));
+    for _ in 0..count {
+        let start = reader.read_u64()?;
+        let end = reader.read_u64()?;
+        windows.push((start..end, reader.read_f64()?));
+    }
+    Ok(windows)
+}
+
+fn read_delays(reader: &mut Reader<'_>) -> Result<Vec<[f64; 4]>, BlobError> {
+    let count = reader.read_count(32)?;
+    let mut delays: Vec<[f64; 4]> = Vec::with_capacity(Reader::capacity_for(count));
+    for _ in 0..count {
+        delays.push([
+            reader.read_f64()?,
+            reader.read_f64()?,
+            reader.read_f64()?,
+            reader.read_f64()?,
+        ]);
+    }
+    Ok(delays)
 }
 
 fn read_measured(reader: &mut Reader<'_>) -> Result<Vec<Range<u64>>, BlobError> {
@@ -177,4 +330,27 @@ fn read_segments(reader: &mut Reader<'_>) -> Result<Vec<SegmentSums>, BlobError>
         ));
     }
     Ok(segments)
+}
+
+#[cfg(test)]
+mod tests {
+    use kithara_test_utils::kithara;
+
+    use super::{ChannelLayout, ContinuousResume};
+
+    #[kithara::test]
+    fn source_zero_requires_empty_filter_delays() {
+        let mut state = ContinuousResume {
+            revision: 1,
+            cursor: 0,
+            bars: Vec::new(),
+            samples: Box::new([]),
+            windows: Vec::new(),
+            delays: vec![[0.0; 4]],
+            lead: Box::new([]),
+        };
+        assert!(!state.sane(Some(ChannelLayout::MONO)));
+        state.delays.clear();
+        assert!(state.sane(Some(ChannelLayout::MONO)));
+    }
 }

@@ -4,7 +4,7 @@ use kithara_decode::TrackMetadata;
 use kithara_events::TrackId;
 use kithara_play::{
     Bound, CrossfadeSettings, Outbox, OutputSnapshot, PlayError, Player, SessionBeat, Settled,
-    Track, TrackCommand, TrackFactory, TrackStatus as PlayingStatus,
+    SourceFailure, Track, TrackCommand, TrackFactory, TrackStatus as PlayingStatus,
 };
 use kithara_signal::SessionFrame;
 use kithara_sync::TempoTrajectory;
@@ -624,7 +624,7 @@ where
         if !self.tracks.is_changing_source(active.item) {
             return Ok(false);
         }
-        self.fail_source_change(active.item, fault.to_string(), out)?;
+        self.fail_source_change(active.item, SourceFailure::from(fault), out)?;
         Ok(true)
     }
 
@@ -827,7 +827,7 @@ where
             && let Settled::Rejected { reason, .. } = settled
         {
             let error = QueueError::Play(super::super::hosted::refusal(reason));
-            return self.fail_source_change(id, error.to_string(), out);
+            return self.fail_source_change(id, crate::track::failure_of(&error), out);
         }
         let preloaded = active.role == Role::Preloaded;
         let leaving = active.role == Role::Leaving;
@@ -853,10 +853,10 @@ where
                 self.tracks.set_status(id, TrackStatus::Consumed);
             } else {
                 let error = QueueError::Play(super::super::hosted::refusal(reason));
-                self.tracks.fail(id, &error);
+                let failure = self.tracks.fail(id, &error);
                 self.announce(QueueEvent::TrackLoadFailed {
                     id,
-                    reason: error.to_string(),
+                    failure,
                     auto_skipped: false,
                 });
             }
@@ -873,19 +873,19 @@ where
         Ok(())
     }
 
-    /// Ends `id`'s source change on its receiver's terminal `reason`: the
+    /// Ends `id`'s source change on its receiver's terminal `failure`: the
     /// staged receiver is released and the accepted source stays current.
     fn fail_source_change(
         &mut self,
         id: TrackId,
-        reason: String,
+        failure: SourceFailure,
         out: &mut Outbox<'_>,
     ) -> Result<(), PlayError> {
         self.cancel_target(out).map_err(play_error)?;
         self.tracks.fail_source(id);
         self.announce(QueueEvent::TrackLoadFailed {
             id,
-            reason,
+            failure,
             auto_skipped: false,
         });
         Ok(())

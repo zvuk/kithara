@@ -6,7 +6,7 @@
 use hotpath::HotpathGuardBuilder;
 use kithara::{
     assets::{AssetStore, StorageBackend},
-    audio::{AudioConfig, AudioRead, AudioReadError, ReadOutcome},
+    audio::{AudioConfig, AudioRead, AudioReadError, PendingReason, ReadOutcome},
     hls::{Hls, HlsConfig},
     platform::{
         time::{Duration, Instant},
@@ -77,12 +77,16 @@ mod platform {
 
 /// Why a drain stopped.
 ///
-/// Only [`Self::Eof`] leaves a complete measurement behind. The other two
+/// Only [`Self::Eof`] leaves a complete measurement behind. Other endings
 /// truncate it, and a truncated drain cannot say whether RSS settled.
 enum DrainEnd {
     Eof,
     Failed(AudioReadError),
     Deadline,
+    Unready {
+        reason: PendingReason,
+        position: Duration,
+    },
 }
 
 /// RSS along one read of a stream to its end, and how that read finished.
@@ -104,6 +108,10 @@ impl Drain {
             DrainEnd::Failed(error) => panic!(
                 "drain failed after {:?} and {} reads: {error}",
                 self.elapsed,
+                self.samples.len(),
+            ),
+            DrainEnd::Unready { reason, position } => panic!(
+                "drain requires blocking PCM reads: {reason:?} at {position:?} after {} reads",
                 self.samples.len(),
             ),
             DrainEnd::Deadline => panic!(
@@ -137,12 +145,10 @@ fn ladder_url(server: &TestServerHelper) -> Url {
 /// Reads `audio` to the end of the stream, sampling RSS after every read that
 /// delivered frames.
 ///
-/// The reader is not paced against a clock, so the measurement window is the
-/// drain itself rather than any wall-clock span: the whole track comes out in
-/// a few seconds. That is why the samples are indexed by read below and not by
-/// elapsed time. Reads do not block, so a pending read is retried without a
-/// sample: the drain spins through hundreds of thousands of them, and sampling
-/// each one measures the growth of `samples` itself rather than of playback.
+/// The fixture must wait for producer PCM rather than return `Pending`: polling
+/// an empty worker-backed reader competes with the producer and measures the
+/// polling/diagnostic workload. Sample every successful read through natural EOF;
+/// keep the existing total deadline and reject a nonblocking fixture immediately.
 fn drain_sampling_rss<A: AudioRead>(audio: &mut A) -> Drain {
     let mut buf = vec![0f32; consts::READ_FRAMES];
     let mut samples = Vec::new();
@@ -155,7 +161,9 @@ fn drain_sampling_rss<A: AudioRead>(audio: &mut A) -> Drain {
         match audio.read(&mut buf) {
             Ok(ReadOutcome::Eof { .. }) => break DrainEnd::Eof,
             Ok(ReadOutcome::Frames { .. }) => {}
-            Ok(ReadOutcome::Pending { .. }) => continue,
+            Ok(ReadOutcome::Pending { reason, position }) => {
+                break DrainEnd::Unready { reason, position };
+            }
             Err(error) => break DrainEnd::Failed(error),
         }
         if let Some(rss) = platform::physical_memory() {
@@ -197,10 +205,11 @@ async fn test_hls_playback_rss_within_budget(
             .build();
         let config = AudioConfig::<Hls<TestPools>>::for_stream(hls_config).build();
         let worker = PlayWorker::new(PlayWorkerConfig::builder(pools).build());
-        let mut audio =
+        let audio =
             kithara_integration_tests::mock::load_audio(&worker, (config, TrackConfig::default()))
                 .await
                 .expect("audio creation");
+        let mut audio = kithara_integration_tests::mock::with_blocking_reads(audio);
 
         let drain = spawn_blocking(move || drain_sampling_rss(&mut audio))
             .await
@@ -271,10 +280,11 @@ async fn test_hls_playback_no_rss_leak(
         .build();
     let config = AudioConfig::<Hls<TestPools>>::for_stream(hls_config).build();
     let worker = PlayWorker::new(PlayWorkerConfig::builder(pools).build());
-    let mut audio =
+    let audio =
         kithara_integration_tests::mock::load_audio(&worker, (config, TrackConfig::default()))
             .await
             .expect("audio creation");
+    let mut audio = kithara_integration_tests::mock::with_blocking_reads(audio);
 
     let drain = spawn_blocking(move || drain_sampling_rss(&mut audio))
         .await
@@ -318,4 +328,56 @@ async fn rss_source() -> (TestServerHelper, Url) {
     let server = TestServerHelper::new().await;
     let url = ladder_url(&server);
     (server, url)
+}
+
+/// A nonblocking fixture fails before it can spin or produce a partial RSS score.
+#[kithara::test(native)]
+fn pending_pcm_is_not_polled_as_rss_playback() {
+    use std::num::NonZeroU32;
+
+    use kithara::signal::AudioSpec;
+
+    struct PendingReader {
+        reads: usize,
+    }
+
+    impl AudioRead for PendingReader {
+        fn position(&self) -> Duration {
+            Duration::ZERO
+        }
+
+        fn read(&mut self, _output: &mut [f32]) -> Result<ReadOutcome, AudioReadError> {
+            self.reads += 1;
+            Ok(ReadOutcome::Pending {
+                reason: PendingReason::Buffering,
+                position: self.position(),
+            })
+        }
+
+        fn read_planar<'a>(
+            &mut self,
+            _output: &'a mut [&'a mut [f32]],
+        ) -> Result<ReadOutcome, AudioReadError> {
+            self.read(&mut [])
+        }
+
+        fn spec(&self) -> AudioSpec {
+            AudioSpec::stereo(NonZeroU32::new(48_000).expect("test sample rate is nonzero"))
+        }
+    }
+
+    let mut audio = PendingReader { reads: 0 };
+    let drain = drain_sampling_rss(&mut audio);
+    assert!(matches!(
+        drain.end,
+        DrainEnd::Unready {
+            reason: PendingReason::Buffering,
+            position: Duration::ZERO,
+        }
+    ));
+    assert_eq!(audio.reads, 1, "pending PCM is never busy-polled");
+    assert!(
+        drain.samples.is_empty(),
+        "pending reads are not RSS samples"
+    );
 }

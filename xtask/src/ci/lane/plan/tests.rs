@@ -650,6 +650,10 @@ fn mobile_review_checks_scope_by_closure_and_carry_required_reports() {
 #[test]
 fn mobile_closure_harness_and_compiled_deps_select_expected_checks() {
     const SHARED_PATHS: &[&str] = &[
+        ".gitlab-ci.yml",
+        ".gitlab/ci/common.yml",
+        ".gitlab/ci/pipeline.yml",
+        ".gitlab/ci/verdict.yml",
         ".config/just/ci.just",
         ".config/just/platform.just",
         ".config/just/tooling.just",

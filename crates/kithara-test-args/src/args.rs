@@ -1,4 +1,4 @@
-use proc_macro2::Span;
+use proc_macro2::{Span, TokenStream};
 use syn::{
     Error, Ident, Token,
     parse::{Parse, ParseStream},
@@ -42,6 +42,8 @@ pub struct TestArgs {
     platform: Vec<PlatformEntry>,
     /// Cargo feature required for every case emitted by this function.
     feature: Option<syn::LitStr>,
+    /// Ignore every emitted test where this `cfg` predicate holds.
+    ignore: Option<(TokenStream, syn::LitStr)>,
 }
 
 impl TestArgs {
@@ -112,6 +114,21 @@ impl TestArgs {
                 syn::parenthesized!(content in input);
                 let value: syn::LitStr = content.parse()?;
                 self.set_tracing_filter(Some(value.value()));
+            }
+            "ignore" => {
+                let content;
+                syn::parenthesized!(content in input);
+                let condition = crate::platform::cfg_predicate(&content.parse()?)?;
+                content.parse::<Token![,]>()?;
+                let reason: syn::LitStr = content.parse()?;
+                if !content.is_empty() {
+                    return Err(content
+                        .error("unexpected tokens after `ignore(<predicate>, \"<reason>\")`"));
+                }
+                if self.ignore.is_some() {
+                    return Err(Error::new(ident.span(), "ignore is repeated"));
+                }
+                self.ignore = Some((condition, reason));
             }
             other => {
                 return Err(Error::new(

@@ -1,11 +1,10 @@
 use std::{fmt::Display, fs::File, io::Read, path::PathBuf};
 
-use kithara_abr::Abr;
 use kithara_assets::{
     AcquisitionResult, AssetReader, AssetResource, AssetWriter, ReadSide, ResourceKey, WriteSide,
 };
 use kithara_bufpool::HasPool;
-use kithara_download::{FetchCmd, Peer};
+use kithara_download::FetchCmd;
 use kithara_net::{Headers, NetError};
 use kithara_platform::{
     CancelScope, CancelToken,
@@ -17,7 +16,10 @@ use tracing::warn;
 use url::Url;
 
 use super::{ArtifactDocument, ArtifactRequest};
-use crate::resource::{PlaybackResamplerBackend, ResourceConfig, ResourceSrc};
+use crate::{
+    peer::FetchPeer,
+    resource::{PlaybackResamplerBackend, ResourceConfig, ResourceSrc},
+};
 
 /// Largest document any artifact may arrive as. An analysis document or a
 /// cover is a summary of a track, not a second copy of it: anything past this
@@ -286,7 +288,7 @@ where
         let token = scope.token();
         let fetch = async {
             let handle = downloader.register(
-                Arc::new(ArtifactPeer {
+                Arc::new(FetchPeer {
                     cancel: scope.token(),
                 }),
                 None,
@@ -474,18 +476,3 @@ fn read_capped(path: &PathBuf) -> std::io::Result<Capped> {
     }
     Ok(Capped::Bytes(bytes))
 }
-
-/// The downloader peer one artifact document is read over. It has no variants
-/// and no buffer to report: it exists so the fetch rides the shared client and
-/// dies with the token it was read under.
-struct ArtifactPeer {
-    cancel: CancelToken,
-}
-
-impl Abr for ArtifactPeer {
-    fn cancel(&self) -> CancelToken {
-        self.cancel.clone()
-    }
-}
-
-impl Peer for ArtifactPeer {}

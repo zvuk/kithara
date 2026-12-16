@@ -20,7 +20,7 @@ mod wake;
 pub mod mock;
 
 pub use activity::{Activity, ActivityWriter};
-pub use error::{SourceError, StreamError, StreamResult};
+pub use error::{SourceError, StreamError, StreamResult, net_refusal};
 pub use hooks::{BoxedEventSink, ReaderChunkSignal, ReaderEventSink, ReaderSeekSignal};
 pub use kithara_storage::WaitOutcome;
 pub use media::{AudioCodec, ContainerFormat, MediaInfo, id3v2_tag_len, needs_exact_byte_sizes};

@@ -129,7 +129,7 @@ impl<T: StreamType> Stream<T> {
                     return Err(StreamReadError::Source(error));
                 }
                 Err(e) => {
-                    return Err(StreamReadError::Source(IoError::other(e.to_string())));
+                    return Err(StreamReadError::Source(IoError::other(e)));
                 }
             };
             match wait_outcome {
@@ -147,7 +147,7 @@ impl<T: StreamType> Stream<T> {
             match self
                 .source
                 .read_at(pos, buf)
-                .map_err(|e| StreamReadError::Source(IoError::other(e.to_string())))?
+                .map_err(|e| StreamReadError::Source(IoError::other(e)))?
             {
                 ReadOutcome::Bytes(count) => {
                     hang_reset!();

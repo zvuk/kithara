@@ -11,7 +11,7 @@ use kithara::{
         sync::Arc,
         time::{Duration, Instant, timeout},
     },
-    play::{PlayWorker, PlayWorkerConfig, ResourceConfig, ResourceSrc},
+    play::{PlayWorker, PlayWorkerConfig, ResourceConfig, ResourceSrc, SourceFailure},
     queue::{Queue, QueueConfig, QueueControl, QueueEvent, TrackSource, TrackStatus, Transition},
 };
 use kithara_integration_tests::{
@@ -30,7 +30,7 @@ async fn wait_for_failed(
     queue: &QueueControl<TestPools>,
     id: TrackId,
     deadline: Duration,
-) -> Result<String, String> {
+) -> Result<SourceFailure, String> {
     if let Some(entry) = queue.track(id)
         && let TrackStatus::Failed(err) = &entry.status
     {
@@ -131,7 +131,10 @@ async fn stalled_master_playlist_fails_load(
     let err = wait_for_failed(&mut rx, &queue, id, Duration::from_secs(30))
         .await
         .unwrap_or_else(|e| panic!("{e}"));
-    assert!(!err.is_empty(), "Failed status must carry a typed error");
+    assert!(
+        !err.detail.is_empty(),
+        "Failed status must carry a typed error"
+    );
 
     tick_handle.stop().await;
     queue.close().await;

@@ -7,7 +7,7 @@ use kithara::{
     assets::{AssetStore, StorageBackend},
     audio::{AudioConfig, AudioControl, AudioRead, AudioSession, ReadOutcome},
     hls::{Hls, HlsConfig},
-    platform::{CancelToken, sync::Arc, time::Duration, tokio::task::spawn_blocking},
+    platform::{sync::Arc, time::Duration, tokio::task::spawn_blocking},
     play::{PlayWorker, PlayWorkerConfig, TrackConfig},
     stream::{AudioCodec, ContainerFormat, MediaInfo, Stream},
 };
@@ -25,7 +25,7 @@ use kithara_test_fixtures::{
     },
     signal::{self, SignalDirection as Direction, detect_direction},
 };
-use kithara_test_utils::{TestTempDir, Xorshift64};
+use kithara_test_utils::{CancelOnDrop, TestTempDir, Xorshift64};
 use num_traits::AsPrimitive;
 use tracing::{info, warn};
 
@@ -475,12 +475,18 @@ async fn stress_seek_lifecycle_with_zero_reset(
     info!(%url, "HLS server ready");
 
     let temp_dir = TestTempDir::new();
-    let cancel = CancelToken::never();
+    let shutdown = CancelOnDrop::new();
+    let cancel = shutdown.token();
     let pools = pools();
-    let worker = PlayWorker::new(
-        PlayWorkerConfig::builder(pools.clone())
-            .cancel(cancel.clone())
-            .build(),
+    // First field drops first: cancel the pipeline, then join the worker.
+    // The pair itself drops after the audio handle and before `temp_dir`.
+    let pipeline = (
+        shutdown,
+        PlayWorker::new(
+            PlayWorkerConfig::builder(pools.clone())
+                .cancel(cancel.clone())
+                .build(),
+        ),
     );
 
     let store = if ephemeral {
@@ -517,7 +523,7 @@ async fn stress_seek_lifecycle_with_zero_reset(
             .build(),
         TrackConfig::builder().block_on_underrun(true).build(),
     );
-    let mut audio = kithara_integration_tests::mock::load_audio(&worker, config)
+    let mut audio = kithara_integration_tests::mock::load_audio(&pipeline.1, config)
         .await
         .expect("create Audio pipeline");
 

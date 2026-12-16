@@ -12,7 +12,7 @@ default = ["ffmpeg", "fdk-aac", "client-reqwest", "tls-rustls"]
 # In-tree fdk-aac, built from vendored sources: HE-AAC v1/v2 offline and the
 # streaming AAC-LC the live broadcast runs on. Carries no system dependency,
 # so a distributed binary needs nothing installed on the user's machine.
-fdk-aac = ["dep:fdk-aac-sys"]
+fdk-aac = ["dep:fdk-aac-sys", "dep:kithara-dsp"]
 # FFmpeg: byte encoding, FLAC, and offline AAC-LC fixtures. Android links
 # the target libraries statically; other native targets use system FFmpeg.
 ffmpeg = ["dep:ffmpeg-next", "dep:tempfile"]
@@ -45,6 +45,7 @@ tracing = { workspace = true }
 ffmpeg-next = { workspace = true, optional = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+kithara-dsp = { workspace = true, optional = true }
 kithara-workspace-hack = { version = "0.0.1-alpha5", path = "../kithara-workspace-hack" }
 
 fdk-aac-sys = { workspace = true, optional = true }

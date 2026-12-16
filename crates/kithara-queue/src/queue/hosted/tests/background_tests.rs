@@ -1,10 +1,15 @@
-use std::num::NonZeroUsize;
+use std::{
+    io::Error as IoError,
+    num::{NonZeroU16, NonZeroUsize},
+};
 
 use kithara_command::{Batch, ChannelConfig, channel};
 use kithara_decode::DecodeError;
 use kithara_events::EventReceiver;
-use kithara_play::{LoadRefusal, Position, Settled, Track, TrackSettingsChange};
+use kithara_net::NetError;
+use kithara_play::{LoadRefusal, Position, Settled, SourceFailureKind, Track, TrackSettingsChange};
 use kithara_render::{Dispatched, DispatcherCommand, Loaded, ServiceClass};
+use kithara_stream::{AudioCodec, SourceError as StreamSourceError};
 
 use super::*;
 use crate::{
@@ -641,7 +646,7 @@ async fn an_unsupported_codec_fails_before_select(#[by_ref] worker_owner: &Worke
         .resume(seq, (), ())
         .expect("background open")
         .refuse(LoadRefusal::Open(DecodeError::UnsupportedCodec {
-            codec: kithara_stream::AudioCodec::AacLc,
+            codec: AudioCodec::AacLc,
         }));
     settle_dispatcher(&mut queue, &mut rig);
     assert!(matches!(
@@ -657,6 +662,103 @@ async fn an_unsupported_codec_fails_before_select(#[by_ref] worker_owner: &Worke
     );
     drop((queue, rig));
     dir.finish().await;
+}
+
+/// A refused background open settles the track and its failure event with the
+/// kind its typed cause classifies as. Authorization failures end the load
+/// there: they are never causes a later ask can answer.
+#[kithara::test(tokio)]
+#[case::unsupported_codec(
+    LoadRefusal::Open(DecodeError::UnsupportedCodec { codec: AudioCodec::AacLc }),
+    SourceFailureKind::UnsupportedMedia
+)]
+#[case::auth_401(http(401, None), SourceFailureKind::AuthExpired)]
+#[case::forbidden_403(http(403, None), SourceFailureKind::Forbidden)]
+#[case::not_found_404(http(404, None), SourceFailureKind::Unavailable)]
+#[case::rate_limited_429(
+    http(429, Some(30)),
+    SourceFailureKind::RateLimited { retry_after_secs: Some(30) }
+)]
+#[case::drm_refusal(drm_refusal(), SourceFailureKind::DrmKeyRefused)]
+async fn a_refused_background_open_settles_the_typed_failure_kind(
+    #[by_ref] worker_owner: &WorkerOwner,
+    #[case] refusal: LoadRefusal,
+    #[case] expected: SourceFailureKind,
+) {
+    let (mut queue, mut rig, dir) = empty_queue(&worker_owner.0);
+    let ids = append(&mut queue, &mut rig, &dir, 2);
+    let seq = load_seq(&queue, ids[1]);
+    let mut receiver = queue.subscribe::<QueueEvent>();
+    hold_loads(&mut queue, &mut rig);
+    rig.opens
+        .resume(seq, (), ())
+        .expect("background open")
+        .refuse(refusal);
+    settle_dispatcher(&mut queue, &mut rig);
+    let status = queue.track(ids[1]).expect("record").status;
+    assert!(
+        matches!(status, TrackStatus::Failed(ref failure) if failure.kind == expected),
+        "{status:?}"
+    );
+    assert!(events(&mut receiver).iter().any(|event| matches!(
+        event,
+        QueueEvent::TrackLoadFailed { id, failure, auto_skipped: false }
+            if *id == ids[1] && failure.kind == expected
+    )));
+    drop((queue, rig));
+    dir.finish().await;
+}
+
+/// An open the server refused with `status`, wrapped the way a reader reports it.
+fn http(status: u16, retry_after_secs: Option<u64>) -> LoadRefusal {
+    LoadRefusal::Open(DecodeError::Io {
+        source: IoError::other(NetError::Status {
+            status: NonZeroU16::new(status).expect("non-zero HTTP status"),
+            url: None,
+            body: Some("server rejected request".to_owned()),
+            retry_after_secs,
+        }),
+    })
+}
+
+/// A selected track the server rate-limits settles with its hint instead of
+/// asking again. The selection wants the track, but a 429 is an answer rather
+/// than an outage, and reopening against its `Retry-After` would hammer the
+/// server without end.
+#[kithara::test(tokio)]
+async fn a_rate_limited_selected_open_settles_with_the_hint(#[by_ref] worker_owner: &WorkerOwner) {
+    let (mut queue, mut rig, dir) = empty_queue(&worker_owner.0);
+    let ids = append(&mut queue, &mut rig, &dir, 2);
+    let mut receiver = queue.subscribe::<QueueEvent>();
+    select(&mut queue, &mut rig, ids[1]);
+    hold_loads(&mut queue, &mut rig);
+    let seq = load_seq(&queue, ids[1]);
+    rig.opens
+        .resume(seq, (), ())
+        .expect("selected open")
+        .refuse(http(429, Some(30)));
+    settle_dispatcher(&mut queue, &mut rig);
+    let status = queue.track(ids[1]).expect("record").status;
+    assert!(
+        matches!(status, TrackStatus::Failed(ref failure) if failure.kind == SourceFailureKind::RateLimited { retry_after_secs: Some(30) }),
+        "{status:?}"
+    );
+    assert!(events(&mut receiver).iter().any(|event| matches!(
+        event,
+        QueueEvent::TrackLoadFailed { id, failure, auto_skipped: false }
+            if *id == ids[1] && failure.kind == SourceFailureKind::RateLimited { retry_after_secs: Some(30) }
+    )));
+    drop((queue, rig));
+    dir.finish().await;
+}
+
+/// An open whose key request the license server refused.
+fn drm_refusal() -> LoadRefusal {
+    LoadRefusal::Open(DecodeError::Io {
+        source: IoError::other(StreamSourceError::KeyProcessing(
+            "license refused".to_owned(),
+        )),
+    })
 }
 
 #[kithara::test(tokio)]

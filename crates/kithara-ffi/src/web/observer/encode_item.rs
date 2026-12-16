@@ -1,7 +1,10 @@
 use js_sys::{Array, Object, Reflect};
 use wasm_bindgen::JsValue;
 
-use super::marshal::{consts::KIND, set_bool, set_f64, set_opt_f64, set_opt_str, set_str};
+use super::marshal::{
+    consts::{FAILURE, KIND},
+    set_bool, set_f64, set_failure, set_opt_f64, set_opt_str, set_str, set_u64,
+};
 use crate::types::{
     FfiAudioCodecKind, FfiCancelReason, FfiContainerKind, FfiDecodeErrorClass, FfiDecodeErrorKind,
     FfiDecoderBackend, FfiDecoderChangeCause, FfiFrameDomain, FfiItemEvent, FfiItemStatus,
@@ -41,9 +44,9 @@ pub(crate) fn encode_item_event(event: &FfiItemEvent) -> JsValue {
         FfiItemEvent::DidReachEnd => set_str(&obj, KIND, "DidReachEnd"),
         FfiItemEvent::DidFail => set_str(&obj, KIND, "DidFail"),
         FfiItemEvent::DidStall => set_str(&obj, KIND, "DidStall"),
-        FfiItemEvent::Error { error } => {
+        FfiItemEvent::Error { failure } => {
             set_str(&obj, KIND, "Error");
-            set_str(&obj, "error", error);
+            set_failure(&obj, FAILURE, failure);
         }
         FfiItemEvent::DecoderChanged {
             backend,
@@ -97,7 +100,7 @@ pub(crate) fn encode_item_event(event: &FfiItemEvent) -> JsValue {
         } => {
             set_str(&obj, KIND, "DecodeError");
             set_str(&obj, "class", decode_error_class_str(*class));
-            set_str(&obj, "decode_kind", decode_error_kind_str(*kind));
+            set_decode_kind(&obj, *kind);
             set_opt_str(&obj, "codec", codec.map(audio_codec_kind_str));
             set_str(&obj, "detail", detail);
         }
@@ -182,7 +185,7 @@ pub(crate) fn encode_item_event(event: &FfiItemEvent) -> JsValue {
             set_str(&obj, "reason", track_failure_kind_str(reason));
             match reason {
                 FfiTrackFailureKind::Decode { kind } => {
-                    set_str(&obj, "decode_kind", decode_error_kind_str(*kind));
+                    set_decode_kind(&obj, *kind);
                 }
                 FfiTrackFailureKind::RecreateFailed { offset } => {
                     set_f64(&obj, "offset", num_traits::cast(*offset).unwrap_or(0.0));
@@ -577,6 +580,30 @@ fn decode_error_class_str(class: FfiDecodeErrorClass) -> &'static str {
     }
 }
 
+/// Set `decode_kind` to the kind's wire name, plus the refused fetch's
+/// status and `Retry-After` hint as sibling fields so the payload survives
+/// the worker channel losslessly.
+fn set_decode_kind(obj: &Object, kind: FfiDecodeErrorKind) {
+    set_str(obj, "decode_kind", decode_error_kind_str(kind));
+    if let FfiDecodeErrorKind::Refused {
+        status,
+        retry_after_secs,
+    } = kind
+    {
+        set_f64(obj, "decode_status", f64::from(status));
+        match retry_after_secs {
+            Some(secs) => set_u64(obj, "decode_retry_after_secs", secs),
+            None => {
+                let _ = Reflect::set(
+                    obj,
+                    &JsValue::from_str("decode_retry_after_secs"),
+                    &JsValue::NULL,
+                );
+            }
+        }
+    }
+}
+
 fn decode_error_kind_str(kind: FfiDecodeErrorKind) -> &'static str {
     match kind {
         FfiDecodeErrorKind::Io => "Io",
@@ -592,6 +619,7 @@ fn decode_error_kind_str(kind: FfiDecodeErrorKind) -> &'static str {
         FfiDecodeErrorKind::BackendStatus => "BackendStatus",
         FfiDecodeErrorKind::Interrupted => "Interrupted",
         FfiDecodeErrorKind::Backend => "Backend",
+        FfiDecodeErrorKind::Refused { .. } => "Refused",
         FfiDecodeErrorKind::Unknown => "Unknown",
     }
 }

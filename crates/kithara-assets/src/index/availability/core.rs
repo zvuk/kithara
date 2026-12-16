@@ -1,6 +1,10 @@
 #![forbid(unsafe_code)]
 
-use std::{collections::HashMap, ops::Range, path::PathBuf};
+use std::{
+    collections::{BTreeMap, HashMap},
+    ops::Range,
+    path::PathBuf,
+};
 
 use arc_swap::ArcSwap;
 use dashmap::DashMap;
@@ -46,6 +50,13 @@ impl Availability {
             return true;
         }
         self.ranges.gaps(range).next().is_none()
+    }
+
+    fn present_bytes(&self) -> u64 {
+        self.ranges
+            .iter()
+            .map(|range| range.end - range.start)
+            .fold(0u64, u64::saturating_add)
     }
 
     pub(super) fn insert(&mut self, range: Range<u64>) -> bool {
@@ -299,6 +310,73 @@ impl AvailabilityIndex {
             } => (asset_root, rel_path),
             ResourceKeyKind::Absolute(path) => (consts::ABSOLUTE_ROOT, path.to_str().unwrap_or("")),
         }
+    }
+
+    /// `true` when a required resource is absent or not committed.
+    ///
+    /// An empty `required` list has nothing missing.
+    pub(crate) fn offline_payload_missing(&self, asset_root: &str, required: &[String]) -> bool {
+        if required.is_empty() {
+            return false;
+        }
+        let tree = self.inner.state.assets.load();
+        let Some(asset) = tree.get(asset_root) else {
+            return true;
+        };
+        required.iter().any(|rel| {
+            !asset
+                .get(rel.as_str())
+                .is_some_and(|entry| entry.load().committed)
+        })
+    }
+
+    /// Sum of committed final lengths for `required`, or every committed
+    /// resource under `asset_root` when `required` is empty.
+    pub(crate) fn verified_committed_bytes(&self, asset_root: &str, required: &[String]) -> u64 {
+        let tree = self.inner.state.assets.load();
+        let Some(asset) = tree.get(asset_root) else {
+            return 0;
+        };
+        let bytes = |rel: &str| -> u64 {
+            asset.get(rel).map_or(0, |entry| {
+                let avail = entry.load();
+                if avail.committed {
+                    avail.final_len.unwrap_or(0)
+                } else {
+                    0
+                }
+            })
+        };
+        if required.is_empty() {
+            asset.keys().map(|rel| bytes(rel)).sum()
+        } else {
+            required.iter().map(|rel| bytes(rel)).sum()
+        }
+    }
+
+    /// One coherent byte-count snapshot per resource under an asset root.
+    pub(crate) fn offline_resource_bytes(&self, root: &str) -> BTreeMap<String, u64> {
+        let tree = self.inner.state.assets.load();
+        let Some(asset) = tree.get(root) else {
+            return BTreeMap::new();
+        };
+        asset
+            .iter()
+            .map(|(path, entry)| (path.clone(), entry.load().present_bytes()))
+            .collect()
+    }
+
+    /// Verified present bytes, including an active transfer's ranges.
+    pub(crate) fn offline_bytes(&self, root: &str, required: &[String]) -> u64 {
+        let tree = self.inner.state.assets.load();
+        let Some(asset) = tree.get(root) else {
+            return 0;
+        };
+        asset
+            .iter()
+            .filter(|(path, _)| required.is_empty() || required.contains(path))
+            .map(|(_, entry)| entry.load().present_bytes())
+            .fold(0u64, u64::saturating_add)
     }
 
     /// Keep only the entries `keep` accepts, by asset root and relative path.
