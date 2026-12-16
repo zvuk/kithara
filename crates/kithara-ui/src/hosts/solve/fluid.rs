@@ -79,8 +79,8 @@ fn pin_bounded(items: &[Item], allocations: &mut [Allocation], axis: Axis, mut p
             };
             if let Some(extent) = pin {
                 *allocation = Allocation {
-                    is_pinned: true,
                     extent,
+                    is_pinned: true,
                 };
                 pinned_extent += f64::from(extent);
                 pinned_any = true;

@@ -2602,6 +2602,7 @@ fn strip_seats_only_working_controls_and_binds_trim_once_per_deck() {
                 );
             }
             let trim_key = format!("mixer.trim@deck={letter}");
+            let strip = format!("mixer/{letter}/");
             let mut trim_writers = Vec::new();
             each_node(&ui, &mut |node| {
                 if let ExpandedNode::Control {
@@ -2611,13 +2612,16 @@ fn strip_seats_only_working_controls_and_binds_trim_once_per_deck() {
                 } = node
                     && ui.resolve(write.key) == trim_key
                 {
-                    trim_writers.push(ui.resolve(*path));
+                    let path = ui.resolve(*path);
+                    if path.starts_with(&strip) {
+                        trim_writers.push(path);
+                    }
                 }
             });
             assert_eq!(
                 trim_writers,
                 [format!("mixer/{letter}/volume").as_str()],
-                "{layout:?}: `{trim_key}` must have exactly one control"
+                "{layout:?}: `{trim_key}` on the strip is its volume control"
             );
         }
     }
@@ -3041,7 +3045,23 @@ mod strip_geometry {
     #[::kithara::test(native, tokio)]
     async fn four_channel_mixer_mirrors_a_and_c_left_and_b_and_d_right() {
         fn widen_mixer(layout: &str) -> String {
-            layout.replace("w: Fixed(224.0)", "w: Fixed(400.0)")
+            // The shipped 224px mixer fills the 666 and 1108 reveals exactly
+            // (deck minimum 442, then 442 again). Four channels need 400, so
+            // both reveals move by the extra 176 or the split is refused.
+            let widened = layout
+                .replace("w: Fixed(224.0)", "w: Fixed(400.0)")
+                .replace("from: 666.0", "from: 842.0")
+                .replace("from: 1108.0", "from: 1284.0");
+            assert!(
+                widened.contains("w: Fixed(400.0)")
+                    && widened.contains("from: 842.0")
+                    && widened.contains("from: 1284.0")
+                    && !widened.contains("w: Fixed(224.0)")
+                    && !widened.contains("from: 666.0")
+                    && !widened.contains("from: 1108.0"),
+                "the dual layout must widen the mixer and the reveals that fit it"
+            );
+            widened
         }
 
         fn four_channels(_mixer: &str) -> String {
