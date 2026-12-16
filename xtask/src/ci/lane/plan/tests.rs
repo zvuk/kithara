@@ -1071,4 +1071,30 @@ fn gitlab_env_verification_rejects_forged_admission_flags_and_emits_verified_dot
 
     let draft_dotenv = super::frontend::gitlab_dotenv(&draft_gitlab).unwrap();
     assert!(draft_dotenv.contains("KITHARA_PR_TESTS=filter = \"all()\"\n"));
+
+    let mut multiline_request = plan_request(&["linux-lint"]);
+    multiline_request.kind = PipelineKind::Branch;
+    multiline_request.draft_tests =
+        Some("crates = [\"kithara-net\"]\nfilter = \"all()\"".to_owned());
+    let multiline_policy = policy(&catalog, &multiline_request);
+    let multiline_plan = resolve(&catalog, &ext.ci, multiline_request, &multiline_policy).unwrap();
+    let multiline_gitlab = super::frontend::project(
+        &catalog,
+        &ext.ci,
+        &multiline_plan,
+        Fleet::Gitlab,
+        None,
+        None,
+    )
+    .unwrap();
+    let multiline_matching: BTreeMap<String, String> = multiline_gitlab["variables"]
+        .as_object()
+        .unwrap()
+        .iter()
+        .map(|(key, value)| (key.clone(), value.as_str().unwrap().to_owned()))
+        .collect();
+    assert!(super::frontend::verify_gitlab_vars(&multiline_gitlab, &multiline_matching).is_ok());
+    let multiline_dotenv = super::frontend::gitlab_dotenv(&multiline_gitlab).unwrap();
+    assert!(multiline_dotenv.starts_with("KITHARA_PLAN_VERIFIED=1\n"));
+    assert!(!multiline_dotenv.contains("KITHARA_PR_TESTS="));
 }

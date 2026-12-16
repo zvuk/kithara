@@ -128,10 +128,13 @@ pub(super) fn gitlab_dotenv(resolved: &Value) -> Result<String> {
         let value = value
             .as_str()
             .with_context(|| format!("GitLab projection variable {key} must be a string"))?;
-        ensure!(
-            !value.contains('\n') && !value.contains('\r'),
-            "GitLab dotenv variable {key} cannot contain newlines"
-        );
+        if value.contains('\n') || value.contains('\r') {
+            ensure!(
+                key == "KITHARA_PR_TESTS",
+                "GitLab dotenv variable {key} cannot contain newlines"
+            );
+            continue;
+        }
         output.push_str(key);
         output.push('=');
         output.push_str(value);
