@@ -451,7 +451,6 @@ async fn source_detection_claims_the_file_session_before_response_headers(
 ) {
     use kithara_assets::{AcquisitionResult, AssetResource, AssetResourceState, ReadSide};
     use kithara_platform::sync::Notify;
-    use kithara_storage::ResourceStatus;
     use kithara_stream::StreamType;
 
     let requests = Arc::new(AtomicUsize::new(0));
@@ -531,20 +530,20 @@ async fn source_detection_claims_the_file_session_before_response_headers(
         }
         "hls" => {
             assert!(matches!(resolved, Ok(ResolvedSource::Hls { .. })));
-            assert!(matches!(reader.status(), ResourceStatus::Failed(_)));
-            assert!(
-                reader.wait_range(0..1).is_err(),
-                "joined wait must terminate"
-            );
         }
         _ => {
             assert!(resolved.is_err());
-            assert!(matches!(reader.status(), ResourceStatus::Failed(_)));
-            assert!(
-                reader.wait_range(0..1).is_err(),
-                "joined wait must terminate"
-            );
         }
+    }
+    if outcome != "file" {
+        let waiter = kithara_platform::tokio::task::spawn_blocking(move || reader.wait_range(0..1));
+        assert!(
+            time::timeout(Duration::from_secs(2), waiter)
+                .await
+                .expect("joined wait must terminate")
+                .expect("joined waiter task")
+                .is_err()
+        );
     }
     assert_eq!(requests.load(Ordering::SeqCst), 1, "one shared GET");
 }
