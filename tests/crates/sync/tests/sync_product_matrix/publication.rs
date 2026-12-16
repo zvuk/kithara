@@ -14,7 +14,8 @@ use kithara::{
     platform::tokio::task::spawn_blocking,
     play::{
         CrossfadeCurve, CrossfadeLength, CrossfadeSettings, DeckFxChange, DeckMixerConfig,
-        PlayError, RouteKnob, TrackSettings, TrackSettingsChange, TrackStatus, WarpControls,
+        PlayError, RouteKnob, Settled, TrackSettings, TrackSettingsChange, TrackStatus,
+        WarpControls,
     },
     queue::{QueueCommand, QueueSettings, Transition},
     warp::{MapPosition, Pitch, WarpConfig, WarpControlsChange},
@@ -22,8 +23,9 @@ use kithara::{
 use kithara_command::{PublicationState, Refused, Rejection, Ticket, When};
 use kithara_integration_tests::{
     offline::{
-        PublicationLog, PublicationOwner, asset_source, effect_reference::capture_slot,
-        linked::LinkCapture,
+        PublicationLog, PublicationOwner, asset_source,
+        effect_reference::capture_slot,
+        linked::{LinkCapture, LinkReceiptOrigin},
     },
     waits::wait_for_loader_done,
 };
@@ -613,6 +615,44 @@ impl Fixture {
             .publication_guard()
             .map(|guard| guard.state());
         panic!("tempo vote did not reach {state:?}: {seen:?}");
+    }
+
+    /// The deck's lane has applied the speed due at `at`.
+    fn lane_speed_applied(&self, deck: usize, at: usize) -> bool {
+        let item = self.items[deck];
+        let due = When::At(frame(at));
+        self.decks[deck].observe(|observation| {
+            observation.speeds.iter().any(|speed| {
+                speed.item == item
+                    && speed.at == due
+                    && observation.placement_receipts.iter().any(|(owner, origin, receipt)| {
+                        *owner == item
+                            && *origin == LinkReceiptOrigin::Lane
+                            && matches!(receipt, Settled::Applied { seq, .. } if *seq == speed.seq)
+                    })
+            })
+        })
+    }
+
+    /// Renders, never past frame `by`, until the deck's lane has applied the
+    /// speed due at `at`. A lane batch is refused while an accepted speed
+    /// awaits it.
+    #[kithara::flash(io)]
+    #[kithara_test_utils::kithara::hang_watchdog(ctx = String)]
+    async fn render_until_speed_applied(&self, deck: usize, at: usize, by: usize) {
+        loop {
+            if self.lane_speed_applied(deck, at) {
+                return;
+            }
+            let cursor = self.cursor();
+            assert!(
+                cursor < by,
+                "deck {deck} has no lane receipt for its speed at {at} by frame {by}; \
+                 cursor {cursor}"
+            );
+            hang_tick!(format!("wait for deck {deck} speed receipt at {cursor}"));
+            self.host.render(self.block.min(by - cursor)).await;
+        }
     }
 
     async fn wait_ticket(&self, ticket: Ticket<PlayError>) -> Result<(), PlayError> {
@@ -1999,25 +2039,78 @@ async fn conflicting_seek_around_the_frontier_keeps_independent_actions(
 ) {
     let (positions, expected_source, covered, grid, at, expected, start_baseline, closing) = {
         let fixture = Fixture::new(2, 512, Readiness::SoundingSynced).await;
+        // `axes.tempo` is already one delivery lead ahead of the cursor.
+        // The before-frontier seek is issued at that tempo minus 1024. While
+        // the lane receipt is outstanding the seek is `NotReady` and the
+        // cursor stays on that frame. The same seek is admitted once the
+        // receipt is in, and the later tempo, source geometry, consumption,
+        // grid, and start count are checked either way. The after-frontier
+        // seek waits for the receipt and stays past the tempo.
         let tempo = fixture.axes.tempo;
         let warm = fixture.axes.warm;
+        let seek_at = usize::try_from(i64::try_from(tempo).expect("tempo frame") + offset)
+            .expect("seek frame");
+        let seek_frontier = seek_at.max(warm + 512);
+        let before = offset < 0;
+        assert!(
+            if before {
+                seek_frontier < tempo
+            } else {
+                seek_frontier > tempo
+            },
+            "offset {offset} must stay on its side of the tempo"
+        );
         fixture
             .configure_tempo(60.0, tempo)
             .await
             .expect("shared tempo accepted");
-        let seek_at = usize::try_from(i64::try_from(tempo).expect("tempo frame") + offset)
-            .expect("seek frame");
-        let seek_frontier = seek_at.max(warm + 512);
-        fixture.render_until(seek_frontier).await;
+        if before {
+            fixture.render_until(seek_frontier).await;
+        } else {
+            fixture
+                .render_until_speed_applied(0, tempo, seek_frontier)
+                .await;
+            fixture.render_until(seek_frontier).await;
+        }
+        assert_eq!(
+            fixture.cursor(),
+            seek_frontier,
+            "the seek issues at its intended frame"
+        );
+        let receipt = fixture.lane_speed_applied(0, tempo);
         let control = fixture.decks[0].control().clone();
-        fixture
-            .host
-            .run(move || {
-                control
-                    .seek(seek_seconds)
-                    .expect("conflicting seek around the frontier");
-            })
-            .await;
+        let seek = fixture.host.run(move || control.seek(seek_seconds)).await;
+        match seek {
+            Err(kithara::queue::QueueError::Play(PlayError::NotReady)) if before => {
+                assert!(!receipt, "NotReady is the outstanding lane receipt");
+                assert!(
+                    fixture.cursor() == seek_frontier && fixture.cursor() < tempo,
+                    "the refused seek stays at its before-frontier frame"
+                );
+                let receipt_by = tempo + 1_024;
+                fixture
+                    .render_until_speed_applied(0, tempo, receipt_by)
+                    .await;
+                let control = fixture.decks[0].control().clone();
+                fixture
+                    .host
+                    .run(move || {
+                        control
+                            .seek(seek_seconds)
+                            .expect("before-frontier seek is admitted once the lane receipt is in");
+                    })
+                    .await;
+            }
+            Ok(()) => {
+                if before {
+                    assert!(
+                        fixture.lane_speed_applied(0, tempo),
+                        "a before-frontier seek is admitted only once the lane receipt is in"
+                    );
+                }
+            }
+            Err(error) => panic!("seek around the frontier refused with {error:?}"),
+        }
         let landing = fixture.cursor() + fixture.axes.lead;
         fixture.render_until(landing + 256).await;
         fixture

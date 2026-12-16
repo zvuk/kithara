@@ -43,6 +43,7 @@ mod hls_timeline {
 
     #[kithara::test(
         tokio,
+        flash(false),
         timeout(Long),
         hang_timeout_secs(1),
         tracing("kithara_decode=debug,kithara_hls=debug,kithara_stream=debug"),

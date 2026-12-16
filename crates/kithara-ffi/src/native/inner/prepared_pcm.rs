@@ -1855,17 +1855,17 @@ fn native_phase_oracle_rejects_missing_interior_overlap_records() {
     );
 }
 
-#[kithara::test(timeout(Heavy))]
+#[kithara::test(flash(false), timeout(Heavy))]
 fn synced_auto_advance_holds_source_pitch_on_the_host_lattice() {
     accept("synced-auto", true, Advance::Automatic);
 }
 
-#[kithara::test(timeout(Heavy))]
+#[kithara::test(flash(false), timeout(Heavy))]
 fn synced_next_crossfade_holds_source_pitch_on_the_host_lattice() {
     accept("synced-next", true, Advance::Next);
 }
 
-#[kithara::test(timeout(Heavy))]
+#[kithara::test(flash(false), timeout(Heavy))]
 fn sync_off_crossfade_keeps_each_source_beat_spacing() {
     accept("sync-off", false, Advance::Automatic);
 }
