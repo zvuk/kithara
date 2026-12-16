@@ -894,8 +894,9 @@ fn verify_pull<B: PullBridge>(
         && !(entry.scope == Scope::Draft && pull.scope == Scope::Full)
         && (entry.pipeline_id.is_none() || size.is_err())
     {
-        if size.is_ok() && !preserved_disjoint_valid(bridge, ledger, pull, base_sha, &entry)? {
+        if !preserved_disjoint_valid(bridge, ledger, pull, base_sha, &entry)? {
             ledger.retry(&pull.head_sha, base_sha)?;
+            size?;
         } else {
             if let Some((state, detail)) = settled_status(&entry) {
                 let url = entry
