@@ -686,7 +686,8 @@ mod tests {
         )?;
         assert_eq!(tests[0].0, "platform_apple_contract_inherited");
         assert_eq!(tests[1].0, "contract_portable");
-        assert!(!tests[1].1.contains("target_os"));
+        assert!(restricts_target(&tests[0].1));
+        assert!(!restricts_target(&tests[1].1));
         Ok(())
     }
 
@@ -968,11 +969,7 @@ mod tests {
                 "platform_all_contract_regular"
             ]
         );
-        assert!(
-            tests
-                .iter()
-                .all(|(_, source)| !source.contains("target_os"))
-        );
+        assert!(tests.iter().all(|(_, source)| !restricts_target(source)));
         let tests = emitted_test_sources(
             "native",
             "#[case(platform = all, 16)] fn contract(#[case] frames: u32) {}",
@@ -1307,6 +1304,17 @@ mod tests {
                 _ => None,
             })
             .collect())
+    }
+
+    /// Whether an emitted test restricts its target: a `target_os` predicate
+    /// among its attributes. The body is not searched, because every deadline
+    /// pages the binary in with a Linux-only statement.
+    fn restricts_target(source: &str) -> bool {
+        let function = syn::parse_str::<syn::ItemFn>(source).expect("emitted function");
+        function
+            .attrs
+            .iter()
+            .any(|attr| quote::quote!(#attr).to_string().contains("target_os"))
     }
 
     #[test]
