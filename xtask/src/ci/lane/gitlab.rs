@@ -239,8 +239,10 @@ fn render_lane(
             "    - {{if: '$KITHARA_PLAN_GENERATION || $KITHARA_PLAN_VERIFIED', when: never}}"
         )?;
     }
-    // Producers must survive a repeat that names their consumers.
-    if !producer {
+    // A producer GitLab creates on its own in quarantine must survive a repeat
+    // that names its consumers. A producer it only offers for review is created
+    // for no other job, so an unnamed repeat refuses it like any other.
+    if !producer || !lane.kinds_gitlab.iter().any(|kind| kind == "quarantine") {
         writeln!(output, "    - !reference [.repeated-jobs, rules]")?;
     }
     manual_admission(name, lane, config, output)?;

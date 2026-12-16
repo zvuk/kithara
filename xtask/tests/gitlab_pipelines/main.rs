@@ -424,8 +424,11 @@ fn lane_catalog(root: &Path) -> toml::Table {
         .clone()
 }
 
+/// The kinds a lane names for GitLab: its catalog membership and the kind its
+/// native `request_if` asks for on its own.
 fn declared_kinds(lane: &toml::Value) -> BTreeSet<String> {
-    lane.get("kinds_gitlab")
+    let mut kinds: BTreeSet<String> = lane
+        .get("kinds_gitlab")
         .and_then(toml::Value::as_array)
         .map(|kinds| {
             kinds
@@ -434,7 +437,15 @@ fn declared_kinds(lane: &toml::Value) -> BTreeSet<String> {
                 .map(str::to_owned)
                 .collect()
         })
-        .unwrap_or_default()
+        .unwrap_or_default();
+    if let Some(request) = lane
+        .get("gitlab")
+        .and_then(|gitlab| gitlab.get("request_if"))
+        .and_then(toml::Value::as_str)
+    {
+        kinds.extend(rule_kinds(request, false).into_iter().map(str::to_owned));
+    }
+    kinds
 }
 
 fn assert_active_review_job(config: &GitlabConfig, job: &str, expected_owner: &str, judged: bool) {
@@ -2035,7 +2046,10 @@ fn superseded_review_checks_are_cancelable_in_the_child_pipeline() {
         rules[0]["auto_cancel"]["on_new_commit"].as_str(),
         Some("none")
     );
-    assert_eq!(rules[1]["when"].as_str(), Some("always"));
+    assert_eq!(
+        rules.last().and_then(|rule| rule["when"].as_str()),
+        Some("always")
+    );
     let config = GitlabConfig::load(&root);
     // A rule inherits the block's `interruptible` unless it overrides it, and
     // the kinds a review ref runs under are spread over the blocks that

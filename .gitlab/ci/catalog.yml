@@ -554,6 +554,7 @@
     - !reference [.linux-pool, rules]
     - {if: '$KITHARA_PLAN_VERIFIED == "1" && $KITHARA_PLAN_GENERATION && $KITHARA_ADMIT_LINUX_COVERAGE == "1"', interruptible: true, allow_failure: false}
     - {if: '$KITHARA_PLAN_GENERATION || $KITHARA_PLAN_VERIFIED', when: never}
+    - !reference [.repeated-jobs, rules]
     - {if: '$KITHARA_ONLY =~ /^[[:space:]]*all([[:space:]]+all)*[[:space:]]*$/ || $KITHARA_ONLY =~ /(^|[[:space:]])(linux-coverage|quality-assess|quality-coverage-risk|quality-report)([[:space:]]|$)/', interruptible: true, allow_failure: false}
     - {if: '$KITHARA_ONLY', when: never}
     - {if: '$KITHARA_CI_PROFILE == "gitlab-only" && $KITHARA_PIPELINE_KIND == "nightly"', interruptible: true}
@@ -794,6 +795,7 @@
     - !reference [.linux-pool, rules]
     - {if: '$KITHARA_PLAN_VERIFIED == "1" && $KITHARA_PLAN_GENERATION && $KITHARA_ADMIT_QUALITY_ARCHITECTURE == "1"', interruptible: true, allow_failure: false}
     - {if: '$KITHARA_PLAN_GENERATION || $KITHARA_PLAN_VERIFIED', when: never}
+    - !reference [.repeated-jobs, rules]
     - {if: '$KITHARA_ONLY =~ /^[[:space:]]*all([[:space:]]+all)*[[:space:]]*$/ || $KITHARA_ONLY =~ /(^|[[:space:]])(quality-architecture|quality-report)([[:space:]]|$)/', interruptible: true, allow_failure: false}
     - {if: '$KITHARA_ONLY', when: never}
     - {if: '$KITHARA_CI_PROFILE == "gitlab-only" && $KITHARA_PIPELINE_KIND == "nightly"', interruptible: true}
@@ -805,6 +807,7 @@
     - !reference [.linux-pool, rules]
     - {if: '$KITHARA_PLAN_VERIFIED == "1" && $KITHARA_PLAN_GENERATION && $KITHARA_ADMIT_QUALITY_ASSESS == "1"', interruptible: true, allow_failure: false}
     - {if: '$KITHARA_PLAN_GENERATION || $KITHARA_PLAN_VERIFIED', when: never}
+    - !reference [.repeated-jobs, rules]
     - {if: '$KITHARA_ONLY =~ /^[[:space:]]*all([[:space:]]+all)*[[:space:]]*$/ || $KITHARA_ONLY =~ /(^|[[:space:]])(quality-assess|quality-report)([[:space:]]|$)/', interruptible: true, allow_failure: false}
     - {if: '$KITHARA_ONLY', when: never}
     - {if: '$KITHARA_CI_PROFILE == "gitlab-only" && $KITHARA_PIPELINE_KIND == "nightly"', interruptible: true}
@@ -816,6 +819,7 @@
     - !reference [.linux-pool, rules]
     - {if: '$KITHARA_PLAN_VERIFIED == "1" && $KITHARA_PLAN_GENERATION && $KITHARA_ADMIT_QUALITY_COVERAGE_RISK == "1"', interruptible: true, allow_failure: false}
     - {if: '$KITHARA_PLAN_GENERATION || $KITHARA_PLAN_VERIFIED', when: never}
+    - !reference [.repeated-jobs, rules]
     - {if: '$KITHARA_ONLY =~ /^[[:space:]]*all([[:space:]]+all)*[[:space:]]*$/ || $KITHARA_ONLY =~ /(^|[[:space:]])(quality-coverage-risk|quality-report)([[:space:]]|$)/', interruptible: true, allow_failure: false}
     - {if: '$KITHARA_ONLY', when: never}
     - {if: '$KITHARA_CI_PROFILE == "gitlab-only" && $KITHARA_PIPELINE_KIND == "nightly"', interruptible: true}
@@ -827,6 +831,7 @@
     - !reference [.linux-pool, rules]
     - {if: '$KITHARA_PLAN_VERIFIED == "1" && $KITHARA_PLAN_GENERATION && $KITHARA_ADMIT_QUALITY_HEALTH == "1"', interruptible: true, allow_failure: false}
     - {if: '$KITHARA_PLAN_GENERATION || $KITHARA_PLAN_VERIFIED', when: never}
+    - !reference [.repeated-jobs, rules]
     - {if: '$KITHARA_ONLY =~ /^[[:space:]]*all([[:space:]]+all)*[[:space:]]*$/ || $KITHARA_ONLY =~ /(^|[[:space:]])(quality-health|quality-report)([[:space:]]|$)/', interruptible: true, allow_failure: false}
     - {if: '$KITHARA_ONLY', when: never}
     - {if: '$KITHARA_CI_PROFILE == "gitlab-only" && $KITHARA_PIPELINE_KIND == "nightly"', interruptible: true}
@@ -849,6 +854,7 @@
     - !reference [.linux-pool, rules]
     - {if: '$KITHARA_PLAN_VERIFIED == "1" && $KITHARA_PLAN_GENERATION && $KITHARA_ADMIT_QUALITY_SIMILARITY == "1"', interruptible: true, allow_failure: false}
     - {if: '$KITHARA_PLAN_GENERATION || $KITHARA_PLAN_VERIFIED', when: never}
+    - !reference [.repeated-jobs, rules]
     - {if: '$KITHARA_ONLY =~ /^[[:space:]]*all([[:space:]]+all)*[[:space:]]*$/ || $KITHARA_ONLY =~ /(^|[[:space:]])(quality-report|quality-similarity)([[:space:]]|$)/', interruptible: true, allow_failure: false}
     - {if: '$KITHARA_ONLY', when: never}
     - {if: '$KITHARA_CI_PROFILE == "gitlab-only" && $KITHARA_PIPELINE_KIND == "nightly"', interruptible: true}
