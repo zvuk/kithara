@@ -102,8 +102,9 @@ socket2 = { workspace = true }
 blake3 = { workspace = true, features = ["pure"] }
 
 [dev-dependencies]
-guppy = { workspace = true }
 kithara-test-utils = { workspace = true, features = ["test"] }
+
+guppy = { workspace = true }
 proc-macro2 = { workspace = true }
 quote = { workspace = true }
 syn = { workspace = true, features = ["visit"] }
