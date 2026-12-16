@@ -27,6 +27,7 @@ impl<T> Size<T> {
 impl Size {
     pub(crate) const ZERO: Self = Self::new(0.0, 0.0);
 
+    #[cfg(any(feature = "iced", feature = "masonry", test))]
     pub(crate) fn expand(self, other: impl Into<Self>) -> Self {
         let other = other.into();
         Self::new(self.width + other.width, self.height + other.height)

@@ -6,6 +6,7 @@ use crate::size::{Dim, SizeSpec};
 #[cfg_attr(feature = "iced", mirror(from = iced::Length, into = iced::Length))]
 pub(crate) enum Length {
     Fill,
+    #[cfg(any(feature = "iced", feature = "masonry", test))]
     FillPortion(u16),
     Shrink,
     Fixed(f32),
@@ -15,6 +16,7 @@ impl Length {
     pub(crate) const fn fill_factor(self) -> u16 {
         match self {
             Self::Fill => 1,
+            #[cfg(any(feature = "iced", feature = "masonry", test))]
             Self::FillPortion(factor) => factor,
             Self::Shrink | Self::Fixed(_) => 0,
         }
@@ -44,6 +46,7 @@ pub(crate) const fn declared(size: SizeSpec) -> Size<Length> {
 /// bounds it keeps the share the control asked for, because a share is the one
 /// length a document cannot state and dropping it would flatten every weighted
 /// row the skin sized.
+#[cfg(any(feature = "iced", feature = "masonry", test))]
 pub(crate) const fn over(dim: Dim, intrinsic: Length) -> Length {
     match dim {
         Dim::Fixed(value) => Length::Fixed(value),
@@ -81,11 +84,15 @@ impl Limits {
                 self.max.height = height;
                 self.compression.height = false;
             }
+            #[cfg(any(feature = "iced", feature = "masonry", test))]
             Length::Fill | Length::FillPortion(_) => {}
+            #[cfg(not(any(feature = "iced", feature = "masonry", test)))]
+            Length::Fill => {}
         }
         self
     }
 
+    #[cfg(any(feature = "iced", feature = "masonry", test))]
     pub(crate) const fn loose(self) -> Self {
         Self {
             min: Size::ZERO,
@@ -98,18 +105,25 @@ impl Limits {
         self.max
     }
 
+    #[cfg(any(feature = "iced", feature = "masonry", test))]
     pub(crate) const fn min(self) -> Size {
         self.min
     }
 
     pub(crate) fn resolve(self, width: Length, height: Length, intrinsic: Size) -> Size {
         let width = match width {
+            #[cfg(any(feature = "iced", feature = "masonry", test))]
             Length::Fill | Length::FillPortion(_) if !self.compression.width => self.max.width,
+            #[cfg(not(any(feature = "iced", feature = "masonry", test)))]
+            Length::Fill if !self.compression.width => self.max.width,
             Length::Fixed(amount) => amount.min(self.max.width).max(self.min.width),
             _ => intrinsic.width.min(self.max.width).max(self.min.width),
         };
         let height = match height {
+            #[cfg(any(feature = "iced", feature = "masonry", test))]
             Length::Fill | Length::FillPortion(_) if !self.compression.height => self.max.height,
+            #[cfg(not(any(feature = "iced", feature = "masonry", test)))]
+            Length::Fill if !self.compression.height => self.max.height,
             Length::Fixed(amount) => amount.min(self.max.height).max(self.min.height),
             _ => intrinsic.height.min(self.max.height).max(self.min.height),
         };
@@ -140,7 +154,10 @@ impl Limits {
                 self.max.width = width;
                 self.compression.width = false;
             }
+            #[cfg(any(feature = "iced", feature = "masonry", test))]
             Length::Fill | Length::FillPortion(_) => {}
+            #[cfg(not(any(feature = "iced", feature = "masonry", test)))]
+            Length::Fill => {}
         }
         self
     }

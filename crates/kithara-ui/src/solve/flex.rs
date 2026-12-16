@@ -24,6 +24,7 @@ pub(crate) struct Item {
 }
 
 impl Item {
+    #[cfg(any(feature = "iced", feature = "masonry", test))]
     pub(crate) const fn new(declared: Size<Length>, main_minimum: Option<f32>) -> Self {
         Self {
             declared,
@@ -59,6 +60,7 @@ impl Item {
 
 #[derive(Debug, Default, PartialEq)]
 pub(crate) struct Distribution {
+    #[cfg(any(feature = "iced", feature = "masonry", test))]
     pub(crate) size: Size,
     pub(crate) items: Vec<Item>,
 }
@@ -94,12 +96,21 @@ pub(crate) fn resolve(input: Input<'_>, measure: &mut impl Measure) -> Distribut
     pass.distribute_fill(axis, &limits, &mut items, measure);
     let main_extent = pass.place(axis, padding, spacing, align_items, &mut items);
 
-    let (intrinsic_width, intrinsic_height) = pack(axis, main_extent, pass.cross_extent);
-    let size = limits
-        .resolve(width, height, Size::new(intrinsic_width, intrinsic_height))
-        .expand(padding);
+    #[cfg(any(feature = "iced", feature = "masonry", test))]
+    let size = {
+        let (intrinsic_width, intrinsic_height) = pack(axis, main_extent, pass.cross_extent);
+        limits
+            .resolve(width, height, Size::new(intrinsic_width, intrinsic_height))
+            .expand(padding)
+    };
+    #[cfg(not(any(feature = "iced", feature = "masonry", test)))]
+    let _ = main_extent;
 
-    Distribution { size, items }
+    Distribution {
+        #[cfg(any(feature = "iced", feature = "masonry", test))]
+        size,
+        items,
+    }
 }
 
 struct Pass {
@@ -325,10 +336,15 @@ fn pack<T>(axis: Axis, main: T, cross: T) -> (T, T) {
 }
 
 fn align(item: &mut Item, axis: Axis, alignment: Alignment, cross_extent: f32) {
+    #[cfg(any(feature = "iced", feature = "masonry", test))]
     let free = cross_extent - cross(axis, item.size);
+    #[cfg(not(any(feature = "iced", feature = "masonry", test)))]
+    let _ = cross_extent;
     let offset = match alignment {
         Alignment::Start => 0.0,
+        #[cfg(any(feature = "iced", feature = "masonry", test))]
         Alignment::Center => free / 2.0,
+        #[cfg(any(feature = "iced", feature = "masonry", test))]
         Alignment::End => free,
     };
 

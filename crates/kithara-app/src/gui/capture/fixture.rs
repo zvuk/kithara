@@ -73,9 +73,6 @@ impl Fixture {
 
 impl Reads for Fixture {
     fn get(&self, endpoint: &str) -> Option<ReadValue<'_>> {
-        if endpoint == "ui.layout.selected@layout=1" {
-            return Some(ReadValue::Bool(self.layout == DeckLayout::Single));
-        }
         /// The startup branch, selected, so both hosts draw a row.
         const TREE: [TreeRow<'static>; 1] = [TreeRow {
             label: "Startup",
@@ -133,6 +130,10 @@ impl Reads for Fixture {
                 right: [0, 13, 13, 140],
             },
         ];
+
+        if endpoint == "ui.layout.selected@layout=1" {
+            return Some(ReadValue::Bool(self.layout == DeckLayout::Single));
+        }
 
         let (base, _) = Scope::split(endpoint);
         if base == "library.page" {

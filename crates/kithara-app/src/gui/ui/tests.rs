@@ -2867,34 +2867,200 @@ mod stage_visibility {
         }
     }
 
-    #[kithara::test]
+    #[cfg(not(target_arch = "wasm32"))]
+    mod drag_layout {
+        use iced::{Rectangle, advanced::layout::Layout};
+        use kithara::ui::{
+            compile::{CompiledNode, CompiledUi},
+            expand::{ControlSpec, ExpandedNode},
+            module::ChromeStyle,
+            render::Ctx,
+        };
+
+        fn compiled_hidden(node: &CompiledNode, ctx: Ctx<'_, '_>) -> bool {
+            matches!(
+                node,
+                CompiledNode::Optional { block, .. } if ctx.flag(Some(&block.hidden))
+            )
+        }
+
+        fn expanded_hidden(node: &ExpandedNode, ctx: Ctx<'_, '_>) -> bool {
+            matches!(
+                node,
+                ExpandedNode::Optional { block, .. } if ctx.flag(Some(&block.hidden))
+            )
+        }
+
+        fn expanded_drag_bounds(
+            node: &ExpandedNode,
+            layout: Layout<'_>,
+            ctx: Ctx<'_, '_>,
+        ) -> Option<Rectangle> {
+            match node {
+                ExpandedNode::Control {
+                    spec: ControlSpec::WindowDrag,
+                    ..
+                } => Some(layout.bounds()),
+                ExpandedNode::Row {
+                    size,
+                    frame,
+                    surface,
+                    children,
+                    ..
+                }
+                | ExpandedNode::Column {
+                    size,
+                    frame,
+                    surface,
+                    children,
+                    ..
+                } => {
+                    let mut content = layout;
+                    if size.is_some() {
+                        content = content.children().next()?;
+                    }
+                    if surface.is_some() {
+                        content = content.children().next()?;
+                    }
+                    if frame.is_some() {
+                        content = content.children().next()?.children().next()?;
+                    }
+                    let flex = content.children().next()?;
+                    children
+                        .iter()
+                        .filter(|child| !expanded_hidden(child, ctx))
+                        .zip(flex.children())
+                        .find_map(|(child, child_layout)| {
+                            expanded_drag_bounds(child, child_layout, ctx)
+                        })
+                }
+                ExpandedNode::Optional { child, .. } => expanded_drag_bounds(child, layout, ctx),
+                ExpandedNode::Reveal { child, .. } => {
+                    let bounds = layout.bounds();
+                    (bounds.width > 0.0 && bounds.height > 0.0)
+                        .then(|| expanded_drag_bounds(child, layout, ctx))
+                        .flatten()
+                }
+                _ => None,
+            }
+        }
+
+        pub(super) fn module_drag_bounds(
+            ui: &CompiledUi,
+            node: &CompiledNode,
+            layout: Layout<'_>,
+            ctx: Ctx<'_, '_>,
+        ) -> Option<Rectangle> {
+            match node {
+                CompiledNode::Split { children, .. } => {
+                    let flex = layout.children().next()?;
+                    children
+                        .iter()
+                        .filter(|cell| !compiled_hidden(&cell.node, ctx))
+                        .zip(flex.children())
+                        .find_map(|(cell, child_layout)| {
+                            module_drag_bounds(ui, &cell.node, child_layout, ctx)
+                        })
+                }
+                CompiledNode::Optional { child, .. } => module_drag_bounds(ui, child, layout, ctx),
+                CompiledNode::Module {
+                    instance,
+                    chrome,
+                    drop,
+                    root,
+                    ..
+                } if ui.resolve(*instance) == "micro-bar" => {
+                    let shell = if *drop {
+                        layout.children().next()?
+                    } else {
+                        layout
+                    };
+                    let root_layout = match chrome {
+                        ChromeStyle::Plain => shell,
+                        ChromeStyle::Frame => shell.children().next()?.children().next()?,
+                        ChromeStyle::Full => shell
+                            .children()
+                            .next()?
+                            .children()
+                            .next()?
+                            .children()
+                            .nth(2)?
+                            .children()
+                            .next()?,
+                        _ => return None,
+                    };
+                    expanded_drag_bounds(root, root_layout, ctx)
+                }
+                _ => None,
+            }
+        }
+    }
+
+    #[kithara::test(native)]
     fn the_micro_bar_keeps_a_nonzero_drag_region_at_minimum_size() {
+        use iced::{
+            Renderer, Size,
+            advanced::{
+                layout::{Layout, Limits},
+                renderer::Headless,
+                widget::Tree,
+            },
+        };
+        use kithara::ui::{
+            builtin,
+            render::{
+                fonts::{SANS, load_once},
+                tree,
+            },
+        };
+
+        load_once().expect("toolkit fonts load");
+        let renderer =
+            futures::executor::block_on(Renderer::new(SANS, 14.0.into(), Some("tiny-skia")))
+                .expect("software renderer");
+        let skin = builtin::skin();
+
         for layout in LAYOUTS {
             let ui = compile_ui(layout).unwrap();
             let modules = Modules::default();
             let rect = viewport(ui.min.w.min(), ui.min.h.min());
-            let ctx = frame(&ui, &modules, rect);
+            let ctx = Ctx::new(
+                &ui,
+                &modules,
+                &view::EMPTY,
+                skin.document(),
+                Clock::default(),
+            )
+            .with_viewport(Some(rect));
             let placed = ctx.modules_at(rect);
             let (_, bounds) = placed
                 .iter()
                 .find(|(name, _)| *name == "micro-bar")
                 .unwrap();
-            let mut drawn = Vec::new();
-            controls(module_root(&ui, "micro-bar"), ctx, bounds.w, &mut drawn);
-            let size = drawn
-                .iter()
-                .find_map(|node| match node {
-                    ExpandedNode::Control {
-                        spec: ControlSpec::WindowDrag,
-                        size,
-                        ..
-                    } => *size,
-                    _ => None,
-                })
-                .expect("compact window must keep its drag handle");
-            assert!(size.w.min() > 0.0 && size.w.min() <= bounds.w);
-            assert!(bounds.h > 0.0);
-            assert_eq!(size.h, ::kithara::ui::size::Dim::Fill);
+
+            let mut element = tree::render(&ui.root, ctx, skin);
+            let mut widget_tree = Tree::new(element.as_widget());
+            let root_node = element.as_widget_mut().layout(
+                &mut widget_tree,
+                &renderer,
+                &Limits::new(Size::ZERO, Size::new(rect.w, rect.h)),
+            );
+            let root_layout = Layout::new(&root_node);
+            let content = if ui.resize_edges {
+                root_layout.children().next().expect("window host layer")
+            } else {
+                root_layout
+            };
+            let drag = drag_layout::module_drag_bounds(&ui, &ui.root, content, ctx)
+                .expect("compact window must resolve a WindowDrag layout");
+            assert!(
+                drag.width > 0.0 && drag.width <= bounds.w,
+                "{layout:?}: drag width must be strictly positive within micro-bar: {drag:?} in {bounds:?}"
+            );
+            assert!(
+                drag.height > 0.0 && drag.height <= bounds.h,
+                "{layout:?}: drag height must be strictly positive within micro-bar: {drag:?} in {bounds:?}"
+            );
         }
     }
 
