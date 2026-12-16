@@ -26,6 +26,8 @@ use crate::{
 /// The registry supplies a fully prepared wire request; this type owns only
 /// cache coordination, fetching, validation, and processor execution.
 #[derive_where::derive_where(Clone; S: HasPool<u8> + Send + Sync + 'static)]
+#[derive(fieldwork::Fieldwork)]
+#[fieldwork(opt_in, with)]
 pub struct KeyStore<S>
 where
     S: HasPool<u8> + Send + Sync + 'static,
@@ -38,6 +40,7 @@ where
     /// Cache-wide headers (typically equal to `HlsConfig::headers`).
     base_headers: Option<Headers>,
     /// Source playlist URL whose origin owns sensitive `base_headers`.
+    #[field(with = with_origin, option_set_some, vis = "pub")]
     source_url: Option<Url>,
     key_registry: Option<KeyProcessorRegistry>,
     pools: PoolRegion<S>,
@@ -288,13 +291,12 @@ where
         target: &Url,
         rule_headers: Option<&HashMap<String, String>>,
     ) -> Option<Headers> {
-        let base = self
-            .base_headers
-            .as_ref()
-            .and_then(|headers| match self.source_url.as_ref() {
-                Some(origin) => headers.for_target(origin, target),
-                None => Some(headers.clone()),
-            });
+        let base = self.base_headers.as_ref().and_then(|headers| {
+            self.source_url.as_ref().map_or_else(
+                || Some(headers.clone()),
+                |origin| headers.for_target(origin, target),
+            )
+        });
         let extra = rule_headers.cloned().map(Headers::from);
         match (base, extra) {
             (None, None) => None,
@@ -393,13 +395,6 @@ where
         self.keys.insert(url.clone(), bytes.clone());
         publish_key_acquired(&self.bus, url, KeySource::DiskCache, bytes.len(), None);
         Ok(Some(bytes))
-    }
-
-    /// Binds sensitive `base_headers` to `origin`'s scheme, host, and port.
-    #[must_use]
-    pub fn with_origin(mut self, origin: Url) -> Self {
-        self.source_url = Some(origin);
-        self
     }
 
     /// Convenience constructor from [`crate::config::KeyOptions`].

@@ -136,9 +136,6 @@ struct RecordedFault {
     retry_at: Option<Instant>,
 }
 
-/// Upper bound when a server's `Retry-After` overflows `Instant::checked_add`.
-const MAX_RETRY_AFTER: Duration = Duration::from_secs(86_400);
-
 /// The current failure of each operation; a playlist or reaction failure
 /// stands beside the page's own.
 #[derive(Default)]
@@ -169,7 +166,9 @@ impl Faults {
                 let retry_at = match fault {
                     SourceFault::RateLimited {
                         retry_after_secs: Some(secs),
-                    } => Some(now + Duration::from_secs(secs.min(MAX_RETRY_AFTER.as_secs()))),
+                    } => {
+                        Some(now + Duration::from_secs(secs.min(consts::MAX_RETRY_AFTER.as_secs())))
+                    }
                     _ => None,
                 };
                 self.each.insert(
@@ -355,13 +354,18 @@ impl<N: Net + Clone + 'static> LibrarySource for Source<N> {
         item_id: &str,
         quality: Option<&str>,
     ) -> Result<kithara_app_library::ResolvedStream, SourceFault> {
-        let token = self.account.token.borrow();
-        let Some(token) = token.as_ref() else {
+        let Some(exposed) = self
+            .account
+            .token
+            .borrow()
+            .as_ref()
+            .map(|token| token.expose().to_owned())
+        else {
             return Err(self.signed_out_fault());
         };
-        let mut resolved = self.catalogue.resolve_stream(item_id, quality)?;
         let mut auth = kithara_net::Headers::default();
-        auth.insert(crate::consts::AUTH_HEADER, token.expose());
+        auth.insert(crate::consts::AUTH_HEADER, exposed);
+        let mut resolved = self.catalogue.resolve_stream(item_id, quality)?;
         resolved.cache_scope = auth.sensitive_fingerprint();
         Ok(resolved)
     }
@@ -494,6 +498,6 @@ mod tests {
             })
         );
         assert!(!faults.can_retry(Operation::Page, now));
-        assert!(faults.can_retry(Operation::Page, now + MAX_RETRY_AFTER));
+        assert!(faults.can_retry(Operation::Page, now + consts::MAX_RETRY_AFTER));
     }
 }

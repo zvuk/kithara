@@ -167,10 +167,10 @@ where
     pub fn headers_for(&self, target: &Url) -> Option<Headers> {
         let config = self.config.read();
         let headers = config.headers.as_ref()?;
-        match config.source_url.as_ref() {
-            Some(origin) => headers.for_target(origin, target),
-            None => Some(headers.clone()),
-        }
+        config.source_url.as_ref().map_or_else(
+            || Some(headers.clone()),
+            |origin| headers.for_target(origin, target),
+        )
     }
 
     /// Reuse a parsed master within this source. Persistent reuse requires

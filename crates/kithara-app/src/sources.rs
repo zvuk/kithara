@@ -165,7 +165,7 @@ mod tests {
     #[cfg(feature = "gui")]
     #[kithara::test(native, tokio)]
     async fn authorized_streams_isolate_cache_keys_across_accounts_for_identical_urls() {
-        use kithara::{assets::AssetResource, platform::CancelScope};
+        use ::kithara::{assets::AssetResource, platform::CancelScope};
         use kithara_app_library::ResolvedStream;
 
         let scope = CancelScope::new(None);

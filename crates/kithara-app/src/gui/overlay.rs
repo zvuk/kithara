@@ -56,13 +56,13 @@ fn lay_deck(id: DeckId, cmd: &DeckCmd, drawn: &mut EngineSnapshot) {
     let Some(deck) = deck_mut(drawn, id) else {
         return;
     };
-    match cmd {
-        &DeckCmd::SetEqGain { layout, band, gain } if layout == eq_mode => {
+    match *cmd {
+        DeckCmd::SetEqGain { layout, band, gain } if layout == eq_mode => {
             if let Some(slot) = deck.eq_bands.get_mut(band) {
                 *slot = gain;
             }
         }
-        &DeckCmd::SetTempo(tempo) => deck.tempo = tempo,
+        DeckCmd::SetTempo(tempo) => deck.tempo = tempo,
         _ => {}
     }
 }

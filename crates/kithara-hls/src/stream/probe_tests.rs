@@ -420,8 +420,14 @@ async fn hls_strips_authorization_on_cross_origin_segments_and_sends_it_same_ori
         Some("Bearer canary-hls-origin-secret".to_owned()),
         Some("shared-non-sensitive".to_owned()),
     );
-    assert_eq!(master_seen.lock().as_slice(), &[expected_same.clone()]);
-    assert_eq!(media_seen.lock().as_slice(), &[expected_same.clone()]);
+    assert_eq!(
+        master_seen.lock().as_slice(),
+        std::slice::from_ref(&expected_same)
+    );
+    assert_eq!(
+        media_seen.lock().as_slice(),
+        std::slice::from_ref(&expected_same)
+    );
     assert_eq!(same_seen.lock().as_slice(), &[expected_same]);
     assert_eq!(
         cross_seen.lock().as_slice(),

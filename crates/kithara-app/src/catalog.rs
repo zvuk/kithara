@@ -4,7 +4,7 @@ use kithara::{
     decode::TrackMetadata,
     events::TrackId,
     play::ResourceSrc,
-    queue::{QueueError, Transition},
+    queue::{QueueError, TrackEntry, Transition},
 };
 use kithara_app_library::{
     InvalidPlayable, LibrarySource, Playable, ResolvedStream, SourceFault, StreamAccess,
@@ -110,21 +110,9 @@ impl Catalog {
         self.entries.get(&id).map(|entry| &entry.playable)
     }
 
-    /// Loads a catalogue track, retaining an existing resource with the same identity
-    /// unless its resolved URL, headers, or cache scope changed.
-    ///
-    /// # Errors
-    /// Returns invalid drag data, a typed stream fault, or the queue's refusal.
-    pub fn load_onto(
-        &mut self,
-        queue: &AppQueueControl,
-        track: &Playable,
-        config: &AppConfig,
-    ) -> Result<(), CatalogError> {
-        self.load_onto_resolved(queue, track, None, config)
-    }
-
-    /// Loads a catalogue track with an optional owner-resolved stream.
+    /// Loads a catalogue track with an optional owner-resolved stream,
+    /// retaining an existing resource with the same identity unless its
+    /// resolved URL, headers, or cache scope changed.
     ///
     /// # Errors
     /// Returns invalid drag data, a typed source fault, or the queue's refusal.
@@ -139,7 +127,23 @@ impl Catalog {
         let queued = queue.tracks();
         self.entries
             .retain(|id, _| queued.iter().any(|entry| entry.id == *id));
-        let existing = track.identity.as_ref().map_or_else(
+        let id = match self.entry_for(track, &queued) {
+            Some(id) => self.refresh_existing(id, track, resolved, queue, &queued, config)?,
+            None => self.append_new(track, resolved, queue, config)?,
+        };
+        let transition = if queue.is_playing() {
+            Transition::Crossfade
+        } else {
+            Transition::None
+        };
+        queue.select(id, transition)?;
+        Ok(())
+    }
+
+    /// The loaded entry standing for `track`: one carrying the same identity,
+    /// or the queue row whose URL is `track`'s canonical source.
+    fn entry_for(&self, track: &Playable, queued: &[TrackEntry]) -> Option<TrackId> {
+        track.identity.as_ref().map_or_else(
             || {
                 let source = canonical_source(&track.source);
                 queued
@@ -152,102 +156,108 @@ impl Catalog {
                     (previous.playable.identity.as_ref() == Some(identity)).then_some(*id)
                 })
             },
-        );
-        let id = if let Some(id) = existing {
-            let next_resolved = if let Some(entry) = self.entries.get(&id) {
-                let candidate = match resolved {
-                    Some(stream) => Some(stream),
-                    None if !track.choices.is_empty() => {
-                        Some(track.resolve_stream(entry.active_quality.as_deref())?)
-                    }
-                    None => None,
-                };
-                candidate.filter(|next| entry.resolved.as_ref() != Some(next))
-            } else {
-                None
-            };
-            if let Some(next_resolved) = next_resolved {
-                let replacement = build_resolved_track_source(track, &next_resolved, config)?;
-                if queue.current().is_some_and(|current| current.id == id) {
-                    queue.replace_source(id, replacement)?;
-                    if let Some(entry) = self.entries.get_mut(&id) {
-                        entry.resolved = Some(next_resolved);
-                        entry.playable = track.clone();
-                    }
-                    id
-                } else {
-                    let index = queued
-                        .iter()
-                        .position(|entry| entry.id == id)
-                        .ok_or(QueueError::UnknownTrackId(id))?;
-                    let next_id = TrackId::allocate();
-                    queue.replace_at_with_id(index, next_id, replacement)?;
-                    if let Some(mut updated) = self.entries.remove(&id) {
-                        updated.resolved = Some(next_resolved);
-                        updated.playable = track.clone();
-                        self.entries.insert(next_id, updated);
-                    }
-                    next_id
-                }
-            } else {
-                if let Some(entry) = self.entries.get_mut(&id) {
-                    entry.playable = track.clone();
-                }
-                id
-            }
-        } else {
-            let (source, stored_resolved) = match resolved {
-                Some(stream) => {
-                    let built = build_resolved_track_source(track, &stream, config)?;
-                    (built, Some(stream))
-                }
-                None if track.choices.is_empty() => (plain_track_source(track, config), None),
-                None => {
-                    let stream = track.resolve_stream(None)?;
-                    let built = build_resolved_track_source(track, &stream, config)?;
-                    (built, Some(stream))
-                }
-            };
-            let id = queue.append(source)?;
-            if !track.choices.is_empty() || track.identity.is_some() {
-                let initial_quality = initial_choice_label(track);
-                self.entries.insert(
-                    id,
-                    CatalogEntry {
-                        playable: track.clone(),
-                        active_quality: initial_quality,
-                        resolved: stored_resolved,
-                    },
-                );
-            }
-            id
+        )
+    }
+
+    /// The stream `id` must switch to because it differs from the stored one.
+    fn next_resolved(
+        &self,
+        id: TrackId,
+        track: &Playable,
+        resolved: Option<ResolvedStream>,
+    ) -> Result<Option<ResolvedStream>, CatalogError> {
+        let Some(entry) = self.entries.get(&id) else {
+            return Ok(None);
         };
-        let transition = if queue.is_playing() {
-            Transition::Crossfade
-        } else {
-            Transition::None
+        let candidate = match resolved {
+            Some(stream) => Some(stream),
+            None if !track.choices.is_empty() => {
+                Some(track.resolve_stream(entry.active_quality.as_deref())?)
+            }
+            None => None,
         };
-        queue.select(id, transition)?;
-        Ok(())
+        Ok(candidate.filter(|next| entry.resolved.as_ref() != Some(next)))
+    }
+
+    /// Points the entry `id` at `track`, replacing its queue source only when
+    /// the resolved stream changed, and yields the entry's id.
+    fn refresh_existing(
+        &mut self,
+        id: TrackId,
+        track: &Playable,
+        resolved: Option<ResolvedStream>,
+        queue: &AppQueueControl,
+        queued: &[TrackEntry],
+        config: &AppConfig,
+    ) -> Result<TrackId, CatalogError> {
+        let Some(next_resolved) = self.next_resolved(id, track, resolved)? else {
+            if let Some(entry) = self.entries.get_mut(&id) {
+                entry.playable = track.clone();
+            }
+            return Ok(id);
+        };
+        let replacement = build_resolved_track_source(track, &next_resolved, config)?;
+        if queue.current().is_some_and(|current| current.id == id) {
+            queue.replace_source(id, replacement)?;
+            if let Some(entry) = self.entries.get_mut(&id) {
+                entry.resolved = Some(next_resolved);
+                entry.playable = track.clone();
+            }
+            return Ok(id);
+        }
+        let index = queued
+            .iter()
+            .position(|entry| entry.id == id)
+            .ok_or(QueueError::UnknownTrackId(id))?;
+        let next_id = TrackId::allocate();
+        queue.replace_at_with_id(index, next_id, replacement)?;
+        if let Some(mut updated) = self.entries.remove(&id) {
+            updated.resolved = Some(next_resolved);
+            updated.playable = track.clone();
+            self.entries.insert(next_id, updated);
+        }
+        Ok(next_id)
+    }
+
+    /// Appends `track` as a fresh queue row, tracking an entry when the track
+    /// carries a choice list or an identity.
+    fn append_new(
+        &mut self,
+        track: &Playable,
+        resolved: Option<ResolvedStream>,
+        queue: &AppQueueControl,
+        config: &AppConfig,
+    ) -> Result<TrackId, CatalogError> {
+        let (source, stored_resolved) = match resolved {
+            Some(stream) => {
+                let built = build_resolved_track_source(track, &stream, config)?;
+                (built, Some(stream))
+            }
+            None if track.choices.is_empty() => (plain_track_source(track, config), None),
+            None => {
+                let stream = track.resolve_stream(None)?;
+                let built = build_resolved_track_source(track, &stream, config)?;
+                (built, Some(stream))
+            }
+        };
+        let id = queue.append(source)?;
+        if !track.choices.is_empty() || track.identity.is_some() {
+            let initial_quality = initial_choice_label(track);
+            self.entries.insert(
+                id,
+                CatalogEntry {
+                    playable: track.clone(),
+                    active_quality: initial_quality,
+                    resolved: stored_resolved,
+                },
+            );
+        }
+        Ok(id)
     }
 
     #[cfg(feature = "gui")]
     pub(crate) fn remove(&mut self, id: TrackId) {
         self.entries.remove(&id);
-    }
-
-    /// Selects an available source for the named current catalogue track.
-    ///
-    /// # Errors
-    /// Returns a stale/unavailable choice, typed source fault, or the queue's refusal.
-    pub fn select_quality(
-        &mut self,
-        queue: &AppQueueControl,
-        id: TrackId,
-        variant: Option<usize>,
-        config: &AppConfig,
-    ) -> Result<(), CatalogError> {
-        self.select_quality_resolved(queue, id, variant, None, config)
     }
 
     /// Selects an available source for `id` using an optional owner-resolved stream.
@@ -361,7 +371,7 @@ mod tests {
     mod source_resolution_tests {
         use std::sync::atomic::{AtomicUsize, Ordering};
 
-        use kithara::{
+        use ::kithara::{
             host::HostConfig,
             platform::CancelScope,
             play::{Headers, ResourcePrep},
@@ -372,6 +382,7 @@ mod tests {
             BranchNode, DirectStream, PageStatus, PlaybackChoice, SourceCapabilities,
         };
         use kithara_config::Configure;
+        use kithara_test_utils::kithara;
         use url::Url;
 
         use super::*;
