@@ -1,7 +1,7 @@
 use anyhow::Result;
 use kithara_devtools_ratchet::{
     parse::{collect_scopes, self_ty_name},
-    violation::{Severity, Violation},
+    violation::Violation,
 };
 use syn::{
     Expr, ExprMethodCall, Fields, ImplItem, ItemImpl, Lit, Path, RangeLimits, Token, Type, UnOp,
@@ -31,7 +31,7 @@ impl Check<crate::config::IdiomsConfig> for DerivableRanged {
                 let message = format!(
                     "bounded newtype {name}: replace manual bounds with #[derive(Ranged)]; choose clamp only for a knob"
                 );
-                out.push(Severity::from(config.severity).violation(self.id(), key, message));
+                out.push(config.severity.violation(self.id(), key, message));
             }
             Ok(())
         })

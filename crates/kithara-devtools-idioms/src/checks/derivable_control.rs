@@ -1,5 +1,5 @@
 use anyhow::Result;
-use kithara_devtools_ratchet::violation::{Severity, Violation};
+use kithara_devtools_ratchet::violation::Violation;
 use syn::{Expr, ImplItem, ItemImpl, Lit, Stmt};
 
 use super::{Check, Context, derivable_support::check_impls};
@@ -24,7 +24,7 @@ impl Check<crate::config::IdiomsConfig> for DerivableControl {
                 let message = format!(
                     "structural Control implementation for {name}: use #[derive(kithara_derive::Control)]"
                 );
-                out.push(Severity::from(config.severity).violation(self.id(), key, message));
+                out.push(config.severity.violation(self.id(), key, message));
             }
             Ok(())
         })

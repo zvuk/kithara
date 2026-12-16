@@ -1,5 +1,5 @@
 use anyhow::Result;
-use kithara_devtools_ratchet::violation::{Severity, Violation};
+use kithara_devtools_ratchet::violation::Violation;
 use quote::ToTokens;
 use syn::{Attribute, visit, visit::Visit};
 
@@ -23,7 +23,7 @@ impl Check<crate::config::IdiomsConfig> for DerivablePatch {
             for line in check_source(&source) {
                 let key = format!("{relative}:{line}:0");
                 let message = "verbose humantime patch attribute: use #[patch(humantime)]";
-                out.push(Severity::from(config.severity).violation(self.id(), key, message));
+                out.push(config.severity.violation(self.id(), key, message));
             }
             Ok(())
         })

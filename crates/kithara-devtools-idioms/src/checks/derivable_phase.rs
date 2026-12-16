@@ -1,8 +1,5 @@
 use anyhow::Result;
-use kithara_devtools_ratchet::{
-    parse::self_ty_name,
-    violation::{Severity, Violation},
-};
+use kithara_devtools_ratchet::{parse::self_ty_name, violation::Violation};
 use syn::{Expr, ImplItem, ItemImpl, Stmt, visit, visit::Visit};
 
 use super::{Check, Context};
@@ -27,7 +24,7 @@ impl Check<crate::config::IdiomsConfig> for DerivablePhase {
                 let message = format!(
                     "structural typestate implementation for {name}: use #[derive(kithara_derive::Phase)]"
                 );
-                out.push(Severity::from(config.severity).violation(self.id(), key, message));
+                out.push(config.severity.violation(self.id(), key, message));
             }
             Ok(())
         })

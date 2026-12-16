@@ -1,5 +1,5 @@
 use anyhow::Result;
-use kithara_devtools_ratchet::violation::{Severity, Violation};
+use kithara_devtools_ratchet::violation::Violation;
 use syn::{Expr, ExprCall, ImplItem, Stmt};
 
 use super::{Check, Context, derivable_support::check_impls};
@@ -24,7 +24,7 @@ impl Check<crate::config::IdiomsConfig> for DerivableDefault {
                 let message = format!(
                     "structural Default for {name}: use #[derive(Default)] or derive_where"
                 );
-                out.push(Severity::from(config.severity).violation(self.id(), key, message));
+                out.push(config.severity.violation(self.id(), key, message));
             }
             Ok(())
         })

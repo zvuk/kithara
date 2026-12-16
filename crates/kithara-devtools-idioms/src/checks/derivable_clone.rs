@@ -1,5 +1,5 @@
 use anyhow::Result;
-use kithara_devtools_ratchet::violation::{Severity, Violation};
+use kithara_devtools_ratchet::violation::Violation;
 use syn::{
     Expr, ExprCall, ExprField, GenericArgument, GenericParam, ImplItem, ItemImpl, Member,
     PathArguments, Stmt, Type,
@@ -27,7 +27,7 @@ impl Check<crate::config::IdiomsConfig> for DerivableClone {
                 let message = format!(
                     "structural Clone for {name}: use #[derive(Clone)] or derive_where instead"
                 );
-                out.push(Severity::from(config.severity).violation(self.id(), key, message));
+                out.push(config.severity.violation(self.id(), key, message));
             }
             Ok(())
         })

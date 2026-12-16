@@ -1,5 +1,5 @@
 use anyhow::Result;
-use kithara_devtools_ratchet::violation::{Severity, Violation};
+use kithara_devtools_ratchet::violation::Violation;
 use syn::{Expr, ImplItem, Lit, Stmt};
 
 use super::{Check, Context, derivable_support::check_impls};
@@ -23,7 +23,7 @@ impl Check<crate::config::IdiomsConfig> for DerivableDebug {
                 let key = format!("{relative}:{line}:0");
                 let message =
                     format!("mechanical Debug for {name}: use std or derive_more::Debug instead");
-                out.push(Severity::from(config.severity).violation(self.id(), key, message));
+                out.push(config.severity.violation(self.id(), key, message));
             }
             Ok(())
         })

@@ -1,8 +1,5 @@
 use anyhow::Result;
-use kithara_devtools_ratchet::{
-    parse::self_ty_name,
-    violation::{Severity, Violation},
-};
+use kithara_devtools_ratchet::{parse::self_ty_name, violation::Violation};
 use syn::{Expr, ImplItem, ItemImpl, Stmt, visit, visit::Visit};
 
 use super::{Check, Context};
@@ -27,7 +24,7 @@ impl Check<crate::config::IdiomsConfig> for DerivableError {
                 let message = format!(
                     "mechanical Error for {name}: use derive_more::Error with explicit source fields"
                 );
-                out.push(Severity::from(config.severity).violation(self.id(), key, message));
+                out.push(config.severity.violation(self.id(), key, message));
             }
             Ok(())
         })

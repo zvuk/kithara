@@ -1,7 +1,7 @@
 use anyhow::Result;
 use kithara_devtools_ratchet::{
     parse::{collect_scopes, self_ty_name},
-    violation::{Severity, Violation},
+    violation::Violation,
 };
 use syn::{Expr, ImplItem, ItemImpl, Stmt, Type};
 
@@ -27,7 +27,7 @@ impl Check<crate::config::IdiomsConfig> for DerivableIntoProbeArg {
                 let message = format!(
                     "one-way IntoProbeArg adapter for {name}: use #[derive(IntoProbeArg)] with #[probe_arg(encode_only)]"
                 );
-                out.push(Severity::from(config.severity).violation(self.id(), key, message));
+                out.push(config.severity.violation(self.id(), key, message));
             }
             Ok(())
         })

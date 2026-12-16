@@ -1,10 +1,7 @@
 use std::collections::BTreeSet;
 
 use anyhow::Result;
-use kithara_devtools_ratchet::{
-    parse::self_ty_name,
-    violation::{Severity, Violation},
-};
+use kithara_devtools_ratchet::{parse::self_ty_name, violation::Violation};
 use syn::{Expr, Fields, ImplItem, Item, ItemImpl, Lit, Stmt, visit, visit::Visit};
 
 use super::{Check, Context};
@@ -27,7 +24,7 @@ impl Check<crate::config::IdiomsConfig> for DerivableSerialize {
             for (name, line) in check_source(&source) {
                 let key = format!("{relative}:{line}:0");
                 let message = format!("unit-struct Serialize for {name}: use #[derive(Serialize)]");
-                out.push(Severity::from(config.severity).violation(self.id(), key, message));
+                out.push(config.severity.violation(self.id(), key, message));
             }
             Ok(())
         })

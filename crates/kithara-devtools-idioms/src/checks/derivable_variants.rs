@@ -1,5 +1,5 @@
 use anyhow::Result;
-use kithara_devtools_ratchet::violation::{Severity, Violation};
+use kithara_devtools_ratchet::violation::Violation;
 
 use super::{Check, Context, derivable_support::macro_vocabulary};
 
@@ -22,7 +22,7 @@ impl Check<crate::config::IdiomsConfig> for DerivableVariants {
                 let key = format!("{relative}:{line}:0");
                 let message =
                     format!("enum/list macro {name}: use #[derive(kithara_derive::Variants)]");
-                out.push(Severity::from(config.severity).violation(self.id(), key, message));
+                out.push(config.severity.violation(self.id(), key, message));
             }
             Ok(())
         })

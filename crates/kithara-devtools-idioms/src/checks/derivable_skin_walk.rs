@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use anyhow::Result;
 use kithara_devtools_ratchet::{
     parse::{collect_scopes, self_ty_name},
-    violation::{Severity, Violation},
+    violation::Violation,
 };
 use syn::{Expr, ImplItem, ItemImpl, Stmt};
 
@@ -32,7 +32,7 @@ impl Check<crate::config::IdiomsConfig> for DerivableSkinWalk {
                 let message = format!(
                     "structural skin traversal for {name}: replace manual Frames/Roles impls with #[derive(SkinWalk)]"
                 );
-                out.push(Severity::from(config.severity).violation(self.id(), key, message));
+                out.push(config.severity.violation(self.id(), key, message));
             }
             Ok(())
         })

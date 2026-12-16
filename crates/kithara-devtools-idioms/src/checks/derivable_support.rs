@@ -24,7 +24,6 @@ use syn::{
 };
 
 use super::Context;
-use crate::config::DerivableSeverity;
 
 pub(super) fn check_impls(
     source: &str,
@@ -197,7 +196,7 @@ pub(super) fn run(
     ctx: &Context<'_>,
     kind: Kind,
     enabled: bool,
-    severity: DerivableSeverity,
+    severity: Severity,
 ) -> Result<Vec<Violation>> {
     if !enabled {
         return Ok(Vec::new());
@@ -223,7 +222,7 @@ pub(super) fn run(
                 },
             );
             let key = format!("{rel}:{}:0", candidate.line);
-            out.push(Severity::from(severity).violation(kind.id(), key, detail));
+            out.push(severity.violation(kind.id(), key, detail));
         }
         Ok(())
     })

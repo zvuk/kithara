@@ -149,27 +149,10 @@ pub(crate) struct EventConfig {
     pub(crate) owner_path: Option<PathBuf>,
 }
 
-#[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "lowercase")]
-pub(crate) enum DerivableSeverity {
-    #[default]
-    Warn,
-    Deny,
-}
-
-impl From<DerivableSeverity> for Severity {
-    fn from(severity: DerivableSeverity) -> Self {
-        match severity {
-            DerivableSeverity::Warn => Self::Warn,
-            DerivableSeverity::Deny => Self::Deny,
-        }
-    }
-}
-
 #[derive(Debug, Deserialize, Clone)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct DerivableRangedConfig {
-    pub(crate) severity: DerivableSeverity,
+    pub(crate) severity: Severity,
     pub(crate) enabled: bool,
 }
 
@@ -177,7 +160,7 @@ impl Default for DerivableRangedConfig {
     fn default() -> Self {
         Self {
             enabled: true,
-            severity: DerivableSeverity::Deny,
+            severity: Severity::Deny,
         }
     }
 }
@@ -185,7 +168,7 @@ impl Default for DerivableRangedConfig {
 #[derive(Debug, Deserialize, Clone)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct ProductDeriveConfig {
-    pub(crate) severity: DerivableSeverity,
+    pub(crate) severity: Severity,
     pub(crate) enabled: bool,
 }
 
@@ -193,7 +176,7 @@ impl Default for ProductDeriveConfig {
     fn default() -> Self {
         Self {
             enabled: false,
-            severity: DerivableSeverity::Deny,
+            severity: Severity::Deny,
         }
     }
 }
@@ -201,8 +184,7 @@ impl Default for ProductDeriveConfig {
 #[derive(Debug, Deserialize, Clone)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct DerivableGetterConfig {
-    #[serde(default)]
-    pub(crate) severity: DerivableSeverity,
+    pub(crate) severity: Severity,
     #[serde(default = "default_blocking_impl_attrs")]
     pub(crate) blocking_impl_attrs: Vec<String>,
     #[serde(default = "default_qualified_deref_remaps")]
@@ -231,7 +213,7 @@ impl Default for DerivableGetterConfig {
             blocking_impl_attrs: default_blocking_impl_attrs(),
             enabled: true,
             qualified_deref_remaps: default_qualified_deref_remaps(),
-            severity: DerivableSeverity::Warn,
+            severity: Severity::Warn,
         }
     }
 }
@@ -239,8 +221,7 @@ impl Default for DerivableGetterConfig {
 #[derive(Debug, Deserialize, Clone)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct DerivableDelegationConfig {
-    #[serde(default)]
-    pub(crate) severity: DerivableSeverity,
+    pub(crate) severity: Severity,
     #[serde(default = "default_blocking_impl_attrs")]
     pub(crate) blocking_impl_attrs: Vec<String>,
     #[serde(default = "default_keep_manual_method_attrs")]
@@ -285,7 +266,7 @@ impl Default for DerivableDelegationConfig {
             inherent_min_methods: default_inherent_delegation_methods(),
             blocking_impl_attrs: default_blocking_impl_attrs(),
             keep_manual_method_attrs: default_keep_manual_method_attrs(),
-            severity: DerivableSeverity::Warn,
+            severity: Severity::Warn,
         }
     }
 }
@@ -690,6 +671,8 @@ fn default_retry_forbidden_substrings() -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
+    use kithara_devtools_ratchet::violation::Severity;
+
     use super::*;
 
     #[test]
@@ -735,9 +718,9 @@ severity = "warn"
             Some(Path::new("packages/events"))
         );
         assert!(config.derivable_mirror.enabled);
-        assert_eq!(config.derivable_mirror.severity, DerivableSeverity::Deny);
+        assert_eq!(config.derivable_mirror.severity, Severity::Deny);
         assert!(config.derivable_ranged.enabled);
-        assert_eq!(config.derivable_ranged.severity, DerivableSeverity::Warn);
+        assert_eq!(config.derivable_ranged.severity, Severity::Warn);
         assert!(toml::from_str::<ThresholdsConfig>("[derivable_event]\nunknown=true").is_err());
         assert!(toml::from_str::<ThresholdsConfig>("[derivable_event]\nenabled='yes'").is_err());
         assert!(toml::from_str::<ThresholdsConfig>("[derivable_mirror]\nunknown=true").is_err());

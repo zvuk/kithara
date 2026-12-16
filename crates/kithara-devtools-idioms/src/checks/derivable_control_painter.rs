@@ -1,5 +1,5 @@
 use anyhow::Result;
-use kithara_devtools_ratchet::violation::{Severity, Violation};
+use kithara_devtools_ratchet::violation::Violation;
 use syn::{Expr, ExprMethodCall, ImplItem, ItemImpl, Stmt};
 
 use super::{Check, Context, derivable_support::check_impls};
@@ -24,7 +24,7 @@ impl Check<crate::config::IdiomsConfig> for DerivableControlPainter {
                 let message = format!(
                     "structural ControlPainter implementation for {name}: use #[derive(kithara_derive::ControlPainter)]"
                 );
-                out.push(Severity::from(config.severity).violation(self.id(), key, message));
+                out.push(config.severity.violation(self.id(), key, message));
             }
             Ok(())
         })
