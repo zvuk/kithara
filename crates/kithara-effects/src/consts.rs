@@ -118,8 +118,10 @@ pub(crate) const SATURATOR_OVERSAMPLED_FRAMES: usize =
 pub(crate) const SATURATOR_DRIVE_GAIN: f64 = 3.981_071_705_534_972_2;
 /// Time constant of the input and shaped power averages that match loudness.
 pub(crate) const SATURATOR_MATCH_SECONDS: f64 = 0.3;
-/// Power added to both averages, so the matching gain stays finite through
-/// silence: a stereo frame of eight oversampled samples at about -100 dBFS.
+/// Power added to every frame before both averages, so the matching gain
+/// stays finite through silence and the averages settle on it instead of
+/// decaying into subnormals: a stereo frame of eight oversampled samples at
+/// about -100 dBFS.
 pub(crate) const SATURATOR_POWER_FLOOR: f32 = 1e-9;
 /// Largest input magnitude the saturator takes, +60 dBFS; louder samples are
 /// clamped so oversampled planes and power averages stay finite.

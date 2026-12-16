@@ -9,6 +9,7 @@
 
 use std::{f64::consts::TAU, fmt::Debug, num::NonZeroU32};
 
+use kithara_dsp::spectrum::{Fft, FftLen};
 use kithara_effects::{
     DeckEffect, FxParamChange, FxParamMapping, FxParamUnit, FxPrepareError, FxSlot,
     saturator::{Drive, Saturator, SaturatorConfig, SaturatorError},
@@ -47,6 +48,23 @@ const BAND_HIGH_HZ: u32 = 20_000;
 const FOLD_BACK_DBC: f64 = -80.0;
 /// Full Drive leaves a third harmonic far above this on every in-band tone.
 const THIRD_HARMONIC_DBC: f64 = -30.0;
+/// Full Drive keeps a full-scale fundamental well above this amplitude.
+const MIN_FUNDAMENTAL: f64 = 0.1;
+/// Full-resolution transform of a quarter-second window, zero-padded.
+const FFT_FRAMES: usize = 16_384;
+/// Bins on each side of a harmonic hidden by the main lobe of the combined
+/// window.
+const HARMONIC_GUARD_BINS: usize = 12;
+/// Blackman-Harris four-term weights.
+const BLACKMAN_HARRIS: [f64; 4] = [0.358_75, 0.488_29, 0.141_28, 0.011_68];
+/// Drive this small leaves the curve linear while the signal still runs
+/// through both filters.
+const NEAR_ZERO_DRIVE: f64 = 1.0e-6;
+const FLAT_TONES_HZ: [f64; 6] = [100.0, 1_000.0, 4_000.0, 10_000.0, 16_000.0, 18_000.0];
+const FLAT_DB: f64 = 0.25;
+/// A glide to zero Drive settles into bypass this long after it starts.
+const GLIDE_SECONDS: f64 = 0.062;
+const GLIDE_TOLERANCE_SECONDS: f64 = 0.0015;
 const ONSET_AT: usize = 256;
 /// The anti-alias filters carry the impulse peak at most this many frames late.
 const ONSET_PEAK_FRAMES: usize = 8;
@@ -61,6 +79,24 @@ const STEP_MARGIN: f64 = 1.25;
 /// Frames on each side of a sample that set its local peak: one period of
 /// the 997 Hz probe.
 const LOCAL_PEAK_FRAMES: usize = 48;
+/// Frames rendered while a full Drive glides to zero; the glide settles well
+/// inside them.
+const SETTLE_RENDER: usize = 3_600;
+/// From this frame on every input sample is one of `SPECIAL_SAMPLES`.
+const SPECIAL_FROM: usize = 2_000;
+/// The last frames, long after the glide settles, pass the input bits.
+const SETTLED_TAIL: usize = 256;
+/// First-call lengths that put a call boundary at every offset of a
+/// 64-frame block.
+const LEADS: usize = 64;
+const SPECIAL_SAMPLES: [f32; 6] = [
+    1.0e30,
+    f32::from_bits(0x7fc0_1234),
+    f32::from_bits(1),
+    f32::from_bits(0x7f80_0001),
+    -0.0,
+    0.25,
+];
 
 fn rate_of(hz: u32) -> NonZeroU32 {
     NonZeroU32::new(hz).expect("a nonzero rate")
@@ -178,14 +214,6 @@ fn assert_sample_rate(error: &SaturatorError, expected: NonZeroU32) {
         matches!(error, SaturatorError::SampleRate(rate) if *rate == expected),
         "expected SampleRate"
     );
-    assert!(matches!(
-        error,
-        SaturatorError::SampleRate(_)
-            | SaturatorError::Shape
-            | SaturatorError::Parameter { .. }
-            | SaturatorError::ParameterDomain
-            | SaturatorError::Filter(_)
-    ));
 }
 
 fn decibels(ratio: f64) -> f64 {
@@ -277,6 +305,7 @@ fn grid_spectrum(window: &[f32], fs: u32) -> Vec<f64> {
 }
 
 struct FoldBack {
+    fundamental: f64,
     worst_dbc: f64,
     worst_hz: u32,
     third_dbc: Option<f64>,
@@ -304,10 +333,99 @@ fn fold_back(fs: u32, tone: u32) -> FoldBack {
     let third_dbc =
         (3 * tone <= BAND_HIGH_HZ).then(|| decibels(spectrum[bin(3 * tone)] / fundamental));
     FoldBack {
+        fundamental,
         worst_dbc,
         worst_hz,
         third_dbc,
     }
+}
+
+/// Worst in-band level relative to the fundamental over every bin of a
+/// full-resolution transform outside the guard around each harmonic.
+fn full_fold_back(fs: u32, tone: f64) -> FoldBack {
+    let window = usize::try_from(fs).expect("rate fits usize") / ALIAS_WINDOWS_PER_SECOND;
+    let input = sine_at(tone, fs, 2 * window, 1.0);
+    let mut effect = prepare_at(Drive::MAX, fs, fs);
+    let output = process_mono(&mut effect, &input);
+    let length = window.to_f64().expect("small test count");
+    let weighted: Vec<f32> = output[window..]
+        .iter()
+        .enumerate()
+        .map(|(index, sample)| {
+            let phase = TAU * index.to_f64().expect("small test count") / length;
+            let weight = BLACKMAN_HARRIS[0] - BLACKMAN_HARRIS[1] * phase.cos()
+                + BLACKMAN_HARRIS[2] * (2.0 * phase).cos()
+                - BLACKMAN_HARRIS[3] * (3.0 * phase).cos();
+            (weight * f64::from(*sample))
+                .to_f32()
+                .expect("bounded sample")
+        })
+        .collect();
+    let fft = Fft::new(FftLen::new(FFT_FRAMES).expect("a power of two")).expect("the FFT builds");
+    let mut spectrum = fft.spectrum(&pools()).expect("the planes fit the region");
+    fft.forward(&weighted, &mut spectrum)
+        .expect("window fits the FFT");
+    let magnitudes: Vec<f64> = spectrum
+        .re()
+        .iter()
+        .zip(spectrum.im())
+        .map(|(re, im)| f64::from(*re).hypot(f64::from(*im)))
+        .collect();
+    let bin_hz = f64::from(fs) / FFT_FRAMES.to_f64().expect("small test count");
+    let bin_of = |hz: f64| (hz / bin_hz).round().to_usize().expect("bin in range");
+    let fundamental = magnitudes[bin_of(tone) - 2..=bin_of(tone) + 2]
+        .iter()
+        .copied()
+        .fold(0.0, f64::max);
+    let guarded = |bin: usize| {
+        let hz = bin.to_f64().expect("small test count") * bin_hz;
+        let harmonic = (hz / tone).round().max(1.0);
+        ((hz - harmonic * tone) / bin_hz).abs()
+            <= HARMONIC_GUARD_BINS.to_f64().expect("small test count")
+    };
+    let (mut worst_dbc, mut worst_hz) = (f64::NEG_INFINITY, 0);
+    let low = bin_of(f64::from(BAND_LOW_HZ));
+    for (bin, magnitude) in magnitudes
+        .iter()
+        .enumerate()
+        .take(bin_of(f64::from(BAND_HIGH_HZ)) + 1)
+        .skip(low)
+    {
+        if guarded(bin) {
+            continue;
+        }
+        let level = decibels(magnitude / fundamental);
+        if level > worst_dbc {
+            (worst_dbc, worst_hz) = (
+                level,
+                (bin.to_f64().expect("small test count") * bin_hz)
+                    .round()
+                    .to_u32()
+                    .expect("audio frequency"),
+            );
+        }
+    }
+    FoldBack {
+        fundamental,
+        worst_dbc,
+        worst_hz,
+        third_dbc: None,
+    }
+}
+
+/// Output-to-input level of a steady sine at `rate` with `value` Drive.
+fn sine_gain_db(rate: u32, hz: f64, value: f64) -> f64 {
+    let window = usize::try_from(rate).expect("rate fits usize") / ALIAS_WINDOWS_PER_SECOND;
+    let input = sine_at(hz, rate, 2 * window, AMPLITUDE);
+    let mut effect = prepare_at(drive(value), rate, rate);
+    let output = process_mono(&mut effect, &input);
+    let power = |plane: &[f32]| {
+        plane
+            .iter()
+            .map(|sample| f64::from(*sample).powi(2))
+            .sum::<f64>()
+    };
+    10.0 * (power(&output[window..]) / power(&input[window..])).log10()
 }
 
 fn run_saturator(
@@ -353,7 +471,8 @@ fn render_steps(start: Drive, steps: &[f64]) -> Vec<f32> {
     output
 }
 
-fn retire(effect: &mut Saturator) -> usize {
+/// Feeds silence until the tail retires, within `TAIL_BUDGET` frames.
+fn retire(effect: &mut Saturator) {
     let mut frames = 0;
     let silence = [0.0_f32; 1024];
     while !effect.tail_exhausted() {
@@ -365,7 +484,6 @@ fn retire(effect: &mut Saturator) -> usize {
         let _ = process_stereo(effect, &silence[..count], &silence[..count]);
         frames += count;
     }
-    frames
 }
 
 #[kithara::test]
@@ -586,6 +704,43 @@ fn saturator_drive_changes_are_bit_identical_across_partitions() {
 }
 
 #[kithara::test(timeout(Long))]
+fn saturator_bypass_takes_input_bits_from_the_settling_frame_in_any_partition() {
+    let mut input = sine(997.0, SETTLE_RENDER, AMPLITUDE);
+    for (sample, special) in input[SPECIAL_FROM..]
+        .iter_mut()
+        .zip(SPECIAL_SAMPLES.iter().cycle())
+    {
+        *sample = *special;
+    }
+    let render = |lead: usize| {
+        let mut effect = prepare(Drive::MAX);
+        effect.set(param(0, 0.0)).expect("zero Drive");
+        let mut output = process_mono(&mut effect, &input[..lead]);
+        output.extend(process_mono(&mut effect, &input[lead..]));
+        output
+    };
+    let whole = render(0);
+    let tail = SETTLE_RENDER - SETTLED_TAIL..;
+    assert!(
+        whole[tail.clone()]
+            .iter()
+            .zip(&input[tail])
+            .all(|(out, sample)| out.to_bits() == sample.to_bits()),
+        "the glide settles into bypass inside the render"
+    );
+    for lead in 1..=LEADS {
+        let split = render(lead);
+        for (frame, (split, whole)) in split.iter().zip(&whole).enumerate() {
+            assert_eq!(
+                split.to_bits(),
+                whole.to_bits(),
+                "first call of {lead} frames differs at frame {frame}"
+            );
+        }
+    }
+}
+
+#[kithara::test(timeout(Long))]
 fn saturator_lowers_crest_factor_of_the_reference_mix_without_raising_its_peak() {
     let mix = reference_mix();
     let input = [mix.clone(), mix];
@@ -678,6 +833,15 @@ fn saturator_full_drive_folds_back_at_least_80_db_under_sines_up_to_10_khz(
     for tone in (first..=last).step_by(100) {
         let measured = fold_back(fs, tone);
         assert!(
+            measured.fundamental.is_finite() && measured.fundamental >= MIN_FUNDAMENTAL,
+            "{tone} Hz at {fs} Hz fundamental {}",
+            measured.fundamental
+        );
+        assert!(
+            tone == GRID_HZ || measured.worst_dbc.is_finite(),
+            "{tone} Hz at {fs} Hz inspects no fold-back bin"
+        );
+        assert!(
             measured.worst_dbc <= FOLD_BACK_DBC,
             "{tone} Hz at {fs} Hz folds back {} dBc at {} Hz",
             measured.worst_dbc,
@@ -690,6 +854,84 @@ fn saturator_full_drive_folds_back_at_least_80_db_under_sines_up_to_10_khz(
             );
         }
     }
+}
+
+/// Off-grid tones expose fold-back that lands between the 100 Hz bins.
+#[kithara::test]
+#[case(44_100, 107.0)]
+#[case(44_100, 2_997.0)]
+#[case(44_100, 9_973.0)]
+#[case(48_000, 1_009.0)]
+#[case(48_000, 7_919.0)]
+fn saturator_full_drive_folds_back_at_least_80_db_at_full_resolution(
+    #[case] fs: u32,
+    #[case] tone: f64,
+) {
+    let measured = full_fold_back(fs, tone);
+    assert!(
+        measured.fundamental.is_finite() && measured.fundamental > 0.0,
+        "{tone} Hz at {fs} Hz fundamental {}",
+        measured.fundamental
+    );
+    assert!(
+        measured.worst_dbc.is_finite() && measured.worst_dbc <= FOLD_BACK_DBC,
+        "{tone} Hz at {fs} Hz folds back {} dBc at {} Hz",
+        measured.worst_dbc,
+        measured.worst_hz
+    );
+}
+
+#[kithara::test]
+#[case(44_100)]
+#[case(48_000)]
+fn saturator_near_zero_drive_keeps_the_band_flat(#[case] rate: u32) {
+    for hz in FLAT_TONES_HZ {
+        let gain = sine_gain_db(rate, hz, NEAR_ZERO_DRIVE);
+        assert!(
+            gain.abs() <= FLAT_DB,
+            "{hz} Hz at {rate} Hz changes by {gain} dB"
+        );
+    }
+}
+
+#[kithara::test]
+fn saturator_reset_matches_a_freshly_prepared_processor() {
+    let [left, right] = loud_stereo(9_600);
+    let mut effect = prepare(drive(0.75));
+    let _ = process_stereo(&mut effect, &left, &right);
+    effect.set(param(0, 0.5)).expect("Drive in domain");
+    let _ = process_stereo(&mut effect, &left[..100], &right[..100]);
+    effect.reset();
+    let mut fresh = prepare(drive(0.5));
+    assert_stereo_bits(
+        &process_stereo(&mut effect, &left, &right),
+        &process_stereo(&mut fresh, &left, &right),
+        "reset after matching history",
+    );
+}
+
+#[kithara::test]
+#[case(44_100)]
+#[case(96_000)]
+fn saturator_retuned_glide_settles_in_the_same_time(#[case] rate: u32) {
+    let mut effect = prepare_at(Drive::MAX, FS, 96_000);
+    let _ = process_mono(&mut effect, &sine(997.0, WARMUP, AMPLITUDE));
+    effect
+        .retune(rate_of(rate))
+        .expect("rate under the maximum");
+    effect.set(param(0, 0.0)).expect("zero Drive");
+    let frames = usize::try_from(rate).expect("rate fits usize") / ALIAS_WINDOWS_PER_SECOND;
+    let input = sine_at(997.0, rate, frames, AMPLITUDE);
+    let output = process_mono(&mut effect, &input);
+    let settled = (0..frames)
+        .rev()
+        .find(|&frame| output[frame].to_bits() != input[frame].to_bits())
+        .map_or(0, |frame| frame + 1);
+    let seconds = settled.to_f64().expect("small test count") / f64::from(rate);
+    assert!(
+        (seconds - GLIDE_SECONDS).abs() <= GLIDE_TOLERANCE_SECONDS,
+        "glide at {rate} Hz settles after {seconds} s"
+    );
 }
 
 #[kithara::test]
@@ -760,7 +1002,7 @@ fn saturator_slot_prepares_independent_processors_retunes_resets_and_retires_tai
 
     let _ = process_stereo(&mut effect, &blip, &blip);
     assert!(!effect.tail_exhausted());
-    assert!(retire(&mut effect) <= TAIL_BUDGET);
+    retire(&mut effect);
     let silent = process_stereo(&mut effect, &[0.0; 256], &[0.0; 256]);
     assert!(silent.iter().flatten().all(|sample| sample.to_bits() == 0));
     assert!(effect.tail_exhausted());

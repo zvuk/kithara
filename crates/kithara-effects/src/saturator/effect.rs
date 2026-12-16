@@ -42,10 +42,10 @@ pub enum SaturatorError {
 /// twelfth-order elliptic low-pass removes everything above 0.43 of the base
 /// rate before every eighth sample is kept. Both filters are causal, so no
 /// delay is added beyond their own phase. One gain, the square root of the
-/// ratio of 1 s averages of input and shaped stereo power, matches both
-/// channels to the input level. A change of Drive glides; moving to or from
-/// zero also fades between the input and the shaped output, and a settled
-/// zero passes the input bit for bit. Non-finite samples count as silence.
+/// ratio of slow averages of input and shaped stereo power, matches both
+/// channels to the input level. Drive glides, fading to the input around
+/// zero; from the frame zero settles the input passes bit for bit.
+/// Non-finite samples count as silence.
 #[non_exhaustive]
 pub struct Saturator {
     max_rate: NonZeroU32,
@@ -74,7 +74,7 @@ impl fmt::Debug for Saturator {
 
 impl<S> FxSlot<S> for SaturatorConfig {
     fn parameters(&self) -> Vec<FxSlotParam> {
-        let domains = parameter_domains().expect("saturator parameter domains");
+        let domains = parameter_domains().expect("the Drive bounds are a finite ordered range");
         FxSlotParam::from_domains(domains, [f64::from(self.drive())])
     }
 
@@ -163,70 +163,105 @@ impl Saturator {
         input: [&[f32]; 2],
         wet: [&mut [f32]; 2],
     ) -> Result<(), SaturatorError> {
+        let [in_left, in_right] = input;
         let [out_left, out_right] = wet;
-        let count = out_left.len();
-        if self.bypassed() {
-            let [in_left, in_right] = input;
-            out_left.copy_from_slice(in_left);
-            out_right.copy_from_slice(in_right);
+        let controls = self.span_controls(out_left.len());
+        let active = controls.frames;
+        let (active_left, neutral_left) = out_left.split_at_mut(active);
+        let (active_right, neutral_right) = out_right.split_at_mut(active);
+        let (dry_left, rest_left) = in_left.split_at(active);
+        let (dry_right, rest_right) = in_right.split_at(active);
+        self.process_active(
+            [dry_left, dry_right],
+            [active_left, active_right],
+            &controls,
+        )?;
+        if !neutral_left.is_empty() {
+            neutral_left.copy_from_slice(rest_left);
+            neutral_right.copy_from_slice(rest_right);
             self.clear_history();
+        }
+        Ok(())
+    }
+
+    /// Shapes the frames before Drive settles at zero; after the tail retires,
+    /// silent input only feeds the power floor to the averages.
+    fn process_active(
+        &mut self,
+        input: [&[f32]; 2],
+        wet: [&mut [f32]; 2],
+        controls: &SpanControls,
+    ) -> Result<(), SaturatorError> {
+        let [out_left, out_right] = wet;
+        let count = controls.frames;
+        if count == 0 {
             return Ok(());
         }
         if self.tail_exhausted() && input.iter().all(|plane| last_loud(plane, 0.0).is_none()) {
-            for _ in 0..count {
-                self.next_controls();
-            }
             self.average_powers(
-                &mut [[0.0; consts::SATURATOR_CHUNK_FRAMES]; consts::STEREO.get()],
+                &mut [[consts::SATURATOR_POWER_FLOOR; consts::SATURATOR_CHUNK_FRAMES];
+                    consts::STEREO.get()],
                 count,
             )?;
             out_left.fill(0.0);
             out_right.fill(0.0);
             return Ok(());
         }
-        let controls = self.span_controls(count);
         let dry = clean_input(input)?;
         let mut powers = [[0.0; consts::SATURATOR_CHUNK_FRAMES]; consts::STEREO.get()];
         self.shape(
             &dry,
-            &controls,
-            count,
+            controls,
             &mut powers,
             [&mut *out_left, &mut *out_right],
         )?;
         self.average_powers(&mut powers, count)?;
-        let gains = matching_gains(&powers);
+        let gains = matching_gains(&powers, count);
         multiply_in_place(out_left, &gains);
         multiply_in_place(out_right, &gains);
         blend_with_input([out_left, out_right], &dry, &controls.blends);
         Ok(())
     }
 
-    /// Advances Drive and the fade over `count` frames and derives the
-    /// per-frame curve controls.
+    /// Advances Drive and the fade frame by frame up to the first frame that
+    /// settles into bypass, and derives the curve controls of the frames
+    /// before it.
     fn span_controls(&mut self, count: usize) -> SpanControls {
         let (mut drives, mut pre_gains, mut blends) = (
             [0.0_f64; consts::SATURATOR_CHUNK_FRAMES],
             [0.0_f64; consts::SATURATOR_CHUNK_FRAMES],
             [0.0_f64; consts::SATURATOR_CHUNK_FRAMES],
         );
+        let mut frames = 0;
+        let mut curve = (f64::NAN, f64::NAN);
         for ((drive, pre_gain), blend) in drives
             .iter_mut()
             .zip(pre_gains.iter_mut())
             .zip(blends.iter_mut())
             .take(count)
         {
-            (*drive, *blend) = self.next_controls();
-            *pre_gain = consts::SATURATOR_DRIVE_GAIN.powf(*drive);
+            if self.bypassed() {
+                break;
+            }
+            let (next_drive, next_blend) = self.next_controls();
+            if self.bypassed() {
+                break;
+            }
+            if curve.0.to_bits() != next_drive.to_bits() {
+                curve = (next_drive, consts::SATURATOR_DRIVE_GAIN.powf(next_drive));
+            }
+            (*drive, *pre_gain, *blend) = (next_drive, curve.1, next_blend);
+            frames += 1;
         }
         let mut controls = SpanControls {
+            frames,
             drives: [0.0; consts::SATURATOR_CHUNK_FRAMES],
             pre_gains: [0.0; consts::SATURATOR_CHUNK_FRAMES],
             blends: [0.0; consts::SATURATOR_CHUNK_FRAMES],
         };
-        narrow_f64(&drives, &mut controls.drives);
-        narrow_f64(&pre_gains, &mut controls.pre_gains);
-        narrow_f64(&blends, &mut controls.blends);
+        narrow_f64(&drives[..frames], &mut controls.drives[..frames]);
+        narrow_f64(&pre_gains[..frames], &mut controls.pre_gains[..frames]);
+        narrow_f64(&blends[..frames], &mut controls.blends[..frames]);
         controls
     }
 
@@ -236,10 +271,10 @@ impl Saturator {
         &mut self,
         dry: &[[f32; consts::SATURATOR_CHUNK_FRAMES]; consts::STEREO.get()],
         controls: &SpanControls,
-        count: usize,
         powers: &mut [[f32; consts::SATURATOR_CHUNK_FRAMES]; consts::STEREO.get()],
         wet: [&mut [f32]; 2],
     ) -> Result<(), SaturatorError> {
+        let count = controls.frames;
         let span = count * consts::SATURATOR_OVERSAMPLING;
         let mut oversampled =
             [[0.0_f32; consts::SATURATOR_OVERSAMPLED_FRAMES]; consts::STEREO.get()];
@@ -393,8 +428,10 @@ impl DeckEffect for Saturator {
     }
 }
 
-/// Per-frame controls of one span, narrowed for the sample loops.
+/// Per-frame controls of the frames of one span before bypass, narrowed for
+/// the sample loops.
 struct SpanControls {
+    frames: usize,
     drives: [f32; consts::SATURATOR_CHUNK_FRAMES],
     pre_gains: [f32; consts::SATURATOR_CHUNK_FRAMES],
     blends: [f32; consts::SATURATOR_CHUNK_FRAMES],
@@ -440,16 +477,22 @@ fn saturate(
     }
 }
 
-/// The gain that matches averaged shaped power to averaged input power.
+/// The gains of the first `count` frames that match averaged shaped power to
+/// averaged input power; both averages hold the power floor, so neither is
+/// zero once a frame has been averaged.
 fn matching_gains(
     powers: &[[f32; consts::SATURATOR_CHUNK_FRAMES]; consts::STEREO.get()],
+    count: usize,
 ) -> [f32; consts::SATURATOR_CHUNK_FRAMES] {
     let [input_power, shaped_power] = powers;
     let mut gains = [0.0_f32; consts::SATURATOR_CHUNK_FRAMES];
-    for ((gain, input), shaped) in gains.iter_mut().zip(input_power).zip(shaped_power) {
-        *gain = ((input + consts::SATURATOR_POWER_FLOOR)
-            / (shaped + consts::SATURATOR_POWER_FLOOR))
-            .sqrt();
+    for ((gain, input), shaped) in gains
+        .iter_mut()
+        .zip(input_power)
+        .zip(shaped_power)
+        .take(count)
+    {
+        *gain = (input / shaped).sqrt();
     }
     gains
 }
@@ -472,9 +515,10 @@ fn blend_with_input(
     }
 }
 
-/// Writes the power of both planes summed over the oversampled samples of
-/// each base frame. Summing all of them, rather than taking every eighth,
-/// keeps products above the base rate from folding into the average.
+/// Writes the power floor plus the power of both planes summed over the
+/// oversampled samples of each base frame. Summing all of them, rather than
+/// taking every eighth, keeps products above the base rate from folding into
+/// the average.
 fn stereo_power(planes: &[&mut [f32]; 2], output: &mut [f32]) {
     let [left, right] = planes;
     for ((power, left), right) in output
@@ -485,7 +529,9 @@ fn stereo_power(planes: &[&mut [f32]; 2], output: &mut [f32]) {
         *power = left
             .iter()
             .chain(right)
-            .fold(0.0, |sum, sample| sample.mul_add(*sample, sum));
+            .fold(consts::SATURATOR_POWER_FLOOR, |sum, sample| {
+                sample.mul_add(*sample, sum)
+            });
     }
 }
 
@@ -521,4 +567,45 @@ fn parameter_domains() -> Result<[FxParamDescriptor; 1], SaturatorError> {
         return Err(SaturatorError::ParameterDomain);
     };
     Ok([drive])
+}
+
+#[cfg(test)]
+mod tests {
+    use kithara_test_utils::kithara;
+
+    use super::*;
+
+    const LOUD: usize = 4_800;
+    const SILENT_SECONDS: usize = 40;
+    const SECOND: usize = 48_000;
+
+    #[kithara::test(timeout(Long))]
+    fn matching_history_never_turns_subnormal_in_long_silence() {
+        let rate = NonZeroU32::new(48_000).expect("48 kHz is nonzero");
+        let mut effect = Saturator::new(
+            rate,
+            rate,
+            SaturatorConfig::builder().drive(Drive::MAX).build(),
+        )
+        .expect("prepared saturator");
+        let loud = vec![0.5_f32; LOUD];
+        let (mut left, mut right) = (vec![0.0_f32; LOUD], vec![0.0_f32; LOUD]);
+        effect
+            .process([&loud, &loud], [&mut left, &mut right])
+            .expect("equal planes");
+        let silence = vec![0.0_f32; SECOND];
+        let (mut left, mut right) = (vec![0.0_f32; SECOND], vec![0.0_f32; SECOND]);
+        for _ in 0..SILENT_SECONDS {
+            effect
+                .process([&silence, &silence], [&mut left, &mut right])
+                .expect("equal planes");
+        }
+        let mut probe = [[0.0_f32; consts::SATURATOR_CHUNK_FRAMES]; consts::STEREO.get()];
+        effect.average_powers(&mut probe, 1).expect("one frame");
+        assert!(
+            probe.iter().all(|plane| !plane[0].is_subnormal()),
+            "matching history {:?} after {SILENT_SECONDS} s of silence",
+            probe.map(|plane| plane[0])
+        );
+    }
 }
