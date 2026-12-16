@@ -14,7 +14,7 @@ use crate::{
     item::AudioPlayerItem,
     observer::PlayerObserver,
     pools::FfiQueueControl,
-    types::FfiPlayerEvent,
+    types::{FfiItemEvent, FfiPlayerEvent},
     web::{analysis::AnalysisRoute, inner::ItemRegistry, observer::source::consts::EVENT_CHANNEL},
 };
 
@@ -144,6 +144,10 @@ impl Routes {
         let Some(item) = self.item(track_id) else {
             return;
         };
+        if let FfiItemEvent::Error { failure } = item_event {
+            item.settle_failed(failure);
+            return;
+        }
         item.deliver(item_event);
     }
 
@@ -165,13 +169,25 @@ impl Routes {
     }
 
     fn route_to_item(&self, event: &FfiPlayerEvent) {
-        let FfiPlayerEvent::TrackStatusChanged { item_id, status } = event else {
-            return;
-        };
-        let Some(item) = self.item(*item_id) else {
-            return;
-        };
-        item.apply_track_status(status);
+        match event {
+            FfiPlayerEvent::TrackStatusChanged { item_id, status } => {
+                let Some(item) = self.item(*item_id) else {
+                    return;
+                };
+                item.apply_track_status(status);
+            }
+            FfiPlayerEvent::ItemDidFail {
+                item_id: Some(item_id),
+                failure,
+            } => {
+                let Some(item) = self.item(*item_id) else {
+                    return;
+                };
+                item.settle_failed(failure.clone());
+                item.deliver(FfiItemEvent::DidFail);
+            }
+            _ => {}
+        }
     }
 
     pub(crate) fn set_analysis(&self, func: Function) {

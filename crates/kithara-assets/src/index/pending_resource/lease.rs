@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-use std::{fmt, task::Waker};
+use std::{error::Error as StdError, fmt, task::Waker};
 
 use dashmap::mapref::entry::Entry;
 use kithara_bufpool::HasPool;
@@ -44,6 +44,13 @@ where
     #[must_use]
     pub fn declared_len(&self) -> Option<u64> {
         self.session.slot.declared_len.get().copied()
+    }
+
+    /// The typed cause behind this resource's failure, when the failure
+    /// named one.
+    #[must_use]
+    pub fn failure_cause(&self) -> Option<Arc<dyn StdError + Send + Sync>> {
+        self.session.slot.failure_cause.get().cloned()
     }
 
     /// Wake the writer so it re-reads aggregate demand.

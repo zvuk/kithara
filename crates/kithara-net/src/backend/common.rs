@@ -4,12 +4,18 @@ use url::Url;
 
 use crate::{error::NetError, types::Headers};
 
-pub(crate) fn status_error(url: Url, status: u16, body: String) -> NetError {
+pub(crate) fn status_error(
+    url: Url,
+    status: u16,
+    body: String,
+    retry_after_secs: Option<u64>,
+) -> NetError {
     match NonZeroU16::new(status) {
         Some(status) => NetError::Status {
             status,
-            url: Some(url),
+            url: Some(Box::new(url)),
             body: Some(body),
+            retry_after_secs,
         },
         None => NetError::Network(format!("unexpected zero HTTP status for {url}")),
     }

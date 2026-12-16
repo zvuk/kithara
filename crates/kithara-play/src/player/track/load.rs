@@ -13,7 +13,7 @@ use super::{
     seat::{Attaching, Seat},
     state::{Extent, Lane, Loading, Position, TrackStatus},
 };
-use crate::{OpenedTrack, PlayError, ResourceLoad};
+use crate::{OpenedTrack, PlayError, ResourceLoad, SourceFailure};
 
 impl PlayerImpl {
     fn accept_opened(
@@ -216,8 +216,8 @@ impl PlayerImpl {
                 }
                 Settled::Rejected {
                     seq,
-                    reason: rejection(&refused, |refusal| PlayError::ItemFailed {
-                        reason: refusal.to_string(),
+                    reason: rejection(&refused, |refusal| {
+                        PlayError::ItemFailed(SourceFailure::classify(refusal))
                     }),
                 }
             }

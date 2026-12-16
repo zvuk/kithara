@@ -190,7 +190,7 @@ class KitharaPlayerItem internal constructor(
         is FfiItemEvent.VariantsDiscovered -> KitharaItemEvent.VariantsDiscovered(variants.map { it.toKitharaVariant() })
         is FfiItemEvent.VariantSelected -> KitharaItemEvent.VariantSelected(variant.toKitharaVariant())
         is FfiItemEvent.VariantApplied -> KitharaItemEvent.VariantApplied(variant.toKitharaVariant())
-        is FfiItemEvent.Error -> KitharaItemEvent.Error(error)
+        is FfiItemEvent.Error -> KitharaItemEvent.Error(failure.toPublic())
         else -> null
     }
 
@@ -205,7 +205,7 @@ class KitharaPlayerItem internal constructor(
                 ItemLoadedRange(start = it.startSeconds, duration = it.durationSeconds)
             },
             duration = state.durationSeconds,
-            error = state.error?.let { KitharaError.ItemFailed(it) },
+            error = state.failure?.let { KitharaError.ItemFailed(it.toPublic()) },
             status = state.status.toItemStatus(),
         )
     }

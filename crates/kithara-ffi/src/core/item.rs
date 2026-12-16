@@ -11,8 +11,8 @@ use crate::{
     core::observer_set::ObserverSet,
     observer::{ItemLoadCallback, ItemObserver},
     types::{
-        FfiItemConfig, FfiItemEvent, FfiItemLoadResult, FfiItemState, FfiItemStatus, FfiTimeRange,
-        FfiTrackStatus,
+        FfiItemConfig, FfiItemEvent, FfiItemLoadResult, FfiItemState, FfiItemStatus,
+        FfiSourceFailure, FfiTimeRange, FfiTrackStatus,
     },
 };
 
@@ -372,7 +372,7 @@ pub(crate) struct ItemView {
         field(get(name = is_queue_loading, copy, vis = "pub(crate)"))
     )]
     queue_loading: bool,
-    error: Option<String>,
+    failure: Option<FfiSourceFailure>,
     loaded_ranges: Vec<FfiTimeRange>,
     has_protected_content: bool,
     is_live_stream: bool,
@@ -388,7 +388,7 @@ impl fmt::Debug for ItemView {
         f.debug_struct("ItemView")
             .field("loading", &self.loading)
             .field("queue_loading", &self.queue_loading)
-            .field("error", &self.error)
+            .field("failure", &self.failure)
             .field("loaded_ranges", &self.loaded_ranges)
             .field("has_protected_content", &self.has_protected_content)
             .field("is_live_stream", &self.is_live_stream)
@@ -404,7 +404,7 @@ impl ItemView {
             loading: LoadingState::Pending,
             queue_loading: false,
             has_protected_content: false,
-            error: None,
+            failure: None,
             loaded_ranges: Vec::new(),
             load_waiters: Vec::new(),
             #[cfg(not(target_arch = "wasm32"))]
@@ -458,12 +458,12 @@ impl ItemView {
     /// performed it, so the second source of a terminal event sees `false` and
     /// stays silent instead of repeating the status/error pair.
     #[must_use]
-    pub(crate) fn mark_failed(&mut self, reason: &str) -> bool {
+    pub(crate) fn mark_failed(&mut self, failure: FfiSourceFailure) -> bool {
         if matches!(self.loading, LoadingState::Failed) {
             return false;
         }
         self.loading = LoadingState::Failed;
-        self.error = Some(reason.to_owned());
+        self.failure = Some(failure);
         true
     }
 
@@ -573,10 +573,14 @@ pub(crate) fn deliver_event(
 /// through the per-item bridge carrying the exact reason and usually
 /// arrives first; a queue failure with no protocol event behind it (a
 /// decode, DRM, or storage refusal) still lands here.
-pub(crate) fn settle_failed(state: &Mutex<ItemView>, observer: &dyn ItemObserver, reason: &str) {
+pub(crate) fn settle_failed(
+    state: &Mutex<ItemView>,
+    observer: &dyn ItemObserver,
+    failure: FfiSourceFailure,
+) {
     let waiters = {
         let mut view = state.lock();
-        if !view.mark_failed(reason) {
+        if !view.mark_failed(failure.clone()) {
             return;
         }
         view.take_load_waiters()
@@ -584,9 +588,7 @@ pub(crate) fn settle_failed(state: &Mutex<ItemView>, observer: &dyn ItemObserver
     observer.on_event(FfiItemEvent::StatusChanged {
         status: FfiItemStatus::Failed,
     });
-    observer.on_event(FfiItemEvent::Error {
-        error: reason.to_owned(),
-    });
+    observer.on_event(FfiItemEvent::Error { failure });
     notify_load_waiters(
         waiters,
         FfiItemLoadResult {
@@ -797,7 +799,7 @@ impl AudioPlayerItem {
         FfiItemState {
             status: view.status(),
             duration_seconds: view.duration(),
-            error: view.error.clone(),
+            failure: view.failure.clone(),
             loaded_ranges: view.loaded_ranges.clone(),
         }
     }
@@ -841,9 +843,9 @@ impl AudioPlayerItem {
                 }
                 notify_load_waiters(waiters, result);
             }
-            FfiTrackStatus::Failed { reason } => {
+            FfiTrackStatus::Failed { failure } => {
                 self.state.lock().set_queue_loading(false);
-                self.settle_failed(reason);
+                self.settle_failed(failure.clone());
             }
             FfiTrackStatus::Pending | FfiTrackStatus::Consumed => {
                 self.state.lock().set_queue_loading(false);
@@ -896,8 +898,8 @@ impl AudioPlayerItem {
     }
 
     /// [`settle_failed`] for this item's own state and observers.
-    pub(crate) fn settle_failed(&self, reason: &str) {
-        settle_failed(&self.state, self.observers.as_ref(), reason);
+    pub(crate) fn settle_failed(&self, failure: FfiSourceFailure) {
+        settle_failed(&self.state, self.observers.as_ref(), failure);
     }
 }
 
@@ -920,6 +922,14 @@ fn derived_uuid_i64(url: &str, queue_id: TrackId) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::types::FfiSourceFailureKind;
+
+    fn failure(kind: FfiSourceFailureKind, detail: &str) -> FfiSourceFailure {
+        FfiSourceFailure {
+            kind,
+            detail: detail.to_owned(),
+        }
+    }
 
     fn item_for(url: &str) -> Arc<AudioPlayerItem> {
         AudioPlayerItem::new(FfiItemConfig::for_test(url))
@@ -1033,9 +1043,8 @@ mod tests {
         let item = item_for("https://example.com/a.mp3");
         let observer = Arc::new(CountingObserver::default());
         item.add_observer(Arc::clone(&observer) as Arc<dyn ItemObserver>);
-        item.apply_track_status(&FfiTrackStatus::Failed {
-            reason: "decoder refused".to_owned(),
-        });
+        let refused = failure(FfiSourceFailureKind::UnsupportedMedia, "decoder refused");
+        item.apply_track_status(&FfiTrackStatus::Failed { failure: refused });
         let after_failure = observer.seen().len();
 
         item.apply_track_status(&FfiTrackStatus::Loaded);
@@ -1050,8 +1059,9 @@ mod tests {
         let item = item_for("https://example.com/a.mp3");
         let observer = Arc::new(CountingObserver::default());
         item.add_observer(Arc::clone(&observer) as Arc<dyn ItemObserver>);
+        let expected = failure(FfiSourceFailureKind::Forbidden, "storage refused");
         let failed = FfiTrackStatus::Failed {
-            reason: "storage refused".to_owned(),
+            failure: expected.clone(),
         };
 
         item.apply_track_status(&failed);
@@ -1059,7 +1069,7 @@ mod tests {
 
         let state = item.state();
         assert_eq!(state.status, FfiItemStatus::Failed);
-        assert_eq!(state.error.as_deref(), Some("storage refused"));
+        assert_eq!(state.failure, Some(expected));
         assert_eq!(observer.seen().len(), 2);
     }
 
@@ -1215,11 +1225,15 @@ mod tests {
         assert_eq!(view.duration_sec(), 42.0);
     }
 
+    fn test_failure() -> FfiSourceFailure {
+        failure(FfiSourceFailureKind::Other, "test failure")
+    }
+
     #[kithara::test]
     fn item_view_mark_failed_is_not_ready_and_zero_duration() {
         let mut view = ItemView::new(false);
         view.resolve_duration(42.0);
-        assert!(view.mark_failed("test failure"));
+        assert!(view.mark_failed(test_failure()));
         assert!(!view.is_ready());
         assert_eq!(view.duration_sec(), 0.0);
     }
@@ -1230,14 +1244,14 @@ mod tests {
     #[kithara::test]
     fn item_view_mark_failed_reports_only_the_first_transition() {
         let mut view = ItemView::new(false);
-        assert!(view.mark_failed("test failure"));
-        assert!(!view.mark_failed("test failure"));
+        assert!(view.mark_failed(test_failure()));
+        assert!(!view.mark_failed(test_failure()));
     }
 
     #[kithara::test]
     fn item_view_failure_is_sticky_over_resolve_duration() {
         let mut view = ItemView::new(false);
-        assert!(view.mark_failed("test failure"));
+        assert!(view.mark_failed(test_failure()));
         view.resolve_duration(42.0);
         assert!(
             !view.is_ready(),
@@ -1252,7 +1266,7 @@ mod tests {
         assert!(view.is_live_stream);
         view.resolve_duration(10.0);
         assert!(view.is_live_stream);
-        assert!(view.mark_failed("test failure"));
+        assert!(view.mark_failed(test_failure()));
         assert!(view.is_live_stream);
     }
 
@@ -1543,7 +1557,7 @@ mod tests {
             assert!(!result.is_playable);
             assert!(!result.has_protected_content);
             assert_eq!(item.state().status, FfiItemStatus::Unknown);
-            assert!(item.state().error.is_none());
+            assert!(item.state().failure.is_none());
 
             item.apply_track_status(&FfiTrackStatus::Loaded);
             assert_eq!(item.state().status, FfiItemStatus::ReadyToPlay);

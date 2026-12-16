@@ -221,12 +221,12 @@ private final class ConnectivityRecoveryObservation: @unchecked Sendable {
             switch event {
             case .statusChanged(status: .failed):
                 recordFailure("player status failed")
-            case let .itemDidFail(itemId):
+            case let .itemDidFail(itemId, failure):
                 recordFailure(
-                    itemId.map { "item \($0) failed" } ?? "item failed"
+                    itemId.map { "item \($0) failed: \(failure.detail)" } ?? "item failed: \(failure.detail)"
                 )
-            case let .trackStatusChanged(itemId, status: .failed(reason)):
-                recordFailure("item \(itemId) failed: \(reason)")
+            case let .trackStatusChanged(itemId, status: .failed(failure)):
+                recordFailure("item \(itemId) failed: \(failure.detail)")
             default:
                 break
             }

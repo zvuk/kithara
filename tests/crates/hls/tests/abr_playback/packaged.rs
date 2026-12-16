@@ -552,8 +552,8 @@ fn assert_no_playback_failures(events: &[TestEvent]) {
             TestEvent::Player(PlayerEvent::ItemDidFail { item, fault }) => {
                 panic!("unexpected PlayerEvent::ItemDidFail for {item:?}: {fault:?}");
             }
-            TestEvent::Queue(QueueEvent::TrackLoadFailed { id, reason, .. }) => {
-                panic!("unexpected QueueEvent::TrackLoadFailed for {id:?}: {reason}");
+            TestEvent::Queue(QueueEvent::TrackLoadFailed { id, failure, .. }) => {
+                panic!("unexpected QueueEvent::TrackLoadFailed for {id:?}: {failure}");
             }
             _ => {}
         }

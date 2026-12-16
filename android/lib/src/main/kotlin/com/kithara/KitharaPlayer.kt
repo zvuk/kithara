@@ -596,7 +596,7 @@ private fun FfiTrackStatus.toTrackStatus(): TrackStatus = when (this) {
     is FfiTrackStatus.Loading -> TrackStatus.Loading
     is FfiTrackStatus.Slow -> TrackStatus.Slow
     is FfiTrackStatus.Loaded -> TrackStatus.Loaded
-    is FfiTrackStatus.Failed -> TrackStatus.Failed(reason)
+    is FfiTrackStatus.Failed -> TrackStatus.Failed(failure.toPublic())
     is FfiTrackStatus.Consumed -> TrackStatus.Consumed
     is FfiTrackStatus.Cancelled -> TrackStatus.Cancelled
 }

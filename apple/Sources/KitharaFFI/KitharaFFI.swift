@@ -4498,7 +4498,7 @@ public struct FfiItemState: Equatable, Hashable {
      * Playable duration once the metadata layer answers.
      */
     public let durationSeconds: Double?
-    public let error: String?
+    public let failure: FfiSourceFailure?
     public let loadedRanges: [FfiTimeRange]
 
     // Default memberwise initializers are never public by default, so we
@@ -4506,10 +4506,10 @@ public struct FfiItemState: Equatable, Hashable {
     public init(status: FfiItemStatus,
         /**
          * Playable duration once the metadata layer answers.
-         */durationSeconds: Double?, error: String?, loadedRanges: [FfiTimeRange]) {
+         */durationSeconds: Double?, failure: FfiSourceFailure?, loadedRanges: [FfiTimeRange]) {
         self.status = status
         self.durationSeconds = durationSeconds
-        self.error = error
+        self.failure = failure
         self.loadedRanges = loadedRanges
     }
 
@@ -4531,7 +4531,7 @@ public struct FfiConverterTypeFfiItemState: FfiConverterRustBuffer {
             try FfiItemState(
                 status: FfiConverterTypeFfiItemStatus.read(from: &buf),
                 durationSeconds: FfiConverterOptionDouble.read(from: &buf),
-                error: FfiConverterOptionString.read(from: &buf),
+                failure: FfiConverterOptionTypeFfiSourceFailure.read(from: &buf),
                 loadedRanges: FfiConverterSequenceTypeFfiTimeRange.read(from: &buf)
         )
     }
@@ -4539,7 +4539,7 @@ public struct FfiConverterTypeFfiItemState: FfiConverterRustBuffer {
     public static func write(_ value: FfiItemState, into buf: inout [UInt8]) {
         FfiConverterTypeFfiItemStatus.write(value.status, into: &buf)
         FfiConverterOptionDouble.write(value.durationSeconds, into: &buf)
-        FfiConverterOptionString.write(value.error, into: &buf)
+        FfiConverterOptionTypeFfiSourceFailure.write(value.failure, into: &buf)
         FfiConverterSequenceTypeFfiTimeRange.write(value.loadedRanges, into: &buf)
     }
 }
@@ -4964,6 +4964,63 @@ public func FfiConverterTypeFfiPlayerSnapshot_lift(_ buf: RustBuffer) throws -> 
 #endif
 public func FfiConverterTypeFfiPlayerSnapshot_lower(_ value: FfiPlayerSnapshot) -> RustBuffer {
     return FfiConverterTypeFfiPlayerSnapshot.lower(value)
+}
+
+
+/**
+ * A failure's typed kind with the diagnostic text that explains it.
+ */
+public struct FfiSourceFailure: Equatable, Hashable {
+    public let kind: FfiSourceFailureKind
+    public let detail: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(kind: FfiSourceFailureKind, detail: String) {
+        self.kind = kind
+        self.detail = detail
+    }
+
+
+
+
+}
+
+#if compiler(>=6)
+extension FfiSourceFailure: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeFfiSourceFailure: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> FfiSourceFailure {
+        return
+            try FfiSourceFailure(
+                kind: FfiConverterTypeFfiSourceFailureKind.read(from: &buf),
+                detail: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: FfiSourceFailure, into buf: inout [UInt8]) {
+        FfiConverterTypeFfiSourceFailureKind.write(value.kind, into: &buf)
+        FfiConverterString.write(value.detail, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeFfiSourceFailure_lift(_ buf: RustBuffer) throws -> FfiSourceFailure {
+    return try FfiConverterTypeFfiSourceFailure.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeFfiSourceFailure_lower(_ value: FfiSourceFailure) -> RustBuffer {
+    return FfiConverterTypeFfiSourceFailure.lower(value)
 }
 
 
@@ -6509,6 +6566,11 @@ public enum FfiDecodeErrorKind: Equatable, Hashable {
     case backendStatus
     case interrupted
     case backend
+    /**
+     * A refused HTTP fetch, with its status and `Retry-After` hint.
+     */
+    case refused(status: UInt16, retryAfterSecs: UInt64?
+    )
     case unknown
 
 
@@ -6557,7 +6619,9 @@ public struct FfiConverterTypeFfiDecodeErrorKind: FfiConverterRustBuffer {
 
         case 13: return .backend
 
-        case 14: return .unknown
+        case 14: return .refused(status: try FfiConverterUInt16.read(from: &buf), retryAfterSecs: try FfiConverterOptionUInt64.read(from: &buf))
+
+        case 15: return .unknown
 
         default: throw UniffiInternalError.unexpectedEnumCase
         }
@@ -6619,8 +6683,14 @@ public struct FfiConverterTypeFfiDecodeErrorKind: FfiConverterRustBuffer {
             writeInt(&buf, Int32(13))
 
 
-        case .unknown:
+        case let .refused(status,retryAfterSecs):
             writeInt(&buf, Int32(14))
+            FfiConverterUInt16.write(status, into: &buf)
+            FfiConverterOptionUInt64.write(retryAfterSecs, into: &buf)
+
+
+        case .unknown:
+            writeInt(&buf, Int32(15))
 
         }
     }
@@ -6906,7 +6976,7 @@ public enum FfiError: Swift.Error, Equatable, Hashable, Foundation.LocalizedErro
 
 
     case NotReady
-    case ItemFailed(reason: String
+    case ItemFailed(failure: FfiSourceFailure
     )
     case SeekFailed(reason: String
     )
@@ -6946,7 +7016,7 @@ public struct FfiConverterTypeFfiError: FfiConverterRustBuffer {
 
         case 1: return .NotReady
         case 2: return .ItemFailed(
-            reason: try FfiConverterString.read(from: &buf)
+            failure: try FfiConverterTypeFfiSourceFailure.read(from: &buf)
             )
         case 3: return .SeekFailed(
             reason: try FfiConverterString.read(from: &buf)
@@ -6974,9 +7044,9 @@ public struct FfiConverterTypeFfiError: FfiConverterRustBuffer {
             writeInt(&buf, Int32(1))
 
 
-        case let .ItemFailed(reason):
+        case let .ItemFailed(failure):
             writeInt(&buf, Int32(2))
-            FfiConverterString.write(reason, into: &buf)
+            FfiConverterTypeFfiSourceFailure.write(failure, into: &buf)
 
 
         case let .SeekFailed(reason):
@@ -7300,7 +7370,7 @@ public enum FfiItemEvent: Equatable, Hashable {
      * Mirrors the iOS `AudioPlayerItemProtocol.rxDidStall`.
      */
     case didStall
-    case error(error: String
+    case error(failure: FfiSourceFailure
     )
     /**
      * Decoder configuration changed for the current item.
@@ -7421,7 +7491,7 @@ public struct FfiConverterTypeFfiItemEvent: FfiConverterRustBuffer {
 
         case 9: return .didStall
 
-        case 10: return .error(error: try FfiConverterString.read(from: &buf)
+        case 10: return .error(failure: try FfiConverterTypeFfiSourceFailure.read(from: &buf)
         )
 
         case 11: return .decoderChanged(backend: try FfiConverterTypeFfiDecoderBackend.read(from: &buf), codec: try FfiConverterOptionTypeFfiAudioCodecKind.read(from: &buf), container: try FfiConverterOptionTypeFfiContainerKind.read(from: &buf), sampleRate: try FfiConverterUInt32.read(from: &buf), channels: try FfiConverterUInt16.read(from: &buf), bitDepth: try FfiConverterOptionUInt16.read(from: &buf), bitrate: try FfiConverterOptionUInt32.read(from: &buf), cause: try FfiConverterTypeFfiDecoderChangeCause.read(from: &buf), variant: try FfiConverterOptionUInt32.read(from: &buf), baseOffset: try FfiConverterUInt64.read(from: &buf), durationSeconds: try FfiConverterOptionDouble.read(from: &buf), gaplessLeading: try FfiConverterUInt64.read(from: &buf), gaplessTrailing: try FfiConverterUInt64.read(from: &buf), hasGapless: try FfiConverterBool.read(from: &buf)
@@ -7567,9 +7637,9 @@ public struct FfiConverterTypeFfiItemEvent: FfiConverterRustBuffer {
             writeInt(&buf, Int32(9))
 
 
-        case let .error(error):
+        case let .error(failure):
             writeInt(&buf, Int32(10))
-            FfiConverterString.write(error, into: &buf)
+            FfiConverterTypeFfiSourceFailure.write(failure, into: &buf)
 
 
         case let .decoderChanged(backend,codec,container,sampleRate,channels,bitDepth,bitrate,cause,variant,baseOffset,durationSeconds,gaplessLeading,gaplessTrailing,hasGapless):
@@ -8263,7 +8333,7 @@ public enum FfiPlayerEvent: Equatable, Hashable {
      * natural end. UI clients should surface this as a track
      * failure (skip-and-flag), not treat it as completion.
      */
-    case itemDidFail(itemId: TrackId?
+    case itemDidFail(itemId: TrackId?, failure: FfiSourceFailure
     )
     /**
      * Queue-level: the loading/playback status of an item changed.
@@ -8295,7 +8365,7 @@ public enum FfiPlayerEvent: Equatable, Hashable {
     )
     case trackRemoved(itemId: TrackId
     )
-    case trackLoadFailed(itemId: TrackId, reason: String, autoSkipped: Bool
+    case trackLoadFailed(itemId: TrackId, failure: FfiSourceFailure, autoSkipped: Bool
     )
     case repeatModeChanged(mode: FfiRepeatMode
     )
@@ -8382,7 +8452,7 @@ public struct FfiConverterTypeFfiPlayerEvent: FfiConverterRustBuffer {
 
         case 13: return .itemDidPlayToEnd
 
-        case 14: return .itemDidFail(itemId: try FfiConverterOptionTypeTrackId.read(from: &buf)
+        case 14: return .itemDidFail(itemId: try FfiConverterOptionTypeTrackId.read(from: &buf), failure: try FfiConverterTypeFfiSourceFailure.read(from: &buf)
         )
 
         case 15: return .trackStatusChanged(itemId: try FfiConverterTypeTrackId.read(from: &buf), status: try FfiConverterTypeFfiTrackStatus.read(from: &buf)
@@ -8408,7 +8478,7 @@ public struct FfiConverterTypeFfiPlayerEvent: FfiConverterRustBuffer {
         case 22: return .trackRemoved(itemId: try FfiConverterTypeTrackId.read(from: &buf)
         )
 
-        case 23: return .trackLoadFailed(itemId: try FfiConverterTypeTrackId.read(from: &buf), reason: try FfiConverterString.read(from: &buf), autoSkipped: try FfiConverterBool.read(from: &buf)
+        case 23: return .trackLoadFailed(itemId: try FfiConverterTypeTrackId.read(from: &buf), failure: try FfiConverterTypeFfiSourceFailure.read(from: &buf), autoSkipped: try FfiConverterBool.read(from: &buf)
         )
 
         case 24: return .repeatModeChanged(mode: try FfiConverterTypeFfiRepeatMode.read(from: &buf)
@@ -8524,9 +8594,10 @@ public struct FfiConverterTypeFfiPlayerEvent: FfiConverterRustBuffer {
             writeInt(&buf, Int32(13))
 
 
-        case let .itemDidFail(itemId):
+        case let .itemDidFail(itemId,failure):
             writeInt(&buf, Int32(14))
             FfiConverterOptionTypeTrackId.write(itemId, into: &buf)
+            FfiConverterTypeFfiSourceFailure.write(failure, into: &buf)
 
 
         case let .trackStatusChanged(itemId,status):
@@ -8570,10 +8641,10 @@ public struct FfiConverterTypeFfiPlayerEvent: FfiConverterRustBuffer {
             FfiConverterTypeTrackId.write(itemId, into: &buf)
 
 
-        case let .trackLoadFailed(itemId,reason,autoSkipped):
+        case let .trackLoadFailed(itemId,failure,autoSkipped):
             writeInt(&buf, Int32(23))
             FfiConverterTypeTrackId.write(itemId, into: &buf)
-            FfiConverterString.write(reason, into: &buf)
+            FfiConverterTypeFfiSourceFailure.write(failure, into: &buf)
             FfiConverterBool.write(autoSkipped, into: &buf)
 
 
@@ -9110,6 +9181,143 @@ public func FfiConverterTypeFfiRouteChangeReason_lower(_ value: FfiRouteChangeRe
 
 // Note that we don't yet support `indirect` for enums.
 // See https://github.com/mozilla/uniffi-rs/issues/396 for further discussion.
+/**
+ * Why an item load or playback failed, for choosing a recovery action
+ * without reading diagnostic text.
+ */
+
+public enum FfiSourceFailureKind: Equatable, Hashable {
+
+    case authExpired
+    case forbidden
+    case unavailable
+    case rateLimited(retryAfterSecs: UInt64?
+    )
+    case offline
+    case transientNetwork
+    case unsupportedRange
+    case drmKeyRefused
+    case unsupportedMedia
+    case cancelled
+    case other
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension FfiSourceFailureKind: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeFfiSourceFailureKind: FfiConverterRustBuffer {
+    typealias SwiftType = FfiSourceFailureKind
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> FfiSourceFailureKind {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+
+        case 1: return .authExpired
+
+        case 2: return .forbidden
+
+        case 3: return .unavailable
+
+        case 4: return .rateLimited(retryAfterSecs: try FfiConverterOptionUInt64.read(from: &buf)
+        )
+
+        case 5: return .offline
+
+        case 6: return .transientNetwork
+
+        case 7: return .unsupportedRange
+
+        case 8: return .drmKeyRefused
+
+        case 9: return .unsupportedMedia
+
+        case 10: return .cancelled
+
+        case 11: return .other
+
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: FfiSourceFailureKind, into buf: inout [UInt8]) {
+        switch value {
+
+
+        case .authExpired:
+            writeInt(&buf, Int32(1))
+
+
+        case .forbidden:
+            writeInt(&buf, Int32(2))
+
+
+        case .unavailable:
+            writeInt(&buf, Int32(3))
+
+
+        case let .rateLimited(retryAfterSecs):
+            writeInt(&buf, Int32(4))
+            FfiConverterOptionUInt64.write(retryAfterSecs, into: &buf)
+
+
+        case .offline:
+            writeInt(&buf, Int32(5))
+
+
+        case .transientNetwork:
+            writeInt(&buf, Int32(6))
+
+
+        case .unsupportedRange:
+            writeInt(&buf, Int32(7))
+
+
+        case .drmKeyRefused:
+            writeInt(&buf, Int32(8))
+
+
+        case .unsupportedMedia:
+            writeInt(&buf, Int32(9))
+
+
+        case .cancelled:
+            writeInt(&buf, Int32(10))
+
+
+        case .other:
+            writeInt(&buf, Int32(11))
+
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeFfiSourceFailureKind_lift(_ buf: RustBuffer) throws -> FfiSourceFailureKind {
+    return try FfiConverterTypeFfiSourceFailureKind.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeFfiSourceFailureKind_lower(_ value: FfiSourceFailureKind) -> RustBuffer {
+    return FfiConverterTypeFfiSourceFailureKind.lower(value)
+}
+
+
+// Note that we don't yet support `indirect` for enums.
+// See https://github.com/mozilla/uniffi-rs/issues/396 for further discussion.
 
 public enum FfiStretchBackendKind: Equatable, Hashable {
 
@@ -9553,9 +9761,9 @@ public enum FfiTrackStatus: Equatable, Hashable {
      */
     case loaded
     /**
-     * Loading or playback failed with a native error message.
+     * Loading or playback failed with a typed failure classification and detail.
      */
-    case failed(reason: String
+    case failed(failure: FfiSourceFailure
     )
     /**
      * The item has already been consumed by playback.
@@ -9594,7 +9802,7 @@ public struct FfiConverterTypeFfiTrackStatus: FfiConverterRustBuffer {
 
         case 4: return .loaded
 
-        case 5: return .failed(reason: try FfiConverterString.read(from: &buf)
+        case 5: return .failed(failure: try FfiConverterTypeFfiSourceFailure.read(from: &buf)
         )
 
         case 6: return .consumed
@@ -9625,9 +9833,9 @@ public struct FfiConverterTypeFfiTrackStatus: FfiConverterRustBuffer {
             writeInt(&buf, Int32(4))
 
 
-        case let .failed(reason):
+        case let .failed(failure):
             writeInt(&buf, Int32(5))
-            FfiConverterString.write(reason, into: &buf)
+            FfiConverterTypeFfiSourceFailure.write(failure, into: &buf)
 
 
         case .consumed:
@@ -9978,6 +10186,30 @@ fileprivate struct FfiConverterOptionTypeFfiOutputLevels: FfiConverterRustBuffer
         switch try readInt(&buf) as Int8 {
         case 0: return nil
         case 1: return try FfiConverterTypeFfiOutputLevels.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeFfiSourceFailure: FfiConverterRustBuffer {
+    typealias SwiftType = FfiSourceFailure?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeFfiSourceFailure.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeFfiSourceFailure.read(from: &buf)
         default: throw UniffiInternalError.unexpectedOptionalTag
         }
     }
@@ -10706,7 +10938,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_kithara_ffi_checksum_constructor_fficipher_new() != 23745) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_kithara_ffi_checksum_constructor_audioplayer_new() != 40564) {
+    if (uniffi_kithara_ffi_checksum_constructor_audioplayer_new() != 43723) {
         return InitializationResult.apiChecksumMismatch
     }
 

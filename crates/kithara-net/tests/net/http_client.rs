@@ -1149,3 +1149,52 @@ async fn a_transient_status_is_retried(
     assert_eq!(body.expect("the retried request answers"), expected);
     assert_eq!(counter.count.load(Ordering::SeqCst), refusals + 1);
 }
+
+#[kithara::test(tokio, timeout(Long), hang_timeout_secs(1), platform = [default, android(feature = "client-host")])]
+#[case::too_many_requests_integer(StatusCode::TOO_MANY_REQUESTS, Some("30"), Some(30))]
+#[case::service_unavailable_integer(StatusCode::SERVICE_UNAVAILABLE, Some("15"), Some(15))]
+#[case::too_many_requests_malformed(StatusCode::TOO_MANY_REQUESTS, Some("invalid"), None)]
+#[case::not_found_ignores_header(StatusCode::NOT_FOUND, Some("30"), None)]
+async fn status_error_captures_retry_after_header(
+    #[case] status: StatusCode,
+    #[case] retry_after: Option<&'static str>,
+    #[case] expected: Option<u64>,
+) {
+    let router = Router::new().route(
+        "/limited",
+        get(move || async move {
+            let mut response = (status, "rate limited").into_response();
+            if let Some(value) = retry_after {
+                response
+                    .headers_mut()
+                    .insert(header::RETRY_AFTER, header::HeaderValue::from_static(value));
+            }
+            response
+        }),
+    );
+    let server = TestServer::new(router).await;
+    let client = HttpClient::new(
+        NetOptions::builder()
+            .retry_policy(fast_retry_policy(0))
+            .build(),
+        pools(),
+        CancelToken::never(),
+    );
+
+    let err = client
+        .get_bytes(server.url("/limited"), None)
+        .await
+        .expect_err("non-2xx status must error");
+
+    assert!(
+        matches!(
+            err.cause(),
+            NetError::Status {
+                status: actual_status,
+                retry_after_secs,
+                ..
+            } if actual_status.get() == status.as_u16() && *retry_after_secs == expected
+        ),
+        "unexpected error: {err:?}"
+    );
+}

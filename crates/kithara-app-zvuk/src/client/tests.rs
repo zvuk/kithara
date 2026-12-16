@@ -557,6 +557,7 @@ async fn a_failure_is_worded_by_its_cause() {
             status: NonZeroU16::new(status).unwrap(),
             url: None,
             body: Some("Synthetic sensitive body".into()),
+            retry_after_secs: None,
         })
     };
     for (net, expected) in [
