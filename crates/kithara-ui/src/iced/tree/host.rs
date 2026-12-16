@@ -727,7 +727,7 @@ mod tests {
     use std::{cell::Cell, rc::Rc, sync::LazyLock};
 
     use iced::{
-        Pixels, Point, Rectangle, Size,
+        Point, Rectangle, Size,
         advanced::{
             InputMethod as IcedInputMethod, clipboard, input_method,
             layout::{Layout, Limits},
@@ -743,8 +743,6 @@ mod tests {
         widget::{Space, Stack, container, mouse_area},
         window,
     };
-    use iced_renderer::fallback::Renderer as FallbackRenderer;
-    use iced_tiny_skia::Renderer as TinySkiaRenderer;
     use kithara_test_utils::kithara;
     use num_traits::cast::AsPrimitive;
 
@@ -763,9 +761,9 @@ mod tests {
             solve::{Length as SolveLength, Size as SolveSize},
         },
         iced::{
-            fonts::{SANS, load_once},
             immediate::{ModuleChrome, WheelSurface},
             layer::window_layer,
+            testing::headless_renderer,
             text_input::ClipboardText,
             tree::{Widget, control::HostedControl},
         },
@@ -1794,12 +1792,6 @@ mod tests {
             &resolver,
             "overview row fixture must compile",
         )
-    }
-
-    fn headless_renderer() -> Renderer {
-        load_once().expect("load toolkit fonts");
-
-        FallbackRenderer::Secondary(TinySkiaRenderer::new(SANS, Pixels(14.0)))
     }
 
     fn key_event(key: Named, code: Code) -> Event {

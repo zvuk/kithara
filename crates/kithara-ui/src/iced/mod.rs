@@ -11,6 +11,8 @@ pub(crate) mod placed;
 pub(crate) mod shader;
 pub(crate) mod skin;
 pub(crate) mod table;
+#[cfg(test)]
+mod testing;
 pub(crate) mod text_input;
 pub mod tree;
 pub(crate) mod vis;

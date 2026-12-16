@@ -297,7 +297,7 @@ impl TextInputState {
 #[cfg(test)]
 mod tests {
     use iced::{
-        Pixels, Point,
+        Point,
         advanced::{
             InputMethod as IcedInputMethod, input_method,
             layout::{Layout, Limits},
@@ -310,25 +310,15 @@ mod tests {
         mouse::{self, Button, Cursor},
         window,
     };
-    use iced_renderer::fallback::Renderer as FallbackRenderer;
-    use iced_tiny_skia::Renderer as TinySkiaRenderer;
     use kithara_test_utils::kithara;
 
     use super::*;
     use crate::{
         builtin,
         hosts::event::control_event,
-        iced::{
-            fonts::{SANS, load_once},
-            text_input::ClipboardText,
-        },
+        iced::{testing::headless_renderer as renderer, text_input::ClipboardText},
         render::ControlAction,
     };
-
-    fn renderer() -> Renderer {
-        load_once().expect("load toolkit fonts");
-        FallbackRenderer::Secondary(TinySkiaRenderer::new(SANS, Pixels(14.0)))
-    }
 
     fn character_event(character: &str, code: Code) -> Event {
         Event::Keyboard(keyboard::Event::KeyPressed {

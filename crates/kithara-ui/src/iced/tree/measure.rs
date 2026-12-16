@@ -767,12 +767,9 @@ impl<'a> From<Measured<'a>> for Element<'a, Published> {
 #[cfg(test)]
 mod tests {
     use iced::{
-        Pixels,
         advanced::{layout::Limits, widget::tree::Tag},
         widget::{Space, container},
     };
-    use iced_renderer::fallback::Renderer as FallbackRenderer;
-    use iced_tiny_skia::Renderer as TinySkiaRenderer;
     use kithara_test_utils::kithara;
 
     use super::{
@@ -780,19 +777,10 @@ mod tests {
         Measured, Operation, Padding, Plan, Published, Rectangle, Renderer, Size, State, Theme,
         Tree, widget,
     };
-    use crate::{
-        iced::fonts::{SANS, load_once},
-        size::SizeSpec,
-    };
+    use crate::{iced::testing::headless_renderer as renderer, size::SizeSpec};
 
     mod consts {
         pub(super) const GAP: f32 = 4.0;
-    }
-
-    fn renderer() -> Renderer {
-        load_once().expect("load toolkit fonts");
-
-        FallbackRenderer::Secondary(TinySkiaRenderer::new(SANS, Pixels(14.0)))
     }
 
     fn mounted(
