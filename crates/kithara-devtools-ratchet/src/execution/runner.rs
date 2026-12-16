@@ -1,5 +1,3 @@
-//! Independent namespace execution over shared checker contracts.
-
 use std::{
     collections::{BTreeMap, HashSet},
     path::Path,
@@ -163,6 +161,3 @@ pub fn baseline<'a>(
     };
     Ok(Some(baseline.diff(&report.violations)))
 }
-
-#[cfg(test)]
-mod tests;

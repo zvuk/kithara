@@ -1,9 +1,18 @@
 use std::{fs, path::Path};
 
+use anyhow::{Result, bail};
 use cargo_metadata::{Metadata, MetadataCommand};
+use kithara_devtools_context::common::{project::ProjectConfig, scope::Scope};
 
-use super::*;
-use crate::{ScanPolicy, SharedIndexes, scan::Scan, thresholds::Thresholds};
+use super::{baseline, fix_checks, run_checks, select_checks};
+use crate::{
+    Check, CheckContext, Namespace, ScanPolicy, SharedIndexes,
+    fix::FixOutcome,
+    scan::Scan,
+    thresholds::Thresholds,
+    verdict_cache::VerdictCache,
+    violation::{Report, Violation},
+};
 
 struct Findings {
     id: &'static str,
