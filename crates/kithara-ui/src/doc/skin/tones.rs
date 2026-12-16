@@ -411,7 +411,7 @@ mod tests {
             id: "kithara-recolored",
             palette: (wave_low: "#3a86ff"),
         )"##;
-        let doc = parse_skin_over(base_doc.clone(), patch, &origin).expect("patch parses");
+        let doc = parse_skin_over(base_doc, patch, &origin).expect("patch parses");
         let tones_for = |hex: &str| {
             derive_band_tones(
                 parse_rgba(hex),
