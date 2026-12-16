@@ -102,6 +102,7 @@ socket2 = { workspace = true }
 blake3 = { workspace = true, features = ["pure"] }
 
 [dev-dependencies]
+guppy = { workspace = true }
 kithara-test-utils = { workspace = true, features = ["test"] }
 proc-macro2 = { workspace = true }
 quote = { workspace = true }
@@ -161,6 +162,10 @@ required-features = ["cli"]
 
 [[test]]
 name = "source_publication"
+required-features = ["cli"]
+
+[[test]]
+name = "tooling_dependency_boundary"
 required-features = ["cli"]
 
 [[test]]
