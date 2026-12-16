@@ -345,6 +345,10 @@ async fn rss_source() -> (TestServerHelper, Url) {
 /// A nonblocking fixture fails before it can spin or produce a partial RSS score.
 #[kithara::test(native)]
 fn pending_pcm_is_not_polled_as_rss_playback() {
+    use std::num::NonZeroU32;
+
+    use kithara::signal::AudioSpec;
+
     struct PendingReader {
         reads: usize,
     }
@@ -360,6 +364,17 @@ fn pending_pcm_is_not_polled_as_rss_playback() {
                 reason: PendingReason::Buffering,
                 position: self.position(),
             })
+        }
+
+        fn read_planar<'a>(
+            &mut self,
+            _output: &'a mut [&'a mut [f32]],
+        ) -> Result<ReadOutcome, AudioReadError> {
+            self.read(&mut [])
+        }
+
+        fn spec(&self) -> AudioSpec {
+            AudioSpec::stereo(NonZeroU32::new(48_000).expect("test sample rate is nonzero"))
         }
     }
 
