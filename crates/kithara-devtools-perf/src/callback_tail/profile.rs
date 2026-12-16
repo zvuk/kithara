@@ -11,6 +11,7 @@ use anyhow::{Context, Result, bail, ensure};
 use cargo_metadata::{Message, TargetKind};
 use clap::{Args, Subcommand};
 use kithara_devtools_context::{
+    callback_tail::LabProfileOutcome,
     common::process::{ProcessError, ProcessRequest, run_process},
     consts as context_consts, io,
     lock::FileLock,
@@ -25,7 +26,7 @@ use super::{
     },
     model::{
         CallbackTailObservation, CallbackTailReport, CollectionMethod, CollectionProvenance,
-        LabProfileOutcome, PcmCheckStatus, VerdictStatus,
+        PcmCheckStatus, VerdictStatus,
     },
 };
 use crate::{consts, evidence};

@@ -1,7 +1,3 @@
-use std::{path::Path, time::Duration};
-
-use kithara_devtools_context::lock::FileLock;
-
 #[cfg(feature = "lint")]
 use super::audit;
 #[cfg(feature = "lint")]
@@ -112,7 +108,7 @@ pub fn run_with_plugins(
         CoreCommand::Powerset(args) => powerset::run(args, ctx),
         CoreCommand::Perf(args) => perf::run(args, ctx),
         CoreCommand::Quality { command } => {
-            quality::run_with_callback_tail(command, ctx, &run_callback_tail_profile)
+            quality::run_with_callback_tail(command, ctx, &callback_tail::run_lab_profile)
         }
         CoreCommand::Scope(args) => scope::run(args),
         CoreCommand::Semver(args) => semver::run(args, ctx),
@@ -124,44 +120,4 @@ pub fn run_with_plugins(
         #[cfg(feature = "viz")]
         CoreCommand::Viz(args) => viz::run(args, ctx),
     }
-}
-
-fn run_callback_tail_profile(
-    root: &Path,
-    out: &Path,
-    rev: &str,
-    timeout: Duration,
-) -> anyhow::Result<(quality::lab::LabProfileOutcome, FileLock)> {
-    let (outcome, publish_lock) = callback_tail::run_lab_profile(root, out, rev, timeout)?;
-    let mapped = match outcome {
-        callback_tail::LabProfileOutcome::Pass {
-            attempt_id,
-            duration_ms,
-            note,
-        } => quality::lab::LabProfileOutcome::Pass {
-            attempt_id,
-            duration_ms,
-            note,
-        },
-        callback_tail::LabProfileOutcome::Fail {
-            attempt_id,
-            duration_ms,
-            note,
-        } => quality::lab::LabProfileOutcome::Fail {
-            attempt_id,
-            duration_ms,
-            note,
-        },
-        callback_tail::LabProfileOutcome::Unavailable {
-            attempt_id,
-            duration_ms,
-            note,
-        } => quality::lab::LabProfileOutcome::Unavailable {
-            attempt_id,
-            duration_ms,
-            note,
-        },
-        _ => anyhow::bail!("unexpected callback-tail outcome"),
-    };
-    Ok((mapped, publish_lock))
 }

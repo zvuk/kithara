@@ -5,14 +5,14 @@ use std::{
 };
 
 use anyhow::{Context, Result, anyhow, bail};
-use kithara_devtools_context::{Ctx, io};
+use kithara_devtools_context::{Ctx, callback_tail::LabProfileOutcome, io};
 
 use super::{
     adapter::AdapterOptions,
     cli::RunArgs,
     config::QualityLabConfig,
     execution::{ToolRunContext, error_manifest, finish_manifest, run_tool},
-    manifest::{CallbackTailRunner, LabProfileOutcome, Profile, Status, Tool},
+    manifest::{CallbackTailRunner, Profile, Status, Tool},
     report, workspace,
 };
 
@@ -124,6 +124,7 @@ fn run_callback_tail_profile(
             duration_ms,
             note,
         } => (attempt_id, Status::Unavailable, duration_ms, Some(note)),
+        _ => bail!("unexpected callback-tail outcome"),
     };
     let paths = report::write_callback_tail(
         revision_dir,
