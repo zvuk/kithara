@@ -973,17 +973,11 @@ async fn resolved_queue_metadata_reaches_the_item_observer_and_state() {
     wait_until(Duration::from_secs(10), "worker metadata delivery", || {
         player.tick_js();
         events.lock().iter().any(|event| matches!(event,
-            FfiItemEvent::TrackMetadataChanged { metadata } if metadata.title.as_deref() == Some("Worker title!")))
+            FfiItemEvent::TrackMetadataChanged { metadata } if metadata.title() == Some("Worker title!")))
     }).await.expect("queue resolves tags and worker publishes them to the item");
-    assert_eq!(
-        item.state().metadata.title.as_deref(),
-        Some("Worker title!")
-    );
+    assert_eq!(item.state().metadata.title(), Some("Worker title!"));
     player.tick_js();
-    assert_eq!(
-        item.state().metadata.title.as_deref(),
-        Some("Worker title!")
-    );
+    assert_eq!(item.state().metadata.title(), Some("Worker title!"));
     item.remove_observer(observer);
     player.remove_all_items();
     let revoke = Reflect::get(&url_type, &JsValue::from_str("revokeObjectURL"))

@@ -349,6 +349,113 @@ fn artwork_requires_complete_image_framing() {
     }
 }
 
+fn riff_webp(chunks: &[(&[u8; 4], &[u8])]) -> Vec<u8> {
+    let mut body = b"WEBP".to_vec();
+    for (kind, payload) in chunks {
+        body.extend_from_slice(*kind);
+        body.extend_from_slice(
+            &u32::try_from(payload.len())
+                .expect("fixture size")
+                .to_le_bytes(),
+        );
+        body.extend_from_slice(payload);
+        if payload.len() % 2 == 1 {
+            body.push(0);
+        }
+    }
+    let mut out = b"RIFF".to_vec();
+    out.extend_from_slice(
+        &u32::try_from(body.len())
+            .expect("fixture size")
+            .to_le_bytes(),
+    );
+    out.extend(body);
+    out
+}
+
+#[kithara::test]
+fn bmp_validation_checks_required_pixel_payload_length() {
+    let mut single_pixel_byte = BMP[..55].to_vec();
+    single_pixel_byte[2..6].copy_from_slice(&55u32.to_le_bytes());
+
+    let mut one_byte_short = BMP[..BMP.len() - 1].to_vec();
+    let short_len = u32::try_from(one_byte_short.len()).expect("fixture size");
+    one_byte_short[2..6].copy_from_slice(&short_len.to_le_bytes());
+
+    for truncated in [single_pixel_byte, one_byte_short] {
+        let mut tags = TrackMetadata::default();
+        tags.picture(&truncated, "image/bmp");
+        assert!(tags.artwork.is_none());
+        assert!(tags.artwork_mime.is_none());
+    }
+
+    let mut top_down = BMP.to_vec();
+    top_down[22..26].copy_from_slice(&(-16i32).to_le_bytes());
+    let mut tags = TrackMetadata::default();
+    tags.picture(&top_down, "image/bmp");
+    assert_eq!(
+        tags.artwork.as_deref().map(Vec::as_slice),
+        Some(top_down.as_slice())
+    );
+    assert_eq!(tags.artwork_mime.as_deref(), Some("image/bmp"));
+}
+
+#[kithara::test]
+fn webp_validation_checks_frame_headers_and_extended_chunks() {
+    let valid_vp8_chunk = &WEBP[20..];
+    let valid_vp8l_chunk = [0x2f, 0x00, 0x00, 0x00, 0x00, 0x10, 0x07, 0x10];
+    let valid_vp8x_chunk = [0x00, 0x00, 0x00, 0x00, 0x0f, 0x00, 0x00, 0x0f, 0x00, 0x00];
+
+    let mut anmf_valid = vec![0u8; 16];
+    anmf_valid.extend_from_slice(b"VP8L");
+    anmf_valid.extend_from_slice(
+        &u32::try_from(valid_vp8l_chunk.len())
+            .expect("fixture size")
+            .to_le_bytes(),
+    );
+    anmf_valid.extend_from_slice(&valid_vp8l_chunk);
+
+    for valid in [
+        riff_webp(&[(b"VP8L", &valid_vp8l_chunk)]),
+        riff_webp(&[(b"VP8X", &valid_vp8x_chunk), (b"VP8 ", valid_vp8_chunk)]),
+        riff_webp(&[(b"VP8X", &valid_vp8x_chunk), (b"ANMF", &anmf_valid)]),
+    ] {
+        let mut tags = TrackMetadata::default();
+        tags.picture(&valid, "image/webp");
+        assert_eq!(
+            tags.artwork.as_deref().map(Vec::as_slice),
+            Some(valid.as_slice())
+        );
+        assert_eq!(tags.artwork_mime.as_deref(), Some("image/webp"));
+    }
+
+    let vp8_zero_dims = [
+        0x20, 0x00, 0x00, 0x9d, 0x01, 0x2a, 0x00, 0x00, 0x10, 0x00, 0x00,
+    ];
+    let vp8_truncated_partition = [0xe0, 0x0f, 0x00, 0x9d, 0x01, 0x2a, 0x10, 0x00, 0x10, 0x00];
+    let vp8_interframe = [
+        0x21, 0x00, 0x00, 0x9d, 0x01, 0x2a, 0x10, 0x00, 0x10, 0x00, 0x00,
+    ];
+    let vp8l_header_only = [0x2f, 0x00, 0x00, 0x00, 0x00];
+    let vp8l_bad_version = [0x2f, 0x00, 0x00, 0x00, 0x20, 0x10];
+    let anmf_without_frame = vec![0u8; 16];
+
+    for invalid in [
+        riff_webp(&[(b"VP8 ", &vp8_zero_dims)]),
+        riff_webp(&[(b"VP8 ", &vp8_truncated_partition)]),
+        riff_webp(&[(b"VP8 ", &vp8_interframe)]),
+        riff_webp(&[(b"VP8L", &vp8l_header_only)]),
+        riff_webp(&[(b"VP8L", &vp8l_bad_version)]),
+        riff_webp(&[(b"VP8X", &valid_vp8x_chunk)]),
+        riff_webp(&[(b"VP8X", &valid_vp8x_chunk), (b"ANMF", &anmf_without_frame)]),
+    ] {
+        let mut tags = TrackMetadata::default();
+        tags.picture(&invalid, "image/webp");
+        assert!(tags.artwork.is_none());
+        assert!(tags.artwork_mime.is_none());
+    }
+}
+
 #[kithara::test]
 fn mp4_text_respects_the_data_type_indicator() {
     for (kind, payload, expected) in [
