@@ -6104,6 +6104,7 @@ dependencies = [
  "serial_test",
  "tempfile",
  "wasm-bindgen",
+ "wasm-bindgen-test",
  "web-sys",
 ]
 
