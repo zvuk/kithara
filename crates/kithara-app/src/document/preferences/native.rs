@@ -370,7 +370,9 @@ mod tests {
     use serde_yaml_ng::Value;
     use tempfile::TempDir;
 
-    use super::{ApplyClass, Config, LoadError, Preferences};
+    #[cfg(unix)]
+    use super::LoadError;
+    use super::{ApplyClass, Config, Preferences};
 
     fn load(overlay: Option<&Path>, path: &Path) -> Config {
         Config::load_with_preferences(overlay, None, Some(path), &|_| {

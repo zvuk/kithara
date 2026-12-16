@@ -169,7 +169,11 @@ fn invalid_eq_band_counts_are_rejected() {
     for count in [0_usize, 2, 5, usize::MAX] {
         let dir = tempdir();
         let path = write(&dir, &format!("{NEUTRAL_DRM}app:\n  eq_bands: {count}\n"));
-        assert!(Config::load(Some(&path), None).is_err(), "{count}");
+        let preferences = dir.path().join("preferences.yaml");
+        assert!(
+            Config::load_at(Some(&path), None, &preferences).is_err(),
+            "{count}"
+        );
     }
 }
 

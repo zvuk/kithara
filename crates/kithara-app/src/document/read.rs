@@ -94,6 +94,7 @@ impl Config {
     ///
     /// # Errors
     /// Returns the same errors as [`Self::load`].
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn load_at(
         explicit: Option<&Path>,
         beside: Option<&Path>,
@@ -147,11 +148,6 @@ impl Config {
             || consts::BAKED_PATH.to_string(),
             |path| format!("{} merged with {}", consts::BAKED_PATH, path.display()),
         );
-        let preferences_path = if cfg!(target_arch = "wasm32") {
-            None
-        } else {
-            preferences_path
-        };
         let (preferences, preference_warnings) = match preferences_path {
             Some(path) => {
                 let (preferences, warnings) =
