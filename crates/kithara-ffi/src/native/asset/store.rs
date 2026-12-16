@@ -3,7 +3,11 @@ use std::{fmt, num::NonZeroUsize, path::PathBuf};
 use kithara::{
     assets::{AssetLayoutRegistry, StorageBackend},
     bufpool::PoolError,
-    platform::{CancelScope, CancelToken, sync::Arc},
+    platform::{
+        CancelScope, CancelToken,
+        sync::Arc,
+        tokio::{runtime::Handle, task::spawn_blocking_on},
+    },
 };
 
 use super::FfiAssetLayoutRegistry;
@@ -21,13 +25,18 @@ mod consts {
 #[fieldwork(opt_in, get)]
 pub struct FfiAssetStore {
     shutdown: CancelScope,
-    #[field(get = handle, vis = "pub(crate)")]
-    inner: FfiStore,
+    inner: Option<FfiStore>,
     #[field(get, vis = "pub(crate)")]
     pools: Pools,
 }
 
 impl FfiAssetStore {
+    pub(crate) fn handle(&self) -> &FfiStore {
+        self.inner
+            .as_ref()
+            .expect("the store is present until its exclusive destructor takes it")
+    }
+
     fn build(root: Option<String>, layouts: AssetLayoutRegistry) -> Result<Self, PoolError> {
         let backend = root.map_or_else(super::super::storage::default_backend, |root| {
             StorageBackend::Disk {
@@ -51,7 +60,7 @@ impl FfiAssetStore {
             .build();
         Ok(Self {
             shutdown,
-            inner,
+            inner: Some(inner),
             pools,
         })
     }
@@ -100,14 +109,23 @@ impl FfiAssetStore {
 impl fmt::Debug for FfiAssetStore {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("FfiAssetStore")
-            .field("root", &self.inner.root_dir())
+            .field("root", &self.handle().root_dir())
             .finish_non_exhaustive()
     }
 }
 
 impl Drop for FfiAssetStore {
+    /// A foreign caller can remove the cache after releasing its final store.
+    /// Runtime-owned teardown is handed off so it cannot block its own tasks.
     fn drop(&mut self) {
         self.shutdown.cancel();
+        let Some(store) = self.inner.take() else {
+            return;
+        };
+        match Handle::try_current() {
+            Ok(runtime) => drop(spawn_blocking_on(&runtime, move || store.close())),
+            Err(_) => store.close(),
+        }
     }
 }
 

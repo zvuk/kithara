@@ -32,11 +32,11 @@ use crate::{
 /// Prepares track resources from the player-wide store and network policy.
 /// Items snapshot headers and keys when their resource configuration is built.
 pub(super) struct ResourceFactory {
-    /// Released before network handles during player teardown.
-    store: Arc<FfiAssetStore>,
     player_headers: DashMap<String, String>,
     downloader: Downloader,
     key_options: Mutex<KeyOptions>,
+    /// The final store release waits only after network handles are gone.
+    store: Arc<FfiAssetStore>,
 }
 
 impl ResourceFactory {

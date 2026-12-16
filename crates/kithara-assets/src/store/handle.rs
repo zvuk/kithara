@@ -79,6 +79,23 @@ impl<S> AssetStore<S>
 where
     S: HasPool<u8> + Send + Sync + 'static,
 {
+    /// Releases this handle and waits for the disk backend's final checkpoint.
+    ///
+    /// Other store and resource handles must be released independently. Calling
+    /// this while retaining one on the same thread would prevent completion.
+    /// An in-memory store only releases the handle.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn close(self) {
+        let finished = match &self.inner.backend {
+            StoreBackendInner::Disk { base, .. } => base.as_ref().map(|base| base.released()),
+            StoreBackendInner::Memory { .. } => None,
+        };
+        drop(self);
+        if let Some(finished) = finished {
+            let _ = finished.recv();
+        }
+    }
+
     /// Acquire a resource explicitly for mutation.
     ///
     /// # Errors
@@ -523,5 +540,53 @@ mod tests {
 
         assert!(store.is_same(&clone));
         assert!(!store.is_same(&other));
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[kithara::test(native, flash(false))]
+    fn close_waits_for_store_and_resource_owners_before_cache_removal() {
+        use std::{sync::mpsc, thread, time::Duration};
+
+        use crate::{AcquisitionResult, ResourceKey, WriteSide};
+
+        let dir = tempfile::tempdir().expect("cache directory");
+        let store = AssetStore::builder(crate::test_pools::pools())
+            .backend(StorageBackend::Disk {
+                root: dir.path().into(),
+            })
+            .build();
+        let other = store.clone();
+        let key = ResourceKey::relative("close-test", "segment.bin");
+        let AcquisitionResult::Pending(writer) =
+            store.acquire_resource(&key, None).expect("writer")
+        else {
+            panic!("a new resource has a writer");
+        };
+        let (started, starting) = mpsc::channel();
+        let (finished, closed) = mpsc::channel();
+        let closer = thread::spawn(move || {
+            started.send(()).expect("announce close");
+            store.close();
+            finished.send(()).expect("announce completion");
+        });
+        starting.recv().expect("close starts");
+        assert!(matches!(
+            closed.recv_timeout(Duration::from_millis(100)),
+            Err(mpsc::RecvTimeoutError::Timeout)
+        ));
+        drop(other);
+        assert!(matches!(closed.try_recv(), Err(mpsc::TryRecvError::Empty)));
+        writer.write_at(0, b"persisted").expect("write");
+        drop(writer.commit(Some(9)).expect("commit"));
+        closed
+            .recv_timeout(Duration::from_secs(2))
+            .expect("last resource release completes close");
+        closer.join().expect("close thread exits");
+        assert_eq!(
+            std::fs::read(dir.path().join("close-test/segment.bin")).expect("committed bytes"),
+            b"persisted"
+        );
+        std::fs::remove_dir_all(dir.path()).expect("closed cache is removable");
+        assert!(!dir.path().exists());
     }
 }
