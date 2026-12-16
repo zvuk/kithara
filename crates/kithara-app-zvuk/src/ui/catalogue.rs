@@ -180,6 +180,11 @@ impl Catalogue {
         self.filter();
     }
 
+    /// Drops retained per-track stream choices when credentials change.
+    pub(super) fn clear_retained(&mut self) {
+        self.retained.clear();
+    }
+
     pub(super) fn confirm_reaction(&mut self, id: &TrackId, liked: bool) -> bool {
         for row in &mut self.rows {
             row.confirm_reaction(id, liked);

@@ -109,6 +109,7 @@ impl<N: Net + Clone + 'static> Source<N> {
         self.suggestions = None;
         unlist_playlists(&mut self.branch);
         self.catalogue.clear();
+        self.catalogue.clear_retained();
         self.faults = Faults::default();
         self.queue(Instant::now());
         if self.expanded {

@@ -169,9 +169,7 @@ impl Faults {
                 let retry_at = match fault {
                     SourceFault::RateLimited {
                         retry_after_secs: Some(secs),
-                    } => now
-                        .checked_add(Duration::from_secs(secs))
-                        .or_else(|| now.checked_add(MAX_RETRY_AFTER)),
+                    } => Some(now + Duration::from_secs(secs.min(MAX_RETRY_AFTER.as_secs()))),
                     _ => None,
                 };
                 self.each.insert(
