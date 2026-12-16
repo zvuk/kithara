@@ -344,7 +344,7 @@ fn align(item: &mut Item, axis: Axis, alignment: Alignment, cross_extent: f32) {
         Alignment::Start => 0.0,
         #[cfg(any(feature = "iced", feature = "masonry", test))]
         Alignment::Center => free / 2.0,
-        #[cfg(any(feature = "iced", feature = "masonry", test))]
+        #[cfg(any(feature = "iced", feature = "masonry"))]
         Alignment::End => free,
     };
 

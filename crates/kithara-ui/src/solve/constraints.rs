@@ -46,7 +46,7 @@ pub(crate) const fn declared(size: SizeSpec) -> Size<Length> {
 /// bounds it keeps the share the control asked for, because a share is the one
 /// length a document cannot state and dropping it would flatten every weighted
 /// row the skin sized.
-#[cfg(any(feature = "iced", feature = "masonry", test))]
+#[cfg(any(feature = "iced", feature = "masonry"))]
 pub(crate) const fn over(dim: Dim, intrinsic: Length) -> Length {
     match dim {
         Dim::Fixed(value) => Length::Fixed(value),

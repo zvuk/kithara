@@ -7,7 +7,7 @@ pub(crate) enum Alignment {
     Start,
     #[cfg(any(feature = "iced", feature = "masonry", test))]
     Center,
-    #[cfg(any(feature = "iced", feature = "masonry", test))]
+    #[cfg(any(feature = "iced", feature = "masonry"))]
     End,
 }
 

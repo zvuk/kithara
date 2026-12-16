@@ -5,7 +5,7 @@ mod geometry;
 mod placement;
 
 pub(crate) use constraints::{Length, Limits, declared};
-#[cfg(any(feature = "iced", feature = "masonry", test))]
+#[cfg(any(feature = "iced", feature = "masonry"))]
 pub(crate) use constraints::{length, over};
 #[cfg(any(feature = "iced", feature = "masonry", test))]
 pub(crate) use flex::Distribution;
