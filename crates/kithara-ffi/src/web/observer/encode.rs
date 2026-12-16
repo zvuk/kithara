@@ -95,11 +95,11 @@ pub(crate) fn encode(event: &FfiPlayerEvent) -> JsValue {
         }
         FfiPlayerEvent::PlaybackOrderChanged { order } => {
             set_str(&obj, KIND, "PlaybackOrderChanged");
-            set_str(&obj, "order", playback_order_str(order));
+            set_str(&obj, "order", playback_order_str(*order));
         }
         FfiPlayerEvent::ActionAtItemEndChanged { action } => {
             set_str(&obj, KIND, "ActionAtItemEndChanged");
-            set_str(&obj, "action", action_at_item_end_str(action));
+            set_str(&obj, "action", action_at_item_end_str(*action));
         }
         FfiPlayerEvent::TrackAdded { item_id, index } => {
             set_str(&obj, KIND, "TrackAdded");

@@ -83,6 +83,7 @@ struct StagedCandidate {
     original: Option<String>,
     staged_path: PathBuf,
     target_path: PathBuf,
+    owned_temp: Option<tempfile::NamedTempFile>,
 }
 
 impl StagedCandidate {
@@ -95,13 +96,24 @@ impl StagedCandidate {
             read_config(&self.target_path)? == self.original,
             "native configuration changed during preparation; candidate was not applied"
         );
+        ensure!(
+            read_config(&self.staged_path)?.as_deref() == Some(self.rendered.as_str()),
+            "staged native configuration changed before publication; candidate was not applied"
+        );
         if let Some(previous) = self.original
             && previous != self.rendered
         {
             write_secret(backup, &previous)?;
         }
-        fs::rename(&self.staged_path, &self.target_path)
-            .context("publish native manager configuration")
+        if let Some(temp) = self.owned_temp {
+            temp.persist(&self.target_path)
+                .map_err(|error| error.error)
+                .context("publish native manager configuration")?;
+            Ok(())
+        } else {
+            fs::rename(&self.staged_path, &self.target_path)
+                .context("publish native manager configuration")
+        }
     }
 }
 
@@ -195,6 +207,7 @@ fn prepare_candidate(
         original,
         staged_path: out.to_path_buf(),
         target_path: manager.config_file.clone(),
+        owned_temp: None,
     })
 }
 
@@ -238,8 +251,19 @@ pub(super) fn install(
             "active native manager uses a different executable or configuration"
         );
     }
-    let candidate_path = manager.config_file.with_extension("candidate.toml");
-    let candidate = prepare_candidate(process, host, pins, cpusets, &candidate_path)?;
+    let config_parent = manager
+        .config_file
+        .parent()
+        .context("active configuration has no parent")?;
+    fs::create_dir_all(config_parent).context("create active configuration directory")?;
+    let owned_temp = tempfile::Builder::new()
+        .prefix(".kithara-gitlab-candidate-")
+        .suffix(".toml")
+        .tempfile_in(config_parent)
+        .context("create exclusive GitLab candidate file")?;
+    let candidate_path = owned_temp.path().to_path_buf();
+    let mut candidate = prepare_candidate(process, host, pins, cpusets, &candidate_path)?;
+    candidate.owned_temp = Some(owned_temp);
     let backup = manager.config_file.with_extension("toml.previous");
     super::services::install_worker_slices(process, host)?;
     let mut keep = Vec::new();
@@ -626,9 +650,19 @@ mod tests {
         );
         assert_eq!(fs::read(active).unwrap(), before);
         assert_eq!(fs::read(backup).unwrap(), sentinel.as_bytes());
-        assert_ne!(
-            fs::read(active.with_extension("candidate.toml")).unwrap(),
-            before
+        let leaked_candidates: Vec<_> = fs::read_dir(active.parent().unwrap())
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|entry| {
+                entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with(".kithara-gitlab-candidate-")
+            })
+            .collect();
+        assert!(
+            leaked_candidates.is_empty(),
+            "failed install must clean up its exclusive candidate file"
         );
     }
 
@@ -1014,6 +1048,34 @@ esac
             "native configuration changed during preparation; candidate was not applied"
         );
         assert_eq!(fs::read_to_string(&installed).unwrap(), drifted);
+        assert!(!backup.exists());
+    }
+
+    #[test]
+    fn publish_rejects_staged_candidate_replacement_before_publish() {
+        let directory = tempfile::tempdir().unwrap();
+        let host = setup(directory.path());
+        let pins = fixture().pins;
+        let cpusets = ["0,1".into(), "2,3".into()];
+        let installed = host.gitlab.as_ref().unwrap().config_file.clone();
+        let backup = installed.with_extension("toml.previous");
+        let before = configuration(&host, &pins, &cpusets).unwrap();
+        write_secret(&installed, &before).unwrap();
+
+        let candidate_path = installed.with_extension("candidate.toml");
+        let process = manager_process(directory.path(), &host, &pins);
+        let candidate =
+            prepare_candidate(&process, &host, &pins, &cpusets, &candidate_path).unwrap();
+
+        let tampered = format!("{before}\n# concurrent candidate replacement\n");
+        write_secret(&candidate_path, &tampered).unwrap();
+
+        let error = candidate.publish(&backup).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "staged native configuration changed before publication; candidate was not applied"
+        );
+        assert_eq!(fs::read_to_string(&installed).unwrap(), before);
         assert!(!backup.exists());
     }
 }

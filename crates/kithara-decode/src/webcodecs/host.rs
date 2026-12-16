@@ -448,8 +448,7 @@ impl DecoderHost {
         let output_clock = Rc::clone(&clock);
         let output_callback = Closure::new(move |data: AudioData| {
             let generation = generation.get();
-            let mut clock = output_clock.borrow_mut();
-            let Some(clock) = clock.as_mut() else {
+            if output_clock.borrow().is_none() {
                 data.close();
                 tracing::debug!(
                     decoder_id,
@@ -457,8 +456,8 @@ impl DecoderHost {
                     "dropping WebCodecs output without an accepted input"
                 );
                 return;
-            };
-            match copy_audio(&data, generation, clock, &pools) {
+            }
+            match copy_audio(&data, generation, &output_clock, &pools) {
                 Ok(output) => {
                     if announced_generation.get() != Some(generation)
                         && let HostOut::Pcm {
@@ -559,7 +558,7 @@ impl DecoderHost {
 fn copy_audio<S>(
     data: &AudioData,
     generation: u64,
-    clock: &mut PcmClock,
+    clock: &RefCell<Option<PcmClock>>,
     pools: &PoolRegion<S>,
 ) -> DecodeResult<HostOut>
 where
@@ -573,7 +572,7 @@ where
 fn copy_audio_inner<S>(
     data: &AudioData,
     generation: u64,
-    clock: &mut PcmClock,
+    clock: &RefCell<Option<PcmClock>>,
     pools: &PoolRegion<S>,
 ) -> DecodeResult<HostOut>
 where
@@ -604,7 +603,13 @@ where
             value: data.timestamp(),
         })
     })?;
-    let pts = clock.next_pts(spec, frames, browser_us)?;
+    let pts = {
+        let mut clock = clock.borrow_mut();
+        let clock = clock.as_mut().ok_or(DecodeError::InvalidData {
+            detail: "WebCodecs PCM clock has no configuration",
+        })?;
+        clock.next_pts(spec, frames, browser_us)?
+    };
     let sample_count = usize::try_from(frames)
         .ok()
         .and_then(|frames| frames.checked_mul(usize::from(channels)))

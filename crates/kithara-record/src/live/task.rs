@@ -141,7 +141,7 @@ where
                 continue;
             }
             let cut_at = self.control.cut_at.load(Ordering::Acquire);
-            if cut_at <= self.frames {
+            if cut_at != consts::NO_CUT && cut_at <= self.frames {
                 self.finish_part()?;
                 self.clear_cut(cut_at);
                 continue;
@@ -165,7 +165,7 @@ where
             sample += span.len();
 
             let cut_at = self.control.cut_at.load(Ordering::Acquire);
-            if cut_at == self.frames {
+            if cut_at != consts::NO_CUT && cut_at == self.frames {
                 self.finish_part()?;
                 self.clear_cut(cut_at);
             } else if self
