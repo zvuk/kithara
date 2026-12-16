@@ -48,23 +48,27 @@
                                 gap: 0.0,
                                 pad: 0.0,
                                 frame: (top: false, right: false, bottom: true, left: false),
-                                size: (w: Fill, h: Fixed(184.0)),
+                                size: (w: Fill, h: Range(min: 184.0, max: None)),
                                 children: [
-                                    Adaptive(
-                                        id: "eq-bands",
-                                        measure: Read(Model(id: "deck.eq.bands", with: { "deck": "$deck" })),
-                                        base: Include(
-                                            id: "three-band",
-                                            source: "app-strip/eq-3-band.kmodule.ron",
-                                            with: { "deck": "$deck" },
-                                        ),
-                                        steps: [
-                                            (from: 4.0, node: Include(
-                                                id: "four-band",
-                                                source: "app-strip/eq-4-band.kmodule.ron",
+                                    Scroll(
+                                        id: "eq-scroll",
+                                        size: (w: Fill, h: Fill),
+                                        child: Adaptive(
+                                            id: "eq-bands",
+                                            measure: Read(Model(id: "deck.eq.bands", with: { "deck": "$deck" })),
+                                            base: Include(
+                                                id: "three-band",
+                                                source: "app-strip/eq-3-band.kmodule.ron",
                                                 with: { "deck": "$deck" },
-                                            )),
-                                        ],
+                                            ),
+                                            steps: [
+                                                (from: 4.0, node: Include(
+                                                    id: "four-band",
+                                                    source: "app-strip/eq-4-band.kmodule.ron",
+                                                    with: { "deck": "$deck" },
+                                                )),
+                                            ],
+                                        ),
                                     ),
                                 ],
                             ),
@@ -119,7 +123,7 @@
                         align: Center,
                         pad_x: 0.0,
                         pad_y: 8.0,
-                        size: (w: Fill, h: Fill),
+                        size: (w: Fill, h: Range(min: 80.0, max: None)),
                         children: [
                             VuVertical(
                                 id: "volume",

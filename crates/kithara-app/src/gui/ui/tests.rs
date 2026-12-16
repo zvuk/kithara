@@ -2720,6 +2720,7 @@ mod strip_geometry {
             ExpandedNode::Adaptive {
                 size, base, steps, ..
             } => size.is_some() || has_declared_size(selected_branch(base, steps, bands), bands),
+            other => panic!("unexpected expanded node in strip geometry: {other:?}"),
         }
     }
 
@@ -2849,6 +2850,49 @@ mod strip_geometry {
                 out.insert(ui.resolve(*path).to_owned(), bounds_rect(layout));
             }
             ExpandedNode::Modal { .. } => {}
+            other => panic!("unexpected expanded node in strip geometry: {other:?}"),
+        }
+    }
+
+    fn module_content_layout(chrome: ChromeStyle, layout: Layout<'_>) -> Layout<'_> {
+        match chrome {
+            ChromeStyle::Plain => layout,
+            ChromeStyle::Frame => first_child(first_child(layout)),
+            ChromeStyle::Full => {
+                let shell = first_child(first_child(layout));
+                let content_container = shell.children().nth(2).expect("full chrome content slot");
+                first_child(content_container)
+            }
+            other => panic!("unexpected chrome style {other:?}"),
+        }
+    }
+
+    fn find_module_layout<'a, 'b>(
+        node: &'a CompiledNode,
+        ui: &'a CompiledUi,
+        target: &str,
+        layout: Layout<'b>,
+    ) -> Option<(&'a ExpandedNode, Layout<'b>)> {
+        match node {
+            CompiledNode::Module {
+                instance,
+                chrome,
+                root,
+                ..
+            } if ui.resolve(*instance) == target => {
+                Some((root, module_content_layout(*chrome, layout)))
+            }
+            CompiledNode::Optional { child, .. } => find_module_layout(child, ui, target, layout),
+            CompiledNode::Split { children, .. } => {
+                let flex = first_child(layout);
+                children
+                    .iter()
+                    .zip(flex.children())
+                    .find_map(|(cell, child_layout)| {
+                        find_module_layout(&cell.node, ui, target, child_layout)
+                    })
+            }
+            _ => None,
         }
     }
 
@@ -2883,16 +2927,12 @@ mod strip_geometry {
             element
                 .as_widget_mut()
                 .layout(&mut state, renderer, &Limits::new(Size::ZERO, bounds));
-        let root_layout = match chrome {
-            ChromeStyle::Plain => Layout::new(&node),
-            ChromeStyle::Frame => first_child(first_child(Layout::new(&node))),
-            ChromeStyle::Full => {
-                let shell = first_child(first_child(Layout::new(&node)));
-                let content_container = shell.children().nth(2).expect("full chrome content slot");
-                first_child(content_container)
-            }
-            _ => panic!("unexpected chrome style"),
+        let window_layout = if ui.resize_edges {
+            first_child(Layout::new(&node))
+        } else {
+            Layout::new(&node)
         };
+        let root_layout = module_content_layout(*chrome, window_layout);
         let mut boxes = BTreeMap::new();
         walk_boxes(
             root,
@@ -2902,6 +2942,39 @@ mod strip_geometry {
             root_layout,
             &mut boxes,
         );
+        boxes
+    }
+
+    fn lay_out_root_mixer(
+        ui: &CompiledUi,
+        renderer: &Renderer,
+        window: Size,
+        bands: u8,
+    ) -> BTreeMap<String, Rect> {
+        let reads = StripReads { bands };
+        let mut element = tree::render(
+            &ui.root,
+            ui,
+            &reads,
+            &view::EMPTY,
+            builtin::skin(),
+            Clock::default(),
+            None,
+        );
+        let mut state = Tree::new(element.as_widget());
+        let node =
+            element
+                .as_widget_mut()
+                .layout(&mut state, renderer, &Limits::new(Size::ZERO, window));
+        let root_layout = if ui.resize_edges {
+            first_child(Layout::new(&node))
+        } else {
+            Layout::new(&node)
+        };
+        let (mixer_root, mixer_layout) = find_module_layout(&ui.root, ui, "mixer", root_layout)
+            .expect("mixer module must stand in root layout");
+        let mut boxes = BTreeMap::new();
+        walk_boxes(mixer_root, "mixer", ui, bands, mixer_layout, &mut boxes);
         boxes
     }
 
@@ -2926,7 +2999,7 @@ mod strip_geometry {
         );
     }
 
-    #[kithara::test(native, tokio)]
+    #[::kithara::test(native, tokio)]
     async fn two_deck_strips_mirror_outer_and_inner_columns_around_the_centre() {
         let renderer = renderer().await;
         let ui = compile_ui(DeckLayout::Dual).unwrap();
@@ -2965,7 +3038,7 @@ mod strip_geometry {
         }
     }
 
-    #[kithara::test(native, tokio)]
+    #[::kithara::test(native, tokio)]
     async fn four_channel_mixer_mirrors_a_and_c_left_and_b_and_d_right() {
         fn widen_mixer(layout: &str) -> String {
             layout.replace("w: Fixed(224.0)", "w: Fixed(400.0)")
@@ -3055,7 +3128,7 @@ mod strip_geometry {
         assert!(axis.x < b_fader.x && b_fader.x < b_letter.x);
     }
 
-    #[kithara::test(native, tokio)]
+    #[::kithara::test(native, tokio)]
     async fn switching_eq_between_three_and_four_bands_moves_nothing_outside_the_eq() {
         let renderer = renderer().await;
         let ui = compile_ui(DeckLayout::Dual).unwrap();
@@ -3077,7 +3150,7 @@ mod strip_geometry {
         assert_same_rect(three["mixer/xfade"], four["mixer/xfade"], "mixer/xfade");
     }
 
-    #[kithara::test(native, tokio)]
+    #[::kithara::test(native, tokio)]
     async fn seating_a_filter_knob_above_outer_space_keeps_letter_and_fader_in_place() {
         fn seat_filter(strip: &str) -> String {
             strip.replace(
@@ -3113,7 +3186,7 @@ mod strip_geometry {
         }
     }
 
-    #[kithara::test(native, tokio)]
+    #[::kithara::test(native, tokio)]
     async fn eq_menu_opens_only_from_secondary_press_on_the_eq_zone() {
         let mut renderer = renderer().await;
         let ui = compile_ui(DeckLayout::Dual).unwrap();
@@ -3179,5 +3252,42 @@ mod strip_geometry {
             "secondary press on the EQ block must open that strip's EQ menu"
         );
         assert!(!on_eq.flag("mixer/b"));
+    }
+
+    #[::kithara::test(native, tokio)]
+    async fn compact_root_layout_at_493px_preserves_fader_height_without_eq_overlap() {
+        let renderer = renderer().await;
+        let ui = compile_ui(DeckLayout::Dual).unwrap();
+        let window = Size::new(1280.0, 493.0);
+
+        for bands in [3_u8, 4_u8] {
+            let boxes = lay_out_root_mixer(&ui, &renderer, window, bands);
+            let xfade = boxes["mixer/xfade"];
+            assert!(
+                xfade.h > 0.0,
+                "{bands}-band: crossfader must remain visible"
+            );
+
+            for deck in ["a", "b"] {
+                let eq = boxes[&format!("mixer/{deck}/eq")];
+                let fader = boxes[&format!("mixer/{deck}/volume")];
+                assert!(
+                    eq.h > 0.0,
+                    "{bands}-band deck {deck}: EQ zone must retain non-zero height, got {eq:?}"
+                );
+                assert!(
+                    fader.h > 0.0,
+                    "{bands}-band deck {deck}: fader must retain non-zero working height at 493px window height, got {fader:?}"
+                );
+                assert!(
+                    eq.y + eq.h <= fader.y + 1e-3,
+                    "{bands}-band deck {deck}: EQ zone {eq:?} must not overlap fader {fader:?}"
+                );
+                assert!(
+                    fader.y + fader.h <= xfade.y + 1e-3,
+                    "{bands}-band deck {deck}: fader {fader:?} must not overlap crossfader {xfade:?}"
+                );
+            }
+        }
     }
 }
