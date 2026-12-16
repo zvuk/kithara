@@ -49,6 +49,11 @@ pub trait FxSlot<S>: Send + Sync {
         Vec::new()
     }
 
+    /// Declared parameter domains and starting values of this slot for `rate`, in index order.
+    fn parameters_at(&self, _rate: NonZeroU32) -> Vec<FxSlotParam> {
+        self.parameters()
+    }
+
     /// Prepares the processor off the audio thread using session resources.
     ///
     /// # Errors

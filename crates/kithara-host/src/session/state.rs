@@ -12,7 +12,10 @@ use kithara_config::ConfigOwner;
 use kithara_events::EventBus;
 use kithara_output::OutputGroup;
 use kithara_platform::{sync::Arc, time::Duration};
-use kithara_play::{FxRackSnapshot, PlayError, SessionOutputView, SessionSampleRate, StreamShape};
+use kithara_play::{
+    FxRackSnapshot, FxSlotChange, FxSlotParamSnapshot, PlayError, SessionOutputView,
+    SessionSampleRate, StreamShape,
+};
 use kithara_render::bridge::DeckProtocol;
 use kithara_signal::{FrameCount, SessionEpoch, SessionFrame};
 use kithara_warp::{
@@ -37,7 +40,7 @@ use crate::{
     api::Tap,
     host::HostSettings,
     rt::{LimiterNode, MasterNode, MetronomeNode, SendNode, SessionOutput},
-    session::context::SessionGraph,
+    session::context::{FxActivationInit, SessionGraph},
 };
 
 pub(crate) enum TapSlot {
@@ -284,6 +287,8 @@ pub(crate) struct SessionState<T, S> {
     pub(crate) root: HostRoot,
     pub(crate) output: SessionOutput<S>,
     pub(crate) fx_values: FxRackSnapshot,
+    pub(crate) fx_defaults_initialized: bool,
+    pub(crate) fx_user_set: Box<[Box<[bool]>]>,
     pub(crate) session_metronome_node_id: Option<NodeID>,
     pub(crate) ctx: Option<SessionGraph>,
     /// Detached contexts awaiting the return of their backend processor.
@@ -359,6 +364,11 @@ impl<T, S> SessionState<T, S> {
         let mut generation = SessionGridGeneration::new(grid_id);
         generation.commit_revision(BeatGridRevision::first());
         let fx_values = output.fx_snapshot();
+        let fx_user_set = fx_values
+            .slots()
+            .iter()
+            .map(|slot| vec![false; slot.params().len()].into_boxed_slice())
+            .collect();
         let state = Self {
             timeline: SessionTimeline::new(settings.config().trajectory()),
             tempo_admission: crate::owner::tempo::TempoAdmission::default(),
@@ -368,6 +378,8 @@ impl<T, S> SessionState<T, S> {
             requested_declick_frames: buffers.declick_frames,
             output,
             fx_values,
+            fx_defaults_initialized: false,
+            fx_user_set,
             session_metronome_node_id: None,
             root,
             root_view,
@@ -466,6 +478,58 @@ impl<T, S> SessionState<T, S> {
         FrameCount::new(publication_frames.saturating_add(block_frames))
     }
 
+    pub(crate) fn mark_fx_user_set(&mut self, change: FxSlotChange) {
+        if let Some(flag) = self
+            .fx_user_set
+            .get_mut(change.slot)
+            .and_then(|slot| slot.get_mut(change.change.index))
+        {
+            *flag = true;
+        }
+    }
+
+    pub(crate) fn arm_fx_activation_init(&self, ctx: &mut SessionGraph)
+    where
+        S: 'static,
+    {
+        if self.fx_defaults_initialized || self.output.fx_slots() == 0 {
+            return;
+        }
+        ctx.set_fx_on_first_activate(build_fx_activation_init(
+            &self.output,
+            &self.fx_values,
+            &self.fx_user_set,
+        ));
+    }
+
+    pub(crate) fn refresh_fx_activation_init(&mut self)
+    where
+        S: 'static,
+    {
+        if self.fx_defaults_initialized || self.output.fx_slots() == 0 {
+            return;
+        }
+        let Some(ctx) = self.ctx.as_mut() else {
+            return;
+        };
+        ctx.set_fx_on_first_activate(build_fx_activation_init(
+            &self.output,
+            &self.fx_values,
+            &self.fx_user_set,
+        ));
+    }
+
+    pub(crate) fn sync_activated_fx(&mut self) {
+        if let Some(settled) = self
+            .ctx
+            .as_mut()
+            .and_then(SessionGraph::take_activated_fx_snapshot)
+        {
+            self.fx_values = settled;
+            self.fx_defaults_initialized = true;
+        }
+    }
+
     pub(crate) fn publish_root(&self) {
         self.root_view.publish_fx(&self.fx_values);
         self.root_view.publish(
@@ -507,7 +571,45 @@ where
     ensure_session_output(state)
 }
 
-fn ensure_stream_ready<T, S>(state: &mut SessionState<T, S>) -> Result<(), SessionError> {
+fn build_fx_activation_init<S: 'static>(
+    output: &SessionOutput<S>,
+    fx_values: &FxRackSnapshot,
+    fx_user_set: &[Box<[bool]>],
+) -> FxActivationInit {
+    let rack = output.fx_rack();
+    let mut base = fx_values.clone();
+    let user_set: Box<[Box<[bool]>]> = fx_user_set.to_vec().into_boxed_slice();
+    Box::new(move |rate| {
+        let defaults: FxRackSnapshot = rack.iter().map(|slot| slot.parameters_at(rate)).collect();
+        merge_fx_defaults(&mut base, &defaults, &user_set);
+        base
+    })
+}
+
+fn merge_fx_defaults(
+    base: &mut FxRackSnapshot,
+    defaults: &FxRackSnapshot,
+    user_set: &[Box<[bool]>],
+) {
+    for (slot_idx, slot) in defaults.slots().iter().enumerate() {
+        for (param_idx, param) in slot.params().iter().enumerate() {
+            let overridden = user_set
+                .get(slot_idx)
+                .and_then(|flags| flags.get(param_idx))
+                .copied()
+                .unwrap_or(false);
+            let has_authority = base
+                .parameter(slot_idx, param_idx)
+                .and_then(FxSlotParamSnapshot::authority)
+                .is_some();
+            if !overridden && !has_authority {
+                base.apply(FxSlotChange::new(slot_idx, param_idx, param.value()), None);
+            }
+        }
+    }
+}
+
+fn ensure_stream_ready<T, S: 'static>(state: &mut SessionState<T, S>) -> Result<(), SessionError> {
     if state.ctx.is_none() {
         return create_firewheel_context(state);
     }
@@ -522,7 +624,9 @@ fn ensure_stream_ready<T, S>(state: &mut SessionState<T, S>) -> Result<(), Sessi
 
 /// Converts the fade through `Duration` rather than casting directly, since Firewheel takes the
 /// fade in seconds while the frame count is the session's own unit.
-fn create_firewheel_context<T, S>(state: &mut SessionState<T, S>) -> Result<(), SessionError> {
+fn create_firewheel_context<T, S: 'static>(
+    state: &mut SessionState<T, S>,
+) -> Result<(), SessionError> {
     let sample_rate = state.settings.config().sample_rate().get();
     debug!(sample_rate, "[KITHARA-ROUTE] creating firewheel context");
     let mut config = FirewheelConfig {
@@ -554,6 +658,7 @@ fn create_firewheel_context<T, S>(state: &mut SessionState<T, S>) -> Result<(), 
             return Err(SessionError::Graph(error.into()));
         }
     };
+    state.arm_fx_activation_init(&mut ctx);
     let stream = match start_stream(
         &mut state.start_stream_fn,
         &mut ctx,
@@ -571,6 +676,7 @@ fn create_firewheel_context<T, S>(state: &mut SessionState<T, S>) -> Result<(), 
     state.stream = Some(stream);
     state.channel = Some(channel);
     state.transport_observation = Some(transport_observation);
+    state.sync_activated_fx();
     #[cfg(target_arch = "wasm32")]
     let starting = state
         .ctx

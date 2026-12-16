@@ -271,6 +271,7 @@ pub(super) fn restart_stream<T, S>(state: &mut SessionState<T, S>) -> Result<(),
         }
         ctx.acknowledge_output();
         state.output_phase = OutputPhase::Running;
+        state.sync_activated_fx();
         state.publish_root();
         return Ok(());
     }
@@ -302,6 +303,7 @@ pub(super) fn restart_stream<T, S>(state: &mut SessionState<T, S>) -> Result<(),
     } else {
         OutputPhase::Running
     };
+    state.sync_activated_fx();
     state.publish_root();
     trace_stream_info(state, "restart-stream");
     debug!(

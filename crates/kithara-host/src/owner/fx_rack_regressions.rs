@@ -1,13 +1,15 @@
 use std::{num::NonZeroU32, task::Waker};
 
 use kithara_bufpool::PoolRegion;
-use kithara_command::Live;
+use kithara_command::{Live, When};
 use kithara_effects::{
-    DeckEffect, FxParamChange, FxParamDescriptor, FxPrepareError, FxSlot, LimiterConfig,
+    DeckEffect, FxParamChange, FxParamDescriptor, FxParamMapping, FxParamUnit, FxPrepareError,
+    FxSlot, FxSlotParam, LimiterConfig,
 };
 use kithara_platform::sync::{Arc, Mutex, mpsc};
 use kithara_play::{
-    DeckPass, HostedDeck, Outbox, PlayError, PlayWorker, PlayWorkerConfig, TrackReceipt,
+    DeckPass, FxSlotChange, HostedDeck, Outbox, PlayError, PlayWorker, PlayWorkerConfig,
+    TrackReceipt,
 };
 use kithara_render::rt::DeckMixerConfig;
 use kithara_test_utils::{
@@ -113,11 +115,14 @@ struct RackHost {
 
 impl RackHost {
     fn new() -> Self {
-        let rate = NonZeroU32::new(44_100).expect("fixture rate");
+        Self::with_rack_and_rates(44_100, 44_100, vec![Arc::new(Silent)])
+    }
+
+    fn with_rack_and_rates(requested_hz: u32, actual_hz: u32, fx_rack: FxRack<TestPools>) -> Self {
+        let rate = NonZeroU32::new(requested_hz).expect("fixture rate");
         let root = HostRoot::new(BeatGridId::allocate().expect("fixture grid"), rate);
         let settings = HostSettings::builder().sample_rate(rate).build();
         let root_view = RootView::new(&root, settings);
-        let fx_rack: FxRack<TestPools> = vec![Arc::new(Silent)];
         let state = SessionState::<DeviceBackend, TestPools>::new(
             root,
             root_view,
@@ -135,8 +140,8 @@ impl RackHost {
                 .settings(settings)
                 .build()
                 .channel_config(),
-            |context, rate, decks, _previous| {
-                crate::session::offline::mock::start(context, rate, decks)
+            move |context, _requested, decks, _previous| {
+                crate::session::offline::mock::start(context, actual_hz, decks)
             },
         );
         let (sender, messages) = mpsc::channel();
@@ -261,5 +266,158 @@ fn an_offline_fx_rack_with_no_decks_stays_prepared_through_quiet_renders() {
     render_quiet(
         &mut host,
         QUIET_RENDERS * u64::try_from(OFFLINE_BLOCK).expect("block"),
+    );
+}
+
+struct RateDelayProbeEffect {
+    params: [FxParamDescriptor; 1],
+    delivered: Arc<Mutex<Vec<f64>>>,
+}
+
+impl DeckEffect for RateDelayProbeEffect {
+    fn parameters(&self) -> &[FxParamDescriptor] {
+        &self.params
+    }
+
+    fn process(&mut self, _: [&[f32]; 2], wet: [&mut [f32]; 2]) {
+        for channel in wet {
+            channel.fill(0.0);
+        }
+    }
+
+    fn set(&mut self, change: FxParamChange) {
+        if change.index == 0 {
+            self.delivered.lock().push(change.value);
+        }
+    }
+
+    fn tail_exhausted(&self) -> bool {
+        true
+    }
+
+    fn update_sample_rate(&mut self, _: NonZeroU32) {}
+}
+
+struct RateDelayProbe {
+    descriptor: FxParamDescriptor,
+    initial_rate: NonZeroU32,
+    delivered: Arc<Mutex<Vec<f64>>>,
+}
+
+impl RateDelayProbe {
+    fn new(initial_rate: NonZeroU32, delivered: Arc<Mutex<Vec<f64>>>) -> Self {
+        let descriptor = FxParamDescriptor::checked(
+            1.0..=192_000.0,
+            FxParamUnit::Frames,
+            Some(FxParamMapping::Linear),
+        )
+        .expect("probe descriptor");
+        Self {
+            descriptor,
+            initial_rate,
+            delivered,
+        }
+    }
+
+    fn params_for(&self, rate: NonZeroU32) -> Vec<FxSlotParam> {
+        let delay = (f64::from(rate.get()) * 0.375).round();
+        vec![FxSlotParam::checked(self.descriptor.clone(), delay).expect("probe default")]
+    }
+}
+
+impl FxSlot<TestPools> for RateDelayProbe {
+    fn parameters(&self) -> Vec<FxSlotParam> {
+        self.params_for(self.initial_rate)
+    }
+
+    fn parameters_at(&self, rate: NonZeroU32) -> Vec<FxSlotParam> {
+        self.params_for(rate)
+    }
+
+    fn prepare(
+        &self,
+        _: NonZeroU32,
+        _: NonZeroU32,
+        _: &PoolRegion<TestPools>,
+    ) -> Result<Box<dyn DeckEffect>, FxPrepareError> {
+        Ok(Box::new(RateDelayProbeEffect {
+            params: [self.descriptor.clone()],
+            delivered: Arc::clone(&self.delivered),
+        }))
+    }
+}
+
+#[kithara::test]
+fn production_fx2_delay_initializes_from_negotiated_rate_and_preserves_user_override() {
+    let requested = NonZeroU32::new(44_100).expect("requested rate");
+    let rack = crate::production_fx_rack(requested, crate::consts::DEFAULT_MAX_SAMPLE_RATE);
+    let mut host = RackHost::with_rack_and_rates(44_100, 48_000, rack);
+    assert_eq!(
+        host.owner.session.root_view.fx_snapshot().value(1, 0),
+        Some(16_538.0),
+        "before activation, FX2 delay reflects the requested rate"
+    );
+    host.owner.prepare_offline().expect("prepare at 48 kHz");
+    assert_eq!(
+        host.owner.session.root_view.fx_snapshot().value(1, 0),
+        Some(18_000.0),
+        "first activation initializes FX2 default delay to 375 ms at negotiated 48 kHz"
+    );
+    assert_eq!(host.owner.session.fx_values.value(1, 0), Some(18_000.0));
+
+    let rack = crate::production_fx_rack(requested, crate::consts::DEFAULT_MAX_SAMPLE_RATE);
+    let mut custom = RackHost::with_rack_and_rates(44_100, 48_000, rack);
+    custom
+        .owner
+        .apply(HostCommand::Fx {
+            at: When::Next,
+            changes: vec![FxSlotChange::new(1, 0, 12_345.0)],
+        })
+        .expect("explicit FX2 delay before activation");
+    custom.owner.prepare_offline().expect("prepare at 48 kHz");
+    assert_eq!(
+        custom.owner.session.root_view.fx_snapshot().value(1, 0),
+        Some(12_345.0),
+        "first activation preserves an explicit user FX2 delay"
+    );
+    assert_eq!(custom.owner.session.fx_values.value(1, 0), Some(12_345.0));
+}
+
+#[kithara::test]
+fn first_activation_syncs_negotiated_default_and_user_override_to_rt_store() {
+    let requested = NonZeroU32::new(44_100).expect("requested rate");
+    let delivered = Arc::new(Mutex::new(Vec::new()));
+    let probe: FxRack<TestPools> = vec![Arc::new(RateDelayProbe::new(
+        requested,
+        Arc::clone(&delivered),
+    ))];
+    let mut host = RackHost::with_rack_and_rates(44_100, 48_000, probe);
+    host.owner.prepare_offline().expect("prepare at 48 kHz");
+    render_quiet(&mut host, 0);
+    assert_eq!(
+        delivered.lock().last().copied(),
+        Some(18_000.0),
+        "RT FX slot store receives the negotiated-rate default synchronously on first activation"
+    );
+
+    let custom_delivered = Arc::new(Mutex::new(Vec::new()));
+    let custom_probe: FxRack<TestPools> = vec![Arc::new(RateDelayProbe::new(
+        requested,
+        Arc::clone(&custom_delivered),
+    ))];
+    let mut custom = RackHost::with_rack_and_rates(44_100, 48_000, custom_probe);
+    custom
+        .owner
+        .apply(HostCommand::Fx {
+            at: When::Next,
+            changes: vec![FxSlotChange::new(0, 0, 12_345.0)],
+        })
+        .expect("explicit delay before activation");
+    custom.owner.prepare_offline().expect("prepare at 48 kHz");
+    render_quiet(&mut custom, 0);
+    assert_eq!(
+        custom_delivered.lock().last().copied(),
+        Some(12_345.0),
+        "RT FX slot store preserves the explicit user value on first activation"
     );
 }

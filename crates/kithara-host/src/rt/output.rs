@@ -2,7 +2,7 @@ use std::num::{NonZeroU32, NonZeroUsize};
 
 use kithara_bufpool::{HasPool, PoolRegion};
 use kithara_effects::{
-    DeckEffect, FxPrepareError, FxSlot, LimiterConfig,
+    DeckEffect, FxPrepareError, FxSlot, FxSlotParam, LimiterConfig,
     chorus::ChorusConfig,
     delay::{DelayTime, Feedback, FeedbackDelayConfig, FeedbackHighPass},
     phaser::PhaserConfig,
@@ -18,6 +18,48 @@ use crate::{PlayError, consts};
 /// The session's FX rack: one effect definition per slot, in slot order.
 pub type FxRack<S> = Vec<Arc<dyn FxSlot<S>>>;
 
+struct ProductionDelaySlot {
+    capacity: NonZeroUsize,
+    feedback: Feedback,
+    high_pass: FeedbackHighPass,
+    initial_rate: NonZeroU32,
+}
+
+impl ProductionDelaySlot {
+    fn config_at(&self, rate: NonZeroU32) -> FeedbackDelayConfig {
+        let max_d: f64 = self.capacity.get().as_();
+        let raw_init = (f64::from(rate.get()) * 0.375).round();
+        let init = raw_init.clamp(f64::from(DelayTime::MIN), max_d);
+        let time = DelayTime::checked(init).expect("invariant: clamped delay time");
+        FeedbackDelayConfig::builder()
+            .capacity(self.capacity)
+            .time(time)
+            .feedback(self.feedback)
+            .high_pass(self.high_pass)
+            .build()
+            .expect("invariant: clamped initial delay time fits prepared capacity")
+    }
+}
+
+impl<S: HasPool<f32>> FxSlot<S> for ProductionDelaySlot {
+    fn parameters(&self) -> Vec<FxSlotParam> {
+        FxSlot::<S>::parameters(&self.config_at(self.initial_rate))
+    }
+
+    fn parameters_at(&self, rate: NonZeroU32) -> Vec<FxSlotParam> {
+        FxSlot::<S>::parameters(&self.config_at(rate))
+    }
+
+    fn prepare(
+        &self,
+        rate: NonZeroU32,
+        max_rate: NonZeroU32,
+        pools: &PoolRegion<S>,
+    ) -> Result<Box<dyn DeckEffect>, FxPrepareError> {
+        FxSlot::<S>::prepare(&self.config_at(rate), rate, max_rate, pools)
+    }
+}
+
 /// Builds the canonical 4-slot production FX rack (`Reverb`, `FeedbackDelay`, `Chorus`, `Phaser`)
 /// tuned to `sample_rate` with delay storage sized for sample rates up to `max_sample_rate`.
 ///
@@ -31,21 +73,16 @@ pub fn production_fx_rack<S: HasPool<f32> + 'static>(
     let cap_n = usize::try_from(max_sample_rate.get())
         .unwrap_or(usize::MAX)
         .min(8_388_608);
-    let cap = NonZeroUsize::new(cap_n).expect("invariant: positive max_sample_rate");
-    let max_d: f64 = cap_n.as_();
-    let raw_init = (f64::from(sample_rate.get()) * 0.375).round();
-    let init = raw_init.clamp(f64::from(DelayTime::MIN), max_d);
-    let t = DelayTime::checked(init).expect("invariant: clamped delay time");
-    let fb = Feedback::checked(0.45).expect("invariant: 0.45 lies in Feedback");
-    let hp =
+    let capacity = NonZeroUsize::new(cap_n).expect("invariant: positive max_sample_rate");
+    let feedback = Feedback::checked(0.45).expect("invariant: 0.45 lies in Feedback");
+    let high_pass =
         FeedbackHighPass::checked(120.0).expect("invariant: 120.0 Hz lies in FeedbackHighPass");
-    let delay = FeedbackDelayConfig::builder()
-        .capacity(cap)
-        .time(t)
-        .feedback(fb)
-        .high_pass(hp)
-        .build()
-        .expect("invariant: clamped initial delay time fits prepared capacity");
+    let delay = ProductionDelaySlot {
+        capacity,
+        feedback,
+        high_pass,
+        initial_rate: sample_rate,
+    };
     vec![
         Arc::new(ReverbConfig::default()),
         Arc::new(delay),
@@ -113,6 +150,11 @@ impl<S> SessionOutput<S> {
     /// The number of rack slots.
     pub(crate) fn fx_slots(&self) -> usize {
         self.fx_rack.len()
+    }
+
+    /// Clones the rack slot handles so first activation can resolve rate-dependent defaults.
+    pub(crate) fn fx_rack(&self) -> FxRack<S> {
+        self.fx_rack.clone()
     }
 
     /// Initial parameter snapshot and declared domains of the session FX rack.

@@ -143,7 +143,10 @@ impl<T, S> SessionState<T, S> {
         &mut self,
         at: When<SessionFrame>,
         changes: Vec<FxSlotChange>,
-    ) -> Result<Option<Seq>, PlayError> {
+    ) -> Result<Option<Seq>, PlayError>
+    where
+        S: 'static,
+    {
         self.fx_values.validate(&changes)?;
         self.check_when(at)?;
         if changes.is_empty() {
@@ -151,11 +154,13 @@ impl<T, S> SessionState<T, S> {
         }
         if self.channel.is_none() || (self.stream.is_none() && self.deck_nodes.is_empty()) {
             for change in changes {
+                self.mark_fx_user_set(change);
                 self.fx_values.apply(change, None);
             }
             if let Some(store) = self.ctx.as_mut().and_then(SessionGraph::proc_store_mut) {
                 let _ = converge_fx_slots(store, &self.fx_values);
             }
+            self.refresh_fx_activation_init();
             self.publish_root();
             return Ok(None);
         }
