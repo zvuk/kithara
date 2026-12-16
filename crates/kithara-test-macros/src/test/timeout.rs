@@ -6,19 +6,17 @@ pub(crate) fn resolve(args: &TestArgs) -> Expr {
         .timeout()
         .clone()
         .unwrap_or_else(|| parse_quote!(Quick));
-    resolve_budget(&budget, args.flash().unwrap_or(true))
+    resolve_budget(&budget)
 }
 
-fn resolve_budget(budget: &Ident, flash: bool) -> Expr {
-    parse_quote!({
-        const __TIMEOUT: ::kithara_test_utils::kithara_platform::time::Duration =
-            ::kithara_test_utils::TestBudget::#budget.timeout(false);
-        ::kithara_test_utils::test::timeout_for_clock(
-            __TIMEOUT,
-            ::kithara_test_utils::TestBudget::#budget.timeout(true),
-            #flash,
-        )
-    })
+/// Deadline for a named tier on every clock.
+///
+/// `TestBudget::timeout(true)` stays the one-second flash allowance.
+/// `time::timeout` arms its duration on the test's own clock, so under flash
+/// that allowance is one virtual second and fails every longer scenario.
+/// The tier's real allowance is the deadline instead.
+fn resolve_budget(budget: &Ident) -> Expr {
+    parse_quote!(::kithara_test_utils::TestBudget::#budget.timeout(false))
 }
 
 #[cfg(test)]
@@ -37,16 +35,18 @@ mod tests {
                 Some(tier)
             );
             let resolved = resolve(&args).to_token_stream().to_string();
-            assert!(resolved.contains("const __TIMEOUT"), "{tier}: {resolved}");
             assert!(
                 resolved.contains(&format!("TestBudget :: {tier} . timeout (false)")),
                 "{tier}: {resolved}"
             );
             assert!(
-                resolved.contains(&format!("TestBudget :: {tier} . timeout (true)")),
+                !resolved.contains("timeout (true)"),
+                "{tier} must not collapse to the one-second flash allowance: {resolved}"
+            );
+            assert!(
+                !resolved.contains("timeout_for_clock"),
                 "{tier}: {resolved}"
             );
-            assert!(resolved.contains("timeout_for_clock"), "{tier}: {resolved}");
         }
         Ok(())
     }
@@ -89,15 +89,14 @@ mod tests {
     }
 
     #[test]
-    fn clock_mode_selects_the_matching_budget() -> syn::Result<()> {
+    fn flash_keeps_the_real_tier_budget() -> syn::Result<()> {
         let real = syn::parse_str::<TestArgs>("flash(false), timeout(Heavy)")?;
         let flash = syn::parse_str::<TestArgs>("timeout(Heavy)")?;
         let real = resolve(&real).to_token_stream().to_string();
         let flash = resolve(&flash).to_token_stream().to_string();
+        assert_eq!(real, flash);
         assert!(real.contains("TestBudget :: Heavy . timeout (false)"));
-        assert!(real.contains("TestBudget :: Heavy . timeout (true)"));
-        assert!(real.contains("timeout_for_clock"));
-        assert_ne!(real, flash);
+        assert!(!real.contains("timeout (true)"));
         Ok(())
     }
 }
