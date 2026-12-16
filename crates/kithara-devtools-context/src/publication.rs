@@ -8,18 +8,15 @@ use anyhow::{Context as _, Result, ensure};
 
 /// Replace a file with complete bytes staged at an exclusively created sibling.
 ///
-/// Creation uses the platform's default file mode and umask. The caller owns
-/// path selection, directories, validation, locks and any directory sync after
-/// this function returns. An occupied staging path is never modified or removed.
-/// After successful creation, failures close and best-effort remove the staging
-/// file. The file is synced and closed before rename. Success means replacement
-/// has committed; a later caller-owned directory sync may still fail.
+/// Uses default mode and umask; an occupied staging path is never modified or removed. The caller
+/// owns path selection, directories, validation, locks, and post-return directory sync. After
+/// creation, failures close and best-effort remove the staging file. The file is synced and closed
+/// before rename; success means replacement committed even if a later directory sync fails.
 ///
 /// # Errors
 ///
-/// Returns a phase- and path-qualified error if the paths are not distinct
-/// siblings, or creating, writing, syncing or renaming the staged file fails.
-/// Before rename succeeds, the destination is left untouched.
+/// Returns a phase- and path-qualified error if paths are not distinct siblings or create, write,
+/// sync, or rename fails. Before rename succeeds, the destination is left untouched.
 pub fn replace_file(temporary: &Path, destination: &Path, bytes: &[u8]) -> Result<()> {
     ensure!(
         temporary.parent() == destination.parent() && temporary != destination,
@@ -59,7 +56,7 @@ pub fn replace_file(temporary: &Path, destination: &Path, bytes: &[u8]) -> Resul
 mod tests {
     use std::{fs, io::Read as _, sync::mpsc, thread};
 
-    use anyhow::Result;
+    use anyhow::{Result, bail, ensure};
 
     use super::replace_file;
 
@@ -121,27 +118,66 @@ mod tests {
         let old = vec![b'a'; 128 * 1024];
         let new = vec![b'b'; 128 * 1024];
         fs::write(&path, &old)?;
-        let (ready_tx, ready_rx) = mpsc::channel();
         thread::scope(|scope| -> Result<()> {
+            let (ready_tx, ready_rx) = mpsc::channel();
+            let (saw_both_tx, saw_both_rx) = mpsc::channel();
+            let (done_tx, done_rx) = mpsc::channel::<()>();
             let reader_path = &path;
             let old_bytes = &old;
             let new_bytes = &new;
             let reader = scope.spawn(move || -> Result<()> {
                 assert_eq!(fs::read(reader_path)?, *old_bytes);
                 ready_tx.send(())?;
-                for _ in 0..256 {
+                let mut saw_old = false;
+                let mut saw_new = false;
+                let mut notified = false;
+                loop {
                     let observed = fs::read(reader_path)?;
-                    assert!(observed == *old_bytes || observed == *new_bytes);
+                    if observed == *old_bytes {
+                        saw_old = true;
+                    } else if observed == *new_bytes {
+                        saw_new = true;
+                    } else {
+                        bail!(
+                            "observed incomplete replacement of {} bytes",
+                            observed.len()
+                        );
+                    }
+                    if saw_old && saw_new && !notified {
+                        let _ = saw_both_tx.send(());
+                        notified = true;
+                    }
+                    if done_rx.try_recv() != Err(mpsc::TryRecvError::Empty) {
+                        break;
+                    }
                 }
+                ensure!(
+                    saw_old && saw_new,
+                    "reader must observe both committed versions during active publication"
+                );
                 Ok(())
             });
-            ready_rx.recv()?;
-            for _ in 0..32 {
+            let publish = (|| -> Result<()> {
+                ready_rx.recv()?;
+                let mut rounds = 0usize;
+                let mut reader_saw_both = false;
+                while rounds < 32 || !reader_saw_both {
+                    replace_file(&temporary, &path, &new)?;
+                    replace_file(&temporary, &path, &old)?;
+                    rounds += 1;
+                    match saw_both_rx.try_recv() {
+                        Ok(()) => reader_saw_both = true,
+                        Err(mpsc::TryRecvError::Empty) => {}
+                        Err(mpsc::TryRecvError::Disconnected) => break,
+                    }
+                }
                 replace_file(&temporary, &path, &new)?;
-                replace_file(&temporary, &path, &old)?;
-            }
-            replace_file(&temporary, &path, &new)?;
-            reader.join().expect("reader thread")?;
+                Ok(())
+            })();
+            drop(done_tx);
+            let reader_result = reader.join().expect("reader thread");
+            publish?;
+            reader_result?;
             assert_eq!(fs::read(&path)?, new);
             Ok(())
         })
