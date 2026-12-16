@@ -33,17 +33,7 @@ fn valid_png(bytes: &[u8]) -> bool {
         }
         let kind = &chunks[4..8];
         if !header {
-            if kind != b"IHDR" || len != 13 || chunks[8..12] == [0; 4] || chunks[12..16] == [0; 4] {
-                return false;
-            }
-            let depth = chunks[16];
-            let valid_depth = match chunks[17] {
-                0 => matches!(depth, 1 | 2 | 4 | 8 | 16),
-                2 | 4 | 6 => matches!(depth, 8 | 16),
-                3 => matches!(depth, 1 | 2 | 4 | 8),
-                _ => false,
-            };
-            if !valid_depth || chunks[18..20] != [0, 0] || chunks[20] > 1 {
+            if kind != b"IHDR" || !valid_png_ihdr(&chunks[8..8 + len]) {
                 return false;
             }
             header = true;
@@ -61,18 +51,25 @@ fn valid_png(bytes: &[u8]) -> bool {
     false
 }
 
+fn valid_png_ihdr(body: &[u8]) -> bool {
+    if body.len() != 13 || body[0..4] == [0; 4] || body[4..8] == [0; 4] {
+        return false;
+    }
+    let depth = body[8];
+    let valid_depth = match body[9] {
+        0 => matches!(depth, 1 | 2 | 4 | 8 | 16),
+        2 | 4 | 6 => matches!(depth, 8 | 16),
+        3 => matches!(depth, 1 | 2 | 4 | 8),
+        _ => false,
+    };
+    valid_depth && body[10..12] == [0, 0] && body[12] <= 1
+}
+
 fn valid_jpeg(bytes: &[u8]) -> bool {
     let mut rest = &bytes[2..];
     let mut frame = false;
     let mut scan = false;
-    while let Some((&0xff, tail)) = rest.split_first() {
-        rest = tail;
-        while rest.first() == Some(&0xff) {
-            rest = &rest[1..];
-        }
-        let Some((&marker, tail)) = rest.split_first() else {
-            return false;
-        };
+    while let Some((marker, tail)) = next_jpeg_marker(rest) {
         rest = tail;
         match marker {
             0xd9 => return frame && scan && rest.is_empty(),
@@ -88,42 +85,69 @@ fn valid_jpeg(bytes: &[u8]) -> bool {
             return false;
         }
         if matches!(marker, 0xc0..=0xc3 | 0xc5..=0xc7 | 0xc9..=0xcb | 0xcd..=0xcf) {
-            if length < 8
-                || rest[7] == 0
-                || rest[3..5] == [0; 2]
-                || rest[5..7] == [0; 2]
-                || length != 8 + 3 * usize::from(rest[7])
-            {
+            if !valid_jpeg_frame(&rest[..length]) {
                 return false;
             }
             frame = true;
         }
         if marker == 0xda {
-            if !frame || length < 6 || rest[2] == 0 || length != 6 + 2 * usize::from(rest[2]) {
+            if !frame || !valid_jpeg_scan(&rest[..length]) {
                 return false;
             }
             scan = true;
         }
         rest = &rest[length..];
         if marker == 0xda {
-            loop {
-                let Some(index) = rest.iter().position(|byte| *byte == 0xff) else {
-                    return false;
-                };
-                rest = &rest[index..];
-                let mut marker_index = 1;
-                while rest.get(marker_index) == Some(&0xff) {
-                    marker_index += 1;
-                }
-                match rest.get(marker_index) {
-                    Some(0x00 | 0xd0..=0xd7) => rest = &rest[marker_index + 1..],
-                    Some(_) => break,
-                    None => return false,
-                }
-            }
+            let Some(tail) = skip_jpeg_entropy(rest) else {
+                return false;
+            };
+            rest = tail;
         }
     }
     false
+}
+
+fn next_jpeg_marker(rest: &[u8]) -> Option<(u8, &[u8])> {
+    let Some((&0xff, mut tail)) = rest.split_first() else {
+        return None;
+    };
+    while tail.first() == Some(&0xff) {
+        tail = &tail[1..];
+    }
+    let Some((&marker, tail)) = tail.split_first() else {
+        return None;
+    };
+    Some((marker, tail))
+}
+
+fn valid_jpeg_frame(segment: &[u8]) -> bool {
+    segment.len() >= 8
+        && segment[7] != 0
+        && segment[3..5] != [0; 2]
+        && segment[5..7] != [0; 2]
+        && segment.len() == 8 + 3 * usize::from(segment[7])
+}
+
+fn valid_jpeg_scan(segment: &[u8]) -> bool {
+    segment.len() >= 6 && segment[2] != 0 && segment.len() == 6 + 2 * usize::from(segment[2])
+}
+
+fn skip_jpeg_entropy(mut rest: &[u8]) -> Option<&[u8]> {
+    loop {
+        let Some(index) = rest.iter().position(|byte| *byte == 0xff) else {
+            return None;
+        };
+        rest = &rest[index..];
+        let mut marker_index = 1;
+        while rest.get(marker_index) == Some(&0xff) {
+            marker_index += 1;
+        }
+        match rest.get(marker_index) {
+            Some(0x00 | 0xd0..=0xd7) => rest = &rest[marker_index + 1..],
+            Some(_) => return Some(rest),
+            None => return None,
+        }
+    }
 }
 
 struct RiffChunk<'a> {
@@ -240,7 +264,7 @@ fn valid_webp(bytes: &[u8]) -> bool {
     let Some(RiffChunk {
         kind: first_kind,
         payload: first_payload,
-        tail: mut rest,
+        tail: rest,
     }) = next_riff_chunk(&bytes[12..])
     else {
         return false;
@@ -249,55 +273,56 @@ fn valid_webp(bytes: &[u8]) -> bool {
         b"VP8 " => rest.is_empty() && valid_vp8_payload(first_payload),
         b"VP8L" => rest.is_empty() && valid_vp8l_payload(first_payload),
         b"VP8X" => {
-            if !valid_vp8x_payload(first_payload) {
-                return false;
-            }
-            let animated = first_payload[0] & 0x02 != 0;
-            let mut has_anim = false;
-            let mut has_image = false;
-            while !rest.is_empty() {
-                let Some(RiffChunk {
-                    kind,
-                    payload,
-                    tail,
-                }) = next_riff_chunk(rest)
-                else {
-                    return false;
-                };
-                match kind {
-                    b"VP8 " => {
-                        if animated || !valid_vp8_payload(payload) {
-                            return false;
-                        }
-                        has_image = true;
-                    }
-                    b"VP8L" => {
-                        if animated || !valid_vp8l_payload(payload) {
-                            return false;
-                        }
-                        has_image = true;
-                    }
-                    b"ANIM" => {
-                        if !animated || has_anim || payload.len() != 6 {
-                            return false;
-                        }
-                        has_anim = true;
-                    }
-                    b"ANMF" => {
-                        if !animated || !has_anim || !valid_anmf_payload(payload) {
-                            return false;
-                        }
-                        has_image = true;
-                    }
-                    b"VP8X" => return false,
-                    _ => {}
-                }
-                rest = tail;
-            }
-            has_image && (!animated || has_anim)
+            valid_vp8x_payload(first_payload)
+                && valid_webp_chunks(rest, first_payload[0] & 0x02 != 0)
         }
         _ => false,
     }
+}
+
+fn valid_webp_chunks(mut rest: &[u8], animated: bool) -> bool {
+    let mut has_anim = false;
+    let mut has_image = false;
+    while !rest.is_empty() {
+        let Some(RiffChunk {
+            kind,
+            payload,
+            tail,
+        }) = next_riff_chunk(rest)
+        else {
+            return false;
+        };
+        match kind {
+            b"VP8 " => {
+                if animated || !valid_vp8_payload(payload) {
+                    return false;
+                }
+                has_image = true;
+            }
+            b"VP8L" => {
+                if animated || !valid_vp8l_payload(payload) {
+                    return false;
+                }
+                has_image = true;
+            }
+            b"ANIM" => {
+                if !animated || has_anim || payload.len() != 6 {
+                    return false;
+                }
+                has_anim = true;
+            }
+            b"ANMF" => {
+                if !animated || !has_anim || !valid_anmf_payload(payload) {
+                    return false;
+                }
+                has_image = true;
+            }
+            b"VP8X" => return false,
+            _ => {}
+        }
+        rest = tail;
+    }
+    has_image && (!animated || has_anim)
 }
 
 fn valid_gif(bytes: &[u8]) -> bool {
