@@ -41,3 +41,16 @@ impl MeasureAxis {
         }
     }
 }
+
+/// Which end of a row stands first when a mirrored strip lays out its columns.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[non_exhaustive]
+pub enum RowSide {
+    /// Children keep their declared left-to-right order.
+    #[default]
+    #[serde(alias = "left")]
+    Left,
+    /// Children lay out in reverse horizontal order.
+    #[serde(alias = "right")]
+    Right,
+}

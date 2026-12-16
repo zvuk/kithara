@@ -94,7 +94,7 @@ impl Knob {
 
         if let Some(label) = label {
             let role = metrics.label_text;
-            let run = text.shape(label, role, Some(caption.w));
+            let run = text.shape(label, role, None);
             list.text(
                 &run,
                 label,
@@ -228,6 +228,40 @@ mod tests {
         );
         assert_eq!(caption.h, metrics.label_height);
         assert!(caption.y >= dial.y + dial.h);
+    }
+
+    #[kithara::test]
+    fn six_character_eq_captions_fit_single_line_within_28px_skin_knob() {
+        let origin = SourceUri("knob.kskin.ron".to_owned());
+        let skin = Skin::resolve(
+            builtin::skin_doc().clone(),
+            builtin::text_doc(),
+            &origin,
+            &builtin::resolver(),
+        )
+        .unwrap();
+
+        for caption in ["HI-MID", "LO-MID"] {
+            let recorded = record(Some(caption), &skin);
+            let Some(DrawCmd::Text { run, .. }) = recorded.commands().last() else {
+                panic!("expected text command for {caption}");
+            };
+            let baselines: Vec<f32> = run
+                .segments()
+                .iter()
+                .flat_map(|segment| segment.glyphs().iter().map(|glyph| glyph.y))
+                .collect();
+            let first = baselines[0];
+            assert!(
+                baselines.iter().all(|y| (*y - first).abs() < 1e-4),
+                "{caption} wrapped onto multiple baselines: {baselines:?}"
+            );
+            assert!(
+                run.width() <= 28.0,
+                "{caption} width {} exceeds 28.0px knob box",
+                run.width()
+            );
+        }
     }
 
     fn record(label: Option<&str>, skin: &Skin) -> DrawList {

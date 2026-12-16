@@ -2,99 +2,124 @@
     schema: "kithara.module",
     version: 1,
     id: "app-strip",
-    parameters: ["deck", "letter"],
-    root: Column(
+    parameters: ["deck", "letter", "side"],
+    root: Row(
+        side: "$side",
         gap: 0.0,
+        pad_x: 4.0,
+        pad_y: 0.0,
         size: (w: Fill, h: Fill),
         children: [
-            Popover(
-                id: "eq-menu",
-                open: View(id: "$deck"),
-                at: Pointer,
-                dismiss: OnAnyAction,
-                anchor: Pressable(
-                    id: "eq-menu-anchor",
-                    press: View(id: "$deck", set: Off),
-                    secondary: View(id: "$deck", set: On),
-                    child: Column(
-                        id: "eq",
-                        gap: 0.0,
-                        frame: (top: false, right: false, bottom: true, left: false),
-                        size: (w: Fill, h: Shrink),
-                        children: [
-                            Adaptive(
-                                id: "eq-bands",
-                                measure: Read(Model(id: "deck.eq.bands", with: { "deck": "$deck" })),
-                                base: Include(
-                                    id: "three-band",
-                                    source: "app-strip/eq-3-band.kmodule.ron",
-                                    with: { "deck": "$deck" },
-                                ),
-                                steps: [
-                                    (from: 4.0, node: Include(
-                                        id: "four-band",
-                                        source: "app-strip/eq-4-band.kmodule.ron",
-                                        with: { "deck": "$deck" },
-                                    )),
-                                ],
-                            ),
-                        ],
-                    ),
-                ),
-                content: Column(
-                    id: "eq-pop",
-                    gap: 0.0,
-                    size: (w: Fixed(158.0), h: Shrink),
-                    children: [
-                        Row(
-                            id: "eq-pop-head",
-                            size: (w: Fill, h: Fixed(22.0)),
-                            pad_x: 10.0,
-                            frame: (top: false, right: false, bottom: true, left: false),
-                            frame_color: LinePop,
-                            children: [
-                                Text(id: "eq-pop-title", style: MicroLabel, label: "@strip.eq.title"),
-                            ],
-                        ),
-                        Pressable(
-                            id: "eq-3",
-                            press: Command(id: "deck.eq.mode", with: { "deck": "$deck", "bands": "3" }),
-                            child: Include(
-                                id: "eq-3-row",
-                                source: "app-strip/eq-mode-row.kmodule.ron",
-                                with: {
-                                    "deck": "$deck",
-                                    "label": "@strip.eq.mode.three",
-                                    "bands": "3",
-                                },
-                            ),
-                        ),
-                        Pressable(
-                            id: "eq-4",
-                            press: Command(id: "deck.eq.mode", with: { "deck": "$deck", "bands": "4" }),
-                            child: Include(
-                                id: "eq-4-row",
-                                source: "app-strip/eq-mode-row.kmodule.ron",
-                                with: {
-                                    "deck": "$deck",
-                                    "label": "@strip.eq.mode.four",
-                                    "bands": "4",
-                                },
-                            ),
-                        ),
-                    ],
-                ),
-            ),
             Column(
-                id: "volume-section",
+                id: "outer",
+                gap: 6.0,
                 align: Center,
-                pad: 8.0,
+                pad_x: 0.0,
+                pad_y: 8.0,
                 size: (w: Fill, h: Fill),
                 children: [
-                    Row(
-                        id: "volume-row",
-                        gap: 9.0,
-                        size: (w: Shrink, h: Fill),
+                    Slot(id: "space", size: (w: Fill, h: Fill)),
+                    Text(
+                        id: "channel",
+                        size: (w: Fixed(28.0), h: Fixed(24.0)),
+                        style: DeckLetter,
+                        align: Center,
+                        label: "$letter",
+                    ),
+                ],
+            ),
+            Column(
+                id: "inner",
+                gap: 0.0,
+                pad: 0.0,
+                size: (w: Fill, h: Fill),
+                children: [
+                    Popover(
+                        id: "eq-menu",
+                        open: View(id: "$deck"),
+                        at: Pointer,
+                        dismiss: OnAnyAction,
+                        anchor: Pressable(
+                            id: "eq-menu-anchor",
+                            press: View(id: "$deck", set: Off),
+                            secondary: View(id: "$deck", set: On),
+                            child: Column(
+                                id: "eq",
+                                gap: 0.0,
+                                pad: 0.0,
+                                frame: (top: false, right: false, bottom: true, left: false),
+                                size: (w: Fill, h: Fixed(184.0)),
+                                children: [
+                                    Adaptive(
+                                        id: "eq-bands",
+                                        measure: Read(Model(id: "deck.eq.bands", with: { "deck": "$deck" })),
+                                        base: Include(
+                                            id: "three-band",
+                                            source: "app-strip/eq-3-band.kmodule.ron",
+                                            with: { "deck": "$deck" },
+                                        ),
+                                        steps: [
+                                            (from: 4.0, node: Include(
+                                                id: "four-band",
+                                                source: "app-strip/eq-4-band.kmodule.ron",
+                                                with: { "deck": "$deck" },
+                                            )),
+                                        ],
+                                    ),
+                                ],
+                            ),
+                        ),
+                        content: Column(
+                            id: "eq-pop",
+                            gap: 0.0,
+                            size: (w: Fixed(158.0), h: Shrink),
+                            children: [
+                                Row(
+                                    id: "eq-pop-head",
+                                    size: (w: Fill, h: Fixed(22.0)),
+                                    pad_x: 10.0,
+                                    frame: (top: false, right: false, bottom: true, left: false),
+                                    frame_color: LinePop,
+                                    children: [
+                                        Text(id: "eq-pop-title", style: MicroLabel, label: "@strip.eq.title"),
+                                    ],
+                                ),
+                                Pressable(
+                                    id: "eq-3",
+                                    press: Command(id: "deck.eq.mode", with: { "deck": "$deck", "bands": "3" }),
+                                    child: Include(
+                                        id: "eq-3-row",
+                                        source: "app-strip/eq-mode-row.kmodule.ron",
+                                        with: {
+                                            "deck": "$deck",
+                                            "label": "@strip.eq.mode.three",
+                                            "bands": "3",
+                                        },
+                                    ),
+                                ),
+                                Pressable(
+                                    id: "eq-4",
+                                    press: Command(id: "deck.eq.mode", with: { "deck": "$deck", "bands": "4" }),
+                                    child: Include(
+                                        id: "eq-4-row",
+                                        source: "app-strip/eq-mode-row.kmodule.ron",
+                                        with: {
+                                            "deck": "$deck",
+                                            "label": "@strip.eq.mode.four",
+                                            "bands": "4",
+                                        },
+                                    ),
+                                ),
+                            ],
+                        ),
+                    ),
+                    Column(
+                        id: "volume-section",
+                        gap: 0.0,
+                        align: Center,
+                        pad_x: 0.0,
+                        pad_y: 8.0,
+                        size: (w: Fill, h: Fill),
                         children: [
                             VuVertical(
                                 id: "volume",
@@ -102,12 +127,6 @@
                                 ticks: true,
                                 read: Telemetry(id: "mixer.volume", with: { "deck": "$deck" }),
                                 write: Parameter(id: "mixer.trim", with: { "deck": "$deck" }),
-                            ),
-                            Text(
-                                id: "channel",
-                                size: (w: Fixed(28.0), h: Fill),
-                                style: DeckLetter,
-                                label: "$letter",
                             ),
                         ],
                     ),
