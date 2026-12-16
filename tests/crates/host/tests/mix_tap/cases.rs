@@ -1270,7 +1270,7 @@ async fn sample_loaded_rack(
     assert_eq!(
         counters.active_count(),
         PRODUCTION_FX_PROCESSORS,
-        "all 4 SENDs and 16 INSERTs must execute simultaneously in the measured block"
+        "all 4 SEND and 16 INSERT processors must execute simultaneously in the measured block"
     );
     assert!(finite_and_sounds(&first_chunk));
     for step in 1..14 {
@@ -1343,7 +1343,7 @@ async fn run_production_group_fx_rack_stress(
     assert_eq!(
         counters.prepared(),
         PRODUCTION_FX_PROCESSORS,
-        "4 SENDs plus 16 INSERTs must be prepared"
+        "4 SEND plus 16 INSERT processors must be prepared"
     );
     let send = RouteKnob::checked(-0.65).expect("k");
     let insert = RouteKnob::checked(0.65).expect("k");
