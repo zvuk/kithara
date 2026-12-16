@@ -97,7 +97,9 @@ extension IntegrationRegressionsIOS {
         body: (PlaybackFixture) async throws -> Void
     ) async throws {
         var cacheURL: URL?
+        weak var player: KitharaPlayer?
         defer {
+            #expect(player == nil, "the fixture releases its player before returning")
             if let cacheURL {
                 #expect(
                     !FileManager.default.fileExists(atPath: cacheURL.path),
@@ -120,6 +122,7 @@ extension IntegrationRegressionsIOS {
             }
         ) { fixture, _ in
             cacheURL = fixture.cacheURL
+            player = fixture.player
             try await body(fixture)
         }
     }

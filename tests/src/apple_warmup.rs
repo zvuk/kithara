@@ -1,88 +1,36 @@
-#![allow(unsafe_code)]
+use std::{io::Cursor, sync::Once};
 
-use std::{ptr, sync::Once};
+use kithara::{
+    decode::{DecoderBackend, DecoderConfig, DecoderFactory},
+    resampler::NoResamplerBackend,
+};
+use kithara_test_fixtures::{SignalAsset, assets::by_name};
 
-#[repr(C)]
-#[derive(Default)]
-struct AudioStreamBasicDescription {
-    m_sample_rate: f64,
-    m_format_id: u32,
-    m_format_flags: u32,
-    m_bytes_per_packet: u32,
-    m_frames_per_packet: u32,
-    m_bytes_per_frame: u32,
-    m_channels_per_frame: u32,
-    m_bits_per_channel: u32,
-    m_reserved: u32,
-}
+use crate::bufpool_ext::pools;
 
-type AudioConverterRef = *mut std::ffi::c_void;
-
-#[link(name = "AudioToolbox", kind = "framework")]
-unsafe extern "C" {
-    fn AudioConverterNew(
-        in_source_format: *const AudioStreamBasicDescription,
-        in_destination_format: *const AudioStreamBasicDescription,
-        out_audio_converter: *mut AudioConverterRef,
-    ) -> i32;
-
-    fn AudioConverterDispose(in_audio_converter: AudioConverterRef) -> i32;
-}
-
-/// Sugar over [`ensure_apple_decoder_warm`] that is a no-op for
-/// non-Apple backends. Lets parameterised tests call the warm-up
-/// unconditionally:
-///
-/// ```ignore
-/// #[cfg(any(target_os = "macos", target_os = "ios"))]
-/// kithara_integration_tests::apple_warmup::warm_if_apple(backend);
-/// ```
-pub fn warm_if_apple(backend: kithara::decode::DecoderBackend) {
-    if matches!(backend, kithara::decode::DecoderBackend::Apple) {
+/// Initializes the native AAC path before a fixture starts its progress deadline.
+pub fn warm_if_apple(backend: DecoderBackend) {
+    if matches!(backend, DecoderBackend::Apple) {
         ensure_apple_decoder_warm();
     }
 }
 
-/// Force `CoreAudio`'s per-process `_dispatch_once` init by creating and
-/// disposing a throw-away AAC `AudioConverter`. Safe to call from any
-/// test; subsequent invocations are no-ops (`std::sync::Once`).
+/// Opens a real AAC decoder once per process, including ESDS FormatList discovery.
+///
+/// Converter construction alone does not initialize format discovery. The
+/// production ADTS and fragmented-MP4 paths both resolve their AAC configuration
+/// through that discovery before constructing their converter.
 pub fn ensure_apple_decoder_warm() {
-    const K_AUDIO_FORMAT_MPEG4_AAC: u32 = u32::from_be_bytes(*b"aac ");
-    const K_AUDIO_FORMAT_LINEAR_PCM: u32 = u32::from_be_bytes(*b"lpcm");
-    const K_AUDIO_FORMAT_FLAG_IS_FLOAT: u32 = 1 << 0;
-    const K_AUDIO_FORMAT_FLAG_IS_PACKED: u32 = 1 << 3;
-
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {
-        let input = AudioStreamBasicDescription {
-            m_sample_rate: 44_100.0,
-            m_format_id: K_AUDIO_FORMAT_MPEG4_AAC,
-            m_frames_per_packet: 1024,
-            m_channels_per_frame: 2,
-            ..Default::default()
-        };
-        let output = AudioStreamBasicDescription {
-            m_sample_rate: 44_100.0,
-            m_format_id: K_AUDIO_FORMAT_LINEAR_PCM,
-            m_format_flags: K_AUDIO_FORMAT_FLAG_IS_FLOAT | K_AUDIO_FORMAT_FLAG_IS_PACKED,
-            m_bytes_per_packet: 8,
-            m_frames_per_packet: 1,
-            m_bytes_per_frame: 8,
-            m_channels_per_frame: 2,
-            m_bits_per_channel: 32,
-            ..Default::default()
-        };
-        let mut converter: AudioConverterRef = ptr::null_mut();
-        // SAFETY: ASBDs are stack-local valid C-layout values; `converter`
-        // is a writable out-pointer initialised to null.
-        let _status = unsafe { AudioConverterNew(&input, &output, &mut converter) };
-        if !converter.is_null() {
-            // SAFETY: `converter` is non-null and owned here; AudioToolbox
-            // documents `AudioConverterDispose` accepts any handle
-            // produced by `AudioConverterNew`.
-            unsafe {
-                AudioConverterDispose(converter);
-            }
-        }
+        let asset = by_name(SignalAsset::AAC_SAW_1S.name()).expect("registered AAC warmup fixture");
+        let config = DecoderConfig::<NoResamplerBackend, _>::builder()
+            .backend(DecoderBackend::Apple)
+            .pools(pools())
+            .build();
+        let decoder =
+            DecoderFactory::create_with_probe(Cursor::new(asset.bytes()), Some("aac"), config)
+                .expect("the native AAC format discovery and converter initialize");
+        drop(decoder);
     });
 }
