@@ -1,10 +1,15 @@
 use kithara::ui::render::{Node, ReadValue, Scope};
 
 use super::value::{Value, impl_child_node};
-use crate::gui::ui::{cache::DeckLayout, modules::Modules, window::WindowState};
+use crate::gui::ui::{
+    cache::DeckLayout,
+    modules::{Modules, Visibility},
+    window::WindowState,
+};
 
 #[derive(Clone, Copy)]
 pub(super) struct UiNode<'a> {
+    states: [Visibility; 4],
     modules: &'a Modules,
     window: &'a WindowState,
     layout: DeckLayout,
@@ -17,8 +22,10 @@ impl<'a> UiNode<'a> {
         modules: &'a Modules,
         window: &'a WindowState,
         config_path: &'a str,
+        states: [Visibility; 4],
     ) -> Self {
         Self {
+            states,
             modules,
             window,
             layout,
@@ -42,6 +49,7 @@ impl_child_node!(UiNode<'a>, |this, segment, _scope| {
             window: this.window,
         }),
         "module" => Box::new(ModulesNode {
+            states: this.states,
             modules: this.modules,
         }),
         "modules" => Box::new(ModuleCountNode {
@@ -129,11 +137,19 @@ impl<'a> Node<'a> for LayoutsNode {
 
 #[derive(Clone, Copy)]
 struct ModulesNode<'a> {
+    states: [Visibility; 4],
     modules: &'a Modules,
 }
 
 impl_child_node!(ModulesNode<'a>, |this, segment, scope| {
     let value = match segment {
+        "state" => {
+            let module = scope.get("module")?;
+            let index = ["ov", "mix", "lib", "cpu"]
+                .iter()
+                .position(|key| *key == module)?;
+            ReadValue::Text(this.states[index].label())
+        }
         "on" => ReadValue::Bool(this.is_on(scope)),
         "hidden" => ReadValue::Bool(!this.is_on(scope)),
         _ => return None,

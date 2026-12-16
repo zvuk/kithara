@@ -5,9 +5,10 @@ use kithara::{
     platform::{time::Duration, tokio::runtime::Handle},
     ui::{
         compile::{CompiledUi, compile},
+        draw::Rect,
         error::UiDocError,
         ids::SourceUri,
-        render::{Clock, Published, UiEvent, Walk, tree},
+        render::{Clock, Ctx, Published, UiEvent, Walk, tree},
         source::UiConfig,
         view::ViewState,
     },
@@ -64,6 +65,34 @@ impl AppUi {
 
     const fn compiled(&self, layout: DeckLayout) -> &CompiledUi {
         screen(&self.single, &self.dual, layout)
+    }
+
+    pub(in crate::gui) fn module_states(&self) -> [super::modules::Visibility; 4] {
+        let size = self.cache.window.size();
+        let placed = Ctx::new(
+            self.compiled(self.cache.layout()),
+            &self.cache.modules,
+            &self.view,
+            self.package.skin().document(),
+            self.clock,
+        )
+        .modules_at(Rect {
+            x: 0.0,
+            y: 0.0,
+            w: size.width,
+            h: size.height,
+        });
+        [
+            ("ov", "overview"),
+            ("mix", "mixer"),
+            ("lib", "library"),
+            ("cpu", "bar"),
+        ]
+        .map(|(key, instance)| {
+            let shown = placed.iter().any(|(name, _)| *name == instance)
+                && (key != "cpu" || size.width >= 1120.0);
+            self.cache.modules.state(key, shown)
+        })
     }
 
     pub(crate) fn window_min(&self) -> Size {
@@ -141,14 +170,20 @@ pub(crate) fn view(state: &Kithara) -> Element<'_, Message> {
     let root = ReadRoot::new(state);
     let reads = Walk::new(&root);
     let compiled = state.ui.compiled(state.ui.cache.layout());
-    tree::render(
-        &compiled.root,
+    let size = state.ui.cache.window.size();
+    let skin = state.ui.package.skin();
+    let ctx = Ctx::new(
         compiled,
         &reads,
         &state.ui.view,
-        state.ui.package.skin(),
+        skin.document(),
         state.ui.clock,
-        None,
     )
-    .map(Message::Ui)
+    .with_viewport(Some(Rect {
+        x: 0.0,
+        y: 0.0,
+        w: size.width,
+        h: size.height,
+    }));
+    tree::render_frame(&compiled.root, ctx, skin).map(Message::Ui)
 }

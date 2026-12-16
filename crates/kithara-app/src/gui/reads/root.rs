@@ -78,6 +78,7 @@ impl<'a> ReadRoot<'a> {
                 &cache.modules,
                 &cache.window,
                 &state.config_path,
+                state.ui.module_states(),
             ),
         }
     }
@@ -214,7 +215,13 @@ mod tests {
                 player: PlayerNode::new(&self.mix, &shown.decks),
                 tempo: TempoNode::new(&tempos),
                 vis: VisNode::new(&self.stage, &tempos),
-                ui: UiNode::new(DeckLayout::Dual, &self.modules, &self.window, ""),
+                ui: UiNode::new(
+                    DeckLayout::Dual,
+                    &self.modules,
+                    &self.window,
+                    "",
+                    [crate::gui::ui::modules::Visibility::Shown; 4],
+                ),
             }
         }
 

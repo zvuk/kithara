@@ -39,6 +39,15 @@ pub fn render<'a>(
 ) -> Element<'a, Published> {
     let ctx = Ctx::new(ui, reads, view, skin.document(), clock);
     let ctx = kinds.map_or(ctx, |kinds| ctx.with_kinds(kinds));
+    render_frame(node, ctx, skin)
+}
+
+/// Renders a frame with host-supplied viewport facts for placement reads.
+pub fn render_frame<'a>(
+    node: &CompiledNode,
+    ctx: Ctx<'a, '_>,
+    skin: &'a Skin,
+) -> Element<'a, Published> {
     drag_root(document::render(node, ctx, IcedHost::new(ctx, skin)), skin)
 }
 

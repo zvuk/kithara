@@ -1,13 +1,16 @@
 use kithara_platform::time::Duration;
 use num_traits::cast::AsPrimitive;
 
+use super::Band;
 use crate::{
-    compile::CompiledUi,
-    draw::Pt,
+    compile::{CompiledNode, CompiledUi},
+    draw::{Pt, Rect},
     expand::{Binding, BindingKind, BlockSpec, ColorSpec},
+    hosts::solve::{self, Alignment, Input, Item, Length, Limits, Measure, Padding, Size},
+    module::MeasureAxis,
     registry::SECONDS,
     render::{DEFAULT_ZOOM, ReadValue, Reads, custom::CustomKinds},
-    size::Snapshot,
+    size::{Snapshot, compiled_node_size_with_hidden, is_hidden},
     skin::{ColorRole, SkinDoc},
     view::ViewState,
 };
@@ -77,6 +80,8 @@ pub struct Ctx<'a: 'r, 'r> {
     /// application is not asked for.
     view: &'r ViewState,
     reads: &'r dyn Reads,
+    #[field(with, vis = "pub")]
+    viewport: Option<Rect>,
 }
 
 impl<'a, 'r> Ctx<'a, 'r> {
@@ -95,6 +100,7 @@ impl<'a, 'r> Ctx<'a, 'r> {
             view,
             reads,
             kinds: None,
+            viewport: None,
         }
     }
 
@@ -143,7 +149,37 @@ impl<'a, 'r> Ctx<'a, 'r> {
         if endpoint == SECONDS {
             return Some(ReadValue::Scalar(self.clock.seconds()));
         }
+        let (id, scope) = crate::render::Scope::split(endpoint);
+        if id == crate::registry::consts::MODULE_PLACED {
+            return Some(ReadValue::Bool(scope.get("instance").is_some_and(
+                |instance| {
+                    self.viewport.is_some_and(|viewport| {
+                        self.modules_at(viewport)
+                            .iter()
+                            .any(|(name, _)| *name == instance)
+                    })
+                },
+            )));
+        }
         self.reads.get(endpoint)
+    }
+
+    /// Solves the layout's module boxes using the same weighted solver as the hosts.
+    /// User-hidden modules and branches outside their size band are absent.
+    /// This is a read of this frame, never a second visibility state.
+    #[must_use]
+    pub fn modules_at(self, viewport: Rect) -> Vec<(&'a str, Rect)> {
+        let mut modules = Vec::new();
+        if viewport.w > 0.0 && viewport.h > 0.0 && viewport.w.is_finite() && viewport.h.is_finite()
+        {
+            walk(
+                &self.ui.root,
+                viewport,
+                self.with_viewport(None),
+                &mut modules,
+            );
+        }
+        modules
     }
 
     /// The point one binding answers with, or nothing when there is no
@@ -241,5 +277,95 @@ impl Snapshot for Ctx<'_, '_> {
 impl Reads for Ctx<'_, '_> {
     fn get(&self, endpoint: &str) -> Option<ReadValue<'_>> {
         Self::get(*self, endpoint)
+    }
+}
+
+fn extent(axis: MeasureAxis, rect: Rect) -> f32 {
+    match axis {
+        MeasureAxis::Width => rect.w,
+        MeasureAxis::Height => rect.h,
+    }
+}
+
+fn walk<'a>(node: &CompiledNode, rect: Rect, ctx: Ctx<'a, '_>, out: &mut Vec<(&'a str, Rect)>) {
+    if is_hidden(node, &ctx) {
+        return;
+    }
+    match node {
+        CompiledNode::Optional { child, .. } => walk(child, rect, ctx, out),
+        CompiledNode::Module { instance, .. } => out.push((ctx.ui.resolve(*instance), rect)),
+        CompiledNode::Adaptive {
+            axis, base, steps, ..
+        } => {
+            let branch = steps
+                .iter()
+                .rev()
+                .find(|(from, _)| extent(*axis, rect) >= *from)
+                .map_or(base.as_ref(), |(_, node)| node);
+            walk(branch, rect, ctx, out);
+        }
+        CompiledNode::Split {
+            axis,
+            measure,
+            children,
+            ..
+        } => {
+            let cells: Vec<_> = children
+                .iter()
+                .filter(|cell| {
+                    !is_hidden(&cell.node, &ctx)
+                        && measure.is_none_or(|axis| {
+                            Band::new(cell.from, cell.until).stands(extent(axis, rect))
+                        })
+                })
+                .collect();
+            let sizes: Vec<_> = cells
+                .iter()
+                .map(|cell| compiled_node_size_with_hidden(&cell.node, ctx.skin, &ctx))
+                .collect();
+            let limits = Limits::new(Size::ZERO, Size::new(rect.w, rect.h));
+            let distribution = solve::resolve(
+                Input {
+                    limits: &limits,
+                    align_items: Alignment::Start,
+                    axis: *axis,
+                    height: Length::Fill,
+                    width: Length::Fill,
+                    padding: Padding::default(),
+                    items: cells
+                        .iter()
+                        .zip(&sizes)
+                        .map(|(cell, size)| Item::weighted(solve::declared(*size), cell.weight))
+                        .collect(),
+                    spacing: 0.0,
+                },
+                &mut Boxes(&sizes),
+            );
+            for (cell, item) in cells.iter().zip(distribution.items) {
+                let bounds = Rect {
+                    x: rect.x + item.offset.x,
+                    y: rect.y + item.offset.y,
+                    w: item.size.width,
+                    h: item.size.height,
+                };
+                if bounds.w > 0.0 && bounds.h > 0.0 {
+                    walk(&cell.node, bounds, ctx, out);
+                }
+            }
+        }
+    }
+}
+
+struct Boxes<'a>(&'a [crate::size::SizeSpec]);
+
+impl Measure for Boxes<'_> {
+    fn measure(&mut self, index: usize, limits: &Limits) -> Size {
+        let size = self.0[index];
+        let declared = solve::declared(size);
+        limits.resolve(
+            declared.width,
+            declared.height,
+            Size::new(size.w.min(), size.h.min()),
+        )
     }
 }

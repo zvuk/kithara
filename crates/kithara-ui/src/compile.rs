@@ -283,6 +283,7 @@ pub fn compile(
         states: &mut states,
     }
     .build(&document.root, &loaded.uri)?;
+    validate::check_placements(&root, &interner, &loaded.uri)?;
     round_corners(&mut root, FrameCorners::ALL);
     let size = compiled_node_size(&root);
     let min = compiled_min(&root, skin);

@@ -1,9 +1,12 @@
-use std::borrow::Borrow;
+use std::{borrow::Borrow, collections::BTreeSet};
 
 use derive_more::Display;
 use serde::{Deserialize, Serialize};
 
-use crate::{error::UiDocError, registry::SECONDS};
+use crate::{
+    error::UiDocError,
+    registry::{SECONDS, consts::MODULE_PLACED},
+};
 
 #[derive(Clone, Debug, Display, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
 #[serde(transparent)]
@@ -93,6 +96,7 @@ impl StrArena {
 #[fieldwork(opt_in, get)]
 pub(crate) struct Interner {
     arena: StrArena,
+    placements: BTreeSet<String>,
     /// Whether anything in this document reads the host's own clock, and so
     /// draws a different picture at a later moment with nothing else changing.
     #[field(get(copy), vis = "pub(crate)")]
@@ -106,6 +110,7 @@ impl Interner {
             max_bytes,
             arena: StrArena::default(),
             reads_clock: false,
+            placements: BTreeSet::new(),
         }
     }
 
@@ -178,6 +183,16 @@ impl Interner {
     /// control added tomorrow binds the same way, or it has no binding at all.
     pub(crate) fn note_binding_key(&mut self, key: &str) {
         self.reads_clock = self.reads_clock || key == SECONDS;
+        if let Some(instance) = key
+            .strip_prefix(MODULE_PLACED)
+            .and_then(|scope| scope.strip_prefix("@instance="))
+        {
+            self.placements.insert(instance.to_owned());
+        }
+    }
+
+    pub(crate) fn placements(&self) -> impl Iterator<Item = &str> {
+        self.placements.iter().map(String::as_str)
     }
 
     pub(crate) fn resolve(&self, id: InternId) -> &str {

@@ -26,6 +26,12 @@ pub trait App {
     /// hand back a reference to.
     fn reads<R>(&self, with: impl FnOnce(&dyn Reads) -> R) -> R;
 
+    /// The viewport changed, in logical points. Applications can derive menu facts
+    /// from this size without keeping a second layout state.
+    fn resized(&mut self, width: f32, height: f32) {
+        let _ = (width, height);
+    }
+
     /// The skin to paint the state the application is in now.
     ///
     /// A skin is the application's, not the host's: which one it wears is part

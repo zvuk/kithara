@@ -35,6 +35,12 @@ impl Endpoint {
 /// scalars, `Telemetry` for engine state, `Model` for host-owned UI state.
 static ENDPOINTS: &[Endpoint] = &[
     Endpoint {
+        category: EndpointCategory::Model,
+        id: "ui.module.state",
+        value: ValueKind::Text,
+        scopes: Endpoint::MODULE,
+    },
+    Endpoint {
         category: EndpointCategory::Telemetry,
         id: "deck.track.artwork",
         value: ValueKind::Image,

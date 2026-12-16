@@ -561,6 +561,20 @@ impl DeckSet {
         true
     }
 
+    /// Sets the common output gain through the same admission transaction as the crossfader.
+    ///
+    /// # Errors
+    /// Returns [`QueueError`] when the gain is invalid or a deck refuses its level.
+    pub fn set_master_volume(&mut self, volume: f32) -> Result<(), QueueError> {
+        self.commit(
+            MixState {
+                group_master: volume,
+                ..self.mix
+            },
+            |record| record.strip,
+        )
+    }
+
     /// The deck's output fader: session-input gain, never content volume.
     ///
     /// # Errors
