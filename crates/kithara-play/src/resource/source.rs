@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::{any::Any, path::PathBuf};
 
 use bytes::{Bytes, BytesMut};
 use futures::StreamExt;
@@ -6,7 +6,7 @@ use kithara_bufpool::HasPool;
 use kithara_decode::DecodeError;
 use kithara_download::{FetchCmd, InitialResponse, InitialResponseSlot};
 use kithara_net::NetError;
-use kithara_platform::{CancelScope, sync::Arc};
+use kithara_platform::{CancelScope, sync::Arc, tokio::sync::watch};
 use url::Url;
 
 use super::ResourceConfig;
@@ -93,6 +93,29 @@ impl SourceType {
                 } else {
                     Ok(Self::RemoteFile(url.clone()))
                 }
+            }
+        }
+    }
+}
+
+/// Resolved transport protocol of a resource load.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SourceProtocol {
+    /// Progressive local or remote file.
+    File,
+    /// HLS stream.
+    Hls,
+}
+
+impl SourceProtocol {
+    /// Protocol known synchronously before any network inspection.
+    #[must_use]
+    pub fn initial(src: &ResourceSrc) -> Option<Self> {
+        match SourceType::detect(src).ok()? {
+            SourceType::HlsStream(_) => Some(Self::Hls),
+            SourceType::LocalFile(_) => Some(Self::File),
+            SourceType::RemoteFile(url) => {
+                (!matches!(url.scheme(), "http" | "https")).then_some(Self::File)
             }
         }
     }
@@ -201,6 +224,38 @@ async fn collect_playlist(
     Ok(Bytes::copy_from_slice(playlist_start(&bytes)))
 }
 
+#[derive(Clone)]
+enum Classification {
+    File { url: Url },
+    Hls { url: Url, playlist: Bytes },
+    Error(String),
+}
+
+async fn await_classification(
+    mut rx: watch::Receiver<Option<Classification>>,
+) -> Option<Classification> {
+    loop {
+        if let Some(outcome) = rx.borrow_and_update().clone() {
+            return Some(outcome);
+        }
+        if rx.changed().await.is_err() {
+            return rx.borrow().clone();
+        }
+    }
+}
+
+fn strip_cross_origin_credentials<S, B: Default>(
+    config: &mut ResourceConfig<S, B>,
+    original: &Url,
+    effective: &Url,
+) where
+    S: HasPool<u8> + Send + Sync + 'static,
+{
+    if original.origin() != effective.origin() {
+        config.headers = config.headers.as_ref().map(without_credentials);
+    }
+}
+
 pub(crate) async fn resolve_source<S, B: Default + Send + Sync>(
     config: &mut ResourceConfig<S, B>,
 ) -> Result<ResolvedSource, DecodeError>
@@ -245,24 +300,82 @@ where
             response: None,
         });
     }
-    // Claim the canonical file writer before the first network await. A
-    // concurrent File::create joins this session instead of opening a second GET.
-    let (file_config, _) = config.build_file_stream_config(None);
-    let reservation =
-        kithara_file::File::<S>::reserve_remote(&file_config).map_err(DecodeError::backend)?;
-    if !reservation
-        .as_ref()
-        .is_some_and(kithara_file::FileReservation::is_writer)
-    {
-        config.file_reservation = reservation;
-        return Ok(ResolvedSource::File {
-            src: ResourceSrc::Url(url),
-            response: None,
-        });
+    loop {
+        // Declare `classification_tx` before `reservation` so cancellation drops
+        // `reservation` (removing the failed slot) before waking followers.
+        let (classification_tx, classification_rx) = watch::channel::<Option<Classification>>(None);
+        let context: Arc<dyn Any + Send + Sync> = Arc::new(classification_rx);
+        let (file_config, _) = config.build_file_stream_config(None);
+        let reservation = kithara_file::File::<S>::reserve_remote(&file_config, Some(context))
+            .map_err(DecodeError::backend)?;
+        if !reservation
+            .as_ref()
+            .is_some_and(kithara_file::FileReservation::is_writer)
+        {
+            let Some(pending) = reservation.as_ref().and_then(|reserved| {
+                reserved.context().and_then(|ctx| {
+                    ctx.downcast::<watch::Receiver<Option<Classification>>>()
+                        .ok()
+                })
+            }) else {
+                config.file_reservation = reservation;
+                return Ok(ResolvedSource::File {
+                    src: ResourceSrc::Url(url),
+                    response: None,
+                });
+            };
+            match await_classification((*pending).clone()).await {
+                Some(Classification::Hls {
+                    url: effective_url,
+                    playlist,
+                }) => {
+                    drop(reservation);
+                    strip_cross_origin_credentials(config, &url, &effective_url);
+                    return Ok(ResolvedSource::Hls {
+                        url: effective_url,
+                        playlist: Some(playlist),
+                    });
+                }
+                Some(Classification::File { url: effective_url }) => {
+                    strip_cross_origin_credentials(config, &url, &effective_url);
+                    config.file_reservation = reservation;
+                    return Ok(ResolvedSource::File {
+                        src: ResourceSrc::Url(effective_url),
+                        response: None,
+                    });
+                }
+                Some(Classification::Error(message)) => {
+                    drop(reservation);
+                    return Err(DecodeError::Io {
+                        source: std::io::Error::other(message),
+                    });
+                }
+                None => {
+                    drop(reservation);
+                    continue;
+                }
+            }
+        }
+        return probe_writer(config, url, reservation, &classification_tx).await;
     }
-    let downloader = config.downloader.as_ref().ok_or(DecodeError::InvalidData {
-        detail: "a remote ResourceConfig requires a Downloader",
-    })?;
+}
+
+async fn probe_writer<S, B: Default + Send + Sync>(
+    config: &mut ResourceConfig<S, B>,
+    url: Url,
+    reservation: Option<kithara_file::FileReservation<S>>,
+    classification_tx: &watch::Sender<Option<Classification>>,
+) -> Result<ResolvedSource, DecodeError>
+where
+    S: HasPool<u8> + Send + Sync + 'static,
+{
+    let Some(downloader) = config.downloader.as_ref() else {
+        let error = DecodeError::InvalidData {
+            detail: "a remote ResourceConfig requires a Downloader",
+        };
+        let _ = classification_tx.send(Some(Classification::Error(error.to_string())));
+        return Err(error);
+    };
     let scope = CancelScope::new(config.cancel.clone());
     let cancel = scope.token();
     let peer = downloader.register(
@@ -280,34 +393,58 @@ where
                 .build(),
         )
         .await;
-    let mut response = response.map_err(network_error)?;
+    let mut response = match response {
+        Ok(response) => response,
+        Err(NetError::Cancelled) => return Err(network_error(NetError::Cancelled)),
+        Err(error) => {
+            let error = network_error(error);
+            let _ = classification_tx.send(Some(Classification::Error(error.to_string())));
+            return Err(error);
+        }
+    };
     let effective_url = response.url.clone().unwrap_or_else(|| url.clone());
-    if url.origin() != effective_url.origin() {
-        config.headers = config.headers.as_ref().map(without_credentials);
-    }
-    let url = effective_url;
+    strip_cross_origin_credentials(config, &url, &effective_url);
     let class = classify_headers(response.headers.get("content-type"));
     let prefix = if class == HeaderClass::InspectBody {
-        read_prefix(&mut response).await?
+        match read_prefix(&mut response).await {
+            Ok(prefix) => prefix,
+            Err(error) => {
+                let _ = classification_tx.send(Some(Classification::Error(error.to_string())));
+                return Err(error);
+            }
+        }
     } else {
         Bytes::new()
     };
     if class == HeaderClass::Hls
         || (class == HeaderClass::InspectBody && playlist_start(&prefix).starts_with(b"#EXTM3U"))
     {
-        let playlist = collect_playlist(response, prefix).await?;
-        Ok(ResolvedSource::Hls {
-            url,
+        let playlist = match collect_playlist(response, prefix).await {
+            Ok(playlist) => playlist,
+            Err(error) => {
+                let _ = classification_tx.send(Some(Classification::Error(error.to_string())));
+                return Err(error);
+            }
+        };
+        let _ = classification_tx.send(Some(Classification::Hls {
+            url: effective_url.clone(),
+            playlist: playlist.clone(),
+        }));
+        drop(reservation);
+        return Ok(ResolvedSource::Hls {
+            url: effective_url,
             playlist: Some(playlist),
-        })
-    } else {
-        response.prepend(prefix);
-        config.file_reservation = reservation;
-        Ok(ResolvedSource::File {
-            src: ResourceSrc::Url(url),
-            response: Some(response.into()),
-        })
+        });
     }
+    response.prepend(prefix);
+    let _ = classification_tx.send(Some(Classification::File {
+        url: effective_url.clone(),
+    }));
+    config.file_reservation = reservation;
+    Ok(ResolvedSource::File {
+        src: ResourceSrc::Url(effective_url),
+        response: Some(response.into()),
+    })
 }
 
 #[cfg(test)]

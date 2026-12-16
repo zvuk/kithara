@@ -17,6 +17,7 @@ use kithara_events::{EventBus, EventReceiver, EventSet};
 use kithara_hls::Hls;
 use kithara_platform::{
     CancelToken, CancelWakerGuard, maybe_send::BoxFuture, sync::Arc, time::Duration,
+    tokio::sync::watch,
 };
 use kithara_render::{
     LaneProtocol, LaneStart, LoadRefusal, Open, OpenedPcm, PcmReceiver, StreamWake, TrackConfig,
@@ -26,7 +27,7 @@ use tracing::warn;
 
 use super::super::{
     ResourceConfig, ResourceLane,
-    source::{ResolvedSource, resolve_source},
+    source::{ResolvedSource, SourceProtocol, resolve_source},
 };
 use crate::{PlayError, PlayWorker};
 
@@ -258,6 +259,7 @@ pub(crate) struct LaneGeometry {
 pub struct ResourceLoad {
     pub(super) opener: Box<ResourceOpener>,
     pub(super) channel: Box<dyn Fn() -> LaneChannel + Send>,
+    pub(super) protocol: watch::Receiver<Option<SourceProtocol>>,
     pub(super) cancel: Option<CancelToken>,
     pub(super) geometry: Result<LaneGeometry, PlayError>,
 }
@@ -290,6 +292,12 @@ impl ResourceLoad {
         (self.channel)()
     }
 
+    /// Watch channel reporting the load's resolved transport protocol.
+    #[must_use]
+    pub fn protocol(&self) -> watch::Receiver<Option<SourceProtocol>> {
+        self.protocol.clone()
+    }
+
     pub(crate) fn lane_geometry(&self) -> Result<LaneGeometry, PlayError> {
         self.geometry.clone()
     }
@@ -310,12 +318,18 @@ impl ResourceLoad {
         let geometry = Self::config_geometry(&track, config.host_sample_rate);
         let channel_worker = worker.clone();
         let cancel = config.cancel.clone();
+        let (protocol_tx, protocol) = watch::channel(SourceProtocol::initial(&config.src));
         Self {
             opener: Box::new(move |position, start, inbox| {
                 Box::pin(async move {
                     let src: Arc<str> = Arc::from(config.src.to_string());
                     let mut config = config;
                     let source_type = resolve_source(&mut config).await?;
+                    let resolved_protocol = match &source_type {
+                        ResolvedSource::File { .. } => SourceProtocol::File,
+                        ResolvedSource::Hls { .. } => SourceProtocol::Hls,
+                    };
+                    let _ = protocol_tx.send(Some(resolved_protocol));
                     let cancel = config.cancel.clone();
                     let (opened, lane, latency) = match source_type {
                         ResolvedSource::File { src, response } => {
@@ -349,6 +363,7 @@ impl ResourceLoad {
                 })
             }),
             channel: Box::new(move || channel_worker.lane_channel()),
+            protocol,
             cancel,
             geometry,
         }

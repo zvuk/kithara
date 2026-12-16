@@ -1,4 +1,4 @@
-use std::{marker::PhantomData, path::PathBuf};
+use std::{any::Any, marker::PhantomData, path::PathBuf};
 
 use kithara_assets::{
     AcquisitionResult, AssetReader, AssetResource, AssetSource, AssetStore, AssetsError, ReadSide,
@@ -221,6 +221,7 @@ where
     /// Returns an error when the remote key or pending resource cannot be acquired.
     pub fn reserve_remote(
         config: &FileConfig<S>,
+        context: Option<Arc<dyn Any + Send + Sync>>,
     ) -> Result<Option<FileReservation<S>>, StreamSourceError> {
         let FileSrc::Remote(url) = &config.src else {
             return Ok(None);
@@ -235,7 +236,12 @@ where
         let coord = coord_with_total(None);
         match config
             .store
-            .attach_pending_resource(&key, coord.read_pos_handle(), config.look_ahead_bytes)
+            .attach_pending_resource_with_context(
+                &key,
+                coord.read_pos_handle(),
+                config.look_ahead_bytes,
+                context,
+            )
             .map_err(|error| StreamSourceError::from(SourceError::Assets(error)))?
         {
             AcquisitionResult::Pending(attachment) => {

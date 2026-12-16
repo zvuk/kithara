@@ -6,7 +6,7 @@ use kithara::{
     effects::GainDb,
     host::{DeckId, api::Tempo},
     platform::sync::Arc,
-    play::{EngineLoadSnapshot, ResourceSrc, SourceType, TrackSettings},
+    play::{EngineLoadSnapshot, SourceProtocol, TrackSettings},
     queue::{TrackEntry, TrackStatus},
 };
 use num_traits::cast::AsPrimitive;
@@ -201,19 +201,23 @@ impl StreamView {
                 })
                 .collect();
         }
-        stream.awaiting_ladder = stream.variants.is_empty() && current.is_some_and(loading_hls);
+        stream.awaiting_ladder = is_awaiting_ladder(
+            &stream.variants,
+            current.map(|track| (&track.status, track.protocol)),
+        );
         stream
     }
 }
 
-fn loading_hls(track: &TrackEntry) -> bool {
-    matches!(track.status, TrackStatus::Loading | TrackStatus::Slow)
-        && track
-            .url
-            .as_deref()
-            .and_then(|url| ResourceSrc::parse(url).ok())
-            .and_then(|source| SourceType::detect(&source).ok())
-            .is_some_and(|source| matches!(source, SourceType::HlsStream(_)))
+fn is_awaiting_ladder(
+    variants: &[AbrVariant],
+    current: Option<(&TrackStatus, Option<SourceProtocol>)>,
+) -> bool {
+    variants.is_empty()
+        && current.is_some_and(|(status, protocol)| {
+            matches!(status, TrackStatus::Loading | TrackStatus::Slow)
+                && protocol == Some(SourceProtocol::Hls)
+        })
 }
 
 impl AnalysisView {
@@ -230,5 +234,43 @@ impl AnalysisView {
             downbeats: Arc::clone(&state.downbeat_marks),
             unready: Arc::clone(&state.unready_ranges),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use kithara::{play::SourceProtocol, queue::TrackStatus};
+    use kithara_test_utils::kithara;
+
+    use super::{AbrVariant, is_awaiting_ladder};
+
+    fn ladder() -> Vec<AbrVariant> {
+        vec![AbrVariant {
+            index: 0,
+            label: "128k".to_owned(),
+            detail: "128 kbps".to_owned(),
+        }]
+    }
+
+    #[kithara::test]
+    #[case::unresolved_loading(TrackStatus::Loading, None, false, false)]
+    #[case::unresolved_slow(TrackStatus::Slow, None, false, false)]
+    #[case::progressive_loading(TrackStatus::Loading, Some(SourceProtocol::File), false, false)]
+    #[case::progressive_slow(TrackStatus::Slow, Some(SourceProtocol::File), false, false)]
+    #[case::classified_hls_loading(TrackStatus::Loading, Some(SourceProtocol::Hls), false, true)]
+    #[case::classified_hls_slow(TrackStatus::Slow, Some(SourceProtocol::Hls), false, true)]
+    #[case::populated_ladder_loading(TrackStatus::Loading, Some(SourceProtocol::Hls), true, false)]
+    #[case::populated_ladder_loaded(TrackStatus::Loaded, Some(SourceProtocol::Hls), true, false)]
+    fn awaiting_ladder_tracks_resolved_protocol_and_ladder_state(
+        #[case] status: TrackStatus,
+        #[case] protocol: Option<SourceProtocol>,
+        #[case] has_variants: bool,
+        #[case] expected: bool,
+    ) {
+        let variants = if has_variants { ladder() } else { Vec::new() };
+        assert_eq!(
+            is_awaiting_ladder(&variants, Some((&status, protocol))),
+            expected
+        );
     }
 }

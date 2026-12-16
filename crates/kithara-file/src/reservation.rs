@@ -1,4 +1,4 @@
-use std::fmt;
+use std::{any::Any, fmt};
 
 use kithara_assets::{AssetReader, ResourceLease, WriterHandle};
 use kithara_bufpool::HasPool;
@@ -24,6 +24,16 @@ impl<S: HasPool<u8> + Send + Sync + 'static> FileReservation<S> {
             coord,
             attachment: Some(attachment),
         })))
+    }
+
+    /// Opaque session context attached when the pending file session was created.
+    #[must_use]
+    pub fn context(&self) -> Option<Arc<dyn Any + Send + Sync>> {
+        self.0
+            .lock()
+            .attachment
+            .as_ref()
+            .and_then(|(_, lease, _)| lease.context())
     }
 
     /// Whether this reservation owns the network producer role.

@@ -65,6 +65,10 @@ pub enum QueueEvent {
         id: TrackId,
         status: TrackStatus,
     },
+    /// A track's resolved transport protocol changed.
+    TrackProtocolChanged {
+        id: TrackId,
+    },
     /// A track's metadata changed without a status change: the cover read
     /// with its load arrived.
     TrackMetadataChanged {

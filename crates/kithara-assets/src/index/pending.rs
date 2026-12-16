@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 use std::{
+    any::Any,
     fmt,
     sync::atomic::{AtomicU64, Ordering},
     task::Waker,
@@ -151,6 +152,18 @@ where
         remove: RemoveResource,
         acquire: impl FnOnce() -> AssetsResult<ResourceAcquisition<S>>,
     ) -> AssetsResult<AcquisitionResult<ResourceAttachment<S>, AssetReader<S>>> {
+        self.attach_pending_resource_with_context(key, entry, store, remove, None, acquire)
+    }
+
+    pub(crate) fn attach_pending_resource_with_context(
+        &self,
+        key: &ResourceKey,
+        entry: Arc<DemandEntry>,
+        store: AssetStore<S>,
+        remove: RemoveResource,
+        context: Option<Arc<dyn Any + Send + Sync>>,
+        acquire: impl FnOnce() -> AssetsResult<ResourceAcquisition<S>>,
+    ) -> AssetsResult<AcquisitionResult<ResourceAttachment<S>, AssetReader<S>>> {
         let (slot, epoch, reader, peer_waker) = match self.inner.slots.entry(key.clone()) {
             Entry::Occupied(occupied) => {
                 let slot = Arc::clone(occupied.get());
@@ -194,6 +207,7 @@ where
                     Arc::clone(&entry),
                     writer,
                     remove,
+                    context,
                 ));
                 let (epoch, reader) = {
                     let mut state = slot.state.lock();

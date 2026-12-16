@@ -541,6 +541,7 @@ impl TryFrom<&QueueEvent> for FfiPlayerEvent {
                 status: FfiTrackStatus::from(status.clone()),
             },
             QueueEvent::TrackMetadataChanged { .. }
+            | QueueEvent::TrackProtocolChanged { .. }
             | QueueEvent::TrackAnalysisChanged { .. }
             | QueueEvent::TrackBeatGridChanged { .. }
             | QueueEvent::UpcomingChanged => {

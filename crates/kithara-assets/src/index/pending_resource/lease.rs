@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-use std::{fmt, task::Waker};
+use std::{any::Any, fmt, task::Waker};
 
 use dashmap::mapref::entry::Entry;
 use kithara_bufpool::HasPool;
@@ -37,6 +37,13 @@ where
             session,
             _store: store,
         }
+    }
+
+    /// Opaque session context attached when this pending resource was created.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn context(&self) -> Option<Arc<dyn Any + Send + Sync>> {
+        self.session.slot.context.as_ref().map(Arc::clone)
     }
 
     /// Validated reader-visible extent announced by the resource's writer.

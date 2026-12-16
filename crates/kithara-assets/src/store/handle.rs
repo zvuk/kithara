@@ -1,6 +1,8 @@
 #![forbid(unsafe_code)]
 
-use std::{future::Future, num::NonZeroUsize, ops::Range, path::Path, sync::atomic::AtomicU64};
+use std::{
+    any::Any, future::Future, num::NonZeroUsize, ops::Range, path::Path, sync::atomic::AtomicU64,
+};
 
 use kithara_bufpool::HasPool;
 use kithara_platform::{sync::Arc, tokio::sync::mpsc};
@@ -116,6 +118,24 @@ where
         read_pos: Arc<AtomicU64>,
         look_ahead: Option<u64>,
     ) -> AssetsResult<AcquisitionResult<ResourceAttachment<S>, AssetReader<S>>> {
+        self.attach_pending_resource_with_context(key, read_pos, look_ahead, None)
+    }
+
+    /// Join or create the canonical pending resource acquisition for `key`,
+    /// attaching `context` when this call creates the pending session.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the resource cannot be acquired or a retired
+    /// session could not finish removing its backing resource.
+    #[doc(hidden)]
+    pub fn attach_pending_resource_with_context(
+        &self,
+        key: &ResourceKey,
+        read_pos: Arc<AtomicU64>,
+        look_ahead: Option<u64>,
+        context: Option<Arc<dyn Any + Send + Sync>>,
+    ) -> AssetsResult<AcquisitionResult<ResourceAttachment<S>, AssetReader<S>>> {
         let entry = Arc::new(DemandEntry::new(read_pos, look_ahead));
         let weak = Arc::downgrade(&self.inner);
         let remove: RemoveResource = Arc::new(move |key| {
@@ -127,13 +147,11 @@ where
             let store = Self { inner };
             store.remove_resource(key)
         });
-        self.inner.pending_resources.attach_pending_resource(
-            key,
-            entry,
-            self.clone(),
-            remove,
-            || self.acquire_resource(key, None),
-        )
+        self.inner
+            .pending_resources
+            .attach_pending_resource_with_context(key, entry, self.clone(), remove, context, || {
+                self.acquire_resource(key, None)
+            })
     }
 
     #[cfg(test)]

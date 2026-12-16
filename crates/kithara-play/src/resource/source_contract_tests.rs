@@ -33,6 +33,7 @@ use crate::{Resource, ResourceConfig};
 
 const MASTER: &str = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=128000\nmedia.m3u8\n";
 const MEDIA: &str = "#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXTINF:2.0,\nsegment.ts\n#EXT-X-ENDLIST\n";
+const TEST_DEADLINE: Duration = Duration::from_millis(500);
 
 type Requests = Arc<Mutex<BTreeMap<(String, String), usize>>>;
 
@@ -301,7 +302,7 @@ async fn cancellation_interrupts_a_stalled_probe(#[case] stall: ProbeStall) {
         cancel.cancel();
     };
     let (result, ()) = time::timeout(
-        Duration::from_secs(2),
+        TEST_DEADLINE,
         future::join(Resource::probe_metadata(input, pools()), abort),
     )
     .await
@@ -536,16 +537,94 @@ async fn source_detection_claims_the_file_session_before_response_headers(
         }
     }
     if outcome != "file" {
-        let waiter = kithara_platform::tokio::task::spawn_blocking(move || reader.wait_range(0..1));
-        assert!(
-            time::timeout(Duration::from_secs(2), waiter)
-                .await
-                .expect("joined wait must terminate")
-                .expect("joined waiter task")
-                .is_err()
-        );
+        let wait_cancel = CancelToken::never().child();
+        let waiter_cancel = wait_cancel.clone();
+        let mut waiter = kithara_platform::tokio::task::spawn_blocking(move || {
+            reader.wait_range_with_cancel(0..1, &waiter_cancel)
+        });
+        let result = match time::timeout(TEST_DEADLINE, &mut waiter).await {
+            Ok(joined) => joined.expect("joined waiter task"),
+            Err(_) => {
+                wait_cancel.cancel();
+                let _ = waiter.await;
+                panic!("joined wait must terminate within {TEST_DEADLINE:?}");
+            }
+        };
+        assert!(result.is_err());
     }
     assert_eq!(requests.load(Ordering::SeqCst), 1, "one shared GET");
+}
+
+#[kithara::test(native, tokio)]
+async fn concurrent_extensionless_hls_probes_agree_on_hls() {
+    use kithara_platform::sync::Notify;
+
+    let requests = Requests::default();
+    let release = Arc::new(Notify::default());
+    let (entered, mut entry) = mpsc::unbounded_channel();
+    let captured = Arc::clone(&requests);
+    let gate = Arc::clone(&release);
+    let server = TestHttpServer::new(Router::new().fallback(move |request: Request<Body>| {
+        let captured = Arc::clone(&captured);
+        let gate = Arc::clone(&gate);
+        let entered = entered.clone();
+        async move {
+            let path = request.uri().path().to_owned();
+            *captured
+                .lock()
+                .entry((request.method().to_string(), path.clone()))
+                .or_default() += 1;
+            match path.as_str() {
+                "/stream" => {
+                    entered.send(()).expect("GET observer");
+                    gate.notified().await;
+                    ([("content-type", "application/vnd.apple.mpegurl")], MASTER).into_response()
+                }
+                "/media.m3u8" => MEDIA.into_response(),
+                _ => StatusCode::NOT_FOUND.into_response(),
+            }
+        }
+    }))
+    .await;
+
+    let first_input = config(server.url("/stream"));
+    let second_input = ResourceConfig::for_src(ResourceSrc::Url(server.url("/stream")))
+        .store(first_input.store.clone())
+        .downloader(
+            first_input
+                .downloader
+                .clone()
+                .expect("test config downloader"),
+        )
+        .build();
+
+    let first =
+        kithara_platform::tokio::task::spawn(Resource::probe_metadata(first_input, pools()));
+    time::timeout(TEST_DEADLINE, entry.recv())
+        .await
+        .expect("first probe entered GET")
+        .expect("entry observer");
+    let second =
+        kithara_platform::tokio::task::spawn(Resource::probe_metadata(second_input, pools()));
+    time::sleep(Duration::from_millis(20)).await;
+    release.notify_one();
+
+    let (first_result, second_result) = time::timeout(TEST_DEADLINE, future::join(first, second))
+        .await
+        .expect("concurrent HLS probes must complete");
+    let first_meta = first_result
+        .expect("first probe task")
+        .expect("first probe resolves HLS");
+    let second_meta = second_result
+        .expect("second probe task")
+        .expect("second probe resolves HLS");
+    assert_eq!(first_meta.duration, Some(Duration::from_secs(2)));
+    assert_eq!(second_meta.duration, Some(Duration::from_secs(2)));
+    assert_eq!(
+        count(&requests, &Method::GET, "/stream"),
+        1,
+        "concurrent extensionless HLS probes share one entry GET"
+    );
 }
 
 type FileSource = <kithara_file::File<TestPools> as kithara_stream::StreamType>::Source;
@@ -556,28 +635,30 @@ async fn open_initial_file(
     FileSource,
     AssetStore<TestPools>,
     kithara_assets::ResourceKey,
+    ResourceSrc,
 ) {
     use kithara_assets::AssetResource;
     use kithara_stream::StreamType;
 
+    let key = input
+        .asset_key(&AssetResource::Source {
+            extension: "bin".to_owned(),
+        })
+        .expect("file cache key");
     let ResolvedSource::File { src, response } = resolve_source(&mut input)
         .await
         .expect("progressive source")
     else {
         panic!("expected a progressive response");
     };
+    let effective_src = src.clone();
     input.src = src;
-    let key = input
-        .asset_key(&AssetResource::Source {
-            extension: "bin".to_owned(),
-        })
-        .expect("file cache key");
     let store = input.store.clone();
     let audio = input.build_file_config(None, response);
     let source = kithara_file::File::<TestPools>::create(audio.stream().clone())
         .await
         .expect("initial file source");
-    (source, store, key)
+    (source, store, key, effective_src)
 }
 
 async fn wait_for_cached(
@@ -585,11 +666,9 @@ async fn wait_for_cached(
     key: &kithara_assets::ResourceKey,
     range: std::ops::Range<u64>,
 ) {
-    kithara_test_utils::wait_until(
-        Duration::from_secs(2),
-        "initial bytes reached the cache",
-        || store.contains_range(key, range.clone()),
-    )
+    kithara_test_utils::wait_until(TEST_DEADLINE, "initial bytes reached the cache", || {
+        store.contains_range(key, range.clone())
+    })
     .await
     .expect("initial bytes reached the cache");
 }
@@ -600,6 +679,7 @@ async fn wait_for_cached(
 async fn initial_file_seek_cancels_a_stalled_body_and_drops_cross_origin_credentials(
     #[case] look_ahead: Option<u64>,
 ) {
+    use kithara_assets::AssetResource;
     use kithara_stream::Source;
 
     let (ranges, mut observed) = mpsc::unbounded_channel();
@@ -607,6 +687,7 @@ async fn initial_file_seek_cancels_a_stalled_body_and_drops_cross_origin_credent
         let ranges = ranges.clone();
         async move {
             if let Some(range) = request.headers().get("range") {
+                assert_eq!(request.uri().path(), "/entry");
                 assert_no_credentials(&request);
                 ranges
                     .send(range.to_str().expect("range header").to_owned())
@@ -641,11 +722,21 @@ async fn initial_file_seek_cancels_a_stalled_body_and_drops_cross_origin_credent
     let mut input = config(origin.url("/stream"));
     input.headers = Some(credentials());
     input.file.look_ahead_bytes = look_ahead;
-    let (mut source, store, key) = open_initial_file(input).await;
+    let redirected_key = ResourceConfig::for_src(ResourceSrc::Url(destination.url("/entry")))
+        .store(input.store.clone())
+        .build()
+        .asset_key(&AssetResource::Source {
+            extension: "bin".to_owned(),
+        })
+        .expect("redirected file cache key");
+    let (mut source, store, key, effective_src) = open_initial_file(input).await;
+    assert_eq!(effective_src, ResourceSrc::Url(destination.url("/entry")));
+    assert_ne!(key, redirected_key);
     wait_for_cached(&store, &key, 0..512).await;
+    assert!(!store.contains_range(&redirected_key, 0..1));
     source.set_position(3072);
     let _ = source.wait_range(3072..4096, Some(Duration::ZERO), None);
-    let range = time::timeout(Duration::from_secs(2), observed.recv())
+    let range = time::timeout(TEST_DEADLINE, observed.recv())
         .await
         .expect("seek replaces stalled initial GET")
         .expect("replacement range");
@@ -680,7 +771,7 @@ async fn initial_file_obeys_watermark_and_replays_the_unread_chunk_tail() {
     .await;
     let mut input = config(server.url("/entry"));
     input.file.look_ahead_bytes = Some(512);
-    let (mut source, store, key) = open_initial_file(input).await;
+    let (mut source, store, key, _) = open_initial_file(input).await;
     wait_for_cached(&store, &key, 0..512).await;
     time::sleep(Duration::from_millis(20)).await;
     assert!(

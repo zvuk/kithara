@@ -84,6 +84,7 @@ where
             })
         }),
         channel: Box::new(move || channel_worker.lane_channel()),
+        protocol: kithara_platform::tokio::sync::watch::channel(None).1,
         cancel: None,
         geometry,
     }

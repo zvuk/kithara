@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-use std::task::Waker;
+use std::{any::Any, task::Waker};
 
 use kithara_bufpool::HasPool;
 use kithara_platform::{
@@ -103,6 +103,7 @@ impl<S> DemandState<S> {
 pub(crate) struct PendingResource<S> {
     pub(crate) state: Mutex<DemandState<S>>,
     pub(super) declared_len: OnceLock<u64>,
+    pub(super) context: Option<Arc<dyn Any + Send + Sync>>,
     pub(super) writer_cancel: CancelToken,
     pub(super) remove: RemoveResource,
 }
@@ -116,11 +117,13 @@ where
         consumer: Arc<DemandEntry>,
         writer: AssetWriter<S>,
         remove: RemoveResource,
+        context: Option<Arc<dyn Any + Send + Sync>>,
     ) -> Self {
         let reader = writer.reader();
         Self {
             writer_cancel,
             remove,
+            context,
             declared_len: OnceLock::new(),
             state: Mutex::new(DemandState {
                 entries: vec![consumer],

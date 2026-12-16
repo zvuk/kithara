@@ -288,7 +288,7 @@ where
         let total = inner.source.coord.total_bytes();
         let upper = total.map_or(writer.watermark, |total| total.min(writer.watermark));
         let gap = match total {
-            None if upper > 0 => 0..upper,
+            None if !inner.source.coord.accepts_ranges() && upper > 0 => 0..upper,
             _ => {
                 let cursor = steering_cursor(&inner.source.coord);
                 let Some(gap) = next_gap_from_cursor(&inner.asset.reader, cursor, upper) else {
@@ -2187,6 +2187,48 @@ mod tests {
 
             assert!(matches!(Peer::poll_next(&peer, &mut cx, 1), Poll::Pending));
             assert!(!backfill.is_cancelled());
+        }
+
+        /// A chunked response without `Content-Length` that drops after partial
+        /// delivery resumes from the contiguous cached frontier when the origin
+        /// advertises byte ranges, and restarts from zero otherwise.
+        #[kithara::test]
+        #[case::range_capable(true, 512, Some(RangeSpec::new(512, None)))]
+        #[case::without_ranges(false, 0, None)]
+        fn unknown_length_interrupted_response_resumes_from_cached_frontier(
+            #[case] accepts_ranges: bool,
+            #[case] expected_start: u64,
+            #[case] expected_range: Option<RangeSpec>,
+        ) {
+            let (_store, _key, inner, writer) = fresh_session(None);
+            let peer = FilePeer::new(&inner, Some(writer));
+            let mut cx = Context::from_waker(Waker::noop());
+
+            let Poll::Ready(Some(mut fetches)) = Peer::poll_next(&peer, &mut cx, 1) else {
+                panic!("initial fetch must start");
+            };
+            let mut initial = fetches.remove(0);
+            let mut headers = Headers::default();
+            if accepts_ranges {
+                headers.insert("accept-ranges", "bytes");
+            }
+            initial.take_on_response().expect("on_response callback")(&headers);
+            let mut write = initial.take_writer().expect("writer callback");
+            write(&[7_u8; 512]).expect("write partial chunked body");
+            initial.take_on_complete().expect("on_complete callback")(
+                512,
+                Some(&headers),
+                Some(&NetError::Timeout),
+            );
+
+            assert_eq!(inner.source.coord.total_bytes(), None);
+            let lease = inner.resource_lease.as_ref().expect("session lease");
+            let PeerAction::Fetch(plan) = peer.next_action(&inner, lease) else {
+                panic!("interrupted chunked fetch must schedule recovery");
+            };
+            assert_eq!(plan.start, expected_start);
+            assert_eq!(plan.end_exclusive, None);
+            assert_eq!(fetch_range(plan.start, plan.end_exclusive), expected_range);
         }
 
         /// Before the first response has answered how long the resource is, a cursor
