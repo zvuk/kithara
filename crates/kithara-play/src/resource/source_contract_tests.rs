@@ -454,7 +454,7 @@ async fn source_detection_claims_the_file_session_before_response_headers(
     use kithara_stream::StreamType;
 
     let requests = Arc::new(AtomicUsize::new(0));
-    let release = Arc::new(Notify::new());
+    let release = Arc::new(Notify::default());
     let (entered, mut entry) = mpsc::unbounded_channel();
     let captured = Arc::clone(&requests);
     let gate = Arc::clone(&release);
