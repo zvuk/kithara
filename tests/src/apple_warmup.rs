@@ -15,7 +15,7 @@ pub fn warm_if_apple(backend: DecoderBackend) {
     }
 }
 
-/// Opens a real AAC decoder once per process, including ESDS FormatList discovery.
+/// Opens a real AAC decoder once per process, including ESDS `FormatList` discovery.
 ///
 /// Converter construction alone does not initialize format discovery. The
 /// production ADTS and fragmented-MP4 paths both resolve their AAC configuration
