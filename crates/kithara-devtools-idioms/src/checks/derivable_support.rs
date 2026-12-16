@@ -9,7 +9,7 @@ use kithara_devtools_ratchet::{
     exclude::item_attrs,
     fix::{FixOutcome, SourceRewriter, block::BlockRange, expand_blocks, line_start},
     parse::{collect_scopes, self_ty_name},
-    violation::Violation,
+    violation::{Severity, Violation},
     walker::relative_to,
 };
 use proc_macro2::Span;
@@ -156,6 +156,43 @@ struct Replacement {
     text: String,
 }
 
+/// Named item macros whose token vocabulary matches the calling rule.
+pub(super) fn macro_vocabulary(
+    source: &str,
+    predicate: impl Fn(&str) -> bool,
+) -> Vec<(String, usize)> {
+    let Ok(file) = syn::parse_file(source) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    collect_macros(&file.items, &predicate, &mut out);
+    out
+}
+
+fn collect_macros(
+    items: &[Item],
+    predicate: &impl Fn(&str) -> bool,
+    out: &mut Vec<(String, usize)>,
+) {
+    for item in items {
+        match item {
+            Item::Macro(item) => {
+                if let Some(name) = &item.ident
+                    && predicate(&item.mac.tokens.to_string())
+                {
+                    out.push((name.to_string(), item.mac.path.span().start().line));
+                }
+            }
+            Item::Mod(module) => {
+                if let Some((_, nested)) = &module.content {
+                    collect_macros(nested, predicate, out);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 pub(super) fn run(
     ctx: &Context<'_>,
     kind: Kind,
@@ -165,18 +202,11 @@ pub(super) fn run(
     if !enabled {
         return Ok(Vec::new());
     }
-    let mut out = Vec::new();
-    for path in ctx.scan.rs_files(ctx.scope)?.iter() {
-        let Some(src) = ctx.scan.source(path) else {
-            continue;
+    ctx.scan.check_rust_sources(ctx.scope, |rel, src, out| {
+        let Ok(file) = syn::parse_file(src) else {
+            return Ok(());
         };
-        let Ok(file) = syn::parse_file(&src) else {
-            continue;
-        };
-        let rel = relative_to(ctx.workspace_root, path)
-            .to_string_lossy()
-            .replace('\\', "/");
-        for candidate in candidates(&src, &file, kind) {
+        for candidate in candidates(src, &file, kind) {
             let detail = candidate.skip.map_or_else(
                 || {
                     format!(
@@ -193,14 +223,10 @@ pub(super) fn run(
                 },
             );
             let key = format!("{rel}:{}:0", candidate.line);
-            out.push(match severity {
-                DerivableSeverity::Deny => Violation::deny(kind.id(), key, detail),
-                DerivableSeverity::Warn => Violation::warn(kind.id(), key, detail),
-            });
+            out.push(Severity::from(severity).violation(kind.id(), key, detail));
         }
-    }
-    out.sort_by(|a, b| a.key.cmp(&b.key));
-    Ok(out)
+        Ok(())
+    })
 }
 
 pub(super) fn fix(ctx: &Context<'_>, kind: Kind, enabled: bool) -> Result<FixOutcome> {

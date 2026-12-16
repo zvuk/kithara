@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::Result;
-use kithara_devtools_ratchet::{ScanPolicy, thresholds::Thresholds};
+use kithara_devtools_ratchet::{ScanPolicy, thresholds::Thresholds, violation::Severity};
 use serde::Deserialize;
 
 #[derive(Debug, Default, Clone)]
@@ -155,6 +155,15 @@ pub(crate) enum DerivableSeverity {
     #[default]
     Warn,
     Deny,
+}
+
+impl From<DerivableSeverity> for Severity {
+    fn from(severity: DerivableSeverity) -> Self {
+        match severity {
+            DerivableSeverity::Warn => Self::Warn,
+            DerivableSeverity::Deny => Self::Deny,
+        }
+    }
 }
 
 #[derive(Debug, Deserialize, Clone)]

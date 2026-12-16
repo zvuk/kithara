@@ -1,11 +1,9 @@
 use std::fs;
 
 use anyhow::Result;
-use kithara_devtools_ratchet::{violation::Violation, walker::relative_to};
-use syn::{Item, spanned::Spanned};
+use kithara_devtools_ratchet::violation::{Severity, Violation};
 
-use super::{Check, Context};
-use crate::config::DerivableSeverity;
+use super::{Check, Context, derivable_support::macro_vocabulary};
 
 pub(crate) struct DerivableEnumStr;
 
@@ -19,58 +17,27 @@ impl Check<crate::config::IdiomsConfig> for DerivableEnumStr {
         if !config.enabled {
             return Ok(Vec::new());
         }
-        let mut out = Vec::new();
-        for path in ctx.scan.rs_files(ctx.scope)?.iter() {
+        ctx.scan.check_rust_files(ctx.scope, |path, relative, out| {
             let source = fs::read_to_string(path)?;
-            let relative = relative_to(ctx.workspace_root, path).to_string_lossy();
+            let relative = relative.to_string_lossy();
             for (name, line) in check_source(&source) {
                 let key = format!("{relative}:{line}:0");
                 let message =
                     format!("enum vocabulary macro {name}: use #[derive(kithara_derive::EnumStr)]");
-                out.push(match config.severity {
-                    DerivableSeverity::Deny => Violation::deny(self.id(), key, message),
-                    DerivableSeverity::Warn => Violation::warn(self.id(), key, message),
-                });
+                out.push(Severity::from(config.severity).violation(self.id(), key, message));
             }
-        }
-        out.sort_by(|a, b| a.key.cmp(&b.key));
-        Ok(out)
+            Ok(())
+        })
     }
 }
 
 fn check_source(source: &str) -> Vec<(String, usize)> {
-    let Ok(file) = syn::parse_file(source) else {
-        return Vec::new();
-    };
-    let mut out = Vec::new();
-    collect_macros(&file.items, &mut out);
-    out
-}
-
-fn collect_macros(items: &[Item], out: &mut Vec<(String, usize)>) {
-    for item in items {
-        match item {
-            Item::Macro(item) => {
-                let Some(name) = item.ident.as_ref().map(ToString::to_string) else {
-                    continue;
-                };
-                let tokens = item.mac.tokens.to_string();
-                if tokens.contains("const")
-                    && tokens.contains("fn")
-                    && tokens.contains("match")
-                    && tokens.contains("stringify")
-                {
-                    out.push((name, item.mac.path.span().start().line));
-                }
-            }
-            Item::Mod(module) => {
-                if let Some((_, nested)) = &module.content {
-                    collect_macros(nested, out);
-                }
-            }
-            _ => {}
-        }
-    }
+    macro_vocabulary(source, |tokens| {
+        tokens.contains("const")
+            && tokens.contains("fn")
+            && tokens.contains("match")
+            && tokens.contains("stringify")
+    })
 }
 
 #[cfg(test)]

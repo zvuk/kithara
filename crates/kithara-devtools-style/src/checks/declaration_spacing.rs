@@ -1,9 +1,7 @@
 use std::collections::HashSet;
 
 use anyhow::Result;
-use kithara_devtools_ratchet::{
-    ScanPolicy, fix::FixOutcome, violation::Violation, walker::relative_to,
-};
+use kithara_devtools_ratchet::{ScanPolicy, fix::FixOutcome, violation::Violation};
 use syn::{
     Block, File, ImplItem, Item, ItemImpl, ItemMod, ItemTrait, Stmt, TraitItem,
     spanned::Spanned,
@@ -67,41 +65,37 @@ impl Check<crate::config::StyleConfig> for DeclarationSpacing {
     }
 
     fn run(&self, ctx: &Context<'_>) -> Result<Vec<Violation>> {
-        let mut violations = Vec::new();
-        for path in ctx.scan.rs_files(ctx.scope)?.iter() {
-            let (Some(src), Ok(file)) = (ctx.scan.source(path), ctx.scan.parse_file(path)) else {
-                continue;
-            };
-            let rel = relative_to(ctx.workspace_root, path)
-                .to_string_lossy()
-                .replace('\\', "/");
-            let spacing = Spacing::of(&src, &file);
-            for run in &spacing.runs {
-                violations.push(Violation::deny(
-                    consts::ID,
-                    format!("{rel}:{}", run.first_line),
-                    format!(
-                        "{} one-line `{}` declarations each sit apart behind a blank line; \
+        ctx.scan
+            .check_rust_sources(ctx.scope, |rel, src, violations| {
+                let Ok(file) = syn::parse_file(src) else {
+                    return Ok(());
+                };
+                let spacing = Spacing::of(src, &file);
+                for run in &spacing.runs {
+                    violations.push(Violation::deny(
+                        consts::ID,
+                        format!("{rel}:{}", run.first_line),
+                        format!(
+                            "{} one-line `{}` declarations each sit apart behind a blank line; \
                          write them solid",
-                        run.len,
-                        run.kind.keyword()
-                    ),
-                ));
-            }
-            for glue in &spacing.glued {
-                violations.push(Violation::deny(
-                    consts::ID,
-                    format!("{rel}:{}", glue.line),
-                    format!(
-                        "item touches the item ending on line {} and one of them spans \
+                            run.len,
+                            run.kind.keyword()
+                        ),
+                    ));
+                }
+                for glue in &spacing.glued {
+                    violations.push(Violation::deny(
+                        consts::ID,
+                        format!("{rel}:{}", glue.line),
+                        format!(
+                            "item touches the item ending on line {} and one of them spans \
                          several lines; set them apart with a blank line",
-                        glue.after
-                    ),
-                ));
-            }
-        }
-        violations.sort_by(|a, b| a.key.cmp(&b.key));
-        Ok(violations)
+                            glue.after
+                        ),
+                    ));
+                }
+                Ok(())
+            })
     }
 }
 

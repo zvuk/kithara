@@ -12,7 +12,10 @@ use anyhow::{Context as _, Result};
 use kithara_devtools_context::common::scope::Scope;
 use sha2::{Digest as _, Sha256};
 
-use crate::walker::{workspace_rs_files_scoped, workspace_text_files_scoped};
+use crate::{
+    violation::Violation,
+    walker::{relative_to, workspace_rs_files_scoped, workspace_text_files_scoped},
+};
 
 #[derive(Debug)]
 struct SourceGeneration {
@@ -137,6 +140,46 @@ impl Scan {
         Ok(value)
     }
 
+    /// Collect findings from readable Rust sources in this snapshot, sorted by key.
+    /// Callers parse their own AST and retain their rule-specific parse policy.
+    /// This driver is only for checks whose contract skips unreadable files.
+    ///
+    /// # Errors
+    /// Returns traversal or per-file checker errors.
+    pub fn check_rust_sources<F>(&self, scope: &Scope, mut check: F) -> Result<Vec<Violation>>
+    where
+        F: FnMut(&str, &str, &mut Vec<Violation>) -> Result<()>,
+    {
+        self.check_rust_files(scope, |path, relative, findings| {
+            let Some(source) = self.source(path) else {
+                return Ok(());
+            };
+            let relative = relative.to_string_lossy().replace('\\', "/");
+            check(&relative, &source, findings)
+        })
+    }
+
+    /// Walk scoped Rust files and sort the findings, leaving source reads and
+    /// their failure policy to the caller. Relative paths retain native separators.
+    ///
+    /// # Errors
+    /// Returns traversal or per-file checker errors without swallowing read failures.
+    pub fn check_rust_files<F>(&self, scope: &Scope, mut check: F) -> Result<Vec<Violation>>
+    where
+        F: FnMut(&Path, &Path, &mut Vec<Violation>) -> Result<()>,
+    {
+        let mut violations = Vec::new();
+        for path in self.rs_files(scope)?.iter() {
+            check(
+                path,
+                relative_to(&self.workspace_root, path),
+                &mut violations,
+            )?;
+        }
+        violations.sort_by(|a, b| a.key.cmp(&b.key));
+        Ok(violations)
+    }
+
     /// The parsed form of `path`, from the shared source text.
     ///
     /// The AST itself is not cached: `syn::File` holds `proc_macro2` spans and
@@ -243,6 +286,58 @@ impl Scan {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn source_driver_keeps_captured_bytes_and_independent_syntax() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("lib.rs");
+        std::fs::write(&path, "fn before() {}")?;
+        let scan = Scan::new(dir.path()).for_file(&path);
+        std::fs::write(&path, "fn after() {}")?;
+        let scope = Scope::default();
+        for _ in 0..2 {
+            let findings = scan.check_rust_sources(&scope, |relative, source, findings| {
+                let mut file = syn::parse_file(source)?;
+                let syn::Item::Fn(function) = &mut file.items[0] else {
+                    anyhow::bail!("fixture is a function");
+                };
+                assert_eq!(function.sig.ident, "before");
+                function.sig.ident = syn::parse_str("local_mutation")?;
+                findings.push(Violation::warn("fixture", relative, source));
+                Ok(())
+            })?;
+            assert_eq!(findings[0].key, "lib.rs");
+            assert_eq!(findings[0].message, "fn before() {}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn file_driver_retains_strict_read_errors_while_source_driver_skips() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("lib.rs");
+        std::fs::write(&path, [0xff])?;
+        let scan = Scan::new(dir.path()).for_file(&path);
+        let scope = Scope::default();
+        let skipped = scan.check_rust_sources(&scope, |_, _, _| {
+            anyhow::bail!("unreadable sources must not be handed to the rule")
+        })?;
+        assert!(skipped.is_empty());
+        let error = scan
+            .check_rust_files(&scope, |path, _, _| {
+                std::fs::read_to_string(path)?;
+                Ok(())
+            })
+            .err()
+            .ok_or_else(|| anyhow::anyhow!("strict read error was swallowed"))?;
+        assert_eq!(
+            error
+                .downcast_ref::<std::io::Error>()
+                .map(std::io::Error::kind),
+            Some(std::io::ErrorKind::InvalidData)
+        );
+        Ok(())
+    }
 
     #[test]
     fn a_source_is_read_once_and_remembered() {

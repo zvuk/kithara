@@ -1,11 +1,13 @@
 use std::fs;
 
 use anyhow::Result;
-use kithara_devtools_ratchet::{parse::self_ty_name, violation::Violation, walker::relative_to};
+use kithara_devtools_ratchet::{
+    parse::self_ty_name,
+    violation::{Severity, Violation},
+};
 use syn::{Expr, ImplItem, ItemImpl, Stmt, visit, visit::Visit};
 
 use super::{Check, Context};
-use crate::config::DerivableSeverity;
 
 pub(crate) struct DerivablePhase;
 
@@ -19,23 +21,18 @@ impl Check<crate::config::IdiomsConfig> for DerivablePhase {
         if !config.enabled {
             return Ok(Vec::new());
         }
-        let mut out = Vec::new();
-        for path in ctx.scan.rs_files(ctx.scope)?.iter() {
+        ctx.scan.check_rust_files(ctx.scope, |path, relative, out| {
             let source = fs::read_to_string(path)?;
-            let relative = relative_to(ctx.workspace_root, path).to_string_lossy();
+            let relative = relative.to_string_lossy();
             for (name, line) in check_source(&source) {
                 let key = format!("{relative}:{line}:0");
                 let message = format!(
                     "structural typestate implementation for {name}: use #[derive(kithara_derive::Phase)]"
                 );
-                out.push(match config.severity {
-                    DerivableSeverity::Deny => Violation::deny(self.id(), key, message),
-                    DerivableSeverity::Warn => Violation::warn(self.id(), key, message),
-                });
+                out.push(Severity::from(config.severity).violation(self.id(), key, message));
             }
-        }
-        out.sort_by(|a, b| a.key.cmp(&b.key));
-        Ok(out)
+            Ok(())
+        })
     }
 }
 
