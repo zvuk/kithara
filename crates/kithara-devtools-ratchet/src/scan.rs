@@ -362,10 +362,8 @@ mod tests {
             .err()
             .ok_or_else(|| anyhow::anyhow!("strict read error was swallowed"))?;
         assert_eq!(
-            error
-                .downcast_ref::<std::io::Error>()
-                .map(std::io::Error::kind),
-            Some(std::io::ErrorKind::InvalidData)
+            error.downcast_ref::<io::Error>().map(io::Error::kind),
+            Some(io::ErrorKind::InvalidData)
         );
         Ok(())
     }
