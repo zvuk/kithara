@@ -37,6 +37,7 @@ pub struct KnobSkin {
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize, kithara_derive::SkinWalk)]
 #[serde(deny_unknown_fields)]
 #[non_exhaustive]
+#[skin(patch = CrossfaderPatch)]
 pub struct CrossfaderSkin {
     pub arrow_color: ColorRole,
     pub rail_background: ColorRole,
@@ -60,62 +61,10 @@ pub struct CrossfaderSkin {
     pub thumb_width: f32,
 }
 
-/// What a skin may restate of [`CrossfaderSkin`].
-#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
-#[serde(default, deny_unknown_fields)]
-#[non_exhaustive]
-pub struct CrossfaderPatch {
-    pub arrow_color: Option<ColorRole>,
-    pub arrow_gap: Option<f32>,
-    pub arrow_size: Option<f32>,
-    pub label_gap: Option<f32>,
-    pub label_text: Option<TextRoleSkin>,
-    pub letter_text: Option<TextRoleSkin>,
-    pub padding_bottom: Option<f32>,
-    pub padding_top: Option<f32>,
-    pub padding_x: Option<f32>,
-    pub rail_background: Option<ColorRole>,
-    pub rail_frame: Option<FrameSkin>,
-    pub rail_height: Option<f32>,
-    pub size: Option<SizeSpec>,
-    pub thumb_color: Option<ColorRole>,
-    pub thumb_height: Option<f32>,
-    pub thumb_notch_color: Option<ColorRole>,
-    pub thumb_notch_height: Option<f32>,
-    pub thumb_notch_width: Option<f32>,
-    pub thumb_width: Option<f32>,
-    pub ticks: Option<TickSkin>,
-}
-
-impl CrossfaderSkin {
-    /// Takes every field the patch restates, keeping the rest.
-    pub(crate) fn patch(&mut self, patch: CrossfaderPatch) {
-        super::patch::patch_field(&mut self.arrow_color, patch.arrow_color);
-        super::patch::patch_field(&mut self.rail_background, patch.rail_background);
-        super::patch::patch_field(&mut self.thumb_color, patch.thumb_color);
-        super::patch::patch_field(&mut self.thumb_notch_color, patch.thumb_notch_color);
-        super::patch::patch_field(&mut self.label_text, patch.label_text);
-        super::patch::patch_field(&mut self.letter_text, patch.letter_text);
-        super::patch::patch_field(&mut self.rail_frame, patch.rail_frame);
-        super::patch::patch_field(&mut self.size, patch.size);
-        super::patch::patch_field(&mut self.ticks, patch.ticks);
-        super::patch::patch_field(&mut self.arrow_gap, patch.arrow_gap);
-        super::patch::patch_field(&mut self.arrow_size, patch.arrow_size);
-        super::patch::patch_field(&mut self.label_gap, patch.label_gap);
-        super::patch::patch_field(&mut self.padding_bottom, patch.padding_bottom);
-        super::patch::patch_field(&mut self.padding_top, patch.padding_top);
-        super::patch::patch_field(&mut self.padding_x, patch.padding_x);
-        super::patch::patch_field(&mut self.rail_height, patch.rail_height);
-        super::patch::patch_field(&mut self.thumb_height, patch.thumb_height);
-        super::patch::patch_field(&mut self.thumb_notch_height, patch.thumb_notch_height);
-        super::patch::patch_field(&mut self.thumb_notch_width, patch.thumb_notch_width);
-        super::patch::patch_field(&mut self.thumb_width, patch.thumb_width);
-    }
-}
-
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize, kithara_derive::SkinWalk)]
 #[serde(deny_unknown_fields)]
 #[non_exhaustive]
+#[skin(patch = VuStereoPatch)]
 pub struct VuStereoSkin {
     pub size: SizeSpec,
     pub carriage_width: f32,
@@ -129,42 +78,10 @@ pub struct VuStereoSkin {
     pub segment_count: usize,
 }
 
-/// What a skin may restate of [`VuStereoSkin`].
-#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
-#[serde(default, deny_unknown_fields)]
-#[non_exhaustive]
-pub struct VuStereoPatch {
-    pub carriage_width: Option<f32>,
-    pub channel_l_y: Option<f32>,
-    pub channel_r_y: Option<f32>,
-    pub danger_threshold: Option<f32>,
-    pub segment_count: Option<usize>,
-    pub segment_gap: Option<f32>,
-    pub segment_height: Option<f32>,
-    pub segment_width: Option<f32>,
-    pub size: Option<SizeSpec>,
-    pub warning_threshold: Option<f32>,
-}
-
-impl VuStereoSkin {
-    /// Takes every field the patch restates, keeping the rest.
-    pub(crate) fn patch(&mut self, patch: VuStereoPatch) {
-        super::patch::patch_field(&mut self.size, patch.size);
-        super::patch::patch_field(&mut self.carriage_width, patch.carriage_width);
-        super::patch::patch_field(&mut self.channel_l_y, patch.channel_l_y);
-        super::patch::patch_field(&mut self.channel_r_y, patch.channel_r_y);
-        super::patch::patch_field(&mut self.danger_threshold, patch.danger_threshold);
-        super::patch::patch_field(&mut self.segment_gap, patch.segment_gap);
-        super::patch::patch_field(&mut self.segment_height, patch.segment_height);
-        super::patch::patch_field(&mut self.segment_width, patch.segment_width);
-        super::patch::patch_field(&mut self.warning_threshold, patch.warning_threshold);
-        super::patch::patch_field(&mut self.segment_count, patch.segment_count);
-    }
-}
-
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize, kithara_derive::SkinWalk)]
 #[serde(deny_unknown_fields)]
 #[non_exhaustive]
+#[skin(patch = VuVerticalPatch)]
 pub struct VuVerticalSkin {
     pub thumb_color: ColorRole,
     pub thumb_notch_color: ColorRole,
@@ -181,48 +98,10 @@ pub struct VuVerticalSkin {
     pub warning_threshold: f32,
 }
 
-/// What a skin may restate of [`VuVerticalSkin`].
-#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
-#[serde(default, deny_unknown_fields)]
-#[non_exhaustive]
-pub struct VuVerticalPatch {
-    pub danger_threshold: Option<f32>,
-    pub fader_width: Option<f32>,
-    pub segment_gap: Option<f32>,
-    pub segment_height: Option<f32>,
-    pub segment_inset_x: Option<f32>,
-    pub size: Option<SizeSpec>,
-    pub thumb_color: Option<ColorRole>,
-    pub thumb_height: Option<f32>,
-    pub thumb_notch_color: Option<ColorRole>,
-    pub thumb_notch_height: Option<f32>,
-    pub thumb_notch_offset: Option<f32>,
-    pub ticks: Option<TickSkin>,
-    pub warning_threshold: Option<f32>,
-}
-
-impl VuVerticalSkin {
-    /// Takes every field the patch restates, keeping the rest.
-    pub(crate) fn patch(&mut self, patch: VuVerticalPatch) {
-        super::patch::patch_field(&mut self.thumb_color, patch.thumb_color);
-        super::patch::patch_field(&mut self.thumb_notch_color, patch.thumb_notch_color);
-        super::patch::patch_field(&mut self.size, patch.size);
-        super::patch::patch_field(&mut self.ticks, patch.ticks);
-        super::patch::patch_field(&mut self.danger_threshold, patch.danger_threshold);
-        super::patch::patch_field(&mut self.fader_width, patch.fader_width);
-        super::patch::patch_field(&mut self.segment_gap, patch.segment_gap);
-        super::patch::patch_field(&mut self.segment_height, patch.segment_height);
-        super::patch::patch_field(&mut self.segment_inset_x, patch.segment_inset_x);
-        super::patch::patch_field(&mut self.thumb_height, patch.thumb_height);
-        super::patch::patch_field(&mut self.thumb_notch_height, patch.thumb_notch_height);
-        super::patch::patch_field(&mut self.thumb_notch_offset, patch.thumb_notch_offset);
-        super::patch::patch_field(&mut self.warning_threshold, patch.warning_threshold);
-    }
-}
-
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize, kithara_derive::SkinWalk)]
 #[serde(deny_unknown_fields)]
 #[non_exhaustive]
+#[skin(patch = VisPatch)]
 pub struct VisSkin {
     pub icon_color: ColorRole,
     pub nav_frame: FrameSkin,
@@ -240,50 +119,10 @@ pub struct VisSkin {
     pub nav_padding_y: f32,
 }
 
-/// What a skin may restate of [`VisSkin`].
-#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
-#[serde(default, deny_unknown_fields)]
-#[non_exhaustive]
-pub struct VisPatch {
-    pub footer_height: Option<f32>,
-    pub footer_padding_x: Option<f32>,
-    pub header_height: Option<f32>,
-    pub icon_color: Option<ColorRole>,
-    pub icon_size: Option<f32>,
-    pub index_padding_x: Option<f32>,
-    pub name_padding_x: Option<f32>,
-    pub nav_cell_size: Option<f32>,
-    pub nav_fill: Option<StateColors>,
-    pub nav_frame: Option<FrameSkin>,
-    pub nav_padding_x: Option<f32>,
-    pub nav_padding_y: Option<f32>,
-    pub nav_text: Option<TextRoleSkin>,
-    pub size: Option<SizeSpec>,
-}
-
-impl VisSkin {
-    /// Takes every field the patch restates, keeping the rest.
-    pub(crate) fn patch(&mut self, patch: VisPatch) {
-        super::patch::patch_field(&mut self.icon_color, patch.icon_color);
-        super::patch::patch_field(&mut self.nav_fill, patch.nav_fill);
-        super::patch::patch_field(&mut self.nav_text, patch.nav_text);
-        super::patch::patch_field(&mut self.nav_frame, patch.nav_frame);
-        super::patch::patch_field(&mut self.size, patch.size);
-        super::patch::patch_field(&mut self.footer_height, patch.footer_height);
-        super::patch::patch_field(&mut self.footer_padding_x, patch.footer_padding_x);
-        super::patch::patch_field(&mut self.header_height, patch.header_height);
-        super::patch::patch_field(&mut self.icon_size, patch.icon_size);
-        super::patch::patch_field(&mut self.index_padding_x, patch.index_padding_x);
-        super::patch::patch_field(&mut self.name_padding_x, patch.name_padding_x);
-        super::patch::patch_field(&mut self.nav_cell_size, patch.nav_cell_size);
-        super::patch::patch_field(&mut self.nav_padding_x, patch.nav_padding_x);
-        super::patch::patch_field(&mut self.nav_padding_y, patch.nav_padding_y);
-    }
-}
-
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize, kithara_derive::SkinWalk)]
 #[serde(deny_unknown_fields)]
 #[non_exhaustive]
+#[skin(patch = PortalMapPatch)]
 pub struct PortalMapSkin {
     pub arc_color: ColorRole,
     pub arc_selected_color: ColorRole,
@@ -307,62 +146,10 @@ pub struct PortalMapSkin {
     pub tick_step: f32,
 }
 
-/// What a skin may restate of [`PortalMapSkin`].
-#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
-#[serde(default, deny_unknown_fields)]
-#[non_exhaustive]
-pub struct PortalMapPatch {
-    pub arc_color: Option<ColorRole>,
-    pub arc_height_scale: Option<f32>,
-    pub arc_selected_color: Option<ColorRole>,
-    pub arc_top_inset: Option<f32>,
-    pub axis_color: Option<ColorRole>,
-    pub axis_inset_x: Option<f32>,
-    pub axis_offset_bottom: Option<f32>,
-    pub background_color: Option<ColorRole>,
-    pub label: Option<TextRoleSkin>,
-    pub label_offset_x: Option<f32>,
-    pub label_offset_y: Option<f32>,
-    pub line_width: Option<f32>,
-    pub marker_size: Option<f32>,
-    pub master_color: Option<ColorRole>,
-    pub selected_line_width: Option<f32>,
-    pub size: Option<SizeSpec>,
-    pub target_color: Option<ColorRole>,
-    pub tick_color: Option<ColorRole>,
-    pub tick_height: Option<f32>,
-    pub tick_step: Option<f32>,
-}
-
-impl PortalMapSkin {
-    /// Takes every field the patch restates, keeping the rest.
-    pub(crate) fn patch(&mut self, patch: PortalMapPatch) {
-        super::patch::patch_field(&mut self.arc_color, patch.arc_color);
-        super::patch::patch_field(&mut self.arc_selected_color, patch.arc_selected_color);
-        super::patch::patch_field(&mut self.axis_color, patch.axis_color);
-        super::patch::patch_field(&mut self.background_color, patch.background_color);
-        super::patch::patch_field(&mut self.master_color, patch.master_color);
-        super::patch::patch_field(&mut self.target_color, patch.target_color);
-        super::patch::patch_field(&mut self.tick_color, patch.tick_color);
-        super::patch::patch_field(&mut self.size, patch.size);
-        super::patch::patch_field(&mut self.axis_inset_x, patch.axis_inset_x);
-        super::patch::patch_field(&mut self.axis_offset_bottom, patch.axis_offset_bottom);
-        super::patch::patch_field(&mut self.arc_height_scale, patch.arc_height_scale);
-        super::patch::patch_field(&mut self.arc_top_inset, patch.arc_top_inset);
-        super::patch::patch_field(&mut self.line_width, patch.line_width);
-        super::patch::patch_field(&mut self.selected_line_width, patch.selected_line_width);
-        super::patch::patch_field(&mut self.marker_size, patch.marker_size);
-        super::patch::patch_field(&mut self.tick_height, patch.tick_height);
-        super::patch::patch_field(&mut self.tick_step, patch.tick_step);
-        super::patch::patch_field(&mut self.label_offset_x, patch.label_offset_x);
-        super::patch::patch_field(&mut self.label_offset_y, patch.label_offset_y);
-        super::patch::patch_field(&mut self.label, patch.label);
-    }
-}
-
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize, kithara_derive::SkinWalk)]
 #[serde(deny_unknown_fields)]
 #[non_exhaustive]
+#[skin(patch = RangePatch)]
 pub struct RangeSkin {
     pub rail_background: ColorRole,
     pub selection_color: ColorRole,
@@ -373,36 +160,10 @@ pub struct RangeSkin {
     pub thumb_width: f32,
 }
 
-/// What a skin may restate of [`RangeSkin`].
-#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
-#[serde(default, deny_unknown_fields)]
-#[non_exhaustive]
-pub struct RangePatch {
-    pub rail_background: Option<ColorRole>,
-    pub rail_height: Option<f32>,
-    pub selection_color: Option<ColorRole>,
-    pub size: Option<SizeSpec>,
-    pub thumb_color: Option<ColorRole>,
-    pub thumb_height: Option<f32>,
-    pub thumb_width: Option<f32>,
-}
-
-impl RangeSkin {
-    /// Takes every field the patch restates, keeping the rest.
-    pub(crate) fn patch(&mut self, patch: RangePatch) {
-        super::patch::patch_field(&mut self.rail_background, patch.rail_background);
-        super::patch::patch_field(&mut self.selection_color, patch.selection_color);
-        super::patch::patch_field(&mut self.size, patch.size);
-        super::patch::patch_field(&mut self.thumb_color, patch.thumb_color);
-        super::patch::patch_field(&mut self.rail_height, patch.rail_height);
-        super::patch::patch_field(&mut self.thumb_height, patch.thumb_height);
-        super::patch::patch_field(&mut self.thumb_width, patch.thumb_width);
-    }
-}
-
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize, kithara_derive::SkinWalk)]
 #[serde(deny_unknown_fields)]
 #[non_exhaustive]
+#[skin(patch = TogglePatch)]
 pub struct ToggleSkin {
     pub active: FaceSkin,
     pub idle: FaceSkin,
@@ -414,38 +175,10 @@ pub struct ToggleSkin {
     pub thumb_size: f32,
 }
 
-/// What a skin may restate of [`ToggleSkin`].
-#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
-#[serde(default, deny_unknown_fields)]
-#[non_exhaustive]
-pub struct TogglePatch {
-    pub active: Option<FaceSkin>,
-    pub active_frame: Option<FrameSkin>,
-    pub idle: Option<FaceSkin>,
-    pub inactive_frame: Option<FrameSkin>,
-    pub size: Option<SizeSpec>,
-    pub thumb_inset: Option<f32>,
-    pub thumb_radius: Option<f32>,
-    pub thumb_size: Option<f32>,
-}
-
-impl ToggleSkin {
-    /// Takes every field the patch restates, keeping the rest.
-    pub(crate) fn patch(&mut self, patch: TogglePatch) {
-        super::patch::patch_field(&mut self.active, patch.active);
-        super::patch::patch_field(&mut self.idle, patch.idle);
-        super::patch::patch_field(&mut self.active_frame, patch.active_frame);
-        super::patch::patch_field(&mut self.inactive_frame, patch.inactive_frame);
-        super::patch::patch_field(&mut self.size, patch.size);
-        super::patch::patch_field(&mut self.thumb_inset, patch.thumb_inset);
-        super::patch::patch_field(&mut self.thumb_radius, patch.thumb_radius);
-        super::patch::patch_field(&mut self.thumb_size, patch.thumb_size);
-    }
-}
-
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize, kithara_derive::SkinWalk)]
 #[serde(deny_unknown_fields)]
 #[non_exhaustive]
+#[skin(patch = CheckboxPatch)]
 pub struct CheckboxSkin {
     pub active: FaceSkin,
     pub idle: FaceSkin,
@@ -454,32 +187,10 @@ pub struct CheckboxSkin {
     pub size: SizeSpec,
 }
 
-/// What a skin may restate of [`CheckboxSkin`].
-#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
-#[serde(default, deny_unknown_fields)]
-#[non_exhaustive]
-pub struct CheckboxPatch {
-    pub active: Option<FaceSkin>,
-    pub active_frame: Option<FrameSkin>,
-    pub idle: Option<FaceSkin>,
-    pub inactive_frame: Option<FrameSkin>,
-    pub size: Option<SizeSpec>,
-}
-
-impl CheckboxSkin {
-    /// Takes every field the patch restates, keeping the rest.
-    pub(crate) fn patch(&mut self, patch: CheckboxPatch) {
-        super::patch::patch_field(&mut self.active, patch.active);
-        super::patch::patch_field(&mut self.idle, patch.idle);
-        super::patch::patch_field(&mut self.active_frame, patch.active_frame);
-        super::patch::patch_field(&mut self.inactive_frame, patch.inactive_frame);
-        super::patch::patch_field(&mut self.size, patch.size);
-    }
-}
-
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize, kithara_derive::SkinWalk)]
 #[serde(deny_unknown_fields)]
 #[non_exhaustive]
+#[skin(patch = ReadoutPatch)]
 pub struct ReadoutSkin {
     pub frame: FrameSkin,
     pub size: SizeSpec,
@@ -491,38 +202,10 @@ pub struct ReadoutSkin {
     pub spacing: f32,
 }
 
-/// What a skin may restate of [`ReadoutSkin`].
-#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
-#[serde(default, deny_unknown_fields)]
-#[non_exhaustive]
-pub struct ReadoutPatch {
-    pub frame: Option<FrameSkin>,
-    pub label: Option<TextRoleSkin>,
-    pub padding_x: Option<f32>,
-    pub padding_y: Option<f32>,
-    pub size: Option<SizeSpec>,
-    pub spacing: Option<f32>,
-    pub tones: Option<ToneColors>,
-    pub value: Option<TextRoleSkin>,
-}
-
-impl ReadoutSkin {
-    /// Takes every field the patch restates, keeping the rest.
-    pub(crate) fn patch(&mut self, patch: ReadoutPatch) {
-        super::patch::patch_field(&mut self.tones, patch.tones);
-        super::patch::patch_field(&mut self.label, patch.label);
-        super::patch::patch_field(&mut self.value, patch.value);
-        super::patch::patch_field(&mut self.frame, patch.frame);
-        super::patch::patch_field(&mut self.size, patch.size);
-        super::patch::patch_field(&mut self.padding_x, patch.padding_x);
-        super::patch::patch_field(&mut self.padding_y, patch.padding_y);
-        super::patch::patch_field(&mut self.spacing, patch.spacing);
-    }
-}
-
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize, kithara_derive::SkinWalk)]
 #[serde(deny_unknown_fields)]
 #[non_exhaustive]
+#[skin(patch = ChipPatch)]
 pub struct ChipSkin {
     /// What a pivot chip outlines itself with, whichever face it wears.
     pub pivot_border: ColorRole,
@@ -542,65 +225,6 @@ pub struct ChipSkin {
     pub pivot_family_padding_y: f32,
     pub pivot_multiplier_padding_x: f32,
     pub pivot_multiplier_padding_y: f32,
-}
-
-/// What a skin may restate of [`ChipSkin`].
-#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
-#[serde(default, deny_unknown_fields)]
-#[non_exhaustive]
-pub struct ChipPatch {
-    pub active: Option<FaceSkin>,
-    pub active_frame: Option<FrameSkin>,
-    pub deck_text: Option<TextRoleSkin>,
-    pub idle: Option<FaceSkin>,
-    pub inactive_frame: Option<FrameSkin>,
-    pub padding_x: Option<f32>,
-    pub padding_y: Option<f32>,
-    pub pivot_border: Option<ColorRole>,
-    pub pivot_family_padding_x: Option<f32>,
-    pub pivot_family_padding_y: Option<f32>,
-    pub pivot_family_text: Option<TextRoleSkin>,
-    pub pivot_frame: Option<FrameSkin>,
-    pub pivot_multiplier_padding_x: Option<f32>,
-    pub pivot_multiplier_padding_y: Option<f32>,
-    pub pivot_multiplier_text: Option<TextRoleSkin>,
-    pub routing_text: Option<TextRoleSkin>,
-    pub size: Option<SizeSpec>,
-}
-
-impl ChipSkin {
-    /// Takes every field the patch restates, keeping the rest.
-    pub(crate) fn patch(&mut self, patch: ChipPatch) {
-        super::patch::patch_field(&mut self.deck_text, patch.deck_text);
-        super::patch::patch_field(&mut self.routing_text, patch.routing_text);
-        super::patch::patch_field(&mut self.active, patch.active);
-        super::patch::patch_field(&mut self.idle, patch.idle);
-        super::patch::patch_field(&mut self.pivot_border, patch.pivot_border);
-        super::patch::patch_field(&mut self.pivot_family_text, patch.pivot_family_text);
-        super::patch::patch_field(&mut self.pivot_multiplier_text, patch.pivot_multiplier_text);
-        super::patch::patch_field(&mut self.active_frame, patch.active_frame);
-        super::patch::patch_field(&mut self.inactive_frame, patch.inactive_frame);
-        super::patch::patch_field(&mut self.pivot_frame, patch.pivot_frame);
-        super::patch::patch_field(&mut self.size, patch.size);
-        super::patch::patch_field(&mut self.padding_x, patch.padding_x);
-        super::patch::patch_field(&mut self.padding_y, patch.padding_y);
-        super::patch::patch_field(
-            &mut self.pivot_family_padding_x,
-            patch.pivot_family_padding_x,
-        );
-        super::patch::patch_field(
-            &mut self.pivot_family_padding_y,
-            patch.pivot_family_padding_y,
-        );
-        super::patch::patch_field(
-            &mut self.pivot_multiplier_padding_x,
-            patch.pivot_multiplier_padding_x,
-        );
-        super::patch::patch_field(
-            &mut self.pivot_multiplier_padding_y,
-            patch.pivot_multiplier_padding_y,
-        );
-    }
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize, kithara_derive::SkinWalk)]
@@ -636,6 +260,7 @@ pub struct ButtonSkin {
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize, kithara_derive::SkinWalk)]
 #[serde(deny_unknown_fields)]
 #[non_exhaustive]
+#[skin(patch = NavPatch)]
 pub struct NavSkin {
     pub header_icon_color: ColorRole,
     pub idle_icon_color: ColorRole,
@@ -658,54 +283,10 @@ pub struct NavSkin {
     pub text_pad_x: f32,
 }
 
-/// What a skin may restate of [`NavSkin`].
-#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
-#[serde(default, deny_unknown_fields)]
-#[non_exhaustive]
-pub struct NavPatch {
-    pub header_height: Option<f32>,
-    pub header_icon_color: Option<ColorRole>,
-    pub header_icon_size: Option<f32>,
-    pub header_text_size: Option<f32>,
-    pub icon_box: Option<f32>,
-    pub icon_gap: Option<f32>,
-    pub icon_size: Option<f32>,
-    pub idle_icon_color: Option<ColorRole>,
-    pub idle_text_color: Option<ColorRole>,
-    pub item_height: Option<f32>,
-    pub marker_color: Option<ColorRole>,
-    pub marker_width: Option<f32>,
-    pub pad_y: Option<f32>,
-    pub selected_fill: Option<ColorRole>,
-    pub text: Option<TextRoleSkin>,
-    pub text_pad_x: Option<f32>,
-}
-
-impl NavSkin {
-    /// Takes every field the patch restates, keeping the rest.
-    pub(crate) fn patch(&mut self, patch: NavPatch) {
-        super::patch::patch_field(&mut self.header_icon_color, patch.header_icon_color);
-        super::patch::patch_field(&mut self.header_height, patch.header_height);
-        super::patch::patch_field(&mut self.header_icon_size, patch.header_icon_size);
-        super::patch::patch_field(&mut self.header_text_size, patch.header_text_size);
-        super::patch::patch_field(&mut self.icon_box, patch.icon_box);
-        super::patch::patch_field(&mut self.icon_gap, patch.icon_gap);
-        super::patch::patch_field(&mut self.icon_size, patch.icon_size);
-        super::patch::patch_field(&mut self.item_height, patch.item_height);
-        super::patch::patch_field(&mut self.marker_width, patch.marker_width);
-        super::patch::patch_field(&mut self.pad_y, patch.pad_y);
-        super::patch::patch_field(&mut self.text_pad_x, patch.text_pad_x);
-        super::patch::patch_field(&mut self.text, patch.text);
-        super::patch::patch_field(&mut self.selected_fill, patch.selected_fill);
-        super::patch::patch_field(&mut self.marker_color, patch.marker_color);
-        super::patch::patch_field(&mut self.idle_icon_color, patch.idle_icon_color);
-        super::patch::patch_field(&mut self.idle_text_color, patch.idle_text_color);
-    }
-}
-
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize, kithara_derive::SkinWalk)]
 #[serde(deny_unknown_fields)]
 #[non_exhaustive]
+#[skin(patch = TabLargePatch)]
 pub struct TabLargeSkin {
     pub idle_text_color: ColorRole,
     pub underline_color: ColorRole,
@@ -714,33 +295,6 @@ pub struct TabLargeSkin {
     pub pad_x: f32,
     pub pad_y: f32,
     pub underline_width: f32,
-}
-
-/// What a skin may restate of [`TabLargeSkin`].
-#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
-#[serde(default, deny_unknown_fields)]
-#[non_exhaustive]
-pub struct TabLargePatch {
-    pub height: Option<f32>,
-    pub idle_text_color: Option<ColorRole>,
-    pub pad_x: Option<f32>,
-    pub pad_y: Option<f32>,
-    pub text: Option<TextRoleSkin>,
-    pub underline_color: Option<ColorRole>,
-    pub underline_width: Option<f32>,
-}
-
-impl TabLargeSkin {
-    /// Takes every field the patch restates, keeping the rest.
-    pub(crate) fn patch(&mut self, patch: TabLargePatch) {
-        super::patch::patch_field(&mut self.height, patch.height);
-        super::patch::patch_field(&mut self.pad_x, patch.pad_x);
-        super::patch::patch_field(&mut self.pad_y, patch.pad_y);
-        super::patch::patch_field(&mut self.text, patch.text);
-        super::patch::patch_field(&mut self.idle_text_color, patch.idle_text_color);
-        super::patch::patch_field(&mut self.underline_color, patch.underline_color);
-        super::patch::patch_field(&mut self.underline_width, patch.underline_width);
-    }
 }
 
 macro_rules! define_text_skin {
