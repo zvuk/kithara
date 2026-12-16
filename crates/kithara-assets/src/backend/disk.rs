@@ -2,6 +2,7 @@
 #![cfg(not(target_arch = "wasm32"))]
 
 use std::{
+    fmt,
     fs,
     io::{self, Error as IoError, ErrorKind},
     path::{Path, PathBuf},
@@ -85,9 +86,15 @@ pub struct DiskAssetStore {
     released: Arc<ReleaseWaiters>,
 }
 
-#[derive(Debug, Default)]
+#[derive(Default)]
 struct ReleaseWaiters {
     waiters: Mutex<Vec<mpsc::Sender<()>>>,
+}
+
+impl fmt::Debug for ReleaseWaiters {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ReleaseWaiters").finish_non_exhaustive()
+    }
 }
 
 impl Drop for DiskAssetStore {
