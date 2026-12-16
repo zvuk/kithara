@@ -588,15 +588,16 @@ async fn concurrent_extensionless_hls_probes_agree_on_hls() {
     .await;
 
     let first_input = config(server.url("/stream"));
-    let second_input = ResourceConfig::for_src(ResourceSrc::Url(server.url("/stream")))
-        .store(first_input.store.clone())
-        .downloader(
-            first_input
-                .downloader
-                .clone()
-                .expect("test config downloader"),
-        )
-        .build();
+    let second_input =
+        ResourceConfig::<TestPools>::for_src(ResourceSrc::Url(server.url("/stream")))
+            .store(first_input.store.clone())
+            .downloader(
+                first_input
+                    .downloader
+                    .clone()
+                    .expect("test config downloader"),
+            )
+            .build();
 
     let first =
         kithara_platform::tokio::task::spawn(Resource::probe_metadata(first_input, pools()));
@@ -722,13 +723,14 @@ async fn initial_file_seek_cancels_a_stalled_body_and_drops_cross_origin_credent
     let mut input = config(origin.url("/stream"));
     input.headers = Some(credentials());
     input.file.look_ahead_bytes = look_ahead;
-    let redirected_key = ResourceConfig::for_src(ResourceSrc::Url(destination.url("/entry")))
-        .store(input.store.clone())
-        .build()
-        .asset_key(&AssetResource::Source {
-            extension: "bin".to_owned(),
-        })
-        .expect("redirected file cache key");
+    let redirected_key =
+        ResourceConfig::<TestPools>::for_src(ResourceSrc::Url(destination.url("/entry")))
+            .store(input.store.clone())
+            .build()
+            .asset_key(&AssetResource::Source {
+                extension: "bin".to_owned(),
+            })
+            .expect("redirected file cache key");
     let (mut source, store, key, effective_src) = open_initial_file(input).await;
     assert_eq!(effective_src, ResourceSrc::Url(destination.url("/entry")));
     assert_ne!(key, redirected_key);

@@ -144,17 +144,6 @@ where
         }
     }
 
-    pub(crate) fn attach_pending_resource(
-        &self,
-        key: &ResourceKey,
-        entry: Arc<DemandEntry>,
-        store: AssetStore<S>,
-        remove: RemoveResource,
-        acquire: impl FnOnce() -> AssetsResult<ResourceAcquisition<S>>,
-    ) -> AssetsResult<AcquisitionResult<ResourceAttachment<S>, AssetReader<S>>> {
-        self.attach_pending_resource_with_context(key, entry, store, remove, None, acquire)
-    }
-
     pub(crate) fn attach_pending_resource_with_context(
         &self,
         key: &ResourceKey,
@@ -287,11 +276,12 @@ mod tests {
                 Err(AssetsError::InvalidKey)
             });
             let acquisition = index
-                .attach_pending_resource(
+                .attach_pending_resource_with_context(
                     &key,
                     entry(0, None),
                     store.clone(),
                     Arc::clone(&remove),
+                    None,
                     || store.acquire_resource(&key, None),
                 )
                 .expect("initial attachment");
@@ -328,10 +318,14 @@ mod tests {
                 store.contains_range(&key, 0..4),
                 "failed canonical cleanup must not hide an earlier physical remove"
             );
-            let successor =
-                index.attach_pending_resource(&key, entry(0, None), store.clone(), remove, || {
-                    store.acquire_resource(&key, None)
-                });
+            let successor = index.attach_pending_resource_with_context(
+                &key,
+                entry(0, None),
+                store.clone(),
+                remove,
+                None,
+                || store.acquire_resource(&key, None),
+            );
             let Err(AssetsError::Storage(StorageError::Io(error))) = successor else {
                 panic!("successor must receive typed cleanup failure");
             };
@@ -430,9 +424,14 @@ mod tests {
             let remove_store = store.clone();
             let remove: RemoveResource = Arc::new(move |key| remove_store.remove_resource(key));
             let acquisition = index
-                .attach_pending_resource(key, entry, store.clone(), remove, || {
-                    store.acquire_resource(key, None)
-                })
+                .attach_pending_resource_with_context(
+                    key,
+                    entry,
+                    store.clone(),
+                    remove,
+                    None,
+                    || store.acquire_resource(key, None),
+                )
                 .expect("test attachment");
             let AcquisitionResult::Pending(attachment) = acquisition else {
                 panic!("test resource must be active");
@@ -846,11 +845,12 @@ mod tests {
                 let remove_store = follower_store.clone();
                 let acquire_store = follower_store.clone();
                 let acquire_key = follower_key.clone();
-                follower_index.attach_pending_resource(
+                follower_index.attach_pending_resource_with_context(
                     &follower_key,
                     entry(0, None),
                     follower_store,
                     Arc::new(move |key| remove_store.remove_resource(key)),
+                    None,
                     move || acquire_store.acquire_resource(&acquire_key, None),
                 )
             });
