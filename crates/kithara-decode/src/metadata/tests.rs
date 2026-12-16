@@ -403,11 +403,8 @@ fn bmp_validation_checks_required_pixel_payload_length() {
 fn bmp_rle(compression: u32, bpp: u16, payload: &[u8]) -> Vec<u8> {
     let mut bytes = vec![0u8; 54 + payload.len()];
     bytes[0..2].copy_from_slice(b"BM");
-    bytes[2..6].copy_from_slice(
-        &u32::try_from(bytes.len())
-            .expect("fixture size")
-            .to_le_bytes(),
-    );
+    let size = u32::try_from(bytes.len()).expect("fixture size");
+    bytes[2..6].copy_from_slice(&size.to_le_bytes());
     bytes[10..14].copy_from_slice(&54u32.to_le_bytes());
     bytes[14..18].copy_from_slice(&40u32.to_le_bytes());
     bytes[18..22].copy_from_slice(&2i32.to_le_bytes());
