@@ -1,4 +1,4 @@
-use std::{collections::HashSet, path::PathBuf};
+use std::path::PathBuf;
 
 use anyhow::Result;
 #[cfg(test)]
@@ -7,9 +7,7 @@ use clap::Args;
 use kithara_devtools_context::{Ctx, common::scope::Scope, util::ensure_clean_tree};
 use kithara_devtools_ratchet::{
     Namespace,
-    command::{
-        CheckRun, OutputOptions, check_in_filter, prepare_run, registry_filter, select_checks,
-    },
+    command::{CheckRun, OutputOptions, prepare_run, select_requested},
     scan::Scan,
     thresholds::register_plugins,
 };
@@ -95,8 +93,7 @@ pub fn run_with_checks(
         redundant_accessors: Some(redundant_accessors),
         ..ctx
     };
-    let filter = registry_filter(Namespace::Idioms, &registry, &args.check)?;
-    let selected = select_checks(registry.iter().map(Box::as_ref), &filter);
+    let selected = select_requested(Namespace::Idioms, &registry, &args.check)?;
     let exclude = &workspace.config.lint_exclude;
     let run = CheckRun {
         output,
@@ -109,7 +106,7 @@ pub fn run_with_checks(
     };
     ctx.with_fixes(
         args.fix,
-        |ctx| run_fix(&registry, &filter, ctx, args.allow_dirty),
+        |ctx| run_fix(&selected, ctx, args.allow_dirty),
         |ctx| {
             run.execute(ctx, &selected, |batch| {
                 selected.par_iter().map(|check| batch.run(*check)).collect()
@@ -119,8 +116,7 @@ pub fn run_with_checks(
 }
 
 fn run_fix(
-    registry: &[Box<dyn Check<IdiomsConfig> + '_>],
-    filter: &Option<HashSet<&str>>,
+    selected: &[&dyn Check<IdiomsConfig>],
     ctx: &Context<'_>,
     allow_dirty: bool,
 ) -> Result<()> {
@@ -128,10 +124,7 @@ fn run_fix(
     let mut writes = 0;
     let mut changes = Vec::new();
     let mut skipped = Vec::new();
-    for check in registry {
-        if !check_in_filter(check.id(), filter) {
-            continue;
-        }
+    for check in selected {
         let effective_scope = check.policy().scope(ctx.scope);
         let check_ctx = Context {
             scope: &effective_scope,

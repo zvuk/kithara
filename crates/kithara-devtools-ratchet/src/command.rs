@@ -436,6 +436,20 @@ where
         .collect()
 }
 
+/// Select requested checks in registration order, deduplicating repeated ids.
+/// Returned checks borrow the registry independently of the request strings.
+///
+/// # Errors
+/// Returns a namespace-specific error for an unregistered requested id.
+pub fn select_requested<'r, 'o: 'r, C: CheckConfig>(
+    namespace: Namespace,
+    registry: &'r [Box<dyn Check<C> + 'o>],
+    requested: &[String],
+) -> Result<Vec<&'r (dyn Check<C> + 'o)>> {
+    let filter = registry_filter(namespace, registry, requested)?;
+    Ok(select_checks(registry.iter().map(Box::as_ref), &filter))
+}
+
 /// Noun used in `unknown ...: '...'` errors for `--check`.
 #[must_use]
 pub const fn unknown_check_label(namespace: Namespace) -> &'static str {
@@ -655,5 +669,31 @@ mod tests {
             selected.iter().map(|check| check.id()).collect::<Vec<_>>(),
             ["a", "c"]
         );
+    }
+
+    #[test]
+    fn selected_checks_outlive_requests_and_deduplicate_in_registry_order() {
+        let registry: Vec<Box<dyn Check>> = vec![
+            Box::new(StubCheck("a")),
+            Box::new(StubCheck("b")),
+            Box::new(StubCheck("c")),
+        ];
+        let selected = {
+            let requested = ["c".to_owned(), "a".to_owned(), "a".to_owned()];
+            select_requested(Namespace::Style, &registry, &requested).expect("known ids")
+        };
+        assert_eq!(
+            selected.iter().map(|check| check.id()).collect::<Vec<_>>(),
+            ["a", "c"]
+        );
+    }
+
+    #[test]
+    fn requested_checks_reject_unknown_with_namespace_label() {
+        let registry: Vec<Box<dyn Check>> = vec![Box::new(StubCheck("a"))];
+        let error = select_requested(Namespace::Style, &registry, &["missing".to_owned()])
+            .err()
+            .expect("unknown id must fail");
+        assert_eq!(error.to_string(), "unknown style check id: 'missing'");
     }
 }

@@ -1,4 +1,4 @@
-use std::{collections::HashSet, path::PathBuf};
+use std::path::PathBuf;
 
 use anyhow::Result;
 #[cfg(test)]
@@ -7,9 +7,7 @@ use clap::Args;
 use kithara_devtools_context::{Ctx, common::scope::Scope};
 use kithara_devtools_ratchet::{
     Namespace,
-    command::{
-        CheckRun, OutputOptions, check_in_filter, prepare_run, registry_filter, select_checks,
-    },
+    command::{CheckRun, OutputOptions, prepare_run, select_requested},
     scan::Scan,
     thresholds::register_plugins,
 };
@@ -94,8 +92,7 @@ pub fn run_with_checks(
     let scope = Scope::new(args.crates.clone(), args.paths.clone()).with_metadata(metadata);
 
     let ctx = Context::new(&config, metadata, &workspace_root, &scope, scan, indexes);
-    let filter = registry_filter(Namespace::Style, &registry, &args.check)?;
-    let selected = select_checks(registry.iter().map(Box::as_ref), &filter);
+    let selected = select_requested(Namespace::Style, &registry, &args.check)?;
     let exclude = &workspace.config.lint_exclude;
     let run = CheckRun {
         output,
@@ -108,7 +105,7 @@ pub fn run_with_checks(
     };
     ctx.with_fixes(
         args.fix,
-        |ctx| run_fix(&registry, &filter, ctx, args.allow_dirty),
+        |ctx| run_fix(&selected, ctx, args.allow_dirty),
         |ctx| {
             run.execute(ctx, &selected, |batch| {
                 selected.par_iter().map(|check| batch.run(*check)).collect()
@@ -122,8 +119,7 @@ pub fn run_with_checks(
 /// ran before it, as a reorder that moves associated consts ahead of spaced
 /// methods leaves those methods touching for `declaration_spacing`.
 fn run_fix(
-    registry: &[Box<dyn Check<StyleConfig> + '_>],
-    filter: &Option<HashSet<&str>>,
+    selected: &[&dyn Check<StyleConfig>],
     ctx: &Context<'_>,
     allow_dirty: bool,
 ) -> Result<()> {
@@ -139,10 +135,7 @@ fn run_fix(
     for pass in 1..=MAX_PASSES {
         all_skipped.clear();
         let mut pass_writes = 0_usize;
-        for check in registry {
-            if !check_in_filter(check.id(), filter) {
-                continue;
-            }
+        for check in selected {
             if !check.is_fixable() {
                 all_skipped.push(format!(
                     "style/{}: check '{}' has no autofix",
@@ -220,7 +213,11 @@ mod tests {
             config: &config,
         };
 
-        run_fix(&registry(), &Some(HashSet::from(checks)), &ctx, true).expect("fix");
+        let registry = registry();
+        let requested = checks.map(str::to_owned);
+        let selected =
+            select_requested(Namespace::Style, &registry, &requested).expect("known ids");
+        run_fix(&selected, &ctx, true).expect("fix");
         fs::read_to_string(&path).expect("read")
     }
 
