@@ -123,6 +123,19 @@ where
         self.rebuild_queue(from_seg, (from_seg > first).then_some(first));
     }
 
+    /// A reader found bytes the index still vouched for, and the store could
+    /// not open them. The fetch that filled the slot has already left the
+    /// plan, so put it back on the plan that is current now.
+    pub(in crate::variant) fn requeue_lost(&self, planned: PlannedFetch) {
+        if !self.flow.queue.requeue_current(planned) {
+            debug!(
+                variant = self.variant,
+                ?planned,
+                "lost segment stayed off the plan"
+            );
+        }
+    }
+
     /// Put a fetch that failed recoverably back on the plan.
     ///
     /// Freeing the slot is only half of it: dispatch popped the entry when it
