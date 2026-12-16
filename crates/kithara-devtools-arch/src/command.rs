@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeSet, HashSet},
+    collections::BTreeSet,
     path::{Path, PathBuf},
 };
 
@@ -9,9 +9,7 @@ use clap::Args;
 use kithara_devtools_context::{Ctx, common::scope::Scope};
 use kithara_devtools_ratchet::{
     Namespace,
-    command::{
-        CheckRun, OutputOptions, check_in_filter, prepare_run, registry_filter, select_checks,
-    },
+    command::{CheckRun, OutputOptions, prepare_run, select_requested},
     thresholds::register_plugins,
 };
 use rayon::prelude::*;
@@ -135,13 +133,12 @@ pub fn run_with_checks(
 
     let ctx = Context::new(&config, metadata, &workspace_root, &scope, scan, indexes);
 
-    let filter = registry_filter(Namespace::Arch, &registry, &args.check)?;
+    let selected = select_requested(Namespace::Arch, &registry, &args.check)?;
 
     if args.fix {
-        return run_fix(&registry, &filter, &ctx, args.apply);
+        return run_fix(&selected, &ctx, args.apply);
     }
 
-    let selected = select_checks(registry.iter().map(Box::as_ref), &filter);
     let exclude = &workspace.config.lint_exclude;
     CheckRun {
         output,
@@ -157,17 +154,9 @@ pub fn run_with_checks(
     })
 }
 
-fn run_fix(
-    registry: &[Box<dyn Check<ArchConfig> + '_>],
-    filter: &Option<HashSet<&str>>,
-    ctx: &Context<'_>,
-    apply: bool,
-) -> Result<()> {
+fn run_fix(selected: &[&dyn Check<ArchConfig>], ctx: &Context<'_>, apply: bool) -> Result<()> {
     let mut outcome = kithara_devtools_ratchet::fix::FixOutcome::default();
-    for check in registry {
-        if !check_in_filter(check.id(), filter) {
-            continue;
-        }
+    for check in selected {
         if !check.is_fixable() {
             continue;
         }
