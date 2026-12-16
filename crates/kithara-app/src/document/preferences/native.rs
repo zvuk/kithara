@@ -177,8 +177,8 @@ impl Preferences {
         Self::edit_path(&mut candidate, key, value);
         Config::validate_preferences(&self.base, &candidate, &crate::baked::secret)?;
         let text = serde_yaml_ng::to_string(&candidate).map_err(|source| LoadError::Parse {
-            path: self.path.clone(),
             source,
+            path: self.path.clone(),
         })?;
         let parent = self
             .path
@@ -198,14 +198,14 @@ impl Preferences {
             Ok(directory)
         };
         let directory = persist().map_err(|source| LoadError::Read {
-            path: self.path.clone(),
             source,
+            path: self.path.clone(),
         })?;
         self.patch = candidate;
         #[cfg(unix)]
         sync_dir(&directory).map_err(|source| LoadError::Durability {
-            path: self.path.clone(),
             source,
+            path: self.path.clone(),
         })?;
         #[cfg(not(unix))]
         let () = directory;
