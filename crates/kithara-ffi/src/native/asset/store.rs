@@ -255,7 +255,7 @@ mod tests {
         let mut closing = Box::pin(store.shutdown());
         {
             let mut context = std::task::Context::from_waker(std::task::Waker::noop());
-            assert!(std::future::Future::poll(closing.as_mut(), &mut context).is_pending());
+            assert!(closing.as_mut().poll(&mut context).is_pending());
         }
         assert!(store.handle().is_err(), "shutdown refuses a new owner");
         drop(other);
