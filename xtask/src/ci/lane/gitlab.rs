@@ -11,10 +11,10 @@ use anyhow::{Context, Result, ensure};
 use clap::Args;
 use kithara_devtools::Ctx;
 
-use crate::config::{AfterDraft, CiCheckKind, CiLaneConfig, CiProjectConfig, KitharaExt};
-
-const OUTPUT: &str = ".gitlab/ci/catalog.yml";
-const REVIEW: [&str; 3] = ["branch", "merge-request", "quarantine"];
+use crate::{
+    config::{AfterDraft, CiCheckKind, CiLaneConfig, CiProjectConfig, KitharaExt},
+    consts,
+};
 
 #[derive(Debug, Args)]
 pub(crate) struct GitlabArgs {
@@ -27,7 +27,7 @@ pub(crate) fn run(args: &GitlabArgs, ctx: &Ctx) -> Result<()> {
     let ext = KitharaExt::from_ctx(ctx)?;
     ext.ci.validate()?;
     let expected = render(&ext.ci, &ctx.root)?;
-    let path = ctx.root.join(OUTPUT);
+    let path = ctx.root.join(consts::GITLAB_CATALOG_OUTPUT);
     if args.check {
         ensure!(
             fs::read_to_string(path)? == expected,
@@ -50,7 +50,7 @@ pub(crate) fn manual(ctx: &Ctx) -> Result<()> {
             let lane = &ext.ci.lanes[name];
             (name, super::plan::catalog::commands(lane, "platforms"))
         })
-        .collect::<std::collections::BTreeMap<_, _>>();
+        .collect::<BTreeMap<_, _>>();
     let unavailable = ext
         .ci
         .lanes
@@ -61,7 +61,7 @@ pub(crate) fn manual(ctx: &Ctx) -> Result<()> {
                 .as_ref()
                 .map(|reason| (name, reason))
         })
-        .collect::<std::collections::BTreeMap<_, _>>();
+        .collect::<BTreeMap<_, _>>();
     let directory = ctx.root.join(".ci-artifacts");
     fs::create_dir_all(&directory)?;
     fs::write(
@@ -73,6 +73,7 @@ pub(crate) fn manual(ctx: &Ctx) -> Result<()> {
     Ok(())
 }
 
+#[derive(Clone, Copy)]
 enum RuleMode {
     Protected,
     Automatic,
@@ -387,7 +388,7 @@ fn render_membership(lane: &CiLaneConfig, output: &mut String) -> Result<()> {
 
 fn render_kind(lane: &CiLaneConfig, kind: &str, output: &mut String) -> Result<()> {
     let native = &lane.gitlab;
-    let review = REVIEW.contains(&kind);
+    let review = consts::REVIEW_KINDS.contains(&kind);
     let automatic = lane
         .semantics
         .as_ref()
@@ -614,7 +615,7 @@ fn schedule(config: &CiProjectConfig, root: &Path, output: &mut String) -> Resul
     let stages = pipeline_stages(root)?;
     let definitions = gitlab_definitions(root)?;
     let shared = shared_nightly_jobs(config)?;
-    let mut previous = None;
+    let mut previous: Option<&str> = None;
     for entrypoint in &config.planning.scheduled_devices {
         ensure!(
             config.planning.bindings.contains_key(entrypoint),
@@ -731,7 +732,7 @@ mod tests {
     fn committed_rules_match_the_catalog() {
         let config = KitharaExt::load(&root()).unwrap();
         assert_eq!(
-            fs::read_to_string(root().join(OUTPUT)).unwrap(),
+            fs::read_to_string(root().join(consts::GITLAB_CATALOG_OUTPUT)).unwrap(),
             render(&config.ci, &root()).unwrap()
         );
     }
