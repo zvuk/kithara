@@ -146,12 +146,7 @@ pub fn run_with_checks(
 
     let mut report = Report::default();
     for (check, (_, violations)) in selected.iter().zip(outcomes) {
-        report.extend_with_autofix(
-            violations,
-            check
-                .autofix_hint(kithara_devtools_ratchet::Namespace::Idioms)
-                .as_deref(),
-        );
+        report.extend_with_autofix(violations, check.autofix_hint(Namespace::Idioms).as_deref());
     }
 
     let Some(diff) = execution::baseline(

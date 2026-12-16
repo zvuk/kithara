@@ -57,12 +57,11 @@ impl Violation {
 impl Severity {
     /// Construct a finding with an explicitly configured severity.
     #[must_use]
-    pub fn violation(
-        self,
-        check: &'static str,
-        key: impl Into<String>,
-        message: impl Into<String>,
-    ) -> Violation {
+    pub fn violation<K, M>(self, check: &'static str, key: K, message: M) -> Violation
+    where
+        K: Into<String>,
+        M: Into<String>,
+    {
         Violation {
             autofix: None,
             check,

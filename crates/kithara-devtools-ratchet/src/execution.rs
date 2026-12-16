@@ -99,12 +99,15 @@ pub fn run_checks<C: CheckConfig>(
 ///
 /// # Errors
 /// Returns the first fix error, after delivering prior outcomes to the caller.
-pub fn fix_checks<C: CheckConfig>(
+pub fn fix_checks<C: CheckConfig, F>(
     selected: &[&dyn Check<C>],
     ctx: &CheckContext<'_, C>,
     apply: bool,
-    mut outcome: impl FnMut(&dyn Check<C>, Option<FixOutcome>),
-) -> Result<()> {
+    mut outcome: F,
+) -> Result<()>
+where
+    F: FnMut(&dyn Check<C>, Option<FixOutcome>),
+{
     for &check in selected {
         let result = if check.is_fixable() {
             let scope = check.policy().scope(ctx.scope);
