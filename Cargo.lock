@@ -5789,6 +5789,7 @@ dependencies = [
  "criterion",
  "delegate",
  "derive-where",
+ "ebur128",
  "fieldwork",
  "firewheel",
  "kithara-bufpool",

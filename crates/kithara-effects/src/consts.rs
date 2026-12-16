@@ -98,10 +98,6 @@ pub(crate) const SUB_MONO_SMOOTHING: SmootherConfig = SmootherConfig {
 pub(crate) const GLUE_MAX_REDUCTION_DB: f64 = 6.0;
 pub(crate) const GLUE_ATTACK_SECONDS: f64 = 0.030;
 pub(crate) const GLUE_ATTACK_POLE_FACTOR: f64 = 2.146_193_220_620_583;
-pub(crate) const GLUE_POWER_SECONDS: f64 = 0.040;
-/// Learned loudness compensation changes slowly on active audio and is retained
-/// across silent gaps. The current power ratio bounds what may actually apply.
-pub(crate) const GLUE_MAKEUP_SECONDS: f64 = 0.300;
+pub(crate) const GLUE_RELEASE_SECONDS: f64 = 0.250;
+pub(crate) const GLUE_MAKEUP_SECONDS: f64 = 1.0;
 pub(crate) const GLUE_KNEE_DB: f64 = 6.0;
-pub(crate) const GLUE_SILENT_POWER: f64 = 1e-24;
-pub(crate) const GLUE_SETTLED_DB: f64 = 1e-9;

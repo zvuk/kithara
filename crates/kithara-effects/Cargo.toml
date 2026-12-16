@@ -46,6 +46,7 @@ kithara-test-fixtures = { workspace = true, default-features = false, features =
 kithara-test-utils = { path = "../kithara-test-utils", features = ["test", "mock"] }
 
 criterion = { workspace = true }
+ebur128 = { workspace = true }
 metabench = { workspace = true }
 serde_json = { workspace = true }
 

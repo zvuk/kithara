@@ -1,8 +1,12 @@
 use std::num::NonZeroU32;
 
 use kithara_bufpool::PoolRegion;
-use kithara_dsp::param::{MIN_SETTLE_RATIO, SmoothedParam64, SmootherConfig};
-use num_traits::ToPrimitive;
+use kithara_dsp::{
+    envelope::PeakHold,
+    filter::FilterError,
+    multiply_in_place,
+    param::{MIN_SETTLE_RATIO, SmoothedParam64, SmootherConfig},
+};
 
 use super::{Amount, GlueCompressorConfig, GlueCompressorParam, dynamics::Dynamics};
 use crate::{DeckEffect, FxParamChange, FxParamDescriptor, FxParamMapping, FxParamUnit};
@@ -17,26 +21,21 @@ pub enum GlueCompressorError {
     Shape,
     #[error("glue compressor parameter {index} rejects value {value}")]
     Parameter { index: usize, value: f64 },
-    #[error("glue compressor tempo must be finite and between 1 and 1000 BPM, got {0}")]
-    Tempo(f64),
+    #[error(transparent)]
+    Filter(#[from] FilterError),
     #[error("glue compressor amount bounds do not form a valid native domain")]
     ParameterDomain,
 }
 
-/// Stereo bus compressor with a linked full-band detector, a 6 dB reduction
-/// cap and slow power-matched automatic make-up. This processor has no lookahead
-/// or limiting. The reduction meter measures attenuation before make-up.
-/// Tempo defaults to 120 BPM; the caller supplies session tempo before a block.
-/// Effective amount uses a 30 ms smoother, settling within 0.075 percent of
-/// its span. Each frame advances and settles the amount before processing;
-/// the first zero frame copies input bits and discards stale processing history.
+/// Stereo bus compressor with a linked detector, a 30 ms attack, fixed 250 ms
+/// release and a 6 dB reduction cap. Automatic make-up averages applied reduction
+/// over one second. Amount changes glide over 30 ms; exact bypass resumes once
+/// Amount is zero and both reduction and make-up are below 0.01 dB.
 #[derive(Debug)]
 #[non_exhaustive]
 pub struct GlueCompressor {
-    sample_rate: NonZeroU32,
     max_rate: NonZeroU32,
     amount: SmoothedParam64,
-    eighth_seconds: f64,
     dynamics: Dynamics,
     parameters: [FxParamDescriptor; 1],
 }
@@ -53,10 +52,11 @@ impl<S> crate::FxSlot<S> for GlueCompressorConfig {
 }
 
 impl GlueCompressor {
-    /// Prepares fixed-size state for rates through `max_rate`, with 120 BPM context.
+    /// Prepares fixed-size state for rates through `max_rate`.
     ///
     /// # Errors
-    /// Refuses a maximum below `rate` or an invalid native parameter domain.
+    /// Refuses a maximum below `rate`, an invalid native parameter domain, or
+    /// a rate whose make-up coefficient cannot be represented below unity.
     pub fn new(
         rate: NonZeroU32,
         max_rate: NonZeroU32,
@@ -71,9 +71,7 @@ impl GlueCompressor {
             Some(FxParamMapping::Linear),
         )
         .ok_or(GlueCompressorError::ParameterDomain)?;
-        let eighth_seconds = 30.0 / 120.0;
         Ok(Self {
-            sample_rate: rate,
             max_rate,
             amount: SmoothedParam64::new(
                 f64::from(config.amount()),
@@ -84,8 +82,7 @@ impl GlueCompressor {
                 },
                 rate,
             ),
-            eighth_seconds,
-            dynamics: Dynamics::new(rate, eighth_seconds),
+            dynamics: Dynamics::new(rate)?,
             parameters: [amount],
         })
     }
@@ -96,8 +93,7 @@ impl GlueCompressor {
         &self.parameters
     }
 
-    /// Retargets effective amount without a step in gain. Reaching zero discards
-    /// detector and power history at the first bypass frame.
+    /// Retargets effective amount without a step in gain.
     ///
     /// # Errors
     /// Refuses undeclared indices or non-finite/out-of-range amounts unchanged.
@@ -115,46 +111,31 @@ impl GlueCompressor {
         Ok(())
     }
 
-    /// Supplies session context before processing a block, including mid-release
-    /// tempo changes. The new eighth-note release preserves the current envelope.
-    ///
-    /// # Errors
-    /// Refuses non-finite BPM or values outside 1..=1000 without changing timing.
-    pub fn set_tempo_bpm(&mut self, bpm: f64) -> Result<(), GlueCompressorError> {
-        if !bpm.is_finite() || !(1.0..=1000.0).contains(&bpm) {
-            return Err(GlueCompressorError::Tempo(bpm));
-        }
-        self.eighth_seconds = 30.0 / bpm;
-        self.dynamics.retune(self.sample_rate, self.eighth_seconds);
-        Ok(())
+    /// Clears detector and make-up history and settles Amount at its target.
+    pub fn reset(&mut self) {
+        self.dynamics.reset();
+        self.amount.reset_to_target();
     }
 
-    /// Largest compression attenuation in dB since the last call; consumes the report.
-    #[must_use]
-    pub fn take_gain_reduction_db(&mut self) -> f64 {
-        self.dynamics.take_reduction_db()
-    }
-
-    /// Retunes timing while preserving the envelope, meter and loudness estimate.
+    /// Retunes timing while preserving the envelope, make-up history and Amount target.
     ///
     /// # Errors
-    /// Refuses rates above the prepared maximum without changing state.
+    /// Refuses rates above the prepared maximum or unrepresentable filter
+    /// coefficients without changing state.
     pub fn retune(&mut self, rate: NonZeroU32) -> Result<(), GlueCompressorError> {
         if rate > self.max_rate {
             return Err(GlueCompressorError::SampleRate(rate));
         }
-        self.sample_rate = rate;
+        self.dynamics.retune(rate)?;
         self.amount.update_sample_rate(rate);
-        self.dynamics.retune(rate, self.eighth_seconds);
         Ok(())
     }
 
-    /// Writes linked stereo compression. The first zero effective-amount frame
-    /// copies every input bit, independently of residual detector state.
-    /// Non-finite active frames become stereo silence without poisoning history.
+    /// Writes linked stereo compression. Non-finite detector inputs independently
+    /// count as zero; the shared gain applies to the original samples.
     ///
     /// # Errors
-    /// Refuses unequal lengths before changing output, timing or the meter.
+    /// Refuses unequal lengths before changing output or timing.
     pub fn process(
         &mut self,
         input: [&[f32]; 2],
@@ -169,26 +150,24 @@ impl GlueCompressor {
             self.amount.next_smoothed();
             self.amount.settle();
             let amount = self.amount.current_value();
-            if amount == 0.0 {
-                self.dynamics.bypass();
-                *l = a;
-                *r = b;
-                continue;
+            let detector = [a, b].map(|sample| {
+                if sample.is_finite() {
+                    sample.abs()
+                } else {
+                    0.0
+                }
+            });
+            let mut peak = [detector[0]];
+            PeakHold::link(&detector[1..], &mut peak);
+            let gain = self.dynamics.gain(f64::from(peak[0]), amount)?;
+            *l = a;
+            *r = b;
+            if let Some(gain) = gain {
+                multiply_in_place(std::slice::from_mut(l), &[gain]);
+                multiply_in_place(std::slice::from_mut(r), &[gain]);
+            } else {
+                self.reset();
             }
-            let (a, b) = if a.is_finite() && b.is_finite() {
-                (f64::from(a), f64::from(b))
-            } else {
-                (0.0, 0.0)
-            };
-            let peak = a.abs().max(b.abs());
-            let gain = self.dynamics.gain(peak, (a * a + b * b) * 0.5, amount);
-            let gain = if peak * gain > f64::from(f32::MAX) {
-                f64::from(f32::MAX) / peak
-            } else {
-                gain
-            };
-            *l = (a * gain).to_f32().unwrap_or(0.0);
-            *r = (b * gain).to_f32().unwrap_or(0.0);
         }
         Ok(())
     }

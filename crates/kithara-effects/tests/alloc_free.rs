@@ -364,7 +364,7 @@ fn eq_stereo_process_retune_gain_moves_and_layout_swap_never_allocate() {
 }
 
 #[kithara::test(native)]
-fn glue_compressor_process_controls_reports_and_retune_never_allocate() {
+fn glue_compressor_process_controls_reset_tail_and_retune_never_allocate() {
     let mut effect = GlueCompressor::new(
         NonZeroU32::new(48_000).unwrap(),
         NonZeroU32::new(96_000).unwrap(),
@@ -378,26 +378,25 @@ fn glue_compressor_process_controls_reports_and_retune_never_allocate() {
     assert_no_alloc(|| {
         for hz in [44_100, 48_000, 96_000, 1] {
             DeckEffect::update_sample_rate(&mut effect, NonZeroU32::new(hz).unwrap());
-            for bpm in [100.0, 125.0, 150.0] {
-                effect.set_tempo_bpm(bpm).unwrap();
-                for amount in [0.0, 1.0, 0.3] {
-                    DeckEffect::set(
+            for amount in [0.0, 1.0, 0.3] {
+                DeckEffect::set(
+                    &mut effect,
+                    FxParamChange {
+                        index: GlueCompressorParam::Amount as usize,
+                        value: amount,
+                    },
+                );
+                for frames in [0, 1, 37, 513, 4096] {
+                    DeckEffect::process(
                         &mut effect,
-                        FxParamChange {
-                            index: GlueCompressorParam::Amount as usize,
-                            value: amount,
-                        },
+                        [&input[..frames], &input[..frames]],
+                        [&mut left[..frames], &mut right[..frames]],
                     );
-                    for frames in [0, 1, 37, 513, 4096] {
-                        DeckEffect::process(
-                            &mut effect,
-                            [&input[..frames], &input[..frames]],
-                            [&mut left[..frames], &mut right[..frames]],
-                        );
-                        assert!(effect.take_gain_reduction_db() <= 6.0);
-                    }
-                    DeckEffect::process(&mut effect, [&silence, &silence], [&mut left, &mut right]);
+                    assert!(effect.tail_exhausted());
                 }
+                DeckEffect::process(&mut effect, [&silence, &silence], [&mut left, &mut right]);
+                assert!(effect.tail_exhausted());
+                effect.reset();
             }
         }
     });
