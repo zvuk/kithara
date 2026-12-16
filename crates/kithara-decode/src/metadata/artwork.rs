@@ -114,9 +114,7 @@ fn next_jpeg_marker(rest: &[u8]) -> Option<(u8, &[u8])> {
     while tail.first() == Some(&0xff) {
         tail = &tail[1..];
     }
-    let Some((&marker, tail)) = tail.split_first() else {
-        return None;
-    };
+    let (&marker, tail) = tail.split_first()?;
     Some((marker, tail))
 }
 
@@ -134,9 +132,7 @@ fn valid_jpeg_scan(segment: &[u8]) -> bool {
 
 fn skip_jpeg_entropy(mut rest: &[u8]) -> Option<&[u8]> {
     loop {
-        let Some(index) = rest.iter().position(|byte| *byte == 0xff) else {
-            return None;
-        };
+        let index = rest.iter().position(|byte| *byte == 0xff)?;
         rest = &rest[index..];
         let mut marker_index = 1;
         while rest.get(marker_index) == Some(&0xff) {
