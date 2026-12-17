@@ -17,6 +17,7 @@ mod reload_tests;
 pub(crate) mod retained;
 #[cfg(test)]
 pub(crate) mod rig;
+mod settings;
 mod subscription;
 #[cfg(test)]
 mod test_fixture;

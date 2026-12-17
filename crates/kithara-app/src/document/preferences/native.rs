@@ -5,15 +5,8 @@ use serde_yaml_ng::{Mapping, Value};
 
 use super::{
     super::{Config, LoadError},
-    ApplyClass,
+    ApplyClass, admitted,
 };
-
-mod consts {
-    use super::ApplyClass;
-
-    /// The admitted document keys and their application contract.
-    pub(super) const KEYS: &[(&str, ApplyClass)] = &[("app.eq_bands", ApplyClass::Now)];
-}
 
 /// The user layer, validated against the same schema as the lower layers.
 #[derive(Clone, Debug, fieldwork::Fieldwork)]
@@ -21,20 +14,25 @@ mod consts {
 pub(crate) struct Preferences {
     #[field(get)]
     path: PathBuf,
+    #[field(get)]
     base: Value,
     #[field(get)]
     patch: Value,
 }
 
 impl Preferences {
+    /// The two layers a settings row reads, cloned out of the owner.
+    pub(in crate::document) fn layers(&self) -> (Value, Value) {
+        (self.base.clone(), self.patch.clone())
+    }
+
     pub(in crate::document) fn default_path() -> Option<PathBuf> {
         dirs_next::config_dir().map(|root| root.join("kithara/preferences.yaml"))
     }
 
     fn class(key: &str) -> Result<ApplyClass, LoadError> {
-        consts::KEYS
-            .iter()
-            .find_map(|(admitted, class)| (*admitted == key).then_some(*class))
+        admitted(key)
+            .map(|admitted| admitted.class)
             .ok_or_else(|| LoadError::Schema {
                 resource: "preferences".to_string(),
                 detail: format!("preference key is not admitted: {key}"),
@@ -53,11 +51,11 @@ impl Preferences {
             } else {
                 format!("{prefix}.{name}")
             };
-            if consts::KEYS.iter().any(|(key, _)| *key == path) {
+            if super::keys::KEYS.iter().any(|key| key.key == path) {
                 admitted.insert(key, value);
-            } else if consts::KEYS
+            } else if super::keys::KEYS
                 .iter()
-                .any(|(key, _)| key.starts_with(&format!("{path}.")))
+                .any(|key| key.key.starts_with(&format!("{path}.")))
             {
                 admitted.insert(key, Self::filter(value, &path, warnings));
             } else {
@@ -174,7 +172,7 @@ impl Preferences {
     ) -> Result<ApplyClass, LoadError> {
         let class = Self::class(key)?;
         let mut candidate = self.patch.clone();
-        Self::edit_path(&mut candidate, key, value);
+        super::edit_path(&mut candidate, key, value);
         Config::validate_preferences(&self.base, &candidate, &crate::baked::secret)?;
         let text = serde_yaml_ng::to_string(&candidate).map_err(|source| LoadError::Parse {
             source,
@@ -210,32 +208,6 @@ impl Preferences {
         #[cfg(not(unix))]
         let () = directory;
         Ok(class)
-    }
-
-    fn edit_path(tree: &mut Value, path: &str, value: Option<Value>) {
-        let (head, tail) = path.split_once('.').unwrap_or((path, ""));
-        if !tree.is_mapping() {
-            *tree = Value::Mapping(Mapping::new());
-        }
-        let Value::Mapping(mapping) = tree else {
-            return;
-        };
-        let key = Value::String(head.to_string());
-        if tail.is_empty() {
-            if let Some(value) = value {
-                mapping.insert(key, value);
-            } else {
-                mapping.remove(&key);
-            }
-        } else {
-            let child = mapping
-                .entry(key.clone())
-                .or_insert(Value::Mapping(Mapping::new()));
-            Self::edit_path(child, tail, value);
-            if child.as_mapping().is_some_and(Mapping::is_empty) {
-                mapping.remove(&key);
-            }
-        }
     }
 }
 
@@ -290,6 +262,9 @@ mod writer {
                         } else {
                             preferences.clear(&key)
                         };
+                        if let Err(error) = &result {
+                            tracing::error!(%error, key, "preference write refused");
+                        }
                         let _ = reply.send(result);
                         preferences
                     })
@@ -362,6 +337,15 @@ mod writer {
 }
 
 pub use writer::PreferenceWriter;
+
+/// Whether the document admits `value` for `key` over the preferences the
+/// settings window has written, and why it does not.
+pub(crate) fn admits(base: &Value, patch: &Value, key: &str, value: &Value) -> Result<(), String> {
+    let mut candidate = patch.clone();
+    super::edit_path(&mut candidate, key, Some(value.clone()));
+    Config::validate_preferences(base, &candidate, &crate::baked::secret)
+        .map_err(|error| error.to_string())
+}
 
 #[cfg(test)]
 mod tests {

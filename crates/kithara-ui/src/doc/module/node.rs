@@ -741,7 +741,7 @@ pub enum ControlNode {
         read: Option<BindingRef>,
         #[serde(default)]
         write: Option<BindingRef>,
-        items: Vec<String>,
+        items: Param<Vec<String>>,
     },
     Select {
         id: NodeId,

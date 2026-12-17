@@ -1,0 +1,64 @@
+(
+    schema: "kithara.module",
+    version: 1,
+    id: "gallery-settings",
+    chrome: Plain,
+    root: Column(
+        size: (w: Fill, h: Fill),
+        children: [
+            Include(
+                id: "group-controls",
+                source: "settings/group.kmodule.ron",
+                with: { "label": "CONTROLS" },
+            ),
+            Include(
+                id: "switch",
+                source: "settings/switch.kmodule.ron",
+                with: { "key": "sample.switch", "label": "Switch" },
+            ),
+            Include(
+                id: "segmented",
+                source: "settings/segmented.kmodule.ron",
+                with: {
+                    "key": "sample.choice",
+                    "label": "Choice",
+                    "options": "[\"A\", \"B\", \"C\"]",
+                },
+            ),
+            Include(
+                id: "number",
+                source: "settings/number.kmodule.ron",
+                with: { "key": "sample.number", "label": "Number", "unit": "ms" },
+            ),
+            Include(
+                id: "text",
+                source: "settings/text.kmodule.ron",
+                with: { "key": "sample.text", "label": "Text" },
+            ),
+            Include(
+                id: "path",
+                source: "settings/path.kmodule.ron",
+                with: { "key": "sample.path", "label": "Path" },
+            ),
+            Include(
+                id: "group-actions",
+                source: "settings/group.kmodule.ron",
+                with: { "label": "ACTIONS" },
+            ),
+            Include(
+                id: "action",
+                source: "settings/action.kmodule.ron",
+                with: { "key": "sample.action", "label": "Action", "action": "Apply" },
+            ),
+            Include(
+                id: "list",
+                source: "settings/list.kmodule.ron",
+                with: {
+                    "key": "sample.list",
+                    "label": "List",
+                    "options": "[\"One\", \"Two\", \"Three\"]",
+                },
+            ),
+        ],
+    ),
+)

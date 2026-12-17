@@ -17,6 +17,7 @@ use super::frontend::{Boot, FrontendError, immediate};
 use crate::{
     config::AppConfig,
     engine::{self, EngineSnapshot},
+    gui::settings::{Settings, Writer},
     pools::AppHost,
 };
 
@@ -73,13 +74,17 @@ pub fn run(
     let boot = Boot::builder()
         .maybe_package(config.ui_package.as_deref())
         .maybe_config_path(config_path)
-        .settings(&config.ui)
+        .ui_config(&config.ui)
         .tracks(config.tracks.clone())
         .palette(config.palette)
         .snapshots(Arc::clone(&snapshots))
         .commands(commands)
         .runtime(runtime.clone())
         .plugins(plugins)
+        .settings(Settings::new(
+            config.settings.clone(),
+            Writer::new(config.preferences.clone()),
+        ))
         .build()?;
     let shutdown = config.shutdown.clone();
     let driver = engine::spawn(

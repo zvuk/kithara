@@ -348,6 +348,29 @@ fn doubled_dollar_expands_to_literal_dollar() {
 }
 
 #[kithara::test]
+fn endpoint_id_substitutes_an_embedded_parameter() {
+    let mut resolver = MemResolver::default();
+    resolver.insert(
+        "row.kmodule.ron",
+        r#"(schema: "kithara.module", version: 1, id: "row", parameters: ["key"],
+            root: Toggle(id: "control",
+                read: Model(id: "settings.value.$key", with: { "key": "$key" })))"#,
+    );
+    let (uri, set) =
+        load_module_graph(&resolver, None, "row.kmodule.ron", &Limits::default()).unwrap();
+    let (root, arena) = expand(&set, &uri, &args(&[("key", "sample.switch")])).unwrap();
+    let ExpandedNode::Control { read, .. } = root else {
+        panic!("expected control");
+    };
+    let read = read.expect("the toggle reads its value");
+    assert_eq!(arena.resolve(read.id), "settings.value.sample.switch");
+    assert_eq!(
+        arena.resolve(read.key),
+        "settings.value.sample.switch@key=sample.switch"
+    );
+}
+
+#[kithara::test]
 fn doubled_at_expands_to_literal_at() {
     let mut resolver = MemResolver::default();
     resolver.insert(

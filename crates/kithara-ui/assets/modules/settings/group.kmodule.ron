@@ -1,0 +1,20 @@
+(
+    schema: "kithara.module",
+    version: 1,
+    id: "settings-group",
+    chrome: Plain,
+    parameters: ["label"],
+    root: Row(
+        size: (w: Fill, h: Fixed(24.0)),
+        pad_x: 16.0,
+        children: [
+            Text(
+                id: "group",
+                style: MicroLabel,
+                color: Muted,
+                label: "$label",
+                size: (w: Fill, h: Fill),
+            ),
+        ],
+    ),
+)

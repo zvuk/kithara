@@ -93,7 +93,7 @@ pub(super) fn boot(
     plugins: Vec<Registration>,
 ) -> Boot {
     Boot::builder()
-        .settings(&config.ui)
+        .ui_config(&config.ui)
         .tracks(vec![
             "/music/local.flac".to_string(),
             "https://example.test/stream.m3u8".to_string(),
@@ -131,7 +131,7 @@ pub(super) fn mounted(package: Rc<Package>, library: Library, runtime: &Handle) 
         picker: super::library::Explorer::registered(None, runtime.clone()).1,
         palette: Palette::default(),
         #[cfg(feature = "masonry")]
-        settings: UiConfig::default(),
+        ui_config: UiConfig::default(),
         commands,
         config_path: String::new(),
     };

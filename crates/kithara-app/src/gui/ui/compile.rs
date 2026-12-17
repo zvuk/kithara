@@ -59,6 +59,12 @@ impl AppUi {
         })
     }
 
+    /// The state the documents keep for themselves, which the settings
+    /// window reads to know which section stands.
+    pub(in crate::gui) fn view(&self) -> &ViewState {
+        &self.view
+    }
+
     /// Moves this host's clock on by one tick of `step`.
     pub(crate) fn advance(&mut self, step: Duration) {
         self.clock = self.clock.advance(step);

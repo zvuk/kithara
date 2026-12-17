@@ -1,0 +1,37 @@
+(
+    schema: "kithara.module",
+    version: 1,
+    id: "settings-segmented",
+    chrome: Plain,
+    parameters: ["key", "label", "options"],
+    root: Row(
+        id: "row",
+        size: (w: Fill, h: Fixed(36.0)),
+        gap: 8.0,
+        pad_x: 16.0,
+        frame: (top: false, right: false, bottom: true, left: false),
+        frame_color: LineInner,
+        children: [
+            Text(id: "label", style: Body, color: TextDim, label: "$label"),
+            Text(
+                id: "reason",
+                style: MicroLabel,
+                color: Danger,
+                size: (w: Shrink, h: Fill),
+                read: Model(id: "settings.refusal", with: { "key": "$key" }),
+            ),
+            Spacer(id: "gap", size: (w: Fill, h: Fill)),
+            Optional(
+                id: "notice",
+                hidden: Model(id: "settings.restart_pending", with: { "key": "$key" }),
+                child: Text(id: "notice-text", style: MicroLabel, color: Warning, label: "@settings.restart"),
+            ),
+            Segmented(
+                id: "control",
+                items: "$options",
+                read: Model(id: "settings.value.$key", with: { "key": "$key" }),
+                write: Command(id: "settings.set.$key", with: { "key": "$key" }),
+            ),
+        ],
+    ),
+)

@@ -110,6 +110,7 @@ impl AppConfig {
             .worker(worker)
             .base_worker(base_worker)
             .broadcast(broadcast)
+            .settings(document.settings_source())
             .store(store)
             .queue(document.queue())
             .dispatcher(document.dispatcher())

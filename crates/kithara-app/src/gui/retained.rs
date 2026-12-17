@@ -25,13 +25,13 @@ use super::{
 /// published. Only the shell differs.
 pub(crate) struct Studio {
     state: Kithara,
-    settings: UiConfig,
+    ui_config: UiConfig,
 }
 
 impl Studio {
     pub(crate) fn new(boot: Boot) -> Self {
         Self {
-            settings: boot.settings.clone(),
+            ui_config: boot.ui_config.clone(),
             state: Kithara::mounted(boot, Id::unique()),
         }
     }
@@ -82,7 +82,7 @@ impl App for Studio {
 pub(crate) fn run(app: Studio) -> Result<(), RunError> {
     let package = Rc::clone(&app.state.ui.package);
     let (size, min_size) = (window_size(), window_min(app.state.ui.window_min()));
-    let settings = app.settings.clone();
+    let ui_config = app.ui_config.clone();
     app::run(
         app,
         Config::builder()
@@ -91,7 +91,7 @@ pub(crate) fn run(app: Studio) -> Result<(), RunError> {
             .text(package.text())
             .decorations(false)
             .min_size(min_size)
-            .settings(&settings)
+            .ui_config(&ui_config)
             .title("Kithara - DJ Studio")
             .build(),
         size,

@@ -383,7 +383,10 @@ fn design_system_controls_and_text_roles_roundtrip() {
     ));
     assert!(matches!(
         children[4],
-        ControlNode::Segmented { ref items, .. } if items.len() == 4
+        ControlNode::Segmented {
+            items: Param::Fixed(ref items),
+            ..
+        } if items.len() == 4
     ));
     assert!(matches!(
         children[6],

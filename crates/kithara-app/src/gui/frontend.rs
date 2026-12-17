@@ -76,8 +76,10 @@ pub(crate) struct Boot {
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) picker: super::library::FolderPicker,
     pub(super) palette: Palette,
+    /// What the settings window lists, reads and writes.
+    pub(super) settings: super::settings::Settings,
     #[cfg(feature = "masonry")]
-    pub(super) settings: UiConfig,
+    pub(super) ui_config: UiConfig,
     pub(super) commands: UnboundedSender<Envelope>,
     pub(super) config_path: String,
 }
@@ -87,7 +89,7 @@ impl Boot {
     #[builder]
     pub(crate) fn new(
         package: Option<&Path>,
-        settings: &UiConfig,
+        ui_config: &UiConfig,
         tracks: Vec<String>,
         palette: Palette,
         snapshots: Arc<ArcSwap<EngineSnapshot>>,
@@ -95,6 +97,7 @@ impl Boot {
         runtime: Handle,
         #[builder(default)] plugins: Vec<Registration>,
         #[builder(default)] chrome_hidden: bool,
+        settings: super::settings::Settings,
         config_path: Option<&Path>,
     ) -> Result<Self, FrontendError> {
         #[cfg(not(target_arch = "wasm32"))]
@@ -105,10 +108,23 @@ impl Boot {
             #[cfg(not(target_arch = "wasm32"))]
             explorer,
         ];
+        let plugin_head = registered
+            .iter()
+            .find(|registration| {
+                registration
+                    .fills()
+                    .any(|(address, _)| address == kithara_app_library::SECTIONS)
+            })
+            .map(|registration| registration.page().id.to_string());
+        let settings = settings.with_plugin_head(plugin_head);
         let registered: Vec<_> = registered.into_iter().chain(plugins).collect();
-        let package = Package::load(package, SourceAdditions::new(&registered), &settings.limits)?;
+        let package = Package::load(
+            package,
+            SourceAdditions::new(&registered),
+            &ui_config.limits,
+        )?;
         let library = Library::new(registered, package.text())?;
-        let mut ui = AppUi::new(package, settings, runtime)?;
+        let mut ui = AppUi::new(package, ui_config, runtime)?;
         ui.cache.window.set_chrome_hidden(chrome_hidden);
         Ok(Self {
             ui,
@@ -118,8 +134,9 @@ impl Boot {
             picker,
             palette,
             commands,
+            settings,
             #[cfg(feature = "masonry")]
-            settings: settings.clone(),
+            ui_config: ui_config.clone(),
             config_path: config_path
                 .map_or_else(Default::default, |path| path.display().to_string()),
         })
@@ -143,7 +160,7 @@ mod tests {
         let (commands, _) = mpsc::unbounded_channel();
         let runtime = test_fixture::runtime();
         let boot = Boot::builder()
-            .settings(&UiConfig::default())
+            .ui_config(&UiConfig::default())
             .tracks(Vec::new())
             .palette(Palette::default())
             .snapshots(snapshots)

@@ -28,7 +28,7 @@ use kithara::{
     worker::{DispatcherConfigPatch, WorkerConfigPatch},
 };
 use kithara_app_library::KeyAccess;
-use serde_yaml_ng::Value;
+use serde_yaml_ng::{Mapping, Value};
 
 use super::{
     env::MissingEnv,
@@ -328,6 +328,17 @@ impl Config {
             #[expr($.map(Preferences::path))]
             pub fn preferences_path(&self) -> Option<&Path>;
         }
+    }
+
+    /// The two layers the settings window reads: the document this
+    /// configuration came from, and the preferences written over it.
+    #[must_use]
+    pub(crate) fn settings_source(&self) -> crate::document::SettingsSource {
+        let (base, patch) = self.preferences.as_ref().map_or_else(
+            || (self.source.clone(), Value::Mapping(Mapping::new())),
+            Preferences::layers,
+        );
+        crate::document::SettingsSource { base, patch }
     }
 }
 
