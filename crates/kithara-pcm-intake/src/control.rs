@@ -1,25 +1,25 @@
-use kithara_platform::sync::atomic::{AtomicBool, Ordering};
+use kithara_platform::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use kithara_signal::AudioSpec;
 use ringbuf::traits::Producer;
 
 use crate::format::{FormatChange, ReconfigurePolicy};
 
+const STATE_ACCEPTING: u8 = 1 << 0;
+const STATE_FINISH_REQUESTED: u8 = 1 << 1;
+const STATE_WRITING: u8 = 1 << 2;
+
 /// Shared RT flags for a live stereo PCM intake.
 #[derive(Debug)]
 pub struct LiveIntakeControl {
-    accepting: AtomicBool,
-    finish_requested: AtomicBool,
     generation_overflowed: AtomicBool,
-    writing: AtomicBool,
+    state: AtomicU8,
 }
 
 impl Default for LiveIntakeControl {
     fn default() -> Self {
         Self {
-            accepting: AtomicBool::new(true),
-            finish_requested: AtomicBool::new(false),
             generation_overflowed: AtomicBool::new(false),
-            writing: AtomicBool::new(false),
+            state: AtomicU8::new(STATE_ACCEPTING),
         }
     }
 }
@@ -28,12 +28,12 @@ impl Default for LiveIntakeControl {
 #[derive(Debug)]
 #[must_use = "the write latch clears when this guard is dropped"]
 pub struct WriteGuard<'a> {
-    writing: &'a AtomicBool,
+    state: &'a AtomicU8,
 }
 
 impl Drop for WriteGuard<'_> {
     fn drop(&mut self) {
-        self.writing.store(false, Ordering::Release);
+        self.state.fetch_and(!STATE_WRITING, Ordering::Release);
     }
 }
 
@@ -46,22 +46,24 @@ impl LiveIntakeControl {
 
     /// Stop accepting PCM and request a drain-to-idle finish.
     pub fn finish(&self) {
-        self.accepting.store(false, Ordering::Release);
-        self.finish_requested.store(true, Ordering::Release);
+        let _ = self
+            .state
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |state| {
+                Some((state & !STATE_ACCEPTING) | STATE_FINISH_REQUESTED)
+            });
     }
 
     /// Whether the intake still accepts PCM writes.
     #[must_use]
     pub fn is_accepting(&self) -> bool {
-        self.accepting.load(Ordering::Acquire)
+        (self.state.load(Ordering::Acquire) & STATE_ACCEPTING) != 0
     }
 
     /// Whether finish was requested, no write is in flight, and PCM is empty.
     #[must_use]
     pub fn is_finished<F: FnOnce() -> bool>(&self, pcm_is_empty: F) -> bool {
-        self.finish_requested.load(Ordering::Acquire)
-            && !self.writing.load(Ordering::Acquire)
-            && pcm_is_empty()
+        let state = self.state.load(Ordering::Acquire);
+        (state & STATE_FINISH_REQUESTED) != 0 && (state & STATE_WRITING) == 0 && pcm_is_empty()
     }
 
     /// Whether a format-change ring overflow stopped the intake.
@@ -113,13 +115,13 @@ impl LiveIntakeControl {
 
     /// Stop accepting PCM without requesting finish.
     pub fn stop_accepting(&self) {
-        self.accepting.store(false, Ordering::Release);
+        self.state.fetch_and(!STATE_ACCEPTING, Ordering::AcqRel);
     }
 
     /// Claim the write latch for a non-empty block.
     ///
     /// `frames == 0` leaves the latch clear. A closed intake also returns `None`.
-    /// The guard clears `writing` on drop.
+    /// The guard clears `STATE_WRITING` on drop.
     #[must_use]
     pub fn try_begin_write(&self, frames: usize) -> Option<WriteGuard<'_>> {
         if frames == 0 {
@@ -128,22 +130,20 @@ impl LiveIntakeControl {
         self.try_enter_write()
     }
 
-    /// Claim the write latch with a double-checked accepting load.
+    /// Atomically claim the write latch while the intake is accepting and idle.
     ///
-    /// The returned guard clears `writing` on drop.
+    /// Serializes with [`Self::finish`] and [`Self::stop_accepting`] on a
+    /// single atomic state word. The returned guard clears `STATE_WRITING` on
+    /// drop.
     #[must_use]
     pub fn try_enter_write(&self) -> Option<WriteGuard<'_>> {
-        if !self.is_accepting() {
-            return None;
-        }
-        self.writing.store(true, Ordering::Release);
-        if !self.is_accepting() {
-            self.writing.store(false, Ordering::Release);
-            return None;
-        }
-        Some(WriteGuard {
-            writing: &self.writing,
-        })
+        self.state
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |state| {
+                ((state & STATE_ACCEPTING) != 0 && (state & STATE_WRITING) == 0)
+                    .then_some(state | STATE_WRITING)
+            })
+            .ok()
+            .map(|_| WriteGuard { state: &self.state })
     }
 }
 
@@ -220,5 +220,58 @@ mod tests {
         assert!(control.is_generation_overflowed());
         assert!(!control.is_accepting());
         assert!(!control.is_finished(|| panic!("must not check pcm when not finished")));
+    }
+
+    #[kithara::test]
+    fn write_admission_serializes_with_stop_and_finish() {
+        let control = LiveIntakeControl::new();
+        let guard = control.try_enter_write().expect("first write admitted");
+        assert!(control.try_enter_write().is_none());
+
+        control.stop_accepting();
+        assert!(!control.is_accepting());
+        assert!(!control.is_finished(|| panic!("must not finish before finish()")));
+
+        control.finish();
+        assert!(!control.is_finished(|| panic!("must not finish while guard is held")));
+
+        drop(guard);
+        assert!(control.is_finished(|| true));
+        assert!(control.try_enter_write().is_none());
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[kithara::test]
+    fn concurrent_write_admission_and_finish_never_drop_published_block() {
+        use kithara_platform::{sync::Arc, thread};
+
+        for _ in 0..64 {
+            let control = Arc::new(LiveIntakeControl::new());
+            let published = Arc::new(AtomicBool::new(false));
+
+            let producer_control = Arc::clone(&control);
+            let producer_published = Arc::clone(&published);
+            let producer = thread::spawn(move || {
+                let Some(guard) = producer_control.try_enter_write() else {
+                    return false;
+                };
+                producer_published.store(true, Ordering::Release);
+                drop(guard);
+                true
+            });
+
+            control.finish();
+            let observed_empty_finish = control.is_finished(|| !published.load(Ordering::Acquire));
+
+            let admitted = producer.join().expect("producer thread");
+            if admitted {
+                assert!(
+                    !observed_empty_finish,
+                    "finish must not observe empty PCM when a write was admitted"
+                );
+                assert!(published.load(Ordering::Acquire));
+            }
+            assert!(control.is_finished(|| true));
+        }
     }
 }
