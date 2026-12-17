@@ -3,6 +3,7 @@
 #![cfg_attr(all(rtsan, not(rtsan_standalone)), feature(sanitize))]
 
 mod error;
+mod failure;
 mod guard;
 mod peer;
 #[cfg(test)]
@@ -30,6 +31,7 @@ pub use api::{
     TrackBinding, TrackRef, TransportRevision, WaitingReason,
 };
 pub use error::PlayError;
+pub use failure::{SourceFailure, SourceFailureKind, find_net_cause};
 pub use kithara_assets::{
     AssetLayout, DefaultLayout, OfflinePinKey, OfflinePinRecord, OfflinePinState,
 };
@@ -77,7 +79,7 @@ pub use resource::{
     ArtifactDocument, ArtifactFetch, ArtifactLoadError, ArtifactRequest, ArtifactState,
     BeatGridSource, Cover, MAX_ARTIFACT_BYTES, OpenedTrack, PlaybackResamplerBackend, Resource,
     ResourceConfig, ResourceLane, ResourceLoad, ResourceMetadata, ResourceOpenError, ResourcePrep,
-    ResourcePrepPatch, ResourceSrc, SourceType,
+    ResourcePrepPatch, ResourceSrc, SourceProtocol, SourceType,
 };
 pub use session::{OutputSnapshot, PlayerId, SessionError, SessionOutputView, SessionSampleRate};
 mod consts;

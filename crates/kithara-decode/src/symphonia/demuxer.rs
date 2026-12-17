@@ -20,7 +20,7 @@ use symphonia_core::{
 };
 
 use super::{
-    error::{classify_seek_err, pending_reason},
+    error::{classify_seek_err, from_symphonia, pending_reason},
     packets::{PacketLayout, Packets},
     track::{build_track_info, time_to_duration, timestamp_origin},
 };
@@ -334,7 +334,7 @@ impl SymphoniaDemuxer {
                 }
                 Err(error) => {
                     return pending_reason(&error).map_or_else(
-                        || Err(DecodeError::backend(error)),
+                        || Err(from_symphonia(error)),
                         |reason| Ok(DemuxOutcome::Pending(reason)),
                     );
                 }

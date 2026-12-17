@@ -49,8 +49,13 @@ extension IntegrationRegressionsIOS {
         try await waitForLoadedRangesFact("the complete fixture body to reach Kithara's cache") {
             cacheContainsFile(ofSize: bodyLength, under: cacheURL)
         }
-        try await waitForLoadedRangesFact("loadedRanges to publish a non-empty range") {
-            !ranges.snapshot().isEmpty
+        // `loadedRanges` is published asynchronously: its first value can be
+        // the decoded frontier from before the cached body was observed.
+        try await waitForLoadedRangesFact("loadedRanges to cover the cached body") {
+            let duration = player.duration ?? 0
+            return ranges.snapshot().contains {
+                $0.start == 0 && $0.duration >= duration * 0.9
+            }
         }
         player.pause()
 

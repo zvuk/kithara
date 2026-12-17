@@ -12,7 +12,8 @@ use crate::{
 };
 
 /// Host-owned non-blocking HTTP transport; owns trust, proxies, cookies, timeouts, pools and coding.
-/// Reports [`HostEvents::response`] once for any status, after redirects and before a read completes.
+/// Reports a response once for any status, before a read completes.
+/// Redirecting hosts report the final URL through [`HostEvents::response_at`].
 /// Answers every [`HostCall::read`] with [`HostEvents::read`] or [`HostEvents::end`].
 /// Every call, including cancellation, ends once with end or fail (Transport/Permanent),
 /// and no lent buffer may be written after that terminal event.
@@ -177,6 +178,8 @@ impl HostEvents {
         to self.0 {
             /// Report the response status and headers.
             pub fn response(&self, status: u16, headers: Vec<(String, String)>);
+            /// Report a response with its final URL after host-owned redirects.
+            pub fn response_at(&self, status: u16, headers: Vec<(String, String)>, url: Option<Url>);
             /// Hand back the buffer of the outstanding read with `len` bytes
             /// written from its start.
             pub fn read(&self, buffer: HostBuffer, len: usize);

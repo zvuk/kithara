@@ -74,8 +74,11 @@ open class KitharaPlayer: KitharaPlayerProtocol, @unchecked Sendable {
             return .muteChanged(muted: muted)
         case .itemDidPlayToEnd:
             return .itemDidPlayToEnd
-        case .itemDidFail(let itemId):
-            return .itemDidFail(itemId: itemId.flatMap(audioId(for:)))
+        case .itemDidFail(let itemId, let failure):
+            return .itemDidFail(
+                itemId: itemId.flatMap(audioId(for:)),
+                failure: SourceFailure(ffi: failure)
+            )
         case .trackStatusChanged(let itemId, let status):
             guard let audioId = audioId(for: itemId) else { return nil }
             return .trackStatusChanged(itemId: audioId, status: status)
@@ -195,13 +198,16 @@ open class KitharaPlayer: KitharaPlayerProtocol, @unchecked Sendable {
         switch event {
         case let .error(message):
             return .playback(.playerError(message), itemId: currentAudioItem?.audioId)
-        case let .itemDidFail(itemId):
+        case let .itemDidFail(itemId, failure):
             return .playback(
-                .itemFailed(itemId.map(String.init) ?? "<unknown>"),
+                .itemFailed(SourceFailure(ffi: failure)),
                 itemId: itemId.flatMap(audioId(for:))
             )
-        case let .trackLoadFailed(itemId, reason, _):
-            return .playback(.itemFailed(reason), itemId: audioId(for: itemId))
+        case let .trackLoadFailed(itemId, failure, _):
+            return .playback(
+                .itemFailed(SourceFailure(ffi: failure)),
+                itemId: audioId(for: itemId)
+            )
         default:
             return nil
         }

@@ -17,7 +17,7 @@ use kithara_audio::{
 use kithara_file::TotalBytesSource;
 use kithara_hls::{KeyFailureStage, KeySource};
 
-use super::FfiBeatGridSource;
+use super::{FfiBeatGridSource, FfiSourceFailure};
 
 /// FFI-friendly error type bridging playback failures into platform bindings.
 #[derive(Clone, Debug, thiserror::Error)]
@@ -29,8 +29,8 @@ pub enum FfiError {
     #[error("player not ready")]
     NotReady,
 
-    #[error("item failed: {reason}")]
-    ItemFailed { reason: String },
+    #[error("item failed: {failure}")]
+    ItemFailed { failure: FfiSourceFailure },
 
     #[error("seek failed: {reason}")]
     SeekFailed { reason: String },
@@ -172,7 +172,7 @@ pub struct FfiItemState {
     pub status: FfiItemStatus,
     /// Playable duration once the metadata layer answers.
     pub duration_seconds: Option<f64>,
-    pub error: Option<String>,
+    pub failure: Option<FfiSourceFailure>,
     pub loaded_ranges: Vec<FfiTimeRange>,
 }
 
@@ -206,8 +206,7 @@ pub enum FfiTimeControlStatus {
 ///
 /// Emitted by the native engine as the queue loads, plays, consumes,
 /// fails, or cancels an item.
-#[derive(Clone, Debug, PartialEq, Eq, kithara_derive::Mirror)]
-#[mirror(from = kithara::queue::TrackStatus)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(
     all(feature = "uniffi", not(target_arch = "wasm32")),
     derive(uniffi::Enum)
@@ -221,9 +220,8 @@ pub enum FfiTrackStatus {
     Slow,
     /// The item is loaded and ready for playback.
     Loaded,
-    /// Loading or playback failed with a native error message.
-    #[mirror(tuple)]
-    Failed { reason: String },
+    /// Loading or playback failed with a typed failure classification and detail.
+    Failed { failure: FfiSourceFailure },
     /// The item has already been consumed by playback.
     Consumed,
     /// Loading was cancelled by a newer queue selection.
@@ -464,6 +462,7 @@ pub enum FfiPlayerEvent {
     /// failure (skip-and-flag), not treat it as completion.
     ItemDidFail {
         item_id: Option<TrackId>,
+        failure: FfiSourceFailure,
     },
     /// Queue-level: the loading/playback status of an item changed.
     /// `item_id` is the private queue id used by the player wrapper to
@@ -498,7 +497,7 @@ pub enum FfiPlayerEvent {
     },
     TrackLoadFailed {
         item_id: TrackId,
-        reason: String,
+        failure: FfiSourceFailure,
         auto_skipped: bool,
     },
     RepeatModeChanged {
@@ -676,6 +675,11 @@ pub enum FfiDecodeErrorKind {
     BackendStatus,
     Interrupted,
     Backend,
+    /// A refused HTTP fetch, with its status and `Retry-After` hint.
+    Refused {
+        status: u16,
+        retry_after_secs: Option<u64>,
+    },
     #[mirror(skip)]
     Unknown,
 }
@@ -847,7 +851,7 @@ pub enum FfiItemEvent {
     /// Mirrors the iOS `AudioPlayerItemProtocol.rxDidStall`.
     DidStall,
     Error {
-        error: String,
+        failure: FfiSourceFailure,
     },
     /// Decoder configuration changed for the current item.
     DecoderChanged {
@@ -1078,11 +1082,15 @@ pub struct FfiPlayerSnapshot {
 #[cfg(test)]
 mod tests {
     use kithara::{
-        play::{CrossfadeLength, CrossfadeSettings, PlayError, TimeRange},
+        play::{
+            CrossfadeLength, CrossfadeSettings, PlayError, SourceFailure, SourceFailureKind,
+            TimeRange,
+        },
         queue::{ActionAtItemEnd, PlaybackOrder, RepeatMode},
     };
 
     use super::*;
+    use crate::types::FfiSourceFailureKind;
 
     #[kithara::test]
     fn item_config_snapshot_keeps_retained_preferences() {
@@ -1106,8 +1114,16 @@ mod tests {
     #[case::not_ready(PlayError::NotReady, (|f: &FfiError| matches!(f, FfiError::NotReady)) as fn(&FfiError) -> bool)]
     #[case::no_active_slot(PlayError::NoActiveSlot, (|f: &FfiError| matches!(f, FfiError::NotReady)) as fn(&FfiError) -> bool)]
     #[case::item_failed(
-        PlayError::ItemFailed { reason: "bad codec".into() },
-        (|f: &FfiError| matches!(f, FfiError::ItemFailed { .. })) as fn(&FfiError) -> bool
+        PlayError::ItemFailed(SourceFailure::new(SourceFailureKind::UnsupportedMedia, "bad codec")),
+        (|f: &FfiError| matches!(
+            f,
+            FfiError::ItemFailed {
+                failure: FfiSourceFailure {
+                    kind: FfiSourceFailureKind::UnsupportedMedia,
+                    detail
+                }
+            } if detail == "bad codec"
+        )) as fn(&FfiError) -> bool
     )]
     #[case::item_consumed(
         PlayError::ItemConsumed { item: TrackId::from(3_u64) },
@@ -1244,6 +1260,16 @@ mod tests {
             BackendStatus,
             Interrupted,
             Backend,
+        );
+        assert_eq!(
+            FfiDecodeErrorKind::from(DecodeErrorKind::Refused {
+                status: 429,
+                retry_after_secs: Some(30),
+            }),
+            FfiDecodeErrorKind::Refused {
+                status: 429,
+                retry_after_secs: Some(30),
+            }
         );
     }
 

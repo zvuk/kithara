@@ -106,7 +106,7 @@ class HermeticEnqueueTest {
             val failed = terminal.entries
                 .filter { it.value is TrackStatus.Failed }
                 .map { (id, st) ->
-                    val reason = (st as TrackStatus.Failed).reason
+                    val reason = (st as TrackStatus.Failed).failure.detail
                     "${urlById[id]} -> Failed($reason)"
                 }
             assertEquals("tracks must all reach Loaded; got: $failed", emptyList<String>(), failed)

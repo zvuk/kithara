@@ -4,19 +4,18 @@ use anyhow::Result;
 use kithara_devtools_ratchet::{
     fix::FixOutcome,
     suppress::Suppressions,
-    violation::Violation,
+    violation::{Severity, Violation},
     walker::{compile_globs, matches_any, relative_to},
 };
 use syn::{ExprForLoop, ExprPath, Pat, PatIdent, spanned::Spanned, visit, visit::Visit};
 
 use super::Context;
-use crate::config::DerivableSeverity;
 
 /// Shared file-walking runner for derivable checks that scan a captured AST.
 pub(super) struct DerivableRule {
     pub(super) id: &'static str,
     pub(super) enabled: bool,
-    pub(super) severity: DerivableSeverity,
+    pub(super) severity: Severity,
 }
 
 impl DerivableRule {
@@ -292,14 +291,11 @@ pub(super) fn walk_rewrite_outcome(
 /// Build a deny/warn violation from a derivable severity.
 pub(super) fn violation_with_severity(
     id: &'static str,
-    severity: DerivableSeverity,
+    severity: Severity,
     key: String,
     message: String,
 ) -> Violation {
-    match severity {
-        DerivableSeverity::Deny => Violation::deny(id, key, message),
-        DerivableSeverity::Warn => Violation::warn(id, key, message),
-    }
+    severity.violation(id, key, message)
 }
 
 pub(super) fn pat_ident_string(pat: &Pat, plain_only: bool) -> Option<String> {
@@ -455,7 +451,7 @@ mod tests {
         let rule = DerivableRule {
             id: "test_rule",
             enabled: false,
-            severity: DerivableSeverity::Warn,
+            severity: Severity::Warn,
         };
         let out = rule
             .run(&ctx, flagged_source, |name| format!("hit {name}"))
@@ -479,7 +475,7 @@ mod tests {
         let rule = DerivableRule {
             id: "test_rule",
             enabled: true,
-            severity: DerivableSeverity::Deny,
+            severity: Severity::Deny,
         };
         let out = rule
             .run(&ctx, flagged_source, |name| format!("hit {name}"))
@@ -546,7 +542,7 @@ mod tests {
         let rule = DerivableRule {
             id: "test_rule",
             enabled: true,
-            severity: DerivableSeverity::Warn,
+            severity: Severity::Warn,
         };
         let out = rule
             .run(&ctx, flagged_source, |name| format!("hit {name}"))
@@ -586,7 +582,7 @@ mod tests {
         let rule = DerivableRule {
             id: "test_rule",
             enabled: true,
-            severity: DerivableSeverity::Warn,
+            severity: Severity::Warn,
         };
         let err = rule
             .run(&ctx, flagged_source, |name| format!("hit {name}"))
@@ -621,7 +617,7 @@ mod tests {
         let rule = DerivableRule {
             id: "test_rule",
             enabled: true,
-            severity: DerivableSeverity::Warn,
+            severity: Severity::Warn,
         };
         let out = rule
             .run(&ctx, flagged_source, |name| format!("hit {name}"))
@@ -674,32 +670,10 @@ mod tests {
     fn violation_with_severity_maps_deny_and_warn() {
         use kithara_devtools_ratchet::violation::Severity;
 
-        let deny =
-            violation_with_severity("test_rule", DerivableSeverity::Deny, "k".into(), "m".into());
-        let warn =
-            violation_with_severity("test_rule", DerivableSeverity::Warn, "k".into(), "m".into());
+        let deny = violation_with_severity("test_rule", Severity::Deny, "k".into(), "m".into());
+        let warn = violation_with_severity("test_rule", Severity::Warn, "k".into(), "m".into());
         assert_eq!(deny.severity, Severity::Deny);
         assert_eq!(warn.severity, Severity::Warn);
-    }
-
-    #[test]
-    fn dependency_rewrite_only_writes_changed_sources_once() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (config, metadata, scope, scan, indexes) = fixture_ctx(&dir);
-        let ctx = Context::new(&config, &metadata, dir.path(), &scope, &scan, &indexes);
-        let rewrite = || {
-            super::super::derivable_support::apply_dep_rewrite(
-                &ctx,
-                "delegate",
-                |src, rel, _, _| {
-                    Ok((rel.ends_with("a_first.rs") && src.contains("FLAG"))
-                        .then(|| src.replace("FLAG", "FIRST")))
-                },
-            )
-            .expect("rewrite")
-        };
-        assert_eq!(rewrite().writes, 1);
-        assert_eq!(rewrite().writes, 0);
     }
 
     #[test]

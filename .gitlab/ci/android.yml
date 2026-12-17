@@ -1,17 +1,14 @@
 android:build:
+  rules:
+    - !reference [.catalog-android-build, rules]
   extends: .android-job
   interruptible: true
-  rules:
-    - !reference [.repeated-jobs, rules]
-    - if: $KITHARA_PIPELINE_KIND =~ /^(branch|merge-request|quarantine)$/
-      when: manual
-      allow_failure: true
-      interruptible: true
-    - !reference [.platform-android, rules]
-    - !reference [.rules-integration, rules]
   stage: android
   timeout: 45 minutes
-  needs: []
+  needs:
+    - job: catalog:manual
+      optional: true
+      artifacts: false
   script:
     - just ci run android-build
   artifacts:
@@ -23,17 +20,19 @@ android:build:
       - android/lib/build/generated/uniffi/kotlin
 
 android:test:
+  rules:
+    - !reference [.catalog-android-test, rules]
   extends:
     - .android-job
     - .judged
     - .measured
   interruptible: true
-  rules:
-    - !reference [.platform-android, rules]
-    - !reference [.rules-integration, rules]
   stage: android
   timeout: 90 minutes
-  needs: []
+  needs:
+    - job: catalog:manual
+      optional: true
+      artifacts: false
   script:
     - just ci run android-test
   artifacts:

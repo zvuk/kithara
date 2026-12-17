@@ -2,6 +2,7 @@
 
 use std::{error::Error as StdError, io};
 
+use kithara_net::NetError;
 use thiserror::Error;
 
 /// Unified source error, surfaced by every `Source` impl.
@@ -17,7 +18,7 @@ use thiserror::Error;
 #[non_exhaustive]
 pub enum SourceError {
     #[error("network: {0}")]
-    Net(#[from] kithara_net::NetError),
+    Net(#[from] NetError),
 
     #[error("storage: {0}")]
     Storage(#[from] kithara_storage::StorageError),
@@ -108,9 +109,38 @@ where
 /// Result type for `kithara-stream`.
 pub type StreamResult<T> = Result<T, StreamError>;
 
+/// The HTTP refusal named anywhere in `error`'s chain: the response status
+/// and its `Retry-After` hint, recovered from a typed [`NetError`] through
+/// `source()` and `io::Error` payloads rather than from formatted text.
+#[must_use]
+pub fn net_refusal(error: &(dyn StdError + 'static)) -> Option<(u16, Option<u64>)> {
+    let mut current: Option<&(dyn StdError + 'static)> = Some(error);
+    while let Some(err) = current {
+        if let Some(net) = err.downcast_ref::<NetError>() {
+            return match net.cause() {
+                NetError::Status {
+                    status,
+                    retry_after_secs,
+                    ..
+                } => Some((status.get(), *retry_after_secs)),
+                _ => None,
+            };
+        }
+        current = err
+            .downcast_ref::<io::Error>()
+            .and_then(io::Error::get_ref)
+            .map(|inner| inner as &(dyn StdError + 'static))
+            .or_else(|| err.source());
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
-    use std::io::{Error as IoError, ErrorKind};
+    use std::{
+        io::{Error as IoError, ErrorKind},
+        num::NonZeroU16,
+    };
 
     use kithara_test_utils::kithara;
 
@@ -121,6 +151,30 @@ mod tests {
         let io_err = IoError::new(ErrorKind::NotFound, "file missing");
         let err = StreamError::Source(SourceError::Io(io_err));
         assert!(err.to_string().contains("file missing"));
+    }
+
+    /// A refused fetch reaches the decode boundary as an `io::Error` carrying
+    /// a `StreamError` whose `SourceError::Net` holds the typed response. The
+    /// walker recovers the status and `Retry-After` hint through every hop,
+    /// never from formatted text.
+    #[kithara::test]
+    fn net_refusal_recovers_the_status_through_the_io_chain() {
+        let chain = || {
+            StreamError::Source(SourceError::Net(NetError::Status {
+                status: NonZeroU16::new(429).expect("non-zero HTTP test status"),
+                url: None,
+                body: None,
+                retry_after_secs: Some(30),
+            }))
+        };
+        let io_err = IoError::other(chain());
+
+        assert_eq!(net_refusal(&io_err), Some((429, Some(30))));
+        assert_eq!(net_refusal(&chain()), Some((429, Some(30))));
+        assert_eq!(
+            net_refusal(&IoError::new(ErrorKind::NotFound, "file missing")),
+            None
+        );
     }
 
     #[kithara::test]

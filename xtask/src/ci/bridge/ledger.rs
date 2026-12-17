@@ -1,13 +1,15 @@
 use std::{
     collections::BTreeMap,
     fs::{self, OpenOptions},
-    io::Write,
     path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
 
 use anyhow::{Context, Result, bail};
-use kithara_devtools::lock::{FileLock, Wait};
+use kithara_devtools::{
+    lock::{FileLock, Wait},
+    publication::replace_file,
+};
 use serde::{Deserialize, Serialize};
 
 use super::model::{Scope, VerificationState};
@@ -634,7 +636,8 @@ impl Ledger {
     }
 
     fn write(&self, data: &LedgerData) -> Result<()> {
-        let bytes = serde_json::to_vec_pretty(data).context("serializing bridge ledger")?;
+        let mut bytes = serde_json::to_vec_pretty(data).context("serializing bridge ledger")?;
+        bytes.push(b'\n');
         let suffix = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .context("system clock is before Unix epoch")?
@@ -642,25 +645,8 @@ impl Ledger {
         let temporary =
             self.path
                 .with_extension(format!("json.{}.{}.tmp", std::process::id(), suffix));
-        let mut file = OpenOptions::new()
-            .create_new(true)
-            .write(true)
-            .open(&temporary)
-            .with_context(|| format!("creating temporary ledger {}", temporary.display()))?;
-        file.write_all(&bytes)
-            .with_context(|| format!("writing temporary ledger {}", temporary.display()))?;
-        file.write_all(b"\n")
-            .with_context(|| format!("terminating temporary ledger {}", temporary.display()))?;
-        file.sync_all()
-            .with_context(|| format!("syncing temporary ledger {}", temporary.display()))?;
-        drop(file);
-        fs::rename(&temporary, &self.path).with_context(|| {
-            format!(
-                "publishing bridge ledger {} as {}",
-                temporary.display(),
-                self.path.display()
-            )
-        })?;
+        replace_file(&temporary, &self.path, &bytes)
+            .with_context(|| format!("publishing bridge ledger {}", self.path.display()))?;
         let parent = self
             .path
             .parent()

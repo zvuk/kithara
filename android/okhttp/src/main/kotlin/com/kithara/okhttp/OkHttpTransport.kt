@@ -94,7 +94,11 @@ class OkHttpTransport(client: OkHttpClient) : HttpTransport {
             try {
                 val call = open(request) ?: return fail("the call was cancelled")
                 call.execute().use { response ->
-                    callback.onResponse(response.code, flatten(response.headers))
+                    callback.onResponse(
+                        response.code,
+                        flatten(response.headers),
+                        response.request.url.toString(),
+                    )
                     val source = response.body?.source()
                         ?: return fail("the response carries no body")
                     transfer(source)

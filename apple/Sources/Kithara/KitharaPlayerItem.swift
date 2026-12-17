@@ -40,6 +40,9 @@ open class KitharaPlayerItem: KitharaPlayerItemProtocol, @unchecked Sendable {
     /// Duration from asset preparation or playback metadata; `0` while unknown.
     public nonisolated var durationSec: TimeInterval { _inner.durationSec() }
 
+    /// Typed source failure from the latest item state, when loading or playback has failed.
+    public nonisolated var failure: SourceFailure? { _inner.state().failure.map(SourceFailure.init(ffi:)) }
+
     // MARK: - Event stream
 
     private let _eventSubject: PassthroughSubject<ItemEvent, Never>
@@ -172,7 +175,7 @@ open class KitharaPlayerItem: KitharaPlayerItemProtocol, @unchecked Sendable {
         _eventSubject
             .compactMap { event -> PlayerError? in
                 switch event {
-                case let .error(message): return .itemFailed(message)
+                case let .error(failure): return .itemFailed(SourceFailure(ffi: failure))
                 default: return nil
                 }
             }

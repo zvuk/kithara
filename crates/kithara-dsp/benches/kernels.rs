@@ -1397,6 +1397,7 @@ fn source_frames(c: &mut Criterion) {
 }
 
 fn criterion_benchmarks(c: &mut Criterion) {
+    pcm16_conversion(c);
     last_loud(c);
     svf_fixed(c);
     routed_svf(c);
@@ -1425,11 +1426,14 @@ fn criterion_benchmarks(c: &mut Criterion) {
 }
 
 include!("support/kernels.rs");
+include!("support/pcm16.rs");
 include!("support/layout.rs");
 
 metabench::main!(
     criterion = criterion_benchmarks,
     benchmarks = [
+        KERNEL_PCM16_DECODE,
+        KERNEL_PCM16_ENCODE,
         KERNEL_LAST_LOUD,
         KERNEL_SVF_FIXED,
         KERNEL_CROSSFADE_LINEAR,

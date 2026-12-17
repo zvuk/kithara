@@ -48,7 +48,13 @@ pub(crate) fn map_playback_resampler_kind(name: &'static str) -> PlaybackResampl
 /// and `kithara-decode` owns `DecodeError`, so neither can carry an inherent
 /// conversion: the mapping is published here, next to the kind it produces.
 #[must_use]
-pub const fn map_decode_error_kind(error: &DecodeError) -> DecodeErrorKind {
+pub fn map_decode_error_kind(error: &DecodeError) -> DecodeErrorKind {
+    if let Some((status, retry_after_secs)) = kithara_stream::net_refusal(error) {
+        return DecodeErrorKind::Refused {
+            status,
+            retry_after_secs,
+        };
+    }
     match error {
         DecodeError::Io { .. } => DecodeErrorKind::Io,
         DecodeError::UnsupportedCodec { .. } => DecodeErrorKind::UnsupportedCodec,

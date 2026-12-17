@@ -1,12 +1,13 @@
 use std::ops::Range;
 
 use kithara_bufpool::HasPool;
+use kithara_net::NetError;
 use kithara_platform::{sync::Arc, time::Duration};
 use kithara_stream::{MediaInfo, StreamResult};
 
 use super::offsets::Frame;
 use crate::{
-    segment::{MediaSegment, Segment},
+    segment::{MediaSegment, PlannedFetch, Segment},
     variant::HlsVariant,
 };
 
@@ -129,6 +130,14 @@ where
             .is_some_and(|s| s.state().is_failed())
     }
 
+    /// The typed fetch cause segment `seg_idx` settled with, when it failed on
+    /// one — a refused request names its HTTP status for the reader.
+    pub(in crate::variant) fn segment_fetch_cause(&self, seg_idx: u32) -> Option<NetError> {
+        self.segments()
+            .segment(seg_idx as usize)
+            .and_then(|s| s.state().failure_cause().cloned())
+    }
+
     fn segment_is_cached(&self, seg: &Segment) -> bool {
         seg.state().is_loaded() || seg.committed_len(&self.resources.scope).is_some()
     }
@@ -152,11 +161,16 @@ where
         self.segments().segment(seg_idx as usize).map_or_else(
             || Ok(None),
             |seg| {
-                if seg.size().is_exact() {
-                    self.resources.read_at(seg, range, dst)
-                } else {
-                    Ok(None)
+                if !seg.size().is_exact() {
+                    return Ok(None);
                 }
+                let vouched = range.start < range.end
+                    && seg.contains(&self.resources.scope, range.start..range.start + 1);
+                let read = self.resources.read_at(seg, range, dst)?;
+                if read.is_none() && vouched {
+                    self.requeue_lost(PlannedFetch::Segment(seg_idx));
+                }
+                Ok(read)
             },
         )
     }

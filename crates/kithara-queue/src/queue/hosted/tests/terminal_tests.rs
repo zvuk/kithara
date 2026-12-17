@@ -7,7 +7,7 @@ use kithara_events::TrackId;
 use kithara_platform::time::Duration;
 use kithara_play::{
     Bound, DeckEvent, DeckPart, Outbox, PlayError, PlaybackFault, Player, PlayerConfig, SeekBatch,
-    Settled, Slot, Track, TrackCommand, TrackFactory, TrackReceipt, TrackSettings,
+    Settled, Slot, SourceFailure, Track, TrackCommand, TrackFactory, TrackReceipt, TrackSettings,
     TrackSettingsChange, TrackSnapshot, TrackStatus as PlayerTrackStatus, WarpControls,
 };
 use kithara_render::{LaneFrame, bridge::SlotMark};
@@ -981,23 +981,23 @@ fn a_leading_failure_records_the_fault_the_player_reported(#[case] fault: Playba
     let mut events = queue.subscribe::<QueueEvent>();
     let event = accepted_failure(&mut queue, second, fault);
     report(&mut queue, event);
-    let Some(TrackStatus::Failed(reason)) = queue.track(second).map(|entry| entry.status) else {
+    let Some(TrackStatus::Failed(failure)) = queue.track(second).map(|entry| entry.status) else {
         panic!("the entry named by the player event must be failed");
     };
     let published = std::iter::from_fn(|| events.try_recv().ok())
         .filter_map(|envelope| match envelope.event {
             QueueEvent::TrackLoadFailed {
                 id,
-                reason,
+                failure,
                 auto_skipped,
-            } => Some((id, reason, auto_skipped)),
+            } => Some((id, failure, auto_skipped)),
             _ => None,
         })
         .collect::<Vec<_>>();
-    assert_eq!(published, [(second, reason.clone(), false)]);
+    assert_eq!(published, [(second, failure.clone(), false)]);
     assert_eq!(
-        reason,
-        fault.to_string(),
+        failure,
+        SourceFailure::from(fault),
         "status and event must report the real cause without fabricating an engine failure"
     );
     assert!(
@@ -1287,9 +1287,9 @@ fn only_a_failed_private_receiver_ends_its_source_change(#[case] fault: Option<P
         .filter_map(|event| match event.event {
             QueueEvent::TrackLoadFailed {
                 id,
-                reason,
+                failure,
                 auto_skipped: false,
-            } if id == current => Some(reason),
+            } if id == current => Some(failure),
             _ => None,
         })
         .collect::<Vec<_>>();
@@ -1305,7 +1305,11 @@ fn only_a_failed_private_receiver_ends_its_source_change(#[case] fault: Option<P
             fault.is_none(),
             fault.is_none(),
             fault.is_some(),
-            fault.iter().map(ToString::to_string).collect::<Vec<_>>(),
+            fault
+                .iter()
+                .copied()
+                .map(SourceFailure::from)
+                .collect::<Vec<_>>(),
         ),
         "only a terminal receiver ends the change"
     );

@@ -7,7 +7,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail};
-use kithara_analysis::TrackAnalysis;
+use kithara_analysis::{TrackAnalysis, WeightedPower};
 
 fn main() -> Result<()> {
     let args: Vec<OsString> = env::args_os().collect();
@@ -35,6 +35,18 @@ fn range(start: &OsStr, end: &OsStr) -> Result<Range<f64>> {
 
 fn report(analysis: &TrackAnalysis, seconds: Range<f64>) -> io::Result<()> {
     let mut out = io::stdout().lock();
+    if let Some(weighted) = analysis.weighted_loudness() {
+        for prepared in weighted.bars() {
+            writeln!(
+                out,
+                "prepared K bar {:?}: {:?}",
+                prepared.range(),
+                weighted
+                    .bar(prepared.range(), weighted.revision())
+                    .and_then(WeightedPower::power)
+            )?;
+        }
+    }
     let Some(energy) = analysis.energy() else {
         return writeln!(out, "document has no energy map");
     };

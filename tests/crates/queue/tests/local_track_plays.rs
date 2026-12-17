@@ -725,7 +725,11 @@ async fn local_queue_playlist_behavior(
     queue.close().await;
 }
 
-#[kithara::test(tokio, timeout(Long), feature = "flash")]
+// `timeout(Long)` collapses to 1s on the flash clock, the same instant as this
+// wait's hang watchdog. The body deadline is armed first, so a jump that
+// reaches both polls the body before the spawned wait and the test times out.
+// The literal stays later than the watchdog. The leap assertion is unchanged.
+#[kithara::test(tokio, timeout(Duration::from_secs(30)), feature = "flash")]
 async fn queue_event_watchdog_keeps_a_virtual_deadline() {
     let (harness, control) =
         kithara_integration_tests::offline::offline_queue_fixture(44_100).await;
@@ -744,8 +748,6 @@ async fn queue_event_watchdog_keeps_a_virtual_deadline() {
     })
     .await;
     let wall_elapsed = wall_start.elapsed();
-    harness.close().await;
-
     let failure = stalled.expect_err("a stalled queue wait must trip its watchdog");
     assert!(
         failure.is_panic(),
@@ -764,6 +766,7 @@ async fn queue_event_watchdog_keeps_a_virtual_deadline() {
         message.contains("real clock leapt the budget"),
         "the watchdog must expire before one real second; full failure handling took {wall_elapsed:?}: {message}",
     );
+    harness.close().await;
 }
 
 #[kithara::fixture]

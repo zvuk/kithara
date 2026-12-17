@@ -136,6 +136,13 @@ impl Volume {
     }
 }
 
+/// Every pressure floor is shared, so the least available volume owns the shortfall.
+fn least_free_volume(volumes: Vec<Volume>) -> Result<Volume> {
+    volumes
+        .into_iter()
+        .min_by_key(|volume| volume.available)
+        .context("no CI volume to measure")
+}
 /// Refuse a clone path the runner would fetch before checkout.
 ///
 /// Unset is every job except the iOS producer and its consumer. A set path
@@ -339,7 +346,7 @@ impl<'a> HostStorage<'a> {
 
         self.prune_host_trees("workspaces/tmp", Self::DAY)?;
         self.prune_scratch_trees(Self::DAY)?;
-        self.prune_pipeline_checkouts();
+        self.prune_pipeline_checkouts(pressure);
         self.prune_host_trees("workspaces/builds", Self::DAY)?;
         self.prune_host_trees("vm/overlays", Self::DAY)?;
         self.prune_host_trees("vm/android/avd", Self::DAY)?;
@@ -454,12 +461,19 @@ impl<'a> HostStorage<'a> {
         Ok((roots, Measured { budget, stores }))
     }
 
-    fn prune_pipeline_checkouts(&self) {
+    fn prune_pipeline_checkouts(&self, pressure: Pressure) {
         if self.config.host.pipeline_checkout_cleanup.is_some() {
             if let Err(error) = super::checkouts::prune(self.config, self.process) {
                 warn!(%error, "pipeline checkouts retained; continuing ordinary storage cleanup");
             }
             return;
+        }
+        if pressure >= Pressure::Aggressive {
+            warn!(
+                path = %self.build_root.join("workspaces/gitlab").display(),
+                ?pressure,
+                "GitLab API pipeline checkout cleanup is disabled; using age-based retirement; configure pipeline_checkout_cleanup to reclaim completed pipeline checkouts"
+            );
         }
         if let Err(error) = self.prune_stale_pipeline_checkouts(Self::DAY) {
             warn!(%error, "stale pipeline checkouts retained; continuing ordinary storage cleanup");
@@ -684,11 +698,7 @@ impl<'a> HostStorage<'a> {
     /// total ran past the quota it was being compared with. This host reported
     /// 470 GB spent on a 300 GB quota while it had 44 GB free.
     fn free_bytes(&self) -> Result<u64> {
-        self.volumes()?
-            .into_iter()
-            .map(|volume| volume.available)
-            .min()
-            .context("no CI volume to measure")
+        Ok(least_free_volume(self.volumes()?)?.available)
     }
 
     /// Every volume CI storage sits on, in the order they should be reported.
@@ -734,16 +744,8 @@ impl<'a> HostStorage<'a> {
             };
             return Ok((self.pressure_of(&volume), volume));
         }
-        let mut volumes = self.volumes()?.into_iter();
-        let first = volumes.next().context("no CI volume to measure")?;
-        let mut worst = (self.pressure_of(&first), first);
-        for volume in volumes {
-            let pressure = self.pressure_of(&volume);
-            if pressure > worst.0 {
-                worst = (pressure, volume);
-            }
-        }
-        Ok(worst)
+        let volume = least_free_volume(self.volumes()?)?;
+        Ok((self.pressure_of(&volume), volume))
     }
 
     /// Pressure is what is left, not what was spent.
@@ -1644,7 +1646,7 @@ mod tests {
         let process = Process::recording(
             directory.path(),
             Recording::default().with_reply(
-                &["kache", "gc"],
+                &["kache", "gc", "--json"],
                 r#"{"success":true,"skipped":false,"disk":{"store_bytes":3600000000,"store_limit_bytes":4000000000}}"#,
             ),
         );
@@ -1657,7 +1659,7 @@ mod tests {
         let collections = recorded
             .steps()
             .iter()
-            .filter(|step| step.args == ["gc"])
+            .filter(|step| step.args == ["gc", "--json"])
             .collect::<Vec<_>>();
         assert_eq!(collections.len(), 2);
         assert!(
@@ -1670,6 +1672,43 @@ mod tests {
                 fs::read_to_string(directory.path().join(relative).join("index.db")).unwrap(),
                 "owned by kache"
             );
+        }
+    }
+
+    #[test]
+    fn cleanup_warns_about_disabled_pipeline_retirement_under_pressure() {
+        for (available, warns) in [(0, true), (30, true), (60, false), (61, false)] {
+            let directory = tempfile::tempdir().unwrap();
+            let mut cfg = config(directory.path());
+            cfg.host.build_root = Some(directory.path().join("builds"));
+            assert!(cfg.host.pipeline_checkout_cleanup.is_none());
+            let workspaces = cfg.host.build_root().join("workspaces/gitlab");
+            let workspace = workspaces.join("group/project/99/apple-ios-test/7");
+            fs::create_dir_all(&workspace).unwrap();
+            fs::write(workspace.join("source.rs"), b"producer checkout").unwrap();
+            let process = Process::recording(directory.path(), Recording::default());
+            let mut storage = HostStorage::for_test(&cfg, &process).unwrap();
+            storage.set_available_sequence([available, 61, 61]);
+            let log = tempfile::NamedTempFile::new().unwrap();
+            let subscriber = tracing_subscriber::fmt()
+                .without_time()
+                .with_ansi(false)
+                .with_writer(log.reopen().unwrap())
+                .finish();
+
+            tracing::subscriber::with_default(subscriber, || storage.cleanup()).unwrap();
+
+            let output = fs::read_to_string(log.path()).unwrap();
+            assert_eq!(
+                output.contains("pipeline checkout cleanup is disabled"),
+                warns
+            );
+            if warns {
+                assert!(output.contains("configure pipeline_checkout_cleanup"));
+                assert!(output.contains("using age-based retirement"));
+                assert!(output.contains(&workspaces.display().to_string()));
+            }
+            assert!(workspace.join("source.rs").is_file());
         }
     }
 
@@ -2104,6 +2143,37 @@ mod tests {
         assert_eq!(pressure_for(60, 60, 30, 15), Pressure::Soft);
         assert_eq!(pressure_for(30, 60, 30, 15), Pressure::Aggressive);
         assert_eq!(pressure_for(15, 60, 30, 15), Pressure::Reject);
+    }
+
+    #[test]
+    fn shared_apfs_container_pressure_uses_real_free_space_below_quota() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut cfg = config(directory.path());
+        cfg.host.quota_bytes = 300_000_000_000;
+        cfg.host.soft_cleanup_bytes = 240_000_000_000;
+        cfg.host.aggressive_cleanup_bytes = 270_000_000_000;
+        cfg.host.reject_bytes = 285_000_000_000;
+        let process = Process::new(directory.path(), BTreeMap::new());
+        let storage = HostStorage::for_test(&cfg, &process).unwrap();
+        let volume = least_free_volume(vec![
+            Volume {
+                path: directory.path().join("ci"),
+                total: 300_000_000_000,
+                available: 25 * 1024 * 1024 * 1024,
+            },
+            Volume {
+                path: directory.path().join("build"),
+                total: 1_000_000_000_000,
+                available: 19 * 1024 * 1024 * 1024,
+            },
+        ])
+        .unwrap();
+        assert_eq!(volume.path, directory.path().join("build"));
+        assert_eq!(storage.pressure_of(&volume), Pressure::Aggressive);
+        assert_eq!(
+            storage.shortfall_to_the_floor(&volume),
+            60_000_000_000 - volume.available
+        );
     }
 
     #[test]

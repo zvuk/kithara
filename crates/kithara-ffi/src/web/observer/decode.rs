@@ -8,13 +8,13 @@ use super::{
         decode_stretch_backend_kind, decode_sync_status,
     },
     marshal::{
-        crossfade_length, discriminant, get_bool, get_f64, get_id_req, get_opt_id, get_str,
-        narrow_f32,
+        consts::FAILURE, crossfade_length, discriminant, get_bool, get_f64, get_failure,
+        get_id_req, get_opt_id, get_str, narrow_f32,
     },
 };
 use crate::types::{
-    FfiCrossfadeLength, FfiCrossfadeSettings, FfiPlayerEvent, FfiPlayerStatus, FfiSyncSnapshot,
-    FfiTimeControlStatus, FfiTrackStatus, FfiTrackSync,
+    FfiCrossfadeLength, FfiCrossfadeSettings, FfiPlayerEvent, FfiPlayerStatus, FfiSourceFailure,
+    FfiSourceFailureKind, FfiSyncSnapshot, FfiTimeControlStatus, FfiTrackStatus, FfiTrackSync,
 };
 
 pub(crate) fn decode(data: &JsValue) -> Option<FfiPlayerEvent> {
@@ -59,6 +59,7 @@ pub(crate) fn decode(data: &JsValue) -> Option<FfiPlayerEvent> {
         "ItemDidPlayToEnd" => FfiPlayerEvent::ItemDidPlayToEnd,
         "ItemDidFail" => FfiPlayerEvent::ItemDidFail {
             item_id: get_opt_id(data, "item_id"),
+            failure: get_failure(data, FAILURE)?,
         },
         "TrackStatusChanged" => FfiPlayerEvent::TrackStatusChanged {
             item_id: get_id_req(data, "item_id")?,
@@ -87,7 +88,7 @@ pub(crate) fn decode(data: &JsValue) -> Option<FfiPlayerEvent> {
         },
         "TrackLoadFailed" => FfiPlayerEvent::TrackLoadFailed {
             item_id: get_id_req(data, "item_id")?,
-            reason: get_str(data, "reason").unwrap_or_default(),
+            failure: get_failure(data, FAILURE)?,
             auto_skipped: get_bool(data, "auto_skipped")?,
         },
         "NextTrackReady" => FfiPlayerEvent::NextTrackReady {
@@ -165,13 +166,20 @@ fn decode_time_control(code: f64) -> FfiTimeControlStatus {
     }
 }
 
+fn other_source_failure() -> FfiSourceFailure {
+    FfiSourceFailure {
+        kind: FfiSourceFailureKind::Other,
+        detail: String::new(),
+    }
+}
+
 fn decode_track_status(data: &JsValue) -> FfiTrackStatus {
     match discriminant(get_f64(data, "status").unwrap_or(0.0)) {
         1 => FfiTrackStatus::Loading,
         2 => FfiTrackStatus::Slow,
         3 => FfiTrackStatus::Loaded,
         4 => FfiTrackStatus::Failed {
-            reason: get_str(data, "reason").unwrap_or_default(),
+            failure: get_failure(data, FAILURE).unwrap_or_else(other_source_failure),
         },
         5 => FfiTrackStatus::Consumed,
         6 => FfiTrackStatus::Cancelled,

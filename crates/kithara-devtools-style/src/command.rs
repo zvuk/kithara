@@ -1,17 +1,17 @@
-use std::path::PathBuf;
+use std::{fs, path::PathBuf};
 
-use anyhow::Result;
+use anyhow::{Context as _, Result, bail};
 #[cfg(test)]
 use cargo_metadata::MetadataCommand;
 use clap::Args;
 use kithara_devtools_context::{Ctx, common::scope::Scope};
 use kithara_devtools_ratchet::{
-    Namespace,
-    command::{CheckRun, OutputOptions, prepare_run, select_requested},
+    Namespace, execution, report,
     scan::Scan,
-    thresholds::register_plugins,
+    thresholds::{Thresholds, register_plugins},
+    verdict_cache::VerdictCache,
+    violation::Report,
 };
-use rayon::prelude::*;
 
 use super::{
     checks::{Check, Context, registry},
@@ -76,42 +76,116 @@ pub fn run_with_checks(
     scan: &Scan,
     indexes: &kithara_devtools_ratchet::SharedIndexes,
 ) -> Result<()> {
-    let output = OutputOptions::new(args.report.as_deref(), args.json, args.update_baseline);
-    output.validate()?;
+    validate(args)?;
 
     let metadata = workspace.metadata()?;
     let workspace_root = workspace.root.clone();
     let config_dir = workspace_root.join(&args.config_dir);
     let builtins = registry();
-    let (config, thresholds) =
-        prepare_run(&config_dir, &builtins, plugins, |_, thresholds, ids| {
-            thresholds.built_ins(ids)
-        })?;
+    let built_in_ids: Vec<_> = builtins.iter().map(|check| check.id()).collect();
+    let thresholds = Thresholds::load(
+        &config_dir.join("thresholds.toml"),
+        built_in_ids
+            .iter()
+            .copied()
+            .chain(plugins.iter().map(|check| check.id())),
+    )?;
+    let config = StyleConfig::load_with_thresholds(&config_dir, &thresholds, &built_in_ids)?;
     let mut registry = builtins;
     register_plugins(&mut registry, &thresholds, plugins)?;
     let scope = Scope::new(args.crates.clone(), args.paths.clone()).with_metadata(metadata);
 
-    let ctx = Context::new(&config, metadata, &workspace_root, &scope, scan, indexes);
-    let selected = select_requested(Namespace::Style, &registry, &args.check)?;
-    let exclude = &workspace.config.lint_exclude;
-    let run = CheckRun {
-        output,
-        namespace: Namespace::Style,
-        config_dir: &config_dir,
-        thresholds: &thresholds,
-        exclude_paths: &exclude.paths,
-        modules: &exclude.modules,
-        timings: args.timings,
+    let fix_scan = Scan::new(&workspace_root);
+    let fix_indexes = kithara_devtools_ratchet::SharedIndexes::default();
+    let ctx = Context {
+        indexes: if args.fix { &fix_indexes } else { indexes },
+        redundant_accessors: None,
+        workspace_root: &workspace_root,
+        metadata,
+        config: &config,
+        scope: &scope,
+        scan: if args.fix { &fix_scan } else { scan },
     };
-    ctx.with_fixes(
-        args.fix,
-        |ctx| run_fix(&selected, ctx, args.allow_dirty),
-        |ctx| {
-            run.execute(ctx, &selected, |batch| {
-                selected.par_iter().map(|check| batch.run(*check)).collect()
-            })
+    let project = &workspace.config;
+
+    let selected = execution::select_checks(&registry, &args.check, Namespace::Style)?;
+
+    if args.fix {
+        run_fix(&selected, &ctx, args.allow_dirty)?;
+    }
+
+    let refreshed_scan = Scan::new(&workspace_root);
+    let refreshed_indexes = kithara_devtools_ratchet::SharedIndexes::default();
+    let ctx = Context {
+        scan: if args.fix { &refreshed_scan } else { scan },
+        indexes: if args.fix {
+            &refreshed_indexes
+        } else {
+            indexes
         },
-    )
+        ..ctx
+    };
+
+    let ran: Vec<&'static str> = selected.iter().map(|check| check.id()).collect();
+
+    let cache = VerdictCache::open(
+        metadata.target_directory.as_std_path(),
+        "style",
+        &std::env::current_exe().context("locate the running linter")?,
+        &workspace_root,
+        &format!("{config:?}{thresholds:?}"),
+    )?;
+    let outcomes = execution::run_checks(&selected, &ctx, project, Namespace::Style, &cache)?;
+
+    if args.timings {
+        let rows: Vec<_> = ran
+            .iter()
+            .copied()
+            .zip(outcomes.iter().map(|(elapsed, _)| *elapsed))
+            .collect();
+        report::print_timings("style", &rows);
+    }
+
+    let mut report = Report::default();
+    for (check, (_, violations)) in selected.iter().zip(outcomes) {
+        report.extend_with_autofix(violations, check.autofix_hint(Namespace::Style).as_deref());
+    }
+
+    let Some(diff) = execution::baseline(
+        &report,
+        &config_dir,
+        &scope,
+        Namespace::Style,
+        args.update_baseline,
+    )?
+    else {
+        return Ok(());
+    };
+
+    if let Some(path) = &args.report {
+        let path = workspace_root.join(path);
+        let md = report::render_markdown(&report, &ran, &diff);
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)
+                .with_context(|| format!("create report dir: {}", parent.display()))?;
+        }
+        fs::write(&path, md).with_context(|| format!("write report: {}", path.display()))?;
+        eprintln!("wrote markdown report to {}", path.display());
+    } else if args.json {
+        print!("{}", report::render_json(&report, &ran, &diff));
+    } else {
+        report::print_report(&report, &ran, &diff, Some("style"));
+    }
+
+    if diff.has_failures() {
+        report::print_ratchet_failures(&diff);
+        bail!(
+            "style ratchet failed: {} regression(s), {} new violation(s)",
+            diff.regressions.len(),
+            diff.new_violations.len(),
+        );
+    }
+    Ok(())
 }
 
 /// Runs every selected fixer in registry order, then the whole chain again
@@ -135,23 +209,15 @@ fn run_fix(
     for pass in 1..=MAX_PASSES {
         all_skipped.clear();
         let mut pass_writes = 0_usize;
-        for check in selected {
-            if !check.is_fixable() {
+        execution::fix_checks(selected, ctx, true, |check, outcome| {
+            let Some(outcome) = outcome else {
                 all_skipped.push(format!(
                     "style/{}: check '{}' has no autofix",
                     check.id(),
                     check.id()
                 ));
-                continue;
-            }
-            let effective = check.policy().scope(ctx.scope);
-            let outcome = check.fix(
-                &Context {
-                    scope: &effective,
-                    ..*ctx
-                },
-                true,
-            )?;
+                return;
+            };
             if outcome.writes > 0 {
                 println!("style/{}: patched {} file(s)", check.id(), outcome.writes);
                 pass_writes += outcome.writes;
@@ -159,7 +225,7 @@ fn run_fix(
             for r in outcome.skipped {
                 all_skipped.push(format!("style/{}: {}", check.id(), r));
             }
-        }
+        })?;
         total_writes += pass_writes;
         if pass_writes == 0 {
             break;
@@ -177,10 +243,18 @@ fn run_fix(
     Ok(())
 }
 
+fn validate(args: &StyleArgs) -> Result<()> {
+    if args.update_baseline && (args.report.is_some() || args.json) {
+        bail!("--update-baseline cannot be combined with --report or --json");
+    }
+    if args.json && args.report.is_some() {
+        bail!("--json and --report are mutually exclusive");
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
-    use std::fs;
-
     use super::*;
 
     fn fixed_lib(source: &str, checks: [&str; 2]) -> String {
@@ -214,9 +288,9 @@ mod tests {
         };
 
         let registry = registry();
-        let requested = checks.map(str::to_owned);
         let selected =
-            select_requested(Namespace::Style, &registry, &requested).expect("known ids");
+            execution::select_checks(&registry, &checks.map(str::to_owned), Namespace::Style)
+                .expect("selection");
         run_fix(&selected, &ctx, true).expect("fix");
         fs::read_to_string(&path).expect("read")
     }

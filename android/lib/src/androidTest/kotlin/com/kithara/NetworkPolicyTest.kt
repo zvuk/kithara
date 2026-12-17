@@ -63,7 +63,7 @@ class NetworkPolicyTest {
         }
         assertTrue(
             "$refused is refused by the network policy, got $refusal",
-            refusal is TrackStatus.Failed && refusal.reason.contains(POLICY_REFUSAL),
+            refusal is TrackStatus.Failed && refusal.failure.detail.contains(POLICY_REFUSAL),
         )
     }
 

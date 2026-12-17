@@ -1,17 +1,17 @@
-use std::path::PathBuf;
+use std::{fs, path::PathBuf};
 
-use anyhow::Result;
+use anyhow::{Context as _, Result, bail};
 #[cfg(test)]
 use cargo_metadata::MetadataCommand;
 use clap::Args;
 use kithara_devtools_context::{Ctx, common::scope::Scope, util::ensure_clean_tree};
 use kithara_devtools_ratchet::{
-    Namespace,
-    command::{CheckRun, OutputOptions, prepare_run, select_requested},
+    Namespace, execution, report,
     scan::Scan,
-    thresholds::register_plugins,
+    thresholds::{Thresholds, register_plugins},
+    verdict_cache::VerdictCache,
+    violation::Report,
 };
-use rayon::prelude::*;
 
 use super::{
     checks::{Check, Context, RedundantAccessorsLookup, registry},
@@ -73,46 +73,117 @@ pub fn run_with_checks(
     scan: &Scan,
     indexes: &kithara_devtools_ratchet::SharedIndexes,
 ) -> Result<()> {
-    let output = OutputOptions::new(args.report.as_deref(), args.json, args.update_baseline);
-    output.validate()?;
+    validate(args)?;
 
     let metadata = workspace.metadata()?;
     let workspace_root = workspace.root.clone();
     let config_dir = workspace_root.join(&args.config_dir);
     let builtins = registry();
-    let (config, thresholds) =
-        prepare_run(&config_dir, &builtins, plugins, |_, thresholds, ids| {
-            thresholds.built_ins(ids)
-        })?;
+    let built_in_ids: Vec<_> = builtins.iter().map(|check| check.id()).collect();
+    let thresholds = Thresholds::load(
+        &config_dir.join("thresholds.toml"),
+        built_in_ids
+            .iter()
+            .copied()
+            .chain(plugins.iter().map(|check| check.id())),
+    )?;
+    let config = IdiomsConfig::load_with_thresholds(&config_dir, &thresholds, &built_in_ids)?;
     let mut registry = builtins;
     register_plugins(&mut registry, &thresholds, plugins)?;
     let scope = Scope::new(args.crates.clone(), args.paths.clone()).with_metadata(metadata);
 
-    let ctx = Context::new(&config, metadata, &workspace_root, &scope, scan, indexes);
+    let fix_scan = Scan::new(&workspace_root);
+    let fix_indexes = kithara_devtools_ratchet::SharedIndexes::default();
     let ctx = Context {
+        indexes: if args.fix { &fix_indexes } else { indexes },
+        metadata,
         redundant_accessors: Some(redundant_accessors),
+        workspace_root: &workspace_root,
+        config: &config,
+        scope: &scope,
+        scan: if args.fix { &fix_scan } else { scan },
+    };
+
+    let selected = execution::select_checks(&registry, &args.check, Namespace::Idioms)?;
+
+    if args.fix {
+        run_fix(&selected, &ctx, args.allow_dirty)?;
+    }
+
+    let project = &workspace.config;
+
+    let refreshed_scan = Scan::new(&workspace_root);
+    let refreshed_indexes = kithara_devtools_ratchet::SharedIndexes::default();
+    let ctx = Context {
+        scan: if args.fix { &refreshed_scan } else { scan },
+        indexes: if args.fix {
+            &refreshed_indexes
+        } else {
+            indexes
+        },
         ..ctx
     };
-    let selected = select_requested(Namespace::Idioms, &registry, &args.check)?;
-    let exclude = &workspace.config.lint_exclude;
-    let run = CheckRun {
-        output,
-        namespace: Namespace::Idioms,
-        config_dir: &config_dir,
-        thresholds: &thresholds,
-        exclude_paths: &exclude.runtime_paths(),
-        modules: &exclude.modules,
-        timings: args.timings,
+
+    let ran: Vec<&'static str> = selected.iter().map(|check| check.id()).collect();
+
+    let cache = VerdictCache::open(
+        metadata.target_directory.as_std_path(),
+        "idioms",
+        &std::env::current_exe().context("locate the running linter")?,
+        &workspace_root,
+        &format!("{config:?}{thresholds:?}"),
+    )?;
+    let outcomes = execution::run_checks(&selected, &ctx, project, Namespace::Idioms, &cache)?;
+
+    if args.timings {
+        let rows: Vec<_> = ran
+            .iter()
+            .copied()
+            .zip(outcomes.iter().map(|(elapsed, _)| *elapsed))
+            .collect();
+        report::print_timings("idioms", &rows);
+    }
+
+    let mut report = Report::default();
+    for (check, (_, violations)) in selected.iter().zip(outcomes) {
+        report.extend_with_autofix(violations, check.autofix_hint(Namespace::Idioms).as_deref());
+    }
+
+    let Some(diff) = execution::baseline(
+        &report,
+        &config_dir,
+        &scope,
+        Namespace::Idioms,
+        args.update_baseline,
+    )?
+    else {
+        return Ok(());
     };
-    ctx.with_fixes(
-        args.fix,
-        |ctx| run_fix(&selected, ctx, args.allow_dirty),
-        |ctx| {
-            run.execute(ctx, &selected, |batch| {
-                selected.par_iter().map(|check| batch.run(*check)).collect()
-            })
-        },
-    )
+
+    if let Some(path) = &args.report {
+        let path = workspace_root.join(path);
+        let md = report::render_markdown(&report, &ran, &diff);
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)
+                .with_context(|| format!("create report dir: {}", parent.display()))?;
+        }
+        fs::write(&path, md).with_context(|| format!("write report: {}", path.display()))?;
+        eprintln!("wrote markdown report to {}", path.display());
+    } else if args.json {
+        print!("{}", report::render_json(&report, &ran, &diff));
+    } else {
+        report::print_report(&report, &ran, &diff, Some("idioms"));
+    }
+
+    if diff.has_failures() {
+        report::print_ratchet_failures(&diff);
+        bail!(
+            "idioms ratchet failed: {} regression(s), {} new violation(s)",
+            diff.regressions.len(),
+            diff.new_violations.len(),
+        );
+    }
+    Ok(())
 }
 
 fn run_fix(
@@ -124,16 +195,10 @@ fn run_fix(
     let mut writes = 0;
     let mut changes = Vec::new();
     let mut skipped = Vec::new();
-    for check in selected {
-        let effective_scope = check.policy().scope(ctx.scope);
-        let check_ctx = Context {
-            scope: &effective_scope,
-            ..*ctx
+    execution::fix_checks(selected, ctx, true, |check, outcome| {
+        let Some(outcome) = outcome else {
+            return;
         };
-        if !check.is_fixable() {
-            continue;
-        }
-        let outcome = check.fix(&check_ctx, true)?;
         writes += outcome.writes;
         changes.extend(
             outcome
@@ -147,7 +212,7 @@ fn run_fix(
                 .into_iter()
                 .map(|value| format!("idioms/{}: {value}", check.id())),
         );
-    }
+    })?;
     println!("idioms fix: wrote {writes} file(s)");
     for change in changes {
         println!("  changed — {change}");
@@ -158,14 +223,22 @@ fn run_fix(
     Ok(())
 }
 
+fn validate(args: &IdiomsArgs) -> Result<()> {
+    if args.update_baseline && (args.report.is_some() || args.json) {
+        bail!("--update-baseline cannot be combined with --report or --json");
+    }
+    if args.json && args.report.is_some() {
+        bail!("--json and --report are mutually exclusive");
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
-    use std::{fs, path::Path};
+    use std::path::Path;
 
     use kithara_devtools_context::common::{project::ProjectConfig, scope::Scope};
-    use kithara_devtools_ratchet::{
-        run_check, thresholds::Thresholds, verdict_cache::VerdictCache, violation::Violation,
-    };
+    use kithara_devtools_ratchet::violation::Violation;
 
     use super::*;
     use crate::checks;
@@ -183,27 +256,6 @@ mod tests {
             explicit.clone().with_workspace_sources().roots(root),
             explicit.roots(root)
         );
-    }
-
-    fn driver_findings(
-        check: &dyn Check<IdiomsConfig>,
-        ctx: &Context<'_>,
-        cache: &VerdictCache,
-    ) -> Vec<Violation> {
-        let exclude = ProjectConfig::default().lint_exclude;
-        CheckRun {
-            namespace: Namespace::Idioms,
-            config_dir: ctx.workspace_root,
-            thresholds: &Thresholds::default(),
-            exclude_paths: &exclude.runtime_paths(),
-            modules: &exclude.modules,
-            timings: false,
-            output: OutputOptions::new(None, false, false),
-        }
-        .batch(ctx, cache)
-        .run(check)
-        .expect("check")
-        .1
     }
 
     /// Reports each file of its scope by its path, in key order, as a check
@@ -290,10 +342,18 @@ mod tests {
             .collect();
 
         for run in ["cold", "warm"] {
-            let keys: Vec<String> = driver_findings(&EveryFile, &ctx, &cache)
-                .into_iter()
-                .map(|violation| violation.key)
-                .collect();
+            let keys: Vec<String> = execution::run_checks(
+                &[&EveryFile],
+                &ctx,
+                &ProjectConfig::default(),
+                Namespace::Idioms,
+                &cache,
+            )
+            .unwrap()
+            .into_iter()
+            .flat_map(|(_, violations)| violations)
+            .map(|violation| violation.key)
+            .collect();
             assert_eq!(keys, whole, "{run}");
         }
     }
@@ -336,7 +396,19 @@ mod tests {
             pairs.sort();
             pairs
         };
-        let driver = findings(driver_findings(check, &ctx, cache));
+        let driver = findings(
+            execution::run_checks(
+                &[check],
+                &ctx,
+                &ProjectConfig::default(),
+                Namespace::Idioms,
+                cache,
+            )
+            .unwrap()
+            .into_iter()
+            .flat_map(|(_, violations)| violations)
+            .collect(),
+        );
         let effective = check.policy().scope(&scope);
         let whole = findings(
             check
@@ -504,14 +576,68 @@ mod tests {
             "#[derive(Clone, Debug, Event)] pub struct Internal;\n",
         )
         .unwrap();
-        let snapshot = run_check(&DerivableEvent, &ctx, &cache).expect("snapshot");
+        let snapshot = kithara_devtools_ratchet::run_check(&DerivableEvent, &ctx, &cache).unwrap();
         assert_eq!(snapshot.len(), 1);
         assert_eq!(snapshot[0].key, "crates/one/src/lib.rs::Internal");
 
         fs::write(&src, manual).unwrap();
         let scan = Scan::new(dir.path());
-        let restored =
-            run_check(&DerivableEvent, &Context { scan: &scan, ..ctx }, &cache).expect("updated");
+        let restored = kithara_devtools_ratchet::run_check(
+            &DerivableEvent,
+            &Context { scan: &scan, ..ctx },
+            &cache,
+        )
+        .unwrap();
+        assert_eq!(restored.len(), 1);
+        assert_eq!(restored[0].key, snapshot[0].key);
+        assert_eq!(restored[0].message, snapshot[0].message);
+    }
+
+    #[test]
+    fn a_derivable_clone_verdict_is_cached_for_the_source_snapshot_it_judged() {
+        use checks::derivable_clone::DerivableClone;
+
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("crates/one/src/lib.rs");
+        fs::create_dir_all(src.parent().unwrap()).unwrap();
+        let manual = "struct Handle { inner: usize }\nimpl Clone for Handle { fn clone(&self) -> Self { Self { inner: self.inner.clone() } } }\n";
+        fs::write(&src, manual).unwrap();
+        let metadata = MetadataCommand::new().exec().unwrap();
+        let config = IdiomsConfig::default();
+        let scope = Scope::default();
+        let scan = Scan::new(dir.path());
+        assert_eq!(scan.source(&src).unwrap().as_str(), manual);
+        let ctx = Context {
+            indexes: &kithara_devtools_ratchet::SharedIndexes::default(),
+            config: &config,
+            metadata: &metadata,
+            workspace_root: dir.path(),
+            scan: &scan,
+            scope: &scope,
+            redundant_accessors: Some(fake_redundant_accessors),
+        };
+        let cache = VerdictCache::open(
+            &dir.path().join("target"),
+            "idioms",
+            &std::env::current_exe().unwrap(),
+            dir.path(),
+            "",
+        )
+        .unwrap();
+
+        fs::write(&src, "#[derive(Clone)] struct Handle { inner: usize }\n").unwrap();
+        let snapshot = kithara_devtools_ratchet::run_check(&DerivableClone, &ctx, &cache).unwrap();
+        assert_eq!(snapshot.len(), 1);
+        assert_eq!(snapshot[0].key, "crates/one/src/lib.rs:2:0");
+
+        fs::write(&src, manual).unwrap();
+        let scan = Scan::new(dir.path());
+        let restored = kithara_devtools_ratchet::run_check(
+            &DerivableClone,
+            &Context { scan: &scan, ..ctx },
+            &cache,
+        )
+        .unwrap();
         assert_eq!(restored.len(), 1);
         assert_eq!(restored[0].key, snapshot[0].key);
         assert_eq!(restored[0].message, snapshot[0].message);

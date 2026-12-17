@@ -1,10 +1,11 @@
 use std::{num::NonZeroUsize, ops::Range};
 
-use kithara_assets::{AssetReader, ReadSide};
+use kithara_assets::{AssetReader, ReadSide, ResourceLease};
 use kithara_bufpool::HasPool;
 use kithara_config::Config;
 use kithara_download::PeerHandle;
 use kithara_events::EventBus;
+use kithara_net::NetError;
 use kithara_platform::{CancelToken, sync::Arc, time::Duration};
 use kithara_storage::{ResourceStatus, StorageError, WaitOutcome};
 use kithara_stream::{
@@ -75,6 +76,20 @@ where
         StreamError::Source(FileSourceError::Storage(StorageError::Cancelled).into())
     }
 
+    /// The error a reader surfaces for the session's failure: the typed
+    /// network cause the fetch settle recorded on the shared resource —
+    /// recovered the same way by every reader — so a refused request
+    /// classifies at the loader instead of arriving as text, and `fallback`
+    /// otherwise.
+    fn fetch_failure_error(&self, fallback: StreamSourceError) -> StreamSourceError {
+        self.inner
+            .resource_lease
+            .as_ref()
+            .and_then(ResourceLease::failure_cause)
+            .and_then(|cause| cause.downcast_ref::<NetError>().cloned())
+            .map_or(fallback, StreamSourceError::Net)
+    }
+
     fn ensure_not_cancelled(&self) -> StreamResult<()> {
         if self.inner.source.cancel.is_cancelled() {
             return Err(Self::cancelled_error());
@@ -85,9 +100,9 @@ where
     fn ensure_realtime_not_terminal(&self) -> StreamResult<()> {
         self.inner.refresh_unmanaged_terminal();
         match self.inner.terminal_state() {
-            FileTerminalState::Failed => {
-                Err(StreamError::Source(StreamSourceError::SegmentUnavailable))
-            }
+            FileTerminalState::Failed => Err(StreamError::Source(
+                self.fetch_failure_error(StreamSourceError::SegmentUnavailable),
+            )),
             FileTerminalState::Cancelled => Err(Self::cancelled_error()),
             FileTerminalState::Active | FileTerminalState::Committed => Ok(()),
         }
@@ -95,9 +110,9 @@ where
 
     fn ensure_storage_not_terminal(&self) -> StreamResult<()> {
         match self.inner.asset.reader.status() {
-            ResourceStatus::Failed(reason) => Err(StreamError::Source(
+            ResourceStatus::Failed(reason) => Err(StreamError::Source(self.fetch_failure_error(
                 FileSourceError::Storage(StorageError::Failed(reason)).into(),
-            )),
+            ))),
             ResourceStatus::Cancelled => Err(Self::cancelled_error()),
             ResourceStatus::Active | ResourceStatus::Committed { .. } => Ok(()),
         }
@@ -184,9 +199,9 @@ where
                 NotReadyCause::SourcePending,
             ))),
             ResourceStatus::Committed { .. } => Ok(ReadOutcome::Eof),
-            ResourceStatus::Failed(reason) => Err(StreamError::Source(
+            ResourceStatus::Failed(reason) => Err(StreamError::Source(self.fetch_failure_error(
                 FileSourceError::Storage(StorageError::Failed(reason)).into(),
-            )),
+            ))),
             ResourceStatus::Cancelled => Err(StreamError::Source(
                 FileSourceError::Storage(StorageError::Cancelled).into(),
             )),
@@ -346,7 +361,12 @@ where
             .asset
             .reader
             .read_at(offset, &mut buf[..read_len])
-            .map_err(|e| StreamError::Source(FileSourceError::Storage(e).into()))?;
+            .map_err(|e| match e {
+                failed @ StorageError::Failed(_) => StreamError::Source(
+                    self.fetch_failure_error(FileSourceError::Storage(failed).into()),
+                ),
+                other => StreamError::Source(FileSourceError::Storage(other).into()),
+            })?;
 
         let Some(count) = NonZeroUsize::new(n) else {
             return self.zero_read_outcome(offset);
@@ -417,7 +437,12 @@ where
                 range,
                 reader_cancel.as_ref().unwrap_or(&self.inner.source.cancel),
             )
-            .map_err(|e| StreamError::Source(FileSourceError::Storage(e).into()));
+            .map_err(|e| match e {
+                failed @ StorageError::Failed(_) => StreamError::Source(
+                    self.fetch_failure_error(FileSourceError::Storage(failed).into()),
+                ),
+                other => StreamError::Source(FileSourceError::Storage(other).into()),
+            });
         if let Some(control) = cancel {
             control.clear_pending();
         }

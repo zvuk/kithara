@@ -1,8 +1,8 @@
-use std::{marker::PhantomData, path::PathBuf};
+use std::{any::Any, marker::PhantomData, path::PathBuf};
 
 use kithara_assets::{
     AcquisitionResult, AssetReader, AssetResource, AssetSource, AssetStore, AssetsError, ReadSide,
-    ResourceAttachment, ResourceKey,
+    ResourceKey,
 };
 use kithara_bufpool::HasPool;
 use kithara_download::Downloader;
@@ -15,11 +15,12 @@ use kithara_test_utils::kithara;
 use url::Url;
 
 use crate::{
-    FileError, FileEvent,
+    FileError, FileEvent, FileIoError,
     config::{FileConfig, FileSrc},
     consts,
     coord::FileCoord,
     error::SourceError,
+    reservation::{FileAttachment, FileReservation},
     session::{
         FileAssetCtx, FileInner, FileLocalConfig, FilePeer, FileSource, FileSourceCtx,
         sniff_media_info,
@@ -77,6 +78,9 @@ fn cached_source<S>(
 where
     S: HasPool<u8> + Send + Sync + 'static,
 {
+    if let Some(slot) = &config.initial_response {
+        drop(slot.take());
+    }
     let coord = completed_coord(reader.len());
     let cached_media_info = sniff_media_info(&reader);
     FileSource::local(
@@ -94,7 +98,10 @@ where
 fn publish_open_error(bus: Option<&EventBus>, error: &SourceError) {
     if let Some(bus) = bus {
         bus.publish(FileEvent::Error {
-            error: FileError::Io(error.to_string()),
+            error: FileError::Io(match error {
+                SourceError::Net(net) => FileIoError::net(net.to_string(), net.clone()),
+                other => FileIoError::from(other.to_string()),
+            }),
         });
     }
 }
@@ -145,7 +152,7 @@ impl<S> RemoteFileOpen<S>
 where
     S: HasPool<u8> + Send + Sync + 'static,
 {
-    fn into_source(self, attachment: ResourceAttachment<S>) -> FileSource<S> {
+    fn into_source(self, attachment: FileAttachment<S>) -> FileSource<S> {
         let Self {
             config,
             bus,
@@ -154,7 +161,7 @@ where
             downloader,
         } = self;
 
-        let (reader, resource_lease, writer) = attachment.into();
+        let (reader, resource_lease, writer) = attachment;
         if let Some(len) = reader.len() {
             coord.set_download_pos(len);
         }
@@ -210,6 +217,52 @@ impl<S> File<S>
 where
     S: HasPool<u8> + Send + Sync + 'static,
 {
+    /// Claim a remote file session before awaiting protocol detection.
+    ///
+    /// Returns no reservation when the resource is already committed or its
+    /// writer is settling. Only the reservation's writer should probe the URL.
+    ///
+    /// # Errors
+    /// Returns an error when the remote key or pending resource cannot be acquired.
+    pub fn reserve_remote(
+        config: &FileConfig<S>,
+        context: Option<Arc<dyn Any + Send + Sync>>,
+    ) -> Result<Option<FileReservation<S>>, StreamSourceError> {
+        let FileSrc::Remote(url) = &config.src else {
+            return Ok(None);
+        };
+        let key = remote_key(
+            &config.store,
+            url,
+            config.discriminator.clone(),
+            config.extension.as_deref(),
+        )
+        .map_err(StreamSourceError::from)?;
+        let coord = coord_with_total(None);
+        match config
+            .store
+            .attach_pending_resource_with_context(
+                &key,
+                coord.read_pos_handle(),
+                config.look_ahead_bytes,
+                context,
+            )
+            .map_err(|error| StreamSourceError::from(SourceError::Assets(error)))?
+        {
+            AcquisitionResult::Pending(attachment) => {
+                let bus = config
+                    .bus
+                    .clone()
+                    .unwrap_or_else(|| EventBus::new(config.event_channel_capacity));
+                Ok(Some(FileReservation::new(coord, bus, attachment.into())))
+            }
+            AcquisitionResult::Ready(_) | AcquisitionResult::Joined(_) => Ok(None),
+            _ => Err(StreamSourceError::from(
+                SourceError::UnexpectedAcquisitionState,
+            )),
+        }
+    }
+
     /// Create a source for a local file.
     fn create_local(
         path: PathBuf,
@@ -247,40 +300,46 @@ where
             .clone()
             .ok_or(SourceError::NoDownloader)
             .inspect_err(|error| publish_open_error(config.bus.as_ref(), error))?;
-        let backend = &config.store;
-        let key = remote_key(
-            backend,
-            url,
-            config.discriminator.clone(),
-            config.extension.as_deref(),
-        )?;
         let publish_bus = config.bus.clone();
         let bus = config
             .bus
             .clone()
             .unwrap_or_else(|| EventBus::new(config.event_channel_capacity));
-        let coord = coord_with_total(None);
-        let acq = backend
-            .attach_pending_resource(&key, coord.read_pos_handle(), config.look_ahead_bytes)
-            .map_err(SourceError::Assets)
-            .inspect_err(|error| publish_open_error(publish_bus.as_ref(), error))?;
-
-        match acq {
-            AcquisitionResult::Ready(reader) => {
-                tracing::debug!("file already cached, skipping download");
-                Ok(cached_source(reader, bus, cancel.child(), config))
-            }
-            AcquisitionResult::Pending(attachment) => Ok(RemoteFileOpen {
-                config,
-                coord,
-                cancel,
-                downloader,
-                bus,
-            }
-            .into_source(attachment)),
-            AcquisitionResult::Joined(_) => Err(SourceError::WriterSettling),
-            _ => Err(SourceError::UnexpectedAcquisitionState),
+        let (coord, attachment) =
+            if let Some(reserved) = config.reservation.as_ref().and_then(FileReservation::take) {
+                reserved
+            } else {
+                let backend = &config.store;
+                let key = remote_key(
+                    backend,
+                    url,
+                    config.discriminator.clone(),
+                    config.extension.as_deref(),
+                )?;
+                let coord = coord_with_total(None);
+                let acq = backend
+                    .attach_pending_resource(&key, coord.read_pos_handle(), config.look_ahead_bytes)
+                    .map_err(SourceError::Assets)
+                    .inspect_err(|error| publish_open_error(publish_bus.as_ref(), error))?;
+                let attachment = match acq {
+                    AcquisitionResult::Ready(reader) => {
+                        tracing::debug!("file already cached, skipping download");
+                        return Ok(cached_source(reader, bus, cancel.child(), config));
+                    }
+                    AcquisitionResult::Pending(attachment) => attachment.into(),
+                    AcquisitionResult::Joined(_) => return Err(SourceError::WriterSettling),
+                    _ => return Err(SourceError::UnexpectedAcquisitionState),
+                };
+                (coord, attachment)
+            };
+        Ok(RemoteFileOpen {
+            config,
+            coord,
+            cancel,
+            downloader,
+            bus,
         }
+        .into_source(attachment))
     }
 
     /// Wait for a live tmp claimant to settle, then open; dead owners' advisory locks are reclaimed.

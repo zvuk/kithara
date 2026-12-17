@@ -319,6 +319,12 @@ where
     );
     playlist_cache.set_base_url(config.base_url.clone());
     playlist_cache.set_headers(config.headers.clone());
+    if let Some(bytes) = config.initial_playlist.clone() {
+        playlist_cache
+            .seed_master(&config.url, bytes)
+            .await
+            .map_err(SourceError::from)?;
+    }
 
     let master_playlist = MasterPlaylist::new(
         playlist_cache.clone(),

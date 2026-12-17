@@ -6,23 +6,6 @@
   stage: deep
   needs: []
 
-.deep-bench-artifacts:
-  artifacts:
-    when: always
-    expire_in: 30 days
-    paths:
-      - .ci-artifacts/cache/gitlab-$CI_JOB_ID-*.json
-      - bench-results.txt
-      - bench-results/
-
-.deps-deny-artifacts:
-  artifacts:
-    when: always
-    expire_in: 30 days
-    paths:
-      - .ci-artifacts/deps-deny/
-      - .ci-artifacts/cache/gitlab-$CI_JOB_ID-*.json
-
 # The only sanitizer run that sees inside Accelerate. The nightly channel runs
 # it against the default branch; a review ref is offered it by hand, so a
 # change that reaches vDSP from the audio thread can be checked before it
@@ -30,29 +13,17 @@
 # job to fail, and a quarantine child still waiting on a job reaches the bridge
 # as a failure.
 deep:rtsan:
+  rules:
+    - !reference [.catalog-deep-rtsan, rules]
   extends: .deep-job
   timeout: 120 minutes
-  rules:
-    - !reference [.repeated-jobs, rules]
-    - &deep-manual-branch
-      if: $KITHARA_PIPELINE_KIND == "branch"
-      when: manual
-      allow_failure: true
-      interruptible: true
-    - &deep-manual-merge-request
-      if: $KITHARA_PIPELINE_KIND == "merge-request"
-      when: manual
-      allow_failure: true
-      interruptible: true
-    - &deep-manual-quarantine
-      if: $KITHARA_PIPELINE_KIND == "quarantine"
-      when: manual
-      allow_failure: true
-      interruptible: true
-    - if: $KITHARA_PIPELINE_KIND == "nightly"
   script:
     - just ci run deep-rtsan
 
+  needs:
+    - job: catalog:manual
+      optional: true
+      artifacts: false
 .deep-linux-job:
   extends:
     - .linux-pool-job
@@ -65,58 +36,66 @@ deep:rtsan:
     - !reference [.rules-nightly, rules]
 
 deep:perf:
-  extends:
-    - .deep-linux-job
-    - .deep-bench-artifacts
-  timeout: 90 minutes
   rules:
-    - !reference [.linux-pool, rules]
-    - !reference [.repeated-jobs, rules]
-    - *deep-manual-branch
-    - *deep-manual-merge-request
-    - *deep-manual-quarantine
-    - !reference [.rules-nightly, rules]
+    - !reference [.catalog-deep-perf, rules]
+  extends: .deep-linux-job
+  timeout: 90 minutes
   script:
     - just ci lane deep-perf --kind "$KITHARA_PIPELINE_KIND"
+  artifacts:
+    when: always
+    expire_in: 30 days
+    paths:
+      - .ci-artifacts/cache/gitlab-$CI_JOB_ID-*.json
+      - bench-results.txt
+      - bench-results/
 
+  needs:
+    - job: catalog:manual
+      optional: true
+      artifacts: false
 deep:bench:
-  extends:
-    - .deep-linux-job
-    - .deep-bench-artifacts
+  rules:
+    - !reference [.catalog-deep-bench, rules]
+  extends: .deep-linux-job
   timeout: 120 minutes
   interruptible: true
-  rules:
-    - !reference [.linux-pool, rules]
-    - !reference [.repeated-jobs, rules]
-    - *deep-manual-branch
-    - *deep-manual-merge-request
-    - *deep-manual-quarantine
-    - if: $KITHARA_PIPELINE_KIND == "bench" && $BENCH_HOST == "macos"
-      when: never
-    - if: $KITHARA_PIPELINE_KIND == "bench"
-    - !reference [.rules-nightly, rules]
   script:
-    - &deep-bench-export if [ -n "${BENCH_TARGET:-}" ] && [ -z "${BENCH_PREFLIGHT:-}" ]; then export RUN_BENCHMARKS="${RUN_BENCHMARKS:-1}"; fi
+    - if [ -n "${BENCH_TARGET:-}" ] && [ -z "${BENCH_PREFLIGHT:-}" ]; then export RUN_BENCHMARKS="${RUN_BENCHMARKS:-1}"; fi
     - just ci lane deep-bench --kind "$KITHARA_PIPELINE_KIND"
+  artifacts:
+    when: always
+    expire_in: 30 days
+    paths:
+      - .ci-artifacts/cache/gitlab-$CI_JOB_ID-*.json
+      - bench-results.txt
+      - bench-results/
 
+  needs:
+    - job: catalog:manual
+      optional: true
+      artifacts: false
 deep:bench-macos:
-  extends:
-    - .deep-job
-    - .deep-bench-artifacts
+  rules:
+    - !reference [.catalog-deep-bench-macos, rules]
+  extends: .deep-job
   timeout: 120 minutes
   interruptible: true
-  rules:
-    - !reference [.repeated-jobs, rules]
-    - *deep-manual-branch
-    - *deep-manual-merge-request
-    - *deep-manual-quarantine
-    - if: $KITHARA_PIPELINE_KIND == "bench" && $BENCH_HOST != "macos"
-      when: never
-    - if: $KITHARA_PIPELINE_KIND == "bench"
   script:
-    - *deep-bench-export
+    - if [ -n "${BENCH_TARGET:-}" ] && [ -z "${BENCH_PREFLIGHT:-}" ]; then export RUN_BENCHMARKS="${RUN_BENCHMARKS:-1}"; fi
     - just ci run deep-bench-macos
+  artifacts:
+    when: always
+    expire_in: 30 days
+    paths:
+      - .ci-artifacts/cache/gitlab-$CI_JOB_ID-*.json
+      - bench-results.txt
+      - bench-results/
 
+  needs:
+    - job: catalog:manual
+      optional: true
+      artifacts: false
 deep:bench-unavailable:
   extends: .macos-job
   stage: deep
@@ -124,26 +103,33 @@ deep:bench-unavailable:
   timeout: 5 minutes
   interruptible: true
   rules:
+    - if: $KITHARA_ONLY
+      when: never
     - if: $KITHARA_PIPELINE_KIND == "bench" && $BENCH_HOST != "macos" && ($KITHARA_LINUX_POOL == "off" || $KITHARA_CI_PROFILE == "github-only")
   script:
     - 'echo "Linux benchmark pool is disabled (KITHARA_LINUX_POOL=${KITHARA_LINUX_POOL:-}, KITHARA_CI_PROFILE=${KITHARA_CI_PROFILE:-}); enable the Linux pool or set BENCH_HOST=macos" >&2; exit 1'
 
 live:network:
+  rules:
+    - !reference [.catalog-live-network, rules]
   extends:
     - .macos-job
     - .measured
-    - .linux-hang-artifacts
   stage: deep
-  needs: []
+  needs:
+    - job: catalog:manual
+      optional: true
+      artifacts: false
   timeout: 180 minutes
   interruptible: true
-  rules:
-    - if: $KITHARA_PIPELINE_KIND == "main"
-      when: manual
-      allow_failure: true
-      interruptible: true
   script:
     - just ci run live-network
+  artifacts:
+    when: always
+    expire_in: 30 days
+    paths:
+      - .ci-artifacts/cache/gitlab-$CI_JOB_ID-*.json
+      - .ci-artifacts/hang/
 
 .deps-job:
   extends: .linux-pool-job
@@ -169,101 +155,100 @@ live:network:
 # the weekly sweep and the default branch always run it, and a review compares
 # only dependency resolution inputs against the exact base the bridge verified.
 deps:deny:
-  extends:
-    - .deps-review-job
-    - .deps-deny-artifacts
+  rules:
+    - !reference [.catalog-deps-deny, rules]
+  extends: .deps-review-job
   timeout: 30 minutes
   script:
     - just ci lane deps-deny --kind "$KITHARA_PIPELINE_KIND"
+  artifacts:
+    when: always
+    expire_in: 30 days
+    paths:
+      - .ci-artifacts/deps-deny/
+      - .ci-artifacts/cache/gitlab-$CI_JOB_ID-*.json
 
+  needs:
+    - job: catalog:manual
+      optional: true
+      artifacts: false
 deps:advisories:
-  extends:
-    - .deps-job
-    - .deps-deny-artifacts
+  rules:
+    - !reference [.catalog-deps-advisories, rules]
+  extends: .deps-job
   timeout: 30 minutes
   interruptible: true
-  rules:
-    - !reference [.linux-pool, rules]
-    - !reference [.reused-from-draft, rules]
-    - !reference [.repeated-jobs, rules]
-    - if: $KITHARA_PIPELINE_KIND == "weekly"
-      interruptible: true
-    - if: $KITHARA_PIPELINE_KIND == "main"
-      interruptible: true
-    - if: $KITHARA_PIPELINE_KIND == "merge-request" && $KITHARA_MERGE_REQUEST_BASE_SHA
-      changes:
-        paths: &advisory-paths
-          - Cargo.lock
-          - "**/Cargo.toml"
-          - deny.toml
-          - .cargo/config.toml
-        compare_to: $KITHARA_MERGE_REQUEST_BASE_SHA
-    - if: $KITHARA_PIPELINE_KIND == "quarantine" && $KITHARA_QUARANTINE_BASE_SHA
-      changes: &advisory-inputs
-        paths: *advisory-paths
-        compare_to: $KITHARA_QUARANTINE_BASE_SHA
-    - if: $KITHARA_PIPELINE_KIND == "branch" && $KITHARA_QUARANTINE_BASE_SHA
-      changes: *advisory-inputs
-    - if: $KITHARA_PIPELINE_KIND =~ /^(branch|merge-request|quarantine)$/
-      when: manual
-      allow_failure: true
-      interruptible: true
   script:
     - just ci lane deps-advisories --kind "$KITHARA_PIPELINE_KIND"
+  artifacts:
+    when: always
+    expire_in: 30 days
+    paths:
+      - .ci-artifacts/deps-deny/
+      - .ci-artifacts/cache/gitlab-$CI_JOB_ID-*.json
 
+  needs:
+    - job: catalog:manual
+      optional: true
+      artifacts: false
 deps:unused:
+  rules:
+    - !reference [.catalog-deps-unused, rules]
   extends: .deps-review-job
   timeout: 30 minutes
   script:
     - just ci lane deps-unused --kind "$KITHARA_PIPELINE_KIND"
 
+  needs:
+    - job: catalog:manual
+      optional: true
+      artifacts: false
 deps:publish:
+  rules:
+    - !reference [.catalog-crates-publish, rules]
   extends: .deps-job
   # GitHub runs it on the other kinds; a GitLab-only profile takes those too.
-  rules:
-    - !reference [.linux-pool, rules]
-    - !reference [.rules-weekly, rules]
-    - !reference [.gitlab-only-branch-main-merge-request-nightly, rules]
   timeout: 60 minutes
   script:
     - just ci lane crates-publish --kind "$KITHARA_PIPELINE_KIND"
 
+  needs:
+    - job: catalog:manual
+      optional: true
+      artifacts: false
 deps:shear:
+  rules:
+    - !reference [.catalog-deps-shear, rules]
   extends: .deps-job
   # GitHub runs it on the other kinds; a GitLab-only profile takes those too.
-  rules:
-    - !reference [.linux-pool, rules]
-    - !reference [.rules-weekly, rules]
-    - !reference [.gitlab-only-nightly, rules]
   timeout: 30 minutes
   script:
     - just ci lane deps-shear --kind "$KITHARA_PIPELINE_KIND"
 
+  needs:
+    - job: catalog:manual
+      optional: true
+      artifacts: false
 deps:features:
+  rules:
+    - !reference [.catalog-deps-features-full, rules]
   extends: .deps-job
   timeout: 3 hours
-  rules:
-    - !reference [.linux-pool, rules]
-    - !reference [.repeated-jobs, rules]
-    - !reference [.rules-weekly, rules]
-    - if: $KITHARA_PIPELINE_KIND =~ /^(branch|merge-request|quarantine)$/
-      when: manual
-      allow_failure: true
-      interruptible: true
   script:
     - just ci lane deps-features-full --kind "$KITHARA_PIPELINE_KIND"
 
+  needs:
+    - job: catalog:manual
+      optional: true
+      artifacts: false
 deps:semver:
+  rules:
+    - !reference [.catalog-deps-semver, rules]
   extends: .deps-job
   timeout: 60 minutes
-  rules:
-    - !reference [.linux-pool, rules]
-    - !reference [.repeated-jobs, rules]
-    - !reference [.rules-weekly, rules]
-    - if: $KITHARA_PIPELINE_KIND == "release"
-    - if: $KITHARA_PIPELINE_KIND =~ /^(branch|merge-request|quarantine)$/
-      when: manual
-      allow_failure: true
-      interruptible: true
   script:
     - just ci lane deps-semver --kind "$KITHARA_PIPELINE_KIND"
+  needs:
+    - job: catalog:manual
+      optional: true
+      artifacts: false

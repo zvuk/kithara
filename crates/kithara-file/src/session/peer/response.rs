@@ -1,4 +1,5 @@
 use std::{
+    error::Error as StdError,
     io,
     io::Error,
     sync::atomic::{AtomicBool, AtomicU64, Ordering},
@@ -6,6 +7,7 @@ use std::{
 
 use kithara_assets::WriterEpoch;
 use kithara_bufpool::HasPool;
+use kithara_events::EventBus;
 use kithara_net::{ContentRange, Headers, NetError, Retryability};
 use kithara_platform::{
     CancelToken,
@@ -13,7 +15,7 @@ use kithara_platform::{
 };
 use kithara_stream::MediaInfo;
 
-use crate::{FileError, FileEvent, TotalBytesSource, session::inner::FileInner};
+use crate::{FileError, FileEvent, FileIoError, TotalBytesSource, session::inner::FileInner};
 
 pub(super) struct FetchWriter<S>
 where
@@ -135,26 +137,18 @@ where
         if completion.invalid_response && !matches!(completion.error, Some(NetError::Cancelled)) {
             self.fail_current_epoch(
                 epoch,
-                format!(
+                FileIoError::from(format!(
                     "ranged response did not identify the requested interval at offset {}",
                     completion.resume_from
-                ),
+                )),
             );
             return;
         }
         self.finalize_fetch(epoch, completion);
     }
 
-    pub(super) fn fail_current_epoch(&self, epoch: &WriterEpoch<S>, reason: String) {
-        if let Some(result) = epoch.fail(reason.clone()).current() {
-            let message = match result {
-                Ok(()) => reason,
-                Err(cleanup) => format!("{reason}; cleanup failed: {cleanup}"),
-            };
-            self.source.bus.publish(FileEvent::Error {
-                error: FileError::Io(message),
-            });
-        }
+    pub(super) fn fail_current_epoch(&self, epoch: &WriterEpoch<S>, reason: FileIoError) {
+        fail_epoch(epoch, &self.source.bus, reason);
     }
 
     /// Settle a fetch against its writer epoch and current byte coverage.
@@ -196,10 +190,36 @@ where
         if error.retryability() == Retryability::Fatal
             || (completion.resume_from == 0 && completion.bytes_written == 0)
         {
-            self.fail_current_epoch(epoch, error.to_string());
+            self.fail_current_epoch(epoch, FileIoError::net(error.to_string(), error.clone()));
             return true;
         }
         false
+    }
+}
+
+/// Fails `epoch` with `reason` and, while that epoch is the current writer,
+/// publishes the failure once on `bus`. The cause stays typed for every lease
+/// sharing the resource, so each reader classifies the failure the same way.
+pub(crate) fn fail_epoch<S>(epoch: &WriterEpoch<S>, bus: &EventBus, reason: FileIoError)
+where
+    S: HasPool<u8> + Send + Sync + 'static,
+{
+    let text = reason.message.clone();
+    let cause = reason
+        .cause
+        .as_deref()
+        .map(|net| Arc::new(net.clone()) as Arc<dyn StdError + Send + Sync>);
+    if let Some(result) = epoch.fail_with_cause(text.clone(), cause).current() {
+        let message = match result {
+            Ok(()) => text,
+            Err(cleanup) => format!("{text}; cleanup failed: {cleanup}"),
+        };
+        bus.publish(FileEvent::Error {
+            error: FileError::Io(FileIoError {
+                message,
+                cause: reason.cause,
+            }),
+        });
     }
 }
 

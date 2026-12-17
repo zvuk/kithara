@@ -50,7 +50,7 @@ class HermeticPlaybackTest {
                 when (val status = event.status) {
                     is TrackStatus.Loaded -> loaded.countDown()
                     is TrackStatus.Failed -> {
-                        failure.compareAndSet(null, "load failed: ${status.reason}")
+                        failure.compareAndSet(null, "load failed: ${status.failure.detail}")
                         loaded.countDown()
                     }
                     else -> Unit

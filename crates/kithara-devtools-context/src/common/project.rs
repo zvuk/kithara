@@ -11,6 +11,26 @@ use toml::Table;
 use super::toggle::{ToggleConfig, ToggleSchema};
 use crate::consts;
 
+/// Read, deserialize and validate a TOML config file, labeling read and parse
+/// errors with the caller's `label` and the config `path`.
+///
+/// # Errors
+///
+/// Returns an error if reading or parsing the config file fails, or if the
+/// caller-supplied `validate` rejects the parsed config.
+pub fn load_config<T, F>(path: &Path, label: &str, validate: F) -> Result<T>
+where
+    T: DeserializeOwned,
+    F: FnOnce(&T) -> Result<()>,
+{
+    let text = std::fs::read_to_string(path)
+        .with_context(|| format!("read {label}: {}", path.display()))?;
+    let config: T =
+        toml::from_str(&text).with_context(|| format!("parse {label}: {}", path.display()))?;
+    validate(&config)?;
+    Ok(config)
+}
+
 /// Read and deserialize an optional TOML config file, returning `T::default()` if absent.
 ///
 /// # Errors
@@ -20,9 +40,7 @@ pub fn load_optional_config<T: Default + DeserializeOwned>(path: &Path, label: &
     if !path.exists() {
         return Ok(T::default());
     }
-    let text = std::fs::read_to_string(path)
-        .with_context(|| format!("read {label}: {}", path.display()))?;
-    toml::from_str(&text).with_context(|| format!("parse {label}: {}", path.display()))
+    load_config(path, label, |_| Ok(()))
 }
 
 /// Project-specific identity and per-tool settings for the otherwise
@@ -1264,18 +1282,14 @@ impl ProjectConfig {
     ///
     /// # Errors
     ///
-    /// Returns an error if the config file cannot be read or parsed.
+    /// Returns an error if the config file cannot be read, parsed, or fails
+    /// validation.
     pub fn load(workspace_root: &Path) -> Result<Self> {
         let path = workspace_root.join(consts::PROJECT_CONFIG_REL);
         if !path.exists() {
             return Ok(Self::default());
         }
-        let text = std::fs::read_to_string(&path)
-            .with_context(|| format!("read project config: {}", path.display()))?;
-        let config: Self = toml::from_str(&text)
-            .with_context(|| format!("parse project config: {}", path.display()))?;
-        config.validate()?;
-        Ok(config)
+        load_config(&path, "project config", Self::validate)
     }
 
     fn validate(&self) -> Result<()> {
@@ -1447,6 +1461,59 @@ mod architecture_tests {
             read_error.to_string(),
             format!("read idioms config: {}", temp.path().display())
         );
+    }
+
+    #[test]
+    fn project_config_load_keeps_read_parse_and_validation_labels() {
+        let temp = tempdir().expect("tempdir");
+        let missing = ProjectConfig::load(temp.path()).expect("missing config uses defaults");
+        assert_eq!(
+            missing.orphans.max_parallelism,
+            ProjectConfig::default().orphans.max_parallelism
+        );
+
+        let config_dir = temp.path().join(".config");
+        fs::create_dir(&config_dir).expect("config dir");
+        let path = temp.path().join(consts::PROJECT_CONFIG_REL);
+        fs::create_dir(&path).expect("config path is a directory");
+        let read_error = ProjectConfig::load(temp.path()).expect_err("a directory is not a file");
+        assert_eq!(
+            read_error.to_string(),
+            format!("read project config: {}", path.display())
+        );
+        fs::remove_dir(&path).expect("remove config directory");
+
+        fs::write(&path, "[orphans").expect("write invalid config");
+        let parse_error = ProjectConfig::load(temp.path()).expect_err("invalid syntax is an error");
+        assert_eq!(
+            parse_error.to_string(),
+            format!("parse project config: {}", path.display())
+        );
+
+        fs::write(&path, "[orphans]\nmax_parallelism = 0\n").expect("write invalid config");
+        let validation_error =
+            ProjectConfig::load(temp.path()).expect_err("zero workers are refused");
+        assert!(
+            validation_error
+                .to_string()
+                .contains("orphans.max_parallelism must admit at least one worker")
+        );
+
+        fs::write(&path, "[orphans]\nmax_parallelism = 3\n").expect("write valid config");
+        let config = ProjectConfig::load(temp.path()).expect("valid config loads");
+        assert_eq!(config.orphans.max_parallelism, 3);
+    }
+
+    #[test]
+    fn load_config_keeps_the_callers_validation_errors_unwrapped() {
+        let temp = tempdir().expect("tempdir");
+        let path = temp.path().join("thresholds.toml");
+        fs::write(&path, "[orphans]\nmax_parallelism = 3\n").expect("write config");
+        let error = load_config::<ProjectConfig, _>(&path, "style config", |_| {
+            bail!("caller policy refused the config")
+        })
+        .expect_err("the caller validator decides validity");
+        assert_eq!(error.to_string(), "caller policy refused the config");
     }
 
     /// `workers` clamps into `1..=max_parallelism`, and `usize::clamp` panics

@@ -6,7 +6,7 @@ use kithara_dsp::{
     last_loud, sine_f64,
 };
 
-use super::{Center, Depth, PhaserConfig, PhaserFeedback, Rate};
+use super::{Center, Depth, PhaserConfig, PhaserFeedback, Rate, parameters::PhaserParam};
 use crate::{
     DeckEffect, FxParamChange, FxParamDescriptor, FxParamMapping, FxParamUnit, consts,
     deck_effect::checked_domains,
@@ -203,15 +203,19 @@ impl Phaser {
             index: change.index,
             value: change.value,
         };
-        match change.index {
-            0 => {
+        let param = PhaserParam::try_from(change.index).map_err(|()| invalid())?;
+        match param {
+            PhaserParam::Rate => {
                 self.lfo_rate = Rate::checked(change.value).ok_or_else(invalid)?;
                 self.phase_step = phase_increment(self.sample_rate, self.lfo_rate);
             }
-            1 => self.depth = Depth::checked(change.value).ok_or_else(invalid)?,
-            2 => self.center = Center::checked(change.value).ok_or_else(invalid)?,
-            3 => self.feedback = PhaserFeedback::checked(change.value).ok_or_else(invalid)?,
-            _ => return Err(invalid()),
+            PhaserParam::Depth => self.depth = Depth::checked(change.value).ok_or_else(invalid)?,
+            PhaserParam::Center => {
+                self.center = Center::checked(change.value).ok_or_else(invalid)?;
+            }
+            PhaserParam::Feedback => {
+                self.feedback = PhaserFeedback::checked(change.value).ok_or_else(invalid)?;
+            }
         }
         Ok(())
     }

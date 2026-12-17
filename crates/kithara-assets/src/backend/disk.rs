@@ -8,7 +8,7 @@ use std::{
 };
 
 use kithara_bufpool::HasPool;
-use kithara_platform::{CancelToken, sync::Arc};
+use kithara_platform::{CancelToken, sync::Arc, tokio::sync::watch};
 use kithara_storage::{
     AtomicChunked, AvailabilityObserver, MmapDriver, MmapOptions, MmapResource, OpenIntent,
     OpenMode, Resource, ResourceRead, ResourceStatus, StorageError, StorageResource,
@@ -78,6 +78,9 @@ pub struct DiskAssetStore {
     /// nothing else.
     #[debug(skip)]
     policy: Arc<dyn DiskPolicy>,
+    /// Declared last so release waiters wake after checkpointing and field teardown.
+    #[debug(skip)]
+    released: watch::Sender<()>,
 }
 
 impl Drop for DiskAssetStore {
@@ -240,6 +243,7 @@ impl DiskAssetStore {
             policy,
             offline,
             root_dir: root_dir.into(),
+            released: watch::channel(()).0,
         }
     }
 
@@ -313,6 +317,11 @@ impl DiskAssetStore {
             self.availability.record_commit(key, len);
         }
         Ok(resource)
+    }
+
+    /// Disconnects after the last backend owner finishes its final checkpoint.
+    pub(crate) fn released(&self) -> watch::Receiver<()> {
+        self.released.subscribe()
     }
 
     fn resource_path(&self, key: &ResourceKey) -> AssetsResult<PathBuf> {

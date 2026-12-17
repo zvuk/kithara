@@ -10,7 +10,11 @@ name: Stress
 # back to sharing the machine with whatever else was queued.
 on:
   workflow_call:
-    inputs: &stress_inputs
+    inputs:
+      plan:
+        description: Native projection of the frozen shared validation plan.
+        required: false
+        type: string
       revision:
         description: full commit SHA to test; empty uses the triggering commit
         required: false
@@ -36,14 +40,42 @@ on:
         required: false
         type: string
   workflow_dispatch:
-    inputs: *stress_inputs
+    inputs:
+      plan:
+        description: Native projection of the frozen shared validation plan.
+        required: false
+        type: string
+      revision:
+        description: full commit SHA to test; empty uses the triggering commit
+        required: false
+        type: string
+      filter:
+        description: nextest expression; empty uses the project configuration
+        required: false
+        type: string
+      count:
+        description: repetitions; empty uses the repository variable, then project configuration
+        required: false
+        type: string
+      mode:
+        description: configured stress mode; empty uses the project configuration
+        required: false
+        type: string
+      lane:
+        description: stressed test lane; empty uses the tier's lanes
+        required: false
+        type: string
+      tier:
+        description: configured stress tier; empty uses the project's default tier
+        required: false
+        type: string
 
 # Supersede standard runs of the same selection on the same ref. GitHub folds
 # concurrency groups to lowercase, but nextest filters are case-sensitive:
 # isolate every custom-filter run by its run ID, including identical filters.
 # An explicit revision is an independent subject.
 concurrency:
-  group: stress-${{ github.repository }}-${{ github.ref }}-${{ inputs.revision }}-${{ inputs.filter != '' && github.run_id || '' }}-${{ inputs.count }}-${{ inputs.mode }}-${{ inputs.lane }}-${{ inputs.tier }}
+  group: stress-${{ github.repository }}-${{ github.ref }}-${{ inputs.revision }}-${{ inputs.filter != '' && github.run_id || '' }}-${{ inputs.count }}-${{ inputs.mode }}-${{ inputs.lane }}-${{ inputs.plan == '' && inputs.tier || fromJSON(inputs.plan || '{}').plan.request.parameters.stress.tier || '' }}
   cancel-in-progress: true
 
 permissions:
@@ -120,14 +152,8 @@ jobs:
     name: Repeated run (shard ${{ matrix.shard }})
     needs: authorize
     if: >-
-      ${{ github.event.repository.fork == true &&
-          github.actor == github.repository_owner &&
-          github.triggering_actor == github.repository_owner &&
-          vars.KITHARA_STRESS_ENABLED == 'true' &&
-          contains(fromJSON(vars.KITHARA_STRESS_RUNNER_LABELS), 'self-hosted') &&
-          contains(fromJSON(vars.KITHARA_STRESS_RUNNER_LABELS), 'linux') &&
-          contains(fromJSON(vars.KITHARA_STRESS_RUNNER_LABELS), 'x64') &&
-          contains(fromJSON(vars.KITHARA_STRESS_RUNNER_LABELS), 'kithara-stress') }}
+      (github.event.repository.fork == true && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && vars.KITHARA_STRESS_ENABLED == 'true' && contains(fromJSON(vars.KITHARA_STRESS_RUNNER_LABELS), 'self-hosted') && contains(fromJSON(vars.KITHARA_STRESS_RUNNER_LABELS), 'linux') && contains(fromJSON(vars.KITHARA_STRESS_RUNNER_LABELS), 'x64') && contains(fromJSON(vars.KITHARA_STRESS_RUNNER_LABELS), 'kithara-stress'))
+      && (inputs.plan == '' || fromJSON(inputs.plan).admission['.github/workflows/stress.yml::execute'] == true)
     runs-on: ${{ fromJSON(vars.KITHARA_STRESS_RUNNER_LABELS) }}
     timeout-minutes: 1380
     strategy:
@@ -169,8 +195,13 @@ jobs:
           SHARD_COUNT: ${{ needs.authorize.outputs.shard-count }}
           SHARD_INDEX: ${{ matrix.shard }}
           SUBJECT_SHA: ${{ inputs.revision || github.sha }}
-          TIER: ${{ inputs.tier }}
+          FROZEN_PLAN: ${{ inputs.plan != '' }}
+          TIER: ${{ inputs.plan == '' && inputs.tier || fromJSON(inputs.plan || '{}').plan.request.parameters.stress.tier || '' }}
         run: |
+          if [ "$FROZEN_PLAN" = "true" ] && [ -z "$TIER" ]; then
+            echo "Frozen stress contract requires a tier" >&2
+            exit 1
+          fi
           args=(
             --subject-root "$RUNNER_TEMP/kithara-stress/subject"
             --output "$RUNNER_TEMP/kithara-stress/raw/shard-$SHARD_INDEX"
@@ -251,8 +282,13 @@ jobs:
           MODE: ${{ inputs.mode }}
           LANE: ${{ inputs.lane }}
           SUBJECT_SHA: ${{ inputs.revision || github.sha }}
-          TIER: ${{ inputs.tier }}
+          FROZEN_PLAN: ${{ inputs.plan != '' }}
+          TIER: ${{ inputs.plan == '' && inputs.tier || fromJSON(inputs.plan || '{}').plan.request.parameters.stress.tier || '' }}
         run: |
+          if [ "$FROZEN_PLAN" = "true" ] && [ -z "$TIER" ]; then
+            echo "Frozen stress contract requires a tier" >&2
+            exit 1
+          fi
           args=()
           # One root per shard: each artifact carries its evidence under `shard-<index>`.
           for raw in "$RUNNER_TEMP"/kithara-stress/raw/shard-*; do args+=(--raw "$raw"); done

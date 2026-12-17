@@ -1,18 +1,15 @@
 use std::{
-    collections::{BTreeMap, BTreeSet},
-    fs,
+    collections::BTreeMap,
     ops::Range,
     path::{Path as FsPath, PathBuf},
 };
 
 use anyhow::{Context as _, Result};
-use kithara_devtools_context::manifest;
 use kithara_devtools_ratchet::{
     exclude::item_attrs,
     fix::{FixOutcome, SourceRewriter, block::BlockRange, expand_blocks, line_start},
     parse::{collect_scopes, ends_with_segment as path_ends, self_ty_name},
-    violation::Violation,
-    walker::relative_to,
+    violation::{Severity, Violation},
 };
 use proc_macro2::Span;
 use quote::ToTokens;
@@ -26,7 +23,6 @@ use syn::{
 };
 
 use super::Context;
-use crate::config::DerivableSeverity;
 
 pub(super) fn check_impls(
     file: &syn::File,
@@ -76,52 +72,6 @@ fn collect_named_macros_in(
             _ => {}
         }
     }
-}
-
-pub(super) fn apply_dep_rewrite(
-    ctx: &Context<'_>,
-    dep: &str,
-    mut rewrite: impl FnMut(&str, &str, &syn::File, &mut FixOutcome) -> Result<Option<String>>,
-) -> Result<FixOutcome> {
-    let mut manifests = BTreeSet::new();
-    let mut outcome = super::runner::walk_rewrite_outcome(ctx, |path, src, rel, file, outcome| {
-        if let Some(rewritten) = rewrite(src, rel, file, outcome)? {
-            ctx.scan.write(path, rewritten)?;
-            outcome.writes += 1;
-            if let Some(manifest) = crate_manifest(ctx.workspace_root, path) {
-                manifests.insert(manifest);
-            }
-        }
-        Ok(())
-    })?;
-    ensure_workspace_deps(ctx, manifests, dep, &mut outcome)?;
-    Ok(outcome)
-}
-
-/// Ensure each crate manifest gains a workspace dependency named `dep`.
-pub(super) fn ensure_workspace_deps(
-    ctx: &Context<'_>,
-    manifests: impl IntoIterator<Item = PathBuf>,
-    dep: &str,
-    outcome: &mut FixOutcome,
-) -> Result<()> {
-    for manifest_path in manifests {
-        let source = fs::read_to_string(&manifest_path)
-            .with_context(|| format!("read {}", manifest_path.display()))?;
-        let Some(rewritten) =
-            manifest::add_workspace_dependency(&source, dep, &manifest_path, ctx.metadata)?
-        else {
-            continue;
-        };
-        fs::write(&manifest_path, rewritten)
-            .with_context(|| format!("write {}", manifest_path.display()))?;
-        outcome.writes += 1;
-        outcome.changes.push(format!(
-            "{}: added workspace {dep} dependency",
-            relative_to(ctx.workspace_root, &manifest_path).display()
-        ));
-    }
-    Ok(())
 }
 
 struct DerivableVisitor<'name, Predicate> {
@@ -240,7 +190,7 @@ pub(super) fn run(
     ctx: &Context<'_>,
     kind: Kind,
     enabled: bool,
-    severity: DerivableSeverity,
+    severity: Severity,
 ) -> Result<Vec<Violation>> {
     if !enabled {
         return Ok(Vec::new());

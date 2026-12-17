@@ -447,6 +447,48 @@ exec "$SELF_CACHE_TEST_XTASK" "$@"
         )
     }
 
+    fn observe_bootstrap_launcher(&self) -> Result<()> {
+        write_executable(
+            &self.fake_bin.join("rustc"),
+            "#!/bin/sh\nprintf '%s\\n' \"$RUSTUP_TOOLCHAIN:$*\" > \"$SELF_CACHE_HOST_LOG\"\nprintf 'fixture-host\\n'\n",
+        )?;
+        write_executable(
+            &self.fake_bin.join("cargo"),
+            r#"#!/bin/sh
+set -eu
+{
+    printf 'arg=<%s>\n' "$@"
+    printf 'target=<%s>\nsocket=<%s>\ngithub=<%s>\ngitlab=<%s>\n' "${CARGO_TARGET_DIR-}" "${KACHE_SOCKET_PATH-unset}" "$GITHUB_ACTIONS" "$GITLAB_CI"
+    printf 'runtime=<%s>\ntimeout=<%s>\nprefetch=<%s>\ntoolchain=<%s>\n' "$KACHE_RUNTIME_DIR" "$KACHE_DAEMON_IDLE_TIMEOUT" "$KACHE_PREFETCH_ENABLED" "$RUSTUP_TOOLCHAIN"
+} >> "$SELF_CACHE_BUILD_LOG"
+[ "$SELF_CACHE_BUILD_STATUS" = 0 ] || exit "$SELF_CACHE_BUILD_STATUS"
+driver_target=; driver_host=
+while test "$#" -gt 0; do
+    case "$1" in
+        --target-dir) driver_target=$2; shift ;;
+        --target) driver_host=$2; shift ;;
+    esac
+    shift
+done
+mkdir -p "$driver_target/$driver_host/debug"
+cp "$(command -v ci-bootstrap)" "$driver_target/$driver_host/debug/ci-bootstrap"
+"#,
+        )?;
+        write_executable(
+            &self.fake_bin.join("ci-bootstrap"),
+            r#"#!/bin/sh
+set -eu
+{
+    printf 'arg=<%s>\n' "$@"
+    printf 'target=<%s>\nsocket=<%s>\ngithub=<%s>\ngitlab=<%s>\n' "$CARGO_TARGET_DIR" "$KACHE_SOCKET_PATH" "$GITHUB_ACTIONS" "$GITLAB_CI"
+    printf 'runtime=<%s>\ntimeout=<%s>\nprefetch=<%s>\n' "$KACHE_RUNTIME_DIR" "$KACHE_DAEMON_IDLE_TIMEOUT" "$KACHE_PREFETCH_ENABLED"
+    cat
+} > "$SELF_CACHE_OPERATION_LOG"
+exit "$SELF_CACHE_OPERATION_STATUS"
+"#,
+        )
+    }
+
     fn fake_path(&self) -> Result<std::ffi::OsString> {
         let mut paths = vec![self.fake_bin.clone()];
         if let Some(path) = env::var_os("PATH") {
@@ -825,6 +867,121 @@ fn ci_bootstrap_builds_where_the_executor_names() -> Result<()> {
             .collect::<Vec<_>>(),
         [nightly, nightly]
     );
+    Ok(())
+}
+
+#[test]
+fn bootstrap_callers_preserve_launcher_inputs_and_failed_builds() -> Result<()> {
+    for (recipe, operation_status) in [("_xtask", 0), ("_xtask-bootstrap", 97)] {
+        let fixture = Fixture::new()?;
+        fixture.observe_bootstrap_launcher()?;
+        let bootstrap = fixture._temp.path().join("bootstrap cache");
+        let inherited_target = fixture._temp.path().join("inherited target");
+        let xtask = fixture._temp.path().join("xtask target");
+        let build_log = fixture._temp.path().join("build.log");
+        let operation_log = fixture._temp.path().join("operation.log");
+        let host_log = fixture._temp.path().join("host.log");
+        let pins: toml::Value = toml::from_str(&fs::read_to_string(
+            fixture.root.join(".config/ci-pins.toml"),
+        )?)?;
+        let nightly = pins["nightly_toolchain"].as_str().context("nightly pin")?;
+        let target = if recipe == "_xtask" {
+            &inherited_target
+        } else {
+            &xtask
+        };
+        let manifest_root = fs::canonicalize(&fixture.root)?;
+        let mut runtimes = Vec::new();
+        for build_status in [0, 0, 43] {
+            let mut command =
+                fixture.just_command(&fixture.root, &[recipe, "with spaces", "", "*"])?;
+            command
+                .env("KITHARA_XTASK_TARGET", &xtask)
+                .env("KITHARA_BOOTSTRAP_TARGET", &bootstrap)
+                .env("CARGO_TARGET_DIR", &inherited_target)
+                .env("GITHUB_ACTIONS", "true")
+                .env("GITLAB_CI", "true")
+                .env("KACHE_SOCKET_PATH", "inherited-socket")
+                .env("KACHE_RUNTIME_DIR", "inherited-runtime")
+                .env("KACHE_DAEMON_IDLE_TIMEOUT", "999")
+                .env("KACHE_PREFETCH_ENABLED", "true")
+                .env("SELF_CACHE_HOST_LOG", &host_log)
+                .env("SELF_CACHE_BUILD_LOG", &build_log)
+                .env("SELF_CACHE_OPERATION_LOG", &operation_log)
+                .env("SELF_CACHE_BUILD_STATUS", build_status.to_string())
+                .env("SELF_CACHE_OPERATION_STATUS", operation_status.to_string())
+                .env("TMPDIR", fixture._temp.path())
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
+            let mut child = command.spawn()?;
+            let mut stdin = child.stdin.take().context("launcher stdin is piped")?;
+            accept_a_refused_payload(stdin.write_all(b"launcher input\n"))?;
+            drop(stdin);
+            let output = child.wait_with_output()?;
+            assert_eq!(
+                output.status.code(),
+                Some(if build_status == 0 {
+                    operation_status
+                } else {
+                    build_status
+                }),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert_eq!(
+                fs::read_to_string(&host_log)?,
+                format!("{nightly}:--print host-tuple\n")
+            );
+            let build = fs::read_to_string(&build_log)?;
+            let runtime = build
+                .lines()
+                .find_map(|line| {
+                    line.strip_prefix("runtime=<")
+                        .and_then(|value| value.strip_suffix('>'))
+                })
+                .context("build runtime was recorded")?;
+            assert!(Path::new(runtime).is_dir());
+            assert!(!runtimes.iter().any(|previous| previous == runtime));
+            assert_eq!(
+                build,
+                format!(
+                    "arg=<build>\narg=<--quiet>\narg=<--locked>\narg=<--manifest-path>\narg=<{}/Cargo.toml>\narg=<--target-dir>\narg=<{}>\narg=<--target>\narg=<fixture-host>\narg=<-p>\narg=<xtask>\narg=<--no-default-features>\narg=<--bin>\narg=<ci-bootstrap>\ntarget=<{}>\nsocket=<unset>\ngithub=<>\ngitlab=<>\nruntime=<{runtime}>\ntimeout=<180>\nprefetch=<false>\ntoolchain=<{nightly}>\n",
+                    manifest_root.display(),
+                    bootstrap.display(),
+                    target.display()
+                )
+            );
+            if build_status == 0 {
+                let tail = if recipe == "_xtask" {
+                    format!(
+                        "arg=<lease>\narg=<{}>\narg=<bootstrap>\narg=<just>\narg=<_xtask-unleased>\n",
+                        xtask.display()
+                    )
+                } else {
+                    format!(
+                        "arg=<cache>\narg=<bootstrap>\narg=<cargo>\narg=<run>\narg=<--locked>\narg=<--manifest-path>\narg=<{}/Cargo.toml>\narg=<-p>\narg=<xtask>\narg=<--bin>\narg=<xtask>\narg=<-->\narg=<self-cache>\narg=<bootstrap>\n",
+                        manifest_root.display()
+                    )
+                };
+                assert_eq!(
+                    fs::read_to_string(&operation_log)?,
+                    format!(
+                        "arg=<--bootstrap-runtime>\narg=<{runtime}>\n{tail}arg=<with spaces>\narg=<>\narg=<*>\ntarget=<{}>\nsocket=<inherited-socket>\ngithub=<true>\ngitlab=<true>\nruntime=<inherited-runtime>\ntimeout=<999>\nprefetch=<true>\nlauncher input\n",
+                        target.display()
+                    )
+                );
+                fs::remove_file(&operation_log)?;
+            } else {
+                assert!(
+                    !operation_log.exists(),
+                    "failed build must not launch an operation or its child"
+                );
+            }
+            runtimes.push(runtime.to_owned());
+            fs::remove_file(&build_log)?;
+        }
+    }
     Ok(())
 }
 

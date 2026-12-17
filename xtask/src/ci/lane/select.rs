@@ -482,6 +482,11 @@ pub(crate) fn run(args: &LanesArgs, ctx: &Ctx) -> Result<()> {
         .base
         .as_deref()
         .and_then(|base| changed_paths(&ctx.root, base));
+    if !args.only.is_empty() && args.profile != Profile::Split {
+        args.only = super::gitlab::manual_lanes(&ext.ci, args.fleet, &args.only.join(" "))?
+            .into_iter()
+            .collect();
+    }
     let selection = render(&ext.ci.lanes, &args)?;
     println!("{}", field(&selection, args.field)?);
     Ok(())

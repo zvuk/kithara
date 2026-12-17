@@ -1,9 +1,20 @@
 use std::ops::Range;
 
 use kithara_bufpool::HasPool;
-use kithara_stream::{SourcePhase, needs_exact_byte_sizes};
+use kithara_net::NetError;
+use kithara_stream::{SourceError, SourcePhase, StreamError, needs_exact_byte_sizes};
 
-use crate::{segment::PlannedFetch, variant::HlsVariant};
+use crate::{error::HlsError, segment::PlannedFetch, variant::HlsVariant};
+
+/// The terminal error a failed slot hands its reader: the typed fetch cause —
+/// a refusal's HTTP status and `Retry-After` — where one settled, and the
+/// untyped absence where none did.
+fn terminal_error(cause: Option<NetError>) -> StreamError {
+    StreamError::Source(cause.map_or_else(
+        || SourceError::from(HlsError::SegmentUnavailable),
+        SourceError::Net,
+    ))
+}
 
 pub(in crate::variant) enum RangeGate {
     Eof,
@@ -97,19 +108,22 @@ where
         })
     }
 
-    /// Returns whether a resource covering `range` settled terminally.
-    pub(in crate::variant) fn range_has_failed(&self, range: &Range<u64>) -> bool {
+    /// The terminal error covering `range`, once one settled: the typed fetch
+    /// cause a refused request left on its slot — so an HTTP 401/403
+    /// classifies at the loader instead of arriving as an untyped absence —
+    /// or the untyped absence where a live tail or an unpublished init
+    /// settled without one.
+    pub(in crate::variant) fn range_failure(&self, range: &Range<u64>) -> Option<StreamError> {
         self.layout
-            .try_published(|| Some(self.range_has_failed_published(range)))
-            .unwrap_or(false)
+            .try_published(|| self.range_failure_published(range))
     }
 
-    fn range_has_failed_published(&self, range: &Range<u64>) -> bool {
+    fn range_failure_published(&self, range: &Range<u64>) -> Option<StreamError> {
         if self.layout.live_failed() && range.start >= self.total_bytes() {
-            return true;
+            return Some(terminal_error(None));
         }
         if self.init_prefix_is_unsized() && self.init_failed() {
-            return true;
+            return Some(terminal_error(self.init_fetch_cause()));
         }
         let total = self.total_bytes();
         let uses_seek_alias = self.seek_alias_at(range.start).is_some();
@@ -121,25 +135,26 @@ where
         let mut cursor = range.start;
         if let Some(init_range) = self.init_descriptor_at(cursor) {
             if self.init_failed() {
-                return true;
+                return Some(terminal_error(self.init_fetch_cause()));
             }
             cursor = init_range.end;
         }
         while cursor < end {
             let Some((seg_idx, seg_off, seg_size)) = self.find_at_offset(cursor) else {
                 let catalogue = self.segments();
-                return !self.init_prefix_is_unsized()
+                let before_first = !self.init_prefix_is_unsized()
                     && catalogue.first_segment() > 0
                     && catalogue
                         .segment_byte_offset(catalogue.first_segment())
                         .is_some_and(|start| cursor < start);
+                return before_first.then(|| terminal_error(None));
             };
             if self.segment_failed(seg_idx) {
-                return true;
+                return Some(terminal_error(self.segment_fetch_cause(seg_idx)));
             }
             cursor = (seg_off + seg_size).max(cursor + 1);
         }
-        false
+        None
     }
 
     #[cfg(test)]

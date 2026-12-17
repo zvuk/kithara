@@ -19,6 +19,7 @@ use crate::{
     baseline::Baseline,
     exclude::{apply_lint_excludes, cfg_test_module_globs},
     report, run_check,
+    scan::Scan,
     thresholds::Thresholds,
     verdict_cache::VerdictCache,
     violation::{Report, Violation},
@@ -117,7 +118,7 @@ impl<C: CheckConfig> CheckBatch<'_, C> {
         let violations = run_check(check, &ctx, self.cache)?;
         let findings = self
             .run
-            .filter(violations, policy, &self.test_modules, ctx.workspace_root);
+            .filter(violations, policy, &self.test_modules, ctx.scan);
         Ok((started.elapsed(), findings))
     }
 }
@@ -128,7 +129,7 @@ impl CheckRun<'_> {
         violations: Vec<Violation>,
         policy: ScanPolicy,
         test_modules: &[String],
-        root: &Path,
+        scan: &Scan,
     ) -> Vec<Violation> {
         let mut report = Report { violations };
         if !policy.keeps_source_findings() {
@@ -137,7 +138,7 @@ impl CheckRun<'_> {
                 self.exclude_paths,
                 self.modules,
                 test_modules,
-                root,
+                scan,
             );
         }
         if self.namespace == Namespace::Arch {
@@ -605,9 +606,10 @@ mod tests {
             timings: false,
             output: OutputOptions::new(None, false, false),
         };
+        let scan = Scan::new(root);
         let filtered = |policy| {
             let findings = vec![Violation::deny("rule", "lib.rs:1:0", "test")];
-            run.filter(findings, policy, &[], root)
+            run.filter(findings, policy, &[], &scan)
         };
         assert!(filtered(ScanPolicy::Default).is_empty());
         assert_eq!(filtered(ScanPolicy::WorkspaceSources).len(), 1);

@@ -8,7 +8,7 @@ use std::{
 
 use anyhow::{Context, Result, bail};
 use clap::{Args, Subcommand};
-use kithara_devtools::Ctx;
+use kithara_devtools::{Ctx, common::project::load_config};
 use serde::Deserialize;
 use tracing::info;
 
@@ -180,12 +180,9 @@ pub(crate) fn run(args: &MutantsArgs, ctx: &Ctx) -> Result<()> {
 impl MutationConfig {
     fn load(root: &Path) -> Result<Self> {
         let path = root.join(consts::CONFIG_PATH);
-        let content =
-            fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
-        let config: Self =
-            toml::from_str(&content).with_context(|| format!("parsing {}", path.display()))?;
-        config.validate(root)?;
-        Ok(config)
+        load_config(&path, "mutation config", |config: &Self| {
+            config.validate(root)
+        })
     }
 
     /// The suites in `group`, or every suite when no group is named.
@@ -425,6 +422,70 @@ mod tests {
                 CONFIG_PATH = consts::CONFIG_PATH
             )
         });
+    }
+
+    #[test]
+    fn missing_mutation_config_reports_read_error() {
+        let root = tempdir().unwrap();
+        let path = root.path().join(consts::CONFIG_PATH);
+        let error = MutationConfig::load(root.path()).expect_err("missing config");
+        assert_eq!(
+            error.to_string(),
+            format!("read mutation config: {}", path.display())
+        );
+    }
+
+    #[test]
+    fn malformed_mutation_config_reports_parse_error() {
+        let root = tempdir().unwrap();
+        write_fixture(root.path(), "[suite");
+        let path = root.path().join(consts::CONFIG_PATH);
+        let error = MutationConfig::load(root.path()).expect_err("malformed config");
+        assert_eq!(
+            error.to_string(),
+            format!("parse mutation config: {}", path.display())
+        );
+    }
+
+    #[test]
+    fn rejects_timeout_outside_allowed_range() {
+        let root = tempdir().unwrap();
+        write_fixture(
+            root.path(),
+            r#"
+[[suite]]
+name = "small"
+group = "stream"
+package = "example"
+files = ["crates/example/src/lib.rs"]
+test_filters = ["test(/tests::value/)"]
+timeout_seconds = 1
+"#,
+        );
+        let error = MutationConfig::load(root.path()).expect_err("invalid timeout");
+        assert_eq!(
+            error.to_string(),
+            "mutation suite small timeout must be between 10 and 900 seconds"
+        );
+    }
+
+    #[test]
+    fn loads_a_minimal_valid_mutation_suite() {
+        let root = tempdir().unwrap();
+        write_fixture(
+            root.path(),
+            r#"
+[[suite]]
+name = "small"
+group = "stream"
+package = "example"
+files = ["crates/example/src/lib.rs"]
+test_filters = ["test(/tests::value/)"]
+timeout_seconds = 30
+"#,
+        );
+        let config = MutationConfig::load(root.path()).expect("valid config");
+        assert_eq!(config.suite[0].name, "small");
     }
 
     #[test]

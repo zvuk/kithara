@@ -23,37 +23,6 @@ linux:pr-tests:
     - !reference [.linux-pool, rules]
     - !reference [.rules-verify-and-branch, rules]
 
-.linux-cache-artifacts:
-  artifacts:
-    when: always
-    expire_in: 30 days
-    paths:
-      - .ci-artifacts/cache/gitlab-$CI_JOB_ID-*.json
-
-.linux-hang-artifacts:
-  artifacts:
-    when: always
-    expire_in: 30 days
-    paths:
-      - .ci-artifacts/hang/
-      - .ci-artifacts/cache/gitlab-$CI_JOB_ID-*.json
-
-.linux-mutants-artifacts:
-  artifacts:
-    when: always
-    expire_in: 30 days
-    paths:
-      - .ci-artifacts/cache/gitlab-$CI_JOB_ID-*.json
-      - target/mutants-ci
-
-.linux-rtsan-artifacts:
-  artifacts:
-    when: always
-    expire_in: 30 days
-    paths:
-      - .ci-artifacts/cache/gitlab-$CI_JOB_ID-*.json
-      - target/nextest/rtsan/junit.xml
-
 linux:pool-unavailable:
   extends: .macos-job
   stage: linux
@@ -61,173 +30,115 @@ linux:pool-unavailable:
   timeout: 5 minutes
   interruptible: true
   rules:
+    - if: $KITHARA_ONLY && $KITHARA_LINUX_POOL == "off"
+    - if: $KITHARA_ONLY
+      when: never
     - if: $KITHARA_CI_PROFILE == "gitlab-only" && $KITHARA_LINUX_POOL == "off" && $KITHARA_PIPELINE_KIND != "provision"
   script:
-    - 'echo "KITHARA_CI_PROFILE=gitlab-only cannot run with KITHARA_LINUX_POOL=off; enable the Linux pool or switch KITHARA_CI_PROFILE to split/github-only" >&2; exit 1'
+    - 'echo "GitLab Linux execution/control pool is disabled; enable the pool for manual or GitLab-only validation" >&2; exit 1'
 
 linux:lint:
+  rules:
+    - !reference [.catalog-linux-lint, rules]
   extends: .linux-lane
   timeout: 60 minutes
-  rules:
-    - !reference [.linux-pool, rules]
-    - !reference [.reused-from-draft, rules]
-    - !reference [.rules-verify-and-branch, rules]
   script:
     - just ci lane linux-lint --kind "$KITHARA_PIPELINE_KIND"
 
+  needs:
+    - job: linux:pr-tests
+      optional: true
+    - job: catalog:manual
+      optional: true
+      artifacts: false
 linux:skills:
+  rules:
+    - !reference [.catalog-skills, rules]
   extends: .linux-lane
   timeout: 15 minutes
-  rules:
-    - !reference [.linux-pool, rules]
-    - !reference [.reused-from-draft, rules]
-    - !reference [.repeated-jobs, rules]
-    - if: '$KITHARA_PIPELINE_KIND == "main"'
-      when: on_success
-    - if: '$KITHARA_PIPELINE_KIND == "merge-request" && $KITHARA_MERGE_REQUEST_BASE_SHA'
-      changes:
-        paths: &skill-paths
-          - docs/skills/**/*
-        compare_to: $KITHARA_MERGE_REQUEST_BASE_SHA
-    - if: '$KITHARA_PIPELINE_KIND == "quarantine" && $KITHARA_QUARANTINE_BASE_SHA'
-      changes: &skill-inputs
-        paths: *skill-paths
-        compare_to: $KITHARA_QUARANTINE_BASE_SHA
-    - if: '$KITHARA_PIPELINE_KIND == "branch" && $KITHARA_QUARANTINE_BASE_SHA'
-      changes: *skill-inputs
-    - !reference [.gitlab-only-manual-review, rules]
   script:
     - just ci lane skills --kind "$KITHARA_PIPELINE_KIND"
 
+  needs:
+    - job: catalog:manual
+      optional: true
+      artifacts: false
 linux:tooling:
-  extends: [.linux-lane, .linux-hang-artifacts]
+  rules:
+    - !reference [.catalog-linux-tooling, rules]
+  extends: .linux-lane
   timeout: 180 minutes
   script:
     - just ci lane linux-tooling --kind "$KITHARA_PIPELINE_KIND"
+  artifacts:
+    when: always
+    expire_in: 30 days
+    paths:
+      - .ci-artifacts/cache/gitlab-$CI_JOB_ID-*.json
+      - .ci-artifacts/hang/
 
 # Open GitLab MRs run the full PR gate automatically because they have no
 # backing GitHub Actions run. Quarantine and draft pipelines automatically run
 # only GitLab-owned checks and expose remaining checks as optional manual jobs.
-.gitlab-only-manual-review:
-  rules:
-    - if: $KITHARA_PIPELINE_KIND =~ /^(branch|merge-request|quarantine)$/
-      when: manual
-      allow_failure: true
-      interruptible: true
-
-.gitlab-only-manual-branch-quarantine:
-  rules:
-    - if: $KITHARA_PIPELINE_KIND =~ /^(branch|quarantine)$/
-      when: manual
-      allow_failure: true
-      interruptible: true
-
-.gitlab-only-main-nightly:
-  rules:
-    - !reference [.linux-pool, rules]
-    - !reference [.repeated-jobs, rules]
-    - if: $KITHARA_CI_PROFILE == "gitlab-only" && $KITHARA_PIPELINE_KIND =~ /^(main|nightly|platforms)$/
-      interruptible: true
-    - !reference [.gitlab-only-manual-review, rules]
-
-.gitlab-only-branch-main-merge-request:
-  rules:
-    - !reference [.linux-pool, rules]
-    - !reference [.repeated-jobs, rules]
-    - if: $KITHARA_PIPELINE_KIND == "merge-request"
-      interruptible: true
-    - if: $KITHARA_CI_PROFILE == "gitlab-only" && $KITHARA_PIPELINE_KIND =~ /^(branch|quarantine)$/
-    - if: $KITHARA_CI_PROFILE == "gitlab-only" && $KITHARA_PIPELINE_KIND =~ /^(main|platforms)$/
-      interruptible: true
-    - !reference [.gitlab-only-manual-branch-quarantine, rules]
-
-.gitlab-only-nightly:
-  rules:
-    - !reference [.linux-pool, rules]
-    - !reference [.repeated-jobs, rules]
-    - if: $KITHARA_CI_PROFILE == "gitlab-only" && $KITHARA_PIPELINE_KIND =~ /^(nightly|platforms)$/
-      interruptible: true
-    - !reference [.gitlab-only-manual-review, rules]
-
-# `linux-coverage` is the coverage producer the GitHub cadences schedule for
-# the week as well as the night. GitLab's own schedule stays as it is: the
-# week gains the manual offer alone, which is what carries the lane for every
-# kind its catalog membership names when this profile runs the whole catalog.
-# The pool switch leads even though the referenced night repeats it, because
-# every pooled job's rules start with the refusal.
-.gitlab-only-nightly-with-weekly-offer:
-  rules:
-    - !reference [.linux-pool, rules]
-    - !reference [.gitlab-only-nightly, rules]
-    - if: $KITHARA_CI_PROFILE == "gitlab-only" && $KITHARA_PIPELINE_KIND == "weekly"
-      when: manual
-      allow_failure: true
-      interruptible: true
-
-.gitlab-only-main-merge-request-nightly:
-  rules:
-    - !reference [.linux-pool, rules]
-    - !reference [.repeated-jobs, rules]
-    - if: $KITHARA_PIPELINE_KIND == "merge-request"
-      interruptible: true
-    - if: $KITHARA_CI_PROFILE == "gitlab-only" && $KITHARA_PIPELINE_KIND == "quarantine"
-    - if: $KITHARA_CI_PROFILE == "gitlab-only" && $KITHARA_PIPELINE_KIND =~ /^(main|nightly|platforms)$/
-      interruptible: true
-    - !reference [.gitlab-only-manual-branch-quarantine, rules]
-
-.gitlab-only-branch-main-merge-request-nightly:
-  rules:
-    - !reference [.linux-pool, rules]
-    - !reference [.repeated-jobs, rules]
-    - if: $KITHARA_PIPELINE_KIND == "merge-request"
-      interruptible: true
-    - if: $KITHARA_CI_PROFILE == "gitlab-only" && $KITHARA_PIPELINE_KIND =~ /^(branch|quarantine)$/
-    - if: $KITHARA_CI_PROFILE == "gitlab-only" && $KITHARA_PIPELINE_KIND =~ /^(main|nightly|platforms)$/
-      interruptible: true
-    - !reference [.gitlab-only-manual-branch-quarantine, rules]
-
-.gitlab-only-weekly:
-  rules:
-    - !reference [.linux-pool, rules]
-    - !reference [.repeated-jobs, rules]
-    - if: $KITHARA_CI_PROFILE == "gitlab-only" && $KITHARA_PIPELINE_KIND =~ /^(weekly|platforms)$/
-      interruptible: true
-    - !reference [.gitlab-only-manual-review, rules]
-
-.gitlab-only-nightly-weekly:
-  rules:
-    - !reference [.linux-pool, rules]
-    - !reference [.repeated-jobs, rules]
-    - if: $KITHARA_CI_PROFILE == "gitlab-only" && $KITHARA_PIPELINE_KIND =~ /^(nightly|weekly|platforms)$/
-      interruptible: true
-    - !reference [.gitlab-only-manual-review, rules]
-
-.gitlab-only-quality-report:
-  rules:
-    - !reference [.linux-pool, rules]
-    - if: $KITHARA_CI_PROFILE == "gitlab-only" && $KITHARA_PIPELINE_KIND =~ /^(nightly|weekly|platforms)$/
-      interruptible: true
-
+  needs:
+    - job: catalog:manual
+      optional: true
+      artifacts: false
 linux:deps-features-workspace:
-  extends: [.linux-lane, .gitlab-only-main-nightly, .linux-cache-artifacts]
+  rules:
+    - !reference [.catalog-deps-features-workspace, rules]
+  extends: .linux-lane
   timeout: 60 minutes
   script:
     - just ci lane deps-features-workspace --kind "$KITHARA_PIPELINE_KIND"
+  artifacts:
+    when: always
+    expire_in: 30 days
+    paths:
+      - .ci-artifacts/cache/gitlab-$CI_JOB_ID-*.json
 
+  needs:
+    - job: catalog:manual
+      optional: true
+      artifacts: false
 linux:deps-features-invariants:
-  extends: [.linux-lane, .gitlab-only-main-nightly, .linux-cache-artifacts]
+  rules:
+    - !reference [.catalog-deps-features-invariants, rules]
+  extends: .linux-lane
   timeout: 60 minutes
   script:
     - just ci lane deps-features-invariants --kind "$KITHARA_PIPELINE_KIND"
+  artifacts:
+    when: always
+    expire_in: 30 days
+    paths:
+      - .ci-artifacts/cache/gitlab-$CI_JOB_ID-*.json
 
+  needs:
+    - job: catalog:manual
+      optional: true
+      artifacts: false
 linux:deps-features-invariants-rest:
-  extends: [.linux-lane, .gitlab-only-main-nightly, .linux-cache-artifacts]
+  rules:
+    - !reference [.catalog-deps-features-invariants-rest, rules]
+  extends: .linux-lane
   timeout: 60 minutes
   script:
     - just ci lane deps-features-invariants-rest --kind "$KITHARA_PIPELINE_KIND"
+  artifacts:
+    when: always
+    expire_in: 30 days
+    paths:
+      - .ci-artifacts/cache/gitlab-$CI_JOB_ID-*.json
 
+  needs:
+    - job: catalog:manual
+      optional: true
+      artifacts: false
 linux:web-chromium:
-  extends: [.linux-lane, .gitlab-only-branch-main-merge-request]
+  rules:
+    - !reference [.catalog-web-chromium, rules]
+  extends: .linux-lane
   timeout: 60 minutes
   script:
     - just ci lane web-chromium --kind "$KITHARA_PIPELINE_KIND"
@@ -238,14 +149,31 @@ linux:web-chromium:
       - .ci-artifacts/cache/gitlab-$CI_JOB_ID-*.json
       - .ci-artifacts/web-chromium/
 
+  needs:
+    - job: catalog:manual
+      optional: true
+      artifacts: false
 linux:web-firefox:
-  extends: [.linux-lane, .gitlab-only-nightly, .linux-cache-artifacts]
+  rules:
+    - !reference [.catalog-web-firefox, rules]
+  extends: .linux-lane
   timeout: 60 minutes
   script:
     - just ci lane web-firefox --kind "$KITHARA_PIPELINE_KIND"
+  artifacts:
+    when: always
+    expire_in: 30 days
+    paths:
+      - .ci-artifacts/cache/gitlab-$CI_JOB_ID-*.json
 
+  needs:
+    - job: catalog:manual
+      optional: true
+      artifacts: false
 linux:web-size:
-  extends: [.linux-lane, .gitlab-only-branch-main-merge-request]
+  rules:
+    - !reference [.catalog-web-size, rules]
+  extends: .linux-lane
   timeout: 30 minutes
   script:
     - just ci lane web-size --kind "$KITHARA_PIPELINE_KIND"
@@ -256,26 +184,68 @@ linux:web-size:
       - .ci-artifacts/cache/gitlab-$CI_JOB_ID-*.json
       - target/wasm-slim-result.json
 
+  needs:
+    - job: catalog:manual
+      optional: true
+      artifacts: false
 linux:deep-rtsan-fast:
-  extends: [.linux-lane, .gitlab-only-branch-main-merge-request-nightly, .linux-rtsan-artifacts]
+  rules:
+    - !reference [.catalog-deep-rtsan-fast, rules]
+  extends: .linux-lane
   timeout: 120 minutes
   script:
     - just ci lane deep-rtsan-fast --kind "$KITHARA_PIPELINE_KIND"
+  artifacts:
+    when: always
+    expire_in: 30 days
+    paths:
+      - .ci-artifacts/cache/gitlab-$CI_JOB_ID-*.json
+      - target/nextest/rtsan/junit.xml
 
+  needs:
+    - job: catalog:manual
+      optional: true
+      artifacts: false
 linux:deep-rtsan-file:
-  extends: [.linux-lane, .gitlab-only-branch-main-merge-request-nightly, .linux-rtsan-artifacts]
+  rules:
+    - !reference [.catalog-deep-rtsan-file, rules]
+  extends: .linux-lane
   timeout: 120 minutes
   script:
     - just ci lane deep-rtsan-file --kind "$KITHARA_PIPELINE_KIND"
+  artifacts:
+    when: always
+    expire_in: 30 days
+    paths:
+      - .ci-artifacts/cache/gitlab-$CI_JOB_ID-*.json
+      - target/nextest/rtsan/junit.xml
 
+  needs:
+    - job: catalog:manual
+      optional: true
+      artifacts: false
 linux:deep-rtsan-hls:
-  extends: [.linux-lane, .gitlab-only-branch-main-merge-request-nightly, .linux-rtsan-artifacts]
+  rules:
+    - !reference [.catalog-deep-rtsan-hls, rules]
+  extends: .linux-lane
   timeout: 120 minutes
   script:
     - just ci lane deep-rtsan-hls --kind "$KITHARA_PIPELINE_KIND"
+  artifacts:
+    when: always
+    expire_in: 30 days
+    paths:
+      - .ci-artifacts/cache/gitlab-$CI_JOB_ID-*.json
+      - target/nextest/rtsan/junit.xml
 
+  needs:
+    - job: catalog:manual
+      optional: true
+      artifacts: false
 linux:deep-miri:
-  extends: [.linux-lane, .gitlab-only-weekly]
+  rules:
+    - !reference [.catalog-deep-miri, rules]
+  extends: .linux-lane
   timeout: 60 minutes
   script:
     - just ci lane deep-miri --kind "$KITHARA_PIPELINE_KIND"
@@ -286,8 +256,14 @@ linux:deep-miri:
       - .ci-artifacts/cache/gitlab-$CI_JOB_ID-*.json
       - target/nextest/miri/junit.xml
 
+  needs:
+    - job: catalog:manual
+      optional: true
+      artifacts: false
 linux:deep-fuzz:
-  extends: [.linux-lane, .gitlab-only-nightly-weekly]
+  rules:
+    - !reference [.catalog-deep-fuzz, rules]
+  extends: .linux-lane
   timeout: 90 minutes
   script:
     - just ci lane deep-fuzz --kind "$KITHARA_PIPELINE_KIND"
@@ -298,140 +274,403 @@ linux:deep-fuzz:
       - .ci-artifacts/cache/gitlab-$CI_JOB_ID-*.json
       - tests/fuzz/artifacts
 
+  needs:
+    - job: catalog:manual
+      optional: true
+      artifacts: false
 linux:deep-mutants-stream:
-  extends: [.linux-lane, .gitlab-only-weekly, .linux-mutants-artifacts]
+  rules:
+    - !reference [.catalog-deep-mutants-stream, rules]
+  extends: .linux-lane
   timeout: 60 minutes
   script:
     - just ci lane deep-mutants-stream --kind "$KITHARA_PIPELINE_KIND"
+  artifacts:
+    when: always
+    expire_in: 30 days
+    paths:
+      - .ci-artifacts/cache/gitlab-$CI_JOB_ID-*.json
+      - target/mutants-ci
 
+  needs:
+    - job: catalog:manual
+      optional: true
+      artifacts: false
 linux:deep-mutants-playback:
-  extends: [.linux-lane, .gitlab-only-weekly, .linux-mutants-artifacts]
+  rules:
+    - !reference [.catalog-deep-mutants-playback, rules]
+  extends: .linux-lane
   timeout: 90 minutes
   script:
     - just ci lane deep-mutants-playback --kind "$KITHARA_PIPELINE_KIND"
+  artifacts:
+    when: always
+    expire_in: 30 days
+    paths:
+      - .ci-artifacts/cache/gitlab-$CI_JOB_ID-*.json
+      - target/mutants-ci
 
+  needs:
+    - job: catalog:manual
+      optional: true
+      artifacts: false
 linux:deep-mutants-analysis:
-  extends: [.linux-lane, .gitlab-only-weekly, .linux-mutants-artifacts]
+  rules:
+    - !reference [.catalog-deep-mutants-analysis, rules]
+  extends: .linux-lane
   timeout: 60 minutes
   script:
     - just ci lane deep-mutants-analysis --kind "$KITHARA_PIPELINE_KIND"
+  artifacts:
+    when: always
+    expire_in: 30 days
+    paths:
+      - .ci-artifacts/cache/gitlab-$CI_JOB_ID-*.json
+      - target/mutants-ci
 
+  needs:
+    - job: catalog:manual
+      optional: true
+      artifacts: false
 linux:deep-mutants-ui:
-  extends: [.linux-lane, .gitlab-only-weekly, .linux-mutants-artifacts]
+  rules:
+    - !reference [.catalog-deep-mutants-ui, rules]
+  extends: .linux-lane
   timeout: 360 minutes
   script:
     - just ci lane deep-mutants-ui --kind "$KITHARA_PIPELINE_KIND"
+  artifacts:
+    when: always
+    expire_in: 30 days
+    paths:
+      - .ci-artifacts/cache/gitlab-$CI_JOB_ID-*.json
+      - target/mutants-ci
 
+  needs:
+    - job: catalog:manual
+      optional: true
+      artifacts: false
 linux:secrets:
-  extends: [.linux-lane, .gitlab-only-main-nightly, .linux-cache-artifacts]
+  rules:
+    - !reference [.catalog-linux-secrets, rules]
+  extends: .linux-lane
   timeout: 15 minutes
   script:
     - just ci lane linux-secrets --kind "$KITHARA_PIPELINE_KIND"
+  artifacts:
+    when: always
+    expire_in: 30 days
+    paths:
+      - .ci-artifacts/cache/gitlab-$CI_JOB_ID-*.json
 
+  needs:
+    - job: catalog:manual
+      optional: true
+      artifacts: false
 linux:check:
-  extends: [.linux-lane, .gitlab-only-main-nightly, .linux-cache-artifacts]
+  rules:
+    - !reference [.catalog-linux-check, rules]
+  extends: .linux-lane
   timeout: 60 minutes
   script:
     - just ci lane linux-check --kind "$KITHARA_PIPELINE_KIND"
+  artifacts:
+    when: always
+    expire_in: 30 days
+    paths:
+      - .ci-artifacts/cache/gitlab-$CI_JOB_ID-*.json
 
+  needs:
+    - job: catalog:manual
+      optional: true
+      artifacts: false
 linux:wasm:
-  extends: [.linux-lane, .gitlab-only-branch-main-merge-request, .linux-cache-artifacts]
+  rules:
+    - !reference [.catalog-linux-wasm, rules]
+  extends: .linux-lane
   timeout: 60 minutes
   script:
     - just ci lane linux-wasm --kind "$KITHARA_PIPELINE_KIND"
+  artifacts:
+    when: always
+    expire_in: 30 days
+    paths:
+      - .ci-artifacts/cache/gitlab-$CI_JOB_ID-*.json
 
+  needs:
+    - job: catalog:manual
+      optional: true
+      artifacts: false
 linux:test-simulated-clock:
-  extends: [.linux-lane, .gitlab-only-branch-main-merge-request, .linux-hang-artifacts]
+  rules:
+    - !reference [.catalog-linux-test-simulated-clock, rules]
+  extends: .linux-lane
   timeout: 120 minutes
   script:
     - just ci lane linux-test-simulated-clock --kind "$KITHARA_PIPELINE_KIND"
+  artifacts:
+    when: always
+    expire_in: 30 days
+    paths:
+      - .ci-artifacts/cache/gitlab-$CI_JOB_ID-*.json
+      - .ci-artifacts/hang/
 
+  needs:
+    - job: catalog:manual
+      optional: true
+      artifacts: false
 linux:doc:
-  extends: [.linux-lane, .gitlab-only-main-merge-request-nightly, .linux-hang-artifacts]
+  rules:
+    - !reference [.catalog-linux-doc, rules]
+  extends: .linux-lane
   timeout: 180 minutes
   script:
     - just ci lane linux-doc --kind "$KITHARA_PIPELINE_KIND"
+  artifacts:
+    when: always
+    expire_in: 30 days
+    paths:
+      - .ci-artifacts/hang/
+      - .ci-artifacts/cache/gitlab-$CI_JOB_ID-*.json
 
+  needs:
+    - job: catalog:manual
+      optional: true
+      artifacts: false
 linux:loom:
-  extends: [.linux-lane, .gitlab-only-nightly, .linux-hang-artifacts]
+  rules:
+    - !reference [.catalog-linux-loom, rules]
+  extends: .linux-lane
   timeout: 180 minutes
   script:
     - just ci lane linux-loom --kind "$KITHARA_PIPELINE_KIND"
+  artifacts:
+    when: always
+    expire_in: 30 days
+    paths:
+      - .ci-artifacts/hang/
+      - .ci-artifacts/cache/gitlab-$CI_JOB_ID-*.json
 
+  needs:
+    - job: catalog:manual
+      optional: true
+      artifacts: false
 linux:harness:
-  extends: [.linux-lane, .gitlab-only-branch-main-merge-request-nightly, .linux-hang-artifacts]
+  rules:
+    - !reference [.catalog-linux-harness, rules]
+  extends: .linux-lane
   timeout: 180 minutes
   script:
     - just ci lane linux-harness --kind "$KITHARA_PIPELINE_KIND"
+  artifacts:
+    when: always
+    expire_in: 30 days
+    paths:
+      - .ci-artifacts/hang/
+      - .ci-artifacts/cache/gitlab-$CI_JOB_ID-*.json
 
+  needs:
+    - job: catalog:manual
+      optional: true
+      artifacts: false
 linux:fixtures:
-  extends: [.linux-lane, .gitlab-only-branch-main-merge-request-nightly, .linux-hang-artifacts]
+  rules:
+    - !reference [.catalog-linux-fixtures, rules]
+  extends: .linux-lane
   timeout: 180 minutes
   script:
     - just ci lane linux-fixtures --kind "$KITHARA_PIPELINE_KIND"
+  artifacts:
+    when: always
+    expire_in: 30 days
+    paths:
+      - .ci-artifacts/hang/
+      - .ci-artifacts/cache/gitlab-$CI_JOB_ID-*.json
 
+  needs:
+    - job: catalog:manual
+      optional: true
+      artifacts: false
 linux:broadcast:
-  extends: [.linux-lane, .gitlab-only-branch-main-merge-request-nightly, .linux-hang-artifacts]
+  rules:
+    - !reference [.catalog-linux-broadcast, rules]
+  extends: .linux-lane
   timeout: 180 minutes
   script:
     - just ci lane linux-broadcast --kind "$KITHARA_PIPELINE_KIND"
+  artifacts:
+    when: always
+    expire_in: 30 days
+    paths:
+      - .ci-artifacts/hang/
+      - .ci-artifacts/cache/gitlab-$CI_JOB_ID-*.json
 
+  needs:
+    - job: catalog:manual
+      optional: true
+      artifacts: false
 linux:net-host:
-  extends: [.linux-lane, .gitlab-only-branch-main-merge-request, .linux-hang-artifacts]
+  rules:
+    - !reference [.catalog-linux-net-host, rules]
+  extends: .linux-lane
   timeout: 60 minutes
   script:
     - just ci lane linux-net-host --kind "$KITHARA_PIPELINE_KIND"
+  artifacts:
+    when: always
+    expire_in: 30 days
+    paths:
+      - .ci-artifacts/hang/
+      - .ci-artifacts/cache/gitlab-$CI_JOB_ID-*.json
 
+  needs:
+    - job: catalog:manual
+      optional: true
+      artifacts: false
 linux:integration-regressions:
-  extends: [.linux-lane, .gitlab-only-nightly, .linux-hang-artifacts]
+  rules:
+    - !reference [.catalog-linux-integration-regressions, rules]
+  extends: .linux-lane
   timeout: 180 minutes
   script:
     - just ci lane linux-integration-regressions --kind "$KITHARA_PIPELINE_KIND"
+  artifacts:
+    when: always
+    expire_in: 30 days
+    paths:
+      - .ci-artifacts/hang/
+      - .ci-artifacts/cache/gitlab-$CI_JOB_ID-*.json
 
+  needs:
+    - job: catalog:manual
+      optional: true
+      artifacts: false
 linux:selenium-firefox:
-  extends: [.linux-lane, .gitlab-only-nightly, .linux-hang-artifacts]
+  rules:
+    - !reference [.catalog-linux-selenium-firefox, rules]
+  extends: .linux-lane
   timeout: 180 minutes
   script:
     - just ci lane linux-selenium-firefox --kind "$KITHARA_PIPELINE_KIND"
+  artifacts:
+    when: always
+    expire_in: 30 days
+    paths:
+      - .ci-artifacts/hang/
+      - .ci-artifacts/cache/gitlab-$CI_JOB_ID-*.json
 
+  needs:
+    - job: catalog:manual
+      optional: true
+      artifacts: false
 linux:coverage:
-  extends: [.linux-lane, .gitlab-only-nightly-with-weekly-offer, .linux-cache-artifacts]
+  rules:
+    - !reference [.catalog-linux-coverage, rules]
+  extends: .linux-lane
   timeout: 120 minutes
   script:
     - just ci lane linux-coverage --kind "$KITHARA_PIPELINE_KIND"
+  artifacts:
+    when: always
+    expire_in: 30 days
+    paths:
+      - .ci-artifacts/cache/gitlab-$CI_JOB_ID-*.json
 
+  needs:
+    - job: catalog:manual
+      optional: true
+      artifacts: false
 linux:arch:
-  extends: [.linux-lane, .gitlab-only-branch-main-merge-request, .linux-cache-artifacts]
+  rules:
+    - !reference [.catalog-linux-arch, rules]
+  extends: .linux-lane
   timeout: 30 minutes
   script:
     - just ci lane linux-arch --kind "$KITHARA_PIPELINE_KIND"
+  artifacts:
+    when: always
+    expire_in: 30 days
+    paths:
+      - .ci-artifacts/cache/gitlab-$CI_JOB_ID-*.json
 
+  needs:
+    - job: catalog:manual
+      optional: true
+      artifacts: false
 linux:msrv:
-  extends: [.linux-lane, .gitlab-only-branch-main-merge-request, .linux-cache-artifacts]
+  rules:
+    - !reference [.catalog-linux-msrv, rules]
+  extends: .linux-lane
   timeout: 60 minutes
   script:
     - just ci lane linux-msrv --kind "$KITHARA_PIPELINE_KIND"
+  artifacts:
+    when: always
+    expire_in: 30 days
+    paths:
+      - .ci-artifacts/cache/gitlab-$CI_JOB_ID-*.json
 
+  needs:
+    - job: catalog:manual
+      optional: true
+      artifacts: false
 linux:perf-memory:
-  extends: [.linux-lane, .gitlab-only-branch-main-merge-request, .linux-cache-artifacts]
+  rules:
+    - !reference [.catalog-linux-perf-memory, rules]
+  extends: .linux-lane
   timeout: 60 minutes
   script:
     - just ci lane linux-perf-memory --kind "$KITHARA_PIPELINE_KIND"
+  artifacts:
+    when: always
+    expire_in: 30 days
+    paths:
+      - .ci-artifacts/cache/gitlab-$CI_JOB_ID-*.json
 
+  needs:
+    - job: catalog:manual
+      optional: true
+      artifacts: false
 linux:test-real-clock:
-  extends: [.linux-lane, .gitlab-only-branch-main-merge-request, .linux-hang-artifacts]
+  rules:
+    - !reference [.catalog-linux-test-real-clock, rules]
+  extends: .linux-lane
   timeout: 120 minutes
   script:
     - just ci lane linux-test-real-clock --kind "$KITHARA_PIPELINE_KIND"
+  artifacts:
+    when: always
+    expire_in: 30 days
+    paths:
+      - .ci-artifacts/cache/gitlab-$CI_JOB_ID-*.json
+      - .ci-artifacts/hang/
 
+  needs:
+    - job: catalog:manual
+      optional: true
+      artifacts: false
 linux:usdt:
-  extends: [.linux-lane, .gitlab-only-branch-main-merge-request, .linux-hang-artifacts]
+  rules:
+    - !reference [.catalog-linux-usdt, rules]
+  extends: .linux-lane
   timeout: 60 minutes
   script:
     - just ci lane linux-usdt --kind "$KITHARA_PIPELINE_KIND"
+  artifacts:
+    when: always
+    expire_in: 30 days
+    paths:
+      - .ci-artifacts/hang/
+      - .ci-artifacts/cache/gitlab-$CI_JOB_ID-*.json
 
+  needs:
+    - job: catalog:manual
+      optional: true
+      artifacts: false
 linux:quality-assess:
-  extends: [.linux-lane, .gitlab-only-nightly-weekly]
+  rules:
+    - !reference [.catalog-quality-assess, rules]
+  extends: .linux-lane
   timeout: 360 minutes
   script:
     - just ci lane quality-assess --kind "$KITHARA_PIPELINE_KIND"
@@ -444,8 +683,14 @@ linux:quality-assess:
       - target/quality-report/
       - target/quality-lab/
 
+  needs:
+    - job: catalog:manual
+      optional: true
+      artifacts: false
 linux:quality-similarity:
-  extends: [.linux-lane, .gitlab-only-nightly-weekly]
+  rules:
+    - !reference [.catalog-quality-similarity, rules]
+  extends: .linux-lane
   timeout: 120 minutes
   script:
     - just ci lane quality-similarity --kind "$KITHARA_PIPELINE_KIND"
@@ -456,8 +701,14 @@ linux:quality-similarity:
       - .ci-artifacts/cache/gitlab-$CI_JOB_ID-*.json
       - target/similarity
 
+  needs:
+    - job: catalog:manual
+      optional: true
+      artifacts: false
 linux:quality-architecture:
-  extends: [.linux-lane, .gitlab-only-nightly-weekly]
+  rules:
+    - !reference [.catalog-quality-architecture, rules]
+  extends: .linux-lane
   timeout: 120 minutes
   script:
     - just ci lane quality-architecture --kind "$KITHARA_PIPELINE_KIND"
@@ -468,8 +719,14 @@ linux:quality-architecture:
       - .ci-artifacts/cache/gitlab-$CI_JOB_ID-*.json
       - target/architecture
 
+  needs:
+    - job: catalog:manual
+      optional: true
+      artifacts: false
 linux:quality-coverage-risk:
-  extends: [.linux-lane, .gitlab-only-nightly-weekly]
+  rules:
+    - !reference [.catalog-quality-coverage-risk, rules]
+  extends: .linux-lane
   timeout: 240 minutes
   script:
     - just ci lane quality-coverage-risk --kind "$KITHARA_PIPELINE_KIND"
@@ -481,8 +738,14 @@ linux:quality-coverage-risk:
       - target/quality-lab/
       - coverage/
 
+  needs:
+    - job: catalog:manual
+      optional: true
+      artifacts: false
 linux:quality-health:
-  extends: [.linux-lane, .gitlab-only-nightly-weekly]
+  rules:
+    - !reference [.catalog-quality-health, rules]
+  extends: .linux-lane
   timeout: 120 minutes
   script:
     - just ci lane quality-health --kind "$KITHARA_PIPELINE_KIND"
@@ -494,10 +757,19 @@ linux:quality-health:
       - target/health-report.md
       - target/health-logs/
 
+  needs:
+    - job: catalog:manual
+      optional: true
+      artifacts: false
 linux:quality-report:
-  extends: [.linux-lane, .gitlab-only-quality-report]
+  rules:
+    - !reference [.catalog-quality-report, rules]
+  extends: .linux-lane
   timeout: 30 minutes
   needs:
+    - job: catalog:manual
+      optional: true
+      artifacts: false
     - job: linux:quality-assess
       artifacts: true
     - job: linux:quality-similarity
@@ -518,15 +790,10 @@ linux:quality-report:
       - target/consolidated-quality-report.md
 
 linux:deep-affected-parity:
+  rules:
+    - !reference [.catalog-deep-affected-parity, rules]
   extends: .linux-lane
   timeout: 180 minutes
-  rules:
-    - !reference [.linux-pool, rules]
-    - !reference [.repeated-jobs, rules]
-    - if: $KITHARA_PIPELINE_KIND =~ /^(branch|merge-request|quarantine|nightly|platforms)$/
-      when: manual
-      allow_failure: true
-      interruptible: true
   script:
     - just ci lane deep-affected-parity --kind "$KITHARA_PIPELINE_KIND"
   artifacts:
@@ -537,23 +804,29 @@ linux:deep-affected-parity:
       - .ci-artifacts/affected/
       - .ci-artifacts/affected/hang/
 
+  needs:
+    - job: catalog:manual
+      optional: true
+      artifacts: false
 linux:deep-ui:
-  extends: [.linux-lane, .linux-cache-artifacts]
+  rules:
+    - !reference [.catalog-deep-ui, rules]
+  extends: .linux-lane
   tags:
     - kithara-cloud-gpu
   timeout: 120 minutes
-  rules:
-    - !reference [.linux-pool, rules]
-    - !reference [.repeated-jobs, rules]
-    - if: $KITHARA_GPU_POOL == "on" && $KITHARA_PIPELINE_KIND == "merge-request"
-      interruptible: true
-    - if: $KITHARA_GPU_POOL == "on" && $KITHARA_PIPELINE_KIND =~ /^(branch|quarantine|main|nightly|platforms)$/
-      when: manual
-      allow_failure: true
-      interruptible: true
   script:
     - just ci lane deep-ui --kind "$KITHARA_PIPELINE_KIND"
+  artifacts:
+    when: always
+    expire_in: 30 days
+    paths:
+      - .ci-artifacts/cache/gitlab-$CI_JOB_ID-*.json
 
+  needs:
+    - job: catalog:manual
+      optional: true
+      artifacts: false
 linux:deep-ui-unavailable:
   extends: .linux-pool-job
   stage: linux
@@ -561,10 +834,15 @@ linux:deep-ui-unavailable:
   timeout: 5 minutes
   interruptible: true
   rules:
+    - if: $KITHARA_ONLY
+      when: never
     - !reference [.linux-pool, rules]
     - !reference [.repeated-jobs, rules]
     - if: $KITHARA_GPU_POOL == "on"
       when: never
-    - !reference [.gitlab-only-manual-review, rules]
+    - if: $KITHARA_PIPELINE_KIND =~ /^(branch|merge-request|quarantine)$/
+      when: manual
+      allow_failure: true
+      interruptible: true
   script:
     - 'echo "GitLab has no online GPU runner pool for deep-ui (KITHARA_GPU_POOL=${KITHARA_GPU_POOL:-off}); provision kithara-cloud-gpu or run deep-ui on GitHub Actions" >&2; exit 1'

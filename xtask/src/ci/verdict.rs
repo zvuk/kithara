@@ -2,7 +2,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     ffi::OsString,
     fs::{self, OpenOptions},
-    io::{ErrorKind, Write},
+    io::ErrorKind,
     path::{Component, Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -13,6 +13,7 @@ use kithara_devtools::{
     common::project::TestCommandConfig,
     junit::{CaseTiming, parse_junit},
     lock::{FileLock, Wait},
+    publication::replace_file,
     test::selection_receipt,
 };
 use serde::{Deserialize, Serialize};
@@ -171,30 +172,9 @@ impl Journal {
             .context("system clock is before Unix epoch")?
             .as_nanos();
         let temporary = path.with_extension(format!("json.{}.{}.tmp", std::process::id(), suffix));
-        let result = (|| {
-            let mut file = OpenOptions::new()
-                .create_new(true)
-                .write(true)
-                .open(&temporary)
-                .with_context(|| format!("creating temporary journal {}", temporary.display()))?;
-            file.write_all(&bytes)
-                .with_context(|| format!("writing temporary journal {}", temporary.display()))?;
-            file.sync_all()
-                .with_context(|| format!("syncing temporary journal {}", temporary.display()))?;
-            drop(file);
-            fs::rename(&temporary, path).with_context(|| {
-                format!(
-                    "publishing verdict journal {} as {}",
-                    temporary.display(),
-                    path.display()
-                )
-            })?;
-            sync::directory(path)
-        })();
-        if result.is_err() {
-            let _ = fs::remove_file(&temporary);
-        }
-        result
+        replace_file(&temporary, path, &bytes)
+            .with_context(|| format!("publishing verdict journal {}", path.display()))?;
+        sync::directory(path)
     }
 
     /// A run replaces its own earlier entry rather than stacking beside it, so

@@ -51,6 +51,27 @@ class OkHttpTransportTest {
     }
 
     @Test
+    fun theResponseReportsTheFinalClientUrl() {
+        val finalUrl = "https://example.invalid/final/entry"
+        val client = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                okhttp3.Response.Builder()
+                    .request(chain.request().newBuilder().url(finalUrl).build())
+                    .protocol(okhttp3.Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body("#EXTM3U".toResponseBody())
+                    .build()
+            }
+            .build()
+        val recorder = CallRecorder()
+        val call = OkHttpTransport(client)
+            .start("GET", "https://example.invalid/start", NO_HEADERS, null, recorder)
+        assertEquals(finalUrl, recorder.expectResponse().effectiveUrl)
+        call.cancel()
+    }
+
+    @Test
     fun noBytesArriveWhileNoReadIsOutstanding() {
         val recorder = CallRecorder()
         val call = OkHttpTransport(OkHttpClient())
@@ -304,8 +325,8 @@ private class CallRecorder : HttpCallback {
 
     private val events = LinkedBlockingQueue<Event>()
 
-    override fun onResponse(status: Int, headers: Array<String>) {
-        events.put(Event.Response(status))
+    override fun onResponse(status: Int, headers: Array<String>, effectiveUrl: String) {
+        events.put(Event.Response(status, effectiveUrl))
     }
 
     override fun onRead(bytes: Int) {
@@ -338,7 +359,7 @@ private class CallRecorder : HttpCallback {
 }
 
 private sealed interface Event {
-    class Response(val status: Int) : Event
+    class Response(val status: Int, val effectiveUrl: String) : Event
 
     class Read(val bytes: Int) : Event
 

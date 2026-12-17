@@ -9,6 +9,7 @@ use kithara_events::TrackId;
 use kithara_platform::{CancelToken, sync::Arc, time::Duration};
 use kithara_play::{
     ArtifactRequest, ArtifactState, BeatGridSource, Position, ResourceConfig, ResourceSrc,
+    SourceFailure, SourceProtocol,
 };
 use tracing::debug;
 
@@ -49,6 +50,8 @@ pub struct TrackEntry {
     pub source_changing: bool,
     /// The most recent replacement source failed to load.
     pub source_failed: bool,
+    /// Resolved transport protocol of the active or most recent load.
+    pub protocol: Option<SourceProtocol>,
 }
 
 /// Cloneable input to [`QueueControl::append`](crate::QueueControl::append) and [`QueueControl::insert`](crate::QueueControl::insert).
@@ -149,6 +152,7 @@ where
     pub(crate) source: TrackSource<S>,
     source_change: Option<SourceChange<S>>,
     source_failed: bool,
+    protocol: Option<SourceProtocol>,
     logical_duration: Option<Duration>,
     pub(crate) initial_position: Position,
     pub(crate) status: TrackStatus,
@@ -178,6 +182,7 @@ where
             source,
             source_change: None,
             source_failed: false,
+            protocol: None,
             logical_duration: None,
             initial_position,
             load: None,
@@ -197,6 +202,7 @@ where
             status: self.status.clone(),
             source_changing: self.source_change.is_some(),
             source_failed: self.source_failed,
+            protocol: self.protocol,
         }
     }
 
@@ -267,6 +273,19 @@ where
             LoadReport::Slow { id, watch } => {
                 if !watch.is_cancelled() {
                     self.set_status(id, TrackStatus::Slow);
+                }
+            }
+            LoadReport::Protocol {
+                id,
+                watch,
+                protocol,
+            } => {
+                if !watch.is_cancelled()
+                    && let Some(record) = self.record_mut(id)
+                    && record.protocol != Some(protocol)
+                {
+                    record.protocol = Some(protocol);
+                    self.events.push(QueueEvent::TrackProtocolChanged { id });
                 }
             }
             LoadReport::Cover { id, load, cover } => self.place_cover(id, &load, cover),
@@ -438,6 +457,7 @@ where
         let Some(record) = self.record_mut(id) else {
             return;
         };
+        record.protocol = load.protocol();
         record.load = Some(load);
         if !matches!(record.status, TrackStatus::Loading | TrackStatus::Slow) {
             self.set_status(id, TrackStatus::Loading);
@@ -508,13 +528,21 @@ where
         self.events.drain(..)
     }
 
-    /// Fail `id` with `error`. Its load gives the track's token up rather
-    /// than cancelling it: a cover read beside the load still lands.
-    pub(crate) fn fail(&mut self, id: TrackId, error: &QueueError) {
+    /// Fail `id` with `error`, classified from its typed causes. Its load
+    /// gives the track's token up rather than cancelling it: a cover read
+    /// beside the load still lands. Returns the failure the track took.
+    pub(crate) fn fail(&mut self, id: TrackId, error: &QueueError) -> SourceFailure {
+        let failure = failure_of(error);
+        self.fail_with(id, failure.clone());
+        failure
+    }
+
+    /// Fail `id` with a failure its caller already classified.
+    pub(crate) fn fail_with(&mut self, id: TrackId, failure: SourceFailure) {
         if let Some(mut load) = self.record_mut(id).and_then(|record| record.load.take()) {
             load.disarm();
         }
-        self.set_status(id, TrackStatus::Failed(error.to_string()));
+        self.set_status(id, TrackStatus::Failed(failure));
     }
 
     pub(crate) fn fail_source(&mut self, id: TrackId) {
@@ -587,7 +615,7 @@ where
         &mut self.records
     }
 
-    /// `id`'s open was refused with `error`. Returns whether to ask again.
+    /// `id`'s open was refused with `failure`. Returns whether to ask again.
     ///
     /// A cancel is the last word on a load, whatever its open ended with. A
     /// refusal a later ask can answer keeps a `wanted` track loading, so a
@@ -596,7 +624,7 @@ where
     pub(crate) fn refused(
         &mut self,
         id: TrackId,
-        error: &QueueError,
+        failure: &SourceFailure,
         asks_again: bool,
         wanted: bool,
     ) -> bool {
@@ -611,10 +639,10 @@ where
             return false;
         }
         if asks_again && wanted {
-            debug!(?id, %error, "a wanted load failed on a cause a later ask can answer; asking again");
+            debug!(?id, %failure, "a wanted load failed on a cause a later ask can answer; asking again");
             return true;
         }
-        self.fail(id, error);
+        self.fail_with(id, failure.clone());
         false
     }
 
@@ -698,6 +726,17 @@ where
     }
 }
 
+/// The failure a queue error describes. [`QueueError::Play`] is transparent and
+/// reports the play error's own source in place of the play error, so the play
+/// error is what the classifier gets; a failure the engine already classified
+/// inside it is kept as it is.
+pub(crate) fn failure_of(error: &QueueError) -> SourceFailure {
+    match error {
+        QueueError::Play(play_error) => SourceFailure::classify(play_error),
+        error => SourceFailure::classify(error),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use kithara_assets::AssetStore;
@@ -706,6 +745,7 @@ mod tests {
         Arc,
         atomic::{AtomicUsize, Ordering},
     };
+    use kithara_play::{PlayError, SourceFailureKind};
     use kithara_signal::{AudioChunk, AudioChunkInfo};
     use kithara_test_utils::kithara;
 
@@ -745,6 +785,31 @@ mod tests {
 
     fn refusal(reason: &str) -> QueueError {
         QueueError::Resource(reason.to_owned())
+    }
+
+    fn refusal_failure(reason: &str) -> SourceFailure {
+        failure_of(&refusal(reason))
+    }
+
+    /// A failure the engine already classified keeps its kind and detail
+    /// through the queue error that carries it; a queue error that is only
+    /// text classifies as unclassified.
+    #[kithara::test]
+    fn a_queue_error_yields_the_failure_it_carries() {
+        let classified = SourceFailure::new(
+            SourceFailureKind::RateLimited {
+                retry_after_secs: Some(12),
+            },
+            "HTTP 429",
+        );
+
+        assert_eq!(
+            failure_of(&QueueError::Play(PlayError::ItemFailed(classified.clone()))),
+            classified
+        );
+        let text = failure_of(&QueueError::InvalidUrl("not a url".to_owned()));
+        assert_eq!(text.kind, SourceFailureKind::Other);
+        assert_eq!(text.detail, "invalid URL or path: not a url");
     }
 
     /// Begin a load for `id` and return the track's token.
@@ -908,11 +973,16 @@ mod tests {
         let mut tracks = tracks_with(TrackId(1));
         begin(&mut tracks, TrackId(1));
 
-        assert!(!tracks.refused(TrackId(1), &refusal("connection refused"), true, false));
+        assert!(!tracks.refused(
+            TrackId(1),
+            &refusal_failure("connection refused"),
+            true,
+            false
+        ));
 
         assert_eq!(
             status(&tracks),
-            TrackStatus::Failed(refusal("connection refused").to_string())
+            TrackStatus::Failed(refusal_failure("connection refused"))
         );
     }
 
@@ -923,7 +993,12 @@ mod tests {
         let mut tracks = tracks_with(TrackId(1));
         let token = begin(&mut tracks, TrackId(1));
 
-        assert!(tracks.refused(TrackId(1), &refusal("connection refused"), true, true));
+        assert!(tracks.refused(
+            TrackId(1),
+            &refusal_failure("connection refused"),
+            true,
+            true
+        ));
 
         assert_eq!(status(&tracks), TrackStatus::Loading);
         assert!(!token.is_cancelled(), "the wanted load was cut off");
@@ -949,7 +1024,7 @@ mod tests {
         begin(&mut tracks, TrackId(1));
         assert!(tracks.loaded(TrackId(1), &TrackMetadata::default()));
 
-        tracks.refused(TrackId(1), &refusal("HTTP 404"), false, true);
+        tracks.refused(TrackId(1), &refusal_failure("HTTP 404"), false, true);
 
         assert!(matches!(tracks.records()[0].status, TrackStatus::Loaded));
     }
@@ -1040,10 +1115,11 @@ mod tests {
                 "connection refused".to_string(),
             )),
         });
-        let error = QueueError::Resource(refused.to_string());
+        let failure = SourceFailure::classify(&refused);
+        assert_eq!(failure.kind, SourceFailureKind::TransientNetwork);
         assert!(!tracks.refused(
             TrackId(1),
-            &error,
+            &failure,
             crate::loader::asks_again(&refused),
             false
         ));
@@ -1058,7 +1134,7 @@ mod tests {
         let token = begin(&mut tracks, TrackId(1));
 
         token.cancel();
-        assert!(!tracks.refused(TrackId(1), &refusal("cancelled"), true, true));
+        assert!(!tracks.refused(TrackId(1), &refusal_failure("cancelled"), true, true));
 
         assert_eq!(status(&tracks), TrackStatus::Cancelled);
     }
@@ -1084,19 +1160,19 @@ mod tests {
     fn a_failed_load_fails_its_track() {
         let mut tracks = tracks_with(TrackId(1));
         begin(&mut tracks, TrackId(1));
-        tracks.refused(TrackId(1), &refusal("boom"), false, true);
+        tracks.refused(TrackId(1), &refusal_failure("boom"), false, true);
         assert_eq!(
             status(&tracks),
-            TrackStatus::Failed(refusal("boom").to_string())
+            TrackStatus::Failed(refusal_failure("boom"))
         );
     }
 
     #[kithara::test]
     fn a_track_status_is_announced_only_when_it_changes() {
         let mut tracks = tracks_with(TrackId(1));
-        tracks.fail(TrackId(1), &refusal("boom"));
-        tracks.fail(TrackId(1), &refusal("boom"));
-        tracks.fail(TrackId(1), &refusal("bust"));
+        let _ = tracks.fail(TrackId(1), &refusal("boom"));
+        let _ = tracks.fail(TrackId(1), &refusal("boom"));
+        let _ = tracks.fail(TrackId(1), &refusal("bust"));
         let announced: Vec<_> = tracks.drain_events().collect();
         assert!(
             matches!(
@@ -1104,7 +1180,7 @@ mod tests {
                 [
                     QueueEvent::TrackStatusChanged { status: TrackStatus::Failed(first), .. },
                     QueueEvent::TrackStatusChanged { status: TrackStatus::Failed(second), .. },
-                ] if *first == refusal("boom").to_string() && *second == refusal("bust").to_string()
+                ] if *first == refusal_failure("boom") && *second == refusal_failure("bust")
             ),
             "{announced:?}"
         );
@@ -1139,6 +1215,48 @@ mod tests {
             watch: running,
         });
         assert_eq!(status(&tracks), TrackStatus::Slow);
+    }
+
+    #[kithara::test]
+    fn only_a_running_load_updates_resolved_protocol() {
+        let mut tracks = tracks_with(TrackId(1));
+        begin(&mut tracks, TrackId(1));
+        assert_eq!(tracks.records()[0].entry().protocol, None);
+        let watch = |tracks: &Tracks<TestPools>| {
+            tracks.records()[0]
+                .load
+                .as_ref()
+                .map(|load| load.watch().clone())
+                .expect("the track loads")
+        };
+        let ended = watch(&tracks);
+        tracks.set_status(TrackId(1), TrackStatus::Cancelled);
+        begin(&mut tracks, TrackId(1));
+        drop(tracks.drain_events());
+
+        tracks.apply_report(LoadReport::Protocol {
+            id: TrackId(1),
+            watch: ended,
+            protocol: SourceProtocol::Hls,
+        });
+        assert_eq!(tracks.records()[0].entry().protocol, None);
+        assert!(tracks.drain_events().next().is_none());
+
+        let running = watch(&tracks);
+        tracks.apply_report(LoadReport::Protocol {
+            id: TrackId(1),
+            watch: running,
+            protocol: SourceProtocol::Hls,
+        });
+        assert_eq!(
+            tracks.records()[0].entry().protocol,
+            Some(SourceProtocol::Hls)
+        );
+        let events: Vec<_> = tracks.drain_events().collect();
+        assert!(matches!(
+            events.as_slice(),
+            [QueueEvent::TrackProtocolChanged { id: TrackId(1) }]
+        ));
     }
 
     #[kithara::test]

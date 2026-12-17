@@ -572,3 +572,22 @@ fn fir_history_peak_linking_and_envelope_never_allocate() {
         envelope.reset();
     });
 }
+
+#[kithara::test(native)]
+fn pcm16_conversions_never_allocate() {
+    let bytes = [0x81; 131];
+    let mut decoded = [7.0; 67];
+    let mut encoded = [123; 67];
+    assert_no_alloc(|| {
+        for len in 0..=bytes.len() {
+            let count = kithara_dsp::pcm16le_to_f32(&bytes[..len], &mut decoded);
+            assert_eq!(count, len / 2);
+            assert_eq!(
+                kithara_dsp::f32_to_pcm16(&decoded[..count], &mut encoded),
+                count
+            );
+        }
+    });
+    assert_eq!(&decoded[65..], &[7.0; 2]);
+    assert_eq!(&encoded[65..], &[123; 2]);
+}

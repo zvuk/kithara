@@ -6,12 +6,14 @@ mod config;
 mod coord;
 mod error;
 mod event;
+mod reservation;
 mod session;
 mod stream;
 pub use config::{FileConfig, FileConfigPatch, FileSrc};
-pub use event::{FileError, FileEvent, FileReaderEvent, TotalBytesSource};
+pub use event::{FileError, FileEvent, FileIoError, FileReaderEvent, TotalBytesSource};
 #[cfg(test)]
 pub(crate) use kithara_test_utils::bufpool as test_pools;
+pub use reservation::FileReservation;
 pub use stream::{File, source_extension};
 mod consts;
 

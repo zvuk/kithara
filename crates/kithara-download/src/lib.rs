@@ -19,7 +19,7 @@ pub use config::{DownloaderConfig, DownloaderConfigPatch};
 pub use downloader::Downloader;
 pub use event::{CancelReason, DownloaderEvent, RequestId, RequestMethod, RequestPriority};
 pub use peer::{Peer, PeerHandle};
-pub use response::{BodyStream, FetchResponse};
+pub use response::{BodyStream, FetchResponse, InitialResponse, InitialResponseSlot};
 mod consts;
 
 #[cfg(doctest)]

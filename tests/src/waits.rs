@@ -630,17 +630,19 @@ mod tests {
 
     #[kithara::test(tokio)]
     async fn loaded_event_surfaces_failed() {
+        use kithara::play::{SourceFailure, SourceFailureKind};
+
         let (harness, queue) = crate::offline::offline_queue_fixture(44_100).await;
         let id = TrackId::allocate();
         let bus = EventBus::new(4);
         let mut rx = bus.subscribe();
         bus.publish(QueueEvent::TrackStatusChanged {
             id: TrackId::allocate(),
-            status: TrackStatus::Failed("unrelated".into()),
+            status: TrackStatus::Failed(SourceFailure::new(SourceFailureKind::Other, "unrelated")),
         });
         bus.publish(QueueEvent::TrackStatusChanged {
             id,
-            status: TrackStatus::Failed("synthetic".into()),
+            status: TrackStatus::Failed(SourceFailure::new(SourceFailureKind::Other, "synthetic")),
         });
         let err = wait_for_loaded_event(&mut rx, &queue, id, Duration::from_secs(1), LOADED_SLICE)
             .await

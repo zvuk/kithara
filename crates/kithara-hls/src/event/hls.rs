@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 use kithara_events::Event;
+use kithara_net::NetError;
 use kithara_platform::time::Duration;
 
 /// Errors specific to the HLS stream layer (non-network, non-downloader).
@@ -15,9 +16,52 @@ pub enum HlsFailure {
     /// Codec / container probing or validation failure.
     #[display("codec: {_0}")]
     Codec(String),
-    /// Anything else not covered above.
+    /// Anything else not covered above, with the typed network cause
+    /// behind a refused fetch when there was one.
     #[display("other: {_0}")]
-    Other(String),
+    Other(OtherFailure),
+}
+
+/// An unclassified failure's message and the typed network cause behind it.
+///
+/// Equality compares the message alone: a [`NetError`] carries response
+/// bodies and URLs that are diagnostic, not identity.
+#[derive(Debug, Clone, derive_more::Display)]
+#[display("{message}")]
+pub struct OtherFailure {
+    /// The reason the fetch failed, as the layer saw it.
+    pub message: String,
+    /// The typed network failure behind the reason, when the segment fetch
+    /// was refused over HTTP.
+    pub cause: Option<Box<NetError>>,
+}
+
+impl OtherFailure {
+    /// A message carrying the typed network failure behind it.
+    #[must_use]
+    pub fn net<S: Into<String>>(message: S, cause: NetError) -> Self {
+        Self {
+            message: message.into(),
+            cause: Some(Box::new(cause)),
+        }
+    }
+}
+
+impl PartialEq for OtherFailure {
+    fn eq(&self, other: &Self) -> bool {
+        self.message == other.message
+    }
+}
+
+impl Eq for OtherFailure {}
+
+impl From<String> for OtherFailure {
+    fn from(message: String) -> Self {
+        Self {
+            message,
+            cause: None,
+        }
+    }
 }
 
 /// Events emitted during HLS playback.

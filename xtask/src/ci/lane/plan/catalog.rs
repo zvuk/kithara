@@ -59,6 +59,7 @@ impl Catalog {
                 .as_object_mut()
                 .context("lane contract must be an object")?;
             for field in [
+                "gitlab",
                 "kinds_gitlab",
                 "kinds_github",
                 "github_runner",
@@ -351,6 +352,6 @@ fn workflow_jobs(root: &Path, path: &str, output: &mut BTreeSet<String>) -> Resu
     Ok(())
 }
 
-pub(super) fn commands(lane: &CiLaneConfig, kind: &str) -> Value {
+pub(crate) fn commands(lane: &CiLaneConfig, kind: &str) -> Value {
     Value::Array(lane.steps.iter().map(|step| json!({"program":step.program.as_deref().unwrap_or(&lane.program),"args":step.args_in(kind),"env":step.env,"rebuild_check":step.rebuild_check})).collect())
 }

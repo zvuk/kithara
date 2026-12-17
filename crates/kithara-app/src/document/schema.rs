@@ -34,6 +34,7 @@ use crate::{config::AppConfigPatch, pools::PoolsSection};
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct Document {
+    #[serde(deserialize_with = "deserialize_app")]
     pub(crate) app: AppConfigPatch,
     pub(crate) assets: Assets,
     pub(crate) assets_store: AssetStoreConfigPatch,
@@ -74,6 +75,21 @@ pub(crate) struct Document {
     pub(crate) ui: UiConfigPatch,
     pub(crate) worker: WorkerConfigPatch,
     pub(crate) warp: WarpConfigPatch,
+}
+
+fn deserialize_app<'de, D>(deserializer: D) -> Result<AppConfigPatch, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let app = AppConfigPatch::deserialize(deserializer)?;
+    if let Some(eq_bands) = app.eq_bands
+        && !matches!(eq_bands, 3 | 4)
+    {
+        return Err(Error::custom(format!(
+            "app.eq_bands must be 3 or 4, got {eq_bands}"
+        )));
+    }
+    Ok(app)
 }
 
 #[derive(Clone, Debug, Default)]
@@ -255,6 +271,26 @@ mod tests {
         let document: Document = serde_yaml_ng::from_str("queue:\n  max_concurrent_loads: 5\n")
             .expect("the background load cap is valid");
         assert_eq!(document.queue.max_concurrent_loads, NonZeroUsize::new(5));
+    }
+
+    #[kithara::test(native)]
+    fn app_eq_bands_accepts_only_three_or_four() {
+        for count in [3_usize, 4] {
+            let document: Document =
+                serde_yaml_ng::from_str(&format!("app:\n  eq_bands: {count}\n"))
+                    .expect("admitted EQ band count parses");
+            assert_eq!(document.app.eq_bands, Some(count));
+        }
+
+        for count in [0_usize, 2, 5, usize::MAX] {
+            let error =
+                serde_yaml_ng::from_str::<Document>(&format!("app:\n  eq_bands: {count}\n"))
+                    .expect_err("unsupported EQ band count must be rejected");
+            assert!(
+                error.to_string().contains("app.eq_bands must be 3 or 4"),
+                "{error}"
+            );
+        }
     }
 
     #[kithara::test(native)]

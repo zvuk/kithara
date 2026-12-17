@@ -62,6 +62,8 @@ pub struct FetchCmd {
     /// URL to fetch.
     #[builder(start_fn)]
     pub(crate) url: Url,
+    /// Optional per-request retry policy, sharing the configured transport.
+    pub(crate) retry_policy: Option<kithara_net::RetryPolicy>,
     /// Epoch cancel token from the Peer. When set, the Downloader
     /// combines it with the track-level cancel via [`CancelGroup`].
     #[debug(skip)]
@@ -145,6 +147,11 @@ impl FetchCmd {
     /// Take the streaming-path completion handler, leaving `None` in its place.
     pub fn take_on_complete(&mut self) -> Option<OnCompleteFn> {
         self.on_complete.take()
+    }
+
+    /// Take the response-header callback for a transferred response.
+    pub fn take_on_response(&mut self) -> Option<OnResponseFn> {
+        self.on_response.take()
     }
 
     /// Take the streaming-path body writer, leaving `None` in its place.

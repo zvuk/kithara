@@ -241,61 +241,65 @@ fn verify_speed_references(observation: &LinkObservation) {
 }
 
 #[cfg(not(target_os = "android"))]
-fn curve_evidence_key(curve: &kithara::sync::SpeedCurve) -> Vec<u64> {
-    use kithara::sync::SpeedCurve;
-    let approach = |value: kithara::signal::ExponentialApproach| {
-        [
-            value.initial().to_bits(),
-            value.target().to_bits(),
-            value.time_constant().to_bits(),
-        ]
-    };
-    match curve {
-        SpeedCurve::Constant(speed) => vec![0, u64::from(speed.to_bits())],
-        SpeedCurve::Approach(value) => {
-            let mut key = Vec::with_capacity(4);
-            key.push(1);
-            key.extend(approach(*value));
-            key
-        }
-        SpeedCurve::ApproachSteps(parts) => {
-            let mut key = Vec::with_capacity(1 + parts.len() * 4);
-            key.push(2);
-            for (frame, value) in parts.iter() {
-                key.push(*frame);
+mod speed_curve_evidence {
+    pub(super) fn curve_evidence_key(curve: &kithara::sync::SpeedCurve) -> Vec<u64> {
+        use kithara::sync::SpeedCurve;
+        let approach = |value: kithara::signal::ExponentialApproach| {
+            [
+                value.initial().to_bits(),
+                value.target().to_bits(),
+                value.time_constant().to_bits(),
+            ]
+        };
+        match curve {
+            SpeedCurve::Constant(speed) => vec![0, u64::from(speed.to_bits())],
+            SpeedCurve::Approach(value) => {
+                let mut key = Vec::with_capacity(4);
+                key.push(1);
                 key.extend(approach(*value));
+                key
             }
-            key
+            SpeedCurve::ApproachSteps(parts) => {
+                let mut key = Vec::with_capacity(1 + parts.len() * 4);
+                key.push(2);
+                for (frame, value) in parts.iter() {
+                    key.push(*frame);
+                    key.extend(approach(*value));
+                }
+                key
+            }
+            SpeedCurve::Ramp { to, frames } => vec![3, u64::from(to.to_bits()), frames.get()],
+            SpeedCurve::Steps(parts) => {
+                let mut key = Vec::with_capacity(1 + parts.len() * 2);
+                key.push(4);
+                for (frame, value) in parts.iter() {
+                    key.extend([*frame, u64::from(value.to_bits())]);
+                }
+                key
+            }
         }
-        SpeedCurve::Ramp { to, frames } => vec![3, u64::from(to.to_bits()), frames.get()],
-        SpeedCurve::Steps(parts) => {
-            let mut key = Vec::with_capacity(1 + parts.len() * 2);
-            key.push(4);
-            for (frame, value) in parts.iter() {
-                key.extend([*frame, u64::from(value.to_bits())]);
+    }
+
+    pub(super) fn curve_evidence(
+        curves: &mut std::collections::HashMap<Vec<u64>, usize>,
+        curve: &kithara::sync::SpeedCurve,
+    ) -> serde_json::Value {
+        let key = curve_evidence_key(curve);
+        let next = curves.len();
+        match curves.entry(key) {
+            std::collections::hash_map::Entry::Occupied(entry) => {
+                serde_json::json!({"curve": entry.get()})
             }
-            key
+            std::collections::hash_map::Entry::Vacant(entry) => {
+                entry.insert(next);
+                serde_json::json!({"curve": next, "definition": format!("{curve:?}")})
+            }
         }
     }
 }
 
 #[cfg(not(target_os = "android"))]
-fn curve_evidence(
-    curves: &mut std::collections::HashMap<Vec<u64>, usize>,
-    curve: &kithara::sync::SpeedCurve,
-) -> serde_json::Value {
-    let key = curve_evidence_key(curve);
-    let next = curves.len();
-    match curves.entry(key) {
-        std::collections::hash_map::Entry::Occupied(entry) => {
-            serde_json::json!({"curve": entry.get()})
-        }
-        std::collections::hash_map::Entry::Vacant(entry) => {
-            entry.insert(next);
-            serde_json::json!({"curve": next, "definition": format!("{curve:?}")})
-        }
-    }
-}
+use speed_curve_evidence::{curve_evidence, curve_evidence_key};
 
 #[cfg(not(target_os = "android"))]
 #[kithara::test]

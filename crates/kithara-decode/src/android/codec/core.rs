@@ -34,7 +34,6 @@ mod consts {
     pub(super) const NO_WAIT_US: i64 = 0;
     pub(super) const OUTPUT_DEQUEUE_TIMEOUT_US: i64 = 10_000;
     pub(super) const MP3_REMOVED_HEAD_FRAMES: u64 = 529;
-    pub(super) const PCM16_SCALE: f32 = 32_768.0;
 }
 
 #[derive(Default)]
@@ -478,9 +477,12 @@ fn build_format(
 }
 
 fn append_pcm16(bytes: &[u8], out: &mut SampleBuffer) -> DecodeResult<()> {
-    append_pcm_samples::<2, _>(bytes, out, |chunk| {
-        f32::from(i16::from_le_bytes(*chunk)) / consts::PCM16_SCALE
-    })
+    let start = out.len();
+    let end = start + bytes.len() / 2;
+    out.ensure_len(end)?;
+    kithara_dsp::pcm16le_to_f32(bytes, &mut out[start..end]);
+    out.truncate(end);
+    Ok(())
 }
 
 fn append_pcm_float(bytes: &[u8], out: &mut SampleBuffer) -> DecodeResult<()> {
@@ -507,6 +509,10 @@ where
     out.truncate(end);
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "pcm16_tests.rs"]
+mod pcm16_tests;
 
 #[cfg(test)]
 #[path = "layout_tests.rs"]

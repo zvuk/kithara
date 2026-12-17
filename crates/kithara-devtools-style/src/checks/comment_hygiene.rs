@@ -112,7 +112,7 @@ fn reported_category_lines(ctx: &Context<'_>) -> Result<HashMap<String, HashSet<
         &project.lint_exclude.paths,
         &project.lint_exclude.modules,
         &cfg_test_module_globs(ctx.workspace_root),
-        ctx.workspace_root,
+        ctx.scan,
     );
     let mut lines: HashMap<String, HashSet<usize>> = HashMap::new();
     for violation in &report.violations {

@@ -166,9 +166,9 @@ impl Run {
             match event {
                 FfiPlayerEvent::Error { error } => panic!("player error: {error}"),
                 FfiPlayerEvent::TrackStatusChanged {
-                    status: FfiTrackStatus::Failed { reason },
+                    status: FfiTrackStatus::Failed { failure },
                     ..
-                } => panic!("track failed: {reason}"),
+                } => panic!("track failed: {failure}"),
                 _ => {}
             }
         }

@@ -8,7 +8,8 @@ use super::{
         sync_status_str,
     },
     marshal::{
-        consts::KIND, encode_crossfade_duration, set_bool, set_f64, set_opt_f64, set_opt_id,
+        consts::{FAILURE, KIND},
+        encode_crossfade_duration, set_bool, set_f64, set_failure, set_opt_f64, set_opt_id,
         set_opt_str, set_str,
     },
 };
@@ -65,9 +66,10 @@ pub(crate) fn encode(event: &FfiPlayerEvent) -> JsValue {
             set_bool(&obj, "muted", *muted);
         }
         FfiPlayerEvent::ItemDidPlayToEnd => set_str(&obj, KIND, "ItemDidPlayToEnd"),
-        FfiPlayerEvent::ItemDidFail { item_id } => {
+        FfiPlayerEvent::ItemDidFail { item_id, failure } => {
             set_str(&obj, KIND, "ItemDidFail");
             set_opt_id(&obj, "item_id", *item_id);
+            set_failure(&obj, FAILURE, failure);
         }
         FfiPlayerEvent::TrackStatusChanged { item_id, status } => {
             set_str(&obj, KIND, "TrackStatusChanged");
@@ -120,7 +122,7 @@ pub(crate) fn encode(event: &FfiPlayerEvent) -> JsValue {
         }
         FfiPlayerEvent::TrackLoadFailed {
             item_id,
-            reason,
+            failure,
             auto_skipped,
         } => {
             set_str(&obj, KIND, "TrackLoadFailed");
@@ -129,7 +131,7 @@ pub(crate) fn encode(event: &FfiPlayerEvent) -> JsValue {
                 "item_id",
                 num_traits::cast(item_id.as_u64()).unwrap_or(0.0),
             );
-            set_str(&obj, "reason", reason);
+            set_failure(&obj, FAILURE, failure);
             set_bool(&obj, "auto_skipped", *auto_skipped);
         }
         FfiPlayerEvent::RepeatModeChanged { mode } => {
@@ -225,9 +227,9 @@ fn encode_track_status(obj: &Object, status: &FfiTrackStatus) {
         FfiTrackStatus::Loading => set_f64(obj, "status", 1.0),
         FfiTrackStatus::Slow => set_f64(obj, "status", 2.0),
         FfiTrackStatus::Loaded => set_f64(obj, "status", 3.0),
-        FfiTrackStatus::Failed { reason } => {
+        FfiTrackStatus::Failed { failure } => {
             set_f64(obj, "status", 4.0);
-            set_str(obj, "reason", reason);
+            set_failure(obj, FAILURE, failure);
         }
         FfiTrackStatus::Consumed => set_f64(obj, "status", 5.0),
         FfiTrackStatus::Cancelled => set_f64(obj, "status", 6.0),

@@ -2,13 +2,14 @@ use std::{cmp::Ordering, ops::Range};
 
 use anyhow::Result;
 use kithara_devtools_ratchet::{
-    fix::{FixOutcome, SourceRewriter},
+    fix::{ExpansionError, FixOutcome, SourceRewriter, expand_blocks},
     parse::self_ty_name,
     violation::Violation,
+    walker::relative_to,
 };
 use syn::{ImplItem, Item, ItemImpl, ItemTrait, TraitItem, spanned::Spanned};
 
-use super::{Check, Context, Fixer, runner};
+use super::{Check, Context, Fixer};
 use crate::config::TraitItemOrderConfig;
 
 pub(crate) mod consts {
@@ -20,9 +21,26 @@ pub(crate) struct TraitItemOrder;
 impl TraitItemOrder {
     fn apply_fix(ctx: &Context<'_>, _apply: bool) -> Result<FixOutcome> {
         let cfg = &ctx.config.thresholds.trait_item_order;
-        runner::rewrite_rs_files(ctx, |visit, rw, skipped| {
-            fix_items(cfg, visit.rel, visit.src, &visit.file.items, rw, skipped);
-        })
+        let mut outcome = FixOutcome::default();
+        for path in ctx.scan.rs_files(ctx.scope)?.iter() {
+            let Some(src) = ctx.scan.source(path) else {
+                continue;
+            };
+            let Ok(file) = syn::parse_file(&src) else {
+                continue;
+            };
+            let rel = relative_to(ctx.workspace_root, path)
+                .to_string_lossy()
+                .replace('\\', "/");
+            let mut rw = SourceRewriter::new(&src);
+            fix_items(cfg, &rel, &src, &file.items, &mut rw, &mut outcome.skipped);
+            if !rw.is_empty() {
+                let new_src = rw.finish()?;
+                ctx.scan.write(path, new_src)?;
+                outcome.writes += 1;
+            }
+        }
+        Ok(outcome)
     }
 }
 
@@ -41,9 +59,14 @@ impl Check<crate::config::StyleConfig> for TraitItemOrder {
 
     fn run(&self, ctx: &Context<'_>) -> Result<Vec<Violation>> {
         let cfg = &ctx.config.thresholds.trait_item_order;
-        runner::run_rs_files(ctx, |_path, rel, file, out| {
-            scan_items(cfg, rel, &file.items, &mut Vec::new(), out);
-        })
+        ctx.scan
+            .check_rust_sources(ctx.scope, |rel, src, violations| {
+                let Ok(file) = syn::parse_file(src) else {
+                    return Ok(());
+                };
+                scan_items(cfg, rel, &file.items, &mut Vec::new(), violations);
+                Ok(())
+            })
     }
 }
 
@@ -55,36 +78,62 @@ fn fix_items<'src>(
     rw: &mut SourceRewriter<'src>,
     skipped: &mut Vec<String>,
 ) {
+    visit_blocks(cfg, items, &mut Vec::new(), &mut |_, block| {
+        let result = match block {
+            Block::Trait(item) => fix_trait(cfg, src, item, rw),
+            Block::Impl(item, _) => fix_impl(cfg, src, item, rw),
+        };
+        if let Err(reason) = result {
+            let (line, kind, name) = match block {
+                Block::Trait(item) => (
+                    item.ident.span().start().line,
+                    "trait",
+                    item.ident.to_string(),
+                ),
+                Block::Impl(item, _) => (
+                    item.impl_token.span.start().line,
+                    "impl",
+                    self_ty_name(&item.self_ty).unwrap_or_else(|| "<anon>".to_owned()),
+                ),
+            };
+            skipped.push(format!("{rel}:{line}: {kind} `{name}`: {reason}"));
+        }
+    });
+}
+
+#[derive(Clone, Copy)]
+enum Block<'a> {
+    Trait(&'a ItemTrait),
+    Impl(&'a ItemImpl, &'static str),
+}
+
+/// The same admitted blocks, in source order, for detection and rewriting.
+fn visit_blocks<'a>(
+    cfg: &TraitItemOrderConfig,
+    items: &'a [Item],
+    mod_path: &mut Vec<String>,
+    visit: &mut impl FnMut(&[String], Block<'a>),
+) {
     for item in items {
         match item {
-            Item::Trait(t) if cfg.apply_to.iter().any(|s| s == "trait") => {
-                if let Err(reason) = fix_trait(cfg, src, t, rw) {
-                    skipped.push(format!(
-                        "{rel}:{}: trait `{}`: {reason}",
-                        t.ident.span().start().line,
-                        t.ident
-                    ));
-                }
+            Item::Trait(item) if cfg.apply_to.iter().any(|kind| kind == "trait") => {
+                visit(mod_path, Block::Trait(item));
             }
-            Item::Impl(im) => {
-                let bucket = if im.trait_.is_some() {
+            Item::Impl(item) => {
+                let kind = if item.trait_.is_some() {
                     "impl_trait"
                 } else {
                     "impl_inherent"
                 };
-                if cfg.apply_to.iter().any(|s| s == bucket)
-                    && let Err(reason) = fix_impl(cfg, src, im, rw)
-                {
-                    let target = self_ty_name(&im.self_ty).unwrap_or_else(|| "<anon>".to_string());
-                    skipped.push(format!(
-                        "{rel}:{}: impl `{target}`: {reason}",
-                        im.impl_token.span.start().line
-                    ));
+                if cfg.apply_to.iter().any(|configured| configured == kind) {
+                    visit(mod_path, Block::Impl(item, kind));
                 }
             }
-            Item::Mod(m) => {
-                if let Some((_, inner)) = &m.content {
-                    fix_items(cfg, rel, src, inner, rw, skipped);
+            Item::Mod(module) => {
+                if let Some((_, inner)) = &module.content {
+                    mod_path.push(module.ident.to_string());
+                    visit_blocks(cfg, inner, mod_path, visit);
+                    mod_path.pop();
                 }
             }
             _ => {}
@@ -101,13 +150,11 @@ fn fix_trait<'src>(
     if t.items.len() < 2 {
         return Ok(());
     }
-    let spans = item_spans(&t.items);
-    reorder_items(
-        src,
-        (brace_scope(t.brace_token.span), &spans),
-        &build_keys(cfg, &t.items, trait_item_kind_and_name),
-        rw,
-    )
+    let keys = build_trait_keys(cfg, &t.items);
+    let item_spans: Vec<Range<usize>> = t.items.iter().map(|it| it.span().byte_range()).collect();
+    let scope_start = t.brace_token.span.open().byte_range().end;
+    let scope_end = t.brace_token.span.close().byte_range().start;
+    apply_reorder(src, scope_start..scope_end, &item_spans, &keys, rw)
 }
 
 fn fix_impl<'src>(
@@ -119,64 +166,84 @@ fn fix_impl<'src>(
     if im.items.len() < 2 {
         return Ok(());
     }
-    let spans = item_spans(&im.items);
-    reorder_items(
-        src,
-        (brace_scope(im.brace_token.span), &spans),
-        &build_keys(cfg, &im.items, impl_item_kind_and_name),
-        rw,
-    )
+    let keys = build_impl_keys(cfg, &im.items);
+    let item_spans: Vec<Range<usize>> = im.items.iter().map(|it| it.span().byte_range()).collect();
+    let scope_start = im.brace_token.span.open().byte_range().end;
+    let scope_end = im.brace_token.span.close().byte_range().start;
+    apply_reorder(src, scope_start..scope_end, &item_spans, &keys, rw)
 }
 
-fn build_keys<T>(
-    cfg: &TraitItemOrderConfig,
-    items: &[T],
-    kind_and_name: impl Fn(&T) -> (&'static str, String),
-) -> Vec<ItemKey> {
+fn build_trait_keys(cfg: &TraitItemOrderConfig, items: &[TraitItem]) -> Vec<ItemKey> {
     items
         .iter()
         .enumerate()
         .map(|(idx, it)| {
-            let (kind, name) = kind_and_name(it);
-            let kind_bucket = kind_bucket(&cfg.kind_order, kind);
-            let priority_bucket = priority_bucket(&cfg.priority_fn_names, kind, &name);
+            let (kind, name) = trait_item_kind_and_name(it);
             ItemKey {
-                name,
                 idx,
-                kind_bucket,
-                priority_bucket,
+                kind_bucket: kind_bucket(&cfg.kind_order, kind),
+                priority_bucket: priority_bucket(&cfg.priority_fn_names, kind, &name),
+                name,
             }
         })
         .collect()
 }
 
-fn item_spans<T: Spanned>(items: &[T]) -> Vec<Range<usize>> {
-    items.iter().map(|it| it.span().byte_range()).collect()
+fn build_impl_keys(cfg: &TraitItemOrderConfig, items: &[ImplItem]) -> Vec<ItemKey> {
+    items
+        .iter()
+        .enumerate()
+        .map(|(idx, it)| {
+            let (kind, name) = impl_item_kind_and_name(it);
+            ItemKey {
+                idx,
+                kind_bucket: kind_bucket(&cfg.kind_order, kind),
+                priority_bucket: priority_bucket(&cfg.priority_fn_names, kind, &name),
+                name,
+            }
+        })
+        .collect()
 }
 
-fn brace_scope(span: proc_macro2::extra::DelimSpan) -> Range<usize> {
-    span.open().byte_range().end..span.close().byte_range().start
-}
-
-/// Reorder sibling items inside a brace scope when keys are out of order.
-fn reorder_items<'src>(
+/// Reorder a sequence of sibling items inside a brace-delimited scope.
+/// Returns Ok if no swap is needed or after a successful rewrite; Err
+/// with a human-readable reason if the engine refuses (floating comment,
+/// macro/cfg adjacency).
+fn apply_reorder<'src>(
     src: &'src str,
-    scope_and_spans: (Range<usize>, &[Range<usize>]),
+    scope_bytes: Range<usize>,
+    item_spans: &[Range<usize>],
     keys: &[ItemKey],
     rw: &mut SourceRewriter<'src>,
 ) -> Result<(), String> {
-    let Some(order) = runner::reorder_indices(keys, cmp_item_key, |k| k.idx) else {
+    let mut expected = keys.to_vec();
+    expected.sort_by(cmp_item_key);
+    if keys
+        .iter()
+        .map(|k| k.idx)
+        .eq(expected.iter().map(|k| k.idx))
+    {
         return Ok(());
+    }
+    let blocks = match expand_blocks(src, scope_bytes, item_spans) {
+        Ok(b) => b,
+        Err(ExpansionError::FloatingComment { line, snippet }) => {
+            return Err(format!("floating comment at line {line}: `{snippet}`"));
+        }
+        Err(other) => return Err(format!("engine error: {other:?}")),
     };
-    runner::apply_span_reorder(
-        runner::SpanReorder {
-            src,
-            item_spans: scope_and_spans.1,
-            order: &order,
-            scope_bytes: scope_and_spans.0,
-        },
-        rw,
-    )
+    let texts: Vec<String> = blocks
+        .iter()
+        .map(|b| src[b.bytes.clone()].to_string())
+        .collect();
+    for (slot_idx, expected_key) in expected.iter().enumerate() {
+        let source_idx = expected_key.idx;
+        if source_idx == slot_idx {
+            continue;
+        }
+        rw.replace(blocks[slot_idx].bytes.clone(), texts[source_idx].clone());
+    }
+    Ok(())
 }
 
 fn scan_items(
@@ -186,31 +253,10 @@ fn scan_items(
     mod_path: &mut Vec<String>,
     out: &mut Vec<Violation>,
 ) {
-    for item in items {
-        match item {
-            Item::Trait(t) if cfg.apply_to.iter().any(|s| s == "trait") => {
-                check_trait(cfg, rel, mod_path, t, out);
-            }
-            Item::Impl(im) => {
-                let bucket = if im.trait_.is_some() {
-                    "impl_trait"
-                } else {
-                    "impl_inherent"
-                };
-                if cfg.apply_to.iter().any(|s| s == bucket) {
-                    check_impl(cfg, rel, mod_path, im, bucket, out);
-                }
-            }
-            Item::Mod(m) => {
-                if let Some((_, inner)) = &m.content {
-                    mod_path.push(m.ident.to_string());
-                    scan_items(cfg, rel, inner, mod_path, out);
-                    mod_path.pop();
-                }
-            }
-            _ => {}
-        }
-    }
+    visit_blocks(cfg, items, mod_path, &mut |path, block| match block {
+        Block::Trait(item) => check_trait(cfg, rel, path, item, out),
+        Block::Impl(item, kind) => check_impl(cfg, rel, path, item, kind, out),
+    });
 }
 
 #[derive(Debug, Clone)]
@@ -255,17 +301,8 @@ fn check_trait(
     if t.items.len() < 2 {
         return;
     }
-    let keys = build_keys(cfg, &t.items, trait_item_kind_and_name);
-    emit_if_misordered(
-        MisorderLoc {
-            mod_path,
-            rel,
-            block_kind: "trait",
-            type_name: &t.ident.to_string(),
-        },
-        &keys,
-        out,
-    );
+    let keys = build_trait_keys(cfg, &t.items);
+    emit_if_misordered(rel, mod_path, &t.ident.to_string(), "trait", &keys, out);
 }
 
 fn check_impl(
@@ -279,7 +316,7 @@ fn check_impl(
     if im.items.len() < 2 {
         return;
     }
-    let keys = build_keys(cfg, &im.items, impl_item_kind_and_name);
+    let keys = build_impl_keys(cfg, &im.items);
     let target = self_ty_name(&im.self_ty).unwrap_or_else(|| "<anon>".to_string());
     let label = match (bucket, &im.trait_) {
         ("impl_trait", Some((p, _))) => {
@@ -292,37 +329,45 @@ fn check_impl(
         }
         _ => target,
     };
-    emit_if_misordered(
-        MisorderLoc {
-            mod_path,
-            rel,
-            block_kind: bucket,
-            type_name: &label,
-        },
-        &keys,
-        out,
-    );
+    emit_if_misordered(rel, mod_path, &label, bucket, &keys, out);
 }
 
-#[derive(Clone, Copy)]
-struct MisorderLoc<'a> {
-    block_kind: &'a str,
-    mod_path: &'a [String],
-    rel: &'a str,
-    type_name: &'a str,
-}
-
-fn emit_if_misordered(loc: MisorderLoc<'_>, keys: &[ItemKey], out: &mut Vec<Violation>) {
-    let Some(order) = runner::reorder_indices(keys, cmp_item_key, |k| k.idx) else {
+fn emit_if_misordered(
+    rel: &str,
+    mod_path: &[String],
+    type_name: &str,
+    block_kind: &str,
+    keys: &[ItemKey],
+    out: &mut Vec<Violation>,
+) {
+    let mut expected = keys.to_vec();
+    expected.sort_by(cmp_item_key);
+    if keys
+        .iter()
+        .map(|k| k.idx)
+        .eq(expected.iter().map(|k| k.idx))
+    {
         return;
+    }
+    let mod_prefix = if mod_path.is_empty() {
+        String::new()
+    } else {
+        format!("{}::", mod_path.join("::"))
     };
-    let key = runner::qualified_item_key(loc.rel, loc.mod_path, loc.type_name);
-    let actual_summary = runner::name_summary(keys.iter().map(|k| k.name.as_str()));
-    let expected_summary = runner::name_summary(order.iter().map(|&i| keys[i].name.as_str()));
+    let key = format!("{rel}::{mod_prefix}{type_name}");
+    let actual_summary = keys
+        .iter()
+        .map(|k| k.name.as_str())
+        .collect::<Vec<_>>()
+        .join(", ");
+    let expected_summary = expected
+        .iter()
+        .map(|k| k.name.as_str())
+        .collect::<Vec<_>>()
+        .join(", ");
     let msg = format!(
-        "{} `{}` items should be ordered (kind, name): \
-         expected [{expected_summary}], found [{actual_summary}]",
-        loc.block_kind, loc.type_name,
+        "{block_kind} `{type_name}` items should be ordered (kind, name): \
+         expected [{expected_summary}], found [{actual_summary}]"
     );
     out.push(Violation::warn(consts::ID, key, msg));
 }
@@ -409,6 +454,60 @@ mod fix_tests {
             }
         }
         counts
+    }
+
+    #[test]
+    fn nested_detection_and_fixes_use_the_same_admitted_blocks() -> Result<()> {
+        let src = "mod outer {
+    mod inner {
+        trait Z {
+            fn z();
+            fn a();
+        }
+        impl Z for S {
+            fn z() {}
+            fn a() {}
+        }
+        impl S {
+            fn z() {}
+            fn a() {}
+        }
+    }
+}
+";
+        let mut cfg = default_cfg();
+        cfg.apply_to = vec!["trait".into(), "impl_inherent".into()];
+        let file = syn::parse_file(src)?;
+        let mut found = Vec::new();
+        scan_items(&cfg, "fixture.rs", &file.items, &mut Vec::new(), &mut found);
+        assert_eq!(
+            found
+                .iter()
+                .map(|finding| finding.key.as_str())
+                .collect::<Vec<_>>(),
+            ["fixture.rs::outer::inner::Z", "fixture.rs::outer::inner::S"]
+        );
+        let mut rw = SourceRewriter::new(src);
+        let mut skipped = Vec::new();
+        fix_items(&cfg, "fixture.rs", src, &file.items, &mut rw, &mut skipped);
+        assert!(skipped.is_empty());
+        let fixed = rw.finish()?;
+        assert!(
+            fixed.contains(
+                "impl Z for S {\n            fn z() {}\n            fn a() {}\n        }"
+            )
+        );
+        let file = syn::parse_file(&fixed)?;
+        let mut remaining = Vec::new();
+        scan_items(
+            &cfg,
+            "fixture.rs",
+            &file.items,
+            &mut Vec::new(),
+            &mut remaining,
+        );
+        assert!(remaining.is_empty());
+        Ok(())
     }
 
     #[test]

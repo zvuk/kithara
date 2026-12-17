@@ -1,18 +1,19 @@
 use std::{
     collections::BTreeSet,
+    fs,
     path::{Path, PathBuf},
 };
 
-use anyhow::Result;
+use anyhow::{Context as _, Result, bail};
 use cargo_metadata::Metadata;
 use clap::Args;
 use kithara_devtools_context::{Ctx, common::scope::Scope};
 use kithara_devtools_ratchet::{
-    Namespace,
-    command::{CheckRun, OutputOptions, prepare_run, select_requested},
-    thresholds::register_plugins,
+    Namespace, execution, report,
+    thresholds::{Thresholds, register_plugins},
+    verdict_cache::VerdictCache,
+    violation::Report,
 };
-use rayon::prelude::*;
 
 use super::{
     checks::{
@@ -104,19 +105,21 @@ pub fn run_with_checks(
     scan: &kithara_devtools_ratchet::scan::Scan,
     indexes: &kithara_devtools_ratchet::SharedIndexes,
 ) -> Result<()> {
-    let output = OutputOptions::new(args.report.as_deref(), args.json, args.update_baseline);
-    output.validate()?;
+    validate(args)?;
 
     let metadata = workspace.metadata()?;
     let workspace_root = workspace.root.clone();
     let config_dir = workspace_root.join(&args.config_dir);
     let builtins = registry();
-    let (config, thresholds) = prepare_run(
-        &config_dir,
-        &builtins,
-        plugins,
-        ArchConfig::load_with_thresholds,
+    let built_in_ids: Vec<_> = builtins.iter().map(|check| check.id()).collect();
+    let thresholds = Thresholds::load(
+        &config_dir.join("thresholds.toml"),
+        built_in_ids
+            .iter()
+            .copied()
+            .chain(plugins.iter().map(|check| check.id())),
     )?;
+    let config = ArchConfig::load_with_thresholds(&config_dir, &thresholds, &built_in_ids)?;
     let mut registry = builtins;
     register_plugins(&mut registry, &thresholds, plugins)?;
     let direction_selected = !config.direction.layers.is_empty()
@@ -133,45 +136,73 @@ pub fn run_with_checks(
 
     let ctx = Context::new(&config, metadata, &workspace_root, &scope, scan, indexes);
 
-    let selected = select_requested(Namespace::Arch, &registry, &args.check)?;
+    let selected = execution::select_checks(&registry, &args.check, Namespace::Arch)?;
 
     if args.fix {
         return run_fix(&selected, &ctx, args.apply);
     }
 
-    let exclude = &workspace.config.lint_exclude;
-    CheckRun {
-        output,
-        namespace: Namespace::Arch,
-        config_dir: &config_dir,
-        thresholds: &thresholds,
-        exclude_paths: &exclude.runtime_paths(),
-        modules: &exclude.modules,
-        timings: false,
+    let cache = VerdictCache::open(
+        metadata.target_directory.as_std_path(),
+        "arch",
+        &std::env::current_exe().context("locate the running linter")?,
+        &workspace_root,
+        &format!("{config:?}{thresholds:?}"),
+    )?;
+    let ran: Vec<_> = selected.iter().map(|check| check.id()).collect();
+    let outcomes =
+        execution::run_checks(&selected, &ctx, &workspace.config, Namespace::Arch, &cache)?;
+    let mut report = Report::default();
+    for (check, (_, violations)) in selected.iter().zip(outcomes) {
+        report.extend_with_autofix(violations, check.autofix_hint(Namespace::Arch).as_deref());
     }
-    .execute(&ctx, &selected, |batch| {
-        selected.par_iter().map(|check| batch.run(*check)).collect()
-    })
+
+    let Some(diff) = execution::baseline(
+        &report,
+        &config_dir,
+        &scope,
+        Namespace::Arch,
+        args.update_baseline,
+    )?
+    else {
+        return Ok(());
+    };
+
+    if let Some(path) = &args.report {
+        let path = workspace_root.join(path);
+        let md = report::render_markdown(&report, &ran, &diff);
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)
+                .with_context(|| format!("create report dir: {}", parent.display()))?;
+        }
+        fs::write(&path, md).with_context(|| format!("write report: {}", path.display()))?;
+        eprintln!("wrote markdown report to {}", path.display());
+    } else if args.json {
+        print!("{}", report::render_json(&report, &ran, &diff));
+    } else {
+        report::print_report(&report, &ran, &diff, None);
+    }
+
+    if diff.has_failures() {
+        report::print_ratchet_failures(&diff);
+        bail!(
+            "architectural ratchet failed: {} regression(s), {} new violation(s)",
+            diff.regressions.len(),
+            diff.new_violations.len(),
+        );
+    }
+    Ok(())
 }
 
 fn run_fix(selected: &[&dyn Check<ArchConfig>], ctx: &Context<'_>, apply: bool) -> Result<()> {
     let mut outcome = kithara_devtools_ratchet::fix::FixOutcome::default();
-    for check in selected {
-        if !check.is_fixable() {
-            continue;
+    execution::fix_checks(selected, ctx, apply, |_, result| {
+        if let Some(result) = result {
+            outcome.writes += result.writes;
+            outcome.skipped.extend(result.skipped);
+            outcome.changes.extend(result.changes);
         }
-        let effective = check.policy().scope(ctx.scope);
-        let o = check.fix(
-            &Context {
-                scope: &effective,
-                ..*ctx
-            },
-            apply,
-        )?;
-        outcome.writes += o.writes;
-        outcome.skipped.extend(o.skipped);
-        outcome.changes.extend(o.changes);
-    }
+    })?;
     outcome.changes.sort();
     for c in &outcome.changes {
         println!("  - {c}");
@@ -183,6 +214,16 @@ fn run_fix(selected: &[&dyn Check<ArchConfig>], ctx: &Context<'_>, apply: bool) 
     }
     if !apply {
         println!("(dry run — pass --apply to write)");
+    }
+    Ok(())
+}
+
+fn validate(args: &ArchArgs) -> Result<()> {
+    if args.update_baseline && (args.report.is_some() || args.json) {
+        bail!("--update-baseline cannot be combined with --report or --json");
+    }
+    if args.json && args.report.is_some() {
+        bail!("--json and --report are mutually exclusive");
     }
     Ok(())
 }

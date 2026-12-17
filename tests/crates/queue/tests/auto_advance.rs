@@ -187,7 +187,7 @@ async fn render_committed_queue(
 async fn crossfade_started_requires_a_live_predecessor() {
     const CROSSFADE_SECS: f32 = 0.2;
 
-    let harness = offline_harness(CROSSFADE_SECS, false).await;
+    let harness = offline_harness(CROSSFADE_SECS, true).await;
     let queue = controlled_queue(&harness, CROSSFADE_SECS).await;
     let initial = assets::constant_wav_three_0_2s();
     let id = append_loaded(&harness, &queue, &initial).await;

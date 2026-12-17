@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-use std::{fmt, task::Waker};
+use std::{error::Error as StdError, fmt, task::Waker};
 
 use dashmap::mapref::entry::{Entry, OccupiedEntry};
 use kithara_bufpool::HasPool;
@@ -184,7 +184,20 @@ where
 
     /// Fail and remove the canonical writer when this epoch is current.
     pub fn fail(&self, reason: String) -> WriterOutcome<AssetsResult<()>> {
-        self.retire(reason)
+        self.fail_with_cause(reason, None)
+    }
+
+    /// Fail and remove the canonical writer when this epoch is current,
+    /// recording the typed cause behind the failure so every lease sharing
+    /// the resource classifies it. Only the current writer's failure
+    /// records: a stale epoch left over from a handoff cannot fill the
+    /// shared cause ahead of the real one.
+    pub fn fail_with_cause(
+        &self,
+        reason: String,
+        cause: Option<Arc<dyn StdError + Send + Sync>>,
+    ) -> WriterOutcome<AssetsResult<()>> {
+        self.retire(reason, cause)
     }
 
     /// Whether this epoch still owns the active writer role.
@@ -243,13 +256,20 @@ where
         WriterOutcome::Current(())
     }
 
-    fn retire(&self, reason: String) -> WriterOutcome<AssetsResult<()>> {
+    fn retire(
+        &self,
+        reason: String,
+        cause: Option<Arc<dyn StdError + Send + Sync>>,
+    ) -> WriterOutcome<AssetsResult<()>> {
         let session = &self.identity.session;
         let Some((occupied, mut state)) = self.current_guard() else {
             return WriterOutcome::Stale;
         };
         state.phase = SessionPhase::Finishing;
         state.writer_claim = None;
+        if let Some(cause) = cause {
+            let _ = session.slot.failure_cause.set(cause);
+        }
         let Some(writer) = state.writer.take() else {
             panic!("BUG: active pending resource lost its writer");
         };

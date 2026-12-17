@@ -9,7 +9,7 @@ use kithara_dsp::{
 };
 use num_traits::ToPrimitive;
 
-use super::{Damping, Decay, ReverbConfig, Width};
+use super::{Damping, Decay, ReverbConfig, Width, parameters::ReverbParam};
 use crate::{
     DeckEffect, FxParamChange, FxParamDescriptor, FxParamMapping, FxParamUnit, consts,
     deck_effect::checked_domains,
@@ -435,9 +435,10 @@ impl Reverb {
             index: change.index,
             value: change.value,
         };
-        match change.index {
-            0 => self.set_decay(Decay::checked(change.value).ok_or_else(invalid)?),
-            1 => {
+        let param = ReverbParam::try_from(change.index).map_err(|()| invalid())?;
+        match param {
+            ReverbParam::Decay => self.set_decay(Decay::checked(change.value).ok_or_else(invalid)?),
+            ReverbParam::Damping => {
                 let damping = Damping::checked(change.value).ok_or_else(invalid)?;
                 let coefficient = damping_coefficient(damping).ok_or_else(invalid)?;
                 for bank in &mut self.banks {
@@ -445,12 +446,11 @@ impl Reverb {
                 }
                 Ok(())
             }
-            2 => {
+            ReverbParam::Width => {
                 let width = Width::checked(change.value).ok_or_else(invalid)?;
                 self.width = f64::from(width).to_f32().ok_or_else(invalid)?;
                 Ok(())
             }
-            _ => Err(invalid()),
         }
     }
 

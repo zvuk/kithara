@@ -63,6 +63,30 @@ where
         }
     }
 
+    /// Seed the entry response without fetching the same URL again.
+    ///
+    /// # Errors
+    /// Returns playlist validation errors before publishing any cache state.
+    pub async fn seed_master(&self, url: &Url, bytes: Bytes) -> HlsResult<()> {
+        if bytes.len() > crate::config::MAX_INITIAL_PLAYLIST_BYTES {
+            return Err(HlsError::Net(kithara_net::NetError::TooLarge {
+                bytes: bytes.len() as u64,
+                limit: crate::config::MAX_INITIAL_PLAYLIST_BYTES as u64,
+            }));
+        }
+        let (_, media) = Self::parse_entry(url, &bytes)?;
+        if let Some(media) = media {
+            let cell = self
+                .media
+                .entry(VariantId(0))
+                .or_insert_with(|| Arc::new(OnceCell::default()))
+                .clone();
+            cell.get_or_init(|| async { media }).await;
+        }
+        self.master.get_or_init(|| async { bytes }).await;
+        Ok(())
+    }
+
     async fn cached_media_complete(
         &self,
         master: &ParsedMaster,

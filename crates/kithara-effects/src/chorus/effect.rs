@@ -7,7 +7,7 @@ use kithara_dsp::{
 };
 use num_traits::ToPrimitive;
 
-use super::{BaseDelay, ChorusConfig, Depth, Rate, StereoPhase, math};
+use super::{BaseDelay, ChorusConfig, Depth, Rate, StereoPhase, math, parameters::ChorusParam};
 use crate::{DeckEffect, FxParamChange, FxParamDescriptor, consts};
 
 /// Why a chorus could not be prepared or a buffer shape or parameter was refused.
@@ -193,8 +193,9 @@ impl Chorus {
             value: change.value,
         };
         let was_exhausted = self.tail_exhausted();
-        match change.index {
-            0 => {
+        let param = ChorusParam::try_from(change.index).map_err(|()| invalid())?;
+        match param {
+            ChorusParam::BaseDelay => {
                 let base_delay = BaseDelay::checked(change.value).ok_or_else(invalid)?;
                 let geometry = math::geometry(self.sample_rate, base_delay, self.depth)?;
                 self.base_delay = base_delay;
@@ -206,12 +207,12 @@ impl Chorus {
                     was_exhausted,
                 );
             }
-            1 => {
+            ChorusParam::Rate => {
                 let lfo_rate = Rate::checked(change.value).ok_or_else(invalid)?;
                 self.lfo_rate = lfo_rate;
                 self.phase_step = math::phase_increment(self.sample_rate, lfo_rate);
             }
-            2 => {
+            ChorusParam::Depth => {
                 let depth = Depth::checked(change.value).ok_or_else(invalid)?;
                 let geometry = math::geometry(self.sample_rate, self.base_delay, depth)?;
                 self.depth = depth;
@@ -223,8 +224,9 @@ impl Chorus {
                     was_exhausted,
                 );
             }
-            3 => self.stereo_phase = StereoPhase::checked(change.value).ok_or_else(invalid)?,
-            _ => return Err(invalid()),
+            ChorusParam::StereoPhase => {
+                self.stereo_phase = StereoPhase::checked(change.value).ok_or_else(invalid)?;
+            }
         }
         Ok(())
     }

@@ -1,6 +1,5 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fs,
     ops::Range,
     path::Path,
 };
@@ -14,6 +13,7 @@ use syn::{
 };
 
 use crate::{
+    scan::Scan,
     violation::Report,
     walker::{compile_globs, matches_any},
 };
@@ -113,12 +113,12 @@ pub fn apply_lint_excludes(
     paths: &[String],
     modules: &[String],
     test_module_paths: &[String],
-    workspace_root: &Path,
+    scan: &Scan,
 ) {
     apply_path_excludes(report, paths);
     apply_path_excludes(report, test_module_paths);
-    apply_cfg_test_exclusion(report, workspace_root);
-    apply_module_excludes(report, modules, workspace_root);
+    apply_cfg_test_exclusion(report, scan);
+    apply_module_excludes(report, modules, scan);
 }
 
 /// Drop violations whose path portion matches any glob. A no-op when empty.
@@ -138,8 +138,8 @@ pub fn apply_path_excludes(report: &mut Report, patterns: &[String]) {
 /// code but are not matched by path globs. Only `test`-keyed cfgs count —
 /// `#[cfg(feature = ...)]` and other cfgs are left untouched. Files that fail
 /// to parse are skipped (their violations are kept).
-pub fn apply_cfg_test_exclusion(report: &mut Report, workspace_root: &Path) {
-    let ranges = ranges_by_file(report, workspace_root, |items, out| {
+pub fn apply_cfg_test_exclusion(report: &mut Report, scan: &Scan) {
+    let ranges = ranges_by_file(report, scan, |items, out| {
         collect_cfg_test_ranges(items, out);
     });
     retain_outside_ranges(report, &ranges);
@@ -149,12 +149,12 @@ pub fn apply_cfg_test_exclusion(report: &mut Report, workspace_root: &Path) {
 /// `::`-path matches a glob. Complements the path-glob and `#[cfg(test)]`
 /// passes with sub-file, module-scoped exclusion (e.g. scope out a whole
 /// `mod legacy {}` without listing files). A no-op when `patterns` is empty.
-pub fn apply_module_excludes(report: &mut Report, patterns: &[String], workspace_root: &Path) {
+pub fn apply_module_excludes(report: &mut Report, patterns: &[String], scan: &Scan) {
     if patterns.is_empty() {
         return;
     }
     let globs = compile_globs(patterns);
-    let ranges = ranges_by_file(report, workspace_root, |items, out| {
+    let ranges = ranges_by_file(report, scan, |items, out| {
         collect_module_ranges(items, &mut Vec::new(), &globs, out);
     });
     retain_outside_ranges(report, &ranges);
@@ -170,7 +170,7 @@ struct FileExclusion {
 
 fn ranges_by_file(
     report: &Report,
-    workspace_root: &Path,
+    scan: &Scan,
     collect: impl Fn(&[Item], &mut Vec<Range<usize>>),
 ) -> BTreeMap<String, FileExclusion> {
     let mut files: BTreeSet<String> = BTreeSet::new();
@@ -180,7 +180,7 @@ fn ranges_by_file(
     files
         .into_iter()
         .filter_map(|rel| {
-            let source = fs::read_to_string(workspace_root.join(&rel)).ok()?;
+            let source = scan.source(Path::new(&rel))?;
             let file = syn::parse_file(&source).ok()?;
             let mut ranges = Vec::new();
             collect(&file.items, &mut ranges);
@@ -736,7 +736,7 @@ mod tests {
             &[],
             &[],
             &cfg_test_module_globs(root.path()),
-            root.path(),
+            &Scan::new(root.path()),
         );
         assert_eq!(before.violations.len(), 1);
         write_fixture(root.path(), parent, "#[cfg(test)]\nmod fixture;");
@@ -746,7 +746,7 @@ mod tests {
             &[],
             &[],
             &cfg_test_module_globs(root.path()),
-            root.path(),
+            &Scan::new(root.path()),
         );
         assert!(after.violations.is_empty());
     }
@@ -760,7 +760,7 @@ mod tests {
             Violation::warn("file_density", rel, "finding"),
             Violation::warn("no_lib_statics", format!("{rel}::static VALUE"), "finding"),
         ]);
-        apply_cfg_test_exclusion(&mut report, root.path());
+        apply_cfg_test_exclusion(&mut report, &Scan::new(root.path()));
         assert!(report.violations.is_empty());
     }
 
@@ -978,7 +978,7 @@ mod tests {
             format!("{rel}:1:4"),
             "production",
         )]);
-        apply_cfg_test_exclusion(&mut report, root.path());
+        apply_cfg_test_exclusion(&mut report, &Scan::new(root.path()));
         assert_eq!(report.violations.len(), 1);
     }
 
@@ -1039,7 +1039,7 @@ mod tests {
             &[],
             &[],
             &cfg_test_module_globs(root.path()),
-            root.path(),
+            &Scan::new(root.path()),
         );
         assert_eq!(report.violations.len(), 1);
     }
@@ -1067,7 +1067,7 @@ mod tests {
             Violation::warn("fat_loop_body", format!("{rel}:7:for_body"), "test"),
         ]);
 
-        apply_cfg_test_exclusion(&mut report, tmp.path());
+        apply_cfg_test_exclusion(&mut report, &Scan::new(tmp.path()));
 
         let keys: Vec<&str> = report.violations.iter().map(|v| v.key.as_str()).collect();
         assert_eq!(keys, [format!("{rel}:2:for_body")]);
@@ -1088,7 +1088,7 @@ mod tests {
             "kept",
         )]);
 
-        apply_cfg_test_exclusion(&mut report, tmp.path());
+        apply_cfg_test_exclusion(&mut report, &Scan::new(tmp.path()));
         assert_eq!(report.violations.len(), 1);
     }
 
@@ -1172,7 +1172,7 @@ mod tests {
             Violation::warn("fat_loop_body", format!("{rel}:6:for_body"), "legacy"),
         ]);
 
-        apply_module_excludes(&mut report, &["legacy".to_string()], tmp.path());
+        apply_module_excludes(&mut report, &["legacy".to_string()], &Scan::new(tmp.path()));
 
         let keys: Vec<&str> = report.violations.iter().map(|v| v.key.as_str()).collect();
         assert_eq!(keys, [format!("{rel}:2:for_body")]);
@@ -1186,7 +1186,32 @@ mod tests {
             "crates/x/src/foo.rs:6:for_body",
             "kept",
         )]);
-        apply_module_excludes(&mut report, &[], Path::new("/nonexistent"));
+        apply_module_excludes(&mut report, &[], &Scan::new(Path::new("/nonexistent")));
         assert_eq!(report.violations.len(), 1);
+    }
+
+    #[test]
+    fn exclusions_use_captured_scan_bytes_after_disk_change() {
+        let rel = "crates/x/src/foo.rs";
+        let root = workspace_with(rel, "fn prod() {\n    let value = 1;\n}\n");
+        let scan = Scan::new(root.path());
+        assert!(scan.source(Path::new(rel)).is_some());
+
+        write_fixture(
+            root.path(),
+            rel,
+            "#[cfg(test)]\nmod legacy {\n    fn unit() {}\n}\n",
+        );
+
+        let mut report = Report::default();
+        report.extend([Violation::warn(
+            "fat_loop_body",
+            format!("{rel}:2:for_body"),
+            "prod",
+        )]);
+        apply_lint_excludes(&mut report, &[], &["legacy".to_string()], &[], &scan);
+
+        assert_eq!(report.violations.len(), 1);
+        assert_eq!(report.violations[0].key, format!("{rel}:2:for_body"));
     }
 }

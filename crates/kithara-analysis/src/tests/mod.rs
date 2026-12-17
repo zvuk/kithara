@@ -1,6 +1,7 @@
 #[cfg(feature = "analysis-energy")]
 mod energy;
 pub(crate) mod fixtures;
+mod grid_support;
 #[cfg(all(feature = "analysis-beat", feature = "analysis-waveform"))]
 mod hold;
 #[cfg(all(feature = "analysis-beat", feature = "analysis-waveform"))]
@@ -21,3 +22,9 @@ mod schedule;
 mod track;
 #[cfg(feature = "analysis-waveform")]
 mod worker;
+
+#[cfg(feature = "analysis-loudness")]
+mod weighted;
+
+#[cfg(feature = "analysis-loudness")]
+mod weighted_reference;

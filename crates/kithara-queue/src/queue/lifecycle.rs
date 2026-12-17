@@ -698,10 +698,10 @@ where
                 }),
                 Err(QueueError::Play(PlayError::Full(_) | PlayError::Closed)) => break,
                 Err(error) => {
-                    self.tracks.fail(id, &error);
+                    let failure = self.tracks.fail(id, &error);
                     self.announce(QueueEvent::TrackLoadFailed {
                         id,
-                        reason: error.to_string(),
+                        failure,
                         auto_skipped: false,
                     });
                 }
@@ -754,7 +754,8 @@ mod tests {
         tokio::task::spawn_blocking,
     };
     use kithara_play::{
-        DeckEvent, HostedDeck, PlayWorker, PlayWorkerConfig, ResourcePrep, Slot, TrackReceipt,
+        DeckEvent, HostedDeck, PlayWorker, PlayWorkerConfig, ResourcePrep, Slot, SourceFailure,
+        SourceFailureKind, TrackReceipt,
     };
     use kithara_test_utils::kithara;
     #[cfg(not(target_arch = "wasm32"))]
@@ -1323,7 +1324,7 @@ mod tests {
             panic!("fixture source must be rejected");
         };
         assert!(matches!(expected, QueueError::InvalidUrl(_)));
-        let reason = expected.to_string();
+        let expected_failure = SourceFailure::new(SourceFailureKind::Other, expected.to_string());
         let mut events = queue.subscribe::<QueueEvent>();
         for (index, id) in [TrackId(42), TrackId(43)].into_iter().enumerate() {
             assert!(matches!(
@@ -1345,12 +1346,12 @@ mod tests {
             ));
             assert_eq!(
                 queue.tracks.records()[index].status,
-                TrackStatus::Failed(reason.clone())
+                TrackStatus::Failed(expected_failure.clone())
             );
             queue.publish();
             assert!(matches!(events.try_recv(), Ok(Envelope {
                 event: QueueEvent::TrackStatusChanged { id: changed, status }, ..
-            }) if changed == id && status == TrackStatus::Failed(reason.clone())));
+            }) if changed == id && status == TrackStatus::Failed(expected_failure.clone())));
             assert!(matches!(
                 events.try_recv(),
                 Ok(Envelope {
@@ -1381,7 +1382,10 @@ mod tests {
         assert!(queue.initial_load_pending());
         assert!(queue.wants_output());
         for status in [
-            TrackStatus::Failed("fixture failure".to_owned()),
+            TrackStatus::Failed(SourceFailure::new(
+                SourceFailureKind::Other,
+                "fixture failure",
+            )),
             TrackStatus::Cancelled,
         ] {
             queue.tracks.records_mut()[0].status = status;

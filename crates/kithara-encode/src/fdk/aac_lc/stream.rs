@@ -1,9 +1,8 @@
 use fdk_aac_sys as sys;
-use num_traits::cast;
 
-use super::encoder::{Encoder, EncoderParams};
 use crate::{
     error::{EncodeError, EncodeResult},
+    fdk::encoder::{Encoder, EncoderParams},
     stream::{AacStream, StreamEncoder, StreamParams},
     types::EncodedAccessUnit,
 };
@@ -12,7 +11,6 @@ mod consts {
     use super::StreamEncoder;
 
     pub(super) const ACCESS_UNIT_CAPACITY: usize = 8 * 1024;
-    pub(super) const I16_SCALE: f32 = 32_768.0;
     pub(super) const MAX_CHANNELS: usize = 6;
     pub(super) const MAX_FRAME_INPUT_SAMPLES: usize = StreamEncoder::FRAME_SAMPLES * MAX_CHANNELS;
     pub(super) const MAX_SAMPLE_RATE: u32 = 96_000;
@@ -60,12 +58,10 @@ impl AacStream for FdkStream {
         while !samples.is_empty() {
             let count = (frame_input - self.pending_len).min(samples.len());
             let pending_end = self.pending_len + count;
-            for (pending, &sample) in self.pending[self.pending_len..pending_end]
-                .iter_mut()
-                .zip(&samples[..count])
-            {
-                *pending = to_i16(sample);
-            }
+            kithara_dsp::f32_to_pcm16(
+                &samples[..count],
+                &mut self.pending[self.pending_len..pending_end],
+            );
             self.pending_len = pending_end;
             samples = &samples[count..];
 
@@ -184,9 +180,6 @@ impl FdkStream {
     }
 }
 
-fn to_i16(sample: f32) -> i16 {
-    let scaled = (sample * consts::I16_SCALE)
-        .round()
-        .clamp(f32::from(i16::MIN), f32::from(i16::MAX));
-    cast(scaled).unwrap_or(0)
-}
+#[cfg(test)]
+#[path = "tests.rs"]
+mod tests;
