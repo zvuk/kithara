@@ -1,14 +1,23 @@
 use kithara::{
     host::{CrossfaderBus, PlayError, crossfader_gain},
     play::{CrossfadeLength, CrossfadeSettings, CrossfaderGain, Trim},
+    signal::FaderValue,
 };
+use num_traits::cast::AsPrimitive;
+
+/// The channel gain's travel in decibels: its knob's middle is 0 dB and its
+/// ends are `-GAIN_DB` and `+GAIN_DB`.
+pub const GAIN_DB: f32 = 12.0;
 
 /// One deck's channel strip.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MixStrip {
     pub bus: CrossfaderBus,
     pub muted: bool,
-    pub trim: f32,
+    /// The deck's gain, in decibels, at 0 dB unless changed.
+    pub gain: f32,
+    /// The deck's fader, at unity unless changed.
+    pub fader: f32,
 }
 
 impl MixStrip {
@@ -23,9 +32,24 @@ impl MixStrip {
 
         Self {
             bus,
-            trim: 1.0,
+            gain: 0.0,
+            fader: 1.0,
             muted: false,
         }
+    }
+
+    /// This strip's gain where its knob sits: `0.0` at the knob's bottom and
+    /// `1.0` at its top, with 0 dB in the middle.
+    #[must_use]
+    pub fn gain_knob(self) -> f64 {
+        f64::from((self.gain + GAIN_DB) / (2.0 * GAIN_DB))
+    }
+
+    /// The gain a knob at `knob` asks for, in decibels.
+    #[must_use]
+    pub fn gain_at_knob(knob: f64) -> f32 {
+        let db = knob.clamp(0.0, 1.0) * 2.0 * f64::from(GAIN_DB) - f64::from(GAIN_DB);
+        db.as_()
     }
 }
 
@@ -49,24 +73,30 @@ impl Default for MixState {
 }
 
 impl MixState {
-    /// One strip's deck trim, and its crossfader gain
+    /// One strip's deck trim, its fader, and its crossfader gain
     /// `mute * crossfader_gain(bus, position) * group_master`.
     ///
     /// # Errors
     /// See [`MixState::levels`].
-    pub(crate) fn gains(self, strip: MixStrip) -> Result<(Trim, CrossfaderGain), PlayError> {
+    pub(crate) fn gains(
+        self,
+        strip: MixStrip,
+    ) -> Result<(Trim, FaderValue, CrossfaderGain), PlayError> {
         let gain = crossfader_gain(strip.bus, self.position)?;
         let mute = if strip.muted { 0.0 } else { 1.0 };
-        let trim = strip.trim.clamp(0.0, 1.0);
+        let trim = strip.gain.clamp(-GAIN_DB, GAIN_DB);
+        let fader = strip.fader.clamp(0.0, 1.0);
         let crossfader = (mute * gain * self.group_master).clamp(0.0, 1.0);
 
         Ok((
-            Trim::checked(trim).ok_or(PlayError::MixLevel { level: trim })?,
+            Trim::at_db(trim).ok_or(PlayError::MixLevel { level: trim })?,
+            FaderValue::checked(fader).ok_or(PlayError::MixLevel { level: fader })?,
             CrossfaderGain::checked(crossfader).ok_or(PlayError::MixLevel { level: crossfader })?,
         ))
     }
 
-    /// The level each strip passes: its trim times its crossfader gain.
+    /// The level each strip passes: its gain times its fader squared times its
+    /// crossfader gain.
     ///
     /// # Errors
     /// Returns [`PlayError::MixPosition`] for a position outside `0.0..=1.0` and
@@ -78,8 +108,9 @@ impl MixState {
         strips
             .into_iter()
             .map(|strip| {
-                let (trim, crossfader) = self.gains(*strip)?;
-                Ok(f32::from(trim) * f32::from(crossfader))
+                let (trim, fader, crossfader) = self.gains(*strip)?;
+                let fader = f32::from(fader);
+                Ok(f32::from(trim) * fader * fader * f32::from(crossfader))
             })
             .collect()
     }
@@ -124,7 +155,7 @@ mod tests {
     }
 
     #[kithara::test(native)]
-    fn trim_mute_and_group_master_fold_into_the_level() {
+    fn gain_fader_mute_and_group_master_fold_into_the_level() {
         let mut strips = two();
         let mix = MixState {
             position: 0.0,
@@ -132,15 +163,55 @@ mod tests {
             ..MixState::default()
         };
 
-        strips[0].trim = 0.5;
+        // Deck 0: -6 dB * fader 1.0 squared * A-gain 1.0 * master 0.5. Deck 1: muted.
+        strips[0].gain = -6.0;
         strips[1].muted = true;
 
-        // Deck 0: trim 0.5 * A-gain 1.0 * master 0.5. Deck 1: muted.
-        assert_eq!(mix.levels(&strips).unwrap(), vec![0.25, 0.0]);
+        let levels = mix.levels(&strips).unwrap();
+        assert!((levels[0] - 0.501_187_2 * 0.5).abs() < 1e-6, "deck 0");
+        assert_eq!(levels[1], 0.0, "deck 1");
     }
 
     #[kithara::test(native)]
-    #[case::trim(|_: &mut MixState, strips: &mut [MixStrip; 2]| strips[1].trim = f32::NAN)]
+    fn a_gain_above_unity_reaches_the_deck_and_leaves_its_fader() {
+        let mut strips = two();
+        let mix = MixState::default();
+
+        strips[1].gain = 6.0;
+
+        let (trim, fader, _) = mix.gains(strips[1]).unwrap();
+        assert!(
+            (f32::from(trim) - 1.995_262_3).abs() < 1e-6,
+            "the trim is +6 dB"
+        );
+        assert_eq!(f32::from(fader), 1.0, "the fader has not moved");
+    }
+
+    #[kithara::test(native)]
+    fn the_gain_knob_runs_from_minus_twelve_to_plus_twelve_around_zero() {
+        let strip = MixStrip {
+            gain: 0.0,
+            ..MixStrip::new(0, 2)
+        };
+        assert_eq!(strip.gain_knob(), 0.5, "0 dB is the middle of the knob");
+        assert_eq!(MixStrip::gain_at_knob(0.5), 0.0);
+        assert_eq!(MixStrip::gain_at_knob(0.0), -GAIN_DB);
+        assert_eq!(MixStrip::gain_at_knob(1.0), GAIN_DB);
+        assert_eq!(
+            MixStrip::gain_at_knob(2.0),
+            GAIN_DB,
+            "the knob stops at its top"
+        );
+        assert_eq!(
+            MixStrip::gain_at_knob(-1.0),
+            -GAIN_DB,
+            "the knob stops at its bottom"
+        );
+    }
+
+    #[kithara::test(native)]
+    #[case::gain(|_: &mut MixState, strips: &mut [MixStrip; 2]| strips[1].gain = f32::NAN)]
+    #[case::fader(|_: &mut MixState, strips: &mut [MixStrip; 2]| strips[1].fader = f32::NAN)]
     #[case::group_master(|mix: &mut MixState, _: &mut [MixStrip; 2]| mix.group_master = f32::NAN)]
     fn a_level_that_is_not_a_number_is_refused_before_any_deck_takes_one(
         #[case] spoil: fn(&mut MixState, &mut [MixStrip; 2]),

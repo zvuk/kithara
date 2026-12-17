@@ -26,7 +26,7 @@ pub(crate) enum Message {
     Deck(DeckId, super::deck::DeckMsg),
     /// Replace the EQ topology of every deck.
     SetEqMode(EqMode),
-    /// Session-mix edit (crossfader, trim).
+    /// Session-mix edit (crossfader, gain, fader).
     Mix(MixCmd),
     /// Delete the current track of the focused deck (keyboard shortcut;
     /// the subscription has no access to the focus).
