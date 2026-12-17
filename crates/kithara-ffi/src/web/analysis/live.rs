@@ -167,8 +167,9 @@ mod runs {
             sync::Arc,
             tokio::{self, sync::watch, task::spawn as task_spawn},
         },
-        play::{PlaybackResamplerBackend, Resource},
+        play::{PlaybackResamplerBackend, Resource, ResourceOpenError},
         queue::TrackId,
+        worker::Wake,
     };
     use web_sys::BroadcastChannel;
 
@@ -356,19 +357,16 @@ mod runs {
         rate: NonZeroU32,
         pools: Pools,
     ) -> Result<Box<dyn AudioReader>, String> {
-        if cancel.is_cancelled() {
-            return Err("the pass was cancelled before its reader opened".to_owned());
-        }
-        config.set_cancel(cancel.child());
         config.set_host_sample_rate(rate);
-        let mut resource = Resource::open(config, kithara::worker::Wake::default(), pools)
+        Resource::open_preloaded(config, cancel, Wake::default(), pools)
             .await
-            .map_err(|error| format!("resource open failed: {error}"))?;
-        resource
-            .preload()
-            .await
-            .map_err(|error| format!("preload failed: {error}"))?;
-        Ok(resource.into())
+            .map(Into::into)
+            .map_err(|error| match error {
+                ResourceOpenError::Cancelled => {
+                    "the pass was cancelled before its reader opened".to_string()
+                }
+                other => other.to_string(),
+            })
     }
 }
 

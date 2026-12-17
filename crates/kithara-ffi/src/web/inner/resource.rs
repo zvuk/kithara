@@ -1,23 +1,20 @@
-use kithara::{abr::AbrMode, platform::sync::Arc};
+use kithara::platform::sync::Arc;
 
 use super::WasmInner;
 use crate::{
+    core::inner::{apply_abr_mode, apply_peak_bitrate},
     observer::FfiKeyProcessor,
-    types::{FfiAbrMode, FfiKeyRule, peak_bitrate_cap},
+    types::{FfiAbrMode, FfiKeyRule},
 };
 
 impl WasmInner {
     pub(crate) fn set_abr_mode(&self, mode: FfiAbrMode) {
-        let Some(handle) = self
-            .bridge
-            .queue()
-            .and_then(|queue| queue.current_abr_handle())
-        else {
-            return;
-        };
-        if let Err(error) = handle.set_mode(AbrMode::from(mode)) {
-            tracing::warn!(?error, "set_abr_mode rejected by ABR state");
-        }
+        apply_abr_mode(
+            self.bridge
+                .queue()
+                .and_then(|queue| queue.current_abr_handle()),
+            mode,
+        );
     }
 
     pub(crate) fn setup_hls_aes(&self, processor: Arc<dyn FfiKeyProcessor>) {
@@ -44,12 +41,12 @@ impl WasmInner {
     }
 
     pub(crate) fn update_peak_bitrate(&self, wifi_bps: f64, cellular_bps: f64) {
-        if let Some(handle) = self
-            .bridge
-            .queue()
-            .and_then(|queue| queue.current_abr_handle())
-        {
-            handle.set_max_bandwidth_bps(peak_bitrate_cap(wifi_bps, cellular_bps));
-        }
+        apply_peak_bitrate(
+            self.bridge
+                .queue()
+                .and_then(|queue| queue.current_abr_handle()),
+            wifi_bps,
+            cellular_bps,
+        );
     }
 }

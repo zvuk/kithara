@@ -10,10 +10,31 @@ packages:
   Kithara:
     path: ../../../
 
-targets:
-  KitharaDemo_iOS:
+settingGroups:
+  Swift6:
+    SWIFT_VERSION: "6.0"
+  DemoApp:
+    PRODUCT_BUNDLE_IDENTIFIER: com.kithara.demo
+    SWIFT_VERSION: "6.0"
+    PRODUCT_NAME: KitharaDemo
+  DemoIOS:
+    SUPPORTED_PLATFORMS: "iphoneos iphonesimulator"
+    TARGETED_DEVICE_FAMILY: "1,2"
+    CODE_SIGN_IDENTITY: ""
+    CODE_SIGNING_REQUIRED: NO
+    CODE_SIGNING_ALLOWED: NO
+  DemoIOSTest:
+    SWIFT_VERSION: "6.0"
+    GENERATE_INFOPLIST_FILE: YES
+    TARGETED_DEVICE_FAMILY: "1,2"
+    SUPPORTED_PLATFORMS: "iphoneos iphonesimulator"
+    CODE_SIGN_STYLE: Automatic
+    CODE_SIGNING_REQUIRED: NO
+    CODE_SIGNING_ALLOWED: NO
+
+targetTemplates:
+  KitharaDemoApp:
     type: application
-    platform: iOS
     preBuildScripts:
       - name: Bake DRM secrets
         script: |
@@ -51,126 +72,55 @@ targets:
       path: Sources/Info.plist
       properties:
         UILaunchScreen: {}
+  KitharaDemoUITests:
+    type: bundle.ui-testing
+    sources:
+      - UITests
+
+targets:
+  KitharaDemo_iOS:
+    templates:
+      - KitharaDemoApp
+    platform: iOS
     settings:
-      base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.kithara.demo
-        SWIFT_VERSION: "6.0"
-        PRODUCT_NAME: KitharaDemo
-        SUPPORTED_PLATFORMS: "iphoneos iphonesimulator"
-        TARGETED_DEVICE_FAMILY: "1,2"
-        CODE_SIGN_IDENTITY: ""
-        CODE_SIGNING_REQUIRED: NO
-        CODE_SIGNING_ALLOWED: NO
+      groups:
+        - DemoApp
+        - DemoIOS
       configs:
         Debug:
           ENABLE_TESTABILITY: YES
           SWIFT_OPTIMIZATION_LEVEL: "-Onone"
   KitharaDemo_macOS:
-    type: application
+    templates:
+      - KitharaDemoApp
     platform: macOS
-    preBuildScripts:
-      - name: Bake DRM secrets
-        script: |
-          set -eo pipefail
-          WORKSPACE_ENV="$SRCROOT/../../../.env"
-          if [ -f "$WORKSPACE_ENV" ]; then
-            set -a
-            # shellcheck disable=SC1090
-            source "$WORKSPACE_ENV"
-            set +a
-          fi
-          unset SDKROOT
-          /usr/bin/xcrun --sdk macosx swift "$SRCROOT/scripts/bake-secrets.swift"
-        outputFiles:
-          - $(SRCROOT)/Sources/Generated/Secrets.swift
-        inputFiles:
-          - $(SRCROOT)/scripts/bake-secrets.swift
-          - $(SRCROOT)/../../../.env
-        basedOnDependencyAnalysis: false
-    sources:
-      - Sources
-      - path: Resources/MixPlaylist
-        type: folder
-        buildPhase: resources
-    dependencies:
-      - package: Kithara
-        product: Kithara
-      - package: Kithara
-        product: KitharaRx
-    info:
-      path: Sources/Info.plist
-      properties:
-        UILaunchScreen: {}
     settings:
-      base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.kithara.demo
-        SWIFT_VERSION: "6.0"
-        PRODUCT_NAME: KitharaDemo
+      groups:
+        - DemoApp
   KitharaDemoRx_iOS:
-    type: application
+    templates:
+      - KitharaDemoApp
     platform: iOS
-    preBuildScripts:
-      - name: Bake DRM secrets
-        script: |
-          set -eo pipefail
-          WORKSPACE_ENV="$SRCROOT/../../../.env"
-          if [ -f "$WORKSPACE_ENV" ]; then
-            set -a
-            # shellcheck disable=SC1090
-            source "$WORKSPACE_ENV"
-            set +a
-          fi
-          unset SDKROOT
-          /usr/bin/xcrun --sdk macosx swift "$SRCROOT/scripts/bake-secrets.swift"
-        outputFiles:
-          - $(SRCROOT)/Sources/Generated/Secrets.swift
-        inputFiles:
-          - $(SRCROOT)/scripts/bake-secrets.swift
-          - $(SRCROOT)/../../../.env
-        basedOnDependencyAnalysis: false
-    sources:
-      - Sources
-      - path: Resources/MixPlaylist
-        type: folder
-        buildPhase: resources
-    dependencies:
-      - package: Kithara
-        product: Kithara
-      - package: Kithara
-        product: KitharaRx
-    info:
-      path: Sources/Info.plist
-      properties:
-        UILaunchScreen: {}
     settings:
+      groups:
+        - DemoIOS
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.kithara.demo.rx
         SWIFT_VERSION: "6.0"
         PRODUCT_NAME: KitharaDemoRx
-        SUPPORTED_PLATFORMS: "iphoneos iphonesimulator"
-        TARGETED_DEVICE_FAMILY: "1,2"
-        CODE_SIGN_IDENTITY: ""
-        CODE_SIGNING_REQUIRED: NO
-        CODE_SIGNING_ALLOWED: NO
         SWIFT_ACTIVE_COMPILATION_CONDITIONS: KITHARA_RX
   KitharaDemoUITests_iOS:
-    type: bundle.ui-testing
+    templates:
+      - KitharaDemoUITests
     platform: iOS
-    sources:
-      - UITests
     dependencies:
       - target: KitharaDemo_iOS
     settings:
+      groups:
+        - DemoIOSTest
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.kithara.demo.uitests
-        SWIFT_VERSION: "6.0"
-        GENERATE_INFOPLIST_FILE: YES
         TEST_TARGET_NAME: KitharaDemo_iOS
-        TARGETED_DEVICE_FAMILY: "1,2"
-        SUPPORTED_PLATFORMS: "iphoneos iphonesimulator"
-        CODE_SIGN_STYLE: Automatic
-        CODE_SIGNING_REQUIRED: NO
-        CODE_SIGNING_ALLOWED: NO
   KitharaDemoUnitTests_iOS:
     type: bundle.unit-test
     platform: iOS
@@ -179,30 +129,25 @@ targets:
     dependencies:
       - target: KitharaDemo_iOS
     settings:
+      groups:
+        - DemoIOSTest
       base:
         PRODUCT_NAME: KitharaDemoUnitTests
         PRODUCT_BUNDLE_IDENTIFIER: com.kithara.demo.unittests
-        SWIFT_VERSION: "6.0"
-        GENERATE_INFOPLIST_FILE: YES
         TEST_HOST: "$(BUILT_PRODUCTS_DIR)/KitharaDemo.app/KitharaDemo"
         BUNDLE_LOADER: "$(TEST_HOST)"
         TEST_TARGET_NAME: KitharaDemo_iOS
-        TARGETED_DEVICE_FAMILY: "1,2"
-        SUPPORTED_PLATFORMS: "iphoneos iphonesimulator"
-        CODE_SIGN_STYLE: Automatic
-        CODE_SIGNING_REQUIRED: NO
-        CODE_SIGNING_ALLOWED: NO
   KitharaDemoUITests_macOS:
-    type: bundle.ui-testing
+    templates:
+      - KitharaDemoUITests
     platform: macOS
-    sources:
-      - UITests
     dependencies:
       - target: KitharaDemo_macOS
     settings:
+      groups:
+        - Swift6
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.kithara.demo.uitests
-        SWIFT_VERSION: "6.0"
         GENERATE_INFOPLIST_FILE: YES
         TEST_TARGET_NAME: KitharaDemo_macOS
 

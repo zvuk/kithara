@@ -69,7 +69,7 @@ stretch-glide = ["kithara-render/stretch-glide", "kithara-warp/stretch-glide"]
 stretch-identity = ["kithara-render/stretch-identity", "kithara-warp/stretch-identity"]
 usdt = ["kithara-effects/usdt", "kithara-render/usdt", "kithara-test-utils/usdt", "kithara-warp/usdt"]
 flash = ["kithara-platform/flash", "kithara-test-utils/flash"]
-mock = ["kithara-audio/mock", "kithara-render/mock", "kithara-stream/mock"]
+mock = ["kithara-audio/mock", "kithara-render/mock", "kithara-stream/mock", "dep:kithara-encode"]
 no-block = ["kithara-platform/no-block", "kithara-test-utils/no-block"]
 
 [dependencies]
@@ -88,6 +88,7 @@ kithara-derive = { workspace = true, features = ["built-default", "patch", "rang
 kithara-download = { workspace = true, default-features = false }
 kithara-drm = { workspace = true }
 kithara-effects = { workspace = true }
+kithara-encode = { workspace = true, optional = true, default-features = false }
 kithara-events = { workspace = true }
 kithara-file = { workspace = true, default-features = false }
 kithara-hls = { workspace = true, default-features = false }

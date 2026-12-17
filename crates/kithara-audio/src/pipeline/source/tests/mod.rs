@@ -1,7 +1,7 @@
 mod duration;
 mod fsm;
 mod gate;
-mod rebuild;
+pub(super) mod rebuild;
 mod splice;
 mod terminal;
 #[cfg(not(target_arch = "wasm32"))]

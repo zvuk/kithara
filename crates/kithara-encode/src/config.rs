@@ -23,18 +23,26 @@ pub struct EncodeConfig {
     pub packet_frames: usize,
 }
 
+pub(crate) fn validate_sample_rate_and_channels(
+    sample_rate: u32,
+    channels: u16,
+) -> EncodeResult<()> {
+    if sample_rate == 0 {
+        return Err(EncodeError::InvalidInput(
+            "sample_rate must be > 0, got 0".to_owned(),
+        ));
+    }
+    if channels == 0 {
+        return Err(EncodeError::InvalidInput(
+            "channels must be > 0, got 0".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
 impl EncodeConfig {
     pub(crate) fn validate_audio(&self) -> EncodeResult<()> {
-        if self.sample_rate == 0 {
-            return Err(EncodeError::InvalidInput(
-                "sample_rate must be > 0, got 0".to_owned(),
-            ));
-        }
-        if self.channels == 0 {
-            return Err(EncodeError::InvalidInput(
-                "channels must be > 0, got 0".to_owned(),
-            ));
-        }
+        validate_sample_rate_and_channels(self.sample_rate, self.channels)?;
         if self.packet_frames == 0 {
             return Err(EncodeError::InvalidInput(
                 "packet_frames must be > 0, got 0".to_owned(),

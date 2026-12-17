@@ -116,6 +116,35 @@ impl MockReader {
         Duration::from_micros(frames * 1_000_000 / u64::from(spec.sample_rate.get()))
     }
 
+    fn read_misreported(
+        &mut self,
+        max_frames: usize,
+        mut fill: impl FnMut(usize, usize, &'static [u8]),
+    ) -> Result<ReadOutcome, AudioReadError> {
+        let MockBehavior::MisreportedDuration {
+            position_frames,
+            remaining_frames,
+            samples,
+        } = &mut self.behavior
+        else {
+            return self.fixed_outcome();
+        };
+        let frames = max_frames.min(*remaining_frames);
+        if frames == 0 {
+            return Ok(ReadOutcome::Eof {
+                position: Self::position_for(self.spec, *position_frames),
+            });
+        }
+        fill(frames, *position_frames, samples);
+        *remaining_frames -= frames;
+        *position_frames += frames;
+        Ok(ReadOutcome::Frames {
+            count: NonZeroUsize::new(frames).expect("BUG: frames > 0"),
+            position: Self::position_for(self.spec, *position_frames),
+            source_span: None,
+        })
+    }
+
     #[must_use]
     pub fn sample_rate_tracking(spec: AudioSpec) -> (Self, Arc<AtomicU32>) {
         Self::sample_rate_tracking_with_duration(spec, Duration::from_secs(60))
@@ -196,33 +225,15 @@ impl AudioRead for MockReader {
     }
 
     fn read(&mut self, buf: &mut [f32]) -> Result<ReadOutcome, AudioReadError> {
-        let MockBehavior::MisreportedDuration {
-            position_frames,
-            remaining_frames,
-            samples,
-        } = &mut self.behavior
-        else {
-            return self.fixed_outcome();
-        };
         let channels = usize::from(self.spec.channels());
-        let frames = (buf.len() / channels).min(*remaining_frames);
-        if frames == 0 {
-            return Ok(ReadOutcome::Eof {
-                position: Self::position_for(self.spec, *position_frames),
-            });
-        }
-        for (index, sample) in buf[..frames.saturating_mul(channels)]
-            .iter_mut()
-            .enumerate()
-        {
-            *sample = prepared_sample(samples, *position_frames + index / channels);
-        }
-        *remaining_frames -= frames;
-        *position_frames += frames;
-        Ok(ReadOutcome::Frames {
-            count: NonZeroUsize::new(frames).expect("BUG: frames > 0"),
-            position: Self::position_for(self.spec, *position_frames),
-            source_span: None,
+        let max_frames = buf.len() / channels;
+        self.read_misreported(max_frames, |frames, position_frames, samples| {
+            for (index, sample) in buf[..frames.saturating_mul(channels)]
+                .iter_mut()
+                .enumerate()
+            {
+                *sample = prepared_sample(samples, position_frames + index / channels);
+            }
         })
     }
 
@@ -230,36 +241,17 @@ impl AudioRead for MockReader {
         &mut self,
         output: &'a mut [&'a mut [f32]],
     ) -> Result<ReadOutcome, AudioReadError> {
-        let MockBehavior::MisreportedDuration {
-            position_frames,
-            remaining_frames,
-            samples,
-        } = &mut self.behavior
-        else {
-            return self.fixed_outcome();
-        };
-        let frames = output
+        let max_frames = output
             .iter()
             .map(|channel| channel.len())
             .min()
-            .unwrap_or(0)
-            .min(*remaining_frames);
-        if frames == 0 {
-            return Ok(ReadOutcome::Eof {
-                position: Self::position_for(self.spec, *position_frames),
-            });
-        }
-        for channel in output {
-            for (frame, sample) in channel[..frames].iter_mut().enumerate() {
-                *sample = prepared_sample(samples, *position_frames + frame);
+            .unwrap_or(0);
+        self.read_misreported(max_frames, |frames, position_frames, samples| {
+            for channel in &mut *output {
+                for (frame, sample) in channel[..frames].iter_mut().enumerate() {
+                    *sample = prepared_sample(samples, position_frames + frame);
+                }
             }
-        }
-        *remaining_frames -= frames;
-        *position_frames += frames;
-        Ok(ReadOutcome::Frames {
-            count: NonZeroUsize::new(frames).expect("BUG: frames > 0"),
-            position: Self::position_for(self.spec, *position_frames),
-            source_span: None,
         })
     }
 

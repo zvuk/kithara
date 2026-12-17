@@ -122,62 +122,44 @@ mod document_tests {
         assert_eq!(patch.decoder.gapless_mode, Some(GaplessMode::Disabled));
     }
 
-    /// The decoder-side resampler carries the backend object the construction
-    /// site hands over (see the field's doc comment).
     #[kithara::test(native)]
-    fn the_decoder_resampler_is_not_a_document_key() {
-        let error = serde_yaml_ng::from_str::<AudioConfigPatch>("decoder:\n  resampler: {}\n")
-            .expect_err("a document cannot hand over a resampler backend");
+    #[case::the_decoder_resampler_is_not_a_document_key(
+        "decoder:\n  resampler: {}\n",
+        "resampler",
+        "a document cannot hand over a resampler backend"
+    )]
+    #[case::a_decoder_backend_this_build_cannot_provide_is_refused_by_name(
+        "decoder:\n  backend: teapot\n",
+        "teapot",
+        "a backend nothing implements must not pass silently"
+    )]
+    #[case::an_unknown_field_is_rejected_and_named(
+        "headroom: 8\n",
+        "headroom",
+        "a typo must not be silently ignored"
+    )]
+    #[case::the_realtime_unsafe_wake_mode_is_not_a_document_key(
+        "consumer_wake_mode: immediate_off_rt\n",
+        "consumer_wake_mode",
+        "a capability that moves reads onto the render callback is not document-settable"
+    )]
+    #[case::the_realtime_unsafe_block_on_underrun_field_is_not_a_document_key(
+        "block_on_underrun: true\n",
+        "block_on_underrun",
+        "a field that can park the audio callback must not be document-settable"
+    )]
+    #[case::the_runtime_owned_host_sample_rate_is_not_a_document_key(
+        "host_sample_rate: 48000\n",
+        "host_sample_rate",
+        "the audio host owns its own rate"
+    )]
+    fn rejected_audio_document_keys_are_named(
+        #[case] yaml: &str,
+        #[case] expected: &str,
+        #[case] reason: &str,
+    ) {
+        let error = serde_yaml_ng::from_str::<AudioConfigPatch>(yaml).expect_err(reason);
 
-        assert!(error.to_string().contains("resampler"), "{error}");
-    }
-
-    #[kithara::test(native)]
-    fn a_decoder_backend_this_build_cannot_provide_is_refused_by_name() {
-        let error = serde_yaml_ng::from_str::<AudioConfigPatch>("decoder:\n  backend: teapot\n")
-            .expect_err("a backend nothing implements must not pass silently");
-
-        assert!(error.to_string().contains("teapot"), "{error}");
-    }
-
-    #[kithara::test(native)]
-    fn an_unknown_field_is_rejected_and_named() {
-        let error = serde_yaml_ng::from_str::<AudioConfigPatch>("headroom: 8\n")
-            .expect_err("a typo must not be silently ignored");
-
-        assert!(error.to_string().contains("headroom"), "{error}");
-    }
-
-    /// The deleted consumer policy cannot be revived by a configuration document.
-    #[kithara::test(native)]
-    fn the_realtime_unsafe_wake_mode_is_not_a_document_key() {
-        let error =
-            serde_yaml_ng::from_str::<AudioConfigPatch>("consumer_wake_mode: immediate_off_rt\n")
-                .expect_err(
-                    "a capability that moves reads onto the render callback is not \
-                     document-settable",
-                );
-
-        assert!(error.to_string().contains("consumer_wake_mode"), "{error}");
-    }
-
-    /// `block_on_underrun` can park a real-time audio callback (see the
-    /// field's doc comment).
-    #[kithara::test(native)]
-    fn the_realtime_unsafe_block_on_underrun_field_is_not_a_document_key() {
-        let error = serde_yaml_ng::from_str::<AudioConfigPatch>("block_on_underrun: true\n")
-            .expect_err("a field that can park the audio callback must not be document-settable");
-
-        assert!(error.to_string().contains("block_on_underrun"), "{error}");
-    }
-
-    /// `host_sample_rate` is the rate the audio host actually opened (see the
-    /// field's doc comment).
-    #[kithara::test(native)]
-    fn the_runtime_owned_host_sample_rate_is_not_a_document_key() {
-        let error = serde_yaml_ng::from_str::<AudioConfigPatch>("host_sample_rate: 48000\n")
-            .expect_err("the audio host owns its own rate");
-
-        assert!(error.to_string().contains("host_sample_rate"), "{error}");
+        assert!(error.to_string().contains(expected), "{error}");
     }
 }

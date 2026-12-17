@@ -176,11 +176,7 @@ class KitharaPlayer(config: Config = Config()) : AutoCloseable {
     var playingRate: Float
         get() = inner.playingRate()
         set(value) {
-            try {
-                inner.setPlayingRate(value)
-            } catch (error: FfiException) {
-                throw KitharaError.fromFfi(error)
-            }
+            ffiCall { inner.setPlayingRate(value) }
         }
 
     /** Applied per-occurrence alignment from the native linked owner. */
@@ -239,9 +235,7 @@ class KitharaPlayer(config: Config = Config()) : AutoCloseable {
 
     var crossfadeSettings: CrossfadeSettings
         get() = inner.crossfadeSettings().toPublic()
-        set(value) {
-            inner.setCrossfadeSettings(value.toFfi())
-        }
+        set(value) { inner.setCrossfadeSettings(value.toFfi()) }
 
     var playbackOrder: PlaybackOrder
         get() = inner.playbackOrder().toPublic()
@@ -259,33 +253,23 @@ class KitharaPlayer(config: Config = Config()) : AutoCloseable {
     var volume: Float
         get() = audioLifecycle.userVolume
         set(value) {
-            try {
+            ffiCall {
                 audioLifecycle.updateUserVolume(value) { effective ->
                     inner.setVolume(effective)
                 }
-            } catch (error: FfiException) {
-                throw KitharaError.fromFfi(error)
             }
         }
 
     /** Opens a reader of this player's output peaks, after its volume and mute. Close it when done. */
     @Throws(KitharaError::class)
     fun openOutputMeter(): OutputMeter =
-        try {
-            OutputMeter(inner.openOutputMeter())
-        } catch (error: FfiException) {
-            throw KitharaError.fromFfi(error)
-        }
+        ffiCall { OutputMeter(inner.openOutputMeter()) }
 
     /** Mute state; a refused change throws [KitharaError]. */
     var isMuted: Boolean
         get() = inner.isMuted()
         set(value) {
-            try {
-                inner.setMuted(value)
-            } catch (error: FfiException) {
-                throw KitharaError.fromFfi(error)
-            }
+            ffiCall { inner.setMuted(value) }
         }
 
     /** Starts or resumes playback, requesting audio focus when that policy is enabled. */
@@ -322,11 +306,7 @@ class KitharaPlayer(config: Config = Config()) : AutoCloseable {
      */
     @Throws(KitharaError::class)
     fun setEqGain(band: Int, gainDb: Float) {
-        try {
-            inner.setEqGain(band.toUInt(), gainDb)
-        } catch (error: FfiException) {
-            throw KitharaError.fromFfi(error)
-        }
+        ffiCall { inner.setEqGain(band.toUInt(), gainDb) }
     }
 
     /**
@@ -334,11 +314,7 @@ class KitharaPlayer(config: Config = Config()) : AutoCloseable {
      */
     @Throws(KitharaError::class)
     fun resetEq() {
-        try {
-            inner.resetEq()
-        } catch (error: FfiException) {
-            throw KitharaError.fromFfi(error)
-        }
+        ffiCall { inner.resetEq() }
     }
 
     /**
@@ -354,18 +330,12 @@ class KitharaPlayer(config: Config = Config()) : AutoCloseable {
      */
     @Throws(KitharaError::class)
     fun next(transition: Transition = Transition.Cut) {
-        try { inner.next(transition.toFfi()) } catch (error: FfiException) {
-            throw KitharaError.fromFfi(error)
-        }
-        refreshQueueSnapshot()
+        mutateQueue { inner.next(transition.toFfi()) }
     }
 
     @Throws(KitharaError::class)
     fun previous() {
-        try { inner.returnToPreviousItem() } catch (error: FfiException) {
-            throw KitharaError.fromFfi(error)
-        }
-        refreshQueueSnapshot()
+        mutateQueue { inner.returnToPreviousItem() }
     }
 
     /**
@@ -392,22 +362,14 @@ class KitharaPlayer(config: Config = Config()) : AutoCloseable {
      * the input ciphertext unchanged.
      */
     fun setupHlsAes(keyDecryptor: (key: ByteArray, salt: String) -> ByteArray?) {
-        inner.setupHlsAes(ClosureKeyProcessorBridge(keyDecryptor))
+        inner.setupHlsAes(BridgedKeyProcessor(keyDecryptor))
     }
 
     /**
      * Register a runtime DRM key processor with explicit rule control.
      */
     fun setupHlsAes(rule: KeyRule) {
-        inner.setupHlsAesWithRule(
-            FfiKeyRule(
-                processor = KeyProcessorBridge(rule.processor),
-                headers = rule.headers,
-                queryParams = rule.queryParams,
-                domains = rule.domains,
-                salt = rule.salt,
-            )
-        )
+        inner.setupHlsAesWithRule(rule.toFfiKeyRule())
     }
 
     /**
@@ -427,34 +389,19 @@ class KitharaPlayer(config: Config = Config()) : AutoCloseable {
      */
     @Throws(KitharaError::class)
     fun insert(item: KitharaPlayerItem, after: KitharaPlayerItem? = null) {
-        try {
-            inner.insert(item.inner, after?.inner)
-        } catch (error: FfiException) {
-            throw KitharaError.fromFfi(error)
-        }
-        refreshQueueSnapshot()
+        mutateQueue { inner.insert(item.inner, after?.inner) }
     }
 
     /** Adds an item to the tail of the queue. */
     @Throws(KitharaError::class)
     fun append(item: KitharaPlayerItem) {
-        try {
-            inner.append(item.inner)
-        } catch (error: FfiException) {
-            throw KitharaError.fromFfi(error)
-        }
-        refreshQueueSnapshot()
+        mutateQueue { inner.append(item.inner) }
     }
 
     /** Removes an item from the queue. */
     @Throws(KitharaError::class)
     fun remove(item: KitharaPlayerItem) {
-        try {
-            inner.remove(item.inner)
-        } catch (error: FfiException) {
-            throw KitharaError.fromFfi(error)
-        }
-        refreshQueueSnapshot()
+        mutateQueue { inner.remove(item.inner) }
     }
 
     /** Clears the queue. */
@@ -474,11 +421,26 @@ class KitharaPlayer(config: Config = Config()) : AutoCloseable {
     /** Select an item by identity (AVQueuePlayer-style). */
     @Throws(KitharaError::class)
     fun selectItem(item: KitharaPlayerItem, transition: Transition = Transition.Cut) {
+        mutateQueue { inner.select(item.inner, transition.toFfi()) }
+    }
+
+    private inline fun <T> ffiCall(block: () -> T): T {
         try {
-            inner.select(item.inner, transition.toFfi())
+            return block()
         } catch (error: FfiException) {
             throw KitharaError.fromFfi(error)
         }
+    }
+
+    private inline fun ffiIgnore(block: () -> Unit) {
+        try {
+            block()
+        } catch (_: FfiException) {
+        }
+    }
+
+    private inline fun mutateQueue(block: () -> Unit) {
+        ffiCall(block)
         refreshQueueSnapshot()
     }
 
@@ -501,10 +463,7 @@ class KitharaPlayer(config: Config = Config()) : AutoCloseable {
         }
 
         override fun applyEngineVolume(effectiveVolume: Float) {
-            try {
-                inner.setVolume(effectiveVolume)
-            } catch (_: FfiException) {
-            }
+            ffiIgnore { inner.setVolume(effectiveVolume) }
         }
 
         override fun onInterruptionBegan() {
@@ -516,10 +475,7 @@ class KitharaPlayer(config: Config = Config()) : AutoCloseable {
         }
 
         override fun onAudioRouteChanged(reason: String) {
-            try {
-                inner.notifyAudioRouteChanged(reason)
-            } catch (_: FfiException) {
-            }
+            ffiIgnore { inner.notifyAudioRouteChanged(reason) }
             eventsFlow.tryEmit(KitharaPlayerEvent.AudioRouteChanged(reason))
         }
 
@@ -530,27 +486,23 @@ class KitharaPlayer(config: Config = Config()) : AutoCloseable {
     }
 
     private inner class PlayerObserverBridge : PlayerObserver {
-        private fun updateState(update: (PlayerState) -> PlayerState) {
-            stateFlow.update(update)
-        }
-
         override fun onEvent(event: FfiPlayerEvent) {
             when (event) {
                 is FfiPlayerEvent.TimeChanged ->
-                    updateState { it.copy(currentTime = event.seconds) }
+                    stateFlow.update { it.copy(currentTime = event.seconds) }
 
                 is FfiPlayerEvent.RateChanged -> {
-                    updateState { it.copy(rate = event.rate) }
+                    stateFlow.update { it.copy(rate = event.rate) }
                     if (event.rate > 0f) {
                         playActive = true
                     }
                 }
 
                 is FfiPlayerEvent.DurationChanged ->
-                    updateState { it.copy(duration = event.seconds) }
+                    stateFlow.update { it.copy(duration = event.seconds) }
 
                 is FfiPlayerEvent.BufferedDurationChanged ->
-                    updateState {
+                    stateFlow.update {
                         it.copy(
                             loadedRanges = listOf(
                                 ItemLoadedRange(start = 0.0, duration = event.seconds)
@@ -559,7 +511,7 @@ class KitharaPlayer(config: Config = Config()) : AutoCloseable {
                     }
 
                 is FfiPlayerEvent.StatusChanged -> {
-                    updateState { it.copy(status = event.status.toPlayerStatus()) }
+                    stateFlow.update { it.copy(status = event.status.toPlayerStatus()) }
                     if (event.status == FfiPlayerStatus.FAILED) {
                         playActive = false
                         audioLifecycle.onPlaybackEnded()
@@ -567,7 +519,7 @@ class KitharaPlayer(config: Config = Config()) : AutoCloseable {
                 }
 
                 is FfiPlayerEvent.Error ->
-                    updateState { it.copy(error = KitharaError.Internal(event.error)) }
+                    stateFlow.update { it.copy(error = KitharaError.Internal(event.error)) }
 
                 is FfiPlayerEvent.CurrentItemChanged -> {
                     refreshQueueSnapshot()
@@ -687,7 +639,7 @@ private fun CrossfadeCurve.toFfi() = when (this) {
 private fun FfiCrossfadeCurve.toPublic() = when (this) {
     FfiCrossfadeCurve.LINEAR -> CrossfadeCurve.Linear
     FfiCrossfadeCurve.EQUAL_POWER -> CrossfadeCurve.EqualPower
-    FfiCrossfadeCurve.UNKNOWN -> throw IllegalStateException("unknown crossfade curve")
+    FfiCrossfadeCurve.UNKNOWN -> unknownFfi("crossfade curve")
 }
 private fun PlaybackOrder.toFfi() = when (this) {
     PlaybackOrder.Sequential -> FfiPlaybackOrder.SEQUENTIAL
@@ -696,7 +648,7 @@ private fun PlaybackOrder.toFfi() = when (this) {
 private fun FfiPlaybackOrder.toPublic() = when (this) {
     FfiPlaybackOrder.SEQUENTIAL -> PlaybackOrder.Sequential
     FfiPlaybackOrder.SHUFFLE -> PlaybackOrder.Shuffle
-    FfiPlaybackOrder.UNKNOWN -> throw IllegalStateException("unknown playback order")
+    FfiPlaybackOrder.UNKNOWN -> unknownFfi("playback order")
 }
 private fun ActionAtItemEnd.toFfi() = when (this) {
     ActionAtItemEnd.Advance -> FfiActionAtItemEnd.ADVANCE
@@ -707,8 +659,11 @@ private fun FfiActionAtItemEnd.toPublic() = when (this) {
     FfiActionAtItemEnd.ADVANCE -> ActionAtItemEnd.Advance
     FfiActionAtItemEnd.PAUSE -> ActionAtItemEnd.Pause
     FfiActionAtItemEnd.NONE -> ActionAtItemEnd.None
-    FfiActionAtItemEnd.UNKNOWN -> throw IllegalStateException("unknown item-end action")
+    FfiActionAtItemEnd.UNKNOWN -> unknownFfi("item-end action")
 }
+
+private fun unknownFfi(label: String): Nothing =
+    throw IllegalStateException("unknown $label")
 
 /**
  * Callback for processing (decrypting) HLS encryption keys.
@@ -722,30 +677,25 @@ fun interface KeyProcessor {
     fun processKey(key: ByteArray, salt: String): ByteArray
 }
 
-private class KeyProcessorBridge(private val processor: KeyProcessor) : FfiKeyProcessor {
-    override fun processKey(key: ByteArray, salt: String): ByteArray =
-        processor.processKey(key, salt)
+private class BridgedKeyProcessor(
+    private val process: (ByteArray, String) -> ByteArray?,
+) : FfiKeyProcessor {
+    constructor(processor: KeyProcessor) : this(processor::processKey)
+
+    override fun processKey(key: ByteArray, salt: String): ByteArray = process(key, salt) ?: key
 }
 
-private class ClosureKeyProcessorBridge(
-    private val decrypt: (ByteArray, String) -> ByteArray?,
-) : FfiKeyProcessor {
-    override fun processKey(key: ByteArray, salt: String): ByteArray =
-        decrypt(key, salt) ?: key
-}
+private fun KitharaPlayer.KeyRule.toFfiKeyRule(): FfiKeyRule = FfiKeyRule(
+    processor = BridgedKeyProcessor(processor),
+    headers = headers,
+    queryParams = queryParams,
+    domains = domains,
+    salt = salt,
+)
 
 internal fun KitharaPlayer.Config.toFfi(): FfiPlayerConfig {
-    val ffiRules = keyRules.map { rule ->
-        FfiKeyRule(
-            processor = KeyProcessorBridge(rule.processor),
-            headers = rule.headers,
-            queryParams = rule.queryParams,
-            domains = rule.domains,
-            salt = rule.salt,
-        )
-    }
     return FfiPlayerConfig(
-        keyOptions = FfiKeyOptions(rules = ffiRules),
+        keyOptions = FfiKeyOptions(rules = keyRules.map { it.toFfiKeyRule() }),
         store = store.inner,
         eqBandCount = eqBandCount.toUInt(),
         authToken = authToken,

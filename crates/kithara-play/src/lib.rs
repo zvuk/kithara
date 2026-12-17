@@ -78,8 +78,8 @@ pub use player::{
 pub use resource::{
     ArtifactDocument, ArtifactFetch, ArtifactLoadError, ArtifactRequest, ArtifactState,
     BeatGridSource, Cover, MAX_ARTIFACT_BYTES, OpenedTrack, PlaybackResamplerBackend, Resource,
-    ResourceConfig, ResourceLane, ResourceLoad, ResourceMetadata, ResourcePrep, ResourcePrepPatch,
-    ResourceSrc, SourceProtocol, SourceType,
+    ResourceConfig, ResourceLane, ResourceLoad, ResourceMetadata, ResourceOpenError, ResourcePrep,
+    ResourcePrepPatch, ResourceSrc, SourceProtocol, SourceType,
 };
 pub use session::{OutputSnapshot, PlayerId, SessionError, SessionOutputView, SessionSampleRate};
 mod consts;

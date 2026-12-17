@@ -23,6 +23,26 @@ pub(in crate::variant) enum RangeGate {
     Ready,
 }
 
+/// Clamped end for a published byte range under seek-alias / EOF rules.
+fn clamp_published_range_end(
+    range_end: u64,
+    total: u64,
+    uses_seek_alias: bool,
+    clamp_alias_to_eof: bool,
+) -> u64 {
+    if total > 0 && (!uses_seek_alias || clamp_alias_to_eof) {
+        range_end.min(total)
+    } else {
+        range_end
+    }
+}
+
+/// Local byte slice of `cursor..end` inside `[span_start, span_end)`, plus the advanced cursor.
+fn coverage_slice(cursor: u64, end: u64, span_start: u64, span_end: u64) -> (Range<u64>, u64) {
+    let slice_end = end.min(span_end);
+    ((cursor - span_start)..(slice_end - span_start), slice_end)
+}
+
 impl<S> HlsVariant<S>
 where
     S: HasPool<u8> + Send + Sync + 'static,
@@ -50,6 +70,15 @@ where
             Some(RangeGate::Pending) => self.range_wait_phase(&range),
             None => SourcePhase::WaitingDemand,
         }
+    }
+
+    /// Seek-alias flag and whether an alias range may clamp to a known EOF total.
+    fn published_alias_clamp(&self, range_start: u64) -> (bool, bool) {
+        let uses_seek_alias = self.seek_alias_at(range_start).is_some();
+        let clamp_alias_to_eof = uses_seek_alias
+            && !needs_exact_byte_sizes(self.profile.codec, self.profile.container)
+            && self.eof_ready();
+        (uses_seek_alias, clamp_alias_to_eof)
     }
 
     pub(in crate::variant) fn range_gate(&self, range: &Range<u64>) -> Option<RangeGate> {
@@ -133,39 +162,21 @@ where
         self.range_ready_with(range, || {})
     }
 
-    /// Treats an incomplete total as only a lower bound: treating it as EOF would admit a
-    /// zero-width ready range before an unsized segment arrives.
-    fn range_ready_published_with(&self, range: &Range<u64>, after_total: impl FnOnce()) -> bool {
-        let total = self.total_bytes();
-        after_total();
-        let uses_seek_alias = self.seek_alias_at(range.start).is_some();
-        let clamp_alias_to_eof = uses_seek_alias
-            && !needs_exact_byte_sizes(self.profile.codec, self.profile.container)
-            && self.eof_ready();
-        if !uses_seek_alias && total > 0 && range.start >= total && !self.eof_ready() {
-            return false;
-        }
-        let end = if total > 0 && (!uses_seek_alias || clamp_alias_to_eof) {
-            range.end.min(total)
-        } else {
-            range.end
-        };
-        if range.start >= end {
-            return true;
-        }
-        if self.init_prefix_is_unsized() {
-            return false;
-        }
-
-        let mut cursor = range.start;
+    /// Walks `[start, end)` over init and segments; `on_missing` sees each piece whose bytes are
+    /// absent and returns whether to keep walking. Returns `true` only when the walk reaches `end`.
+    fn walk_published(
+        &self,
+        start: u64,
+        end: u64,
+        mut on_missing: impl FnMut(PlannedFetch) -> bool,
+    ) -> bool {
+        let mut cursor = start;
         while let Some(init_range) = self.init_descriptor_at(cursor) {
             if cursor >= init_range.end {
                 break;
             }
-            let slice_end = end.min(init_range.end);
-            let local_start = cursor - init_range.start;
-            let local_end = slice_end - init_range.start;
-            if !self.init_contains(local_start..local_end) {
+            let (local, slice_end) = coverage_slice(cursor, end, init_range.start, init_range.end);
+            if !self.init_contains(local) && !on_missing(PlannedFetch::Init) {
                 return false;
             }
             cursor = slice_end;
@@ -173,24 +184,38 @@ where
                 return true;
             }
         }
-        if cursor >= end {
-            return true;
-        }
-
         while cursor < end {
             let Some((seg_idx, seg_off, seg_size)) = self.find_at_offset(cursor) else {
                 return false;
             };
-            let seg_end = seg_off + seg_size;
-            let slice_end = end.min(seg_end);
-            let local_start = cursor - seg_off;
-            let local_end = slice_end - seg_off;
-            if !self.segment_contains(seg_idx, local_start..local_end) {
+            let (local, slice_end) = coverage_slice(cursor, end, seg_off, seg_off + seg_size);
+            if !self.segment_contains(seg_idx, local) && !on_missing(PlannedFetch::Segment(seg_idx))
+            {
                 return false;
             }
             cursor = slice_end;
         }
-        cursor >= end
+        true
+    }
+
+    /// Treats an incomplete total as only a lower bound: treating it as EOF would admit a
+    /// zero-width ready range before an unsized segment arrives.
+    fn range_ready_published_with(&self, range: &Range<u64>, after_total: impl FnOnce()) -> bool {
+        let total = self.total_bytes();
+        after_total();
+        let (uses_seek_alias, clamp_alias_to_eof) = self.published_alias_clamp(range.start);
+        if !uses_seek_alias && total > 0 && range.start >= total && !self.eof_ready() {
+            return false;
+        }
+        let end = clamp_published_range_end(range.end, total, uses_seek_alias, clamp_alias_to_eof);
+        if range.start >= end {
+            return true;
+        }
+        if self.init_prefix_is_unsized() {
+            return false;
+        }
+
+        self.walk_published(range.start, end, |_| false)
     }
 
     #[cfg(test)]
@@ -210,10 +235,7 @@ where
         mut on_demand: impl FnMut(PlannedFetch),
     ) -> SourcePhase {
         let total = self.total_bytes();
-        let uses_seek_alias = self.seek_alias_at(range.start).is_some();
-        let clamp_alias_to_eof = uses_seek_alias
-            && !needs_exact_byte_sizes(self.profile.codec, self.profile.container)
-            && self.eof_ready();
+        let (uses_seek_alias, clamp_alias_to_eof) = self.published_alias_clamp(range.start);
         if !uses_seek_alias && total > 0 && range.start >= total && !self.sizes_complete() {
             let head = self.download_head();
             return if self.segment_has_demand(head) {
@@ -224,11 +246,7 @@ where
             };
         }
 
-        let end = if total > 0 && (!uses_seek_alias || clamp_alias_to_eof) {
-            range.end.min(total)
-        } else {
-            range.end
-        };
+        let end = clamp_published_range_end(range.end, total, uses_seek_alias, clamp_alias_to_eof);
         if range.start >= end {
             return SourcePhase::Waiting;
         }
@@ -241,50 +259,18 @@ where
             };
         }
         let mut waiting_on_demand = false;
-        let mut cursor = range.start;
-        while let Some(init_range) = self.init_descriptor_at(cursor) {
-            if cursor >= init_range.end {
-                break;
-            }
-            let slice_end = end.min(init_range.end);
-            let local_start = cursor - init_range.start;
-            let local_end = slice_end - init_range.start;
-            if !self.init_contains(local_start..local_end) {
-                if !self.init_has_demand() {
-                    return SourcePhase::Waiting;
-                }
-                on_demand(PlannedFetch::Init);
-                waiting_on_demand = true;
-            }
-            cursor = slice_end;
-            if cursor >= end {
-                return if waiting_on_demand {
-                    SourcePhase::WaitingDemand
-                } else {
-                    SourcePhase::Waiting
-                };
-            }
-        }
-
-        while cursor < end {
-            let Some((seg_idx, seg_off, seg_size)) = self.find_at_offset(cursor) else {
-                return SourcePhase::Waiting;
+        let walked = self.walk_published(range.start, end, |fetch| {
+            let demanded = match fetch {
+                PlannedFetch::Init => self.init_has_demand(),
+                PlannedFetch::Segment(seg_idx) => self.segment_has_demand(seg_idx),
             };
-            let seg_end = seg_off + seg_size;
-            let slice_end = end.min(seg_end);
-            let local_start = cursor - seg_off;
-            let local_end = slice_end - seg_off;
-            if !self.segment_contains(seg_idx, local_start..local_end) {
-                if !self.segment_has_demand(seg_idx) {
-                    return SourcePhase::Waiting;
-                }
-                on_demand(PlannedFetch::Segment(seg_idx));
+            if demanded {
+                on_demand(fetch);
                 waiting_on_demand = true;
             }
-            cursor = slice_end;
-        }
-
-        if waiting_on_demand {
+            demanded
+        });
+        if walked && waiting_on_demand {
             SourcePhase::WaitingDemand
         } else {
             SourcePhase::Waiting
@@ -321,5 +307,26 @@ where
                 after_total: impl FnOnce(),
             ) -> bool;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use kithara_test_utils::kithara;
+
+    use super::{clamp_published_range_end, coverage_slice};
+
+    #[kithara::test]
+    fn clamp_published_range_end_respects_alias_and_total() {
+        assert_eq!(clamp_published_range_end(100, 50, false, false), 50);
+        assert_eq!(clamp_published_range_end(100, 50, true, false), 100);
+        assert_eq!(clamp_published_range_end(100, 50, true, true), 50);
+        assert_eq!(clamp_published_range_end(100, 0, false, false), 100);
+    }
+
+    #[kithara::test]
+    fn coverage_slice_maps_cursor_into_span_locals() {
+        assert_eq!(coverage_slice(10, 40, 0, 25), (10..25, 25));
+        assert_eq!(coverage_slice(30, 40, 20, 50), (10..20, 40));
     }
 }

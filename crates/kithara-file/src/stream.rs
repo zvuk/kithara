@@ -114,7 +114,9 @@ fn valid_extension(extension: &str) -> Option<String> {
     .then(|| extension.to_ascii_lowercase())
 }
 
-fn source_extension(url: &Url, hint: Option<&str>) -> String {
+/// Cache file extension from `hint`, else the URL leaf, else the default.
+#[must_use]
+pub fn source_extension(url: &Url, hint: Option<&str>) -> String {
     hint.and_then(valid_extension)
         .or_else(|| {
             url.path_segments()

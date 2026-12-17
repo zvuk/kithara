@@ -18,35 +18,28 @@ use crate::types::{
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct NotForwarded;
 
-impl TryFrom<&ItemBusEvent> for FfiItemEvent {
-    type Error = NotForwarded;
+macro_rules! try_from_bus {
+    ($bus:ident => $out:ty { $($variant:ident),+ $(,)? }) => {
+        impl TryFrom<&$bus> for $out {
+            type Error = NotForwarded;
 
-    fn try_from(event: &ItemBusEvent) -> Result<Self, NotForwarded> {
-        match event {
-            ItemBusEvent::Decoder(e) => Self::try_from(e),
-            ItemBusEvent::Audio(e) => Self::try_from(e),
-            ItemBusEvent::Hls(e) => Self::try_from(e),
-            ItemBusEvent::Downloader(e) => Self::try_from(e),
-            ItemBusEvent::File(e) => Self::try_from(e),
-            ItemBusEvent::Drm(e) => Self::try_from(e),
-            _ => Err(NotForwarded),
+            fn try_from(event: &$bus) -> Result<Self, NotForwarded> {
+                match event {
+                    $($bus::$variant(inner) => Self::try_from(inner),)+
+                    _ => Err(NotForwarded),
+                }
+            }
         }
-    }
+    };
 }
 
-impl TryFrom<&QueueBusEvent> for FfiPlayerEvent {
-    type Error = NotForwarded;
+try_from_bus!(ItemBusEvent => FfiItemEvent {
+    Decoder, Audio, Hls, Downloader, File, Drm,
+});
 
-    fn try_from(event: &QueueBusEvent) -> Result<Self, NotForwarded> {
-        match event {
-            QueueBusEvent::Engine(e) => Self::try_from(e),
-            QueueBusEvent::Session(e) => Self::try_from(e),
-            QueueBusEvent::Dj(e) => Self::try_from(e),
-            QueueBusEvent::Asset(e) => Self::try_from(e),
-            _ => Err(NotForwarded),
-        }
-    }
-}
+try_from_bus!(QueueBusEvent => FfiPlayerEvent {
+    Engine, Session, Dj, Asset,
+});
 
 impl TryFrom<&ItemBusEvent> for FfiError {
     type Error = NotForwarded;
@@ -624,8 +617,20 @@ mod tests {
         FfiTotalBytesSource, FfiTrackFailureKind, FfiTrackStatus,
     };
 
-    type ItemEventCase<T> = (T, fn(&FfiItemEvent) -> bool);
-    type PlayerEventCase<T> = (T, fn(&FfiPlayerEvent) -> bool);
+    macro_rules! assert_forwarded {
+        ($target:ty, $( $source:expr => $pattern:pat $(if $guard:expr)? ),+ $(,)?) => {
+            $(
+                {
+                    let source = $source;
+                    let event = <$target>::try_from(&source).expect("event must be forwarded");
+                    assert!(
+                        matches!(&event, $pattern $(if $guard)?),
+                        "unexpected event: {event:?}"
+                    );
+                }
+            )+
+        };
+    }
 
     fn request_id(value: u64) -> RequestId {
         let id = NonZeroU64::new(value).expect("request id must be non-zero");
@@ -713,111 +718,75 @@ mod tests {
 
     #[kithara::test]
     fn decoder_events_preserve_every_forwarded_contract() {
-        let cases: [ItemEventCase<DecoderEvent>; 4] = [
-            (
-                DecoderEvent::DecoderChanged {
-                    backend: DecoderBackend::Apple,
-                    codec: Some(AudioCodec::AacLc),
-                    container: Some(ContainerFormat::Fmp4),
-                    sample_rate: 48_000,
-                    channels: 2,
-                    bit_depth: Some(24),
-                    bitrate: Some(320_000),
-                    cause: DecoderChangeCause::VariantSwitch,
-                    variant: Some(3),
-                    base_offset: 4096,
-                    duration: Some(Duration::from_millis(2500)),
-                    gapless: Some(GaplessInfo::new(2112, 512)),
-                },
-                |event| {
-                    matches!(
-                        event,
-                        FfiItemEvent::DecoderChanged {
-                            backend: FfiDecoderBackend::Apple,
-                            codec: Some(FfiAudioCodecKind::AacLc),
-                            container: Some(FfiContainerKind::Fmp4),
-                            sample_rate: 48_000,
-                            channels: 2,
-                            bit_depth: Some(24),
-                            bitrate: Some(320_000),
-                            cause: FfiDecoderChangeCause::VariantSwitch,
-                            variant: Some(3),
-                            base_offset: 4096,
-                            duration_seconds: Some(2.5),
-                            gapless_leading: 2112,
-                            gapless_trailing: 512,
-                            has_gapless: true,
-                        }
-                    )
-                },
-            ),
-            (
-                DecoderEvent::DecodeError {
-                    class: DecodeErrorClass::Interrupted,
-                    kind: DecodeErrorKind::InvalidData,
-                    codec: Some(AudioCodec::Flac),
-                    detail: "truncated frame",
-                },
-                |event| {
-                    matches!(
-                        event,
-                        FfiItemEvent::DecodeError {
-                            class: FfiDecodeErrorClass::Interrupted,
-                            kind: FfiDecodeErrorKind::InvalidData,
-                            codec: Some(FfiAudioCodecKind::Flac),
-                            detail,
-                        } if detail == "truncated frame"
-                    )
-                },
-            ),
-            (
-                DecoderEvent::GaplessResolved {
-                    leading_frames: 1024,
-                    trailing_frames: 256,
-                    domain: FrameDomain::Output,
-                    codec: Some(AudioCodec::Alac),
-                    sample_rate: 44_100,
-                },
-                |event| {
-                    matches!(
-                        event,
-                        FfiItemEvent::GaplessResolved {
-                            leading_frames: 1024,
-                            trailing_frames: 256,
-                            domain: FfiFrameDomain::Output,
-                            codec: Some(FfiAudioCodecKind::Alac),
-                            sample_rate: 44_100,
-                        }
-                    )
-                },
-            ),
-            (
-                DecoderEvent::ResamplerConfigured {
-                    backend: ResamplerKind::Glide,
-                    input_rate: 44_100,
-                    output_rate: 48_000,
-                    channels: 2,
-                    bypassed: false,
-                },
-                |event| {
-                    matches!(
-                        event,
-                        FfiItemEvent::ResamplerConfigured {
-                            backend: FfiResamplerKind::Glide,
-                            input_rate: 44_100,
-                            output_rate: 48_000,
-                            channels: 2,
-                            bypassed: false,
-                        }
-                    )
-                },
-            ),
-        ];
-
-        for (source, preserves_contract) in cases {
-            let event = FfiItemEvent::try_from(&source).expect("event must be forwarded");
-            assert!(preserves_contract(&event), "unexpected event: {event:?}");
-        }
+        assert_forwarded!(
+            FfiItemEvent,
+            DecoderEvent::DecoderChanged {
+                backend: DecoderBackend::Apple,
+                codec: Some(AudioCodec::AacLc),
+                container: Some(ContainerFormat::Fmp4),
+                sample_rate: 48_000,
+                channels: 2,
+                bit_depth: Some(24),
+                bitrate: Some(320_000),
+                cause: DecoderChangeCause::VariantSwitch,
+                variant: Some(3),
+                base_offset: 4096,
+                duration: Some(Duration::from_millis(2500)),
+                gapless: Some(GaplessInfo::new(2112, 512)),
+            } => FfiItemEvent::DecoderChanged {
+                backend: FfiDecoderBackend::Apple,
+                codec: Some(FfiAudioCodecKind::AacLc),
+                container: Some(FfiContainerKind::Fmp4),
+                sample_rate: 48_000,
+                channels: 2,
+                bit_depth: Some(24),
+                bitrate: Some(320_000),
+                cause: FfiDecoderChangeCause::VariantSwitch,
+                variant: Some(3),
+                base_offset: 4096,
+                duration_seconds: Some(2.5),
+                gapless_leading: 2112,
+                gapless_trailing: 512,
+                has_gapless: true,
+            },
+            DecoderEvent::DecodeError {
+                class: DecodeErrorClass::Interrupted,
+                kind: DecodeErrorKind::InvalidData,
+                codec: Some(AudioCodec::Flac),
+                detail: "truncated frame",
+            } => FfiItemEvent::DecodeError {
+                class: FfiDecodeErrorClass::Interrupted,
+                kind: FfiDecodeErrorKind::InvalidData,
+                codec: Some(FfiAudioCodecKind::Flac),
+                detail,
+            } if detail == "truncated frame",
+            DecoderEvent::GaplessResolved {
+                leading_frames: 1024,
+                trailing_frames: 256,
+                domain: FrameDomain::Output,
+                codec: Some(AudioCodec::Alac),
+                sample_rate: 44_100,
+            } => FfiItemEvent::GaplessResolved {
+                leading_frames: 1024,
+                trailing_frames: 256,
+                domain: FfiFrameDomain::Output,
+                codec: Some(FfiAudioCodecKind::Alac),
+                sample_rate: 44_100,
+            },
+            DecoderEvent::ResamplerConfigured {
+                backend: ResamplerKind::Glide,
+                input_rate: 44_100,
+                output_rate: 48_000,
+                channels: 2,
+                bypassed: false,
+            } => FfiItemEvent::ResamplerConfigured {
+                backend: FfiResamplerKind::Glide,
+                input_rate: 44_100,
+                output_rate: 48_000,
+                channels: 2,
+                bypassed: false,
+            },
+        );
         assert!(matches!(
             FfiItemEvent::try_from(&DecoderEvent::TransitionHold {
                 source_exhausted: true,
@@ -828,155 +797,77 @@ mod tests {
 
     #[kithara::test]
     fn audio_events_preserve_every_forwarded_contract() {
-        let cases: [ItemEventCase<AudioEvent>; 11] = [
-            (
-                AudioEvent::FormatDetected {
-                    spec: audio_spec(2, 48_000),
-                },
-                |event| {
-                    matches!(
-                        event,
-                        FfiItemEvent::AudioFormatDetected {
-                            channels: 2,
-                            sample_rate: 48_000,
-                        }
-                    )
-                },
-            ),
-            (
-                AudioEvent::FormatChanged {
-                    old: audio_spec(1, 44_100),
-                    new: audio_spec(2, 48_000),
-                },
-                |event| {
-                    matches!(
-                        event,
-                        FfiItemEvent::AudioFormatChanged {
-                            old_channels: 1,
-                            old_sample_rate: 44_100,
-                            new_channels: 2,
-                            new_sample_rate: 48_000,
-                        }
-                    )
-                },
-            ),
-            (
-                AudioEvent::SeekComplete {
-                    position: Duration::from_millis(1250),
-                },
-                |event| {
-                    matches!(
-                        event,
-                        FfiItemEvent::SeekComplete {
-                            position_seconds: 1.25,
-                        }
-                    )
-                },
-            ),
-            (
-                AudioEvent::SeekRejected {
-                    target: Duration::from_millis(1500),
-                },
-                |event| {
-                    matches!(
-                        event,
-                        FfiItemEvent::SeekRejected {
-                            target_seconds: 1.5,
-                        }
-                    )
-                },
-            ),
-            (
-                AudioEvent::DecoderReady {
-                    base_offset: 2048,
-                    variant: Some(7),
-                },
-                |event| {
-                    matches!(
-                        event,
-                        FfiItemEvent::DecoderReady {
-                            base_offset: 2048,
-                            variant: Some(7),
-                        }
-                    )
-                },
-            ),
-            (
-                AudioEvent::TrackFailed {
-                    failure: TrackFailureKind::RecreateFailed { offset: 99 },
-                },
-                |event| {
-                    matches!(
-                        event,
-                        FfiItemEvent::TrackFailed {
-                            reason: FfiTrackFailureKind::RecreateFailed { offset: 99 },
-                        }
-                    )
-                },
-            ),
-            (AudioEvent::UnderrunStarted { position_ms: 600 }, |event| {
-                matches!(event, FfiItemEvent::UnderrunStarted { position_ms: 600 })
-            }),
-            (AudioEvent::UnderrunEnded { position_ms: 700 }, |event| {
-                matches!(event, FfiItemEvent::UnderrunEnded { position_ms: 700 })
-            }),
-            (
-                AudioEvent::BufferHealth {
-                    buffered_ms: 800,
-                    decoded_frontier_ms: 900,
-                },
-                |event| {
-                    matches!(
-                        event,
-                        FfiItemEvent::BufferHealth {
-                            buffered_ms: 800,
-                            decoded_frontier_ms: 900,
-                        }
-                    )
-                },
-            ),
-            (
-                AudioEvent::EngineLoad {
-                    load: 0.25,
-                    ms_per_chunk: 3.5,
-                    realtime_factor: 0.5,
-                },
-                |event| {
-                    matches!(
-                        event,
-                        FfiItemEvent::EngineLoad {
-                            load: 0.25,
-                            ms_per_chunk: 3.5,
-                            realtime_factor: 0.5,
-                        }
-                    )
-                },
-            ),
-            (
-                AudioEvent::PlaybackResamplerConfigured {
-                    backend: PlaybackResamplerKind::Rubato,
-                    host_sample_rate: 48_000,
-                    source_sample_rate: 44_100,
-                    active: true,
-                },
-                |event| {
-                    matches!(
-                        event,
-                        FfiItemEvent::PlaybackResamplerConfigured {
-                            backend: FfiPlaybackResamplerKind::Rubato,
-                            host_sample_rate: 48_000,
-                            source_sample_rate: 44_100,
-                            active: true,
-                        }
-                    )
-                },
-            ),
-        ];
-
-        for (source, preserves_contract) in cases {
-            let event = FfiItemEvent::try_from(&source).expect("event must be forwarded");
-            assert!(preserves_contract(&event), "unexpected event: {event:?}");
-        }
+        assert_forwarded!(
+            FfiItemEvent,
+            AudioEvent::FormatDetected {
+                spec: audio_spec(2, 48_000),
+            } => FfiItemEvent::AudioFormatDetected {
+                channels: 2,
+                sample_rate: 48_000,
+            },
+            AudioEvent::FormatChanged {
+                old: audio_spec(1, 44_100),
+                new: audio_spec(2, 48_000),
+            } => FfiItemEvent::AudioFormatChanged {
+                old_channels: 1,
+                old_sample_rate: 44_100,
+                new_channels: 2,
+                new_sample_rate: 48_000,
+            },
+            AudioEvent::SeekComplete {
+                position: Duration::from_millis(1250),
+            } => FfiItemEvent::SeekComplete {
+                position_seconds: 1.25,
+            },
+            AudioEvent::SeekRejected {
+                target: Duration::from_millis(1500),
+            } => FfiItemEvent::SeekRejected {
+                target_seconds: 1.5,
+            },
+            AudioEvent::DecoderReady {
+                base_offset: 2048,
+                variant: Some(7),
+            } => FfiItemEvent::DecoderReady {
+                base_offset: 2048,
+                variant: Some(7),
+            },
+            AudioEvent::TrackFailed {
+                failure: TrackFailureKind::RecreateFailed { offset: 99 },
+            } => FfiItemEvent::TrackFailed {
+                reason: FfiTrackFailureKind::RecreateFailed { offset: 99 },
+            },
+            AudioEvent::UnderrunStarted { position_ms: 600 }
+                => FfiItemEvent::UnderrunStarted { position_ms: 600 },
+            AudioEvent::UnderrunEnded { position_ms: 700 }
+                => FfiItemEvent::UnderrunEnded { position_ms: 700 },
+            AudioEvent::BufferHealth {
+                buffered_ms: 800,
+                decoded_frontier_ms: 900,
+            } => FfiItemEvent::BufferHealth {
+                buffered_ms: 800,
+                decoded_frontier_ms: 900,
+            },
+            AudioEvent::EngineLoad {
+                load: 0.25,
+                ms_per_chunk: 3.5,
+                realtime_factor: 0.5,
+            } => FfiItemEvent::EngineLoad {
+                load: 0.25,
+                ms_per_chunk: 3.5,
+                realtime_factor: 0.5,
+            },
+            AudioEvent::PlaybackResamplerConfigured {
+                backend: PlaybackResamplerKind::Rubato,
+                host_sample_rate: 48_000,
+                source_sample_rate: 44_100,
+                active: true,
+            } => FfiItemEvent::PlaybackResamplerConfigured {
+                backend: FfiPlaybackResamplerKind::Rubato,
+                host_sample_rate: 48_000,
+                source_sample_rate: 44_100,
+                active: true,
+            },
+        );
     }
 
     #[kithara::test]
@@ -1040,225 +931,136 @@ mod tests {
     #[kithara::test]
     fn downloader_events_preserve_every_forwarded_contract() {
         let network_error = || kithara::net::NetError::Network("offline".into());
-        let cases: [ItemEventCase<DownloaderEvent>; 9] = [
-            (
-                DownloaderEvent::RequestStarted {
-                    request_id: request_id(1),
-                    wait_in_queue: Duration::from_millis(250),
-                },
-                |event| {
-                    matches!(
-                        event,
-                        FfiItemEvent::DownloadStarted {
-                            request_id: 1,
-                            wait_in_queue_seconds: 0.25
-                        }
-                    )
-                },
-            ),
-            (
-                DownloaderEvent::LoadSlow {
-                    request_id: request_id(2),
-                    elapsed: Duration::from_millis(500),
-                },
-                |event| {
-                    matches!(
-                        event,
-                        FfiItemEvent::DownloadSlow {
-                            request_id: 2,
-                            elapsed_seconds: 0.5
-                        }
-                    )
-                },
-            ),
-            (
-                DownloaderEvent::RequestCompleted {
-                    request_id: request_id(3),
-                    bytes_transferred: 4096,
-                    duration: Duration::from_secs(2),
-                    bandwidth_bps: 16_384,
-                },
-                |event| {
-                    matches!(
-                        event,
-                        FfiItemEvent::DownloadCompleted {
-                            request_id: 3,
-                            bytes_transferred: 4096,
-                            duration_seconds: 2.0,
-                            bandwidth_bps: 16_384
-                        }
-                    )
-                },
-            ),
-            (
-                DownloaderEvent::RequestRetrying {
-                    request_id: request_id(4),
-                    attempt: 2,
-                    max_retries: 4,
-                    error: network_error(),
-                    backoff: Duration::from_millis(750),
-                },
-                |event| matches!(event, FfiItemEvent::DownloadRetrying { request_id: 4, attempt: 2, max_retries: 4, error, backoff_seconds: 0.75 } if error.contains("offline")),
-            ),
-            (
-                DownloaderEvent::BodyStalled {
-                    request_id: request_id(5),
-                    consumed: 1024,
-                    expected: Some(4096),
-                    stall: Duration::from_millis(125),
-                },
-                |event| {
-                    matches!(
-                        event,
-                        FfiItemEvent::DownloadBodyStalled {
-                            request_id: 5,
-                            consumed: 1024,
-                            expected: Some(4096),
-                            stall_seconds: 0.125
-                        }
-                    )
-                },
-            ),
-            (
-                DownloaderEvent::BodyResumed {
-                    request_id: request_id(6),
-                    resume_number: 3,
-                    from_offset: 1024,
-                    honoured_range: true,
-                },
-                |event| {
-                    matches!(
-                        event,
-                        FfiItemEvent::DownloadBodyResumed {
-                            request_id: 6,
-                            resume_number: 3,
-                            from_offset: 1024,
-                            honoured_range: true
-                        }
-                    )
-                },
-            ),
-            (
-                DownloaderEvent::RetryExhausted {
-                    request_id: request_id(7),
-                    max_retries: 5,
-                    consumed: 2048,
-                    error: network_error(),
-                },
-                |event| matches!(event, FfiItemEvent::DownloadRetryExhausted { request_id: 7, max_retries: 5, consumed: 2048, error } if error.contains("offline")),
-            ),
-            (
-                DownloaderEvent::FirstByte {
-                    request_id: request_id(8),
-                    ttfb: Duration::from_millis(80),
-                    status: 206,
-                    partial: true,
-                },
-                |event| {
-                    matches!(
-                        event,
-                        FfiItemEvent::DownloadFirstByte {
-                            request_id: 8,
-                            ttfb_seconds: 0.08,
-                            status: 206,
-                            partial: true
-                        }
-                    )
-                },
-            ),
-            (
-                DownloaderEvent::RequestCancelled {
-                    request_id: request_id(9),
-                    reason: CancelReason::EpochCancel,
-                    bytes_transferred: 512,
-                },
-                |event| {
-                    matches!(
-                        event,
-                        FfiItemEvent::DownloadCancelled {
-                            request_id: 9,
-                            reason: FfiCancelReason::EpochCancel,
-                            bytes_transferred: 512
-                        }
-                    )
-                },
-            ),
-        ];
-
-        for (source, preserves_contract) in cases {
-            let event = FfiItemEvent::try_from(&source).expect("event must be forwarded");
-            assert!(preserves_contract(&event), "unexpected event: {event:?}");
-        }
+        assert_forwarded!(
+            FfiItemEvent,
+            DownloaderEvent::RequestStarted {
+                request_id: request_id(1),
+                wait_in_queue: Duration::from_millis(250),
+            } => FfiItemEvent::DownloadStarted {
+                request_id: 1,
+                wait_in_queue_seconds: 0.25,
+            },
+            DownloaderEvent::LoadSlow {
+                request_id: request_id(2),
+                elapsed: Duration::from_millis(500),
+            } => FfiItemEvent::DownloadSlow {
+                request_id: 2,
+                elapsed_seconds: 0.5,
+            },
+            DownloaderEvent::RequestCompleted {
+                request_id: request_id(3),
+                bytes_transferred: 4096,
+                duration: Duration::from_secs(2),
+                bandwidth_bps: 16_384,
+            } => FfiItemEvent::DownloadCompleted {
+                request_id: 3,
+                bytes_transferred: 4096,
+                duration_seconds: 2.0,
+                bandwidth_bps: 16_384,
+            },
+            DownloaderEvent::RequestRetrying {
+                request_id: request_id(4),
+                attempt: 2,
+                max_retries: 4,
+                error: network_error(),
+                backoff: Duration::from_millis(750),
+            } => FfiItemEvent::DownloadRetrying {
+                request_id: 4,
+                attempt: 2,
+                max_retries: 4,
+                error,
+                backoff_seconds: 0.75,
+            } if error.contains("offline"),
+            DownloaderEvent::BodyStalled {
+                request_id: request_id(5),
+                consumed: 1024,
+                expected: Some(4096),
+                stall: Duration::from_millis(125),
+            } => FfiItemEvent::DownloadBodyStalled {
+                request_id: 5,
+                consumed: 1024,
+                expected: Some(4096),
+                stall_seconds: 0.125,
+            },
+            DownloaderEvent::BodyResumed {
+                request_id: request_id(6),
+                resume_number: 3,
+                from_offset: 1024,
+                honoured_range: true,
+            } => FfiItemEvent::DownloadBodyResumed {
+                request_id: 6,
+                resume_number: 3,
+                from_offset: 1024,
+                honoured_range: true,
+            },
+            DownloaderEvent::RetryExhausted {
+                request_id: request_id(7),
+                max_retries: 5,
+                consumed: 2048,
+                error: network_error(),
+            } => FfiItemEvent::DownloadRetryExhausted {
+                request_id: 7,
+                max_retries: 5,
+                consumed: 2048,
+                error,
+            } if error.contains("offline"),
+            DownloaderEvent::FirstByte {
+                request_id: request_id(8),
+                ttfb: Duration::from_millis(80),
+                status: 206,
+                partial: true,
+            } => FfiItemEvent::DownloadFirstByte {
+                request_id: 8,
+                ttfb_seconds: 0.08,
+                status: 206,
+                partial: true,
+            },
+            DownloaderEvent::RequestCancelled {
+                request_id: request_id(9),
+                reason: CancelReason::EpochCancel,
+                bytes_transferred: 512,
+            } => FfiItemEvent::DownloadCancelled {
+                request_id: 9,
+                reason: FfiCancelReason::EpochCancel,
+                bytes_transferred: 512,
+            },
+        );
     }
 
     #[kithara::test]
     fn player_events_preserve_every_forwarded_contract() {
-        let cases: [PlayerEventCase<PlayerEvent>; 7] = [
-            (PlayerEvent::RateChanged { rate: 1.25 }, |event| {
-                matches!(event, FfiPlayerEvent::RateChanged { rate: 1.25 })
-            }),
-            (
-                PlayerEvent::StatusChanged {
-                    status: PlayerStatus::ReadyToPlay,
-                },
-                |event| {
-                    matches!(
-                        event,
-                        FfiPlayerEvent::StatusChanged {
-                            status: FfiPlayerStatus::ReadyToPlay
-                        }
-                    )
-                },
-            ),
-            (
-                PlayerEvent::TimeControlStatusChanged {
-                    status: TimeControlStatus::Playing,
-                    reason: None,
-                },
-                |event| {
-                    matches!(
-                        event,
-                        FfiPlayerEvent::TimeControlStatusChanged {
-                            status: FfiTimeControlStatus::Playing
-                        }
-                    )
-                },
-            ),
-            (PlayerEvent::VolumeChanged { volume: 0.75 }, |event| {
-                matches!(event, FfiPlayerEvent::VolumeChanged { volume: 0.75 })
-            }),
-            (PlayerEvent::MuteChanged { muted: true }, |event| {
-                matches!(event, FfiPlayerEvent::MuteChanged { muted: true })
-            }),
-            (
-                PlayerEvent::ItemDidPlayToEnd {
-                    item: item_role(10),
-                },
-                |event| matches!(event, FfiPlayerEvent::ItemDidPlayToEnd),
-            ),
-            (
-                PlayerEvent::ItemDidFail {
-                    item: item_role(11),
-                    fault: PlaybackFault::Source(TrackFailureKind::Decode {
-                        kind: DecodeErrorKind::InvalidData,
-                    }),
-                },
-                |event| {
-                    matches!(
-                        event,
-                        FfiPlayerEvent::ItemDidFail {
-                            item_id: Some(id),
-                            failure,
-                        } if *id == TrackId::from(11_u64) && failure.kind == FfiSourceFailureKind::UnsupportedMedia
-                    )
-                },
-            ),
-        ];
-
-        for (source, preserves_contract) in cases {
-            let event = FfiPlayerEvent::try_from(&source).expect("event must be forwarded");
-            assert!(preserves_contract(&event), "unexpected event: {event:?}");
-        }
+        assert_forwarded!(
+            FfiPlayerEvent,
+            PlayerEvent::RateChanged { rate: 1.25 } => FfiPlayerEvent::RateChanged { rate: 1.25 },
+            PlayerEvent::StatusChanged {
+                status: PlayerStatus::ReadyToPlay,
+            } => FfiPlayerEvent::StatusChanged {
+                status: FfiPlayerStatus::ReadyToPlay,
+            },
+            PlayerEvent::TimeControlStatusChanged {
+                status: TimeControlStatus::Playing,
+                reason: None,
+            } => FfiPlayerEvent::TimeControlStatusChanged {
+                status: FfiTimeControlStatus::Playing,
+            },
+            PlayerEvent::VolumeChanged { volume: 0.75 }
+                => FfiPlayerEvent::VolumeChanged { volume: 0.75 },
+            PlayerEvent::MuteChanged { muted: true }
+                => FfiPlayerEvent::MuteChanged { muted: true },
+            PlayerEvent::ItemDidPlayToEnd {
+                item: item_role(10),
+            } => FfiPlayerEvent::ItemDidPlayToEnd,
+            PlayerEvent::ItemDidFail {
+                item: item_role(11),
+                fault: PlaybackFault::Source(TrackFailureKind::Decode {
+                    kind: DecodeErrorKind::InvalidData,
+                }),
+            } => FfiPlayerEvent::ItemDidFail {
+                item_id: Some(id),
+                failure,
+            } if *id == TrackId::from(11_u64)
+                && failure.kind == FfiSourceFailureKind::UnsupportedMedia,
+        );
         assert!(matches!(
             FfiPlayerEvent::try_from(&PlayerEvent::CurrentItemChanged { item: None }),
             Err(NotForwarded)
@@ -1268,119 +1070,79 @@ mod tests {
     #[kithara::test]
     fn queue_events_preserve_every_forwarded_contract() {
         let id = TrackId::from(21_u64);
-        let cases: [PlayerEventCase<QueueEvent>; 11] = [
-            (
-                QueueEvent::TrackAdded { id, index: 2 },
-                |event| matches!(event, FfiPlayerEvent::TrackAdded { item_id, index: 2 } if *item_id == TrackId::from(21_u64)),
-            ),
-            (
-                QueueEvent::TrackRemoved { id },
-                |event| matches!(event, FfiPlayerEvent::TrackRemoved { item_id } if *item_id == TrackId::from(21_u64)),
-            ),
-            (
-                QueueEvent::TrackStatusChanged {
-                    id,
-                    status: TrackStatus::Loaded,
+        assert_forwarded!(
+            FfiPlayerEvent,
+            QueueEvent::TrackAdded { id, index: 2 } => FfiPlayerEvent::TrackAdded {
+                item_id,
+                index: 2,
+            } if *item_id == TrackId::from(21_u64),
+            QueueEvent::TrackRemoved { id } => FfiPlayerEvent::TrackRemoved { item_id }
+                if *item_id == TrackId::from(21_u64),
+            QueueEvent::TrackStatusChanged {
+                id,
+                status: TrackStatus::Loaded,
+            } => FfiPlayerEvent::TrackStatusChanged {
+                item_id,
+                status: FfiTrackStatus::Loaded,
+            } if *item_id == TrackId::from(21_u64),
+            QueueEvent::CurrentTrackChanged { id: Some(id) }
+                => FfiPlayerEvent::CurrentItemChanged {
+                    item_id: Some(item_id),
+                } if *item_id == TrackId::from(21_u64),
+            QueueEvent::CurrentTrackAdvance {
+                id: Some(id),
+                reason: kithara::queue::AdvanceReason::NaturalEof,
+            } => FfiPlayerEvent::CurrentItemAdvanced {
+                item_id: Some(item_id),
+                reason: FfiAdvanceReason::NaturalEof,
+            } if *item_id == TrackId::from(21_u64),
+            QueueEvent::QueueEnded => FfiPlayerEvent::QueueEnded,
+            QueueEvent::TrackLoadFailed {
+                id,
+                failure: kithara::play::SourceFailure::new(
+                    kithara::play::SourceFailureKind::UnsupportedMedia,
+                    "decode failed",
+                ),
+                auto_skipped: true,
+            } => FfiPlayerEvent::TrackLoadFailed {
+                item_id,
+                failure,
+                auto_skipped: true,
+            } if *item_id == TrackId::from(21_u64)
+                && failure.kind == FfiSourceFailureKind::UnsupportedMedia
+                && failure.detail == "decode failed",
+            QueueEvent::CrossfadeStarted {
+                settings: kithara::play::CrossfadeSettings {
+                    duration: kithara::play::CrossfadeLength::Seconds(3.5),
+                    ..Default::default()
                 },
-                |event| matches!(event, FfiPlayerEvent::TrackStatusChanged { item_id, status: FfiTrackStatus::Loaded } if *item_id == TrackId::from(21_u64)),
-            ),
-            (
-                QueueEvent::CurrentTrackChanged { id: Some(id) },
-                |event| matches!(event, FfiPlayerEvent::CurrentItemChanged { item_id: Some(item_id) } if *item_id == TrackId::from(21_u64)),
-            ),
-            (
-                QueueEvent::CurrentTrackAdvance {
-                    id: Some(id),
-                    reason: kithara::queue::AdvanceReason::NaturalEof,
+            } => FfiPlayerEvent::CrossfadeStarted {
+                settings: FfiCrossfadeSettings {
+                    duration: FfiCrossfadeLength::Seconds(3.5),
+                    ..
                 },
-                |event| matches!(event, FfiPlayerEvent::CurrentItemAdvanced { item_id: Some(item_id), reason: FfiAdvanceReason::NaturalEof } if *item_id == TrackId::from(21_u64)),
-            ),
-            (QueueEvent::QueueEnded, |event| {
-                matches!(event, FfiPlayerEvent::QueueEnded)
-            }),
-            (
-                QueueEvent::TrackLoadFailed {
-                    id,
-                    failure: kithara::play::SourceFailure::new(
-                        kithara::play::SourceFailureKind::UnsupportedMedia,
-                        "decode failed",
-                    ),
-                    auto_skipped: true,
+            },
+            QueueEvent::CrossfadeSettingsChanged {
+                settings: kithara::play::CrossfadeSettings {
+                    duration: kithara::play::CrossfadeLength::Seconds(4.0),
+                    ..Default::default()
                 },
-                |event| {
-                    matches!(
-                        event,
-                        FfiPlayerEvent::TrackLoadFailed {
-                            item_id,
-                            failure,
-                            auto_skipped: true,
-                        } if *item_id == TrackId::from(21_u64)
-                            && failure.kind == FfiSourceFailureKind::UnsupportedMedia
-                            && failure.detail == "decode failed"
-                    )
+            } => FfiPlayerEvent::CrossfadeSettingsChanged {
+                settings: FfiCrossfadeSettings {
+                    duration: FfiCrossfadeLength::Seconds(4.0),
+                    ..
                 },
-            ),
-            (
-                QueueEvent::CrossfadeStarted {
-                    settings: kithara::play::CrossfadeSettings {
-                        duration: kithara::play::CrossfadeLength::Seconds(3.5),
-                        ..Default::default()
-                    },
-                },
-                |event| {
-                    matches!(
-                        event,
-                        FfiPlayerEvent::CrossfadeStarted {
-                            settings: FfiCrossfadeSettings {
-                                duration: FfiCrossfadeLength::Seconds(3.5),
-                                ..
-                            }
-                        }
-                    )
-                },
-            ),
-            (
-                QueueEvent::CrossfadeSettingsChanged {
-                    settings: kithara::play::CrossfadeSettings {
-                        duration: kithara::play::CrossfadeLength::Seconds(4.0),
-                        ..Default::default()
-                    },
-                },
-                |event| {
-                    matches!(
-                        event,
-                        FfiPlayerEvent::CrossfadeSettingsChanged {
-                            settings: FfiCrossfadeSettings {
-                                duration: FfiCrossfadeLength::Seconds(4.0),
-                                ..
-                            }
-                        }
-                    )
-                },
-            ),
-            (
-                QueueEvent::RepeatModeChanged {
-                    mode: QueueRepeatMode::All,
-                },
-                |event| {
-                    matches!(
-                        event,
-                        FfiPlayerEvent::RepeatModeChanged {
-                            mode: FfiRepeatMode::All
-                        }
-                    )
-                },
-            ),
-            (
-                QueueEvent::NextTrackReady { id, index: 3 },
-                |event| matches!(event, FfiPlayerEvent::NextTrackReady { item_id, index: 3 } if *item_id == TrackId::from(21_u64)),
-            ),
-        ];
-
-        for (source, preserves_contract) in cases {
-            let event = FfiPlayerEvent::try_from(&source).expect("event must be forwarded");
-            assert!(preserves_contract(&event), "unexpected event: {event:?}");
-        }
+            },
+            QueueEvent::RepeatModeChanged {
+                mode: QueueRepeatMode::All,
+            } => FfiPlayerEvent::RepeatModeChanged {
+                mode: FfiRepeatMode::All,
+            },
+            QueueEvent::NextTrackReady { id, index: 3 } => FfiPlayerEvent::NextTrackReady {
+                item_id,
+                index: 3,
+            } if *item_id == TrackId::from(21_u64),
+        );
         assert!(matches!(
             FfiPlayerEvent::try_from(&QueueEvent::TrackMetadataChanged { id }),
             Err(NotForwarded)

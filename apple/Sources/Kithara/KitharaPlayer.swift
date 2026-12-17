@@ -160,12 +160,7 @@ open class KitharaPlayer: KitharaPlayerProtocol, @unchecked Sendable {
     /// equal to ``playingRate``. Combine equivalent of the iOS
     /// an Rx `rxRate` bridge.
     public var rate: AnyPublisher<Float, Never> {
-        _eventSubject
-            .compactMap { event -> Float? in
-                if case let .rateChanged(rate) = event { return rate }
-                return nil
-            }
-            .eraseToAnyPublisher()
+        eventValue { if case let .rateChanged(rate) = $0 { return rate }; return nil }
     }
 
     /// Live playback-time tick publisher (seconds). Mirrors the iOS
@@ -173,12 +168,11 @@ open class KitharaPlayer: KitharaPlayerProtocol, @unchecked Sendable {
     /// can drive a slider without polling. The sync ``currentTime``
     /// getter remains for one-shot reads.
     public var currentTimePublisher: AnyPublisher<TimeInterval, Never> {
-        _eventSubject
-            .compactMap { event -> TimeInterval? in
-                if case let .timeChanged(seconds) = event { return seconds }
-                return nil
-            }
-            .eraseToAnyPublisher()
+        eventValue { if case let .timeChanged(seconds) = $0 { return seconds }; return nil }
+    }
+
+    private func eventValue<T>(_ extract: @escaping (FfiPlayerEvent) -> T?) -> AnyPublisher<T, Never> {
+        _eventSubject.compactMap(extract).eraseToAnyPublisher()
     }
 
     /// Typed error publisher. Emits runtime playback failures and errors
@@ -261,11 +255,7 @@ open class KitharaPlayer: KitharaPlayerProtocol, @unchecked Sendable {
     /// such as a call or a navigation prompt. Failures arrive as `.error`
     /// events.
     public func setDuckingMode(_ mode: DuckingMode) {
-        do {
-            try _inner.setDuckingMode(mode: mode.ffi)
-        } catch {
-            _eventSubject.send(.error(error: String(describing: error)))
-        }
+        applyOrPublishError { try _inner.setDuckingMode(mode: mode.ffi) }
     }
 
     // MARK: - Rate
@@ -283,13 +273,7 @@ open class KitharaPlayer: KitharaPlayerProtocol, @unchecked Sendable {
     /// arrives as an `.error` event.
     public var playingRate: Float {
         get { _inner.playingRate() }
-        set {
-            do {
-                try _inner.setPlayingRate(rate: newValue)
-            } catch {
-                _eventSubject.send(.error(error: String(describing: error)))
-            }
-        }
+        set { applyOrPublishError { try _inner.setPlayingRate(rate: newValue) } }
     }
 
     // MARK: - Volume & Mute
@@ -298,25 +282,21 @@ open class KitharaPlayer: KitharaPlayerProtocol, @unchecked Sendable {
     /// value as it was and arrives as an `.error` event.
     public var volume: Float {
         get { _inner.volume() }
-        set {
-            do {
-                try _inner.setVolume(volume: newValue)
-            } catch {
-                _eventSubject.send(.error(error: String(describing: error)))
-            }
-        }
+        set { applyOrPublishError { try _inner.setVolume(volume: newValue) } }
     }
 
     /// Whether the player is muted. A refused change leaves the value as it
     /// was and arrives as an `.error` event.
     public var isMuted: Bool {
         get { _inner.isMuted() }
-        set {
-            do {
-                try _inner.setMuted(muted: newValue)
-            } catch {
-                _eventSubject.send(.error(error: String(describing: error)))
-            }
+        set { applyOrPublishError { try _inner.setMuted(muted: newValue) } }
+    }
+
+    private func applyOrPublishError(_ body: () throws -> Void) {
+        do {
+            try body()
+        } catch {
+            _eventSubject.send(.error(error: String(describing: error)))
         }
     }
 

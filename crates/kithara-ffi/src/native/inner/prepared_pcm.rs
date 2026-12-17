@@ -577,6 +577,24 @@ fn require_coverage(spans: &[Consumption], track: u64, range: Range<u64>) -> Res
     Ok(())
 }
 
+type SourceRatio = (u128, NonZeroU128);
+
+fn source_step(
+    label: &str,
+    spans: &[Consumption],
+    track: u64,
+    frame: u64,
+    step: u64,
+) -> Result<(SourceRatio, SourceRatio), String> {
+    let position = source_at(spans, track, frame)
+        .ok_or_else(|| format!("{label}: missing source at {frame}"))?;
+    let next = source_at(spans, track, frame + step)
+        .ok_or_else(|| format!("{label}: missing next source at {frame}"))?;
+    let advance = ratio_sub(next, position)
+        .ok_or_else(|| format!("{label}: source advance at output {frame} overflowed"))?;
+    Ok((position, advance))
+}
+
 fn require_synced(
     label: &str,
     spans: &[Consumption],
@@ -588,12 +606,7 @@ fn require_synced(
     require_coverage(spans, track, range.clone())?;
     let mut hits = 0usize;
     for frame in lattice_frames(range.clone(), host_period) {
-        let position = source_at(spans, track, frame)
-            .ok_or_else(|| format!("{label}: missing source at {frame}"))?;
-        let next = source_at(spans, track, frame + host_period)
-            .ok_or_else(|| format!("{label}: missing next source at {frame}"))?;
-        let advance = ratio_sub(next, position)
-            .ok_or_else(|| format!("{label}: source advance at output {frame} overflowed"))?;
+        let (position, advance) = source_step(label, spans, track, frame, host_period)?;
         if !near_prepared_beat(position, u128::from(source_period)) {
             let offset = lattice_offset(position, u128::from(source_period)).map_or_else(
                 || "unrepresentable".to_owned(),
@@ -630,12 +643,7 @@ fn require_unity(
     require_coverage(spans, track, range.clone())?;
     let mut hits = 0usize;
     for frame in stepped_frames(range.clone(), source_period) {
-        let position = source_at(spans, track, frame)
-            .ok_or_else(|| format!("{label}: missing source at {frame}"))?;
-        let next = source_at(spans, track, frame + source_period)
-            .ok_or_else(|| format!("{label}: missing next source at {frame}"))?;
-        let advance = ratio_sub(next, position)
-            .ok_or_else(|| format!("{label}: unity advance at output {frame} overflowed"))?;
+        let (_, advance) = source_step(label, spans, track, frame, source_period)?;
         if !within_half_frame(advance, u128::from(source_period)) {
             return Err(format!(
                 "{label}: unity advance over {source_period} output frames at {frame} is {} from the source step",

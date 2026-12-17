@@ -12,7 +12,7 @@ use kithara_signal::SessionFrame;
 
 use super::{
     Queue, Transition,
-    slots::{LoadState, Role},
+    slots::{LoadState, Parked, Role},
     transition::TransitionRequest,
     types::{Placement, SeekPosition, TargetBound},
 };
@@ -377,6 +377,15 @@ where
     }
 }
 
+/// A parked receiver admits or applies a settings change only while its track
+/// is not released, re-reading the live status on every call.
+fn parked_settings_eligible<T>(parked: &Parked<T>) -> bool
+where
+    T: Track,
+{
+    parked.track.snapshot().as_ref().status != PlayingStatus::Released
+}
+
 impl<S, F> Queue<S, F>
 where
     S: HasPool<u8> + HasPool<f32> + Send + Sync + 'static,
@@ -404,7 +413,7 @@ where
         for parked in self
             .active
             .parked_iter_mut()
-            .filter(|parked| parked.track.snapshot().as_ref().status != PlayingStatus::Released)
+            .filter(|parked| parked_settings_eligible(parked))
         {
             deck_cost += parked.track.admit(change, When::Next, out)?.unwrap_or(0);
         }
@@ -431,7 +440,7 @@ where
         for parked in self
             .active
             .parked_iter_mut()
-            .filter(|parked| parked.track.snapshot().as_ref().status != PlayingStatus::Released)
+            .filter(|parked| parked_settings_eligible(parked))
         {
             parked
                 .track
