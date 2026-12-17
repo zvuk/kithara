@@ -96,10 +96,11 @@ pub(super) fn lookback_buckets(lookback_ms: f32) -> usize {
     (lookback_ms / BUCKET_MS).round().as_()
 }
 
-/// Folds one bar to its peak and to its steady level, the lowest height over the
-/// bar's buckets and the lookback before them. A bar wider than the lookback
-/// that holds one height throughout has held it for longer than the lookback,
-/// so its steady level is that height and not whatever came before it.
+/// Folds one bar to its peak and to its steady level. Per band and side, the
+/// steady level is the lowest height over the bar's buckets and the lookback
+/// before them. In a bar wider than the lookback, a band that holds one height
+/// throughout has held it for longer than the lookback, so its steady level is
+/// that height and not whatever came before it.
 pub(super) fn fold_bucket_range(
     buckets: &[WaveBucket],
     range: Range<usize>,
@@ -130,20 +131,28 @@ pub(super) fn fold_bucket_range(
                 },
             )
         });
-    let floor = if range.end.saturating_sub(range.start) > lookback && low == peak {
-        peak
-    } else {
-        buckets
-            .get(range.start.saturating_sub(lookback)..range.start)?
-            .iter()
-            .copied()
-            .fold(low, |low, raw| {
-                let mapped = map_bucket(raw);
-                WaveBucket {
-                    left: std::array::from_fn(|i| low.left[i].min(mapped.left[i])),
-                    right: std::array::from_fn(|i| low.right[i].min(mapped.right[i])),
-                }
-            })
+    let recent = buckets
+        .get(range.start.saturating_sub(lookback)..range.start)?
+        .iter()
+        .copied()
+        .fold(low, |low, raw| {
+            let mapped = map_bucket(raw);
+            WaveBucket {
+                left: std::array::from_fn(|i| low.left[i].min(mapped.left[i])),
+                right: std::array::from_fn(|i| low.right[i].min(mapped.right[i])),
+            }
+        });
+    let wider_than_lookback = range.end.saturating_sub(range.start) > lookback;
+    let steady = |held: u8, top: u8, recent: u8| {
+        if wider_than_lookback && held == top {
+            top
+        } else {
+            recent
+        }
+    };
+    let floor = WaveBucket {
+        left: std::array::from_fn(|i| steady(low.left[i], peak.left[i], recent.left[i])),
+        right: std::array::from_fn(|i| steady(low.right[i], peak.right[i], recent.right[i])),
     };
     Some(FoldedBar { floor, peak })
 }
@@ -423,6 +432,33 @@ mod tests {
         assert_eq!(folded.peak.left, [190, 190, 190, 190]);
         assert_eq!(folded.floor.left, [51, 51, 51, 51]);
         assert_eq!(folded.floor.right, [51, 51, 51, 51]);
+    }
+
+    #[kithara::test]
+    fn wide_bar_judges_each_band_and_side_on_its_own() {
+        let lookback = lookback_buckets(60.0);
+        let span = lookback + 20;
+        let mut buckets = vec![
+            WaveBucket {
+                left: [51, 51, 51, 51],
+                right: [51, 51, 51, 51],
+            };
+            span
+        ];
+        buckets.extend((0..span).map(|index| {
+            let varying = u8::try_from(160 + index % 31).unwrap();
+            WaveBucket {
+                left: [204, varying, 204, varying],
+                right: [varying, 204, varying, 204],
+            }
+        }));
+
+        let folded = fold_bucket_range(&buckets, span..span * 2, lookback, WaveBands::Four)
+            .expect("wide bar folds");
+        assert_eq!(folded.peak.left, [204, 190, 204, 190]);
+        assert_eq!(folded.floor.left, [204, 51, 204, 51]);
+        assert_eq!(folded.peak.right, [190, 204, 190, 204]);
+        assert_eq!(folded.floor.right, [51, 204, 51, 204]);
     }
 
     #[kithara::test]
