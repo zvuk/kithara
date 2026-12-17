@@ -94,8 +94,16 @@ fn reference(kind: Corpus) -> [Vec<f32>; 2] {
                 (phase.cos(), phase.sin())
             }
         };
-        left.push((quiet * quiet_gain + loud * loud_gain).to_f32().unwrap());
-        right.push((quiet * quiet_gain - loud * loud_gain).to_f32().unwrap());
+        left.push(
+            (quiet * quiet_gain + loud * loud_gain)
+                .to_f32()
+                .expect("corpus sample fits f32"),
+        );
+        right.push(
+            (quiet * quiet_gain - loud * loud_gain)
+                .to_f32()
+                .expect("corpus sample fits f32"),
+        );
     }
     [left, right]
 }
