@@ -972,7 +972,13 @@ pub(super) mod tests {
         );
     }
 
-    #[kithara::test(tokio, native, timeout(Long))]
+    #[kithara::test(
+        tokio,
+        native,
+        timeout(Long),
+        flash(false),
+        ignore(flash, "can stall on a real blocking worker; runs in real-clock lane")
+    )]
     #[case::capacity_exhausted(false)]
     #[case::track_cancelled(true)]
     async fn pending_acquisition_has_one_owner(#[case] cancel_track: bool) {
