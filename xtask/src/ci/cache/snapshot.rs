@@ -2,8 +2,7 @@ use std::{
     collections::BTreeMap,
     env,
     ffi::OsString,
-    fs::{self, File, OpenOptions},
-    io::Read,
+    fs::{self, OpenOptions},
     path::{Component, Path, PathBuf},
     process::{Command, Stdio},
 };
@@ -23,6 +22,7 @@ use super::{current_client_environment, require_success};
 use crate::{
     child::{self, Cancel},
     consts,
+    digest::file_sha256,
 };
 
 struct Snapshot;
@@ -200,7 +200,7 @@ pub(crate) fn restore_sources(
     let archive = staged_archive(build)?;
     client.copy_from(&object, archive.path())?;
     ensure!(
-        sha256(archive.path())? == expected,
+        file_sha256(archive.path())? == expected,
         "source snapshot checksum mismatch"
     );
     verify_archive(archive.path())?;
@@ -285,7 +285,7 @@ fn publish_sources(
         require_success(&archived, "archive source snapshot")?;
     }
     drop(isolated);
-    let checksum = sha256(archive.path())?;
+    let checksum = file_sha256(archive.path())?;
     let object = Sources::object(&fingerprint, &checksum);
     child::check(Some(cancel))?;
     if client.exists(&object)? {
@@ -501,7 +501,7 @@ fn publish(target: &Path, fingerprint: &str, rc: &Path) -> Result<()> {
             .arg("."),
         "archive target snapshot",
     )?;
-    let checksum = sha256(archive.path())?;
+    let checksum = file_sha256(archive.path())?;
     let object = Snapshot::object(fingerprint, &checksum);
     let client = Client::load(rc)?;
     if client.exists(&object)? {
@@ -525,7 +525,7 @@ fn restore(target: &Path, fingerprint: &str, rc: &Path) -> Result<bool> {
     let archive = staged_archive(target)?;
     client.copy_from(&object, archive.path())?;
     ensure!(
-        sha256(archive.path())? == expected,
+        file_sha256(archive.path())? == expected,
         "target snapshot checksum mismatch"
     );
     verify_archive(archive.path())?;
@@ -642,21 +642,6 @@ fn verify_archive(archive: &Path) -> Result<()> {
         );
     }
     Ok(())
-}
-
-fn sha256(path: &Path) -> Result<String> {
-    let mut file = File::open(path).with_context(|| format!("open {}", path.display()))?;
-    let mut hash = Sha256::new();
-    let mut buffer = [0_u8; 1024 * 1024];
-    loop {
-        let read = file
-            .read(&mut buffer)
-            .with_context(|| format!("read {}", path.display()))?;
-        if read == 0 {
-            return Ok(hex::encode(hash.finalize()));
-        }
-        hash.update(&buffer[..read]);
-    }
 }
 
 fn run_command(command: &mut Command, what: &str) -> Result<()> {
@@ -1108,7 +1093,8 @@ mod tests {
 #[cfg(all(test, unix))]
 mod client_tests {
     use std::{
-        io::{BufRead, BufReader},
+        fs::File,
+        io::{BufRead, BufReader, Read},
         sync::mpsc,
         thread,
     };

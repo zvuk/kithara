@@ -346,7 +346,7 @@ mod tests {
         let executable = env::current_exe().expect("current test executable");
         let mut command = Command::new(executable);
         command
-            .args(crate::testing::child_test_args(
+            .args(kithara_devtools_context::common::child_test_args(
                 module_path!(),
                 "emit_child_output",
             ))
@@ -367,7 +367,7 @@ mod tests {
         let executable = env::current_exe().expect("current test executable");
         let mut command = Command::new(executable);
         command
-            .args(crate::testing::child_test_args(
+            .args(kithara_devtools_context::common::child_test_args(
                 module_path!(),
                 "emit_then_block",
             ))

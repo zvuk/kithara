@@ -699,12 +699,7 @@ mod tests {
             "#[cfg(test)] fn fixture() -> u32 { 42 } fn production() -> u32 { 42 }",
             "fn production() -> u32 { #[cfg(test)] fn fixture() -> u32 { 42 } 42 }",
         ] {
-            let (_root, ctx, args) = grouped_fixture(source, "error");
-            let error = run_grouped(&args, &ctx).expect_err("production finding remains");
-            let findings = error
-                .downcast_ref::<crate::verdict::NotClean>()
-                .expect("lint verdict");
-            assert_eq!(findings.findings, Some(1));
+            assert_eq!(grouped_findings(source, "error"), Some(1));
         }
     }
 
@@ -741,11 +736,7 @@ mod tests {
         args.fix = true;
         let error = super::run(&args, &ctx).expect_err("target and checked tree must coincide");
         assert!(error.to_string().contains("workspace root"));
-        assert_eq!(
-            fs::read_to_string(root.path().join("crates/example/src/lib.rs"))
-                .expect("unchanged source"),
-            "fn production() -> u32 { 42 }",
-        );
+        assert_eq!(read_example_lib(&root), "fn production() -> u32 { 42 }",);
     }
 
     #[test]
@@ -809,11 +800,7 @@ mod tests {
         fs::write(&rule, format!("{source}fix: '43'\n")).expect("fix rule");
         args.fix = true;
         super::run_native(&args, &ctx).expect("native rewrite");
-        assert_eq!(
-            fs::read_to_string(root.path().join("crates/example/src/lib.rs"))
-                .expect("fixed source"),
-            "fn production() -> u32 { 43 }",
-        );
+        assert_eq!(read_example_lib(&root), "fn production() -> u32 { 43 }",);
         assert!(run_grouped(&args, &ctx).is_ok());
     }
 
@@ -843,7 +830,7 @@ mod tests {
             .expect("create fixture directory");
         fs::write(&source_path, source).expect("write fixture");
 
-        let project = crate::testing::package().join("../..");
+        let project = kithara_devtools_context::common::libtest::package().join("../..");
         let mut config: serde_yaml_ng::Value = serde_yaml_ng::from_str(
             &fs::read_to_string(project.join("sgconfig.yml")).expect("project scan config"),
         )
@@ -894,6 +881,16 @@ mod tests {
             "crates/kithara-audio/src/analysis/fixture.rs",
             source,
         )
+    }
+
+    fn assert_rule_hit_table(cases: &[(&str, &str, &str, &str, usize)]) {
+        for &(label, rule, relative_path, source, expected_hits) in cases {
+            assert_eq!(
+                rule_hits_at(rule, relative_path, source),
+                expected_hits,
+                "{label} ({rule} at {relative_path})",
+            );
+        }
     }
 
     #[test]
@@ -1082,7 +1079,7 @@ mod tests {
 
     #[test]
     fn raw_index_match_keeps_protocol_sources_and_test_files_out() {
-        let project = crate::testing::package().join("../..");
+        let project = kithara_devtools_context::common::libtest::package().join("../..");
         for path in [
             "crates/kithara-mpa/src/header.rs",
             "crates/kithara-decode/src/symphonia/codec/fdk.rs",
@@ -1193,16 +1190,41 @@ mod tests {
         }
     }
 
-    #[test]
-    fn raw_test_without_block_on_autofixes_to_native() {
-        let source = "#[test]\nfn t() { assert!(true); }\n";
+    fn example_lib(root: &tempfile::TempDir) -> PathBuf {
+        root.path().join("crates/example/src/lib.rs")
+    }
+
+    fn read_example_lib(root: &tempfile::TempDir) -> String {
+        fs::read_to_string(example_lib(root)).expect("example lib source")
+    }
+
+    fn native_fix_with_raw_rules(source: &str) -> String {
         let (root, ctx, mut args) = grouped_fixture(source, "error");
         install_raw_test_rules(&root);
         args.fix = true;
         super::run_native(&args, &ctx).expect("native rewrite");
+        read_example_lib(&root)
+    }
+
+    fn grouped_findings(source: &str, severity: &str) -> Option<usize> {
+        let (_root, ctx, args) = grouped_fixture(source, severity);
+        run_grouped(&args, &ctx).err().and_then(|error| {
+            error
+                .downcast_ref::<crate::verdict::NotClean>()
+                .expect("lint verdict")
+                .findings
+        })
+    }
+
+    fn assert_rule_count(rule: &str, source: &str, expected: usize) {
+        assert_eq!(rule_hits(rule, source), expected, "{source}");
+    }
+
+    #[test]
+    fn raw_test_without_block_on_autofixes_to_native() {
+        let source = "#[test]\nfn t() { assert!(true); }\n";
         assert_eq!(
-            fs::read_to_string(root.path().join("crates/example/src/lib.rs"))
-                .expect("fixed source"),
+            native_fix_with_raw_rules(source),
             "#[kithara::test(native)]\nfn t() { assert!(true); }\n",
         );
     }
@@ -1240,12 +1262,8 @@ mod tests {
             "#[test]\n/// doc\nfn t() { runtime.block_on(fut); }\n",
             "#[test]\n// comment\nfn t() { runtime.block_on(fut); }\n",
         ] {
-            assert_eq!(
-                rule_hits("arch.no-raw-test-block-on.yml", source),
-                1,
-                "{source}"
-            );
-            assert_eq!(rule_hits("arch.no-raw-test.yml", source), 0, "{source}");
+            assert_rule_count("arch.no-raw-test-block-on.yml", source, 1);
+            assert_rule_count("arch.no-raw-test.yml", source, 0);
         }
 
         // Lookalikes are not `block_on` invocations and still autofix.
@@ -1259,23 +1277,14 @@ mod tests {
             "#[test]\nfn t() { assert_eq!(some_fn(block_on), other()); }\n",
             "#[test]\nfn t() { assert_eq!(some_fn(block_on), some_fn2(block_on)); }\n",
         ] {
-            assert_eq!(
-                rule_hits("arch.no-raw-test-block-on.yml", source),
-                0,
-                "{source}"
-            );
-            assert_eq!(rule_hits("arch.no-raw-test.yml", source), 1, "{source}");
+            assert_rule_count("arch.no-raw-test-block-on.yml", source, 0);
+            assert_rule_count("arch.no-raw-test.yml", source, 1);
         }
 
         // Applying both rules leaves the block_on test untouched.
         let source = "#[test]\nfn t() { runtime.block_on(kithara_platform::time::sleep(1)); }\n";
-        let (root, ctx, mut args) = grouped_fixture(source, "error");
-        install_raw_test_rules(&root);
-        args.fix = true;
-        super::run_native(&args, &ctx).expect("native rewrite");
         assert_eq!(
-            fs::read_to_string(root.path().join("crates/example/src/lib.rs"))
-                .expect("unchanged source"),
+            native_fix_with_raw_rules(source),
             source,
             "block_on test must not be rewritten to #[kithara::test(native)]",
         );
@@ -1284,13 +1293,8 @@ mod tests {
     #[test]
     fn raw_test_with_a_borrowed_block_on_callee_is_not_autofixed() {
         let source = "#[test]\nfn t() { (&futures_lite::future::block_on)(timer_future); }\n";
-        let (root, ctx, mut args) = grouped_fixture(source, "error");
-        install_raw_test_rules(&root);
-        args.fix = true;
-        super::run_native(&args, &ctx).expect("native rewrite");
         assert_eq!(
-            fs::read_to_string(root.path().join("crates/example/src/lib.rs"))
-                .expect("unchanged source"),
+            native_fix_with_raw_rules(source),
             source,
             "borrowed block_on callee must not be rewritten to #[kithara::test(native)]",
         );
@@ -1301,13 +1305,8 @@ mod tests {
         // `fn b` drives `block_on`, but `#[test]` belongs to `fn a`, whose empty
         // body must still autofix; the `precedes` search must not bleed past `fn a`.
         let source = "#[test]\n#[ignore]\nfn a() {}\nfn b() { runtime.block_on(fut); }\n";
-        let (root, ctx, mut args) = grouped_fixture(source, "error");
-        install_raw_test_rules(&root);
-        args.fix = true;
-        super::run_native(&args, &ctx).expect("native rewrite");
         assert_eq!(
-            fs::read_to_string(root.path().join("crates/example/src/lib.rs"))
-                .expect("fixed source"),
+            native_fix_with_raw_rules(source),
             "#[kithara::test(native)]\n#[ignore]\nfn a() {}\nfn b() { runtime.block_on(fut); }\n",
         );
     }
@@ -1735,8 +1734,14 @@ mod tests {
     }
 
     #[test]
-    fn local_use_rule_only_reports_production_functions() {
-        let source = r#"
+    fn style_and_idiom_rule_hit_counts() {
+        const PATH: &str = "crates/kithara-audio/src/analysis/fixture.rs";
+        assert_rule_hit_table(&[
+            (
+                "local_use_rule_only_reports_production_functions",
+                "style.no-local-use-in-prod-functions.yml",
+                PATH,
+                r#"
 fn production() {
     use std::fmt::Write;
 }
@@ -1762,17 +1767,14 @@ fn cfg_test() {
 fn target_function() {
     use std::fmt::Write;
 }
-"#;
-
-        assert_eq!(
-            rule_hits("style.no-local-use-in-prod-functions.yml", source),
-            2
-        );
-    }
-
-    #[test]
-    fn rustfmt_skip_rule_reports_every_attribute_form() {
-        let source = r#"
+"#,
+                2,
+            ),
+            (
+                "rustfmt_skip_rule_reports_every_attribute_form",
+                "style.no-rustfmt-skip.yml",
+                PATH,
+                r#"
 #[rustfmt::skip]
 fn outer() {}
 
@@ -1785,14 +1787,14 @@ mod inner {
 
 #[allow(dead_code)]
 fn formatted() {}
-"#;
-
-        assert_eq!(rule_hits("style.no-rustfmt-skip.yml", source), 3);
-    }
-
-    #[test]
-    fn glob_import_rule_allows_reexports_inline_super_preludes_and_function_bodies() {
-        let source = r#"
+"#,
+                3,
+            ),
+            (
+                "glob_import_rule_allows_reexports_inline_super_preludes_and_function_bodies",
+                "style.no-glob-import.yml",
+                PATH,
+                r#"
 use crate::state::*;
 use crate::{geometry::*, settings};
 pub use kithara_audio::*;
@@ -1806,14 +1808,14 @@ mod inline {
 fn classify(mode: Mode) {
     use Mode::*;
 }
-"#;
-
-        assert_eq!(rule_hits("style.no-glob-import.yml", source), 2);
-    }
-
-    #[test]
-    fn prelude_rule_reports_inline_and_file_modules() {
-        let source = r#"
+"#,
+                2,
+            ),
+            (
+                "prelude_rule_reports_inline_and_file_modules",
+                "style.no-prelude-module.yml",
+                PATH,
+                r#"
 pub mod prelude {
     pub use crate::Player;
 }
@@ -1821,14 +1823,14 @@ pub mod prelude {
 mod prelude;
 
 mod preludes {}
-"#;
-
-        assert_eq!(rule_hits("style.no-prelude-module.yml", source), 2);
-    }
-
-    #[test]
-    fn getter_rule_skips_lookups_and_trait_implementations() {
-        let source = r#"
+"#,
+                2,
+            ),
+            (
+                "getter_rule_skips_lookups_and_trait_implementations",
+                "style.no-get-prefix-getter.yml",
+                PATH,
+                r#"
 impl Ewma {
     fn get_estimate(&self) -> f64 { 0.0 }
     fn get_buffer(&mut self) -> &mut Vec<u8> { &mut self.buffer }
@@ -1845,9 +1847,236 @@ impl CredentialApi for Secret {
 }
 
 fn get_free(value: &Ewma) -> f64 { 0.0 }
-"#;
+"#,
+                3,
+            ),
+        ]);
+    }
 
-        assert_eq!(rule_hits("style.no-get-prefix-getter.yml", source), 3);
+    #[test]
+    fn style_and_idiom_rule_hit_counts_part2() {
+        const PATH: &str = "crates/kithara-audio/src/analysis/fixture.rs";
+        assert_rule_hit_table(&[
+            (
+                "lifetime_rule_reports_type_level_single_letters_only",
+                "style.descriptive-type-lifetimes.yml",
+                PATH,
+                r#"
+struct Reader<'a> { buf: &'a [u8] }
+enum Token<'src> { Word(&'src str) }
+trait Visit<'a> {}
+type Slice<'a> = &'a [u8];
+struct Borrowed<'_x>;
+
+impl<'a> Reader<'a> {
+    fn peek<'b>(&'b self) -> &'b [u8] { self.buf }
+}
+
+fn split<'a>(text: &'a str) -> &'a str { text }
+"#,
+                3,
+            ),
+            (
+                "try_new_rule_reports_fallible_new_only",
+                "style.prefer-try-new.yml",
+                PATH,
+                r#"
+impl File {
+    pub fn new(path: &Path) -> Result<Self> { todo!() }
+    fn new_io() -> io::Result<Self> { todo!() }
+    pub fn new_unchecked() -> Self { todo!() }
+}
+
+impl Config {
+    pub fn new() -> Self { Self }
+    pub fn try_new() -> Result<Self, Error> { Ok(Self) }
+}
+"#,
+                1,
+            ),
+            (
+                "for_header_rule_reports_closures_in_the_iterated_expression",
+                "style.no-closure-in-for-header.yml",
+                PATH,
+                r#"
+fn walk(items: &[Item]) {
+    for item in items.iter().filter(|item| item.ok) {}
+    let ready = items.iter().filter(|item| item.ok);
+    for item in ready {}
+    for item in items {}
+}
+"#,
+                1,
+            ),
+            (
+                "named_fields_rule_counts_positional_fields_not_commas",
+                "style.prefer-named-fields.yml",
+                PATH,
+                r#"
+struct Span(u64, u64);
+struct Pair(#[serde(rename = "a")] u64, u32);
+struct Id(u64);
+pub(crate) struct Wrapper(pub(crate) Vec<(u8, u8)>);
+struct Named { start: u64, end: u64 }
+"#,
+                2,
+            ),
+            (
+                "bool_param_rule_reports_public_functions_except_setters",
+                "style.prefer-enum-over-bool-param.yml",
+                PATH,
+                r#"
+pub fn open(path: &Path, create: bool) {}
+pub fn set_enabled(&mut self, enabled: bool) {}
+pub(crate) fn internal(flag: bool) {}
+fn private(flag: bool) {}
+pub fn by_mode(mode: Mode) {}
+"#,
+                1,
+            ),
+            (
+                "turbofish_rule_reports_untyped_lets_for_inferable_conversions",
+                "style.prefer-typed-let-over-turbofish.yml",
+                PATH,
+                r#"
+fn load(rows: &[Row], text: &str) -> Result<(), Error> {
+    let ids = rows.iter().map(id).collect::<Vec<_>>();
+    let count = text.parse::<u32>()?;
+    let typed: Vec<_> = rows.iter().map(id).collect();
+    let sized = mem::size_of::<u64>();
+    let first = rows.iter().map(id).collect::<Vec<_>>().len();
+    Ok(())
+}
+"#,
+                2,
+            ),
+            (
+                "non_exhaustive_rule_reports_open_public_enums_and_named_structs",
+                "style.prefer-non-exhaustive-pub-type.yml",
+                PATH,
+                r#"
+pub enum Mode { A, B }
+
+/// Settled.
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum Settled { A }
+
+pub(crate) enum Internal { A }
+pub struct Config { pub rate: u32 }
+pub struct Newtype(u32);
+"#,
+                2,
+            ),
+        ]);
+    }
+
+    #[test]
+    fn style_and_idiom_rule_hit_counts_part3() {
+        const PATH: &str = "crates/kithara-audio/src/analysis/fixture.rs";
+        assert_rule_hit_table(&[
+            (
+                "inline_qualified_path_rule_only_reports_production_functions",
+                "style.no-inline-qualified-paths.yml",
+                PATH,
+                r#"
+fn production() {
+    let _ = std::io::ErrorKind::NotFound;
+}
+
+#[cfg(test)]
+mod tests {
+    fn fixture() {
+        let _ = std::io::ErrorKind::NotFound;
+    }
+}
+
+#[kithara::test]
+fn macro_test() {
+    let _ = std::io::ErrorKind::NotFound;
+}
+
+#[cfg(test)]
+fn cfg_test() {
+    let _ = std::io::ErrorKind::NotFound;
+}
+"#,
+                1,
+            ),
+            (
+                "default_rule_ignores_types_that_already_implement_default",
+                "style.prefer-default-derive.yml",
+                PATH,
+                r#"
+struct Existing;
+
+impl Existing {
+    fn new() -> Self {
+        Self::default()
+    }
+}
+
+impl Default for Existing {
+    fn default() -> Self {
+        Self
+    }
+}
+
+struct Missing;
+
+impl Missing {
+    fn new() -> Self {
+        Self
+    }
+}
+
+#[derive(Default)]
+struct Derived;
+
+impl Derived {
+    fn new() -> Self {
+        Self::default()
+    }
+}
+"#,
+                1,
+            ),
+            (
+                "conversion_rule_only_reports_owned_direct_conversions",
+                "idioms.match-self-conversion.yml",
+                PATH,
+                r#"
+enum Input {
+    One,
+}
+
+enum Output {
+    One,
+}
+
+impl Input {
+    fn convert(self) -> Output {
+        match self {
+            Self::One => Output::One,
+        }
+    }
+
+    fn inspect(&self) -> Output {
+        match self {
+            Self::One => Output::One,
+        }
+    }
+
+    fn resolve(self) -> Option<Output> {
+        match self {
+            Self::One => Some(Output::One),
+        }
+    }
+}
+"#,
+                1,
+            ),
+        ]);
     }
 
     #[test]
@@ -1917,237 +2146,12 @@ fn compose(prefix: String, name: &str, a: u64, b: u64, host: &str) {
             "web_time::Duration::from_millis(1)",
         ] {
             let source = format!("#[kithara::test(timeout({foreign}))]\nfn timed() {{}}");
-            assert_eq!(
-                rule_hits("arch.no-direct-time.yml", &source),
-                1,
-                "{foreign}"
-            );
+            assert_rule_count("arch.no-direct-time.yml", &source, 1);
         }
         let source = "#[kithara::test(timeout(Duration::from_millis(1)))]\nfn scoped() {}\n\
             #[kithara::test(timeout(kithara_platform::time::Duration::from_millis(1)))]\n\
             fn platform() {}";
         assert_eq!(rule_hits("arch.no-direct-time.yml", source), 0);
-    }
-
-    #[test]
-    fn lifetime_rule_reports_type_level_single_letters_only() {
-        let source = r#"
-struct Reader<'a> { buf: &'a [u8] }
-enum Token<'src> { Word(&'src str) }
-trait Visit<'a> {}
-type Slice<'a> = &'a [u8];
-struct Borrowed<'_x>;
-
-impl<'a> Reader<'a> {
-    fn peek<'b>(&'b self) -> &'b [u8] { self.buf }
-}
-
-fn split<'a>(text: &'a str) -> &'a str { text }
-"#;
-
-        assert_eq!(rule_hits("style.descriptive-type-lifetimes.yml", source), 3);
-    }
-
-    #[test]
-    fn try_new_rule_reports_fallible_new_only() {
-        let source = r#"
-impl File {
-    pub fn new(path: &Path) -> Result<Self> { todo!() }
-    fn new_io() -> io::Result<Self> { todo!() }
-    pub fn new_unchecked() -> Self { todo!() }
-}
-
-impl Config {
-    pub fn new() -> Self { Self }
-    pub fn try_new() -> Result<Self, Error> { Ok(Self) }
-}
-"#;
-
-        assert_eq!(rule_hits("style.prefer-try-new.yml", source), 1);
-    }
-
-    #[test]
-    fn for_header_rule_reports_closures_in_the_iterated_expression() {
-        let source = r#"
-fn walk(items: &[Item]) {
-    for item in items.iter().filter(|item| item.ok) {}
-    let ready = items.iter().filter(|item| item.ok);
-    for item in ready {}
-    for item in items {}
-}
-"#;
-
-        assert_eq!(rule_hits("style.no-closure-in-for-header.yml", source), 1);
-    }
-
-    #[test]
-    fn named_fields_rule_counts_positional_fields_not_commas() {
-        let source = r#"
-struct Span(u64, u64);
-struct Pair(#[serde(rename = "a")] u64, u32);
-struct Id(u64);
-pub(crate) struct Wrapper(pub(crate) Vec<(u8, u8)>);
-struct Named { start: u64, end: u64 }
-"#;
-
-        assert_eq!(rule_hits("style.prefer-named-fields.yml", source), 2);
-    }
-
-    #[test]
-    fn bool_param_rule_reports_public_functions_except_setters() {
-        let source = r#"
-pub fn open(path: &Path, create: bool) {}
-pub fn set_enabled(&mut self, enabled: bool) {}
-pub(crate) fn internal(flag: bool) {}
-fn private(flag: bool) {}
-pub fn by_mode(mode: Mode) {}
-"#;
-
-        assert_eq!(
-            rule_hits("style.prefer-enum-over-bool-param.yml", source),
-            1
-        );
-    }
-
-    #[test]
-    fn turbofish_rule_reports_untyped_lets_for_inferable_conversions() {
-        let source = r#"
-fn load(rows: &[Row], text: &str) -> Result<(), Error> {
-    let ids = rows.iter().map(id).collect::<Vec<_>>();
-    let count = text.parse::<u32>()?;
-    let typed: Vec<_> = rows.iter().map(id).collect();
-    let sized = mem::size_of::<u64>();
-    let first = rows.iter().map(id).collect::<Vec<_>>().len();
-    Ok(())
-}
-"#;
-
-        assert_eq!(
-            rule_hits("style.prefer-typed-let-over-turbofish.yml", source),
-            2
-        );
-    }
-
-    #[test]
-    fn non_exhaustive_rule_reports_open_public_enums_and_named_structs() {
-        let source = r#"
-pub enum Mode { A, B }
-
-/// Settled.
-#[derive(Debug)]
-#[non_exhaustive]
-pub enum Settled { A }
-
-pub(crate) enum Internal { A }
-pub struct Config { pub rate: u32 }
-pub struct Newtype(u32);
-"#;
-
-        assert_eq!(
-            rule_hits("style.prefer-non-exhaustive-pub-type.yml", source),
-            2
-        );
-    }
-
-    #[test]
-    fn inline_qualified_path_rule_only_reports_production_functions() {
-        let source = r#"
-fn production() {
-    let _ = std::io::ErrorKind::NotFound;
-}
-
-#[cfg(test)]
-mod tests {
-    fn fixture() {
-        let _ = std::io::ErrorKind::NotFound;
-    }
-}
-
-#[kithara::test]
-fn macro_test() {
-    let _ = std::io::ErrorKind::NotFound;
-}
-
-#[cfg(test)]
-fn cfg_test() {
-    let _ = std::io::ErrorKind::NotFound;
-}
-"#;
-
-        assert_eq!(rule_hits("style.no-inline-qualified-paths.yml", source), 1);
-    }
-
-    #[test]
-    fn default_rule_ignores_types_that_already_implement_default() {
-        let source = r#"
-struct Existing;
-
-impl Existing {
-    fn new() -> Self {
-        Self::default()
-    }
-}
-
-impl Default for Existing {
-    fn default() -> Self {
-        Self
-    }
-}
-
-struct Missing;
-
-impl Missing {
-    fn new() -> Self {
-        Self
-    }
-}
-
-#[derive(Default)]
-struct Derived;
-
-impl Derived {
-    fn new() -> Self {
-        Self::default()
-    }
-}
-"#;
-
-        assert_eq!(rule_hits("style.prefer-default-derive.yml", source), 1);
-    }
-
-    #[test]
-    fn conversion_rule_only_reports_owned_direct_conversions() {
-        let source = r#"
-enum Input {
-    One,
-}
-
-enum Output {
-    One,
-}
-
-impl Input {
-    fn convert(self) -> Output {
-        match self {
-            Self::One => Output::One,
-        }
-    }
-
-    fn inspect(&self) -> Output {
-        match self {
-            Self::One => Output::One,
-        }
-    }
-
-    fn resolve(self) -> Option<Output> {
-        match self {
-            Self::One => Some(Output::One),
-        }
-    }
-}
-"#;
-
-        assert_eq!(rule_hits("idioms.match-self-conversion.yml", source), 1);
     }
 
     #[test]
@@ -2254,8 +2258,14 @@ impl Input {
     }
 
     #[test]
-    fn magic_number_rule_accepts_self_explanatory_math() {
-        let source = r#"
+    fn magic_number_and_const_rule_hit_counts() {
+        const PATH: &str = "crates/kithara-audio/src/analysis/fixture.rs";
+        assert_rule_hit_table(&[
+            (
+                "magic_number_rule_accepts_self_explanatory_math",
+                "style.no-magic-numbers.yml",
+                PATH,
+                r#"
 fn math(value: usize, width: f32, values: &[f32]) {
     let _ = value / 2;
     let _ = value * 2;
@@ -2288,14 +2298,14 @@ fn math(value: usize, width: f32, values: &[f32]) {
     let _ = u32::from_be_bytes([0, 1, 2, 3]);
     let _ = u32::from_le_bytes([0, 1, 2, 3]);
 }
-"#;
-
-        assert_eq!(magic_number_hits(source), 0);
-    }
-
-    #[test]
-    fn magic_number_rule_keeps_domain_values_visible() {
-        let source = r#"
+"#,
+                0,
+            ),
+            (
+                "magic_number_rule_keeps_domain_values_visible",
+                "style.no-magic-numbers.yml",
+                PATH,
+                r#"
 fn domain(value: usize, bytes: &[u8]) {
     let _ = value + 2;
     let _ = bytes[2];
@@ -2303,26 +2313,26 @@ fn domain(value: usize, bytes: &[u8]) {
     let _ = match value { 2 => true, _ => false };
     let _ = Status { code: 2.0 };
 }
-"#;
-
-        assert_eq!(magic_number_hits(source), 5);
-    }
-
-    #[test]
-    fn prefer_expect_rule_preserves_formatted_panics() {
-        let source = r#"
+"#,
+                5,
+            ),
+            (
+                "prefer_expect_rule_preserves_formatted_panics",
+                "style.prefer-expect.yml",
+                PATH,
+                r#"
 fn values(plain: Option<u8>, captured: Option<u8>, key: &str) {
     let _ = plain.unwrap_or_else(|| panic!("missing value"));
     let _ = captured.unwrap_or_else(|| panic!("missing {key}"));
 }
-"#;
-
-        assert_eq!(rule_hits("style.prefer-expect.yml", source), 1);
-    }
-
-    #[test]
-    fn impl_only_consts_rule_rejects_a_type_used_as_a_constant_namespace() {
-        let source = r#"
+"#,
+                1,
+            ),
+            (
+                "impl_only_consts_rule_rejects_a_type_used_as_a_constant_namespace",
+                "style.no-impl-only-consts.yml",
+                PATH,
+                r#"
 struct Consts;
 
 impl Consts {
@@ -2338,14 +2348,21 @@ impl Limits {
     pub(crate) const MID: u32 = 2;
     pub(crate) const HIGH: u32 = 3;
 }
-"#;
-
-        assert_eq!(rule_hits("style.no-impl-only-consts.yml", source), 2);
+"#,
+                2,
+            ),
+        ]);
     }
 
     #[test]
-    fn impl_only_consts_rule_keeps_constant_modules_and_real_types() {
-        let source = r#"
+    fn magic_number_and_const_rule_hit_counts_part2() {
+        const PATH: &str = "crates/kithara-audio/src/analysis/fixture.rs";
+        assert_rule_hit_table(&[
+            (
+                "impl_only_consts_rule_keeps_constant_modules_and_real_types",
+                "style.no-impl-only-consts.yml",
+                PATH,
+                r#"
 mod consts {
     pub(super) const FIRST: u32 = 1;
     pub(super) const SECOND: u32 = 2;
@@ -2386,31 +2403,28 @@ impl Clone for Widget {
         Self
     }
 }
-"#;
-
-        assert_eq!(rule_hits("style.no-impl-only-consts.yml", source), 0);
-    }
-
-    #[test]
-    fn module_consts_rule_rejects_private_constants_outside_a_consts_module() {
-        let source = r#"
+"#,
+                0,
+            ),
+            (
+                "module_consts_rule_rejects_private_constants_outside_a_consts_module",
+                "style.module-consts-in-crate-consts.yml",
+                PATH,
+                r#"
 const LOOSE: u32 = 1;
 pub(crate) const SHARED: u32 = 2;
 
 mod nested {
     pub(super) const INNER: u32 = 3;
 }
-"#;
-
-        assert_eq!(
-            rule_hits("style.module-consts-in-crate-consts.yml", source),
-            3
-        );
-    }
-
-    #[test]
-    fn module_consts_rule_keeps_consts_modules_public_api_and_scoped_constants() {
-        let source = r#"
+"#,
+                3,
+            ),
+            (
+                "module_consts_rule_keeps_consts_modules_public_api_and_scoped_constants",
+                "style.module-consts-in-crate-consts.yml",
+                PATH,
+                r#"
 pub const EXPORTED: u32 = 1;
 const _: () = ();
 
@@ -2428,26 +2442,17 @@ fn local() -> u32 {
     const STEP: u32 = 4;
     STEP
 }
-"#;
-
-        assert_eq!(
-            rule_hits("style.module-consts-in-crate-consts.yml", source),
-            0
-        );
-    }
-
-    #[test]
-    fn module_consts_rule_skips_the_crate_consts_file() {
-        let source = "pub(crate) const SHARED: u32 = 1;\n";
-
-        assert_eq!(
-            rule_hits_at(
+"#,
+                0,
+            ),
+            (
+                "module_consts_rule_skips_the_crate_consts_file",
                 "style.module-consts-in-crate-consts.yml",
                 "crates/kithara-audio/src/consts.rs",
-                source,
+                "pub(crate) const SHARED: u32 = 1;\n",
+                0,
             ),
-            0
-        );
+        ]);
     }
 
     #[test]
@@ -2554,42 +2559,6 @@ fn local_region() {
                 "shared test pool owner {owner}"
             );
         }
-    }
-
-    #[test]
-    fn component_pool_rule_covers_derive_spellings_aliases_and_hidden_constructor() {
-        let source = r#"
-use kithara_bufpool::{Pool as Schema, PoolRegion as Region};
-use kithara_derive::Pool as Derived;
-
-#[derive(Clone, kithara_derive::Pool, Debug)]
-pub struct ListedPools { bytes: PoolSlot<u8> }
-
-/// Documented schema.
-#[derive(Pool)]
-#[doc(hidden)]
-pub struct AttributedPools { samples: PoolSlot<f32> }
-
-#[derive(Schema)]
-pub struct RenamedPools { bytes: kithara_bufpool::PoolSlot<u8> }
-
-#[derive(Debug, PoolConfigDefaults)]
-pub struct PoolSettings { config: PoolConfig, pool: Pool }
-
-fn component() {
-    let direct = Region::__build(OverallBudget(64), |_| Ok(()));
-    let hidden = crate::RoundPools::__build_region(
-        OverallBudget(64),
-        PoolConfig::builder().max_buffers(8).build(),
-    );
-    let aliased = AliasedPools::builder(OverallBudget(64));
-}
-"#;
-
-        assert_eq!(
-            rule_hits("perf.no-component-pool-construction.yml", source),
-            7
-        );
     }
 
     #[test]
@@ -2873,8 +2842,47 @@ fn setup() {
     }
 
     #[test]
-    fn primitive_pool_rule_covers_vec_allocation_forms() {
-        let source = r#"
+    fn pool_rule_hit_counts() {
+        const PATH: &str = "crates/kithara-audio/src/analysis/fixture.rs";
+        assert_rule_hit_table(&[
+            (
+                "component_pool_rule_covers_derive_spellings_aliases_and_hidden_constructor",
+                "perf.no-component-pool-construction.yml",
+                PATH,
+                r#"
+use kithara_bufpool::{Pool as Schema, PoolRegion as Region};
+use kithara_derive::Pool as Derived;
+
+#[derive(Clone, kithara_derive::Pool, Debug)]
+pub struct ListedPools { bytes: PoolSlot<u8> }
+
+/// Documented schema.
+#[derive(Pool)]
+#[doc(hidden)]
+pub struct AttributedPools { samples: PoolSlot<f32> }
+
+#[derive(Schema)]
+pub struct RenamedPools { bytes: kithara_bufpool::PoolSlot<u8> }
+
+#[derive(Debug, PoolConfigDefaults)]
+pub struct PoolSettings { config: PoolConfig, pool: Pool }
+
+fn component() {
+    let direct = Region::__build(OverallBudget(64), |_| Ok(()));
+    let hidden = crate::RoundPools::__build_region(
+        OverallBudget(64),
+        PoolConfig::builder().max_buffers(8).build(),
+    );
+    let aliased = AliasedPools::builder(OverallBudget(64));
+}
+"#,
+                7,
+            ),
+            (
+                "primitive_pool_rule_covers_vec_allocation_forms",
+                "perf.prefer-primitive-pool.yml",
+                PATH,
+                r#"
 fn scratch(values: &[f64], count: usize) {
     let bytes = Vec::<u8>::with_capacity(count);
     let pcm: Vec<f32> = values.iter().map(|&value| value as f32).collect();
@@ -2891,25 +2899,25 @@ fn scratch(values: &[f64], count: usize) {
 fn inferred(values: &[f64]) -> Vec<f64> {
     values.iter().copied().collect::<Vec<_>>()
 }
-"#;
-
-        assert_eq!(primitive_pool_hits(source), 11);
-    }
-
-    #[test]
-    fn primitive_pool_rule_rejects_inferred_vec_returns() {
-        let source = r#"
+"#,
+                11,
+            ),
+            (
+                "primitive_pool_rule_rejects_inferred_vec_returns",
+                "perf.prefer-primitive-pool.yml",
+                PATH,
+                r#"
 fn vector(values: &[f32]) -> Vec<f32> {
     values.iter().copied().collect()
 }
-"#;
-
-        assert_eq!(primitive_pool_hits(source), 1);
-    }
-
-    #[test]
-    fn primitive_pool_rule_rejects_empty_vectors_that_can_grow() {
-        let source = r#"
+"#,
+                1,
+            ),
+            (
+                "primitive_pool_rule_rejects_empty_vectors_that_can_grow",
+                "perf.prefer-primitive-pool.yml",
+                PATH,
+                r#"
 fn scratch(bytes: &[u8], count: usize) {
     let mut copied: Vec<u8> = Vec::new();
     copied.extend_from_slice(bytes);
@@ -2931,14 +2939,14 @@ fn samples(sample: f32) {
     let mut copied = Vec::new();
     copied.push(sample);
 }
-"#;
-
-        assert_eq!(primitive_pool_hits(source), 6);
-    }
-
-    #[test]
-    fn primitive_pool_rule_rejects_all_inferred_growth_forms() {
-        let source = r#"
+"#,
+                6,
+            ),
+            (
+                "primitive_pool_rule_rejects_all_inferred_growth_forms",
+                "perf.prefer-primitive-pool.yml",
+                PATH,
+                r#"
 struct Item;
 
 fn owner(items: &[Item], count: usize) {
@@ -2960,14 +2968,21 @@ fn owner(items: &[Item], count: usize) {
     let mut reserved_exact = Vec::new();
     reserved_exact.reserve_exact(count);
 }
-"#;
-
-        assert_eq!(primitive_pool_hits(source), 6);
+"#,
+                6,
+            ),
+        ]);
     }
 
     #[test]
-    fn primitive_pool_rule_requires_explicit_non_primitive_collection_types() {
-        let source = r#"
+    fn pool_rule_hit_counts_part2() {
+        const PATH: &str = "crates/kithara-audio/src/analysis/fixture.rs";
+        assert_rule_hit_table(&[
+            (
+                "primitive_pool_rule_requires_explicit_non_primitive_collection_types",
+                "perf.prefer-primitive-pool.yml",
+                PATH,
+                r#"
 struct Item;
 
 fn owner(count: usize) {
@@ -2978,14 +2993,14 @@ fn owner(count: usize) {
         .collect::<Vec<Item>>();
     let inferred = std::iter::repeat_with(|| Item).take(count).collect::<Vec<_>>();
 }
-"#;
-
-        assert_eq!(primitive_pool_hits(source), 1);
-    }
-
-    #[test]
-    fn primitive_pool_rule_allows_documented_durable_output() {
-        let source = r#"
+"#,
+                1,
+            ),
+            (
+                "primitive_pool_rule_allows_documented_durable_output",
+                "perf.prefer-primitive-pool.yml",
+                PATH,
+                r#"
 struct EncodedAccessUnit {
     bytes: Vec<u8>,
 }
@@ -2995,14 +3010,14 @@ fn access_unit(output: &[u8]) -> EncodedAccessUnit {
         bytes: output.to_vec(),
     }
 }
-"#;
-
-        assert_eq!(primitive_pool_hits(source), 0);
-    }
-
-    #[test]
-    fn primitive_pool_rule_rejects_owned_result_and_field_construction() {
-        let source = r#"
+"#,
+                0,
+            ),
+            (
+                "primitive_pool_rule_rejects_owned_result_and_field_construction",
+                "perf.prefer-primitive-pool.yml",
+                PATH,
+                r#"
 struct Owner {
     values: Vec<f64>,
 }
@@ -3028,14 +3043,14 @@ fn tuple(count: usize) -> Result<(usize, Vec<u8>), ()> {
 fn replace(owner: &mut Owner, count: usize) {
     owner.values = vec![0.0; count];
 }
-"#;
-
-        assert_eq!(primitive_pool_hits(source), 4);
-    }
-
-    #[test]
-    fn primitive_pool_rule_preserves_legacy_byte_and_pcm_coverage() {
-        let source = r#"
+"#,
+                4,
+            ),
+            (
+                "primitive_pool_rule_preserves_legacy_byte_and_pcm_coverage",
+                "perf.prefer-primitive-pool.yml",
+                PATH,
+                r#"
 fn legacy(count: usize) {
     let _ = vec![0u8; count];
     let _ = vec![0_u8; count];
@@ -3049,14 +3064,14 @@ fn legacy(count: usize) {
     let _ = Vec::<f32>::with_capacity(count);
     let _ = Vec::<f32>::new();
 }
-"#;
-
-        assert_eq!(primitive_pool_hits(source), 11);
-    }
-
-    #[test]
-    fn primitive_pool_rule_ignores_inline_tests() {
-        let source = r#"
+"#,
+                11,
+            ),
+            (
+                "primitive_pool_rule_ignores_inline_tests",
+                "perf.prefer-primitive-pool.yml",
+                PATH,
+                r#"
 fn production(values: &[f64]) {
     let scratch: Vec<f64> = values.to_vec();
 }
@@ -3067,8 +3082,9 @@ mod tests {
         let owned: Vec<f64> = values.to_vec();
     }
 }
-"#;
-
-        assert_eq!(primitive_pool_hits(source), 1);
+"#,
+                1,
+            ),
+        ]);
     }
 }

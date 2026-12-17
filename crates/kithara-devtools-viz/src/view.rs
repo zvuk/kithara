@@ -83,6 +83,37 @@ pub(crate) enum EvidenceStyle {
     Conflicting,
 }
 
+impl EvidenceStyle {
+    /// Merge evidence styles with conflicting/unresolved-first precedence.
+    pub(crate) const fn merge(self, other: Self) -> Self {
+        use EvidenceStyle::{
+            Candidate, Conditional, Conflicting, Manual, Observed, Resolved, Unresolved,
+        };
+
+        match (self, other) {
+            (Conflicting, _) | (_, Conflicting) => Conflicting,
+            (Unresolved, _) | (_, Unresolved) => Unresolved,
+            (Manual, _) | (_, Manual) => Manual,
+            (Observed, _) | (_, Observed) => Observed,
+            (Candidate, _) | (_, Candidate) => Candidate,
+            (Conditional, _) | (_, Conditional) => Conditional,
+            (Resolved, Resolved) => Resolved,
+        }
+    }
+
+    pub(crate) const fn style_name(self) -> &'static str {
+        match self {
+            Self::Resolved => "resolved",
+            Self::Conditional => "conditional",
+            Self::Observed => "observed",
+            Self::Manual => "manual",
+            Self::Candidate => "candidate",
+            Self::Unresolved => "unresolved",
+            Self::Conflicting => "conflicting",
+        }
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub(crate) struct DiagramNode {
     pub(crate) style: EvidenceStyle,
@@ -102,6 +133,41 @@ pub(crate) struct DiagramEdge {
     pub(crate) details: Vec<String>,
     pub(crate) origins: Vec<String>,
     pub(crate) count: usize,
+}
+
+impl DiagramEdge {
+    /// Accumulate count, style, and sorted/deduped details and origins.
+    pub(crate) fn merge_from(&mut self, other: &Self) {
+        self.style = self.style.merge(other.style);
+        self.count += other.count;
+        self.details.extend(other.details.iter().cloned());
+        self.details.sort();
+        self.details.dedup();
+        self.origins.extend(other.origins.iter().cloned());
+        self.origins.sort();
+        self.origins.dedup();
+    }
+}
+
+/// Merge `edge` into `edges` under remapped `(source, target, kind)`.
+pub(crate) fn merge_edge(
+    edges: &mut BTreeMap<(NodeId, NodeId, EdgeKind), DiagramEdge>,
+    source: NodeId,
+    target: NodeId,
+    edge: &DiagramEdge,
+) {
+    edges
+        .entry((source.clone(), target.clone(), edge.kind))
+        .and_modify(|current| current.merge_from(edge))
+        .or_insert_with(|| DiagramEdge {
+            source,
+            target,
+            kind: edge.kind,
+            style: edge.style,
+            count: edge.count,
+            details: edge.details.clone(),
+            origins: edge.origins.clone(),
+        });
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
@@ -244,10 +310,12 @@ fn lifted_edges(
             !request.filter.excludes(&edge.source) && !request.filter.excludes(&edge.target)
         })
     {
-        let Some(source) = nearest_visible(&edge.source, visible, parents) else {
+        let Some(source) = super::graph::nearest_listed_ancestor(&edge.source, visible, parents)
+        else {
             continue;
         };
-        let Some(target) = nearest_visible(&edge.target, visible, parents) else {
+        let Some(target) = super::graph::nearest_listed_ancestor(&edge.target, visible, parents)
+        else {
             continue;
         };
         if source == target {
@@ -273,7 +341,7 @@ fn lifted_edges(
         lifted
             .entry((source.clone(), target.clone(), edge.kind))
             .and_modify(|current: &mut DiagramEdge| {
-                current.style = merge_style(current.style, style);
+                current.style = current.style.merge(style);
                 current.count += count;
                 if !current.details.contains(&detail) {
                     current.details.push(detail.clone());
@@ -376,31 +444,13 @@ fn edge_detail(graph: &EvidenceGraph, edge: &Edge) -> String {
     format!("{source} -> {target}")
 }
 
-fn nearest_visible(
-    id: &NodeId,
-    visible: &BTreeSet<NodeId>,
-    parents: &BTreeMap<NodeId, NodeId>,
-) -> Option<NodeId> {
-    let mut current = id;
-    let mut seen = BTreeSet::new();
-    loop {
-        if visible.contains(current) {
-            return Some(current.clone());
-        }
-        if !seen.insert(current.clone()) {
-            return None;
-        }
-        current = parents.get(current)?;
-    }
-}
-
 fn visible_parent(
     id: &NodeId,
     visible: &BTreeSet<NodeId>,
     parents: &BTreeMap<NodeId, NodeId>,
 ) -> Option<NodeId> {
     let parent = parents.get(id)?;
-    nearest_visible(parent, visible, parents)
+    super::graph::nearest_listed_ancestor(parent, visible, parents)
 }
 
 fn module_edge_matches(edge: &Edge, request: &ViewRequest) -> bool {
@@ -535,7 +585,9 @@ fn outgoing_public_ports(
         .filter(|edge| {
             !request.filter.excludes(&edge.source) && !request.filter.excludes(&edge.target)
         })
-        .filter(|edge| nearest_visible(&edge.source, internal, parents).is_some())
+        .filter(|edge| {
+            super::graph::nearest_listed_ancestor(&edge.source, internal, parents).is_some()
+        })
         .filter_map(|edge| {
             graph
                 .node(&edge.target)
@@ -746,22 +798,6 @@ fn evidence_style(
         MergedCertainty::Candidate => EvidenceStyle::Candidate,
         MergedCertainty::Unresolved => EvidenceStyle::Unresolved,
         MergedCertainty::Conflicting => EvidenceStyle::Conflicting,
-    }
-}
-
-const fn merge_style(left: EvidenceStyle, right: EvidenceStyle) -> EvidenceStyle {
-    use EvidenceStyle::{
-        Candidate, Conditional, Conflicting, Manual, Observed, Resolved, Unresolved,
-    };
-
-    match (left, right) {
-        (Conflicting, _) | (_, Conflicting) => Conflicting,
-        (Unresolved, _) | (_, Unresolved) => Unresolved,
-        (Manual, _) | (_, Manual) => Manual,
-        (Observed, _) | (_, Observed) => Observed,
-        (Candidate, _) | (_, Candidate) => Candidate,
-        (Conditional, _) | (_, Conditional) => Conditional,
-        (Resolved, Resolved) => Resolved,
     }
 }
 
@@ -1089,5 +1125,68 @@ mod tests {
         assert_eq!(model.edges[0].source, core_package);
         assert_eq!(model.edges[0].target, serve);
         assert_eq!(model.edges[0].kind, EdgeKind::Calls);
+    }
+
+    #[test]
+    fn evidence_style_merge_prefers_conflicting_then_unresolved() {
+        assert_eq!(
+            EvidenceStyle::Resolved.merge(EvidenceStyle::Conditional),
+            EvidenceStyle::Conditional
+        );
+        assert_eq!(
+            EvidenceStyle::Candidate.merge(EvidenceStyle::Observed),
+            EvidenceStyle::Observed
+        );
+        assert_eq!(
+            EvidenceStyle::Manual.merge(EvidenceStyle::Unresolved),
+            EvidenceStyle::Unresolved
+        );
+        assert_eq!(
+            EvidenceStyle::Unresolved.merge(EvidenceStyle::Conflicting),
+            EvidenceStyle::Conflicting
+        );
+        assert_eq!(
+            EvidenceStyle::Conflicting.merge(EvidenceStyle::Resolved),
+            EvidenceStyle::Conflicting
+        );
+    }
+
+    #[test]
+    fn merge_edge_accumulates_count_details_origins_and_style() {
+        let source = NodeId::symbol("pkg", "lib", "mod", "a");
+        let target = NodeId::symbol("pkg", "lib", "mod", "b");
+        let mut edges = BTreeMap::new();
+        let first = DiagramEdge {
+            kind: EdgeKind::Calls,
+            style: EvidenceStyle::Resolved,
+            source: source.clone(),
+            target: target.clone(),
+            details: vec!["beta".to_string(), "alpha".to_string()],
+            origins: vec!["right".to_string()],
+            count: 2,
+        };
+        let second = DiagramEdge {
+            kind: EdgeKind::Calls,
+            style: EvidenceStyle::Observed,
+            source: source.clone(),
+            target: target.clone(),
+            details: vec!["alpha".to_string(), "gamma".to_string()],
+            origins: vec!["left".to_string(), "right".to_string()],
+            count: 3,
+        };
+
+        merge_edge(&mut edges, source.clone(), target.clone(), &first);
+        merge_edge(&mut edges, source.clone(), target.clone(), &second);
+
+        assert_eq!(edges.len(), 1);
+        let merged = edges
+            .get(&(source.clone(), target.clone(), EdgeKind::Calls))
+            .expect("merged edge");
+        assert_eq!(merged.count, 5);
+        assert_eq!(merged.style, EvidenceStyle::Observed);
+        assert_eq!(merged.details, ["alpha", "beta", "gamma"]);
+        assert_eq!(merged.origins, ["left", "right"]);
+        assert_eq!(merged.source, source);
+        assert_eq!(merged.target, target);
     }
 }

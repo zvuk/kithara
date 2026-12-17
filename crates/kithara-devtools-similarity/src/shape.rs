@@ -135,7 +135,7 @@ impl ShapeArena {
         }
         ShapeComparison {
             substitutions,
-            score: score / count_f64(left.len()),
+            score: score / crate::score::count_f64(left.len()),
         }
     }
 
@@ -393,11 +393,7 @@ fn set_similarity(left: &[String], right: &[String]) -> f64 {
         return 1.0;
     }
     let common = left.iter().filter(|item| right.contains(item)).count();
-    2.0 * count_f64(common) / count_f64(left.len() + right.len())
-}
-
-fn count_f64(value: usize) -> f64 {
-    u32::try_from(value).map_or_else(|_| f64::from(u32::MAX), f64::from)
+    crate::score::dice(common, left.len(), right.len())
 }
 
 fn path_arguments(arguments: &PathArguments) -> impl Iterator<Item = &Type> {

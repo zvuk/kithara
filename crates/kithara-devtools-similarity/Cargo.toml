@@ -26,6 +26,8 @@ toml = { workspace = true }
 tracing = { workspace = true }
 
 [dev-dependencies]
+kithara-devtools-context = { workspace = true, features = ["test-support"] }
+
 tempfile = { workspace = true }
 
 [lints]

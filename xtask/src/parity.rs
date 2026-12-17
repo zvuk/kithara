@@ -25,7 +25,7 @@ pub(crate) struct ParityArgs {
 /// its budget allows, or when a page is missing from one of the two sets.
 pub(crate) fn run(args: &ParityArgs, ctx: &Ctx) -> Result<()> {
     let profile = ui_profile(&ctx.config.test)?;
-    let dir = rooted(&ctx.root, &args.dir);
+    let dir = ctx.root.join(&args.dir);
     for set in consts::SETS {
         let path = dir.join(set);
         if path.exists() {
@@ -71,14 +71,6 @@ fn ui_profile(test: &TestCommandConfig) -> Result<&str> {
         .get("ui")
         .and_then(|lane| lane.cargo.profile.as_deref())
         .context("UI parity requires the UI test lane's Cargo profile")
-}
-
-fn rooted(root: &Path, path: &Path) -> PathBuf {
-    if path.is_absolute() {
-        path.to_path_buf()
-    } else {
-        root.join(path)
-    }
 }
 
 /// The gallery program built with both hosts in it, which is what photographs
@@ -181,7 +173,7 @@ mod tests {
 
     use kithara_devtools::common::project::{TestCommandConfig, TestLaneConfig};
 
-    use super::{Gallery, rooted, studio_command, ui_profile};
+    use super::{Gallery, studio_command, ui_profile};
 
     #[test]
     fn parity_requires_a_configured_ui_cargo_profile() {
@@ -199,17 +191,15 @@ mod tests {
     #[test]
     fn a_relative_folder_is_taken_from_the_workspace_root() {
         assert_eq!(
-            rooted(Path::new("/work"), Path::new("target/parity")),
+            Path::new("/work").join("target/parity"),
             Path::new("/work/target/parity")
         );
     }
 
     #[test]
     fn an_absolute_folder_is_taken_as_it_stands() {
-        assert_eq!(
-            rooted(Path::new("/work"), Path::new("/elsewhere")),
-            Path::new("/elsewhere")
-        );
+        let dir = Path::new("/elsewhere");
+        assert_eq!(Path::new("/work").join(dir), dir);
     }
 
     /// One binary takes both sets and compares them, so a difference between

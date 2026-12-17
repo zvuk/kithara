@@ -1,13 +1,13 @@
 use std::{
     collections::HashSet,
     fs,
-    path::{Component, Path, PathBuf},
+    path::{Path, PathBuf},
 };
 
 use anyhow::{Context, Result};
 use syn::visit::{self, Visit};
 
-use crate::common::exclude::module_paths;
+use crate::{common::exclude::module_paths, io::normalize_lexical_path};
 
 /// Every file some `mod` declaration names, whatever gates it.
 ///
@@ -82,7 +82,7 @@ impl<'ast> Visit<'ast> for Declarations<'_> {
         let (explicit, conditional) = module_paths(&module.attrs);
         let mut paths: HashSet<_> = explicit
             .iter()
-            .map(|path| normalize(&self.path_base.join(path)))
+            .map(|path| normalize_lexical_path(&self.path_base.join(path)))
             .collect();
         let conventional = self.directory.join(module.ident.to_string());
         if module.content.is_some() {
@@ -112,22 +112,6 @@ impl<'ast> Visit<'ast> for Declarations<'_> {
 fn owns_its_directory(file: &Path) -> bool {
     file.file_name()
         .is_some_and(|name| name == "mod.rs" || name == "lib.rs" || name == "main.rs")
-}
-
-/// Resolves `..` lexically, so a `#[path]` that climbs out of its directory
-/// compares equal to the path the tool reports.
-pub(super) fn normalize(path: &Path) -> PathBuf {
-    let mut out = PathBuf::new();
-    for component in path.components() {
-        match component {
-            Component::ParentDir => {
-                out.pop();
-            }
-            Component::CurDir => {}
-            other => out.push(other),
-        }
-    }
-    out
 }
 
 #[cfg(test)]

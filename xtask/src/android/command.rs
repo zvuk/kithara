@@ -24,7 +24,7 @@ use super::{
 use crate::{
     BuildProfile, child,
     ci::process::Process,
-    config::{AndroidConfig, KitharaExt},
+    config::{AndroidConfig, KitharaExt, require_ext_str},
     consts,
     test_server::TestServer,
 };
@@ -259,7 +259,7 @@ fn run_clippy(root: &Path, android: &AndroidConfig, tools: &ToolsConfig) -> Resu
     ];
 
     check_ndk_toolchain(tools)?;
-    let api_level = require_android_str(&android.api_level, "api_level")?;
+    let api_level = require_ext_str("android", &android.api_level, "api_level")?;
 
     println!("==> Linting the Android backends");
 
@@ -292,8 +292,8 @@ pub(crate) fn run_build(
         .exec()
         .context("failed to read cargo metadata")?;
     let root = metadata.workspace_root.as_std_path();
-    let ffi_crate = require_android_str(&android.ffi_crate, "ffi_crate")?;
-    let api_level = require_android_str(&android.api_level, "api_level")?;
+    let ffi_crate = require_ext_str("android", &android.ffi_crate, "ffi_crate")?;
+    let api_level = require_ext_str("android", &android.api_level, "api_level")?;
     let crate_dir = root.join("crates").join(ffi_crate);
     let jni_dir = root.join("android/lib/build/generated/jniLibs");
     let kotlin_dir = root.join("android/lib/build/generated/uniffi/kotlin");
@@ -622,7 +622,7 @@ fn run_tests(
         )?);
         let selected = device.as_ref().context("selected device")?;
         device_lease = Some(record.stage("device_lease", selected.lease())?);
-        let demo = require_android_str(&android.demo_package, "demo_package")?;
+        let demo = require_ext_str("android", &android.demo_package, "demo_package")?;
         record.stage("demo_stopped", selected.force_stop(demo, Some(&cancel)))?;
         record.device(&layout.workspace_root, selected, &cancel);
         let process = ambient_process(&layout.workspace_root);
@@ -823,8 +823,8 @@ fn launch_app(
         bail!("gradle install task failed: {gradle_task}");
     }
 
-    let package = require_android_str(&android.demo_package, "demo_package")?;
-    let activity = require_android_str(&android.demo_activity, "demo_activity")?;
+    let package = require_ext_str("android", &android.demo_package, "demo_package")?;
+    let activity = require_ext_str("android", &android.demo_activity, "demo_activity")?;
     println!("==> Launching {package}/{activity}");
     let mut cmd = prepared.device.adb();
     cmd.args(["shell", "am", "start"]);
@@ -935,16 +935,6 @@ pub(super) fn android_sdk_root() -> Result<PathBuf> {
         }
     }
     bail!("ANDROID_HOME / ANDROID_SDK_ROOT not set and ~/Library/Android/sdk does not exist")
-}
-
-pub(super) fn require_android_str<'a>(value: &'a str, key: &str) -> Result<&'a str> {
-    let trimmed = value.trim();
-    if trimmed.is_empty() {
-        bail!(
-            "ext.android.{key} is not set; fill in the [ext.android] section of .config/xtask.toml"
-        );
-    }
-    Ok(trimmed)
 }
 
 /// Print attach instructions after `am start -D`. Failures here are

@@ -298,28 +298,7 @@ fn wait_until_ready(
 ) -> Result<(), ClientError> {
     let deadline = Instant::now() + timeout;
     loop {
-        let remaining = deadline
-            .checked_duration_since(Instant::now())
-            .ok_or_else(|| ClientError::TimedOut {
-                method: "workspace loading".to_string(),
-            })?;
-        let message = match responses.recv_timeout(remaining) {
-            Ok(Ok(message)) => message,
-            Ok(Err(message)) => return Err(ClientError::Protocol(message)),
-            Err(RecvTimeoutError::Timeout) => {
-                return Err(ClientError::TimedOut {
-                    method: "workspace loading".to_string(),
-                });
-            }
-            Err(RecvTimeoutError::Disconnected) => {
-                return Err(ClientError::Protocol(
-                    "rust-analyzer response channel closed".to_string(),
-                ));
-            }
-        };
-        if respond_to_server_request(writer, &message)? {
-            continue;
-        }
+        let message = next_client_message(responses, writer, deadline, "workspace loading")?;
         if message.get("method").and_then(Value::as_str) != Some("experimental/serverStatus") {
             continue;
         }
@@ -357,18 +336,39 @@ fn receive_response(
     timeout: Duration,
 ) -> Result<Value, ClientError> {
     let deadline = Instant::now() + timeout;
+    let timed_out = format!("request {id}");
+    loop {
+        let message = next_client_message(responses, writer, deadline, &timed_out)?;
+        let Some(response_id) = message.get("id").and_then(Value::as_u64) else {
+            continue;
+        };
+        if response_id != id {
+            return Err(ClientError::Protocol(format!(
+                "unexpected rust-analyzer response id {response_id}, expected {id}"
+            )));
+        }
+        return Ok(message);
+    }
+}
+
+fn next_client_message(
+    responses: &Receiver<Result<Value, String>>,
+    writer: &mut impl std::io::Write,
+    deadline: Instant,
+    timed_out_method: &str,
+) -> Result<Value, ClientError> {
     loop {
         let remaining = deadline
             .checked_duration_since(Instant::now())
             .ok_or_else(|| ClientError::TimedOut {
-                method: format!("request {id}"),
+                method: timed_out_method.to_string(),
             })?;
         let message = match responses.recv_timeout(remaining) {
             Ok(Ok(message)) => message,
             Ok(Err(message)) => return Err(ClientError::Protocol(message)),
             Err(RecvTimeoutError::Timeout) => {
                 return Err(ClientError::TimedOut {
-                    method: format!("request {id}"),
+                    method: timed_out_method.to_string(),
                 });
             }
             Err(RecvTimeoutError::Disconnected) => {
@@ -379,14 +379,6 @@ fn receive_response(
         };
         if respond_to_server_request(writer, &message)? {
             continue;
-        }
-        let Some(response_id) = message.get("id").and_then(Value::as_u64) else {
-            continue;
-        };
-        if response_id != id {
-            return Err(ClientError::Protocol(format!(
-                "unexpected rust-analyzer response id {response_id}, expected {id}"
-            )));
         }
         return Ok(message);
     }

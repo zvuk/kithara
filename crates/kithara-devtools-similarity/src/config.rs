@@ -299,7 +299,11 @@ pub fn run(args: &SimilarityArgs, ctx: &Ctx) -> Result<()> {
             chains: &chains,
         },
     )?;
+    let scoreboard = report::prod_scoreboard(&native, &chains);
     writeln!(io::stdout().lock(), "==> {}", artifacts.document.display())?;
+    if !matches!(args.profile, Profile::Strict) {
+        writeln!(io::stdout().lock(), "{}", scoreboard.summary_line())?;
+    }
     if !status.success() {
         return Err(NotClean::reported("similarity-rs"));
     }
@@ -597,12 +601,9 @@ mod tests {
             .manifest_path(root.join("Cargo.toml"))
             .exec()
             .expect("generate workspace lockfile");
-        for args in [
-            vec!["init", "-q"],
-            vec!["config", "user.email", "test@example.com"],
-            vec!["config", "user.name", "Tester"],
-            vec![
-                "add",
+        let head = kithara_devtools_context::common::init_git_repo(
+            root,
+            &[
                 ".gitignore",
                 "Cargo.toml",
                 "Cargo.lock",
@@ -611,28 +612,7 @@ mod tests {
                 ".config/xtask.toml",
                 consts::SIMILARITY_CONFIG_REL,
             ],
-            vec!["commit", "-q", "-m", "initial"],
-        ] {
-            let status = Command::new("git")
-                .arg("-C")
-                .arg(root)
-                .args(&args)
-                .status()
-                .expect("run git");
-            assert!(status.success(), "git {args:?} failed");
-        }
-        let head = String::from_utf8(
-            Command::new("git")
-                .arg("-C")
-                .arg(root)
-                .args(["rev-parse", "--verify", "HEAD"])
-                .output()
-                .expect("git rev-parse")
-                .stdout,
-        )
-        .expect("utf8 head")
-        .trim()
-        .to_owned();
+        );
         (temp, head)
     }
 

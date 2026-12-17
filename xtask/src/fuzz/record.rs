@@ -1,43 +1,21 @@
 use std::{
     collections::BTreeMap,
     fs,
-    io::Read as _,
     path::{Path, PathBuf},
 };
 
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use sha2::{Digest, Sha256};
 
 use super::{
     consts,
     invoke::Classification,
     policy::{Inventory, ResolvedPolicy, Target},
 };
-
-pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
-    hex::encode(Sha256::digest(bytes))
-}
-
-pub(crate) fn sha256_file(path: &Path) -> Result<String> {
-    let mut file = fs::File::open(path).with_context(|| format!("opening {}", path.display()))?;
-    let mut digest = Sha256::new();
-    let mut buf = [0_u8; consts::SHA256_BUF_BYTES];
-    loop {
-        let n = file
-            .read(&mut buf)
-            .with_context(|| format!("reading {}", path.display()))?;
-        if n == 0 {
-            return Ok(hex::encode(digest.finalize()));
-        }
-        digest.update(&buf[..n]);
-    }
-}
-
 pub(crate) fn canonical_json_sha256<T: Serialize>(value: &T) -> Result<String> {
     let value = canonicalize_value(serde_json::to_value(value)?);
-    Ok(sha256_hex(&serde_json::to_vec(&value)?))
+    Ok(crate::digest::sha256_hex(&serde_json::to_vec(&value)?))
 }
 
 fn canonicalize_value(value: Value) -> Value {

@@ -2,6 +2,8 @@
 
 //! Caller-owned AST configurations retain their policy after relocation.
 
+mod common;
+
 use std::{
     collections::BTreeMap,
     fs,
@@ -9,14 +11,11 @@ use std::{
     process::Command,
 };
 
+use common::package_root;
 use kithara_devtools::{
     CoreCommand, Ctx, ast_grep::AstGrepArgs, common::project::ProjectConfig, run,
 };
 use tempfile::{TempDir, tempdir, tempdir_in};
-
-fn package_root() -> PathBuf {
-    PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("Cargo test package directory"))
-}
 
 fn fixture(rule: &str, path: &str, source: &str) -> (TempDir, Ctx) {
     let root = tempdir().expect("workspace");

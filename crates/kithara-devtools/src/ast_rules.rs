@@ -31,9 +31,7 @@ pub(crate) struct Rules {
 
 impl Rules {
     pub(crate) fn load(ctx: &Ctx) -> Result<Self> {
-        let mut catalog = BTreeMap::new();
-        let mut identities = BTreeSet::new();
-        let mut scan_all = BTreeSet::new();
+        let mut index = RuleIndex::default();
         let config = ctx
             .root
             .join("sgconfig.yml")
@@ -51,13 +49,13 @@ impl Rules {
             let relative = entry
                 .as_str()
                 .context("ast-grep ruleDirs must contain paths")?;
-            index_directory(
-                &ctx.root.join(relative),
-                &mut catalog,
-                &mut identities,
-                &mut scan_all,
-            )?;
+            index.directory(&ctx.root.join(relative))?;
         }
+        let RuleIndex {
+            catalog,
+            mut scan_all,
+            ..
+        } = index;
         for id in &ctx.config.lint_exclude.scan_all_rules {
             ensure!(
                 catalog.contains_key(id),
@@ -69,79 +67,78 @@ impl Rules {
     }
 }
 
-fn index_directory(
-    directory: &Path,
-    catalog: &mut BTreeMap<String, BTreeSet<String>>,
-    identities: &mut BTreeSet<String>,
-    scan_all: &mut BTreeSet<String>,
-) -> Result<()> {
-    let mut entries = fs::read_dir(directory)?
-        .map(|entry| entry.map(|entry| entry.path()))
-        .collect::<std::io::Result<Vec<_>>>()?;
-    entries.sort();
-    for path in entries {
-        let file_type = fs::symlink_metadata(&path)?.file_type();
-        if file_type.is_symlink() {
-            continue;
-        }
-        if file_type.is_dir() {
-            index_directory(&path, catalog, identities, scan_all)?;
-        } else if path
-            .extension()
-            .is_some_and(|extension| extension == "yml" || extension == "yaml")
-        {
-            index_file(&path, catalog, identities, scan_all)?;
-        }
-    }
-    Ok(())
+#[derive(Default)]
+struct RuleIndex {
+    catalog: BTreeMap<String, BTreeSet<String>>,
+    identities: BTreeSet<String>,
+    scan_all: BTreeSet<String>,
 }
 
-fn index_file(
-    path: &Path,
-    catalog: &mut BTreeMap<String, BTreeSet<String>>,
-    identities: &mut BTreeSet<String>,
-    scan_all: &mut BTreeSet<String>,
-) -> Result<()> {
-    let text = fs::read_to_string(path)?;
-    for document in Deserializer::from_str(&text) {
-        let rule = Value::deserialize(document)
-            .with_context(|| format!("parse ast-grep rule {}", path.display()))?;
-        let id = rule
-            .get("id")
-            .and_then(Value::as_str)
-            .with_context(|| format!("ast-grep rule {} has no identity", path.display()))?;
-        ensure!(
-            identities.insert(id.to_owned()),
-            "duplicate ast-grep rule `{id}`"
-        );
-        if let Some(value) = rule
-            .get("metadata")
-            .and_then(|metadata| metadata.get("scan_all"))
-        {
-            let enabled = value
-                .as_bool()
-                .with_context(|| format!("metadata.scan_all for `{id}` must be a boolean"))?;
-            if enabled {
-                scan_all.insert(id.to_owned());
+impl RuleIndex {
+    fn directory(&mut self, directory: &Path) -> Result<()> {
+        let mut entries = fs::read_dir(directory)?
+            .map(|entry| entry.map(|entry| entry.path()))
+            .collect::<std::io::Result<Vec<_>>>()?;
+        entries.sort();
+        for path in entries {
+            let file_type = fs::symlink_metadata(&path)?.file_type();
+            if file_type.is_symlink() {
+                continue;
+            }
+            if file_type.is_dir() {
+                self.directory(&path)?;
+            } else if path
+                .extension()
+                .is_some_and(|extension| extension == "yml" || extension == "yaml")
+            {
+                self.file(&path)?;
             }
         }
-        catalog
-            .entry(id.to_owned())
-            .or_default()
-            .insert(id.to_owned());
-        if let Some(category) = rule
-            .get("metadata")
-            .and_then(|metadata| metadata.get("category"))
-            .and_then(Value::as_str)
-            && category != id
-        {
-            catalog
-                .entry(category.to_owned())
+        Ok(())
+    }
+
+    fn file(&mut self, path: &Path) -> Result<()> {
+        let text = fs::read_to_string(path)?;
+        for document in Deserializer::from_str(&text) {
+            let rule = Value::deserialize(document)
+                .with_context(|| format!("parse ast-grep rule {}", path.display()))?;
+            let id = rule
+                .get("id")
+                .and_then(Value::as_str)
+                .with_context(|| format!("ast-grep rule {} has no identity", path.display()))?;
+            ensure!(
+                self.identities.insert(id.to_owned()),
+                "duplicate ast-grep rule `{id}`"
+            );
+            if let Some(value) = rule
+                .get("metadata")
+                .and_then(|metadata| metadata.get("scan_all"))
+            {
+                let enabled = value
+                    .as_bool()
+                    .with_context(|| format!("metadata.scan_all for `{id}` must be a boolean"))?;
+                if enabled {
+                    self.scan_all.insert(id.to_owned());
+                }
+            }
+            self.catalog
+                .entry(id.to_owned())
                 .or_default()
                 .insert(id.to_owned());
+            if let Some(category) = rule
+                .get("metadata")
+                .and_then(|metadata| metadata.get("category"))
+                .and_then(Value::as_str)
+                && category != id
+            {
+                self.catalog
+                    .entry(category.to_owned())
+                    .or_default()
+                    .insert(id.to_owned());
+            }
         }
+        Ok(())
     }
-    Ok(())
 }
 
 pub(crate) fn source_paths(ctx: &Ctx, paths: &[String]) -> Result<Vec<PathBuf>> {

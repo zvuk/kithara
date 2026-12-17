@@ -1,5 +1,7 @@
 use std::path::Path;
 
+use kithara_devtools::common::shell::is_env_assignment;
+
 pub(super) enum NormalizedCommand {
     Args(Vec<String>),
     Shell(String),
@@ -208,18 +210,6 @@ fn strip_env_assignments(tokens: &[String]) -> &[String] {
         }
     }
     &tokens[start..]
-}
-
-fn is_env_assignment(token: &str) -> bool {
-    let Some((name, _)) = token.split_once('=') else {
-        return false;
-    };
-    !name.is_empty()
-        && !name.contains('/')
-        && name
-            .chars()
-            .all(|ch| ch == '_' || ch.is_ascii_alphanumeric())
-        && !name.chars().next().is_some_and(|ch| ch.is_ascii_digit())
 }
 
 pub(super) fn strip_timeout_wrapper(tokens: &[String]) -> Option<&[String]> {

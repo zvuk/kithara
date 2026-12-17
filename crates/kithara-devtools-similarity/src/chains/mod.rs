@@ -21,7 +21,13 @@ mod tests;
 mod ty;
 
 pub(crate) use self::{
+    chain::Split,
     config::ChainConfig,
     report::{ChainReport, markdown},
     search::detect,
+};
+#[cfg(test)]
+pub(crate) use self::{
+    chain::{Chain, Origin, Side},
+    report::Coverage,
 };

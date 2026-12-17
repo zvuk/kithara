@@ -13,7 +13,7 @@ use kithara_devtools::{lease, lock::FileLock};
 use tracing::{info, warn};
 
 use super::{
-    build_dir::{Claim, claim_beside_alias},
+    build_dir::{Claim, claim_beside_alias, path_evicting},
     capacity::Accounting,
     environment::CacheTrust,
 };
@@ -353,18 +353,16 @@ fn collect(
     Ok((candidates, held))
 }
 
+fn sum_entry_u64(entries: &[CacheEntry], field: fn(&CacheEntry) -> u64) -> u64 {
+    entries.iter().map(field).fold(0_u64, u64::saturating_add)
+}
+
 fn total_bytes(entries: &[CacheEntry]) -> u64 {
-    entries
-        .iter()
-        .map(|entry| entry.size_bytes)
-        .fold(0_u64, u64::saturating_add)
+    sum_entry_u64(entries, |entry| entry.size_bytes)
 }
 
 fn total_logical_bytes(entries: &[CacheEntry]) -> u64 {
-    entries
-        .iter()
-        .map(|entry| entry.logical_bytes)
-        .fold(0_u64, u64::saturating_add)
+    sum_entry_u64(entries, |entry| entry.logical_bytes)
 }
 
 /// Evicts the oldest candidates until what is left fits `budget_bytes`.
@@ -653,7 +651,7 @@ fn candidate_entries(target_dir: &Path, preserved_roots: &[PathBuf]) -> Result<C
             contents.held.extend(nested.held);
             continue;
         }
-        if is_leftover(&path) {
+        if path_evicting(&path) {
             // A leftover that cannot be removed is its own problem, as an
             // entry that cannot be evicted is.
             if let Err(error) = remove_leftover(&path) {
@@ -726,13 +724,6 @@ fn inspect_entry(path: PathBuf) -> Result<(CacheEntry, bool)> {
 fn is_hidden(path: &Path) -> bool {
     path.file_name()
         .is_some_and(|name| name.as_encoded_bytes().starts_with(b"."))
-}
-
-fn is_leftover(path: &Path) -> bool {
-    path.file_name().is_some_and(|name| {
-        name.as_encoded_bytes()
-            .starts_with(consts::EVICTING_PREFIX.as_bytes())
-    })
 }
 
 /// What one path costs, in the two currencies it is listed in: the bytes its

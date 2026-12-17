@@ -1,6 +1,6 @@
 use super::{Resolver, TypeDef, consts, dedup, module_key};
 use crate::chains::{
-    facts::path_segs,
+    facts::path_segment_names,
     standard,
     ty::{ItemPath, Scope},
 };
@@ -143,7 +143,7 @@ impl Resolver<'_> {
     }
 
     pub(super) fn path(&self, path: &syn::Path, scope: Scope<'_>, depth: usize) -> Vec<ItemPath> {
-        let segs = path_segs(path);
+        let segs = path_segment_names(path);
         if path.leading_colon.is_some() {
             self.external(&segs, depth, true)
         } else {

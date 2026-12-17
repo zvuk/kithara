@@ -2,7 +2,7 @@ use std::{
     collections::BTreeMap,
     env,
     ffi::{OsStr, OsString},
-    io::{Read as _, Seek as _},
+    io::{Read, Seek},
     path::{Path as FsPath, PathBuf},
     process::{Child, Command, Output},
     sync::Mutex,
@@ -202,11 +202,21 @@ impl Process {
             .map_or_else(|| self.root.join("target"), PathBuf::from)
     }
 
+    pub(crate) fn environment_path(&self, name: &str) -> Option<PathBuf> {
+        self.environment_var(name).map(PathBuf::from)
+    }
+
     pub(crate) fn environment_var(&self, name: &str) -> Option<OsString> {
         self.vars
             .get(OsStr::new(name))
             .cloned()
             .or_else(|| env::var_os(name))
+    }
+
+    pub(crate) fn job_text(&self, name: &str) -> Option<String> {
+        self.job_var(name)
+            .and_then(|value| value.into_string().ok())
+            .filter(|value| !value.is_empty())
     }
 
     /// A variable this job was given. A recording stays inside the variables
@@ -217,10 +227,6 @@ impl Process {
         } else {
             self.environment_var(name)
         }
-    }
-
-    pub(crate) fn environment_path(&self, name: &str) -> Option<PathBuf> {
-        self.environment_var(name).map(PathBuf::from)
     }
 
     /// Where this process's Cargo keeps its registry and git checkouts.

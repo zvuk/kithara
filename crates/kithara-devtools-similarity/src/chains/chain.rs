@@ -105,7 +105,7 @@ pub(crate) struct Chain {
     pub(crate) jaccard: f64,
     /// The functions of both sides: two rows over the same functions are one.
     #[serde(skip)]
-    pub(super) fns: BTreeSet<usize>,
+    pub(crate) fns: BTreeSet<usize>,
 }
 
 impl Chain {

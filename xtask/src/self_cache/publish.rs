@@ -231,58 +231,55 @@ fn sync_directory(path: &Path) -> Result<()> {
         .with_context(|| format!("sync self-cache directory {}", path.display()))
 }
 
-fn cleanup_temporaries(cache: &Path, grace: Duration) -> Result<()> {
-    for entry in
-        fs::read_dir(cache).with_context(|| format!("read self-cache {}", cache.display()))?
+fn cleanup_stale_prefixed(
+    directory: &Path,
+    prefix: &str,
+    grace: Duration,
+    labels: (&str, &str),
+) -> Result<()> {
+    for entry in fs::read_dir(directory)
+        .with_context(|| format!("read {} {}", labels.0, directory.display()))?
     {
         let entry = entry?;
-        let name = entry.file_name();
-        if !name.to_string_lossy().starts_with(".generation-") {
+        if !entry.file_name().to_string_lossy().starts_with(prefix) {
             continue;
         }
-        let metadata = fs::symlink_metadata(entry.path())
-            .with_context(|| format!("read self-cache temporary {}", entry.path().display()))?;
-        if metadata.modified()?.elapsed().is_ok_and(|age| age >= grace) {
-            if metadata.file_type().is_dir() {
-                fs::remove_dir_all(entry.path()).with_context(|| {
-                    format!("remove self-cache temporary {}", entry.path().display())
-                })?;
-            } else {
-                fs::remove_file(entry.path()).with_context(|| {
-                    format!("remove self-cache temporary {}", entry.path().display())
-                })?;
-            }
+        let path = entry.path();
+        let metadata = fs::symlink_metadata(&path)
+            .with_context(|| format!("read {} {}", labels.1, path.display()))?;
+        if !metadata.modified()?.elapsed().is_ok_and(|age| age >= grace) {
+            continue;
+        }
+        if metadata.file_type().is_dir() {
+            fs::remove_dir_all(&path)
+                .with_context(|| format!("remove {} {}", labels.1, path.display()))?;
+        } else {
+            fs::remove_file(&path)
+                .with_context(|| format!("remove {} {}", labels.1, path.display()))?;
         }
     }
     Ok(())
 }
 
+fn cleanup_temporaries(cache: &Path, grace: Duration) -> Result<()> {
+    cleanup_stale_prefixed(
+        cache,
+        ".generation-",
+        grace,
+        ("self-cache", "self-cache temporary"),
+    )
+}
+
 fn cleanup_locator_temporaries(root: &Path, grace: Duration) -> Result<()> {
-    let directory = layout::cache_dir(root)?;
-    for entry in fs::read_dir(&directory)
-        .with_context(|| format!("read self-cache locator directory {}", directory.display()))?
-    {
-        let entry = entry?;
-        let name = entry.file_name();
-        if !name.to_string_lossy().starts_with("active.") {
-            continue;
-        }
-        let metadata = fs::symlink_metadata(entry.path()).with_context(|| {
-            format!(
-                "read self-cache locator temporary {}",
-                entry.path().display()
-            )
-        })?;
-        if !metadata.modified()?.elapsed().is_ok_and(|age| age >= grace) {
-            continue;
-        }
-        if metadata.file_type().is_dir() {
-            fs::remove_dir_all(entry.path())?;
-        } else {
-            fs::remove_file(entry.path())?;
-        }
-    }
-    Ok(())
+    cleanup_stale_prefixed(
+        &layout::cache_dir(root)?,
+        "active.",
+        grace,
+        (
+            "self-cache locator directory",
+            "self-cache locator temporary",
+        ),
+    )
 }
 
 #[cfg(test)]

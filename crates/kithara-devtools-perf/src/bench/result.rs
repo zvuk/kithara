@@ -5,7 +5,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, ensure};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
 
 use crate::callback_tail::CallbackTailObservation;
@@ -234,6 +234,16 @@ pub(super) fn allocator_identities(other: &BTreeMap<String, Value>) -> Vec<Strin
         .collect()
 }
 
+fn assign_observation<T: DeserializeOwned>(
+    slot: &mut Option<T>,
+    name: &str,
+    value: Value,
+) -> Result<()> {
+    ensure!(slot.is_none(), "duplicate {name} observation");
+    *slot = Some(serde_json::from_value(value)?);
+    Ok(())
+}
+
 pub(super) fn read_observations(
     path: &Path,
     policy: AllocatorPolicy,
@@ -251,63 +261,25 @@ pub(super) fn read_observations(
         let record = super::observation::parse(line)
             .with_context(|| format!("parse owner observation in {}", path.display()))?;
         let observation: &mut Observation = observations.entry(record.identity).or_default();
-        if let Some(guard) = record.observation.get("guard") {
-            ensure!(observation.guard.is_none(), "duplicate guard observation");
-            observation.guard = Some(serde_json::from_value(guard.clone())?);
-        }
-        if let Some(heap) = record.observation.get("heap") {
-            ensure!(observation.heap.is_none(), "duplicate heap observation");
-            observation.heap = Some(serde_json::from_value(heap.clone())?);
-        }
-        if let Some(worker) = record.observation.get("worker") {
-            ensure!(observation.worker.is_none(), "duplicate worker observation");
-            observation.worker = Some(serde_json::from_value(worker.clone())?);
-        }
-        if let Some(phases) = record.observation.get("phases") {
-            ensure!(observation.phases.is_none(), "duplicate phases observation");
-            observation.phases = Some(serde_json::from_value(phases.clone())?);
-        }
-        if let Some(cpu) = record.observation.get("cpu") {
-            ensure!(observation.cpu.is_none(), "duplicate cpu observation");
-            observation.cpu = Some(serde_json::from_value(cpu.clone())?);
-        }
-        if let Some(frames) = record.observation.get("frames") {
-            ensure!(observation.frames.is_none(), "duplicate frames observation");
-            observation.frames = Some(serde_json::from_value(frames.clone())?);
-        }
-        if let Some(os_memory) = record.observation.get("os_memory") {
-            ensure!(
-                observation.os_memory.is_none(),
-                "duplicate os_memory observation"
-            );
-            observation.os_memory = Some(serde_json::from_value(os_memory.clone())?);
-        }
-        if let Some(callback_tail) = record.observation.get("callback_tail") {
-            ensure!(
-                observation.callback_tail.is_none(),
-                "duplicate callback_tail observation"
-            );
-            observation.callback_tail = Some(serde_json::from_value(callback_tail.clone())?);
-        }
-        for (name, value) in &record.observation {
-            if !matches!(
-                name.as_str(),
-                "guard"
-                    | "heap"
-                    | "worker"
-                    | "phases"
-                    | "cpu"
-                    | "frames"
-                    | "os_memory"
-                    | "callback_tail"
-            ) {
-                ensure!(
-                    observation
-                        .other
-                        .insert(name.clone(), value.clone())
-                        .is_none(),
-                    "duplicate {name} observation"
-                );
+        for (name, value) in record.observation {
+            match name.as_str() {
+                "guard" => assign_observation(&mut observation.guard, &name, value)?,
+                "heap" => assign_observation(&mut observation.heap, &name, value)?,
+                "worker" => assign_observation(&mut observation.worker, &name, value)?,
+                "phases" => assign_observation(&mut observation.phases, &name, value)?,
+                "cpu" => assign_observation(&mut observation.cpu, &name, value)?,
+                "frames" => assign_observation(&mut observation.frames, &name, value)?,
+                "os_memory" => assign_observation(&mut observation.os_memory, &name, value)?,
+                "callback_tail" => {
+                    assign_observation(&mut observation.callback_tail, &name, value)?;
+                }
+                _ => {
+                    ensure!(
+                        !observation.other.contains_key(&name),
+                        "duplicate {name} observation"
+                    );
+                    observation.other.insert(name, value);
+                }
             }
         }
     }

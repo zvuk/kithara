@@ -4,7 +4,10 @@ use syn::{
     visit::{self, Visit},
 };
 
-use super::graph::{Edge, EdgeKind, Evidence, EvidenceGraph, Node, NodeId, NodeKind};
+use super::{
+    calls::type_name,
+    graph::{Edge, EdgeKind, Evidence, EvidenceGraph, Node, NodeId, NodeKind},
+};
 
 pub(super) fn collect(
     package: &str,
@@ -270,16 +273,6 @@ impl<'ast> Visit<'ast> for OwnershipVisitor<'_> {
         visit::visit_item_struct(self, item);
         self.owner = previous;
     }
-}
-
-fn type_name(ty: &Type) -> String {
-    let Type::Path(path) = ty else {
-        return "?".to_string();
-    };
-    path.path
-        .segments
-        .last()
-        .map_or_else(|| "?".to_string(), |segment| segment.ident.to_string())
 }
 
 fn arc_inner(ty: &Type) -> Option<String> {

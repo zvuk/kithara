@@ -9,7 +9,6 @@ pub(super) const ARTIFACT_NOTE: &str = "Test unit written to ";
 pub(super) const INVOCATION_RECORD_ENV: &str = "KITHARA_FUZZ_INVOCATION_RECORD";
 pub(super) const INVOCATION_CHECKSUM_ENV: &str = "KITHARA_FUZZ_INVOCATION_CHECKSUM";
 pub(super) const DEFAULT_CAMPAIGN_SECONDS: u64 = 120;
-pub(super) const SHA256_BUF_BYTES: usize = 65_536;
 pub(super) const OUTCOME_PREFIX: &str = "outcome-";
 pub(super) const CUSTODY_PREFIX: &str = "custody-";
 pub(super) const CUSTODY_KIND: &str = "kithara.fuzz.custody";

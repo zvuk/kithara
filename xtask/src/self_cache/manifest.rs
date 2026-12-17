@@ -13,7 +13,7 @@ use super::{
     digest::TreeDigest,
     layout::{self, validate_relative},
 };
-use crate::{config::XtaskCacheConfig, consts};
+use crate::{config::XtaskCacheConfig, consts, digest::is_sha256_hex};
 
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -99,11 +99,11 @@ impl CacheManifest {
             "self-cache Git directory does not match"
         );
         ensure!(
-            valid_digest(&self.cache_config_digest),
+            is_sha256_hex(&self.cache_config_digest),
             "self-cache config digest is invalid"
         );
         ensure!(
-            valid_digest(&self.source_stamp),
+            is_sha256_hex(&self.source_stamp),
             "self-cache source stamp is invalid"
         );
         ensure!(
@@ -439,10 +439,6 @@ const fn build_profile() -> &'static str {
     } else {
         "release"
     }
-}
-
-fn valid_digest(value: &str) -> bool {
-    value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
 fn strictly_sorted(paths: &[PathBuf]) -> bool {

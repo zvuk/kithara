@@ -120,16 +120,26 @@ fn plugins_share_baselines_and_warm_verdicts_and_validate_before_execution() -> 
     Ok(())
 }
 
-struct FixScope;
+#[derive(Clone, Default)]
+struct FixScope {
+    apply_calls: Arc<AtomicUsize>,
+    fix_calls: Arc<AtomicUsize>,
+    run_calls: Arc<AtomicUsize>,
+}
 
 impl Check for FixScope {
     fn fix(&self, ctx: &CheckContext<'_>, apply: bool) -> Result<FixOutcome> {
         let path = ctx.workspace_root.join("tests/policy.rs");
+        self.fix_calls.fetch_add(1, Ordering::SeqCst);
+        self.apply_calls
+            .fetch_add(usize::from(apply), Ordering::SeqCst);
         ensure!(
-            apply && ctx.scan.rs_files(ctx.scope)?.contains(&path),
+            ctx.scan.rs_files(ctx.scope)?.contains(&path),
             "fix must see workspace sources"
         );
-        ctx.scan.write(&path, "fn fixed() {}\n".into())?;
+        if apply {
+            ctx.scan.write(&path, "fn fixed() {}\n".into())?;
+        }
         Ok(FixOutcome {
             writes: 1,
             ..FixOutcome::default()
@@ -149,6 +159,7 @@ impl Check for FixScope {
     }
 
     fn run(&self, _ctx: &CheckContext<'_>) -> Result<Vec<Violation>> {
+        self.run_calls.fetch_add(1, Ordering::SeqCst);
         Ok(Vec::new())
     }
 }
@@ -182,7 +193,7 @@ fn arch_and_style_fixes_use_the_registered_scan_policy() -> Result<()> {
     ] {
         fs::write(&path, "fn original() {}\n")?;
         let mut plugins = PluginRegistry::default();
-        plugins.add_check(namespace, FixScope);
+        plugins.add_check(namespace, FixScope::default());
         run_with_plugins(
             &CoreCommand::Lint(LintArgs {
                 command: Some(command),
@@ -199,6 +210,51 @@ fn arch_and_style_fixes_use_the_registered_scan_policy() -> Result<()> {
             "fn fixed() {}\n",
             "{namespace:?}"
         );
+    }
+    Ok(())
+}
+
+#[test]
+fn arch_fix_preview_does_not_run_checks_or_write_sources_baselines_and_reports() -> Result<()> {
+    for update_baseline in [false, true] {
+        let (dir, ctx) = workspace()?;
+        fs::create_dir(dir.path().join("tests"))?;
+        fs::create_dir_all(dir.path().join(".config/arch"))?;
+        let path = dir.path().join("tests/policy.rs");
+        let baseline = dir.path().join(".config/arch/baseline.toml");
+        let report = dir.path().join("arch-report.md");
+        let source = b"fn original() {}\n";
+        let baseline_source = b"# dry-run baseline sentinel\n";
+        fs::write(&path, source)?;
+        fs::write(&baseline, baseline_source)?;
+        let check = FixScope::default();
+        let mut plugins = PluginRegistry::default();
+        plugins.add_check(Namespace::Arch, check.clone());
+        run_with_plugins(
+            &CoreCommand::Lint(LintArgs {
+                command: Some(LintCommand::Arch(ArchArgs {
+                    config_dir: ".config/arch".into(),
+                    check: vec!["fix_scope".into()],
+                    fix: true,
+                    apply: false,
+                    report: (!update_baseline).then(|| report.clone()),
+                    update_baseline,
+                    ..ArchArgs::default()
+                })),
+                crates: Vec::new(),
+                paths: Vec::new(),
+                allow_dirty: true,
+                fix: false,
+            }),
+            &ctx,
+            &plugins,
+        )?;
+        assert_eq!(check.fix_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(check.apply_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(check.run_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(fs::read(&path)?.as_slice(), source);
+        assert_eq!(fs::read(&baseline)?.as_slice(), baseline_source);
+        assert!(!report.exists());
     }
     Ok(())
 }

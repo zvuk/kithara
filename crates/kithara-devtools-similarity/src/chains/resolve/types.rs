@@ -2,7 +2,7 @@ use syn::{GenericArgument, PathArguments, Type, TypeParamBound};
 
 use super::{Resolver, TypeDef, consts, dedup};
 use crate::chains::{
-    facts::{AliasFact, path_segs},
+    facts::{AliasFact, path_segment_names},
     ty::{Bindings, Scope, Ty},
 };
 
@@ -174,7 +174,7 @@ impl Resolver<'_> {
         bindings: &Bindings,
         depth: usize,
     ) -> Vec<Ty> {
-        let segs = path_segs(path);
+        let segs = path_segment_names(path);
         if let [name] = segs.as_slice()
             && path.leading_colon.is_none()
         {

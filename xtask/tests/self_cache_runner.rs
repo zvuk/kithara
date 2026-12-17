@@ -198,21 +198,27 @@ exit 98
         Ok(())
     }
 
-    fn bootstrap_command(&self) -> Command {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_xtask"));
+    fn apply_base_env(&self, command: &mut Command) -> Result<()> {
         command
-            .args(["self-cache", "bootstrap"])
-            .current_dir(&self.root)
             .env("CI", "")
             .env("CI_JOB_ID", "")
             .env("GITHUB_RUN_ID", "")
-            .env_remove("KITHARA_BOOTSTRAP_TARGET")
-            .env("PATH", self.fake_path().expect("fixture PATH"))
-            .env("CARGO_TARGET_DIR", &self.target)
             .env("CARGO", env!("CARGO"))
             .env("CARGO_HOME", &self.cargo_home)
             .env("RUSTC_WRAPPER", "")
             .env("RUSTC_WORKSPACE_WRAPPER", "")
+            .env("PATH", self.fake_path()?);
+        Ok(())
+    }
+
+    fn bootstrap_command(&self) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_xtask"));
+        self.apply_base_env(&mut command).expect("fixture PATH");
+        command
+            .args(["self-cache", "bootstrap"])
+            .current_dir(&self.root)
+            .env_remove("KITHARA_BOOTSTRAP_TARGET")
+            .env("CARGO_TARGET_DIR", &self.target)
             .env(
                 "KACHE_HOST_CONFIG",
                 self._temp.path().join("kache-host.toml"),
@@ -286,18 +292,11 @@ exit 98
     fn cached_command(&self, root: &Path, args: &[&str], target: Option<&Path>) -> Result<Command> {
         let fake_cargo = self.fake_bin.join("cargo");
         let mut command = Command::new(self.active_binary()?);
+        self.apply_base_env(&mut command)?;
         command
             .args(args)
             .current_dir(root)
-            .env("CI", "")
-            .env("CI_JOB_ID", "")
-            .env("GITHUB_RUN_ID", "")
-            .env("CARGO", env!("CARGO"))
-            .env("CARGO_HOME", &self.cargo_home)
-            .env("RUSTC_WRAPPER", "")
-            .env("RUSTC_WORKSPACE_WRAPPER", "")
             .env("XTASK_SELF_CACHE_CARGO", &fake_cargo)
-            .env("PATH", self.fake_path()?)
             .env("SELF_CACHE_CARGO_LOG", &self.cargo_log)
             .env("SELF_CACHE_GIT_LOG", &self.git_log)
             .stdin(Stdio::null());

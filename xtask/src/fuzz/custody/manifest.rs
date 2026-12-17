@@ -2,7 +2,6 @@ use std::{
     collections::BTreeSet,
     env, fs,
     path::{Component, Path, PathBuf},
-    time::{SystemTime, UNIX_EPOCH},
 };
 
 use anyhow::{Context, Result, bail, ensure};
@@ -167,7 +166,7 @@ pub(crate) fn verify(envelope: &Path, manifest: &CustodyManifest) -> Result<()> 
             entry.path
         );
         ensure!(
-            record::sha256_file(&full)? == entry.sha256,
+            crate::digest::file_sha256(&full)? == entry.sha256,
             "member `{}` misses its checksum",
             entry.path
         );
@@ -344,7 +343,7 @@ fn member(envelope: &Path, relative: &str, role: MemberRole) -> Result<Member> {
         path: relative.to_owned(),
         role,
         bytes: fs::metadata(&full)?.len(),
-        sha256: record::sha256_file(&full)?,
+        sha256: crate::digest::file_sha256(&full)?,
     })
 }
 
@@ -419,9 +418,7 @@ fn origin() -> Origin {
 }
 
 fn now_secs() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |elapsed| elapsed.as_secs())
+    kithara_devtools::common::timestamp::unix_now_secs()
 }
 
 #[cfg(test)]
