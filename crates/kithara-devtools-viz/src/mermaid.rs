@@ -6,8 +6,8 @@ use std::{
 use anyhow::{Result, bail};
 
 use super::{
-    graph::{EdgeKind, NodeId, NodeKind},
-    view::{DetailLevel, DiagramEdge, DiagramModel, DiagramNode, EvidenceStyle},
+    graph::{self, NodeId, NodeKind},
+    view::{DetailLevel, DiagramEdge, DiagramModel, DiagramNode, EvidenceStyle, merge_edge},
 };
 
 pub(crate) struct DiagramSet {
@@ -89,14 +89,28 @@ pub(crate) fn render_set(model: &DiagramModel, details: Vec<DetailDiagram>) -> R
         });
     }
 
-    let children = model_children(model);
+    let nodes = model
+        .nodes
+        .iter()
+        .map(|node| (&node.id, node))
+        .collect::<BTreeMap<_, _>>();
+    let parents = model
+        .nodes
+        .iter()
+        .filter_map(|node| {
+            node.parent
+                .as_ref()
+                .map(|parent| (node.id.clone(), parent.clone()))
+        })
+        .collect::<BTreeMap<_, _>>();
+    let children = model_children(model, &nodes);
     let roots = model
         .nodes
         .iter()
         .filter(|node| {
             node.parent
                 .as_ref()
-                .is_none_or(|parent| !model.nodes.iter().any(|candidate| &candidate.id == parent))
+                .is_none_or(|parent| !nodes.contains_key(parent))
         })
         .map(|node| node.id.clone())
         .collect::<BTreeSet<_>>();
@@ -106,7 +120,7 @@ pub(crate) fn render_set(model: &DiagramModel, details: Vec<DetailDiagram>) -> R
             index_nodes.extend(descendants.iter().cloned());
         }
     }
-    let index = render(&reproject(model, &index_nodes))?;
+    let index = render(&reproject(model, &parents, &index_nodes))?;
 
     let mut covered = index_nodes;
     let mut pages = Vec::new();
@@ -117,9 +131,9 @@ pub(crate) fn render_set(model: &DiagramModel, details: Vec<DetailDiagram>) -> R
         let visible = descendants.iter().cloned().collect::<BTreeSet<_>>();
         covered.extend(visible.iter().cloned());
         let suffix = node_id(&node.id).trim_start_matches("n_").to_string();
-        let page_model = reproject(model, &visible);
+        let page_model = reproject(model, &parents, &visible);
         pages.push(DiagramPage {
-            label: contour_label(model, &node.id),
+            label: contour_label(&nodes, &node.id),
             path: format!("contours/{suffix}"),
             parent: None,
             document_file: format!("contours/{suffix}.md"),
@@ -234,7 +248,11 @@ pub(crate) fn render(model: &DiagramModel) -> Result<String> {
         if subgraphs.contains(&node.id) {
             continue;
         }
-        writeln!(output, "    class {rendered_id} {}", style_name(node.style))?;
+        writeln!(
+            output,
+            "    class {rendered_id} {}",
+            node.style.style_name()
+        )?;
         if let Some(location) = &node.location {
             writeln!(
                 output,
@@ -247,18 +265,16 @@ pub(crate) fn render(model: &DiagramModel) -> Result<String> {
     Ok(output)
 }
 
-fn model_children(model: &DiagramModel) -> BTreeMap<NodeId, Vec<NodeId>> {
-    let visible = model
-        .nodes
-        .iter()
-        .map(|node| node.id.clone())
-        .collect::<BTreeSet<_>>();
+fn model_children(
+    model: &DiagramModel,
+    nodes: &BTreeMap<&NodeId, &DiagramNode>,
+) -> BTreeMap<NodeId, Vec<NodeId>> {
     let mut children = BTreeMap::<NodeId, Vec<NodeId>>::new();
     for node in &model.nodes {
         if let Some(parent) = node
             .parent
             .as_ref()
-            .filter(|parent| visible.contains(*parent))
+            .filter(|parent| nodes.contains_key(*parent))
         {
             children
                 .entry(parent.clone())
@@ -272,48 +288,23 @@ fn model_children(model: &DiagramModel) -> BTreeMap<NodeId, Vec<NodeId>> {
     children
 }
 
-fn reproject(model: &DiagramModel, visible: &BTreeSet<NodeId>) -> DiagramModel {
-    let parents = model
-        .nodes
-        .iter()
-        .filter_map(|node| {
-            node.parent
-                .as_ref()
-                .map(|parent| (node.id.clone(), parent.clone()))
-        })
-        .collect::<BTreeMap<_, _>>();
+fn reproject(
+    model: &DiagramModel,
+    parents: &BTreeMap<NodeId, NodeId>,
+    visible: &BTreeSet<NodeId>,
+) -> DiagramModel {
     let mut edges = BTreeMap::new();
     for edge in &model.edges {
-        let Some(source) = nearest_selected(&edge.source, visible, &parents) else {
+        let Some(source) = graph::nearest_listed_ancestor(&edge.source, visible, parents) else {
             continue;
         };
-        let Some(target) = nearest_selected(&edge.target, visible, &parents) else {
+        let Some(target) = graph::nearest_listed_ancestor(&edge.target, visible, parents) else {
             continue;
         };
         if source == target {
             continue;
         }
-        edges
-            .entry((source.clone(), target.clone(), edge.kind))
-            .and_modify(|current: &mut DiagramEdge| {
-                current.style = merge_style(current.style, edge.style);
-                current.count += edge.count;
-                current.details.extend(edge.details.iter().cloned());
-                current.details.sort();
-                current.details.dedup();
-                current.origins.extend(edge.origins.iter().cloned());
-                current.origins.sort();
-                current.origins.dedup();
-            })
-            .or_insert_with(|| DiagramEdge {
-                source,
-                target,
-                kind: edge.kind,
-                style: edge.style,
-                count: edge.count,
-                details: edge.details.clone(),
-                origins: edge.origins.clone(),
-            });
+        merge_edge(&mut edges, source, target, edge);
     }
     DiagramModel {
         kind: model.kind,
@@ -339,30 +330,7 @@ fn reproject(model: &DiagramModel, visible: &BTreeSet<NodeId>) -> DiagramModel {
     }
 }
 
-fn nearest_selected(
-    id: &NodeId,
-    visible: &BTreeSet<NodeId>,
-    parents: &BTreeMap<NodeId, NodeId>,
-) -> Option<NodeId> {
-    let mut current = id;
-    let mut seen = BTreeSet::new();
-    loop {
-        if visible.contains(current) {
-            return Some(current.clone());
-        }
-        if !seen.insert(current.clone()) {
-            return None;
-        }
-        current = parents.get(current)?;
-    }
-}
-
-fn contour_label(model: &DiagramModel, id: &NodeId) -> String {
-    let nodes = model
-        .nodes
-        .iter()
-        .map(|node| (&node.id, node))
-        .collect::<BTreeMap<_, _>>();
+fn contour_label(nodes: &BTreeMap<&NodeId, &DiagramNode>, id: &NodeId) -> String {
     let mut labels = Vec::new();
     let mut current = Some(id);
     while let Some(node_id) = current {
@@ -374,22 +342,6 @@ fn contour_label(model: &DiagramModel, id: &NodeId) -> String {
     }
     labels.reverse();
     labels.join(" / ")
-}
-
-const fn merge_style(left: EvidenceStyle, right: EvidenceStyle) -> EvidenceStyle {
-    use EvidenceStyle::{
-        Candidate, Conditional, Conflicting, Manual, Observed, Resolved, Unresolved,
-    };
-
-    match (left, right) {
-        (Conflicting, _) | (_, Conflicting) => Conflicting,
-        (Unresolved, _) | (_, Unresolved) => Unresolved,
-        (Manual, _) | (_, Manual) => Manual,
-        (Observed, _) | (_, Observed) => Observed,
-        (Candidate, _) | (_, Candidate) => Candidate,
-        (Conditional, _) | (_, Conditional) => Conditional,
-        (Resolved, Resolved) => Resolved,
-    }
 }
 
 fn render_nodes(
@@ -541,36 +493,11 @@ fn escape_link(link: &str) -> String {
 }
 
 fn edge_label(edge: &DiagramEdge) -> String {
-    let label = match edge.kind {
-        EdgeKind::Contains => "contains",
-        EdgeKind::DependsOn => "depends on",
-        EdgeKind::Implements => "implements",
-        EdgeKind::Starts => "starts",
-        EdgeKind::Calls => "calls",
-        EdgeKind::Spawns => "spawns",
-        EdgeKind::Constructs => "constructs",
-        EdgeKind::Clones => "clones",
-        EdgeKind::Stores => "stores",
-        EdgeKind::Transfers => "transfers",
-        EdgeKind::Sends => "sends",
-        EdgeKind::Drops => "drops",
-    };
+    let label = edge.kind.relation_label();
     if edge.count > 1 {
         format!("{label} x{}", edge.count)
     } else {
         label.to_string()
-    }
-}
-
-const fn style_name(style: EvidenceStyle) -> &'static str {
-    match style {
-        EvidenceStyle::Resolved => "resolved",
-        EvidenceStyle::Conditional => "conditional",
-        EvidenceStyle::Observed => "observed",
-        EvidenceStyle::Manual => "manual",
-        EvidenceStyle::Candidate => "candidate",
-        EvidenceStyle::Unresolved => "unresolved",
-        EvidenceStyle::Conflicting => "conflicting",
     }
 }
 

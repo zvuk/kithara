@@ -10,6 +10,7 @@ use glob::Pattern;
 use kithara_devtools_context::{
     Ctx,
     common::{project::QualityAssessmentToolPolicyConfig, scope::Scope as RatchetScope},
+    io::relative_display_path as relative,
 };
 use kithara_devtools_ratchet::{
     baseline::Baseline,
@@ -24,6 +25,7 @@ use super::{
         AnalysisStatus, Assessment, BaselineComparison, CoverageStatus, Finding, Scope,
         StageEvidence, StageStatus, Summary, ToolCoverage, Verdict,
     },
+    orchestrator::{self, DepthScope, ToolExpectation},
 };
 use crate::consts;
 
@@ -494,8 +496,8 @@ fn tool_coverage(
     adapted: &[CoverageEvidence],
 ) -> Vec<ToolCoverage> {
     let mut coverage = base_coverage(ctx);
-    append_core_coverage(&mut coverage);
-    append_deep_coverage(&mut coverage, args);
+    let expectations = orchestrator::tool_expectations(ctx);
+    append_expected_coverage(&mut coverage, args, &expectations);
     apply_tool_policy(
         &mut coverage,
         &ctx.config.quality.assessment.not_applicable_tools,
@@ -536,114 +538,46 @@ fn base_coverage(ctx: &Ctx) -> Vec<ToolCoverage> {
     coverage
 }
 
-fn append_core_coverage(coverage: &mut Vec<ToolCoverage>) {
-    for name in [
-        "rustfmt",
-        "cargo-sort",
-        "taplo",
-        "tidy-json",
-        "md-formatter",
-        "cargo-check",
-        "clippy",
-        "rustdoc",
-        "ast-grep",
-        "typos",
-        "cargo-modules-orphans",
-        "manifest-hygiene",
-        "quality-report",
-        "rstest-audit",
-        "unimock-check",
-        "trait-mock-audit",
-        "trait-mock-exceptions",
-        "workspace-tests",
-        "cargo-nextest",
-        "doc-tests",
-    ] {
-        coverage.push(tool(
-            name,
-            CoverageStatus::EvidenceGap,
-            None,
-            "the current assessment has not produced this standard-stage evidence",
-            Vec::new(),
-        ));
+fn append_expected_coverage(
+    coverage: &mut Vec<ToolCoverage>,
+    args: &AssessArgs,
+    expectations: &[ToolExpectation],
+) {
+    for expectation in expectations {
+        let (status, note) = expectation_initial_state(expectation, args);
+        let owner = expectation.owner.as_deref();
+        for tool_name in std::iter::once(expectation.tool.as_str())
+            .chain(expectation.aliases.iter().map(String::as_str))
+        {
+            insert_missing_coverage(coverage, tool(tool_name, status, owner, note, Vec::new()));
+        }
     }
 }
 
-fn append_deep_coverage(coverage: &mut Vec<ToolCoverage>, args: &AssessArgs) {
-    let deep_only = [
-        "extended-clippy",
-        "cargo-deny",
-        "cargo-machete",
-        "cargo-shear",
-        "cargo-hack",
-        "cargo-semver-checks",
-        "cargo-geiger",
-        "lockbud",
-        "cha",
-        "rustqual",
-        "pmat",
-        "cargo-dupes",
-        "cargo-public-api",
-        "cargo-bloat",
-        "selenium-tests",
-        "feature-gate",
-        "cargo-llvm-cov",
-        "cargo-crap",
-        "cargo-mutants",
-        "loom",
-        "rtsan",
-        "perf-suite",
-        "perf-compare",
-        "benchmarks",
-        "memory",
-        "wasm-check",
-        "wasm-build",
-        "wasm-tests",
-        "wasm-size",
-        "wasm-slim",
-        "apple-build",
-        "apple-xcframework",
-        "apple-docs",
-        "android-build",
-        "android-aar",
-    ];
-    for name in deep_only {
-        let excluded_by_profile = args.profile == AssessmentProfile::Product
-            && matches!(name, "selenium-tests" | "feature-gate");
-        let status = if args.depth == AssessmentDepth::Standard || excluded_by_profile {
-            CoverageStatus::NotApplicable
-        } else {
-            CoverageStatus::EvidenceGap
-        };
-        coverage.push(tool(
-            name,
-            status,
-            None,
-            if excluded_by_profile {
-                "excluded by the product profile"
-            } else if args.depth == AssessmentDepth::Standard {
-                "deep profile only"
-            } else {
-                "deep evidence must be executed or supplied"
-            },
-            Vec::new(),
-        ));
+fn expectation_initial_state<'a>(
+    expectation: &'a ToolExpectation,
+    args: &AssessArgs,
+) -> (CoverageStatus, &'a str) {
+    if !expectation.profile.applies(args.profile) {
+        let note = expectation
+            .product_exclusion_note
+            .as_deref()
+            .unwrap_or("excluded by the product profile");
+        return (CoverageStatus::NotApplicable, note);
     }
-    if args.profile == AssessmentProfile::Product {
-        coverage.push(tool(
-            "integration-test-surfaces",
-            CoverageStatus::NotApplicable,
-            None,
-            "excluded by the product profile",
-            Vec::new(),
-        ));
-        coverage.push(tool(
-            "tooling-surfaces",
-            CoverageStatus::NotApplicable,
-            None,
-            "xtask, devtools, and test utilities are excluded by the product profile",
-            Vec::new(),
-        ));
+    if !expectation.depth.applies(args.depth) {
+        return (CoverageStatus::NotApplicable, "deep profile only");
+    }
+    let note = match expectation.depth {
+        DepthScope::All => "the current assessment has not produced this standard-stage evidence",
+        DepthScope::DeepOnly => "deep evidence must be executed or supplied",
+    };
+    (CoverageStatus::EvidenceGap, note)
+}
+
+fn insert_missing_coverage(coverage: &mut Vec<ToolCoverage>, entry: ToolCoverage) {
+    if !coverage.iter().any(|existing| existing.tool == entry.tool) {
+        coverage.push(entry);
     }
 }
 
@@ -844,16 +778,51 @@ fn normalize(path: &Path) -> String {
     path.to_string_lossy().replace('\\', "/")
 }
 
-fn relative(root: &Path, path: &Path) -> String {
-    path.strip_prefix(root)
-        .unwrap_or(path)
-        .to_string_lossy()
-        .replace('\\', "/")
-}
-
 #[cfg(test)]
 mod tests {
+    use tempfile::tempdir;
+
     use super::*;
+
+    fn test_workspace(config: &str) -> (tempfile::TempDir, Ctx) {
+        let temp = tempdir().expect("tempdir");
+        let root = temp.path();
+        fs::write(
+            root.join("Cargo.toml"),
+            "[workspace]\nmembers = [\"demo\"]\nresolver = \"3\"\n",
+        )
+        .expect("workspace manifest");
+        fs::create_dir_all(root.join("demo/src")).expect("source directory");
+        fs::write(
+            root.join("demo/Cargo.toml"),
+            "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+        )
+        .expect("package manifest");
+        fs::write(root.join("demo/src/lib.rs"), "pub struct Demo;\n").expect("source");
+        fs::create_dir_all(root.join(".config")).expect("config directory");
+        fs::write(root.join(".config/xtask.toml"), config).expect("xtask config");
+        let ctx = Ctx::load_from_manifest(&root.join("Cargo.toml")).expect("context");
+        (temp, ctx)
+    }
+
+    const fn assess_args(depth: AssessmentDepth, profile: AssessmentProfile) -> AssessArgs {
+        AssessArgs {
+            depth,
+            profile,
+            baseline: None,
+            krate: None,
+            module: None,
+            reuse_existing: true,
+        }
+    }
+
+    fn coverage_status(coverage: &[ToolCoverage], tool_name: &str) -> CoverageStatus {
+        coverage
+            .iter()
+            .find(|entry| entry.tool == tool_name)
+            .unwrap_or_else(|| panic!("missing coverage entry for `{tool_name}`"))
+            .status
+    }
 
     #[test]
     fn scope_threshold_is_proportional_and_never_zero() {
@@ -863,49 +832,191 @@ mod tests {
     }
 
     #[test]
-    fn standard_depth_marks_heavy_tools_not_applicable() {
-        let args = AssessArgs {
-            profile: AssessmentProfile::Product,
-            depth: AssessmentDepth::Standard,
-            krate: None,
-            module: None,
-            baseline: None,
-            reuse_existing: false,
-        };
-        let mut coverage = Vec::new();
+    fn coverage_matrix_covers_standard_and_deep_across_product_and_complete() {
+        let (_temp, ctx) = test_workspace(
+            r#"
+[[quality.assessment.deep_stages]]
+name = "coverage-risk"
+command = ["just", "quality", "coverage-risk"]
+tools = ["cargo-llvm-cov", "cargo-crap"]
 
-        append_deep_coverage(&mut coverage, &args);
+[[quality.assessment.deep_stages]]
+name = "selenium-firefox"
+command = ["just", "test", "run", "--lane=selenium-firefox"]
+tools = ["selenium-tests"]
+complete_only = true
+"#,
+        );
 
-        for tool_name in ["cargo-deny", "cargo-crap", "cargo-mutants", "apple-build"] {
-            let entry = coverage
-                .iter()
-                .find(|entry| entry.tool == tool_name)
-                .expect("deep tool coverage");
-            assert_eq!(entry.status, CoverageStatus::NotApplicable);
-        }
+        let standard_product = tool_coverage(
+            &assess_args(AssessmentDepth::Standard, AssessmentProfile::Product),
+            &ctx,
+            &[],
+            &[],
+        );
+        assert_eq!(
+            coverage_status(&standard_product, "clippy"),
+            CoverageStatus::EvidenceGap
+        );
+        assert_eq!(
+            coverage_status(&standard_product, "cargo-deny"),
+            CoverageStatus::NotApplicable
+        );
+        assert_eq!(
+            coverage_status(&standard_product, "cargo-crap"),
+            CoverageStatus::NotApplicable
+        );
+        assert_eq!(
+            coverage_status(&standard_product, "cargo-shear"),
+            CoverageStatus::NotApplicable
+        );
+        assert_eq!(
+            coverage_status(&standard_product, "selenium-tests"),
+            CoverageStatus::NotApplicable
+        );
+        assert_eq!(
+            coverage_status(&standard_product, "integration-test-surfaces"),
+            CoverageStatus::NotApplicable
+        );
+        assert_eq!(
+            coverage_status(&standard_product, "tooling-surfaces"),
+            CoverageStatus::NotApplicable
+        );
+
+        let standard_complete = tool_coverage(
+            &assess_args(AssessmentDepth::Standard, AssessmentProfile::Complete),
+            &ctx,
+            &[],
+            &[],
+        );
+        assert_eq!(
+            coverage_status(&standard_complete, "clippy"),
+            CoverageStatus::EvidenceGap
+        );
+        assert_eq!(
+            coverage_status(&standard_complete, "cargo-deny"),
+            CoverageStatus::NotApplicable
+        );
+        assert_eq!(
+            coverage_status(&standard_complete, "selenium-tests"),
+            CoverageStatus::NotApplicable
+        );
+        assert_eq!(
+            coverage_status(&standard_complete, "integration-test-surfaces"),
+            CoverageStatus::EvidenceGap
+        );
+        assert_eq!(
+            coverage_status(&standard_complete, "tooling-surfaces"),
+            CoverageStatus::EvidenceGap
+        );
+
+        let deep_product = tool_coverage(
+            &assess_args(AssessmentDepth::Deep, AssessmentProfile::Product),
+            &ctx,
+            &[],
+            &[],
+        );
+        assert_eq!(
+            coverage_status(&deep_product, "cargo-deny"),
+            CoverageStatus::EvidenceGap
+        );
+        assert_eq!(
+            coverage_status(&deep_product, "cargo-crap"),
+            CoverageStatus::EvidenceGap
+        );
+        assert_eq!(
+            coverage_status(&deep_product, "cargo-shear"),
+            CoverageStatus::EvidenceGap
+        );
+        assert_eq!(
+            coverage_status(&deep_product, "selenium-tests"),
+            CoverageStatus::NotApplicable
+        );
+        assert_eq!(
+            coverage_status(&deep_product, "integration-test-surfaces"),
+            CoverageStatus::NotApplicable
+        );
+
+        let deep_complete = tool_coverage(
+            &assess_args(AssessmentDepth::Deep, AssessmentProfile::Complete),
+            &ctx,
+            &[],
+            &[],
+        );
+        assert_eq!(
+            coverage_status(&deep_complete, "cargo-deny"),
+            CoverageStatus::EvidenceGap
+        );
+        assert_eq!(
+            coverage_status(&deep_complete, "cargo-crap"),
+            CoverageStatus::EvidenceGap
+        );
+        assert_eq!(
+            coverage_status(&deep_complete, "cargo-shear"),
+            CoverageStatus::EvidenceGap
+        );
+        assert_eq!(
+            coverage_status(&deep_complete, "selenium-tests"),
+            CoverageStatus::EvidenceGap
+        );
+        assert_eq!(
+            coverage_status(&deep_complete, "integration-test-surfaces"),
+            CoverageStatus::EvidenceGap
+        );
+    }
+
+    #[test]
+    fn unavailable_platform_deep_stage_remains_evidence_gap() {
+        let (_temp, ctx) = test_workspace(
+            r#"
+[[quality.assessment.deep_stages]]
+name = "apple-build"
+command = ["just", "platform", "apple", "single"]
+tools = ["apple-build"]
+platforms = ["unavailable-os"]
+"#,
+        );
+
+        let deep = tool_coverage(
+            &assess_args(AssessmentDepth::Deep, AssessmentProfile::Product),
+            &ctx,
+            &[],
+            &[],
+        );
+        assert_eq!(
+            coverage_status(&deep, "apple-build"),
+            CoverageStatus::EvidenceGap
+        );
+        let gaps = coverage_gap_findings(&deep, "workspace", &[]);
+        assert!(gaps.iter().any(|finding| finding.tool == "apple-build"));
+
+        let standard = tool_coverage(
+            &assess_args(AssessmentDepth::Standard, AssessmentProfile::Product),
+            &ctx,
+            &[],
+            &[],
+        );
+        assert_eq!(
+            coverage_status(&standard, "apple-build"),
+            CoverageStatus::NotApplicable
+        );
     }
 
     #[test]
     fn project_policy_marks_deep_tool_not_applicable() {
-        let mut coverage = Vec::new();
-        append_deep_coverage(
-            &mut coverage,
-            &AssessArgs {
-                profile: AssessmentProfile::Complete,
-                depth: AssessmentDepth::Deep,
-                krate: None,
-                module: None,
-                baseline: None,
-                reuse_existing: false,
-            },
+        let (_temp, ctx) = test_workspace(
+            r#"
+[[quality.assessment.not_applicable_tools]]
+tool = "cargo-mutants"
+reason = "not actionable for this workspace"
+"#,
         );
 
-        apply_tool_policy(
-            &mut coverage,
-            &[QualityAssessmentToolPolicyConfig {
-                tool: "cargo-mutants".to_owned(),
-                reason: "not actionable for this workspace".to_owned(),
-            }],
+        let coverage = tool_coverage(
+            &assess_args(AssessmentDepth::Deep, AssessmentProfile::Complete),
+            &ctx,
+            &[],
+            &[],
         );
 
         let entry = coverage
@@ -918,17 +1029,98 @@ mod tests {
     }
 
     #[test]
+    fn reused_compatible_evidence_upgrades_gap_to_reused_and_covered_by() {
+        let (temp, ctx) = test_workspace("");
+        let root = temp.path();
+        fs::create_dir_all(root.join(".config/arch")).expect("arch baseline dir");
+        fs::write(
+            root.join(".config/arch/baseline.toml"),
+            "schema_version = 1\n",
+        )
+        .expect("arch baseline");
+        let source = capture_source(&ctx).expect("capture source");
+        let arch_dir = root.join("target/architecture").join(source.directory());
+        let sim_dir = root.join("target/similarity").join(source.directory());
+        fs::create_dir_all(&arch_dir).expect("architecture dir");
+        fs::create_dir_all(&sim_dir).expect("similarity dir");
+        fs::write(
+            arch_dir.join("manifest.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "schema_version": 5,
+                "status": "complete",
+                "source_identity": &source,
+                "package": null,
+                "module": null,
+                "filters": { "exclude_crates": [], "exclude_modules": [] }
+            }))
+            .expect("architecture manifest JSON"),
+        )
+        .expect("architecture manifest");
+        fs::write(arch_dir.join("metrics.json"), r#"{"scope":{"crates":[]}}"#).expect("metrics");
+        fs::write(
+            sim_dir.join("manifest.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "schema_version": 3,
+                "status": "clean",
+                "source_identity": &source,
+                "profile": "strict",
+                "include_default_excluded": true,
+                "roots": ["demo"]
+            }))
+            .expect("similarity manifest JSON"),
+        )
+        .expect("similarity manifest");
+        fs::write(sim_dir.join("report.json"), r#"{"candidates":[]}"#).expect("report");
+
+        let args = assess_args(AssessmentDepth::Standard, AssessmentProfile::Complete);
+        let assessment = collect(&args, &ctx, &source, &[]).expect("collect reused");
+
+        assert_eq!(
+            coverage_status(&assessment.tool_coverage, "arch-lint"),
+            CoverageStatus::Reused
+        );
+        assert_eq!(
+            coverage_status(&assessment.tool_coverage, "architecture"),
+            CoverageStatus::Reused
+        );
+        assert_eq!(
+            coverage_status(&assessment.tool_coverage, "similarity-native"),
+            CoverageStatus::Reused
+        );
+        assert_eq!(
+            coverage_status(&assessment.tool_coverage, "similarity-rs"),
+            CoverageStatus::Reused
+        );
+        assert_eq!(
+            coverage_status(&assessment.tool_coverage, "cargo-depgraph"),
+            CoverageStatus::CoveredBy
+        );
+        assert_eq!(
+            coverage_status(&assessment.tool_coverage, "cargo-modules-structure"),
+            CoverageStatus::CoveredBy
+        );
+        assert_eq!(
+            coverage_status(&assessment.tool_coverage, "integration-test-surfaces"),
+            CoverageStatus::CoveredBy
+        );
+        assert_eq!(
+            coverage_status(&assessment.tool_coverage, "tooling-surfaces"),
+            CoverageStatus::CoveredBy
+        );
+    }
+
+    #[test]
     fn failing_hard_stage_is_a_hard_invariant() {
         let stage = StageEvidence {
+            exit_code: Some(1),
+            status: StageStatus::Findings,
+            log: "target/logs/clippy.log".to_owned(),
             name: "clippy".to_owned(),
+            note: "stage exited with findings".to_owned(),
             command: vec!["cargo".to_owned(), "clippy".to_owned()],
+            evidence_artifacts: Vec::new(),
             tools: vec!["clippy".to_owned()],
             hard_invariant: true,
-            status: StageStatus::Findings,
-            exit_code: Some(1),
-            log: "target/logs/clippy.log".to_owned(),
-            evidence_artifacts: Vec::new(),
-            note: "stage exited with findings".to_owned(),
         };
 
         let findings = stage_findings(&[stage], "workspace");

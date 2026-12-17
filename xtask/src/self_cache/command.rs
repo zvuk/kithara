@@ -351,10 +351,6 @@ mod platform {
         os::unix::{fs::PermissionsExt, process::CommandExt},
         path::Path,
         process::{Child, ExitStatus},
-        sync::{
-            Arc,
-            atomic::{AtomicUsize, Ordering},
-        },
         thread,
         time::Instant,
     };
@@ -365,13 +361,9 @@ mod platform {
         sys::signal::{Signal, kill, killpg},
         unistd::{Pid, getppid},
     };
-    use signal_hook::{
-        SigId,
-        consts::signal::{SIGHUP, SIGINT, SIGQUIT, SIGTERM},
-        flag, low_level,
-    };
+    use signal_hook::consts::signal::{SIGHUP, SIGINT, SIGQUIT, SIGTERM};
 
-    use crate::consts;
+    use crate::{child::Cancel, consts};
 
     pub(super) fn build_worker(root: &Path, parent: u32, release: bool) -> Result<()> {
         ensure!(parent > 1, "invalid self-cache build parent process");
@@ -379,7 +371,7 @@ mod platform {
             parent_id()? == parent,
             "self-cache build parent changed before Cargo started"
         );
-        let signals = BuildSignals::install()?;
+        let signals = Cancel::install_signals(&[SIGHUP, SIGINT, SIGQUIT, SIGTERM])?;
         let mut command = super::cargo_build_command(root, release);
         command.process_group(0);
         super::run_cargo_build(root, &mut command, |child| {
@@ -395,10 +387,9 @@ mod platform {
         Ok(())
     }
 
-    fn supervise(child: &mut Child, parent: u32, signals: &BuildSignals) -> Result<ExitStatus> {
+    fn supervise(child: &mut Child, parent: u32, signals: &Cancel) -> Result<ExitStatus> {
         loop {
-            let signal = signals.pending.load(Ordering::SeqCst);
-            if signal != 0 {
+            if let Some(signal) = signals.signal() {
                 let signal = Signal::try_from(i32::try_from(signal)?)
                     .context("decode xtask self-cache cancellation signal")?;
                 terminate(child, signal)?;
@@ -487,39 +478,6 @@ mod platform {
 
     fn parent_id() -> Result<u32> {
         u32::try_from(getppid().as_raw()).context("convert self-cache build parent process id")
-    }
-
-    struct BuildSignals {
-        pending: Arc<AtomicUsize>,
-        registrations: Vec<SigId>,
-    }
-
-    impl BuildSignals {
-        fn install() -> Result<Self> {
-            let pending = Arc::new(AtomicUsize::new(0));
-            let mut signals = Self {
-                pending,
-                registrations: Vec::new(),
-            };
-            for signal in [SIGHUP, SIGINT, SIGQUIT, SIGTERM] {
-                let registration = flag::register_usize(
-                    signal,
-                    Arc::clone(&signals.pending),
-                    usize::try_from(signal)?,
-                )
-                .with_context(|| format!("register self-cache build signal {signal}"))?;
-                signals.registrations.push(registration);
-            }
-            Ok(signals)
-        }
-    }
-
-    impl Drop for BuildSignals {
-        fn drop(&mut self) {
-            for registration in self.registrations.drain(..) {
-                low_level::unregister(registration);
-            }
-        }
     }
 }
 

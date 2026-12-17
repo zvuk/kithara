@@ -5,6 +5,7 @@ use tracing::info;
 
 use crate::ci::{
     config::CiConfig,
+    host::{require_platform, require_root_uid},
     process::{Process, path_text},
 };
 
@@ -19,7 +20,7 @@ impl<'a> SystemSetup<'a> {
     }
 
     pub(super) fn bootstrap(&self) -> Result<()> {
-        require_macos()?;
+        require_platform("macos", "this host command supports macOS only")?;
         self.require_root()?;
         self.ensure_volume()?;
         self.ensure_ci_user()?;
@@ -38,7 +39,7 @@ impl<'a> SystemSetup<'a> {
     }
 
     pub(super) fn finish(&self) -> Result<()> {
-        require_macos()?;
+        require_platform("macos", "this host command supports macOS only")?;
         self.require_root()?;
         let developer = &self.config.host.host_xcode_developer_dir;
         if !developer.is_dir() {
@@ -85,13 +86,7 @@ impl<'a> SystemSetup<'a> {
     }
 
     fn require_root(&self) -> Result<()> {
-        let uid = self
-            .process
-            .capture("/usr/bin/id", &["-u"], "current user id")?;
-        if uid != "0" {
-            bail!("run this command with sudo");
-        }
-        Ok(())
+        require_root_uid(self.process)
     }
 
     fn ensure_volume(&self) -> Result<()> {
@@ -458,13 +453,6 @@ fn checkout_directories(config: &CiConfig) -> Vec<PathBuf> {
     directories.push(build_root.join("workspaces"));
     directories.push(build_root.join("workspaces/gitlab"));
     directories
-}
-
-fn require_macos() -> Result<()> {
-    if std::env::consts::OS != "macos" {
-        bail!("this host command supports macOS only");
-    }
-    Ok(())
 }
 
 fn parse_field<'a>(text: &'a str, field: &str) -> Option<&'a str> {

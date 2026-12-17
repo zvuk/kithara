@@ -12,7 +12,7 @@ use crate::ci::{
     cache::scope_bucket,
     config::{
         default_build_cache_size, default_cleanup_deadline_seconds, default_job_room_wait_seconds,
-        is_whole_gigabytes, parse_build_cache_size,
+        is_simple_token, is_whole_gigabytes, parse_build_cache_size,
     },
     environment::CacheTrust,
 };
@@ -234,7 +234,7 @@ impl LinuxHost {
         if !self.image_cache_env_file.is_absolute() {
             bail!("Linux CI image builds must name their S3 environment by absolute path");
         }
-        if !safe_name(&self.network) {
+        if !is_simple_token(&self.network) {
             bail!("Linux CI profile network contains unsupported characters");
         }
         parse_subnet(&self.subnet)?;
@@ -362,7 +362,7 @@ impl LinuxHost {
 
 impl GitlabManager {
     fn validate(&self) -> Result<()> {
-        if !self.service.ends_with(".service") || !safe_name(&self.service) {
+        if !self.service.ends_with(".service") || !is_simple_token(&self.service) {
             bail!("GitLab manager must name its owned systemd service");
         }
         if !self.binary.is_absolute()
@@ -413,7 +413,7 @@ impl WindowsGuest {
         if !self.sccache_s3_env_file.is_absolute() {
             bail!("the Windows guest must name its S3 cache environment by absolute path");
         }
-        if !safe_name(&self.name) {
+        if !is_simple_token(&self.name) {
             bail!("Linux CI profile's Windows guest name is unusable");
         }
         // Windows 11 refuses to install below these, and a guest that installs
@@ -421,10 +421,10 @@ impl WindowsGuest {
         if self.vcpus < 2 || self.memory_mib < 4096 || self.disk_gib < 64 {
             bail!("the Windows guest needs at least 2 vCPUs, 4 GiB, and 64 GiB");
         }
-        if !safe_name(&self.network) {
+        if !is_simple_token(&self.network) {
             bail!("the Windows guest's network name is unusable");
         }
-        if self.labels.is_empty() || self.labels.iter().any(|label| !safe_label(label)) {
+        if self.labels.is_empty() || self.labels.iter().any(|label| !is_simple_token(label)) {
             bail!("the Windows guest has an unusable label");
         }
         Ok(())
@@ -435,7 +435,7 @@ impl LinuxRunner {
     fn validate(&self) -> Result<()> {
         scope_bucket(&self.cache_scope)
             .with_context(|| format!("Linux CI runner {} has an invalid cache scope", self.name))?;
-        if !safe_name(&self.name) {
+        if !is_simple_token(&self.name) {
             bail!("Linux CI runner name contains unsupported characters");
         }
         if self.cpus == 0 || self.memory.trim().is_empty() {
@@ -450,7 +450,7 @@ impl LinuxRunner {
                 self.name
             );
         }
-        if self.labels.is_empty() || self.labels.iter().any(|label| !safe_label(label)) {
+        if self.labels.is_empty() || self.labels.iter().any(|label| !is_simple_token(label)) {
             bail!("Linux CI runner {} has an unusable label", self.name);
         }
         if self.devices.iter().any(|device| !device.is_absolute()) {
@@ -490,21 +490,7 @@ pub(super) fn parse_subnet(value: &str) -> Result<(Ipv4Addr, u32)> {
 fn valid_repository(value: &str) -> bool {
     value
         .split_once('/')
-        .is_some_and(|(owner, name)| safe_name(owner) && safe_name(name))
-}
-
-fn safe_name(value: &str) -> bool {
-    !value.is_empty()
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
-}
-
-fn safe_label(value: &str) -> bool {
-    !value.is_empty()
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
+        .is_some_and(|(owner, name)| is_simple_token(owner) && is_simple_token(name))
 }
 
 #[cfg(test)]

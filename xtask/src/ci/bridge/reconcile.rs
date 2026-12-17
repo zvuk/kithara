@@ -5,7 +5,10 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail};
-use kithara_devtools::lock::{FileLock, Wait};
+use kithara_devtools::{
+    io::remove_file_if_exists,
+    lock::{FileLock, Wait},
+};
 use tracing::{info, warn};
 
 use super::{
@@ -453,14 +456,13 @@ fn run_with_log_rotation(
 ) -> Result<()> {
     let _lock = ReconcileLock::acquire(state_dir)?;
     let rotation = log.map(|(path, limit_bytes)| {
-        log_rotation::rotate_log(path, limit_bytes, log_rotation::remove_file_if_exists)
-            .inspect_err(|error| {
-                warn!(
-                    path = %path.display(),
-                    error = %format_args!("{error:#}"),
-                    "bridge log rotation failed; continuing reconciliation"
-                );
-            })
+        log_rotation::rotate_log(path, limit_bytes, remove_file_if_exists).inspect_err(|error| {
+            warn!(
+                path = %path.display(),
+                error = %format_args!("{error:#}"),
+                "bridge log rotation failed; continuing reconciliation"
+            );
+        })
     });
     reconcile()?;
     if let Some(result) = rotation {
@@ -742,7 +744,6 @@ fn moved_base_for<B: PullBridge>(
             let detail = format!(
                 "GitLab verification with {branch} {from} stands: {branch} {current} merges cleanly"
             );
-            bridge.report_status(&pull.head_sha, "success", &detail, None)?;
             ledger.carry_forward(&pull.head_sha, &from, current, detail, &disjoint_check)
         },
         |jobs| ledger.repeat_failed(&pull.head_sha, &from, current, jobs),
@@ -1811,9 +1812,11 @@ mod tests {
         );
     }
 
-    #[test]
-    fn starting_or_recovering_a_pipeline_reports_the_current_merge_base_and_url() {
-        for discovered in [Vec::new(), vec![42]] {
+    fn assert_start_verification_reports(last_pass: Option<&str>, expected_description: &str) {
+        for (label, discovered) in [
+            ("start new pipeline", &[][..]),
+            ("recover existing pipeline", &[42][..]),
+        ] {
             let reports = RefCell::new(Vec::new());
             start_verification(
                 &VerificationAttempt {
@@ -1824,14 +1827,14 @@ mod tests {
                     config: &status_config(),
                     ready_follows: false,
                 },
-                &discovered,
-                None,
+                discovered,
+                last_pass,
                 || {
-                    assert!(discovered.is_empty());
+                    assert!(discovered.is_empty(), "{label}");
                     Ok(42)
                 },
                 |attempt, id| {
-                    assert_eq!((attempt, id), (1, 42));
+                    assert_eq!((attempt, id), (1, 42), "{label}");
                     Ok(())
                 },
                 |sha, state, description, url| {
@@ -1844,7 +1847,7 @@ mod tests {
                     Ok(())
                 },
                 |attempt, id| {
-                    assert_eq!((attempt, id), (1, 42));
+                    assert_eq!((attempt, id), (1, 42), "{label}");
                     Ok(())
                 },
             )
@@ -1855,56 +1858,28 @@ mod tests {
                 [(
                     "head".into(),
                     "pending".into(),
-                    "GitLab verification of the merge with release 0123456789ab running".into(),
+                    expected_description.into(),
                     Some(consts::STATUS_URL.into()),
-                )]
+                )],
+                "{label}",
             );
         }
     }
 
     #[test]
-    fn starting_or_recovering_a_pipeline_reports_the_older_pass_and_merge_risk() {
-        for discovered in [Vec::new(), vec![42]] {
-            let reports = RefCell::new(Vec::new());
-            start_verification(
-                &VerificationAttempt {
-                    head_sha: "head",
-                    base_sha: consts::STATUS_BASE,
-                    attempt: 1,
-                    scope: Scope::Full,
-                    config: &status_config(),
-                    ready_follows: false,
-                },
-                &discovered,
-                Some(consts::STATUS_OLD_BASE),
-                || {
-                    assert!(discovered.is_empty());
-                    Ok(42)
-                },
-                |_, _| Ok(()),
-                |sha, state, description, url| {
-                    reports.borrow_mut().push((
-                        sha.to_owned(),
-                        state.to_owned(),
-                        description.to_owned(),
-                        url.map(str::to_owned),
-                    ));
-                    Ok(())
-                },
-                |_, _| Ok(()),
-            )
-            .unwrap();
+    fn starting_or_recovering_a_pipeline_reports_the_current_merge_base_and_url() {
+        assert_start_verification_reports(
+            None,
+            "GitLab verification of the merge with release 0123456789ab running",
+        );
+    }
 
-            assert_eq!(
-                *reports.borrow(),
-                [(
-                    "head".into(),
-                    "pending".into(),
-                    "Merging now is at risk: release moved to 0123456789ab after the pass on 89abcdef0123; re-checking the merge".into(),
-                    Some(consts::STATUS_URL.into()),
-                )]
-            );
-        }
+    #[test]
+    fn starting_or_recovering_a_pipeline_reports_the_older_pass_and_merge_risk() {
+        assert_start_verification_reports(
+            Some(consts::STATUS_OLD_BASE),
+            "Merging now is at risk: release moved to 0123456789ab after the pass on 89abcdef0123; re-checking the merge",
+        );
     }
 
     fn observed_pr_reports(
@@ -4032,6 +4007,8 @@ mod tests {
         pipeline_state: RefCell<PipelineObservation>,
         next_pipeline_id: Cell<u64>,
         quarantine_refs: RefCell<Vec<String>>,
+        fail_next_success: Cell<bool>,
+        success_attempts: RefCell<Vec<String>>,
         statuses: RefCell<BTreeMap<String, RecordedStatus>>,
         status_log: RefCell<Vec<StatusLogEntry>>,
         pull_checks: RefCell<Vec<(String, GitlabTarget, Scope)>>,
@@ -4066,6 +4043,8 @@ mod tests {
                 pipeline_state: RefCell::new(PipelineObservation::Running),
                 next_pipeline_id: Cell::new(42),
                 quarantine_refs: RefCell::new(Vec::new()),
+                fail_next_success: Cell::new(false),
+                success_attempts: RefCell::new(Vec::new()),
                 statuses: RefCell::new(BTreeMap::new()),
                 status_log: RefCell::new(Vec::new()),
                 pull_checks: RefCell::new(Vec::new()),
@@ -4127,6 +4106,12 @@ mod tests {
             detail: &str,
             url: Option<&str>,
         ) -> Result<()> {
+            if state == "success" {
+                self.success_attempts.borrow_mut().push(detail.to_owned());
+                if self.fail_next_success.replace(false) {
+                    bail!("success publication failed");
+                }
+            }
             let next = (state.to_owned(), detail.to_owned(), url.map(str::to_owned));
             let mut statuses = self.statuses.borrow_mut();
             if statuses.get(sha) == Some(&next) {
@@ -4423,22 +4408,94 @@ mod tests {
         assert_eq!(entry.carried_from, None);
     }
 
-    #[test]
-    fn a_disjoint_green_head_keeps_success_and_records_exact_audit_receipt() {
+    fn disjoint_green_pull() -> (tempfile::TempDir, Ledger, FakeBridge) {
         let directory = tempfile::tempdir().unwrap();
         let ledger = Ledger::new(directory.path()).unwrap();
         let bridge = green_pull(&ledger);
-        let head = consts::PULL_HEAD;
         bridge.moved.borrow_mut().push("CHANGELOG.md".into());
         bridge
             .pull_changed
             .borrow_mut()
             .push("crates/consumer/src/lib.rs".into());
+        (directory, ledger, bridge)
+    }
+
+    fn assert_no_verification_started(bridge: &FakeBridge) {
+        assert!(bridge.created_pipelines.borrow().is_empty());
+        assert!(bridge.pushes.borrow().is_empty());
+        assert!(bridge.dispatches.borrow().is_empty());
+    }
+
+    #[test]
+    fn carry_publication_skips_an_occupied_destination() {
+        let (directory, ledger, bridge) = disjoint_green_pull();
+        let head = consts::PULL_HEAD;
+        let current = consts::CURRENT_BASE;
+        let latest = ledger.latest_base(head).unwrap().unwrap();
+        let other = Ledger::new(directory.path()).unwrap();
+        let reserved = other.reserve(head, current, Scope::Full).unwrap();
+
+        let pull = &bridge.pulls.borrow()[0];
+        let error = moved_base_for(&bridge, &ledger, &mut None, pull, latest, current).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            format!("verification {head}:{current} is already open")
+        );
+        assert_eq!(other.get(head, current).unwrap(), Some(reserved));
+        assert_no_verification_started(&bridge);
+        assert!(bridge.success_attempts.borrow().is_empty());
+        assert!(bridge.statuses.borrow().is_empty());
+    }
+
+    #[test]
+    fn carry_publication_retries_the_committed_verdict_after_restart() {
+        let (directory, ledger, bridge) = disjoint_green_pull();
+        let head = consts::PULL_HEAD;
+        let current = consts::CURRENT_BASE;
+        bridge.fail_next_success.set(true);
+        verify_open_pulls_with(&bridge, &ledger, current).unwrap();
+        assert_eq!(bridge.success_attempts.borrow().len(), 1);
+        assert!(bridge.statuses.borrow().is_empty());
+        assert_no_verification_started(&bridge);
+
+        let reopened = Ledger::new(directory.path()).unwrap();
+        let entry = reopened
+            .get(head, current)
+            .unwrap()
+            .expect("carry must be durable before success publication");
+        assert_eq!(entry.state, VerificationState::Verified);
+        assert_eq!(entry.scope, Scope::Full);
+        assert_eq!(entry.attempt, 1);
+        assert_eq!(entry.pipeline_id, None);
+        assert!(entry.base_advance.is_some());
+        assert_eq!(
+            entry.carried_from,
+            Some(format!("{head}:{}", consts::OLDER_BASE))
+        );
+        assert_eq!(
+            reopened.answering_pipeline(head, current).unwrap(),
+            Some(41)
+        );
+        let detail = entry.detail.as_deref().unwrap();
+        assert_eq!(bridge.success_attempts.borrow()[0], detail);
+
+        verify_open_pulls_with(&bridge, &reopened, current).unwrap();
+        assert_eq!(bridge.success_attempts.borrow().len(), 2);
+        assert_eq!(bridge.success_attempts.borrow()[1], detail);
+        assert_eq!(bridge.statuses.borrow()[head].0, "success");
+        assert_eq!(bridge.statuses.borrow()[head].1, detail);
+        assert_eq!(reopened.get(head, current).unwrap(), Some(entry));
+        assert_no_verification_started(&bridge);
+    }
+
+    #[test]
+    fn a_disjoint_green_head_keeps_success_and_records_exact_audit_receipt() {
+        let (_directory, ledger, bridge) = disjoint_green_pull();
+        let head = consts::PULL_HEAD;
         verify_open_pulls_with(&bridge, &ledger, consts::CURRENT_BASE).unwrap();
         verify_open_pulls_with(&bridge, &ledger, consts::CURRENT_BASE).unwrap();
         assert_eq!(bridge.pull_checks.borrow().len(), 2);
-        assert!(bridge.created_pipelines.borrow().is_empty());
-        assert!(bridge.dispatches.borrow().is_empty());
+        assert_no_verification_started(&bridge);
         assert_eq!(bridge.statuses.borrow()[head].0, "success");
         let entry = ledger.get(head, consts::CURRENT_BASE).unwrap().unwrap();
         let receipt = entry.base_advance.unwrap();

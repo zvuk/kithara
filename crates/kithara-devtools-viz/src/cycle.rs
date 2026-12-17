@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::{
     graph::{EdgeKind, NodeId, NodeKind},
-    view::{DiagramEdge, DiagramGroup, DiagramModel, DiagramNode, EvidenceStyle},
+    view::{DiagramGroup, DiagramModel, DiagramNode, EvidenceStyle, merge_edge},
 };
 
 pub(super) fn collapse(model: &mut DiagramModel) {
@@ -64,7 +64,7 @@ pub(super) fn collapse(model: &mut DiagramModel) {
         let style = members
             .iter()
             .filter_map(|id| nodes_by_id.get(id).map(|node| node.style))
-            .fold(EvidenceStyle::Resolved, merge_style);
+            .fold(EvidenceStyle::Resolved, EvidenceStyle::merge);
         let location = members
             .iter()
             .find_map(|id| nodes_by_id.get(id).and_then(|node| node.location.clone()));
@@ -104,28 +104,7 @@ pub(super) fn collapse(model: &mut DiagramModel) {
         if source == target {
             continue;
         }
-        let key = (source.clone(), target.clone(), edge.kind);
-        edges
-            .entry(key)
-            .and_modify(|current: &mut DiagramEdge| {
-                current.style = merge_style(current.style, edge.style);
-                current.count += edge.count;
-                current.details.extend(edge.details.iter().cloned());
-                current.details.sort();
-                current.details.dedup();
-                current.origins.extend(edge.origins.iter().cloned());
-                current.origins.sort();
-                current.origins.dedup();
-            })
-            .or_insert_with(|| DiagramEdge {
-                source,
-                target,
-                kind: edge.kind,
-                style: edge.style,
-                count: edge.count,
-                details: edge.details.clone(),
-                origins: edge.origins.clone(),
-            });
+        merge_edge(&mut edges, source, target, edge);
     }
     model.edges = edges.into_values().collect();
 }
@@ -194,21 +173,5 @@ fn visit_component(
         for target in targets {
             visit_component(target, adjacency, seen, component);
         }
-    }
-}
-
-const fn merge_style(left: EvidenceStyle, right: EvidenceStyle) -> EvidenceStyle {
-    use EvidenceStyle::{
-        Candidate, Conditional, Conflicting, Manual, Observed, Resolved, Unresolved,
-    };
-
-    match (left, right) {
-        (Conflicting, _) | (_, Conflicting) => Conflicting,
-        (Unresolved, _) | (_, Unresolved) => Unresolved,
-        (Manual, _) | (_, Manual) => Manual,
-        (Observed, _) | (_, Observed) => Observed,
-        (Candidate, _) | (_, Candidate) => Candidate,
-        (Conditional, _) | (_, Conditional) => Conditional,
-        (Resolved, Resolved) => Resolved,
     }
 }

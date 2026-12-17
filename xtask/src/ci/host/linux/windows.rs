@@ -1,7 +1,6 @@
 use std::{
     collections::BTreeMap,
     fs,
-    io::Read,
     path::{Path, PathBuf},
     thread,
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -9,7 +8,6 @@ use std::{
 
 use anyhow::{Context, Result, bail};
 use serde::Serialize;
-use sha2::{Digest, Sha256};
 use tracing::info;
 
 use super::{
@@ -22,6 +20,7 @@ use crate::{
         process::{Process, path_text},
     },
     consts,
+    digest::file_sha256,
 };
 
 /// What the guest needs to register itself, written to the volume it reads its
@@ -786,19 +785,7 @@ fn verify_media(path: &Path, expected: &str, source: &str) -> Result<()> {
             path.display()
         );
     }
-    let mut file = fs::File::open(path).with_context(|| format!("opening {}", path.display()))?;
-    let mut hasher = Sha256::new();
-    let mut buffer = [0_u8; 64 * 1024];
-    loop {
-        let read = file
-            .read(&mut buffer)
-            .with_context(|| format!("hashing {}", path.display()))?;
-        if read == 0 {
-            break;
-        }
-        hasher.update(&buffer[..read]);
-    }
-    let actual = hex::encode(hasher.finalize());
+    let actual = file_sha256(path)?;
     if actual != expected {
         bail!(
             "the Windows installation media at {} hashes to {actual}, not the pinned {expected}",

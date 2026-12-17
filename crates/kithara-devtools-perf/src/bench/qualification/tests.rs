@@ -178,7 +178,10 @@ fn check_omitted_features_child(child: &str) {
     declaration["candidate"]["target"] = json!("fixture-bench:alt");
     Declaration::parse(&declaration.to_string()).unwrap();
     let output = Command::new(std::env::current_exe().unwrap())
-        .args(crate::testing::child_test_args(module_path!(), child))
+        .args(kithara_devtools_context::common::child_test_args(
+            module_path!(),
+            child,
+        ))
         .env("BENCH_QUALIFICATION", declaration.to_string())
         .output()
         .unwrap();

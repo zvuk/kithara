@@ -179,10 +179,7 @@ fn admit(case: &Case, declaration: &Declaration, path: &Path, run: &Path) -> Res
         "native retained input mismatch"
     );
     let mut captures = Vec::new();
-    for (name, arm) in [
-        ("reference", &case.reference),
-        ("candidate", &case.candidate),
-    ] {
+    for (name, arm) in runner::control_arms(case) {
         let raw = fs::read(run.join(format!("{}-inventory.json", arm.source)))?;
         let inventory = admission::inventory(&raw)?;
         if !admission::arm_available(&inventory, arm)? {
@@ -224,10 +221,7 @@ fn samples(
     declaration: &Declaration,
     path: &Path,
 ) -> Result<(Vec<Sample>, Vec<Value>)> {
-    for (name, arm) in [
-        ("warmup-reference", &case.reference),
-        ("warmup-candidate", &case.candidate),
-    ] {
+    for (name, arm) in runner::warmup_arms(case) {
         if read(&path.join(name), arm, case, declaration)?.is_none() {
             return Ok((Vec::new(), Vec::new()));
         }
@@ -246,29 +240,36 @@ fn samples(
                 observations.push(json!({"block":block,"position":position,"candidate":candidate,"accepted":false,"attempt":serde_json::from_slice::<Value>(&fs::read(directory.join("attempt.json"))?)?}));
                 continue;
             };
-            let process_cpu = process["user_seconds"]
-                .as_f64()
-                .context("native user CPU")?
-                + process["system_seconds"]
-                    .as_f64()
-                    .context("native system CPU")?;
-            let process_wall = process["wall_seconds"]
-                .as_f64()
-                .context("native process wall")?;
+            let sample = runner::sample_of(
+                (block, position, candidate),
+                &record,
+                &process,
+                [
+                    "native user CPU",
+                    "native system CPU",
+                    "native process wall",
+                ],
+            )?;
             let frames: f64 = record.frames.as_();
             let seconds = frames / f64::from(record.sample_rate);
-            samples.push(Sample {
-                block,
-                position,
-                candidate,
-                frames: record.frames,
-                sample_rate: record.sample_rate,
-                phase_cpu: record.phase.user_seconds + record.phase.system_seconds,
-                phase_wall: record.phase.wall_seconds,
-                process_cpu,
-                process_wall,
-            });
-            observations.push(json!({"block":block,"position":position,"candidate":candidate,"accepted":true,"frames":record.frames,"calls":record.calls,"phase_cpu_per_media_second":(record.phase.user_seconds+record.phase.system_seconds)/seconds,"phase_wall_seconds":record.phase.wall_seconds,"open_seconds":record.phase.open_seconds,"ttfa_seconds":record.phase.ttfa_seconds,"process_cpu_seconds":process_cpu,"process_wall_seconds":process_wall,"topology":record.topology,"stages":record.stages,"os_memory":memory(&directory)?}));
+            observations.push(json!({
+                "block": block,
+                "position": position,
+                "candidate": candidate,
+                "accepted": true,
+                "frames": record.frames,
+                "calls": record.calls,
+                "phase_cpu_per_media_second": sample.phase_cpu / seconds,
+                "phase_wall_seconds": record.phase.wall_seconds,
+                "open_seconds": record.phase.open_seconds,
+                "ttfa_seconds": record.phase.ttfa_seconds,
+                "process_cpu_seconds": sample.process_cpu,
+                "process_wall_seconds": sample.process_wall,
+                "topology": record.topology,
+                "stages": record.stages,
+                "os_memory": memory(&directory)?
+            }));
+            samples.push(sample);
         }
     }
     Ok((samples, observations))

@@ -191,9 +191,7 @@ fn outcome(result: &Result<()>) -> Value {
 }
 
 fn now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |since| since.as_secs())
+    kithara_devtools::common::timestamp::unix_now_secs()
 }
 
 fn git(root: &FsPath, args: &[&str]) -> Option<String> {

@@ -388,13 +388,7 @@ mod selection_tests {
     use kithara_test_args::discovery::test_targets_for_platform;
 
     use super::*;
-
-    fn args_of(command: &Command) -> Vec<String> {
-        command
-            .get_args()
-            .map(|arg| arg.to_string_lossy().into_owned())
-            .collect()
-    }
+    use crate::testing::args_of;
 
     fn request(args: &[&str]) -> TestRequest {
         TestRequest::parse(&args.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>()).unwrap()

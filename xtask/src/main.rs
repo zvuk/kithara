@@ -9,6 +9,7 @@ mod apple_docgen;
 mod child;
 mod ci;
 mod config;
+mod digest;
 mod fuzz;
 mod job;
 #[cfg(unix)]

@@ -12,8 +12,8 @@ use anyhow::{Result, anyhow, bail};
 use cargo_metadata::{Metadata, MetadataCommand};
 use clap::Args;
 
-use super::declared::{declared_files, normalize};
-use crate::{Ctx, consts, util::check_tool};
+use super::declared::declared_files;
+use crate::{Ctx, consts, io::normalize_lexical_path, util::check_tool};
 
 #[derive(Debug, Args)]
 pub struct OrphansArgs {
@@ -314,7 +314,7 @@ fn examine(job: &Job, root: &Path, program: &str) -> Report {
         package: job.package.clone(),
         label: job.label.clone(),
         declared: filtered,
-        target_root: normalize(&job.target_root),
+        target_root: normalize_lexical_path(&job.target_root),
         failure: None,
     }
 }
@@ -351,7 +351,7 @@ fn finding(line: &str, root: &Path) -> Option<Finding> {
     };
     Some(Finding {
         module: module.split('\u{1b}').next().unwrap_or(module).to_owned(),
-        path: normalize(&path),
+        path: normalize_lexical_path(&path),
     })
 }
 

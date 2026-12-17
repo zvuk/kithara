@@ -5,6 +5,12 @@ use clap::ValueEnum;
 use kithara_devtools_context::lock::FileLock;
 use serde::{Deserialize, Serialize};
 
+/// Result of one callback-tail lab profile attempt.
+///
+/// External consumers must reject unknown variants rather than infer success.
+/// Callers that publish a native report hold [`FileLock`] from
+/// [`kithara_devtools_context::io::lock_publication`] until the Quality Lab
+/// summary write completes.
 #[derive(Clone, Debug, Eq, PartialEq)]
 #[non_exhaustive]
 pub enum LabProfileOutcome {

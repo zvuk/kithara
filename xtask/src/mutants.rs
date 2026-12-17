@@ -157,7 +157,7 @@ pub(crate) fn run(args: &MutantsArgs, ctx: &Ctx) -> Result<()> {
             let suite = config.named(suite)?;
             let output = output.as_deref().map_or_else(
                 || ctx.root.join("target/mutants").join(&suite.name),
-                |path| rooted(&ctx.root, path),
+                |path| ctx.root.join(path),
             );
             suite.execute(&ctx.root, &output, *jobs, *shard)
         }
@@ -167,21 +167,13 @@ pub(crate) fn run(args: &MutantsArgs, ctx: &Ctx) -> Result<()> {
             group,
             shard,
         } => {
-            let output = rooted(&ctx.root, output);
+            let output = ctx.root.join(output);
             let selected = config.in_group(group.as_deref())?;
             for suite in selected {
                 suite.execute(&ctx.root, &output.join(&suite.name), *jobs, *shard)?;
             }
             Ok(())
         }
-    }
-}
-
-fn rooted(root: &Path, path: &Path) -> PathBuf {
-    if path.is_absolute() {
-        path.to_path_buf()
-    } else {
-        root.join(path)
     }
 }
 

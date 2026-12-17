@@ -164,132 +164,134 @@ fn build(
     Ok(())
 }
 
+fn push_pinned_cargo_tool_versions(
+    args: &mut Vec<(&'static str, String)>,
+    pins: &CiPins,
+    tools: &[(&'static str, &str)],
+) -> Result<()> {
+    for (name, tool) in tools {
+        args.push((*name, pins.cargo_tool_version(tool)?.to_owned()));
+    }
+    Ok(())
+}
+
+fn owned_args(pairs: &[(&'static str, &str)]) -> Vec<(&'static str, String)> {
+    pairs
+        .iter()
+        .map(|&(name, value)| (name, value.to_owned()))
+        .collect()
+}
+
 /// Build arguments for the toolchain image. Each download that differs by
 /// architecture carries a checksum per slice; the Dockerfile picks between them.
 pub(crate) fn linux_build_args(pins: &CiPins) -> Result<Vec<(&'static str, String)>> {
-    let mut args = vec![
-        ("RUST_VERSION", pins.stable_toolchain.clone()),
-        ("KACHE_AMD64_SHA256", pins.kache_linux_amd64_sha256.clone()),
-        ("KACHE_ARM64_SHA256", pins.kache_linux_arm64_sha256.clone()),
-        ("RUST_BASE_DIGEST", pins.linux_base_digest.clone()),
-        ("CACHE_CLIENT_IMAGE", pins.cache_client_image.clone()),
-        ("MSRV_TOOLCHAIN", pins.msrv_toolchain.clone()),
-        ("NIGHTLY_TOOLCHAIN", pins.nightly_toolchain.clone()),
-        ("LOCKBUD_TOOLCHAIN", pins.lockbud_toolchain.clone()),
-        ("LOCKBUD_REV", pins.lockbud_rev.clone()),
-        (
-            "MONKEYS_AUDIO_SOURCE_URL",
-            pins.monkeys_audio_source_url.clone(),
-        ),
+    let mut args = owned_args(&[
+        ("RUST_VERSION", &pins.stable_toolchain),
+        ("KACHE_AMD64_SHA256", &pins.kache_linux_amd64_sha256),
+        ("KACHE_ARM64_SHA256", &pins.kache_linux_arm64_sha256),
+        ("RUST_BASE_DIGEST", &pins.linux_base_digest),
+        ("CACHE_CLIENT_IMAGE", &pins.cache_client_image),
+        ("MSRV_TOOLCHAIN", &pins.msrv_toolchain),
+        ("NIGHTLY_TOOLCHAIN", &pins.nightly_toolchain),
+        ("LOCKBUD_TOOLCHAIN", &pins.lockbud_toolchain),
+        ("LOCKBUD_REV", &pins.lockbud_rev),
+        ("MONKEYS_AUDIO_SOURCE_URL", &pins.monkeys_audio_source_url),
         (
             "MONKEYS_AUDIO_SOURCE_SHA256",
-            pins.monkeys_audio_source_sha256.clone(),
+            &pins.monkeys_audio_source_sha256,
         ),
-        ("CMAKE_VERSION", pins.cmake_version.clone()),
-        ("CMAKE_AMD64_SHA256", pins.cmake_linux_amd64_sha256.clone()),
-        ("CMAKE_ARM64_SHA256", pins.cmake_linux_arm64_sha256.clone()),
-        ("BINARYEN_VERSION", pins.binaryen_version.clone()),
-        (
-            "BINARYEN_AMD64_SHA256",
-            pins.binaryen_linux_amd64_sha256.clone(),
-        ),
-        (
-            "BINARYEN_ARM64_SHA256",
-            pins.binaryen_linux_arm64_sha256.clone(),
-        ),
-        ("GECKODRIVER_VERSION", pins.geckodriver_version.clone()),
+        ("CMAKE_VERSION", &pins.cmake_version),
+        ("CMAKE_AMD64_SHA256", &pins.cmake_linux_amd64_sha256),
+        ("CMAKE_ARM64_SHA256", &pins.cmake_linux_arm64_sha256),
+        ("BINARYEN_VERSION", &pins.binaryen_version),
+        ("BINARYEN_AMD64_SHA256", &pins.binaryen_linux_amd64_sha256),
+        ("BINARYEN_ARM64_SHA256", &pins.binaryen_linux_arm64_sha256),
+        ("GECKODRIVER_VERSION", &pins.geckodriver_version),
         (
             "GECKODRIVER_AMD64_SHA256",
-            pins.geckodriver_linux_amd64_sha256.clone(),
+            &pins.geckodriver_linux_amd64_sha256,
         ),
         (
             "GECKODRIVER_ARM64_SHA256",
-            pins.geckodriver_linux_arm64_sha256.clone(),
+            &pins.geckodriver_linux_arm64_sha256,
         ),
-        ("GITLEAKS_VERSION", pins.gitleaks_version.clone()),
-        (
-            "GITLEAKS_AMD64_SHA256",
-            pins.gitleaks_linux_amd64_sha256.clone(),
-        ),
-        (
-            "GITLEAKS_ARM64_SHA256",
-            pins.gitleaks_linux_arm64_sha256.clone(),
-        ),
-        ("RTSAN_VERSION", pins.rtsan_version.clone()),
-        ("RTSAN_AMD64_SHA256", pins.rtsan_linux_amd64_sha256.clone()),
-        ("RTSAN_ARM64_SHA256", pins.rtsan_linux_arm64_sha256.clone()),
-        ("LIBDRM_VERSION", pins.libdrm_version.clone()),
+        ("GITLEAKS_VERSION", &pins.gitleaks_version),
+        ("GITLEAKS_AMD64_SHA256", &pins.gitleaks_linux_amd64_sha256),
+        ("GITLEAKS_ARM64_SHA256", &pins.gitleaks_linux_arm64_sha256),
+        ("RTSAN_VERSION", &pins.rtsan_version),
+        ("RTSAN_AMD64_SHA256", &pins.rtsan_linux_amd64_sha256),
+        ("RTSAN_ARM64_SHA256", &pins.rtsan_linux_arm64_sha256),
+        ("LIBDRM_VERSION", &pins.libdrm_version),
         (
             "MESA_VULKAN_DRIVERS_VERSION",
-            pins.mesa_vulkan_drivers_version.clone(),
+            &pins.mesa_vulkan_drivers_version,
         ),
-        (
-            "SKILLEVALUATOR_VERSION",
-            pins.skillevaluator_version.clone(),
-        ),
-        ("SKILLSPECTOR_VERSION", pins.skillspector_version.clone()),
-        ("UV_VERSION", pins.uv_version.clone()),
-        ("UV_AMD64_SHA256", pins.uv_linux_amd64_sha256.clone()),
-        ("UV_ARM64_SHA256", pins.uv_linux_arm64_sha256.clone()),
-    ];
-    for (name, tool) in [
-        ("AST_GREP_VERSION", "ast-grep"),
-        ("CARGO_CRAP_VERSION", "cargo-crap"),
-        ("CARGO_DENY_VERSION", "cargo-deny"),
-        ("CARGO_FUZZ_VERSION", "cargo-fuzz"),
-        ("CARGO_GEIGER_VERSION", "cargo-geiger"),
-        ("CARGO_HACK_VERSION", "cargo-hack"),
-        ("CARGO_HAKARI_VERSION", "cargo-hakari"),
-        ("CARGO_LLVM_COV_VERSION", "cargo-llvm-cov"),
-        ("CARGO_MACHETE_VERSION", "cargo-machete"),
-        ("CARGO_MODULES_VERSION", "cargo-modules"),
-        ("CARGO_MUTANTS_VERSION", "cargo-mutants"),
-        ("CARGO_NEXTEST_VERSION", "cargo-nextest"),
-        ("CARGO_SEMVER_CHECKS_VERSION", "cargo-semver-checks"),
-        ("CARGO_SHEAR_VERSION", "cargo-shear"),
-        ("CARGO_SORT_VERSION", "cargo-sort"),
-        (
-            "CARGO_WORKSPACE_UNUSED_PUB_VERSION",
-            "cargo-workspace-unused-pub",
-        ),
-        ("JUST_VERSION", "just"),
-        ("KACHE_VERSION", "kache"),
-        ("MD_FORMATTER_VERSION", "md-formatter"),
-        ("SCCACHE_VERSION", "sccache"),
-        ("SIMILARITY_RS_VERSION", "similarity-rs"),
-        ("TAPLO_CLI_VERSION", "taplo-cli"),
-        ("TIDY_JSON_VERSION", "tidy-json"),
-        ("TRUNK_VERSION", "trunk"),
-        ("TYPOS_CLI_VERSION", "typos-cli"),
-        ("WASM_BINDGEN_CLI_VERSION", "wasm-bindgen-cli"),
-        ("WASM_PACK_VERSION", "wasm-pack"),
-        ("WASM_SLIM_VERSION", "wasm-slim"),
-    ] {
-        args.push((name, pins.cargo_tool_version(tool)?.to_owned()));
-    }
+        ("SKILLEVALUATOR_VERSION", &pins.skillevaluator_version),
+        ("SKILLSPECTOR_VERSION", &pins.skillspector_version),
+        ("UV_VERSION", &pins.uv_version),
+        ("UV_AMD64_SHA256", &pins.uv_linux_amd64_sha256),
+        ("UV_ARM64_SHA256", &pins.uv_linux_arm64_sha256),
+    ]);
+    push_pinned_cargo_tool_versions(
+        &mut args,
+        pins,
+        &[
+            ("AST_GREP_VERSION", "ast-grep"),
+            ("CARGO_CRAP_VERSION", "cargo-crap"),
+            ("CARGO_DENY_VERSION", "cargo-deny"),
+            ("CARGO_FUZZ_VERSION", "cargo-fuzz"),
+            ("CARGO_GEIGER_VERSION", "cargo-geiger"),
+            ("CARGO_HACK_VERSION", "cargo-hack"),
+            ("CARGO_HAKARI_VERSION", "cargo-hakari"),
+            ("CARGO_LLVM_COV_VERSION", "cargo-llvm-cov"),
+            ("CARGO_MACHETE_VERSION", "cargo-machete"),
+            ("CARGO_MODULES_VERSION", "cargo-modules"),
+            ("CARGO_MUTANTS_VERSION", "cargo-mutants"),
+            ("CARGO_NEXTEST_VERSION", "cargo-nextest"),
+            ("CARGO_SEMVER_CHECKS_VERSION", "cargo-semver-checks"),
+            ("CARGO_SHEAR_VERSION", "cargo-shear"),
+            ("CARGO_SORT_VERSION", "cargo-sort"),
+            (
+                "CARGO_WORKSPACE_UNUSED_PUB_VERSION",
+                "cargo-workspace-unused-pub",
+            ),
+            ("JUST_VERSION", "just"),
+            ("KACHE_VERSION", "kache"),
+            ("MD_FORMATTER_VERSION", "md-formatter"),
+            ("SCCACHE_VERSION", "sccache"),
+            ("SIMILARITY_RS_VERSION", "similarity-rs"),
+            ("TAPLO_CLI_VERSION", "taplo-cli"),
+            ("TIDY_JSON_VERSION", "tidy-json"),
+            ("TRUNK_VERSION", "trunk"),
+            ("TYPOS_CLI_VERSION", "typos-cli"),
+            ("WASM_BINDGEN_CLI_VERSION", "wasm-bindgen-cli"),
+            ("WASM_PACK_VERSION", "wasm-pack"),
+            ("WASM_SLIM_VERSION", "wasm-slim"),
+        ],
+    )?;
     Ok(args)
 }
 
 pub(crate) fn runner_build_args(pins: &CiPins, base: &str) -> Vec<(&'static str, String)> {
-    vec![
-        ("CI_IMAGE", base.to_owned()),
+    owned_args(&[
+        ("CI_IMAGE", base),
         (
             "ACTIONS_RUNNER_AMD64_URL",
-            pins.actions_runner_linux_amd64_url.clone(),
+            &pins.actions_runner_linux_amd64_url,
         ),
         (
             "ACTIONS_RUNNER_ARM64_URL",
-            pins.actions_runner_linux_arm64_url.clone(),
+            &pins.actions_runner_linux_arm64_url,
         ),
         (
             "ACTIONS_RUNNER_AMD64_SHA256",
-            pins.actions_runner_linux_amd64_sha256.clone(),
+            &pins.actions_runner_linux_amd64_sha256,
         ),
         (
             "ACTIONS_RUNNER_ARM64_SHA256",
-            pins.actions_runner_linux_arm64_sha256.clone(),
+            &pins.actions_runner_linux_arm64_sha256,
         ),
-    ]
+    ])
 }
 
 /// The emulator this image carries is the one the Android lane boots, and the
@@ -297,31 +299,29 @@ pub(crate) fn runner_build_args(pins: &CiPins, base: &str) -> Vec<(&'static str,
 /// Two names for one device is a machine that builds an emulator nothing asks
 /// for.
 fn android_build_args(pins: &CiPins) -> Result<Vec<(&'static str, String)>> {
-    Ok(vec![
-        ("CI_IMAGE", pins.linux_image.clone()),
-        ("ANDROID_AVD", pins.android_avd.clone()),
+    let mut args = owned_args(&[
+        ("CI_IMAGE", &pins.linux_image),
+        ("ANDROID_AVD", &pins.android_avd),
         (
             "ANDROID_BUILD_TOOLS_VERSION",
-            pins.android_build_tools_version.clone(),
+            &pins.android_build_tools_version,
         ),
         (
             "ANDROID_CMDLINE_TOOLS_LINUX_SHA256",
-            pins.android_commandline_tools_linux_sha256.clone(),
+            &pins.android_commandline_tools_linux_sha256,
         ),
         (
             "ANDROID_CMDLINE_TOOLS_VERSION",
-            pins.android_commandline_tools_version.clone(),
+            &pins.android_commandline_tools_version,
         ),
-        ("ANDROID_NDK_VERSION", pins.android_ndk_version.clone()),
+        ("ANDROID_NDK_VERSION", &pins.android_ndk_version),
         (
             "ANDROID_PLATFORM_VERSION",
-            pins.android_platform_version.to_string(),
+            &pins.android_platform_version.to_string(),
         ),
-        (
-            "CARGO_NDK_VERSION",
-            pins.cargo_tool_version("cargo-ndk")?.to_owned(),
-        ),
-    ])
+    ]);
+    push_pinned_cargo_tool_versions(&mut args, pins, &[("CARGO_NDK_VERSION", "cargo-ndk")])?;
+    Ok(args)
 }
 
 #[cfg(test)]

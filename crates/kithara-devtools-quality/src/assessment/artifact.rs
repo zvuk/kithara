@@ -126,11 +126,21 @@ fn markdown(assessment: &Assessment, root: &Path, budgets: &QualityRenderBudgets
     let mut output = header(assessment);
     output.push_str(verdict_guidance(assessment));
     append_comparison(&mut output, assessment);
-    append_signals(&mut output, assessment, budgets);
+    append_prioritized_section(
+        &mut output,
+        assessment,
+        budgets,
+        PrioritizedSection::Signals,
+    );
     super::lcom::append(&mut output, &assessment.lcom4, budgets.findings);
     append_coverage(&mut output, assessment);
     append_stages(&mut output, assessment);
-    append_findings(&mut output, assessment, budgets);
+    append_prioritized_section(
+        &mut output,
+        assessment,
+        budgets,
+        PrioritizedSection::Findings,
+    );
     output.push_str(&format!(
         "\n## Interpretation contract\n\n\
          The tool verdict is deterministic and based on repository evidence. An agent may add \
@@ -192,65 +202,116 @@ fn append_comparison(output: &mut String, assessment: &Assessment) {
     }
 }
 
-fn append_signals(output: &mut String, assessment: &Assessment, budgets: &QualityRenderBudgets) {
-    output.push_str(
-        "## Diagnostic signals\n\n\
-         | Scope | Tool | Metric | Value | State | Evidence |\n\
-         | --- | --- | --- | ---: | --- | --- |\n",
-    );
-    if assessment.signals.is_empty() {
-        output.push_str("| n/a | n/a | n/a | 0 | unavailable | n/a |\n");
-    } else {
-        let mut signals = assessment
-            .signals
-            .iter()
-            .filter(|signal| {
-                signal.scope == assessment.scope.name
-                    || signal.tool != "architecture"
-                    || signal.category == "architecture_complexity_index"
-            })
-            .collect::<Vec<_>>();
-        signals.sort_by(|left, right| {
-            let left_primary = left.scope == assessment.scope.name;
-            let right_primary = right.scope == assessment.scope.name;
-            right_primary
-                .cmp(&left_primary)
-                .then_with(|| {
-                    if left.category == "architecture_complexity_index"
-                        && right.category == "architecture_complexity_index"
-                    {
-                        right.value.total_cmp(&left.value)
-                    } else {
-                        left.category.cmp(&right.category)
-                    }
+#[derive(Clone, Copy)]
+enum PrioritizedSection {
+    Findings,
+    Signals,
+}
+
+fn append_prioritized_section(
+    output: &mut String,
+    assessment: &Assessment,
+    budgets: &QualityRenderBudgets,
+    section: PrioritizedSection,
+) {
+    match section {
+        PrioritizedSection::Signals => {
+            output.push_str(
+                "## Diagnostic signals\n\n\
+                 | Scope | Tool | Metric | Value | State | Evidence |\n\
+                 | --- | --- | --- | ---: | --- | --- |\n",
+            );
+            if assessment.signals.is_empty() {
+                output.push_str("| n/a | n/a | n/a | 0 | unavailable | n/a |\n");
+                return;
+            }
+            let mut signals = assessment
+                .signals
+                .iter()
+                .filter(|signal| {
+                    signal.scope == assessment.scope.name
+                        || signal.tool != "architecture"
+                        || signal.category == "architecture_complexity_index"
                 })
-                .then_with(|| left.scope.cmp(&right.scope))
-        });
-        let primary_count = signals
-            .iter()
-            .filter(|signal| signal.scope == assessment.scope.name)
-            .count();
-        let hotspots = budgets.architecture_hotspots;
-        let rendered_limit = primary_count + hotspots;
-        signals.truncate(rendered_limit);
-        for signal in signals {
+                .collect::<Vec<_>>();
+            signals.sort_by(|left, right| {
+                let left_primary = left.scope == assessment.scope.name;
+                let right_primary = right.scope == assessment.scope.name;
+                right_primary
+                    .cmp(&left_primary)
+                    .then_with(|| {
+                        if left.category == "architecture_complexity_index"
+                            && right.category == "architecture_complexity_index"
+                        {
+                            right.value.total_cmp(&left.value)
+                        } else {
+                            left.category.cmp(&right.category)
+                        }
+                    })
+                    .then_with(|| left.scope.cmp(&right.scope))
+            });
+            let primary_count = signals
+                .iter()
+                .filter(|signal| signal.scope == assessment.scope.name)
+                .count();
+            let hotspots = budgets.architecture_hotspots;
+            signals.truncate(primary_count + hotspots);
+            for signal in signals {
+                output.push_str(&format!(
+                    "| {} | {} | {} | {:.4} {} | {} | {} |\n",
+                    escape(&signal.scope),
+                    escape(&signal.tool),
+                    escape(&signal.category),
+                    signal.value,
+                    escape(&signal.unit),
+                    escape(&signal.state),
+                    escape(&signal.evidence_artifacts.join(", ")),
+                ));
+            }
             output.push_str(&format!(
-                "| {} | {} | {} | {:.4} {} | {} | {} |\n",
-                escape(&signal.scope),
-                escape(&signal.tool),
-                escape(&signal.category),
-                signal.value,
-                escape(&signal.unit),
-                escape(&signal.state),
-                escape(&signal.evidence_artifacts.join(", ")),
+                "\nThe table keeps scope-level signals and the top \
+                 {hotspots} architecture hotspots. All {} signals remain in \
+                 `assessment.json`.\n\n",
+                assessment.signals.len()
             ));
         }
-        output.push_str(&format!(
-            "\nThe table keeps scope-level signals and the top \
-             {hotspots} architecture hotspots. All {} signals remain in \
-             `assessment.json`.\n\n",
-            assessment.signals.len()
-        ));
+        PrioritizedSection::Findings => {
+            output.push_str(
+                "\n## Prioritized findings\n\n\
+                 | Debt | Tool | Category | Location | Recommended action |\n\
+                 | ---: | --- | --- | --- | --- |\n",
+            );
+            if assessment.findings.is_empty() {
+                output.push_str("| 0 | n/a | n/a | n/a | No baseline debt in this scope. |\n");
+                return;
+            }
+            let mut findings = assessment.findings.iter().collect::<Vec<_>>();
+            findings.sort_by(|left, right| {
+                right
+                    .debt_units
+                    .cmp(&left.debt_units)
+                    .then_with(|| left.id.cmp(&right.id))
+            });
+            let rendered = budgets.findings;
+            for finding in findings.iter().take(rendered) {
+                output.push_str(&format!(
+                    "| {} | {} | {} | {} | {} |\n",
+                    finding.debt_units,
+                    escape(&finding.tool),
+                    escape(&finding.category),
+                    escape(&finding.locations.join(", ")),
+                    escape(&finding.recommended_action),
+                ));
+            }
+            if findings.len() > rendered {
+                output.push_str(&format!(
+                    "\nThe table shows the first {rendered} of {} prioritized findings. \
+                     Every finding remains available in `assessment.json`; no evidence was removed \
+                     from analysis.\n",
+                    findings.len()
+                ));
+            }
+        }
     }
 }
 
@@ -289,44 +350,6 @@ fn append_stages(output: &mut String, assessment: &Assessment) {
                     .map_or_else(|| "n/a".to_owned(), |code| code.to_string()),
                 escape(&stage.evidence_artifacts.join(", ")),
                 escape(&stage.command.join(" ")),
-            ));
-        }
-    }
-}
-
-fn append_findings(output: &mut String, assessment: &Assessment, budgets: &QualityRenderBudgets) {
-    output.push_str(
-        "\n## Prioritized findings\n\n\
-         | Debt | Tool | Category | Location | Recommended action |\n\
-         | ---: | --- | --- | --- | --- |\n",
-    );
-    if assessment.findings.is_empty() {
-        output.push_str("| 0 | n/a | n/a | n/a | No baseline debt in this scope. |\n");
-    } else {
-        let mut findings = assessment.findings.iter().collect::<Vec<_>>();
-        findings.sort_by(|left, right| {
-            right
-                .debt_units
-                .cmp(&left.debt_units)
-                .then_with(|| left.id.cmp(&right.id))
-        });
-        let rendered = budgets.findings;
-        for finding in findings.iter().take(rendered) {
-            output.push_str(&format!(
-                "| {} | {} | {} | {} | {} |\n",
-                finding.debt_units,
-                escape(&finding.tool),
-                escape(&finding.category),
-                escape(&finding.locations.join(", ")),
-                escape(&finding.recommended_action),
-            ));
-        }
-        if findings.len() > rendered {
-            output.push_str(&format!(
-                "\nThe table shows the first {rendered} of {} prioritized findings. \
-                 Every finding remains available in `assessment.json`; no evidence was removed \
-                 from analysis.\n",
-                findings.len()
             ));
         }
     }

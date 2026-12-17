@@ -1,4 +1,9 @@
-use std::{collections::BTreeSet, fs, path::Path, process::Stdio};
+use std::{
+    collections::BTreeSet,
+    fs,
+    path::{Path, PathBuf},
+    process::Stdio,
+};
 
 use anyhow::{Context, Result, anyhow, ensure};
 use serde::Deserialize;
@@ -73,6 +78,45 @@ impl Credential {
     }
 }
 
+struct StagedCandidate {
+    rendered: String,
+    original: Option<String>,
+    staged_path: PathBuf,
+    target_path: PathBuf,
+    owned_temp: Option<tempfile::NamedTempFile>,
+}
+
+impl StagedCandidate {
+    fn original(&self) -> Option<&str> {
+        self.original.as_deref()
+    }
+
+    fn publish(self, backup: &Path) -> Result<()> {
+        ensure!(
+            read_config(&self.target_path)? == self.original,
+            "native configuration changed during preparation; candidate was not applied"
+        );
+        ensure!(
+            read_config(&self.staged_path)?.as_deref() == Some(self.rendered.as_str()),
+            "staged native configuration changed before publication; candidate was not applied"
+        );
+        if let Some(previous) = self.original
+            && previous != self.rendered
+        {
+            write_secret(backup, &previous)?;
+        }
+        if let Some(temp) = self.owned_temp {
+            temp.persist(&self.target_path)
+                .map_err(|error| error.error)
+                .context("publish native manager configuration")?;
+            Ok(())
+        } else {
+            fs::rename(&self.staged_path, &self.target_path)
+                .context("publish native manager configuration")
+        }
+    }
+}
+
 /// Stage native configuration without changing the active manager.
 pub(super) fn prepare(
     process: &Process,
@@ -81,6 +125,17 @@ pub(super) fn prepare(
     cpusets: &[String],
     out: &Path,
 ) -> Result<()> {
+    prepare_candidate(process, host, pins, cpusets, out)?;
+    Ok(())
+}
+
+fn prepare_candidate(
+    process: &Process,
+    host: &LinuxHost,
+    pins: &CiPins,
+    cpusets: &[String],
+    out: &Path,
+) -> Result<StagedCandidate> {
     let manager = host
         .gitlab
         .as_ref()
@@ -137,14 +192,23 @@ pub(super) fn prepare(
             .is_some_and(|value| value.trim() == pins.gitlab_runner_version)),
         "installed GitLab Runner differs from the reviewed pin"
     );
-    write_secret(out, &configuration(host, pins, cpusets)?)?;
+    let original = read_config(&manager.config_file)?;
+    let rendered = render_configuration(host, pins, cpusets, original.as_deref())?;
+    write_secret(out, &rendered)?;
     let mut command = process.command(binary);
     command
         .args(["list", "--config"])
         .arg(out)
         .stdout(Stdio::null())
         .stderr(Stdio::null());
-    process.run_command(&mut command, "validate native GitLab configuration")
+    process.run_command(&mut command, "validate native GitLab configuration")?;
+    Ok(StagedCandidate {
+        rendered,
+        original,
+        staged_path: out.to_path_buf(),
+        target_path: manager.config_file.clone(),
+        owned_temp: None,
+    })
 }
 
 /// Change future native admission through config reload, never by restarting jobs.
@@ -158,7 +222,6 @@ pub(super) fn install(
         .gitlab
         .as_ref()
         .context("profile has no GitLab manager")?;
-    let before = read_config(&manager.config_file)?;
     let state = process.capture(
         "systemctl",
         &["show", &manager.service, "--property=LoadState", "--value"],
@@ -188,32 +251,29 @@ pub(super) fn install(
             "active native manager uses a different executable or configuration"
         );
     }
-    let candidate = manager.config_file.with_extension("candidate.toml");
-    prepare(process, host, pins, cpusets, &candidate)?;
+    let config_parent = manager
+        .config_file
+        .parent()
+        .context("active configuration has no parent")?;
+    fs::create_dir_all(config_parent).context("create active configuration directory")?;
+    let owned_temp = tempfile::Builder::new()
+        .prefix(".kithara-gitlab-candidate-")
+        .suffix(".toml")
+        .tempfile_in(config_parent)
+        .context("create exclusive GitLab candidate file")?;
+    let candidate_path = owned_temp.path().to_path_buf();
+    let mut candidate = prepare_candidate(process, host, pins, cpusets, &candidate_path)?;
+    candidate.owned_temp = Some(owned_temp);
     let backup = manager.config_file.with_extension("toml.previous");
     super::services::install_worker_slices(process, host)?;
     let mut keep = Vec::new();
-    for path in [&manager.config_file, &backup] {
-        match fs::read_to_string(path) {
-            Ok(text) => {
-                let value: toml::Value = toml::from_str(&text)
-                    .map_err(|_| anyhow!("invalid native rollback configuration"))?;
-                if let Some(runners) = value.get("runners").and_then(toml::Value::as_array) {
-                    for runner in runners {
-                        if let Some(docker) = runner.get("docker") {
-                            for name in ["image", "helper_image"] {
-                                if let Some(image) = docker.get(name).and_then(toml::Value::as_str)
-                                {
-                                    keep.push(image.to_owned());
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error).context("read native rollback metadata"),
-        }
+    if let Some(previous) = candidate.original() {
+        collect_rollback_images(previous, &mut keep)?;
+    }
+    match fs::read_to_string(&backup) {
+        Ok(text) => collect_rollback_images(&text, &mut keep)?,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error).context("read native rollback metadata"),
     }
     for runner in host
         .runners
@@ -250,17 +310,25 @@ pub(super) fn install(
             "native worker aggregate PID budget is not installed"
         );
     }
-    ensure!(
-        read_config(&manager.config_file)? == before,
-        "native configuration changed during preparation; candidate was not applied"
-    );
-    if let Some(previous) = before
-        && previous != fs::read_to_string(&candidate)?
-    {
-        write_secret(&backup, &previous)?;
-    }
-    fs::rename(&candidate, &manager.config_file).context("publish native manager configuration")?;
+    candidate.publish(&backup)?;
     Ok(keep)
+}
+
+fn collect_rollback_images(text: &str, keep: &mut Vec<String>) -> Result<()> {
+    let value: toml::Value =
+        toml::from_str(text).map_err(|_| anyhow!("invalid native rollback configuration"))?;
+    if let Some(runners) = value.get("runners").and_then(toml::Value::as_array) {
+        for runner in runners {
+            if let Some(docker) = runner.get("docker") {
+                for name in ["image", "helper_image"] {
+                    if let Some(image) = docker.get(name).and_then(toml::Value::as_str) {
+                        keep.push(image.to_owned());
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 fn unit(host: &LinuxHost) -> Result<String> {
@@ -285,7 +353,12 @@ fn read_config(path: &Path) -> Result<Option<String>> {
     }
 }
 
-fn configuration(host: &LinuxHost, pins: &CiPins, cpusets: &[String]) -> Result<String> {
+fn render_configuration(
+    host: &LinuxHost,
+    pins: &CiPins,
+    cpusets: &[String],
+    original: Option<&str>,
+) -> Result<String> {
     let manager = host
         .gitlab
         .as_ref()
@@ -348,8 +421,8 @@ fn configuration(host: &LinuxHost, pins: &CiPins, cpusets: &[String]) -> Result<
         runners.push(toml::Value::try_from(config)?);
     }
     ensure!(!runners.is_empty(), "profile has no GitLab workers");
-    let mut document: toml::Table = match read_config(&manager.config_file)? {
-        Some(text) => toml::from_str(&text).map_err(|error: toml::de::Error| {
+    let mut document: toml::Table = match original {
+        Some(text) => toml::from_str(text).map_err(|error: toml::de::Error| {
             anyhow!(
                 "invalid installed GitLab configuration at {:?}",
                 error.span()
@@ -426,6 +499,11 @@ mod tests {
     use crate::ci::{
         config::fixture, host::linux::profile::tests::gitlab_fixture, process::Recording,
     };
+
+    fn configuration(host: &LinuxHost, pins: &CiPins, cpusets: &[String]) -> Result<String> {
+        let original = read_config(&host.gitlab.as_ref().unwrap().config_file)?;
+        render_configuration(host, pins, cpusets, original.as_deref())
+    }
 
     fn setup(directory: &Path) -> LinuxHost {
         let mut host = gitlab_fixture();
@@ -572,9 +650,19 @@ mod tests {
         );
         assert_eq!(fs::read(active).unwrap(), before);
         assert_eq!(fs::read(backup).unwrap(), sentinel.as_bytes());
-        assert_ne!(
-            fs::read(active.with_extension("candidate.toml")).unwrap(),
-            before
+        let leaked_candidates: Vec<_> = fs::read_dir(active.parent().unwrap())
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|entry| {
+                entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with(".kithara-gitlab-candidate-")
+            })
+            .collect();
+        assert!(
+            leaked_candidates.is_empty(),
+            "failed install must clean up its exclusive candidate file"
         );
     }
 
@@ -932,5 +1020,62 @@ esac
             runner.cache_trust = crate::ci::environment::CacheTrust::Trusted;
         }
         assert!(configuration(&host, &fixture().pins, &["0,1".into(), "2,3".into()]).is_err());
+    }
+
+    #[test]
+    fn publish_rejects_active_configuration_drift_after_preparation() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut host = setup(directory.path());
+        let pins = fixture().pins;
+        let cpusets = ["0,1".into(), "2,3".into()];
+        let installed = host.gitlab.as_ref().unwrap().config_file.clone();
+        let backup = installed.with_extension("toml.previous");
+        let before = configuration(&host, &pins, &cpusets).unwrap();
+        write_secret(&installed, &before).unwrap();
+
+        host.runners[0].memory = "8g".to_owned();
+        let candidate_path = installed.with_extension("candidate.toml");
+        let process = manager_process(directory.path(), &host, &pins);
+        let candidate =
+            prepare_candidate(&process, &host, &pins, &cpusets, &candidate_path).unwrap();
+
+        let drifted = format!("{before}\n# concurrent rotation\n");
+        write_secret(&installed, &drifted).unwrap();
+
+        let error = candidate.publish(&backup).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "native configuration changed during preparation; candidate was not applied"
+        );
+        assert_eq!(fs::read_to_string(&installed).unwrap(), drifted);
+        assert!(!backup.exists());
+    }
+
+    #[test]
+    fn publish_rejects_staged_candidate_replacement_before_publish() {
+        let directory = tempfile::tempdir().unwrap();
+        let host = setup(directory.path());
+        let pins = fixture().pins;
+        let cpusets = ["0,1".into(), "2,3".into()];
+        let installed = host.gitlab.as_ref().unwrap().config_file.clone();
+        let backup = installed.with_extension("toml.previous");
+        let before = configuration(&host, &pins, &cpusets).unwrap();
+        write_secret(&installed, &before).unwrap();
+
+        let candidate_path = installed.with_extension("candidate.toml");
+        let process = manager_process(directory.path(), &host, &pins);
+        let candidate =
+            prepare_candidate(&process, &host, &pins, &cpusets, &candidate_path).unwrap();
+
+        let tampered = format!("{before}\n# concurrent candidate replacement\n");
+        write_secret(&candidate_path, &tampered).unwrap();
+
+        let error = candidate.publish(&backup).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "staged native configuration changed before publication; candidate was not applied"
+        );
+        assert_eq!(fs::read_to_string(&installed).unwrap(), before);
+        assert!(!backup.exists());
     }
 }
