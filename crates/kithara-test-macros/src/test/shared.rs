@@ -321,6 +321,21 @@ fn sync_body_function(ret_type: &ReturnType) -> TokenStream2 {
     }
 }
 
+/// Record the hang, then panic with the budget that ran out. `budget` is the
+/// `Duration` binding in the scope this is emitted into.
+pub(crate) fn make_timeout_diagnostic(fn_name: &str, budget: &Ident, kind: &str) -> TokenStream2 {
+    quote! {
+        {
+            let __timeout_diagnostic = format!(
+                "test `{}` timed out after {:?}",
+                #fn_name, #budget,
+            );
+            ::kithara_test_utils::hang::record_test_hang(#kind, &__timeout_diagnostic);
+            panic!("{}", __timeout_diagnostic)
+        }
+    }
+}
+
 pub(crate) fn wrap_with_timeout(
     body: &TokenStream2,
     args: &TestArgs,
@@ -330,44 +345,43 @@ pub(crate) fn wrap_with_timeout(
 ) -> TokenStream2 {
     let fn_name_str = fn_name.to_string();
     let dur = super::timeout::resolve(args);
+    let wall = super::timeout::resolve_wall(args);
     let prekill_guard = make_prekill_guard(fn_name);
+    let wall_budget = format_ident!("__wall_dur");
+    let wall_timeout = make_timeout_diagnostic(&fn_name_str, &wall_budget, "wall-timeout");
 
     if is_async {
+        let scenario_budget = format_ident!("__timeout_dur");
+        let scenario_timeout =
+            make_timeout_diagnostic(&fn_name_str, &scenario_budget, "wall-timeout");
         quote! {
             {
                 #prekill_guard
                 let __timeout_dur: ::std::time::Duration = #dur;
+                let __wall_dur: ::std::time::Duration = #wall;
                 let __wall_started =
                     ::kithara_test_utils::kithara_platform::time::WallInstant::now();
                 let __body = async { #body };
-                // Wall-clock safety net: must fire on REAL time even under
-                // `flash` (a hung test hangs real time too).
+                // The scenario deadline runs on the test's own clock, virtual
+                // under `flash`. `__wall_dur` is the real time the test may
+                // spend, and is checked once the body returns.
                 let __outcome =
                     ::kithara_test_utils::kithara_platform::time::timeout(__timeout_dur, __body)
                         .await;
-                if let Ok(__v) = __outcome
-                    && __wall_started.elapsed() <= __timeout_dur
-                {
-                    __v
-                } else {
-                    let __timeout_diagnostic = format!(
-                        "test `{}` timed out after {:?}",
-                        #fn_name_str, __timeout_dur,
-                    );
-                    ::kithara_test_utils::hang::record_test_hang(
-                        "wall-timeout",
-                        &__timeout_diagnostic,
-                    );
-                    panic!("{}", __timeout_diagnostic)
+                match __outcome {
+                    Ok(__v) if __wall_started.elapsed() <= __wall_dur => __v,
+                    Ok(_) => #wall_timeout,
+                    Err(_) => #scenario_timeout,
                 }
             }
         }
     } else {
         let body_function = sync_body_function(ret_type);
+        let sync_timeout = make_timeout_diagnostic(&fn_name_str, &wall_budget, "sync-timeout");
         quote! {
             {
                 #prekill_guard
-                let __timeout_dur: ::std::time::Duration = #dur;
+                let __wall_dur: ::std::time::Duration = #wall;
                 let __body = move || { #body };
                 #[cfg(not(target_arch = "wasm32"))]
                 {
@@ -392,7 +406,7 @@ pub(crate) fn wrap_with_timeout(
                                 let _ = tx.send(__outcome);
                             })
                             .expect("kithara sync test thread");
-                        (handle, rx.recv_timeout(__timeout_dur))
+                        (handle, rx.recv_timeout(__wall_dur))
                     };
                     match __recv {
                         Ok(Ok(__code)) => {
@@ -403,17 +417,7 @@ pub(crate) fn wrap_with_timeout(
                             handle.join().ok();
                             ::std::panic::resume_unwind(__payload)
                         }
-                        Err(::std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                            let __timeout_diagnostic = format!(
-                                "test `{}` timed out after {:?}",
-                                #fn_name_str, __timeout_dur,
-                            );
-                            ::kithara_test_utils::hang::record_test_hang(
-                                "sync-timeout",
-                                &__timeout_diagnostic,
-                            );
-                            panic!("{}", __timeout_diagnostic)
-                        }
+                        Err(::std::sync::mpsc::RecvTimeoutError::Timeout) => #sync_timeout,
                         Err(::std::sync::mpsc::RecvTimeoutError::Disconnected) => {
                             match handle.join() {
                                 Err(payload) => ::std::panic::resume_unwind(payload),
@@ -428,13 +432,8 @@ pub(crate) fn wrap_with_timeout(
                     let __started =
                         ::kithara_test_utils::kithara_platform::time::WallInstant::now();
                     let __result = __run_body(__body);
-                    if __started.elapsed() > __timeout_dur {
-                        let __diagnostic = format!(
-                            "test `{}` timed out after {:?}",
-                            #fn_name_str, __timeout_dur,
-                        );
-                        ::kithara_test_utils::hang::record_test_hang("sync-timeout", &__diagnostic);
-                        panic!("{}", __diagnostic);
+                    if __started.elapsed() > __wall_dur {
+                        #sync_timeout
                     }
                     __result
                 }
@@ -468,7 +467,9 @@ pub(crate) fn make_hang_budget(secs: Option<u64>) -> TokenStream2 {
 /// rather than the one test. Under Miri the lane's own job timeout is the
 /// backstop.
 ///
-/// Reads `__timeout_dur` and `__done` from the scope it is emitted into.
+/// Reads `__wall_dur` and `__done` from the scope it is emitted into. The
+/// seconds it counts are real, so it follows the wall budget rather than a
+/// scenario deadline that may span virtual time.
 pub(crate) fn make_hard_timeout_watchdog(fn_name: &str) -> TokenStream2 {
     quote! {
         #[cfg(not(miri))]
@@ -477,12 +478,12 @@ pub(crate) fn make_hard_timeout_watchdog(fn_name: &str) -> TokenStream2 {
             let __fn = #fn_name;
             ::kithara_test_utils::memory::spawn_excluded("kithara-hard-timeout", move || {
                 ::std::thread::sleep(
-                    __timeout_dur + ::std::time::Duration::from_secs(3),
+                    __wall_dur + ::std::time::Duration::from_secs(3),
                 );
                 if !__done_w.load(::std::sync::atomic::Ordering::SeqCst) {
                     let __timeout_diagnostic = format!(
                         "test `{}` exceeded {:?} (runtime shutdown blocked)",
-                        __fn, __timeout_dur,
+                        __fn, __wall_dur,
                     );
                     eprintln!(
                         "\n\x1b[1;31mHARD TIMEOUT\x1b[0m: {}. Aborting process.\n",
@@ -749,7 +750,14 @@ mod tests {
 
         assert!(expanded.contains("record_test_hang"));
         assert!(expanded.contains("sync-timeout"));
-        assert!(expanded.contains("timed out after"));
+        assert!(expanded.contains("recv_timeout (__wall_dur)"));
+        assert!(!expanded.contains("__timeout_dur"), "{expanded}");
+        // The diagnostic names the budget binding, not a string literal.
+        assert!(
+            expanded.contains("\"stress_case\" , __wall_dur ,)"),
+            "{expanded}"
+        );
+        assert!(!expanded.contains("\"__wall_dur\""), "{expanded}");
     }
 
     #[test]
@@ -776,6 +784,14 @@ mod tests {
             wrap_with_timeout(&quote!({}), &args, true, &name, &ReturnType::Default).to_string();
 
         assert!(expanded.contains("WallInstant :: now ()"));
-        assert!(expanded.contains("__wall_started . elapsed () <= __timeout_dur"));
+        assert!(expanded.contains("__wall_started . elapsed () <= __wall_dur"));
+        // The scenario deadline and the wall budget are separate values: the
+        // first is armed on the test's clock, the second bounds real time.
+        assert!(expanded.contains("time :: timeout (__timeout_dur ,"));
+        assert!(expanded.contains("timeout_for_clock"));
+        assert!(
+            !expanded.contains("elapsed () <= __timeout_dur"),
+            "{expanded}"
+        );
     }
 }

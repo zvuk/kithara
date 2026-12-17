@@ -1,7 +1,7 @@
 use std::hint;
 
 use kithara::platform::{
-    time::{Duration, WallInstant},
+    time::{Duration, WallInstant, sleep},
     tokio::task::{spawn_blocking, yield_now},
 };
 
@@ -45,6 +45,39 @@ async fn async_spawn_blocking_zombie_is_killed_by_timeout() {
 )]
 #[cfg_attr(target_arch = "wasm32", should_panic)]
 async fn async_single_slow_poll_is_killed_by_timeout() {
+    let _permit = kithara_test_utils::no_block::permit();
+    let deadline = WallInstant::now() + Duration::from_millis(1_150);
+    while WallInstant::now() < deadline {
+        hint::spin_loop();
+    }
+}
+
+/// Under Flash the tier bounds the scenario on the virtual clock: a three
+/// second scenario fits the `Long` deadline and costs no wall time.
+#[kithara::test(native, tokio, timeout(Long), flash(true), feature = "flash")]
+#[serial_test::serial]
+async fn a_long_scenario_outlives_one_virtual_second_under_flash() {
+    sleep(Duration::from_secs(3)).await;
+}
+
+/// The tier buys no wall time under Flash: an async body that spins past a
+/// second is cut off at one second of wall time, not at the `Long` allowance.
+#[kithara::test(native, tokio, timeout(Long), flash(true), feature = "flash")]
+#[serial_test::serial]
+#[should_panic(expected = "timed out after 1s")]
+async fn async_long_tier_spends_no_more_than_one_second_of_wall_time_under_flash() {
+    let _permit = kithara_test_utils::no_block::permit();
+    let deadline = WallInstant::now() + Duration::from_millis(1_150);
+    while WallInstant::now() < deadline {
+        hint::spin_loop();
+    }
+}
+
+/// The same for a sync body: its deadline is real time, one second under Flash.
+#[kithara::test(native, timeout(Long), flash(true), feature = "flash")]
+#[serial_test::serial]
+#[should_panic(expected = "timed out after 1s")]
+fn sync_long_tier_spends_no_more_than_one_second_of_wall_time_under_flash() {
     let _permit = kithara_test_utils::no_block::permit();
     let deadline = WallInstant::now() + Duration::from_millis(1_150);
     while WallInstant::now() < deadline {

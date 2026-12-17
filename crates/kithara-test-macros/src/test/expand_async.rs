@@ -1,6 +1,6 @@
 use kithara_test_args::{TestArgs, TestFlags};
 use proc_macro2::TokenStream as TokenStream2;
-use quote::quote;
+use quote::{format_ident, quote};
 use syn::{Attribute, Ident, ReturnType};
 
 use super::{
@@ -9,8 +9,8 @@ use super::{
         finalize_body, make_ambient_stmt, make_binary_resident_stmt, make_clock_measurement_stmt,
         make_dedicated_worker_config, make_hang_budget, make_hard_timeout_watchdog,
         make_runtime_builder, make_selenium_attrs, make_serial_attr, make_test_setup,
-        make_wasm_serial_guard, sync_test_body, wrap_with_model, wrap_with_soft_fail,
-        wrap_with_timeout,
+        make_timeout_diagnostic, make_wasm_serial_guard, sync_test_body, wrap_with_model,
+        wrap_with_soft_fail, wrap_with_timeout,
     },
 };
 
@@ -40,7 +40,12 @@ pub(crate) fn emit_async_timeout_test(
     serial_attr: &TokenStream2,
 ) -> TokenStream2 {
     let dur = super::timeout::resolve(args);
+    let wall = super::timeout::resolve_wall(args);
     let fn_name_str = fn_name.to_string();
+    let wall_budget = format_ident!("__wall_dur");
+    let scenario_budget = format_ident!("__timeout_dur");
+    let wall_timeout = make_timeout_diagnostic(&fn_name_str, &wall_budget, "wall-timeout");
+    let scenario_timeout = make_timeout_diagnostic(&fn_name_str, &scenario_budget, "wall-timeout");
     let scoped = body.scoped(true);
     let body = &body.body;
     let timeout_panic_arm = if args.soft_fail_patterns().is_empty() {
@@ -121,20 +126,10 @@ pub(crate) fn emit_async_timeout_test(
                                         ),
                                     )
                                     .await;
-                                if let Ok(__v) = __outcome
-                                    && __wall_started.elapsed() <= __timeout_dur
-                                {
-                                    __v
-                                } else {
-                                    let __timeout_diagnostic = format!(
-                                        "test `{}` timed out after {:?}",
-                                        #fn_name_str, __timeout_dur,
-                                    );
-                                    ::kithara_test_utils::hang::record_test_hang(
-                                        "wall-timeout",
-                                        &__timeout_diagnostic,
-                                    );
-                                    panic!("{}", __timeout_diagnostic)
+                                match __outcome {
+                                    Ok(__v) if __wall_started.elapsed() <= __wall_dur => __v,
+                                    Ok(_) => #wall_timeout,
+                                    Err(_) => #scenario_timeout,
                                 }
                             },
                             ::core::panic::Location::caller(),
@@ -164,6 +159,7 @@ pub(crate) fn emit_async_timeout_test(
             #hang_budget
 
             let __timeout_dur: ::std::time::Duration = #dur;
+            let __wall_dur: ::std::time::Duration = #wall;
 
             let __done = ::kithara_test_utils::kithara_platform::sync::Arc::new(
                 ::std::sync::atomic::AtomicBool::new(false),
@@ -362,7 +358,14 @@ mod tests {
         .to_string();
 
         assert!(expanded.contains("WallInstant :: now ()"));
-        assert!(expanded.contains("__wall_started . elapsed () <= __timeout_dur"));
+        assert!(expanded.contains("time :: timeout (__timeout_dur ,"));
+        assert!(expanded.contains("__wall_started . elapsed () <= __wall_dur"));
+        assert!(
+            !expanded.contains("elapsed () <= __timeout_dur"),
+            "{expanded}"
+        );
+        // The backstop counts real seconds, so it follows the wall budget.
+        assert!(expanded.contains("__wall_dur + :: std :: time :: Duration :: from_secs (3)"));
         Ok(())
     }
 }
