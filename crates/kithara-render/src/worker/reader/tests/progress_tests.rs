@@ -265,7 +265,8 @@ async fn wait_for_packet_rewakes_producer_when_first_wake_is_missed() {
     let worker_wake = wake.clone();
     let worker = kithara_platform::thread::spawn(move || {
         let mut seen = baseline;
-        while seen < baseline + 2 {
+        let deadline = WallInstant::now() + Duration::from_secs(2);
+        while seen < baseline + 2 && WallInstant::now() < deadline {
             let next = kithara_worker::mock::wake_state(&worker_wake).0;
             if next > seen {
                 seen = next;
@@ -273,15 +274,17 @@ async fn wait_for_packet_rewakes_producer_when_first_wake_is_missed() {
             }
             kithara_platform::thread::sleep(Duration::from_millis(5));
         }
-        let samples = vec![0.0_f32; 480];
-        producer
-            .push(PcmPacket::Chunk(Box::new(chunk(
-                kithara_signal::SegmentId::FIRST,
-                &samples,
-            ))))
-            .expect("packet fits after retry wake");
-        producer.signal();
-        producer.flush();
+        if seen >= baseline + 2 {
+            let samples = vec![0.0_f32; 480];
+            producer
+                .push(PcmPacket::Chunk(Box::new(chunk(
+                    kithara_signal::SegmentId::FIRST,
+                    &samples,
+                ))))
+                .expect("packet fits after retry wake");
+            producer.signal();
+            producer.flush();
+        }
         producer
     });
 
