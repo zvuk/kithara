@@ -8,45 +8,56 @@
         id: "catalogue",
         children: [
             Optional(
-                id: "search-scopes",
-                hidden: Model(id: "source.search_controls_hidden", with: { "source": "$source" }),
-                child: Row(
-                    id: "scopes",
-                    size: (w: Fill, h: Fixed(32.0)),
-                    frame: (top: false, right: false, bottom: true, left: false),
-                    frame_color: LineInner,
+                id: "search-scopes-capability",
+                hidden: Model(id: "source.capabilities.search_hidden", with: { "source": "$source" }),
+                child: Column(
+                    id: "search-scopes-content",
+                    size: (w: Fill, h: Shrink),
+                    gap: 0.0,
                     children: [
-                        Pressable(
-                            id: "scope-tracks",
-                            press: Command(id: "source.scope_tracks", with: { "source": "$source" }),
+                        Optional(
+                            id: "search-scopes",
+                            hidden: Model(id: "source.search_controls_hidden", with: { "source": "$source" }),
                             child: Row(
-                                size: (w: Shrink, h: Fill),
-                                pad_x: 8.0,
-                                active: Model(id: "source.scope_tracks", with: { "source": "$source" }),
-                                active_background: BgSelect,
-                                children: [Text(id: "tracks-label", style: Cell, label: "@zvuk.search.scope.tracks", color: Muted, active_color: Accent, active: Model(id: "source.scope_tracks", with: { "source": "$source" }))],
-                            ),
-                        ),
-                        Pressable(
-                            id: "scope-artists",
-                            press: Command(id: "source.scope_artists", with: { "source": "$source" }),
-                            child: Row(
-                                size: (w: Shrink, h: Fill),
-                                pad_x: 8.0,
-                                active: Model(id: "source.scope_artists", with: { "source": "$source" }),
-                                active_background: BgSelect,
-                                children: [Text(id: "artists-label", style: Cell, label: "@zvuk.search.scope.artists", color: Muted, active_color: Accent, active: Model(id: "source.scope_artists", with: { "source": "$source" }))],
-                            ),
-                        ),
-                        Pressable(
-                            id: "scope-albums",
-                            press: Command(id: "source.scope_albums", with: { "source": "$source" }),
-                            child: Row(
-                                size: (w: Shrink, h: Fill),
-                                pad_x: 8.0,
-                                active: Model(id: "source.scope_albums", with: { "source": "$source" }),
-                                active_background: BgSelect,
-                                children: [Text(id: "albums-label", style: Cell, label: "@zvuk.search.scope.albums", color: Muted, active_color: Accent, active: Model(id: "source.scope_albums", with: { "source": "$source" }))],
+                                id: "scopes",
+                                size: (w: Fill, h: Fixed(32.0)),
+                                frame: (top: false, right: false, bottom: true, left: false),
+                                frame_color: LineInner,
+                                children: [
+                                    Pressable(
+                                        id: "scope-tracks",
+                                        press: Command(id: "source.scope_tracks", with: { "source": "$source" }),
+                                        child: Row(
+                                            size: (w: Shrink, h: Fill),
+                                            pad_x: 8.0,
+                                            active: Model(id: "source.scope_tracks", with: { "source": "$source" }),
+                                            active_background: BgSelect,
+                                            children: [Text(id: "tracks-label", style: Cell, label: "@zvuk.search.scope.tracks", color: Muted, active_color: Accent, active: Model(id: "source.scope_tracks", with: { "source": "$source" }))],
+                                        ),
+                                    ),
+                                    Pressable(
+                                        id: "scope-artists",
+                                        press: Command(id: "source.scope_artists", with: { "source": "$source" }),
+                                        child: Row(
+                                            size: (w: Shrink, h: Fill),
+                                            pad_x: 8.0,
+                                            active: Model(id: "source.scope_artists", with: { "source": "$source" }),
+                                            active_background: BgSelect,
+                                            children: [Text(id: "artists-label", style: Cell, label: "@zvuk.search.scope.artists", color: Muted, active_color: Accent, active: Model(id: "source.scope_artists", with: { "source": "$source" }))],
+                                        ),
+                                    ),
+                                    Pressable(
+                                        id: "scope-albums",
+                                        press: Command(id: "source.scope_albums", with: { "source": "$source" }),
+                                        child: Row(
+                                            size: (w: Shrink, h: Fill),
+                                            pad_x: 8.0,
+                                            active: Model(id: "source.scope_albums", with: { "source": "$source" }),
+                                            active_background: BgSelect,
+                                            children: [Text(id: "albums-label", style: Cell, label: "@zvuk.search.scope.albums", color: Muted, active_color: Accent, active: Model(id: "source.scope_albums", with: { "source": "$source" }))],
+                                        ),
+                                    ),
+                                ],
                             ),
                         ),
                     ],
@@ -73,7 +84,11 @@
                             ),
                         ),
                     ),
-                    Search(id: "query", size: (w: Fill, h: Fill), read: Model(id: "source.query", with: { "source": "$source" }), write: Command(id: "source.query", with: { "source": "$source" })),
+                    Optional(
+                        id: "search-capability",
+                        hidden: Model(id: "source.capabilities.search_hidden", with: { "source": "$source" }),
+                        child: Search(id: "query", size: (w: Fill, h: Fill), read: Model(id: "source.query", with: { "source": "$source" }), write: Command(id: "source.query", with: { "source": "$source" })),
+                    ),
                     Row(
                         id: "count-cell",
                         size: (w: Shrink, h: Fill),

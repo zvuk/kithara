@@ -310,3 +310,127 @@ async fn cancelled_probe_promptly_releases_peer_and_store_transaction() {
     first_release.notify_one();
     drop(source);
 }
+
+#[kithara::test(tokio, native, timeout(Long))]
+async fn hls_strips_authorization_on_cross_origin_segments_and_sends_it_same_origin() {
+    use std::io::Read;
+
+    use axum::http::HeaderMap;
+    use kithara_net::Headers;
+    use kithara_platform::{sync::Mutex, tokio::task::spawn_blocking};
+    use kithara_stream::Stream;
+
+    let capture = |headers: &HeaderMap| -> (Option<String>, Option<String>) {
+        (
+            headers
+                .get("authorization")
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_owned),
+            headers
+                .get("x-custom")
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_owned),
+        )
+    };
+
+    let cross_seen = Arc::new(Mutex::new(Vec::new()));
+    let cross_log = Arc::clone(&cross_seen);
+    let cross_app = Router::new().route(
+        "/cross.ts",
+        get(move |headers: HeaderMap| {
+            let log = Arc::clone(&cross_log);
+            async move {
+                log.lock().push(capture(&headers));
+                vec![0xbb_u8; 188]
+            }
+        }),
+    );
+    let cross_server = TestHttpServer::new(cross_app).await;
+    let cross_url = cross_server.url("/cross.ts");
+
+    let master_seen = Arc::new(Mutex::new(Vec::new()));
+    let media_seen = Arc::new(Mutex::new(Vec::new()));
+    let same_seen = Arc::new(Mutex::new(Vec::new()));
+    let master_log = Arc::clone(&master_seen);
+    let media_log = Arc::clone(&media_seen);
+    let same_log = Arc::clone(&same_seen);
+    let media_body = format!(
+        "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:2\n#EXTINF:2.0,\nsame.ts\n#EXTINF:2.0,\n{cross_url}\n#EXT-X-ENDLIST\n"
+    );
+    let origin_app = Router::new()
+        .route(
+            "/master.m3u8",
+            get(move |headers: HeaderMap| {
+                let log = Arc::clone(&master_log);
+                async move {
+                    log.lock().push(capture(&headers));
+                    "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-STREAM-INF:BANDWIDTH=128000\nmedia.m3u8\n"
+                }
+            }),
+        )
+        .route(
+            "/media.m3u8",
+            get(move |headers: HeaderMap| {
+                let log = Arc::clone(&media_log);
+                let body = media_body.clone();
+                async move {
+                    log.lock().push(capture(&headers));
+                    body
+                }
+            }),
+        )
+        .route(
+            "/same.ts",
+            get(move |headers: HeaderMap| {
+                let log = Arc::clone(&same_log);
+                async move {
+                    log.lock().push(capture(&headers));
+                    vec![0xaa_u8; 188]
+                }
+            }),
+        );
+    let origin_server = TestHttpServer::new(origin_app).await;
+
+    let mut headers = Headers::default();
+    headers.insert("Authorization", "Bearer canary-hls-origin-secret");
+    headers.insert("X-Custom", "shared-non-sensitive");
+
+    let capacity = NonZeroUsize::new(128).expect("test capacity must be non-zero");
+    let store = AssetStore::builder(crate::test_pools::pools())
+        .backend(StorageBackend::Memory)
+        .cache_capacity(capacity)
+        .build();
+    let mut config = build_hls_test_config(origin_server.url("/master.m3u8"), store, None);
+    config.headers = Some(headers);
+
+    let mut stream = Stream::<Hls<crate::test_pools::TestPools>>::new(config)
+        .await
+        .expect("HLS stream opens");
+    let bytes = spawn_blocking(move || {
+        let mut buf = vec![0_u8; 376];
+        stream.read_exact(&mut buf).expect("read both HLS segments");
+        buf
+    })
+    .await
+    .expect("reader task joins");
+    assert_eq!(&bytes[..188], &[0xaa_u8; 188]);
+    assert_eq!(&bytes[188..], &[0xbb_u8; 188]);
+
+    let expected_same = (
+        Some("Bearer canary-hls-origin-secret".to_owned()),
+        Some("shared-non-sensitive".to_owned()),
+    );
+    assert_eq!(
+        master_seen.lock().as_slice(),
+        std::slice::from_ref(&expected_same)
+    );
+    assert_eq!(
+        media_seen.lock().as_slice(),
+        std::slice::from_ref(&expected_same)
+    );
+    assert_eq!(same_seen.lock().as_slice(), &[expected_same]);
+    assert_eq!(
+        cross_seen.lock().as_slice(),
+        &[(None, Some("shared-non-sensitive".to_owned()))]
+    );
+}

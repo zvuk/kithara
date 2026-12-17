@@ -109,6 +109,7 @@ impl<N: Net + Clone + 'static> Source<N> {
         self.suggestions = None;
         unlist_playlists(&mut self.branch);
         self.catalogue.clear();
+        self.catalogue.clear_retained();
         self.faults = Faults::default();
         self.queue(Instant::now());
         if self.expanded {
@@ -118,6 +119,9 @@ impl<N: Net + Clone + 'static> Source<N> {
     }
 
     pub(super) fn retry_page(&mut self) {
+        if !self.faults.may_rerun(Operation::Page, Instant::now()) {
+            return;
+        }
         self.faults.record(Operation::Page, Ok(()));
         if let Load::EnrichmentFailed(ids) = &mut self.load {
             let ids = std::mem::take(ids);

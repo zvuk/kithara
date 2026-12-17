@@ -180,7 +180,7 @@ pub(super) async fn source(net: DelayedNet) -> Box<dyn LibrarySource> {
 }
 
 /// Ticks the source until its page reaches `status`.
-pub(super) async fn until(source: &mut dyn LibrarySource, status: PageStatus<'_>) {
+pub(super) async fn until(source: &mut dyn LibrarySource, status: PageStatus) {
     wait_until(
         Duration::from_secs(2),
         "the page reaches its status",
