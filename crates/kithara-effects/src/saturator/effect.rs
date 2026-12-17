@@ -34,20 +34,15 @@ pub enum SaturatorError {
     ParameterDomain,
 }
 
-/// Prepared stereo saturator.
-///
-/// Each channel runs at eight times the rate: the input is zero-stuffed,
-/// scaled by eight and low-passed, Drive raises the level by up to 12 dB
-/// into `tanh` and blends that curve over the straight line, and the same
-/// twelfth-order elliptic low-pass removes everything above 0.43 of the base
-/// rate before every eighth sample is kept. Both filters are causal, so no
-/// delay is added beyond their own phase. One gain, the square root of the
-/// ratio of slow averages of input and shaped stereo power, matches both
-/// channels to the input level. Drive glides; any Drive above zero, once
-/// faded in, plays only the shaped output. A glide to zero ends in a short
-/// fade to the input, and Drive settles at zero on the frame the fade does,
-/// from which the input passes bit for bit. Non-finite samples count as
-/// silence.
+/// Prepared stereo saturator. Each channel runs at eight times the rate: the input is zero-stuffed,
+/// scaled by eight and low-passed. Drive raises the level by up to 12 dB into `tanh` and blends
+/// that curve over the straight line, and the same twelfth-order elliptic low-pass removes
+/// everything above 0.43 of the base rate before every eighth sample is kept. Both filters are
+/// causal, so no delay is added beyond their own phase. One gain, the square root of the ratio of
+/// slow averages of input and shaped stereo power, matches both channels to the input level. Drive
+/// glides; any Drive above zero, once faded in, plays only the shaped output. A glide to zero ends
+/// in a short fade to the input, and Drive settles at zero on the frame the fade does, from which
+/// the input passes bit for bit. Non-finite samples count as silence.
 #[non_exhaustive]
 pub struct Saturator {
     max_rate: NonZeroU32,
