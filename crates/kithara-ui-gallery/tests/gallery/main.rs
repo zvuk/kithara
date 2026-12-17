@@ -1855,4 +1855,290 @@ mod tests {
             consts::MIN_HEIGHT,
         );
     }
+
+    mod mixer_strip_layout {
+        use std::collections::BTreeMap;
+
+        use iced::{
+            Pixels, Size,
+            advanced::{
+                layout::{Layout, Limits},
+                widget::Tree,
+            },
+        };
+        use iced_renderer::fallback::Renderer as FallbackRenderer;
+        use iced_tiny_skia::Renderer as TinySkiaRenderer;
+        use kithara_ui::{
+            draw::Rect,
+            render::{
+                fonts::{SANS, load_once},
+                tree,
+            },
+        };
+
+        use super::*;
+
+        fn find_module<'a>(
+            node: &'a CompiledNode,
+            ui: &'a CompiledUi,
+            target: &str,
+        ) -> Option<&'a CompiledNode> {
+            match node {
+                CompiledNode::Module { instance, .. } if ui.resolve(*instance) == target => {
+                    Some(node)
+                }
+                CompiledNode::Split { children, .. } => children
+                    .iter()
+                    .find_map(|cell| find_module(&cell.node, ui, target)),
+                CompiledNode::Optional { child, .. } => find_module(child, ui, target),
+                CompiledNode::Adaptive { base, steps, .. } => find_module(base, ui, target)
+                    .or_else(|| {
+                        steps
+                            .iter()
+                            .find_map(|(_, branch)| find_module(branch, ui, target))
+                    }),
+                _ => None,
+            }
+        }
+
+        fn first_child(layout: Layout<'_>) -> Layout<'_> {
+            layout.children().next().expect("expected child layout")
+        }
+
+        fn bounds_rect(layout: Layout<'_>) -> Rect {
+            let bounds = layout.bounds();
+            Rect {
+                x: bounds.x,
+                y: bounds.y,
+                w: bounds.width,
+                h: bounds.height,
+            }
+        }
+
+        fn selected_branch<'a>(
+            base: &'a ExpandedNode,
+            steps: &'a [(f32, ExpandedNode)],
+            bands: f32,
+        ) -> &'a ExpandedNode {
+            steps
+                .iter()
+                .rfind(|(from, _)| bands >= *from)
+                .map_or(base, |(_, branch)| branch)
+        }
+
+        fn subtree_strip_prefix(node: &ExpandedNode, ui: &CompiledUi) -> Option<String> {
+            match node {
+                ExpandedNode::Control { path, .. }
+                | ExpandedNode::Pressable { path, .. }
+                | ExpandedNode::Popover { path, .. } => {
+                    let path = ui.resolve(*path);
+                    let mut segments = path.split('/');
+                    match (segments.next(), segments.next(), segments.next()) {
+                        (Some(first), Some(second), Some(_)) => Some(format!("{first}/{second}")),
+                        _ => None,
+                    }
+                }
+                ExpandedNode::Row { children, .. }
+                | ExpandedNode::Column { children, .. }
+                | ExpandedNode::Slot { children, .. }
+                | ExpandedNode::Stage { children, .. } => children
+                    .iter()
+                    .find_map(|child| subtree_strip_prefix(child, ui)),
+                ExpandedNode::Adaptive { base, .. } => subtree_strip_prefix(base, ui),
+                ExpandedNode::Optional { child, .. }
+                | ExpandedNode::Object { child, .. }
+                | ExpandedNode::Placed { child, .. }
+                | ExpandedNode::Reveal { child, .. }
+                | ExpandedNode::Scroll { child, .. } => subtree_strip_prefix(child, ui),
+                ExpandedNode::Modal { .. } => None,
+                other => panic!("unexpected node {other:?}"),
+            }
+        }
+
+        fn walk_boxes(
+            node: &ExpandedNode,
+            scope: &str,
+            ui: &CompiledUi,
+            bands: f32,
+            layout: Layout<'_>,
+            out: &mut BTreeMap<String, Rect>,
+        ) {
+            match node {
+                ExpandedNode::Row {
+                    id,
+                    size,
+                    surface,
+                    frame,
+                    children,
+                    ..
+                }
+                | ExpandedNode::Column {
+                    id,
+                    size,
+                    surface,
+                    frame,
+                    children,
+                    ..
+                } => {
+                    let label = id.map(|id| ui.resolve(id));
+                    if let Some(name) = label {
+                        out.insert(format!("{scope}/{name}"), bounds_rect(layout));
+                    }
+                    let mut cursor = layout;
+                    if size.is_some() {
+                        cursor = first_child(cursor);
+                    }
+                    if surface.is_some() {
+                        cursor = first_child(cursor);
+                    }
+                    if frame.is_some() {
+                        cursor = first_child(first_child(cursor));
+                    }
+                    let flex = first_child(cursor);
+                    for (child, child_layout) in children.iter().zip(flex.children()) {
+                        let child_scope = if label == Some("strips") {
+                            subtree_strip_prefix(child, ui).unwrap_or_else(|| scope.to_owned())
+                        } else {
+                            scope.to_owned()
+                        };
+                        walk_boxes(child, &child_scope, ui, bands, child_layout, out);
+                    }
+                }
+                ExpandedNode::Slot { id, .. } => {
+                    out.insert(format!("{scope}/{}", ui.resolve(*id)), bounds_rect(layout));
+                }
+                ExpandedNode::Adaptive { base, steps, .. } => {
+                    walk_boxes(
+                        selected_branch(base, steps, bands),
+                        scope,
+                        ui,
+                        bands,
+                        layout,
+                        out,
+                    );
+                }
+                ExpandedNode::Control { path, .. } => {
+                    out.insert(ui.resolve(*path).to_owned(), bounds_rect(layout));
+                }
+                other => panic!("unexpected gallery mixer node {other:?}"),
+            }
+        }
+
+        fn lay_out_gallery_mixer(
+            ui: &CompiledUi,
+            instance_name: &str,
+            bands: f32,
+            renderer: &iced::Renderer,
+        ) -> BTreeMap<String, Rect> {
+            let module = find_module(&ui.root, ui, instance_name).expect("mixer module");
+            let CompiledNode::Module { chrome, root, .. } = module else {
+                panic!("expected module");
+            };
+            let reads = DemoReads::default();
+            let view = ViewState::default();
+            let mut element = tree::render(
+                module,
+                ui,
+                &reads,
+                &view,
+                builtin::skin(),
+                Clock::default(),
+                None,
+            );
+            let mut state = Tree::new(element.as_widget());
+            let node = element.as_widget_mut().layout(
+                &mut state,
+                renderer,
+                &Limits::new(Size::ZERO, Size::new(551.0, 632.0)),
+            );
+            let root_layout = match chrome {
+                ChromeStyle::Plain => Layout::new(&node),
+                ChromeStyle::Frame => first_child(first_child(Layout::new(&node))),
+                ChromeStyle::Full => {
+                    let shell = first_child(first_child(Layout::new(&node)));
+                    let content = shell.children().nth(2).expect("full chrome content");
+                    first_child(content)
+                }
+                _ => panic!("unexpected chrome"),
+            };
+            let mut boxes = BTreeMap::new();
+            walk_boxes(root, instance_name, ui, bands, root_layout, &mut boxes);
+            boxes
+        }
+
+        #[kithara::test]
+        fn mixer_page_lays_out_mirrored_two_column_strips_for_both_sides_and_eq_modes() {
+            load_once().expect("load toolkit fonts");
+            let renderer = FallbackRenderer::Secondary(TinySkiaRenderer::new(SANS, Pixels(14.0)));
+            let ui = page("mixer");
+
+            let standard = lay_out_gallery_mixer(&ui, "mixer-standard", 3.0, &renderer);
+            let xone = lay_out_gallery_mixer(&ui, "mixer-xone", 4.0, &renderer);
+
+            for (instance, boxes, eq_knobs) in [
+                (
+                    "mixer-standard",
+                    &standard,
+                    &["three-band/high-3", "three-band/mid-3", "three-band/low-3"][..],
+                ),
+                (
+                    "mixer-xone",
+                    &xone,
+                    &[
+                        "four-band/high-4",
+                        "four-band/high-mid-4",
+                        "four-band/low-mid-4",
+                        "four-band/low-4",
+                    ][..],
+                ),
+            ] {
+                assert!(
+                    boxes[&format!("{instance}/a/outer")].x
+                        < boxes[&format!("{instance}/a/inner")].x
+                );
+                assert!(
+                    boxes[&format!("{instance}/b/inner")].x
+                        < boxes[&format!("{instance}/b/outer")].x
+                );
+
+                let a_letter = boxes[&format!("{instance}/a/channel")];
+                let a_fader = boxes[&format!("{instance}/a/volume")];
+                let divider = boxes[&format!("{instance}/between-strips")];
+                let b_fader = boxes[&format!("{instance}/b/volume")];
+                let b_letter = boxes[&format!("{instance}/b/channel")];
+                assert!(a_letter.x < a_fader.x && a_fader.x < divider.x);
+                assert!(divider.x < b_fader.x && b_fader.x < b_letter.x);
+
+                for deck in ["a", "b"] {
+                    let gain = boxes[&format!("{instance}/{deck}/gain")];
+                    let filter = boxes[&format!("{instance}/{deck}/filter")];
+                    let channel = boxes[&format!("{instance}/{deck}/channel")];
+                    let cue = boxes[&format!("{instance}/{deck}/cue")];
+                    assert!(gain.y < filter.y && filter.y < channel.y && channel.y < cue.y);
+                    assert_eq!((gain.w, gain.h), (28.0, 39.0));
+                    assert_eq!((filter.w, filter.h), (28.0, 39.0));
+                    for eq_knob in eq_knobs {
+                        let knob = boxes[&format!("{instance}/{deck}/{eq_knob}")];
+                        assert_eq!((knob.w, knob.h), (28.0, 39.0));
+                    }
+                }
+            }
+
+            for deck in ["a", "b"] {
+                for invariant in [
+                    "outer", "inner", "eq", "gain", "filter", "channel", "cue", "volume",
+                ] {
+                    let three = standard[&format!("mixer-standard/{deck}/{invariant}")];
+                    let four = xone[&format!("mixer-xone/{deck}/{invariant}")];
+                    assert!(
+                        (three.x - four.x).abs() < 1e-3
+                            && (three.y - four.y).abs() < 1e-3
+                            && (three.w - four.w).abs() < 1e-3
+                            && (three.h - four.h).abs() < 1e-3,
+                        "`{deck}/{invariant}` moved between 3-band {three:?} and 4-band {four:?}"
+                    );
+                }
+            }
+        }
+    }
 }

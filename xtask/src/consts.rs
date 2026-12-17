@@ -861,6 +861,13 @@ pub(crate) const PAIRED_REVIEW_KINDS: [(&str, &str); 3] = [
     ("quarantine", "quarantine"),
 ];
 
+/// The `KITHARA_PIPELINE_KIND` values whose runs the GitLab catalog treats as
+/// review.
+pub(crate) const REVIEW_KINDS: [&str; 3] = ["branch", "merge-request", "quarantine"];
+/// The committed GitLab lane catalog that `ci::lane::gitlab` renders and
+/// drift-checks.
+pub(crate) const GITLAB_CATALOG_OUTPUT: &str = ".gitlab/ci/catalog.yml";
+
 pub(crate) const LANE_ROLES: [&str; 6] =
     ["gate", "platforms", "deep", "mutants", "quality", "release"];
 

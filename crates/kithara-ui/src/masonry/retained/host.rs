@@ -256,7 +256,7 @@ where
         for mut child in children {
             let block = self.block(child.block, &mut child.output);
             layouts.push(
-                ChildLayout::natural(child.output.natural(), child.minimum)
+                ChildLayout::natural(child.output.natural(), child.minimum, child.maximum)
                     .within(child.band)
                     .floating(child.floats)
                     .blocked(block),

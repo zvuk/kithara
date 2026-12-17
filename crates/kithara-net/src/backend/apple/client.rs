@@ -50,6 +50,9 @@ impl Transport {
             )));
         };
         let mut head = Response::builder().status(status);
+        if let Some(url) = response.url.clone() {
+            head = head.extension(url);
+        }
         for (name, value) in response.headers.iter() {
             head = head.header(name, value);
         }
@@ -166,6 +169,7 @@ mod tests {
             sender
                 .send(Ok(StreamHead {
                     headers,
+                    url: None,
                     status: Some(200)
                 }))
                 .is_ok()

@@ -43,6 +43,7 @@ struct ChildLayout {
     floats: bool,
     declared: Option<Size<Length>>,
     main_minimum: Option<f32>,
+    main_maximum: Option<f32>,
     main_weight: Option<f32>,
 }
 
@@ -98,6 +99,7 @@ impl<'a> Flex<'a> {
                     floats: child.floats,
                     declared: None,
                     main_minimum: child.minimum,
+                    main_maximum: child.maximum,
                     main_weight: None,
                 };
                 (child.output, layout)
@@ -161,6 +163,7 @@ impl<'a> Flex<'a> {
                         floats: false,
                         declared: Some(declared),
                         main_minimum: None,
+                        main_maximum: None,
                         main_weight: Some(main_weight),
                     };
                     (child, layout)
@@ -358,7 +361,7 @@ impl IcedWidget<Published, Theme, Renderer> for Flex<'_> {
                     .declared
                     .unwrap_or_else(|| self.children[*slot].as_widget().size());
                 child.main_weight.map_or_else(
-                    || Item::new(declared.into(), child.main_minimum),
+                    || Item::new(declared.into(), child.main_minimum, child.main_maximum),
                     |weight| Item::weighted(declared.into(), weight),
                 )
             })
@@ -803,6 +806,7 @@ mod tests {
             band,
             block: None,
             minimum: None,
+            maximum: None,
             floats: false,
             output: child,
         }

@@ -74,13 +74,13 @@ fn the_app_section_reaches_the_config_patch() {
     let dir = tempdir();
     let path = write(
         &dir,
-        &format!("{NEUTRAL_DRM}app:\n  eq_bands: 5\n  waveform_fold: 4\n"),
+        &format!("{NEUTRAL_DRM}app:\n  eq_bands: 4\n  waveform_fold: 4\n"),
     );
 
     let config = Config::load(Some(&path), None).expect("the overlay loads");
 
     let app = config.app();
-    assert_eq!(app.eq_bands, Some(5));
+    assert_eq!(app.eq_bands, Some(4));
     assert_eq!(app.waveform_fold, NonZeroU32::new(4));
     assert_eq!(
         app.analysis_chunk_seconds, None,
@@ -162,4 +162,31 @@ fn a_zero_waveform_fold_is_rejected() {
     let dir = tempdir();
     let path = write(&dir, &format!("{NEUTRAL_DRM}app:\n  waveform_fold: 0\n"));
     assert!(Config::load(Some(&path), None).is_err());
+}
+
+#[kithara::test(native)]
+fn invalid_eq_band_counts_are_rejected() {
+    for count in [0_usize, 2, 5, usize::MAX] {
+        let dir = tempdir();
+        let path = write(&dir, &format!("{NEUTRAL_DRM}app:\n  eq_bands: {count}\n"));
+        let preferences = dir.path().join("preferences.yaml");
+        assert!(
+            Config::load_at(Some(&path), None, &preferences).is_err(),
+            "{count}"
+        );
+    }
+}
+
+#[kithara::test(native)]
+fn explicit_preferences_path_loads_above_the_overlay() {
+    let dir = tempdir();
+    let overlay = write(&dir, &format!("{NEUTRAL_DRM}app:\n  eq_bands: 3\n"));
+    let preferences = dir.path().join("custom-preferences.yaml");
+    fs::write(&preferences, "app:\n  eq_bands: 4\n").expect("write explicit preferences");
+
+    let config = Config::load_at(Some(&overlay), None, &preferences)
+        .expect("explicit preferences path loads");
+
+    assert_eq!(config.app().eq_bands, Some(4));
+    assert_eq!(config.preferences_path(), Some(preferences.as_path()));
 }

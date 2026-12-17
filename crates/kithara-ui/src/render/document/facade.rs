@@ -669,21 +669,25 @@ where
         .iter()
         .enumerate()
         .filter(|(_, child)| H::MOUNTS_HIDDEN || !is_hidden(*child, snapshot))
-        .map(|(index, child)| GroupMount {
-            band: band_of(child),
-            block: block_of(child),
-            floats: floats(child),
-            minimum: main_minimum(child, axis, ctx.skin, snapshot),
-            output: expanded(
-                child,
-                &address.child(index),
-                Branch {
-                    round: FrameCorners::EMPTY,
-                    ..branch
-                },
-                ctx,
-                host,
-            ),
+        .map(|(index, child)| {
+            let (minimum, maximum) = main_bounds(child, axis, ctx.skin, snapshot);
+            GroupMount {
+                band: band_of(child),
+                block: block_of(child),
+                minimum,
+                maximum,
+                floats: floats(child),
+                output: expanded(
+                    child,
+                    &address.child(index),
+                    Branch {
+                        round: FrameCorners::EMPTY,
+                        ..branch
+                    },
+                    ctx,
+                    host,
+                ),
+            }
         })
         .collect()
 }
@@ -866,20 +870,22 @@ where
     )
 }
 
-fn main_minimum(
+fn main_bounds(
     node: &ExpandedNode,
     axis: Axis,
     skin: &SkinDoc,
     snapshot: &dyn Snapshot,
-) -> Option<f32> {
-    let size = effective_size(node, skin, snapshot)?;
+) -> (Option<f32>, Option<f32>) {
+    let Some(size) = effective_size(node, skin, snapshot) else {
+        return (None, None);
+    };
     let dim = match axis {
         Axis::Horizontal => size.w,
         Axis::Vertical => size.h,
     };
     match dim {
-        Dim::Range { min, .. } => Some(min),
-        _ => None,
+        Dim::Range { min, max } => (Some(min), max),
+        _ => (None, None),
     }
 }
 

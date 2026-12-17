@@ -211,3 +211,21 @@ fn hosted_verdict_never_accepts_failed_cancelled_or_required_skipped_jobs() {
         );
     }
 }
+
+#[test]
+fn unverified_caller_projection_cannot_authorize_skipped_validation() {
+    let fake = json!({"provider":"github", "admission":{".github/workflows/ci.yml::lanes":false}, "plan":{"generation":"f".repeat(64), "providers":{"github":[]}}});
+    let output = Command::new(env!("CARGO_BIN_EXE_ci-bootstrap"))
+        .args(["github", "required"])
+        .env(
+            "RESULTS",
+            json!({"authorize":{"result":"success"}, "lanes":{"result":"skipped"}}).to_string(),
+        )
+        .env("REQUIRED_LANES", "all")
+        .env("READY_UI_REQUIRED", "false")
+        .env("KITHARA_FRONTEND_PLAN", fake.to_string())
+        .env_remove("KITHARA_VERIFIED_PLAN")
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+}

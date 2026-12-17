@@ -20,7 +20,7 @@ pub(crate) use beat::FitRegion;
 pub(crate) use beat::MarkedBeat;
 pub use energy::EnergyMap;
 pub use fingerprint::AnalysisFingerprint;
-pub use grid::{BeatGridUnavailable, ORDINAL_TOLERANCE_BEATS};
+pub use grid::{BeatGridUnavailable, GridSupport, ORDINAL_TOLERANCE_BEATS};
 #[cfg(feature = "analysis-beat")]
 pub(crate) use meter::voted_bar;
 pub use metrics::{ActiveBounds, LoudnessSummary};

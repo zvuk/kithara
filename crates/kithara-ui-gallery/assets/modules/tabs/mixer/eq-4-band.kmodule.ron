@@ -1,0 +1,40 @@
+(
+    schema: "kithara.module",
+    version: 1,
+    id: "gallery-mixer-strip-eq-4-band",
+    parameters: ["mode", "deck"],
+    root: Column(
+        id: "eq-4-knobs",
+        gap: 4.0,
+        align: Center,
+        pad_x: 0.0,
+        pad_y: 8.0,
+        size: (w: Fill, h: Shrink),
+        children: [
+            Knob(
+                id: "high-4",
+                label: Some("HI"),
+                read: Parameter(id: "mixer.strip.hi", with: { "mode": "$mode", "deck": "$deck" }),
+                write: Parameter(id: "mixer.strip.hi", with: { "mode": "$mode", "deck": "$deck" }),
+            ),
+            Knob(
+                id: "high-mid-4",
+                label: Some("HI-MID"),
+                read: Parameter(id: "mixer.strip.hi_mid", with: { "mode": "$mode", "deck": "$deck" }),
+                write: Parameter(id: "mixer.strip.hi_mid", with: { "mode": "$mode", "deck": "$deck" }),
+            ),
+            Knob(
+                id: "low-mid-4",
+                label: Some("LO-MID"),
+                read: Parameter(id: "mixer.strip.lo_mid", with: { "mode": "$mode", "deck": "$deck" }),
+                write: Parameter(id: "mixer.strip.lo_mid", with: { "mode": "$mode", "deck": "$deck" }),
+            ),
+            Knob(
+                id: "low-4",
+                label: Some("LO"),
+                read: Parameter(id: "mixer.strip.lo", with: { "mode": "$mode", "deck": "$deck" }),
+                write: Parameter(id: "mixer.strip.lo", with: { "mode": "$mode", "deck": "$deck" }),
+            ),
+        ],
+    ),
+)

@@ -5,19 +5,8 @@ use std::{
 
 use bytes::{Bytes, BytesMut};
 use futures::{Stream, StreamExt, stream};
-use kithara_net::{ByteStream, Headers, HttpBody, NetError};
+use kithara_net::{ByteStream, HttpBody, NetError};
 use kithara_platform::{CancelGroup, tokio};
-
-/// Response from a fetch — headers available immediately, body as
-/// async stream.
-#[derive(derive_more::Debug)]
-pub struct FetchResponse {
-    /// Body as an async byte stream.
-    #[debug(skip)]
-    pub body: BodyStream,
-    /// HTTP response headers.
-    pub headers: Headers,
-}
 
 /// Async byte stream with cancel + timeout.
 ///
@@ -59,7 +48,7 @@ impl BodyStream {
     }
 
     /// Empty body (for HEAD responses).
-    pub(super) fn empty() -> Self {
+    pub(crate) fn empty() -> Self {
         Self {
             inner: Box::pin(stream::empty()),
         }
@@ -75,7 +64,7 @@ impl BodyStream {
     /// Received bytes past `limit` end the stream with
     /// [`NetError::TooLarge`], so a body without a declared length is held to
     /// the same bound as one with it.
-    pub(super) fn wrap_http(
+    pub(crate) fn wrap_http(
         byte_stream: ByteStream,
         cancel: CancelGroup,
         limit: Option<u64>,

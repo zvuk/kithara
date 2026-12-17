@@ -114,7 +114,12 @@ impl UrlSessionEvents for AppleSessionEvents {
             return;
         };
         let head = http_parts(response, state.accept_encoding)
-            .map(|(status, headers)| StreamHead { headers, status })
+            .map(|(status, headers)| StreamHead {
+                headers,
+                status,
+                url: kithara_apple::foundation::urlsession::response_url(response)
+                    .and_then(|url| url.parse().ok()),
+            })
             .ok_or_else(|| {
                 NetError::Network("NSURLSession returned a non-HTTP stream response".to_owned())
             });

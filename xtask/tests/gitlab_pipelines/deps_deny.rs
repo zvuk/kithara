@@ -7,23 +7,21 @@ use super::{GitlabConfig, mapping, workspace_root};
 #[test]
 fn review_advisories_compare_dependency_inputs_to_their_verified_base() {
     let config = GitlabConfig::load(&workspace_root());
-    let rules = config.definition("deps:advisories")["rules"]
+    let rules = config.definition(".catalog-deps-advisories")["rules"]
         .as_sequence()
         .expect("advisory scheduling rules are a sequence");
-    assert_eq!(rules.len(), 9);
-    for (rule, owner) in [
-        (&rules[0], ".linux-pool"),
-        (&rules[1], ".reused-from-draft"),
-        (&rules[2], ".repeated-jobs"),
-    ] {
-        assert!(
-            matches!(rule, Value::Tagged(switch) if switch.value
-                == serde_yaml_ng::from_str::<Value>(&format!("[{owner}, rules]")).unwrap()),
-            "the pool switch, the draft reuse and the repeat come first"
-        );
-    }
-
-    for (rule, kind) in [(&rules[3], "weekly"), (&rules[4], "main")] {
+    assert!(
+        matches!(&rules[0], Value::Tagged(reference) if reference.value[0].as_str() == Some(".linux-pool"))
+    );
+    let find = |condition: &str| {
+        rules
+            .iter()
+            .find(|rule| rule.get("if").and_then(Value::as_str) == Some(condition))
+            .expect("catalog admission condition")
+    };
+    let weekly = find("$KITHARA_PIPELINE_KIND == \"weekly\"");
+    let main = find("$KITHARA_PIPELINE_KIND == \"main\"");
+    for (rule, kind) in [(weekly, "weekly"), (main, "main")] {
         let rule = rule.as_mapping().expect("a full-kind rule is a mapping");
         assert_eq!(
             rule.get("if").and_then(Value::as_str),
@@ -33,9 +31,21 @@ fn review_advisories_compare_dependency_inputs_to_their_verified_base() {
     }
 
     for (rule, kind, base_var) in [
-        (&rules[5], "merge-request", "KITHARA_MERGE_REQUEST_BASE_SHA"),
-        (&rules[6], "quarantine", "KITHARA_QUARANTINE_BASE_SHA"),
-        (&rules[7], "branch", "KITHARA_QUARANTINE_BASE_SHA"),
+        (
+            find("$KITHARA_PIPELINE_KIND == \"merge-request\" && $KITHARA_MERGE_REQUEST_BASE_SHA"),
+            "merge-request",
+            "KITHARA_MERGE_REQUEST_BASE_SHA",
+        ),
+        (
+            find("$KITHARA_PIPELINE_KIND == \"quarantine\" && $KITHARA_QUARANTINE_BASE_SHA"),
+            "quarantine",
+            "KITHARA_QUARANTINE_BASE_SHA",
+        ),
+        (
+            find("$KITHARA_PIPELINE_KIND == \"branch\" && $KITHARA_QUARANTINE_BASE_SHA"),
+            "branch",
+            "KITHARA_QUARANTINE_BASE_SHA",
+        ),
     ] {
         let rule = rule.as_mapping().expect("a review rule is a mapping");
         assert_eq!(
@@ -69,7 +79,7 @@ fn review_advisories_compare_dependency_inputs_to_their_verified_base() {
         );
     }
 
-    let fallback = rules[8]
+    let fallback = find("$KITHARA_PIPELINE_KIND =~ /^(branch|merge-request|quarantine)$/")
         .as_mapping()
         .expect("the manual fallback is a mapping");
     assert_eq!(

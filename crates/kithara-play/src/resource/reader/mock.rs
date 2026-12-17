@@ -31,11 +31,11 @@ where
 {
     let track = match SourceType::detect(&config.src)? {
         SourceType::RemoteFile(_) | SourceType::LocalFile(_) => {
-            let audio = config.clone().build_file_config(None);
+            let audio = config.clone().build_file_config(None, None);
             Either::Left(audio)
         }
         SourceType::HlsStream(_) => {
-            let audio = config.clone().build_hls_config(pools.clone(), None)?;
+            let audio = config.clone().build_hls_config(pools.clone(), None, None)?;
             Either::Right(audio)
         }
     };
@@ -84,6 +84,7 @@ where
             })
         }),
         channel: Box::new(move || channel_worker.lane_channel()),
+        protocol: kithara_platform::tokio::sync::watch::channel(None).1,
         cancel: None,
         geometry,
     }

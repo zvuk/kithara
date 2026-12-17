@@ -10,8 +10,6 @@ mod threads;
 mod tracing_init;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod usdt;
-#[cfg(not(target_arch = "wasm32"))]
-mod wall;
 
 #[cfg(target_arch = "wasm32")]
 pub use browser_output::OutputStartupProbe;
@@ -25,5 +23,6 @@ pub use threads::native_thread_count;
 pub use tracing_init::{
     init_tracing, setup_tracing, setup_tracing_with_filter, with_tracing_layer,
 };
+
 #[cfg(not(target_arch = "wasm32"))]
-pub use wall::wall_sleep;
+pub use crate::platform::wall_sleep;
