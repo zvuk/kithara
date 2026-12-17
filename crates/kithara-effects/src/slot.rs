@@ -3,8 +3,8 @@ use std::num::NonZeroU32;
 use kithara_bufpool::{PoolError, PoolRegion};
 
 use crate::{
-    DeckEffect, FxParamDescriptor, chorus::ChorusError, phaser::PhaserError, reverb::ReverbError,
-    sub_mono::SubMonoError,
+    DeckEffect, FxParamDescriptor, chorus::ChorusError, glue_compressor::GlueCompressorError,
+    phaser::PhaserError, reverb::ReverbError, sub_mono::SubMonoError,
 };
 
 /// One declared parameter of a rack slot: its immutable domain and initial value.
@@ -85,6 +85,8 @@ pub enum FxPrepareError {
     SubMono(#[from] SubMonoError),
     #[error("FX slot {slot} declared parameters disagree with prepared processor")]
     ParameterMismatch { slot: usize },
+    #[error(transparent)]
+    GlueCompressor(#[from] GlueCompressorError),
 }
 
 impl From<ReverbError> for FxPrepareError {

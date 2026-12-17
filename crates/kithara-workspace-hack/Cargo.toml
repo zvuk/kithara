@@ -98,6 +98,7 @@ bitflags = { version = "2", default-features = false, features = ["std"] }
 bytemuck = { version = "1", default-features = false, features = ["aarch64_simd", "derive", "extern_crate_alloc", "min_const_generics", "wasm_simd"] }
 clap = { version = "4", features = ["derive", "env"] }
 clap_builder = { version = "4", default-features = false, features = ["color", "env", "help", "std", "suggestions", "usage"] }
+dasp_frame = { version = "0.11" }
 dasp_sample = { version = "0.11" }
 digest = { version = "0.10", features = ["mac", "std"] }
 futures = { version = "0.3" }
@@ -143,6 +144,7 @@ cc = { version = "1", default-features = false, features = ["parallel"] }
 clang-sys = { version = "1", default-features = false, features = ["clang_11_0", "runtime"] }
 clap = { version = "4", features = ["derive", "env"] }
 clap_builder = { version = "4", default-features = false, features = ["color", "env", "help", "std", "suggestions", "usage"] }
+dasp_frame = { version = "0.11" }
 dasp_sample = { version = "0.11" }
 digest = { version = "0.10", features = ["mac", "std"] }
 futures = { version = "0.3" }
@@ -187,6 +189,7 @@ block2 = { version = "0.6" }
 clap = { version = "4", features = ["derive", "env"] }
 clap_builder = { version = "4", default-features = false, features = ["color", "env", "help", "std", "suggestions", "usage"] }
 cookie = { version = "0.18", default-features = false, features = ["percent-encode"] }
+dasp_frame = { version = "0.11" }
 dasp_sample = { version = "0.11" }
 dispatch2 = { version = "0.3" }
 futures = { version = "0.3" }
@@ -234,6 +237,7 @@ clang-sys = { version = "1", default-features = false, features = ["clang_11_0",
 clap = { version = "4", features = ["derive", "env"] }
 clap_builder = { version = "4", default-features = false, features = ["color", "env", "help", "std", "suggestions", "usage"] }
 cookie = { version = "0.18", default-features = false, features = ["percent-encode"] }
+dasp_frame = { version = "0.11" }
 dasp_sample = { version = "0.11" }
 dispatch2 = { version = "0.3" }
 futures = { version = "0.3" }
@@ -279,6 +283,7 @@ block2 = { version = "0.6" }
 clap = { version = "4", features = ["derive", "env"] }
 clap_builder = { version = "4", default-features = false, features = ["color", "env", "help", "std", "suggestions", "usage"] }
 cookie = { version = "0.18", default-features = false, features = ["percent-encode"] }
+dasp_frame = { version = "0.11" }
 dasp_sample = { version = "0.11" }
 dispatch2 = { version = "0.3" }
 futures = { version = "0.3" }
@@ -326,6 +331,7 @@ clang-sys = { version = "1", default-features = false, features = ["clang_11_0",
 clap = { version = "4", features = ["derive", "env"] }
 clap_builder = { version = "4", default-features = false, features = ["color", "env", "help", "std", "suggestions", "usage"] }
 cookie = { version = "0.18", default-features = false, features = ["percent-encode"] }
+dasp_frame = { version = "0.11" }
 dasp_sample = { version = "0.11" }
 dispatch2 = { version = "0.3" }
 futures = { version = "0.3" }
@@ -365,6 +371,7 @@ unicode-width = { version = "0.2" }
 [target.aarch64-apple-ios.dependencies]
 aho-corasick = { version = "1" }
 bitflags = { version = "2", default-features = false, features = ["std"] }
+dasp_frame = { version = "0.11" }
 dasp_sample = { version = "0.11" }
 futures-channel = { version = "0.3" }
 futures-sink = { version = "0.3" }
@@ -391,6 +398,7 @@ aho-corasick = { version = "1" }
 bitflags = { version = "2", default-features = false, features = ["std"] }
 cc = { version = "1", default-features = false, features = ["parallel"] }
 clang-sys = { version = "1", default-features = false, features = ["clang_11_0", "runtime"] }
+dasp_frame = { version = "0.11" }
 dasp_sample = { version = "0.11" }
 futures-channel = { version = "0.3" }
 futures-sink = { version = "0.3" }
@@ -419,6 +427,7 @@ bit-vec = { version = "0.8" }
 bitflags = { version = "2", default-features = false, features = ["std"] }
 clap = { version = "4", features = ["derive", "env"] }
 clap_builder = { version = "4", default-features = false, features = ["color", "env", "help", "std", "suggestions", "usage"] }
+dasp_frame = { version = "0.11" }
 dasp_sample = { version = "0.11" }
 futures = { version = "0.3" }
 futures-channel = { version = "0.3" }
@@ -459,6 +468,7 @@ cc = { version = "1", default-features = false, features = ["parallel"] }
 clang-sys = { version = "1", default-features = false, features = ["clang_11_0", "runtime"] }
 clap = { version = "4", features = ["derive", "env"] }
 clap_builder = { version = "4", default-features = false, features = ["color", "env", "help", "std", "suggestions", "usage"] }
+dasp_frame = { version = "0.11" }
 dasp_sample = { version = "0.11" }
 futures = { version = "0.3" }
 futures-channel = { version = "0.3" }
@@ -497,6 +507,7 @@ bit-vec = { version = "0.8" }
 bitflags = { version = "2", default-features = false, features = ["std"] }
 clap = { version = "4", features = ["derive", "env"] }
 clap_builder = { version = "4", default-features = false, features = ["color", "env", "help", "std", "suggestions", "usage"] }
+dasp_frame = { version = "0.11" }
 dasp_sample = { version = "0.11" }
 futures = { version = "0.3" }
 futures-channel = { version = "0.3" }
@@ -537,6 +548,7 @@ cc = { version = "1", default-features = false, features = ["parallel"] }
 clang-sys = { version = "1", default-features = false, features = ["clang_11_0", "runtime"] }
 clap = { version = "4", features = ["derive", "env"] }
 clap_builder = { version = "4", default-features = false, features = ["color", "env", "help", "std", "suggestions", "usage"] }
+dasp_frame = { version = "0.11" }
 dasp_sample = { version = "0.11" }
 futures = { version = "0.3" }
 futures-channel = { version = "0.3" }
