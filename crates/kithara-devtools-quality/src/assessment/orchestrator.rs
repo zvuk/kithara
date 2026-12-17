@@ -545,13 +545,43 @@ fn configured_expectations(config: &QualityAssessmentStageConfig) -> Vec<ToolExp
 }
 
 fn evidence_only_expectations() -> Vec<ToolExpectation> {
-    ["cargo-shear", "cargo-mutants", "perf-compare", "cargo-crap"]
-        .into_iter()
-        .map(|tool| ToolExpectation {
+    const TOOLS: &[(&str, ProfileScope)] = &[
+        ("cargo-shear", ProfileScope::All),
+        ("cha", ProfileScope::All),
+        ("rustqual", ProfileScope::All),
+        ("pmat", ProfileScope::All),
+        ("cargo-dupes", ProfileScope::All),
+        ("cargo-public-api", ProfileScope::All),
+        ("cargo-bloat", ProfileScope::All),
+        ("selenium-tests", ProfileScope::CompleteOnly),
+        ("feature-gate", ProfileScope::CompleteOnly),
+        ("cargo-llvm-cov", ProfileScope::All),
+        ("cargo-crap", ProfileScope::All),
+        ("cargo-mutants", ProfileScope::All),
+        ("loom", ProfileScope::All),
+        ("rtsan", ProfileScope::All),
+        ("perf-suite", ProfileScope::All),
+        ("perf-compare", ProfileScope::All),
+        ("benchmarks", ProfileScope::All),
+        ("memory", ProfileScope::All),
+        ("wasm-check", ProfileScope::All),
+        ("wasm-build", ProfileScope::All),
+        ("wasm-tests", ProfileScope::All),
+        ("wasm-size", ProfileScope::All),
+        ("wasm-slim", ProfileScope::All),
+        ("apple-build", ProfileScope::All),
+        ("apple-xcframework", ProfileScope::All),
+        ("apple-docs", ProfileScope::All),
+        ("android-build", ProfileScope::All),
+        ("android-aar", ProfileScope::All),
+    ];
+    TOOLS
+        .iter()
+        .map(|&(tool, profile)| ToolExpectation {
             depth: DepthScope::DeepOnly,
             owner: None,
             product_exclusion_note: None,
-            profile: ProfileScope::All,
+            profile,
             tool: tool.to_owned(),
             aliases: Vec::new(),
         })
@@ -1178,6 +1208,32 @@ platforms = ["unavailable-os"]
             .expect("cargo-deny expectation");
         assert_eq!(clippy.depth, DepthScope::All);
         assert_eq!(deny.depth, DepthScope::DeepOnly);
+    }
+
+    #[test]
+    fn empty_or_partial_deep_stages_keeps_mandatory_deep_expectations() {
+        let (_temp, ctx) = context("");
+        assert!(ctx.config.quality.assessment.deep_stages.is_empty());
+        let expectations = tool_expectations(&ctx);
+        for required in [
+            "apple-build",
+            "loom",
+            "rtsan",
+            "cargo-crap",
+            "cargo-mutants",
+        ] {
+            let entry = expectations
+                .iter()
+                .find(|item| item.tool == required)
+                .unwrap_or_else(|| panic!("missing mandatory deep expectation {required}"));
+            assert_eq!(entry.depth, DepthScope::DeepOnly);
+            assert_eq!(entry.profile, ProfileScope::All);
+        }
+        let selenium = expectations
+            .iter()
+            .find(|item| item.tool == "selenium-tests")
+            .expect("selenium-tests expectation");
+        assert_eq!(selenium.profile, ProfileScope::CompleteOnly);
     }
 
     #[cfg(unix)]
