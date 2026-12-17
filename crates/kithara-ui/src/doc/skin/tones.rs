@@ -94,6 +94,16 @@ impl WaveSkin {
                 origin,
             ));
         }
+        self.check_derived_band_tones(palette, origin)
+    }
+
+    /// Checks the tones as derived from each band colour, where a band light
+    /// enough to leave sRGB can bring the layers back into one lightness.
+    fn check_derived_band_tones(
+        &self,
+        palette: &PaletteDoc,
+        origin: &SourceUri,
+    ) -> Result<(), UiDocError> {
         for role in [
             self.band_low_color,
             self.band_mid_color,

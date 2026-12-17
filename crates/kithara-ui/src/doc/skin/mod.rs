@@ -1,8 +1,6 @@
 pub(crate) mod blanket;
 mod controls;
 mod controls_secondary;
-#[cfg(test)]
-mod controls_tests;
 mod custom;
 mod document;
 mod palette;

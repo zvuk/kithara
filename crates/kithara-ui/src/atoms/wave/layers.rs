@@ -146,8 +146,8 @@ pub(super) fn band_hits(
     }
     let threshold = (rise * 255.0 - 1e-4).max(f32::MIN_POSITIVE);
     let mut hits = [false; 4];
-    for band in 0..count {
-        hits[band] = side_jumped(
+    for (band, hit) in hits.iter_mut().enumerate().take(count) {
+        *hit = side_jumped(
             curr.peak.left[band],
             prev.peak.left[band],
             curr.floor.left[band],

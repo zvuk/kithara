@@ -401,6 +401,16 @@ impl DemoReads {
         Some(ReadValue::Bool(value))
     }
 
+    /// The band split a scoped deck's waveform is read with: deck `b` shows the
+    /// four-band split and every other deck the three-band one.
+    fn wave_bands(scope: Scope<'_>) -> WaveBands {
+        if scope.get("deck") == Some("b") {
+            WaveBands::Four
+        } else {
+            WaveBands::Three
+        }
+    }
+
     /// Told which page the screen now stands at. A page arriving is a page
     /// opening, so the feed behind it starts where the page does.
     pub fn show(&mut self, page: Page) {
@@ -597,11 +607,7 @@ impl Reads for DemoReads {
             "deck.playback.synced" | "demo.button.sync" => ReadValue::Bool(self.button_sync),
             "deck.playback.tempo" => ReadValue::Text(consts::TEMPO),
             "deck.playback.waveform" => ReadValue::Waveform(WaveformView {
-                bands: if scope.get("deck") == Some("b") {
-                    WaveBands::Four
-                } else {
-                    WaveBands::Three
-                },
+                bands: Self::wave_bands(scope),
                 beats: &self.wave_beats,
                 bpm: Some(consts::BPM_VALUE),
                 buckets: &self.waveform,
