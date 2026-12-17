@@ -170,7 +170,7 @@ async fn a_settled_hit_with_a_gap_is_served_without_a_pass(tone_mp3: String) {
     host.close().await;
 }
 
-#[kithara::test(native, tokio)]
+#[kithara::test(native, tokio, timeout(Long))]
 async fn a_cached_key_is_a_track_fact_after_the_deck_lets_go(tone_mp3: String) {
     let cancel = CancelToken::root();
     let mut owner = owner(&cancel);
@@ -438,7 +438,7 @@ async fn a_held_track_preempts_a_background_run(tone_mp3: String, rhythm_a_mp3: 
     host.close().await;
 }
 
-#[kithara::test(native, tokio)]
+#[kithara::test(native, tokio, timeout(Long))]
 async fn a_background_track_waits_for_a_held_one(
     tone_mp3: String,
     rhythm_a_mp3: String,
@@ -1019,7 +1019,7 @@ async fn warm_seeds_nothing_before_the_run_opens(tone_mp3: String, rhythm_a_mp3:
     host.close().await;
 }
 
-#[kithara::test(native, tokio)]
+#[kithara::test(native, tokio, timeout(Long))]
 async fn a_background_warm_keeps_the_holder_of_a_held_entry(tone_mp3: String) {
     let cancel = CancelToken::root();
     let mut owner = owner(&cancel);

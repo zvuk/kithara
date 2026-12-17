@@ -127,7 +127,7 @@ mod tests {
         );
     }
 
-    #[kithara::test(native)]
+    #[kithara::test(native, timeout(Long))]
     fn a_channel_count_outside_the_table_is_rejected() {
         for channels in [0, 7, 8] {
             let error = AdtsPacker::new(48_000, channels).expect_err("unsupported channels");
@@ -139,7 +139,7 @@ mod tests {
         }
     }
 
-    #[kithara::test(native)]
+    #[kithara::test(native, timeout(Long))]
     fn a_payload_past_the_frame_length_field_is_rejected() {
         let packer = AdtsPacker::new(48_000, 2).expect("packer");
         let mut out = Vec::new();

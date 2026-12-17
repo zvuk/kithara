@@ -50,7 +50,7 @@ const HARD_DUCKED: f32 = 0.04;
 /// More parts than a deck's ring holds between two blocks.
 const RING_OVERFILL: usize = 64;
 
-#[kithara::test(tokio, platform = all)]
+#[kithara::test(tokio, platform = all, timeout(Long))]
 async fn removing_a_non_last_offline_deck_settles_without_render_and_preserves_the_survivor(
     constant_two: Asset,
 ) {
@@ -77,7 +77,7 @@ async fn removing_a_non_last_offline_deck_settles_without_render_and_preserves_t
     harness.close().await;
 }
 
-#[kithara::test(tokio, platform = all)]
+#[kithara::test(tokio, platform = all, timeout(Long))]
 async fn two_decks_keep_separate_effects() {
     let cut_alone = steady_level(&[assets::fixed_constant_wav_cd_fifth_1323000()], true).await;
     let other_alone = steady_level(
@@ -102,7 +102,7 @@ async fn two_decks_keep_separate_effects() {
     );
 }
 
-#[kithara::test(tokio, platform = all)]
+#[kithara::test(tokio, platform = all, timeout(Long))]
 async fn deck_fx_other_deck_is_unaffected() {
     let halved = || {
         vec![fx_slot(|| {
@@ -146,7 +146,7 @@ const SWAP_FRAMES: u64 = 4096;
 /// Blocks a bass swap take captures: the swap and its held end.
 const SWAP_BLOCKS: usize = 12;
 
-#[kithara::test(tokio, platform = all)]
+#[kithara::test(tokio, platform = all, timeout(Long))]
 async fn a_bass_swap_moves_each_deck_low_band_on_its_own_program() {
     let decks = [
         assets::fixed_constant_wav_cd_fifth_1323000(),

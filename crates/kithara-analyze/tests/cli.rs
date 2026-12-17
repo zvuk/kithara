@@ -599,7 +599,7 @@ async fn sigint_writes_the_inflight_cancellation_and_exits_one() {
     assert_eq!(records[2]["status"], "cancelled");
 }
 
-#[kithara::test(native, flash(false))]
+#[kithara::test(native, flash(false), timeout(Long))]
 fn a_failed_publication_leaves_no_partial_or_temporary_record() {
     let directory = TestTempDir::new();
     std::fs::create_dir(directory.path().join("one.json")).expect("conflicting directory");

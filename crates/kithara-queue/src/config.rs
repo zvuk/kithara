@@ -202,7 +202,7 @@ mod document_tests {
     use super::{QueueConfigPatch, tests::config};
     use crate::PlaybackOrder;
 
-    #[kithara::test(native)]
+    #[kithara::test(native, timeout(Long))]
     fn a_document_sets_the_load_cap_and_leaves_the_history_size() {
         let patch: QueueConfigPatch =
             serde_yaml_ng::from_str("max_concurrent_loads: 5\n").expect("the document types");

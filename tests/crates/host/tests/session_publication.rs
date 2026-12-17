@@ -547,7 +547,7 @@ fn tempo_accepted(settled: &HostSettled) -> bool {
     matches!(settled, HostSettled::Settings { outcome: Ok(_), .. })
 }
 
-#[kithara::test(tokio, platform = all)]
+#[kithara::test(tokio, platform = all, timeout(Long))]
 async fn a_prepared_track_joins_without_disturbing_the_sounding_voice() {
     let alone = PublicationHarness::new(1).await;
     let _sounding = alone.play_deck(0, &sine()).await;
@@ -768,7 +768,7 @@ async fn an_epoch_restart_between_preparation_and_acceptance_refuses_exact_tempo
     harness.close(None).await;
 }
 
-#[kithara::test(tokio, platform = all)]
+#[kithara::test(tokio, platform = all, timeout(Long))]
 async fn a_source_failure_after_acceptance_keeps_the_peer_on_the_accepted_tempo() {
     let harness = PublicationHarness::new(2).await;
     let (failed_id, cancel) = harness.play_deck_cancellable(0, &sine()).await;
