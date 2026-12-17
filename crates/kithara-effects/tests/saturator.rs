@@ -935,6 +935,24 @@ fn saturator_retuned_glide_settles_in_the_same_time(#[case] rate: u32) {
 }
 
 #[kithara::test]
+fn saturator_tiny_drive_reaches_exact_bypass_without_a_fade_tail() {
+    const SETTLE_FRAMES: usize = 48;
+    let mut effect = prepare(drive(0.000_001));
+    let _ = process_mono(&mut effect, &sine(997.0, WARMUP, AMPLITUDE));
+    effect.set(param(0, 0.0)).expect("zero Drive");
+    let input = sine(997.0, LOUD_FRAMES, AMPLITUDE);
+    let output = process_mono(&mut effect, &input);
+    let settled = (0..input.len())
+        .rev()
+        .find(|&frame| output[frame].to_bits() != input[frame].to_bits())
+        .map_or(0, |frame| frame + 1);
+    assert!(
+        settled <= SETTLE_FRAMES,
+        "bypass starts only after {settled} frames"
+    );
+}
+
+#[kithara::test]
 fn saturator_recovers_from_non_finite_frames_exactly_like_silence() {
     let [mut left, mut right] = loud_stereo(24_000);
     let (mut clean_left, mut clean_right) = (left.clone(), right.clone());

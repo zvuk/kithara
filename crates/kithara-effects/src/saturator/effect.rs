@@ -51,7 +51,6 @@ pub struct Saturator {
     max_rate: NonZeroU32,
     sample_rate: NonZeroU32,
     drive: SmoothedParam64,
-    blend: SmoothedParam64,
     interpolation: Biquad,
     decimation: Biquad,
     matching: OnePoleLowPass<2>,
@@ -65,7 +64,6 @@ impl fmt::Debug for Saturator {
             .field("max_rate", &self.max_rate)
             .field("sample_rate", &self.sample_rate)
             .field("drive", &self.drive)
-            .field("blend", &self.blend)
             .field("matching", &self.matching)
             .field("parameters", &self.parameters)
             .finish_non_exhaustive()
@@ -109,12 +107,6 @@ impl Saturator {
             drive: SmoothedParam64::new(
                 drive,
                 f64::from(Drive::MAX) - f64::from(Drive::MIN),
-                consts::SATURATOR_SMOOTHING,
-                rate,
-            ),
-            blend: SmoothedParam64::new(
-                blend_target(drive),
-                1.0,
                 consts::SATURATOR_SMOOTHING,
                 rate,
             ),
@@ -322,20 +314,19 @@ impl Saturator {
             .process(&mut [&mut input[..], &mut shaped[..]], 0..count)
     }
 
-    /// Advances the Drive and blend glides by one frame.
+    /// Advances the Drive glide by one frame and derives its fade.
     fn next_controls(&mut self) -> (f64, f64) {
-        for control in [&mut self.drive, &mut self.blend] {
-            if !control.has_settled() {
-                control.next_smoothed();
-                control.settle();
-            }
+        if !self.drive.has_settled() {
+            self.drive.next_smoothed();
+            self.drive.settle();
         }
-        (self.drive.current_value(), self.blend.current_value())
+        let drive = self.drive.current_value();
+        (drive, blend_of(drive))
     }
 
-    /// Whether Drive has settled at zero and the fade has reached the input.
+    /// Whether Drive has settled at zero, where the fade has reached the input.
     fn bypassed(&self) -> bool {
-        self.drive.has_settled() && self.blend.has_settled() && self.blend.current_value() == 0.0
+        self.drive.has_settled() && self.drive.current_value() == 0.0
     }
 
     fn clear_history(&mut self) {
@@ -348,7 +339,6 @@ impl Saturator {
     pub fn reset(&mut self) {
         self.clear_history();
         self.drive.reset_to_target();
-        self.blend.reset_to_target();
     }
 
     /// Moves the running saturator to `sample_rate`, keeping history and Drive.
@@ -366,7 +356,6 @@ impl Saturator {
         self.matching.retune(matching_decay(sample_rate)?)?;
         self.sample_rate = sample_rate;
         self.drive.update_sample_rate(sample_rate);
-        self.blend.update_sample_rate(sample_rate);
         Ok(())
     }
 
@@ -388,7 +377,6 @@ impl Saturator {
             self.clear_history();
         }
         self.drive.set_value(next);
-        self.blend.set_value(blend_target(next));
         Ok(())
     }
 
@@ -535,9 +523,10 @@ fn stereo_power(planes: &[&mut [f32]; 2], output: &mut [f32]) {
     }
 }
 
-/// Full shaped output while Drive is above zero, the input once it reaches zero.
-fn blend_target(drive: f64) -> f64 {
-    if drive > 0.0 { 1.0 } else { 0.0 }
+/// Fade from the input to the shaped output, following the gliding Drive so
+/// the output stays continuous and reaches the input exactly when Drive does.
+fn blend_of(drive: f64) -> f64 {
+    (drive * consts::SATURATOR_FADE_SLOPE).min(1.0)
 }
 
 /// Feedback of the slow power averages that match the output level.

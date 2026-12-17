@@ -126,12 +126,15 @@ pub(crate) const SATURATOR_POWER_FLOOR: f32 = 1e-9;
 /// Largest input magnitude the saturator takes, +60 dBFS; louder samples are
 /// clamped so oversampled planes and power averages stay finite.
 pub(crate) const SATURATOR_INPUT_LIMIT: f32 = 1024.0;
-/// Glide of a saturator Drive change and of its fade to and from the input:
-/// the shared one-pole at its default time, settling at the finest step.
+/// Glide of a saturator Drive change: the shared one-pole at its default
+/// time, settling at the finest step.
 pub(crate) const SATURATOR_SMOOTHING: SmootherConfig = SmootherConfig {
     smooth_seconds: DEFAULT_SMOOTH_SECONDS,
     settle_ratio: MIN_SETTLE_RATIO,
 };
+/// Slope of the fade from the input to the shaped output over Drive: the
+/// output is fully shaped from a Drive of 1/64 upward.
+pub(crate) const SATURATOR_FADE_SLOPE: f64 = 64.0;
 /// Twelfth-order elliptic low-pass at eight times the base rate, as
 /// `[b0, b1, b2, a1, a2]` sections with the gain spread evenly: 0.05 dB
 /// ripple up to 0.43 of the base rate and about 110 dB down from 0.55 of it.
