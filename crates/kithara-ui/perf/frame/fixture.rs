@@ -81,17 +81,32 @@ impl Reads for CensusReads {
             (0..4_000_u32)
                 .map(|i| {
                     let idx = AsPrimitive::<f32>::as_(i);
-                    let side = [
-                        (idx * 0.043).sin().mul_add(0.35, 0.55),
-                        (idx * 0.113).cos().mul_add(0.30, 0.45),
-                        (idx * 0.157).sin().mul_add(0.25, 0.4),
-                        (idx * 0.237).sin().mul_add(0.25, 0.35),
+                    let beat_pos = AsPrimitive::<f32>::as_(i % 16);
+                    let in_bar = (i / 16) % 4;
+                    let kick = (-beat_pos * 0.45).exp() * 0.92;
+                    let bass = (1.0 - (-beat_pos * 0.3).exp()) * 0.36;
+                    let pad = (idx * 0.017).sin().mul_add(0.08, 0.38);
+                    let snare = if in_bar == 1 || in_bar == 3 {
+                        (-beat_pos * 0.6).exp() * 0.86
+                    } else {
+                        0.0
+                    };
+                    let hat_pos = AsPrimitive::<f32>::as_((i + 8) % 16);
+                    let hat = (-hat_pos * 0.9).exp() * 0.78;
+                    let left = [
+                        kick.max(bass),
+                        pad.max(kick * 0.3),
+                        snare.max(pad * 0.8),
+                        hat.max(snare * 0.4).max(pad * 0.3),
                     ]
                     .map(|value| AsPrimitive::<u8>::as_((value.clamp(0.0, 1.0) * 255.0).round()));
-                    WaveBucket {
-                        left: side,
-                        right: side,
-                    }
+                    let right = [
+                        left[0],
+                        AsPrimitive::<u8>::as_((f32::from(left[1]) * 0.92).round()),
+                        AsPrimitive::<u8>::as_((f32::from(left[2]) * 0.95).round()),
+                        left[3],
+                    ];
+                    WaveBucket { left, right }
                 })
                 .collect()
         });

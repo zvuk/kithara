@@ -262,8 +262,7 @@ pub fn parse_skin(text: &str, origin: &SourceUri) -> Result<SkinDoc, UiDocError>
                 origin: origin.clone(),
                 source: Box::new(source),
             })?;
-    document.palette.validate(origin)?;
-    document.custom.validate(origin)?;
+    document.validate_sections(origin)?;
     document.pictures.rebase(origin)?;
     rebase_sources(document.artworks.values_mut(), origin)?;
     rebase_sources(document.fonts.values_mut().flatten(), origin)?;
@@ -311,9 +310,24 @@ pub fn parse_skin_over(
     }
     let mut document = base.clone();
     document.apply(patch);
-    document.palette.validate(origin)?;
-    document.custom.validate(origin)?;
+    document.validate_sections(origin)?;
     Ok(document)
+}
+
+impl SkinDoc {
+    fn validate_sections(&self, origin: &SourceUri) -> Result<(), UiDocError> {
+        self.palette.validate(origin)?;
+        self.custom.validate(origin)?;
+        self.wave.validate(&self.palette, origin)?;
+        for layer in self.overrides.values() {
+            if let Some(wave_patch) = layer.wave {
+                let mut dressed = self.wave;
+                dressed.patch(wave_patch);
+                dressed.validate(&self.palette, origin)?;
+            }
+        }
+        Ok(())
+    }
 }
 
 /// Reads only the skin a document is written over, before its body is known.

@@ -689,21 +689,14 @@ fn paused_wave_still_picture_keeps_crisp_edges_and_dark_gaps(
     let phys_w = harness.phys_width();
     let scale_usize = usize::try_from(scale).expect("scale fits usize");
     let pitch_px = 4 * scale_usize;
-    let bar_px = 3 * scale_usize;
+    let line_px = scale_usize;
 
-    // With WIDTH = 320, ZOOM = 0.12, step = 4.0: norm_width = 0.0015.
-    // At position = 0.48, window.start = 0.42 = 280 * 0.0015, so every bar
-    // starts on an exact multiple of pitch_px device pixels.
     let rgba = harness.render_at(0.48);
 
     let mid_y = 80 * scale_usize;
     let x0 = ROI_X_START * scale_usize;
     let x1 = ROI_X_END * scale_usize;
 
-    // Sample the rendered dark (gap) and bright (bar) endpoints from the ROI
-    // itself so backend colour-space handling does not confound edge crispness,
-    // then verify every column is purely bar or purely gap (zero blended edge
-    // columns) with exact bar_px / gap_px run lengths per pitch.
     let cols: Vec<[u8; 3]> = (x0..x1)
         .map(|x| {
             let at = (mid_y * phys_w + x) * 4;
@@ -722,7 +715,7 @@ fn paused_wave_still_picture_keeps_crisp_edges_and_dark_gaps(
         .expect("ROI is non-empty");
     assert!(
         luma(&brightest) - luma(&darkest) > 30.0,
-        "{backend:?}@{scale}x still picture has no bar/gap contrast: \
+        "{backend:?}@{scale}x still picture has no line/shape contrast: \
          darkest={darkest:?}, brightest={brightest:?}",
     );
 
@@ -736,18 +729,18 @@ fn paused_wave_still_picture_keeps_crisp_edges_and_dark_gaps(
     let mut blended_cols = 0usize;
     let mut bad_pitches = 0usize;
     for chunk in cols.chunks_exact(pitch_px) {
-        let mut bars = 0usize;
-        let mut gaps = 0usize;
+        let mut lines = 0usize;
+        let mut shapes = 0usize;
         for &px in chunk {
             if max_diff(px, brightest) <= 2 {
-                bars += 1;
+                lines += 1;
             } else if max_diff(px, darkest) <= 2 {
-                gaps += 1;
+                shapes += 1;
             } else {
                 blended_cols += 1;
             }
         }
-        if bars != bar_px || gaps != pitch_px - bar_px {
+        if lines != line_px || shapes != pitch_px - line_px {
             bad_pitches += 1;
         }
     }
@@ -775,30 +768,6 @@ fn mark_centroid(profile: &[f64], approx_x: f64, radius: usize) -> f64 {
         den += excess;
     }
     assert!(den > 0.5, "mark missing near x={approx_x:.2} (bg={bg:.2})");
-    num / den
-}
-
-/// Finds the sub-pixel centre of a dark gap between bars in `profile` near
-/// `approx_x`, using a bar-top-subtracted darkness centroid over one pitch.
-fn gap_centroid(profile: &[f64], approx_x: f64, radius: usize) -> f64 {
-    let center: usize = approx_x.round().max(0.0).as_();
-    let lo = center.saturating_sub(radius);
-    let hi = (center + radius + 1).min(profile.len());
-    let bar_top = profile[lo..hi]
-        .iter()
-        .copied()
-        .fold(f64::NEG_INFINITY, f64::max);
-    let mut num = 0.0;
-    let mut den = 0.0;
-    for (x, &val) in profile.iter().enumerate().take(hi).skip(lo) {
-        let deficit = (bar_top - val).max(0.0);
-        num += AsPrimitive::<f64>::as_(x) * deficit;
-        den += deficit;
-    }
-    assert!(
-        den > 0.5,
-        "bar gap missing near x={approx_x:.2} in [{lo}..{hi}) (bar_top={bar_top:.2})"
-    );
     num / den
 }
 
@@ -858,10 +827,8 @@ fn scrolling_wave_marks_keep_distance_to_their_bars(
         ("loop_edge", f64::from(loop_start)),
     ];
 
-    // Reference unmarked gap immediately before the bar two pitches right of
-    // each mark so the mark itself does not paint over the reference gap.
-    let ref_offset_px = 7.5 * scale_f;
-    let gap_radius = if scale == 1 { 2 } else { 3 };
+    let ref_offset_px = 9.5 * scale_f - 0.5;
+    let line_radius = if scale == 1 { 2 } else { 3 };
 
     let mut initial_deltas: [Option<f64>; 3] = [None; 3];
     let mut max_drift = [0.0_f64; 3];
@@ -889,7 +856,7 @@ fn scrolling_wave_marks_keep_distance_to_their_bars(
         for (idx, &(_, norm)) in marks.iter().enumerate() {
             let expected_x = (norm - win_start) / f64::from(ZOOM) * f64::from(WIDTH) * scale_f;
             let mark_x = mark_centroid(&mark_profile, expected_x, 3 * scale_usize);
-            let bar_x = gap_centroid(&bar_profile, expected_x + ref_offset_px, gap_radius);
+            let bar_x = mark_centroid(&bar_profile, expected_x + ref_offset_px, line_radius);
             let delta = mark_x - (bar_x - ref_offset_px);
             let base = *initial_deltas[idx].get_or_insert(delta);
             let drift = (delta - base).abs();
