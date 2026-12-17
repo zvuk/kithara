@@ -248,7 +248,11 @@ where
             .map_err(|error| StreamSourceError::from(SourceError::Assets(error)))?
         {
             AcquisitionResult::Pending(attachment) => {
-                Ok(Some(FileReservation::new(coord, attachment.into())))
+                let bus = config
+                    .bus
+                    .clone()
+                    .unwrap_or_else(|| EventBus::new(config.event_channel_capacity));
+                Ok(Some(FileReservation::new(coord, bus, attachment.into())))
             }
             AcquisitionResult::Ready(_) | AcquisitionResult::Joined(_) => Ok(None),
             _ => Err(StreamSourceError::from(

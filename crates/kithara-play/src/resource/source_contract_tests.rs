@@ -15,7 +15,9 @@ use bytes::Bytes;
 use futures::{StreamExt, future};
 use kithara_assets::{AssetStore, StorageBackend};
 use kithara_download::{Downloader, DownloaderConfig};
-use kithara_net::{HttpClient, NetOptions};
+use kithara_events::EventBus;
+use kithara_file::{FileError, FileEvent};
+use kithara_net::{HttpClient, NetError, NetOptions};
 use kithara_platform::{
     CancelToken,
     sync::{Arc, Mutex},
@@ -258,6 +260,39 @@ async fn source_http_error_is_terminal(#[case] status: StatusCode) {
     assert_eq!(requests.load(Ordering::SeqCst), 1);
 }
 
+#[kithara::test(native, tokio)]
+#[case(StatusCode::UNAUTHORIZED)]
+#[case(StatusCode::TOO_MANY_REQUESTS)]
+async fn a_refused_probe_settles_the_reserved_file_session(#[case] status: StatusCode) {
+    let server = TestHttpServer::new(Router::new().fallback(move || async move { status })).await;
+    let bus = EventBus::new(64);
+    let mut file_events = bus.subscribe::<FileEvent>();
+    let mut input = config(server.url("/refused"));
+    input.set_bus(bus);
+    let error = Resource::probe_metadata(input, pools())
+        .await
+        .expect_err("a refused probe fails the load");
+
+    let event = time::timeout(TEST_DEADLINE, file_events.recv())
+        .await
+        .expect("the file bus carries the refusal")
+        .expect("the file bus stays open")
+        .event;
+    let FileEvent::Error {
+        error: FileError::Io(failure),
+    } = event
+    else {
+        panic!("a file error: {event:?}");
+    };
+    assert!(
+        matches!(
+            failure.cause.as_deref(),
+            Some(NetError::Status { status: cause, .. }) if cause.get() == status.as_u16()
+        ),
+        "the file failure must keep the refusal as its typed cause: {failure}; {error}"
+    );
+}
+
 #[derive(Clone, Copy)]
 enum ProbeStall {
     Headers,
@@ -349,6 +384,23 @@ fn assert_no_credentials(request: &Request<Body>) {
         assert!(!request.headers().contains_key(name), "leaked {name}");
     }
     assert_eq!(request.headers()["x-source-test"], "retained");
+}
+
+/// The inclusive interval a `bytes=start-end` or `bytes=start-` request asks
+/// of a `total`-byte body, served the way an origin that honors ranges does.
+fn byte_range(header: &str, total: u64) -> (u64, u64) {
+    let (start, end) = header
+        .strip_prefix("bytes=")
+        .expect("a byte range")
+        .split_once('-')
+        .expect("a start and an end");
+    let start = start.parse().expect("range start");
+    let end = if end.is_empty() {
+        total - 1
+    } else {
+        end.parse().expect("range end")
+    };
+    (start, end)
 }
 
 #[kithara::test(native, tokio)]
@@ -689,13 +741,15 @@ async fn initial_file_seek_cancels_a_stalled_body_and_drops_cross_origin_credent
             if let Some(range) = request.headers().get("range") {
                 assert_eq!(request.uri().path(), "/entry");
                 assert_no_credentials(&request);
-                ranges
-                    .send(range.to_str().expect("range header").to_owned())
-                    .expect("range observer");
+                let range = range.to_str().expect("range header");
+                ranges.send(range.to_owned()).expect("range observer");
+                let (start, end) = byte_range(range, 4096);
+                let length = usize::try_from(end - start + 1).expect("range length fits usize");
                 return Response::builder()
                     .status(StatusCode::PARTIAL_CONTENT)
-                    .header("content-range", "bytes 3072-4095/4096")
-                    .body(Body::from(vec![7_u8; 1024]))
+                    .header("content-range", format!("bytes {start}-{end}/4096"))
+                    .header("content-length", length.to_string())
+                    .body(Body::from(vec![7_u8; length]))
                     .expect("ranged response");
             }
             let body = futures::stream::once(async {

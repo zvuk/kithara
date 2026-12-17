@@ -5,12 +5,13 @@ use futures::StreamExt;
 use kithara_bufpool::HasPool;
 use kithara_decode::DecodeError;
 use kithara_download::{FetchCmd, InitialResponse, InitialResponseSlot};
+use kithara_file::FileIoError;
 use kithara_net::NetError;
 use kithara_platform::{CancelScope, sync::Arc, tokio::sync::watch};
 use url::Url;
 
 use super::ResourceConfig;
-use crate::{consts, peer::FetchPeer};
+use crate::{consts, find_net_cause, peer::FetchPeer};
 
 /// Source of an audio resource: either a URL or a local file path.
 #[derive(Clone, Debug, derive_more::Display, derive_more::From, PartialEq, Eq)]
@@ -374,8 +375,7 @@ where
         let error = DecodeError::InvalidData {
             detail: "a remote ResourceConfig requires a Downloader",
         };
-        let _ = classification_tx.send(Some(Classification::Error(error.to_string())));
-        return Err(error);
+        return Err(fail_probe(reservation.as_ref(), classification_tx, error));
     };
     let scope = CancelScope::new(config.cancel.clone());
     let cancel = scope.token();
@@ -398,9 +398,11 @@ where
         Ok(response) => response,
         Err(NetError::Cancelled) => return Err(network_error(NetError::Cancelled)),
         Err(error) => {
-            let error = network_error(error);
-            let _ = classification_tx.send(Some(Classification::Error(error.to_string())));
-            return Err(error);
+            return Err(fail_probe(
+                reservation.as_ref(),
+                classification_tx,
+                network_error(error),
+            ));
         }
     };
     let effective_url = response.url.clone().unwrap_or_else(|| url.clone());
@@ -410,8 +412,7 @@ where
         match read_prefix(&mut response).await {
             Ok(prefix) => prefix,
             Err(error) => {
-                let _ = classification_tx.send(Some(Classification::Error(error.to_string())));
-                return Err(error);
+                return Err(fail_probe(reservation.as_ref(), classification_tx, error));
             }
         }
     } else {
@@ -446,6 +447,29 @@ where
         src: ResourceSrc::Url(effective_url),
         response: Some(response.into()),
     })
+}
+
+/// Ends a probe that failed before it could classify the source. The reserved
+/// file session takes the failure the way its own first fetch would have, so
+/// every lease sharing the resource and the file bus carry the typed cause,
+/// and a follower learns that the probe failed.
+fn fail_probe<S>(
+    reservation: Option<&kithara_file::FileReservation<S>>,
+    classification_tx: &watch::Sender<Option<Classification>>,
+    error: DecodeError,
+) -> DecodeError
+where
+    S: HasPool<u8> + Send + Sync + 'static,
+{
+    let reason = find_net_cause(&error).map_or_else(
+        || FileIoError::from(error.to_string()),
+        |net| FileIoError::net(net.to_string(), net.clone()),
+    );
+    if let Some(reservation) = reservation {
+        reservation.fail(reason);
+    }
+    let _ = classification_tx.send(Some(Classification::Error(error.to_string())));
+    error
 }
 
 #[cfg(test)]

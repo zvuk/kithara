@@ -2,9 +2,10 @@ use std::{any::Any, fmt};
 
 use kithara_assets::{AssetReader, ResourceLease, WriterHandle};
 use kithara_bufpool::HasPool;
+use kithara_events::EventBus;
 use kithara_platform::sync::{Arc, Mutex};
 
-use crate::coord::FileCoord;
+use crate::{FileIoError, coord::FileCoord};
 
 pub(crate) type FileAttachment<S> = (AssetReader<S>, ResourceLease<S>, Option<WriterHandle<S>>);
 
@@ -15,13 +16,16 @@ pub struct FileReservation<S: HasPool<u8> + Send + Sync + 'static>(Arc<Mutex<Res
 
 struct ReservedFile<S: HasPool<u8> + Send + Sync + 'static> {
     coord: Arc<FileCoord>,
+    /// The file bus of the session this reservation claims.
+    bus: EventBus,
     attachment: Option<FileAttachment<S>>,
 }
 
 impl<S: HasPool<u8> + Send + Sync + 'static> FileReservation<S> {
-    pub(crate) fn new(coord: Arc<FileCoord>, attachment: FileAttachment<S>) -> Self {
+    pub(crate) fn new(coord: Arc<FileCoord>, bus: EventBus, attachment: FileAttachment<S>) -> Self {
         Self(Arc::new(Mutex::new(ReservedFile {
             coord,
+            bus,
             attachment: Some(attachment),
         })))
     }
@@ -34,6 +38,17 @@ impl<S: HasPool<u8> + Send + Sync + 'static> FileReservation<S> {
             .attachment
             .as_ref()
             .and_then(|(_, lease, _)| lease.context())
+    }
+
+    /// Fails the reserved session the way its own first fetch fails: `reason`
+    /// and its typed cause reach every lease sharing the resource, and the
+    /// file bus carries the failure once.
+    pub fn fail(&self, reason: FileIoError) {
+        let reserved = self.0.lock();
+        let Some((_, _, Some(writer))) = &reserved.attachment else {
+            return;
+        };
+        crate::session::fail_epoch(&writer.epoch(), &reserved.bus, reason);
     }
 
     /// Whether this reservation owns the network producer role.
