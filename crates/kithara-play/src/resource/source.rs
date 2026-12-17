@@ -232,6 +232,14 @@ enum Classification {
     Error(String),
 }
 
+/// The feed a session publishes its classification on. The token is shared
+/// only with the resolver that created the session, so a successor can tell
+/// a verdict left for it from a session it has to classify itself.
+struct ClassificationFeed {
+    resolver: Arc<()>,
+    receiver: watch::Receiver<Option<Classification>>,
+}
+
 async fn await_classification(
     mut rx: watch::Receiver<Option<Classification>>,
 ) -> Option<Classification> {
@@ -312,21 +320,22 @@ where
     }
     loop {
         let (classification_tx, classification_rx) = watch::channel::<Option<Classification>>(None);
-        let context: Arc<dyn Any + Send + Sync> = Arc::new(classification_rx.clone());
+        let resolver = Arc::new(());
+        let context: Arc<dyn Any + Send + Sync> = Arc::new(ClassificationFeed {
+            resolver: Arc::clone(&resolver),
+            receiver: classification_rx,
+        });
         let (file_config, _) = config.build_file_stream_config(None);
         let reservation = kithara_file::File::<S>::reserve_remote(&file_config, Some(context))
             .map_err(DecodeError::backend)?;
         let verdict = reservation.as_ref().and_then(|reserved| {
             reserved
                 .context()
-                .and_then(|ctx| {
-                    ctx.downcast::<watch::Receiver<Option<Classification>>>()
-                        .ok()
-                })
-                .filter(|pending| !pending.same_channel(&classification_rx))
+                .and_then(|ctx| ctx.downcast::<ClassificationFeed>().ok())
+                .filter(|feed| !Arc::ptr_eq(&feed.resolver, &resolver))
         });
-        if let Some(pending) = verdict {
-            match await_classification((*pending).clone()).await {
+        if let Some(feed) = verdict {
+            match await_classification(feed.receiver.clone()).await {
                 Some(Classification::Hls {
                     url: effective_url,
                     playlist,
