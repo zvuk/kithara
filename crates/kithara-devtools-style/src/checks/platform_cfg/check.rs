@@ -7,7 +7,7 @@ use std::{
 use anyhow::{Context as _, Result};
 use kithara_devtools_ratchet::{
     ScanPolicy,
-    exclude::{cfg_test_module_globs, item_is_test_only, module_paths},
+    exclude::{cfg_test_module_globs_for_targets, item_is_test_only, module_paths},
     violation::Violation,
     walker::relative_to,
 };
@@ -16,7 +16,6 @@ use syn::{Item, spanned::Spanned};
 
 use super::{
     super::{Check, Context},
-    scope::in_scope,
     source::{finding, inspect_items, inspect_source, platform_gates},
 };
 
@@ -32,22 +31,46 @@ impl Check<crate::config::StyleConfig> for PlatformCfg {
     }
 
     fn policy(&self) -> ScanPolicy {
-        ScanPolicy::Unfiltered
+        ScanPolicy::WorkspaceSources
     }
 
     fn run(&self, ctx: &Context<'_>) -> Result<Vec<Violation>> {
-        inspect_files(ctx.workspace_root, ctx.scan.rs_files(ctx.scope)?.as_ref())
+        let targets: Vec<_> = ctx
+            .metadata
+            .workspace_packages()
+            .into_iter()
+            .flat_map(|package| {
+                package
+                    .targets
+                    .iter()
+                    .map(|target| target.src_path.as_std_path())
+            })
+            .collect();
+        let test_files =
+            cfg_test_module_globs_for_targets(ctx.workspace_root, targets.iter().copied());
+        let target_roots: BTreeSet<_> = targets.into_iter().map(Path::to_path_buf).collect();
+        inspect_files(
+            ctx.workspace_root,
+            ctx.scan.rs_files(ctx.scope)?.as_ref(),
+            &test_files,
+            &target_roots,
+        )
     }
 }
 
-pub(super) fn inspect_files(root: &Path, paths: &[PathBuf]) -> Result<Vec<Violation>> {
+pub(super) fn inspect_files(
+    root: &Path,
+    paths: &[PathBuf],
+    test_files: &[String],
+    target_roots: &BTreeSet<PathBuf>,
+) -> Result<Vec<Violation>> {
+    let target_roots: BTreeSet<_> = target_roots
+        .iter()
+        .map(|path| fs::canonicalize(path).unwrap_or_else(|_| path.clone()))
+        .collect();
     let mut violations = Vec::new();
-    let test_files = cfg_test_module_globs(root);
     for path in paths {
         let rel = relative_to(root, path).to_string_lossy().replace('\\', "/");
-        if !in_scope(&rel) {
-            continue;
-        }
         let source =
             fs::read_to_string(path).with_context(|| format!("read {}", path.display()))?;
         let file = syn::parse_file(&source).with_context(|| format!("parse {}", path.display()))?;
@@ -60,7 +83,8 @@ pub(super) fn inspect_files(root: &Path, paths: &[PathBuf]) -> Result<Vec<Violat
         } else {
             violations.extend(inspect_source(&rel, &source));
         }
-        let dir = module_dir(path);
+        let canonical = fs::canonicalize(path).unwrap_or_else(|_| path.clone());
+        let dir = module_dir(path, target_roots.contains(&canonical));
         inspect_external(
             &rel,
             &file.items,
@@ -72,12 +96,14 @@ pub(super) fn inspect_files(root: &Path, paths: &[PathBuf]) -> Result<Vec<Violat
     Ok(violations)
 }
 
-fn module_dir(path: &Path) -> PathBuf {
+fn module_dir(path: &Path, is_target_root: bool) -> PathBuf {
     let parent = path.parent().unwrap_or_else(|| Path::new(""));
-    if matches!(
-        path.file_stem().and_then(|s| s.to_str()),
-        Some("lib" | "main" | "mod")
-    ) {
+    if is_target_root
+        || matches!(
+            path.file_stem().and_then(|s| s.to_str()),
+            Some("lib" | "main" | "mod")
+        )
+    {
         parent.to_owned()
     } else {
         parent.join(path.file_stem().unwrap_or_default())

@@ -1,9 +1,7 @@
 use proc_macro2::TokenStream;
-use quote::{ToTokens, quote};
 use syn::{
-    Error, Expr, Ident, LitStr, Meta, Token,
+    Error, Expr, Ident, LitStr, Token,
     parse::{Parse, ParseStream},
-    punctuated::Punctuated,
 };
 
 use crate::{
@@ -51,7 +49,7 @@ impl CaseArgs {
     fn parse_cfg_option(&mut self, input: ParseStream<'_>) -> syn::Result<bool> {
         let content;
         syn::parenthesized!(content in input);
-        let condition = predicate(&content.parse()?)?;
+        let condition = crate::platform::cfg_predicate(&content.parse()?)?;
         if !content.is_empty() {
             return Err(content.error("unexpected tokens after `cfg` predicate"));
         }
@@ -72,7 +70,7 @@ impl CaseArgs {
     fn parse_ignore_option(&mut self, input: ParseStream<'_>) -> syn::Result<bool> {
         let content;
         syn::parenthesized!(content in input);
-        let condition = predicate(&content.parse()?)?;
+        let condition = crate::platform::cfg_predicate(&content.parse()?)?;
         content.parse::<Token![,]>()?;
         let reason = content.parse()?;
         if !content.is_empty() {
@@ -154,42 +152,6 @@ impl CaseArgs {
             input.parse::<Token![,]>()?;
         }
         Ok(())
-    }
-}
-
-fn predicate(meta: &Meta) -> syn::Result<TokenStream> {
-    match meta {
-        Meta::Path(path) => Ok(match path.get_ident().map(Ident::to_string).as_deref() {
-            Some("apple") => quote!(any(target_os = "macos", target_os = "ios")),
-            Some("android") => quote!(target_os = "android"),
-            Some("wasm") => quote!(target_arch = "wasm32"),
-            Some("flash") => quote!(feature = "flash"),
-            _ => path.to_token_stream(),
-        }),
-        Meta::NameValue(_) => Ok(meta.to_token_stream()),
-        Meta::List(list)
-            if ["not", "any", "all"]
-                .iter()
-                .any(|op| list.path.is_ident(op)) =>
-        {
-            let operator = &list.path;
-            let operands = list
-                .parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated)?
-                .iter()
-                .map(predicate)
-                .collect::<syn::Result<Vec<_>>>()?;
-            if list.path.is_ident("not") && operands.len() != 1 {
-                return Err(Error::new_spanned(
-                    &list.path,
-                    "`not(...)` takes exactly one predicate",
-                ));
-            }
-            Ok(quote!(#operator(#(#operands),*)))
-        }
-        Meta::List(list) => Err(Error::new_spanned(
-            &list.path,
-            "expected `not`, `any` or `all`",
-        )),
     }
 }
 

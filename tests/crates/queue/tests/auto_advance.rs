@@ -156,6 +156,7 @@ async fn crossfade_started_requires_a_live_predecessor() {
     let harness = OfflinePlayer::with_sample_rate(
         OfflinePlayerOptions::builder()
             .crossfade_duration(CROSSFADE_SECS)
+            .block_on_underrun(true)
             .build(),
         SAMPLE_RATE,
     )

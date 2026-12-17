@@ -380,6 +380,27 @@ mod tests {
         consts,
     };
 
+    #[test]
+    fn writing_a_record_replaces_stale_partial_bytes() {
+        let directory = tempfile::tempdir().unwrap();
+        let record = directory.path().join(consts::SOURCES_RECORD);
+        let partial = record.with_extension("partial");
+        fs::write(&record, b"old committed record").unwrap();
+        fs::write(
+            &partial,
+            b"interrupted staging bytes longer than the new record",
+        )
+        .unwrap();
+
+        write(&record, &BTreeMap::new(), false).unwrap();
+
+        assert_eq!(
+            fs::read_to_string(&record).unwrap(),
+            format!("{}\n", consts::SOURCES_SETTLED)
+        );
+        assert!(!partial.exists());
+    }
+
     fn set_mtime(path: &Path, at: SystemTime) {
         filetime::set_file_mtime(path, filetime::FileTime::from_system_time(at)).unwrap();
     }

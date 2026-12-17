@@ -241,6 +241,11 @@ pub fn data_bytes(data: &NSData) -> &[u8] {
     unsafe { data.as_bytes_unchecked() }
 }
 
+/// Effective URL of the response after `URLSession` redirects.
+pub fn response_url(response: &NSURLResponse) -> Option<String> {
+    response.URL()?.absoluteString().map(|url| url.to_string())
+}
+
 pub fn response_parts(response: &NSURLResponse) -> Option<ResponseParts> {
     let http = http_response(response)?;
     let status = u16::try_from(http.statusCode()).ok();

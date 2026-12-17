@@ -49,6 +49,6 @@ mod tests {
         let StorageBackend::Disk { root } = StorageBackend::default() else {
             panic!("native storage defaults to disk");
         };
-        assert_eq!(store.handle().root_dir(), root);
+        assert_eq!(store.handle().expect("open fixture store").root_dir(), root);
     }
 }

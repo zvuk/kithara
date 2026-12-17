@@ -194,6 +194,7 @@ impl<W: WriteSide> WriteSide for CachedWriter<W> {
             enforce_capacity.clone(),
             WriterWatch::none(),
         );
+        drop(_live);
         if let Some(enforce) = enforce_capacity {
             enforce();
         }

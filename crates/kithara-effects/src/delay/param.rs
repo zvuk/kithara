@@ -16,3 +16,22 @@ pub struct Feedback(f32);
 #[derive(Clone, Copy, Debug, PartialEq, PartialOrd, Ranged)]
 #[ranged(min = 20.0, max = 4000.0)]
 pub struct FeedbackHighPass(f32);
+
+/// Parameter identities in the effect's declared descriptor order.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum DelayParam {
+    Time,
+    Feedback,
+    HighPass,
+}
+
+impl TryFrom<usize> for DelayParam {
+    type Error = ();
+
+    fn try_from(index: usize) -> Result<Self, Self::Error> {
+        [Self::Time, Self::Feedback, Self::HighPass]
+            .get(index)
+            .copied()
+            .ok_or(())
+    }
+}

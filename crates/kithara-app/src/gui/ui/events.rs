@@ -169,16 +169,26 @@ fn toggle_crossfade_unit(current: CrossfadeLength) -> Option<CrossfadeLength> {
     })
 }
 
+/// Unit choices in the settings selector's declared order.
+#[derive(Clone, Copy, Debug)]
+enum CrossfadeUnit {
+    Bars,
+    Seconds,
+}
+
+impl TryFrom<usize> for CrossfadeUnit {
+    type Error = ();
+
+    fn try_from(index: usize) -> Result<Self, Self::Error> {
+        [Self::Bars, Self::Seconds].get(index).copied().ok_or(())
+    }
+}
+
 fn set_crossfade_unit(current: CrossfadeLength, index: usize) -> Option<CrossfadeLength> {
-    let wants_bars = match index {
-        0 => true,
-        1 => false,
-        _ => return None,
-    };
-    if wants_bars == matches!(current, CrossfadeLength::Bars(_)) {
-        None
-    } else {
-        toggle_crossfade_unit(current)
+    match (CrossfadeUnit::try_from(index).ok()?, current) {
+        (CrossfadeUnit::Bars, CrossfadeLength::Bars(_))
+        | (CrossfadeUnit::Seconds, CrossfadeLength::Seconds(_)) => None,
+        _ => toggle_crossfade_unit(current),
     }
 }
 

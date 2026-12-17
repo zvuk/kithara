@@ -69,12 +69,10 @@ pub(crate) const RATE_44_1: u32 = 44_100;
 #[cfg(test)]
 pub(crate) const RATE_48: u32 = 48_000;
 
-#[cfg(feature = "analysis-beat")]
-#[cfg(all(test, not(target_arch = "wasm32")))]
+#[cfg(all(test, feature = "analysis-beat", not(target_arch = "wasm32")))]
 pub(crate) const SRC: u32 = 44_100;
 
-#[cfg(feature = "analysis-beat")]
-#[cfg(all(test, not(target_arch = "wasm32")))]
+#[cfg(all(test, feature = "analysis-beat", not(target_arch = "wasm32")))]
 pub(crate) const TARGET: usize = 22_050;
 
 #[cfg(feature = "analysis-beat")]
@@ -159,52 +157,90 @@ pub(crate) const V9_FIXTURE: &[u8] = &[
     0x00, 0x60, 0x3f,
 ];
 
-#[cfg(all(feature = "analysis-beat", feature = "analysis-waveform"))]
-#[cfg(all(test, not(target_arch = "wasm32")))]
+#[cfg(all(
+    test,
+    feature = "analysis-beat",
+    feature = "analysis-waveform",
+    not(target_arch = "wasm32")
+))]
 pub(crate) const MARKER_TOLERANCE: u64 = 64;
 
-#[cfg(all(test, not(target_arch = "wasm32")))]
-#[cfg(all(feature = "analysis-beat", feature = "analysis-waveform"))]
+#[cfg(all(
+    test,
+    feature = "analysis-beat",
+    feature = "analysis-waveform",
+    not(target_arch = "wasm32")
+))]
 pub(crate) const HOLD_FOLD: std::num::NonZeroU32 = std::num::NonZeroU32::MIN;
 
-#[cfg(all(test, not(target_arch = "wasm32")))]
-#[cfg(all(feature = "analysis-beat", feature = "analysis-waveform"))]
+#[cfg(all(
+    test,
+    feature = "analysis-beat",
+    feature = "analysis-waveform",
+    not(target_arch = "wasm32")
+))]
 pub(crate) const HOLD_CHUNK_FRAMES: u64 = 200;
 
-#[cfg(all(test, not(target_arch = "wasm32")))]
-#[cfg(all(feature = "analysis-beat", feature = "analysis-waveform"))]
+#[cfg(all(
+    test,
+    feature = "analysis-beat",
+    feature = "analysis-waveform",
+    not(target_arch = "wasm32")
+))]
 pub(crate) const HOLD_CHUNK_SECONDS: u32 = 16;
 
-#[cfg(all(test, not(target_arch = "wasm32")))]
-#[cfg(all(feature = "analysis-beat", feature = "analysis-waveform"))]
+#[cfg(all(
+    test,
+    feature = "analysis-beat",
+    feature = "analysis-waveform",
+    not(target_arch = "wasm32")
+))]
 pub(crate) const HOG_FRAMES: usize = 8192;
 
-#[cfg(all(test, not(target_arch = "wasm32")))]
-#[cfg(all(feature = "analysis-beat", feature = "analysis-waveform"))]
+#[cfg(all(
+    test,
+    feature = "analysis-beat",
+    feature = "analysis-waveform",
+    not(target_arch = "wasm32")
+))]
 pub(crate) const PATIENCE: u32 = 16;
 
-#[cfg(all(test, not(target_arch = "wasm32")))]
-#[cfg(all(feature = "analysis-beat", feature = "analysis-waveform"))]
+#[cfg(all(
+    test,
+    feature = "analysis-beat",
+    feature = "analysis-waveform",
+    not(target_arch = "wasm32")
+))]
 pub(crate) const HOLD_RATE: u32 = 1000;
 
-#[cfg(all(test, not(target_arch = "wasm32")))]
-#[cfg(all(feature = "analysis-beat", feature = "analysis-waveform"))]
+#[cfg(all(
+    test,
+    feature = "analysis-beat",
+    feature = "analysis-waveform",
+    not(target_arch = "wasm32")
+))]
 pub(crate) const TICK_LIMIT: u64 = 1 << 20;
 
-#[cfg(feature = "analysis-waveform")]
-#[cfg(all(test, not(target_arch = "wasm32")))]
+#[cfg(all(test, feature = "analysis-waveform", not(target_arch = "wasm32")))]
 pub(crate) const NODE_FOLD: std::num::NonZeroU32 = std::num::NonZeroU32::MIN;
 
-#[cfg(all(test, not(target_arch = "wasm32")))]
-#[cfg(feature = "beat-backend")]
+#[cfg(all(test, feature = "beat-backend", not(target_arch = "wasm32")))]
 pub(crate) const PROBE_CHUNK_FRAMES: u64 = 8820;
 
-#[cfg(all(test, not(target_arch = "wasm32")))]
-#[cfg(all(feature = "analysis-beat", feature = "analysis-waveform"))]
+#[cfg(all(
+    test,
+    feature = "analysis-beat",
+    feature = "analysis-waveform",
+    not(target_arch = "wasm32")
+))]
 pub(crate) const ARTIFACTS_WINDOW_SECONDS: u32 = 2;
 
-#[cfg(all(test, not(target_arch = "wasm32")))]
-#[cfg(all(feature = "analysis-beat", feature = "analysis-waveform"))]
+#[cfg(all(
+    test,
+    feature = "analysis-beat",
+    feature = "analysis-waveform",
+    not(target_arch = "wasm32")
+))]
 pub(crate) const ARTIFACTS_EXTENT: u64 = 12 * 44_100;
 
 /// Complete native K short-term window length in seconds.

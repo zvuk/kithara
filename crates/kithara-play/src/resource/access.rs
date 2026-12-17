@@ -43,9 +43,20 @@ where
     ///
     /// Returns an error when source detection or layout validation fails.
     pub fn asset_key(&self, resource: &AssetResource) -> Result<ResourceKey, DecodeError> {
-        let source_type = SourceType::detect(&self.src)?;
+        self.asset_key_for_source(resource, &SourceType::detect(&self.src)?)
+    }
+
+    /// Mint a key using a protocol already resolved by the active source owner.
+    ///
+    /// # Errors
+    /// Returns an error when the selected layout rejects the resource.
+    pub fn asset_key_for_source(
+        &self,
+        resource: &AssetResource,
+        source_type: &SourceType,
+    ) -> Result<ResourceKey, DecodeError> {
         let discriminator = self.discriminator.clone();
-        let source = match &source_type {
+        let source = match source_type {
             SourceType::RemoteFile(url) | SourceType::HlsStream(url) => AssetSource::Remote {
                 discriminator,
                 url: url.clone(),

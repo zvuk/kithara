@@ -77,6 +77,8 @@ impl TempoAdmission {
         })
     }
 
+    /// Records a root receipt. An earliest change whose frame the lane
+    /// missed is placed again; an exact frame ends here.
     pub(crate) fn receipt(&mut self, receipt: &Receipt<HostProtocol>) -> bool {
         let Some(index) = self.requests.iter().position(|request| {
             request
@@ -89,13 +91,18 @@ impl TempoAdmission {
         let mut request = self.requests.remove(index);
         request.prepared = None;
         tracing::debug!(seq = ?receipt.seq(), outcome = ?receipt.outcome(), "tempo root receipt");
-        let restarted = matches!(
-            receipt.outcome(),
-            Outcome::Rejected(Rejection::Refused(
-                crate::session::transport::TransportProcessError::SessionAxisRestarted
-            ))
-        );
-        if restarted && request.when == When::Next {
+        let needs_placement = request.when == When::Next
+            && matches!(
+                receipt.outcome(),
+                Outcome::Rejected(
+                    Rejection::Aborted
+                        | Rejection::Late
+                        | Rejection::Refused(
+                            crate::session::transport::TransportProcessError::SessionAxisRestarted
+                        )
+                )
+            );
+        if needs_placement {
             self.insert(request);
         } else {
             self.answer(&request, Err(Rejection::Aborted));
@@ -177,6 +184,10 @@ where
                 {
                     Poll::Ready(PublicationState::Ready | PublicationState::Published) => {
                         Ok(Some(prepared))
+                    }
+                    Poll::Ready(PublicationState::Aborted) if request.when == When::Next => {
+                        drop(prepared);
+                        Ok(None)
                     }
                     Poll::Ready(PublicationState::Aborted) => Err(Rejection::Aborted),
                     _ => {

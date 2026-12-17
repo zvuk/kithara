@@ -7,6 +7,7 @@ use std::{
 
 use kithara_assets::WriterEpoch;
 use kithara_bufpool::HasPool;
+use kithara_events::EventBus;
 use kithara_net::{Headers, NetError, Retryability};
 use kithara_platform::{
     CancelToken,
@@ -147,23 +148,7 @@ where
     }
 
     pub(super) fn fail_current_epoch(&self, epoch: &WriterEpoch<S>, reason: FileIoError) {
-        let text = reason.message.clone();
-        let cause = reason
-            .cause
-            .as_deref()
-            .map(|net| Arc::new(net.clone()) as Arc<dyn StdError + Send + Sync>);
-        if let Some(result) = epoch.fail_with_cause(text.clone(), cause).current() {
-            let message = match result {
-                Ok(()) => text,
-                Err(cleanup) => format!("{text}; cleanup failed: {cleanup}"),
-            };
-            self.source.bus.publish(FileEvent::Error {
-                error: FileError::Io(FileIoError {
-                    message,
-                    cause: reason.cause,
-                }),
-            });
-        }
+        fail_epoch(epoch, &self.source.bus, reason);
     }
 
     /// Settle a fetch against its writer epoch and current byte coverage.
@@ -209,6 +194,32 @@ where
             return true;
         }
         false
+    }
+}
+
+/// Fails `epoch` with `reason` and, while that epoch is the current writer,
+/// publishes the failure once on `bus`. The cause stays typed for every lease
+/// sharing the resource, so each reader classifies the failure the same way.
+pub(crate) fn fail_epoch<S>(epoch: &WriterEpoch<S>, bus: &EventBus, reason: FileIoError)
+where
+    S: HasPool<u8> + Send + Sync + 'static,
+{
+    let text = reason.message.clone();
+    let cause = reason
+        .cause
+        .as_deref()
+        .map(|net| Arc::new(net.clone()) as Arc<dyn StdError + Send + Sync>);
+    if let Some(result) = epoch.fail_with_cause(text.clone(), cause).current() {
+        let message = match result {
+            Ok(()) => text,
+            Err(cleanup) => format!("{text}; cleanup failed: {cleanup}"),
+        };
+        bus.publish(FileEvent::Error {
+            error: FileError::Io(FileIoError {
+                message,
+                cause: reason.cause,
+            }),
+        });
     }
 }
 

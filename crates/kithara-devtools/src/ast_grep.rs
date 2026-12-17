@@ -896,6 +896,220 @@ mod tests {
         )
     }
 
+    #[test]
+    fn raw_index_match_reports_selection_dispatch() {
+        for (name, source) in [
+            (
+                "effect parameter",
+                "fn set(change: Change) { match change.index { 0 => delay(), 1 => rate(), 2 => depth(), _ => {} } }",
+            ),
+            (
+                "selection index",
+                "fn select(index: usize) { match index { 0 => bars(), 1 => seconds(), _ => {} } }",
+            ),
+            (
+                "slot",
+                "fn select(slot: usize) { match slot { 1 => a(), 2 => b(), _ => {} } }",
+            ),
+            (
+                "mode",
+                "fn select(mode: u8) { match mode { 4 => a(), 5 => b(), _ => {} } }",
+            ),
+            (
+                "tab",
+                "fn select(tab: usize) { match tab { 0 => a(), 1 => b(), _ => {} } }",
+            ),
+            (
+                "parameter id",
+                "fn set(param_id: u8) { match param_id { 0 => a(), 1 => b(), _ => {} } }",
+            ),
+            (
+                "prefixed identifier",
+                "fn set(selected_parameter_id: u8) { match selected_parameter_id { 0 => a(), 1 => b(), _ => {} } }",
+            ),
+            (
+                "field",
+                "fn select(state: State) { match state.active_tab { 0 => a(), 1 => b(), _ => {} } }",
+            ),
+            (
+                "accessor",
+                "fn select(state: State) { match state.mode() { 0 => a(), 1 => b(), _ => {} } }",
+            ),
+            (
+                "conversion name is insufficient",
+                "impl Effect { fn from_index(index: usize) -> usize { match index { 0 => a(), 1 => b(), _ => c() } } }",
+            ),
+            (
+                "boolean binary and unary dispatch",
+                "fn check(index: usize, a: u32, b: u32, flag: bool) -> bool { match index { 0 => a == b, 1 => !flag, _ => false } }",
+            ),
+            (
+                "or pattern arms",
+                "fn select(index: usize) { match index { 0 | 1 => a(), 2 | 3 => b(), _ => {} } }",
+            ),
+            (
+                "mixed literal and or pattern arms",
+                "fn select(index: usize) { match index { 0 => a(), 1 | 2 => b(), _ => {} } }",
+            ),
+            (
+                "executable wildcard fallback dispatch",
+                "fn select(index: usize) -> u32 { match index { 0 => 10, 1 => 20, _ => recover() } }",
+            ),
+            (
+                "executable wildcard field-chain dispatch",
+                "fn select(index: usize) -> u32 { match index { 0 => 10, 1 => 20, _ => recover().fallback } }",
+            ),
+        ] {
+            assert_eq!(
+                rule_hits("idioms.no-raw-index-match.yml", source),
+                1,
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn raw_index_match_preserves_conversions_tables_and_arithmetic() {
+        for (name, source) in [
+            (
+                "checked enum constructor",
+                "impl Param { fn from_index(index: usize) -> Option<Self> { match index { 0 => Some(Self::Delay), 1 => Some(Self::Rate), _ => None } } }",
+            ),
+            (
+                "TryFrom constructor",
+                "impl TryFrom<usize> for Param { type Error = (); fn try_from(index: usize) -> Result<Self, Self::Error> { match index { 0 => Ok(Self::Delay), 1 => Ok(Self::Rate), _ => Err(()) } } }",
+            ),
+            (
+                "TryFrom constructor with std::result::Result",
+                "impl TryFrom<usize> for Param { type Error = (); fn try_from(index: usize) -> std::result::Result<Self, Self::Error> { match index { 0 => Ok(Self::Delay), 1 => Ok(Self::Rate), _ => Err(()) } } }",
+            ),
+            (
+                "TryFrom constructor with core::result::Result",
+                "impl TryFrom<usize> for Param { type Error = (); fn try_from(index: usize) -> core::result::Result<Self, Self::Error> { match index { 0 => Ok(Self::Delay), 1 => Ok(Self::Rate), _ => Err(()) } } }",
+            ),
+            (
+                "From constructor",
+                "impl From<u8> for Mode { fn from(mode: u8) -> Self { match mode { 0 => Self::Off, 1 => Self::On, _ => Self::Auto } } }",
+            ),
+            (
+                "count",
+                "fn frames(count: usize) { match count { 0 => a(), 1 => b(), 2 => c(), _ => {} } }",
+            ),
+            (
+                "length",
+                "fn frames(items: &[u8]) { match items.len() { 0 => a(), 1 => b(), _ => {} } }",
+            ),
+            (
+                "modulo",
+                "fn frames(index: usize) { match index % 3 { 0 => a(), 1 => b(), _ => {} } }",
+            ),
+            (
+                "arithmetic",
+                "fn frames(index: usize) { match index + 1 { 0 => a(), 1 => b(), _ => {} } }",
+            ),
+            (
+                "numeric lookup table",
+                "fn value(index: usize) -> u32 { match index { 0 => 44100, 1 => 48000, _ => 96000 } }",
+            ),
+            (
+                "numeric lookup table with early return fallback",
+                "fn value(index: usize) -> u32 { match index { 0 => 44100, 1 => 48000, _ => return 0 } }",
+            ),
+            (
+                "numeric lookup table with identifier fallback",
+                "fn value(index: usize, fallback: u32) -> u32 { match index { 0 => 44100, 1 => 48000, _ => fallback } }",
+            ),
+            (
+                "numeric lookup table with field fallback",
+                "fn value(&self, index: usize) -> u32 { match index { 0 => 44100, 1 => 48000, _ => self.fallback } }",
+            ),
+            (
+                "arithmetic result",
+                "fn value(index: usize) -> usize { match index { 0 => 0, 1 => 1, _ => index * 2 } }",
+            ),
+            (
+                "arithmetic and unary negation result",
+                "fn value(index: usize, x: i32) -> i32 { match index { 0 => x + 1, 1 => -x, _ => 0 } }",
+            ),
+            (
+                "one integer arm",
+                "fn select(index: usize) { match index { 0 => a(), _ => b() } }",
+            ),
+            (
+                "one or-pattern arm",
+                "fn select(index: usize) { match index { 0 | 1 => a(), _ => b() } }",
+            ),
+            (
+                "integers in bodies",
+                "fn select(index: usize) -> u8 { match index { 0 => 1, _ => 2 } }",
+            ),
+            (
+                "float arms",
+                "fn select(index: f32) { match index { 0.0 => a(), 1.0 => b(), _ => {} } }",
+            ),
+            (
+                "typed variants",
+                "fn set(param: Param) { match param { Param::Delay => a(), Param::Rate => b() } }",
+            ),
+            (
+                "bitstream field",
+                "fn decode(header: u32) -> u32 { match (header & 3) >> 1 { 0 => 1, 1 => 2, 2 => 4, _ => 0 } }",
+            ),
+            (
+                "channel layout",
+                "fn channels(config: Config) -> Layout { match config.channel_configuration { 1 => MONO, 2 => STEREO, 3 => SURROUND, _ => UNKNOWN } }",
+            ),
+            (
+                "channel count",
+                "fn channels(channels: usize) -> Layout { match channels { 1 => MONO, 2 => STEREO, _ => UNKNOWN } }",
+            ),
+            (
+                "wire format tag",
+                "fn decode(tag: u8) { match tag { 0 => a(), 1 => b(), 2 => c(), _ => {} } }",
+            ),
+            (
+                "nested unrelated match",
+                "fn select(index: usize, count: usize) { match index { 0 => { match count { 1 => a(), 2 => b(), _ => {} } }, _ => {} } }",
+            ),
+        ] {
+            assert_eq!(
+                rule_hits("idioms.no-raw-index-match.yml", source),
+                0,
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn raw_index_match_keeps_protocol_sources_and_test_files_out() {
+        let project = crate::testing::package().join("../..");
+        for path in [
+            "crates/kithara-mpa/src/header.rs",
+            "crates/kithara-decode/src/symphonia/codec/fdk.rs",
+            "crates/kithara-encode/src/fdk/encoder.rs",
+        ] {
+            let source = fs::read_to_string(project.join(path)).expect("protocol source");
+            assert_eq!(
+                rule_hits_at("idioms.no-raw-index-match.yml", path, &source),
+                0,
+                "{path}"
+            );
+        }
+        let source = "fn scenario(index: usize) { match index { 0 => a(), 1 => b(), _ => {} } }";
+        for path in [
+            "crates/kithara-audio/tests/scenario.rs",
+            "crates/kithara-audio/src/tests/scenario.rs",
+            "crates/kithara-audio/src/scenario_tests.rs",
+            "crates/kithara-audio/src/tests.rs",
+        ] {
+            assert_eq!(
+                rule_hits_at("idioms.no-raw-index-match.yml", path, source),
+                0,
+                "{path}"
+            );
+        }
+    }
+
     fn primitive_pool_hits(source: &str) -> usize {
         rule_hits("perf.prefer-primitive-pool.yml", source)
     }
