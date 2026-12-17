@@ -18,7 +18,7 @@ use super::{GraphError, credits::Credits};
 use crate::session::processor::SessionProcessor;
 
 pub(crate) type FxActivationInit =
-    Box<dyn FnOnce(NonZeroU32) -> Result<FxRackSnapshot, FxSlotRefusal> + Send>;
+    Box<dyn Fn(NonZeroU32) -> Result<FxRackSnapshot, FxSlotRefusal> + Send>;
 
 /// Owns every writer of the Host's framework queue, reserving before graph mutation.
 #[derive(fieldwork::Fieldwork)]
@@ -68,7 +68,7 @@ impl SessionGraph {
                 .update()?;
         }
         self.reserve()?;
-        if let Some(init) = self.fx_on_first_activate.take() {
+        if let Some(init) = self.fx_on_first_activate.as_ref() {
             let settled = init(info.sample_rate)?;
             if let Some(store) = self.proc_store_mut() {
                 let _ = converge_fx_slots(store, &settled);
@@ -80,6 +80,7 @@ impl SessionGraph {
             .as_mut()
             .expect("context is owned until drop")
             .activate(info)?;
+        self.fx_on_first_activate = None;
         self.credits.sent(self.heartbeat());
         self.reserved = false;
         let (stop, stopped) = HeapRb::new(1).split();

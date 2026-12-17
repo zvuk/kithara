@@ -650,12 +650,13 @@ fn build_fx_activation_init<S: 'static>(
     fx_user_set: &[Box<[bool]>],
 ) -> FxActivationInit {
     let rack = output.fx_rack();
-    let mut base = fx_values.clone();
+    let base = fx_values.clone();
     let user_set: Box<[Box<[bool]>]> = fx_user_set.to_vec().into_boxed_slice();
     Box::new(move |rate| {
         let defaults: FxRackSnapshot = rack.iter().map(|slot| slot.parameters_at(rate)).collect();
-        merge_fx_defaults(&mut base, &defaults, &user_set)?;
-        Ok(base)
+        let mut settled = base.clone();
+        merge_fx_defaults(&mut settled, &defaults, &user_set)?;
+        Ok(settled)
     })
 }
 
