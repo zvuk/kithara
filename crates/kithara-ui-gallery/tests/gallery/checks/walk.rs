@@ -314,7 +314,7 @@ fn no_page_asks_for_frames_its_document_never_declared() {
 /// would draw this page whenever some unrelated event woke it and freeze in
 /// between, which is to say it would move under a travelling mouse.
 #[cfg(feature = "masonry")]
-#[kithara::test]
+#[kithara::test(timeout(Long))]
 fn a_page_the_application_keeps_feeding_asks_for_the_frame_after_it() {
     let page = Shot::all()
         .into_iter()

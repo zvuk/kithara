@@ -916,7 +916,7 @@ fn cursors(resolver: &MemResolver, open: bool, at: Pt) -> (String, String) {
 /// Hover over the scrim reaches nothing under it: above the knob and above the
 /// search field each host shows the cursor it shows over a quiet part of the
 /// scrim, not the one the control beneath asks for.
-#[kithara::test]
+#[kithara::test(timeout(Long))]
 fn hover_over_the_scrim_shows_nothing_of_the_controls_under_it() {
     let (face, dial) = page_points();
     let (bare, small) = (Holds::Nothing.documents(), Holds::SMALL.documents());

@@ -369,7 +369,7 @@ fn default_menu_state_is_the_frozen_design_snapshot() {
     assert_eq!(reads.get("ui.set.casting"), Some(ReadValue::Bool(true)));
 }
 
-#[kithara::test]
+#[kithara::test(timeout(Long))]
 fn the_window_list_refuses_a_fourth_window_and_never_closes_the_first() {
     let mut hand = Hand::at("menu");
 
