@@ -17,6 +17,7 @@ pub(in crate::gui) mod consts {
 #[derive(fieldwork::Fieldwork)]
 #[fieldwork(opt_in, get)]
 pub(in crate::gui) struct WindowState {
+    #[field(get(copy), vis = "pub(in crate::gui)")]
     size: Size,
     #[field(get, vis = "pub(in crate::gui)")]
     caption: String,

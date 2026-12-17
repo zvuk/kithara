@@ -8,7 +8,7 @@ use iced::{
 use kithara_test_utils::kithara;
 use kithara_ui::{
     draw::Rect,
-    render::{Clock, Skin, tree},
+    render::{Clock, Ctx, Skin, tree},
     view,
 };
 use num_traits::cast::AsPrimitive;
@@ -42,12 +42,15 @@ fn immediate_box(control: &str, skin: &Skin) -> Rect {
     let reads = CensusReads;
     let mut element = tree::render(
         &ui.root,
-        &ui,
-        &reads,
-        &view::EMPTY,
+        Ctx::new(&ui, &reads, &view::EMPTY, skin.document(), Clock::default()).with_viewport(Some(
+            Rect {
+                x: 0.0,
+                y: 0.0,
+                w: WIDTH.as_(),
+                h: HEIGHT.as_(),
+            },
+        )),
         skin,
-        Clock::default(),
-        None,
     );
     let mut state = Tree::new(element.as_widget());
     let node = element.as_widget_mut().layout(

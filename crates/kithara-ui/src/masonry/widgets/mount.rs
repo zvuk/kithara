@@ -39,7 +39,6 @@ use crate::{
         window::title_bar::host::TitleBar,
     },
     render::{InputOwner, ReadValue, Skin, document::Measured},
-    size::Dim,
 };
 
 /// How one built-in control becomes a leaf of the retained tree.
@@ -426,13 +425,6 @@ fn stack(
         ctx.place_child(child, Point::ORIGIN);
     }
     size
-}
-
-pub(crate) const fn main_length(dim: Dim) -> Length {
-    match dim {
-        Dim::Fixed(value) => Length::Fixed(value),
-        Dim::Range { .. } | Dim::Fill | Dim::Shrink => Length::Fill,
-    }
 }
 
 pub(crate) const fn alignment(value: TextAlign) -> Alignment {

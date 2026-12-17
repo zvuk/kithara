@@ -12,7 +12,7 @@ use kithara_ui::{
     param::Param,
     registry::{EndpointCategory, EndpointDesc, EndpointRegistry, ValueKind},
     render::{
-        Clock, ControlAction, Published, ReadValue, Reads, StereoLevels, TableCell, TableRow,
+        Clock, ControlAction, Ctx, Published, ReadValue, Reads, StereoLevels, TableCell, TableRow,
         WaveBands, WaveBucket, WaveformView, tree,
     },
     source::{Limits, MemResolver, UiConfig},
@@ -168,12 +168,20 @@ fn bench_view_build(c: &mut Criterion) {
         b.iter(|| {
             std::hint::black_box(tree::render(
                 &ui.root,
-                &ui,
-                &reads,
-                &view::EMPTY,
+                Ctx::new(
+                    &ui,
+                    &reads,
+                    &view::EMPTY,
+                    builtin::skin().document(),
+                    Clock::default(),
+                )
+                .with_viewport(Some(kithara_ui::geom::Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    w: 1280.0,
+                    h: 760.0,
+                })),
                 builtin::skin(),
-                Clock::default(),
-                None,
             ));
         });
     });
@@ -187,12 +195,20 @@ fn bench_data_push(c: &mut Criterion) {
             reads.push();
             std::hint::black_box(tree::render(
                 &ui.root,
-                &ui,
-                &reads,
-                &view::EMPTY,
+                Ctx::new(
+                    &ui,
+                    &reads,
+                    &view::EMPTY,
+                    builtin::skin().document(),
+                    Clock::default(),
+                )
+                .with_viewport(Some(kithara_ui::geom::Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    w: 1280.0,
+                    h: 760.0,
+                })),
                 builtin::skin(),
-                Clock::default(),
-                None,
             ));
         });
     });
@@ -215,12 +231,20 @@ fn bench_event_apply(c: &mut Criterion) {
                     reads.apply(std::hint::black_box(&event));
                     std::hint::black_box(tree::render(
                         &ui.root,
-                        &ui,
-                        &reads,
-                        &view::EMPTY,
+                        Ctx::new(
+                            &ui,
+                            &reads,
+                            &view::EMPTY,
+                            builtin::skin().document(),
+                            Clock::default(),
+                        )
+                        .with_viewport(Some(kithara_ui::geom::Rect {
+                            x: 0.0,
+                            y: 0.0,
+                            w: 1280.0,
+                            h: 760.0,
+                        })),
                         builtin::skin(),
-                        Clock::default(),
-                        None,
                     ));
                 });
             },
@@ -613,12 +637,20 @@ fn view_prepare() -> ViewPrepared {
 fn render_view(prepared: &ViewPrepared) {
     std::hint::black_box(tree::render(
         &prepared.ui.root,
-        &prepared.ui,
-        &prepared.reads,
-        &view::EMPTY,
+        Ctx::new(
+            &prepared.ui,
+            &prepared.reads,
+            &view::EMPTY,
+            builtin::skin().document(),
+            Clock::default(),
+        )
+        .with_viewport(Some(kithara_ui::geom::Rect {
+            x: 0.0,
+            y: 0.0,
+            w: 1280.0,
+            h: 760.0,
+        })),
         builtin::skin(),
-        Clock::default(),
-        None,
     ));
 }
 

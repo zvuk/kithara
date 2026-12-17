@@ -9,12 +9,13 @@ use ::kithara::{
     ui::{
         builtin,
         capture::{Photographer, write_png},
-        render::{Clock, ReadValue, Reads, Scope, WaveBands, WaveBucket, WaveformView, tree},
+        render::{Clock, Ctx, ReadValue, Reads, Scope, WaveBands, WaveBucket, WaveformView, tree},
         view,
     },
 };
 use kithara_test_fixtures::{assets, reference};
 use kithara_test_utils::{bufpool::pools, kithara};
+use num_traits::cast::AsPrimitive;
 
 use super::{
     fixture::{self, Fixture},
@@ -119,12 +120,20 @@ fn capture_real_stereo_deck_in_both_eq_modes() {
             .shoot(
                 tree::render(
                     &compiled.root,
-                    &compiled,
-                    &reads,
-                    &view::EMPTY,
+                    Ctx::new(
+                        &compiled,
+                        &reads,
+                        &view::EMPTY,
+                        builtin::skin().document(),
+                        Clock::default(),
+                    )
+                    .with_viewport(Some(::kithara::ui::geom::Rect {
+                        x: 0.0,
+                        y: 0.0,
+                        w: (f64::from(geometry.width) / geometry.scale).as_(),
+                        h: (f64::from(geometry.height) / geometry.scale).as_(),
+                    })),
                     builtin::skin(),
-                    Clock::default(),
-                    None,
                 ),
                 &theme,
                 geometry,

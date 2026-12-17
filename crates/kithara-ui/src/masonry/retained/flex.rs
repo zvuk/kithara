@@ -8,7 +8,6 @@ use num_traits::cast::AsPrimitive;
 
 use super::{
     built::{BlockState, Natural},
-    mount::main_length,
     node::Node,
 };
 use crate::{
@@ -67,10 +66,7 @@ impl ChildLayout {
     }
 
     pub(crate) const fn cell(axis: Axis, size: SizeSpec, main_weight: f32) -> Self {
-        let declared = match axis {
-            Axis::Horizontal => Size::new(main_length(size.w), Length::Fill),
-            Axis::Vertical => Size::new(Length::Fill, main_length(size.h)),
-        };
+        let declared = solve::cell(axis, size);
         Self {
             natural: Natural::Fixed(declared),
             band: Band::ALWAYS,

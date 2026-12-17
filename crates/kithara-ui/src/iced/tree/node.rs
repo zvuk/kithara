@@ -33,7 +33,7 @@ use crate::{
             Popover as DocumentPopover, SplitMount, StageMount,
         },
     },
-    size::{Dim, SizeSpec},
+    size::SizeSpec,
 };
 
 pub(super) struct IcedHost<'a, 'r> {
@@ -297,23 +297,18 @@ impl<'a> DocumentHost for IcedHost<'a, '_> {
         measure: Option<MeasureAxis>,
         children: Vec<SplitMount<Self::Output>>,
     ) -> Self::Output {
+        let cells = children.into_iter().map(|cell| {
+            let declared = solve::cell(axis, cell.size);
+            (
+                cell.output,
+                Size::new(declared.width.into(), declared.height.into()),
+                cell.weight,
+                cell.band,
+            )
+        });
         let flex = match axis {
-            Axis::Horizontal => Flex::row_weighted(children.into_iter().map(|cell| {
-                (
-                    cell.output,
-                    Size::new(main_length(cell.size.w), Length::Fill),
-                    cell.weight,
-                    cell.band,
-                )
-            })),
-            Axis::Vertical => Flex::column_weighted(children.into_iter().map(|cell| {
-                (
-                    cell.output,
-                    Size::new(Length::Fill, main_length(cell.size.h)),
-                    cell.weight,
-                    cell.band,
-                )
-            })),
+            Axis::Horizontal => Flex::row_weighted(cells),
+            Axis::Vertical => Flex::column_weighted(cells),
         };
         container(
             flex.measure(measure)
@@ -370,13 +365,6 @@ fn stage<'a>(
         .width(Length::from(solve::over(size.w, solve::Length::Shrink)))
         .height(Length::from(solve::over(size.h, solve::Length::Shrink)))
         .into()
-}
-
-fn main_length(dim: Dim) -> Length {
-    match dim {
-        Dim::Fixed(value) => Length::Fixed(value),
-        _ => Length::Fill,
-    }
 }
 
 /// The lengths a node hands the toolkit: its declared box where it has one,
@@ -443,6 +431,7 @@ mod tests {
         iced::fonts::SANS,
         ids::{Interner, SourceUri},
         render::{ReadValue, Reads, document::probe},
+        size::Dim,
     };
 
     mod consts {
