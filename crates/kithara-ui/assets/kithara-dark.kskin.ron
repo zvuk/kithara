@@ -183,7 +183,7 @@
         track_width: 2.0,
         track_alpha: 1.0,
         body_border_width: 1.0,
-        label_text: (font: Mono, weight: Normal, size: 7.0, spacing: 0.1, color: Muted),
+        label_text: (font: Mono, weight: Normal, size: 7.0, spacing: 0.05, color: Muted),
         label_gap: 2.0,
         label_height: 9.0,
     ),

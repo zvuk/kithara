@@ -9,7 +9,7 @@ use crate::{
         structural::walk_children,
     },
     ids::{InternId, Interner, NodeId, SourceUri},
-    module::{BindingRef, ColorSource, ControlNode},
+    module::{BindingRef, ColorSource, ControlNode, RowSide},
 };
 
 /// What a container binds, as the document declared it.
@@ -81,20 +81,23 @@ fn intern_surface(
     }))
 }
 
+fn container_path(context: &Context<'_>, id: Option<&NodeId>) -> String {
+    id.map_or_else(
+        || context.prefix.clone(),
+        |id| child_path(&context.prefix, id),
+    )
+}
+
 fn container_bindings(
     context: &Context<'_>,
     node: &ControlNode,
-    id: Option<&NodeId>,
+    path: &str,
     declared: Declared<'_>,
     machine: &mut Expander<'_, '_>,
 ) -> Result<ContainerBound, UiDocError> {
-    let path = id.map_or_else(
-        || context.prefix.clone(),
-        |id| child_path(&context.prefix, id),
-    );
     let active_background = declared
         .active_background
-        .map(|color| substitute_color(color, context, &path))
+        .map(|color| substitute_color(color, context, path))
         .transpose()?;
     let color_read = active_background.as_ref().and_then(ColorSource::binding);
     if !declared.has_site_bindings(color_read) {
@@ -108,7 +111,7 @@ fn container_bindings(
             surface: None,
         });
     }
-    let sub = declared.substitute(context, &path, active_background)?;
+    let sub = declared.substitute(context, path, active_background)?;
     machine.visit(
         ControlSite {
             write: sub.write.as_ref(),
@@ -122,7 +125,7 @@ fn container_bindings(
                 reset: sub.reset.as_ref(),
                 ..SlotWrites::default()
             },
-            ..ControlSite::new(node, &path)
+            ..ControlSite::new(node, path)
         },
         &context.origin,
     )?;
@@ -130,7 +133,7 @@ fn container_bindings(
         surface: intern_surface(
             machine.interner,
             &context.origin,
-            &path,
+            path,
             sub.write.as_ref(),
             sub.entry.as_ref(),
         )?,
@@ -160,6 +163,7 @@ pub(super) fn expand_row(
 ) -> Result<ExpandedNode, UiDocError> {
     let ControlNode::Row {
         id,
+        side,
         size,
         measure,
         gap,
@@ -183,6 +187,10 @@ pub(super) fn expand_row(
         unreachable!("expand_row is called only for a row")
     };
     machine.budget.charge(&context.origin)?;
+    let path = container_path(context, id.as_ref());
+    let side = context
+        .optional_param(side.as_ref(), &path)?
+        .unwrap_or_default();
     let ContainerBound {
         active,
         active_background,
@@ -190,7 +198,7 @@ pub(super) fn expand_row(
     } = container_bindings(
         context,
         node,
-        id.as_ref(),
+        &path,
         Declared {
             active: active.as_ref(),
             active_background: active_background.as_ref(),
@@ -200,10 +208,15 @@ pub(super) fn expand_row(
         },
         machine,
     )?;
+    let children = match side {
+        RowSide::Left => walk_children(context, children, depth, machine)?,
+        RowSide::Right => walk_children(context, children.iter().rev(), depth, machine)?,
+    };
     Ok(ExpandedNode::Row {
         active,
         active_background,
         surface,
+        children,
         id: intern_node_id(id.as_ref(), context, machine)?,
         size: *size,
         measure: *measure,
@@ -217,7 +230,6 @@ pub(super) fn expand_row(
         background_alpha: *background_alpha,
         frame_color: *frame_color,
         active_frame_color: *active_frame_color,
-        children: walk_children(context, children, depth, machine)?,
     })
 }
 
@@ -249,10 +261,11 @@ pub(super) fn expand_column(
         unreachable!("expand_column is called only for a column")
     };
     machine.budget.charge(&context.origin)?;
+    let path = container_path(context, id.as_ref());
     let ContainerBound { surface, .. } = container_bindings(
         context,
         node,
-        id.as_ref(),
+        &path,
         Declared {
             active: None,
             active_background: None,

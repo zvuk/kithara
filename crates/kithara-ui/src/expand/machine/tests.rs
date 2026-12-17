@@ -537,3 +537,101 @@ fn expansion_depth_limit_is_independent_of_include_order() {
         ));
     }
 }
+
+#[kithara::test]
+fn row_side_parameter_reverses_children_and_preserves_include_addresses() {
+    let mut resolver = MemResolver::default();
+    resolver.insert(
+        "mixer.kmodule.ron",
+        r#"(schema: "kithara.module", version: 1, id: "mixer",
+            root: Row(id: "strips", children: [
+                Include(id: "a", source: "strip.kmodule.ron", with: { "side": "left" }),
+                Include(id: "b", source: "strip.kmodule.ron", with: { "side": "right" }),
+            ]))"#,
+    );
+    resolver.insert(
+        "strip.kmodule.ron",
+        r#"(schema: "kithara.module", version: 1, id: "strip", parameters: ["side"],
+            root: Row(id: "cols", side: "$side", children: [
+                Chip(id: "outer", label: "OUT"),
+                Include(id: "inner", source: "eq.kmodule.ron"),
+            ]))"#,
+    );
+    resolver.insert(
+        "eq.kmodule.ron",
+        r#"(schema: "kithara.module", version: 1, id: "eq-part",
+            root: Chip(id: "eq", label: "EQ"))"#,
+    );
+    let (uri, set) =
+        load_module_graph(&resolver, None, "mixer.kmodule.ron", &Limits::default()).unwrap();
+    let text = catalog(&[]);
+    let mut budget = Budget::new(Limits::default().max_nodes);
+    let mut interner = Interner::new(64 * 1024);
+    let mut shaders = ShaderCache::default();
+    let mut visitor = |_: ControlSite<'_>, _: &SourceUri| Ok(());
+
+    let module = Expander::new(
+        Limits::default().max_depth,
+        &mut budget,
+        &mut interner,
+        &EmptyRegistry,
+        &mut shaders,
+        &text,
+        &mut visitor,
+    )
+    .expand_module(&set, &uri, &BTreeMap::new(), "mixer")
+    .unwrap();
+    let arena = interner.finish();
+
+    let ExpandedNode::Row { children, .. } = &module.root else {
+        panic!("expected strips row");
+    };
+    let strip_paths = |strip: &ExpandedNode| -> Vec<&str> {
+        let ExpandedNode::Row { children, .. } = strip else {
+            panic!("expected strip row");
+        };
+        children
+            .iter()
+            .map(|child| match child {
+                ExpandedNode::Control { path, .. } => arena.resolve(*path),
+                _ => panic!("expected chip control"),
+            })
+            .collect()
+    };
+    assert_eq!(
+        strip_paths(&children[0]),
+        ["mixer/a/outer", "mixer/a/inner/eq"]
+    );
+    assert_eq!(
+        strip_paths(&children[1]),
+        ["mixer/b/inner/eq", "mixer/b/outer"]
+    );
+
+    let eq_addresses: Vec<&[usize]> = module
+        .includes
+        .iter()
+        .filter(|inc| arena.resolve(inc.module) == "eq-part")
+        .map(|inc| inc.address.as_ref())
+        .collect();
+    assert_eq!(eq_addresses, [&[0_usize, 1][..], &[1_usize, 0][..]]);
+}
+
+#[kithara::test]
+fn row_side_rejects_unknown_variant() {
+    let mut resolver = MemResolver::default();
+    resolver.insert(
+        "strip.kmodule.ron",
+        r#"(schema: "kithara.module", version: 1, id: "strip", parameters: ["side"],
+            root: Row(id: "cols", side: "$side", children: [
+                Chip(id: "outer", label: "OUT"),
+            ]))"#,
+    );
+    let (uri, set) =
+        load_module_graph(&resolver, None, "strip.kmodule.ron", &Limits::default()).unwrap();
+
+    let error = expand(&set, &uri, &args(&[("side", "center")])).unwrap_err();
+    assert!(matches!(
+        error,
+        UiDocError::BadParamVariant { name, value, .. } if name == "side" && value == "center"
+    ));
+}
