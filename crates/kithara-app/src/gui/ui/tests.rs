@@ -1173,8 +1173,15 @@ fn a_layout_addresses_only_the_decks_it_lays_out() {
             for path in [
                 format!("deck-{letter}/wave"),
                 format!("overview/{letter}/wave"),
-                format!("mixer/{letter}/volume"),
             ] {
+                assert!(paths.contains(&path.as_str()), "{layout:?}: missing {path}");
+            }
+        }
+
+        // A mixer strip needs both decks, so only the dual layout addresses one.
+        if layout == DeckLayout::Dual {
+            for letter in layout.letters() {
+                let path = format!("mixer/{letter}/volume");
                 assert!(paths.contains(&path.as_str()), "{layout:?}: missing {path}");
             }
         }
