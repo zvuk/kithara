@@ -1,4 +1,5 @@
 use kithara_config::ConfigOwner;
+use kithara_render::rt::converge_fx_slots;
 use kithara_warp::{BeatGridState, MapAxis};
 
 use super::{
@@ -116,6 +117,8 @@ fn finish_route_restart<T, S>(
     let Some(store) = state.ctx.as_mut().and_then(SessionGraph::proc_store_mut) else {
         return Ok(RouteRestartStatus::Pending);
     };
+    converge_fx_slots(store, &state.fx_values)
+        .map_err(|error| SessionError::Graph(error.to_owned()))?;
     let actual = converge_transport_restart(store, settings, target)
         .map_err(|error| SessionError::Graph(error.message().to_owned()))?;
     let promoted = target

@@ -5,7 +5,7 @@ use kithara_command::{Live, Ticket, When};
 use kithara_config::{ConfigOwner, Configure};
 use kithara_output::OutputGroup;
 use kithara_platform::{maybe_send::MaybeSend, sync::Arc};
-use kithara_play::PlayError;
+use kithara_play::{FxRackSnapshot, FxSlotChange, PlayError};
 use kithara_signal::SessionFrame;
 use kithara_warp::{BeatGrid, BeatGridId};
 
@@ -150,6 +150,17 @@ impl<S, O: HostOwner<S>> Host<S, O> {
         self.ask(HostCommand::DetachOutputs { tap })
     }
 
+    /// Sends a batch of FX rack slot parameter changes to apply at `at`, whole or not at all.
+    ///
+    /// # Errors
+    /// Returns [`PlayError::FxSlot`] when any slot or parameter domain check fails,
+    /// [`PlayError::Late`] or [`PlayError::Untimed`] for inadmissible timing,
+    /// [`PlayError::Session`] when the host queue is full, or [`PlayError::SessionGone`]
+    /// if the owner stops or drops the post.
+    pub fn fx(&self, at: When<SessionFrame>, changes: Vec<FxSlotChange>) -> Result<(), PlayError> {
+        self.ask(HostCommand::Fx { at, changes })
+    }
+
     /// Transfers a fully constructed deck, retaining only its public control handle.
     ///
     /// # Errors
@@ -276,6 +287,9 @@ impl<S, O: HostOwner<S>> Host<S, O> {
 
     delegate::delegate! {
         to self.root_view {
+            /// Published parameter values and domains of the session FX rack.
+            #[must_use]
+            pub fn fx_snapshot(&self) -> FxRackSnapshot;
             /// Whether the session holds no deck.
             #[must_use]
             pub fn is_empty(&self) -> bool;
@@ -320,6 +334,7 @@ where
             } => {
                 let settings = Live::new(settings)?;
                 let root = Self::session_root(*settings.config())?;
+                root.view.publish_fx(&session_output.fx_snapshot());
                 let (dispatcher, platform) = Platform::realtime(
                     root.root,
                     root.view.clone(),
@@ -346,6 +361,7 @@ where
             #[cfg(feature = "offline")]
             config @ HostConfig::Offline { .. } => {
                 let root = Self::session_root(config.settings())?;
+                root.view.publish_fx(&session_output.fx_snapshot());
                 let (dispatcher, platform, runtime) = Platform::offline(
                     config,
                     session_output,

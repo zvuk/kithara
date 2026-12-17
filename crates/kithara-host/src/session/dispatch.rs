@@ -432,6 +432,7 @@ fn finish_starting_output<T, S>(
         }
         state.pending_selection_rollback = None;
         state.output_phase = OutputPhase::Running;
+        state.sync_activated_fx();
         state.publish_route_change();
         state.publish_root();
         return Ok(true);
@@ -519,6 +520,7 @@ fn publish_restarted_output<T, S>(state: &mut SessionState<T, S>, starting: bool
     } else {
         OutputPhase::Running
     };
+    state.sync_activated_fx();
     if !starting {
         state.publish_route_change();
     }

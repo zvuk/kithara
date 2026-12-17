@@ -38,6 +38,28 @@ pub(super) const B: Slot = Slot::new(1);
 
 pub(super) use crate::mock::DeckReply;
 
+impl<E: SessionInbox> crate::rt::DeckMixer<E> {
+    pub(super) fn render_block(
+        &mut self,
+        level: Option<kithara_command::LevelInbox<'_, crate::bridge::DeckProtocol>>,
+        context: Option<&kithara_warp::RenderContext<'_>>,
+        start: SessionFrame,
+        buffers: &mut ProcBuffers,
+        frames: usize,
+    ) -> bool {
+        self.render_block_with_fx(
+            level,
+            super::super::core::BlockTurn {
+                context,
+                fx_slots: None,
+                start,
+                frames,
+            },
+            buffers,
+        )
+    }
+}
+
 #[kithara::test]
 fn application_deadline_is_optional_but_explicit_geometry_is_enforced() {
     let shape = StreamShape::new(

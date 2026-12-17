@@ -77,6 +77,7 @@ fn playing_rate_roundtrip() {
 
     drop(player);
 
+    crate::mock::offline();
     let configured_fast = AudioPlayer::new(FfiPlayerConfig {
         playing_rate: 1.5,
         ..FfiPlayerConfig::for_test()
@@ -86,6 +87,7 @@ fn playing_rate_roundtrip() {
     assert!((configured_fast.snapshot().playing_rate - 1.5).abs() < f32::EPSILON);
     drop(configured_fast);
 
+    crate::mock::offline();
     let configured_clamped = AudioPlayer::new(FfiPlayerConfig {
         playing_rate: 0.0,
         ..FfiPlayerConfig::for_test()

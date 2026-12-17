@@ -1,15 +1,17 @@
-use kithara_effects::{DeckEffect, FxParamChange, FxParamDescriptor, FxParamMapping, FxParamUnit};
+use kithara_effects::{
+    DeckEffect, FxParamChange, FxParamDescriptor, FxParamMapping, FxParamUnit, FxSlotParam,
+};
 use kithara_platform::sync::{Arc, Mutex};
 
 use super::{filter::bits, *};
 use crate::{
     bridge::{
-        CurveShape, DeckFxChange, DeckParameter, DeckProgram, DeckProtocol, FxTarget,
-        ParameterCurveError, ParameterKnot, RouteKnob,
+        CurveShape, DeckFxChange, DeckParameter, DeckProgram, DeckProtocol, FxRackSnapshot,
+        FxSlotChange, FxSlotRefusal, FxTarget, ParameterCurveError, ParameterKnot, RouteKnob,
     },
     mock::mixer_with_shape,
     rt::{
-        DeckMixer, MixerInputs,
+        DeckMixer, FxSlotStore, MixerInputs,
         test_effects::{Scaled, TRANSITION as N, feedback_delay, heard},
     },
 };
@@ -241,91 +243,127 @@ fn two_decks_built_with_the_same_effect_kind_keep_separate_instances() {
 
 #[kithara::test]
 fn units_with_one_and_four_parameters_take_changes_and_programs_on_each() {
+    let lin = Some(FxParamMapping::Linear);
+    let d = FxParamDescriptor::checked(0.0..=2.0, FxParamUnit::Ratio, lin).expect("domain");
+    let sp = || FxSlotParam::checked(d.clone(), 1.0).expect("initial");
+    let rack: FxRackSnapshot = [vec![sp()], vec![sp(), sp(), sp(), sp()]]
+        .into_iter()
+        .collect();
+    let r0 = rack.validate(&[FxSlotChange::new(0, 1, 1.0)]);
+    assert_eq!(r0, Err(FxSlotRefusal::InvalidParam { slot: 0, index: 1 }));
+    let r1 = rack.validate(&[FxSlotChange::new(2, 0, 1.0)]);
+    assert_eq!(r1, Err(FxSlotRefusal::MissingSlot { slot: 2 }));
+    assert!(rack.validate(&[FxSlotChange::new(1, 3, 1.5)]).is_ok());
+
+    let mut store = FxSlotStore::new(&rack, 8);
     let (mut mixer, mut ends) = deck(vec![
         Probe::boxed(1, 0, &rates()),
         Probe::boxed(4, 0, &rates()),
     ]);
-    {
-        let initial = ends.deck.snapshot.read();
-        assert_eq!(initial.fx.len(), 2);
-        assert_eq!(initial.fx[0].params.len(), 1);
-        assert_eq!(initial.fx[1].params.len(), 4);
-    }
+    let init = ends.deck.snapshot.read().clone();
+    assert_eq!((init.fx[0].params.len(), init.fx[1].params.len()), (1, 4));
     start_dc(&mut mixer, &mut ends, &[A]);
-    let manual = send(
-        &mut ends,
-        at(BLOCK),
-        vec![DeckPart::Fx(DeckFxChange::Param {
-            unit: 1,
-            change: FxParamChange {
-                index: 3,
-                value: 1.5,
-            },
-        })],
-    );
-    let missing = send(
-        &mut ends,
-        at(BLOCK),
-        vec![DeckPart::Fx(DeckFxChange::Param {
-            unit: 0,
-            change: FxParamChange {
-                index: 1,
-                value: 1.0,
-            },
-        })],
-    );
-    render(&mut mixer, BLOCK);
-    let replies = receipts(&mut ends);
-    assert_applied_at(outcome_of(&replies, manual), BLOCK);
-    assert!(matches!(
-        outcome_of(&replies, missing),
-        Outcome::Rejected(Rejection::Refused(DeckRefusal::RefusedFxParam { unit: 0 }))
-    ));
+    let cfg = kithara_command::ChannelConfig::builder().build();
+    let empty = Batch {
+        basis: Vec::new(),
+        commands: Vec::new(),
+    };
+    let slot_seq = kithara_command::channel::<DeckProtocol>(cfg)
+        .0
+        .send(When::Next, empty)
+        .expect("seq");
+    store.begin_block();
+    store.record_change(0, slot_seq, FxSlotChange::new(1, 3, 1.5));
+    let mut chans = [[0.0_f32; BLOCK]; 6];
+    let mut outputs: Vec<&mut [f32]> = chans.iter_mut().map(<[f32; BLOCK]>::as_mut_slice).collect();
+    let mut buffers = ProcBuffers {
+        inputs: &[],
+        outputs: &mut outputs,
+    };
+    mixer.inbox.0.drain();
+    let (level, fx_slots) = (mixer.inbox.0.scope(mixer.mixer.scope), Some(&store));
+    let start = frame_at(BLOCK);
+    let turn = super::super::core::BlockTurn {
+        context: None,
+        fx_slots,
+        start,
+        frames: BLOCK,
+    };
+    mixer.mixer.render_block_with_fx(level, turn, &mut buffers);
+    let snap = ends.deck.snapshot.read().clone();
+    let p13 = snap.parameter(param(1, 3)).expect("p13");
+    assert_eq!(p13.value(), Some(1.5));
+    assert_eq!((p13.authority(), p13.program()), (Some(slot_seq), None));
+    assert_eq!(snap.parameter(param(1, 1)).expect("p11").value(), Some(1.0));
+
     let epoch = live_epoch(&mut ends);
+    let k0 = ParameterKnot::new(frame_at(2 * BLOCK), 0.5, CurveShape::LINEAR).expect("s");
+    let k1 = ParameterKnot::new(frame_at(4 * BLOCK), 0.5, CurveShape::HOLD).expect("e");
     let programs = [param(0, 0), param(1, 0), param(1, 3)]
         .into_iter()
-        .map(|parameter| {
-            let authority = ends
-                .deck
-                .snapshot
-                .read()
-                .parameter(parameter)
-                .and_then(|field| field.authority());
-            DeckPart::Program {
-                epoch,
-                authority,
-                program: DeckProgram::new(
-                    parameter,
-                    vec![
-                        ParameterKnot::new(frame_at(2 * BLOCK), 0.5, CurveShape::HOLD)
-                            .expect("held knot"),
-                    ],
-                )
-                .expect("a parameter program"),
-            }
+        .map(|p| DeckPart::Program {
+            epoch,
+            authority: snap.parameter(p).and_then(|f| f.authority()),
+            program: DeckProgram::new(p, vec![k0, k1]).expect("program"),
         })
         .collect();
     let programmed = send(&mut ends, at(2 * BLOCK), programs);
     render(&mut mixer, 2 * BLOCK);
-    let replies = receipts(&mut ends);
-    assert!(
-        !matches!(outcome_of(&replies, programmed), Outcome::Rejected(_)),
-        "every declared parameter takes a program"
-    );
-    let snapshot = ends.deck.snapshot.read();
-    assert_eq!(snapshot.fx[0].params.len(), 1);
-    assert_eq!(snapshot.fx[1].params.len(), 4);
+    let s2 = ends.deck.snapshot.read().clone();
     for (unit, index) in [(0, 0), (1, 0), (1, 3)] {
-        let field = snapshot.parameter(param(unit, index)).expect("a record");
-        assert_eq!(field.value(), Some(0.5), "unit {unit} parameter {index}");
-        assert_eq!(field.program(), Some(programmed));
+        let f = s2.parameter(param(unit, index)).expect("a record");
+        assert_eq!((f.value(), f.program()), (Some(0.5), Some(programmed)));
     }
-    assert_eq!(snapshot.parameter(param(0, 1)), None, "unit 0 declares one");
     assert_eq!(
-        snapshot
-            .parameter(param(1, 1))
-            .and_then(|field| field.value()),
-        None
+        (
+            s2.parameter(param(0, 1)),
+            s2.parameter(param(1, 1)).expect("p").value()
+        ),
+        (None, Some(1.0))
+    );
+}
+
+#[kithara::test]
+fn negotiated_defaults_must_restate_the_declared_schema() {
+    let linear = Some(FxParamMapping::Linear);
+    let declared =
+        FxParamDescriptor::checked(0.0..=1.0, FxParamUnit::Ratio, linear).expect("declared");
+    let wider = FxParamDescriptor::checked(0.0..=10.0, FxParamUnit::Ratio, linear).expect("wider");
+    let narrower =
+        FxParamDescriptor::checked(0.25..=1.0, FxParamUnit::Ratio, linear).expect("narrower");
+    let slot = |domain: &FxParamDescriptor, initial| {
+        vec![FxSlotParam::checked(domain.clone(), initial).expect("initial")]
+    };
+    let rack: FxRackSnapshot = [slot(&declared, 0.5)].into_iter().collect();
+    let mismatch = Err(FxSlotRefusal::NegotiatedMismatch { slot: 0 });
+
+    let restated: FxRackSnapshot = [slot(&declared, 0.25)].into_iter().collect();
+    assert!(rack.validate_defaults(&restated).is_ok());
+
+    let widened: FxRackSnapshot = [slot(&wider, 2.0)].into_iter().collect();
+    assert_eq!(rack.validate_defaults(&widened), mismatch);
+
+    let renamed: FxRackSnapshot = [slot(&narrower, 0.5)].into_iter().collect();
+    assert_eq!(
+        rack.validate_defaults(&renamed),
+        mismatch,
+        "an in-domain starting value under another descriptor"
+    );
+
+    let shorter: FxRackSnapshot = [vec![]].into_iter().collect();
+    assert_eq!(rack.validate_defaults(&shorter), mismatch);
+
+    let mut escaped = restated;
+    escaped.apply(FxSlotChange::new(0, 0, 2.0), None);
+    assert_eq!(rack.validate_defaults(&escaped), mismatch);
+
+    assert_eq!(rack.validate_defaults(&FxRackSnapshot::default()), mismatch);
+    let extra: FxRackSnapshot = [slot(&declared, 0.25), slot(&declared, 0.25)]
+        .into_iter()
+        .collect();
+    assert_eq!(
+        rack.validate_defaults(&extra),
+        Err(FxSlotRefusal::NegotiatedMismatch { slot: 1 })
     );
 }
 
@@ -696,20 +734,11 @@ fn an_unadmitted_fx_request_refuses_the_whole_batch_before_the_deck_changes() {
     let tuned = rates();
     let (mut mixer, mut ends) = deck(vec![Probe::boxed(1, 0, &tuned), Probe::boxed(1, 0, &tuned)]);
     start_dc(&mut mixer, &mut ends, &[A]);
+    let set_p0 = unowned(&mut ends, param(0, 0), &[(BLOCK, 1.0, CurveShape::HOLD)]);
     let opened = send(
         &mut ends,
         at(BLOCK),
-        vec![
-            route_to(0, 0.5),
-            route_to(1, -0.65),
-            DeckPart::Fx(DeckFxChange::Param {
-                unit: 0,
-                change: FxParamChange {
-                    index: 0,
-                    value: 1.0,
-                },
-            }),
-        ],
+        vec![route_to(0, 0.5), route_to(1, -0.65), set_p0],
     );
     render(&mut mixer, BLOCK);
     assert_applied_at(outcome_of(&receipts(&mut ends), opened), BLOCK);
@@ -732,44 +761,35 @@ fn an_unadmitted_fx_request_refuses_the_whole_batch_before_the_deck_changes() {
         "the insert is open and the send is carrying"
     );
 
-    let mixed = send(
+    let ok_p0 = unowned(
         &mut ends,
-        at(3 * BLOCK),
-        vec![
-            DeckPart::Fx(DeckFxChange::Param {
-                unit: 0,
-                change: FxParamChange {
-                    index: 0,
-                    value: 0.25,
-                },
-            }),
-            DeckPart::Fx(DeckFxChange::Param {
-                unit: 0,
-                change: FxParamChange {
-                    index: 1,
-                    value: 1.0,
-                },
-            }),
-        ],
+        param(0, 0),
+        &[(3 * BLOCK, 0.25, CurveShape::HOLD)],
     );
+    let bad_p1 = unowned(
+        &mut ends,
+        param(0, 1),
+        &[(3 * BLOCK, 1.0, CurveShape::HOLD)],
+    );
+    let mixed = send(&mut ends, at(3 * BLOCK), vec![ok_p0, bad_p1]);
     let after_param = render(&mut mixer, 3 * BLOCK);
     let param_replies = receipts(&mut ends);
     assert_eq!(param_replies.len(), 1, "the mixed batch has one verdict");
     assert!(matches!(
         outcome_of(&param_replies, mixed),
-        Outcome::Rejected(Rejection::Refused(DeckRefusal::RefusedFxParam { unit: 0 }))
+        Outcome::Rejected(Rejection::Refused(DeckRefusal::ParameterUnavailable { parameter }))
+            if *parameter == param(0, 1)
     ));
+    let next_p0 = unowned(
+        &mut ends,
+        param(0, 0),
+        &[(4 * BLOCK, 0.25, CurveShape::HOLD)],
+    );
     let missing = send(
         &mut ends,
         at(4 * BLOCK),
         vec![
-            DeckPart::Fx(DeckFxChange::Param {
-                unit: 0,
-                change: FxParamChange {
-                    index: 0,
-                    value: 0.25,
-                },
-            }),
+            next_p0,
             route_to(1, 0.0),
             route_to(mixer.mixer.deck.render.fx_units(), 1.0),
         ],
