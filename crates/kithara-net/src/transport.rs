@@ -24,15 +24,9 @@ pub trait HttpTransport: Send + Sync {
 }
 
 pub(crate) fn external_body(body: HttpBody) -> HttpBody {
-    let scope = kithara_platform::flash::real_io();
-    Box::pin(stream::unfold(
-        (body, scope),
-        |(mut body, scope)| async move {
-            external_chunk(&mut body)
-                .await
-                .map(|chunk| (chunk, (body, scope)))
-        },
-    ))
+    Box::pin(stream::unfold(body, |mut body| async move {
+        external_chunk(&mut body).await.map(|chunk| (chunk, body))
+    }))
 }
 
 #[kithara::flash(io)]
