@@ -4,14 +4,13 @@ use std::{
 };
 
 use anyhow::Result;
-use glob::Pattern;
 use kithara_devtools_ratchet::{
     ScanPolicy,
     violation::Violation,
-    walker::{compile_globs, matches_any, relative_to, workspace_tracked_files},
+    walker::{compile_globs, matches_any, workspace_tracked_files},
 };
 
-use super::{Check, Context};
+use super::{Check, Context, runner};
 
 pub(crate) mod consts {
     pub(crate) const ID: &str = "dead_doc_refs";
@@ -33,48 +32,30 @@ impl Check<crate::config::StyleConfig> for DeadDocRefs {
         let excludes = compile_globs(&cfg.exclude_paths);
         let allow_targets = compile_globs(&cfg.allow_targets);
         let tracked_docs = tracked_doc_targets(ctx.workspace_root)?;
-        let mut violations = Vec::new();
-        for path in ctx.scan.text_files(ctx.scope)?.iter() {
-            let rel = relative_to(ctx.workspace_root, path)
-                .to_string_lossy()
-                .replace('\\', "/");
-            if path_excluded(&excludes, &rel) {
-                continue;
+        runner::run_text_files(ctx, |_path, rel, src, out| {
+            if matches_any(&excludes, Path::new(rel)) {
+                return Ok(());
             }
-            let Some(src) = ctx.scan.source(path) else {
-                continue;
-            };
-            let refs = scan_content(&rel, &src, |target| tracked_docs.contains(target));
-            violations.extend(
+            let refs = scan_content(rel, src, |target| tracked_docs.contains(target));
+            out.extend(
                 refs.into_iter()
-                    .filter(|reference| !target_allowed(&allow_targets, &reference.target))
-                    .map(|reference| reference.into_violation(&rel)),
+                    .filter(|reference| !matches_any(&allow_targets, Path::new(&reference.target)))
+                    .map(|reference| reference.into_violation(rel)),
             );
-        }
-        violations.sort_by(|a, b| a.key.cmp(&b.key));
-        Ok(violations)
+            Ok(())
+        })
     }
 }
 
 fn tracked_doc_targets(workspace_root: &Path) -> Result<HashSet<String>> {
     let mut out = HashSet::new();
     for path in workspace_tracked_files(workspace_root)? {
-        let rel = relative_to(workspace_root, &path)
-            .to_string_lossy()
-            .replace('\\', "/");
+        let rel = runner::relative_path(workspace_root, &path);
         if is_doc_path(&rel) {
             out.insert(rel);
         }
     }
     Ok(out)
-}
-
-fn path_excluded(patterns: &[Pattern], rel: &str) -> bool {
-    matches_any(patterns, Path::new(rel))
-}
-
-fn target_allowed(patterns: &[Pattern], target: &str) -> bool {
-    matches_any(patterns, Path::new(target))
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -415,7 +396,7 @@ mod tests {
         let refs = scan_content("README.md", "docs/local-only.md", |_target| false);
         let violations: Vec<Violation> = refs
             .into_iter()
-            .filter(|reference| !target_allowed(&allow_targets, &reference.target))
+            .filter(|reference| !matches_any(&allow_targets, Path::new(&reference.target)))
             .map(|reference| reference.into_violation("README.md"))
             .collect();
 

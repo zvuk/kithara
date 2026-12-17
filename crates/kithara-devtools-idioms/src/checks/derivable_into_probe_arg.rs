@@ -1,44 +1,21 @@
-use anyhow::Result;
-use kithara_devtools_ratchet::{
-    parse::{collect_scopes, self_ty_name},
-    violation::Violation,
-};
+use kithara_devtools_ratchet::parse::{collect_scopes, self_ty_name};
 use syn::{Expr, ImplItem, ItemImpl, Stmt, Type};
 
-use super::{Check, Context};
+use super::runner::define_derivable_check;
 
 pub(crate) struct DerivableIntoProbeArg;
 
-impl Check<crate::config::IdiomsConfig> for DerivableIntoProbeArg {
-    fn id(&self) -> &'static str {
-        "derivable_into_probe_arg"
-    }
+define_derivable_check!(
+    DerivableIntoProbeArg,
+    derivable_into_probe_arg,
+    check_source,
+    |name| format!(
+        "one-way IntoProbeArg adapter for {name}: use #[derive(IntoProbeArg)] with #[probe_arg(encode_only)]"
+    )
+);
 
-    fn run(&self, ctx: &Context<'_>) -> Result<Vec<Violation>> {
-        let config = &ctx.config.thresholds.derivable_into_probe_arg;
-        if !config.enabled {
-            return Ok(Vec::new());
-        }
-        ctx.scan.check_rust_files(ctx.scope, |path, relative, out| {
-            let source = ctx.scan.read_source(path)?;
-            let relative = relative.to_string_lossy();
-            for (name, line) in check_source(&source) {
-                let key = format!("{relative}:{line}:0");
-                let message = format!(
-                    "one-way IntoProbeArg adapter for {name}: use #[derive(IntoProbeArg)] with #[probe_arg(encode_only)]"
-                );
-                out.push(config.severity.violation(self.id(), key, message));
-            }
-            Ok(())
-        })
-    }
-}
-
-fn check_source(source: &str) -> Vec<(String, usize)> {
-    let Ok(file) = syn::parse_file(source) else {
-        return Vec::new();
-    };
-    collect_scopes(&file)
+fn check_source(file: &syn::File) -> Vec<(String, usize)> {
+    collect_scopes(file)
         .into_iter()
         .flat_map(|scope| scope.impls.into_iter().filter_map(candidate))
         .collect()
@@ -105,7 +82,9 @@ fn rooted_in_self(expression: &Expr) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::check_source;
+    fn check_source(source: &str) -> Vec<(String, usize)> {
+        super::super::runner::parsed_findings(source, super::check_source)
+    }
 
     #[test]
     fn finds_newtype_unit_enum_and_projection_adapters() {

@@ -1,38 +1,20 @@
-use anyhow::Result;
-use kithara_devtools_ratchet::violation::Violation;
 use syn::{Expr, ImplItem, ItemImpl, Lit, Stmt};
 
-use super::{Check, Context, derivable_support::check_impls};
+use super::{derivable_support::check_impls, runner::define_derivable_check};
 
 pub(crate) struct DerivableControl;
 
-impl Check<crate::config::IdiomsConfig> for DerivableControl {
-    fn id(&self) -> &'static str {
-        "derivable_control"
-    }
+define_derivable_check!(
+    DerivableControl,
+    derivable_control,
+    check_source,
+    |name| format!(
+        "structural Control implementation for {name}: use #[derive(kithara_derive::Control)]"
+    )
+);
 
-    fn run(&self, ctx: &Context<'_>) -> Result<Vec<Violation>> {
-        let config = &ctx.config.thresholds.derivable_control;
-        if !config.enabled {
-            return Ok(Vec::new());
-        }
-        ctx.scan.check_rust_files(ctx.scope, |path, relative, out| {
-            let source = ctx.scan.read_source(path)?;
-            let relative = relative.to_string_lossy();
-            for (name, line) in check_source(&source) {
-                let key = format!("{relative}:{line}:0");
-                let message = format!(
-                    "structural Control implementation for {name}: use #[derive(kithara_derive::Control)]"
-                );
-                out.push(config.severity.violation(self.id(), key, message));
-            }
-            Ok(())
-        })
-    }
-}
-
-fn check_source(source: &str) -> Vec<(String, usize)> {
-    check_impls(source, "Control", |implementation| {
+fn check_source(file: &syn::File) -> Vec<(String, usize)> {
+    check_impls(file, "Control", |implementation| {
         implementation.attrs.is_empty() && structural_control(implementation)
     })
 }
@@ -70,7 +52,9 @@ fn structural_size(expr: &Expr) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::check_source;
+    fn check_source(source: &str) -> Vec<(String, usize)> {
+        super::super::runner::parsed_findings(source, super::check_source)
+    }
 
     #[test]
     fn reports_field_fixed_and_composition_forms() {

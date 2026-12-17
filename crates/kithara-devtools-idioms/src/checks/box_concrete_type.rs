@@ -1,9 +1,5 @@
 use anyhow::Result;
-use kithara_devtools_ratchet::{
-    suppress::Suppressions,
-    violation::Violation,
-    walker::{compile_globs, matches_any, relative_to},
-};
+use kithara_devtools_ratchet::{suppress::Suppressions, violation::Violation};
 use syn::{
     Block, Expr, ExprCall, ExprCast, ExprPath, GenericArgument, Local, Pat, PatIdent,
     PathArguments, Type,
@@ -56,30 +52,19 @@ impl Check<crate::config::IdiomsConfig> for BoxConcreteType {
 
     fn run(&self, ctx: &Context<'_>) -> Result<Vec<Violation>> {
         let cfg = &ctx.config.thresholds.box_concrete_type;
-        let exempt = compile_globs(&cfg.exempt_files);
-        let mut violations = Vec::new();
-        for path in ctx.scan.rs_files(ctx.scope)?.iter() {
-            let rel_path = relative_to(ctx.workspace_root, path).to_path_buf();
-            let rel = rel_path.to_string_lossy().replace('\\', "/");
-            if matches_any(&exempt, std::path::Path::new(&rel)) {
-                continue;
-            }
+        super::runner::run_exempt_rs_files(ctx, &cfg.exempt_files, |path, rel, file, violations| {
             let Ok(source) = std::fs::read_to_string(path) else {
-                continue;
-            };
-            let Ok(file) = ctx.scan.parse_file(path) else {
-                continue;
+                return Ok(());
             };
             let suppress = Suppressions::parse(&source);
             let mut v = BoxVisitor {
-                rel: &rel,
+                rel,
                 suppress: &suppress,
-                out: &mut violations,
+                out: violations,
             };
-            v.visit_file(&file);
-        }
-        violations.sort_by(|a, b| a.key.cmp(&b.key));
-        Ok(violations)
+            v.visit_file(file);
+            Ok(())
+        })
     }
 }
 
@@ -205,7 +190,7 @@ impl<'ast> Visit<'ast> for EscapeScanner {
 /// access (`x.field`), parens, and chained casts.
 fn root_ident(expr: &Expr) -> Option<String> {
     match expr {
-        Expr::Path(p) => single_ident_path(p),
+        Expr::Path(p) => super::single_ident_path(p),
         Expr::MethodCall(m) => root_ident(&m.receiver),
         Expr::Reference(r) => root_ident(&r.expr),
         Expr::Unary(u) if matches!(u.op, syn::UnOp::Deref(_)) => root_ident(&u.expr),
@@ -215,13 +200,6 @@ fn root_ident(expr: &Expr) -> Option<String> {
         Expr::Cast(c) => root_ident(&c.expr),
         _ => None,
     }
-}
-
-fn single_ident_path(p: &ExprPath) -> Option<String> {
-    if p.qself.is_some() || p.path.segments.len() != 1 {
-        return None;
-    }
-    Some(p.path.segments[0].ident.to_string())
 }
 
 fn local_ident(loc: &Local) -> Option<String> {

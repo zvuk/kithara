@@ -5,10 +5,10 @@ use cargo_metadata::Metadata;
 use kithara_devtools_ratchet::{
     ScanPolicy,
     violation::Violation,
-    walker::{compile_globs, matches_any_segmented, relative_to},
+    walker::{compile_globs, matches_any_segmented},
 };
 
-use super::{Check, Context};
+use super::{Check, Context, runner};
 use crate::config::ReadmeShapeConfig;
 
 pub(crate) mod consts {
@@ -38,22 +38,14 @@ impl Check<crate::config::StyleConfig> for ReadmeShape {
         if cfg.include_globs.is_empty() {
             return Ok(Vec::new());
         }
-        let mut violations = Vec::new();
-        for path in ctx.scan.text_files(ctx.scope)?.iter() {
-            let rel = relative_to(ctx.workspace_root, path)
-                .to_string_lossy()
-                .replace('\\', "/");
-            if !selected(cfg, &rel) {
-                continue;
+        runner::run_text_files(ctx, |path, rel, src, out| {
+            if !selected(cfg, rel) {
+                return Ok(());
             }
-            let Some(src) = ctx.scan.source(path) else {
-                continue;
-            };
             let package = package(path, ctx.metadata)?;
-            violations.extend(scan_content(cfg, &rel, &src, &package));
-        }
-        violations.sort_by(|a, b| a.key.cmp(&b.key));
-        Ok(violations)
+            out.extend(scan_content(cfg, rel, src, &package));
+            Ok(())
+        })
     }
 }
 
@@ -109,7 +101,7 @@ fn scan_content(
     let document = Document::parse(src);
     let mut violations = Vec::new();
     violations.extend(header_violations(cfg, rel, &document, package));
-    violations.extend(title_violations(rel, &document, package));
+    violations.extend(title_violation(rel, &document, package));
     violations.extend(lead_violations(rel, &document));
     violations.extend(section_violations(cfg, rel, &document));
     violations
@@ -132,7 +124,7 @@ fn header_violations(
         ));
     }
     if cfg.registry_badges {
-        violations.extend(registry_violations(rel, document, package));
+        registry_violations(rel, document, package, &mut violations);
     }
     if cfg.license_badge
         && !package
@@ -157,25 +149,27 @@ fn header_violations(
     violations
 }
 
-fn registry_violations(rel: &str, document: &Document<'_>, package: &Package) -> Vec<Violation> {
-    let mut violations = Vec::new();
+fn header_violation(rel: &str, suffix: &str, message: String) -> Violation {
+    Violation::deny(consts::ID, format!("{rel}:{suffix}"), message)
+}
+
+fn registry_violations(
+    rel: &str,
+    document: &Document<'_>,
+    package: &Package,
+    violations: &mut Vec<Violation>,
+) {
     for (marker, badge) in registry_badges(&package.name) {
-        let present = document.preamble.contains(&marker);
-        if package.published && !present {
-            violations.push(Violation::deny(
-                consts::ID,
-                format!("{rel}:badge:{badge}"),
-                format!("{rel} is published and its header carries no {badge} badge"),
-            ));
-        } else if !package.published && present {
-            violations.push(Violation::deny(
-                consts::ID,
-                format!("{rel}:badge:{badge}"),
-                format!("{rel} is `publish = false` and its header advertises a {badge} page"),
-            ));
+        if package.published == document.preamble.contains(&marker) {
+            continue;
         }
+        let message = if package.published {
+            format!("{rel} is published and its header carries no {badge} badge")
+        } else {
+            format!("{rel} is `publish = false` and its header advertises a {badge} page")
+        };
+        violations.push(header_violation(rel, &format!("badge:{badge}"), message));
     }
-    violations
 }
 
 /// The shields.io spelling of an SPDX expression: a dual license reads as a
@@ -192,25 +186,16 @@ fn registry_badges(name: &str) -> [(String, &'static str); 2] {
     ]
 }
 
-fn title_violations(rel: &str, document: &Document<'_>, package: &Package) -> Vec<Violation> {
-    let mut violations = Vec::new();
-    match document.title {
-        None => violations.push(Violation::deny(
-            consts::ID,
-            format!("{rel}:title"),
-            format!("{rel} has no `# ` title"),
-        )),
-        Some(title) if title != package.name => violations.push(Violation::deny(
-            consts::ID,
-            format!("{rel}:title"),
-            format!(
-                "{rel} is titled `{title}`, not the package name `{}`",
-                package.name
-            ),
-        )),
-        Some(_) => {}
-    }
-    violations
+fn title_violation(rel: &str, document: &Document<'_>, package: &Package) -> Option<Violation> {
+    let message = match document.title {
+        None => format!("{rel} has no `# ` title"),
+        Some(title) if title != package.name => format!(
+            "{rel} is titled `{title}`, not the package name `{}`",
+            package.name
+        ),
+        Some(_) => return None,
+    };
+    Some(header_violation(rel, "title", message))
 }
 
 fn lead_violations(rel: &str, document: &Document<'_>) -> Vec<Violation> {

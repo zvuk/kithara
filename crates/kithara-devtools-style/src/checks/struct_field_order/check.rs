@@ -2,9 +2,8 @@ use std::{cmp::Ordering, ops::Range};
 
 use anyhow::Result;
 use kithara_devtools_ratchet::{
-    fix::{ExpansionError, FixOutcome, SourceRewriter, expand_blocks},
+    fix::{FixOutcome, SourceRewriter},
     violation::Violation,
-    walker::relative_to,
 };
 use proc_macro2::TokenTree;
 use syn::{
@@ -13,7 +12,7 @@ use syn::{
 };
 
 use super::{
-    super::{Check, Context, Fixer},
+    super::{Check, Context, Fixer, runner},
     safety::{self, OrderSafety},
 };
 use crate::config::StructFieldOrderConfig;
@@ -31,34 +30,20 @@ impl StructFieldOrder {
             return Ok(FixOutcome::default());
         }
         let closed_root = safety::closed_workspace_root(ctx);
-        let mut outcome = FixOutcome::default();
-        for path in ctx.scan.rs_files(ctx.scope)?.iter() {
-            let Some(src) = ctx.scan.source(path) else {
-                continue;
-            };
-            let Ok(file) = syn::parse_file(&src) else {
-                continue;
-            };
-            let rel = relative_to(ctx.workspace_root, path)
-                .to_string_lossy()
-                .replace('\\', "/");
-            let mut rw = SourceRewriter::new(&src);
+        runner::rewrite_rs_files(ctx, |visit, rw, skipped| {
             fix_items(
                 cfg,
-                &rel,
-                &src,
-                &file.items,
-                OrderSafety::new(closed_root.as_deref() == Some(path.as_path()), &file.attrs),
-                &mut rw,
-                &mut outcome.skipped,
+                visit.rel,
+                visit.src,
+                &visit.file.items,
+                OrderSafety::new(
+                    closed_root.as_deref() == Some(visit.path),
+                    &visit.file.attrs,
+                ),
+                rw,
+                skipped,
             );
-            if !rw.is_empty() {
-                let new_src = rw.finish()?;
-                ctx.scan.write(path, new_src)?;
-                outcome.writes += 1;
-            }
-        }
-        Ok(outcome)
+        })
     }
 }
 
@@ -73,29 +58,19 @@ impl Check<crate::config::StyleConfig> for StructFieldOrder {
 
     fn run(&self, ctx: &Context<'_>) -> Result<Vec<Violation>> {
         let cfg = &ctx.config.thresholds.struct_field_order;
-        if !cfg.enabled {
-            return Ok(Vec::new());
-        }
-        let closed_root = safety::closed_workspace_root(ctx);
-        let mut violations = Vec::new();
-        for path in ctx.scan.rs_files(ctx.scope)?.iter() {
-            let Ok(file) = ctx.scan.parse_file(path) else {
-                continue;
-            };
-            let rel = relative_to(ctx.workspace_root, path)
-                .to_string_lossy()
-                .replace('\\', "/");
-            scan_items(
-                cfg,
-                &rel,
-                &file.items,
-                OrderSafety::new(closed_root.as_deref() == Some(path.as_path()), &file.attrs),
-                &mut Vec::new(),
-                &mut violations,
-            );
-        }
-        violations.sort_by(|a, b| a.key.cmp(&b.key));
-        Ok(violations)
+        runner::gated(cfg.enabled, || {
+            let closed_root = safety::closed_workspace_root(ctx);
+            runner::run_rs_files(ctx, |path, rel, file, out| {
+                scan_items(
+                    cfg,
+                    rel,
+                    &file.items,
+                    OrderSafety::new(closed_root.as_deref() == Some(path), &file.attrs),
+                    &mut Vec::new(),
+                    out,
+                );
+            })
+        })
     }
 }
 
@@ -189,20 +164,11 @@ fn fix_field_block<'src>(
     }
 
     let actual = field_keys(cfg, &fields);
-    let mut expected = actual.clone();
-    expected.sort_by(cmp_field_key);
-    if actual
-        .iter()
-        .map(|k| k.idx)
-        .eq(expected.iter().map(|k| k.idx))
-    {
+    let Some(order) = runner::reorder_indices(&actual, cmp_field_key, |k| k.idx) else {
         return Ok(());
-    }
+    };
 
-    safety.permutation(
-        &fields,
-        &expected.iter().map(|field| field.idx).collect::<Vec<_>>(),
-    )?;
+    safety.permutation(&fields, &order)?;
 
     if !named.trailing_punct() {
         return Err("last field has no trailing comma".to_string());
@@ -215,26 +181,15 @@ fn fix_field_block<'src>(
                 .map(|comma| pair.value().span().byte_range().start..comma.span().byte_range().end)
         })
         .collect();
-    let blocks = match expand_blocks(src, scope_bytes, &item_spans) {
-        Ok(b) => b,
-        Err(ExpansionError::FloatingComment { line, snippet }) => {
-            return Err(format!("floating comment at line {line}: `{snippet}`"));
-        }
-        Err(other) => return Err(format!("engine error: {other:?}")),
-    };
-
-    let texts: Vec<String> = blocks
-        .iter()
-        .map(|b| src[b.bytes.clone()].to_string())
-        .collect();
-    for (slot_idx, expected_key) in expected.iter().enumerate() {
-        let source_idx = expected_key.idx;
-        if source_idx == slot_idx {
-            continue;
-        }
-        rw.replace(blocks[slot_idx].bytes.clone(), texts[source_idx].clone());
-    }
-    Ok(())
+    runner::apply_span_reorder(
+        runner::SpanReorder {
+            scope_bytes,
+            src,
+            item_spans: &item_spans,
+            order: &order,
+        },
+        rw,
+    )
 }
 
 /// Returns true if any field carries a `#[cfg(...)]` attribute and its
@@ -331,40 +286,14 @@ fn check_field_block(
         return;
     }
     let actual = field_keys(cfg, fields);
-
-    let mut expected = actual.clone();
-    expected.sort_by(cmp_field_key);
-
-    if actual
-        .iter()
-        .map(|k| k.idx)
-        .eq(expected.iter().map(|k| k.idx))
-    {
+    let Some(order) = runner::reorder_indices(&actual, cmp_field_key, |k| k.idx) else {
         return;
-    }
-
-    let mod_prefix = if mod_path.is_empty() {
-        String::new()
-    } else {
-        format!("{}::", mod_path.join("::"))
     };
-    let key = format!("{rel}::{mod_prefix}{type_name}");
-    let actual_summary = actual
-        .iter()
-        .map(|k| k.name.as_str())
-        .collect::<Vec<_>>()
-        .join(", ");
-    let expected_summary = expected
-        .iter()
-        .map(|k| k.name.as_str())
-        .collect::<Vec<_>>()
-        .join(", ");
-    let refusal = safety
-        .permutation(
-            fields,
-            &expected.iter().map(|field| field.idx).collect::<Vec<_>>(),
-        )
-        .err();
+
+    let key = runner::qualified_item_key(rel, mod_path, type_name);
+    let actual_summary = runner::name_summary(actual.iter().map(|k| k.name.as_str()));
+    let expected_summary = runner::name_summary(order.iter().map(|&i| actual[i].name.as_str()));
+    let refusal = safety.permutation(fields, &order).err();
     let msg = refusal.map_or_else(
         || {
             format!(

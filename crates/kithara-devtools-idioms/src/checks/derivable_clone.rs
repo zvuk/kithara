@@ -1,41 +1,21 @@
-use anyhow::Result;
-use kithara_devtools_ratchet::violation::Violation;
 use syn::{
     Expr, ExprCall, ExprField, GenericArgument, GenericParam, ImplItem, ItemImpl, Member,
     PathArguments, Stmt, Type,
 };
 
-use super::{Check, Context, derivable_support::check_impls};
+use super::{derivable_support::check_impls, runner::define_derivable_check};
 
 pub(crate) struct DerivableClone;
 
-impl Check<crate::config::IdiomsConfig> for DerivableClone {
-    fn id(&self) -> &'static str {
-        "derivable_clone"
-    }
+define_derivable_check!(
+    DerivableClone,
+    derivable_clone,
+    check_source,
+    |name| format!("structural Clone for {name}: use #[derive(Clone)] or derive_where instead")
+);
 
-    fn run(&self, ctx: &Context<'_>) -> Result<Vec<Violation>> {
-        let config = &ctx.config.thresholds.derivable_clone;
-        if !config.enabled {
-            return Ok(Vec::new());
-        }
-        ctx.scan.check_rust_files(ctx.scope, |path, relative, out| {
-            let source = ctx.scan.read_source(path)?;
-            let relative = relative.to_string_lossy();
-            for (name, line) in check_source(&source) {
-                let key = format!("{relative}:{line}:0");
-                let message = format!(
-                    "structural Clone for {name}: use #[derive(Clone)] or derive_where instead"
-                );
-                out.push(config.severity.violation(self.id(), key, message));
-            }
-            Ok(())
-        })
-    }
-}
-
-fn check_source(source: &str) -> Vec<(String, usize)> {
-    check_impls(source, "Clone", |implementation| {
+fn check_source(file: &syn::File) -> Vec<(String, usize)> {
+    check_impls(file, "Clone", |implementation| {
         unspecialized(implementation)
             && implementation.items.len() == 1
             && implementation.items.iter().any(|item| {
@@ -104,7 +84,9 @@ fn self_field(expression: &Expr) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::check_source;
+    fn check_source(source: &str) -> Vec<(String, usize)> {
+        super::super::runner::parsed_findings(source, super::check_source)
+    }
 
     #[test]
     fn reports_fieldwise_clone() {

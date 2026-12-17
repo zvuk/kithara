@@ -1,12 +1,8 @@
 use anyhow::Result;
-use kithara_devtools_ratchet::{
-    suppress::Suppressions,
-    violation::Violation,
-    walker::{compile_globs, matches_any, relative_to},
-};
+use kithara_devtools_ratchet::{suppress::Suppressions, violation::Violation};
 use syn::{Block, Expr, ExprForLoop, ExprLoop, ExprWhile, Stmt, visit, visit::Visit};
 
-use super::{Check, Context};
+use super::{Check, Context, runner::SuppressedFile};
 use crate::config::FatLoopBodyConfig;
 
 pub(crate) mod consts {
@@ -22,33 +18,13 @@ impl Check<crate::config::IdiomsConfig> for FatLoopBody {
 
     fn run(&self, ctx: &Context<'_>) -> Result<Vec<Violation>> {
         let cfg = &ctx.config.thresholds.fat_loop_body;
-        let exempt = compile_globs(&cfg.exempt_files);
-        let mut violations = Vec::new();
-        for path in ctx.scan.rs_files(ctx.scope)?.iter() {
-            let rel = relative_to(ctx.workspace_root, path);
-            if matches_any(&exempt, rel) {
-                continue;
-            }
-            let Ok(file) = ctx.scan.parse_file(path) else {
-                continue;
-            };
-            let src = std::fs::read_to_string(path)?;
-            let suppress = Suppressions::parse(&src);
-            let rel_str = rel.to_string_lossy().replace('\\', "/");
-            analyze_file(&rel_str, &file, cfg, &suppress, &mut violations);
-        }
-        violations.sort_by(|a, b| a.key.cmp(&b.key));
-        Ok(violations)
+        super::runner::run_suppressed_files(ctx, &cfg.exempt_files, |source, file| {
+            analyze_file(source, file, cfg);
+        })
     }
 }
 
-fn analyze_file(
-    rel: &str,
-    file: &syn::File,
-    cfg: &FatLoopBodyConfig,
-    sup: &Suppressions,
-    out: &mut Vec<Violation>,
-) {
+fn analyze_file(source: SuppressedFile<'_>, file: &syn::File, cfg: &FatLoopBodyConfig) {
     struct V<'a> {
         rel: &'a str,
         cfg: &'a FatLoopBodyConfig,
@@ -105,6 +81,8 @@ fn analyze_file(
             ));
         }
     }
+
+    let SuppressedFile { rel, sup, out } = source;
     let mut v = V { rel, cfg, sup, out };
     v.visit_file(file);
 }
@@ -185,7 +163,12 @@ mod tests {
         let suppress = Suppressions::parse(src);
         let file: syn::File = syn::parse_str(src).expect("valid Rust source");
         let mut out = Vec::new();
-        analyze_file("fixture.rs", &file, &cfg, &suppress, &mut out);
+        let source = SuppressedFile {
+            rel: "fixture.rs",
+            sup: &suppress,
+            out: &mut out,
+        };
+        analyze_file(source, &file, &cfg);
         out.len()
     }
 

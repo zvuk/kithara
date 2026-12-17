@@ -1,7 +1,7 @@
 use std::{
     fs::{self, File, OpenOptions},
     io::{ErrorKind, Read as _, Write as _},
-    path::{Component, Path},
+    path::{Component, Path, PathBuf},
     process,
 };
 
@@ -165,6 +165,77 @@ pub fn lock_publication(directory: &Path, lock_name: &str, subject: &str) -> Res
     .with_context(|| format!("acquire publication lock {}", lock_path.display()))
 }
 
+/// Resolves `.` and `..` lexically without touching the filesystem.
+///
+/// `Component::RootDir` and `Prefix` are kept as ordinary components so a path
+/// that climbs within an absolute root stays absolute, while a leading relative
+/// `..` with nothing to pop is dropped.
+#[must_use]
+pub fn normalize_lexical_path(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::ParentDir => {
+                out.pop();
+            }
+            Component::CurDir => {}
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+/// Workspace-relative display path using forward slashes.
+///
+/// Paths outside `root` are returned unchanged apart from separator normalization.
+#[must_use]
+pub fn relative_display_path(root: &Path, path: &Path) -> String {
+    path.strip_prefix(root)
+        .unwrap_or(path)
+        .to_string_lossy()
+        .replace('\\', "/")
+}
+
+/// Write `content` to `path`.
+///
+/// # Errors
+/// Returns an error when `path` cannot be written. The error names `action`
+/// and the path so callers keep their diagnostic context.
+pub fn write_text_file(path: &Path, content: &[u8], action: &str) -> Result<()> {
+    fs::write(path, content).with_context(|| format!("{action} {}", path.display()))
+}
+
+/// Remove `path` when it exists.
+///
+/// # Errors
+/// Returns an error when an existing `path` cannot be removed. The error names
+/// the path. Absence is success.
+pub fn remove_file_if_exists(path: &Path) -> Result<()> {
+    match fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error).with_context(|| format!("removing {}", path.display())),
+    }
+}
+
+/// # Errors
+/// Returns an error when `path` is not an existing directory.
+pub fn ensure_existing_directory(path: &Path, label: &str) -> Result<()> {
+    ensure!(
+        path.is_dir(),
+        "{label} directory does not exist: {}",
+        path.display()
+    );
+    Ok(())
+}
+
+/// # Errors
+/// Returns an error when `path` is not an existing file.
+pub fn ensure_existing_file(path: &Path, label: &str) -> Result<()> {
+    ensure!(path.is_file(), "{label} does not exist: {}", path.display());
+    Ok(())
+}
+
 /// Read a UTF-8 artifact whose byte length must not exceed `max_bytes`.
 ///
 /// # Errors
@@ -203,12 +274,65 @@ pub fn read_bounded_utf8(path: &Path, max_bytes: u64, artifact: &str) -> Result<
 
 #[cfg(test)]
 mod tests {
-    use std::{fs, thread};
+    use std::{fs, path::Path, thread};
 
     use super::{
         append_line_synced, atomic_write, ensure_real_dir_within, lock_publication,
-        read_bounded_utf8,
+        normalize_lexical_path, read_bounded_utf8, relative_display_path, write_text_file,
     };
+
+    #[test]
+    fn relative_display_path_normalizes_separators() {
+        let root = Path::new("/repo");
+        let path = Path::new("/repo/crates/demo/src/lib.rs");
+        assert_eq!(relative_display_path(root, path), "crates/demo/src/lib.rs");
+    }
+
+    #[test]
+    fn write_text_file_preserves_action_context() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("out.txt");
+        write_text_file(&path, b"ok", "write similarity artifact:").expect("write");
+        let missing = dir.path().join("missing/out.txt");
+        let error = write_text_file(&missing, b"x", "write").expect_err("missing parent");
+        let expected = format!("write {}", missing.display());
+        assert!(
+            error.to_string().contains(&expected),
+            "unexpected: {error:#}"
+        );
+    }
+
+    #[test]
+    fn drops_current_directory_components() {
+        assert_eq!(
+            normalize_lexical_path(Path::new("a/./b/.")),
+            Path::new("a/b")
+        );
+    }
+
+    #[test]
+    fn resolves_parent_directory_components() {
+        assert_eq!(
+            normalize_lexical_path(Path::new("a/b/../c")),
+            Path::new("a/c")
+        );
+    }
+
+    #[test]
+    fn keeps_absolute_root_when_clamping_inside_it() {
+        assert_eq!(
+            normalize_lexical_path(Path::new("/a/../b")),
+            Path::new("/b")
+        );
+    }
+
+    #[test]
+    fn drops_leading_relative_parent_when_nothing_remains() {
+        assert_eq!(
+            normalize_lexical_path(Path::new("../foo")),
+            Path::new("foo")
+        );
+    }
 
     #[test]
     fn bounded_reader_rejects_oversized_artifact_without_modifying_it() {

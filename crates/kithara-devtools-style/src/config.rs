@@ -4,7 +4,8 @@ use anyhow::Result;
 use kithara_devtools_ratchet::thresholds::Thresholds;
 use serde::Deserialize;
 
-#[derive(Debug, Default, Clone)]
+#[derive(Debug, Default, Deserialize, Clone)]
+#[serde(transparent)]
 pub(crate) struct StyleConfig {
     pub(crate) thresholds: ThresholdsConfig,
 }

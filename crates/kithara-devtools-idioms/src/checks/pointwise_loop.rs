@@ -1,10 +1,6 @@
 use anyhow::Result;
-use kithara_devtools_ratchet::{
-    suppress::Suppressions,
-    violation::Violation,
-    walker::{compile_globs, matches_any, relative_to},
-};
-use syn::{BinOp, Block, Expr, ExprForLoop, Stmt, visit, visit::Visit};
+use kithara_devtools_ratchet::{suppress::Suppressions, violation::Violation};
+use syn::{BinOp, Block, Expr, ExprForLoop, Stmt};
 
 use super::{Check, Context};
 
@@ -21,56 +17,31 @@ impl Check<crate::config::IdiomsConfig> for PointwiseLoop {
 
     fn run(&self, ctx: &Context<'_>) -> Result<Vec<Violation>> {
         let cfg = &ctx.config.thresholds.pointwise_loop;
-        let exempt = compile_globs(&cfg.exempt_files);
-        let mut violations = Vec::new();
-        for path in ctx.scan.rs_files(ctx.scope)?.iter() {
-            let rel = relative_to(ctx.workspace_root, path);
-            if matches_any(&exempt, rel) {
-                continue;
-            }
-            let Ok(file) = ctx.scan.parse_file(path) else {
-                continue;
-            };
-            let src = std::fs::read_to_string(path)?;
-            let suppress = Suppressions::parse(&src);
-            let rel_str = rel.to_string_lossy().replace('\\', "/");
-            analyze_file(&rel_str, &file, &suppress, &mut violations);
-        }
-        violations.sort_by(|a, b| a.key.cmp(&b.key));
-        Ok(violations)
+        super::runner::run_suppressed_files(ctx, &cfg.exempt_files, |source, file| {
+            analyze_file(source.rel, source.sup, source.out, file);
+        })
     }
 }
 
-fn analyze_file(rel: &str, file: &syn::File, sup: &Suppressions, out: &mut Vec<Violation>) {
-    struct V<'a> {
-        rel: &'a str,
-        sup: &'a Suppressions,
-        out: &'a mut Vec<Violation>,
-    }
-
-    impl<'ast> Visit<'ast> for V<'_> {
-        fn visit_expr_for_loop(&mut self, fl: &'ast ExprForLoop) {
-            if is_pointwise_loop(fl) {
-                let line = fl.for_token.span.start().line;
-                if !self.sup.is_suppressed(line, consts::ID) {
-                    let key = format!("{}:{}:pointwise_for", self.rel, line);
-                    self.out.push(Violation::warn(
-                        consts::ID,
-                        key,
-                        "for-loop is a pointwise binary op over zipped iterators; \
-                         replace with `.for_each(|(a, &b)| *a OP= b)`. In hot paths \
-                         consider a SIMD primitive. If the iterator chain ends in \
-                         `.take(N)`, also slice the operands to `[..N]` first to \
-                         enable bounds-check elision."
-                            .to_string(),
-                    ));
-                }
+fn analyze_file(rel: &str, sup: &Suppressions, out: &mut Vec<Violation>, file: &syn::File) {
+    super::runner::visit_for_loops(file, |fl| {
+        if is_pointwise_loop(fl) {
+            let line = fl.for_token.span.start().line;
+            if !sup.is_suppressed(line, consts::ID) {
+                let key = format!("{rel}:{line}:pointwise_for");
+                out.push(Violation::warn(
+                    consts::ID,
+                    key,
+                    "for-loop is a pointwise binary op over zipped iterators; \
+                     replace with `.for_each(|(a, &b)| *a OP= b)`. In hot paths \
+                     consider a SIMD primitive. If the iterator chain ends in \
+                     `.take(N)`, also slice the operands to `[..N]` first to \
+                     enable bounds-check elision."
+                        .to_string(),
+                ));
             }
-            visit::visit_expr_for_loop(self, fl);
         }
-    }
-    let mut v = V { rel, sup, out };
-    v.visit_file(file);
+    });
 }
 
 fn is_pointwise_loop(fl: &ExprForLoop) -> bool {
@@ -143,11 +114,9 @@ mod tests {
     use super::*;
 
     fn count(src: &str) -> usize {
-        let suppress = Suppressions::parse(src);
-        let file: syn::File = syn::parse_str(src).expect("valid Rust source");
-        let mut out = Vec::new();
-        analyze_file("fixture.rs", &file, &suppress, &mut out);
-        out.len()
+        crate::checks::runner::suppress_fixture_count(src, |source, file| {
+            analyze_file(source.rel, source.sup, source.out, file);
+        })
     }
 
     #[test]

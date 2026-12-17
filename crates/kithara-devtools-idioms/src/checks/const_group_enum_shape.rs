@@ -1,11 +1,7 @@
 use std::collections::HashMap;
 
 use anyhow::Result;
-use kithara_devtools_ratchet::{
-    suppress::Suppressions,
-    violation::Violation,
-    walker::{compile_globs, matches_any, relative_to},
-};
+use kithara_devtools_ratchet::{suppress::Suppressions, violation::Violation};
 use syn::{
     BinOp, Expr, ExprBinary, ExprLit, ExprUnary, Item, ItemConst, Lit, LitInt, Type, TypePath, UnOp,
 };
@@ -41,23 +37,19 @@ impl Check<crate::config::IdiomsConfig> for ConstGroupEnumShape {
 
     fn run(&self, ctx: &Context<'_>) -> Result<Vec<Violation>> {
         let cfg = &ctx.config.thresholds.const_group_enum_shape;
-        let exempt = compile_globs(&cfg.exempt_files);
-        let mut violations = Vec::new();
-        for path in ctx.scan.rs_files(ctx.scope)?.iter() {
-            let rel = relative_to(ctx.workspace_root, path);
-            if matches_any(&exempt, rel) {
-                continue;
-            }
-            let Ok(file) = ctx.scan.parse_file(path) else {
-                continue;
-            };
-            let src = std::fs::read_to_string(path)?;
-            let suppress = Suppressions::parse(&src);
-            let rel_str = rel.to_string_lossy().replace('\\', "/");
-            analyze_file(&rel_str, &file.items, cfg, &suppress, &mut violations);
-        }
-        violations.sort_by(|a, b| a.key.cmp(&b.key));
-        Ok(violations)
+        super::runner::run_exempt_suppress(
+            ctx,
+            &cfg.exempt_files,
+            super::runner::ExemptSuppressOpts {
+                normalize_match: false,
+                sort: true,
+                suppress: super::runner::SuppressSource::DiskRequired,
+            },
+            |rel, file, suppress, violations| {
+                analyze_file(rel, &file.items, cfg, suppress, violations);
+                Ok(())
+            },
+        )
     }
 }
 
@@ -105,9 +97,9 @@ fn entry(c: &ItemConst) -> Option<ConstEntry> {
     let ty = primitive_int_type(&c.ty)?;
     let value = literal_value(&c.expr)?;
     Some(ConstEntry {
+        name: c.ident.to_string(),
         ty,
         value,
-        name: c.ident.to_string(),
         line: c.ident.span().start().line,
     })
 }

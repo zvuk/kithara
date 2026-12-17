@@ -1,12 +1,7 @@
 use anyhow::Result;
-use kithara_devtools_ratchet::{
-    suppress::Suppressions,
-    violation::Violation,
-    walker::{compile_globs, matches_any, relative_to},
-};
+use kithara_devtools_ratchet::{suppress::Suppressions, violation::Violation};
 use syn::{
-    Arm, Expr, ExprMatch, ExprPath, ExprReturn, Pat, PatIdent, PatStruct, PatTupleStruct, Path,
-    Stmt,
+    Arm, Expr, ExprMatch, ExprPath, ExprReturn, Pat, PatIdent, PatStruct, PatTupleStruct, Stmt,
     spanned::Spanned,
     visit::{self, Visit},
 };
@@ -45,30 +40,19 @@ impl Check<crate::config::IdiomsConfig> for ManualQuestionMark {
 
     fn run(&self, ctx: &Context<'_>) -> Result<Vec<Violation>> {
         let cfg = &ctx.config.thresholds.manual_question_mark;
-        let exempt = compile_globs(&cfg.exempt_files);
-        let mut violations = Vec::new();
-        for path in ctx.scan.rs_files(ctx.scope)?.iter() {
-            let rel_path = relative_to(ctx.workspace_root, path).to_path_buf();
-            let rel = rel_path.to_string_lossy().replace('\\', "/");
-            if matches_any(&exempt, std::path::Path::new(&rel)) {
-                continue;
-            }
+        super::runner::run_exempt_rs_files(ctx, &cfg.exempt_files, |path, rel, file, violations| {
             let Ok(source) = std::fs::read_to_string(path) else {
-                continue;
-            };
-            let Ok(file) = ctx.scan.parse_file(path) else {
-                continue;
+                return Ok(());
             };
             let suppress = Suppressions::parse(&source);
             let mut v = MatchVisitor {
-                rel: &rel,
+                rel,
                 suppress: &suppress,
-                out: &mut violations,
+                out: violations,
             };
-            v.visit_file(&file);
-        }
-        violations.sort_by(|a, b| a.key.cmp(&b.key));
-        Ok(violations)
+            v.visit_file(file);
+            Ok(())
+        })
     }
 }
 
@@ -211,13 +195,13 @@ fn arm_body_expr(arm: &Arm) -> &Expr {
 fn pattern_single_binding<'a>(pat: &'a Pat, ctor: &str) -> Option<&'a syn::Ident> {
     let bindings: Vec<&syn::Ident> = match pat {
         Pat::TupleStruct(PatTupleStruct { path, elems, .. }) => {
-            if !path_ends_with(path, ctor) {
+            if !super::path_ends_with(path, ctor) {
                 return None;
             }
             elems.iter().filter_map(pat_ident).collect()
         }
         Pat::Struct(PatStruct { path, .. }) => {
-            if !path_ends_with(path, ctor) {
+            if !super::path_ends_with(path, ctor) {
                 return None;
             }
             return None;
@@ -234,9 +218,9 @@ fn pattern_single_binding<'a>(pat: &'a Pat, ctor: &str) -> Option<&'a syn::Ident
 fn pattern_is_none(pat: &Pat) -> bool {
     match pat {
         Pat::TupleStruct(PatTupleStruct { path, elems, .. }) => {
-            path_ends_with(path, "None") && elems.is_empty()
+            super::path_ends_with(path, "None") && elems.is_empty()
         }
-        Pat::Path(p) => path_ends_with(&p.path, "None"),
+        Pat::Path(p) => super::path_ends_with(&p.path, "None"),
         Pat::Ident(PatIdent { ident, .. }) => ident == "None",
         _ => false,
     }
@@ -257,12 +241,6 @@ const fn pat_ident(p: &Pat) -> Option<&syn::Ident> {
     }
 }
 
-fn path_ends_with(path: &Path, name: &str) -> bool {
-    path.segments
-        .last()
-        .is_some_and(|seg| seg.ident == name && seg.arguments.is_none())
-}
-
 fn is_ident_path(e: &Expr, ident: &syn::Ident) -> bool {
     match e {
         Expr::Path(ExprPath {
@@ -276,7 +254,7 @@ fn is_none_path(e: &Expr) -> bool {
     match e {
         Expr::Path(ExprPath {
             path, qself: None, ..
-        }) => path_ends_with(path, "None"),
+        }) => super::path_ends_with(path, "None"),
         _ => false,
     }
 }
@@ -287,7 +265,7 @@ fn is_wrap_call(e: &Expr, ctor: &str, inner_check: &dyn Fn(&Expr) -> bool) -> bo
     let Expr::Path(p) = &*call.func else {
         return false;
     };
-    if !path_ends_with(&p.path, ctor) {
+    if !super::path_ends_with(&p.path, ctor) {
         return false;
     }
     if call.args.len() != 1 {

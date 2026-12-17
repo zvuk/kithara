@@ -8,9 +8,8 @@ use anyhow::{Context as _, Result};
 use kithara_devtools_ratchet::{
     exclude::item_attrs,
     fix::{FixOutcome, SourceRewriter, block::BlockRange, expand_blocks, line_start},
-    parse::{collect_scopes, self_ty_name},
+    parse::{collect_scopes, ends_with_segment as path_ends, self_ty_name},
     violation::{Severity, Violation},
-    walker::relative_to,
 };
 use proc_macro2::Span;
 use quote::ToTokens;
@@ -26,20 +25,53 @@ use syn::{
 use super::Context;
 
 pub(super) fn check_impls(
-    source: &str,
+    file: &syn::File,
     trait_name: &str,
     predicate: impl Fn(&ItemImpl) -> bool,
 ) -> Vec<(String, usize)> {
-    let Ok(file) = syn::parse_file(source) else {
-        return Vec::new();
-    };
     let mut visitor = DerivableVisitor {
         trait_name,
         predicate,
         findings: Vec::new(),
     };
-    visitor.visit_file(&file);
+    visitor.visit_file(file);
     visitor.findings
+}
+
+/// Collect named `macro_rules!` items whose token text matches `predicate`.
+pub(super) fn collect_named_macros(
+    file: &syn::File,
+    mut predicate: impl FnMut(&str) -> bool,
+) -> Vec<(String, usize)> {
+    let mut out = Vec::new();
+    collect_named_macros_in(&file.items, &mut predicate, &mut out);
+    out
+}
+
+fn collect_named_macros_in(
+    items: &[Item],
+    predicate: &mut impl FnMut(&str) -> bool,
+    out: &mut Vec<(String, usize)>,
+) {
+    for item in items {
+        match item {
+            Item::Macro(item) => {
+                let Some(name) = item.ident.as_ref().map(ToString::to_string) else {
+                    continue;
+                };
+                let tokens = item.mac.tokens.to_string();
+                if predicate(&tokens) {
+                    out.push((name, item.mac.path.span().start().line));
+                }
+            }
+            Item::Mod(module) => {
+                if let Some((_, nested)) = &module.content {
+                    collect_named_macros_in(nested, predicate, out);
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 struct DerivableVisitor<'name, Predicate> {
@@ -53,8 +85,7 @@ impl<'ast, Predicate: Fn(&ItemImpl) -> bool> Visit<'ast> for DerivableVisitor<'_
         let matches_trait = implementation
             .trait_
             .as_ref()
-            .and_then(|(path, _)| path.segments.last())
-            .is_some_and(|segment| segment.ident == self.trait_name);
+            .is_some_and(|(path, _)| path_ends(path, self.trait_name));
         if matches_trait
             && (self.predicate)(implementation)
             && let Some(name) = self_ty_name(&implementation.self_ty)
@@ -155,43 +186,6 @@ struct Replacement {
     text: String,
 }
 
-/// Named item macros whose token vocabulary matches the calling rule.
-pub(super) fn macro_vocabulary(
-    source: &str,
-    predicate: impl Fn(&str) -> bool,
-) -> Vec<(String, usize)> {
-    let Ok(file) = syn::parse_file(source) else {
-        return Vec::new();
-    };
-    let mut out = Vec::new();
-    collect_macros(&file.items, &predicate, &mut out);
-    out
-}
-
-fn collect_macros(
-    items: &[Item],
-    predicate: &impl Fn(&str) -> bool,
-    out: &mut Vec<(String, usize)>,
-) {
-    for item in items {
-        match item {
-            Item::Macro(item) => {
-                if let Some(name) = &item.ident
-                    && predicate(&item.mac.tokens.to_string())
-                {
-                    out.push((name.to_string(), item.mac.path.span().start().line));
-                }
-            }
-            Item::Mod(module) => {
-                if let Some((_, nested)) = &module.content {
-                    collect_macros(nested, predicate, out);
-                }
-            }
-            _ => {}
-        }
-    }
-}
-
 pub(super) fn run(
     ctx: &Context<'_>,
     kind: Kind,
@@ -201,11 +195,8 @@ pub(super) fn run(
     if !enabled {
         return Ok(Vec::new());
     }
-    ctx.scan.check_rust_sources(ctx.scope, |rel, src, out| {
-        let Ok(file) = syn::parse_file(src) else {
-            return Ok(());
-        };
-        for candidate in candidates(src, &file, kind) {
+    super::runner::walk_sorted_violations(ctx, |src, rel, file, out| {
+        for candidate in candidates(src, file, kind) {
             let detail = candidate.skip.map_or_else(
                 || {
                     format!(
@@ -222,7 +213,12 @@ pub(super) fn run(
                 },
             );
             let key = format!("{rel}:{}:0", candidate.line);
-            out.push(severity.violation(kind.id(), key, detail));
+            out.push(super::runner::violation_with_severity(
+                kind.id(),
+                severity,
+                key,
+                detail,
+            ));
         }
         Ok(())
     })
@@ -232,76 +228,43 @@ pub(super) fn fix(ctx: &Context<'_>, kind: Kind, enabled: bool) -> Result<FixOut
     if !enabled {
         return Ok(FixOutcome::default());
     }
-    let mut outcome = FixOutcome::default();
-    for path in ctx.scan.rs_files(ctx.scope)?.iter() {
-        let Some(src) = ctx.scan.source(path) else {
-            continue;
-        };
-        let Ok(file) = syn::parse_file(&src) else {
-            continue;
-        };
-        let rel = relative_to(ctx.workspace_root, path)
-            .to_string_lossy()
-            .replace('\\', "/");
-        let found = candidates(&src, &file, kind);
-        let mut insertions = BTreeMap::<usize, Vec<String>>::new();
-        let mut replacements = Vec::<Replacement>::new();
-        let mut rewriter = SourceRewriter::new(&src);
-        for candidate in found {
+    super::runner::walk_rewrite_outcome(ctx, |path, src, rel, file, outcome| {
+        let rewriter = plan_edits(src, candidates(src, file, kind), |candidate| {
             if let Some(reason) = candidate.skip {
                 outcome.skipped.push(format!(
                     "{rel}:{}: {}: {reason}",
                     candidate.line, candidate.type_name
                 ));
-                continue;
+            } else {
+                outcome.changes.push(format!(
+                    "{rel}:{}: collapsed {} implementation for {}",
+                    candidate.line,
+                    kind.id().trim_start_matches("derivable_"),
+                    candidate.type_name
+                ));
             }
-            for insertion in candidate.additions {
-                let values = insertions.entry(insertion.at).or_default();
-                if !values.contains(&insertion.text) {
-                    values.push(insertion.text);
-                }
-            }
-            replacements.extend(candidate.replacements);
-            for range in candidate.impl_ranges {
-                rewriter.replace(range, "");
-            }
-            outcome.changes.push(format!(
-                "{rel}:{}: collapsed {} implementation for {}",
-                candidate.line,
-                kind.id().trim_start_matches("derivable_"),
-                candidate.type_name
-            ));
-        }
-        for (at, values) in insertions {
-            rewriter.replace(at..at, values.concat());
-        }
-        replacements.sort_by(|a, b| {
-            (a.range.start, a.range.end, &a.text).cmp(&(b.range.start, b.range.end, &b.text))
         });
-        replacements.dedup();
-        for replacement in replacements {
-            rewriter.replace(replacement.range, replacement.text);
-        }
         if rewriter.is_empty() {
-            continue;
+            return Ok(());
         }
         let rewritten = rewriter.finish().context("apply derive-collapse edits")?;
         ctx.scan.write(path, rewritten)?;
         outcome.writes += 1;
-    }
-    Ok(outcome)
+        Ok(())
+    })
 }
 
-#[cfg(test)]
-pub(super) fn fix_source(source: &str, kind: Kind) -> Result<(String, FixOutcome)> {
-    let file = syn::parse_file(source)?;
-    let mut outcome = FixOutcome::default();
+fn plan_edits(
+    source: &str,
+    found: Vec<Candidate>,
+    mut report: impl FnMut(&Candidate),
+) -> SourceRewriter<'_> {
     let mut insertions = BTreeMap::<usize, Vec<String>>::new();
     let mut replacements = Vec::<Replacement>::new();
     let mut rewriter = SourceRewriter::new(source);
-    for candidate in candidates(source, &file, kind) {
-        if let Some(reason) = candidate.skip {
-            outcome.skipped.push(reason.to_owned());
+    for candidate in found {
+        report(&candidate);
+        if candidate.skip.is_some() {
             continue;
         }
         for insertion in candidate.additions {
@@ -314,7 +277,6 @@ pub(super) fn fix_source(source: &str, kind: Kind) -> Result<(String, FixOutcome
         for range in candidate.impl_ranges {
             rewriter.replace(range, "");
         }
-        outcome.changes.push(candidate.type_name);
     }
     for (at, values) in insertions {
         rewriter.replace(at..at, values.concat());
@@ -326,6 +288,20 @@ pub(super) fn fix_source(source: &str, kind: Kind) -> Result<(String, FixOutcome
     for replacement in replacements {
         rewriter.replace(replacement.range, replacement.text);
     }
+    rewriter
+}
+
+#[cfg(test)]
+pub(super) fn fix_source(source: &str, kind: Kind) -> Result<(String, FixOutcome)> {
+    let file = syn::parse_file(source)?;
+    let mut outcome = FixOutcome::default();
+    let rewriter = plan_edits(source, candidates(source, &file, kind), |candidate| {
+        if let Some(reason) = candidate.skip {
+            outcome.skipped.push(reason.to_owned());
+        } else {
+            outcome.changes.push(candidate.type_name.clone());
+        }
+    });
     let changed = !rewriter.is_empty();
     let result = rewriter.finish()?;
     outcome.writes = usize::from(changed);
@@ -409,10 +385,31 @@ fn impl_trait(impl_block: &ItemImpl) -> Option<&Path> {
     impl_block.trait_.as_ref().map(|(path, _)| path)
 }
 
-fn path_ends(path: &Path, expected: &str) -> bool {
-    path.segments
-        .last()
-        .is_some_and(|segment| segment.ident == expected)
+pub(super) fn default_impl_findings(
+    file: &syn::File,
+    stmt_ok: impl Fn(&[Stmt]) -> bool,
+) -> Vec<(String, usize)> {
+    check_impls(file, "Default", |implementation| {
+        implementation.items.len() == 1
+            && implementation.items.iter().any(|item| {
+                matches!(item, ImplItem::Fn(function) if function.sig.ident == "default" && stmt_ok(&function.block.stmts))
+            })
+    })
+}
+
+fn self_field_member(stmts: &[Stmt], mutable: bool) -> Option<Member> {
+    let [Stmt::Expr(Expr::Reference(reference), None)] = stmts else {
+        return None;
+    };
+    let Expr::Field(field) = reference.expr.as_ref() else {
+        return None;
+    };
+    if reference.mutability.is_some() != mutable
+        || !matches!(field.base.as_ref(), Expr::Path(path) if path.path.is_ident("self"))
+    {
+        return None;
+    }
+    Some(field.member.clone())
 }
 
 pub(super) fn impl_range(src: &str, impl_block: &ItemImpl) -> Range<usize> {
@@ -433,6 +430,24 @@ pub(super) fn impl_range(src: &str, impl_block: &ItemImpl) -> Range<usize> {
         range.end = last_newline + 1;
     }
     range
+}
+
+struct CandidateSeed {
+    additions: Vec<Insertion>,
+    skip: Option<&'static str>,
+    type_name: String,
+}
+
+fn base_candidate(src: &str, impl_block: &ItemImpl, seed: CandidateSeed) -> Candidate {
+    Candidate {
+        skip: seed.skip,
+        type_name: seed.type_name,
+        additions: seed.additions,
+        impl_ranges: vec![impl_range(src, impl_block)],
+        replacements: Vec::new(),
+        scope_path: Vec::new(),
+        line: impl_block.impl_token.span.start().line,
+    }
 }
 
 fn from_candidate(src: &str, impl_block: &ItemImpl) -> Option<Candidate> {
@@ -469,47 +484,42 @@ fn from_candidate(src: &str, impl_block: &ItemImpl) -> Option<Candidate> {
     if !is_from_ctor(body, &param.ident, &type_name) {
         return None;
     }
-    Some(Candidate {
-        type_name,
-        impl_ranges: vec![impl_range(src, impl_block)],
-        line: impl_block.impl_token.span.start().line,
-        additions: Vec::new(),
-        replacements: Vec::new(),
-        scope_path: Vec::new(),
-        skip: impl_block
-            .generics
-            .where_clause
-            .as_ref()
-            .map(|_| "impl has a where-clause"),
-    })
+    Some(base_candidate(
+        src,
+        impl_block,
+        CandidateSeed {
+            additions: Vec::new(),
+            skip: impl_block
+                .generics
+                .where_clause
+                .as_ref()
+                .map(|_| "impl has a where-clause"),
+            type_name,
+        },
+    ))
 }
 
 fn is_from_ctor(expr: &Expr, param: &syn::Ident, type_name: &str) -> bool {
-    match expr {
+    let (path, arg, max_segments) = match expr {
         Expr::Call(call) if call.args.len() == 1 => {
-            let Some(arg) = call.args.first() else {
+            let Expr::Path(path) = call.func.as_ref() else {
                 return false;
             };
-            if !matches!(arg, Expr::Path(path) if path.path.is_ident(param)) {
-                return false;
-            }
-            matches!(call.func.as_ref(), Expr::Path(path) if {
-                let names: Vec<_> = path.path.segments.iter().map(|s| s.ident.to_string()).collect();
-                names == ["Self"] || names == [type_name] || (names.len() == 2 && (names[0] == "Self" || names[0] == type_name))
-            })
+            (&path.path, call.args.first(), 2)
         }
-        Expr::Struct(value) if value.fields.len() == 1 && value.rest.is_none() => {
-            let names: Vec<_> = value
-                .path
-                .segments
-                .iter()
-                .map(|s| s.ident.to_string())
-                .collect();
-            (names == ["Self"] || names == [type_name])
-                && matches!(value.fields.first().map(|f| &f.expr), Some(Expr::Path(path)) if path.path.is_ident(param))
-        }
-        _ => false,
-    }
+        Expr::Struct(value) if value.fields.len() == 1 && value.rest.is_none() => (
+            &value.path,
+            value.fields.first().map(|field| &field.expr),
+            1,
+        ),
+        _ => return false,
+    };
+    path.segments.len() <= max_segments
+        && path
+            .segments
+            .first()
+            .is_some_and(|segment| segment.ident == "Self" || segment.ident == type_name)
+        && matches!(arg, Some(Expr::Path(path)) if path.path.is_ident(param))
 }
 
 fn deref_candidate(src: &str, impl_block: &ItemImpl, _impls: &[&ItemImpl]) -> Option<Candidate> {
@@ -525,34 +535,20 @@ fn deref_candidate(src: &str, impl_block: &ItemImpl, _impls: &[&ItemImpl]) -> Op
         ImplItem::Fn(value) if value.sig.ident == "deref" => Some(value),
         _ => None,
     })?;
-    let [Stmt::Expr(Expr::Reference(reference), None)] = method.block.stmts.as_slice() else {
-        return None;
-    };
-    let Expr::Field(field) = reference.expr.as_ref() else {
-        return None;
-    };
-    if reference.mutability.is_some()
-        || !matches!(field.base.as_ref(), Expr::Path(path) if path.path.is_ident("self"))
-    {
-        return None;
-    }
+    let member = self_field_member(&method.block.stmts, false)?;
     let type_name = self_ty_name(&impl_block.self_ty)?;
-    Some(Candidate {
-        type_name,
-        impl_ranges: vec![impl_range(src, impl_block)],
-        line: impl_block.impl_token.span.start().line,
-        additions: vec![Insertion {
-            at: 0,
-            text: format!(
-                "{}|{}",
-                field.member.to_token_stream(),
-                target.to_token_stream()
-            ),
-        }],
-        replacements: Vec::new(),
-        scope_path: Vec::new(),
-        skip: None,
-    })
+    Some(base_candidate(
+        src,
+        impl_block,
+        CandidateSeed {
+            additions: vec![Insertion {
+                text: format!("{}|{}", member.to_token_stream(), target.to_token_stream()),
+                at: 0,
+            }],
+            skip: None,
+            type_name,
+        },
+    ))
 }
 
 fn display_candidate(src: &str, impl_block: &ItemImpl) -> Option<Candidate> {
@@ -577,15 +573,15 @@ fn display_candidate(src: &str, impl_block: &ItemImpl) -> Option<Candidate> {
         return None;
     };
     let attr = display_attribute(src, body, &formatter)?;
-    Some(Candidate {
-        type_name: self_ty_name(&impl_block.self_ty)?,
-        impl_ranges: vec![impl_range(src, impl_block)],
-        line: impl_block.impl_token.span.start().line,
-        additions: vec![Insertion { at: 0, text: attr }],
-        replacements: Vec::new(),
-        scope_path: Vec::new(),
-        skip: None,
-    })
+    Some(base_candidate(
+        src,
+        impl_block,
+        CandidateSeed {
+            additions: vec![Insertion { text: attr, at: 0 }],
+            skip: None,
+            type_name: self_ty_name(&impl_block.self_ty)?,
+        },
+    ))
 }
 
 fn display_attribute(src: &str, body: &Expr, formatter: &str) -> Option<String> {
@@ -706,8 +702,8 @@ fn complete_additions(
                 .expect("invariant: display_candidate always pushes exactly one addition");
             add_derive(src, item, kind.derive(), item_start, candidate);
             candidate.additions.push(Insertion {
-                at: item_start,
                 text: indent_attribute(src, item_start, &attr.text),
+                at: item_start,
             });
         }
     }
@@ -759,12 +755,12 @@ fn complete_from(
         return;
     }
     candidate.additions.push(Insertion {
-        at: line_start(src, variant.ident.span().byte_range().start),
         text: indent_attribute(
             src,
             line_start(src, variant.ident.span().byte_range().start),
             "#[from]\n",
         ),
+        at: line_start(src, variant.ident.span().byte_range().start),
     });
 }
 
@@ -854,8 +850,8 @@ fn complete_deref(src: &str, item: &Item, item_start: usize, candidate: &mut Can
     if field_count(&value.fields) > 1 {
         let field_start = field_declaration_start(src, field);
         candidate.additions.push(Insertion {
-            at: field_start,
             text: indent_attribute(src, field_start, "#[deref]\n"),
+            at: field_start,
         });
     }
 }
@@ -879,8 +875,8 @@ fn add_derive(src: &str, item: &Item, derive: &str, item_start: usize, candidate
         return;
     }
     candidate.additions.push(Insertion {
-        at: item_start,
         text: indent_attribute(src, item_start, &format!("#[derive({derive})]\n")),
+        at: item_start,
     });
 }
 
@@ -1023,18 +1019,9 @@ fn coalesce_deref_mut(
             let ImplItem::Fn(method) = &mutable.items[0] else {
                 continue;
             };
-            let [Stmt::Expr(Expr::Reference(reference), None)] = method.block.stmts.as_slice()
-            else {
+            let Some(member) = self_field_member(&method.block.stmts, true) else {
                 continue;
             };
-            let Expr::Field(field) = reference.expr.as_ref() else {
-                continue;
-            };
-            if reference.mutability.is_none()
-                || !matches!(field.base.as_ref(), Expr::Path(p) if p.path.is_ident("self"))
-            {
-                continue;
-            }
             candidate.impl_ranges.push(impl_range(src, mutable));
             if let Some(item) = find_type_in_scope(&file.items, &scope.path, &type_name) {
                 let item_start = item_declaration_start(src, item);
@@ -1042,12 +1029,12 @@ fn coalesce_deref_mut(
                 if let Item::Struct(value) = item
                     && field_count(&value.fields) > 1
                     && let Some((selected, _)) =
-                        struct_field(value, &field.member.to_token_stream().to_string())
+                        struct_field(value, &member.to_token_stream().to_string())
                 {
                     let field_start = field_declaration_start(src, selected);
                     candidate.additions.push(Insertion {
-                        at: field_start,
                         text: indent_attribute(src, field_start, "#[deref_mut]\n"),
+                        at: field_start,
                     });
                 }
             }
@@ -1058,11 +1045,38 @@ fn coalesce_deref_mut(
 
 #[cfg(test)]
 mod tests {
-    use super::check_impls;
+    fn check_impls(
+        source: &str,
+        trait_name: &str,
+        predicate: impl Fn(&syn::ItemImpl) -> bool,
+    ) -> Vec<(String, usize)> {
+        super::super::runner::parsed_findings(source, |file| {
+            super::check_impls(file, trait_name, &predicate)
+        })
+    }
+
+    fn collect_named_macros(
+        source: &str,
+        mut predicate: impl FnMut(&str) -> bool,
+    ) -> Vec<(String, usize)> {
+        super::super::runner::parsed_findings(source, |file| {
+            super::collect_named_macros(file, &mut predicate)
+        })
+    }
 
     #[test]
     fn visits_nested_impls_in_source_order_with_check_specific_predicates() {
-        let source = "impl Other for Outer {\n fn nested() {\n  impl fmt::Debug for module::Inner {}\n }\n}\n#[custom]\nimpl Debug for Skipped {}\nimpl Debug for Last {}\nimpl Last {}\n";
+        let source = concat!(
+            "impl Other for Outer {\n",
+            " fn nested() {\n",
+            "  impl fmt::Debug for module::Inner {}\n",
+            " }\n",
+            "}\n",
+            "#[custom]\n",
+            "impl Debug for Skipped {}\n",
+            "impl Debug for Last {}\n",
+            "impl Last {}\n",
+        );
         let findings = check_impls(source, "Debug", |implementation| {
             implementation.attrs.is_empty()
         });
@@ -1072,5 +1086,20 @@ mod tests {
     #[test]
     fn ignores_invalid_source() {
         assert!(check_impls("impl {", "Debug", |_| true).is_empty());
+    }
+
+    #[test]
+    fn collect_named_macros_filters_by_predicate_and_walks_modules() {
+        let source = concat!(
+            "macro_rules! keep { () => { enum X {} } }\n",
+            "#[cfg(test)] mod tests { ",
+            "macro_rules! nested { () => { const ALL: u8 = 0; } } ",
+            "}\n",
+            "macro_rules! drop { () => { struct Y; } }\n",
+        );
+        let findings = collect_named_macros(source, |tokens| {
+            tokens.contains("enum") || tokens.contains("const ALL")
+        });
+        assert_eq!(findings, [("keep".to_owned(), 1), ("nested".to_owned(), 2)]);
     }
 }

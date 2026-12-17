@@ -1,11 +1,7 @@
 use std::collections::HashSet;
 
 use anyhow::Result;
-use kithara_devtools_ratchet::{
-    suppress::Suppressions,
-    violation::Violation,
-    walker::{compile_globs, matches_any, relative_to},
-};
+use kithara_devtools_ratchet::{suppress::Suppressions, violation::Violation};
 use syn::{
     BinOp, Block, Expr, ExprAssign, ExprBinary, ExprForLoop, ExprIf, ExprLoop, ExprPath, ExprWhile,
     Lit, Local, Pat, PatIdent, Stmt, visit, visit::Visit,
@@ -26,62 +22,39 @@ impl Check<crate::config::IdiomsConfig> for LoopFlagAccumulator {
 
     fn run(&self, ctx: &Context<'_>) -> Result<Vec<Violation>> {
         let cfg = &ctx.config.thresholds.loop_flag_accumulator;
-        let exempt = compile_globs(&cfg.exempt_files);
-        let mut violations = Vec::new();
-        for path in ctx.scan.rs_files(ctx.scope)?.iter() {
-            let rel = relative_to(ctx.workspace_root, path);
-            if matches_any(&exempt, rel) {
-                continue;
-            }
-            let Ok(file) = ctx.scan.parse_file(path) else {
-                continue;
-            };
-            let src = std::fs::read_to_string(path)?;
-            let suppress = Suppressions::parse(&src);
-            let rel_str = rel.to_string_lossy().replace('\\', "/");
-            analyze_file(&rel_str, &file, &suppress, &mut violations);
-        }
-        violations.sort_by(|a, b| a.key.cmp(&b.key));
-        Ok(violations)
+        super::runner::run_suppressed_files(ctx, &cfg.exempt_files, analyze_file)
     }
 }
 
-fn analyze_file(rel: &str, file: &syn::File, sup: &Suppressions, out: &mut Vec<Violation>) {
-    struct V<'a> {
-        rel: &'a str,
-        sup: &'a Suppressions,
-        out: &'a mut Vec<Violation>,
+fn analyze_file(source: super::runner::SuppressedFile<'_>, file: &syn::File) {
+    struct Functions<'a>(super::runner::SuppressedFile<'a>);
+
+    impl Functions<'_> {
+        fn scan(&mut self, block: &Block) {
+            scan_block(
+                self.0.rel,
+                block,
+                &HashSet::new(),
+                &reset_flags(block),
+                self.0.sup,
+                self.0.out,
+            );
+        }
     }
 
-    impl<'ast> Visit<'ast> for V<'_> {
+    impl<'ast> Visit<'ast> for Functions<'_> {
         fn visit_item_fn(&mut self, f: &'ast syn::ItemFn) {
-            let reset = reset_flags(&f.block);
-            scan_block(
-                self.rel,
-                &f.block,
-                &HashSet::new(),
-                &reset,
-                self.sup,
-                self.out,
-            );
+            self.scan(&f.block);
             visit::visit_item_fn(self, f);
         }
 
         fn visit_impl_item_fn(&mut self, f: &'ast syn::ImplItemFn) {
-            let reset = reset_flags(&f.block);
-            scan_block(
-                self.rel,
-                &f.block,
-                &HashSet::new(),
-                &reset,
-                self.sup,
-                self.out,
-            );
+            self.scan(&f.block);
             visit::visit_impl_item_fn(self, f);
         }
     }
-    let mut v = V { rel, sup, out };
-    v.visit_file(file);
+
+    Functions(source).visit_file(file);
 }
 
 /// Identifiers assigned `false` anywhere in the function body. A flag that
@@ -292,7 +265,7 @@ fn read_idents(body: &Block) -> HashSet<String> {
         }
 
         fn visit_expr_path(&mut self, p: &'ast ExprPath) {
-            if let Some(name) = single_ident_path(p) {
+            if let Some(name) = super::single_ident_path(p) {
                 self.names.insert(name);
             }
         }
@@ -347,14 +320,7 @@ const fn is_false_lit(e: &Expr) -> bool {
 
 fn single_ident(expr: &Expr) -> Option<String> {
     let Expr::Path(p) = expr else { return None };
-    single_ident_path(p)
-}
-
-fn single_ident_path(p: &ExprPath) -> Option<String> {
-    if p.qself.is_some() || p.path.segments.len() != 1 {
-        return None;
-    }
-    Some(p.path.segments[0].ident.to_string())
+    super::single_ident_path(p)
 }
 
 #[cfg(test)]
@@ -362,11 +328,7 @@ mod tests {
     use super::*;
 
     fn count(src: &str) -> usize {
-        let suppress = Suppressions::parse(src);
-        let file: syn::File = syn::parse_str(src).expect("valid Rust source");
-        let mut out = Vec::new();
-        analyze_file("fixture.rs", &file, &suppress, &mut out);
-        out.len()
+        crate::checks::runner::suppress_fixture_count(src, analyze_file)
     }
 
     #[test]
