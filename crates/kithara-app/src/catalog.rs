@@ -23,13 +23,13 @@ pub(crate) fn canonical_source(url: &str) -> String {
 
 /// Typed failure from loading or switching a catalogue track.
 #[derive(Debug, derive_more::Display, derive_more::Error, derive_more::From)]
-#[error(ignore)]
 pub enum CatalogError {
     #[from]
     #[display("{_0}")]
     InvalidPlayable(#[error(source)] InvalidPlayable),
     /// Not a chain link: [`SourceFault`] is a typed fault, not an error.
     #[from]
+    #[error(ignore)]
     #[display("source stream resolution failed: {}", _0.kind())]
     Source(SourceFault),
     #[display("direct byte stream playback is not supported by the URL queue")]
