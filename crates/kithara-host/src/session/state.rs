@@ -13,7 +13,7 @@ use kithara_events::EventBus;
 use kithara_output::OutputGroup;
 use kithara_platform::{sync::Arc, time::Duration};
 use kithara_play::{
-    FxRackSnapshot, FxSlotChange, FxSlotParamSnapshot, PlayError, SessionOutputView,
+    FxRackSnapshot, FxSlotChange, FxSlotParamSnapshot, FxSlotRefusal, PlayError, SessionOutputView,
     SessionSampleRate, StreamShape,
 };
 use kithara_render::bridge::DeckProtocol;
@@ -654,16 +654,25 @@ fn build_fx_activation_init<S: 'static>(
     let user_set: Box<[Box<[bool]>]> = fx_user_set.to_vec().into_boxed_slice();
     Box::new(move |rate| {
         let defaults: FxRackSnapshot = rack.iter().map(|slot| slot.parameters_at(rate)).collect();
-        merge_fx_defaults(&mut base, &defaults, &user_set);
-        base
+        merge_fx_defaults(&mut base, &defaults, &user_set)?;
+        Ok(base)
     })
 }
 
+/// Settles the starting values `defaults` the rack negotiated at the stream's
+/// sample rate into `base`, keeping every value the user set or a root batch
+/// confirmed.
+///
+/// # Errors
+///
+/// Returns [`FxSlotRefusal`] without touching `base` when `defaults` does not
+/// restate the declared schema.
 fn merge_fx_defaults(
     base: &mut FxRackSnapshot,
     defaults: &FxRackSnapshot,
     user_set: &[Box<[bool]>],
-) {
+) -> Result<(), FxSlotRefusal> {
+    base.validate_defaults(defaults)?;
     for (slot_idx, slot) in defaults.slots().iter().enumerate() {
         for (param_idx, param) in slot.params().iter().enumerate() {
             let overridden = user_set
@@ -680,6 +689,7 @@ fn merge_fx_defaults(
             }
         }
     }
+    Ok(())
 }
 
 fn ensure_stream_ready<T, S: 'static>(state: &mut SessionState<T, S>) -> Result<(), SessionError> {

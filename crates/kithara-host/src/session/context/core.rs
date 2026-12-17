@@ -6,7 +6,7 @@ use firewheel::{
     graph::{Edge, EdgeID, PortIdx},
     node::{AudioNode, NodeID, ProcStore},
 };
-use kithara_play::FxRackSnapshot;
+use kithara_play::{FxRackSnapshot, FxSlotRefusal};
 use kithara_render::rt::{StreamShape, converge_fx_slots};
 use ringbuf::{
     HeapProd, HeapRb,
@@ -17,7 +17,8 @@ use smallvec::SmallVec;
 use super::{GraphError, credits::Credits};
 use crate::session::processor::SessionProcessor;
 
-pub(crate) type FxActivationInit = Box<dyn FnOnce(NonZeroU32) -> FxRackSnapshot + Send>;
+pub(crate) type FxActivationInit =
+    Box<dyn FnOnce(NonZeroU32) -> Result<FxRackSnapshot, FxSlotRefusal> + Send>;
 
 /// Owns every writer of the Host's framework queue, reserving before graph mutation.
 #[derive(fieldwork::Fieldwork)]
@@ -68,7 +69,7 @@ impl SessionGraph {
         }
         self.reserve()?;
         if let Some(init) = self.fx_on_first_activate.take() {
-            let settled = init(info.sample_rate);
+            let settled = init(info.sample_rate)?;
             if let Some(store) = self.proc_store_mut() {
                 let _ = converge_fx_slots(store, &settled);
             }

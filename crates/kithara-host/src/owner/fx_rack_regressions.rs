@@ -428,3 +428,63 @@ fn first_activation_syncs_negotiated_default_and_user_override_to_rt_store() {
         "RT FX slot store preserves the explicit user value on first activation"
     );
 }
+
+/// A slot whose negotiated parameters widen the schema it declares, behind a
+/// processor that still declares the declared schema.
+struct WideningSchemaProbe {
+    declared: FxParamDescriptor,
+    negotiated: FxParamDescriptor,
+    delivered: Arc<AtomicU64>,
+}
+
+impl FxSlot<TestPools> for WideningSchemaProbe {
+    fn parameters(&self) -> Vec<FxSlotParam> {
+        vec![FxSlotParam::checked(self.declared.clone(), 0.5).expect("declared default")]
+    }
+
+    fn parameters_at(&self, _: NonZeroU32) -> Vec<FxSlotParam> {
+        vec![FxSlotParam::checked(self.negotiated.clone(), 2.0).expect("negotiated default")]
+    }
+
+    fn prepare(
+        &self,
+        _: NonZeroU32,
+        _: NonZeroU32,
+        _: &PoolRegion<TestPools>,
+    ) -> Result<Box<dyn DeckEffect>, FxPrepareError> {
+        Ok(Box::new(RateDelayProbeEffect {
+            params: [self.declared.clone()],
+            delivered: Arc::clone(&self.delivered),
+        }))
+    }
+}
+
+#[kithara::test]
+fn first_activation_refuses_negotiated_defaults_outside_the_declared_schema() {
+    let linear = Some(FxParamMapping::Linear);
+    let declared =
+        FxParamDescriptor::checked(0.0..=1.0, FxParamUnit::Ratio, linear).expect("declared domain");
+    let negotiated = FxParamDescriptor::checked(0.0..=10.0, FxParamUnit::Ratio, linear)
+        .expect("negotiated domain");
+    let delivered = Arc::new(AtomicU64::new(f64::NAN.to_bits()));
+    let rack: FxRack<TestPools> = vec![Arc::new(WideningSchemaProbe {
+        declared,
+        negotiated,
+        delivered: Arc::clone(&delivered),
+    })];
+    let mut host = RackHost::with_rack_and_rates(44_100, 48_000, rack);
+    let refused = host
+        .owner
+        .prepare_offline()
+        .expect_err("a slot whose negotiated schema disagrees with its declared one is refused");
+    assert!(refused.to_string().contains("FX slot 0"), "{refused}");
+    assert_eq!(
+        host.owner.session.fx_values.value(0, 0),
+        Some(0.5),
+        "the declared initial value stays published"
+    );
+    assert!(
+        f64::from_bits(delivered.load(Ordering::Relaxed)).is_nan(),
+        "no processor receives the out-of-domain default"
+    );
+}

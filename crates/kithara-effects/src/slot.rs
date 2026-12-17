@@ -50,6 +50,9 @@ pub trait FxSlot<S>: Send + Sync {
     }
 
     /// Declared parameter domains and starting values of this slot for `rate`, in index order.
+    ///
+    /// These restate the schema [`Self::parameters`] declares: a session refuses
+    /// to activate a slot whose negotiated parameters differ from it.
     fn parameters_at(&self, _rate: NonZeroU32) -> Vec<FxSlotParam> {
         self.parameters()
     }

@@ -26,6 +26,8 @@ pub enum FxSlotRefusal {
     MissingSlot { slot: usize },
     #[error("FX slot {slot} rejected parameter {index}")]
     InvalidParam { slot: usize, index: usize },
+    #[error("FX slot {slot} parameters at the negotiated rate disagree with the declared schema")]
+    NegotiatedMismatch { slot: usize },
 }
 
 /// Published state of one parameter on a session FX rack slot.
@@ -114,6 +116,35 @@ impl FxRackSnapshot {
             if !ok {
                 return Err(FxSlotRefusal::InvalidParam { slot, index });
             }
+        }
+        Ok(())
+    }
+
+    /// Validates the starting values a rack negotiates at a sample rate against
+    /// the declared schema.
+    ///
+    /// Every slot must restate its declared parameters in order, each with an
+    /// equal descriptor and a starting value inside the declared domain.
+    ///
+    /// # Errors
+    /// Returns [`FxSlotRefusal::MissingSlot`] when `defaults` covers fewer slots
+    /// than this rack, and [`FxSlotRefusal::NegotiatedMismatch`] for the first
+    /// slot whose negotiated parameters differ in count or descriptor, or start
+    /// outside their declared domain.
+    pub fn validate_defaults(&self, defaults: &FxRackSnapshot) -> Result<(), FxSlotRefusal> {
+        for (slot, (declared, negotiated)) in self.slots.iter().zip(&defaults.slots).enumerate() {
+            let same_count = declared.params.len() == negotiated.params.len();
+            let within = |(d, n): (&FxSlotParamSnapshot, &FxSlotParamSnapshot)| {
+                d.descriptor == n.descriptor && d.descriptor.contains(n.value)
+            };
+            if !same_count || !declared.params.iter().zip(&negotiated.params).all(within) {
+                return Err(FxSlotRefusal::NegotiatedMismatch { slot });
+            }
+        }
+        if defaults.slots.len() < self.slots.len() {
+            return Err(FxSlotRefusal::MissingSlot {
+                slot: defaults.slots.len(),
+            });
         }
         Ok(())
     }

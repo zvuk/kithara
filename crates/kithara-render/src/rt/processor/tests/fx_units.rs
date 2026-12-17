@@ -324,6 +324,37 @@ fn units_with_one_and_four_parameters_take_changes_and_programs_on_each() {
 }
 
 #[kithara::test]
+fn negotiated_defaults_must_restate_the_declared_schema() {
+    let linear = Some(FxParamMapping::Linear);
+    let declared =
+        FxParamDescriptor::checked(0.0..=1.0, FxParamUnit::Ratio, linear).expect("declared");
+    let wider = FxParamDescriptor::checked(0.0..=10.0, FxParamUnit::Ratio, linear).expect("wider");
+    let slot = |domain: &FxParamDescriptor, initial| {
+        vec![FxSlotParam::checked(domain.clone(), initial).expect("initial")]
+    };
+    let rack: FxRackSnapshot = [slot(&declared, 0.5)].into_iter().collect();
+    let mismatch = Err(FxSlotRefusal::NegotiatedMismatch { slot: 0 });
+
+    let restated: FxRackSnapshot = [slot(&declared, 0.25)].into_iter().collect();
+    assert!(rack.validate_defaults(&restated).is_ok());
+
+    let widened: FxRackSnapshot = [slot(&wider, 2.0)].into_iter().collect();
+    assert_eq!(rack.validate_defaults(&widened), mismatch);
+
+    let shorter: FxRackSnapshot = [vec![]].into_iter().collect();
+    assert_eq!(rack.validate_defaults(&shorter), mismatch);
+
+    let mut escaped = restated;
+    escaped.apply(FxSlotChange::new(0, 0, 2.0), None);
+    assert_eq!(rack.validate_defaults(&escaped), mismatch);
+
+    assert_eq!(
+        rack.validate_defaults(&FxRackSnapshot::default()),
+        Err(FxSlotRefusal::MissingSlot { slot: 0 })
+    );
+}
+
+#[kithara::test]
 fn a_programmed_route_mixes_while_positive_and_closes_the_gate_from_its_crossing() {
     const START: usize = 2 * BLOCK;
     /// Frames from the program's first knot to its last: zero falls between
