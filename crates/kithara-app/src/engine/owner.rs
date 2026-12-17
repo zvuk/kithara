@@ -65,6 +65,7 @@ impl Engine {
             event_bus,
             &config.shutdown,
         );
+        let eq_mode = EqMode::from(config.eq_bands);
         let engine = Self {
             accepted_tempo,
             output_devices: probe_output_devices(),
@@ -75,7 +76,7 @@ impl Engine {
             offline,
             session,
             snapshots,
-            eq_mode: EqMode::default(),
+            eq_mode,
             has_shut_down: false,
             drain: None,
             applied_seq: 0,
@@ -195,6 +196,37 @@ impl Engine {
     fn set_eq_mode(&mut self, mode: EqMode) {
         if self.eq_mode != mode && self.session.set_eq_mode(self.eq_mode, mode) {
             self.eq_mode = mode;
+            #[cfg(not(target_arch = "wasm32"))]
+            self.persist_eq_mode(mode);
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn persist_eq_mode(&self, mode: EqMode) {
+        let Some(preferences) = &self.config.preferences else {
+            return;
+        };
+        match preferences.set(
+            "app.eq_bands",
+            serde_yaml_ng::Value::from(mode.bands().len()),
+        ) {
+            Ok(result) => {
+                drop(task::spawn(async move {
+                    match result.await {
+                        Ok(Ok(_)) => {}
+                        Ok(Err(error)) => error!(%error, "EQ preference write failed"),
+                        Err(error) => error!(%error, "EQ preference writer stopped"),
+                    }
+                }));
+            }
+            Err(error) => error!(%error, "EQ preference write refused"),
+        }
+    }
+
+    pub(super) async fn finish_preferences(&self) {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(preferences) = &self.config.preferences {
+            preferences.flush().await;
         }
     }
 

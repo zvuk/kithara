@@ -5,6 +5,11 @@ run-name: ${{ (inputs.diagnostics || (inputs.test-filter || '') != '') && 'Windo
 # it runs there is a question only a Windows machine answers.
 on:
   workflow_call:
+    inputs:
+      plan:
+        description: Native projection of the frozen shared validation plan.
+        type: string
+        default: ""
     secrets:
       KITHARA_DRM_PROD_KEY:
         required: false
@@ -14,6 +19,10 @@ on:
         required: false
   workflow_dispatch:
     inputs:
+      plan:
+        description: Native projection of the frozen shared validation plan.
+        type: string
+        default: ""
       diagnostics:
         description: Capture native state and existing failure reports without running the acceptance suite.
         type: boolean
@@ -81,8 +90,8 @@ jobs:
     # Set only where a Windows runner is attached, so a copy of this repository
     # without one never starts the job. See .github/workflows/ci.yml.
     if: >-
-      vars.KITHARA_WINDOWS_RUNNER_LABELS != '' && github.actor == github.repository_owner
-      && !inputs.diagnostics && (inputs.test-filter || '') == ''
+      (vars.KITHARA_WINDOWS_RUNNER_LABELS != '' && github.actor == github.repository_owner && !inputs.diagnostics && (inputs.test-filter || '') == '')
+      && (inputs.plan == '' || fromJSON(inputs.plan).admission['.github/workflows/windows.yml::windows'] == true)
     runs-on: ${{ fromJSON(vars.KITHARA_WINDOWS_RUNNER_LABELS) }}
     timeout-minutes: 180
 
@@ -153,6 +162,7 @@ jobs:
   diagnostics:
     name: Windows diagnostics
     if: >-
+      (inputs.plan == '' || fromJSON(inputs.plan).admission['.github/workflows/windows.yml::diagnostics'] == true) &&
       vars.KITHARA_WINDOWS_RUNNER_LABELS != '' && github.actor == github.repository_owner
       && (inputs.diagnostics || (inputs.test-filter || '') != '')
     runs-on: ${{ fromJSON(vars.KITHARA_WINDOWS_RUNNER_LABELS) }}

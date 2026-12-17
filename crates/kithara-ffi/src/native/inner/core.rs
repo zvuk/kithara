@@ -30,9 +30,12 @@ use crate::{
 };
 
 /// The Warp configuration every FFI player starts its tracks on: keylocked on
-/// Apple.
+/// Apple and Android.
 fn player_warp() -> WarpConfig {
-    let keylock = cfg!(all(feature = "apple", target_vendor = "apple"));
+    let keylock = cfg!(any(
+        all(feature = "apple", target_vendor = "apple"),
+        feature = "android"
+    ));
     WarpConfig::builder()
         .maybe_controls(keylock.then_some(WarpControls::builder().pitch(Pitch::HELD).build()))
         .build()
@@ -214,5 +217,21 @@ impl Drop for NativeInner {
             Ok(runtime) => drop(spawn_blocking_on(&runtime, teardown)),
             Err(_) => teardown(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use kithara_test_utils::kithara;
+
+    use super::*;
+
+    #[kithara::test]
+    fn mobile_players_start_with_pitch_holding() {
+        let mobile = cfg!(any(
+            all(feature = "apple", target_vendor = "apple"),
+            feature = "android"
+        ));
+        assert_eq!(player_warp().controls().pitch().keylock(), mobile);
     }
 }

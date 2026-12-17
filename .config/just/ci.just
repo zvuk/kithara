@@ -93,3 +93,12 @@ cache-exec PHASE +ARGS:
 [positional-arguments]
 plan *ARGS:
     just _xtask ci plan "$@"
+
+# Derive committed GitLab admission rules from the catalog.
+[positional-arguments]
+gitlab *ARGS:
+    just _xtask ci gitlab "$@"
+
+# Check the named native manual validation scope.
+gitlab-manual:
+    just _xtask ci gitlab-manual

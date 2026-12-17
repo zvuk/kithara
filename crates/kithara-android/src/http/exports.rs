@@ -24,8 +24,9 @@ extern "system" fn Java_com_kithara_net_NativeHttpCallback_nativeOnResponse(
     handle: jlong,
     status: jint,
     headers: JObjectArray<'_, JString<'_>>,
+    effective_url: JString<'_>,
 ) {
-    env.with_env(|env| callback::on_response(env, handle, status, &headers))
+    env.with_env(|env| callback::on_response(env, handle, status, &headers, &effective_url))
         .resolve::<ThrowRuntimeExAndDefault>();
 }
 

@@ -124,8 +124,8 @@ fn inventory_classifies_every_native_entrypoint_and_existing_lane_owner() {
     let catalog = Catalog::load(&root(), &ext.ci).unwrap();
     assert_eq!(ext.ci.lanes.len(), 70);
     assert_eq!(ext.ci.planning.residuals.len(), 8);
-    assert_eq!(catalog.bindings.len(), 130);
-    assert_eq!(catalog.checks.len(), 97);
+    assert_eq!(catalog.bindings.len(), 134);
+    assert_eq!(catalog.checks.len(), 98);
     let qualification = &catalog.checks["deep-affected-parity"];
     assert!(qualification.kinds.is_empty());
     assert_eq!(
@@ -418,8 +418,13 @@ fn a_digest_does_not_depend_on_serialized_key_order() {
 }
 
 #[test]
-fn execution_contracts_match_the_recorded_legacy_selector() {
-    let ext = KitharaExt::load(&root()).unwrap();
+fn recorded_legacy_contracts_change_only_for_the_corrected_ios_dependency() {
+    let mut ext = KitharaExt::load(&root()).unwrap();
+    let ios = ext.ci.lanes.get_mut("apple-ios").unwrap();
+    assert_eq!(ios.needs, ["apple-xcframework".to_owned()]);
+    // Reconstruct the recorded selector before its missing producer edge was fixed.
+    // Native closure tests below exercise the corrected dependency.
+    ios.needs.clear();
     let expected: BTreeMap<String, String> = serde_json::from_str(include_str!(
         "../../../../tests/fixtures/ci-plan-legacy.json"
     ))
@@ -863,4 +868,237 @@ fn checks_with_path_globs_match_declared_sources_and_existing_targets() {
             );
         }
     }
+}
+
+#[test]
+fn frontend_projections_retain_the_plan_and_only_admit_assigned_checks() {
+    let ext = KitharaExt::load(&root()).unwrap();
+    let catalog = Catalog::load(&root(), &ext.ci).unwrap();
+    let request = plan_request(&["linux-lint"]);
+    let policy = policy(&catalog, &request);
+    let plan = resolve(&catalog, &ext.ci, request, &policy).unwrap();
+    let github =
+        super::frontend::project(&catalog, &ext.ci, &plan, Fleet::Github, None, Some("gate"))
+            .unwrap();
+    let gitlab =
+        super::frontend::project(&catalog, &ext.ci, &plan, Fleet::Gitlab, None, None).unwrap();
+    assert_eq!(github["plan"], gitlab["plan"]);
+    let mut forged = github.clone();
+    for admitted in forged["admission"].as_object_mut().unwrap().values_mut() {
+        *admitted = false.into();
+    }
+    assert!(super::frontend::verify_projection(&github, &forged).is_err());
+    forged["plan"]["generation"] = "f".repeat(64).into();
+    assert!(super::frontend::verify_projection(&github, &forged).is_err());
+    assert!(super::frontend::verify_projection(&github, &github).is_ok());
+    assert_eq!(github["matrix"].as_array().unwrap().len(), 1);
+    assert!(gitlab["matrix"].as_array().unwrap().is_empty());
+    assert_eq!(gitlab["variables"]["KITHARA_ADMIT_LINUX_LINT"], "0");
+    assert_eq!(github["matrix"][0]["tree"], "d".repeat(40));
+    assert_eq!(github["matrix"][0]["kind"], "merge-request");
+    assert!(
+        super::frontend::project(
+            &catalog,
+            &ext.ci,
+            &plan,
+            Fleet::Github,
+            Some("not-an-entrypoint"),
+            None
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn dedicated_native_bindings_preserve_frozen_parameters_and_source_contracts() {
+    let ext = KitharaExt::load(&root()).unwrap();
+    let catalog = Catalog::load(&root(), &ext.ci).unwrap();
+    let mut request = plan_request(&["stress"]);
+    request.parameters.insert(
+        "stress".to_owned(),
+        BTreeMap::from([("tier".to_owned(), "monthly".to_owned())]),
+    );
+    let policy = policy(&catalog, &request);
+    let plan = resolve(&catalog, &ext.ci, request, &policy).unwrap();
+    let projection = super::frontend::project(
+        &catalog,
+        &ext.ci,
+        &plan,
+        Fleet::Github,
+        Some(".github/workflows/stress.yml::execute"),
+        None,
+    )
+    .unwrap();
+    assert_eq!(projection["execute"], true);
+    let jobs = projection["entrypoints"][".github/workflows/stress.yml::execute"]
+        .as_array()
+        .unwrap();
+    assert!(
+        jobs.iter()
+            .all(|job| job["contract"]["contract"]["parameters"]["tier"] == "monthly")
+    );
+    assert!(projection["matrix"].as_array().unwrap().is_empty());
+    assert!(
+        projection["plan"]["checks"]
+            .as_object()
+            .unwrap()
+            .values()
+            .all(|check| check["definition"] == "stress")
+    );
+}
+
+#[test]
+fn native_gitlab_projection_rejects_assigned_unavailable_checks() {
+    let ext = KitharaExt::load(&root()).unwrap();
+    let catalog = Catalog::load(&root(), &ext.ci).unwrap();
+    let request = plan_request(&["windows-arm64"]);
+    let mut placement = policy(&catalog, &request);
+    let plan = resolve(&catalog, &ext.ci, request.clone(), &placement).unwrap();
+    assert!(ext.ci.lanes["windows-arm64"].gitlab.unavailable.is_some());
+    assert!(super::frontend::project(&catalog, &ext.ci, &plan, Fleet::Gitlab, None, None).is_err());
+    for pool in placement.pools.values_mut() {
+        pool.provider = Fleet::Github;
+    }
+    let plan = resolve(&catalog, &ext.ci, request, &placement).unwrap();
+    assert!(super::frontend::project(&catalog, &ext.ci, &plan, Fleet::Github, None, None).is_ok());
+    assert!(super::frontend::project(&catalog, &ext.ci, &plan, Fleet::Gitlab, None, None).is_ok());
+}
+
+#[test]
+fn compact_github_dispatch_projection_stays_well_under_workflow_dispatch_limit() {
+    let ext = KitharaExt::load(&root()).unwrap();
+    let catalog = Catalog::load(&root(), &ext.ci).unwrap();
+    let mut request = plan_request(&[]);
+    request.full = true;
+    let placement = policy(&catalog, &request);
+    let plan = resolve(&catalog, &ext.ci, request.clone(), &placement).unwrap();
+    let github =
+        super::frontend::project(&catalog, &ext.ci, &plan, Fleet::Github, None, None).unwrap();
+    let compact = super::frontend::compact_projection(&github).unwrap();
+
+    let compact_bytes = serde_json::to_string(&compact).unwrap().len();
+    let request_bytes = serde_json::to_string(&request).unwrap().len();
+    let policy_bytes = serde_json::to_string(&placement).unwrap().len();
+    // GitHub workflow_dispatch caps total input payload at 65,535 characters.
+    assert!(
+        compact_bytes < 16_384,
+        "compact dispatch projection too large: {compact_bytes} bytes"
+    );
+    assert!(
+        compact_bytes + request_bytes + policy_bytes < 55_000,
+        "combined workflow_dispatch inputs approach 65,535-byte limit: compact={compact_bytes}, request={request_bytes}, policy={policy_bytes}"
+    );
+    assert!(super::frontend::verify_projection(&github, &compact).is_ok());
+
+    let mut tampered = compact.clone();
+    tampered["admission"][".github/workflows/dispatch.yml::gate"] = false.into();
+    assert!(super::frontend::verify_projection(&github, &tampered).is_err());
+
+    let mut forged_generation = compact;
+    forged_generation["plan"]["generation"] = "f".repeat(64).into();
+    assert!(super::frontend::verify_projection(&github, &forged_generation).is_err());
+}
+
+#[test]
+fn gitlab_env_verification_rejects_forged_admission_flags_and_emits_verified_dotenv() {
+    let ext = KitharaExt::load(&root()).unwrap();
+    let catalog = Catalog::load(&root(), &ext.ci).unwrap();
+    let request = plan_request(&["linux-lint"]);
+    let placement = policy(&catalog, &request);
+    let plan = resolve(&catalog, &ext.ci, request, &placement).unwrap();
+    let gitlab =
+        super::frontend::project(&catalog, &ext.ci, &plan, Fleet::Gitlab, None, None).unwrap();
+
+    let matching: BTreeMap<String, String> = gitlab["variables"]
+        .as_object()
+        .unwrap()
+        .iter()
+        .map(|(key, value)| (key.clone(), value.as_str().unwrap().to_owned()))
+        .collect();
+    assert!(super::frontend::verify_gitlab_vars(&gitlab, &matching).is_ok());
+
+    let mut missing_flag = matching.clone();
+    missing_flag.remove("KITHARA_ADMIT_LINUX_LINT");
+    assert!(super::frontend::verify_gitlab_vars(&gitlab, &missing_flag).is_err());
+
+    let mut forged_flag = matching.clone();
+    forged_flag.insert("KITHARA_ADMIT_LINUX_LINT".to_owned(), "1".to_owned());
+    assert!(super::frontend::verify_gitlab_vars(&gitlab, &forged_flag).is_err());
+
+    let mut unknown_flag = matching.clone();
+    unknown_flag.insert("KITHARA_ADMIT_NONEXISTENT".to_owned(), "1".to_owned());
+    assert!(super::frontend::verify_gitlab_vars(&gitlab, &unknown_flag).is_err());
+
+    let mut forged_kind = matching.clone();
+    forged_kind.insert("KITHARA_PIPELINE_KIND".to_owned(), "main".to_owned());
+    assert!(super::frontend::verify_gitlab_vars(&gitlab, &forged_kind).is_err());
+
+    let mut tampered_pr_tests = matching;
+    tampered_pr_tests.insert(
+        "KITHARA_PR_TESTS".to_owned(),
+        r#"filter = "all()""#.to_owned(),
+    );
+    assert!(super::frontend::verify_gitlab_vars(&gitlab, &tampered_pr_tests).is_err());
+
+    let dotenv = super::frontend::gitlab_dotenv(&gitlab).unwrap();
+    assert!(dotenv.starts_with("KITHARA_PLAN_VERIFIED=1\n"));
+    assert!(dotenv.contains(&format!("KITHARA_PLAN_GENERATION={}\n", plan.generation)));
+    assert!(dotenv.contains("KITHARA_ADMIT_LINUX_LINT=0\n"));
+    assert!(dotenv.contains("KITHARA_PR_TESTS=\n"));
+
+    let mut draft_request = plan_request(&["linux-lint"]);
+    draft_request.kind = PipelineKind::Branch;
+    draft_request.draft_tests = Some(r#"filter = "all()""#.to_owned());
+    let draft_policy = policy(&catalog, &draft_request);
+    let draft_plan = resolve(&catalog, &ext.ci, draft_request, &draft_policy).unwrap();
+    let draft_gitlab =
+        super::frontend::project(&catalog, &ext.ci, &draft_plan, Fleet::Gitlab, None, None)
+            .unwrap();
+    let draft_matching: BTreeMap<String, String> = draft_gitlab["variables"]
+        .as_object()
+        .unwrap()
+        .iter()
+        .map(|(key, value)| (key.clone(), value.as_str().unwrap().to_owned()))
+        .collect();
+    assert!(super::frontend::verify_gitlab_vars(&draft_gitlab, &draft_matching).is_ok());
+
+    let mut missing_draft_tests = draft_matching.clone();
+    missing_draft_tests.remove("KITHARA_PR_TESTS");
+    assert!(super::frontend::verify_gitlab_vars(&draft_gitlab, &missing_draft_tests).is_err());
+
+    let mut forged_draft_tests = draft_matching;
+    forged_draft_tests.insert(
+        "KITHARA_PR_TESTS".to_owned(),
+        r#"filter = "none()""#.to_owned(),
+    );
+    assert!(super::frontend::verify_gitlab_vars(&draft_gitlab, &forged_draft_tests).is_err());
+
+    let draft_dotenv = super::frontend::gitlab_dotenv(&draft_gitlab).unwrap();
+    assert!(draft_dotenv.contains("KITHARA_PR_TESTS=filter = \"all()\"\n"));
+
+    let mut multiline_request = plan_request(&["linux-lint"]);
+    multiline_request.kind = PipelineKind::Branch;
+    multiline_request.draft_tests =
+        Some("packages = [\"kithara-net\"]\nfilter = \"all()\"".to_owned());
+    let multiline_policy = policy(&catalog, &multiline_request);
+    let multiline_plan = resolve(&catalog, &ext.ci, multiline_request, &multiline_policy).unwrap();
+    let multiline_gitlab = super::frontend::project(
+        &catalog,
+        &ext.ci,
+        &multiline_plan,
+        Fleet::Gitlab,
+        None,
+        None,
+    )
+    .unwrap();
+    let multiline_matching: BTreeMap<String, String> = multiline_gitlab["variables"]
+        .as_object()
+        .unwrap()
+        .iter()
+        .map(|(key, value)| (key.clone(), value.as_str().unwrap().to_owned()))
+        .collect();
+    assert!(super::frontend::verify_gitlab_vars(&multiline_gitlab, &multiline_matching).is_ok());
+    let multiline_dotenv = super::frontend::gitlab_dotenv(&multiline_gitlab).unwrap();
+    assert!(multiline_dotenv.starts_with("KITHARA_PLAN_VERIFIED=1\n"));
+    assert!(!multiline_dotenv.contains("KITHARA_PR_TESTS="));
 }

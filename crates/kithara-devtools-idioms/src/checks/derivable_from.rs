@@ -1,5 +1,8 @@
 use anyhow::Result;
-use kithara_devtools_ratchet::{fix::FixOutcome, violation::Violation};
+use kithara_devtools_ratchet::{
+    fix::FixOutcome,
+    violation::{Severity, Violation},
+};
 
 use super::{Check, Context, Fixer, derivable_support, derivable_support::Kind};
 
@@ -29,7 +32,7 @@ impl Check<crate::config::IdiomsConfig> for DerivableFrom {
             ctx,
             Kind::From,
             ctx.config.thresholds.derivable_from.enabled,
-            crate::config::DerivableSeverity::Warn,
+            Severity::Warn,
         )
     }
 }

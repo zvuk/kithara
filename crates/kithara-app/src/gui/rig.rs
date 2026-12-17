@@ -155,9 +155,11 @@ impl Rig {
             plugins,
         );
 
+        let mut engine_config = config.clone();
+        engine_config.eq_bands = EqMode::ThreeBand.bands().len();
         let engine = Engine::new(
             session,
-            config.clone(),
+            engine_config,
             broadcast,
             Arc::clone(&snapshots),
             analysis,

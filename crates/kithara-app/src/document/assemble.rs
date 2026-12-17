@@ -77,6 +77,10 @@ impl AppConfig {
         };
         #[cfg(not(feature = "broadcast"))]
         let broadcast = AppBroadcastConfig::default();
+        #[cfg(not(target_arch = "wasm32"))]
+        let preferences = document
+            .preferences()
+            .map(|preferences| preferences.writer(&runtime));
         let mut downloader_config = {
             let config = DownloaderConfig::for_client(net.clone());
             #[cfg(not(target_arch = "wasm32"))]
@@ -121,6 +125,10 @@ impl AppConfig {
             .tracks(document.tracks().to_vec())
             .maybe_ui_package(ui_package)
             .build();
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            config.preferences = preferences;
+        }
         config.apply(document.app());
         Ok(config)
     }

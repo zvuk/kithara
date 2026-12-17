@@ -9,7 +9,7 @@ use kithara_devtools_context::manifest;
 use kithara_devtools_ratchet::{
     fix::{FixOutcome, SourceRewriter, deletion_range, line_start},
     parse::{collect_scopes, self_ty_name},
-    violation::Violation,
+    violation::{Severity, Violation},
     walker::relative_to,
 };
 use quote::ToTokens;
@@ -28,7 +28,7 @@ use super::{
 };
 #[cfg(test)]
 use crate::config::DerivableGetterConfig;
-use crate::config::{DerivableSeverity, QualifiedDerefRemap};
+use crate::config::QualifiedDerefRemap;
 
 pub(crate) mod consts {
     pub(crate) const ID: &str = "derivable_getter";
@@ -198,11 +198,8 @@ impl Check<crate::config::IdiomsConfig> for DerivableGetter {
     }
 }
 
-fn emit(severity: DerivableSeverity, key: String, message: String) -> Violation {
-    match severity {
-        DerivableSeverity::Warn => Violation::warn(consts::ID, key, message),
-        DerivableSeverity::Deny => Violation::deny(consts::ID, key, message),
-    }
+fn emit(severity: Severity, key: String, message: String) -> Violation {
+    severity.violation(consts::ID, key, message)
 }
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -1581,7 +1578,7 @@ mod tests {
         .len()
     }
 
-    fn emitted_severity(severity: DerivableSeverity) -> Severity {
+    fn emitted_severity(severity: Severity) -> Severity {
         emit(severity, String::new(), String::new()).severity
     }
 

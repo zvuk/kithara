@@ -1,12 +1,9 @@
-use std::fs;
-
 use anyhow::Result;
-use kithara_devtools_ratchet::{violation::Violation, walker::relative_to};
+use kithara_devtools_ratchet::violation::Violation;
 use quote::ToTokens;
 use syn::{Attribute, visit, visit::Visit};
 
 use super::{Check, Context};
-use crate::config::DerivableSeverity;
 
 pub(crate) struct DerivablePatch;
 
@@ -20,21 +17,16 @@ impl Check<crate::config::IdiomsConfig> for DerivablePatch {
         if !config.enabled {
             return Ok(Vec::new());
         }
-        let mut out = Vec::new();
-        for path in ctx.scan.rs_files(ctx.scope)?.iter() {
-            let source = fs::read_to_string(path)?;
-            let relative = relative_to(ctx.workspace_root, path).to_string_lossy();
+        ctx.scan.check_rust_files(ctx.scope, |path, relative, out| {
+            let source = ctx.scan.read_source(path)?;
+            let relative = relative.to_string_lossy();
             for line in check_source(&source) {
                 let key = format!("{relative}:{line}:0");
                 let message = "verbose humantime patch attribute: use #[patch(humantime)]";
-                out.push(match config.severity {
-                    DerivableSeverity::Deny => Violation::deny(self.id(), key, message),
-                    DerivableSeverity::Warn => Violation::warn(self.id(), key, message),
-                });
+                out.push(config.severity.violation(self.id(), key, message));
             }
-        }
-        out.sort_by(|a, b| a.key.cmp(&b.key));
-        Ok(out)
+            Ok(())
+        })
     }
 }
 
