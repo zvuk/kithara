@@ -4,10 +4,6 @@ use ringbuf::traits::Producer;
 
 use crate::format::{FormatChange, ReconfigurePolicy};
 
-const STATE_ACCEPTING: u8 = 1 << 0;
-const STATE_FINISH_REQUESTED: u8 = 1 << 1;
-const STATE_WRITING: u8 = 1 << 2;
-
 /// Shared RT flags for a live stereo PCM intake.
 #[derive(Debug)]
 pub struct LiveIntakeControl {
@@ -19,7 +15,7 @@ impl Default for LiveIntakeControl {
     fn default() -> Self {
         Self {
             generation_overflowed: AtomicBool::new(false),
-            state: AtomicU8::new(STATE_ACCEPTING),
+            state: AtomicU8::new(Self::STATE_ACCEPTING),
         }
     }
 }
@@ -33,11 +29,16 @@ pub struct WriteGuard<'a> {
 
 impl Drop for WriteGuard<'_> {
     fn drop(&mut self) {
-        self.state.fetch_and(!STATE_WRITING, Ordering::Release);
+        self.state
+            .fetch_and(!LiveIntakeControl::STATE_WRITING, Ordering::Release);
     }
 }
 
 impl LiveIntakeControl {
+    const STATE_ACCEPTING: u8 = 1 << 0;
+    const STATE_FINISH_REQUESTED: u8 = 1 << 1;
+    const STATE_WRITING: u8 = 1 << 2;
+
     /// Create an intake that is already accepting PCM.
     #[must_use]
     pub fn new() -> Self {
@@ -46,20 +47,24 @@ impl LiveIntakeControl {
 
     /// Stop accepting PCM and request a drain-to-idle finish.
     pub fn finish(&self) {
-        self.update_state(|state| Some((state & !STATE_ACCEPTING) | STATE_FINISH_REQUESTED));
+        self.update_state(|state| {
+            Some((state & !Self::STATE_ACCEPTING) | Self::STATE_FINISH_REQUESTED)
+        });
     }
 
     /// Whether the intake still accepts PCM writes.
     #[must_use]
     pub fn is_accepting(&self) -> bool {
-        (self.state.load(Ordering::Acquire) & STATE_ACCEPTING) != 0
+        (self.state.load(Ordering::Acquire) & Self::STATE_ACCEPTING) != 0
     }
 
     /// Whether finish was requested, no write is in flight, and PCM is empty.
     #[must_use]
     pub fn is_finished<F: FnOnce() -> bool>(&self, pcm_is_empty: F) -> bool {
         let state = self.state.load(Ordering::Acquire);
-        (state & STATE_FINISH_REQUESTED) != 0 && (state & STATE_WRITING) == 0 && pcm_is_empty()
+        (state & Self::STATE_FINISH_REQUESTED) != 0
+            && (state & Self::STATE_WRITING) == 0
+            && pcm_is_empty()
     }
 
     /// Whether a format-change ring overflow stopped the intake.
@@ -111,7 +116,8 @@ impl LiveIntakeControl {
 
     /// Stop accepting PCM without requesting finish.
     pub fn stop_accepting(&self) {
-        self.state.fetch_and(!STATE_ACCEPTING, Ordering::AcqRel);
+        self.state
+            .fetch_and(!Self::STATE_ACCEPTING, Ordering::AcqRel);
     }
 
     /// Claim the write latch for a non-empty block.
@@ -134,8 +140,8 @@ impl LiveIntakeControl {
     #[must_use]
     pub fn try_enter_write(&self) -> Option<WriteGuard<'_>> {
         self.update_state(|state| {
-            ((state & STATE_ACCEPTING) != 0 && (state & STATE_WRITING) == 0)
-                .then_some(state | STATE_WRITING)
+            ((state & Self::STATE_ACCEPTING) != 0 && (state & Self::STATE_WRITING) == 0)
+                .then_some(state | Self::STATE_WRITING)
         })
         .then(|| WriteGuard { state: &self.state })
     }
