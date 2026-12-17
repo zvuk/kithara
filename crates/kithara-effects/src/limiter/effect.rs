@@ -208,7 +208,7 @@ impl PeakLimiter {
 
     /// Move to `sample_rate` in the storage taken by [`new`](Self::new) and restart from
     /// unity gain and empty history, as a limiter built at that rate, its ceiling and its
-    /// switch at their targets.
+    /// switch at their targets; a switch so brought to rest off ends the reported interval.
     ///
     /// # Errors
     /// Returns [`LimiterError::Latency`] when the latency at `sample_rate` is longer than at
@@ -238,9 +238,8 @@ impl PeakLimiter {
         self.latency = frames;
         self.envelope = Self::release_envelope(self.config, sample_rate);
         self.glide.retune(sample_rate);
-        self.glide.finish();
         self.bypass.update_sample_rate(sample_rate);
-        self.bypass.reset_to_target();
+        self.finish_controls();
         self.detector.reset();
         if let Some(delay) = self.delay.as_mut() {
             delay.reset();
@@ -290,8 +289,11 @@ impl PeakLimiter {
     }
 
     /// Delay the common prefix by the latency and apply linked gains, without allocation,
-    /// setting each of `controls`, in frame order, from its frame: the detector sees the
-    /// whole block however the controls split it. An empty `controls` keeps those in force.
+    /// setting each of `controls`, in their order, from its frame: the detector sees the
+    /// whole block however the controls split it. A control's frame is clamped into the
+    /// block: one before the frame of the control ahead of it holds from that frame, and
+    /// one at or past the end of the block from the first frame of the next block. An
+    /// empty `controls` keeps those in force.
     /// Keep sanitized current and raw future separate until pre-gain history is recorded.
     /// With a lookahead every frame keeps its reconstructed peak, since a ceiling set later
     /// may fall under it before it leaves; without one a block whose reconstruction cannot
@@ -390,6 +392,18 @@ impl PeakLimiter {
                     .fold(self.lowest, |lowest, gain| lowest.min(*gain));
             }
         }
+        self.end_interval_if_off();
+    }
+
+    /// Bring the ceiling and the switch to their targets.
+    fn finish_controls(&mut self) {
+        self.glide.finish();
+        self.bypass.reset_to_target();
+        self.end_interval_if_off();
+    }
+
+    /// End the reported interval once the switch rests off.
+    fn end_interval_if_off(&mut self) {
         if self.off() {
             self.lowest = 1.0;
             self.restarted = true;
@@ -500,7 +514,8 @@ impl PeakLimiter {
     }
 
     /// Reset the gain envelope to unity, forget detector, peak and delayed-input history,
-    /// and bring the ceiling and the switch to their targets.
+    /// and bring the ceiling and the switch to their targets; a switch so brought to rest
+    /// off ends the reported interval.
     pub fn reset(&mut self) {
         self.envelope.reset();
         self.window.reset();
@@ -508,8 +523,7 @@ impl PeakLimiter {
         if let Some(delay) = self.delay.as_mut() {
             delay.reset();
         }
-        self.glide.finish();
-        self.bypass.reset_to_target();
+        self.finish_controls();
     }
 }
 

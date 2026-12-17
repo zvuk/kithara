@@ -139,14 +139,19 @@ fn ceilings(frames: usize, controls: &[(usize, Control)]) -> Vec<f32> {
         .collect()
 }
 
-/// The first output frame of `plane` whose true peak, the interval up to the
-/// next frame included, exceeds the ceiling of either frame by more than
-/// [`TOLERANCE_DB`]: the frame, its peak and its ceiling.
-fn over_ceiling(plane: &[f32], ceilings: &[f32]) -> Option<(usize, f32, f32)> {
+/// The first output frame of `plane` in `frames` whose true peak, the interval
+/// up to the next frame included, exceeds the ceiling of either frame by more
+/// than [`TOLERANCE_DB`]: the frame, its peak and its ceiling.
+fn over_ceiling(
+    plane: &[f32],
+    ceilings: &[f32],
+    frames: Range<usize>,
+) -> Option<(usize, f32, f32)> {
     let margin = 10.0_f32.powf(TOLERANCE_DB / 20.0);
-    reconstructed_peaks(plane, 0..plane.len() - TAIL)
-        .enumerate()
-        .map(|(frame, peak)| (frame, peak, ceilings[frame].max(ceilings[frame + 1])))
+    let start = frames.start;
+    reconstructed_peaks(plane, frames)
+        .zip(start..)
+        .map(|(peak, frame)| (frame, peak, ceilings[frame].max(ceilings[frame + 1])))
         .find(|(_, peak, ceiling)| *peak > ceiling * margin)
 }
 
@@ -281,6 +286,65 @@ fn limiter_control_a_ceiling_step_reaches_its_target_in_5_ms_without_a_click() {
     }
 }
 
+/// A step between the lowest ceilings glides as long and as smoothly as one
+/// near full scale: a constant the limiter always cuts follows it and keeps
+/// its true peak under the ceiling of each frame.
+#[kithara::test(native)]
+fn limiter_control_a_step_near_the_lowest_ceiling_glides_over_5_ms() {
+    const DOWN: usize = 4_837;
+    const UP: usize = 9_611;
+    const FRAMES: usize = 19_200;
+    const ABOVE: f32 = 0.00175;
+    let lowest = f32::from(Ceiling::MIN);
+    let controls = [
+        (0, Control::Ceiling(ABOVE)),
+        (DOWN, Control::Ceiling(lowest)),
+        (UP, Control::Ceiling(ABOVE)),
+    ];
+    let ceilings = ceilings(FRAMES, &controls);
+    for (lookahead_ms, latency) in lookaheads() {
+        let mut limiter = limiter(lookahead_ms);
+        let (mut left, mut right) = (vec![DRIVE; FRAMES], vec![-DRIVE; FRAMES]);
+        run(&mut limiter, &mut left, &mut right, &controls);
+        let gain: Vec<f32> = left.iter().map(|sample| sample / DRIVE).collect();
+
+        let above = gain[DOWN - 1];
+        assert!(
+            db(above * DRIVE / ABOVE).abs() < 0.01,
+            "before the step the drive is cut to its ceiling: {above}"
+        );
+        assert!(
+            gain[DOWN] < above,
+            "the step starts on its own frame, lookahead {latency}"
+        );
+        let settled = gain[DOWN + TRANSITION_FRAMES];
+        assert!(
+            gain[DOWN + TRANSITION_FRAMES..UP]
+                .iter()
+                .all(|gain| *gain == settled),
+            "the lowest ceiling holds from 5 ms after the step, lookahead {latency}"
+        );
+        assert!(
+            settled * DRIVE <= lowest && db(settled * DRIVE / lowest) > -0.01,
+            "the drive is cut to the lowest ceiling and no further: {}",
+            settled * DRIVE
+        );
+        let steepest = steepest(&gain[DOWN - 1..UP]);
+        assert!(
+            steepest < (above - settled) / 20.0,
+            "no neighbouring gains step by more than a twentieth of the move, lookahead \
+             {latency}: {steepest}"
+        );
+        for (name, plane) in [("left", &left), ("right", &right)] {
+            assert_eq!(
+                over_ceiling(plane, &ceilings, DOWN - 1..FRAMES - TAIL),
+                None,
+                "{name}: a frame over its ceiling, lookahead {latency}"
+            );
+        }
+    }
+}
+
 /// Each output frame holds its true peak under the ceiling of its own frame:
 /// with a lookahead in caller blocks of any length, without one in callback
 /// blocks. In blocks of a single frame the detector without a lookahead sees no
@@ -307,7 +371,7 @@ fn limiter_control_a_moving_ceiling_bounds_the_true_peak_of_a_loud_mix() {
         run_in(blocks, &mut limiter, &mut left, &mut right, &controls);
         for (name, plane) in [("left", &left), ("right", &right)] {
             assert_eq!(
-                over_ceiling(plane, &ceilings),
+                over_ceiling(plane, &ceilings, 0..FRAMES - TAIL),
                 None,
                 "{name}: a frame over its ceiling, lookahead {latency}"
             );
@@ -388,12 +452,71 @@ fn limiter_control_a_moving_ceiling_bounds_the_true_peak_of_the_stress_corpus(
             run_in(blocks, &mut limiter, &mut left, &mut right, &controls);
             for (name, plane) in [("left", &left), ("right", &right)] {
                 assert_eq!(
-                    over_ceiling(plane, &ceilings),
+                    over_ceiling(plane, &ceilings, 0..FRAMES - TAIL),
                     None,
                     "{signal}, {name}: a frame over its ceiling, lookahead {latency}"
                 );
             }
         }
+    }
+}
+
+/// A control holds from its frame clamped into its block: one before the
+/// control ahead of it from that one's frame, one at or past the end of the
+/// block from the first frame of the next.
+#[kithara::test(native)]
+fn limiter_control_controls_out_of_order_or_past_the_block_clamp_into_it() {
+    const BLOCK: usize = 128;
+    let lowered = |from| LimiterControls {
+        from,
+        ceiling: ceiling(low()),
+        enabled: true,
+    };
+    let high = |from| LimiterControls {
+        from,
+        ceiling: ceiling(HIGH),
+        enabled: true,
+    };
+    for (lookahead_ms, latency) in lookaheads() {
+        let render = |blocks: &[(usize, &[LimiterControls])]| -> Vec<u32> {
+            let mut limiter = limiter(lookahead_ms);
+            let frames = blocks.iter().map(|(frames, _)| frames).sum();
+            let mut left = loud_mix(frames, 1.0, 0.0);
+            let mut right = loud_mix(frames, 1.0, 1.0);
+            let mut start = 0;
+            for (frames, controls) in blocks {
+                let end = start + frames;
+                limiter.process_planar(
+                    &mut [&mut left[start..end], &mut right[start..end]],
+                    controls.iter().copied(),
+                );
+                start = end;
+            }
+            left.iter()
+                .chain(&right)
+                .map(|sample| sample.to_bits())
+                .collect()
+        };
+        let unchanged = render(&[(BLOCK, &[]), (BLOCK, &[])]);
+        let next = render(&[(BLOCK, &[]), (BLOCK, &[lowered(0)])]);
+        assert_ne!(next, unchanged, "the lowered ceiling cuts the mix");
+        assert_eq!(
+            render(&[(BLOCK, &[lowered(300)]), (BLOCK, &[])]),
+            next,
+            "a control past its block holds from the next block, lookahead {latency}"
+        );
+        assert_eq!(
+            render(&[(BLOCK, &[]), (0, &[lowered(0)]), (BLOCK, &[])]),
+            next,
+            "an empty block hands its controls to the next, lookahead {latency}"
+        );
+        let in_order = render(&[(BLOCK, &[high(100), lowered(100)]), (BLOCK, &[])]);
+        assert_ne!(in_order, unchanged, "the lowered ceiling cuts the mix");
+        assert_eq!(
+            render(&[(BLOCK, &[high(100), lowered(50)]), (BLOCK, &[])]),
+            in_order,
+            "a control before the one ahead holds from that one's frame, lookahead {latency}"
+        );
     }
 }
 
@@ -667,5 +790,45 @@ fn limiter_control_resting_off_inside_a_block_ends_the_interval_there() {
         limiter.take_lowest_gain(),
         LowestGain::Restarted(since),
         "the interval starts where the switch rested off"
+    );
+}
+
+/// Bringing the switch to rest off, as a retune or a reset does on its way
+/// off, ends the reported interval as resting off inside a block does.
+#[kithara::test(native)]
+fn limiter_control_a_switch_brought_to_rest_off_ends_the_interval() {
+    const BLOCK: usize = 512;
+    let report_after = |rest: &dyn Fn(&mut PeakLimiter)| {
+        let mut limiter = limiter(0.0);
+        let deep = process(&mut limiter, DRIVE, BLOCK);
+        assert!(deep < 1.0, "the drive is cut: {deep}");
+        limiter.set_enabled(false);
+        process(&mut limiter, DRIVE, TRANSITION_FRAMES / 2);
+        rest(&mut limiter);
+        let (mut left, mut right) = (vec![0.25; BLOCK], vec![0.25; BLOCK]);
+        limiter.process_planar(
+            &mut [&mut left, &mut right],
+            [LimiterControls {
+                from: 0,
+                ceiling: ceiling(HIGH),
+                enabled: true,
+            }],
+        );
+        limiter.take_lowest_gain()
+    };
+    assert_eq!(
+        report_after(&|limiter| {
+            let rate = NonZeroU32::new(RATE).expect("rate is non-zero");
+            limiter
+                .retune(rate)
+                .expect("the rate the limiter was built for fits");
+        }),
+        LowestGain::Restarted(1.0),
+        "a retune that rests the switch off ends the unread interval"
+    );
+    assert_eq!(
+        report_after(&PeakLimiter::reset),
+        LowestGain::Restarted(1.0),
+        "a reset that rests the switch off ends the unread interval"
     );
 }
