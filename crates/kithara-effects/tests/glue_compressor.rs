@@ -177,7 +177,9 @@ fn glue_compressor_controls_are_ranged_and_amount_changes_are_continuous() {
     let input = vec![0.75; 8000];
     let active = render(&mut effect, [&input, &input], 37);
     assert!((active[0][0] - 0.75).abs() < 0.001);
-    assert!(active[0].windows(2).all(|w| (w[1] - w[0]).abs() < 0.001));
+    // The 30 ms attack is the fastest legal gain movement: taking this input
+    // to the 6 dB cap moves at most 0.0015 per sample at 8 kHz.
+    assert!(active[0].windows(2).all(|w| (w[1] - w[0]).abs() < 0.002));
     effect
         .set(FxParamChange {
             index: 0,
