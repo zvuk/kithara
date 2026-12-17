@@ -109,10 +109,11 @@ where
             }
             result
         });
+        let headers = self.config.headers_for(&url);
         Some(
             FetchCmd::get(url)
                 .cancel(cancel)
-                .maybe_headers(self.config.headers.clone())
+                .maybe_headers(headers)
                 .writer(writer_fn)
                 .on_slow(on_slow)
                 .demand(demand)

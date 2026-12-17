@@ -5,6 +5,7 @@ use kithara_config::Config;
 use kithara_derive::Patch;
 use kithara_platform::time::Duration;
 use serde::{Deserialize, Deserializer};
+use url::Url;
 
 use crate::error::{NetError, Retryability};
 
@@ -101,12 +102,96 @@ pub enum ImpersonatePreset {
     Chrome,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+fn is_sensitive_header(lower_name: &str) -> bool {
+    matches!(
+        lower_name,
+        "authorization"
+            | "proxy-authorization"
+            | "cookie"
+            | "set-cookie"
+            | "x-auth-token"
+            | "x-api-key"
+    )
+}
+
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct Headers {
     inner: HashMap<String, (String, String)>,
 }
 
+impl fmt::Debug for Headers {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut entries: Vec<(&str, &str)> = self
+            .inner
+            .iter()
+            .map(|(lower, (name, value))| {
+                let shown = if is_sensitive_header(lower) {
+                    "[REDACTED]"
+                } else {
+                    value.as_str()
+                };
+                (name.as_str(), shown)
+            })
+            .collect();
+        entries.sort_unstable_by_key(|(name, _)| *name);
+        let mut map = f.debug_map();
+        for (name, value) in entries {
+            map.entry(&name, &value);
+        }
+        map.finish()
+    }
+}
+
 impl Headers {
+    /// Returns headers safe to send to `target` when configured for `origin_url`.
+    ///
+    /// Sensitive credential headers are retained only when `target` shares the
+    /// exact origin (scheme, host, and port) of `origin_url`. Returns `None`
+    /// when no headers remain.
+    #[must_use]
+    pub fn for_target(&self, origin_url: &Url, target: &Url) -> Option<Self> {
+        if origin_url.origin() == target.origin() {
+            return (!self.is_empty()).then(|| self.clone());
+        }
+        let inner: HashMap<String, (String, String)> = self
+            .inner
+            .iter()
+            .filter(|(lower, _)| !is_sensitive_header(lower))
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        (!inner.is_empty()).then_some(Self { inner })
+    }
+
+    /// Returns an opaque deterministic cache discriminator when any sensitive
+    /// credential header is present, or `None` for unauthenticated headers.
+    #[must_use]
+    pub fn sensitive_fingerprint(&self) -> Option<String> {
+        let mut sensitive: Vec<(&str, &str)> = self
+            .inner
+            .iter()
+            .filter(|(lower, _)| is_sensitive_header(lower))
+            .map(|(lower, (_, value))| (lower.as_str(), value.as_str()))
+            .collect();
+        if sensitive.is_empty() {
+            return None;
+        }
+        sensitive.sort_unstable();
+        let mut hash: u128 = 0x6c62_272e_07bb_0142_62b8_2175_6295_c58d;
+        for (name, value) in sensitive {
+            for byte in name
+                .as_bytes()
+                .iter()
+                .chain(std::iter::once(&0_u8))
+                .chain(value.as_bytes())
+                .chain(std::iter::once(&0xff_u8))
+            {
+                hash ^= u128::from(*byte);
+                hash = hash.wrapping_mul(0x0000_0000_0100_0000_0000_0000_0000_013b);
+            }
+        }
+        Some(format!("auth:{hash:032x}"))
+    }
+
     #[must_use]
     pub fn get(&self, key: &str) -> Option<&str> {
         self.inner
@@ -501,6 +586,87 @@ mod tests {
     ) {
         assert_eq!(headers.get(lookup), Some(value));
         assert_eq!(headers.iter().collect::<Vec<_>>(), entries);
+    }
+
+    #[kithara::test]
+    fn headers_debug_redacts_sensitive_values() {
+        let canary = "Bearer canary-secret-token-9911";
+        let mut headers = Headers::default();
+        headers.insert("Authorization", canary);
+        headers.insert("Cookie", "session=cookie-secret-9911");
+        headers.insert("Proxy-Authorization", "Basic proxy-secret-9911");
+        headers.insert("X-Auth-Token", "zvuk-secret-9911");
+        headers.insert("User-Agent", "kithara-test");
+
+        let rendered = format!("{headers:?}");
+        assert!(!rendered.contains("canary-secret-token-9911"), "{rendered}");
+        assert!(!rendered.contains("cookie-secret-9911"), "{rendered}");
+        assert!(!rendered.contains("proxy-secret-9911"), "{rendered}");
+        assert!(!rendered.contains("zvuk-secret-9911"), "{rendered}");
+        assert!(rendered.contains("[REDACTED]"), "{rendered}");
+        assert!(rendered.contains("kithara-test"), "{rendered}");
+    }
+
+    #[kithara::test]
+    fn headers_for_target_strips_sensitive_fields_cross_origin() {
+        let mut headers = Headers::default();
+        headers.insert("Authorization", "Bearer origin-secret");
+        headers.insert("Cookie", "sid=123");
+        headers.insert("Proxy-Authorization", "Basic abc");
+        headers.insert("X-Custom", "keep");
+
+        let origin = Url::parse("https://playlist.example:443/master.m3u8").unwrap();
+        let same_origin = Url::parse("https://playlist.example/seg0.ts").unwrap();
+        let other_host = Url::parse("https://cdn.other.example/seg0.ts").unwrap();
+        let other_port = Url::parse("https://playlist.example:8443/seg0.ts").unwrap();
+
+        let same = headers
+            .for_target(&origin, &same_origin)
+            .expect("same-origin headers");
+        assert_eq!(same.get("authorization"), Some("Bearer origin-secret"));
+        assert_eq!(same.get("x-custom"), Some("keep"));
+
+        for cross in [other_host, other_port] {
+            let filtered = headers
+                .for_target(&origin, &cross)
+                .expect("non-sensitive header remains");
+            assert_eq!(filtered.get("authorization"), None);
+            assert_eq!(filtered.get("cookie"), None);
+            assert_eq!(filtered.get("proxy-authorization"), None);
+            assert_eq!(filtered.get("x-custom"), Some("keep"));
+        }
+
+        let mut only_auth = Headers::default();
+        only_auth.insert("Authorization", "Bearer only");
+        assert_eq!(
+            only_auth.for_target(
+                &origin,
+                &Url::parse("https://cdn.other.example/seg0.ts").unwrap()
+            ),
+            None
+        );
+    }
+
+    #[kithara::test]
+    fn sensitive_fingerprint_is_opaque_and_distinguishes_accounts() {
+        let mut plain = Headers::default();
+        plain.insert("User-Agent", "kithara");
+        assert_eq!(plain.sensitive_fingerprint(), None);
+
+        let mut account_a = Headers::default();
+        account_a.insert("Authorization", "Bearer secret-account-a");
+        let mut account_b = Headers::default();
+        account_b.insert("Authorization", "Bearer secret-account-b");
+
+        let fp_a = account_a
+            .sensitive_fingerprint()
+            .expect("account A fingerprint");
+        let fp_b = account_b
+            .sensitive_fingerprint()
+            .expect("account B fingerprint");
+        assert_ne!(fp_a, fp_b);
+        assert!(!fp_a.contains("secret-account-a"));
+        assert!(!fp_b.contains("secret-account-b"));
     }
 
     #[cfg(not(target_arch = "wasm32"))]

@@ -7,7 +7,6 @@
         "zvuk.node.search": "Search",
         "zvuk.node.liked": "Liked tracks",
         "zvuk.node.playlists": "Playlists",
-        "zvuk.status.not_connected": "No Zvuk account is connected",
         "zvuk.search.scope.tracks": "Tracks",
         "zvuk.search.scope.artists": "Artists",
         "zvuk.search.scope.albums": "Albums",

@@ -681,3 +681,75 @@ async fn a_lost_reaction_is_sent_once_and_a_lost_read_is_resent() {
     );
     assert!(requests.load(Ordering::SeqCst) > 1);
 }
+
+#[kithara::test]
+#[case::unauthorized(401, kithara_app_library::SourceFault::AuthExpired)]
+#[case::unavailable(
+    404,
+    kithara_app_library::SourceFault::Refused(kithara_app_library::RefusalReason::Unavailable)
+)]
+#[case::rate_limited(429, kithara_app_library::SourceFault::RateLimited { retry_after_secs: None })]
+#[case::outage(
+    503,
+    kithara_app_library::SourceFault::Refused(kithara_app_library::RefusalReason::ServiceRefused)
+)]
+async fn http_failures_keep_their_source_fault(
+    #[case] status: u16,
+    #[case] fault: kithara_app_library::SourceFault,
+) {
+    let client = mock_client(failing(NetError::Status {
+        status: NonZeroU16::new(status).expect("test status is nonzero"),
+        url: None,
+        body: None,
+        retry_after_secs: None,
+    }));
+    let error = client
+        .search(&token(), "test", SearchScope::Tracks, None)
+        .await
+        .unwrap_err();
+    assert_eq!(kithara_app_library::SourceFault::from(&error), fault);
+}
+
+#[kithara::test]
+async fn a_disconnected_transport_is_connectivity_without_message_inference() {
+    let client = mock_client(failing(NetError::Network("401 expired".to_owned())));
+    let error = client
+        .search(&token(), "test", SearchScope::Tracks, None)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        kithara_app_library::SourceFault::from(&error),
+        kithara_app_library::SourceFault::Connectivity
+    );
+}
+
+#[kithara::test]
+#[case::direct_429(false)]
+#[case::retry_exhausted_429(true)]
+async fn rate_limited_retry_after_propagates_for_direct_and_nested_429(#[case] nested: bool) {
+    let base = NetError::Status {
+        status: NonZeroU16::new(429).expect("429 is nonzero"),
+        url: None,
+        body: None,
+        retry_after_secs: Some(30),
+    };
+    let net_error = if nested {
+        NetError::RetryExhausted {
+            max_retries: 3,
+            source: Box::new(base),
+        }
+    } else {
+        base
+    };
+    let client = mock_client(failing(net_error));
+    let error = client
+        .search(&token(), "test", SearchScope::Tracks, None)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        kithara_app_library::SourceFault::from(&error),
+        kithara_app_library::SourceFault::RateLimited {
+            retry_after_secs: Some(30),
+        }
+    );
+}
