@@ -202,7 +202,7 @@ pub(crate) const CONTROL_CENSUS: &[(&str, Paints, &str)] = &[
         Paints::Yes,
         r#"Swatch(id: "control", role: Accent, label: "ACCENT")"#,
     ),
-    ("DeckTag", Paints::Yes, r#"DeckTag(id: "control", deck: A)"#),
+    ("DeckTag", Paints::Yes, r#"DeckTag(id: "control", deck: a)"#),
     (
         "Cell",
         Paints::Yes,

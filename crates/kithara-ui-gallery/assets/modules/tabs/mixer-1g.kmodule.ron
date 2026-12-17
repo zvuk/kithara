@@ -15,13 +15,13 @@
                     Include(
                         id: "a",
                         source: "mixer/strip.kmodule.ron",
-                        with: { "mode": "xone", "deck": "a", "letter": "A", "side": "left" },
+                        with: { "mode": "xone", "deck": "a", "side": "left" },
                     ),
                     Divider(id: "between-strips", size: (w: Fixed(1.0), h: Fill)),
                     Include(
                         id: "b",
                         source: "mixer/strip.kmodule.ron",
-                        with: { "mode": "xone", "deck": "b", "letter": "B", "side": "right" },
+                        with: { "mode": "xone", "deck": "b", "side": "right" },
                     ),
                 ],
             ),

@@ -15,7 +15,7 @@
                 write_loop_start: Command(id: "deck.transport.loop_start", with: { "deck": "$deck" }),
                 write_loop_end: Command(id: "deck.transport.loop_end", with: { "deck": "$deck" }),
             ),
-            Include(id: "transport", source: "deck/transport.kmodule.ron", with: { "deck": "$deck", "letter": "A" }),
+            Include(id: "transport", source: "deck/transport.kmodule.ron", with: { "deck": "$deck" }),
             Slot(id: "extra-controls"),
         ],
     ),

@@ -222,8 +222,11 @@ pub enum ChipStyle {
     Routing,
 }
 
-/// The four decks the interface names, keyed by letter.
+/// The four decks a document spells by id (`a`, `b`, `c`, `d`).
+///
+/// A tag draws the upper-case letter.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
 #[non_exhaustive]
 pub enum Deck {
     A,

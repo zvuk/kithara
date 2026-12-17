@@ -762,7 +762,7 @@ pub enum ControlNode {
         id: NodeId,
         #[serde(default)]
         size: Option<SizeSpec>,
-        /// The deck this tag names; a template may pass it as `"$letter"`.
+        /// The deck this tag names; a template passes it as `"$deck"`.
         deck: Param<Deck>,
         /// Binds the flag that names the tempo master.
         #[serde(default)]

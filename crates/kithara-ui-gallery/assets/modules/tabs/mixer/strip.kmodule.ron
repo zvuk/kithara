@@ -2,7 +2,7 @@
     schema: "kithara.module",
     version: 1,
     id: "gallery-mixer-strip",
-    parameters: ["mode", "deck", "letter", "side"],
+    parameters: ["mode", "deck", "side"],
     root: Row(
         side: "$side",
         gap: 0.0,
@@ -34,7 +34,7 @@
                     DeckTag(
                         id: "channel",
                         size: (w: Fixed(28.0), h: Fixed(24.0)),
-                        deck: "$letter",
+                        deck: "$deck",
                     ),
                     Button(
                         id: "cue",

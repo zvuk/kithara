@@ -175,7 +175,7 @@ pub(crate) mod consts {
         },
         Scenario {
             name: "DeckTag",
-            control: r#"DeckTag(id: "control", deck: A)"#,
+            control: r#"DeckTag(id: "control", deck: a)"#,
             interaction: Interaction::DataChange,
         },
         Scenario {

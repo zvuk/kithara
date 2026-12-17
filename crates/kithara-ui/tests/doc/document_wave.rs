@@ -44,7 +44,7 @@ fn studio_layout() -> &'static str {
         root: Module(
             instance: "deck-a",
             source: "modules/wave-document.kmodule.ron",
-            with: { "deck": "a", "letter": "A" },
+            with: { "deck": "a" },
         ),
     )"#
 }

@@ -7,7 +7,7 @@
             Include(
                 id: "a",
                 source: "deck/overview-row.kmodule.ron",
-                with: { "deck": "a", "letter": "A" },
+                with: { "deck": "a" },
             ),
         ],
     ),

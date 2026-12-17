@@ -577,10 +577,11 @@ fn the_micro_bar_reveals_its_cells_as_the_window_widens() {
             [
                 ((0.0, None), "micro-bar/menu/pop"),
                 ((0.0, None), "micro-bar/play"),
-                ((590.0, None), "micro-bar/summary"),
+                ((0.0, None), "micro-bar/tag"),
+                ((599.0, None), "micro-bar/summary"),
                 ((0.0, Some(350.0)), "micro-bar/drag"),
                 ((350.0, None), "micro-bar/wave"),
-                ((674.0, None), "micro-bar/speaker"),
+                ((698.0, None), "micro-bar/speaker"),
                 ((440.0, None), "micro-bar/remain"),
                 ((0.0, None), "micro-bar/settings-open"),
                 ((0.0, None), "micro-bar/window-block"),
@@ -667,7 +668,7 @@ fn the_window_minimum_holds_the_micro_bar() {
 
         assert_eq!(
             ui.min,
-            SizeSpec::new(Dim::Fixed(259.0), Dim::Fixed(42.0)),
+            SizeSpec::new(Dim::Fixed(283.0), Dim::Fixed(42.0)),
             "{layout:?}",
         );
         assert_eq!(
@@ -1345,6 +1346,10 @@ fn every_laid_out_deck_takes_dropped_tracks() {
 fn deck_tags_name_their_deck() {
     for layout in LAYOUTS {
         let ui = compile_ui(layout).unwrap();
+        let running = match layout {
+            DeckLayout::Single => ["a"].as_slice(),
+            DeckLayout::Dual => ["a", "b"].as_slice(),
+        };
         let mut seen = 0_usize;
         each_node(&ui, &mut |node| {
             if let ExpandedNode::Control {
@@ -1361,12 +1366,23 @@ fn deck_tags_name_their_deck() {
                     Deck::D => "d",
                     _ => panic!("a deck tag names A, B, C, or D"),
                 };
-                let named = format!("deck-{id}");
                 assert!(
-                    path.split('/')
-                        .any(|segment| segment == id || segment == named),
-                    "{layout:?}: deck {id} tag at `{path}` does not name that deck"
+                    running.contains(&id),
+                    "{layout:?}: deck {id} tag at `{path}` names a deck this layout does not run"
                 );
+                if let Some(named) = path.split('/').find_map(|segment| {
+                    if matches!(segment, "a" | "b" | "c" | "d") {
+                        return Some(segment);
+                    }
+                    segment
+                        .strip_prefix("deck-")
+                        .filter(|rest| matches!(*rest, "a" | "b" | "c" | "d"))
+                }) {
+                    assert_eq!(
+                        id, named,
+                        "{layout:?}: deck {id} tag at `{path}` does not name that deck"
+                    );
+                }
                 seen += 1;
             }
         });
@@ -3099,25 +3115,25 @@ mod strip_geometry {
                     Include(
                         id: "a",
                         source: "app-strip.kmodule.ron",
-                        with: { "deck": "a", "letter": "A", "side": "left" },
+                        with: { "deck": "a", "side": "left" },
                     ),
                     Divider(id: "between-a-c", size: (w: Fixed(1.0), h: Fill)),
                     Include(
                         id: "c",
                         source: "app-strip.kmodule.ron",
-                        with: { "deck": "c", "letter": "C", "side": "left" },
+                        with: { "deck": "c", "side": "left" },
                     ),
                     Divider(id: "crossfader-axis", size: (w: Fixed(1.0), h: Fill)),
                     Include(
                         id: "b",
                         source: "app-strip.kmodule.ron",
-                        with: { "deck": "b", "letter": "B", "side": "right" },
+                        with: { "deck": "b", "side": "right" },
                     ),
                     Divider(id: "between-b-d", size: (w: Fixed(1.0), h: Fill)),
                     Include(
                         id: "d",
                         source: "app-strip.kmodule.ron",
-                        with: { "deck": "d", "letter": "D", "side": "right" },
+                        with: { "deck": "d", "side": "right" },
                     ),
                 ],
             ),

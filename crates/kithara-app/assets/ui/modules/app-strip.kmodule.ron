@@ -2,7 +2,7 @@
     schema: "kithara.module",
     version: 1,
     id: "app-strip",
-    parameters: ["deck", "letter", "side"],
+    parameters: ["deck", "side"],
     root: Row(
         side: "$side",
         gap: 0.0,
@@ -22,7 +22,9 @@
                     DeckTag(
                         id: "channel",
                         size: (w: Fixed(28.0), h: Fixed(24.0)),
-                        deck: "$letter",
+                        deck: "$deck",
+                        master: Telemetry(id: "deck.focused", with: { "deck": "$deck" }),
+                        active: Telemetry(id: "deck.playback.playing", with: { "deck": "$deck" }),
                     ),
                 ],
             ),

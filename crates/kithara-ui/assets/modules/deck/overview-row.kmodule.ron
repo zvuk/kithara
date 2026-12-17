@@ -3,7 +3,7 @@
     version: 1,
     id: "deck-overview-row",
     chrome: Plain,
-    parameters: ["deck", "letter"],
+    parameters: ["deck"],
     root: Row(
         gap: 0.0,
         size: (w: Fill, h: Fixed(40.0)),
@@ -17,8 +17,9 @@
                     DeckTag(
                         id: "tag",
                         size: (w: Fill, h: Fill),
-                        deck: "$letter",
-                        active: Telemetry(id: "deck.focused", with: { "deck": "$deck" }),
+                        deck: "$deck",
+                        master: Telemetry(id: "deck.focused", with: { "deck": "$deck" }),
+                        active: Telemetry(id: "deck.playback.playing", with: { "deck": "$deck" }),
                     ),
                 ],
             ),

@@ -21,7 +21,14 @@
                 read: Telemetry(id: "deck.playback.playing", with: { "deck": "$deck" }),
                 write: Command(id: "deck.transport.toggle_play", with: { "deck": "$deck" }),
             ),
-            Reveal(from: 590.0, child: Row(
+            DeckTag(
+                id: "tag",
+                size: (w: Fixed(24.0), h: Fill),
+                deck: "$deck",
+                master: Telemetry(id: "deck.focused", with: { "deck": "$deck" }),
+                active: Telemetry(id: "deck.playback.playing", with: { "deck": "$deck" }),
+            ),
+            Reveal(from: 599.0, child: Row(
                 id: "now-cell",
                 gap: 0.0,
                 size: (w: Shrink, h: Fill),
@@ -47,7 +54,7 @@
                 read: Telemetry(id: "deck.playback.waveform", with: { "deck": "$deck" }),
                 write: Command(id: "deck.transport.seek_normalized", with: { "deck": "$deck" }),
             )),
-            Reveal(from: 674.0, child: Row(
+            Reveal(from: 698.0, child: Row(
                 id: "volume-cell",
                 gap: 6.0,
                 pad_x: 9.0,

@@ -62,7 +62,7 @@
                             DeckTag(
                                 id: "channel",
                                 size: (w: Fixed(28.0), h: Fill),
-                                deck: A,
+                                deck: a,
                             ),
                         ],
                     ),

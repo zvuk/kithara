@@ -887,7 +887,7 @@ fn unknown_endpoint_fails_with_module_origin_and_path() {
     let mut resolver = resolver();
     resolver.insert(
         "modules/deck/transport.kmodule.ron",
-        r#"(schema: "kithara.module", version: 1, id: "transport", parameters: ["deck", "letter"],
+        r#"(schema: "kithara.module", version: 1, id: "transport", parameters: ["deck"],
             root: Button(id: "play", label: "PLAY",
                 write: Command(id: "deck.transport.typo", with: { "deck": "$deck" })))"#,
     );
