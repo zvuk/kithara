@@ -324,14 +324,15 @@ mod tests {
     }
 
     #[kithara::test]
-    fn a_source_names_why_its_page_cannot_be_read() {
-        const REASON: &str = "synthetic unreadable reason";
+    fn a_source_fault_is_worded_by_the_shell_catalog() {
+        const REASON: kithara_app_library::SourceFault =
+            kithara_app_library::SourceFault::AuthExpired;
         let mut fixture = Fixture::new(["+0.0%", "+0.0%"]);
         fixture.library = test_fixture::mount(
             None,
             vec![
                 StartupSource::registered(Vec::new()),
-                Probe::unreadable("menu.module.library", REASON),
+                Probe::faulted("menu.module.library", REASON),
             ],
         )
         .map(|(_, library)| library)
@@ -341,8 +342,152 @@ mod tests {
 
         assert_eq!(
             Walk::new(&root).get(&format!("source.status@source={}", Probe::ID)),
-            Some(ReadValue::Text(REASON))
+            Some(ReadValue::Text("Your session expired. Sign in again"))
         );
+    }
+
+    #[kithara::test]
+    fn source_capabilities_drive_controls_without_provider_names() {
+        let mut fixture = Fixture::new(["+0.0%", "+0.0%"]);
+        let (probe, _) = Probe::registered("menu.module.library");
+        fixture.library =
+            test_fixture::mount(None, vec![StartupSource::registered(Vec::new()), probe])
+                .map(|(_, library)| library)
+                .expect("sources mount");
+        let shown = fixture.shown();
+        let root = fixture.root(&shown);
+        let walk = Walk::new(&root);
+        for (endpoint, source, expected) in [
+            ("can_search", "probe", true),
+            ("search_hidden", "probe", false),
+            ("can_search", "startup", false),
+            ("search_hidden", "startup", true),
+            ("offline_supported", "startup", true),
+            ("quality_hidden", "probe", true),
+            ("account_hidden", "probe", true),
+            ("playlist.add_remove", "probe", false),
+            ("playlist.reorder", "probe", false),
+            ("radio.track", "probe", false),
+            ("radio.playlist", "probe", false),
+        ] {
+            assert_eq!(
+                walk.get(&format!("source.capabilities.{endpoint}@source={source}")),
+                Some(ReadValue::Bool(expected)),
+                "{endpoint}"
+            );
+        }
+        assert_eq!(
+            walk.get("source.fault.kind@source=startup"),
+            Some(ReadValue::Text(""))
+        );
+        assert_eq!(
+            walk.get("source.fault.retry_after@source=startup"),
+            Some(ReadValue::Scalar(0.0))
+        );
+        assert_eq!(
+            walk.get("source.fault.recoverable@source=startup"),
+            Some(ReadValue::Bool(false))
+        );
+    }
+
+    #[kithara::test]
+    fn fault_reads_preserve_category_cooldown_and_recovery() {
+        use kithara_app_library::{RefusalReason, SourceFault};
+
+        for (fault, kind, recoverable, cooldown) in [
+            (SourceFault::AuthRequired, "auth_required", false, None),
+            (SourceFault::AuthExpired, "auth_expired", false, None),
+            (SourceFault::Connectivity, "connectivity", true, None),
+            (
+                SourceFault::RateLimited {
+                    retry_after_secs: Some(23),
+                },
+                "rate_limited",
+                true,
+                Some(23.0),
+            ),
+            (
+                SourceFault::Refused(RefusalReason::Unavailable),
+                "unavailable",
+                false,
+                None,
+            ),
+            (
+                SourceFault::Refused(RefusalReason::Network),
+                "network_refused",
+                false,
+                None,
+            ),
+            (
+                SourceFault::Refused(RefusalReason::ServiceRefused),
+                "service_refused",
+                true,
+                None,
+            ),
+            (SourceFault::DrmKeyRefused, "drm_key_refused", false, None),
+            (
+                SourceFault::UnsupportedRange,
+                "unsupported_range",
+                false,
+                None,
+            ),
+            (
+                SourceFault::UnsupportedMedia,
+                "unsupported_media",
+                false,
+                None,
+            ),
+            (
+                SourceFault::Unsupported("auth expired"),
+                "unsupported",
+                false,
+                None,
+            ),
+            (SourceFault::Cancelled, "cancelled", false, None),
+            (SourceFault::InvalidInput, "invalid_input", false, None),
+        ] {
+            let mut fixture = Fixture::new(["+0.0%", "+0.0%"]);
+            fixture.library =
+                test_fixture::mount(None, vec![Probe::faulted("menu.module.library", fault)])
+                    .map(|(_, library)| library)
+                    .expect("source mounts");
+            let shown = fixture.shown();
+            let root = fixture.root(&shown);
+            let walk = Walk::new(&root);
+            assert_eq!(
+                walk.get("source.fault.kind@source=probe"),
+                Some(ReadValue::Text(kind))
+            );
+            assert_eq!(
+                walk.get("source.fault.recoverable@source=probe"),
+                Some(ReadValue::Bool(recoverable))
+            );
+            assert_eq!(
+                walk.get("source.fault.retry_after@source=probe"),
+                Some(ReadValue::Scalar(cooldown.unwrap_or(0.0)))
+            );
+            assert_eq!(
+                walk.get("source.fault.retry_after_known@source=probe"),
+                Some(ReadValue::Bool(cooldown.is_some()))
+            );
+            assert_eq!(
+                walk.get("source.fault.offline@source=probe"),
+                Some(ReadValue::Bool(fault == SourceFault::Connectivity))
+            );
+            let key = format!("library.fault.{kind}");
+            let words = fixture
+                .library
+                .status_words(kithara_app_library::PageStatus::Fault(fault));
+            assert!(!words.is_empty(), "{key}");
+            assert_eq!(
+                walk.get("source.fault@source=probe"),
+                Some(ReadValue::Text(words))
+            );
+            assert_eq!(
+                walk.get("source.status@source=probe"),
+                Some(ReadValue::Text(words))
+            );
+        }
     }
 
     /// The waveform read is where a renderer learns what the analysis has not
@@ -414,7 +559,7 @@ mod tests {
         let mut source = build_resource_config(&short_wav, &config).expect("fixture source");
         source.set_metadata(TrackMetadata {
             artwork: Some(test_fixture::cover([255, 0, 0], ImageFormat::Png)),
-            ..Default::default()
+            ..TrackMetadata::default()
         });
         let source = AppTrackSource::from(source);
 
@@ -945,11 +1090,11 @@ mod tests {
         );
         assert_eq!(
             walk.get("deck.track.key_color@deck=a"),
-            Some(ReadValue::Color(::kithara::ui::skin::ColorRole::Key1d))
+            Some(ReadValue::Color(ColorRole::Key1d))
         );
         assert_eq!(
             walk.get("deck.key.color@deck=a"),
-            Some(ReadValue::Color(::kithara::ui::skin::ColorRole::Key8d))
+            Some(ReadValue::Color(ColorRole::Key8d))
         );
 
         let Some(ReadValue::Table(rows)) = walk.get("source.rows@source=startup") else {

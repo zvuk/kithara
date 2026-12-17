@@ -51,6 +51,7 @@ pub(crate) fn command(shown: &DeckSnapshot, eq_mode: EqMode, msg: &DeckMsg) -> O
         DeckMsg::SetQuality(variant) => DeckCmd::SetQuality {
             track: shown.tracks.get(shown.current_track_index?)?.id,
             variant,
+            resolved: None,
         },
         DeckMsg::ToggleSync => DeckCmd::ToggleSync,
         DeckMsg::Pitch(step) => DeckCmd::Pitch(step),

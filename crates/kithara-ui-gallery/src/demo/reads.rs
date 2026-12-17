@@ -488,7 +488,7 @@ impl DemoReads {
         match (parts.next(), parts.next()) {
             (Some("clock"), _) | (Some("deck"), Some("key")) => self.clock.write(id, scope, &value),
             (Some("pivot"), _) => self.pivot.write(id, scope, &value),
-            (Some("mixer"), _) => self.mixer.write(id, &value),
+            (Some("mixer"), _) => self.mixer.write(id, scope, &value),
             (Some("bench"), _) => self.stress.write(id, &value),
             (Some("ui"), _) => self.menu.write(id, scope, &value),
             (Some("deck"), Some("stream")) => self.quality.write(id, scope, &value),
@@ -516,6 +516,7 @@ impl Reads for DemoReads {
             .or_else(|| self.clock.get(endpoint))
             .or_else(|| self.pivot.get(endpoint))
             .or_else(|| self.scene.get(endpoint))
+            .or_else(|| self.mixer.get(endpoint))
         {
             return Some(value);
         }
@@ -526,9 +527,6 @@ impl Reads for DemoReads {
                 .get(scope.get("column")?)
                 .copied()
                 .map(ReadValue::Scalar);
-        }
-        if let Some(value) = self.mixer.get(endpoint) {
-            return Some(value);
         }
         if let Some(value) = self.stress.get(endpoint) {
             return Some(value);

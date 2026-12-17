@@ -5,7 +5,7 @@ use kithara::{
     play::{CrossfadeLength, PitchStep},
     queue::TrackId,
 };
-use kithara_app_library::Playable;
+use kithara_app_library::{Playable, ResolvedStream};
 use url::Url;
 
 use crate::deck::{EqMode, TempoPercent};
@@ -18,13 +18,20 @@ pub(crate) struct Envelope {
 
 #[derive(Debug)]
 pub(crate) enum Command {
-    Deck { deck: DeckId, cmd: DeckCmd },
+    Deck {
+        deck: DeckId,
+        cmd: DeckCmd,
+    },
     Mix(MixCmd),
-    LoadOntoDeck { deck: DeckId, track: Box<Playable> },
+    LoadOntoDeck {
+        deck: DeckId,
+        track: Box<Playable>,
+        resolved: Option<ResolvedStream>,
+    },
     App(AppCmd),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) enum DeckCmd {
     TogglePlay,
     Pause,
@@ -41,6 +48,7 @@ pub(crate) enum DeckCmd {
     SetQuality {
         track: TrackId,
         variant: Option<usize>,
+        resolved: Option<ResolvedStream>,
     },
     ToggleSync,
     Pitch(PitchStep),

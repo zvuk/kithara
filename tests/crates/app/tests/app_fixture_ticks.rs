@@ -11,7 +11,7 @@ use kithara::{
     abr::AbrMode,
     decode::DecoderBackend,
     download::{Downloader, DownloaderConfig},
-    net::{HttpClient, NetError, NetOptions},
+    net::{Headers, HttpClient, NetError, NetOptions},
     platform::{sync::Arc, time::Duration, tokio::task::spawn_blocking},
     queue::Transition,
 };
@@ -134,16 +134,19 @@ async fn source_startup_quality_yields_to_each_deck_and_existing_resources(
     let hls = media.master_url();
     let choices = vec![
         PlaybackChoice {
+            headers: Headers::default(),
             source: hls.clone(),
             label: "AUTO".to_owned(),
             adaptive: true,
         },
         PlaybackChoice {
+            headers: Headers::default(),
             source: mp3.clone(),
             label: "MP3 High".to_owned(),
             adaptive: false,
         },
         PlaybackChoice {
+            headers: Headers::default(),
             source: flac.clone(),
             label: "FLAC".to_owned(),
             adaptive: false,
@@ -176,7 +179,7 @@ async fn source_startup_quality_yields_to_each_deck_and_existing_resources(
             .queue
             .run(move |queue| {
                 let mut catalogue = Catalog::default();
-                let result = catalogue.load_onto(queue, &initial, &config);
+                let result = catalogue.load_onto_resolved(queue, &initial, None, &config);
                 (catalogue, result)
             })
             .await;
@@ -219,7 +222,7 @@ async fn source_startup_quality_yields_to_each_deck_and_existing_resources(
     let config = fixed.config.clone();
     fixed
         .queue
-        .run(move |queue| fixed_catalogue.load_onto(queue, &repeated, &config))
+        .run(move |queue| fixed_catalogue.load_onto_resolved(queue, &repeated, None, &config))
         .await
         .unwrap();
     assert_eq!(fixed.queue.control().tracks().len(), 1);
@@ -236,7 +239,11 @@ async fn source_startup_quality_yields_to_each_deck_and_existing_resources(
     fixed.close().await;
 }
 
-async fn choose(fixture: &AppQueueFixture, catalogue: Catalog, variant: Option<usize>) -> Catalog {
+async fn choose(
+    fixture: &AppQueueFixture,
+    mut catalogue: Catalog,
+    variant: Option<usize>,
+) -> Catalog {
     let id = fixture
         .queue
         .control()
@@ -249,10 +256,10 @@ async fn choose(fixture: &AppQueueFixture, catalogue: Catalog, variant: Option<u
         .run(move |queue| {
             assert!(
                 catalogue
-                    .select_quality(queue, id, Some(usize::MAX), &config)
+                    .select_quality_resolved(queue, id, Some(usize::MAX), None, &config)
                     .is_err()
             );
-            let result = catalogue.select_quality(queue, id, variant, &config);
+            let result = catalogue.select_quality_resolved(queue, id, variant, None, &config);
             (catalogue, result)
         })
         .await;

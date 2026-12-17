@@ -1,0 +1,103 @@
+(
+    schema: "kithara.module",
+    version: 1,
+    id: "gallery-mixer-strip",
+    parameters: ["mode", "deck", "letter", "side"],
+    root: Row(
+        side: "$side",
+        gap: 0.0,
+        pad_x: 4.0,
+        pad_y: 0.0,
+        size: (w: Fill, h: Fill),
+        children: [
+            Column(
+                id: "outer",
+                gap: 6.0,
+                align: Center,
+                pad_x: 0.0,
+                pad_y: 8.0,
+                size: (w: Fill, h: Fill),
+                children: [
+                    Knob(
+                        id: "gain",
+                        label: Some("GAIN"),
+                        read: Parameter(id: "mixer.strip.gain", with: { "mode": "$mode", "deck": "$deck" }),
+                        write: Parameter(id: "mixer.strip.gain", with: { "mode": "$mode", "deck": "$deck" }),
+                    ),
+                    Knob(
+                        id: "filter",
+                        label: Some("FLTR"),
+                        read: Parameter(id: "mixer.strip.filter", with: { "mode": "$mode", "deck": "$deck" }),
+                        write: Parameter(id: "mixer.strip.filter", with: { "mode": "$mode", "deck": "$deck" }),
+                    ),
+                    Slot(id: "space", size: (w: Fill, h: Fill)),
+                    Text(
+                        id: "channel",
+                        size: (w: Fixed(28.0), h: Fixed(24.0)),
+                        style: DeckLetter,
+                        align: Center,
+                        label: "$letter",
+                    ),
+                    Button(
+                        id: "cue",
+                        size: (w: Fixed(28.0), h: Fixed(18.0)),
+                        label: "",
+                        icon: Some(Headphones),
+                        read: Model(id: "mixer.strip.cue", with: { "mode": "$mode", "deck": "$deck" }),
+                        write: Command(id: "mixer.strip.toggle_cue", with: { "mode": "$mode", "deck": "$deck" }),
+                    ),
+                ],
+            ),
+            Column(
+                id: "inner",
+                gap: 0.0,
+                pad: 0.0,
+                size: (w: Fill, h: Fill),
+                children: [
+                    Column(
+                        id: "eq",
+                        gap: 0.0,
+                        pad: 0.0,
+                        frame: (top: false, right: false, bottom: true, left: false),
+                        size: (w: Fill, h: Fixed(184.0)),
+                        children: [
+                            Adaptive(
+                                id: "eq-bands",
+                                measure: Read(Model(id: "mixer.strip.bands", with: { "mode": "$mode" })),
+                                base: Include(
+                                    id: "three-band",
+                                    source: "eq-3-band.kmodule.ron",
+                                    with: { "mode": "$mode", "deck": "$deck" },
+                                ),
+                                steps: [
+                                    (from: 4.0, node: Include(
+                                        id: "four-band",
+                                        source: "eq-4-band.kmodule.ron",
+                                        with: { "mode": "$mode", "deck": "$deck" },
+                                    )),
+                                ],
+                            ),
+                        ],
+                    ),
+                    Column(
+                        id: "volume-section",
+                        gap: 0.0,
+                        align: Center,
+                        pad_x: 0.0,
+                        pad_y: 8.0,
+                        size: (w: Fill, h: Fill),
+                        children: [
+                            VuVertical(
+                                id: "volume",
+                                size: (w: Fixed(38.0), h: Fill),
+                                ticks: true,
+                                read: Telemetry(id: "mixer.strip.levels", with: { "mode": "$mode", "deck": "$deck" }),
+                                write: Parameter(id: "mixer.strip.fader", with: { "mode": "$mode", "deck": "$deck" }),
+                            ),
+                        ],
+                    ),
+                ],
+            ),
+        ],
+    ),
+)

@@ -5,7 +5,9 @@ use kithara::ui::{
     render::{TreeRow, WriteValue},
     text::TextDoc,
 };
-use kithara_app_library::{BranchNode, LibrarySource, PageStatus, Registration, worded};
+use kithara_app_library::{
+    BranchNode, LibrarySource, PageStatus, RefusalReason, Registration, SourceFault, worded,
+};
 
 /// The library shell: sources, selection, expanded nodes and page states.
 #[derive(fieldwork::Fieldwork)]
@@ -39,7 +41,24 @@ impl NodeAt {
 struct StatusWords {
     empty: String,
     loading: String,
-    unreadable: String,
+    faults: FaultWords,
+}
+
+/// The catalog's deterministic wording for source fault categories.
+struct FaultWords {
+    auth_required: String,
+    auth_expired: String,
+    connectivity: String,
+    rate_limited: String,
+    service_refused: String,
+    network_refused: String,
+    unavailable: String,
+    drm_key_refused: String,
+    unsupported_range: String,
+    unsupported_media: String,
+    unsupported: String,
+    cancelled: String,
+    invalid_input: String,
 }
 
 impl StatusWords {
@@ -47,16 +66,54 @@ impl StatusWords {
         Ok(Self {
             empty: worded(text, "library.status.empty", "source.status")?,
             loading: worded(text, "library.status.loading", "source.status")?,
-            unreadable: worded(text, "library.status.error", "source.status")?,
+            faults: FaultWords::new(text)?,
         })
     }
 
-    fn of<'a>(&'a self, status: PageStatus<'a>) -> &'a str {
+    fn of(&self, status: PageStatus) -> &str {
         match status {
             PageStatus::Ready => "",
             PageStatus::Loading => &self.loading,
             PageStatus::Empty => &self.empty,
-            PageStatus::Unreadable(reason) => reason.unwrap_or(&self.unreadable),
+            PageStatus::Fault(fault) => self.faults.of(fault),
+        }
+    }
+}
+
+impl FaultWords {
+    fn new(text: &TextDoc) -> Result<Self, UiDocError> {
+        Ok(Self {
+            auth_required: worded(text, "library.fault.auth_required", "source.status")?,
+            auth_expired: worded(text, "library.fault.auth_expired", "source.status")?,
+            connectivity: worded(text, "library.fault.connectivity", "source.status")?,
+            rate_limited: worded(text, "library.fault.rate_limited", "source.status")?,
+            service_refused: worded(text, "library.fault.service_refused", "source.status")?,
+            network_refused: worded(text, "library.fault.network_refused", "source.status")?,
+            unavailable: worded(text, "library.fault.unavailable", "source.status")?,
+            drm_key_refused: worded(text, "library.fault.drm_key_refused", "source.status")?,
+            unsupported_range: worded(text, "library.fault.unsupported_range", "source.status")?,
+            unsupported_media: worded(text, "library.fault.unsupported_media", "source.status")?,
+            unsupported: worded(text, "library.fault.unsupported", "source.status")?,
+            cancelled: worded(text, "library.fault.cancelled", "source.status")?,
+            invalid_input: worded(text, "library.fault.invalid_input", "source.status")?,
+        })
+    }
+
+    fn of(&self, fault: SourceFault) -> &str {
+        match fault {
+            SourceFault::AuthRequired => &self.auth_required,
+            SourceFault::AuthExpired => &self.auth_expired,
+            SourceFault::Connectivity => &self.connectivity,
+            SourceFault::RateLimited { .. } => &self.rate_limited,
+            SourceFault::Refused(RefusalReason::ServiceRefused) => &self.service_refused,
+            SourceFault::Refused(RefusalReason::Network) => &self.network_refused,
+            SourceFault::Refused(RefusalReason::Unavailable) => &self.unavailable,
+            SourceFault::DrmKeyRefused => &self.drm_key_refused,
+            SourceFault::UnsupportedRange => &self.unsupported_range,
+            SourceFault::UnsupportedMedia => &self.unsupported_media,
+            SourceFault::Unsupported(_) => &self.unsupported,
+            SourceFault::Cancelled => &self.cancelled,
+            SourceFault::InvalidInput => &self.invalid_input,
         }
     }
 }
@@ -182,6 +239,25 @@ impl Library {
         }
     }
 
+    /// Resolves a track stream through its owning mounted source, if any.
+    pub(in crate::gui) fn resolve_stream(
+        &self,
+        track: &kithara_app_library::Playable,
+        quality: Option<&str>,
+    ) -> Option<Result<kithara_app_library::ResolvedStream, crate::catalog::CatalogError>> {
+        let identity = track.identity.as_deref()?;
+        let mounted = self.sources.iter().find(|mounted| {
+            identity
+                .strip_prefix(mounted.source.id())
+                .is_some_and(|rest| rest.starts_with(':'))
+        })?;
+        Some(crate::catalog::resolve_from_source(
+            mounted.source.as_ref(),
+            identity,
+            quality,
+        ))
+    }
+
     pub(in crate::gui) fn select(&mut self, row: usize) {
         if let Some(at) = self.at(row) {
             self.select_at(at);
@@ -225,7 +301,7 @@ impl Library {
         out
     }
 
-    pub(in crate::gui) fn status_words<'a>(&'a self, status: PageStatus<'a>) -> &'a str {
+    pub(in crate::gui) fn status_words(&self, status: PageStatus) -> &str {
         self.statuses.of(status)
     }
 

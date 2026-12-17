@@ -54,6 +54,7 @@ pub(crate) struct ChildLayout {
     floats: bool,
     declared: Option<Size<Length>>,
     main_minimum: Option<f32>,
+    main_maximum: Option<f32>,
     main_weight: Option<f32>,
     natural: Natural,
 }
@@ -77,6 +78,7 @@ impl ChildLayout {
             floats: false,
             declared: Some(declared),
             main_minimum: None,
+            main_maximum: None,
             main_weight: Some(main_weight),
         }
     }
@@ -87,15 +89,20 @@ impl ChildLayout {
         self
     }
 
-    pub(crate) fn natural(natural: &Natural, main_minimum: Option<f32>) -> Self {
+    pub(crate) fn natural(
+        natural: &Natural,
+        main_minimum: Option<f32>,
+        main_maximum: Option<f32>,
+    ) -> Self {
         Self {
-            natural: natural.clone(),
-            main_minimum,
             band: Band::ALWAYS,
             block: None,
             floats: false,
             declared: None,
+            main_minimum,
+            main_maximum,
             main_weight: None,
+            natural: natural.clone(),
         }
     }
 
@@ -176,7 +183,7 @@ impl Flex {
                 let layout = &self.children[*slot];
                 let declared = layout.natural.now();
                 layout.main_weight.map_or_else(
-                    || Item::new(declared, layout.main_minimum),
+                    || Item::new(declared, layout.main_minimum, layout.main_maximum),
                     |weight| Item::weighted(declared, weight),
                 )
             })

@@ -140,7 +140,7 @@ async fn playlist_resolution_plays_drm2_and_streamhq_through_the_app_catalogue()
         let control = queue.control();
         let app = config.clone();
         let (next, loaded) = task::spawn_sync(move || {
-            let result = catalog.load_onto(&control, &track, &app);
+            let result = catalog.load_onto_resolved(&control, &track, None, &app);
             (catalog, result)
         })
         .await
@@ -158,7 +158,7 @@ async fn playlist_resolution_plays_drm2_and_streamhq_through_the_app_catalogue()
             let control = queue.control();
             let app = config.clone();
             let (next, changed) = task::spawn_sync(move || {
-                let result = catalog.select_quality(&control, id, quality, &app);
+                let result = catalog.select_quality_resolved(&control, id, quality, None, &app);
                 (catalog, result)
             })
             .await
@@ -227,9 +227,11 @@ async fn shipped_zvuk_startup_tracks_decrypt_and_render() {
         let track = Playable::new(source.clone());
         let control = queue.control();
         let app = config.clone();
-        let loaded = task::spawn_sync(move || Catalog::default().load_onto(&control, &track, &app))
-            .await
-            .expect("startup load task");
+        let loaded = task::spawn_sync(move || {
+            Catalog::default().load_onto_resolved(&control, &track, None, &app)
+        })
+        .await
+        .expect("startup load task");
         assert!(loaded.is_ok(), "a shipped track must load");
         audible(&queue, &source).await;
         queue.close().await;

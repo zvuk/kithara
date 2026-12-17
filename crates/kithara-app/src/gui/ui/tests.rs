@@ -2563,3 +2563,810 @@ fn zvuk_documents_bind_search_and_streaming_to_their_source() {
         }
     }
 }
+
+#[kithara::test]
+fn strip_knobs_inherit_the_28px_skin_size_without_document_overrides() {
+    let expected = SizeSpec::new(Dim::Fixed(28.0), Dim::Fixed(39.0));
+    assert_eq!(builtin::skin_doc().knob.size, expected);
+
+    for layout in LAYOUTS {
+        let ui = compile_ui(layout).unwrap();
+        let mut seen = 0_usize;
+        each_node(&ui, &mut |node| {
+            let ExpandedNode::Control {
+                path,
+                spec: spec @ ControlSpec::Knob { .. },
+                size,
+                ..
+            } = node
+            else {
+                return;
+            };
+            let path = ui.resolve(*path);
+            if path.starts_with("mixer/") {
+                assert_eq!(
+                    *size, None,
+                    "{layout:?}: `{path}` must inherit its size from the skin"
+                );
+                assert_eq!(
+                    control_size(spec, builtin::skin_doc()),
+                    expected,
+                    "{layout:?}: `{path}` must measure 28x39 from the skin"
+                );
+                seen += 1;
+            }
+        });
+        assert_eq!(seen, layout.letters().len() * EQ_KNOBS.len(), "{layout:?}");
+    }
+}
+
+#[kithara::test]
+fn strip_seats_only_working_controls_and_binds_trim_once_per_deck() {
+    for layout in LAYOUTS {
+        let ui = compile_ui(layout).unwrap();
+        let paths = control_paths(&ui);
+        for letter in layout.letters() {
+            for absent in ["gain", "filter", "fltr", "cue"] {
+                let candidate = format!("mixer/{letter}/{absent}");
+                assert!(
+                    !paths.contains(&candidate.as_str()),
+                    "{layout:?}: unbacked control `{candidate}` must not be seated"
+                );
+            }
+            let trim_key = format!("mixer.trim@deck={letter}");
+            let strip = format!("mixer/{letter}/");
+            let mut trim_writers = Vec::new();
+            each_node(&ui, &mut |node| {
+                if let ExpandedNode::Control {
+                    path,
+                    write: Some(write),
+                    ..
+                } = node
+                    && ui.resolve(write.key) == trim_key
+                {
+                    let path = ui.resolve(*path);
+                    if path.starts_with(&strip) {
+                        trim_writers.push(path);
+                    }
+                }
+            });
+            assert_eq!(
+                trim_writers,
+                [format!("mixer/{letter}/volume").as_str()],
+                "{layout:?}: `{trim_key}` on the strip is its volume control"
+            );
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+mod strip_geometry {
+    use std::collections::BTreeMap;
+
+    use ::kithara::ui::{
+        draw::Rect,
+        module::ChromeStyle,
+        render::{
+            StereoLevels,
+            fonts::{SANS, load_once},
+        },
+    };
+    use iced::{
+        Event, Point, Renderer, Size,
+        advanced::{
+            clipboard,
+            layout::{Layout, Limits},
+            renderer::Headless,
+            widget::Tree,
+        },
+        mouse::{self, Button, Cursor},
+    };
+    use iced_runtime::{UserInterface, user_interface::Cache};
+
+    use super::*;
+
+    struct StripReads {
+        bands: u8,
+    }
+
+    impl Reads for StripReads {
+        fn get(&self, endpoint: &str) -> Option<ReadValue<'_>> {
+            if endpoint.starts_with("deck.eq.bands@") {
+                return Some(ReadValue::Scalar(f64::from(self.bands)));
+            }
+            if endpoint.starts_with("mixer.volume@") {
+                return Some(ReadValue::Stereo(StereoLevels {
+                    l: 0.62,
+                    r: 0.58,
+                    volume: 0.75,
+                }));
+            }
+            if endpoint == "mix.crossfader"
+                || endpoint.starts_with("deck.eq.high")
+                || endpoint.starts_with("deck.eq.mid")
+                || endpoint.starts_with("deck.eq.low")
+                || endpoint.starts_with("deck.tempo.rate@")
+            {
+                return Some(ReadValue::Scalar(0.5));
+            }
+            None
+        }
+    }
+
+    fn first_child(layout: Layout<'_>) -> Layout<'_> {
+        layout.children().next().expect("expected child layout")
+    }
+
+    fn bounds_rect(layout: Layout<'_>) -> Rect {
+        let bounds = layout.bounds();
+        Rect {
+            x: bounds.x,
+            y: bounds.y,
+            w: bounds.width,
+            h: bounds.height,
+        }
+    }
+
+    fn selected_branch<'a>(
+        base: &'a ExpandedNode,
+        steps: &'a [(f32, ExpandedNode)],
+        bands: u8,
+    ) -> &'a ExpandedNode {
+        let value = f32::from(bands);
+        steps
+            .iter()
+            .rfind(|(from, _)| value >= *from)
+            .map_or(base, |(_, branch)| branch)
+    }
+
+    fn has_declared_size(node: &ExpandedNode, bands: u8) -> bool {
+        match node {
+            ExpandedNode::Row { size, .. }
+            | ExpandedNode::Column { size, .. }
+            | ExpandedNode::Scroll { size, .. }
+            | ExpandedNode::Stage { size, .. }
+            | ExpandedNode::Slot { size, .. } => size.is_some(),
+            ExpandedNode::Control { .. } | ExpandedNode::Modal { .. } => true,
+            ExpandedNode::Popover { anchor, .. } => has_declared_size(anchor, bands),
+            ExpandedNode::Pressable { child, .. }
+            | ExpandedNode::Optional { child, .. }
+            | ExpandedNode::Object { child, .. }
+            | ExpandedNode::Placed { child, .. }
+            | ExpandedNode::Reveal { child, .. } => has_declared_size(child, bands),
+            ExpandedNode::Adaptive {
+                size, base, steps, ..
+            } => size.is_some() || has_declared_size(selected_branch(base, steps, bands), bands),
+            other => panic!("unexpected expanded node in strip geometry: {other:?}"),
+        }
+    }
+
+    fn subtree_strip_prefix(node: &ExpandedNode, ui: &CompiledUi) -> Option<String> {
+        let mut prefix = None;
+        each_expanded(node, &mut |inner| {
+            if prefix.is_some() {
+                return;
+            }
+            let path = match inner {
+                ExpandedNode::Control { path, .. }
+                | ExpandedNode::Pressable { path, .. }
+                | ExpandedNode::Popover { path, .. } => ui.resolve(*path),
+                _ => return,
+            };
+            let mut segments = path.split('/');
+            if let (Some(first), Some(second), Some(_)) =
+                (segments.next(), segments.next(), segments.next())
+            {
+                prefix = Some(format!("{first}/{second}"));
+            }
+        });
+        prefix
+    }
+
+    fn walk_boxes(
+        node: &ExpandedNode,
+        scope: &str,
+        ui: &CompiledUi,
+        bands: u8,
+        layout: Layout<'_>,
+        out: &mut BTreeMap<String, Rect>,
+    ) {
+        match node {
+            ExpandedNode::Row {
+                id,
+                size,
+                surface,
+                frame,
+                children,
+                ..
+            }
+            | ExpandedNode::Column {
+                id,
+                size,
+                surface,
+                frame,
+                children,
+                ..
+            } => {
+                let label = id.map(|id| ui.resolve(id));
+                if let Some(name) = label {
+                    out.insert(format!("{scope}/{name}"), bounds_rect(layout));
+                }
+                let mut cursor = layout;
+                if size.is_some() {
+                    cursor = first_child(cursor);
+                }
+                if surface.is_some() {
+                    cursor = first_child(cursor);
+                }
+                if frame.is_some() {
+                    cursor = first_child(first_child(cursor));
+                }
+                let flex = first_child(cursor);
+                for (child, child_layout) in children.iter().zip(flex.children()) {
+                    let child_scope = if label == Some("strips") {
+                        subtree_strip_prefix(child, ui).unwrap_or_else(|| scope.to_owned())
+                    } else {
+                        scope.to_owned()
+                    };
+                    walk_boxes(child, &child_scope, ui, bands, child_layout, out);
+                }
+            }
+            ExpandedNode::Slot {
+                id, size, children, ..
+            } => {
+                out.insert(format!("{scope}/{}", ui.resolve(*id)), bounds_rect(layout));
+                if !children.is_empty() {
+                    let mut cursor = layout;
+                    if size.is_some() {
+                        cursor = first_child(cursor);
+                    }
+                    let flex = first_child(cursor);
+                    for (child, child_layout) in children.iter().zip(flex.children()) {
+                        walk_boxes(child, scope, ui, bands, child_layout, out);
+                    }
+                }
+            }
+            ExpandedNode::Popover { path, anchor, .. } => {
+                out.insert(ui.resolve(*path).to_owned(), bounds_rect(layout));
+                let inner = if has_declared_size(node, bands) {
+                    first_child(layout)
+                } else {
+                    layout
+                };
+                walk_boxes(anchor, scope, ui, bands, inner, out);
+            }
+            ExpandedNode::Pressable { path, child, .. } => {
+                out.insert(ui.resolve(*path).to_owned(), bounds_rect(layout));
+                let inner = if has_declared_size(node, bands) {
+                    first_child(layout)
+                } else {
+                    layout
+                };
+                walk_boxes(child, scope, ui, bands, inner, out);
+            }
+            ExpandedNode::Adaptive { base, steps, .. } => {
+                walk_boxes(
+                    selected_branch(base, steps, bands),
+                    scope,
+                    ui,
+                    bands,
+                    layout,
+                    out,
+                );
+            }
+            ExpandedNode::Optional { child, .. }
+            | ExpandedNode::Object { child, .. }
+            | ExpandedNode::Reveal { child, .. } => {
+                walk_boxes(child, scope, ui, bands, layout, out);
+            }
+            ExpandedNode::Placed { child, .. } | ExpandedNode::Scroll { child, .. } => {
+                walk_boxes(child, scope, ui, bands, first_child(layout), out);
+            }
+            ExpandedNode::Control { path, .. } => {
+                out.insert(ui.resolve(*path).to_owned(), bounds_rect(layout));
+            }
+            ExpandedNode::Modal { .. } => {}
+            other => panic!("unexpected expanded node in strip geometry: {other:?}"),
+        }
+    }
+
+    fn module_content_layout(chrome: ChromeStyle, layout: Layout<'_>) -> Layout<'_> {
+        match chrome {
+            ChromeStyle::Plain => layout,
+            ChromeStyle::Frame => first_child(first_child(layout)),
+            ChromeStyle::Full => {
+                let shell = first_child(first_child(layout));
+                let content_container = shell.children().nth(2).expect("full chrome content slot");
+                first_child(content_container)
+            }
+            other => panic!("unexpected chrome style {other:?}"),
+        }
+    }
+
+    fn find_module_layout<'a, 'b>(
+        node: &'a CompiledNode,
+        ui: &'a CompiledUi,
+        target: &str,
+        layout: Layout<'b>,
+    ) -> Option<(&'a ExpandedNode, Layout<'b>)> {
+        match node {
+            CompiledNode::Module {
+                instance,
+                chrome,
+                root,
+                ..
+            } if ui.resolve(*instance) == target => {
+                Some((root, module_content_layout(*chrome, layout)))
+            }
+            CompiledNode::Optional { child, .. } => find_module_layout(child, ui, target, layout),
+            CompiledNode::Split { children, .. } => {
+                let flex = first_child(layout);
+                children
+                    .iter()
+                    .zip(flex.children())
+                    .find_map(|(cell, child_layout)| {
+                        find_module_layout(&cell.node, ui, target, child_layout)
+                    })
+            }
+            _ => None,
+        }
+    }
+
+    fn lay_out_mixer(
+        ui: &CompiledUi,
+        renderer: &Renderer,
+        bounds: Size,
+        bands: u8,
+    ) -> BTreeMap<String, Rect> {
+        let mixer = module(ui, "mixer");
+        let CompiledNode::Module {
+            instance,
+            chrome,
+            root,
+            ..
+        } = mixer
+        else {
+            panic!("expected compiled mixer module");
+        };
+        let reads = StripReads { bands };
+        let mut element = tree::render(
+            mixer,
+            ui,
+            &reads,
+            &view::EMPTY,
+            builtin::skin(),
+            Clock::default(),
+            None,
+        );
+        let mut state = Tree::new(element.as_widget());
+        let node =
+            element
+                .as_widget_mut()
+                .layout(&mut state, renderer, &Limits::new(Size::ZERO, bounds));
+        let window_layout = if ui.resize_edges {
+            first_child(Layout::new(&node))
+        } else {
+            Layout::new(&node)
+        };
+        let root_layout = module_content_layout(*chrome, window_layout);
+        let mut boxes = BTreeMap::new();
+        walk_boxes(
+            root,
+            ui.resolve(*instance),
+            ui,
+            bands,
+            root_layout,
+            &mut boxes,
+        );
+        boxes
+    }
+
+    fn lay_out_root_mixer(
+        ui: &CompiledUi,
+        renderer: &Renderer,
+        window: Size,
+        bands: u8,
+    ) -> BTreeMap<String, Rect> {
+        let reads = StripReads { bands };
+        let mut element = tree::render(
+            &ui.root,
+            ui,
+            &reads,
+            &view::EMPTY,
+            builtin::skin(),
+            Clock::default(),
+            None,
+        );
+        let mut state = Tree::new(element.as_widget());
+        let node =
+            element
+                .as_widget_mut()
+                .layout(&mut state, renderer, &Limits::new(Size::ZERO, window));
+        let root_layout = if ui.resize_edges {
+            first_child(Layout::new(&node))
+        } else {
+            Layout::new(&node)
+        };
+        let (mixer_root, mixer_layout) = find_module_layout(&ui.root, ui, "mixer", root_layout)
+            .expect("mixer module must stand in root layout");
+        let mut boxes = BTreeMap::new();
+        walk_boxes(mixer_root, "mixer", ui, bands, mixer_layout, &mut boxes);
+        boxes
+    }
+
+    async fn renderer() -> Renderer {
+        load_once().expect("toolkit fonts load");
+        Renderer::new(SANS, 14.0.into(), Some("tiny-skia"))
+            .await
+            .expect("the immediate host has its software renderer")
+    }
+
+    fn center(rect: Rect) -> Point {
+        Point::new(rect.x + rect.w * 0.5, rect.y + rect.h * 0.5)
+    }
+
+    fn assert_same_rect(left: Rect, right: Rect, label: &str) {
+        assert!(
+            (left.x - right.x).abs() < 1e-3
+                && (left.y - right.y).abs() < 1e-3
+                && (left.w - right.w).abs() < 1e-3
+                && (left.h - right.h).abs() < 1e-3,
+            "`{label}` moved from {left:?} to {right:?}"
+        );
+    }
+
+    #[::kithara::test(native, tokio)]
+    async fn two_deck_strips_mirror_outer_and_inner_columns_around_the_centre() {
+        let renderer = renderer().await;
+        let ui = compile_ui(DeckLayout::Dual).unwrap();
+        let boxes = lay_out_mixer(&ui, &renderer, Size::new(224.0, 392.0), 3);
+
+        let a_outer = boxes["mixer/a/outer"];
+        let a_inner = boxes["mixer/a/inner"];
+        let b_inner = boxes["mixer/b/inner"];
+        let b_outer = boxes["mixer/b/outer"];
+        let divider = boxes["mixer/between-strips"];
+
+        assert!(a_outer.x < a_inner.x, "deck A outer column sits left");
+        assert!(b_inner.x < b_outer.x, "deck B inner column sits left");
+        assert!(a_inner.x + a_inner.w <= divider.x + 1e-3);
+        assert!(divider.x + divider.w <= b_inner.x + 1e-3);
+
+        let a_letter = boxes["mixer/a/channel"];
+        let a_fader = boxes["mixer/a/volume"];
+        let b_fader = boxes["mixer/b/volume"];
+        let b_letter = boxes["mixer/b/channel"];
+        assert!(
+            a_letter.x < a_fader.x && a_fader.x < b_fader.x && b_fader.x < b_letter.x,
+            "faders meet at the centre while letters stand at the outer edges: \
+             A letter={a_letter:?}, A fader={a_fader:?}, B fader={b_fader:?}, B letter={b_letter:?}"
+        );
+
+        for deck in ["a", "b"] {
+            let high = boxes[&format!("mixer/{deck}/three-band/high-3")];
+            let mid = boxes[&format!("mixer/{deck}/three-band/mid-3")];
+            let low = boxes[&format!("mixer/{deck}/three-band/low-3")];
+            let fader = boxes[&format!("mixer/{deck}/volume")];
+            assert!(high.y < mid.y && mid.y < low.y && low.y + low.h <= fader.y);
+            for knob in [high, mid, low] {
+                assert_eq!((knob.w, knob.h), (28.0, 39.0));
+            }
+        }
+    }
+
+    #[::kithara::test(native, tokio)]
+    async fn four_channel_mixer_mirrors_a_and_c_left_and_b_and_d_right() {
+        fn widen_mixer(layout: &str) -> String {
+            // The shipped 224px mixer fills the 666 and 1108 reveals exactly
+            // (deck minimum 442, then 442 again). Four channels need 400, so
+            // both reveals move by the extra 176 or the split is refused.
+            let widened = layout
+                .replace("w: Fixed(224.0)", "w: Fixed(400.0)")
+                .replace("from: 666.0", "from: 842.0")
+                .replace("from: 1108.0", "from: 1284.0");
+            assert!(
+                widened.contains("w: Fixed(400.0)")
+                    && widened.contains("from: 842.0")
+                    && widened.contains("from: 1284.0")
+                    && !widened.contains("w: Fixed(224.0)")
+                    && !widened.contains("from: 666.0")
+                    && !widened.contains("from: 1108.0"),
+                "the dual layout must widen the mixer and the reveals that fit it"
+            );
+            widened
+        }
+
+        fn four_channels(_mixer: &str) -> String {
+            r#"(
+    schema: "kithara.module",
+    version: 1,
+    id: "app-mixer",
+    root: Column(
+        size: (w: Fill, h: Fill),
+        children: [
+            Row(
+                id: "strips",
+                gap: 0.0,
+                frame: (top: false, right: false, bottom: true, left: false),
+                size: (w: Fill, h: Fill),
+                children: [
+                    Include(
+                        id: "a",
+                        source: "app-strip.kmodule.ron",
+                        with: { "deck": "a", "letter": "A", "side": "left" },
+                    ),
+                    Divider(id: "between-a-c", size: (w: Fixed(1.0), h: Fill)),
+                    Include(
+                        id: "c",
+                        source: "app-strip.kmodule.ron",
+                        with: { "deck": "c", "letter": "C", "side": "left" },
+                    ),
+                    Divider(id: "crossfader-axis", size: (w: Fixed(1.0), h: Fill)),
+                    Include(
+                        id: "b",
+                        source: "app-strip.kmodule.ron",
+                        with: { "deck": "b", "letter": "B", "side": "right" },
+                    ),
+                    Divider(id: "between-b-d", size: (w: Fixed(1.0), h: Fill)),
+                    Include(
+                        id: "d",
+                        source: "app-strip.kmodule.ron",
+                        with: { "deck": "d", "letter": "D", "side": "right" },
+                    ),
+                ],
+            ),
+            Crossfader(
+                id: "xfade",
+                size: (w: Fill, h: Fixed(64.0)),
+                ticks: true,
+                read: Parameter(id: "mix.crossfader"),
+                write: Parameter(id: "mix.crossfader"),
+            ),
+        ],
+    ),
+)"#
+            .to_owned()
+        }
+
+        let root = edited_package(&[
+            ("app.klayout.ron", widen_mixer),
+            ("modules/app-mixer.kmodule.ron", four_channels),
+        ]);
+        let package = test_fixture::package(Some(root.path())).unwrap();
+        let ui = compile_package(&package, DeckLayout::Dual).unwrap();
+        let renderer = renderer().await;
+        let boxes = lay_out_mixer(&ui, &renderer, Size::new(400.0, 392.0), 3);
+
+        for left_deck in ["a", "c"] {
+            assert!(
+                boxes[&format!("mixer/{left_deck}/outer")].x
+                    < boxes[&format!("mixer/{left_deck}/inner")].x,
+                "channel {left_deck} must place outer on the left"
+            );
+        }
+        for right_deck in ["b", "d"] {
+            assert!(
+                boxes[&format!("mixer/{right_deck}/inner")].x
+                    < boxes[&format!("mixer/{right_deck}/outer")].x,
+                "channel {right_deck} must place outer on the right"
+            );
+        }
+        let axis = boxes["mixer/crossfader-axis"];
+        let c_fader = boxes["mixer/c/volume"];
+        let b_fader = boxes["mixer/b/volume"];
+        let c_letter = boxes["mixer/c/channel"];
+        let b_letter = boxes["mixer/b/channel"];
+        assert!(c_letter.x < c_fader.x && c_fader.x < axis.x);
+        assert!(axis.x < b_fader.x && b_fader.x < b_letter.x);
+    }
+
+    #[::kithara::test(native, tokio)]
+    async fn switching_eq_between_three_and_four_bands_moves_nothing_outside_the_eq() {
+        let renderer = renderer().await;
+        let ui = compile_ui(DeckLayout::Dual).unwrap();
+        let three = lay_out_mixer(&ui, &renderer, Size::new(224.0, 392.0), 3);
+        let four = lay_out_mixer(&ui, &renderer, Size::new(224.0, 392.0), 4);
+
+        for deck in ["a", "b"] {
+            assert!(three.contains_key(&format!("mixer/{deck}/three-band/mid-3")));
+            assert!(!three.contains_key(&format!("mixer/{deck}/four-band/high-mid-4")));
+            for name in ["high-4", "high-mid-4", "low-mid-4", "low-4"] {
+                let knob = four[&format!("mixer/{deck}/four-band/{name}")];
+                assert_eq!((knob.w, knob.h), (28.0, 39.0));
+            }
+            for invariant in ["outer", "inner", "eq", "channel", "volume"] {
+                let key = format!("mixer/{deck}/{invariant}");
+                assert_same_rect(three[&key], four[&key], &key);
+            }
+        }
+        assert_same_rect(three["mixer/xfade"], four["mixer/xfade"], "mixer/xfade");
+    }
+
+    #[::kithara::test(native, tokio)]
+    async fn seating_a_filter_knob_above_outer_space_keeps_letter_and_fader_in_place() {
+        fn seat_filter(strip: &str) -> String {
+            strip.replace(
+                r#"Slot(id: "space", size: (w: Fill, h: Fill)),"#,
+                r#"Knob(
+                        id: "filter",
+                        label: Some("FLTR"),
+                        read: Parameter(id: "deck.tempo.rate", with: { "deck": "$deck" }),
+                        write: Parameter(id: "deck.tempo.rate", with: { "deck": "$deck" }),
+                    ),
+                    Slot(id: "space", size: (w: Fill, h: Fill)),"#,
+            )
+        }
+
+        let renderer = renderer().await;
+        let shipped_ui = compile_ui(DeckLayout::Dual).unwrap();
+        let before = lay_out_mixer(&shipped_ui, &renderer, Size::new(224.0, 392.0), 3);
+
+        let root = edited_package(&[("modules/app-strip.kmodule.ron", seat_filter)]);
+        let package = test_fixture::package(Some(root.path())).unwrap();
+        let with_filter_ui = compile_package(&package, DeckLayout::Dual).unwrap();
+        let after = lay_out_mixer(&with_filter_ui, &renderer, Size::new(224.0, 392.0), 3);
+
+        for deck in ["a", "b"] {
+            let filter = after[&format!("mixer/{deck}/filter")];
+            let eq_high = after[&format!("mixer/{deck}/three-band/high-3")];
+            assert_eq!((filter.w, filter.h), (eq_high.w, eq_high.h));
+            assert_eq!((filter.w, filter.h), (28.0, 39.0));
+            for invariant in ["outer", "inner", "eq", "channel", "volume"] {
+                let key = format!("mixer/{deck}/{invariant}");
+                assert_same_rect(before[&key], after[&key], &key);
+            }
+        }
+    }
+
+    #[::kithara::test(native, tokio)]
+    async fn eq_menu_opens_only_from_secondary_press_on_the_eq_zone() {
+        let mut renderer = renderer().await;
+        let ui = compile_ui(DeckLayout::Dual).unwrap();
+        let size = Size::new(224.0, 392.0);
+        let boxes = lay_out_mixer(&ui, &renderer, size, 3);
+        let reads = StripReads { bands: 3 };
+
+        let right_click = |at: Point, renderer: &mut Renderer| -> ViewState {
+            let mut state = ViewState::default();
+            let mut messages = Vec::new();
+            let element = tree::render(
+                module(&ui, "mixer"),
+                &ui,
+                &reads,
+                &state,
+                builtin::skin(),
+                Clock::default(),
+                None,
+            );
+            let mut interface = UserInterface::build(element, size, Cache::default(), renderer);
+            let events = [
+                Event::Mouse(mouse::Event::CursorMoved { position: at }),
+                Event::Mouse(mouse::Event::ButtonPressed(Button::Right)),
+            ];
+            let _ = interface.update(
+                &events,
+                Cursor::Available(at),
+                renderer,
+                &mut clipboard::Null,
+                &mut messages,
+            );
+            for published in messages {
+                let _ = ui.views().settle(published, &reads, &mut state);
+            }
+            state
+        };
+
+        let on_letter = right_click(center(boxes["mixer/a/channel"]), &mut renderer);
+        assert!(
+            !on_letter.flag("mixer/a"),
+            "secondary press on the channel letter must not open the EQ menu"
+        );
+
+        let outer_top = Point::new(
+            boxes["mixer/a/outer"].x + boxes["mixer/a/outer"].w * 0.5,
+            boxes["mixer/a/outer"].y + 20.0,
+        );
+        let on_outer = right_click(outer_top, &mut renderer);
+        assert!(
+            !on_outer.flag("mixer/a"),
+            "secondary press on the outer column must not open the EQ menu"
+        );
+
+        let on_fader = right_click(center(boxes["mixer/a/volume"]), &mut renderer);
+        assert!(
+            !on_fader.flag("mixer/a"),
+            "secondary press on the fader must not open the EQ menu"
+        );
+
+        let on_eq = right_click(center(boxes["mixer/a/eq"]), &mut renderer);
+        assert!(
+            on_eq.flag("mixer/a"),
+            "secondary press on the EQ block must open that strip's EQ menu"
+        );
+        assert!(!on_eq.flag("mixer/b"));
+    }
+
+    #[::kithara::test(native, tokio)]
+    async fn compact_root_layout_at_493px_preserves_fader_height_without_eq_overlap() {
+        let renderer = renderer().await;
+        let ui = compile_ui(DeckLayout::Dual).unwrap();
+        let window = Size::new(1280.0, 493.0);
+        let thumb_height = builtin::skin().vu_vertical.thumb_height;
+
+        for bands in [3_u8, 4_u8] {
+            let boxes = lay_out_root_mixer(&ui, &renderer, window, bands);
+            let xfade = boxes["mixer/xfade"];
+            assert!(
+                xfade.h > 0.0,
+                "{bands}-band: crossfader must remain visible"
+            );
+
+            for deck in ["a", "b"] {
+                let eq = boxes[&format!("mixer/{deck}/eq")];
+                let fader = boxes[&format!("mixer/{deck}/volume")];
+                assert!(
+                    eq.h > 0.0,
+                    "{bands}-band deck {deck}: EQ zone must retain non-zero height, got {eq:?}"
+                );
+                assert!(
+                    fader.h > thumb_height,
+                    "{bands}-band deck {deck}: fader height ({}) must exceed thumb height \
+                     ({thumb_height}) for positive travel at 493px window height, got {fader:?}",
+                    fader.h,
+                );
+                assert!(
+                    eq.y + eq.h <= fader.y + 1e-3,
+                    "{bands}-band deck {deck}: EQ zone {eq:?} must not overlap fader {fader:?}"
+                );
+                assert!(
+                    fader.y + fader.h <= xfade.y + 1e-3,
+                    "{bands}-band deck {deck}: fader {fader:?} must not overlap crossfader {xfade:?}"
+                );
+            }
+        }
+    }
+
+    #[::kithara::test(native, tokio)]
+    async fn normal_height_strip_caps_eq_at_184px_without_stealing_fader_height() {
+        let renderer = renderer().await;
+        let ui = compile_ui(DeckLayout::Dual).unwrap();
+
+        for bands in [3_u8, 4_u8] {
+            for (label, boxes) in [
+                (
+                    "468px mixer",
+                    lay_out_mixer(&ui, &renderer, Size::new(224.0, 468.0), bands),
+                ),
+                (
+                    "1280x900 root",
+                    lay_out_root_mixer(&ui, &renderer, Size::new(1280.0, 900.0), bands),
+                ),
+            ] {
+                for deck in ["a", "b"] {
+                    let inner = boxes[&format!("mixer/{deck}/inner")];
+                    let eq = boxes[&format!("mixer/{deck}/eq")];
+                    let volume_section = boxes[&format!("mixer/{deck}/volume-section")];
+                    let fader = boxes[&format!("mixer/{deck}/volume")];
+                    assert!(
+                        inner.h >= 400.0,
+                        "{label} {bands}-band deck {deck}: expected >= 400px strip height, got {inner:?}"
+                    );
+                    assert!(
+                        (eq.h - 184.0).abs() < 1e-3,
+                        "{label} {bands}-band deck {deck}: EQ height must stay capped at 184px, got {eq:?}"
+                    );
+                    assert!(
+                        (volume_section.h - (inner.h - 184.0)).abs() < 1e-3,
+                        "{label} {bands}-band deck {deck}: volume section must receive all height \
+                         above 184px EQ cap (inner={inner:?}, eq={eq:?}, volume_section={volume_section:?})"
+                    );
+                    assert!(
+                        (fader.h - (volume_section.h - 16.0)).abs() < 1e-3,
+                        "{label} {bands}-band deck {deck}: fader must fill volume section minus \
+                         vertical padding (volume_section={volume_section:?}, fader={fader:?})"
+                    );
+                }
+            }
+        }
+    }
+}

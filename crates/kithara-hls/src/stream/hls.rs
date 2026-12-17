@@ -217,7 +217,8 @@ where
             config.headers.clone(),
             config.keys.clone(),
             config.pools.clone(),
-        );
+        )
+        .with_origin(config.url.clone());
 
         let playlist_state = Arc::new(PlaylistState::build(
             &master.variants[..],
@@ -328,6 +329,7 @@ where
         config.pools.clone(),
     );
     playlist_cache.set_base_url(config.base_url.clone());
+    playlist_cache.set_source_url(Some(config.url.clone()));
     playlist_cache.set_headers(config.headers.clone());
     if let Some(bytes) = config.initial_playlist.clone() {
         playlist_cache

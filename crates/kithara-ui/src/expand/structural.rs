@@ -12,14 +12,14 @@ use crate::{
     source::resolve_uri,
 };
 
-pub(super) fn walk_children(
+pub(super) fn walk_children<'a>(
     context: &Context<'_>,
-    children: &[ControlNode],
+    children: impl IntoIterator<Item = &'a ControlNode>,
     depth: usize,
     machine: &mut Expander<'_, '_>,
 ) -> Result<Vec<ExpandedNode>, UiDocError> {
     children
-        .iter()
+        .into_iter()
         .enumerate()
         .map(|(index, child)| walk_child(context, child, index, depth, machine))
         .collect()

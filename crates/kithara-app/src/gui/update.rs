@@ -166,13 +166,37 @@ fn delete_focused_track(state: &mut Kithara) {
 }
 
 fn handle_deck(state: &mut Kithara, id: DeckId, msg: &DeckMsg) {
-    let Some(cmd) = state
-        .snapshot
-        .deck(id)
-        .and_then(|shown| deck::command(shown, state.snapshot.eq_mode, msg))
-    else {
+    let Some(shown) = state.snapshot.deck(id) else {
         return;
     };
+    let Some(mut cmd) = deck::command(shown, state.snapshot.eq_mode, msg) else {
+        return;
+    };
+    if let DeckCmd::SetQuality {
+        variant,
+        ref mut resolved,
+        ..
+    } = cmd
+        && let Some(playable) = shown.catalogue.as_ref()
+        && let Some(choice) = variant.map_or_else(
+            || playable.choices.iter().find(|choice| choice.adaptive),
+            |index| {
+                playable
+                    .choices
+                    .get(index)
+                    .filter(|choice| !choice.adaptive)
+            },
+        )
+    {
+        match state.library.resolve_stream(playable, Some(&choice.label)) {
+            Some(Ok(stream)) => *resolved = Some(stream),
+            Some(Err(error)) => {
+                tracing::error!(%error, "source quality resolution failed");
+                return;
+            }
+            None => {}
+        }
+    }
     state.send(Command::Deck { cmd, deck: id });
 }
 

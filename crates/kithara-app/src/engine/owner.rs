@@ -12,7 +12,7 @@ use kithara::{
     },
     play::{OfflineDownloadManager, OfflinePinRequest},
 };
-use kithara_app_library::Playable;
+use kithara_app_library::{Playable, ResolvedStream};
 use kithara_config::ConfigOwner;
 use tracing::{error, info};
 use url::Url;
@@ -90,7 +90,11 @@ impl Engine {
         match envelope.command {
             Command::Deck { deck, cmd } => self.apply_deck(deck, cmd),
             Command::Mix(cmd) => self.apply_mix(cmd),
-            Command::LoadOntoDeck { deck, track } => self.load(deck, &track),
+            Command::LoadOntoDeck {
+                deck,
+                track,
+                resolved,
+            } => self.load(deck, &track, resolved),
             Command::App(cmd) => self.apply_app(cmd),
         }
         self.applied_seq = envelope.seq;
@@ -179,12 +183,12 @@ impl Engine {
         self.complete_stop(elapsed);
     }
 
-    fn load(&mut self, id: DeckId, track: &Playable) {
+    fn load(&mut self, id: DeckId, track: &Playable, resolved: Option<ResolvedStream>) {
         let Some(record) = self.session.record_mut(id) else {
             return;
         };
 
-        if let Err(e) = record.load(track, &self.config) {
+        if let Err(e) = record.load(track, resolved, &self.config) {
             error!(deck = %id, error = %e, "load onto deck failed");
         }
     }
@@ -532,6 +536,7 @@ mod tests {
                 cmd: DeckCmd::SetQuality {
                     track: ::kithara::events::TrackId::allocate(),
                     variant: Some(1),
+                    resolved: None,
                 },
             },
             seq: 1,

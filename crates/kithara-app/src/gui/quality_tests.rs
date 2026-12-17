@@ -3,6 +3,7 @@ use std::convert::Infallible;
 use ::kithara::{
     abr::AbrMode,
     events::TrackId,
+    net::Headers,
     platform::sync::Arc,
     queue::{QueueConfigPatch, TrackStatus},
     ui::render::ControlAction,
@@ -160,6 +161,7 @@ async fn quality_menu_keeps_known_catalogue_choices_during_handover() {
     ]
     .into_iter()
     .map(|(source, label, adaptive)| PlaybackChoice {
+        headers: Headers::default(),
         source,
         label: label.to_owned(),
         adaptive,
@@ -360,6 +362,7 @@ async fn catalogue_quality_switch_preserves_the_sounding_track(
     ]
     .into_iter()
     .map(|(source, label, adaptive)| PlaybackChoice {
+        headers: Headers::default(),
         source,
         label: label.to_owned(),
         adaptive,

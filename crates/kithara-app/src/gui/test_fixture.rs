@@ -169,7 +169,7 @@ pub(super) struct Probe {
     branch: BranchNode,
     calls: Rc<RefCell<Calls>>,
     /// Why its page cannot be read; none leaves the page empty.
-    reason: Option<&'static str>,
+    reason: Option<kithara_app_library::SourceFault>,
 }
 
 /// What the library has told a [`Probe`] so far, in order.
@@ -217,7 +217,10 @@ impl Probe {
     }
 
     /// A probe whose page cannot be read, for `reason`.
-    pub(super) fn unreadable(label: &'static str, reason: &'static str) -> Registration {
+    pub(super) fn faulted(
+        label: &'static str,
+        reason: kithara_app_library::SourceFault,
+    ) -> Registration {
         super::library::listed(Self::ID, move |text| {
             Ok(Box::new(Self {
                 reason: Some(reason),
@@ -228,6 +231,14 @@ impl Probe {
 }
 
 impl LibrarySource for Probe {
+    fn capabilities(&self) -> kithara_app_library::SourceCapabilities {
+        kithara_app_library::SourceCapabilities {
+            can_search: true,
+            offline_supported: true,
+            ..kithara_app_library::SourceCapabilities::default()
+        }
+    }
+
     fn analysis_key(&self, _row: usize) -> Option<&str> {
         None
     }
@@ -261,10 +272,8 @@ impl LibrarySource for Probe {
         self.calls.borrow_mut().selected.push(node.to_owned());
     }
 
-    fn status(&self) -> PageStatus<'_> {
-        self.reason.map_or(PageStatus::Empty, |reason| {
-            PageStatus::Unreadable(Some(reason))
-        })
+    fn status(&self) -> PageStatus {
+        self.reason.map_or(PageStatus::Empty, PageStatus::Fault)
     }
 
     fn tick(&mut self) {}
