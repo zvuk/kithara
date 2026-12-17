@@ -335,7 +335,7 @@ fn walk<'a>(node: &CompiledNode, rect: Rect, ctx: Ctx<'a, '_>, out: &mut Vec<(&'
                     items: cells
                         .iter()
                         .zip(&sizes)
-                        .map(|(cell, size)| Item::weighted(solve::declared(*size), cell.weight))
+                        .map(|(cell, size)| Item::weighted(solve::cell(*axis, *size), cell.weight))
                         .collect(),
                     spacing: 0.0,
                 },

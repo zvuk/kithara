@@ -29,13 +29,33 @@ impl Reads for Flags {
 }
 
 fn document(target: &str) -> Result<CompiledUi, UiDocError> {
-    let mut resolver = builtin::resolver();
-    resolver.insert("stage.klayout.ron", r#"(schema: "kithara.layout", version: 1, id: "stage",
+    package(
+        r#"(schema: "kithara.layout", version: 1, id: "stage",
         root: Split(axis: Vertical, measure: Height, size: (w: Fill, h: Fill), children: [
             (node: Module(instance: "bar", source: "bar.kmodule.ron", size: (w: Fill, h: Fixed(40.0)))),
             (from: 100.0, node: Optional(id: "overview-block", hidden: Model(id: "test.off"),
                 node: Module(instance: "overview", source: "overview.kmodule.ron"))),
-        ]))"#);
+        ]))"#,
+        target,
+    )
+}
+
+/// A stage whose target module only states a shrink box along the split's
+/// axis, so the room it takes is the room the bar leaves.
+fn shrink_stage(target: &str) -> Result<CompiledUi, UiDocError> {
+    package(
+        r#"(schema: "kithara.layout", version: 1, id: "stage",
+        root: Split(axis: Horizontal, measure: Width, size: (w: Fill, h: Fill), children: [
+            (node: Module(instance: "bar", source: "bar.kmodule.ron", size: (w: Fixed(120.0), h: Fill))),
+            (node: Module(instance: "overview", source: "overview.kmodule.ron", size: (w: Shrink, h: Fill))),
+        ]))"#,
+        target,
+    )
+}
+
+fn package(layout: &str, target: &str) -> Result<CompiledUi, UiDocError> {
+    let mut resolver = builtin::resolver();
+    resolver.insert("stage.klayout.ron", layout);
     resolver.insert("bar.kmodule.ron", &format!(r#"(schema: "kithara.module", version: 1, id: "bar", chrome: Plain,
         root: Row(gap: 0.0, pad: 0.0, children: [
             Optional(id: "stand-in", hidden: Model(id: "ui.module.placed", with: {{ "instance": "{target}" }}),
@@ -109,6 +129,50 @@ fn stand_in_reads_placement_at_the_exact_boundary_and_returns_when_user_hides_ta
             "height={height}, off={off}: stand-in must leave layout, paint and reads together"
         );
     }
+}
+
+#[kithara::test]
+fn a_shrink_cell_is_placed_with_the_room_both_hosts_give_it_and_keeps_its_stand_in_down() {
+    let ui = shrink_stage("overview").unwrap();
+    let reads = Flags {
+        off: false,
+        seen: RefCell::default(),
+    };
+    let viewport = Rect {
+        x: 0.0,
+        y: 0.0,
+        w: 400.0,
+        h: 300.0,
+    };
+    let ctx = Ctx::new(
+        &ui,
+        &reads,
+        &view::EMPTY,
+        builtin::skin_doc(),
+        Clock::default(),
+    )
+    .with_viewport(Some(viewport));
+
+    // Both hosts hand a cell's box to the solver as a stated size or a share,
+    // so the overview takes all the room the bar leaves.
+    let placed = ctx.modules_at(viewport);
+    let bounds = |name: &str| {
+        placed
+            .iter()
+            .find(|(instance, _)| *instance == name)
+            .map(|(_, rect)| (rect.x, rect.y, rect.w, rect.h))
+    };
+    assert_eq!(bounds("bar"), Some((0.0, 0.0, 120.0, 300.0)));
+    assert_eq!(bounds("overview"), Some((120.0, 0.0, 280.0, 300.0)));
+    assert_eq!(
+        ctx.get("ui.module.placed@instance=overview"),
+        Some(ReadValue::Bool(true))
+    );
+    drop(tree::render(&ui.root, ctx, builtin::skin()));
+    assert!(
+        !reads.seen.borrow().contains("test.wave"),
+        "a target that stands must keep its stand-in out of the picture"
+    );
 }
 
 #[kithara::test]

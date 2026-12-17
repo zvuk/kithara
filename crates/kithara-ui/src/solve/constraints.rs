@@ -1,5 +1,8 @@
 use super::Size;
-use crate::size::{Dim, SizeSpec};
+use crate::{
+    layout::Axis,
+    size::{Dim, SizeSpec},
+};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(feature = "iced", derive(kithara_derive::Mirror))]
@@ -48,6 +51,25 @@ pub(crate) const fn length(dim: Dim) -> Length {
 /// The box a `SizeSpec` composes to in the solver's own vocabulary.
 pub(crate) const fn declared(size: SizeSpec) -> Size<Length> {
     Size::new(length(size.w), length(size.h))
+}
+
+/// The box one cell of a split declares to the solver: the size it states
+/// along the split's axis, and a share of the room for anything else. A cell
+/// that would only shrink still stands that way, so a host that lays the
+/// split out and a walk that asks what it places answer the same.
+pub(crate) const fn cell(axis: Axis, size: SizeSpec) -> Size<Length> {
+    match axis {
+        Axis::Horizontal => Size::new(main_length(size.w), Length::Fill),
+        Axis::Vertical => Size::new(Length::Fill, main_length(size.h)),
+    }
+}
+
+/// The length a cell of a split takes along the split's axis.
+const fn main_length(dim: Dim) -> Length {
+    match dim {
+        Dim::Fixed(value) => Length::Fixed(value),
+        Dim::Range { .. } | Dim::Fill | Dim::Shrink => Length::Fill,
+    }
 }
 
 /// The box one axis turns out to be once the document says how big it is.
