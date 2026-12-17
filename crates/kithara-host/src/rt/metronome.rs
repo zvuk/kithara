@@ -1,6 +1,7 @@
 use core::{
     f64::consts::{PI, TAU},
     num::{NonZeroU32, NonZeroUsize},
+    ops::Range,
 };
 
 use firewheel::{
@@ -14,7 +15,7 @@ use firewheel::{
 use kithara_bufpool::{HasPool, PoolRegion};
 use kithara_config::Config;
 use kithara_dsp::delay::DelayLine;
-use kithara_effects::LimiterConfig;
+use kithara_effects::{CeilingGlide, LimiterConfig};
 use kithara_platform::time::Duration;
 use kithara_render::rt::read_render_context;
 use kithara_signal::SessionFrame;
@@ -163,11 +164,9 @@ fn bounded<T>(valid: bool, name: &str, value: f32, field: T) -> Result<T, PlayEr
     }
 }
 
-/// The limiter ceiling a click's level is a share of, the duck's depth, and
-/// the click's fall, hold and release in seconds.
+/// The duck's depth and the click's fall, hold and release in seconds.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Shape {
-    ceiling: f64,
     depth: f64,
     decay: f64,
     hold: f64,
@@ -175,9 +174,8 @@ struct Shape {
 }
 
 impl Shape {
-    fn new(config: MetronomeConfig, ceiling: f32) -> Self {
+    fn new(config: MetronomeConfig) -> Self {
         Self {
-            ceiling: f64::from(ceiling),
             depth: f64::from(config.duck),
             decay: config.decay.as_secs_f64(),
             hold: config.hold.as_secs_f64(),
@@ -189,7 +187,7 @@ impl Shape {
 /// The Host metronome between the limiter and `graph_out`: a click on every
 /// session beat while the Host settings the render graph applied switch it
 /// on and the transport runs. A click sounds at the level those settings
-/// carry when it starts.
+/// carry when it starts, under the limiter ceiling they carry as it leaves.
 ///
 /// The limiter's mix trails the session by its lookahead, so the duck and
 /// the click trail it by the same frames through the metronome's own delay
@@ -214,7 +212,7 @@ impl<S> MetronomeNode<S> {
         pools: PoolRegion<S>,
     ) -> Self {
         Self {
-            shape: Shape::new(config, f32::from(limiter.ceiling())),
+            shape: Shape::new(config),
             limiter,
             max_rate,
             pools,
@@ -281,10 +279,10 @@ struct Click {
 }
 
 impl Click {
-    /// Multiplying the two f32 values in f64 is exact, so level one reaches
-    /// the ceiling exactly.
+    /// A click peaking at `level` of the ceiling it leaves under; level one
+    /// reaches the ceiling exactly.
     fn new(downbeat: bool, sample_rate: NonZeroU32, level: f32, shape: Shape, from: f64) -> Self {
-        let peak = f64::from(level) * shape.ceiling;
+        let peak = f64::from(level);
         let (hz, peak) = if downbeat {
             (consts::DOWNBEAT_HZ, peak)
         } else {
@@ -479,6 +477,7 @@ where
             .map_err(|error| NodeError(Box::new(error)))?;
         let mut processor = MetronomeProcessor {
             delay,
+            ceiling: CeilingGlide::new(self.limiter.ceiling(), cx.stream_info.sample_rate),
             shape: self.shape,
             metronome: Metronome::default(),
             limiter: self.limiter,
@@ -503,6 +502,9 @@ where
 struct MetronomeProcessor {
     shape: Shape,
     metronome: Metronome,
+    /// The limiter ceiling over the output frame leaving next, moving as the
+    /// limiter's own.
+    ceiling: CeilingGlide,
     /// The limiter whose lookahead the duck and the click trail by.
     limiter: LimiterConfig,
     /// Gain and click pairs on their way to the mix; absent when the highest
@@ -544,6 +546,8 @@ impl MetronomeProcessor {
     /// the storage the processor was built with.
     fn retune(&mut self, sample_rate: NonZeroU32) {
         self.metronome.retune(sample_rate);
+        self.ceiling.retune(sample_rate);
+        self.ceiling.finish();
         self.latency = self.limiter.latency_frames(sample_rate);
         self.unpaid = 0;
         let prepared = self.delay.as_ref().map_or(0, |delay| {
@@ -559,6 +563,46 @@ impl MetronomeProcessor {
             let filled =
                 (0..chunks).try_for_each(|_| delay.write(&identity, 0..consts::DELAY_CHUNK_FRAMES));
             debug_assert!(filled.is_ok(), "a chunk of two planes fits the pair delay");
+        }
+    }
+
+    /// Moves the ceiling over a block of `frames` frames to the ceiling each of
+    /// `spans` carries from its first frame on, scaling each frame of `click`,
+    /// if any, by the ceiling it leaves under.
+    fn follow(
+        &mut self,
+        spans: Option<impl Iterator<Item = (Range<usize>, Span)>>,
+        frames: usize,
+        mut click: Option<&mut [f32]>,
+    ) {
+        let Some(spans) = spans else {
+            self.glide(0..frames, click);
+            return;
+        };
+        for (range, span) in spans {
+            self.ceiling.set(span.settings().limiter_ceiling());
+            self.glide(range, click.as_deref_mut());
+        }
+    }
+
+    /// Moves the ceiling over the frames of `range`, scaling them in `click`,
+    /// if any.
+    fn glide(&mut self, range: Range<usize>, click: Option<&mut [f32]>) {
+        match click.and_then(|click| click.get_mut(range.clone())) {
+            Some(click) => match self.ceiling.settled() {
+                Some(ceiling) => click.iter_mut().for_each(|sample| *sample *= ceiling),
+                None => click
+                    .iter_mut()
+                    .for_each(|sample| *sample *= self.ceiling.step()),
+            },
+            None => {
+                for _ in range {
+                    if self.ceiling.settled().is_some() {
+                        break;
+                    }
+                    self.ceiling.step();
+                }
+            }
         }
     }
 }
@@ -601,6 +645,7 @@ impl AudioNodeProcessor for MetronomeProcessor {
                 .clone()
                 .is_some_and(|mut spans| spans.any(|(_, span)| beats(span).is_some()))
         {
+            self.follow(spans, frames, None);
             return ProcessStatus::Bypass;
         }
         let ([in_left, in_right, ..], [out_left, out_right, ..]) =
@@ -630,6 +675,7 @@ impl AudioNodeProcessor for MetronomeProcessor {
         gain.fill(1.0);
         click.fill(-0.0);
         let start = info.clock_samples.0;
+        let ceilings = spans.clone();
         let touched = match spans {
             None => self
                 .metronome
@@ -661,6 +707,7 @@ impl AudioNodeProcessor for MetronomeProcessor {
             self.unpaid.saturating_sub(frames)
         };
         self.delay(gain, click);
+        self.follow(ceilings, frames, Some(&mut *click));
         out_left.copy_from_slice(in_left);
         out_right.copy_from_slice(in_right);
         lay(out_left, gain, click);
@@ -692,15 +739,19 @@ mod tests {
     }
 
     /// Lays what `render` writes into an identity duck and click over `left`
-    /// and `right`, as the processor does.
+    /// and `right` under `ceiling`, as the processor does.
     fn laid<R>(
         left: &mut [f32],
         right: &mut [f32],
+        ceiling: f32,
         render: impl FnOnce(&mut [f32], &mut [f32]) -> R,
     ) -> R {
         let mut gain = vec![1.0; left.len()];
         let mut click = vec![-0.0; left.len()];
         let rendered = render(&mut gain, &mut click);
+        for sample in &mut click {
+            *sample *= ceiling;
+        }
         lay(left, &gain, &click);
         lay(right, &gain, &click);
         rendered
@@ -715,13 +766,13 @@ mod tests {
         // that keeps a level under the ceiling, and a click rising in the
         // release of the last.
         for (level, duck) in [(1.0, 1.0), (0.8, 0.8)] {
-            let shape = Shape::new(config(level, duck), CEILING);
+            let shape = Shape::new(config(level, duck));
             for from in [0.0, 0.5] {
                 for downbeat in [true, false] {
                     for mix in [CEILING, -CEILING] {
                         let mut left = [mix; FRAMES];
                         let mut right = [mix; FRAMES];
-                        laid(&mut left, &mut right, |gain, click| {
+                        laid(&mut left, &mut right, CEILING, |gain, click| {
                             Click::new(downbeat, rate(), level, shape, from).render(gain, click)
                         });
                         let bound = CEILING * (1.0 + 4.0 * f32::EPSILON);
@@ -764,13 +815,14 @@ mod tests {
             (tone, MetronomeConfig::default()),
             (held, sharpest),
         ] {
-            let shape = Shape::new(config, ceiling());
+            let shape = Shape::new(config);
             for downbeat in [true, false] {
                 let mut left = mix.clone();
                 let mut right = mix.clone();
                 laid(
                     left.get_mut(ONSET..).expect("onset inside the mix"),
                     right.get_mut(ONSET..).expect("onset inside the mix"),
+                    ceiling(),
                     |gain, click| {
                         Click::new(downbeat, rate(), config.level(), shape, 0.0).render(gain, click)
                     },
@@ -808,7 +860,7 @@ mod tests {
         let start = beat_one - LEAD;
         let mut left = [0.0; FRAMES];
         let mut right = [0.0; FRAMES];
-        laid(&mut left, &mut right, |gain, click| {
+        laid(&mut left, &mut right, ceiling(), |gain, click| {
             metronome.render(
                 Some((transport(0, 0.0), consts::DEFAULT_LEVEL)),
                 SessionFrame::new(start),
@@ -827,13 +879,13 @@ mod tests {
     #[kithara::test]
     fn a_seek_forward_clicks_none_of_the_beats_it_jumps_over() {
         const TARGET: f64 = 40.25;
-        let shape = Shape::new(MetronomeConfig::default(), ceiling());
+        let shape = Shape::new(MetronomeConfig::default());
         let mut metronome = Metronome::default();
         let seek = past_beat_one(&mut metronome, shape);
 
         let mut left = [0.0; 1_024];
         let mut right = [0.0; 1_024];
-        let touched = laid(&mut left, &mut right, |gain, click| {
+        let touched = laid(&mut left, &mut right, ceiling(), |gain, click| {
             metronome.render(
                 Some((transport(seek, TARGET), consts::DEFAULT_LEVEL)),
                 SessionFrame::new(seek),
@@ -852,7 +904,7 @@ mod tests {
     #[kithara::test]
     fn a_seek_backward_clicks_the_beats_it_plays_again() {
         const TARGET: f64 = 0.99;
-        let shape = Shape::new(MetronomeConfig::default(), ceiling());
+        let shape = Shape::new(MetronomeConfig::default());
         let mut metronome = Metronome::default();
         let seek = past_beat_one(&mut metronome, shape);
         let anchor = transport(seek, TARGET);
@@ -863,7 +915,7 @@ mod tests {
 
         let mut left = [0.0; 1_024];
         let mut right = [0.0; 1_024];
-        laid(&mut left, &mut right, |gain, click| {
+        laid(&mut left, &mut right, ceiling(), |gain, click| {
             metronome.render(
                 Some((anchor, consts::DEFAULT_LEVEL)),
                 SessionFrame::new(seek),
@@ -889,11 +941,11 @@ mod tests {
             .hold(Duration::ZERO)
             .release(Duration::from_secs(1))
             .build();
-        let shape = Shape::new(config, ceiling());
+        let shape = Shape::new(config);
         let render = |mix: f32| {
             let mut left = vec![mix; FRAMES];
             let mut right = vec![mix; FRAMES];
-            laid(&mut left, &mut right, |gain, click| {
+            laid(&mut left, &mut right, ceiling(), |gain, click| {
                 Metronome::default().render(
                     Some((transport(0, 0.0), consts::DEFAULT_LEVEL)),
                     SessionFrame::new(START),

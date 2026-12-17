@@ -39,7 +39,10 @@ use crate::{
     DeckId,
     api::Tap,
     host::HostSettings,
-    rt::{LimiterNode, MasterNode, MetronomeNode, SendNode, SessionOutput},
+    rt::{
+        LimiterNode, LimiterReduction, MasterNode, MetronomeNode, SendNode, SessionLimiter,
+        SessionOutput,
+    },
     session::context::{FxActivationInit, SessionGraph},
 };
 
@@ -132,6 +135,8 @@ struct RootSnapshot {
 pub(crate) struct RootView {
     root: Arc<ArcSwap<RootSnapshot>>,
     pub(crate) output: SessionOutputView,
+    /// The deepest reduction of the session limiter since the last read.
+    reduction: LimiterReduction,
 }
 
 impl RootView {
@@ -146,7 +151,14 @@ impl RootView {
                 settings,
             })),
             output: SessionOutputView::new(settings.sample_rate()),
+            reduction: LimiterReduction::default(),
         }
+    }
+
+    /// The deepest gain reduction the session limiter applied since the last
+    /// read, in positive decibels; zero when it applied none or is off.
+    pub(crate) fn take_limiter_reduction(&self) -> f32 {
+        self.reduction.take()
     }
 
     pub(crate) fn output_device(&self) -> crate::OutputDeviceSnapshot {
@@ -806,8 +818,11 @@ where
     S: HasPool<f32> + Send + Sync + 'static,
 {
     debug!("[KITHARA-ROUTE] creating session output graph");
-    let limiter = state.output.limiter();
-    let metronome = state.output.metronome(state.settings.config().metronome());
+    let settings = *state.settings.config();
+    let limiter = state
+        .output
+        .limiter(settings, state.root_view.reduction.clone());
+    let metronome = state.output.metronome(settings);
     let Some(ref mut fw_ctx) = state.ctx else {
         return Err(SessionError::NoContext);
     };
@@ -858,7 +873,7 @@ where
 /// nodes, and the send nodes in slot order.
 fn build_session_output<S>(
     ctx: &mut SessionGraph,
-    limiter: LimiterNode<S>,
+    limiter: LimiterNode<S, SessionLimiter>,
     metronome: MetronomeNode<S>,
     sends: Vec<SendNode>,
     added: &mut Vec<NodeID>,

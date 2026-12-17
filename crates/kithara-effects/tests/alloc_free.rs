@@ -5,7 +5,7 @@ use std::num::{NonZeroU32, NonZeroUsize};
 
 use assert_no_alloc::{AllocDisabler, assert_no_alloc};
 use kithara_effects::{
-    DeckEffect, FxParamChange, GainDb, LimiterConfig, LookaheadMs, PeakLimiter,
+    Ceiling, DeckEffect, FxParamChange, GainDb, LimiterConfig, LookaheadMs, PeakLimiter,
     chorus::{BaseDelay, Chorus, ChorusConfig, Depth, Rate, StereoPhase},
     eq::{EqConfig, EqLayout, StereoEq, generate_log_spaced_bands},
     glue_compressor::{GlueCompressor, GlueCompressorConfig, GlueCompressorParam},
@@ -289,6 +289,40 @@ fn limiter_process_retune_and_reset_never_allocate() {
         for rate in [96_000, 44_100, 48_000] {
             limiter.retune(NonZeroU32::new(rate).unwrap()).unwrap();
         }
+    });
+}
+
+#[kithara::test(native)]
+fn limiter_control_changes_and_reports_never_allocate() {
+    let mut limiter = PeakLimiter::new(
+        NonZeroU32::new(48_000).unwrap(),
+        NonZeroU32::new(96_000).unwrap(),
+        NonZeroUsize::new(2).unwrap(),
+        LimiterConfig::builder()
+            .lookahead_ms(LookaheadMs::try_from(5.0).unwrap())
+            .build(),
+        &pools(),
+    )
+    .unwrap();
+    let mut left = [0.0; 600];
+    let mut right = [0.0; 600];
+    assert_no_alloc(|| {
+        for (step, ceiling) in [Ceiling::MIN, Ceiling::MAX, Ceiling::DEFAULT, Ceiling::MIN]
+            .into_iter()
+            .enumerate()
+        {
+            limiter.set_ceiling(ceiling);
+            limiter.set_enabled(step % 2 == 1);
+            for frames in [600, 1, 0, 7, 255, 256, 257] {
+                left.fill(2.0);
+                right.fill(-2.0);
+                limiter.process_planar(&mut [&mut left[..frames], &mut right[..frames]]);
+                let _ = limiter.take_minimum_gain();
+            }
+        }
+        limiter.reset();
+        limiter.retune(NonZeroU32::new(96_000).unwrap()).unwrap();
+        let _ = limiter.take_minimum_gain();
     });
 }
 

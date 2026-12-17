@@ -235,6 +235,95 @@ fn a_ducking_change_lowers_a_sounding_dc_along_a_ramp() {
 }
 
 #[kithara::test]
+fn limiter_control_a_read_takes_the_deepest_reduction_since_the_last_one() {
+    const DC: f32 = 1.0;
+    let ceiling = |value: f32| {
+        HostSettingsChange::LimiterCeiling(
+            kithara_effects::Ceiling::try_from(value).expect("fixture ceilings are in range"),
+        )
+    };
+    let reduction =
+        |samples: &[f32]| -20.0 * samples.iter().fold(1.0_f32, |low, s| low.min(*s)).log10();
+    route_loss(RouteLossProbe::reset);
+
+    let mut state = test_state(start_route_loss_stream);
+    insert(&mut state);
+    let mut clock = 0;
+    assert_eq!(
+        state.root_view.take_limiter_reduction(),
+        0.0,
+        "an idle session reports no reduction"
+    );
+    render_left(&mut state, &mut clock, 4);
+    assert_eq!(
+        state.root_view.take_limiter_reduction(),
+        0.0,
+        "a silent session reports no reduction"
+    );
+
+    let session_output = state
+        .session_output_node_id
+        .expect("the session output runs");
+    let ctx = state.ctx.as_mut().expect("the context runs");
+    let dc = add_graph_node(ctx, DcNode(DC)).expect("the graph takes the source");
+    ctx.connect(dc, session_output, &[(0, 0), (1, 1)], false)
+        .expect("the source feeds the session output");
+    ctx.update().expect("the graph takes the source in");
+    assert!(matches!(configure_next(&mut state, ceiling(0.5)), Ok(())));
+    let mut interval = render_left(&mut state, &mut clock, 8);
+    let deep = reduction(&interval);
+    assert!(
+        (deep - 6.02).abs() < 0.1,
+        "a half ceiling cuts the DC by about 6 dB: {deep}"
+    );
+    assert!(matches!(configure_next(&mut state, ceiling(0.89)), Ok(())));
+    interval.extend(render_left(&mut state, &mut clock, 100));
+    let shallow = reduction(&interval[interval.len() - 512..]);
+    assert!(
+        shallow < deep - 4.0,
+        "the raised ceiling cuts far less by the end: {shallow}"
+    );
+
+    let read = state.root_view.take_limiter_reduction();
+    assert!(
+        (read - reduction(&interval)).abs() < 1e-4,
+        "the read takes the deepest reduction of its interval: {read}, not {deep}"
+    );
+    assert_eq!(
+        state.root_view.take_limiter_reduction(),
+        0.0,
+        "a read without audio since the last reports nothing"
+    );
+    let steady = render_left(&mut state, &mut clock, 4);
+    let read = state.root_view.take_limiter_reduction();
+    assert!(
+        (read - reduction(&steady)).abs() < 1e-4,
+        "the next read takes the shallow reduction: {read}"
+    );
+
+    assert!(matches!(
+        configure_next(&mut state, HostSettingsChange::LimiterEnabled(false)),
+        Ok(())
+    ));
+    render_left(&mut state, &mut clock, 4);
+    assert_eq!(
+        state.root_view.take_limiter_reduction(),
+        0.0,
+        "off reports no reduction once its switch settles"
+    );
+    let off = render_left(&mut state, &mut clock, 2);
+    assert!(
+        off.iter().all(|sample| *sample == DC),
+        "off passes the DC at unity"
+    );
+    assert_eq!(
+        state.root_view.take_limiter_reduction(),
+        0.0,
+        "off keeps reporting no reduction"
+    );
+}
+
+#[kithara::test]
 fn a_deck_attached_after_an_idle_teardown_leaves_through_the_next_one() {
     route_loss(RouteLossProbe::reset);
 

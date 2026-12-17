@@ -1,5 +1,6 @@
 use core::{
     f32::consts::PI,
+    mem,
     num::{NonZeroU32, NonZeroUsize},
     ops::Range,
 };
@@ -12,12 +13,14 @@ use kithara_dsp::{
     delay::DelayLine,
     envelope::{AttackRelease, MinimumWindow, PeakHold, WindowTooLong},
     filter::Fir,
-    multiply_in_place, sanitize,
+    multiply_in_place,
+    param::SmoothedParam64,
+    sanitize,
 };
 use kithara_signal::sanitize_sample;
 use num_traits::ToPrimitive;
 
-use super::{Ceiling, LookaheadMs, ReleaseMs};
+use super::{Ceiling, CeilingGlide, LookaheadMs, ReleaseMs};
 use crate::consts;
 
 /// Why [`PeakLimiter::new`] built no limiter, or [`PeakLimiter::retune`] kept the old rate.
@@ -93,9 +96,13 @@ impl LimiterConfig {
 /// bypass below the ceiling that is exact for normal finite samples.
 ///
 /// With a lookahead of `L` frames the output trails the input by `L`: each output frame is the
-/// input `L` frames earlier under a gain no larger than the smallest target of those `L + 1`
-/// frames, so the gain is down before a peak leaves the delay. A lookahead of zero frames is the
-/// same law with no delay.
+/// input `L` frames earlier under a gain that holds the largest peak of those `L + 1` frames
+/// under the ceiling of the output frame, so the gain is down before a peak leaves the delay.
+/// A lookahead of zero frames is the same law with no delay.
+///
+/// The ceiling and an on/off switch move to their targets within 5 ms; the latency stays. Off,
+/// the delayed input leaves at unity while the detector, the window and the envelope keep
+/// following it, so switching on returns to the limiting gain.
 #[derive(Debug, kithara_config::ConfigOwner)]
 #[config_owner(config)]
 #[non_exhaustive]
@@ -108,8 +115,15 @@ pub struct PeakLimiter {
     >,
     config: LimiterConfig,
     envelope: AttackRelease,
-    /// Smallest gain target over the latency and the current frame.
+    /// Largest peak over the latency and the current frame, negated: the window keeps
+    /// the smallest value.
     window: MinimumWindow,
+    /// The ceiling over the output frame leaving next.
+    glide: CeilingGlide,
+    /// The share of the limiting the switch takes away: none on, all off.
+    bypass: SmoothedParam64,
+    /// The lowest gain applied since the last report.
+    lowest: f32,
     /// Sanitized input on its way to the output; absent when the highest rate has no latency.
     delay: Option<DelayLine>,
     /// Frames the output trails the input at the current rate.
@@ -178,6 +192,9 @@ impl PeakLimiter {
             detector: Fir::new(taps),
             envelope: Self::release_envelope(config, sample_rate),
             window,
+            glide: CeilingGlide::new(config.ceiling, sample_rate),
+            bypass: SmoothedParam64::new(0.0, 1.0, consts::LIMITER_TRANSITION, sample_rate),
+            lowest: 1.0,
             delay,
             latency,
             channels: channels.get(),
@@ -187,7 +204,8 @@ impl PeakLimiter {
     }
 
     /// Move to `sample_rate` in the storage taken by [`new`](Self::new) and restart from
-    /// unity gain and empty history, as a limiter built at that rate.
+    /// unity gain and empty history, as a limiter built at that rate, its ceiling and its
+    /// switch at their targets.
     ///
     /// # Errors
     /// Returns [`LimiterError::Latency`] when the latency at `sample_rate` is longer than at
@@ -216,6 +234,10 @@ impl PeakLimiter {
         }
         self.latency = frames;
         self.envelope = Self::release_envelope(self.config, sample_rate);
+        self.glide.retune(sample_rate);
+        self.glide.finish();
+        self.bypass.update_sample_rate(sample_rate);
+        self.bypass.reset_to_target();
         self.detector.reset();
         if let Some(delay) = self.delay.as_mut() {
             delay.reset();
@@ -266,6 +288,9 @@ impl PeakLimiter {
 
     /// Delay the common prefix by the latency and apply linked gains, without allocation.
     /// Keep sanitized current and raw future separate until pre-gain history is recorded.
+    /// With a lookahead every frame keeps its reconstructed peak, since a ceiling set later
+    /// may fall under it before it leaves; without one a block whose reconstruction cannot
+    /// reach the lowest ceiling of the call needs none.
     pub fn process_planar(&mut self, channels: &mut [&mut [f32]]) {
         debug_assert_eq!(channels.len(), self.channels);
         debug_assert!(self.channels <= Self::DETECTOR_CHANNELS);
@@ -274,8 +299,12 @@ impl PeakLimiter {
             .map(|channel| channel.len())
             .min()
             .unwrap_or(0);
-        let ceiling = f32::from(self.ceiling());
-        let reconstruct = self.detector.begin_block(channels, ceiling);
+        let threshold = if self.latency == 0 {
+            self.glide.lowest()
+        } else {
+            f32::NEG_INFINITY
+        };
+        let reconstruct = self.detector.begin_block(channels, threshold);
         for start in (0..frames).step_by(Self::CHUNK_FRAMES) {
             let end = frames.min(start + Self::CHUNK_FRAMES);
             let count = end - start;
@@ -298,11 +327,7 @@ impl PeakLimiter {
                     channel[start..end].copy_from_slice(current);
                 }
                 for peak in linked.iter_mut() {
-                    *peak = if *peak > ceiling {
-                        ceiling / *peak
-                    } else {
-                        1.0
-                    };
+                    *peak = -*peak;
                 }
             } else {
                 for (index, channel) in channels.iter_mut().enumerate() {
@@ -310,18 +335,101 @@ impl PeakLimiter {
                     self.detector
                         .process(index, &channel[start..], &channel[start..end], linked);
                 }
-                linked.fill(1.0);
+                linked.fill(-0.0);
             }
             self.window.process(linked);
             self.delay(channels, start..end);
-            if !reconstruct && self.envelope.gain() == 1.0 && linked.first() == Some(&1.0) {
-                continue;
+            self.targets(linked);
+            if self.envelope.gain() == 1.0 && linked.iter().all(|target| *target == 1.0) {
+                self.pass(count);
+            } else {
+                self.envelope.process(linked);
+                if self.blend(linked) {
+                    for channel in channels.iter_mut() {
+                        multiply_in_place(&mut channel[start..end], linked);
+                    }
+                    self.lowest = linked
+                        .iter()
+                        .fold(self.lowest, |lowest, gain| lowest.min(*gain));
+                }
             }
-            self.envelope.process(linked);
-            for channel in channels.iter_mut() {
-                multiply_in_place(&mut channel[start..end], linked);
+            if self.off() {
+                self.lowest = 1.0;
             }
         }
+    }
+
+    /// Replace each window's negated largest peak with the gain that holds it under the
+    /// ceiling of its output frame.
+    fn targets(&mut self, linked: &mut [f32]) {
+        let target = |ceiling: f32, peak: f32| {
+            if peak > ceiling { ceiling / peak } else { 1.0 }
+        };
+        if let Some(ceiling) = self.glide.settled() {
+            for value in linked {
+                *value = target(ceiling, -*value);
+            }
+        } else {
+            for value in linked {
+                *value = target(self.glide.step(), -*value);
+            }
+        }
+    }
+
+    /// Move the switch over `frames` frames that reduce nothing.
+    fn pass(&mut self, frames: usize) {
+        for _ in 0..frames {
+            if self.bypass.has_settled() {
+                break;
+            }
+            self.bypass.next_smoothed();
+            self.bypass.settle();
+        }
+    }
+
+    /// Lift each gain toward unity by the share the switch takes away; return whether the
+    /// gains still change the output.
+    fn blend(&mut self, gains: &mut [f32]) -> bool {
+        if self.bypass.has_settled() {
+            return !self.off();
+        }
+        for gain in gains {
+            self.bypass.next_smoothed();
+            self.bypass.settle();
+            let share = self.bypass.current_value().to_f32().unwrap_or(0.0);
+            *gain = if share == 1.0 {
+                1.0
+            } else {
+                (1.0 - *gain).mul_add(share, *gain)
+            };
+        }
+        true
+    }
+
+    /// Whether the switch rests off.
+    fn off(&self) -> bool {
+        self.bypass.has_settled() && self.bypass.current_value() == 1.0
+    }
+
+    /// Move the ceiling to `ceiling`. Each output frame from the next call on leaves under
+    /// the ceiling of its own frame, which reaches `ceiling` within 5 ms without a step;
+    /// the latency stays.
+    pub fn set_ceiling(&mut self, ceiling: Ceiling) {
+        self.config.ceiling = ceiling;
+        self.glide.set(ceiling);
+    }
+
+    /// Switch the limiting on or off: the applied gain moves over 5 ms to unity, or back
+    /// to the limiting gain; the latency stays.
+    pub fn set_enabled(&mut self, enabled: bool) {
+        self.bypass.set_value(if enabled { 0.0 } else { 1.0 });
+    }
+
+    /// The lowest gain applied since the last call, one when none reduced the output, or
+    /// `None` once the switch rests off; the next call counts from unity again.
+    pub fn take_minimum_gain(&mut self) -> Option<f32> {
+        let lowest = mem::replace(&mut self.lowest, 1.0);
+        (!self.off()).then_some(lowest)
     }
 
     /// Replace `range` of every channel with the sanitized input the latency earlier.
@@ -349,8 +457,8 @@ impl PeakLimiter {
         );
     }
 
-    /// Reset the gain envelope to unity and forget detector, gain-target and delayed-input
-    /// history.
+    /// Reset the gain envelope to unity, forget detector, peak and delayed-input history,
+    /// and bring the ceiling and the switch to their targets.
     pub fn reset(&mut self) {
         self.envelope.reset();
         self.window.reset();
@@ -358,6 +466,8 @@ impl PeakLimiter {
         if let Some(delay) = self.delay.as_mut() {
             delay.reset();
         }
+        self.glide.finish();
+        self.bypass.reset_to_target();
     }
 }
 

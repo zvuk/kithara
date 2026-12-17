@@ -4,7 +4,9 @@ use std::{
     cell::LazyCell,
     fs::OpenOptions,
     io::Write,
+    iter,
     num::{NonZeroU32, NonZeroUsize},
+    ops::Range,
     task::{Context, Waker},
 };
 
@@ -26,9 +28,9 @@ use kithara::{
         mock::{TEST_PCM_DEFAULT_VALUE, TestPcmReader},
     },
     effects::{
-        GainDb, LimiterConfig, LookaheadMs,
+        Ceiling, GainDb, LimiterConfig, LookaheadMs,
         eq::{EqConfig, EqLayout, generate_log_spaced_bands},
-        node::LimiterNode,
+        node::{LimiterNode, LimiterSession},
     },
     file::{File, FileConfig, FileSrc},
     platform::time::{Duration, Instant},
@@ -170,6 +172,22 @@ impl SessionInbox for BenchInbox {
     }
 }
 
+/// A session that keeps the limiter's controls and drops its reports.
+#[derive(Clone, Debug)]
+struct SteadyLimiter;
+
+impl LimiterSession for SteadyLimiter {
+    fn controls(
+        &self,
+        _store: &ProcStore,
+        _frames: usize,
+    ) -> Option<impl Iterator<Item = (Range<usize>, Ceiling, bool)>> {
+        None::<iter::Empty<_>>
+    }
+
+    fn report(&mut self, _gain: Option<f32>) {}
+}
+
 struct BenchMixer {
     processor: DeckMixer<BenchInbox>,
     limiter: Box<dyn AudioNodeProcessor>,
@@ -303,8 +321,10 @@ async fn processor(
     let mut state = None;
     let limiter = LimiterNode::new(
         limiter,
+        true,
         non_zero(consts::HOST_RATE_BOUND, "Host rate bound"),
         pools.clone(),
+        SteadyLimiter,
     )
     .construct_processor(
         &EmptyConfig,

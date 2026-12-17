@@ -130,7 +130,7 @@ impl<S> HostConfig<S> {
             fx_rack,
             limiter,
             max_sample_rate,
-            settings,
+            settings: settings.started(limiter),
         }
     }
 
