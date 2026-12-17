@@ -352,6 +352,9 @@ mod tests {
             delivery: Delivery::Gated { after_bytes: 0 },
         });
 
+        let mut waited = std::pin::pin!(handle.wait_until_body_reached());
+        assert!(futures::poll!(waited.as_mut()).is_pending());
+
         let first_cancel = cancel_token();
         let first_client =
             helper.modeled_client(options(Duration::from_secs(3)), first_cancel.clone());
@@ -370,6 +373,9 @@ mod tests {
         assert_eq!(handle.body_pending(), 0);
         assert_eq!(handle.body_reached(), 1);
         assert!(!handle.body_released());
+
+        assert!(futures::poll!(waited.as_mut()).is_ready());
+        assert!(futures::poll!(std::pin::pin!(handle.wait_until_body_reached())).is_ready());
 
         let second_client = helper.modeled_client(options(Duration::from_secs(3)), cancel_token());
         let mut second_body = second_client.stream(handle.url(), None).await.unwrap();

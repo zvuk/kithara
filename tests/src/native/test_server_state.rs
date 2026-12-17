@@ -136,6 +136,11 @@ impl Gate {
         let _ = rx.wait_for(|()| self.pending() > 0).await;
     }
 
+    pub(crate) async fn wait_until_reached(&self) {
+        let mut rx = self.arrived.subscribe();
+        let _ = rx.wait_for(|()| self.reached() > 0).await;
+    }
+
     pub(crate) async fn wait_until_released(&self) {
         let mut rx = self.released.subscribe();
         self.reached.fetch_add(1, Ordering::AcqRel);

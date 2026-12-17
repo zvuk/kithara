@@ -389,6 +389,15 @@ impl BehaviorHandle {
             .await;
     }
 
+    /// Wait until at least one response body has reached this behavior's gate.
+    pub async fn wait_until_body_reached(&self) {
+        self.state
+            .behavior_body_gate(&self.token)
+            .expect("the behavior uses gated delivery")
+            .wait_until_reached()
+            .await;
+    }
+
     delegate::delegate! {
         to self.state
             .behavior_body_gate(&self.token)
