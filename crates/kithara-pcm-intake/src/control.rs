@@ -46,11 +46,7 @@ impl LiveIntakeControl {
 
     /// Stop accepting PCM and request a drain-to-idle finish.
     pub fn finish(&self) {
-        let _ = self
-            .state
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |state| {
-                Some((state & !STATE_ACCEPTING) | STATE_FINISH_REQUESTED)
-            });
+        self.update_state(|state| Some((state & !STATE_ACCEPTING) | STATE_FINISH_REQUESTED));
     }
 
     /// Whether the intake still accepts PCM writes.
@@ -137,13 +133,29 @@ impl LiveIntakeControl {
     /// drop.
     #[must_use]
     pub fn try_enter_write(&self) -> Option<WriteGuard<'_>> {
-        self.state
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |state| {
-                ((state & STATE_ACCEPTING) != 0 && (state & STATE_WRITING) == 0)
-                    .then_some(state | STATE_WRITING)
-            })
-            .ok()
-            .map(|_| WriteGuard { state: &self.state })
+        self.update_state(|state| {
+            ((state & STATE_ACCEPTING) != 0 && (state & STATE_WRITING) == 0)
+                .then_some(state | STATE_WRITING)
+        })
+        .then(|| WriteGuard { state: &self.state })
+    }
+
+    fn update_state(&self, mut next: impl FnMut(u8) -> Option<u8>) -> bool {
+        let mut current = self.state.load(Ordering::Acquire);
+        loop {
+            let Some(updated) = next(current) else {
+                return false;
+            };
+            match self.state.compare_exchange_weak(
+                current,
+                updated,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => return true,
+                Err(observed) => current = observed,
+            }
+        }
     }
 }
 
