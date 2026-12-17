@@ -1,3 +1,6 @@
+/// Poles below this magnitude snap to zero, so a long decay never reaches subnormals.
+const FLUSH: f64 = 1e-12;
+
 /// Two cascaded attack poles over a reduction request: the first pole follows the
 /// request with the attack coefficient while the request exceeds it and with the
 /// release coefficient otherwise; the second pole follows the first with the attack
@@ -29,12 +32,20 @@ impl AttackPoles {
         self.applied
     }
 
+    /// Whether construction, reset or a long decay left no residual history.
+    #[must_use]
+    pub fn is_reset(&self) -> bool {
+        self.first == 0.0 && self.applied == 0.0
+    }
+
     /// Replace requests with ordered applied reductions; return their count. No sanitization or
     /// domain clamp.
     ///
     /// The two poles run as two passes so the second reads the first pole's output from the
     /// slice. One pass that reads the first pole's state instead is the hand-rolled smoother
     /// shape that `smoothing_primitive_sites` denies.
+    ///
+    /// A pole below the flush level snaps to zero, so a long decay never reaches subnormals.
     pub fn process(&mut self, requests: &mut [f64]) -> usize {
         for request in requests.iter_mut() {
             let step = if *request > self.first {
@@ -43,6 +54,9 @@ impl AttackPoles {
                 self.release_step
             };
             self.first += step * (*request - self.first);
+            if self.first.abs() < FLUSH {
+                self.first = 0.0;
+            }
             *request = self.first;
         }
         for first in requests.iter_mut() {
@@ -50,6 +64,9 @@ impl AttackPoles {
                 self.applied = *first;
             } else {
                 self.applied += self.attack_step * (*first - self.applied);
+            }
+            if self.applied.abs() < FLUSH {
+                self.applied = 0.0;
             }
             *first = self.applied;
         }
@@ -207,5 +224,26 @@ mod tests {
         assert_eq!(poles.applied().to_bits(), 0.0_f64.to_bits());
         assert_eq!(poles.attack_step.to_bits(), 0.5_f64.to_bits());
         assert_eq!(poles.release_step.to_bits(), 0.125_f64.to_bits());
+    }
+
+    #[kithara::test]
+    fn a_long_release_flushes_both_poles_to_zero_without_subnormals() {
+        let release_step = -(-0.004_f64).exp_m1();
+        let mut poles = AttackPoles::new(release_step, release_step);
+        poles.process(&mut [6.0; 2000]);
+        assert_ne!(poles.applied().to_bits(), 0.0_f64.to_bits());
+        assert!(!poles.is_reset());
+        let mut retired = false;
+        for _ in 0..20_000 {
+            poles.process(&mut [0.0]);
+            assert!(!poles.first.is_subnormal() && !poles.applied.is_subnormal());
+            retired |= poles.first.to_bits() == 0.0_f64.to_bits()
+                && poles.applied.to_bits() == 0.0_f64.to_bits();
+        }
+        assert!(
+            retired,
+            "a long release must retire both poles to exact zero"
+        );
+        assert!(poles.is_reset());
     }
 }
