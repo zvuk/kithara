@@ -1,0 +1,18 @@
+(
+    schema: "kithara.module",
+    version: 1,
+    id: "settings-queue",
+    chrome: Plain,
+    item: { "title": "@settings.queue", "icon": "Playlist" },
+    root: Column(
+        id: "rows",
+        size: (w: Fill, h: Shrink),
+        children: [
+            Include(id: "group", source: "settings/group.kmodule.ron", with: { "label": "@settings.queue.playback" }),
+            Include(id: "end", source: "settings/segmented.kmodule.ron", with: { "key": "queue.action_at_item_end", "label": "@settings.queue.at_end", "options": "[\"@settings.queue.end.advance\", \"@settings.queue.end.pause\", \"@settings.queue.end.none\"]" }),
+            Include(id: "order", source: "settings/segmented.kmodule.ron", with: { "key": "queue.playback_order", "label": "@settings.queue.order", "options": "[\"@settings.queue.order.sequential\", \"@settings.queue.order.shuffle\"]" }),
+            Include(id: "loads", source: "settings/number.kmodule.ron", with: { "key": "queue.max_concurrent_loads", "label": "@settings.queue.loads", "unit": "" }),
+            Include(id: "history", source: "settings/number.kmodule.ron", with: { "key": "queue.max_history_size", "label": "@settings.queue.history", "unit": "" }),
+        ],
+    ),
+)

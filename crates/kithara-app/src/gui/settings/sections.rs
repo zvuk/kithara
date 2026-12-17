@@ -17,7 +17,7 @@ pub(in crate::gui) struct Section {
 /// The seated sections, in the order the window lists them.
 pub(in crate::gui) const SECTIONS: &[Section] = &[
     Section {
-        id: "settings-audio",
+        id: "audio",
         document: "modules/settings/audio.kmodule.ron",
         keys: &["app.sample_rate", "app.output_block_frames"],
     },

@@ -1,0 +1,15 @@
+(
+    schema: "kithara.module",
+    version: 1,
+    id: "settings-decks",
+    chrome: Plain,
+    item: { "title": "@settings.decks", "icon": "Disc" },
+    root: Column(
+        id: "rows",
+        size: (w: Fill, h: Shrink),
+        children: [
+            Include(id: "group", source: "settings/group.kmodule.ron", with: { "label": "@settings.decks.waveform" }),
+            Include(id: "fold", source: "settings/number.kmodule.ron", with: { "key": "app.waveform_fold", "label": "@settings.decks.fold", "unit": "" }),
+        ],
+    ),
+)

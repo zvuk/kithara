@@ -26,6 +26,25 @@
                     (id: "name", label: "@settings.audio.output", style: Primary, width: 400.0, flexible: true),
                 ],
             ),
+            Include(id: "group-format", source: "settings/group.kmodule.ron", with: { "label": "@settings.audio.format" }),
+            Include(
+                id: "rate",
+                source: "settings/segmented.kmodule.ron",
+                with: {
+                    "key": "app.sample_rate",
+                    "label": "@settings.audio.sample_rate",
+                    "options": "[\"@settings.audio.rate.44\", \"@settings.audio.rate.48\", \"@settings.audio.rate.96\"]",
+                },
+            ),
+            Include(
+                id: "block",
+                source: "settings/segmented.kmodule.ron",
+                with: {
+                    "key": "app.output_block_frames",
+                    "label": "@settings.audio.block",
+                    "options": "[\"@settings.audio.block.64\", \"@settings.audio.block.128\", \"@settings.audio.block.256\", \"@settings.audio.block.512\", \"@settings.audio.block.1024\"]",
+                },
+            ),
         ],
     ),
 )

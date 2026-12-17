@@ -1,4 +1,4 @@
-use std::{cell::RefCell, collections::BTreeMap, io::Cursor, path::Path, rc::Rc};
+use std::{cell::RefCell, collections::BTreeMap, fs, io::Cursor, path::Path, rc::Rc};
 
 use arc_swap::ArcSwap;
 use iced::window::Id;
@@ -25,15 +25,18 @@ use kithara::{
     },
 };
 use kithara_app_library::{BranchNode, LibrarySource, PageStatus, Playable, Registration, worded};
+use tempfile::TempDir;
 
 use super::{
     app::Kithara,
     frontend::Boot,
     library::{Library, SourceAdditions, StartupSource},
+    settings::{Settings, Writer},
     ui::{AppUi, package::Package},
 };
 use crate::{
     config::{AppConfig, AppDrm},
+    document::Config,
     engine::{EngineSnapshot, Envelope},
     pools::{self, AppStore, AppWorker, PoolsSection},
     theme::Palette,
@@ -85,12 +88,22 @@ pub(super) fn runtime_and_config() -> (Runtime, AppConfig) {
     (runtime, config)
 }
 
+/// The settings window's owner over the baked document and a preferences file.
+pub(super) fn settings(runtime: &Handle, preferences: &Path) -> Settings {
+    let document = Config::load_at(None, None, preferences).expect("the baked document loads");
+    let writer = document
+        .preferences()
+        .map(|preferences| preferences.writer(runtime));
+    Settings::new(document.settings_source(), Writer::new(writer))
+}
+
 pub(super) fn boot(
     runtime: &Handle,
     config: &AppConfig,
     snapshots: Arc<ArcSwap<EngineSnapshot>>,
     commands: UnboundedSender<Envelope>,
     plugins: Vec<Registration>,
+    settings: Settings,
 ) -> Boot {
     Boot::builder()
         .ui_config(&config.ui)
@@ -103,6 +116,7 @@ pub(super) fn boot(
         .commands(commands)
         .runtime(runtime.clone())
         .plugins(plugins)
+        .settings(settings)
         .build()
         .expect("shipped UI compiles")
 }
@@ -123,6 +137,7 @@ pub(super) fn mount(
 /// The application mounted on `package` and `library`, with no engine behind it.
 pub(super) fn mounted(package: Rc<Package>, library: Library, runtime: &Handle) -> Kithara {
     let (commands, _) = mpsc::unbounded_channel();
+    let preferences = TempDir::new().expect("a private preferences directory");
     let boot = Boot {
         ui: AppUi::new(package, &UiConfig::default(), runtime.clone()).expect("the UI compiles"),
         snapshots: Arc::new(ArcSwap::from_pointee(EngineSnapshot::unpublished())),
@@ -130,6 +145,7 @@ pub(super) fn mounted(package: Rc<Package>, library: Library, runtime: &Handle) 
         #[cfg(not(target_arch = "wasm32"))]
         picker: super::library::Explorer::registered(None, runtime.clone()).1,
         palette: Palette::default(),
+        settings: settings(runtime, &preferences.path().join("preferences.yaml")),
         #[cfg(feature = "masonry")]
         ui_config: UiConfig::default(),
         commands,
@@ -373,10 +389,33 @@ pub(super) mod retained {
         snapshot: EngineSnapshot,
         check: impl FnOnce(&mut Ui<'_, Studio>),
     ) {
+        studio_with_preferences(plugins, size, snapshot, "", check);
+    }
+
+    /// Runs the retained studio over an explicitly published engine snapshot
+    /// and the preferences file a settings test wants.
+    pub(in crate::gui) fn studio_with_preferences(
+        plugins: Vec<Registration>,
+        size: (u32, u32),
+        snapshot: EngineSnapshot,
+        preferences: &str,
+        check: impl FnOnce(&mut Ui<'_, Studio>),
+    ) {
         let (runtime, config) = super::runtime_and_config();
         let snapshots = Arc::new(ArcSwap::from_pointee(snapshot));
         let (commands, _receiver) = mpsc::unbounded_channel();
-        let boot = boot(runtime.handle(), &config, snapshots, commands, plugins);
+        let directory = TempDir::new().expect("a private preferences directory");
+        let path = directory.path().join("preferences.yaml");
+        fs::write(&path, preferences).expect("the preferences file");
+        let settings = super::settings(runtime.handle(), &path);
+        let boot = boot(
+            runtime.handle(),
+            &config,
+            snapshots,
+            commands,
+            plugins,
+            settings,
+        );
         let package = Rc::clone(&boot.ui.package);
         let mut ui = Ui::new(
             Studio::new(boot),

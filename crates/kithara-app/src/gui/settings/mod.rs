@@ -2,7 +2,7 @@
 //! plugins, and the keyed preference endpoints every row binds to.
 
 mod node;
-mod sections;
+pub(in crate::gui) mod sections;
 
 #[cfg_attr(target_arch = "wasm32", path = "web.rs")]
 #[cfg_attr(not(target_arch = "wasm32"), path = "native.rs")]
@@ -11,7 +11,7 @@ mod platform;
 use std::collections::{BTreeMap, BTreeSet};
 
 use kithara::ui::render::{ReadValue, WriteValue};
-pub(in crate::gui) use node::SettingsNode;
+pub(in crate::gui) use node::{SECTION, SettingsNode};
 #[cfg(not(target_arch = "wasm32"))]
 pub(in crate::gui) use platform::Writer;
 pub(in crate::gui) use sections::{SECTIONS, Section};
@@ -68,14 +68,14 @@ impl Settings {
 
     /// The value a row shows: the one in force where the app changes the key
     /// while it runs, the configured one everywhere else.
-    pub(in crate::gui) fn shown(&self, key: &str, snapshot: &EngineSnapshot) -> Option<Value> {
-        live(key, snapshot).or_else(|| self.configured(key).cloned())
+    pub(in crate::gui) fn shown(&self, key: &'static str, snapshot: &EngineSnapshot) -> Option<Value> {
+        live(key, snapshot).or_else(|| self.configured(key))
     }
 
     /// What the window reads for a key, in the shape its row binds.
     pub(in crate::gui) fn read(
         &self,
-        key: &str,
+        key: &'static str,
         snapshot: &EngineSnapshot,
     ) -> Option<ReadValue<'static>> {
         decode(admitted(key)?, &self.shown(key, snapshot)?)
@@ -111,7 +111,7 @@ impl Settings {
     /// Records what a row wrote and answers what the app must put in force.
     pub(in crate::gui) fn write(
         &mut self,
-        key: &str,
+        key: &'static str,
         value: &WriteValue,
         snapshot: &EngineSnapshot,
     ) -> Option<Message> {
@@ -148,7 +148,7 @@ impl Settings {
             self.pending.remove(key);
             self.refusals.remove(key);
             self.writer.clear(key);
-            if let Some(configured) = self.configured(key).cloned() {
+            if let Some(configured) = self.configured(key) {
                 in_force.extend(apply(key, &configured));
             }
         }
@@ -160,18 +160,22 @@ impl Settings {
         SECTIONS.iter().find(|section| section.id == id)
     }
 
-    /// The value the app is configured with, preference over lower layers.
-    fn configured(&self, key: &str) -> Option<&Value> {
-        read_path(&self.patch, key).or_else(|| read_path(&self.base, key))
+    /// The value the app is configured with: the preference, then the lower
+    /// layers, then what the key's owner applies while no layer names it.
+    fn configured(&self, key: &'static str) -> Option<Value> {
+        read_path(&self.patch, key)
+            .or_else(|| read_path(&self.base, key))
+            .cloned()
+            .or_else(|| admitted(key).map(|admitted| admitted.default.value()))
     }
 
     /// Whether a key holds a preference, which the app's own writes count as.
-    fn written(&self, key: &str, snapshot: &EngineSnapshot) -> bool {
+    fn written(&self, key: &'static str, snapshot: &EngineSnapshot) -> bool {
         if read_path(&self.patch, key).is_some() {
             return true;
         }
-        match (live(key, snapshot), read_path(&self.base, key)) {
-            (Some(in_force), Some(configured)) => in_force != *configured,
+        match (live(key, snapshot), self.configured(key)) {
+            (Some(in_force), Some(configured)) => in_force != configured,
             _ => false,
         }
     }
@@ -181,7 +185,7 @@ impl Settings {
             .iter()
             .filter_map(|admitted| {
                 let value = self.configured(admitted.key)?;
-                Some((admitted.key, spelled(value)))
+                Some((admitted.key, spelled(&value)))
             })
             .collect();
     }

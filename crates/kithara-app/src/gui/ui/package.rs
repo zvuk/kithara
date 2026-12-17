@@ -13,7 +13,7 @@ use kithara::ui::{
 use kithara_app_library::SECTIONS;
 
 use super::{cache::DeckLayout, endpoints::Registry};
-use crate::gui::library::SourceAdditions;
+use crate::gui::{library::SourceAdditions, settings::SECTIONS as CORE_SECTIONS};
 
 include!(concat!(env!("OUT_DIR"), "/ui_documents.rs"));
 
@@ -54,7 +54,6 @@ pub(crate) struct Package {
 impl Package {
     /// The manifest naming everything this application asks a package for.
     const MANIFEST: &'static str = "package.kpackage.ron";
-    const PLAYBACK_SECTION: &'static str = "settings-playback";
     /// The writes every screen must declare.
     pub(crate) const REQUIRED: &'static [&'static str] = &[
         "deck.transport.toggle_play@deck=a",
@@ -82,21 +81,25 @@ impl Package {
         limits: &Limits,
     ) -> Result<Rc<Self>, UiDocError> {
         let SourceAdditions {
-            mut fills,
+            fills,
             registry,
             texts,
         } = pages;
-        fills.fill(
-            SECTIONS,
-            Self::PLAYBACK_SECTION,
-            FillDocument::Path("modules/settings/playback.kmodule.ron".to_owned()),
-        );
-        fills.fill(
-            SECTIONS,
-            "audio",
-            FillDocument::Path("modules/settings/audio.kmodule.ron".to_owned()),
-        );
-        let resolver: Box<dyn SourceResolver> = Box::new(OverlayResolver::new(fills, documents));
+        let mut core = MemResolver::default();
+        for section in CORE_SECTIONS
+            .iter()
+            .filter(|section| !section.keys.is_empty())
+        {
+            core.fill(
+                SECTIONS,
+                section.id,
+                FillDocument::Path(section.document.to_owned()),
+            );
+        }
+        let resolver: Box<dyn SourceResolver> = Box::new(OverlayResolver::new(
+            core,
+            OverlayResolver::new(fills, documents),
+        ));
         let manifest = load_package(resolver.as_ref(), Self::MANIFEST, limits)?;
         let screens = Screens::resolve(&manifest, resolver.as_ref())?;
         let mut text = catalog(resolver.as_ref(), &manifest)?;

@@ -4,12 +4,30 @@
     id: "settings-nav-item",
     chrome: Plain,
     parameters: ["key", "title", "icon"],
-    root: NavItem(
-        id: "item",
-        label: "$title",
-        icon: "$icon",
-        style: Cell,
-        read: Page(id: "/settings-section", name: "$key"),
-        write: Page(id: "/settings-section", name: "$key"),
+    root: Column(
+        id: "entry",
+        size: (w: Fill, h: Shrink),
+        children: [
+            Optional(
+                id: "plugin-label",
+                hidden: Model(id: "settings.plugin_label_hidden", with: { "key": "$key" }),
+                child: Text(
+                    id: "plugin-label-text",
+                    style: MicroLabel,
+                    color: Muted,
+                    label: "@settings.plugins",
+                    size: (w: Fill, h: Fixed(24.0)),
+                    pad_x: 16.0,
+                ),
+            ),
+            NavItem(
+                id: "item",
+                label: "$title",
+                icon: "$icon",
+                style: Cell,
+                read: Page(id: "/settings-section", name: "$key"),
+                write: Page(id: "/settings-section", name: "$key"),
+            ),
+        ],
     ),
 )

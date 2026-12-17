@@ -1,0 +1,48 @@
+(
+    schema: "kithara.module",
+    version: 1,
+    id: "settings-transport",
+    chrome: Plain,
+    item: { "title": "@settings.transport", "icon": "FastForward" },
+    root: Column(
+        id: "rows",
+        size: (w: Fill, h: Shrink),
+        children: [
+            Include(id: "group", source: "settings/group.kmodule.ron", with: { "label": "@settings.transport.transitions" }),
+            Include(id: "gapless", source: "settings/switch.kmodule.ron", with: { "key": "queue.settings.gapless", "label": "@settings.transport.gapless" }),
+            Row(
+                id: "crossfade",
+                size: (w: Fill, h: Fixed(36.0)),
+                gap: 8.0,
+                pad_x: 16.0,
+                frame: (top: false, right: false, bottom: true, left: false),
+                frame_color: LineInner,
+                children: [
+                    Text(id: "crossfade-label", style: Body, color: TextDim, label: "@settings.crossfade"),
+                    Spacer(id: "crossfade-gap", size: Some((w: Fill, h: Fill))),
+                    Column(
+                        id: "crossfade-value",
+                        size: (w: Fixed(64.0), h: Fill),
+                        write: Parameter(id: "mix.crossfade_duration_value"),
+                        entry: Telemetry(id: "mix.crossfade_duration_text"),
+                        children: [
+                            Scalar(
+                                id: "value",
+                                size: (w: Fill, h: Fill),
+                                framed: false,
+                                read: Parameter(id: "mix.crossfade_duration_value"),
+                            ),
+                        ],
+                    ),
+                    Segmented(
+                        id: "crossfade-unit",
+                        items: ["@settings.crossfade.bars", "@settings.crossfade.seconds"],
+                        read: Telemetry(id: "mix.crossfade_duration_unit_index"),
+                        write: Command(id: "mix.crossfade_duration_unit"),
+                        size: (w: Fixed(128.0), h: Fixed(26.0)),
+                    ),
+                ],
+            ),
+        ],
+    ),
+)

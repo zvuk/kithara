@@ -4,7 +4,7 @@ use iced::{
 };
 use kithara::{
     host::DeckId,
-    platform::time::Duration,
+    platform::{sync::Arc, time::Duration},
     ui::render::{WindowCommand, WindowEdge},
 };
 use tracing::warn;
@@ -12,7 +12,8 @@ use tracing::warn;
 use super::{
     app::Kithara,
     deck::{self, DeckMsg},
-    message::Message,
+    message::{Message, SettingsMsg},
+    settings::{self, SECTION, sections::opening},
     subscription::subscription_config,
     ui,
 };
@@ -28,6 +29,23 @@ pub(crate) fn update(state: &mut Kithara, message: Message) -> Task<Message> {
         Message::BroadcastToggle => {
             state.send(Command::App(AppCmd::BroadcastToggle));
             Task::none()
+        }
+        Message::Settings(SettingsMsg::Write { key, value }) => {
+            let snapshot = Arc::clone(&state.snapshot);
+            let applied = state.settings.write(key, &value, &snapshot);
+            applied.map_or_else(Task::none, |message| update(state, message))
+        }
+        Message::Settings(SettingsMsg::Reset) => {
+            let section = state
+                .ui
+                .view()
+                .page(SECTION)
+                .map_or_else(|| opening().to_owned(), str::to_owned);
+            let mut tasks = Vec::new();
+            for message in state.settings.reset(&section) {
+                tasks.push(update(state, message));
+            }
+            Task::batch(tasks)
         }
         Message::Ui(published) => {
             if let Some(translated) =

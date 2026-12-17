@@ -1,9 +1,18 @@
 use kithara::{
     host::{DeckId, api::Tempo},
-    ui::render::{Published, WindowCommand},
+    ui::render::{Published, WindowCommand, WriteValue},
 };
 
 use crate::{deck::EqMode, engine::MixCmd};
+
+/// What a settings row or the window's RESET asks the preferences owner for.
+#[derive(Clone, Debug)]
+pub(crate) enum SettingsMsg {
+    /// A row wrote its value under its document key.
+    Write { key: &'static str, value: WriteValue },
+    /// RESET of the section the window stands on.
+    Reset,
+}
 
 /// All GUI events flow through this enum.
 ///
@@ -26,6 +35,9 @@ pub(crate) enum Message {
     Deck(DeckId, super::deck::DeckMsg),
     /// Replace the EQ topology of every deck.
     SetEqMode(EqMode),
+    /// The settings window wrote a preference or asked a section back to its
+    /// defaults.
+    Settings(SettingsMsg),
     /// Session-mix edit (crossfader, gain, fader).
     Mix(MixCmd),
     /// Delete the current track of the focused deck (keyboard shortcut;

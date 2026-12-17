@@ -4,6 +4,7 @@ use kithara::ui::{
 };
 
 use crate::{
+    document::preferences::admitted,
     engine::EngineSnapshot,
     gui::settings::{Settings, sections},
 };
@@ -35,12 +36,13 @@ impl<'a> SettingsNode<'a> {
 impl<'a, 'b: 'a> Node<'a> for &'a SettingsNode<'b> {
     fn child(&self, segment: &str, scope: Scope<'_>) -> Option<Box<dyn Node<'a> + 'a>> {
         let key = scope.get("key");
+        let admitted = key.and_then(admitted).map(|admitted| admitted.key);
         let answer: Option<ReadValue<'a>> = match segment {
-            "value" => self.settings.read(key?, self.snapshot),
-            "text" => Some(ReadValue::Text(self.settings.text(key?)?)),
-            "refusal" => Some(ReadValue::Text(self.settings.refusal(key?))),
-            "restart_pending" => Some(ReadValue::Bool(self.settings.pending(key?))),
-            "plugin_head" => Some(ReadValue::Bool(self.settings.plugin_head(key?))),
+            "value" => self.settings.read(admitted?, self.snapshot),
+            "text" => Some(ReadValue::Text(self.settings.text(admitted?)?)),
+            "refusal" => Some(ReadValue::Text(self.settings.refusal(admitted?))),
+            "restart_pending" => Some(ReadValue::Bool(self.settings.pending(admitted?))),
+            "plugin_label_hidden" => Some(ReadValue::Bool(!self.settings.plugin_head(key?))),
             "reset_enabled" => Some(ReadValue::Bool(
                 self.settings.resettable(
                     self.view
