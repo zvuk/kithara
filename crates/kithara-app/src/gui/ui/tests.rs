@@ -3082,7 +3082,7 @@ mod stage_visibility {
                 &ui,
                 &reads,
                 &view::EMPTY,
-                builtin::skin_doc(),
+                ::kithara::ui::builtin::skin_doc(),
                 Clock::default(),
             )
             .with_viewport(Some(viewport(width, 42.0)));
