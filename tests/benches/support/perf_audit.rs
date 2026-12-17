@@ -330,7 +330,7 @@ fn prepare_limiter(index: usize) -> NativeWork<impl FnMut()> {
     )
     .expect("limiter");
     let [mut left, mut right] = input.clone();
-    limiter.process_planar(&mut [&mut left, &mut right]);
+    limiter.process_planar(&mut [&mut left, &mut right], []);
     let reduced = [&left, &right]
         .into_iter()
         .zip(&input)
@@ -347,7 +347,7 @@ fn prepare_limiter(index: usize) -> NativeWork<impl FnMut()> {
         limiter.process_planar(&mut [
             std::hint::black_box(left.as_mut_slice()),
             std::hint::black_box(right.as_mut_slice()),
-        ]);
+        ], []);
         std::hint::black_box((left.as_slice(), right.as_slice()));
     })
 }

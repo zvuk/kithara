@@ -6,7 +6,6 @@ use std::{
     io::Write,
     iter,
     num::{NonZeroU32, NonZeroUsize},
-    ops::Range,
     task::{Context, Waker},
 };
 
@@ -28,12 +27,18 @@ use kithara::{
         mock::{TEST_PCM_DEFAULT_VALUE, TestPcmReader},
     },
     effects::{
-        Ceiling, GainDb, LimiterConfig, LookaheadMs,
+        Ceiling, GainDb, LimiterConfig, LimiterControls, LookaheadMs, LowestGain,
         eq::{EqConfig, EqLayout, generate_log_spaced_bands},
         node::{LimiterNode, LimiterSession},
     },
     file::{File, FileConfig, FileSrc},
-    platform::time::{Duration, Instant},
+    platform::{
+        sync::{
+            Arc,
+            atomic::{AtomicU32, Ordering},
+        },
+        time::{Duration, Instant},
+    },
     play::{CrossfadeLength::Seconds, PlayWorker, PlayWorkerConfig, TrackConfig},
     queue::TrackSource,
     signal::{AudioSpec, OutputContext, SegmentId, SessionEpoch, SessionFrame, TransportRevision},
@@ -172,20 +177,36 @@ impl SessionInbox for BenchInbox {
     }
 }
 
-/// A session that keeps the limiter's controls and drops its reports.
+/// A session limiter as a Host runs one with no change scheduled: the controls
+/// in force from each block's first frame, and each report into the cell a read
+/// takes it from.
 #[derive(Clone, Debug)]
-struct SteadyLimiter;
+struct SteadyLimiter {
+    ceiling: Ceiling,
+    reduction: Arc<AtomicU32>,
+}
 
 impl LimiterSession for SteadyLimiter {
     fn controls(
         &self,
         _store: &ProcStore,
         _frames: usize,
-    ) -> Option<impl Iterator<Item = (Range<usize>, Ceiling, bool)>> {
-        None::<iter::Empty<_>>
+    ) -> impl Iterator<Item = LimiterControls> + Clone {
+        iter::once(LimiterControls {
+            from: 0,
+            ceiling: self.ceiling,
+            enabled: true,
+        })
     }
 
-    fn report(&mut self, _gain: Option<f32>) {}
+    fn report(&mut self, gain: LowestGain) {
+        match gain {
+            LowestGain::Continued(gain) => {
+                self.reduction.fetch_min(gain.to_bits(), Ordering::Relaxed);
+            }
+            LowestGain::Restarted(gain) => self.reduction.store(gain.to_bits(), Ordering::Relaxed),
+        }
+    }
 }
 
 struct BenchMixer {
@@ -324,7 +345,10 @@ async fn processor(
         true,
         non_zero(consts::HOST_RATE_BOUND, "Host rate bound"),
         pools.clone(),
-        SteadyLimiter,
+        SteadyLimiter {
+            ceiling: limiter.ceiling(),
+            reduction: Arc::new(AtomicU32::new(1.0_f32.to_bits())),
+        },
     )
     .construct_processor(
         &EmptyConfig,

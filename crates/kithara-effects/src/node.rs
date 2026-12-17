@@ -1,4 +1,4 @@
-use core::{fmt::Write as _, num::NonZeroU32, ops::Range};
+use core::{fmt::Write as _, num::NonZeroU32};
 
 use firewheel::{
     StreamInfo,
@@ -12,23 +12,23 @@ use firewheel::{
 use kithara_bufpool::{HasPool, PoolRegion};
 use kithara_test_utils::kithara;
 
-use crate::{Ceiling, LimiterConfig, LimiterError, PeakLimiter, consts::STEREO};
+use crate::{
+    LimiterConfig, LimiterControls, LimiterError, LowestGain, PeakLimiter, consts::STEREO,
+};
 
-/// The session side of a [`LimiterNode`]: the controls in force over each block,
-/// and where each block's gain goes.
+/// The session side of a [`LimiterNode`]: the controls of each block, and where
+/// each block's gain goes.
 pub trait LimiterSession: Clone + Send + 'static {
-    /// The ceiling, and whether the limiter is on, over each range of a block of
-    /// `frames` frames, in frame order from its first frame; `None` keeps the
-    /// controls in force.
+    /// The controls over a block of `frames` frames, each from its frame, in
+    /// frame order; none keeps the controls in force.
     fn controls(
         &self,
         store: &ProcStore,
         frames: usize,
-    ) -> Option<impl Iterator<Item = (Range<usize>, Ceiling, bool)>>;
+    ) -> impl Iterator<Item = LimiterControls> + Clone;
 
-    /// The lowest gain the limiter applied over the block just processed, or
-    /// `None` once it is off.
-    fn report(&mut self, gain: Option<f32>);
+    /// The lowest gain the limiter applied, reported after each block.
+    fn report(&mut self, gain: LowestGain);
 }
 
 /// Firewheel adapter around the shared [`PeakLimiter`]: the only site that sees
@@ -165,28 +165,16 @@ impl<C: LimiterSession> AudioNodeProcessor for LimiterProcessor<C> {
         let Some(out_r_slice) = rest.first_mut() else {
             return ProcessStatus::Bypass;
         };
-        let (left, right) = (
+        let mut channels: [&mut [f32]; 2] = [
             &mut out_l_slice[..info.frames],
             &mut out_r_slice[..info.frames],
-        );
-        match self.session.controls(&extra.store, info.frames) {
-            None => self.limiter.process_planar(&mut [&mut *left, &mut *right]),
-            Some(controls) => {
-                for (range, ceiling, enabled) in controls {
-                    self.limiter.set_ceiling(ceiling);
-                    self.limiter.set_enabled(enabled);
-                    if let (Some(left), Some(right)) =
-                        (left.get_mut(range.clone()), right.get_mut(range))
-                    {
-                        self.limiter.process_planar(&mut [left, right]);
-                    }
-                }
-            }
-        }
-        self.session.report(self.limiter.take_minimum_gain());
+        ];
+        let controls = self.session.controls(&extra.store, info.frames);
+        self.limiter.process_planar(&mut channels, controls);
+        self.session.report(self.limiter.take_lowest_gain());
 
         if info.in_silence_mask.all_channels_silent(STEREO.get())
-            && [&*left, &*right]
+            && channels
                 .iter()
                 .all(|channel| channel.iter().all(|sample| *sample == 0.0))
         {
@@ -211,7 +199,7 @@ mod tests {
 
     use super::*;
     use crate::{
-        LookaheadMs,
+        Ceiling, LookaheadMs,
         test_pools::{pools, pools_with_budget},
     };
 
@@ -331,7 +319,7 @@ mod tests {
         for (index, &(left, right)) in blocks.iter().enumerate() {
             let (left, right) = ([left; FRAMES], [right; FRAMES]);
             let (mut expected_left, mut expected_right) = (left, right);
-            fresh.process_planar(&mut [&mut expected_left, &mut expected_right]);
+            fresh.process_planar(&mut [&mut expected_left, &mut expected_right], []);
             let (status, actual_left, actual_right) = rig.process(processor, &left, &right);
             assert_ne!(status, ProcessStatus::ClearAllOutputs, "block {index}");
             assert_eq!(
@@ -363,7 +351,7 @@ mod tests {
             let right = [value * 0.5; FRAMES];
             let mut expected_left = left;
             let mut expected_right = right;
-            reference.process_planar(&mut [&mut expected_left, &mut expected_right]);
+            reference.process_planar(&mut [&mut expected_left, &mut expected_right], []);
             if block == 3 {
                 assert!(expected_left[0] > 0.0 && expected_left[0] < value);
             }
@@ -415,7 +403,7 @@ mod tests {
         {
             let (left, right) = ([value; FRAMES], [value * 0.5; FRAMES]);
             let (mut expected_left, mut expected_right) = (left, right);
-            reference.process_planar(&mut [&mut expected_left, &mut expected_right]);
+            reference.process_planar(&mut [&mut expected_left, &mut expected_right], []);
             let (status, actual_left, actual_right) = rig.process(&mut processor, &left, &right);
             assert_eq!(
                 actual_left.map(f32::to_bits),
@@ -513,15 +501,12 @@ mod tests {
         assert_eq!(rig.errors(), Vec::<String>::new());
     }
 
-    /// The ceiling and the switch over a range of a block.
-    type Control = (Range<usize>, Ceiling, bool);
-
     /// A session handing the node the same controls every block and keeping
     /// every report.
     #[derive(Clone, Debug, Default)]
     struct Script {
-        controls: Option<Vec<Control>>,
-        reports: Vec<Option<f32>>,
+        controls: Vec<LimiterControls>,
+        reports: Vec<LowestGain>,
     }
 
     impl LimiterSession for Script {
@@ -529,13 +514,11 @@ mod tests {
             &self,
             _store: &ProcStore,
             _frames: usize,
-        ) -> Option<impl Iterator<Item = Control>> {
-            self.controls
-                .as_ref()
-                .map(|controls| controls.iter().cloned())
+        ) -> impl Iterator<Item = LimiterControls> + Clone {
+            self.controls.iter().copied()
         }
 
-        fn report(&mut self, gain: Option<f32>) {
+        fn report(&mut self, gain: LowestGain) {
             self.reports.push(gain);
         }
     }
@@ -545,16 +528,21 @@ mod tests {
         let rate = rate(48_000);
         let config = LimiterConfig::default();
         let (high, low) = (Ceiling::DEFAULT, Ceiling::try_from(0.5).unwrap());
+        let at = |from, ceiling, enabled| LimiterControls {
+            from,
+            ceiling,
+            enabled,
+        };
         let mut processor =
             LimiterProcessor::new(rate, rate, config, true, &pools(), Script::default()).unwrap();
         let mut expected = PeakLimiter::new(rate, rate, STEREO, config, &pools()).unwrap();
         let mut rig = Rig::new(rate);
         let (left, right) = ([2.0; FRAMES], [-1.5; FRAMES]);
         for (block, controls) in [
-            Some(vec![(0..5, high, true), (5..FRAMES, low, true)]),
-            None,
-            Some(vec![(0..FRAMES, low, false)]),
-            Some(vec![(0..3, low, false), (3..FRAMES, high, true)]),
+            vec![at(0, high, true), at(5, low, true)],
+            vec![],
+            vec![at(0, low, false)],
+            vec![at(0, low, false), at(3, high, true)],
         ]
         .into_iter()
         .enumerate()
@@ -562,23 +550,7 @@ mod tests {
             processor.session.controls.clone_from(&controls);
             let (_, actual_left, actual_right) = rig.process(&mut processor, &left, &right);
             let (mut expected_left, mut expected_right) = (left, right);
-            let whole = vec![(0..FRAMES, None)];
-            let parts = controls.map_or(whole, |controls| {
-                controls
-                    .into_iter()
-                    .map(|(range, ceiling, enabled)| (range, Some((ceiling, enabled))))
-                    .collect()
-            });
-            for (range, control) in parts {
-                if let Some((ceiling, enabled)) = control {
-                    expected.set_ceiling(ceiling);
-                    expected.set_enabled(enabled);
-                }
-                expected.process_planar(&mut [
-                    &mut expected_left[range.clone()],
-                    &mut expected_right[range],
-                ]);
-            }
+            expected.process_planar(&mut [&mut expected_left, &mut expected_right], controls);
             assert_eq!(
                 actual_left.map(f32::to_bits),
                 expected_left.map(f32::to_bits),
@@ -591,7 +563,7 @@ mod tests {
             );
             assert_eq!(
                 processor.session.reports.last().copied(),
-                Some(expected.take_minimum_gain()),
+                Some(expected.take_lowest_gain()),
                 "report of block {block}"
             );
         }
@@ -615,6 +587,10 @@ mod tests {
         let (_, actual_left, actual_right) = rig.process(&mut processor, &left, &right);
         assert_eq!(actual_left.map(f32::to_bits), left.map(f32::to_bits));
         assert_eq!(actual_right.map(f32::to_bits), right.map(f32::to_bits));
-        assert_eq!(processor.session.reports, [None], "off reports no gain");
+        assert_eq!(
+            processor.session.reports,
+            [LowestGain::Restarted(1.0)],
+            "off reports no reduction"
+        );
     }
 }

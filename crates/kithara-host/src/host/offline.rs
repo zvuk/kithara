@@ -737,9 +737,12 @@ mod tests {
     }
 
     #[kithara::test(native)]
-    fn limiter_control_a_click_sounds_under_the_live_ceiling_on_its_frame() {
+    fn limiter_control_a_click_sounds_under_the_ceiling_of_its_delayed_frame() {
         /// Beat 1 at 120 BPM clicks on frame 22 050; the content holds its whole click.
         const CONTENT: std::ops::Range<u64> = 21_504..25_600;
+        /// After beat 1 is generated, and more than the 5 ms the ceiling takes to settle
+        /// before its click leaves the 10 ms lookahead.
+        const CHANGE: i64 = 22_150;
         let lookahead = LimiterConfig::builder()
             .lookahead_ms(LookaheadMs::try_from(10.0).expect("limiter lookahead"))
             .build();
@@ -749,13 +752,16 @@ mod tests {
         let mut full = clicking_host(lookahead);
         let mut half = clicking_host(lookahead);
         for host in [&mut full, &mut half] {
-            render_frames(host, 0..11_025);
+            render_frames(host, 0..CONTENT.start);
         }
 
-        half.set_limiter_ceiling(ceiling(0.49))
-            .expect("half the default ceiling is in range");
+        half.configure(
+            HostSettingsChange::LimiterCeiling(ceiling(0.49)),
+            When::At(SessionFrame::new(CHANGE)),
+        )
+        .expect("a change ahead of the render is in time");
         for host in [&mut full, &mut half] {
-            render_frames(host, 11_025..content.start);
+            render_frames(host, CONTENT.start..content.start);
         }
         let full_click = render_samples(&mut full, content.clone());
         let half_click = render_samples(&mut half, content);

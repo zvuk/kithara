@@ -5,7 +5,8 @@ use std::num::{NonZeroU32, NonZeroUsize};
 
 use assert_no_alloc::{AllocDisabler, assert_no_alloc};
 use kithara_effects::{
-    Ceiling, DeckEffect, FxParamChange, GainDb, LimiterConfig, LookaheadMs, PeakLimiter,
+    Ceiling, DeckEffect, FxParamChange, GainDb, LimiterConfig, LimiterControls, LookaheadMs,
+    PeakLimiter,
     chorus::{BaseDelay, Chorus, ChorusConfig, Depth, Rate, StereoPhase},
     eq::{EqConfig, EqLayout, StereoEq, generate_log_spaced_bands},
     glue_compressor::{GlueCompressor, GlueCompressorConfig, GlueCompressorParam},
@@ -279,7 +280,7 @@ fn limiter_process_retune_and_reset_never_allocate() {
             for amplitude in [0.1, 2.0, 0.98, 0.001, 0.0] {
                 left.fill(amplitude);
                 right.fill(-amplitude);
-                limiter.process_planar(&mut [&mut left[..frames], &mut right[..frames + 7]]);
+                limiter.process_planar(&mut [&mut left[..frames], &mut right[..frames + 7]], []);
             }
             if frames == 0 {
                 limiter.reset();
@@ -311,18 +312,21 @@ fn limiter_control_changes_and_reports_never_allocate() {
             .into_iter()
             .enumerate()
         {
-            limiter.set_ceiling(ceiling);
-            limiter.set_enabled(step % 2 == 1);
             for frames in [600, 1, 0, 7, 255, 256, 257] {
                 left.fill(2.0);
                 right.fill(-2.0);
-                limiter.process_planar(&mut [&mut left[..frames], &mut right[..frames]]);
-                let _ = limiter.take_minimum_gain();
+                let controls = [0, frames / 3, frames / 2].map(|from| LimiterControls {
+                    from,
+                    ceiling,
+                    enabled: (step + from) % 2 == 1,
+                });
+                limiter.process_planar(&mut [&mut left[..frames], &mut right[..frames]], controls);
+                let _ = limiter.take_lowest_gain();
             }
         }
         limiter.reset();
         limiter.retune(NonZeroU32::new(96_000).unwrap()).unwrap();
-        let _ = limiter.take_minimum_gain();
+        let _ = limiter.take_lowest_gain();
     });
 }
 

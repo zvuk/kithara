@@ -380,3 +380,110 @@ fn a_sample_rate_forwarded_as_a_live_change_stays_within_the_session_maximum() {
     );
     assert_eq!(state.settings.config().sample_rate(), before);
 }
+
+/// A session whose output plays `samples` from its first rendered block, and
+/// the clock that block renders at.
+fn playing(samples: Vec<f32>) -> (TestState, u64) {
+    route_loss(RouteLossProbe::reset);
+    let mut state = test_state(start_route_loss_stream);
+    insert(&mut state);
+    let session_output = state
+        .session_output_node_id
+        .expect("the session output runs");
+    let ctx = state.ctx.as_mut().expect("the context runs");
+    let source = add_graph_node(ctx, PcmNode::new(samples)).expect("the graph takes the source");
+    ctx.connect(source, session_output, &[(0, 0), (1, 1)], false)
+        .expect("the source feeds the session output");
+    ctx.update().expect("the graph takes the source in");
+    (state, 0)
+}
+
+/// Sends `change` for session frame `frame`.
+fn configure_at(state: &mut TestState, change: HostSettingsChange, frame: i64) {
+    assert!(matches!(
+        ask(
+            state,
+            HostCommand::Configure(change, When::At(kithara_signal::SessionFrame::new(frame)))
+        ),
+        Ok(())
+    ));
+}
+
+#[kithara::test]
+fn limiter_control_an_unrelated_change_inside_a_block_leaves_the_output_alone() {
+    /// The frame before a tempo change, inside the third block.
+    const IMPULSE: usize = 1_087;
+    let render = |change: bool| {
+        let mut samples = vec![0.0; 2_048];
+        samples[IMPULSE] = 0.9;
+        let (mut state, mut clock) = playing(samples);
+        let mut left = render_left(&mut state, &mut clock, 1);
+        if change {
+            configure_at(
+                &mut state,
+                HostSettingsChange::Tempo(Tempo::new(128.0).expect("fixture tempo is in range")),
+                1_088,
+            );
+        }
+        left.extend(render_left(&mut state, &mut clock, 3));
+        left
+    };
+    let bits = |samples: &[f32]| samples.iter().map(|s| s.to_bits()).collect::<Vec<_>>();
+    let plain = render(false);
+    let split = render(true);
+    assert_eq!(
+        plain[IMPULSE], 0.9,
+        "an impulse under the ceiling passes at unity on its frame"
+    );
+    assert_eq!(
+        bits(&split),
+        bits(&plain),
+        "a tempo change on the next frame changes no sample"
+    );
+}
+
+#[kithara::test]
+fn limiter_control_switching_off_ends_an_unread_interval_even_when_on_follows_in_the_block() {
+    /// The first frame of the block that switches off on its first frame,
+    /// on again 300 frames later, and turns the source quiet.
+    const QUIET: usize = 2_560;
+    const ON: usize = 300;
+    let mut samples = vec![1.0; QUIET];
+    samples.resize(QUIET + 1_024, 0.25);
+    let (mut state, mut clock) = playing(samples);
+    let reduction =
+        |gains: &[f32]| -20.0 * gains.iter().fold(1.0_f32, |low, g| low.min(*g)).log10();
+    assert!(matches!(
+        configure_next(
+            &mut state,
+            HostSettingsChange::LimiterCeiling(
+                kithara_effects::Ceiling::try_from(0.5).expect("half scale is in range")
+            )
+        ),
+        Ok(())
+    ));
+    render_left(&mut state, &mut clock, 4);
+    let start = i64::try_from(QUIET).expect("the frame fits a session frame");
+    configure_at(&mut state, HostSettingsChange::LimiterEnabled(false), start);
+    let on = start + i64::try_from(ON).expect("the offset fits a session frame");
+    configure_at(&mut state, HostSettingsChange::LimiterEnabled(true), on);
+    let loud = render_left(&mut state, &mut clock, 1);
+    assert!(
+        (reduction(&loud) - 6.02).abs() < 0.1,
+        "the loud block is cut by about 6 dB, unread: {}",
+        reduction(&loud)
+    );
+
+    let quiet = render_left(&mut state, &mut clock, 1);
+    let since_on: Vec<f32> = quiet[ON..].iter().map(|sample| sample / 0.25).collect();
+    let expected = reduction(&since_on);
+    assert!(
+        expected < reduction(&loud) - 1.0,
+        "the gain still releasing after on cuts less than the loud block: {expected}"
+    );
+    let read = state.root_view.take_limiter_reduction();
+    assert!(
+        (read - expected).abs() < 1e-3,
+        "the read starts where the switch came to rest off: {read}, not {expected}"
+    );
+}

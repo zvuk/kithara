@@ -7,8 +7,14 @@ use std::{
 };
 
 use kithara_config::ConfigOwner;
-use kithara_effects::{Ceiling, LimiterConfig, LookaheadMs, PeakLimiter, ReleaseMs};
-use kithara_fixture_media::reconstruction::true_peak_kernel;
+use kithara_effects::{
+    Ceiling, CeilingGlide, LimiterConfig, LimiterControls, LookaheadMs, LowestGain, PeakLimiter,
+    ReleaseMs,
+};
+use kithara_fixture_media::reconstruction::reconstructed_peaks;
+use kithara_test_fixtures::unit_fixtures::{
+    limiter_intersample, limiter_left, limiter_right, limiter_sine,
+};
 use kithara_test_utils::{bufpool::pools, kithara};
 
 const RATE: u32 = 48_000;
@@ -22,8 +28,14 @@ const HIGH: f32 = 0.98;
 const DRIVE: f32 = 2.0;
 /// The true-peak margin over the ceiling in force.
 const TOLERANCE_DB: f32 = 0.1;
-/// Caller blocks of uneven lengths, cut again at every control's frame.
+/// Caller blocks of uneven lengths, down to a single frame.
 const BLOCKS: [usize; 8] = [7, 64, 1, 128, 100, 333, 256, 512];
+/// Caller blocks of the lengths an audio callback hands over. Without a
+/// lookahead the detector cannot see past a seam, and the shorter the blocks
+/// the further their seams leak; seams this far apart hold the tolerance.
+const CALLBACK_BLOCKS: [usize; 6] = [64, 128, 100, 333, 256, 512];
+/// Frames the reconstruction of the last samples cannot see past.
+const TAIL: usize = 32;
 
 /// Three decibels under [`HIGH`].
 fn low() -> f32 {
@@ -65,32 +77,77 @@ enum Control {
     Enabled(bool),
 }
 
-/// Runs both planes through `limiter` in [`BLOCKS`], applying each control
-/// before the block that starts on its frame.
+/// Runs both planes through `limiter` in [`BLOCKS`]; each control is set from
+/// its frame of the block it falls in.
 fn run(
     limiter: &mut PeakLimiter,
     left: &mut [f32],
     right: &mut [f32],
     controls: &[(usize, Control)],
 ) {
+    run_in(&BLOCKS, limiter, left, right, controls);
+}
+
+/// [`run`] in caller blocks of the `blocks` lengths in turn.
+fn run_in(
+    blocks: &[usize],
+    limiter: &mut PeakLimiter,
+    left: &mut [f32],
+    right: &mut [f32],
+    controls: &[(usize, Control)],
+) {
     let frames = left.len();
-    let mut start = 0;
+    let (mut level, mut enabled) = (ceiling(HIGH), true);
     let mut pending = controls.iter().peekable();
-    for block in BLOCKS.iter().cycle() {
-        while let Some(&(_, control)) = pending.next_if(|(frame, _)| *frame <= start) {
-            match control {
-                Control::Ceiling(value) => limiter.set_ceiling(ceiling(value)),
-                Control::Enabled(enabled) => limiter.set_enabled(enabled),
-            }
-        }
+    let mut start = 0;
+    for block in blocks.iter().cycle() {
         if start == frames {
             break;
         }
-        let next = pending.peek().map_or(frames, |(frame, _)| *frame);
-        let end = (start + block).min(next).min(frames);
-        limiter.process_planar(&mut [&mut left[start..end], &mut right[start..end]]);
+        let end = (start + block).min(frames);
+        let mut set = Vec::new();
+        while let Some(&(frame, control)) = pending.next_if(|(frame, _)| *frame < end) {
+            match control {
+                Control::Ceiling(value) => level = ceiling(value),
+                Control::Enabled(on) => enabled = on,
+            }
+            set.push(LimiterControls {
+                from: frame - start,
+                ceiling: level,
+                enabled,
+            });
+        }
+        limiter.process_planar(&mut [&mut left[start..end], &mut right[start..end]], set);
         start = end;
     }
+}
+
+/// The ceiling over each of `frames` output frames of a run with `controls`.
+fn ceilings(frames: usize, controls: &[(usize, Control)]) -> Vec<f32> {
+    let rate = NonZeroU32::new(RATE).expect("rate is non-zero");
+    let mut glide = CeilingGlide::new(ceiling(HIGH), rate);
+    let mut pending = controls.iter().peekable();
+    (0..frames)
+        .map(|frame| {
+            while let Some(&(_, control)) = pending.next_if(|(at, _)| *at <= frame) {
+                if let Control::Ceiling(value) = control {
+                    glide.set(ceiling(value));
+                }
+            }
+            glide.step()
+        })
+        .collect()
+}
+
+/// The first output frame of `plane` whose true peak, the interval up to the
+/// next frame included, exceeds the ceiling of either frame by more than
+/// [`TOLERANCE_DB`]: the frame, its peak and its ceiling.
+fn over_ceiling(plane: &[f32], ceilings: &[f32]) -> Option<(usize, f32, f32)> {
+    let margin = 10.0_f32.powf(TOLERANCE_DB / 20.0);
+    reconstructed_peaks(plane, 0..plane.len() - TAIL)
+        .enumerate()
+        .map(|(frame, peak)| (frame, peak, ceilings[frame].max(ceilings[frame + 1])))
+        .find(|(_, peak, ceiling)| *peak > ceiling * margin)
 }
 
 /// A loud mix whose true peak sits between its samples: a 997 Hz tone and a
@@ -113,41 +170,17 @@ fn loud_mix(frames: usize, scale: f32, phase: f32) -> Vec<f32> {
         .collect()
 }
 
-/// The largest reconstructed magnitude after each sample of `range`, every
-/// interval interpolated from its whole neighbourhood in `samples`.
+/// The largest reconstructed magnitude over the intervals after the samples
+/// of `range`.
 fn true_peak(samples: &[f32], range: Range<usize>) -> f32 {
-    const HALF_WIDTH: isize = 32;
-    let (sinc, window) = true_peak_kernel();
-    let mut peak = 0.0_f32;
-    for index in range {
-        for (sinc, window) in sinc.iter().zip(window) {
-            let mut value = 0.0_f32;
-            for (tap, (&sinc, &window)) in (-HALF_WIDTH..=HALF_WIDTH).zip(sinc.iter().zip(window)) {
-                if let Some(&sample) = index
-                    .checked_add_signed(tap)
-                    .and_then(|position| samples.get(position))
-                {
-                    value += (sample * sinc) * window;
-                }
-            }
-            peak = peak.max(value.abs());
-        }
-    }
-    peak
-}
-
-/// The largest sample magnitude over `range` of `samples`.
-fn sample_peak(samples: &[f32], range: Range<usize>) -> f32 {
-    samples[range]
-        .iter()
-        .fold(0.0_f32, |peak, sample| peak.max(sample.abs()))
+    reconstructed_peaks(samples, range).fold(0.0, f32::max)
 }
 
 /// Runs a constant `drive` on both planes for `frames` frames; returns the
 /// lowest gain the output shows.
 fn process(limiter: &mut PeakLimiter, drive: f32, frames: usize) -> f32 {
     let (mut left, mut right) = (vec![drive; frames], vec![drive; frames]);
-    limiter.process_planar(&mut [&mut left, &mut right]);
+    limiter.process_planar(&mut [&mut left, &mut right], []);
     left.iter()
         .map(|sample| sample / drive)
         .fold(1.0_f32, f32::min)
@@ -248,58 +281,155 @@ fn limiter_control_a_ceiling_step_reaches_its_target_in_5_ms_without_a_click() {
     }
 }
 
-/// With a lookahead the bound is on the true peak. Without one the detector
-/// cannot see past the end of a caller block, so even a constant ceiling holds
-/// only the samples there.
+/// Each output frame holds its true peak under the ceiling of its own frame:
+/// with a lookahead in caller blocks of any length, without one in callback
+/// blocks. In blocks of a single frame the detector without a lookahead sees no
+/// sample past the one it judges, so there only the samples hold the ceiling.
 #[kithara::test(native)]
 fn limiter_control_a_moving_ceiling_bounds_the_true_peak_of_a_loud_mix() {
     const DOWN: usize = 4_837;
     const UP: usize = 9_611;
     const FRAMES: usize = 19_200;
-    let margin = 10.0_f32.powf(TOLERANCE_DB / 20.0);
+    let controls = [
+        (DOWN, Control::Ceiling(low())),
+        (UP, Control::Ceiling(HIGH)),
+    ];
+    let ceilings = ceilings(FRAMES, &controls);
     for (lookahead_ms, latency) in lookaheads() {
+        let blocks: &[usize] = if latency == 0 {
+            &CALLBACK_BLOCKS
+        } else {
+            &BLOCKS
+        };
         let mut limiter = limiter(lookahead_ms);
         let mut left = loud_mix(FRAMES, 1.0, 0.0);
         let mut right = loud_mix(FRAMES, 1.0, 1.0);
-        run(
-            &mut limiter,
-            &mut left,
-            &mut right,
-            &[
-                (DOWN, Control::Ceiling(low())),
-                (UP, Control::Ceiling(HIGH)),
-            ],
-        );
-        let measure = |plane: &[f32], range: Range<usize>| {
-            if latency == 0 {
-                sample_peak(plane, range)
-            } else {
-                true_peak(plane, range)
-            }
-        };
+        run_in(blocks, &mut limiter, &mut left, &mut right, &controls);
         for (name, plane) in [("left", &left), ("right", &right)] {
-            let regions = [
-                ("high", latency..DOWN, HIGH),
-                ("falling", DOWN..DOWN + TRANSITION_FRAMES, HIGH),
-                ("low", DOWN + TRANSITION_FRAMES..UP, low()),
-                ("rising", UP..FRAMES - 64, HIGH),
-            ];
-            for (region, range, ceiling) in regions {
-                let peak = measure(plane, range);
-                assert!(
-                    peak <= ceiling * margin,
-                    "{name} {region}: peak {peak} exceeds {ceiling} by more than \
-                     {TOLERANCE_DB} dB, lookahead {latency}"
-                );
-            }
+            assert_eq!(
+                over_ceiling(plane, &ceilings),
+                None,
+                "{name}: a frame over its ceiling, lookahead {latency}"
+            );
             let low_peak = true_peak(plane, DOWN + TRANSITION_FRAMES..UP);
-            let recovered_peak = true_peak(plane, FRAMES - 2_400..FRAMES - 64);
+            let recovered_peak = true_peak(plane, FRAMES - 2_400..FRAMES - TAIL);
             assert!(
                 db(low_peak / low()) > -0.5 && db(recovered_peak / HIGH) > -0.5,
                 "{name}: the mix fills each ceiling: low {low_peak}, recovered \
                  {recovered_peak}, lookahead {latency}"
             );
         }
+    }
+
+    let margin = 10.0_f32.powf(TOLERANCE_DB / 20.0);
+    let mut limiter = limiter(0.0);
+    let mut left = loud_mix(FRAMES, 1.0, 0.0);
+    let mut right = loud_mix(FRAMES, 1.0, 1.0);
+    run_in(&[1], &mut limiter, &mut left, &mut right, &controls);
+    for (name, plane) in [("left", &left), ("right", &right)] {
+        let over = plane
+            .iter()
+            .zip(&ceilings)
+            .position(|(sample, ceiling)| sample.abs() > ceiling * margin);
+        assert_eq!(
+            over, None,
+            "{name}: single-frame blocks hold every sample under its ceiling"
+        );
+    }
+}
+
+/// The lookahead-limiting stress corpus under a ceiling that falls and rises:
+/// peaks between alternating samples, an overloaded sine, loud uneven tones,
+/// and a transient in one channel.
+#[kithara::test(native)]
+fn limiter_control_a_moving_ceiling_bounds_the_true_peak_of_the_stress_corpus(
+    limiter_intersample: Vec<f32>,
+    limiter_sine: Vec<f32>,
+    limiter_left: Vec<f32>,
+    limiter_right: Vec<f32>,
+) {
+    const DOWN: usize = 1_201;
+    const UP: usize = 2_417;
+    const FRAMES: usize = 4_800;
+    let tile =
+        |samples: &[f32]| -> Vec<f32> { samples.iter().copied().cycle().take(FRAMES).collect() };
+    let mut transient = tile(&limiter_intersample);
+    for frame in (500..FRAMES).step_by(997) {
+        transient[frame] = 4.0;
+    }
+    let corpus = [
+        (
+            "inter-sample peaks",
+            tile(&limiter_intersample),
+            tile(&limiter_intersample),
+        ),
+        ("overloaded sine", tile(&limiter_sine), tile(&limiter_sine)),
+        ("uneven tones", tile(&limiter_left), tile(&limiter_right)),
+        (
+            "transient in one channel",
+            transient,
+            tile(&limiter_intersample),
+        ),
+    ];
+    let controls = [
+        (DOWN, Control::Ceiling(low())),
+        (UP, Control::Ceiling(HIGH)),
+    ];
+    let ceilings = ceilings(FRAMES, &controls);
+    for (lookahead_ms, latency) in lookaheads() {
+        let blocks: &[usize] = if latency == 0 {
+            &CALLBACK_BLOCKS
+        } else {
+            &BLOCKS
+        };
+        for (signal, left, right) in &corpus {
+            let mut limiter = limiter(lookahead_ms);
+            let (mut left, mut right) = (left.clone(), right.clone());
+            run_in(blocks, &mut limiter, &mut left, &mut right, &controls);
+            for (name, plane) in [("left", &left), ("right", &right)] {
+                assert_eq!(
+                    over_ceiling(plane, &ceilings),
+                    None,
+                    "{signal}, {name}: a frame over its ceiling, lookahead {latency}"
+                );
+            }
+        }
+    }
+}
+
+#[kithara::test(native)]
+fn limiter_control_controls_that_change_nothing_leave_every_sample_alone() {
+    const FRAMES: usize = 512;
+    const IMPULSE: usize = 63;
+    for (lookahead_ms, latency) in lookaheads() {
+        let mut input = vec![0.0_f32; FRAMES + latency];
+        input[IMPULSE] = 0.9;
+        let (mut left, mut right) = (input.clone(), input.clone());
+        limiter(lookahead_ms).process_planar(&mut [&mut left, &mut right], []);
+        let (mut split_left, mut split_right) = (input.clone(), input);
+        let again = [IMPULSE - 1, IMPULSE, IMPULSE + 1].map(|from| LimiterControls {
+            from,
+            ceiling: ceiling(HIGH),
+            enabled: true,
+        });
+        limiter(lookahead_ms).process_planar(&mut [&mut split_left, &mut split_right], again);
+        assert_eq!(
+            left[IMPULSE + latency].to_bits(),
+            0.9_f32.to_bits(),
+            "the impulse passes at unity, lookahead {latency}"
+        );
+        let bits = |values: &[f32]| {
+            values
+                .iter()
+                .map(|value| value.to_bits())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            bits(&split_left),
+            bits(&left),
+            "controls in force change no sample, lookahead {latency}"
+        );
+        assert_eq!(bits(&split_right), bits(&right));
     }
 }
 
@@ -458,8 +588,8 @@ fn limiter_control_the_report_takes_the_lowest_gain_applied_since_the_last() {
 
     process(&mut limiter, 0.25, BLOCK);
     assert_eq!(
-        limiter.take_minimum_gain(),
-        Some(1.0),
+        limiter.take_lowest_gain(),
+        LowestGain::Continued(1.0),
         "a quiet block applies unity"
     );
 
@@ -470,37 +600,72 @@ fn limiter_control_the_report_takes_the_lowest_gain_applied_since_the_last() {
         "the first block cuts deeper: {deep} {shallow}"
     );
     assert_eq!(
-        limiter.take_minimum_gain(),
-        Some(deep),
+        limiter.take_lowest_gain(),
+        LowestGain::Continued(deep),
         "the report holds the deepest cut across blocks"
     );
     assert_eq!(
-        limiter.take_minimum_gain(),
-        Some(1.0),
+        limiter.take_lowest_gain(),
+        LowestGain::Continued(1.0),
         "a report without audio since the last applies nothing"
     );
 
     limiter.set_enabled(false);
     let ramp = process(&mut limiter, DRIVE, TRANSITION_FRAMES / 2);
     assert_eq!(
-        limiter.take_minimum_gain(),
-        Some(ramp),
+        limiter.take_lowest_gain(),
+        LowestGain::Continued(ramp),
         "a switch on its way off still counts the gain it applies"
     );
     process(&mut limiter, DRIVE, BLOCK);
-    assert_eq!(limiter.take_minimum_gain(), None, "off reports no gain");
+    assert_eq!(
+        limiter.take_lowest_gain(),
+        LowestGain::Restarted(1.0),
+        "resting off ends the interval and reduces nothing"
+    );
     process(&mut limiter, DRIVE, BLOCK);
     assert_eq!(
-        limiter.take_minimum_gain(),
-        None,
-        "off stays without a gain"
+        limiter.take_lowest_gain(),
+        LowestGain::Restarted(1.0),
+        "off stays without a reduction"
     );
 
     limiter.set_enabled(true);
     let back = process(&mut limiter, DRIVE, BLOCK);
     assert_eq!(
-        limiter.take_minimum_gain(),
-        Some(back),
+        limiter.take_lowest_gain(),
+        LowestGain::Continued(back),
         "on again, the report counts the gain it applies"
+    );
+}
+
+#[kithara::test(native)]
+fn limiter_control_resting_off_inside_a_block_ends_the_interval_there() {
+    const BLOCK: usize = 512;
+    const ON: usize = 300;
+    let mut limiter = limiter(0.0);
+    let deep = process(&mut limiter, DRIVE, BLOCK);
+    let (mut left, mut right) = (vec![DRIVE; BLOCK], vec![DRIVE; BLOCK]);
+    let switch = |from, enabled| LimiterControls {
+        from,
+        ceiling: ceiling(HIGH),
+        enabled,
+    };
+    limiter.process_planar(
+        &mut [&mut left, &mut right],
+        [switch(0, false), switch(ON, true)],
+    );
+    let since = left[ON..]
+        .iter()
+        .map(|sample| sample / DRIVE)
+        .fold(1.0_f32, f32::min);
+    assert!(
+        deep < since && since < 1.0,
+        "the switch back reduces less than the unread block: {deep} {since}"
+    );
+    assert_eq!(
+        limiter.take_lowest_gain(),
+        LowestGain::Restarted(since),
+        "the interval starts where the switch rested off"
     );
 }

@@ -2104,7 +2104,7 @@ fn check_limiter_headroom(expected: &[f32], sample_rate: u32) -> Result<(), Stri
     )
     .map_err(|error| error.to_string())?;
     let mut channels: Vec<_> = limited.iter_mut().map(Vec::as_mut_slice).collect();
-    limiter.process_planar(&mut channels);
+    limiter.process_planar(&mut channels, []);
     for (channel, limited) in limited.iter().enumerate() {
         let original: Vec<_> = expected
             .chunks_exact(usize::from(CHANNELS))
@@ -2431,7 +2431,7 @@ fn output_reference_keeps_the_limiter_sample_domain_and_strict_pcm_checks() {
         &pools(),
     )
     .expect("output limiter");
-    limiter.process_planar(&mut [&mut actual]);
+    limiter.process_planar(&mut [&mut actual], []);
     let expected: Vec<_> = source
         .into_iter()
         .map(output_sample)

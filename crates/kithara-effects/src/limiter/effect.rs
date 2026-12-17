@@ -1,6 +1,6 @@
 use core::{
     f32::consts::PI,
-    mem,
+    iter, mem,
     num::{NonZeroU32, NonZeroUsize},
     ops::Range,
 };
@@ -20,7 +20,7 @@ use kithara_dsp::{
 use kithara_signal::sanitize_sample;
 use num_traits::ToPrimitive;
 
-use super::{Ceiling, CeilingGlide, LookaheadMs, ReleaseMs};
+use super::{Ceiling, CeilingGlide, LimiterControls, LookaheadMs, LowestGain, ReleaseMs};
 use crate::consts;
 
 /// Why [`PeakLimiter::new`] built no limiter, or [`PeakLimiter::retune`] kept the old rate.
@@ -122,8 +122,10 @@ pub struct PeakLimiter {
     glide: CeilingGlide,
     /// The share of the limiting the switch takes away: none on, all off.
     bypass: SmoothedParam64,
-    /// The lowest gain applied since the last report.
+    /// The lowest gain applied since the last report, or since the switch last rested off.
     lowest: f32,
+    /// Whether the switch rested off since the last report.
+    restarted: bool,
     /// Sanitized input on its way to the output; absent when the highest rate has no latency.
     delay: Option<DelayLine>,
     /// Frames the output trails the input at the current rate.
@@ -195,6 +197,7 @@ impl PeakLimiter {
             glide: CeilingGlide::new(config.ceiling, sample_rate),
             bypass: SmoothedParam64::new(0.0, 1.0, consts::LIMITER_TRANSITION, sample_rate),
             lowest: 1.0,
+            restarted: false,
             delay,
             latency,
             channels: channels.get(),
@@ -286,12 +289,18 @@ impl PeakLimiter {
         argument.sin() / argument * window
     }
 
-    /// Delay the common prefix by the latency and apply linked gains, without allocation.
+    /// Delay the common prefix by the latency and apply linked gains, without allocation,
+    /// setting each of `controls`, in frame order, from its frame: the detector sees the
+    /// whole block however the controls split it. An empty `controls` keeps those in force.
     /// Keep sanitized current and raw future separate until pre-gain history is recorded.
     /// With a lookahead every frame keeps its reconstructed peak, since a ceiling set later
     /// may fall under it before it leaves; without one a block whose reconstruction cannot
-    /// reach the lowest ceiling of the call needs none.
-    pub fn process_planar(&mut self, channels: &mut [&mut [f32]]) {
+    /// reach the lowest ceiling of the block needs none.
+    pub fn process_planar<I>(&mut self, channels: &mut [&mut [f32]], controls: I)
+    where
+        I: IntoIterator<Item = LimiterControls>,
+        I::IntoIter: Clone,
+    {
         debug_assert_eq!(channels.len(), self.channels);
         debug_assert!(self.channels <= Self::DETECTOR_CHANNELS);
         let frames = channels
@@ -299,22 +308,28 @@ impl PeakLimiter {
             .map(|channel| channel.len())
             .min()
             .unwrap_or(0);
+        let controls = controls.into_iter();
         let threshold = if self.latency == 0 {
-            self.glide.lowest()
+            controls
+                .clone()
+                .fold(self.glide.lowest(), |lowest, control| {
+                    lowest.min(f32::from(control.ceiling))
+                })
         } else {
             f32::NEG_INFINITY
         };
+        let mut controls = controls.peekable();
         let reconstruct = self.detector.begin_block(channels, threshold);
         for start in (0..frames).step_by(Self::CHUNK_FRAMES) {
             let end = frames.min(start + Self::CHUNK_FRAMES);
             let count = end - start;
             let mut linked = ArrayVec::<f32, { Self::CHUNK_FRAMES }>::new();
-            linked.extend(std::iter::repeat_n(0.0, count));
+            linked.extend(iter::repeat_n(0.0, count));
             let linked = &mut linked;
             if reconstruct {
                 let mut current = ArrayVec::<f32, { Self::CHUNK_FRAMES }>::new();
                 let mut peaks = ArrayVec::<f32, { Self::CHUNK_FRAMES }>::new();
-                peaks.extend(std::iter::repeat_n(0.0, count));
+                peaks.extend(iter::repeat_n(0.0, count));
                 let [current, peaks] = [&mut current, &mut peaks];
                 for (index, channel) in channels.iter_mut().enumerate() {
                     current.clear();
@@ -339,23 +354,45 @@ impl PeakLimiter {
             }
             self.window.process(linked);
             self.delay(channels, start..end);
-            self.targets(linked);
-            if self.envelope.gain() == 1.0 && linked.iter().all(|target| *target == 1.0) {
-                self.pass(count);
-            } else {
-                self.envelope.process(linked);
-                if self.blend(linked) {
-                    for channel in channels.iter_mut() {
-                        multiply_in_place(&mut channel[start..end], linked);
-                    }
-                    self.lowest = linked
-                        .iter()
-                        .fold(self.lowest, |lowest, gain| lowest.min(*gain));
+            let mut at = start;
+            while at < end {
+                while let Some(control) = controls.next_if(|control| control.from <= at) {
+                    self.control(control);
                 }
+                let until = controls.peek().map_or(end, |control| control.from.min(end));
+                self.limit(channels, at..until, &mut linked[at - start..until - start]);
+                at = until;
             }
-            if self.off() {
-                self.lowest = 1.0;
+        }
+        controls.for_each(|control| self.control(control));
+    }
+
+    /// Set the ceiling and the switch `control` holds.
+    fn control(&mut self, control: LimiterControls) {
+        self.set_ceiling(control.ceiling);
+        self.set_enabled(control.enabled);
+    }
+
+    /// Apply to `frames` of every channel the gains that hold the negated window peaks in
+    /// `gains` under the ceiling; end the reported interval once the switch rests off.
+    fn limit(&mut self, channels: &mut [&mut [f32]], frames: Range<usize>, gains: &mut [f32]) {
+        self.targets(gains);
+        if self.envelope.gain() == 1.0 && gains.iter().all(|gain| *gain == 1.0) {
+            self.pass(gains.len());
+        } else {
+            self.envelope.process(gains);
+            if self.blend(gains) {
+                for channel in channels.iter_mut() {
+                    multiply_in_place(&mut channel[frames.clone()], gains);
+                }
+                self.lowest = gains
+                    .iter()
+                    .fold(self.lowest, |lowest, gain| lowest.min(*gain));
             }
+        }
+        if self.off() {
+            self.lowest = 1.0;
+            self.restarted = true;
         }
     }
 
@@ -411,9 +448,9 @@ impl PeakLimiter {
         self.bypass.has_settled() && self.bypass.current_value() == 1.0
     }
 
-    /// Move the ceiling to `ceiling`. Each output frame from the next call on leaves under
-    /// the ceiling of its own frame, which reaches `ceiling` within 5 ms without a step;
-    /// the latency stays.
+    /// Move the ceiling to `ceiling`. Each output frame from the next one processed leaves
+    /// under the ceiling of its own frame, which reaches `ceiling` within 5 ms without a
+    /// step; the latency stays.
     pub fn set_ceiling(&mut self, ceiling: Ceiling) {
         self.config.ceiling = ceiling;
         self.glide.set(ceiling);
@@ -425,11 +462,16 @@ impl PeakLimiter {
         self.bypass.set_value(if enabled { 0.0 } else { 1.0 });
     }
 
-    /// The lowest gain applied since the last call, one when none reduced the output, or
-    /// `None` once the switch rests off; the next call counts from unity again.
-    pub fn take_minimum_gain(&mut self) -> Option<f32> {
+    /// The lowest gain applied since the last call, one when none reduced the output; once
+    /// the switch rested off in between, only the gain since. The next call counts from
+    /// unity again.
+    pub fn take_lowest_gain(&mut self) -> LowestGain {
         let lowest = mem::replace(&mut self.lowest, 1.0);
-        (!self.off()).then_some(lowest)
+        if mem::take(&mut self.restarted) {
+            LowestGain::Restarted(lowest)
+        } else {
+            LowestGain::Continued(lowest)
+        }
     }
 
     /// Replace `range` of every channel with the sanitized input the latency earlier.
@@ -500,7 +542,7 @@ mod tests {
 
     fn run(limiter: &mut PeakLimiter, left: &mut [f32], right: &mut [f32]) {
         let mut chans: [&mut [f32]; 2] = [left, right];
-        limiter.process_planar(&mut chans);
+        limiter.process_planar(&mut chans, []);
     }
 
     fn bits(values: &[f32]) -> Vec<u32> {
@@ -560,6 +602,7 @@ mod tests {
                             .iter_mut()
                             .map(Vec::as_mut_slice)
                             .collect::<Vec<_>>(),
+                        [],
                     );
                     reference.process_planar(
                         &mut expected
@@ -615,6 +658,7 @@ mod tests {
                 let mut expected = input.clone();
                 actual.process_planar(
                     &mut input.iter_mut().map(Vec::as_mut_slice).collect::<Vec<_>>(),
+                    [],
                 );
                 reference.process_planar(
                     &mut expected
@@ -702,7 +746,7 @@ mod tests {
         for drive in [2.0, 0.1] {
             let mut input = [[drive; 257]; 2];
             let mut expected = input;
-            actual.process_planar(&mut input.each_mut().map(|channel| &mut channel[..]));
+            actual.process_planar(&mut input.each_mut().map(|channel| &mut channel[..]), []);
             reference.process_planar(&mut expected.each_mut().map(|channel| &mut channel[..]));
             assert_eq!(input, expected);
             actual.reset();
@@ -873,7 +917,7 @@ mod tests {
         let mut chopped_r = limiter_intersample.clone();
         for (block_l, block_r) in chopped_l.chunks_mut(7).zip(chopped_r.chunks_mut(7)) {
             let mut chans: [&mut [f32]; 2] = [block_l, block_r];
-            split.process_planar(&mut chans);
+            split.process_planar(&mut chans, []);
         }
 
         // WHY: The last frame of a block judges the interval ahead of it against a held
@@ -944,7 +988,7 @@ mod tests {
         let mut right = limiter_right.clone();
         {
             let mut chans: [&mut [f32]; 2] = [&mut left, &mut right];
-            lim.process_planar(&mut chans);
+            lim.process_planar(&mut chans, []);
         }
         for (&l, &r) in left.iter().zip(right.iter()) {
             assert!(l.abs() <= consts::CEILING + 1e-6, "left {l} over ceiling");

@@ -75,6 +75,62 @@ impl AudioNodeProcessor for DcNode {
     }
 }
 
+/// A stereo source playing its samples on both channels from its first
+/// block on, silent after them.
+#[derive(Clone)]
+pub(super) struct PcmNode {
+    samples: Vec<f32>,
+    played: usize,
+}
+
+impl PcmNode {
+    pub(super) const fn new(samples: Vec<f32>) -> Self {
+        Self { samples, played: 0 }
+    }
+}
+
+impl AudioNode for PcmNode {
+    type Configuration = EmptyConfig;
+
+    fn construct_processor(
+        &self,
+        _config: &Self::Configuration,
+        _cx: ConstructProcessorContext,
+    ) -> Result<impl AudioNodeProcessor, NodeError> {
+        Ok(self.clone())
+    }
+
+    fn info(&self, _config: &Self::Configuration) -> Result<AudioNodeInfo, NodeError> {
+        Ok(AudioNodeInfo::new()
+            .debug_name("pcm")
+            .channel_config(ChannelConfig {
+                num_inputs: ChannelCount::ZERO,
+                num_outputs: ChannelCount::STEREO,
+            }))
+    }
+}
+
+impl AudioNodeProcessor for PcmNode {
+    fn process(
+        &mut self,
+        info: &ProcInfo,
+        buffers: ProcBuffers,
+        _extra: &mut ProcExtra,
+    ) -> ProcessStatus {
+        for output in &mut *buffers.outputs {
+            for (frame, sample) in output[..info.frames].iter_mut().enumerate() {
+                *sample = self
+                    .samples
+                    .get(self.played + frame)
+                    .copied()
+                    .unwrap_or(0.0);
+            }
+        }
+        self.played += info.frames;
+        ProcessStatus::OutputsModified
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 #[error("route lost")]
 pub(super) struct RouteLossError;
