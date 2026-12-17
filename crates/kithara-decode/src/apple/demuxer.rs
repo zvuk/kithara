@@ -44,6 +44,7 @@ fn sample_rate_from_asbd(rate: f64) -> Option<u32> {
 /// [`AudioStreamPacketDescription`].
 pub(crate) struct AppleAudioFileDemuxer {
     file: AppleAudioFile,
+    metadata: crate::TrackMetadata,
     read_buf: ByteBuffer,
     /// Authoritative source byte length shared with the pipeline; `None` or zero is unknown.
     /// Together with track duration, it estimates seek positions when native
@@ -147,6 +148,7 @@ impl AppleAudioFileDemuxer {
     where
         S: HasPool<u8>,
     {
+        let metadata = crate::metadata::extract(&mut *source, pools)?;
         let origin = source.stream_position()?;
         let pcm_data_bytes = Self::pcm_data_bytes(&mut source, hint, codec, open_mode);
         source
@@ -231,6 +233,7 @@ impl AppleAudioFileDemuxer {
         let (cbr_batch_packets, buf_cap) = Self::read_buffer_geometry(&file, &asbd, flac_info)?;
 
         Ok(Self {
+            metadata,
             file,
             track_info,
             total_packets,
@@ -420,6 +423,10 @@ impl AppleAudioFileDemuxer {
 }
 
 impl Demuxer for AppleAudioFileDemuxer {
+    fn metadata(&self) -> crate::TrackMetadata {
+        self.metadata.clone()
+    }
+
     fn duration(&self) -> Option<crate::DecoderDuration> {
         self.track_info.duration
     }

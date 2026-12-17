@@ -24,7 +24,7 @@ impl PlayerImpl {
     ) -> Settled {
         self.lane.loaded(loaded.lane);
         self.abr = loaded.opened.abr;
-        self.metadata = loaded.opened.metadata;
+        self.metadata = *loaded.opened.metadata;
         if self.lane.retiring() {
             self.loading = None;
             if let Err(error) = self.release_lane(out) {

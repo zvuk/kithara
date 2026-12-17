@@ -285,6 +285,7 @@ private final class SnapshotRacingItem: AudioPlayerItem, @unchecked Sendable {
         observer.onEvent(event: .statusChanged(status: .failed))
         deliveredFailure = true
         return FfiItemState(
+            metadata: snapshot.metadata,
             status: .readyToPlay, durationSeconds: snapshot.durationSeconds,
             failure: snapshot.failure, loadedRanges: snapshot.loadedRanges
         )

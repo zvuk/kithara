@@ -24,6 +24,7 @@ pub(super) fn build_wave_decoder(
     let origin = source.stream_position()?;
     let control = super::origin::ensure_reader_control(&mut config.reader_control);
     let (mut source, hold) = super::origin::hold_contract_origin(source, origin, &control);
+    let metadata = crate::metadata::extract(&mut *source, &config.pools)?;
     let audio_start = skip_id3_tags(&mut source, origin)?;
     let (_, block_align) = sniff_wav_format(&mut source)?;
     source.seek(SeekFrom::Start(audio_start))?;
@@ -31,6 +32,7 @@ pub(super) fn build_wave_decoder(
         source,
         &mut config,
         Some(block_align),
+        metadata,
         hold.restore_flag(),
         |stream| {
             Ok(Box::new(

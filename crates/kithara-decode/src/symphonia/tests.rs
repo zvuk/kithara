@@ -795,6 +795,7 @@ mod wav {
                 byte_len_handle: None,
                 byte_map: None,
             },
+            &pools(),
         )
         .expect("WAV demuxer");
         (demuxer, control)
@@ -991,6 +992,7 @@ mod wav {
                     byte_len_handle: None,
                     byte_map: None,
                 },
+                &pools(),
             )
             .map_err(|error| error.to_string())?;
             let mut prefix = Vec::new();
@@ -1280,6 +1282,7 @@ mod wav {
                     byte_len_handle: None,
                     byte_map: None,
                 },
+                &pools(),
             )
             .expect("contiguous large WAV reference");
             assert_eq!(actual.track_info().channels, CHANNELS);

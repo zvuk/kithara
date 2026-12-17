@@ -1,6 +1,7 @@
 use kithara::{
     host::wasm,
     platform::{
+        CancelScope,
         thread::{assert_not_main_thread, keep_worker_alive},
         tokio::{
             self,
@@ -42,13 +43,15 @@ pub(super) fn worker_main(
     keep_worker_alive();
     task_spawn(async move {
         tracing::debug!("web queue owner task started");
+        let shutdown = CancelScope::new(None);
         let control = queue.control();
         let mut membership = control.subscribe::<QueueEvent>();
-        crate::web::observer::source::spawn(&control);
+        crate::web::observer::source::spawn(&control, shutdown.token());
         let mut host = wasm::remote_host(host_sender);
         let owner = match host.insert(queue) {
             Ok(owner) => owner,
             Err(error) => {
+                shutdown.cancel();
                 tracing::error!(%error, "host rejected the Web queue");
                 return;
             }
@@ -72,6 +75,7 @@ pub(super) fn worker_main(
             }
             analysis.reconcile(&control);
         }
+        shutdown.cancel();
         analysis.clear();
         match host.remove(&owner) {
             Ok(()) | Err(PlayError::SessionGone { .. }) => {}

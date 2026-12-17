@@ -222,6 +222,11 @@ pub trait Decoder: Send + 'static {
     /// Returns `None` if duration cannot be determined.
     fn duration(&self) -> Option<crate::DecoderDuration>;
 
+    /// Sanitized container tags captured once during open.
+    fn metadata(&self) -> crate::TrackMetadata {
+        crate::TrackMetadata::default()
+    }
+
     /// Resolved delay in the decoder's original PCM clock, with its evidence.
     fn encoder_delay(&self) -> Option<crate::delay::EncoderDelay> {
         None

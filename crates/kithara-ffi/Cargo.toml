@@ -106,6 +106,7 @@ test = ["kithara/offline", "kithara/usdt", "kithara/signal", "dep:cpal"]
 
 [dependencies]
 kithara = { workspace = true, default-features = false, features = [
+    "decode",
     "download",
     "assets",
     "bufpool",

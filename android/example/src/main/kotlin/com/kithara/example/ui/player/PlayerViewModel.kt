@@ -429,10 +429,13 @@ internal class PlayerViewModel(application: Application) : AndroidViewModel(appl
 
             is KitharaPlayerEvent.AudioRouteChanged -> Unit
 
+            is KitharaPlayerEvent.TrackMetadataChanged,
             is KitharaPlayerEvent.QueueItemRemoved,
             is KitharaPlayerEvent.CrossfadeSettingsChanged,
             is KitharaPlayerEvent.PlaybackOrderChanged,
-            is KitharaPlayerEvent.ActionAtItemEndChanged -> Unit
+            is KitharaPlayerEvent.ActionAtItemEndChanged,
+            is KitharaPlayerEvent.SynchronizationChanged,
+            is KitharaPlayerEvent.SessionTempoChanged -> Unit
         }
     }
 
@@ -468,6 +471,8 @@ internal class PlayerViewModel(application: Application) : AndroidViewModel(appl
 
     private fun handleItemEvent(itemId: String, event: KitharaItemEvent) {
         when (event) {
+            is KitharaItemEvent.TrackMetadataChanged -> Unit
+
             is KitharaItemEvent.VariantsDiscovered -> {
                 if (itemId != _uiState.value.currentTrackId) return
                 val variants = event.variants

@@ -626,6 +626,7 @@ where
             fn delay_profile(&self) -> Option<crate::delay::DelayProfile>;
         }
         to self.demuxer {
+            fn metadata(&self) -> crate::TrackMetadata;
             fn input_state(&self) -> InputState;
             fn release_input(&mut self) -> InputState;
         }

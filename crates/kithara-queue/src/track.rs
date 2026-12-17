@@ -1,4 +1,4 @@
-use std::vec;
+use std::{collections::BTreeMap, vec};
 
 use kithara_analysis::TrackAnalysis;
 use kithara_audio::{AudioObserver, AudioObserverSlot};
@@ -29,6 +29,8 @@ pub struct TrackEntry {
     pub url: Option<String>,
     /// Display name derived from the URL or caller-supplied. May be empty.
     pub name: String,
+    /// Lowercase search terms prepared when tags or the source change.
+    pub search_text: String,
     /// The source's metadata, with its unset fields filled from the decoder's
     /// tags once the track's resource is admitted; the cover read from the
     /// source's artwork becomes its artwork.
@@ -52,6 +54,26 @@ pub struct TrackEntry {
     pub source_failed: bool,
     /// Resolved transport protocol of the active or most recent load.
     pub protocol: Option<SourceProtocol>,
+}
+
+fn search_text(metadata: &TrackMetadata, name: &str) -> String {
+    let stem = std::path::Path::new(name)
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .unwrap_or(name);
+    [
+        metadata.title.as_deref(),
+        metadata.artist.as_deref(),
+        metadata.album.as_deref(),
+        metadata.album_artist.as_deref(),
+        metadata.initial_key.as_deref(),
+        Some(stem),
+    ]
+    .into_iter()
+    .flatten()
+    .collect::<Vec<&str>>()
+    .join(" ")
+    .to_lowercase()
 }
 
 /// Cloneable input to [`QueueControl::append`](crate::QueueControl::append) and [`QueueControl::insert`](crate::QueueControl::insert).
@@ -141,6 +163,7 @@ where
     pub(crate) load: Option<TrackLoad>,
     pub(crate) url: Option<String>,
     pub(crate) name: String,
+    search_text: String,
     /// Taken from the source at append; a load fills its unset fields.
     pub(crate) metadata: TrackMetadata,
     analysis: ArtifactState<TrackAnalysis>,
@@ -169,10 +192,13 @@ where
         source: TrackSource<S>,
         initial_position: Position,
     ) -> Self {
+        let metadata = source.metadata().cloned().unwrap_or_default();
+        let search_text = search_text(&metadata, &name);
         Self {
             id,
             name,
-            metadata: source.metadata().cloned().unwrap_or_default(),
+            search_text,
+            metadata,
             analysis: ArtifactState::NotRequested,
             analysis_read: None,
             beat_grid: None,
@@ -194,6 +220,7 @@ where
         TrackEntry {
             id: self.id,
             name: self.name.clone(),
+            search_text: self.search_text.clone(),
             metadata: self.metadata.clone(),
             analysis: self.analysis.clone(),
             beat_grid: self.beat_grid.clone(),
@@ -256,6 +283,8 @@ where
     revision: u64,
     /// Artifact reads started so far; each read is numbered by it.
     artifact_reads: u64,
+    total_nanos: u128,
+    durations: BTreeMap<Duration, usize>,
     /// The changes made since the queue last took them, in order.
     events: Vec<QueueEvent>,
     /// The records, in queue order.
@@ -267,6 +296,57 @@ impl<S> Tracks<S>
 where
     S: HasPool<u8> + Send + Sync + 'static,
 {
+    /// Sum of the durations known to this store.
+    pub(crate) fn total_duration(&self) -> Duration {
+        let seconds = self.total_nanos / 1_000_000_000;
+        let nanos = self.total_nanos % 1_000_000_000;
+        u64::try_from(seconds).map_or(Duration::MAX, |seconds| {
+            Duration::from_secs(seconds)
+                + Duration::from_nanos(
+                    u64::try_from(nanos).expect("nanosecond remainder below one billion fits u64"),
+                )
+        })
+    }
+
+    pub(crate) fn max_duration(&self) -> Option<Duration> {
+        self.durations
+            .last_key_value()
+            .map(|(duration, _)| *duration)
+    }
+
+    fn change_duration(&mut self, previous: Option<Duration>, next: Option<Duration>) {
+        if previous == next {
+            return;
+        }
+        if let Some(previous) = previous {
+            self.total_nanos -= previous.as_nanos();
+            if let std::collections::btree_map::Entry::Occupied(mut entry) =
+                self.durations.entry(previous)
+            {
+                *entry.get_mut() -= 1;
+                if *entry.get() == 0 {
+                    entry.remove();
+                }
+            }
+        }
+        if let Some(next) = next {
+            self.total_nanos += next.as_nanos();
+            *self.durations.entry(next).or_default() += 1;
+        }
+    }
+
+    pub(crate) fn remove(&mut self, index: usize) -> TrackRecord<S> {
+        let record = self.records_mut().remove(index);
+        self.change_duration(record.logical_duration, None);
+        record
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.records_mut().clear();
+        self.total_nanos = 0;
+        self.durations.clear();
+    }
+
     /// Apply what a task beside a track's load reported.
     pub(crate) fn apply_report(&mut self, report: LoadReport) {
         match report {
@@ -423,6 +503,7 @@ where
             return;
         };
         record.metadata.artwork = Some(cover);
+        record.metadata.artwork_mime = None;
         self.events.push(QueueEvent::TrackMetadataChanged { id });
     }
 
@@ -518,7 +599,11 @@ where
         };
         record.url = change.source.uri().map(str::to_owned);
         record.source = change.source;
-        record.logical_duration = duration.or(record.logical_duration);
+        let previous = record.logical_duration;
+        let next = duration.or(previous);
+        record.logical_duration = next;
+        record.search_text = search_text(&record.metadata, &record.name);
+        self.change_duration(previous, next);
         true
     }
 
@@ -564,10 +649,11 @@ where
         own: Option<Duration>,
     ) -> Option<Duration> {
         let record = self.record_mut(id)?;
-        if own.is_some() {
-            record.logical_duration = own;
-        }
-        record.logical_duration
+        let previous = record.logical_duration;
+        let next = own.or(previous);
+        record.logical_duration = next;
+        self.change_duration(previous, next);
+        next
     }
 
     pub(crate) fn load_spec(&self, id: TrackId) -> Option<(TrackSource<S>, Position)> {
@@ -599,7 +685,12 @@ where
         if let Some(mut load) = record.load.take() {
             load.disarm();
         }
+        let previous = record.metadata.clone();
         record.metadata.fill_missing_from(metadata);
+        record.search_text = search_text(&record.metadata, &record.name);
+        if previous != record.metadata {
+            self.events.push(QueueEvent::TrackMetadataChanged { id });
+        }
         self.set_status(id, TrackStatus::Loaded);
         true
     }
@@ -754,6 +845,120 @@ mod tests {
         loading::tests::config,
         test_pools::{TestPools, pools, sample_buffer},
     };
+
+    #[kithara::test]
+    fn metadata_arrival_preserves_explicit_fields_and_publishes_search_and_event() {
+        let id = TrackId(1);
+        let mut tracks = Tracks::default();
+        let source = ResourceConfig::for_src(ResourceSrc::Path(
+            "/music/Artist/Album/01 - Track.mp3".into(),
+        ))
+        .store(AssetStore::builder(pools()).build())
+        .metadata(TrackMetadata {
+            title: Some("Explicit".into()),
+            ..TrackMetadata::default()
+        })
+        .build();
+        tracks.records_mut().push(TrackRecord::<TestPools>::new(
+            id,
+            "01 - Track.mp3".into(),
+            source.into(),
+            Position::ZERO,
+        ));
+        begin(&mut tracks, id);
+        let tags = TrackMetadata {
+            title: Some("Container".into()),
+            artist: Some("ARTIST".into()),
+            album_artist: Some("Various".into()),
+            initial_key: Some("Am".into()),
+            ..TrackMetadata::default()
+        };
+        let before = tracks.rows();
+        assert!(tracks.loaded(id, &tags));
+        let rows = tracks.rows();
+        assert_eq!(rows[0].entry.metadata().title.as_deref(), Some("Explicit"));
+        assert_eq!(rows[0].entry.metadata().artist.as_deref(), Some("ARTIST"));
+        assert_eq!(
+            rows[0].entry.search_text,
+            "explicit artist various am 01 - track"
+        );
+        assert!(before[0].entry.metadata().artist.is_none());
+        assert_eq!(tracks.drain_events().filter(|event| matches!(event, QueueEvent::TrackMetadataChanged { id: changed } if *changed == id)).count(), 1);
+        assert!(!tracks.loaded(id, &tags));
+        assert_eq!(tracks.drain_events().count(), 0);
+    }
+
+    #[kithara::test]
+    fn asynchronous_cover_replacement_clears_the_previous_mime() {
+        let id = TrackId(1);
+        let mut tracks = tracks_with(id);
+        let load = begin(&mut tracks, id);
+        tracks.loaded(
+            id,
+            &TrackMetadata {
+                artwork: Some(Arc::new(vec![1])),
+                artwork_mime: Some("image/png".into()),
+                ..TrackMetadata::default()
+            },
+        );
+        let replacement = Arc::new(vec![2, 3]);
+        tracks.place_cover(id, &load, Arc::clone(&replacement));
+        let rows = tracks.rows();
+        assert_eq!(
+            rows[0].entry.metadata().artwork.as_ref(),
+            Some(&replacement)
+        );
+        assert!(rows[0].entry.metadata().artwork_mime.is_none());
+        load.cancel();
+        tracks.place_cover(id, &load, Arc::new(vec![4]));
+        assert_eq!(
+            tracks.rows()[0].entry.metadata().artwork.as_ref(),
+            Some(&replacement)
+        );
+    }
+
+    #[kithara::test]
+    fn saturated_duration_total_recovers_after_removal() {
+        let mut tracks = tracks_with(TrackId(1));
+        tracks.records_mut().push(TrackRecord::new(
+            TrackId(2),
+            "two".into(),
+            "https://x/b.mp3".into(),
+            Position::ZERO,
+        ));
+        tracks.known_duration(TrackId(1), Some(Duration::MAX));
+        tracks.known_duration(TrackId(2), Some(Duration::from_secs(1)));
+        assert_eq!(tracks.total_duration(), Duration::MAX);
+        tracks.remove(0);
+        assert_eq!(tracks.total_duration(), Duration::from_secs(1));
+    }
+
+    #[kithara::test]
+    fn duration_index_handles_updates_duplicate_maxima_removal_and_clear() {
+        let first = TrackId(1);
+        let second = TrackId(2);
+        let mut tracks = tracks_with(first);
+        tracks.records_mut().push(TrackRecord::new(
+            second,
+            "two".into(),
+            "https://x/b.mp3".into(),
+            Position::ZERO,
+        ));
+        assert_eq!(tracks.total_duration(), Duration::ZERO);
+        assert_eq!(tracks.max_duration(), None);
+        tracks.known_duration(first, Some(Duration::from_secs(10)));
+        tracks.known_duration(second, Some(Duration::from_secs(10)));
+        assert_eq!(tracks.total_duration(), Duration::from_secs(20));
+        assert_eq!(tracks.max_duration(), Some(Duration::from_secs(10)));
+        tracks.known_duration(first, Some(Duration::from_secs(3)));
+        assert_eq!(tracks.total_duration(), Duration::from_secs(13));
+        tracks.remove(1);
+        assert_eq!(tracks.total_duration(), Duration::from_secs(3));
+        assert_eq!(tracks.max_duration(), Some(Duration::from_secs(3)));
+        tracks.clear();
+        assert_eq!(tracks.total_duration(), Duration::ZERO);
+        assert_eq!(tracks.max_duration(), None);
+    }
 
     #[kithara::test]
     #[case::from_str("https://example.com/song.mp3")]

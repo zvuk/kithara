@@ -723,11 +723,13 @@ fn apply_list(queue: &AppQueueControl, state: &Mutex<UiState>) {
 
 /// A track's caption: its title when one is known, else its display name.
 fn caption(track: &TrackEntry) -> String {
-    track
-        .metadata()
-        .title
-        .clone()
-        .unwrap_or_else(|| track.name.clone())
+    track.metadata().title.clone().unwrap_or_else(|| {
+        std::path::Path::new(&track.name)
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .unwrap_or(&track.name)
+            .to_owned()
+    })
 }
 
 fn shown_index(current: Option<usize>, shown: Option<usize>, len: usize) -> Option<usize> {
