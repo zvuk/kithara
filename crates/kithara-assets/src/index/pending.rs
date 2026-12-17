@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 use std::{
+    any::Any,
     fmt,
     sync::atomic::{AtomicU64, Ordering},
     task::Waker,
@@ -143,12 +144,13 @@ where
         }
     }
 
-    pub(crate) fn attach_pending_resource(
+    pub(crate) fn attach_pending_resource_with_context(
         &self,
         key: &ResourceKey,
         entry: Arc<DemandEntry>,
         store: AssetStore<S>,
         remove: RemoveResource,
+        context: Option<Arc<dyn Any + Send + Sync>>,
         acquire: impl FnOnce() -> AssetsResult<ResourceAcquisition<S>>,
     ) -> AssetsResult<AcquisitionResult<ResourceAttachment<S>, AssetReader<S>>> {
         let (slot, epoch, reader, peer_waker) = match self.inner.slots.entry(key.clone()) {
@@ -194,6 +196,7 @@ where
                     Arc::clone(&entry),
                     writer,
                     remove,
+                    context,
                 ));
                 let (epoch, reader) = {
                     let mut state = slot.state.lock();
@@ -273,11 +276,12 @@ mod tests {
                 Err(AssetsError::InvalidKey)
             });
             let acquisition = index
-                .attach_pending_resource(
+                .attach_pending_resource_with_context(
                     &key,
                     entry(0, None),
                     store.clone(),
                     Arc::clone(&remove),
+                    None,
                     || store.acquire_resource(&key, None),
                 )
                 .expect("initial attachment");
@@ -314,10 +318,14 @@ mod tests {
                 store.contains_range(&key, 0..4),
                 "failed canonical cleanup must not hide an earlier physical remove"
             );
-            let successor =
-                index.attach_pending_resource(&key, entry(0, None), store.clone(), remove, || {
-                    store.acquire_resource(&key, None)
-                });
+            let successor = index.attach_pending_resource_with_context(
+                &key,
+                entry(0, None),
+                store.clone(),
+                remove,
+                None,
+                || store.acquire_resource(&key, None),
+            );
             let Err(AssetsError::Storage(StorageError::Io(error))) = successor else {
                 panic!("successor must receive typed cleanup failure");
             };
@@ -416,9 +424,14 @@ mod tests {
             let remove_store = store.clone();
             let remove: RemoveResource = Arc::new(move |key| remove_store.remove_resource(key));
             let acquisition = index
-                .attach_pending_resource(key, entry, store.clone(), remove, || {
-                    store.acquire_resource(key, None)
-                })
+                .attach_pending_resource_with_context(
+                    key,
+                    entry,
+                    store.clone(),
+                    remove,
+                    None,
+                    || store.acquire_resource(key, None),
+                )
                 .expect("test attachment");
             let AcquisitionResult::Pending(attachment) = acquisition else {
                 panic!("test resource must be active");
@@ -682,6 +695,59 @@ mod tests {
             assert_eq!(&second_bytes, b"shared");
         }
 
+        /// A successor session starts with a coordinator of its own, so what
+        /// the writer learned about the origin travels on the resource.
+        #[kithara::test(timeout(Quick))]
+        fn a_follower_lease_carries_the_writers_knowledge_of_byte_ranges() {
+            let store = test_store();
+            let key = ResourceKey::relative("asset", "file");
+
+            let AcquisitionResult::Pending(first) = store
+                .attach_pending_resource(&key, Arc::new(AtomicU64::new(0)), None)
+                .expect("first attachment")
+            else {
+                panic!("fresh resource must start an acquisition session");
+            };
+            let (_first_reader, first_lease, writer) = first.into();
+            let writer = writer.expect("first consumer owns the writer epoch");
+            assert!(!first_lease.serves_ranges());
+            first_lease.note_serves_ranges();
+            assert!(first_lease.serves_ranges());
+
+            let AcquisitionResult::Pending(second) = store
+                .attach_pending_resource(&key, Arc::new(AtomicU64::new(0)), None)
+                .expect("follower attachment")
+            else {
+                panic!("a second consumer must join the active acquisition session");
+            };
+            let (_second_reader, second_lease, follower_writer) = second.into();
+            assert!(
+                follower_writer.is_none(),
+                "the first writer still holds the epoch"
+            );
+            assert!(
+                second_lease.serves_ranges(),
+                "a follower reads the writer's observation"
+            );
+
+            let AcquisitionResult::Pending(other) = store
+                .attach_pending_resource(
+                    &ResourceKey::relative("asset", "other"),
+                    Arc::new(AtomicU64::new(0)),
+                    None,
+                )
+                .expect("unrelated attachment")
+            else {
+                panic!("a distinct resource must start its own session");
+            };
+            let (_reader, lease, _writer) = other.into();
+            assert!(
+                !lease.serves_ranges(),
+                "another resource's origin is not this one"
+            );
+            drop(writer);
+        }
+
         #[kithara::test(timeout(Quick))]
         fn committed_session_reopens_ready_after_consumers_detach() {
             let store = test_store();
@@ -832,11 +898,12 @@ mod tests {
                 let remove_store = follower_store.clone();
                 let acquire_store = follower_store.clone();
                 let acquire_key = follower_key.clone();
-                follower_index.attach_pending_resource(
+                follower_index.attach_pending_resource_with_context(
                     &follower_key,
                     entry(0, None),
                     follower_store,
                     Arc::new(move |key| remove_store.remove_resource(key)),
+                    None,
                     move || acquire_store.acquire_resource(&acquire_key, None),
                 )
             });

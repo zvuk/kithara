@@ -1,5 +1,4 @@
 mod check;
-mod scope;
 mod source;
 
 pub(crate) use check::{PlatformCfg, consts};

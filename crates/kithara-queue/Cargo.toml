@@ -49,7 +49,6 @@ kithara-decode = { workspace = true, default-features = false }
 kithara-derive = { workspace = true, features = ["patch"] }
 kithara-download = { workspace = true, default-features = false }
 kithara-events = { workspace = true }
-kithara-file = { workspace = true, default-features = false }
 kithara-net = { workspace = true, default-features = false }
 kithara-platform = { workspace = true }
 kithara-play = { workspace = true, default-features = false }
@@ -77,6 +76,7 @@ getrandom = { workspace = true, features = ["wasm_js"] }
 [dev-dependencies]
 kithara-audio = { workspace = true, features = ["mock"] }
 kithara-bufpool = { workspace = true }
+kithara-file = { workspace = true, default-features = false }
 kithara-host = { workspace = true, features = ["offline"] }
 kithara-platform = { workspace = true, features = ["tokio-rt-multi-thread"] }
 kithara-play = { workspace = true, default-features = false, features = ["mock"] }

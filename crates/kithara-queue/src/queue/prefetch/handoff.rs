@@ -2,12 +2,12 @@ use std::collections::{HashSet, VecDeque};
 
 use kithara_assets::{AssetResourceState, AssetStore, ResourceKey, ResourceLease};
 use kithara_bufpool::HasPool;
-use kithara_file::{File, FileConfig};
 use kithara_platform::{
     CancelScope, CancelToken,
     sync::{Arc, Mutex, Notify},
     tokio::{self, runtime::Handle, task::spawn_on},
 };
+use kithara_play::ResourceConfig;
 use tracing::warn;
 
 pub(crate) struct PrefetchTarget<S>
@@ -16,7 +16,7 @@ where
 {
     pub(crate) key: ResourceKey,
     pub(crate) store: AssetStore<S>,
-    pub(crate) config: FileConfig<S>,
+    pub(crate) config: ResourceConfig<S>,
 }
 
 struct Candidate<S>
@@ -200,7 +200,7 @@ where
                 let Some(cancel) = self.claim(&key, generation, ready) else {
                     continue;
                 };
-                let mut lease = match File::prefetch(config, cancel).await {
+                let mut lease = match config.prefetch(cancel).await {
                     Ok(lease) => lease,
                     Err(error) => {
                         warn!(%error, "queue prefetch ended before completion");

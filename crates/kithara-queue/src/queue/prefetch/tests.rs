@@ -9,6 +9,7 @@ use futures::{StreamExt, stream};
 use http::{Request, Response, StatusCode};
 use kithara_assets::{AcquisitionResult, AssetStore, StorageBackend};
 use kithara_download::{Downloader, DownloaderConfig};
+use kithara_file::{File, FileConfig, FileSrc};
 use kithara_net::{HttpBody, HttpClient, HttpTransport, NetError, NetOptions};
 use kithara_platform::{
     time::{Duration, sleep, timeout},
@@ -109,6 +110,7 @@ impl HttpTransport for Endpoint {
         if matches!(self.mode, EndpointMode::ChunkedFull) {
             response = response.header("transfer-encoding", "chunked");
         }
+        response = response.header("content-type", "audio/mpeg");
         if from > 0 && !matches!(self.mode, EndpointMode::ChunkedFull) {
             response = response.status(StatusCode::PARTIAL_CONTENT).header(
                 "content-range",
@@ -165,24 +167,45 @@ impl Fixture {
         }
     }
 
-    fn resource(&self, path: &str) -> kithara_play::ResourceConfig<TestPools> {
-        let source =
-            kithara_play::ResourceSrc::parse(format!("https://prefetch.invalid/{path}.mp3"))
-                .expect("test URL");
-        kithara_play::ResourceConfig::for_src(source)
+    fn source(path: &str) -> kithara_play::ResourceSrc {
+        kithara_play::ResourceSrc::parse(format!("https://prefetch.invalid/{path}.mp3"))
+            .expect("test URL")
+    }
+
+    fn resource(&self, path: &str) -> ResourceConfig<TestPools> {
+        ResourceConfig::for_src(Self::source(path))
             .store(self.store.clone())
             .downloader(self.downloader.clone())
             .cancel(self.cancel.child())
             .build()
     }
 
+    /// The file transport playback opens once the source's protocol is known.
+    fn playback(&self, path: &str) -> FileConfig<TestPools> {
+        let kithara_play::ResourceSrc::Url(url) = Self::source(path) else {
+            panic!("test URL");
+        };
+        FileConfig::for_src(FileSrc::Remote(url))
+            .store(self.store.clone())
+            .maybe_downloader(Some(self.downloader.clone()))
+            .maybe_cancel(Some(self.cancel.child()))
+            .build()
+    }
+
     fn target(&self, path: &str) -> PrefetchTarget<TestPools> {
-        let config = self
-            .resource(path)
-            .prefetch_config()
-            .expect("remote file transport");
+        let config = self.resource(path);
+        let key = config
+            .prefetch_key()
+            .expect("remote file transport identity");
+        assert_eq!(
+            self.playback(path)
+                .resource_key()
+                .expect("playback storage identity"),
+            key,
+            "playback and prefetch share one storage identity"
+        );
         PrefetchTarget {
-            key: config.resource_key().expect("canonical key"),
+            key,
             store: self.store.clone(),
             config,
         }
@@ -229,7 +252,7 @@ async fn stalled_prefetch_hands_off_without_duplicate_prefix_bytes() {
     let coordinator = fixture.coordinator();
     let target = fixture.target("handoff");
     let key = target.key.clone();
-    let playback = target.config.clone();
+    let playback = fixture.playback("handoff");
     coordinator.update(vec![target]);
     fixture.prefix(&key).await;
     coordinator.take_over(&key);
@@ -257,7 +280,7 @@ async fn next_prefetch_cannot_discard_the_prefix_waiting_for_playback() {
     let coordinator = fixture.coordinator();
     let first = fixture.target("first");
     let key = first.key.clone();
-    let playback = first.config.clone();
+    let playback = fixture.playback("first");
     let second_key = fixture.target("second").key;
     coordinator.update(vec![first, fixture.target("second")]);
     fixture.prefix(&key).await;
@@ -288,7 +311,7 @@ async fn non_range_chunked_200_commits_without_a_second_request() {
     let key = target.key;
     let retained = timeout(
         Duration::from_secs(1),
-        File::prefetch(target.config, fixture.cancel.child()),
+        File::prefetch(fixture.playback("chunked"), fixture.cancel.child()),
     )
     .await
     .expect("chunked response completes")
@@ -325,6 +348,9 @@ async fn unknown_body_eof_continues_and_416_seals_exact_length(#[case] mode: End
             panic!("fresh resource must be pending");
         };
         let (_, lease, writer) = attachment.into();
+        // The earlier writer saw the origin serve byte ranges, so the prefetch
+        // resumes at the retained prefix instead of reading from zero.
+        lease.note_serves_ranges();
         let writer = writer.expect("prefix writer");
         writer
             .epoch()
@@ -343,7 +369,7 @@ async fn unknown_body_eof_continues_and_416_seals_exact_length(#[case] mode: End
     }
     let retained = timeout(
         Duration::from_secs(1),
-        File::prefetch(target.config, fixture.cancel.child()),
+        File::prefetch(fixture.playback("unknown"), fixture.cancel.child()),
     )
     .await
     .expect("bounded unknown continuation")
@@ -563,7 +589,7 @@ async fn next_and_select_cancel_inflight_prefetch_and_preserve_its_prefix(
         Player::apply(queue, command, out).expect("select prefetched target");
     });
     assert!(cancel.is_cancelled(), "selection cancels I/O synchronously");
-    let source = File::<TestPools>::create(target.config)
+    let source = File::<TestPools>::create(fixture.playback("selected"))
         .await
         .expect("selected file attaches");
     fixture.complete(&target.key).await;

@@ -189,6 +189,17 @@ where
             .or_else(|| self.resource_lease.as_ref()?.declared_len())
     }
 
+    /// Whether the origin is known to serve byte ranges: from this source's
+    /// own responses, or from an earlier writer's on the shared
+    /// pending-resource lease.
+    pub(crate) fn accepts_ranges(&self) -> bool {
+        self.source.coord.accepts_ranges()
+            || self
+                .resource_lease
+                .as_ref()
+                .is_some_and(ResourceLease::serves_ranges)
+    }
+
     /// Commit the epoch once every byte up to `final_len` has landed.
     /// Returns whether the resource committed through this epoch.
     pub(crate) fn commit_if_complete(&self, epoch: &WriterEpoch<S>, final_len: u64) -> bool {

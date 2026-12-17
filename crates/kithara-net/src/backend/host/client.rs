@@ -77,6 +77,7 @@ impl Transport {
             call,
             headers,
             status,
+            url,
         } = self
             .exchange
             .open(HostRequest {
@@ -87,6 +88,9 @@ impl Transport {
             })
             .await?;
         let mut response = Response::builder().status(status);
+        if let Some(url) = url {
+            response = response.extension(url);
+        }
         for (name, value) in headers {
             response = response.header(name, value);
         }

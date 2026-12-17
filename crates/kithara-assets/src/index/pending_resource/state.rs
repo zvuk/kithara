@@ -1,11 +1,11 @@
 #![forbid(unsafe_code)]
 
-use std::{error::Error as StdError, task::Waker};
+use std::{any::Any, error::Error as StdError, task::Waker};
 
 use kithara_bufpool::HasPool;
 use kithara_platform::{
     CancelToken,
-    sync::{Arc, Mutex, OnceLock},
+    sync::{Arc, Mutex, OnceLock, atomic::AtomicBool},
 };
 
 use super::{PendingResourceCleanupError, RemoveResource};
@@ -103,6 +103,11 @@ impl<S> DemandState<S> {
 pub(crate) struct PendingResource<S> {
     pub(crate) state: Mutex<DemandState<S>>,
     pub(super) declared_len: OnceLock<u64>,
+    /// Whether an origin serving byte ranges answered this session's writer.
+    /// Every lease sharing the resource reads it, so a successor that resumes
+    /// a retained prefix asks for its gap instead of reading from zero.
+    pub(super) serves_ranges: AtomicBool,
+    pub(super) context: Option<Arc<dyn Any + Send + Sync>>,
     /// The typed cause behind the resource's failure, recorded once by the
     /// fetch settle. Every lease sharing this resource recovers it, so a
     /// refused request classifies the same way for each reader.
@@ -120,12 +125,15 @@ where
         consumer: Arc<DemandEntry>,
         writer: AssetWriter<S>,
         remove: RemoveResource,
+        context: Option<Arc<dyn Any + Send + Sync>>,
     ) -> Self {
         let reader = writer.reader();
         Self {
             writer_cancel,
             remove,
+            context,
             declared_len: OnceLock::new(),
+            serves_ranges: AtomicBool::new(false),
             failure_cause: OnceLock::new(),
             state: Mutex::new(DemandState {
                 entries: vec![consumer],

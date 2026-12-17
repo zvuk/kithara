@@ -1,10 +1,13 @@
 #![forbid(unsafe_code)]
 
-use std::{error::Error as StdError, fmt, task::Waker};
+use std::{any::Any, error::Error as StdError, fmt, task::Waker};
 
 use dashmap::mapref::entry::Entry;
 use kithara_bufpool::HasPool;
-use kithara_platform::{CancelToken, sync::Arc};
+use kithara_platform::{
+    CancelToken,
+    sync::{Arc, atomic::Ordering},
+};
 
 use super::{PendingResourceSession, SessionPhase, WriterClaim, WriterHandle};
 use crate::{
@@ -39,11 +42,34 @@ where
         }
     }
 
+    /// Opaque session context attached when this pending resource was created.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn context(&self) -> Option<Arc<dyn Any + Send + Sync>> {
+        self.session.slot.context.as_ref().map(Arc::clone)
+    }
+
     /// Validated reader-visible extent announced by the resource's writer.
     /// This does not imply byte availability or commitment.
     #[must_use]
     pub fn declared_len(&self) -> Option<u64> {
         self.session.slot.declared_len.get().copied()
+    }
+
+    /// Whether a writer of this resource has seen its origin serve byte
+    /// ranges. A successor session starts without that knowledge of its own.
+    #[must_use]
+    pub fn serves_ranges(&self) -> bool {
+        self.session.slot.serves_ranges.load(Ordering::Acquire)
+    }
+
+    /// Record that the origin answered this resource's writer with byte ranges.
+    #[doc(hidden)]
+    pub fn note_serves_ranges(&self) {
+        self.session
+            .slot
+            .serves_ranges
+            .store(true, Ordering::Release);
     }
 
     /// The typed cause behind this resource's failure, when the failure

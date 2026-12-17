@@ -10,11 +10,11 @@ use kithara_platform::{
     CancelToken,
     sync::Arc,
     tokio,
-    tokio::{runtime::Handle as RuntimeHandle, task::spawn_on},
+    tokio::{runtime::Handle as RuntimeHandle, sync::watch, task::spawn_on},
 };
 use kithara_play::{
     ArtifactLoadError, Cover, LoadRefusal, OutputSnapshot, ResourceConfig, ResourceLoad,
-    ResourcePrep, ResourceSrc, SourceFailureKind, find_net_cause,
+    ResourcePrep, ResourceSrc, SourceFailureKind, SourceProtocol, find_net_cause,
 };
 use tracing::{debug, warn};
 
@@ -165,8 +165,7 @@ where
     ) -> Option<crate::queue::prefetch::PrefetchTarget<S>> {
         let config = self.source_config(source).ok()?;
         let store = config.store().clone();
-        let config = config.prefetch_config()?;
-        let key = config.resource_key().ok()?;
+        let key = config.prefetch_key()?;
         Some(crate::queue::prefetch::PrefetchTarget { key, store, config })
     }
 
@@ -247,7 +246,26 @@ where
         let runtime = self.runtime.as_ref().ok_or(QueueError::NoRuntime)?;
         self.read_cover(runtime, id, &config, &load);
         self.watch_for_slow_transfer(runtime, id, &config, &load);
+        self.watch_for_protocol(runtime, id, item.protocol(), &load);
         Ok((item, load))
+    }
+
+    /// Watch the load's protocol channel and report its resolved protocol while
+    /// the load lives.
+    fn watch_for_protocol(
+        &self,
+        runtime: &RuntimeHandle,
+        id: TrackId,
+        protocol: watch::Receiver<Option<SourceProtocol>>,
+        load: &TrackLoad,
+    ) {
+        if protocol.borrow().is_some() {
+            return;
+        }
+        drop(spawn_on(
+            runtime,
+            protocol_resolution(id, load.watch().clone(), protocol, self.postbox.clone()),
+        ));
     }
 
     /// Watch the load's bus for its first slow transfer. The watch
@@ -283,6 +301,39 @@ where
 {
     if postbox.post(QueueCommand::Load(report)).is_err() {
         debug!("the queue is gone: dropping a load's report");
+    }
+}
+
+async fn protocol_resolution<S>(
+    id: TrackId,
+    watch: CancelToken,
+    mut protocol: watch::Receiver<Option<SourceProtocol>>,
+    postbox: QueuePostbox<S>,
+) where
+    S: HasPool<u8> + Send + Sync + 'static,
+{
+    let resolved = async {
+        loop {
+            if let Some(resolved) = *protocol.borrow_and_update() {
+                report(
+                    &postbox,
+                    LoadReport::Protocol {
+                        id,
+                        watch: watch.clone(),
+                        protocol: resolved,
+                    },
+                );
+                return;
+            }
+            if protocol.changed().await.is_err() {
+                return;
+            }
+        }
+    };
+    tokio::select! {
+        biased;
+        () = watch.cancelled() => {}
+        () = resolved => {}
     }
 }
 
