@@ -23,6 +23,62 @@ use crate::{
     text::TextDoc,
 };
 
+#[cfg(any(test, feature = "iced", feature = "masonry"))]
+mod wave_tones {
+    use crate::{
+        doc::skin::tones::oklch::derive_band_tones, draw::Rgba, render::theme::RenderPalette,
+        skin::WaveSkin,
+    };
+
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub(crate) struct WaveBandTones {
+        pub(crate) hit: Rgba,
+        pub(crate) line: Rgba,
+        pub(crate) shape: Rgba,
+    }
+
+    impl WaveBandTones {
+        pub(crate) const fn new(shape: Rgba, line: Rgba, hit: Rgba) -> Self {
+            Self { hit, line, shape }
+        }
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub(crate) struct WaveTones {
+        pub(crate) high: WaveBandTones,
+        pub(crate) high_mid: WaveBandTones,
+        pub(crate) low: WaveBandTones,
+        pub(crate) low_mid: WaveBandTones,
+        pub(crate) mid: WaveBandTones,
+    }
+
+    impl WaveTones {
+        pub(crate) fn resolve(palette: &RenderPalette, wave: &WaveSkin) -> Self {
+            let resolve_role = |role| {
+                let base = palette[role];
+                let [shape, line, hit] = derive_band_tones(
+                    [base.r, base.g, base.b, base.a],
+                    wave.shape_tone,
+                    wave.line_tone,
+                    wave.hit_tone,
+                )
+                .map(|[r, g, b, a]| Rgba { a, b, g, r });
+                WaveBandTones::new(shape, line, hit)
+            };
+            Self {
+                high: resolve_role(wave.band_high_color),
+                high_mid: resolve_role(wave.band_high_mid_color),
+                low: resolve_role(wave.band_low_color),
+                low_mid: resolve_role(wave.band_low_mid_color),
+                mid: resolve_role(wave.band_mid_color),
+            }
+        }
+    }
+}
+
+#[cfg(any(test, feature = "iced", feature = "masonry"))]
+pub(crate) use wave_tones::{WaveBandTones, WaveTones};
+
 /// The three captions painted around a crossfader track.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
@@ -47,6 +103,8 @@ macro_rules! define_skin {
             pub table_footer_rows: String,
             pub tree_search_placeholder: String,
             $(pub $field: $section,)*
+            #[cfg(any(test, feature = "iced", feature = "masonry"))]
+            pub(crate) wave_tones: WaveTones,
             /// What this skin dresses each extension in, resolved. An
             /// extension reads its own kind out of it and decides what to do
             /// with what it finds, which is all a skin can say about content
@@ -87,7 +145,11 @@ macro_rules! define_skin {
                 font_policy: FontPolicy,
             ) -> Result<Self, UiDocError> {
                 let palette = RenderPalette::resolve(&document.palette, origin)?;
+                #[cfg(any(test, feature = "iced", feature = "masonry"))]
+                let wave_tones = WaveTones::resolve(&palette, &document.wave);
                 let base = Self {
+                    #[cfg(any(test, feature = "iced", feature = "masonry"))]
+                    wave_tones,
                     custom: Arc::new(CustomSkins::resolve(&document.custom, &palette, origin)?),
                     pictures: Arc::new(Pictures::load(&document.pictures, &document.artworks, origin, resolver)?),
                     palette: Arc::new(palette),
@@ -111,7 +173,11 @@ macro_rules! define_skin {
                         let mut document = (*base.document).clone();
                         document.overrides.clear();
                         layer.clone().apply(&mut document);
+                        #[cfg(any(test, feature = "iced", feature = "masonry"))]
+                        let wave_tones = WaveTones::resolve(&base.palette, &document.wave);
                         let dressed = Self {
+                            #[cfg(any(test, feature = "iced", feature = "masonry"))]
+                            wave_tones,
                             $($field: document.$field,)*
                             document: Arc::new(document),
                             ..base.clone()

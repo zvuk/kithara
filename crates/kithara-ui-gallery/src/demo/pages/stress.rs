@@ -66,10 +66,10 @@ impl StressState {
             "bench.frame_ms_avg" => ReadValue::Text(&self.frame_ms_avg),
             "bench.frame_ms_p99" => ReadValue::Text(&self.frame_ms_p99),
             "bench.fader" => ReadValue::Scalar(self.fader),
-            "bench.wave.0" => waveform_value(&self.waveforms[0], self.revision),
-            "bench.wave.1" => waveform_value(&self.waveforms[1], self.revision),
-            "bench.wave.2" => waveform_value(&self.waveforms[2], self.revision),
-            "bench.wave.3" => waveform_value(&self.waveforms[3], self.revision),
+            "bench.wave.0" => waveform_value(&self.waveforms[0], WaveBands::Three, self.revision),
+            "bench.wave.1" => waveform_value(&self.waveforms[1], WaveBands::Four, self.revision),
+            "bench.wave.2" => waveform_value(&self.waveforms[2], WaveBands::Three, self.revision),
+            "bench.wave.3" => waveform_value(&self.waveforms[3], WaveBands::Four, self.revision),
             "bench.level.0" => ReadValue::Stereo(self.levels[0]),
             "bench.level.1" => ReadValue::Stereo(self.levels[1]),
             "bench.level.2" => ReadValue::Stereo(self.levels[2]),
@@ -178,11 +178,23 @@ pub(crate) fn insert_endpoints(registry: &mut MapEndpoints) {
 }
 
 fn stress_bucket(phase: f32) -> WaveBucket {
+    let beat = (phase * 4.0).rem_euclid(1.0);
+    let bar_beat = (phase).rem_euclid(4.0);
+    let kick = (-beat * 7.0).exp() * 0.92;
+    let bass = (1.0 - (-beat * 4.5).exp()) * 0.36;
+    let pad = (phase * 0.35).sin().mul_add(0.08, 0.38);
+    let snare = if (1.0..2.0).contains(&bar_beat) || bar_beat >= 3.0 {
+        (-beat * 9.0).exp() * 0.86
+    } else {
+        0.0
+    };
+    let hat_phase = (beat + 0.5).rem_euclid(1.0);
+    let hat = (-hat_phase * 11.0).exp() * 0.78;
     let side = [
-        phase.sin().mul_add(0.34, 0.52),
-        (phase * 1.73).sin().mul_add(0.29, 0.45),
-        (phase * 2.13).sin().mul_add(0.24, 0.4),
-        (phase * 3.11).sin().mul_add(0.2, 0.34),
+        kick.max(bass),
+        pad.max(kick * 0.28),
+        snare.max(pad * 0.78),
+        hat.max(snare * 0.35).max(pad * 0.26),
     ]
     .map(|value| (value.clamp(0.0, 1.0) * 255.0).round().as_());
     WaveBucket {
@@ -194,21 +206,21 @@ fn stress_bucket(phase: f32) -> WaveBucket {
 fn stress_waveform(index: usize, buckets: u16) -> Vec<WaveBucket> {
     let offset = u16::try_from(index).map_or(0.0, f32::from);
     (0..buckets)
-        .map(|bucket| stress_bucket(f32::from(bucket).mul_add(0.013, offset)))
+        .map(|bucket| stress_bucket(f32::from(bucket).mul_add(0.015_625, offset)))
         .collect()
 }
 
-const fn waveform_value(waveform: &[WaveBucket], revision: u64) -> ReadValue<'_> {
+const fn waveform_value(waveform: &[WaveBucket], bands: WaveBands, revision: u64) -> ReadValue<'_> {
     ReadValue::Waveform(WaveformView {
-        bands: WaveBands::Three,
+        bands,
         revision,
-        buckets: waveform,
         beats: &[],
-        downbeats: &[],
-        unready: &[],
         bpm: None,
-        r#loop: None,
+        buckets: waveform,
         cues: &[],
+        downbeats: &[],
+        r#loop: None,
+        unready: &[],
     })
 }
 
