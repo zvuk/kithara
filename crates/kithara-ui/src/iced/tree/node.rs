@@ -33,7 +33,7 @@ use crate::{
             Popover as DocumentPopover, SplitMount, StageMount,
         },
     },
-    size::{Dim, SizeSpec},
+    size::SizeSpec,
 };
 
 pub(super) struct IcedHost<'a, 'r> {
@@ -431,6 +431,7 @@ mod tests {
         iced::fonts::SANS,
         ids::{Interner, SourceUri},
         render::{ReadValue, Reads, document::probe},
+        size::Dim,
     };
 
     mod consts {
