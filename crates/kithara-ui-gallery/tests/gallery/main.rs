@@ -915,7 +915,7 @@ mod tests {
 
     /// A stage holding one child says nothing: one child fills its own box in
     /// any container. Overlap is the whole claim, so the page has to make it.
-    #[kithara::test]
+    #[kithara::test(timeout(Long))]
     fn the_objects_page_puts_several_children_in_one_box() {
         let ui = objects_page();
 

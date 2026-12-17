@@ -1340,6 +1340,10 @@ cargo.packages = [
   "kithara-app",
 ]
 cargo.profile = "test-release"
+# Four of the GPU runner's eight slots. A UI test process draws through worker
+# threads as well, and with eight beside each other a sync body was left under
+# a tenth of a CPU while its one-second budget ran out in the run queue.
+runner.nextest.test_threads = 4
 runner.nextest.ignore_default_filter = true
 runner.nextest.filter = "package(kithara-ui) | package(kithara-ui-gallery) | package(kithara-ui-input) | package(kithara-ui-shaping) | (package(kithara-app) & test(/^gui::/))"
 

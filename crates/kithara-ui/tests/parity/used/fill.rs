@@ -509,7 +509,7 @@ fn a_slot_with_both_each_and_select_fails_loading() {
     ));
 }
 
-#[kithara::test]
+#[kithara::test(timeout(Long))]
 fn a_fill_named_by_path_is_read_through_the_package() {
     let path = "pages/shared.kmodule.ron";
     let mut lower = documents_in(PICKER, ONE, ITEM, &[]);
