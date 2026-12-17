@@ -321,13 +321,19 @@ impl AudioPlayer {
 
 #[cfg(test)]
 mod tests {
-    use ::kithara::platform::{CancelScope, time::Duration};
+    use ::kithara::platform::{CancelScope, sync::Arc, time::Duration};
+    use kithara_test_fixtures::assets;
     use kithara_test_utils::{kithara, wait_until_blocking};
 
     use super::{
         Ceiling, FfiRealtimeOutput, HostSettingsControl, ProcessHost, RealtimeOutput, with_active,
     };
-    use crate::{config::FfiPlayerConfig, player::AudioPlayer, types::FfiError};
+    use crate::{
+        config::FfiPlayerConfig,
+        item::AudioPlayerItem,
+        player::AudioPlayer,
+        types::{FfiError, FfiItemConfig, FfiTransition},
+    };
 
     #[kithara::test(native)]
     fn process_host_output_allows_prestart_change_and_rejects_poststart_conflict() {
@@ -416,5 +422,48 @@ mod tests {
             .set_limiter_enabled(true)
             .expect("the switch reaches the Host");
         rendered((half, true));
+    }
+
+    #[kithara::test(native)]
+    fn limiter_control_a_read_reports_the_reduction_of_the_playing_audio() {
+        crate::mock::offline();
+        let player = AudioPlayer::new(FfiPlayerConfig::for_test()).expect("create player");
+        let path = assets::output_meter_wav_left()
+            .path()
+            .expect("a local WAV whose left plane peaks at half scale");
+        let item = AudioPlayerItem::new(FfiItemConfig::for_test(
+            path.to_str().expect("fixture path"),
+        ));
+        player.append(Arc::clone(&item)).expect("append");
+        player
+            .set_limiter_ceiling(0.25)
+            .expect("an in-range ceiling reaches the Host");
+        player
+            .select(&item, FfiTransition::Cut)
+            .expect("select and play");
+
+        let scope = CancelScope::new(None);
+        let mut cursor = 0;
+        let mut reduction = 0.0;
+        wait_until_blocking(
+            Duration::from_secs(2),
+            "the limiter cuts the playing audio",
+            || {
+                crate::mock::render(cursor..cursor + 512, &scope.token()).expect("offline render");
+                cursor += 512;
+                reduction = player.take_limiter_reduction().expect("the Host reads");
+                reduction > 5.0
+            },
+        )
+        .expect("half scale plays under a quarter-scale ceiling");
+        assert!(
+            (reduction - 6.02).abs() < 0.1,
+            "half scale is cut by 6 dB to a quarter: {reduction}"
+        );
+        assert_eq!(
+            player.take_limiter_reduction().expect("the Host reads"),
+            0.0,
+            "a second read without audio since reports none"
+        );
     }
 }
