@@ -1106,6 +1106,7 @@ impl ProductHarness {
             self.capture_marks.extend(marks);
         }
         self.capture_marks.sort_by_key(|(at, ..)| *at);
+        kithara::platform::tokio::task::yield_now().await;
         #[cfg(not(target_os = "android"))]
         {
             self.mark("capture end");
@@ -2040,7 +2041,7 @@ impl ProductHarness {
             .iter()
             .filter_map(|(frame, owner, slot)| (*owner == item).then_some((*frame, *slot)))
             .collect();
-        let decoded = self.decoded[deck].lock().view().clone();
+        let recorder = Arc::clone(&self.decoded[deck]);
         #[cfg(not(target_os = "android"))]
         let frames = pcm.len() / usize::from(CHANNELS);
         #[cfg(not(target_os = "android"))]
@@ -2053,6 +2054,7 @@ impl ProductHarness {
         };
         let consumed = super::consumed::Capture::for_track(u64::from(item), case.sample_rate);
         let reference = kithara::platform::tokio::task::spawn_blocking(move || {
+            let decoded = recorder.lock().view().clone();
             decoded.check_physical(&pcm, &marks, &consumed?, &grid, &wrong_source, jump)
         })
         .await
