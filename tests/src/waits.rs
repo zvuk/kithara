@@ -494,7 +494,7 @@ mod tests {
         player.close().await;
     }
 
-    #[kithara::test(tokio, multi_thread, feature = "flash")]
+    #[kithara::test(tokio, multi_thread, timeout(Long), feature = "flash")]
     async fn modeled_event_wait_does_not_turn_fixture_delay_into_wall_time() {
         use kithara::{
             net::NetOptions,

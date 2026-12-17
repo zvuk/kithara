@@ -151,7 +151,9 @@ mod tests {
 
     use super::*;
 
-    #[kithara::test(tokio, timeout(Long))]
+    /// A real loopback server and a `reqwest` client: the test keeps the real
+    /// clock, where `Long` is its whole allowance.
+    #[kithara::test(tokio, timeout(Long), flash(false))]
     async fn remote_oracle_decodes_submitted_media_and_rejects_invalid_input() {
         let server = TestHttpServer::bind("127.0.0.1:0", router()).await;
         let url = server.base_url().join("oracle/pcm").unwrap();
