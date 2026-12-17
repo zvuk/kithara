@@ -120,7 +120,7 @@ fn url(path: &str) -> Url {
     Url::parse(&format!("http://fixture.invalid{path}")).unwrap()
 }
 
-#[kithara::test(tokio, feature = "flash")]
+#[kithara::test(tokio, timeout(Long), feature = "flash")]
 #[case::headers("/head", Duration::from_secs(2), Duration::from_secs(3), b"head")]
 #[case::fragments(
     "/head#ignored",

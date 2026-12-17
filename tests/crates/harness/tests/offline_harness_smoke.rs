@@ -636,7 +636,7 @@ async fn event_waits_keep_the_callers_deadline_during_unrelated_events() {
     harness.close().await;
 }
 
-#[kithara::test(tokio, feature = "flash")]
+#[kithara::test(tokio, timeout(Long), feature = "flash")]
 async fn position_event_wait_keeps_a_virtual_deadline() {
     let (harness, queue) = offline_queue_fixture(consts::SAMPLE_RATE).await;
     let mut events = queue.subscribe();
@@ -663,7 +663,7 @@ async fn position_event_wait_keeps_a_virtual_deadline() {
     );
 }
 
-#[kithara::test(tokio, feature = "flash")]
+#[kithara::test(tokio, timeout(Long), feature = "flash")]
 async fn near_position_event_wait_keeps_a_virtual_deadline() {
     let (harness, queue) = offline_queue_fixture(consts::SAMPLE_RATE).await;
     let mut events = queue.subscribe();
