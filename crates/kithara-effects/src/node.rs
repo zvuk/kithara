@@ -27,7 +27,7 @@ pub trait LimiterSession: Clone + Send + 'static {
         frames: usize,
     ) -> impl Iterator<Item = LimiterControls> + Clone;
 
-    /// The lowest gain the limiter applied, reported after each block.
+    /// The lowest gain the limiter applied, reported after each block and successful retune.
     fn report(&mut self, gain: LowestGain);
 }
 
@@ -130,7 +130,10 @@ impl<C: LimiterSession> AudioNodeProcessor for LimiterProcessor<C> {
     /// Retune in the storage the processor was built with; never takes from the region.
     fn new_stream(&mut self, stream_info: &StreamInfo, context: &mut ProcStreamCtx) {
         match self.limiter.retune(stream_info.sample_rate) {
-            Ok(()) => self.muted = false,
+            Ok(()) => {
+                self.session.report(self.limiter.take_lowest_gain());
+                self.muted = false;
+            }
             Err(error) => {
                 if !self.muted {
                     let _ = context.logger.try_error_with(|line| {
@@ -568,6 +571,44 @@ mod tests {
             );
         }
         assert_eq!(processor.session.reports.len(), 4, "one report per block");
+    }
+
+    #[kithara::test(native)]
+    fn limiter_control_a_restart_publishes_switch_off_before_the_next_block() {
+        let rate = rate(48_000);
+        let mut processor = LimiterProcessor::new(
+            rate,
+            rate,
+            LimiterConfig::default(),
+            true,
+            &pools(),
+            Script::default(),
+        )
+        .unwrap();
+        let mut rig = Rig::new(rate);
+        let (left, right) = ([2.0; FRAMES], [-1.5; FRAMES]);
+        rig.process(&mut processor, &left, &right);
+        processor.session.controls.push(LimiterControls {
+            from: 0,
+            ceiling: Ceiling::DEFAULT,
+            enabled: false,
+        });
+        // One 16-frame block leaves the 5 ms switch-off transition in progress.
+        rig.process(&mut processor, &left, &right);
+        assert!(matches!(
+            processor.session.reports.last(),
+            Some(LowestGain::Continued(gain)) if *gain < 1.0
+        ));
+
+        rig.restart(&mut processor, rate);
+
+        assert_eq!(processor.session.reports.len(), 3);
+        assert_eq!(
+            processor.session.reports.last().copied(),
+            Some(LowestGain::Restarted(1.0)),
+            "the cleared interval is published before any further audio block"
+        );
+        assert_eq!(rig.errors(), Vec::<String>::new());
     }
 
     #[kithara::test(native)]
