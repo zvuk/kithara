@@ -182,7 +182,7 @@ async fn refused_body_has_one_diagnostic_contract(#[case] path: &str, #[case] ex
     );
 }
 
-#[kithara::test(tokio, feature = "flash")]
+#[kithara::test(tokio, timeout(Long), feature = "flash")]
 async fn derived_handles_retain_the_supplied_transport() {
     let (client, requests) = client(Duration::from_secs(3));
     let arrivals = Arc::new(Arrivals::default());

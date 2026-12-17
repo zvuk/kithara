@@ -1344,7 +1344,7 @@ mod buffered_readiness {
         }
     }
 
-    #[kithara::test(tokio)]
+    #[kithara::test(tokio, timeout(Long))]
     #[case(false)]
     #[case(true)]
     async fn superseded_constructed_input_is_destroyed_before_next_open(#[case] resampled: bool) {

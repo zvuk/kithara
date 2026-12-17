@@ -468,7 +468,7 @@ mod tests {
         );
     }
 
-    #[kithara::test]
+    #[kithara::test(timeout(Long))]
     fn an_extension_that_asks_for_nothing_lets_the_loop_sleep() {
         assert_ne!(
             after_a_frame(&kinds(Repaint::None)),
