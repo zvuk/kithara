@@ -418,7 +418,11 @@ impl<T: StreamType> StreamAudioSource<T> {
     }
 
     pub(super) fn discard_local_incoming(&mut self) {
+        let had_incoming = self.decode.incoming_transition().is_some();
         drop(self.decode.discard_incoming());
+        if had_incoming {
+            self.wake.wake();
+        }
     }
 
     pub(super) fn fail(
