@@ -13,7 +13,6 @@
                 id: "tag",
                 size: (w: Fixed(24.0), h: Fill),
                 deck: "$deck",
-                master: Telemetry(id: "deck.focused", with: { "deck": "$deck" }),
                 active: Telemetry(id: "deck.playback.playing", with: { "deck": "$deck" }),
             ),
             Button(

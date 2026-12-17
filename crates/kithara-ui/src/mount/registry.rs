@@ -80,9 +80,21 @@ macro_rules! controls {
                     .format(*format)
                     .framed(*framed)
                     .build();
-            Crossfader {} { ticks } => painted
+            Crossfader {} { ticks, left, right } => apply
                 $crate::mount::Crossfader,
-                $crate::mount::scalar::crossfader::host::Crossfader::builder().ticks(*ticks).build();
+                $crate::mount::scalar::crossfader::host::Crossfader::builder()
+                    .ticks(*ticks)
+                    .maybe_left(left.as_ref().map(|side| $crate::mount::scalar::crossfader::host::Side {
+                        deck: side.deck,
+                        master: side.master.as_ref(),
+                        active: side.active.as_ref(),
+                    }))
+                    .maybe_right(right.as_ref().map(|side| $crate::mount::scalar::crossfader::host::Side {
+                        deck: side.deck,
+                        master: side.master.as_ref(),
+                        active: side.active.as_ref(),
+                    }))
+                    .build();
             Fader {} { style, label } => painted
                 $crate::mount::Fader,
                 $crate::mount::scalar::fader::host::Fader::builder()

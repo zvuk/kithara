@@ -56,11 +56,6 @@ pub fn player_registry() -> MapEndpoints {
     );
     registry.insert(
         EndpointCategory::Telemetry,
-        "deck.focused",
-        EndpointDesc::new(ValueKind::Bool).with_scope("deck"),
-    );
-    registry.insert(
-        EndpointCategory::Telemetry,
         "deck.playback.position_normalized",
         EndpointDesc::new(ValueKind::Scalar).with_scope("deck"),
     );

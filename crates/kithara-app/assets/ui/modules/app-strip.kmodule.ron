@@ -23,7 +23,6 @@
                         id: "channel",
                         size: (w: Fixed(28.0), h: Fixed(24.0)),
                         deck: "$deck",
-                        master: Telemetry(id: "deck.focused", with: { "deck": "$deck" }),
                         active: Telemetry(id: "deck.playback.playing", with: { "deck": "$deck" }),
                     ),
                 ],

@@ -320,6 +320,7 @@ fn finish_control(
             master: extra.master,
             color_read: extra.color_read,
             writes: extra.writes,
+            sides: extra.sides,
             ..ControlSite::new(control, path)
         },
         &context.origin,

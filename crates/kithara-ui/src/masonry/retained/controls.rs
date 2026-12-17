@@ -529,7 +529,7 @@ impl Retained for Cell {}
 
 impl Retained for Crossfader {
     fn set_read(data: &mut Self::Data, value: &ReadValue<'_>) -> bool {
-        set_scalar(data, value)
+        set_scalar(&mut data.value, value)
     }
 }
 

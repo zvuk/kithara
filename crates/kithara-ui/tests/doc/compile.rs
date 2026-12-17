@@ -114,7 +114,12 @@ fn crossfader_compiles_with_scalar_read_and_write_bindings() {
         panic!("expected module root");
     };
     let ExpandedNode::Control {
-        spec: ControlSpec::Crossfader { ticks: false },
+        spec:
+            ControlSpec::Crossfader {
+                ticks: false,
+                left: None,
+                right: None,
+            },
         read: Some(Binding {
             kind: BindingKind::Parameter,
             ..

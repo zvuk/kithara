@@ -14,7 +14,7 @@ pub use self::{
     doc::{ChromeStyle, ModuleDoc, ModuleDrop, parse_module},
     measure::{Measure, MeasureAxis, RowSide},
     motion::{Easing, Motion, Pose, Repeat},
-    node::{AdaptiveStep, ControlNode, Include, Magnet},
+    node::{AdaptiveStep, ControlNode, CrossfaderSide, Include, Magnet},
     style::{
         ButtonStyle, ChipStyle, Deck, DeckSummaryStyle, FaderStyle, GlyphStyle, IconName,
         PopoverAlign, PopoverAt, PopoverDismiss, ScalarFormat, TableColumn, TableColumnStyle,

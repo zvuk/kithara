@@ -31,6 +31,21 @@ const fn centred() -> TextAlign {
     TextAlign::Center
 }
 
+/// One side of a crossfader: the deck its tag names and the flags that tag reads.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+#[non_exhaustive]
+pub struct CrossfaderSide {
+    /// The deck this side names.
+    pub deck: Deck,
+    /// Binds the flag that names the tempo master.
+    #[serde(default)]
+    pub master: Option<BindingRef>,
+    /// Binds the flag that says the deck sounds; a false flag dims the tag.
+    #[serde(default)]
+    pub active: Option<BindingRef>,
+}
+
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 #[non_exhaustive]
@@ -505,6 +520,12 @@ pub enum ControlNode {
         /// Draw the scale above the rail.
         #[serde(default)]
         ticks: bool,
+        /// The deck whose tag names the left side; a side with none draws no tag.
+        #[serde(default)]
+        left: Option<CrossfaderSide>,
+        /// The deck whose tag names the right side; a side with none draws no tag.
+        #[serde(default)]
+        right: Option<CrossfaderSide>,
     },
     Fader {
         id: NodeId,

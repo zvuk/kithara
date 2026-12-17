@@ -889,7 +889,7 @@ mod tests {
             button::{Button, ButtonConfig, ButtonLabel},
             design::{
                 cell::Cell,
-                crossfader::Crossfader,
+                crossfader::{Crossfader, Drawn},
                 fader::Fader,
                 meter::Meter,
                 status_dot::{StatusDot, StatusDotData},
@@ -1468,16 +1468,21 @@ mod tests {
             y: 0.0,
         };
         for ticks in [false, true] {
+            let data = Drawn {
+                value: 0.8,
+                left: None,
+                right: None,
+            };
             let iced = Paint::pooled(
-                Crossfader::new(ticks, skin),
-                0.8_f32,
+                Crossfader::new(ticks, None, None, skin),
+                data,
                 skin,
                 &DrawBuffers::default(),
             )
             .draw_list(&PaintState::default(), bounds, VisualState::Idle);
             let mut masonry = Painted::pooled(
-                Crossfader::new(ticks, skin),
-                0.8_f32,
+                Crossfader::new(ticks, None, None, skin),
+                data,
                 skin,
                 &DrawBuffers::default(),
             );
@@ -2105,7 +2110,7 @@ mod dragged {
 
     use super::*;
     use crate::{
-        atoms::{knob::Knob, painter::Captioned},
+        atoms::{design::crossfader::Drawn, knob::Knob, painter::Captioned},
         builtin,
         hosts::controls::{Draws, Grip},
         interact::recognizers::Track,
@@ -2273,7 +2278,11 @@ mod dragged {
         let control = mount::scalar::crossfader::host::Crossfader::builder()
             .ticks(false)
             .build();
-        let value = 0.8_f32;
+        let value = Drawn {
+            value: 0.8,
+            left: None,
+            right: None,
+        };
         let Grip::Drag(drag) = control.grip(skin, &value) else {
             panic!("a crossfader must grip a drag");
         };

@@ -1,20 +1,31 @@
 use std::{cell::RefCell, collections::BTreeSet, path::Path};
 
-use ::kithara::ui::{
-    builtin,
-    compile::{CompiledNode, CompiledUi, compiled_min},
-    error::UiDocError,
-    expand::{ControlSpec, ExpandedNode},
-    ids::SourceUri,
-    module::{ButtonStyle, Deck, IconName, MeasureAxis, TextAlign, ViewSet, WaveStyle},
-    registry::{EndpointCategory, ValueKind},
-    render::{
-        Clock, ControlAction, Ctx, Published, ReadValue, Reads, UiEvent, Walk, WriteValue, tree,
+use ::kithara::{
+    effects::GainDb,
+    platform::{
+        sync::Arc,
+        tokio::{runtime::Runtime, sync::mpsc},
     },
-    size::{Dim, SizeSpec, control_size},
-    source::{FillDocument, SourceResolver, UiConfig},
-    view::{self, ViewState},
+    play::TrackSettings,
+    ui::{
+        builtin,
+        compile::{CompiledNode, CompiledUi, compiled_min},
+        error::UiDocError,
+        expand::{Binding, BindingKind, ControlSpec, ExpandedNode},
+        ids::{InternId, SourceUri},
+        module::{ButtonStyle, Deck, IconName, MeasureAxis, TextAlign, ViewSet, WaveStyle},
+        registry::{EndpointCategory, ValueKind},
+        render::{
+            Clock, ControlAction, Ctx, Published, ReadValue, Reads, UiEvent, Walk, WriteValue, tree,
+        },
+        size::{Dim, SizeSpec, control_size},
+        source::{FillDocument, SourceResolver, UiConfig},
+        view::{self, ViewState},
+    },
+    warp::BeatGridId,
 };
+use arc_swap::ArcSwap;
+use iced::window::Id;
 #[cfg(feature = "zvuk")]
 use keyring_core::mock::Store;
 #[cfg(feature = "zvuk")]
@@ -27,13 +38,21 @@ use kithara_test_utils::kithara;
 use super::{
     cache::DeckLayout,
     compile::{AppUi, compile_package, compile_ui},
+    translate,
 };
-use crate::gui::{
-    library::StartupSource,
-    message::Message,
-    reads::ReadRoot,
-    test_fixture::{self, Probe},
-    update::update,
+use crate::{
+    deck::{EqMode, TempoPercent},
+    engine::{Command, DeckSnapshot, EngineSnapshot, Envelope},
+    gui::{
+        app::Kithara,
+        library::StartupSource,
+        message::Message,
+        reads::ReadRoot,
+        test_fixture::{self, Probe},
+        update::update,
+    },
+    mix::MixStrip,
+    state::UiState,
 };
 
 const LAYOUTS: [DeckLayout; 2] = [DeckLayout::Single, DeckLayout::Dual];
@@ -1342,52 +1361,341 @@ fn every_laid_out_deck_takes_dropped_tracks() {
     }
 }
 
-#[kithara::test]
-fn deck_tags_name_their_deck() {
-    for layout in LAYOUTS {
-        let ui = compile_ui(layout).unwrap();
-        let running = match layout {
-            DeckLayout::Single => ["a"].as_slice(),
-            DeckLayout::Dual => ["a", "b"].as_slice(),
-        };
-        let mut seen = 0_usize;
-        each_node(&ui, &mut |node| {
-            if let ExpandedNode::Control {
-                path,
-                spec: ControlSpec::DeckTag { deck, .. },
-                ..
-            } = node
-            {
-                let path = ui.resolve(*path);
-                let id = match deck {
-                    Deck::A => "a",
-                    Deck::B => "b",
-                    Deck::C => "c",
-                    Deck::D => "d",
-                    _ => panic!("a deck tag names A, B, C, or D"),
+struct DeckLetter {
+    path: InternId,
+    crossfader_side: Option<&'static str>,
+    deck: &'static str,
+    active: Option<InternId>,
+    active_is_telemetry: bool,
+    master: Option<InternId>,
+}
+
+fn deck_id(deck: Deck) -> &'static str {
+    match deck {
+        Deck::A => "a",
+        Deck::B => "b",
+        Deck::C => "c",
+        Deck::D => "d",
+        _ => panic!("a deck tag names A, B, C, or D"),
+    }
+}
+
+fn binding_ends(binding: &Option<Binding>) -> (bool, Option<InternId>) {
+    binding.as_ref().map_or((false, None), |binding| {
+        (
+            matches!(binding.kind, BindingKind::Telemetry),
+            Some(binding.key),
+        )
+    })
+}
+
+fn deck_letters(ui: &CompiledUi) -> Vec<DeckLetter> {
+    let mut letters = Vec::new();
+    each_node(ui, &mut |node| match node {
+        ExpandedNode::Control {
+            path,
+            spec:
+                ControlSpec::DeckTag {
+                    deck,
+                    master,
+                    active,
+                },
+            ..
+        } => {
+            let (active_is_telemetry, active) = binding_ends(active);
+            letters.push(DeckLetter {
+                path: *path,
+                crossfader_side: None,
+                deck: deck_id(*deck),
+                active,
+                active_is_telemetry,
+                master: binding_ends(master).1,
+            });
+        }
+        ExpandedNode::Control {
+            path,
+            spec: ControlSpec::Crossfader { left, right, .. },
+            ..
+        } => {
+            for (side, spec) in [("left", left.as_ref()), ("right", right.as_ref())] {
+                let Some(spec) = spec else {
+                    continue;
                 };
-                assert!(
-                    running.contains(&id),
-                    "{layout:?}: deck {id} tag at `{path}` names a deck this layout does not run"
-                );
-                if let Some(named) = path.split('/').find_map(|segment| {
-                    if matches!(segment, "a" | "b" | "c" | "d") {
-                        return Some(segment);
-                    }
-                    segment
-                        .strip_prefix("deck-")
-                        .filter(|rest| matches!(*rest, "a" | "b" | "c" | "d"))
-                }) {
+                let (active_is_telemetry, active) = binding_ends(&spec.active);
+                letters.push(DeckLetter {
+                    path: *path,
+                    crossfader_side: Some(side),
+                    deck: deck_id(spec.deck),
+                    active,
+                    active_is_telemetry,
+                    master: binding_ends(&spec.master).1,
+                });
+            }
+        }
+        _ => {}
+    });
+    letters
+}
+
+fn letter_place(ui: &CompiledUi, letter: &DeckLetter) -> String {
+    let path = ui.resolve(letter.path);
+    letter
+        .crossfader_side
+        .map_or_else(|| path.to_owned(), |side| format!("{path}/{side}"))
+}
+
+fn deck_named_by(path: &str) -> Option<&str> {
+    path.split('/').find_map(|segment| {
+        if matches!(segment, "a" | "b" | "c" | "d") {
+            return Some(segment);
+        }
+        segment
+            .strip_prefix("deck-")
+            .filter(|rest| matches!(*rest, "a" | "b" | "c" | "d"))
+    })
+}
+
+fn strip_deck(path: &str) -> Option<&str> {
+    let mut parts = path.split('/');
+    if parts.next() != Some("mixer") {
+        return None;
+    }
+    parts.next().filter(|segment| matches!(*segment, "a" | "b"))
+}
+
+fn note_deck(slot: &mut Option<&'static str>, deck: &'static str, place: &str) {
+    if let Some(previous) = *slot {
+        assert_eq!(previous, deck, "`{place}` names deck {deck}");
+    } else {
+        *slot = Some(deck);
+    }
+}
+
+fn assert_deck_letters(ui: &CompiledUi, layout: DeckLayout) {
+    let running = match layout {
+        DeckLayout::Single => ["a"].as_slice(),
+        DeckLayout::Dual => ["a", "b"].as_slice(),
+    };
+    let mut tags = 0_usize;
+    let mut left = None;
+    let mut right = None;
+    let mut strips = [None, None];
+    for letter in deck_letters(ui) {
+        let place = letter_place(ui, &letter);
+        assert!(
+            running.contains(&letter.deck),
+            "{layout:?}: `{place}` names deck {} which this layout does not run",
+            letter.deck
+        );
+        let want = format!("deck.playback.playing@deck={}", letter.deck);
+        assert!(
+            letter.active_is_telemetry,
+            "{layout:?}: `{place}` reads `{want}` as telemetry"
+        );
+        assert_eq!(
+            letter.active.map(|key| ui.resolve(key)),
+            Some(want.as_str()),
+            "{layout:?}: `{place}`"
+        );
+        assert_eq!(
+            letter.master.map(|key| ui.resolve(key)),
+            None,
+            "{layout:?}: `{place}` binds no tempo master"
+        );
+        match letter.crossfader_side {
+            None => {
+                tags += 1;
+                if let Some(named) = deck_named_by(&place) {
                     assert_eq!(
-                        id, named,
-                        "{layout:?}: deck {id} tag at `{path}` does not name that deck"
+                        letter.deck, named,
+                        "{layout:?}: deck {} tag at `{place}` does not name that deck",
+                        letter.deck
                     );
                 }
-                seen += 1;
+                if let Some(strip) = strip_deck(&place) {
+                    let slot = if strip == "a" {
+                        &mut strips[0]
+                    } else {
+                        &mut strips[1]
+                    };
+                    note_deck(slot, letter.deck, &place);
+                }
             }
-        });
-        assert!(seen > 0, "{layout:?}: no deck tag");
+            Some(side) => {
+                let slot = match side {
+                    "left" => &mut left,
+                    "right" => &mut right,
+                    _ => panic!("`{place}` is a crossfader side"),
+                };
+                note_deck(slot, letter.deck, &place);
+            }
+        }
     }
+    assert!(tags > 0, "{layout:?}: no deck tag");
+    if layout == DeckLayout::Dual {
+        assert_eq!(
+            (left, right),
+            (Some("a"), Some("b")),
+            "{layout:?}: the crossfader's left side names deck a and its right side names deck b"
+        );
+        assert_eq!(
+            (left, right),
+            (strips[0], strips[1]),
+            "{layout:?}: the crossfader sides name the decks the strips under mixer/a and mixer/b name"
+        );
+    }
+}
+
+struct PublishedDecks {
+    state: Kithara,
+    inbox: mpsc::UnboundedReceiver<Envelope>,
+    _runtime: Runtime,
+}
+
+fn deck_snapshot(letter: &'static str, index: usize, playing: bool) -> DeckSnapshot {
+    let mut shown = UiState::empty();
+    shown.playing = playing;
+    DeckSnapshot::builder()
+        .id(BeatGridId::allocate().expect("a fixture deck id fits in the identity space"))
+        .letter(letter)
+        .strip(MixStrip::new(index, 2))
+        .eq_bands(vec![GainDb::default(); EqMode::default().bands().len()])
+        .tempo(TempoPercent::DEFAULT)
+        .synced(false)
+        .settings(TrackSettings::default())
+        .state(&shown)
+        .build()
+}
+
+fn published_decks(deck_a_playing: bool, deck_b_playing: bool) -> PublishedDecks {
+    let runtime = test_fixture::runtime();
+    let config = test_fixture::config(runtime.handle());
+    let mut snapshot = EngineSnapshot::unpublished();
+    snapshot.decks = [("a", deck_a_playing), ("b", deck_b_playing)]
+        .into_iter()
+        .enumerate()
+        .map(|(index, (letter, playing))| deck_snapshot(letter, index, playing))
+        .collect();
+    let snapshots = Arc::new(ArcSwap::from_pointee(snapshot));
+    let (commands, inbox) = mpsc::unbounded_channel();
+    let boot = test_fixture::boot(runtime.handle(), &config, snapshots, commands, Vec::new());
+    PublishedDecks {
+        state: Kithara::mounted(boot, Id::unique()),
+        inbox,
+        _runtime: runtime,
+    }
+}
+
+fn flag(state: &Kithara, key: &str) -> bool {
+    match Walk::new(&ReadRoot::new(state)).get(key) {
+        Some(ReadValue::Bool(value)) => value,
+        other => panic!("{key} reads {other:?}, not a flag"),
+    }
+}
+
+#[kithara::test]
+fn every_deck_letter_names_its_deck_lights_when_that_deck_plays_and_binds_no_master() {
+    for layout in LAYOUTS {
+        let ui = compile_ui(layout).expect("the shipped layout compiles");
+        assert_deck_letters(&ui, layout);
+    }
+}
+
+#[kithara::test]
+fn loading_a_track_on_another_deck_moves_focus_and_no_tag_follows_it() {
+    let mut decks = published_decks(false, false);
+    assert_eq!(decks.state.ui.cache.layout(), DeckLayout::Dual);
+    assert!(flag(&decks.state, "deck.focused@deck=a"));
+    assert!(!flag(&decks.state, "deck.focused@deck=b"));
+    let deck_b = decks
+        .state
+        .snapshot
+        .lettered("b")
+        .map(|deck| deck.id)
+        .expect("the published snapshot holds deck b");
+
+    let answer = translate(
+        &mut decks.state,
+        UiEvent::Write {
+            key: "deck.queue.load@deck=b".to_owned(),
+            value: WriteValue::Record(test_fixture::dragged("https://example.com/dropped.mp3")),
+        },
+    );
+
+    assert!(
+        answer.is_none(),
+        "the load is carried out on the write path: {answer:?}"
+    );
+    assert!(!flag(&decks.state, "deck.focused@deck=a"));
+    assert!(flag(&decks.state, "deck.focused@deck=b"));
+    let loaded = decks.inbox.try_recv();
+    assert!(
+        matches!(
+            &loaded,
+            Ok(Envelope {
+                command: Command::LoadOntoDeck { deck, .. },
+                ..
+            }) if *deck == deck_b
+        ),
+        "the load write reaches the engine for deck b: {loaded:?}"
+    );
+
+    let ui = compile_ui(DeckLayout::Dual).expect("the dual layout compiles");
+    let letters = deck_letters(&ui);
+    assert!(
+        letters
+            .iter()
+            .any(|letter| letter.crossfader_side.is_none()),
+        "the dual layout has a deck tag"
+    );
+    assert!(
+        letters
+            .iter()
+            .any(|letter| letter.crossfader_side.is_some()),
+        "the dual layout has a crossfader side"
+    );
+    for letter in &letters {
+        let place = letter_place(&ui, letter);
+        assert_eq!(
+            letter.master.map(|key| ui.resolve(key)),
+            None,
+            "`{place}` binds no tempo master, so the focus change leaves it"
+        );
+    }
+}
+
+#[kithara::test]
+fn a_deck_that_sounds_lights_every_tag_and_side_that_names_it() {
+    let decks = published_decks(true, false);
+    assert!(flag(&decks.state, "deck.playback.playing@deck=a"));
+    assert!(!flag(&decks.state, "deck.playback.playing@deck=b"));
+
+    let ui = compile_ui(DeckLayout::Dual).expect("the dual layout compiles");
+    let mut tags = [0_usize, 0];
+    let mut sides = [0_usize, 0];
+    for letter in deck_letters(&ui) {
+        let place = letter_place(&ui, &letter);
+        let want = format!("deck.playback.playing@deck={}", letter.deck);
+        assert_eq!(
+            letter.active.map(|key| ui.resolve(key)),
+            Some(want.as_str()),
+            "`{place}` binds the playing flag of the deck it names"
+        );
+        let index = match letter.deck {
+            "a" => 0,
+            "b" => 1,
+            other => panic!("`{place}` names deck {other}"),
+        };
+        match letter.crossfader_side {
+            None => tags[index] += 1,
+            Some(_) => sides[index] += 1,
+        }
+    }
+    assert!(tags[0] > 0 && tags[1] > 0, "each deck has a tag: {tags:?}");
+    assert!(
+        sides[0] > 0 && sides[1] > 0,
+        "each deck has a crossfader side: {sides:?}"
+    );
 }
 
 fn pressables(ui: &CompiledUi) -> Vec<(&str, &str)> {

@@ -217,6 +217,8 @@ pub enum ControlSpec {
     },
     Crossfader {
         ticks: bool,
+        left: Option<CrossfaderSide>,
+        right: Option<CrossfaderSide>,
     },
     Fader {
         style: FaderStyle,
@@ -315,6 +317,18 @@ pub enum ControlSpec {
     VuVertical {
         ticks: bool,
     },
+}
+
+/// One side of a crossfader, with its bindings interned.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct CrossfaderSide {
+    /// The deck this side names.
+    pub deck: Deck,
+    /// Binds the flag that names the tempo master.
+    pub master: Option<Binding>,
+    /// Binds the flag that says the deck sounds; a false flag dims the tag.
+    pub active: Option<Binding>,
 }
 
 /// Which side of the host contract a [`Binding`] addresses.
@@ -624,6 +638,8 @@ pub(crate) struct ControlSite<'a> {
     pub(crate) write: Option<&'a BindingRef>,
     pub(crate) zoom: Option<&'a BindingRef>,
     pub(crate) writes: SlotWrites<'a>,
+    /// The crossfader's sides, after their bindings have been substituted.
+    pub(crate) sides: [Option<&'a crate::module::CrossfaderSide>; 2],
     /// What opens the popover a write from this site shuts.
     pub(crate) shuts: Option<&'a BindingRef>,
     /// The fills a `select` slot chooses between.
@@ -650,6 +666,7 @@ impl<'a> ControlSite<'a> {
             write: None,
             zoom: None,
             writes: SlotWrites::default(),
+            sides: [None, None],
             shuts: None,
             fills: &[],
         }

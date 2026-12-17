@@ -31,6 +31,14 @@
                 ticks: true,
                 read: Parameter(id: "mixer.xfade"),
                 write: Parameter(id: "mixer.xfade"),
+                left: Some((
+                    deck: a,
+                    active: Telemetry(id: "deck.playback.playing", with: { "deck": "a" }),
+                )),
+                right: Some((
+                    deck: b,
+                    active: Telemetry(id: "deck.playback.playing", with: { "deck": "b" }),
+                )),
             ),
         ],
     ),

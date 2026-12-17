@@ -4,7 +4,7 @@ use super::{SlotWrites, machine::Context};
 use crate::{
     error::UiDocError,
     ids::NodeId,
-    module::{BindingRef, ColorSource, ControlNode},
+    module::{BindingRef, ColorSource, ControlNode, CrossfaderSide},
     param::Param,
     size::SizeSpec,
 };
@@ -28,6 +28,7 @@ pub(super) struct ExtraBindings {
     pub(super) status: Option<BindingRef>,
     pub(super) zoom: Option<BindingRef>,
     pub(super) writes: ExtraWrites,
+    pub(super) sides: [Option<CrossfaderSide>; 2],
     pub(super) uniforms: Vec<(String, BindingRef)>,
 }
 
@@ -53,6 +54,7 @@ pub(super) struct ExtraBindingRefs<'a> {
     pub(super) status: Option<&'a BindingRef>,
     pub(super) zoom: Option<&'a BindingRef>,
     pub(super) writes: SlotWrites<'a>,
+    pub(super) sides: [Option<&'a CrossfaderSide>; 2],
 }
 
 impl ExtraBindings {
@@ -67,6 +69,7 @@ impl ExtraBindings {
             scope: self.scope.as_ref(),
             status: self.status.as_ref(),
             zoom: self.zoom.as_ref(),
+            sides: [self.sides[0].as_ref(), self.sides[1].as_ref()],
             writes: SlotWrites {
                 zoom: writes.zoom.as_ref(),
                 loop_start: writes.loop_start.as_ref(),
@@ -110,6 +113,12 @@ impl ExtraBindings {
             ControlNode::DeckTag { master, active, .. } => {
                 self.master = substituted(master.as_ref(), context, path)?;
                 self.active = substituted(active.as_ref(), context, path)?;
+            }
+            ControlNode::Crossfader { left, right, .. } => {
+                self.sides = [
+                    substitute_side(left.as_ref(), context, path)?,
+                    substitute_side(right.as_ref(), context, path)?,
+                ];
             }
             ControlNode::Shader { uniforms, .. } => {
                 self.uniforms = substitute_uniforms(uniforms, context, path)?;
@@ -223,6 +232,21 @@ impl<'a> ControlFields<'a> {
             write,
         }
     }
+}
+
+fn substitute_side(
+    side: Option<&CrossfaderSide>,
+    context: &Context<'_>,
+    path: &str,
+) -> Result<Option<CrossfaderSide>, UiDocError> {
+    let Some(side) = side else {
+        return Ok(None);
+    };
+    Ok(Some(CrossfaderSide {
+        deck: side.deck,
+        master: substituted(side.master.as_ref(), context, path)?,
+        active: substituted(side.active.as_ref(), context, path)?,
+    }))
 }
 
 fn substituted(
