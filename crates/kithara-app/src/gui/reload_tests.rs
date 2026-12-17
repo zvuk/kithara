@@ -11,7 +11,7 @@ use ::kithara::{
         },
     },
     play::{CrossfadeCurve, CrossfadeLength::Seconds, CrossfadeSettings},
-    queue::QueueEvent,
+    queue::{QueueEvent, TrackStatus},
     ui::{
         module::IconName,
         render::{
@@ -30,7 +30,10 @@ use iced::{
 };
 use iced_runtime::{UserInterface, user_interface::Cache};
 use kithara_app_library::{BranchNode, LibrarySource, PageStatus, Playable, PlaybackChoice};
-use kithara_integration_tests::{PrivateTestServer, packaged_ladder};
+use kithara_integration_tests::{
+    Content, Delivery, FixtureBehavior, PrivateTestServer, packaged_ladder,
+};
+use kithara_test_fixtures::assets;
 use kithara_test_utils::{kithara, off_thread::OffThread};
 use url::Url;
 
@@ -298,6 +301,104 @@ fn loaded(rig: &mut Rig, track: &Playable, previous_wave: &mut Option<u64>, adap
     );
 }
 
+fn make_gui_track(
+    source: &str,
+    title: String,
+    identity: Option<String>,
+    adaptive: bool,
+) -> Playable {
+    let mut track = Playable::new(source.to_owned());
+    track.title = Some(title);
+    track.artist = Some("Fixture artist".to_owned());
+    if let Some(identity) = identity {
+        track.identity = Some(identity);
+        track.choices.push(PlaybackChoice {
+            headers: Headers::default(),
+            source: Url::parse(source).expect("adaptive source URL"),
+            label: "AUTO".to_owned(),
+            adaptive,
+        });
+    }
+    track
+}
+
+fn spawn_analysis_mock(tracks: &[(Playable, bool)]) -> (AnalysisHandle, task::JoinHandle<()>) {
+    let (analysis, mut requests) = AnalysisHandle::channel(watch::channel(Arc::default()).1);
+    let answers = tracks
+        .iter()
+        .map(|(track, valid)| {
+            let source = crate::catalog::canonical_source(&track.source);
+            let artifacts = if *valid {
+                let snapshot = fixtures::snapshot(
+                    source.clone().into(),
+                    1,
+                    1_000,
+                    fixtures::fingerprint(),
+                    None,
+                );
+                TrackArtifacts::new(Some(snapshot), false)
+            } else {
+                TrackArtifacts::new(None, true)
+            };
+            (source, watch::channel(Some(artifacts)).0)
+        })
+        .collect::<Vec<_>>();
+    let served = task::spawn(async move {
+        while let Some(request) = requests.recv().await {
+            if let Request::Subscribe { source, reply, .. } = request {
+                let (_, answer) = answers
+                    .iter()
+                    .find(|(url, _)| Some(url.as_str()) == source.uri())
+                    .expect("analysis request names a collection track");
+                let _ = reply.send(answer.subscribe());
+            }
+        }
+    });
+    (analysis, served)
+}
+
+async fn spawn_gui_rig(analysis: AnalysisHandle) -> OffThread<Rig> {
+    OffThread::spawn("immediate-reload", move || {
+        let queue = Config::load(None, None)
+            .expect("the baked nightly configuration loads")
+            .queue();
+        Ok::<_, Infallible>(Rig::playback_rig(analysis, queue))
+    })
+    .await
+    .expect("the application rig starts")
+}
+
+fn mount_tracks(rig: &mut Rig, tracks: Vec<Playable>) {
+    rig.ui.library = Library::new(
+        vec![listed("startup", move |_| {
+            Ok(Box::new(Tracks::new(tracks)))
+        })],
+        rig.ui.ui.package.text(),
+    )
+    .expect("the collection mounts");
+    rig.frame();
+    assert!(rig.queues[0].tracks().is_empty());
+    assert!(rig.queues[0].current().is_none());
+}
+
+fn wait_failed_drop(rig: &mut Rig, source: &str) {
+    let expected = crate::catalog::canonical_source(source);
+    rig.until(
+        "failed pointer drop settles in the deck queue",
+        Rig::DEADLINE,
+        |rig| {
+            rig.pump();
+            rig.frame();
+        },
+        |rig| {
+            rig.queues[0].tracks().iter().any(|entry| {
+                entry.url.as_deref() == Some(expected.as_str())
+                    && matches!(entry.status, TrackStatus::Failed(_))
+            })
+        },
+    );
+}
+
 #[kithara::test(
     native,
     tokio,
@@ -333,73 +434,22 @@ async fn repeated_pointer_drops_replace_the_same_deck(
         vec![constant_fifth_wav, constant_tenth_wav, long_wav]
     };
     let tracks = urls
-        .iter()
+        .into_iter()
         .enumerate()
         .map(|(index, source)| {
-            let mut track = Playable::new(source.clone());
-            track.title = Some(format!("Reload {index}"));
-            track.artist = Some("Fixture artist".to_owned());
-            if adaptive {
-                track.identity = Some(format!("zvuk:track:{index}"));
-                track.choices.push(PlaybackChoice {
-                    headers: Headers::default(),
-                    source: Url::parse(source).expect("adaptive source URL"),
-                    label: "AUTO".to_owned(),
-                    adaptive: true,
-                });
-            }
-            track
-        })
-        .collect::<Vec<_>>();
-    let (analysis, mut requests) = AnalysisHandle::channel(watch::channel(Arc::default()).1);
-    let answers = urls
-        .iter()
-        .map(|source| {
-            let source = crate::catalog::canonical_source(source);
-            let analysis = fixtures::snapshot(
-                source.clone().into(),
-                1,
-                1_000,
-                fixtures::fingerprint(),
-                None,
-            );
-            (
-                source,
-                watch::channel(Some(TrackArtifacts::new(Some(analysis), false))).0,
+            make_gui_track(
+                &source,
+                format!("Reload {index}"),
+                adaptive.then(|| format!("zvuk:track:{index}")),
+                adaptive,
             )
         })
         .collect::<Vec<_>>();
-    let served = task::spawn(async move {
-        while let Some(request) = requests.recv().await {
-            if let Request::Subscribe { source, reply, .. } = request {
-                let (_, answer) = answers
-                    .iter()
-                    .find(|(url, _)| Some(url.as_str()) == source.uri())
-                    .expect("analysis request names a collection track");
-                let _ = reply.send(answer.subscribe());
-            }
-        }
-    });
-    let rig = OffThread::spawn("immediate-reload", move || {
-        let queue = Config::load(None, None)
-            .expect("the baked nightly configuration loads")
-            .queue();
-        Ok::<_, Infallible>(Rig::playback_rig(analysis, queue))
-    })
-    .await
-    .expect("the application rig starts");
+    let tagged: Vec<_> = tracks.iter().cloned().map(|track| (track, true)).collect();
+    let (analysis, served) = spawn_analysis_mock(&tagged);
+    let rig = spawn_gui_rig(analysis).await;
     rig.call(move |rig| {
-        let listed_tracks = tracks.clone();
-        rig.ui.library = Library::new(
-            vec![listed("startup", move |_| {
-                Ok(Box::new(Tracks::new(listed_tracks)))
-            })],
-            rig.ui.ui.package.text(),
-        )
-        .expect("the collection mounts");
-        rig.frame();
-        assert!(rig.queues[0].tracks().is_empty());
-        assert!(rig.queues[0].current().is_none());
+        mount_tracks(rig, tracks.clone());
         let mut window = Immediate::new();
         let mut previous_wave = None;
         for row in [0, 1, 2, 0] {
@@ -516,6 +566,113 @@ async fn repeated_pointer_drops_replace_the_same_deck(
         );
         loaded(rig, &tracks[2], &mut previous_wave, adaptive);
         assert_eq!(rig.queues[0].tracks().len(), 3);
+        assert!(rig.queues[1].tracks().is_empty());
+    })
+    .await;
+    rig.close().await;
+    served.abort();
+}
+
+#[kithara::test(
+    native,
+    tokio,
+    tracing("kithara_app=debug,kithara_queue=debug,kithara_play=debug")
+)]
+async fn failed_pointer_drop_does_not_block_subsequent_pointer_drops() {
+    let server = PrivateTestServer::start().await;
+    let helper = server.helper();
+    let bad_403 = make_gui_track(
+        helper
+            .register_behavior(FixtureBehavior {
+                content: Content::Status(403),
+                delivery: Delivery::Normal,
+            })
+            .child_url("forbidden.mp3")
+            .as_str(),
+        "Forbidden".to_owned(),
+        None,
+        false,
+    );
+    let valid_http = make_gui_track(
+        helper
+            .register_behavior(FixtureBehavior {
+                content: Content::StaticBytes {
+                    bytes: Arc::new(
+                        assets::fixed_constant_wav_cd_fifth_1323000()
+                            .bytes()
+                            .to_vec(),
+                    ),
+                    content_type: Some("audio/wav"),
+                },
+                delivery: Delivery::Range,
+            })
+            .child_url("valid-http.wav")
+            .as_str(),
+        "Valid HTTP".to_owned(),
+        None,
+        false,
+    );
+    let bad_404 = make_gui_track(
+        helper
+            .register_behavior(FixtureBehavior {
+                content: Content::Status(404),
+                delivery: Delivery::Normal,
+            })
+            .child_url("missing.mp3")
+            .as_str(),
+        "Missing".to_owned(),
+        None,
+        false,
+    );
+    let hls = helper
+        .create_hls(packaged_ladder())
+        .await
+        .expect("register adaptive collection track");
+    let valid_hls = make_gui_track(
+        hls.master_url().as_str(),
+        "Valid HLS".to_owned(),
+        Some("zvuk:track:2001".to_owned()),
+        true,
+    );
+    let entries = vec![
+        (bad_403, false),
+        (valid_http, true),
+        (bad_404, false),
+        (valid_hls, true),
+    ];
+    let tracks: Vec<_> = entries.iter().map(|(track, _)| track.clone()).collect();
+    let (analysis, served) = spawn_analysis_mock(&entries);
+    let rig = spawn_gui_rig(analysis).await;
+    rig.call(move |rig| {
+        mount_tracks(rig, tracks.clone());
+        let mut window = Immediate::new();
+        let mut previous_wave = None;
+
+        drop_track(&mut window, rig, 0, &tracks[0]);
+        assert_eq!(rig.pump().len(), 1);
+        wait_failed_drop(rig, &tracks[0].source);
+        assert!(rig.queues[0].current().is_none());
+
+        drop_track(&mut window, rig, 1, &tracks[1]);
+        assert_eq!(rig.pump().len(), 1);
+        loaded(rig, &tracks[1], &mut previous_wave, false);
+
+        drop_track(&mut window, rig, 2, &tracks[2]);
+        assert_eq!(rig.pump().len(), 1);
+        wait_failed_drop(rig, &tracks[2].source);
+        let http_source = crate::catalog::canonical_source(&tracks[1].source);
+        assert_eq!(
+            rig.queues[0]
+                .current()
+                .expect("playing HTTP track remains current after failed drop")
+                .url
+                .as_deref(),
+            Some(http_source.as_str())
+        );
+
+        drop_track(&mut window, rig, 3, &tracks[3]);
+        assert_eq!(rig.pump().len(), 1);
+        loaded(rig, &tracks[3], &mut previous_wave, true);
         assert!(rig.queues[1].tracks().is_empty());
     })
     .await;
