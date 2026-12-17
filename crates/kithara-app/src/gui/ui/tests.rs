@@ -3066,6 +3066,7 @@ mod stage_visibility {
     #[kithara::test]
     fn listen_mode_never_shows_compact_bpm_or_sync() {
         struct Listen(Modules);
+
         impl ::kithara::ui::render::Reads for Listen {
             fn get(&self, key: &str) -> Option<::kithara::ui::render::ReadValue<'_>> {
                 if key == "ui.layout.selected@layout=1" {

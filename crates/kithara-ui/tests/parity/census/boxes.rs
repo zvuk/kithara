@@ -43,7 +43,7 @@ fn immediate_box(control: &str, skin: &Skin) -> Rect {
     let mut element = tree::render(
         &ui.root,
         Ctx::new(&ui, &reads, &view::EMPTY, skin.document(), Clock::default()).with_viewport(Some(
-            kithara_ui::geom::Rect {
+            Rect {
                 x: 0.0,
                 y: 0.0,
                 w: WIDTH.as_(),

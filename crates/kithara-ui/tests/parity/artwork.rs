@@ -232,7 +232,7 @@ fn caller_owned_animation_agrees_between_immediate_and_retained_hosts() {
                 ui.app().skin().document(),
                 Clock::default(),
             )
-            .with_viewport(Some(kithara_ui::geom::Rect {
+            .with_viewport(Some(Rect {
                 x: 0.0,
                 y: 0.0,
                 w: WIDTH.as_(),

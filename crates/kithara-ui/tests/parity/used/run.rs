@@ -76,7 +76,7 @@ impl Squeeze {
                 builtin::skin().document(),
                 Clock::default(),
             )
-            .with_viewport(Some(kithara_ui::geom::Rect {
+            .with_viewport(Some(Rect {
                 x: 0.0,
                 y: 0.0,
                 w: viewport.width,

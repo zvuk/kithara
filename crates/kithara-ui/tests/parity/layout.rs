@@ -971,7 +971,7 @@ mod placements {
         builtin,
         geom::Rect,
         registry::EndpointRegistry,
-        render::{AreaKind, LayoutGeometry, LayoutPreview, ReadValue, Reads, Skin, UiEvent},
+        render::{AreaKind, LayoutPreview, ReadValue, Reads, Skin, UiEvent},
         source::MemResolver,
     };
 

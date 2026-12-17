@@ -21,6 +21,16 @@ impl Length {
             Self::Shrink | Self::Fixed(_) => 0,
         }
     }
+
+    /// Whether this length asks for a share of the free space instead of stating a size.
+    pub(crate) const fn is_share(self) -> bool {
+        match self {
+            Self::Fill => true,
+            #[cfg(any(feature = "iced", feature = "masonry", test))]
+            Self::FillPortion(_) => true,
+            Self::Shrink | Self::Fixed(_) => false,
+        }
+    }
 }
 
 /// The document's word for an axis in the solver's own vocabulary.
@@ -76,18 +86,13 @@ impl Limits {
     }
 
     pub(crate) fn height(mut self, height: Length) -> Self {
-        match height {
-            Length::Shrink => self.compression.height = true,
-            Length::Fixed(amount) => {
-                let height = amount.min(self.max.height).max(self.min.height);
-                self.min.height = height;
-                self.max.height = height;
-                self.compression.height = false;
-            }
-            #[cfg(any(feature = "iced", feature = "masonry", test))]
-            Length::Fill | Length::FillPortion(_) => {}
-            #[cfg(not(any(feature = "iced", feature = "masonry", test)))]
-            Length::Fill => {}
+        if let Length::Fixed(amount) = height {
+            let height = amount.min(self.max.height).max(self.min.height);
+            self.min.height = height;
+            self.max.height = height;
+            self.compression.height = false;
+        } else if height == Length::Shrink {
+            self.compression.height = true;
         }
         self
     }
@@ -112,19 +117,13 @@ impl Limits {
 
     pub(crate) fn resolve(self, width: Length, height: Length, intrinsic: Size) -> Size {
         let width = match width {
-            #[cfg(any(feature = "iced", feature = "masonry", test))]
-            Length::Fill | Length::FillPortion(_) if !self.compression.width => self.max.width,
-            #[cfg(not(any(feature = "iced", feature = "masonry", test)))]
-            Length::Fill if !self.compression.width => self.max.width,
             Length::Fixed(amount) => amount.min(self.max.width).max(self.min.width),
+            _ if width.is_share() && !self.compression.width => self.max.width,
             _ => intrinsic.width.min(self.max.width).max(self.min.width),
         };
         let height = match height {
-            #[cfg(any(feature = "iced", feature = "masonry", test))]
-            Length::Fill | Length::FillPortion(_) if !self.compression.height => self.max.height,
-            #[cfg(not(any(feature = "iced", feature = "masonry", test)))]
-            Length::Fill if !self.compression.height => self.max.height,
             Length::Fixed(amount) => amount.min(self.max.height).max(self.min.height),
+            _ if height.is_share() && !self.compression.height => self.max.height,
             _ => intrinsic.height.min(self.max.height).max(self.min.height),
         };
         Size::new(width, height)
@@ -146,18 +145,13 @@ impl Limits {
     }
 
     pub(crate) fn width(mut self, width: Length) -> Self {
-        match width {
-            Length::Shrink => self.compression.width = true,
-            Length::Fixed(amount) => {
-                let width = amount.min(self.max.width).max(self.min.width);
-                self.min.width = width;
-                self.max.width = width;
-                self.compression.width = false;
-            }
-            #[cfg(any(feature = "iced", feature = "masonry", test))]
-            Length::Fill | Length::FillPortion(_) => {}
-            #[cfg(not(any(feature = "iced", feature = "masonry", test)))]
-            Length::Fill => {}
+        if let Length::Fixed(amount) = width {
+            let width = amount.min(self.max.width).max(self.min.width);
+            self.min.width = width;
+            self.max.width = width;
+            self.compression.width = false;
+        } else if width == Length::Shrink {
+            self.compression.width = true;
         }
         self
     }

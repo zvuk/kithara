@@ -105,7 +105,7 @@ impl AppUi {
     }
 }
 
-// The bar's width reveals and hidden block are the visibility authority for CPU.
+/// The bar's width reveals and hidden block are the visibility authority for CPU.
 fn cpu_visible(node: &CompiledNode, ctx: Ctx<'_, '_>, width: f32) -> bool {
     match node {
         CompiledNode::Split { children, .. } => children

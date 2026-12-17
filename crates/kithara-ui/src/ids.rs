@@ -107,10 +107,10 @@ pub(crate) struct Interner {
 impl Interner {
     pub(crate) fn new(max_bytes: usize) -> Self {
         Self {
+            max_bytes,
             arena: StrArena::default(),
             placements: BTreeSet::new(),
             reads_clock: false,
-            max_bytes,
         }
     }
 

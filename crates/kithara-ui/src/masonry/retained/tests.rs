@@ -3059,7 +3059,7 @@ fn immediate_reads(ui: &CompiledUi, reads: &PagedReads) -> BTreeSet<String> {
             builtin::skin().document(),
             Clock::default(),
         )
-        .with_viewport(Some(crate::geom::Rect {
+        .with_viewport(Some(Rect {
             x: 0.0,
             y: 0.0,
             w: 1280.0,
