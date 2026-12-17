@@ -2170,7 +2170,7 @@ async fn conflicting_seek_around_the_frontier_keeps_independent_actions(
 async fn seek_refused_while_tempo_receipt_is_pending_can_retry_after_receipt() {
     let closing = {
         let fixture = Fixture::new(2, 512, Readiness::SoundingSynced).await;
-        let tempo = fixture.axes.tempo;
+        let tempo = fixture.axes.far_tempo;
         let cursor = fixture.cursor();
         fixture
             .configure_tempo(60.0, tempo)
@@ -2179,14 +2179,17 @@ async fn seek_refused_while_tempo_receipt_is_pending_can_retry_after_receipt() {
         assert!(cursor < tempo, "the first seek precedes the tempo frontier");
         assert!(
             !fixture.lane_speed_applied(0, tempo),
-            "without rendering, the lane receipt must still be outstanding"
+            "without rendering past the ring depth, the lane receipt must still be outstanding"
         );
         let control = fixture.decks[0].control().clone();
         let refused = fixture.host.run(move || control.seek(2.0)).await;
-        assert!(matches!(
-            refused,
-            Err(kithara::queue::QueueError::Play(PlayError::NotReady))
-        ));
+        assert!(
+            matches!(
+                refused,
+                Err(kithara::queue::QueueError::Play(PlayError::NotReady))
+            ),
+            "seek must be refused while the far-future tempo receipt is pending; got {refused:?}"
+        );
         assert_eq!(fixture.cursor(), cursor, "refusal does not move the cursor");
         fixture
             .render_until_speed_applied(0, tempo, tempo + 1_024)
