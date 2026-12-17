@@ -38,6 +38,8 @@ enum class ItemStatus {
  * @property rate Current playback rate.
  * @property status Current player readiness status.
  * @property items Current queue in playback order.
+ * @property synchronization Applied native alignment for each queue occurrence.
+ * @property sessionTempo Last confirmed Host tempo event, if observed.
  */
 data class PlayerState(
     val loadedRanges: List<ItemLoadedRange> = emptyList(),
@@ -47,6 +49,8 @@ data class PlayerState(
     val rate: Float = 0f,
     val status: PlayerStatus = PlayerStatus.Unknown,
     val items: List<KitharaPlayerItem> = emptyList(),
+    val synchronization: PlayerSynchronization = PlayerSynchronization(),
+    val sessionTempo: Double? = null,
 )
 
 /**
@@ -122,6 +126,8 @@ sealed interface KitharaPlayerEvent {
     data class CrossfadeSettingsChanged(val settings: CrossfadeSettings) : KitharaPlayerEvent
     data class PlaybackOrderChanged(val order: PlaybackOrder) : KitharaPlayerEvent
     data class ActionAtItemEndChanged(val action: ActionAtItemEnd) : KitharaPlayerEvent
+    data class SynchronizationChanged(val state: PlayerSynchronization) : KitharaPlayerEvent
+    data class SessionTempoChanged(val beatsPerMinute: Double) : KitharaPlayerEvent
 }
 
 enum class PlaybackOrder { Sequential, Shuffle }

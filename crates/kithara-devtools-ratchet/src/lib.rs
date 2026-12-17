@@ -12,6 +12,7 @@ pub use indexes::SharedIndexes;
 
 pub mod baseline;
 pub mod exclude;
+pub mod execution;
 pub mod fix;
 pub mod imports;
 pub mod parse;

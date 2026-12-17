@@ -68,17 +68,20 @@ async fn queued_jobs_run_after_the_last_handle_and_task_are_dropped() {
 
 #[cfg(not(target_arch = "wasm32"))]
 mod native {
+    use std::panic::resume_unwind;
+
     use kithara_platform::{LaneError, thread, tokio::runtime::Builder};
     use kithara_test_utils::test::usdt;
 
     use super::*;
 
+    /// Injects disposal unwinding without running unexpected-panic diagnostics.
     struct PanickingDrop(Arc<Mutex<usize>>);
 
     impl Drop for PanickingDrop {
         fn drop(&mut self) {
             *self.0.lock() += 1;
-            panic!("discarded lane result under test");
+            resume_unwind(Box::new("discarded lane result under test"));
         }
     }
 
