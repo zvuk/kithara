@@ -4,7 +4,7 @@ use kithara_bufpool::{HasPool, PoolRegion};
 use kithara_decode::DecodeError;
 use kithara_file::{File, FileConfig, FileSrc};
 use kithara_hls::HlsConfig;
-use kithara_platform::CancelToken;
+use kithara_platform::{CancelScope, CancelToken};
 use url::Url;
 
 use super::{
@@ -84,23 +84,33 @@ where
     }
 
     /// Cache a remote file without opening a decoder, for a queue that plays
-    /// it next.
-    ///
-    /// An HTTP candidate is resolved from its initial response the way playback
-    /// resolves it: a file session is kept only when the response classifies
-    /// as a file, and that response is handed to the session instead of being
-    /// fetched again. A delivery that classifies as HLS is left to its own
-    /// preparation path.
-    /// A returned lease keeps a cancelled prefix alive until playback attaches;
-    /// its owner must hold it through the handoff.
+    /// it next. An HTTP candidate is resolved from its initial response the
+    /// way playback resolves it: a file session is kept only when the response
+    /// classifies as a file, and that response is handed to the session instead
+    /// of being fetched again; an HLS delivery is left to its own preparation
+    /// path. Cancelling `parent` interrupts a probe that has not answered, so a
+    /// stalled origin never holds the caller's worker. A returned lease keeps a
+    /// cancelled prefix alive until playback attaches; its owner must hold it
+    /// through the handoff.
     ///
     /// # Errors
-    /// Returns source resolution, storage, or transfer failures.
+    /// Returns resolution, storage, or transfer failures; cancellation returns `None`.
     pub async fn prefetch(
         mut self,
         parent: CancelToken,
     ) -> Result<Option<ResourceLease<S>>, DecodeError> {
-        match resolve_source(&mut self).await? {
+        let cancel = CancelScope::new(self.cancel.clone()).token();
+        let _parent_cancel = parent.on_cancel({
+            let cancel = cancel.clone();
+            move || cancel.cancel()
+        });
+        self.cancel = Some(cancel.clone());
+        let resolved = match resolve_source(&mut self).await {
+            Ok(resolved) => resolved,
+            Err(_) if cancel.is_cancelled() => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        match resolved {
             ResolvedSource::Hls { .. } => Ok(None),
             ResolvedSource::File { src, response } => {
                 self.src = src;

@@ -2,7 +2,7 @@
 
 use std::{
     collections::BTreeMap,
-    sync::atomic::{AtomicUsize, Ordering},
+    sync::atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 
 use axum::{
@@ -954,10 +954,12 @@ enum PlaybackArrival {
 }
 
 /// Open the prefetched session the way playback does once its source is
-/// resolved, and prove the successor sent no probe of its own.
+/// resolved. A successor probes only when the session it finds carries no
+/// verdict to follow.
 async fn attach_playback_after_prefetch(
     mut input: ResourceConfig<TestPools>,
     elected_writer: bool,
+    own_probe: bool,
 ) -> FileSource {
     use kithara_stream::StreamType;
 
@@ -967,7 +969,11 @@ async fn attach_playback_after_prefetch(
     else {
         panic!("playback reads the prefetched session as a file");
     };
-    assert!(response.is_none(), "a successor reuses the writer's probe");
+    assert_eq!(
+        response.is_some(),
+        own_probe,
+        "a successor probes only when no verdict is left to follow"
+    );
     assert_eq!(
         input
             .file_reservation
@@ -977,7 +983,7 @@ async fn attach_playback_after_prefetch(
         "the successor holds the writer role only once the prefetch left"
     );
     input.src = src;
-    let audio = input.build_file_config(None, None);
+    let audio = input.build_file_config(None, response);
     kithara_file::File::<TestPools>::create(audio.stream().clone())
         .await
         .expect("playback attaches to the prefetched session")
@@ -1079,7 +1085,7 @@ async fn a_prefetched_file_hands_its_session_to_playback_without_a_second_probe(
             let playback = async {
                 wait_for_cached(&store, &key, 0..PREFIX).await;
                 cancel.cancel();
-                attach_playback_after_prefetch(input, false).await
+                attach_playback_after_prefetch(input, false, false).await
             };
             time::timeout(TEST_DEADLINE * 40, async {
                 futures::join!(prefetch, playback)
@@ -1138,7 +1144,10 @@ async fn a_prefetched_file_hands_its_session_to_playback_without_a_second_probe(
                 store.contains_range(&key, 0..PREFIX),
                 "a claimed prefix survives a later cancelled prefetch"
             );
-            (lease, attach_playback_after_prefetch(input, true).await)
+            (
+                lease,
+                attach_playback_after_prefetch(input, true, false).await,
+            )
         }
     };
     let lease = lease.expect("a cancelled prefix is kept for playback");
@@ -1163,10 +1172,10 @@ async fn a_prefetched_file_hands_its_session_to_playback_without_a_second_probe(
 
 /// Playback takes a track over while the queue is still resolving that
 /// track's prefetch, so it joins the session the probe is about to classify.
-/// The cancelled prefetch must leave the session to playback: the follower
-/// reads the verdict, takes the writer role, and nothing probes the URL again.
+/// Cancelling the prefetch interrupts that probe, and playback, left with no
+/// verdict to follow, resolves the source afresh as the session's writer.
 #[kithara::test(native, tokio)]
-async fn a_prefetch_cancelled_during_its_probe_leaves_the_session_to_playback() {
+async fn a_prefetch_cancelled_during_its_probe_leaves_playback_to_resolve_afresh() {
     const BODY: u64 = 4096;
 
     let (arrived, mut arrivals) = mpsc::unbounded_channel();
@@ -1180,9 +1189,7 @@ async fn a_prefetch_cancelled_during_its_probe_leaves_the_session_to_playback() 
         async move {
             assert_eq!(request.method(), Method::GET);
             counted.fetch_add(1, Ordering::SeqCst);
-            // Playback joins the session first; the probe answers after.
             arrived.send(()).expect("the probe observer");
-            arrived.send(()).expect("the release observer");
             while !*released.borrow_and_update() {
                 released
                     .changed()
@@ -1212,16 +1219,16 @@ async fn a_prefetch_cancelled_during_its_probe_leaves_the_session_to_playback() 
             input
                 .prefetch(cancel)
                 .await
-                .expect("the prefetch resolves its candidate")
+                .expect("a cancelled prefetch is not an error")
         }
     };
     let playback = async {
         arrivals.recv().await.expect("the prefetch probes");
         cancel.cancel();
-        let joined = attach_playback_after_prefetch(input, false);
+        let joined = attach_playback_after_prefetch(input, true, true);
         let answer = async {
-            arrivals.recv().await.expect("playback has joined");
-            release.send(true).expect("the probe is answered once");
+            arrivals.recv().await.expect("playback probes afresh");
+            release.send(true).expect("the probes are answered once");
         };
         let (source, ()) = futures::join!(joined, answer);
         source
@@ -1231,7 +1238,7 @@ async fn a_prefetch_cancelled_during_its_probe_leaves_the_session_to_playback() 
         (lease, source)
     })
     .await
-    .expect("the probe and the takeover settle");
+    .expect("the cancelled probe and the takeover settle");
     assert!(
         lease.is_none(),
         "a cancelled prefetch keeps no prefix of its own"
@@ -1243,7 +1250,91 @@ async fn a_prefetch_cancelled_during_its_probe_leaves_the_session_to_playback() 
     assert_eq!(
         requests.load(Ordering::SeqCst),
         2,
-        "one probe and playback's own read"
+        "the cancelled probe and playback's own"
+    );
+    drop(source);
+}
+
+/// A probe that never answers must not outlive the prefetch that sent it.
+/// Cancelling the prefetch interrupts the probe without any answer from the
+/// origin, frees the caller, and leaves playback to resolve the source afresh.
+#[kithara::test(native, tokio)]
+async fn a_cancelled_prefetch_abandons_its_stalled_probe() {
+    const BODY: u64 = 4096;
+
+    let (arrived, mut arrivals) = mpsc::unbounded_channel();
+    let stalled = Arc::new(AtomicBool::new(true));
+    let requests = Arc::new(AtomicUsize::new(0));
+    let held = Arc::clone(&stalled);
+    let counted = Arc::clone(&requests);
+    let server = TestHttpServer::new(Router::new().fallback(move |request: Request<Body>| {
+        let arrived = arrived.clone();
+        let stalled = Arc::clone(&held);
+        let counted = Arc::clone(&counted);
+        async move {
+            assert_eq!(request.method(), Method::GET);
+            counted.fetch_add(1, Ordering::SeqCst);
+            arrived.send(()).expect("the probe observer");
+            if stalled.load(Ordering::SeqCst) {
+                return future::pending::<Response>().await;
+            }
+            (
+                [
+                    ("content-type", "audio/mpeg".to_owned()),
+                    ("content-length", BODY.to_string()),
+                ],
+                vec![7_u8; usize::try_from(BODY).expect("body length fits usize")],
+            )
+                .into_response()
+        }
+    }))
+    .await;
+    let input = config(server.url("/entry"));
+    let key = input
+        .prefetch_key()
+        .expect("a file candidate has an identity");
+    let store = input.store().clone();
+    let cancel = CancelScope::new(None).token();
+    let prefetch = {
+        let cancel = cancel.clone();
+        let input = input.clone();
+        async move {
+            input
+                .prefetch(cancel)
+                .await
+                .expect("a cancelled prefetch is not an error")
+        }
+    };
+    let stop = async {
+        arrivals.recv().await.expect("the prefetch probes");
+        cancel.cancel();
+    };
+    let lease = time::timeout(TEST_DEADLINE * 20, async {
+        let (lease, ()) = futures::join!(prefetch, stop);
+        lease
+    })
+    .await
+    .expect("a cancelled prefetch does not wait for its probe");
+    assert!(
+        lease.is_none(),
+        "a cancelled prefetch keeps nothing to hand over"
+    );
+    assert_eq!(
+        requests.load(Ordering::SeqCst),
+        1,
+        "a cancelled probe is not retried"
+    );
+
+    stalled.store(false, Ordering::SeqCst);
+    let source = attach_playback_after_prefetch(input, true, true).await;
+    time::timeout(TEST_DEADLINE * 20, wait_for_cached(&store, &key, 0..BODY))
+        .await
+        .expect("playback resolves afresh and reads the whole body");
+    assert_eq!(store.final_len(&key), Some(BODY));
+    assert_eq!(
+        requests.load(Ordering::SeqCst),
+        2,
+        "the stalled probe and playback's own"
     );
     drop(source);
 }

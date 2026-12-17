@@ -5,7 +5,7 @@ use std::{
 
 use async_trait::async_trait;
 use bytes::Bytes;
-use futures::{StreamExt, stream};
+use futures::{StreamExt, future, stream};
 use http::{Request, Response, StatusCode};
 use kithara_assets::{AcquisitionResult, AssetStore, StorageBackend};
 use kithara_download::{Downloader, DownloaderConfig};
@@ -56,6 +56,9 @@ impl HttpTransport for Endpoint {
         self.requests
             .lock()
             .push((request.uri().path().to_owned(), from));
+        if request.uri().path() == "/stalled.mp3" {
+            return future::pending().await;
+        }
         let prefix_len = PREFIX.len() as u64;
         let total = prefix_len + TAIL.len() as u64;
         if (matches!(
@@ -623,6 +626,38 @@ async fn parent_shutdown_settles_a_stalled_job_and_empty_targets_never_spawn() {
     })
     .await
     .expect("parent cancellation releases the stalled job");
+}
+
+/// The coordinator runs one prefetch at a time, so a probe that never answers
+/// must end when its job is cancelled: a takeover frees the worker for the
+/// next target.
+#[kithara::test(tokio)]
+#[kithara::hang_watchdog]
+async fn a_stalled_probe_does_not_hold_the_prefetch_worker() {
+    let fixture = Fixture::new(EndpointMode::Complete);
+    let coordinator = fixture.coordinator();
+    coordinator.update(vec![fixture.target("stalled")]);
+    timeout(Duration::from_secs(1), async {
+        while fixture.endpoint.requests.lock().is_empty() {
+            hang_tick!();
+            sleep(Duration::from_millis(1)).await;
+        }
+    })
+    .await
+    .expect("the stalled target is probed");
+    coordinator.take_over(&fixture.target("stalled").key);
+    timeout(Duration::from_secs(1), async {
+        while coordinator.worker.state.lock().active_job.is_some() {
+            hang_tick!();
+            sleep(Duration::from_millis(1)).await;
+        }
+    })
+    .await
+    .expect("cancelling a stalled probe releases the worker");
+    let complete = fixture.target("complete");
+    let key = complete.key.clone();
+    coordinator.update(vec![complete]);
+    fixture.complete(&key).await;
 }
 
 #[kithara::test(tokio)]
