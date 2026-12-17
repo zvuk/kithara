@@ -7,6 +7,7 @@ pub mod api;
 pub mod bridge;
 mod error;
 mod host;
+mod output_device;
 pub mod owner;
 mod rt;
 mod session;
@@ -21,6 +22,9 @@ pub use host::{
     HostSettingsExec, RealtimeOutput,
 };
 pub use kithara_play::SessionSampleRate;
+pub use output_device::{
+    OutputDeviceId, OutputDeviceInfo, OutputDeviceSelection, OutputDeviceSnapshot, output_devices,
+};
 pub use rt::{MetronomeConfig, MetronomeConfigChange, MetronomeConfigControl};
 pub use session::TransportEvent;
 mod consts;

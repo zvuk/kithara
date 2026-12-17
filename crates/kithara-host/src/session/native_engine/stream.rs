@@ -41,6 +41,14 @@ impl From<CpalStream> for NativeStream {
 }
 
 impl StreamControl for NativeStream {
+    fn take_route_change(&mut self) -> Option<kithara_play::RouteChangeReason> {
+        match &mut self.kind {
+            #[cfg(feature = "backend-cpal")]
+            StreamKind::Cpal(stream) => stream.take_route_change(),
+            StreamKind::Paced { .. } => None,
+        }
+    }
+
     fn suspend(&mut self) -> Result<bool, String> {
         match &mut self.kind {
             #[cfg(feature = "backend-cpal")]

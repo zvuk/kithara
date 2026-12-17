@@ -180,6 +180,17 @@ pub struct PortDescription {
     pub uid: String,
 }
 
+impl PortDescription {
+    #[must_use]
+    pub fn new<N: Into<String>, U: Into<String>>(port_type: PortType, name: N, uid: U) -> Self {
+        Self {
+            port_type,
+            name: name.into(),
+            uid: uid.into(),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct BpmInfo {

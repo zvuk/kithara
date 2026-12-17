@@ -139,6 +139,7 @@ pub enum HostCommand<D: ?Sized> {
         tap: crate::api::Tap,
     },
     Restart,
+    SetOutputDevice(crate::OutputDeviceSelection),
 }
 
 /// The final outcome of a host-settings batch.
