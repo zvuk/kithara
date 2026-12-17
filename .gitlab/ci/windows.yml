@@ -21,6 +21,8 @@
       - "tests/crates/sync/.ci-artifacts/audio/"
 
 windows:arm64:
+  rules:
+    - !reference [.catalog-windows-arm64, rules]
   extends: .windows-suite
   script:
     - just ci run windows-arm64
@@ -28,21 +30,35 @@ windows:arm64:
 # Off on this host, not gone. The guest is ARM64, so the suite ran under
 # emulation and reported on it as much as on the commit; an x86 executor runs
 # the same lane on hardware. Set the variable to bring it back here.
+  needs:
+    - job: catalog:manual
+      optional: true
+      artifacts: false
 windows:x64:
-  extends: .windows-suite
   rules:
-    - if: $KITHARA_WINDOWS_X64_SUITE == "1"
+    - !reference [.catalog-windows-x64, rules]
+  extends: .windows-suite
   script:
     - just ci run windows-x64
 
 # Compiles the workspace and everything it tests with, runs none of it. Whether
 # the target still builds is a question this host answers cheaply: the native
 # dependencies break per target rather than per instruction executed.
+  needs:
+    - job: catalog:manual
+      optional: true
+      artifacts: false
 windows:x64-build:
+  rules:
+    - !reference [.catalog-windows-x64-build, rules]
   extends: .windows-lane
   script:
     - just ci run windows-x64-build
 
+  needs:
+    - job: catalog:manual
+      optional: true
+      artifacts: false
 windows:unavailable:
   extends: .linux-pool-job
   stage: windows
@@ -50,6 +66,8 @@ windows:unavailable:
   timeout: 5 minutes
   interruptible: true
   rules:
+    - if: $KITHARA_ONLY
+      when: never
     - !reference [.linux-pool, rules]
     - !reference [.repeated-jobs, rules]
     - if: $KITHARA_PLATFORMS =~ /(^|,)\s*windows\s*(,|$)/

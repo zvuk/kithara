@@ -32,7 +32,10 @@ fn tags(config: &GitlabConfig, job: &str) -> Vec<String> {
         .and_then(|tags| tags.as_sequence().cloned())
         .unwrap_or_default()
         .iter()
-        .map(|tag| tag.as_str().expect("a runner tag").to_owned())
+        .map(|tag| match tag.as_str().expect("a runner tag") {
+            "$KITHARA_MACOS_TAG" => "kithara-macos".to_owned(),
+            tag => tag.to_owned(),
+        })
         .collect()
 }
 
@@ -97,7 +100,7 @@ fn review_mac_jobs_wait_only_for_data() {
         for need in needs(&config, job) {
             let downloads = need.get("artifacts").and_then(Value::as_bool) == Some(true);
             assert!(
-                downloads,
+                downloads || needed_job(&need) == "catalog:manual",
                 "`{job}` waits for `{}` without downloading its artifacts",
                 needed_job(&need)
             );
