@@ -40,6 +40,8 @@ mod masonry;
 mod resolve;
 mod room;
 mod shader;
+#[cfg(feature = "render")]
+mod solve;
 mod validate;
 
 #[cfg(doctest)]

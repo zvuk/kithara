@@ -5330,9 +5330,8 @@ mod tests {
                 layer::draw_host_layer,
                 tree::{drag::Root, render},
             },
-            render::{Published, UiEvent, document::Clock},
+            render::{Published, UiEvent},
             shaping::TextContext,
-            view,
         };
 
         fn viewport() -> Size {
@@ -5347,15 +5346,8 @@ mod tests {
 
         impl Window {
             fn event(&mut self, ui: &CompiledUi, reads: &DropReads, event: &Event, at: Point) {
-                let mut element: Element<'_, Published> = render(
-                    &ui.root,
-                    ui,
-                    reads,
-                    &view::EMPTY,
-                    builtin::skin(),
-                    Clock::default(),
-                    None,
-                );
+                let mut element: Element<'_, Published> =
+                    render(&ui.root, super::ctx(ui, reads), builtin::skin());
                 let tree = self
                     .tree
                     .get_or_insert_with(|| Tree::new(element.as_widget()));
@@ -5389,15 +5381,8 @@ mod tests {
             }
 
             pub(super) fn lit(&mut self, ui: &CompiledUi, reads: &DropReads) -> Vec<String> {
-                let mut element: Element<'_, Published> = render(
-                    &ui.root,
-                    ui,
-                    reads,
-                    &view::EMPTY,
-                    builtin::skin(),
-                    Clock::default(),
-                    None,
-                );
+                let mut element: Element<'_, Published> =
+                    render(&ui.root, super::ctx(ui, reads), builtin::skin());
                 let tree = self
                     .tree
                     .as_mut()
@@ -5431,15 +5416,8 @@ mod tests {
                 reads: &DropReads,
                 (x, y): (f32, f32),
             ) -> Vec<u8> {
-                let mut element: Element<'_, Published> = render(
-                    &ui.root,
-                    ui,
-                    reads,
-                    &view::EMPTY,
-                    builtin::skin(),
-                    Clock::default(),
-                    None,
-                );
+                let mut element: Element<'_, Published> =
+                    render(&ui.root, super::ctx(ui, reads), builtin::skin());
                 let tree = self
                     .tree
                     .as_mut()

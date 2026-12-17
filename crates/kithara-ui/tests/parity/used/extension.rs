@@ -12,7 +12,7 @@ use kithara_ui::{
     compile::{CompiledUi, compile},
     draw::{DrawListBuilder, Rect},
     render::{
-        Clock, CustomSkin, ReadValue, Reads, Skin, UiEvent, WindowCommand,
+        Clock, Ctx, CustomSkin, ReadValue, Reads, Skin, UiEvent, WindowCommand,
         custom::{CustomKinds, CustomWidget, Size2, SizeLimits, TextMeasurer},
         tree,
     },
@@ -104,12 +104,21 @@ impl Extension {
         let viewport = Size::new(width.as_(), height.as_());
         let mut element = tree::render(
             &ui.root,
-            &ui,
-            &Page,
-            &view::EMPTY,
+            Ctx::new(
+                &ui,
+                &Page,
+                &view::EMPTY,
+                builtin::skin().document(),
+                Clock::default(),
+            )
+            .with_kinds(&kinds)
+            .with_viewport(Some(Rect {
+                x: 0.0,
+                y: 0.0,
+                w: viewport.width,
+                h: viewport.height,
+            })),
             builtin::skin(),
-            Clock::default(),
-            Some(&kinds),
         );
         let mut state = Tree::new(element.as_widget());
         let node = element.as_widget_mut().layout(

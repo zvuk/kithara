@@ -21,7 +21,7 @@
                 size: (w: Fill, h: Fixed(42.0)),
                 frame: (top: false, right: false, bottom: true, left: false),
             )),
-            (from: 292.0, node: Optional(
+            (from: 451.0, node: Optional(
                 id: "overview-block",
                 hidden: Model(id: "ui.module.hidden", with: { "module": "ov" }),
                 node: Module(
@@ -41,16 +41,6 @@
                         source: "modules/app-deck.kmodule.ron",
                         with: { "deck": "a", "letter": "A" },
                         frame: (top: false, right: true, bottom: true, left: false),
-                    )),
-                    (from: 666.0, node: Optional(
-                        id: "mixer-block",
-                        hidden: Model(id: "ui.module.hidden", with: { "module": "mix" }),
-                        node: Module(
-                            instance: "mixer",
-                            source: "modules/app-mixer-single.kmodule.ron",
-                            size: (w: Fixed(224.0), h: Fill),
-                            frame: (top: false, right: false, bottom: true, left: false),
-                        ),
                     )),
                 ],
             )),

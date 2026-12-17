@@ -16,7 +16,7 @@ use kithara_ui::{
     compile::compile,
     draw::Pt,
     interact::{Input, Key, MOUSE, Modifiers, PointerInput, PointerPhase, Scroll},
-    render::{Clock, ReadValue, Reads, Skin, UiEvent, WriteValue, tree},
+    render::{Clock, Ctx, ReadValue, Reads, Skin, UiEvent, WriteValue, tree},
     source::{MemResolver, UiConfig},
     view::{self, ViewState},
 };
@@ -140,12 +140,20 @@ fn neutral() -> Vec<UiEvent> {
     let viewport = Size::new(width.as_(), height.as_());
     let mut element = tree::render(
         &ui.root,
-        &ui,
-        &Tempo::default(),
-        &view::EMPTY,
+        Ctx::new(
+            &ui,
+            &Tempo::default(),
+            &view::EMPTY,
+            builtin::skin().document(),
+            Clock::default(),
+        )
+        .with_viewport(Some(kithara_ui::geom::Rect {
+            x: 0.0,
+            y: 0.0,
+            w: viewport.width,
+            h: viewport.height,
+        })),
         builtin::skin(),
-        Clock::default(),
-        None,
     );
     let mut state = Tree::new(element.as_widget());
     let node =
@@ -277,12 +285,20 @@ fn immediate_entry(presses: &[Press]) -> Vec<UiEvent> {
     let app = Tempo::default();
     let mut element = tree::render(
         &ui.root,
-        &ui,
-        &app,
-        &view::EMPTY,
+        Ctx::new(
+            &ui,
+            &app,
+            &view::EMPTY,
+            builtin::skin().document(),
+            Clock::default(),
+        )
+        .with_viewport(Some(kithara_ui::geom::Rect {
+            x: 0.0,
+            y: 0.0,
+            w: viewport.width,
+            h: viewport.height,
+        })),
         builtin::skin(),
-        Clock::default(),
-        None,
     );
     let mut state = Tree::new(element.as_widget());
     let node =

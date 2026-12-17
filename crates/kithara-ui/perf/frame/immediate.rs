@@ -23,7 +23,7 @@ use iced_wgpu::{Engine, Renderer as WgpuRenderer};
 use kithara_ui::{
     compile::CompiledUi,
     draw::Rect,
-    render::{Clock, Published, custom::CustomKinds, fonts::SANS, tree},
+    render::{Clock, Ctx, Published, custom::CustomKinds, fonts::SANS, tree},
     view,
 };
 
@@ -78,12 +78,21 @@ impl FrameHost for Immediate {
         let bounds = Size::new(f32::from(consts::WIDTH), f32::from(consts::HEIGHT));
         let element = tree::render(
             &self.ui.root,
-            &self.ui,
-            self.reads.as_ref(),
-            &view::EMPTY,
+            Ctx::new(
+                &self.ui,
+                self.reads.as_ref(),
+                &view::EMPTY,
+                skin().document(),
+                Clock::default(),
+            )
+            .with_kinds(&self.kinds)
+            .with_viewport(Some(kithara_ui::geom::Rect {
+                x: 0.0,
+                y: 0.0,
+                w: f32::from(consts::WIDTH),
+                h: f32::from(consts::HEIGHT),
+            })),
             skin(),
-            Clock::default(),
-            Some(&self.kinds),
         );
         let mut interface = UserInterface::build(
             element,
@@ -185,12 +194,20 @@ pub(crate) fn laid_out_rect(
     let ui = fixture.compiled();
     let mut element = tree::render(
         &ui.root,
-        &ui,
-        reads,
-        &view::EMPTY,
+        Ctx::new(
+            &ui,
+            reads,
+            &view::EMPTY,
+            skin().document(),
+            Clock::default(),
+        )
+        .with_viewport(Some(kithara_ui::geom::Rect {
+            x: 0.0,
+            y: 0.0,
+            w: f32::from(consts::WIDTH),
+            h: f32::from(consts::HEIGHT),
+        })),
         skin(),
-        Clock::default(),
-        None,
     );
     let mut tree = Tree::new(element.as_widget());
     let bounds = Size::new(f32::from(consts::WIDTH), f32::from(consts::HEIGHT));

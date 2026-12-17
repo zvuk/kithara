@@ -1,11 +1,15 @@
 use super::Size;
-use crate::size::{Dim, SizeSpec};
+use crate::{
+    layout::Axis,
+    size::{Dim, SizeSpec},
+};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(feature = "iced", derive(kithara_derive::Mirror))]
 #[cfg_attr(feature = "iced", mirror(from = iced::Length, into = iced::Length))]
 pub(crate) enum Length {
     Fill,
+    #[cfg(any(feature = "iced", feature = "masonry", test))]
     FillPortion(u16),
     Shrink,
     Fixed(f32),
@@ -15,8 +19,19 @@ impl Length {
     pub(crate) const fn fill_factor(self) -> u16 {
         match self {
             Self::Fill => 1,
+            #[cfg(any(feature = "iced", feature = "masonry", test))]
             Self::FillPortion(factor) => factor,
             Self::Shrink | Self::Fixed(_) => 0,
+        }
+    }
+
+    /// Whether this length asks for a share of the free space instead of stating a size.
+    pub(crate) const fn is_share(self) -> bool {
+        match self {
+            Self::Fill => true,
+            #[cfg(any(feature = "iced", feature = "masonry", test))]
+            Self::FillPortion(_) => true,
+            Self::Shrink | Self::Fixed(_) => false,
         }
     }
 }
@@ -38,12 +53,32 @@ pub(crate) const fn declared(size: SizeSpec) -> Size<Length> {
     Size::new(length(size.w), length(size.h))
 }
 
+/// The box one cell of a split declares to the solver: the size it states
+/// along the split's axis, and a share of the room for anything else. A cell
+/// that would only shrink still stands that way, so a host that lays the
+/// split out and a walk that asks what it places answer the same.
+pub(crate) const fn cell(axis: Axis, size: SizeSpec) -> Size<Length> {
+    match axis {
+        Axis::Horizontal => Size::new(main_length(size.w), Length::Fill),
+        Axis::Vertical => Size::new(Length::Fill, main_length(size.h)),
+    }
+}
+
+/// The length a cell of a split takes along the split's axis.
+const fn main_length(dim: Dim) -> Length {
+    match dim {
+        Dim::Fixed(value) => Length::Fixed(value),
+        Dim::Range { .. } | Dim::Fill | Dim::Shrink => Length::Fill,
+    }
+}
+
 /// The box one axis turns out to be once the document says how big it is.
 ///
 /// A dimension the document states outright answers for the axis; one that only
 /// bounds it keeps the share the control asked for, because a share is the one
 /// length a document cannot state and dropping it would flatten every weighted
 /// row the skin sized.
+#[cfg(any(feature = "iced", feature = "masonry"))]
 pub(crate) const fn over(dim: Dim, intrinsic: Length) -> Length {
     match dim {
         Dim::Fixed(value) => Length::Fixed(value),
@@ -73,19 +108,18 @@ impl Limits {
     }
 
     pub(crate) fn height(mut self, height: Length) -> Self {
-        match height {
-            Length::Shrink => self.compression.height = true,
-            Length::Fixed(amount) => {
-                let height = amount.min(self.max.height).max(self.min.height);
-                self.min.height = height;
-                self.max.height = height;
-                self.compression.height = false;
-            }
-            Length::Fill | Length::FillPortion(_) => {}
+        if let Length::Fixed(amount) = height {
+            let height = amount.min(self.max.height).max(self.min.height);
+            self.min.height = height;
+            self.max.height = height;
+            self.compression.height = false;
+        } else if height == Length::Shrink {
+            self.compression.height = true;
         }
         self
     }
 
+    #[cfg(any(feature = "iced", feature = "masonry", test))]
     pub(crate) const fn loose(self) -> Self {
         Self {
             min: Size::ZERO,
@@ -98,19 +132,20 @@ impl Limits {
         self.max
     }
 
+    #[cfg(any(feature = "iced", feature = "masonry", test))]
     pub(crate) const fn min(self) -> Size {
         self.min
     }
 
     pub(crate) fn resolve(self, width: Length, height: Length, intrinsic: Size) -> Size {
         let width = match width {
-            Length::Fill | Length::FillPortion(_) if !self.compression.width => self.max.width,
             Length::Fixed(amount) => amount.min(self.max.width).max(self.min.width),
+            _ if width.is_share() && !self.compression.width => self.max.width,
             _ => intrinsic.width.min(self.max.width).max(self.min.width),
         };
         let height = match height {
-            Length::Fill | Length::FillPortion(_) if !self.compression.height => self.max.height,
             Length::Fixed(amount) => amount.min(self.max.height).max(self.min.height),
+            _ if height.is_share() && !self.compression.height => self.max.height,
             _ => intrinsic.height.min(self.max.height).max(self.min.height),
         };
         Size::new(width, height)
@@ -132,15 +167,13 @@ impl Limits {
     }
 
     pub(crate) fn width(mut self, width: Length) -> Self {
-        match width {
-            Length::Shrink => self.compression.width = true,
-            Length::Fixed(amount) => {
-                let width = amount.min(self.max.width).max(self.min.width);
-                self.min.width = width;
-                self.max.width = width;
-                self.compression.width = false;
-            }
-            Length::Fill | Length::FillPortion(_) => {}
+        if let Length::Fixed(amount) = width {
+            let width = amount.min(self.max.width).max(self.min.width);
+            self.min.width = width;
+            self.max.width = width;
+            self.compression.width = false;
+        } else if width == Length::Shrink {
+            self.compression.width = true;
         }
         self
     }

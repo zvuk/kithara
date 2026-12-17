@@ -35,7 +35,7 @@ fn write(state: &mut Kithara, key: &str, value: WriteValue) -> Option<Message> {
     let (id, scope) = Scope::split(key);
     match id.split_once('.')?.0 {
         "deck" => deck_write(state, id, scope, value),
-        "mix" | "mixer" => mixer_write(state, id, scope, &value),
+        "mix" | "mixer" | "player" => mixer_write(state, id, scope, &value),
         "ui" => ui_write(&mut state.ui.cache, id, scope, &value),
         "broadcast" => broadcast_write(id, &value),
         "clock" => clock_write(id, &value),
@@ -239,6 +239,9 @@ fn step_crossfade_value(current: CrossfadeLength, steps: f32) -> Option<Crossfad
 fn mixer_write(state: &Kithara, id: &str, scope: Scope<'_>, value: &WriteValue) -> Option<Message> {
     let current = state.snapshot.mix.crossfade_length;
     let cmd = match (id, value) {
+        ("player.output.volume", WriteValue::Scalar(volume)) if volume.is_finite() => {
+            MixCmd::MasterVolume(volume.clamp(0.0, 1.0).as_())
+        }
         ("mix.crossfader", WriteValue::Scalar(position)) => {
             MixCmd::Crossfader(position.clamp(0.0, 1.0).as_())
         }

@@ -247,23 +247,24 @@ mod tests {
         /// The toolkit documents this build ships its own version of.
         ///
         /// The application's own documents are read over the toolkit's, so one
-        /// standing at a path the toolkit also ships replaces it. These two do so
-        /// deliberately: the toolkit's menu commands `ui.window.focus`,
+        /// standing at a path the toolkit also ships replaces it. The menu and
+        /// window row replace the toolkit's commands `ui.window.focus`,
         /// `ui.window.open`, `ui.window.close`, `ui.window.cycle_display`,
         /// `ui.window.hidden`, `ui.window.can_open`, `ui.settings.open` and
         /// `ui.modules.title`, which this application answers on nowhere, so
-        /// drawing it here would be refused. Everything else the menu is built
-        /// from - its module cell, layout row, toggle row and hint row - is
-        /// taken from the toolkit rather than copied.
-        pub(super) const REPLACED: [&str; 2] = [
+        /// drawing it here would be refused. The module cell adds the app's
+        /// shown, off and no-room status. The layout row, toggle row and hint
+        /// row are taken from the toolkit rather than copied.
+        pub(super) const REPLACED: [&str; 3] = [
             "modules/app-menu.kmodule.ron",
+            "modules/app-menu/module-cell.kmodule.ron",
             "modules/app-menu/window-row.kmodule.ron",
         ];
     }
 
     /// A document copied into this application under a name the toolkit
     /// already ships takes that name over without saying so, and then drifts
-    /// where nobody is looking. Only the two above may.
+    /// where nobody is looking. Only the documents listed above may.
     #[kithara::test]
     fn this_build_replaces_only_the_toolkit_documents_it_means_to() {
         let toolkit = builtin::resolver();

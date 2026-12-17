@@ -49,6 +49,13 @@ impl App for Studio {
         with(&Walk::new(&root))
     }
 
+    fn resized(&mut self, width: f32, height: f32) {
+        drop(update::update(
+            &mut self.state,
+            Message::WindowResized(Size::new(width, height)),
+        ));
+    }
+
     fn skin(&self) -> &Skin {
         self.state.ui.package.skin()
     }

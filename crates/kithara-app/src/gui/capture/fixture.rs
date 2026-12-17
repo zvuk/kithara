@@ -131,6 +131,10 @@ impl Reads for Fixture {
             },
         ];
 
+        if endpoint == "ui.layout.selected@layout=1" {
+            return Some(ReadValue::Bool(self.layout == DeckLayout::Single));
+        }
+
         let (base, _) = Scope::split(endpoint);
         if base == "library.page" {
             return self.library.page().map(ReadValue::Text);
