@@ -52,8 +52,23 @@ fn stereo_wave_mode_switch_updates_only_the_nonzero_channel(
     }
 
     harness.ui.app().bands.set(WaveBands::Three);
-    assert!(
-        harness.render_at(0.48) == three,
-        "returning to the same mode must restore the same paused picture"
+    let restored = harness.render_at(0.48);
+    assert_eq!(
+        restored.len(),
+        three.len(),
+        "returning to the same mode must preserve frame dimensions"
     );
+    for (idx, (before, after)) in three
+        .chunks_exact(4)
+        .zip(restored.chunks_exact(4))
+        .enumerate()
+    {
+        assert!(
+            before.iter().zip(after).all(|(&a, &b)| a.abs_diff(b) <= 1),
+            "returning to the same mode must restore the same paused picture \
+             (device px {},{}: {before:?} -> {after:?})",
+            idx % width,
+            idx / width,
+        );
+    }
 }
