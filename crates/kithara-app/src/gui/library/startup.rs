@@ -1,5 +1,7 @@
 use kithara::ui::{error::UiDocError, module::IconName, render::TableRow, text::TextDoc};
-use kithara_app_library::{BranchNode, LibrarySource, PageStatus, Registration, worded};
+use kithara_app_library::{
+    BranchNode, LibrarySource, PageStatus, Registration, SourceCapabilities, worded,
+};
 
 use super::track::{Track, display_name};
 
@@ -53,6 +55,13 @@ impl LibrarySource for StartupSource {
         &self.branch
     }
 
+    fn capabilities(&self) -> SourceCapabilities {
+        SourceCapabilities {
+            offline_supported: true,
+            ..SourceCapabilities::default()
+        }
+    }
+
     fn expand(&mut self, _node: &str) {}
 
     fn id(&self) -> &str {
@@ -80,7 +89,7 @@ impl LibrarySource for StartupSource {
         self.listing = node == Self::ID;
     }
 
-    fn status(&self) -> PageStatus<'_> {
+    fn status(&self) -> PageStatus {
         if !self.listing || self.tracks.is_empty() {
             PageStatus::Empty
         } else {

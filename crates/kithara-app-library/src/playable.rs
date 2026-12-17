@@ -1,8 +1,11 @@
 use std::collections::{BTreeMap, HashSet};
 
+use kithara_net::Headers;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use url::Url;
+
+use crate::{ResolvedStream, SourceFault};
 
 mod consts {
     pub(super) const SOURCE: &str = "source";
@@ -19,9 +22,22 @@ mod consts {
 #[serde(deny_unknown_fields)]
 pub struct PlaybackChoice {
     pub source: Url,
+    #[serde(skip)]
+    pub headers: Headers,
     pub label: String,
     /// This source supports automatic adaptation.
     pub adaptive: bool,
+}
+
+impl PlaybackChoice {
+    #[must_use]
+    pub fn resolve_stream(&self) -> ResolvedStream {
+        ResolvedStream {
+            url: self.source.clone(),
+            headers: self.headers.clone(),
+            cache_scope: None,
+        }
+    }
 }
 
 /// The track a source's row hands a deck it is dropped on: what the deck
@@ -56,6 +72,37 @@ impl Playable {
         }
     }
 
+    /// Resolves an already issued URL and its headers from this row snapshot.
+    /// A named quality must exist; resolution failure never opens direct bytes.
+    ///
+    /// # Errors
+    /// Returns invalid input for an unknown quality or a non-HTTP media URL.
+    pub fn resolve_stream(&self, quality: Option<&str>) -> Result<ResolvedStream, SourceFault> {
+        self.validate().map_err(|_| SourceFault::InvalidInput)?;
+        let initial = Url::parse(&self.source).map_err(|_| SourceFault::InvalidInput)?;
+        let choice = match quality {
+            Some(quality) => Some(
+                self.choices
+                    .iter()
+                    .find(|choice| choice.label == quality)
+                    .ok_or(SourceFault::InvalidInput)?,
+            ),
+            None => self.choices.iter().find(|choice| choice.source == initial),
+        };
+        let resolved = choice.map_or_else(
+            || ResolvedStream {
+                url: initial,
+                headers: Headers::default(),
+                cache_scope: None,
+            },
+            PlaybackChoice::resolve_stream,
+        );
+        if !matches!(resolved.url.scheme(), "http" | "https") {
+            return Err(SourceFault::Unsupported("resolve_stream"));
+        }
+        Ok(resolved)
+    }
+
     /// Check the initial source and the catalogue's available choices.
     ///
     /// # Errors
@@ -76,10 +123,12 @@ impl Playable {
         }
         let initial = Url::parse(&self.source).map_err(|_| InvalidPlayable)?;
         let mut sources = HashSet::new();
+        let mut labels = HashSet::new();
         let valid = self.choices.iter().all(|choice| {
             matches!(choice.source.scheme(), "http" | "https")
                 && visible_text(&choice.label)
                 && sources.insert(&choice.source)
+                && labels.insert(&choice.label)
         });
         if !valid
             || self.choices.iter().filter(|choice| choice.adaptive).count() > 1
@@ -165,6 +214,81 @@ mod tests {
 
     use super::*;
 
+    #[kithara::test]
+    fn drag_payload_and_debug_never_expose_canary_bearer_tokens() {
+        let canary = "Bearer canary-secret-token-4242";
+        let mut headers = Headers::default();
+        headers.insert("Authorization", canary);
+        headers.insert("Cookie", "sid=canary-cookie-4242");
+
+        let mut track = Playable::new("HTTPS://Example.COM:443/a.mp3".to_owned());
+        track.identity = Some("catalog:track:1".to_owned());
+        track.choices.push(PlaybackChoice {
+            source: Url::parse("https://example.com/a.mp3").expect("valid URL"),
+            headers,
+            label: "High".to_owned(),
+            adaptive: false,
+        });
+
+        let resolved = track.resolve_stream(None).expect("in-memory URL resolves");
+        assert_eq!(resolved.url.as_str(), "https://example.com/a.mp3");
+        assert_eq!(resolved.headers.get("authorization"), Some(canary));
+
+        let drag = BTreeMap::from(track.clone());
+        for (key, value) in &drag {
+            assert!(!key.contains("canary-secret-token-4242"), "{key}");
+            assert!(!value.contains("canary-secret-token-4242"), "{value}");
+            assert!(!value.contains("canary-cookie-4242"), "{value}");
+            assert!(!value.contains("Authorization"), "{value}");
+        }
+
+        let round_trip = Playable::try_from(drag).expect("drag round trip without secrets");
+        assert!(round_trip.choices[0].headers.is_empty());
+
+        for debug in [
+            format!("{track:?}"),
+            format!("{resolved:?}"),
+            format!("{:?}", resolved.headers),
+        ] {
+            assert!(!debug.contains("canary-secret-token-4242"), "{debug}");
+            assert!(!debug.contains("canary-cookie-4242"), "{debug}");
+            assert!(debug.contains("[REDACTED]"), "{debug}");
+        }
+
+        let injected = record(&[
+            ("source", "https://example.com/a.mp3"),
+            ("identity", "catalog:track:1"),
+            (
+                "choices",
+                r#"[{"source":"https://example.com/a.mp3","label":"High","adaptive":false,"headers":{"Authorization":"Bearer injected"}}]"#,
+            ),
+        ]);
+        assert!(Playable::try_from(injected).is_err());
+    }
+
+    #[kithara::test]
+    fn resolution_never_uses_an_unknown_quality() {
+        let fields = record(&[
+            ("source", "https://example.com/high.mp3"),
+            ("identity", "catalog:track:1"),
+            (
+                "choices",
+                r#"[{"source":"https://example.com/high.mp3","label":"High","adaptive":false}]"#,
+            ),
+        ]);
+        let track = Playable::try_from(fields).expect("valid resolved track");
+        let resolved = track.resolve_stream(Some("High")).expect("known quality");
+        assert!(resolved.headers.is_empty());
+        assert_eq!(resolved.url.as_str(), track.source);
+        assert_eq!(
+            track.resolve_stream(Some("missing")),
+            Err(SourceFault::InvalidInput)
+        );
+        let round_trip =
+            Playable::try_from(BTreeMap::from(track.clone())).expect("drag round trip");
+        assert_eq!(round_trip, track);
+    }
+
     fn record(entries: &[(&str, &str)]) -> BTreeMap<String, String> {
         entries
             .iter()
@@ -188,6 +312,7 @@ mod tests {
     #[kithara::test]
     fn malformed_source_choices_are_rejected() {
         for choices in [
+            r#"[{"adaptive":false,"label":"MP3","source":"https://example.com/high.mp3"},{"adaptive":false,"label":"MP3","source":"https://example.com/mid.mp3"}]"#,
             "not json",
             "{}",
             r#"[{"adaptive":false,"label":"High MP3","source":"file:///private/media"}]"#,
@@ -262,6 +387,7 @@ mod tests {
         let mut track = Playable::new("https://example.com/master.m3u8".to_owned());
         track.identity = Some("zvuk:track:1000".to_owned());
         track.choices.push(PlaybackChoice {
+            headers: Headers::default(),
             adaptive,
             source: Url::parse(&track.source).unwrap(),
             label: "Quality".to_owned(),

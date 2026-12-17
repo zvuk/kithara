@@ -1,6 +1,7 @@
 use std::convert::Infallible;
 
 use ::kithara::{
+    net::Headers,
     platform::{sync::Arc, time::Duration, tokio::sync::broadcast::error::TryRecvError},
     play::{CrossfadeCurve, CrossfadeLength::Seconds, CrossfadeSettings},
     queue::QueueEvent,
@@ -101,6 +102,7 @@ async fn repeated_engine_loads_replace_the_same_deck(
                 if catalogue {
                     track.identity = Some(format!("zvuk:track:{index}"));
                     track.choices.push(PlaybackChoice {
+                        headers: Headers::default(),
                         source: Url::parse(&source).expect("the fixture source is a URL"),
                         label: "High".to_owned(),
                         adaptive,
@@ -116,6 +118,7 @@ async fn repeated_engine_loads_replace_the_same_deck(
                 command: Command::LoadOntoDeck {
                     deck: rig.deck("a"),
                     track: Box::new(tracks[index].clone()),
+                    resolved: None,
                 },
             });
         };

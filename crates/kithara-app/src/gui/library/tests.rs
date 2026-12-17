@@ -18,10 +18,49 @@ fn drag_source(row: &TableRow<'_>) -> Option<String> {
 }
 
 /// The page states a catalog must word for the shell to mount.
-const STATUSES: [(&str, &str); 3] = [
+const STATUSES: [(&str, &str); 15] = [
     ("library.status.loading", "Loading"),
     ("library.status.empty", "No playable files"),
-    ("library.status.error", "This folder cannot be read"),
+    (
+        "library.fault.auth_required",
+        "Sign in to browse this source",
+    ),
+    (
+        "library.fault.auth_expired",
+        "Your session expired. Sign in again",
+    ),
+    (
+        "library.fault.connectivity",
+        "Connection lost. Retry when the network is available",
+    ),
+    (
+        "library.fault.rate_limited",
+        "Too many requests. Wait before retrying",
+    ),
+    (
+        "library.fault.service_refused",
+        "The service is unavailable. Try again later",
+    ),
+    (
+        "library.fault.network_refused",
+        "The network refused this request",
+    ),
+    ("library.fault.unavailable", "This item is unavailable"),
+    (
+        "library.fault.drm_key_refused",
+        "The rights server refused the key",
+    ),
+    (
+        "library.fault.unsupported_range",
+        "This source does not support byte ranges",
+    ),
+    (
+        "library.fault.unsupported_media",
+        "This media format is unsupported",
+    ),
+    ("library.fault.unsupported", "This operation is unsupported"),
+    ("library.fault.cancelled", "The operation was cancelled"),
+    ("library.fault.invalid_input", "The request is invalid"),
 ];
 
 fn catalog(entries: &[(&str, &str)]) -> TextDoc {
@@ -566,7 +605,10 @@ mod explorer {
         settled(&mut rig);
 
         assert!(listed(&rig, ID).is_empty());
-        assert_eq!(rig.text(STATUS), Some(words(&rig, "library.status.error")));
+        assert_eq!(
+            rig.text(STATUS),
+            Some(words(&rig, "library.fault.unavailable"))
+        );
     }
 
     #[kithara::test(native)]

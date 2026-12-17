@@ -11,7 +11,7 @@ use super::{
 
 const NEWER: &str = "synthetic-newer-token";
 const LATEST: &str = "synthetic-latest-token";
-const NOT_CONNECTED: PageStatus = PageStatus::Unreadable(Some("No Zvuk account is connected"));
+const NOT_CONNECTED: PageStatus = PageStatus::Fault(kithara_app_library::SourceFault::AuthRequired);
 
 fn carries(headers: Option<&Headers>, token: &str) -> bool {
     headers.and_then(|headers| headers.get(AUTH_HEADER)) == Some(token)
@@ -297,7 +297,10 @@ async fn a_refused_token_signs_out_and_a_stale_refusal_spares_the_newer_one() {
     )
     .await
     .expect("the account must delete the refused token from the store");
-    assert_eq!(linked.source.status(), NOT_CONNECTED);
+    assert_eq!(
+        linked.source.status(),
+        PageStatus::Fault(kithara_app_library::SourceFault::AuthExpired)
+    );
 
     linked
         .source
@@ -382,7 +385,10 @@ async fn a_refused_token_signs_out_and_ends_the_work_in_flight() {
     linked.source.tick();
 
     assert_eq!(linked.token(), None);
-    assert_eq!(linked.source.status(), NOT_CONNECTED);
+    assert_eq!(
+        linked.source.status(),
+        PageStatus::Fault(kithara_app_library::SourceFault::AuthExpired)
+    );
     assert_eq!(playlists(&*linked.source), (true, 0));
     assert_eq!(linked.source.branch().key, "zvuk");
     let net = linked.release().await;
