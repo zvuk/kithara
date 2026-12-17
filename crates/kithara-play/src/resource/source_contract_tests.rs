@@ -1381,7 +1381,10 @@ async fn concurrent_probe_follower_preserves_typed_http_failure_classification(
     }))
     .await;
 
+    let bus = EventBus::new(64);
+    let mut file_events = bus.subscribe::<FileEvent>();
     let mut writer_input = config(server.url("/refused"));
+    writer_input.set_bus(bus.clone());
     let mut follower_input =
         ResourceConfig::<TestPools>::for_src(ResourceSrc::Url(server.url("/refused")))
             .store(writer_input.store.clone())
@@ -1392,6 +1395,7 @@ async fn concurrent_probe_follower_preserves_typed_http_failure_classification(
                     .expect("test config downloader"),
             )
             .build();
+    follower_input.set_bus(bus);
 
     let writer = resolve_source(&mut writer_input);
     let follower = resolve_source(&mut follower_input);
@@ -1433,5 +1437,28 @@ async fn concurrent_probe_follower_preserves_typed_http_failure_classification(
         requests.load(Ordering::SeqCst),
         1,
         "concurrent probes on the same URL must issue one shared GET"
+    );
+
+    let mut file_errors = Vec::new();
+    while let Ok(envelope) = file_events.try_recv() {
+        if let FileEvent::Error {
+            error: FileError::Io(failure),
+        } = envelope.event
+        {
+            file_errors.push(failure);
+        }
+    }
+    assert_eq!(
+        file_errors.len(),
+        1,
+        "concurrent probes on the same URL must settle the shared file session once: {file_errors:?}"
+    );
+    assert!(
+        matches!(
+            file_errors[0].cause.as_deref(),
+            Some(NetError::Status { status: cause, .. }) if cause.get() == status.as_u16()
+        ),
+        "settled file error must carry the typed HTTP status cause: {:?}",
+        file_errors[0]
     );
 }
