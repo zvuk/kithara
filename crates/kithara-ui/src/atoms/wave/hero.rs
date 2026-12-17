@@ -10,7 +10,9 @@ use super::{
         consts::{STRIP_BARS, STRIP_PAD_BARS},
         rgba_bytes,
     },
-    zoom_math::{bar_grid, norm_to_x, visible_mark_range, visible_marks, window_bounds},
+    zoom_math::{
+        bar_grid, lookback_buckets, norm_to_x, visible_mark_range, visible_marks, window_bounds,
+    },
 };
 use crate::{
     atoms::design::quad::rule,
@@ -112,27 +114,32 @@ fn draw_bars(
         return;
     }
 
-    let unplayed_colors = palette.base.colors(data.bands);
+    let unplayed_tones = palette.base.tones.bands(data.bands);
     let played_overlay = Rgba {
         a: metrics.played_alpha,
         ..palette.base.trough
     };
-    let played_colors = unplayed_colors.map(|color| bars::composite(played_overlay, color));
+    let played_tones =
+        unplayed_tones.map(|band| band.map(|color| bars::composite(played_overlay, color)));
+    let lookback = lookback_buckets(metrics.attack_lookback_ms);
 
     let width_key: u32 = window_width.max(0.0).as_();
     let source = canvas.strips.bind(data.buckets);
     let scope = StripScope {
         source,
-        bands: data.bands,
-        revision: data.revision,
-        bucket_count: buckets.len(),
-        zoom_bits: f32::from(zoom).to_bits(),
         width_key,
-        height_px: geom.height_px,
+        bands: data.bands,
         bar_px: geom.bar_px,
-        gap_px: geom.gap_px,
-        inset_px_bits: geom.inset_px.to_bits(),
         bg_rgba: rgba_bytes(palette.background),
+        bucket_count: buckets.len(),
+        gap_px: geom.gap_px,
+        height_px: geom.height_px,
+        inset_px_bits: geom.inset_px.to_bits(),
+        line_px: geom.line_px,
+        lookback_buckets: lookback,
+        revision: data.revision,
+        rise_bits: metrics.transient_rise.to_bits(),
+        zoom_bits: f32::from(zoom).to_bits(),
     };
 
     let first_strip = grid.first.div_euclid(STRIP_BARS) * STRIP_BARS;
@@ -163,10 +170,10 @@ fn draw_bars(
         if clip_right_px > clip_left_px {
             let pad_offset = AsPrimitive::<f64>::as_(STRIP_PAD_BARS) * step_f64;
             let strip_rect = Rect {
+                h: geom.height_logical,
+                w: geom.strip_width_logical(),
                 x: (core_left - pad_offset).as_(),
                 y: bounds.y,
-                w: geom.strip_width_logical(),
-                h: geom.height_logical,
             };
 
             if clip_left_px < head_px {
@@ -174,11 +181,11 @@ fn draw_bars(
                 if left_end_px > clip_left_px {
                     let req = StripRequest {
                         buckets,
-                        scope,
                         geom,
-                        norm_width: grid.norm_width,
+                        scope,
                         first_bar: strip_first,
-                        colors: played_colors,
+                        norm_width: grid.norm_width,
+                        tones: played_tones,
                     };
                     if let Some(tiles) = canvas.strips.strip_images(&req) {
                         emit_clipped_tiles(
@@ -197,11 +204,11 @@ fn draw_bars(
                 if clip_right_px > right_start_px {
                     let req = StripRequest {
                         buckets,
-                        scope,
                         geom,
-                        norm_width: grid.norm_width,
+                        scope,
                         first_bar: strip_first,
-                        colors: unplayed_colors,
+                        norm_width: grid.norm_width,
+                        tones: unplayed_tones,
                     };
                     if let Some(tiles) = canvas.strips.strip_images(&req) {
                         emit_clipped_tiles(
@@ -431,7 +438,7 @@ fn draw_cues(
             bounds,
             x,
             metrics.cue_line_width,
-            palette.base.band_high,
+            palette.base.tones.high.line,
         );
     }
     for index in range {
@@ -532,23 +539,19 @@ mod tests {
                 g: 0.0,
                 r: 0.0,
             },
-            cue_badge: ink,
-            cue_text: ink,
             base: WavePalette {
                 coverage: bars::CoveragePalette {
                     edge: ink,
                     mark: ink,
                 },
-                trough: ink,
                 grid: ink,
                 label: ink,
                 played: ink,
-                band_low: ink,
-                band_mid: ink,
-                band_high: ink,
-                band_low_mid: ink,
-                band_high_mid: ink,
+                tones: builtin::skin().wave_tones,
+                trough: ink,
             },
+            cue_badge: ink,
+            cue_text: ink,
         }
     }
 
@@ -677,33 +680,40 @@ mod tests {
         palette: HeroPalette,
         scale: f32,
     ) {
+        use crate::atoms::wave::strips::rasterise_unsplit;
+
         let geom = StripGeometry::new(bounds, metrics, scale).expect("valid geometry");
         let window_width = bounds.w.round();
         let zoom = Zoom::from(data.zoom);
         let window = window_bounds(data.position, zoom);
         let grid = bar_grid(window_width, geom.step_logical, zoom, &window).expect("valid grid");
-        let unplayed_colors = palette.base.colors(data.bands);
+        let unplayed_tones = palette.base.tones.bands(data.bands);
         let played_overlay = Rgba {
             a: metrics.played_alpha,
             ..palette.base.trough
         };
-        let played_colors = unplayed_colors.map(|color| bars::composite(played_overlay, color));
+        let played_tones =
+            unplayed_tones.map(|band| band.map(|color| bars::composite(played_overlay, color)));
+        let lookback = lookback_buckets(metrics.attack_lookback_ms);
         let buckets = data.buckets.as_slice();
         let width_key: u32 = window_width.max(0.0).as_();
         let mut strips = WaveStrips::default();
         let source = strips.bind(data.buckets);
         let scope = StripScope {
             source,
-            bands: data.bands,
-            revision: data.revision,
-            bucket_count: buckets.len(),
-            zoom_bits: f32::from(zoom).to_bits(),
             width_key,
-            height_px: geom.height_px,
+            bands: data.bands,
             bar_px: geom.bar_px,
-            gap_px: geom.gap_px,
-            inset_px_bits: geom.inset_px.to_bits(),
             bg_rgba: rgba_bytes(palette.background),
+            bucket_count: buckets.len(),
+            gap_px: geom.gap_px,
+            height_px: geom.height_px,
+            inset_px_bits: geom.inset_px.to_bits(),
+            line_px: geom.line_px,
+            lookback_buckets: lookback,
+            revision: data.revision,
+            rise_bits: metrics.transient_rise.to_bits(),
+            zoom_bits: f32::from(zoom).to_bits(),
         };
         let first_strip = grid.first.div_euclid(STRIP_BARS) * STRIP_BARS;
         let last_strip = (grid.last - 1).div_euclid(STRIP_BARS) * STRIP_BARS;
@@ -731,23 +741,23 @@ mod tests {
             if clip_right_px > clip_left_px {
                 let pad_offset = AsPrimitive::<f64>::as_(STRIP_PAD_BARS) * step_f64;
                 let strip_rect = Rect {
+                    h: geom.height_logical,
+                    w: geom.strip_width_logical(),
                     x: (core_left - pad_offset).as_(),
                     y: bounds.y,
-                    w: geom.strip_width_logical(),
-                    h: geom.height_logical,
                 };
                 if clip_left_px < head_px {
                     let left_end_px = clip_right_px.min(head_px);
                     if left_end_px > clip_left_px {
                         let req = StripRequest {
                             buckets,
-                            scope,
                             geom,
-                            norm_width: grid.norm_width,
+                            scope,
                             first_bar: strip_first,
-                            colors: played_colors,
+                            norm_width: grid.norm_width,
+                            tones: played_tones,
                         };
-                        let image = super::super::strips::rasterise_unsplit(&req).unwrap();
+                        let image = rasterise_unsplit(&req).unwrap();
                         emit_clipped_image(
                             list,
                             region_px(clip_left_px, left_end_px, scale_f64, bounds),
@@ -761,13 +771,13 @@ mod tests {
                     if clip_right_px > right_start_px {
                         let req = StripRequest {
                             buckets,
-                            scope,
                             geom,
-                            norm_width: grid.norm_width,
+                            scope,
                             first_bar: strip_first,
-                            colors: unplayed_colors,
+                            norm_width: grid.norm_width,
+                            tones: unplayed_tones,
                         };
-                        let image = super::super::strips::rasterise_unsplit(&req).unwrap();
+                        let image = rasterise_unsplit(&req).unwrap();
                         emit_clipped_image(
                             list,
                             region_px(right_start_px, clip_right_px, scale_f64, bounds),

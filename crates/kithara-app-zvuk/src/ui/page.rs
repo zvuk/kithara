@@ -65,7 +65,6 @@ pub(super) fn page() -> SourcePage {
             (Model, "streaming_fault", Text),
             (Model, "streaming_fault_hidden", Bool),
             (Command, "like_track", Text),
-            (Model, "fault", Text),
             (Model, "fault_hidden", Bool),
             (Model, "account_label", Text),
             (Model, "account_label_hidden", Bool),

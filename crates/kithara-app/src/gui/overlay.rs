@@ -7,7 +7,7 @@ pub(crate) struct Overlay {
     pending: Vec<(u64, Edit)>,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum Edit {
     Mix(MixCmd),
     Deck(DeckId, DeckCmd),
@@ -31,7 +31,7 @@ impl Overlay {
             Command::Deck {
                 deck,
                 cmd: cmd @ (DeckCmd::SetEqGain { .. } | DeckCmd::SetTempo(_)),
-            } => Edit::Deck(*deck, *cmd),
+            } => Edit::Deck(*deck, cmd.clone()),
             Command::Deck { .. } | Command::LoadOntoDeck { .. } | Command::App(_) => return,
         };
         self.pending.push((seq, edit));
@@ -43,20 +43,20 @@ impl Overlay {
 }
 
 impl Edit {
-    fn lay_over(self, drawn: &mut EngineSnapshot) {
+    fn lay_over(&self, drawn: &mut EngineSnapshot) {
         match self {
-            Self::Mix(cmd) => lay_mix(cmd, drawn),
-            Self::Deck(id, cmd) => lay_deck(id, cmd, drawn),
+            Self::Mix(cmd) => lay_mix(*cmd, drawn),
+            Self::Deck(id, cmd) => lay_deck(*id, cmd, drawn),
         }
     }
 }
 
-fn lay_deck(id: DeckId, cmd: DeckCmd, drawn: &mut EngineSnapshot) {
+fn lay_deck(id: DeckId, cmd: &DeckCmd, drawn: &mut EngineSnapshot) {
     let eq_mode = drawn.eq_mode;
     let Some(deck) = deck_mut(drawn, id) else {
         return;
     };
-    match cmd {
+    match *cmd {
         DeckCmd::SetEqGain { layout, band, gain } if layout == eq_mode => {
             if let Some(slot) = deck.eq_bands.get_mut(band) {
                 *slot = gain;

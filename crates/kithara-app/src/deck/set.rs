@@ -120,7 +120,11 @@ impl DeckSet {
                 }
             }
             DeckCmd::SetTempo(tempo) => record.set_tempo(tempo),
-            DeckCmd::SetQuality { track, variant } => record.set_quality(track, variant, config),
+            DeckCmd::SetQuality {
+                track,
+                variant,
+                resolved,
+            } => record.set_quality(track, variant, resolved, config),
             DeckCmd::ToggleSync => Self::toggle_sync(&self.host, record),
             DeckCmd::Pitch(step) => record.step_pitch(step),
         }
@@ -189,7 +193,7 @@ impl DeckSet {
     pub fn set_crossfade_duration(&mut self, length: CrossfadeLength) -> Result<(), QueueError> {
         CrossfadeSettings {
             duration: length,
-            ..Default::default()
+            ..CrossfadeSettings::default()
         }
         .validate()
         .map_err(PlayError::from)?;

@@ -91,6 +91,11 @@ impl Package {
             Self::PLAYBACK_SECTION,
             FillDocument::Path("modules/settings/playback.kmodule.ron".to_owned()),
         );
+        fills.fill(
+            SECTIONS,
+            "audio",
+            FillDocument::Path("modules/settings/audio.kmodule.ron".to_owned()),
+        );
         let resolver: Box<dyn SourceResolver> = Box::new(OverlayResolver::new(fills, documents));
         let manifest = load_package(resolver.as_ref(), Self::MANIFEST, limits)?;
         let screens = Screens::resolve(&manifest, resolver.as_ref())?;

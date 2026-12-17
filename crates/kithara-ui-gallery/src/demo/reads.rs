@@ -401,6 +401,16 @@ impl DemoReads {
         Some(ReadValue::Bool(value))
     }
 
+    /// The band split a scoped deck's waveform is read with: deck `b` shows the
+    /// four-band split and every other deck the three-band one.
+    fn wave_bands(scope: Scope<'_>) -> WaveBands {
+        if scope.get("deck") == Some("b") {
+            WaveBands::Four
+        } else {
+            WaveBands::Three
+        }
+    }
+
     /// Told which page the screen now stands at. A page arriving is a page
     /// opening, so the feed behind it starts where the page does.
     pub fn show(&mut self, page: Page) {
@@ -595,15 +605,15 @@ impl Reads for DemoReads {
             "deck.playback.synced" | "demo.button.sync" => ReadValue::Bool(self.button_sync),
             "deck.playback.tempo" => ReadValue::Text(consts::TEMPO),
             "deck.playback.waveform" => ReadValue::Waveform(WaveformView {
-                bands: WaveBands::Three,
-                buckets: &self.waveform,
-                revision: 0,
+                bands: Self::wave_bands(scope),
                 beats: &self.wave_beats,
-                downbeats: &self.wave_downbeats,
-                unready: &consts::WAVE_UNREADY,
                 bpm: Some(consts::BPM_VALUE),
-                r#loop: self.transport.loop_region(),
+                buckets: &self.waveform,
                 cues: self.transport.cues(),
+                downbeats: &self.wave_downbeats,
+                r#loop: self.transport.loop_region(),
+                revision: 0,
+                unready: &consts::WAVE_UNREADY,
             }),
             "deck.track.title" | "demo.track.title" => ReadValue::Text(CATALOG.title),
             "deck.track.source_kind" => ReadValue::Text(consts::ON_AIR),
@@ -661,27 +671,60 @@ fn waveform() -> Vec<WaveBucket> {
     let total: f32 = consts::WAVE_BUCKETS.as_();
     (0..consts::WAVE_BUCKETS)
         .map(|index| {
-            let high: f32 = ((index * 41 + 23) % 55).as_();
-            let low: f32 = ((index * 17) % 70).as_();
-            let mid: f32 = ((index * 29 + 11) % 65).as_();
             let phase: f32 = index.as_();
             let phase = phase / total;
-            let envelope =
-                (phase * 44.0).sin().mul_add(0.3, 0.62) * (phase * 5.0).cos().mul_add(0.18, 0.82);
             if consts::WAVE_UNREADY
                 .iter()
                 .any(|hole| phase >= hole[0] && phase < hole[1])
             {
                 return WaveBucket::default();
             }
+            let envelope = (phase * 18.0).sin().mul_add(0.18, 0.82);
+            let beat_step = index % 16;
+            let beat_pos: f32 = beat_step.as_();
+            let beat_idx = index / 16;
+            let in_bar = beat_idx % 4;
+            let breakdown = (beat_idx / 16) % 5 == 2;
+            let kick = if breakdown {
+                0.0
+            } else {
+                (-beat_pos * 0.45).exp() * 0.94
+            };
+            let bass = if breakdown {
+                0.0
+            } else {
+                (1.0 - (-beat_pos * 0.32).exp()) * 0.38
+            };
+            let pad = (phase * 40.0)
+                .sin()
+                .mul_add(0.08, if breakdown { 0.48 } else { 0.36 });
+            let snare = if !breakdown && (in_bar == 1 || in_bar == 3) {
+                (-beat_pos * 0.62).exp() * 0.88
+            } else {
+                0.0
+            };
+            let hat_pos: f32 = ((index + 8) % 16).as_();
+            let hat = (-hat_pos * 0.9).exp() * 0.80;
+            let stereo_pad = (phase * 90.0).sin().mul_add(0.12, 0.88);
             let left = [
-                (0.25 + low / 100.0) * envelope,
-                (0.18 + mid / 100.0) * envelope,
-                (0.14 + high / 120.0) * envelope,
-                (0.12 + high / 100.0) * envelope,
+                kick.max(bass) * envelope,
+                pad.max(kick * 0.28) * envelope,
+                snare.max(pad * 0.78) * envelope,
+                hat.max(snare * 0.36).max(pad * 0.28) * envelope,
             ]
             .map(|value| (value.clamp(0.0, 1.0) * 255.0).round().as_());
-            let right = [left[0], left[2], left[1], left[3] / 2];
+            let right = [
+                left[0],
+                (f32::from(left[1]) * stereo_pad)
+                    .round()
+                    .clamp(0.0, 255.0)
+                    .as_(),
+                (f32::from(left[2]) * stereo_pad)
+                    .round()
+                    .clamp(0.0, 255.0)
+                    .as_(),
+                left[3],
+            ];
             WaveBucket { left, right }
         })
         .collect()

@@ -21,6 +21,34 @@ async fn an_unavailable_playlist_track_is_marked_without_blocking_its_neighbours
     until(&mut *source, PageStatus::Ready).await;
     assert_eq!(source.read("count"), Some(ReadValue::Text("5 / 215")));
     assert_eq!(source.read("fault_hidden"), Some(ReadValue::Bool(true)));
+    let capabilities = source.capabilities();
+    assert!(capabilities.can_search && capabilities.has_account && capabilities.supports_quality);
+    assert!(!capabilities.offline_supported);
+    assert_eq!(
+        capabilities.playlist_ops,
+        kithara_app_library::PlaylistOps::None
+    );
+    assert_eq!(
+        capabilities.radio_seeds,
+        kithara_app_library::RadioSeeds::default()
+    );
+    assert_eq!(
+        source.stream_access(),
+        kithara_app_library::StreamAccess::Url
+    );
+    let resolved = source
+        .resolve_stream("1000", None)
+        .expect("available track resolves");
+    assert!(matches!(resolved.url.scheme(), "http" | "https"));
+    assert!(resolved.headers.is_empty());
+    assert_eq!(
+        source.resolve_stream("1003", None),
+        Err(kithara_app_library::SourceFault::UnsupportedMedia)
+    );
+    assert!(matches!(
+        source.open_stream("1000"),
+        Err(kithara_app_library::SourceFault::Unsupported("open_stream"))
+    ));
     let rows = source.rows(None);
     for (index, row) in rows.iter().enumerate() {
         let unavailable = index == 1;
@@ -67,4 +95,54 @@ async fn a_collection_filter_is_local_and_counts_against_the_service_total() {
         net.events(),
         ["start:node", "end:node", "start:node", "end:node"]
     );
+}
+
+#[kithara::test]
+async fn resolve_stream_keeps_quality_switching_after_navigating_to_another_page() {
+    let net = DelayedNet::new(Unimock::new((
+        NetMock::post_bytes
+            .next_call(matching!(_, _, _))
+            .returns(Ok(playlist_reply())),
+        NetMock::post_bytes
+            .next_call(matching!(_, _, _))
+            .returns(Ok(stream_reply())),
+    )));
+    let mut source = source(net.clone()).await;
+    source.select("playlist:1023");
+    until(&mut *source, PageStatus::Ready).await;
+    assert_eq!(source.rows(None).len(), 5);
+
+    source.select("search");
+    assert!(source.rows(None).is_empty());
+
+    let flac = source
+        .resolve_stream("zvuk:track:1000", Some("FLAC"))
+        .expect("retained track resolves FLAC after leaving page");
+    assert_eq!(
+        flac.url.as_str(),
+        "https://media.example.invalid/1000/flac.flac"
+    );
+    assert!(flac.cache_scope.is_some());
+
+    let high = source
+        .resolve_stream("zvuk:track:1000", Some("MP3 High"))
+        .expect("retained track resolves MP3 High after leaving page");
+    assert_eq!(
+        high.url.as_str(),
+        "https://media.example.invalid/1000/high.mp3"
+    );
+
+    let auto = source
+        .resolve_stream("zvuk:track:1000", Some("AUTO"))
+        .expect("retained track resolves AUTO after leaving page");
+    assert_eq!(
+        auto.url.as_str(),
+        "https://media.example.invalid/1000/master.m3u8"
+    );
+
+    assert_eq!(
+        source.resolve_stream("zvuk:track:9999", Some("FLAC")),
+        Err(kithara_app_library::SourceFault::InvalidInput)
+    );
+    release(source, &net).await;
 }

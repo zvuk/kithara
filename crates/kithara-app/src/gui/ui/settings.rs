@@ -12,11 +12,14 @@ use ::kithara::{
 use kithara_app_library::Registration;
 use kithara_test_utils::kithara;
 
-use crate::gui::{
-    retained::Studio,
-    test_fixture::{
-        Calls, Probe,
-        retained::{click, laid, press, studio},
+use crate::{
+    engine::EngineSnapshot,
+    gui::{
+        retained::Studio,
+        test_fixture::{
+            Calls, Probe,
+            retained::{click, laid, press, studio, studio_with_snapshot},
+        },
     },
 };
 
@@ -99,7 +102,7 @@ fn the_built_in_playback_section_stands_when_no_source_fills_the_settings() {
         open(ui, "bar");
         assert!(
             laid(ui, "bar/settings/detail/settings-playback/crossfade-label").is_some(),
-            "the built-in playback section is the first and only one"
+            "the built-in playback section remains first"
         );
         assert!(
             laid(ui, "bar/settings/detail/settings-playback/crossfade-unit").is_some(),
@@ -161,6 +164,31 @@ fn settings_edits_and_reads_the_crossfade_without_waiting_for_the_engine() {
             assert_eq!(scalar(ui, "mix.crossfade_duration_value"), before + 1.0);
             escape(ui);
             assert!(standing(ui).is_empty());
+        });
+    }
+}
+
+#[kithara::test(native)]
+fn built_in_audio_section_shows_output_refresh_and_diagnostic() {
+    for reason in [None, Some("USB DAC disconnected")] {
+        let mut snapshot = EngineSnapshot::unpublished();
+        snapshot.output_device.reroute_reason = reason.map(str::to_owned);
+        studio_with_snapshot(Vec::new(), TALL, snapshot, |ui| {
+            open(ui, "bar");
+            press(ui, "bar/settings/nav/audio/item");
+            assert!(laid(ui, "bar/settings/detail/audio/heading").is_some());
+            assert!(laid(ui, "bar/settings/detail/audio/refresh-label").is_some());
+            assert!(laid(ui, "bar/settings/detail/audio/devices").is_some());
+            ui.app().reads(|reads| {
+                assert_eq!(
+                    reads.get("audio.diagnostic"),
+                    Some(ReadValue::Text(reason.unwrap_or_default()))
+                );
+            });
+            assert_eq!(
+                laid(ui, "bar/settings/detail/audio/diagnostic").is_some(),
+                reason.is_some()
+            );
         });
     }
 }
