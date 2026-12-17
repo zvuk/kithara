@@ -3,11 +3,18 @@ use std::{fmt, num::NonZeroUsize, path::PathBuf};
 use kithara::{
     assets::{AssetLayoutRegistry, StorageBackend},
     bufpool::PoolError,
-    platform::{CancelScope, CancelToken, sync::Arc},
+    platform::{
+        CancelScope, CancelToken,
+        sync::{Arc, Mutex},
+        tokio::sync::watch,
+    },
 };
 
 use super::FfiAssetLayoutRegistry;
-use crate::pools::{FfiStore, Pools, build as build_pools};
+use crate::{
+    pools::{FfiStore, Pools, build as build_pools},
+    types::FfiError,
+};
 
 mod consts {
     use super::NonZeroUsize;
@@ -21,10 +28,16 @@ mod consts {
 #[fieldwork(opt_in, get)]
 pub struct FfiAssetStore {
     shutdown: CancelScope,
-    #[field(get = handle, vis = "pub(crate)")]
-    inner: FfiStore,
+    inner: Mutex<StoreState>,
     #[field(get, vis = "pub(crate)")]
     pools: Pools,
+}
+
+/// Explicit shutdown keeps the completion watch after releasing the open store.
+enum StoreState {
+    Open(FfiStore),
+    Closing(watch::Receiver<()>),
+    Closed,
 }
 
 impl FfiAssetStore {
@@ -51,7 +64,7 @@ impl FfiAssetStore {
             .build();
         Ok(Self {
             shutdown,
-            inner,
+            inner: Mutex::new(StoreState::Open(inner)),
             pools,
         })
     }
@@ -65,6 +78,15 @@ impl FfiAssetStore {
     pub(crate) fn for_test() -> Self {
         Self::build(None, AssetLayoutRegistry::default())
             .unwrap_or_else(|error| panic!("test FFI asset store initialization failed: {error}"))
+    }
+
+    pub(crate) fn handle(&self) -> Result<FfiStore, FfiError> {
+        match &*self.inner.lock() {
+            StoreState::Open(store) => Ok(store.clone()),
+            StoreState::Closing(_) | StoreState::Closed => Err(FfiError::InvalidArgument {
+                reason: "asset store is shut down".to_owned(),
+            }),
+        }
     }
 
     pub(crate) fn memory_store(pools: Pools, cancel: CancelToken) -> FfiStore {
@@ -95,17 +117,50 @@ impl FfiAssetStore {
                 .unwrap_or_else(|error| panic!("failed to initialize built-in FFI pools: {error}")),
         )
     }
+
+    /// Cancels store work and asynchronously waits for its final disk checkpoint.
+    ///
+    /// Release players, meters, resources and other handles before awaiting this
+    /// operation. Future player creation with this store is refused. Repeated
+    /// shutdown calls await the same completion; destruction itself never waits.
+    pub async fn shutdown(&self) {
+        let mut finished = {
+            let mut state = self.inner.lock();
+            match std::mem::replace(&mut *state, StoreState::Closed) {
+                StoreState::Open(store) => {
+                    self.shutdown.cancel();
+                    let finished = store.close();
+                    *state = StoreState::Closing(finished.clone());
+                    finished
+                }
+                StoreState::Closing(finished) => {
+                    *state = StoreState::Closing(finished.clone());
+                    finished
+                }
+                StoreState::Closed => return,
+            }
+        };
+        finished.changed().await.ok();
+        *self.inner.lock() = StoreState::Closed;
+    }
 }
 
 impl fmt::Debug for FfiAssetStore {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("FfiAssetStore")
-            .field("root", &self.inner.root_dir())
-            .finish_non_exhaustive()
+        let state = self.inner.lock();
+        let mut view = f.debug_struct("FfiAssetStore");
+        match &*state {
+            StoreState::Open(store) => view.field("root", &store.root_dir()),
+            StoreState::Closing(_) => view.field("state", &"closing"),
+            StoreState::Closed => view.field("state", &"closed"),
+        };
+        drop(state);
+        view.finish_non_exhaustive()
     }
 }
 
 impl Drop for FfiAssetStore {
+    /// Remaining owners finish independently; only explicit shutdown awaits them.
     fn drop(&mut self) {
         self.shutdown.cancel();
     }
@@ -166,6 +221,7 @@ mod tests {
     fn asset_root<T: 'static>(store: &FfiAssetStore, source: &AssetSource) -> String {
         store
             .handle()
+            .expect("open fixture store")
             .scope::<T>(source)
             .expect("valid asset scope")
             .asset_root()
@@ -175,6 +231,7 @@ mod tests {
     fn assert_layout<T: 'static>(store: &FfiAssetStore, root: &str, path: &str) {
         let scope = store
             .handle()
+            .expect("open fixture store")
             .scope::<T>(&remote_source())
             .expect("valid asset scope");
         let key = scope
@@ -187,6 +244,27 @@ mod tests {
         assert_eq!(key.rel_path(), Some(path));
     }
 
+    #[kithara::test(tokio, flash(false))]
+    async fn shutdown_yields_to_other_owners_and_refuses_new_handles() {
+        let dir = tempdir().expect("cache directory");
+        let store = FfiAssetStore::new(
+            Some(dir.path().to_string_lossy().into_owned()),
+            FfiAssetLayoutRegistry::new(),
+        );
+        let other = store.handle().expect("open store");
+        let mut closing = Box::pin(store.shutdown());
+        {
+            let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+            assert!(closing.as_mut().poll(&mut context).is_pending());
+        }
+        assert!(store.handle().is_err(), "shutdown refuses a new owner");
+        drop(other);
+        closing.await;
+        store.shutdown().await;
+        assert!(store.handle().is_err());
+        std::fs::remove_dir_all(dir.path()).expect("shut down cache is removable");
+    }
+
     #[kithara::test]
     fn explicit_root_is_applied() {
         let dir = tempdir().expect("temp dir");
@@ -195,7 +273,10 @@ mod tests {
             FfiAssetLayoutRegistry::new(),
         );
 
-        assert_eq!(store.handle().root_dir(), dir.path());
+        assert_eq!(
+            store.handle().expect("open fixture store").root_dir(),
+            dir.path()
+        );
     }
 
     #[kithara::test]
@@ -207,7 +288,10 @@ mod tests {
         .expect("asset store");
 
         assert_eq!(
-            store.handle().ephemeral_cache_capacity(),
+            store
+                .handle()
+                .expect("open fixture store")
+                .ephemeral_cache_capacity(),
             Some(consts::ASSET_CACHE_CAPACITY)
         );
     }

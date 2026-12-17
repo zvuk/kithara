@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-use std::{fmt, task::Waker};
+use std::{any::Any, error::Error as StdError, fmt, task::Waker};
 
 use dashmap::mapref::entry::Entry;
 use kithara_bufpool::HasPool;
@@ -39,11 +39,25 @@ where
         }
     }
 
+    /// Opaque session context attached when this pending resource was created.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn context(&self) -> Option<Arc<dyn Any + Send + Sync>> {
+        self.session.slot.context.as_ref().map(Arc::clone)
+    }
+
     /// Validated reader-visible extent announced by the resource's writer.
     /// This does not imply byte availability or commitment.
     #[must_use]
     pub fn declared_len(&self) -> Option<u64> {
         self.session.slot.declared_len.get().copied()
+    }
+
+    /// The typed cause behind this resource's failure, when the failure
+    /// named one.
+    #[must_use]
+    pub fn failure_cause(&self) -> Option<Arc<dyn StdError + Send + Sync>> {
+        self.session.slot.failure_cause.get().cloned()
     }
 
     /// Wake the writer so it re-reads aggregate demand.

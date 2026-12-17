@@ -94,6 +94,7 @@ fn capture(
                     .context("serialized lane is an object")?;
                 object.remove("semantics");
                 object.remove("ready_only");
+                object.remove("gitlab");
                 lane["steps"] = commands(&config.lanes[id], kind.name());
                 contracts.insert(id.clone(), lane);
             }

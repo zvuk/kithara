@@ -28,11 +28,12 @@ just lint style --fix
 
 Prints deny/warn/regression counts across style checks (`doc_examples`, `doc_staleness`, `doc_size`, formatting) against `.config/style/baseline.toml`.
 
-`platform_cfg` checks converted platform code for stacked test gates,
-related scattered gates, and trivial target-file extractions. It keeps combined
-test predicates, inline platform units, isolated helpers and platform facades.
-Its source scope lists converted crates from slices 1–6 and the four converted
-slice-8b tooling files; deferred tooling stays outside enforcement.
+`platform_cfg` checks workspace Rust sources for stacked test gates, related
+scattered gates, and trivial target-file extractions. Its default scan includes
+`crates/`, `tests/`, and `xtask/`, including build scripts, benches, and examples,
+without a path allowlist. Explicit crate or path selections remain scoped.
+It keeps combined test predicates, inline platform units, isolated helpers,
+and platform facades.
 
 ### README policy
 

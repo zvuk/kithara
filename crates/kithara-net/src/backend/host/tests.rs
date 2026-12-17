@@ -639,8 +639,8 @@ async fn a_refused_status_preserves_its_url_and_body() {
     });
     let error = client.get_bytes(url.clone(), None).await.unwrap_err();
     assert!(
-        matches!(error, NetError::Status { status, url: Some(resource), body: Some(body) }
-        if status.get() == 404 && resource == url && body == "gone")
+        matches!(error, NetError::Status { status, url: Some(resource), body: Some(body), .. }
+        if status.get() == 404 && *resource == url && body == "gone")
     );
     assert_eq!(seen.starts.load(Ordering::SeqCst), 1);
 }

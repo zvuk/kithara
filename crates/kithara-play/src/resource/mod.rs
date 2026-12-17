@@ -20,4 +20,4 @@ pub(crate) use reader::LaneGeometry;
 pub(crate) use reader::mock as source_mock;
 pub use reader::{OpenedTrack, Resource, ResourceLoad, ResourceMetadata};
 pub use resampler::PlaybackResamplerBackend;
-pub use source::{ResourceSrc, SourceType};
+pub use source::{ResourceSrc, SourceProtocol, SourceType};

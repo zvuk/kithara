@@ -76,7 +76,7 @@ mod native {
 
     use super::super::{
         HangDetector, HangDump, install_panic_dump, parse_timeout_secs, resolve_dump_dir,
-        sanitize_label, suppress_expected_panic_dumps, write_dump,
+        sanitize_label, suppress_expected_panic_dumps, suppress_soft_fail_panic_dumps, write_dump,
     };
     use crate::kithara;
 
@@ -745,6 +745,32 @@ mod native {
             panic_dumps_containing(&unique).is_empty(),
             "an expected panic must not be recorded as evidence"
         );
+    }
+
+    #[kithara::test]
+    fn only_soft_fail_matched_panics_skip_the_dump() {
+        install_panic_dump();
+        suppress_soft_fail_panic_dumps(&["tolerated"]);
+
+        let matched = format!("soft-fail-matched-probe-{}", std::process::id());
+        let result = catch_unwind(AssertUnwindSafe(|| panic!("{matched} TOLERATED")));
+        assert!(result.is_err());
+        let unmatched = format!("soft-fail-unmatched-probe-{}", std::process::id());
+        let result = catch_unwind(AssertUnwindSafe(|| panic!("{unmatched} boom")));
+        assert!(result.is_err());
+
+        assert!(
+            panic_dumps_containing(&matched).is_empty(),
+            "a panic the test tolerates must not spend its budget on a dump"
+        );
+        let dumps = panic_dumps_containing(&unmatched);
+        assert!(
+            !dumps.is_empty(),
+            "an untolerated panic still writes a dump"
+        );
+        for dump in dumps {
+            let _ = std::fs::remove_file(dump);
+        }
     }
 
     /// A payload that is neither `&str` nor `String` is a dependency unwinding

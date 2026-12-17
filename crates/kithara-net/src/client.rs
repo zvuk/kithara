@@ -1,12 +1,15 @@
 use async_trait::async_trait;
 use bytes::{Bytes, BytesMut};
 use futures::StreamExt;
-use http::{Method, Request, Response, StatusCode, header::InvalidHeaderValue};
+use http::{
+    Method, Request, Response, StatusCode,
+    header::{InvalidHeaderValue, RETRY_AFTER},
+};
 use kithara_bufpool::{HasPool, PoolRegion};
 use kithara_platform::{
     CancelToken,
     sync::Arc,
-    time::{Duration, Instant, timeout},
+    time::{Duration, Instant, SystemTime, timeout},
 };
 use url::{Position, Url};
 
@@ -160,8 +163,11 @@ impl RawHttp {
         let headers = extract_headers(&resp);
         let partial = resp.status() == StatusCode::PARTIAL_CONTENT;
         validate_range_response(resp.status().as_u16(), range, &headers, url)?;
+        let effective_url = resp.extensions().get::<Url>().cloned();
         let stream = resp.into_body();
-        Ok(crate::ByteStream::with_partial(headers, stream, partial))
+        let mut response = crate::ByteStream::with_partial(headers, stream, partial);
+        response.url = effective_url;
+        Ok(response)
     }
 
     async fn send_checked(
@@ -184,8 +190,15 @@ impl RawHttp {
 
         let ok = accepts_response_status(status.as_u16(), accept_partial);
         if !ok {
+            let retry_after_secs = NetError::retry_after_for_status(
+                status.as_u16(),
+                resp.headers()
+                    .get(RETRY_AFTER)
+                    .and_then(|value| value.to_str().ok()),
+                SystemTime::now(),
+            );
             let body = error_body(resp, self.options.inactivity_timeout).await;
-            return Err(status_error(url, status.as_u16(), body));
+            return Err(status_error(url, status.as_u16(), body, retry_after_secs));
         }
 
         if consts::ENCODING_HEADER_TRACKS_BODY {
@@ -219,6 +232,7 @@ impl RawHttp {
         observer: Option<&Observer>,
     ) -> crate::ByteStream {
         let out_headers = first.headers.clone();
+        let effective_url = first.url.clone();
         let partial = first.is_partial();
         let me = self.clone();
         let resource = url.clone();
@@ -253,7 +267,9 @@ impl RawHttp {
             self.cancel.clone(),
             observer,
         );
-        crate::ByteStream::with_partial(out_headers, body, partial)
+        let mut response = crate::ByteStream::with_partial(out_headers, body, partial);
+        response.url = effective_url;
+        response
     }
 }
 

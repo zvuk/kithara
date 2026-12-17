@@ -9,10 +9,9 @@ FROM ${CI_IMAGE} AS tools
 FROM rust:${RUST_VERSION}-bookworm@sha256:${RUST_BASE_DIGEST}
 COPY --from=tools /usr/local/bin/kache /usr/local/bin/kache
 
-# xtask's proc-macros pull the workspace's audio stack into the host build,
-# and its ALSA bindings compile against the system headers.
+# Host tooling does not need the product audio stack's ALSA headers.
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    -o Acquire::Retries=5 libasound2-dev pkg-config \
+    -o Acquire::Retries=5 pkg-config \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /build
 COPY Cargo.toml Cargo.lock ./

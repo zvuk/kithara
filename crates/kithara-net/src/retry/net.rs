@@ -99,6 +99,7 @@ mod tests {
             status: NonZeroU16::new(404).expect("BUG: 404 is non-zero"),
             url: None,
             body: None,
+            retry_after_secs: None,
         }
     }
 

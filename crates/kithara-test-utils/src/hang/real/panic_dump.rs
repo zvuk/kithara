@@ -10,6 +10,7 @@ use super::{platform::write_dump, shared::NoContext};
 thread_local! {
     static SUPPRESS_NEXT: Cell<bool> = const { Cell::new(false) };
     static SUPPRESS_ALL: Cell<bool> = const { Cell::new(false) };
+    static SOFT_FAIL: Cell<&'static [&'static str]> = const { Cell::new(&[]) };
 }
 
 /// The panicking site already wrote its own envelope (hang watchdog fire,
@@ -26,19 +27,30 @@ pub fn suppress_expected_panic_dumps() {
     SUPPRESS_ALL.with(|cell| cell.set(true));
 }
 
+/// The running test tolerates panics matching its `soft_fail(...)` patterns,
+/// so a matching panic on this thread is not evidence. The dump would also
+/// spend the test's wall budget before the panic reaches the filter.
+/// Called by the `#[kithara::test]` prelude.
+#[doc(hidden)]
+pub fn suppress_soft_fail_panic_dumps(patterns: &'static [&'static str]) {
+    SOFT_FAIL.with(|cell| cell.set(patterns));
+}
+
 /// Process-wide hook recording a `kithara.hang.v1` envelope for every
 /// unexpected panic — assertion failures included, which otherwise die with
 /// stdout as their only trace. The envelope carries the flight-recorder tail
 /// (`write_dump` attaches it to every dump kind), so a red case brings its
 /// own DEBUG context without a pre-arranged filter.
-/// Idempotent; chains to the previously installed hook.
+/// Idempotent; chains to the previously installed hook first: writing the
+/// envelope can outlast the test's wall budget, and the panic message must
+/// already be out when the timeout verdict ends the test.
 pub fn install_panic_dump() {
     static INSTALL: OnceLock<()> = OnceLock::new();
     INSTALL.get_or_init(|| {
         let previous = panic::take_hook();
         panic::set_hook(Box::new(move |info| {
-            record_panic(info);
             previous(info);
+            record_panic(info);
         }));
     });
 }
@@ -61,6 +73,9 @@ fn record_panic(info: &PanicHookInfo<'_>) {
     else {
         return;
     };
+    if crate::hang::soft_fail_matches(SOFT_FAIL.with(Cell::get), &message) {
+        return;
+    }
     let location = info.location().map_or_else(
         || "<unknown>".to_owned(),
         |location| format!("{}:{}", location.file(), location.line()),

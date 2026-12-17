@@ -330,9 +330,9 @@ class PlayerViewModelBase: ObservableObject {
             if id == currentTrackId { discoveredVariants = variants[id] ?? [] }
         case .variantSelected(let variant): if id == currentTrackId { selectedVariantIndex = variant.index }
         case .variantApplied(let variant): if id == currentTrackId { currentVariantLabel = variant.name ?? "\(variant.bandwidthBps / 1000) kbps" }
-        case .error(let message):
-            playlist[index].trackStatus = .failed(reason: message)
-            if id == currentTrackId { errorMessage = message }
+        case .error(let failure):
+            playlist[index].trackStatus = .failed(failure: failure)
+            if id == currentTrackId { errorMessage = failure.detail }
         case .didStall, .underrunStarted:
             playlist[index].trackStatus = .slow
         case .underrunEnded:

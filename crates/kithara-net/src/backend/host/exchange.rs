@@ -10,6 +10,7 @@ use crate::{backend::pooled::ByteBuffers, error::NetError};
 
 pub(super) struct Opened {
     pub(super) call: Call,
+    pub(super) url: Option<url::Url>,
     pub(super) headers: Vec<(String, String)>,
     pub(super) status: u16,
 }
@@ -40,6 +41,7 @@ impl Exchange {
             call,
             headers: response.headers,
             status: response.status,
+            url: response.url,
         })
     }
 }

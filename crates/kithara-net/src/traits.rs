@@ -33,6 +33,8 @@ use crate::{
 pub struct ByteStream {
     /// Response headers from the HTTP request that produced this stream.
     pub headers: Headers,
+    /// Effective URL after transport redirects, when reported by the transport.
+    pub url: Option<Url>,
     inner: HttpBody,
     #[field(get = is_partial)]
     partial: bool,
@@ -56,6 +58,7 @@ impl ByteStream {
     pub fn with_partial(headers: Headers, inner: HttpBody, partial: bool) -> Self {
         Self {
             headers,
+            url: None,
             inner,
             partial,
         }
