@@ -92,6 +92,7 @@ pub(crate) struct Gate {
     released: watch::Sender<bool>,
     arrived: watch::Sender<()>,
     requested: AtomicU64,
+    reached: AtomicU64,
 }
 
 impl Gate {
@@ -102,6 +103,7 @@ impl Gate {
             released,
             arrived,
             requested: AtomicU64::new(0),
+            reached: AtomicU64::new(0),
         }
     }
 
@@ -111,6 +113,14 @@ impl Gate {
 
     pub(crate) fn pending(&self) -> usize {
         self.released.receiver_count()
+    }
+
+    pub(crate) fn reached(&self) -> u64 {
+        self.reached.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn is_released(&self) -> bool {
+        *self.released.borrow()
     }
 
     pub(crate) fn release(&self) {
@@ -128,6 +138,7 @@ impl Gate {
 
     pub(crate) async fn wait_until_released(&self) {
         let mut rx = self.released.subscribe();
+        self.reached.fetch_add(1, Ordering::AcqRel);
         self.arrived.send_replace(());
         let _ = rx.wait_for(|released| *released).await;
     }

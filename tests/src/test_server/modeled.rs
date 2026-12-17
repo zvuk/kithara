@@ -339,6 +339,55 @@ mod tests {
     }
 
     #[kithara::test(tokio)]
+    async fn cancelling_first_pending_body_before_release_preserves_reached_count_for_successor() {
+        let helper = TestServerHelper::for_server(
+            TestServerState::new(),
+            Url::parse("http://fixture.invalid").unwrap(),
+        );
+        let handle = helper.register_behavior(FixtureBehavior {
+            content: Content::StaticBytes {
+                bytes: Arc::new(b"0123456789".to_vec()),
+                content_type: None,
+            },
+            delivery: Delivery::Gated { after_bytes: 0 },
+        });
+
+        let first_cancel = cancel_token();
+        let first_client =
+            helper.modeled_client(options(Duration::from_secs(3)), first_cancel.clone());
+        let mut first_body = first_client.stream(handle.url(), None).await.unwrap();
+        assert!(futures::poll!(first_body.next()).is_pending());
+        assert_eq!(handle.body_pending(), 1);
+        assert_eq!(handle.body_reached(), 1);
+        assert!(!handle.body_released());
+
+        first_cancel.cancel();
+        assert!(matches!(
+            first_body.next().await,
+            Some(Err(NetError::Cancelled))
+        ));
+        assert!(first_body.next().await.is_none());
+        assert_eq!(handle.body_pending(), 0);
+        assert_eq!(handle.body_reached(), 1);
+        assert!(!handle.body_released());
+
+        let second_client = helper.modeled_client(options(Duration::from_secs(3)), cancel_token());
+        let mut second_body = second_client.stream(handle.url(), None).await.unwrap();
+        assert!(futures::poll!(second_body.next()).is_pending());
+        assert_eq!(handle.body_pending(), 1);
+        assert_eq!(handle.body_reached(), 2);
+        assert!(!handle.body_released());
+
+        handle.release_body();
+        assert!(handle.body_released());
+        let mut collected = Vec::new();
+        while let Some(chunk) = second_body.next().await {
+            collected.extend_from_slice(&chunk.unwrap());
+        }
+        assert_eq!(collected, b"0123456789");
+    }
+
+    #[kithara::test(tokio)]
     async fn modeled_transport_refuses_other_origins() {
         let helper = TestServerHelper::for_server(
             TestServerState::new(),

@@ -86,7 +86,10 @@ async fn same_item_catalogue_replacement_keeps_the_linked_pcm_phase(
         }
         pcm.extend(rig.capture_frames(case, second, 128).await);
         if replace {
-            assert!(gate.body_pending() > 0, "incoming body is still gated");
+            assert!(
+                gate.body_reached() > 0 && !gate.body_released(),
+                "incoming body is still gated"
+            );
             let held = control.current().expect("playing while replacement waits");
             assert_eq!(held.id, item);
             assert_eq!(held.url, original);

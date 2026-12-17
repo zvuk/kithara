@@ -397,6 +397,14 @@ impl BehaviorHandle {
             #[must_use]
             #[call(pending)]
             pub fn body_pending(&self) -> usize;
+            /// Total number of response bodies that have reached this gate.
+            #[must_use]
+            #[call(reached)]
+            pub fn body_reached(&self) -> u64;
+            /// Whether this gate has been released.
+            #[must_use]
+            #[call(is_released)]
+            pub fn body_released(&self) -> bool;
             /// Finish gated bodies; an offline server truncates responses already in flight.
             #[call(release)]
             pub fn release_body(&self);
