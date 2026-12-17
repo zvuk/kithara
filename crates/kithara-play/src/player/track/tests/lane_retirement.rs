@@ -438,7 +438,7 @@ fn cached_source_progress_does_not_need_a_render_turn() {
         src: Arc::from("paused"),
         pcm: Box::new(packets.receiver.take().expect("PCM receiver")),
         playhead: source.clone(),
-        metadata: kithara_decode::TrackMetadata::default(),
+        metadata: Box::default(),
         abr: None,
     };
     let receipt = rig

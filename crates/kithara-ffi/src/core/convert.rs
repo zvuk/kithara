@@ -534,8 +534,8 @@ impl TryFrom<&QueueEvent> for FfiPlayerEvent {
                 item_id: *id,
                 status: FfiTrackStatus::from(status.clone()),
             },
-            QueueEvent::TrackMetadataChanged { .. }
-            | QueueEvent::TrackProtocolChanged { .. }
+            QueueEvent::TrackMetadataChanged { id } => Self::TrackMetadataChanged { item_id: *id },
+            QueueEvent::TrackProtocolChanged { .. }
             | QueueEvent::TrackAnalysisChanged { .. }
             | QueueEvent::TrackBeatGridChanged { .. }
             | QueueEvent::UpcomingChanged => {
@@ -1145,7 +1145,7 @@ mod tests {
         );
         assert!(matches!(
             FfiPlayerEvent::try_from(&QueueEvent::TrackMetadataChanged { id }),
-            Err(NotForwarded)
+            Ok(FfiPlayerEvent::TrackMetadataChanged { item_id }) if item_id == id
         ));
     }
 

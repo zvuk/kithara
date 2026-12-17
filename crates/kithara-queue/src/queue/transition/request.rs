@@ -1,10 +1,9 @@
 use kithara_bufpool::HasPool;
 use kithara_command::{Seq, When};
-use kithara_decode::TrackMetadata;
 use kithara_events::TrackId;
 use kithara_play::{
     Bound, CrossfadeSettings, Outbox, OutputSnapshot, PlayError, Player, SessionBeat, Settled,
-    SourceFailure, Track, TrackCommand, TrackFactory, TrackStatus as PlayingStatus,
+    SourceFailure, Track, TrackCommand, TrackFactory, TrackSnapshot, TrackStatus as PlayingStatus,
 };
 use kithara_signal::SessionFrame;
 use kithara_sync::TempoTrajectory;
@@ -758,18 +757,19 @@ where
         let Some(active) = self.active.get_mut(index) else {
             return;
         };
-        let id = active.item;
-        let metadata = active.track.snapshot().as_ref().metadata.clone();
+        let snapshot = active.track.snapshot();
         active.load = Some(LoadState::Attaching(seq));
         if active.role != Role::Leaving {
-            self.announce_loaded(id, &metadata);
+            self.announce_loaded(snapshot.as_ref());
         }
     }
 
-    pub(in crate::queue) fn announce_loaded(&mut self, id: TrackId, metadata: &TrackMetadata) {
-        if !self.tracks.loaded(id, metadata) {
+    pub(in crate::queue) fn announce_loaded(&mut self, snapshot: &TrackSnapshot) {
+        let id = snapshot.item;
+        if !self.tracks.loaded(id, &snapshot.metadata) {
             return;
         }
+        self.tracks.known_duration(id, snapshot.duration);
         if let Some(position) = self
             .tracks
             .records()

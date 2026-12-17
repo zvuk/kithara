@@ -61,6 +61,9 @@ pub(crate) fn decode(data: &JsValue) -> Option<FfiPlayerEvent> {
             item_id: get_opt_id(data, "item_id"),
             failure: get_failure(data, FAILURE)?,
         },
+        "TrackMetadataChanged" => FfiPlayerEvent::TrackMetadataChanged {
+            item_id: get_id_req(data, "item_id")?,
+        },
         "TrackStatusChanged" => FfiPlayerEvent::TrackStatusChanged {
             item_id: get_id_req(data, "item_id")?,
             status: decode_track_status(data),

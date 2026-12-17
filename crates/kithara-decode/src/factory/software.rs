@@ -153,6 +153,7 @@ where
             byte_map: config.byte_map.clone(),
             control,
         },
+        &config.pools,
     )?;
     if let Some(declared) = probed_gapless {
         demuxer.set_gapless(Some(declared));

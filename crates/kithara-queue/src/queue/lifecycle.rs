@@ -172,7 +172,7 @@ where
     }
 
     fn remove_record(&mut self, index: usize, id: TrackId, replacement: Option<TrackId>) {
-        drop(self.tracks.records_mut().remove(index));
+        drop(self.tracks.remove(index));
         if self.current == Some(id) && replacement.is_none() {
             self.current = None;
             self.held_position = None;
@@ -253,7 +253,7 @@ where
         self.current = None;
         self.held_position = None;
         let ids = self.track_ids();
-        self.tracks.records_mut().clear();
+        self.tracks.clear();
         let repeat = self.navigation.repeat_mode();
         let order = self.navigation.playback_order();
         self.navigation = NavigationState::new(self.navigation.history_limit());

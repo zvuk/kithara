@@ -4,9 +4,12 @@ use std::io::Cursor;
 use kithara_test_fixtures::fixtures::tone_mp3;
 
 use super::{default_priming_tests::build_mp3_decoder, *};
-#[cfg(feature = "symphonia")]
-use crate::symphonia::{FileOpen, SymphoniaCodec, SymphoniaConfig, SymphoniaDemuxer};
 use crate::traits::Decoder;
+#[cfg(feature = "symphonia")]
+use crate::{
+    symphonia::{FileOpen, SymphoniaCodec, SymphoniaConfig, SymphoniaDemuxer},
+    test_pools::pools,
+};
 
 #[kithara::test]
 fn mp3_track_info_carries_codec_and_rate(tone_mp3: &'static [u8]) {
@@ -82,6 +85,7 @@ fn symphonia_mp3_demuxer_emits_notneeded_preroll_after_seek(tone_mp3: &'static [
             byte_len_handle: None,
             byte_map: None,
         },
+        &pools(),
     )
     .expect("BUG: open_file must succeed");
     let track_info = demuxer.track_info().clone();

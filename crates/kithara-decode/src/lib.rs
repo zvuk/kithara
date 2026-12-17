@@ -13,6 +13,8 @@ mod error;
 mod factory;
 mod fmp4;
 mod gapless;
+#[cfg(any(symphonia_demuxer, test))]
+mod metadata;
 mod mp4;
 #[cfg(any(android_backend, all(test, feature = "android", feature = "symphonia")))]
 mod pcm;

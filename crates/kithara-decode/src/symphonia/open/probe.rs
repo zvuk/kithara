@@ -4,6 +4,7 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
 };
 
+use kithara_bufpool::{HasPool, PoolRegion};
 use kithara_mpa::MpaReader;
 use kithara_platform::{sync::Arc, time::Duration};
 use kithara_stream::ContainerFormat;
@@ -11,7 +12,6 @@ use symphonia::{
     core::{
         formats::{FormatOptions, FormatReader, probe::Hint, well_known::FORMAT_ID_WAVE},
         io::MediaSourceStream,
-        meta::MetadataOptions,
     },
     default::formats::{AiffReader, FlacReader, IsoMp4Reader, OggReader, WavReader},
 };
@@ -25,6 +25,7 @@ use super::super::{
 use crate::error::{DecodeError, DecodeResult};
 
 pub(crate) struct ReaderBootstrap {
+    pub(crate) metadata: crate::TrackMetadata,
     pub(crate) byte_len_handle: Arc<AtomicU64>,
     pub(crate) byte_pos_handle: Arc<AtomicU64>,
     pub(crate) format_reader: Box<dyn FormatReader>,
@@ -42,11 +43,12 @@ pub(crate) struct ReaderBootstrap {
 /// header, Ogg reads the terminal granule to establish the track duration, and
 /// MP4 must seek to the `moov` atom at the tail. That seek is safe because
 /// standard-MP4 consumers pass a fully materialised source.
-pub(crate) fn new_direct<R>(
+pub(crate) fn new_direct<R, S: HasPool<u8>>(
     source: R,
     config: &SymphoniaConfig,
     container: ContainerFormat,
     format_opts: FormatOptions,
+    pools: &PoolRegion<S>,
 ) -> DecodeResult<ReaderBootstrap>
 where
     R: Read + Seek + Send + Sync + 'static,
@@ -56,6 +58,7 @@ where
         ContainerFormat::MpegAudio | ContainerFormat::Mp4 | ContainerFormat::Ogg
     );
     let mut source: crate::traits::BoxedSource = Box::new(source);
+    let metadata = crate::metadata::extract(&mut *source, pools)?;
     let origin = source.stream_position()?;
     let audio_start = crate::factory::skip_id3_tags(&mut source, origin)?;
     let start_time = if container == ContainerFormat::Adts {
@@ -97,6 +100,7 @@ where
     tracing::debug!("Re-enabled seek after decoder initialization");
 
     Ok(ReaderBootstrap {
+        metadata,
         byte_len_handle,
         byte_pos_handle,
         format_reader,
@@ -109,16 +113,18 @@ where
 /// When `seek_enabled` is false, seek is disabled during probe to avoid
 /// readers seeking to end to validate file size (e.g. WAV over HLS after
 /// an ABR switch). Seek is re-enabled after probe succeeds.
-pub(crate) fn probe_with_seek<R>(
+pub(crate) fn probe_with_seek<R, S: HasPool<u8>>(
     source: R,
     config: &SymphoniaConfig,
     format_opts: FormatOptions,
     seek_enabled: bool,
+    pools: &PoolRegion<S>,
 ) -> DecodeResult<ReaderBootstrap>
 where
     R: Read + Seek + Send + Sync + 'static,
 {
     let mut source: crate::traits::BoxedSource = Box::new(source);
+    let metadata = crate::metadata::extract(&mut *source, pools)?;
     let wav_block_align = if crate::factory::sniff_container_from_source(&mut source)?
         == Some(ContainerFormat::Wav)
     {
@@ -147,7 +153,7 @@ where
         probe_hint.with_extension(ext);
     }
 
-    let meta_opts = MetadataOptions::default();
+    let meta_opts = crate::metadata::options();
 
     tracing::debug!(hint = ?config.hint, seek_enabled, "Probing format");
     let format_reader = if wav_block_align.is_none() {
@@ -173,6 +179,7 @@ where
     }
 
     Ok(ReaderBootstrap {
+        metadata,
         byte_len_handle,
         byte_pos_handle,
         format_reader,
@@ -192,7 +199,7 @@ fn create_reader_for_container(
         ContainerFormat::Mp4 => {
             let mut hint = Hint::new();
             hint.with_extension("mp4");
-            let meta_opts = MetadataOptions::default();
+            let meta_opts = crate::metadata::options();
             let format_reader = get_probe_without_wave()
                 .probe(&hint, mss, format_opts, meta_opts)
                 .map_err(DecodeError::backend)?;

@@ -4488,11 +4488,99 @@ public func FfiConverterTypeFfiItemLoadResult_lower(_ value: FfiItemLoadResult) 
 
 
 /**
+ * Sanitized container tags exposed by an item snapshot.
+ */
+public struct FfiTrackMetadata: Equatable, Hashable {
+    public let album: String?
+    public let albumArtist: String?
+    public let artist: String?
+    public let artwork: Data?
+    public let artworkMime: String?
+    public let bpm: Float?
+    public let initialKey: String?
+    public let replaygainAlbumGainDb: Float?
+    public let replaygainTrackGainDb: Float?
+    public let title: String?
+    public let trackNumber: UInt32?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(album: String?, albumArtist: String?, artist: String?, artwork: Data?, artworkMime: String?, bpm: Float?, initialKey: String?, replaygainAlbumGainDb: Float?, replaygainTrackGainDb: Float?, title: String?, trackNumber: UInt32?) {
+        self.album = album
+        self.albumArtist = albumArtist
+        self.artist = artist
+        self.artwork = artwork
+        self.artworkMime = artworkMime
+        self.bpm = bpm
+        self.initialKey = initialKey
+        self.replaygainAlbumGainDb = replaygainAlbumGainDb
+        self.replaygainTrackGainDb = replaygainTrackGainDb
+        self.title = title
+        self.trackNumber = trackNumber
+    }
+}
+
+#if compiler(>=6)
+extension FfiTrackMetadata: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeFfiTrackMetadata: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> FfiTrackMetadata {
+        return
+            try FfiTrackMetadata(
+                album: FfiConverterOptionString.read(from: &buf),
+                albumArtist: FfiConverterOptionString.read(from: &buf),
+                artist: FfiConverterOptionString.read(from: &buf),
+                artwork: FfiConverterOptionData.read(from: &buf),
+                artworkMime: FfiConverterOptionString.read(from: &buf),
+                bpm: FfiConverterOptionFloat.read(from: &buf),
+                initialKey: FfiConverterOptionString.read(from: &buf),
+                replaygainAlbumGainDb: FfiConverterOptionFloat.read(from: &buf),
+                replaygainTrackGainDb: FfiConverterOptionFloat.read(from: &buf),
+                title: FfiConverterOptionString.read(from: &buf),
+                trackNumber: FfiConverterOptionUInt32.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: FfiTrackMetadata, into buf: inout [UInt8]) {
+        FfiConverterOptionString.write(value.album, into: &buf)
+        FfiConverterOptionString.write(value.albumArtist, into: &buf)
+        FfiConverterOptionString.write(value.artist, into: &buf)
+        FfiConverterOptionData.write(value.artwork, into: &buf)
+        FfiConverterOptionString.write(value.artworkMime, into: &buf)
+        FfiConverterOptionFloat.write(value.bpm, into: &buf)
+        FfiConverterOptionString.write(value.initialKey, into: &buf)
+        FfiConverterOptionFloat.write(value.replaygainAlbumGainDb, into: &buf)
+        FfiConverterOptionFloat.write(value.replaygainTrackGainDb, into: &buf)
+        FfiConverterOptionString.write(value.title, into: &buf)
+        FfiConverterOptionUInt32.write(value.trackNumber, into: &buf)
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeFfiTrackMetadata_lift(_ buf: RustBuffer) throws -> FfiTrackMetadata {
+    return try FfiConverterTypeFfiTrackMetadata.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeFfiTrackMetadata_lower(_ value: FfiTrackMetadata) -> RustBuffer {
+    return FfiConverterTypeFfiTrackMetadata.lower(value)
+}
+
+/**
  * Snapshot of everything an item knows about itself. One getter so a
  * caller reads a consistent set instead of three independently locked
  * values.
  */
 public struct FfiItemState: Equatable, Hashable {
+    public let metadata: FfiTrackMetadata
     public let status: FfiItemStatus
     /**
      * Playable duration once the metadata layer answers.
@@ -4503,10 +4591,11 @@ public struct FfiItemState: Equatable, Hashable {
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(status: FfiItemStatus,
+    public init(metadata: FfiTrackMetadata, status: FfiItemStatus,
         /**
          * Playable duration once the metadata layer answers.
          */durationSeconds: Double?, failure: FfiSourceFailure?, loadedRanges: [FfiTimeRange]) {
+        self.metadata = metadata
         self.status = status
         self.durationSeconds = durationSeconds
         self.failure = failure
@@ -4529,6 +4618,7 @@ public struct FfiConverterTypeFfiItemState: FfiConverterRustBuffer {
     public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> FfiItemState {
         return
             try FfiItemState(
+                metadata: FfiConverterTypeFfiTrackMetadata.read(from: &buf),
                 status: FfiConverterTypeFfiItemStatus.read(from: &buf),
                 durationSeconds: FfiConverterOptionDouble.read(from: &buf),
                 failure: FfiConverterOptionTypeFfiSourceFailure.read(from: &buf),
@@ -4537,6 +4627,7 @@ public struct FfiConverterTypeFfiItemState: FfiConverterRustBuffer {
     }
 
     public static func write(_ value: FfiItemState, into buf: inout [UInt8]) {
+        FfiConverterTypeFfiTrackMetadata.write(value.metadata, into: &buf)
         FfiConverterTypeFfiItemStatus.write(value.status, into: &buf)
         FfiConverterOptionDouble.write(value.durationSeconds, into: &buf)
         FfiConverterOptionTypeFfiSourceFailure.write(value.failure, into: &buf)
@@ -7451,6 +7542,8 @@ public enum FfiItemEvent: Equatable, Hashable {
 
 
 
+    case trackMetadataChanged(metadata: FfiTrackMetadata
+    )
 }
 
 #if compiler(>=6)
@@ -7585,6 +7678,9 @@ public struct FfiConverterTypeFfiItemEvent: FfiConverterRustBuffer {
         )
 
         case 41: return .drmSegmentDecryptFailed(variant: try FfiConverterUInt32.read(from: &buf), segmentIndex: try FfiConverterUInt32.read(from: &buf), detail: try FfiConverterString.read(from: &buf)
+        )
+
+        case 42: return .trackMetadataChanged(metadata: try FfiConverterTypeFfiTrackMetadata.read(from: &buf)
         )
 
         default: throw UniffiInternalError.unexpectedEnumCase
@@ -7865,6 +7961,10 @@ public struct FfiConverterTypeFfiItemEvent: FfiConverterRustBuffer {
             FfiConverterUInt32.write(segmentIndex, into: &buf)
             FfiConverterString.write(detail, into: &buf)
 
+
+        case let .trackMetadataChanged(metadata):
+            writeInt(&buf, Int32(42))
+            FfiConverterTypeFfiTrackMetadata.write(metadata, into: &buf)
         }
     }
 }
@@ -8398,6 +8498,8 @@ public enum FfiPlayerEvent: Equatable, Hashable {
 
 
 
+    case trackMetadataChanged(itemId: TrackId
+    )
 }
 
 #if compiler(>=6)
@@ -8520,6 +8622,9 @@ public struct FfiConverterTypeFfiPlayerEvent: FfiConverterRustBuffer {
         )
 
         case 38: return .assetEvicted(assetRoot: try FfiConverterString.read(from: &buf), reason: try FfiConverterTypeFfiEvictReason.read(from: &buf)
+        )
+
+        case 39: return .trackMetadataChanged(itemId: try FfiConverterTypeTrackId.read(from: &buf)
         )
 
         default: throw UniffiInternalError.unexpectedEnumCase
@@ -8728,6 +8833,10 @@ public struct FfiConverterTypeFfiPlayerEvent: FfiConverterRustBuffer {
             FfiConverterString.write(assetRoot, into: &buf)
             FfiConverterTypeFfiEvictReason.write(reason, into: &buf)
 
+
+        case let .trackMetadataChanged(itemId):
+            writeInt(&buf, Int32(39))
+            FfiConverterTypeTrackId.write(itemId, into: &buf)
         }
     }
 }
@@ -10066,6 +10175,30 @@ fileprivate struct FfiConverterOptionFloat: FfiConverterRustBuffer {
         switch try readInt(&buf) as Int8 {
         case 0: return nil
         case 1: return try FfiConverterFloat.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionData: FfiConverterRustBuffer {
+    typealias SwiftType = Data?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterData.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterData.read(from: &buf)
         default: throw UniffiInternalError.unexpectedOptionalTag
         }
     }

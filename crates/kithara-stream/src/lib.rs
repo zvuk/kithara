@@ -23,9 +23,7 @@ pub use activity::{Activity, ActivityWriter};
 pub use error::{SourceError, StreamError, StreamResult, net_refusal};
 pub use hooks::{BoxedEventSink, ReaderChunkSignal, ReaderEventSink, ReaderSeekSignal};
 pub use kithara_storage::WaitOutcome;
-pub use media::{
-    AudioCodec, ContainerFormat, MediaInfo, ResourceMetadata, id3v2_tag_len, needs_exact_byte_sizes,
-};
+pub use media::{AudioCodec, ContainerFormat, MediaInfo, id3v2_tag_len, needs_exact_byte_sizes};
 pub use playhead::{CachedSpan, ChunkPosition, PlayheadRead, PlayheadState, PlayheadWrite};
 pub use preroll::PrerollHint;
 pub use profile::{ReaderInput, ReaderProfile, ReaderWarmup};

@@ -707,6 +707,7 @@ where
 
     delegate::delegate! {
         to self.decoder {
+            fn metadata(&self) -> crate::TrackMetadata;
             fn encoder_delay(&self) -> Option<crate::delay::EncoderDelay>;
             fn delay_profile(&self) -> Option<crate::delay::DelayProfile>;
             fn flush_reader_signals(&mut self);

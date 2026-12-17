@@ -108,7 +108,7 @@ async fn extensionless_playlist_probe_reuses_the_entry_get(
     let metadata = Resource::probe_metadata(config(server.url("/stream?id=123")), pools())
         .await
         .expect("playlist metadata");
-    assert_eq!(metadata.duration(), Some(Duration::from_secs(2)));
+    assert_eq!(metadata.duration, Some(Duration::from_secs(2)));
     assert_eq!(count(&requests, &Method::GET, "/stream"), 1);
     assert_eq!(count(&requests, &Method::GET, "/media.m3u8"), 1);
     assert!(requests.lock().keys().all(|(method, _)| method != "HEAD"));
@@ -121,7 +121,7 @@ async fn redirected_playlist_uses_the_effective_base_url() {
     let metadata = Resource::probe_metadata(config(server.url("/stream")), pools())
         .await
         .expect("redirected metadata");
-    assert_eq!(metadata.duration(), Some(Duration::from_secs(2)));
+    assert_eq!(metadata.duration, Some(Duration::from_secs(2)));
     assert_eq!(count(&requests, &Method::GET, "/stream"), 1);
     assert_eq!(count(&requests, &Method::GET, "/final/entry"), 1);
     assert_eq!(count(&requests, &Method::GET, "/final/media.m3u8"), 1);
@@ -443,7 +443,7 @@ async fn cross_origin_hls_redirect_drops_credentials_on_followup_requests() {
     let metadata = Resource::probe_metadata(input, pools())
         .await
         .expect("redirected HLS metadata");
-    assert_eq!(metadata.duration(), Some(Duration::from_secs(2)));
+    assert_eq!(metadata.duration, Some(Duration::from_secs(2)));
     assert_eq!(media_requests.load(Ordering::SeqCst), 1);
 }
 
@@ -670,8 +670,8 @@ async fn concurrent_extensionless_hls_probes_agree_on_hls() {
     let second_meta = second_result
         .expect("second probe task")
         .expect("second probe resolves HLS");
-    assert_eq!(first_meta.duration(), Some(Duration::from_secs(2)));
-    assert_eq!(second_meta.duration(), Some(Duration::from_secs(2)));
+    assert_eq!(first_meta.duration, Some(Duration::from_secs(2)));
+    assert_eq!(second_meta.duration, Some(Duration::from_secs(2)));
     assert_eq!(
         count(&requests, &Method::GET, "/stream"),
         1,

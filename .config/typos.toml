@@ -46,6 +46,8 @@ aspec = "aspec"
 pendings = "pendings"
 Anc = "Anc"
 lod = "lod"
+TPE = "TPE"
+TKE = "TKE"
 
 [files]
 extend-exclude = [

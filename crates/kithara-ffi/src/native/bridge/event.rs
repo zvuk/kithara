@@ -95,6 +95,16 @@ impl Router {
     /// Forward a queue event to the player observer. A status change is
     /// applied to its item first, and is dropped when the item is gone.
     fn dispatch_queue_event(&self, event: &QueueEvent) {
+        if let QueueEvent::TrackMetadataChanged { id } = event
+            && let Some(entry) = self.queue.as_ref().and_then(|queue| queue.track(*id))
+        {
+            let item = self.items.lock().get(id).cloned();
+            if let Some(item) = item {
+                item.deliver(FfiItemEvent::TrackMetadataChanged {
+                    metadata: crate::types::FfiTrackMetadata::from(entry.metadata()),
+                });
+            }
+        }
         if let QueueEvent::TrackStatusChanged { id, status } = event {
             let Some(item) = self.items.lock().get(id).cloned() else {
                 return;
@@ -449,6 +459,58 @@ mod tests {
         item.add_observer(item_observer);
         items.lock().insert(item.track_id(), item.clone());
         (item, observer)
+    }
+
+    struct RegistryReadingObserver {
+        items: Arc<Mutex<ItemRegistry>>,
+        seen: Mutex<bool>,
+    }
+
+    impl ItemObserver for RegistryReadingObserver {
+        fn on_event(&self, event: FfiItemEvent) {
+            if matches!(event, FfiItemEvent::TrackMetadataChanged { .. }) {
+                let items = self
+                    .items
+                    .try_lock()
+                    .expect("metadata callback may reenter the registry");
+                assert!(!items.is_empty());
+                drop(items);
+                *self.seen.lock() = true;
+            }
+        }
+    }
+
+    #[kithara::test]
+    fn metadata_observers_can_reenter_the_item_registry() {
+        crate::mock::offline();
+        let owner = crate::native::session::insert_with(|worker, host| {
+            FfiQueue::new(
+                QueueConfig::with_factory(native_pools::factory(host.settings()))
+                    .prep(ResourcePrep::builder().worker(worker).build())
+                    .should_autoplay(false)
+                    .build(),
+            )
+        })
+        .expect("fixture queue");
+        let items = Arc::new(Mutex::new(ItemRegistry::default()));
+        let item = AudioPlayerItem::new(FfiItemConfig::for_test("/metadata-registry-test.wav"));
+        items.lock().insert(item.track_id(), Arc::clone(&item));
+        owner
+            .control()
+            .append_with_id(item.track_id(), item.url())
+            .expect("queued item");
+        let observer = Arc::new(RegistryReadingObserver {
+            items: Arc::clone(&items),
+            seen: Mutex::new(false),
+        });
+        item.add_observer(observer.clone() as Arc<dyn ItemObserver>);
+        routed_to(&items, None)
+            .with_queue(owner.control().clone())
+            .dispatch_queue_event(&QueueEvent::TrackMetadataChanged {
+                id: item.track_id(),
+            });
+        assert!(*observer.seen.lock());
+        items.lock().clear();
     }
 
     #[kithara::test]

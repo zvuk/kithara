@@ -71,6 +71,10 @@ pub(crate) fn encode(event: &FfiPlayerEvent) -> JsValue {
             set_opt_id(&obj, "item_id", *item_id);
             set_failure(&obj, FAILURE, failure);
         }
+        FfiPlayerEvent::TrackMetadataChanged { item_id } => {
+            set_str(&obj, KIND, "TrackMetadataChanged");
+            set_opt_id(&obj, "item_id", Some(*item_id));
+        }
         FfiPlayerEvent::TrackStatusChanged { item_id, status } => {
             set_str(&obj, KIND, "TrackStatusChanged");
             set_f64(

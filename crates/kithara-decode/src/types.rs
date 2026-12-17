@@ -74,25 +74,63 @@ impl GaplessProfile {
 ///
 /// Intentionally without `#[non_exhaustive]`: downstream fixtures and
 /// processors construct this stable optional-field value with struct literals.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct TrackMetadata {
     /// Album name.
     pub album: Option<String>,
+    /// Album artist.
+    pub album_artist: Option<String>,
     /// Artist name.
     pub artist: Option<String>,
     /// Album artwork bytes.
     pub artwork: Option<Arc<Vec<u8>>>,
+    /// Media type of the embedded artwork.
+    pub artwork_mime: Option<String>,
+    /// Tempo in beats per minute.
+    pub bpm: Option<f32>,
+    /// Initial musical key.
+    pub initial_key: Option<String>,
+    /// Album `ReplayGain` in decibels.
+    pub replaygain_album_gain_db: Option<f32>,
+    /// Track `ReplayGain` in decibels.
+    pub replaygain_track_gain_db: Option<f32>,
     /// Track title.
     pub title: Option<String>,
+    /// Track number within the album.
+    pub track_number: Option<u32>,
 }
 
 impl TrackMetadata {
     /// Fill unknown fields from another metadata snapshot, preserving every
-    /// field already supplied by this snapshot.
+    /// field already supplied by this snapshot. Artwork bytes and their media
+    /// type are inherited together, only when this snapshot has no artwork.
     pub fn fill_missing_from(&mut self, missing: &Self) {
         self.album = self.album.take().or_else(|| missing.album.clone());
         self.artist = self.artist.take().or_else(|| missing.artist.clone());
-        self.artwork = self.artwork.take().or_else(|| missing.artwork.clone());
+        if self.artwork.is_none() {
+            self.artwork = missing.artwork.clone();
+            self.artwork_mime = missing
+                .artwork
+                .as_ref()
+                .and(missing.artwork_mime.as_ref())
+                .cloned();
+        }
+        self.album_artist = self
+            .album_artist
+            .take()
+            .or_else(|| missing.album_artist.clone());
+        self.track_number = self.track_number.or(missing.track_number);
+        self.bpm = self.bpm.or(missing.bpm);
+        self.initial_key = self
+            .initial_key
+            .take()
+            .or_else(|| missing.initial_key.clone());
+        self.replaygain_track_gain_db = self
+            .replaygain_track_gain_db
+            .or(missing.replaygain_track_gain_db);
+        self.replaygain_album_gain_db = self
+            .replaygain_album_gain_db
+            .or(missing.replaygain_album_gain_db);
         self.title = self.title.take().or_else(|| missing.title.clone());
     }
 }

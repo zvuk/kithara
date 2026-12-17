@@ -43,6 +43,9 @@ open class KitharaPlayerItem: KitharaPlayerItemProtocol, @unchecked Sendable {
     /// Typed source failure from the latest item state, when loading or playback has failed.
     public nonisolated var failure: SourceFailure? { _inner.state().failure.map(SourceFailure.init(ffi:)) }
 
+    /// Tags resolved during source preparation or playback.
+    public nonisolated var metadata: TrackMetadata { _inner.state().metadata }
+
     // MARK: - Event stream
 
     private let _eventSubject: PassthroughSubject<ItemEvent, Never>

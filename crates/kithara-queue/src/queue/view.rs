@@ -2,7 +2,7 @@ use arc_swap::ArcSwap;
 use kithara_audio::AudioObserver;
 use kithara_bufpool::HasPool;
 use kithara_events::{EventReceiver, EventSet, TrackId};
-use kithara_platform::sync::Arc;
+use kithara_platform::{sync::Arc, time::Duration};
 use kithara_play::{
     DeckMixSettings, DeckMixerConfig, DeckSnapshot, EngineLoadSnapshot, LayoutRevision, Player,
     PlayerStatus, Position, SlotSnapshot, Track, TrackFactory, TrackSettings, TrackSnapshot,
@@ -42,6 +42,10 @@ where
     S: HasPool<u8> + Send + Sync + 'static,
 {
     pub current: Option<TrackId>,
+    /// Sum of known track durations, maintained by the track store.
+    pub total_duration: Duration,
+    /// Longest known track duration.
+    pub max_duration: Option<Duration>,
     pub(super) upcoming: Option<TrackId>,
     pub track: Option<TrackSnapshot>,
     follows_host: Option<bool>,
@@ -97,6 +101,8 @@ where
     ) -> Self {
         Self(Arc::new(ArcSwap::from_pointee(QueueSnapshot {
             current: None,
+            total_duration: tracks.total_duration(),
+            max_duration: tracks.max_duration(),
             upcoming: None,
             track: None,
             follows_host: None,
@@ -185,6 +191,8 @@ where
         };
         QueueSnapshot {
             current: self.current,
+            total_duration: self.tracks.total_duration(),
+            max_duration: self.tracks.max_duration(),
             upcoming,
             track,
             follows_host,
@@ -574,6 +582,34 @@ mod tests {
         QueueConfig,
         test_pools::{TestPools, pools},
     };
+
+    #[kithara::test]
+    fn published_duration_aggregates_remain_immutable_across_edits() {
+        let prep = ResourcePrep::builder()
+            .worker(PlayWorker::new(PlayWorkerConfig::builder(pools()).build()))
+            .build();
+        let mut queue: Queue<TestPools> = Queue::new(QueueConfig::builder().prep(prep).build());
+        let id = TrackId(1);
+        queue.tracks.records_mut().push(TrackRecord::new(
+            id,
+            "song".into(),
+            "https://x/song.mp3".into(),
+            Duration::ZERO,
+        ));
+        queue
+            .tracks
+            .known_duration(id, Some(Duration::from_secs(15)));
+        queue.publish();
+        let before = queue.view.read();
+        assert_eq!(before.total_duration, Duration::from_secs(15));
+        assert_eq!(before.max_duration, Some(Duration::from_secs(15)));
+        queue.tracks.remove(0);
+        queue.publish();
+        let after = queue.view.read();
+        assert_eq!(after.total_duration, Duration::ZERO);
+        assert_eq!(after.max_duration, None);
+        assert_eq!(before.total_duration, Duration::from_secs(15));
+    }
 
     fn view_of(frontier: f64, cached: f64) -> PlaybackView {
         let prep = ResourcePrep::builder()

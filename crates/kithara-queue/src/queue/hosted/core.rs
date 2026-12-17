@@ -184,9 +184,9 @@ where
             let seq = receipt.seq();
             Self::settle_source(&mut parked.track, receipt, out);
             parked.load = Some(LoadState::Attaching(seq));
-            let metadata = parked.track.snapshot().as_ref().metadata.clone();
+            let snapshot = parked.track.snapshot();
             if !leaving {
-                self.announce_loaded(id, &metadata);
+                self.announce_loaded(snapshot.as_ref());
             }
         } else {
             self.classify_load(id, leaving, false, receipt.outcome());

@@ -1,5 +1,8 @@
 package com.kithara
 
+/** Sanitized track tags resolved by the decoder. */
+typealias TrackMetadata = com.kithara.ffi.FfiTrackMetadata
+
 /**
  * Playback readiness state exposed to Android clients.
  */
@@ -31,6 +34,7 @@ enum class ItemStatus {
 /**
  * Snapshot of player state for Compose, ViewModel, or Flow consumers.
  *
+ * @property metadata Resolved track tags, absent before the first snapshot.
  * @property loadedRanges Buffered ranges expressed as `[start, start + duration)`.
  * @property currentTime Current playback position in seconds.
  * @property duration Total item duration in seconds, if known.
@@ -62,6 +66,7 @@ data class PlayerState(
  * @property status Current item readiness status.
  */
 data class ItemState(
+    val metadata: TrackMetadata? = null,
     val loadedRanges: List<ItemLoadedRange> = emptyList(),
     val duration: Double? = null,
     val error: KitharaError? = null,
@@ -92,6 +97,7 @@ data class KitharaVariant(
 )
 
 sealed interface KitharaItemEvent {
+    data class TrackMetadataChanged(val metadata: TrackMetadata) : KitharaItemEvent
     data class VariantsDiscovered(val variants: List<KitharaVariant>) : KitharaItemEvent
     data class VariantSelected(val variant: KitharaVariant) : KitharaItemEvent
     data class VariantApplied(val variant: KitharaVariant) : KitharaItemEvent
@@ -110,6 +116,9 @@ sealed interface KitharaPlayerEvent {
 
     /** An item was removed from the queue outside an explicit client-side remove call. */
     data class QueueItemRemoved(val itemId: String) : KitharaPlayerEvent
+
+    /** Tags for a queued track changed. */
+    data class TrackMetadataChanged(val itemId: String) : KitharaPlayerEvent
 
     /** The loading/playback status of a queued track changed. */
     data class TrackStatusChanged(val itemId: String, val status: TrackStatus) : KitharaPlayerEvent

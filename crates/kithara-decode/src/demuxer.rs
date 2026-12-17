@@ -16,6 +16,11 @@ pub(crate) trait Demuxer: Send {
     /// total, mp4 `mvhd`, …); `None` for live or unbounded streams.
     fn duration(&self) -> Option<crate::DecoderDuration>;
 
+    /// Sanitized container tags captured once during open.
+    fn metadata(&self) -> crate::TrackMetadata {
+        crate::TrackMetadata::default()
+    }
+
     fn input_state(&self) -> InputState {
         InputState::Idle
     }

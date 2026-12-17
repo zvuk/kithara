@@ -6,7 +6,6 @@ use http::{Request, Response};
 use kithara_assets::{AcquisitionResult, AssetResource, AssetStore, StorageBackend, WriteSide};
 use kithara_audio::AudioObserverSlot;
 use kithara_command::{ScopedReceipt, Seq};
-use kithara_decode::TrackMetadata;
 use kithara_download::{Downloader, DownloaderConfig};
 use kithara_events::TrackId;
 use kithara_net::{HttpBody, HttpClient, HttpTransport, NetError, NetOptions};
@@ -305,7 +304,7 @@ pub(crate) fn synthetic_loaded(
         src: src.into(),
         playhead: packets.playhead(),
         abr: None,
-        metadata: TrackMetadata::default(),
+        metadata: Box::default(),
     };
     (kithara_render::mock::loaded(seq, opened), packets)
 }
