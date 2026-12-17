@@ -19,7 +19,7 @@ fn extract<R: Read + Seek + ?Sized>(source: &mut R) -> io::Result<TrackMetadata>
     super::extract::extract(source, &pools())
 }
 
-fn id3(frames: &[(&str, &[u8])]) -> Vec<u8> {
+fn id3_body(frames: &[(&str, &[u8])]) -> Vec<u8> {
     let mut body = Vec::new();
     for (name, data) in frames {
         body.extend_from_slice(name.as_bytes());
@@ -31,13 +31,64 @@ fn id3(frames: &[(&str, &[u8])]) -> Vec<u8> {
         body.extend_from_slice(&[0, 0]);
         body.extend_from_slice(data);
     }
-    let size = u32::try_from(body.len()).expect("fixture size");
-    let mut bytes = b"ID3\x03\0\0".to_vec();
-    for shift in [21, 14, 7, 0] {
-        bytes.push(u8::try_from((size >> shift) & 127).expect("synchsafe byte"));
-    }
-    bytes.extend(body);
+    body
+}
+
+fn synchsafe(size: u32) -> [u8; 4] {
+    [21, 14, 7, 0].map(|shift| u8::try_from((size >> shift) & 127).expect("synchsafe byte"))
+}
+
+fn id3_tag(version: u8, flags: u8, body: &[u8]) -> Vec<u8> {
+    let mut bytes = b"ID3".to_vec();
+    bytes.extend_from_slice(&[version, 0, flags]);
+    bytes.extend(synchsafe(u32::try_from(body.len()).expect("fixture size")));
+    bytes.extend_from_slice(body);
     bytes
+}
+
+fn id3(frames: &[(&str, &[u8])]) -> Vec<u8> {
+    id3_tag(3, 0, &id3_body(frames))
+}
+
+/// `ID3v2.3` unsynchronisation: `0` follows every `0xff` that ends the bytes or
+/// precedes `0` or a byte from `0xe0`, so the body holds no MPEG sync word.
+fn unsynchronize(bytes: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(bytes.len());
+    for (index, &byte) in bytes.iter().enumerate() {
+        out.push(byte);
+        if byte == 0xff
+            && bytes
+                .get(index + 1)
+                .is_none_or(|next| *next == 0 || *next >= 0xe0)
+        {
+            out.push(0);
+        }
+    }
+    out
+}
+
+/// An `ID3v2.3` tag that unsynchronises its whole body; frame sizes stay those
+/// of the plain frames.
+fn id3_unsynchronized(frames: &[(&str, &[u8])]) -> Vec<u8> {
+    id3_tag(3, 0x80, &unsynchronize(&id3_body(frames)))
+}
+
+/// An `ID3v2.4` tag whose frames unsynchronise one by one, each flag set and
+/// each size counting its escaped bytes.
+fn id3_v4(frames: &[(&str, &[u8], bool)]) -> Vec<u8> {
+    let mut body = Vec::new();
+    for (name, data, unsync) in frames {
+        let data = if *unsync {
+            unsynchronize(data)
+        } else {
+            data.to_vec()
+        };
+        body.extend_from_slice(name.as_bytes());
+        body.extend(synchsafe(u32::try_from(data.len()).expect("fixture size")));
+        body.extend_from_slice(&[0, if *unsync { 2 } else { 0 }]);
+        body.extend_from_slice(&data);
+    }
+    id3_tag(4, 0, &body)
 }
 
 fn atom(kind: [u8; 4], bytes: &[u8]) -> Vec<u8> {
@@ -74,20 +125,58 @@ fn utf16_tags_preserve_bom_order_and_replace_unpaired_surrogates() {
     assert_eq!(tags.artist.as_deref(), Some("A\u{fffd}B"));
 }
 
-#[kithara::test]
-fn id3_unsynchronization_compacts_pooled_picture_bytes() {
+fn jpeg_picture() -> Vec<u8> {
     let mut picture = b"\x03image/jpeg\0\x03\0".to_vec();
-    for &byte in JPEG {
-        picture.push(byte);
-        if byte == 0xff {
-            picture.push(0);
-        }
-    }
-    let mut bytes = id3(&[("APIC", &picture)]);
-    bytes[5] = 0x80;
+    picture.extend(JPEG);
+    picture
+}
+
+#[kithara::test]
+fn id3_tag_unsynchronization_keeps_picture_bytes_and_following_frames() {
+    let bytes = id3_unsynchronized(&[
+        ("APIC", &jpeg_picture()),
+        ("TIT2", b"\x03Title"),
+        ("TPE1", b"\x03Artist"),
+    ]);
     let tags = extract(&mut Cursor::new(bytes)).expect("extract");
     assert_eq!(tags.artwork.as_deref().map(Vec::as_slice), Some(JPEG));
     assert_eq!(tags.artwork_mime.as_deref(), Some("image/jpeg"));
+    assert_eq!(tags.title.as_deref(), Some("Title"));
+    assert_eq!(tags.artist.as_deref(), Some("Artist"));
+}
+
+#[kithara::test]
+fn id3_tag_unsynchronization_reads_an_escaped_frame_size() {
+    // A frame of 0xff00 bytes: the `0xff` of its size field precedes `0`, so
+    // the tag-level unsynchronisation pads it and the header grows a byte.
+    let mut title = vec![3u8];
+    title.resize(0xff00, b'A');
+    let bytes = id3_unsynchronized(&[("TIT2", &title), ("TPE1", b"\x03Artist")]);
+    let tags = extract(&mut Cursor::new(bytes)).expect("extract");
+    assert_eq!(tags.title.as_deref().map(str::len), Some(0xfeff));
+    assert_eq!(tags.artist.as_deref(), Some("Artist"));
+}
+
+#[kithara::test]
+fn id3_tag_unsynchronization_skips_oversized_artwork_and_keeps_tags() {
+    let mut picture = b"\x03image/jpeg\0\x03\0\xff\x00\xff\xe0".to_vec();
+    picture.resize(MAX_EMBEDDED_ARTWORK_BYTES + 64 * 1024 + 1, 0x41);
+    let bytes = id3_unsynchronized(&[("APIC", &picture), ("TIT2", b"\x03Title")]);
+    let tags = extract(&mut Cursor::new(bytes)).expect("extract");
+    assert!(tags.artwork.is_none());
+    assert_eq!(tags.title.as_deref(), Some("Title"));
+}
+
+#[kithara::test]
+fn id3_v4_frame_unsynchronization_stays_per_frame() {
+    let bytes = id3_v4(&[
+        ("APIC", &jpeg_picture(), true),
+        ("TIT2", b"\x03Title", false),
+    ]);
+    let tags = extract(&mut Cursor::new(bytes)).expect("extract");
+    assert_eq!(tags.artwork.as_deref().map(Vec::as_slice), Some(JPEG));
+    assert_eq!(tags.artwork_mime.as_deref(), Some("image/jpeg"));
+    assert_eq!(tags.title.as_deref(), Some("Title"));
 }
 
 #[kithara::test]

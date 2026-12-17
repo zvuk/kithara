@@ -59,12 +59,18 @@ impl<R: Read + Seek + ?Sized, S: HasPool<u8>> Reader<'_, R, S> {
     }
 
     pub(super) fn bytes(&mut self, size: usize) -> io::Result<ByteBuffer> {
+        let mut bytes = self.spare(size)?;
+        self.read(&mut bytes)?;
+        Ok(bytes)
+    }
+
+    /// A pooled buffer of `size` bytes for a caller that fills it through
+    /// `Self::read` itself.
+    pub(super) fn spare(&self, size: usize) -> io::Result<ByteBuffer> {
         if u64::try_from(size).map_err(invalid)? > self.left {
             return Err(invalid("metadata read budget"));
         }
-        let mut bytes = self.pools.get_with_len::<u8>(size).map_err(invalid)?;
-        self.read(&mut bytes)?;
-        Ok(bytes)
+        self.pools.get_with_len::<u8>(size).map_err(invalid)
     }
 
     fn scan(&mut self, mut origin: u64) -> io::Result<()> {

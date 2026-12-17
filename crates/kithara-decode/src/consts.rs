@@ -106,3 +106,6 @@ pub(crate) const MAX_EMBEDDED_ARTWORK_BYTES: usize = 2 * 1024 * 1024;
 /// Total bytes read by the optional metadata extractor per open.
 #[cfg(any(symphonia_demuxer, test))]
 pub(crate) const MAX_METADATA_READ_BYTES: u64 = 4 * 1024 * 1024;
+/// Source bytes one step through an unsynchronised `ID3` tag reads at most.
+#[cfg(any(symphonia_demuxer, test))]
+pub(crate) const ID3_UNSYNCHRONISED_RUN_BYTES: usize = 8 * 1024;
