@@ -1412,8 +1412,12 @@ async fn concurrent_probe_follower_preserves_typed_http_failure_classification(
         time::timeout(TEST_DEADLINE, future::join(writer, follower))
             .await
             .expect("both concurrent probes must settle");
-    let writer_err = writer_result.expect_err("writer must observe refused fetch");
-    let follower_err = follower_result.expect_err("follower must observe refused fetch");
+    let Err(writer_err) = writer_result else {
+        panic!("writer must observe refused fetch");
+    };
+    let Err(follower_err) = follower_result else {
+        panic!("follower must observe refused fetch");
+    };
 
     assert_eq!(
         SourceFailure::classify(&writer_err).kind,
