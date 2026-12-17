@@ -86,7 +86,7 @@ fn validate_partial_response(requested: &RangeSpec, headers: &Headers, url: &Url
     let interval_matches = parsed.start == requested.start
         && parsed.end >= parsed.start
         && requested.end.is_none_or(|end| parsed.end <= end)
-        && parsed.total.is_some_and(|total| total > parsed.end);
+        && parsed.total.is_none_or(|total| total > parsed.end);
     if !interval_matches {
         return Err(NetError::Decode(format!(
             "partial response for range {requested} at {url} returned content-range {raw}"
@@ -198,16 +198,13 @@ mod tests {
     }
 
     #[kithara::test(native)]
-    fn partial_range_rejects_an_unknown_total() {
+    fn partial_range_accepts_an_unknown_total() {
         let mut headers = Headers::default();
         headers.insert("content-length", "8");
         headers.insert("content-range", "bytes 8-15/*");
         let range = RangeSpec::new(8, Some(15));
 
-        assert!(matches!(
-            validate_range_response(206, Some(&range), &headers, &test_url()),
-            Err(NetError::Decode(_))
-        ));
+        assert!(validate_range_response(206, Some(&range), &headers, &test_url()).is_ok());
     }
 
     #[kithara::test(native)]

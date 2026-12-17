@@ -10,6 +10,7 @@ mod lifecycle;
 mod meter;
 #[cfg(all(not(target_arch = "wasm32"), test))]
 pub(crate) mod mock;
+pub(crate) mod prefetch;
 mod slots;
 mod state;
 #[cfg(all(test, not(target_arch = "wasm32")))]

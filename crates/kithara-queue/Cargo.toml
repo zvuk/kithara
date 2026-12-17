@@ -76,6 +76,7 @@ getrandom = { workspace = true, features = ["wasm_js"] }
 [dev-dependencies]
 kithara-audio = { workspace = true, features = ["mock"] }
 kithara-bufpool = { workspace = true }
+kithara-file = { workspace = true, default-features = false }
 kithara-host = { workspace = true, features = ["offline"] }
 kithara-platform = { workspace = true, features = ["tokio-rt-multi-thread"] }
 kithara-play = { workspace = true, default-features = false, features = ["mock"] }
@@ -93,6 +94,7 @@ kithara-test-utils = { path = "../kithara-test-utils", features = ["http-server"
 async-trait = { workspace = true }
 axum = { workspace = true }
 bytes = { workspace = true }
+futures = { workspace = true }
 http = { workspace = true }
 serde_yaml_ng = { workspace = true }
 

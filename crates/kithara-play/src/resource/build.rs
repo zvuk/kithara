@@ -1,11 +1,16 @@
+use kithara_assets::{ResourceKey, ResourceLease};
 use kithara_audio::{AudioConfig, AudioObserver, ResamplerBackend};
 use kithara_bufpool::{HasPool, PoolRegion};
 use kithara_decode::DecodeError;
-use kithara_file::{FileConfig, FileSrc};
+use kithara_file::{File, FileConfig, FileSrc};
 use kithara_hls::HlsConfig;
+use kithara_platform::{CancelScope, CancelToken};
 use url::Url;
 
-use super::{ResourceConfig, ResourceSrc};
+use super::{
+    ResourceConfig, ResourceSrc, SourceType,
+    source::{ResolvedSource, resolve_source},
+};
 
 fn derive_remote_file_hint(url: &Url) -> Option<String> {
     url.path_segments()
@@ -60,6 +65,64 @@ where
     }
 }
 
+impl<S, B: Default + Send + Sync> ResourceConfig<S, B>
+where
+    S: HasPool<u8> + Send + Sync + 'static,
+{
+    /// Storage identity of the file session a [`prefetch`](Self::prefetch) of
+    /// this source claims, or `None` when the source is local, known to be
+    /// HLS, or has no valid storage identity.
+    ///
+    /// An HTTP candidate's session is claimed before its protocol is resolved,
+    /// so this is the identity playback takes over when it starts the track.
+    #[must_use]
+    pub fn prefetch_key(&self) -> Option<ResourceKey> {
+        if !matches!(SourceType::detect(&self.src), Ok(SourceType::RemoteFile(_))) {
+            return None;
+        }
+        self.build_file_stream_config(None).0.resource_key().ok()
+    }
+
+    /// Cache a remote file without opening a decoder, for a queue that plays
+    /// it next. An HTTP candidate is resolved from its initial response the
+    /// way playback resolves it: a file session is kept only when the response
+    /// classifies as a file, and that response is handed to the session instead
+    /// of being fetched again; an HLS delivery is left to its own preparation
+    /// path. Cancelling `parent` interrupts a probe that has not answered, so a
+    /// stalled origin never holds the caller's worker. A returned lease keeps a
+    /// cancelled prefix alive until playback attaches; its owner must hold it
+    /// through the handoff.
+    ///
+    /// # Errors
+    /// Returns resolution, storage, or transfer failures; cancellation returns `None`.
+    pub async fn prefetch(
+        mut self,
+        parent: CancelToken,
+    ) -> Result<Option<ResourceLease<S>>, DecodeError> {
+        let cancel = CancelScope::new(self.cancel.clone()).token();
+        let _parent_cancel = parent.on_cancel({
+            let cancel = cancel.clone();
+            move || cancel.cancel()
+        });
+        self.cancel = Some(cancel.clone());
+        let resolved = match resolve_source(&mut self).await {
+            Ok(resolved) => resolved,
+            Err(_) if cancel.is_cancelled() => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        match resolved {
+            ResolvedSource::Hls { .. } => Ok(None),
+            ResolvedSource::File { src, response } => {
+                self.src = src;
+                let (config, _) = self.build_file_stream_config(response);
+                File::prefetch(config, parent)
+                    .await
+                    .map_err(DecodeError::backend)
+            }
+        }
+    }
+}
+
 impl<S, B> ResourceConfig<S, B>
 where
     B: Default + ResamplerBackend,
@@ -70,10 +133,10 @@ where
         self,
         observer: Option<Box<dyn AudioObserver>>,
         initial_response: Option<kithara_download::InitialResponseSlot>,
-    ) -> AudioConfig<kithara_file::File<S>, B> {
+    ) -> AudioConfig<File<S>, B> {
         let (file_config, extension) = self.build_file_stream_config(initial_response);
 
-        let mut audio_config = AudioConfig::<kithara_file::File<S>, B>::for_stream(file_config)
+        let mut audio_config = AudioConfig::<File<S>, B>::for_stream(file_config)
             .maybe_cancel(self.cancel.clone())
             .maybe_hint(extension)
             .maybe_observer(observer)

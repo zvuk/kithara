@@ -232,6 +232,14 @@ enum Classification {
     Error(String),
 }
 
+/// The feed a session publishes its classification on. The token is shared
+/// only with the resolver that created the session, so a successor can tell
+/// a verdict left for it from a session it has to classify itself.
+struct ClassificationFeed {
+    resolver: Arc<()>,
+    receiver: watch::Receiver<Option<Classification>>,
+}
+
 async fn await_classification(
     mut rx: watch::Receiver<Option<Classification>>,
 ) -> Option<Classification> {
@@ -277,6 +285,12 @@ where
 /// Resolves the source when cancellation is not racing. The probe loop declares
 /// `classification_tx` before `reservation` so cancellation drops `reservation`
 /// (removing the failed slot) before waking followers.
+///
+/// A session an earlier resolver created carries its verdict, whoever holds
+/// the writer role now. A session a queue prefetch left is already classified,
+/// so its successor resumes the retained prefix instead of probing the URL
+/// again. A session this call created has no verdict yet, and only its writer
+/// can establish one.
 async fn resolve_uncancelled<S, B: Default + Send + Sync>(
     config: &mut ResourceConfig<S, B>,
 ) -> Result<ResolvedSource, DecodeError>
@@ -306,27 +320,22 @@ where
     }
     loop {
         let (classification_tx, classification_rx) = watch::channel::<Option<Classification>>(None);
-        let context: Arc<dyn Any + Send + Sync> = Arc::new(classification_rx);
+        let resolver = Arc::new(());
+        let context: Arc<dyn Any + Send + Sync> = Arc::new(ClassificationFeed {
+            resolver: Arc::clone(&resolver),
+            receiver: classification_rx,
+        });
         let (file_config, _) = config.build_file_stream_config(None);
         let reservation = kithara_file::File::<S>::reserve_remote(&file_config, Some(context))
             .map_err(DecodeError::backend)?;
-        if !reservation
-            .as_ref()
-            .is_some_and(kithara_file::FileReservation::is_writer)
-        {
-            let Some(pending) = reservation.as_ref().and_then(|reserved| {
-                reserved.context().and_then(|ctx| {
-                    ctx.downcast::<watch::Receiver<Option<Classification>>>()
-                        .ok()
-                })
-            }) else {
-                config.file_reservation = reservation;
-                return Ok(ResolvedSource::File {
-                    src: ResourceSrc::Url(url),
-                    response: None,
-                });
-            };
-            match await_classification((*pending).clone()).await {
+        let verdict = reservation.as_ref().and_then(|reserved| {
+            reserved
+                .context()
+                .and_then(|ctx| ctx.downcast::<ClassificationFeed>().ok())
+                .filter(|feed| !Arc::ptr_eq(&feed.resolver, &resolver))
+        });
+        if let Some(feed) = verdict {
+            match await_classification(feed.receiver.clone()).await {
                 Some(Classification::Hls {
                     url: effective_url,
                     playlist,
@@ -357,6 +366,16 @@ where
                     continue;
                 }
             }
+        }
+        if !reservation
+            .as_ref()
+            .is_some_and(kithara_file::FileReservation::is_writer)
+        {
+            config.file_reservation = reservation;
+            return Ok(ResolvedSource::File {
+                src: ResourceSrc::Url(url),
+                response: None,
+            });
         }
         return probe_writer(config, url, reservation, &classification_tx).await;
     }
