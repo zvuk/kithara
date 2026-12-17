@@ -14,7 +14,6 @@ use super::{
 pub(crate) struct Preferences {
     #[field(get)]
     path: PathBuf,
-    #[field(get)]
     base: Value,
     #[field(get)]
     patch: Value,
@@ -51,9 +50,9 @@ impl Preferences {
             } else {
                 format!("{prefix}.{name}")
             };
-            if super::keys::KEYS.iter().any(|key| key.key == path) {
+            if super::consts::KEYS.iter().any(|key| key.key == path) {
                 admitted.insert(key, value);
-            } else if super::keys::KEYS
+            } else if super::consts::KEYS
                 .iter()
                 .any(|key| key.key.starts_with(&format!("{path}.")))
             {

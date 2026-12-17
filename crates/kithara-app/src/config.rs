@@ -173,7 +173,7 @@ pub struct AppConfig {
     pub preferences: Option<crate::document::PreferenceWriter>,
     /// The two layers the settings window reads: the document this
     /// application was configured with, and the preferences written over it.
-    #[config(skip = "read by the settings window", patch(skip))]
+    #[config(builder(default), skip = "read by the settings window", patch(skip))]
     pub settings: crate::document::SettingsSource,
     /// Band count of the EQ layout every deck's player graph is built with.
     #[config(builder(default = 3))]

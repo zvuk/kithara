@@ -168,6 +168,7 @@ mod tests {
             .runtime(runtime.handle().clone())
             .chrome_hidden(chrome_hidden)
             .maybe_config_path(config_path)
+            .settings(test_fixture::bare_settings())
             .build()
             .unwrap();
         Kithara::mounted(boot, Id::unique())

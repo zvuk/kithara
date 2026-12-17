@@ -146,6 +146,7 @@ mod tests {
         engine::{DeckSnapshot, EngineSnapshot},
         gui::{
             library::{Library, StartupSource},
+            settings::Settings,
             test_fixture::{self, Probe},
             ui::{
                 cache::{DeckCache, DeckLayout, StageView, ViewCache},
@@ -161,6 +162,8 @@ mod tests {
     };
 
     struct Fixture {
+        settings: Settings,
+        view: ::kithara::ui::view::ViewState,
         eq_mode: EqMode,
         library: Library,
         facts: std::collections::BTreeMap<String, TrackFacts>,
@@ -175,6 +178,8 @@ mod tests {
     impl Fixture {
         fn new(tempos: [&str; 2]) -> Self {
             Self {
+                settings: test_fixture::bare_settings(),
+                view: ::kithara::ui::view::ViewState::default(),
                 library: test_fixture::mount(
                     None,
                     vec![StartupSource::registered(vec!["dropped.mp3".to_string()])],
@@ -215,6 +220,7 @@ mod tests {
 
             ReadRoot {
                 audio: AudioNode::new(shown),
+                settings: SettingsNode::new(&self.settings, shown, &self.view),
                 decks,
                 clock: ClockNode::new("124.00", 124.0),
                 library: LibraryNode::new(&self.library, true),

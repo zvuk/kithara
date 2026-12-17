@@ -1,4 +1,4 @@
-use std::{cell::RefCell, collections::BTreeMap, fs, io::Cursor, path::Path, rc::Rc};
+use std::{cell::RefCell, collections::BTreeMap, io::Cursor, path::Path, rc::Rc};
 
 use arc_swap::ArcSwap;
 use iced::window::Id;
@@ -36,7 +36,7 @@ use super::{
 };
 use crate::{
     config::{AppConfig, AppDrm},
-    document::Config,
+    document::{Config, SettingsSource},
     engine::{EngineSnapshot, Envelope},
     pools::{self, AppStore, AppWorker, PoolsSection},
     theme::Palette,
@@ -86,6 +86,12 @@ pub(super) fn runtime_and_config() -> (Runtime, AppConfig) {
         .expect("test engine runtime builds");
     let config = config(runtime.handle());
     (runtime, config)
+}
+
+/// The settings window's owner over no document at all, which leaves every
+/// row on the default its key's owner applies.
+pub(super) fn bare_settings() -> Settings {
+    Settings::new(SettingsSource::default(), Writer::new(None))
 }
 
 /// The settings window's owner over the baked document and a preferences file.
@@ -304,7 +310,7 @@ impl LibrarySource for Probe {
 
 #[cfg(feature = "masonry")]
 pub(super) mod retained {
-    use std::{cell::RefCell, rc::Rc};
+    use std::{cell::RefCell, fs, rc::Rc};
 
     use ::kithara::{
         platform::{sync::Arc, tokio::sync::mpsc},

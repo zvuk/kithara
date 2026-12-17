@@ -745,9 +745,6 @@ fn knob(id: &str) -> Option<usize> {
     consts::KNOBS.iter().position(|knob| *knob == id)
 }
 
-const CHOICES: [&str; 3] = ["A", "B", "C"];
-const LISTS: [&str; 3] = ["One", "Two", "Three"];
-
 struct SettingsDemo {
     on: bool,
     choice: usize,
@@ -808,10 +805,10 @@ impl DemoReads {
         match (key, value) {
             ("sample.switch", WriteValue::Trigger) => self.settings.on = !self.settings.on,
             ("sample.choice", WriteValue::Index(index)) => {
-                self.settings.choice = (*index).min(CHOICES.len().saturating_sub(1));
+                self.settings.choice = (*index).min(consts::CHOICES.len().saturating_sub(1));
             }
             ("sample.list", WriteValue::Index(index)) => {
-                self.settings.list = (*index).min(LISTS.len().saturating_sub(1));
+                self.settings.list = (*index).min(consts::LISTS.len().saturating_sub(1));
             }
             ("sample.number", WriteValue::Scalar(number)) => self.set_number(*number),
             ("sample.number", WriteValue::Step(step)) => {
@@ -843,11 +840,11 @@ impl DemoReads {
     fn setting_text(&self, key: &str) -> ReadValue<'_> {
         match key {
             "sample.switch" => ReadValue::Text(if self.settings.on { "true" } else { "false" }),
-            "sample.choice" => ReadValue::Text(label_at(&CHOICES, self.settings.choice)),
+            "sample.choice" => ReadValue::Text(label_at(&consts::CHOICES, self.settings.choice)),
             "sample.number" => ReadValue::Text(&self.settings.number_text),
             "sample.text" => ReadValue::Text(&self.settings.text),
             "sample.path" => ReadValue::Text(&self.settings.path),
-            "sample.list" => ReadValue::Text(label_at(&LISTS, self.settings.list)),
+            "sample.list" => ReadValue::Text(label_at(&consts::LISTS, self.settings.list)),
             _ => ReadValue::Text(""),
         }
     }

@@ -6,14 +6,11 @@ use kithara::ui::{
 use crate::{
     document::preferences::admitted,
     engine::EngineSnapshot,
-    gui::settings::{Settings, sections},
+    gui::settings::{Settings, consts::SECTION, sections},
 };
 
-/// The state the settings window turns its section pages on.
-pub(in crate::gui) const SECTION: &str = "/settings-section";
-
 /// What `settings.*` answers, one node per endpoint family.
-pub(in crate::gui) struct SettingsNode<'a> {
+pub(crate) struct SettingsNode<'a> {
     settings: &'a Settings,
     snapshot: &'a EngineSnapshot,
     view: &'a ViewState,
@@ -63,10 +60,10 @@ struct SettingsLeaf<'a>(Option<ReadValue<'a>>);
 
 impl<'a> Node<'a> for SettingsLeaf<'a> {
     fn child(&self, _segment: &str, _scope: Scope<'_>) -> Option<Box<dyn Node<'a> + 'a>> {
-        Some(Box::new(Self(self.0.clone())))
+        Some(Box::new(Self(self.0)))
     }
 
     fn read(&self) -> Option<ReadValue<'a>> {
-        self.0.clone()
+        self.0
     }
 }

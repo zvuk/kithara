@@ -207,15 +207,19 @@ impl Engine {
         }
     }
 
+    /// Records a mode the document does not already ask for. A mode the
+    /// document asks for is not a preference, so the settings window's RESET
+    /// stays clear of it.
     #[cfg(not(target_arch = "wasm32"))]
     fn persist_eq_mode(&self, mode: EqMode) {
+        let bands = mode.bands().len();
+        if bands == self.config.eq_bands {
+            return;
+        }
         let Some(preferences) = &self.config.preferences else {
             return;
         };
-        match preferences.set(
-            "app.eq_bands",
-            serde_yaml_ng::Value::from(mode.bands().len()),
-        ) {
+        match preferences.set("app.eq_bands", serde_yaml_ng::Value::from(bands)) {
             Ok(result) => {
                 drop(task::spawn(async move {
                     match result.await {

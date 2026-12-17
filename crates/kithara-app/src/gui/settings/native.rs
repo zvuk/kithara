@@ -4,15 +4,15 @@ use tracing::error;
 use crate::document::PreferenceWriter;
 
 /// The owner a settings row hands its preferences to.
-pub(in crate::gui) struct Writer(Option<PreferenceWriter>);
+pub(crate) struct Writer(Option<PreferenceWriter>);
 
 impl Writer {
-    pub(in crate::gui) fn new(writer: Option<PreferenceWriter>) -> Self {
+    pub(crate) fn new(writer: Option<PreferenceWriter>) -> Self {
         Self(writer)
     }
 
     /// Queues a preference the document has already admitted.
-    pub(in crate::gui) fn set(&self, key: &str, value: &Value) {
+    pub(crate) fn set(&self, key: &str, value: &Value) {
         let Some(writer) = &self.0 else {
             return;
         };
@@ -22,7 +22,7 @@ impl Writer {
     }
 
     /// Queues the removal of a preference.
-    pub(in crate::gui) fn clear(&self, key: &str) {
+    pub(crate) fn clear(&self, key: &str) {
         let Some(writer) = &self.0 else {
             return;
         };

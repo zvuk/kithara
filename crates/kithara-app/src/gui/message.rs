@@ -9,7 +9,10 @@ use crate::{deck::EqMode, engine::MixCmd};
 #[derive(Clone, Debug)]
 pub(crate) enum SettingsMsg {
     /// A row wrote its value under its document key.
-    Write { key: &'static str, value: WriteValue },
+    Write {
+        key: &'static str,
+        value: WriteValue,
+    },
     /// RESET of the section the window stands on.
     Reset,
 }

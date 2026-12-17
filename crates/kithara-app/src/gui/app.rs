@@ -172,6 +172,7 @@ mod tests {
                 .snapshots(snapshots)
                 .commands(commands)
                 .runtime(runtime.handle().clone())
+                .settings(test_fixture::bare_settings())
                 .build()
                 .unwrap();
 

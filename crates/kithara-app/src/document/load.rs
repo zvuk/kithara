@@ -333,7 +333,7 @@ impl Config {
     /// The two layers the settings window reads: the document this
     /// configuration came from, and the preferences written over it.
     #[must_use]
-    pub(crate) fn settings_source(&self) -> crate::document::SettingsSource {
+    pub fn settings_source(&self) -> crate::document::SettingsSource {
         let (base, patch) = self.preferences.as_ref().map_or_else(
             || (self.source.clone(), Value::Mapping(Mapping::new())),
             Preferences::layers,
