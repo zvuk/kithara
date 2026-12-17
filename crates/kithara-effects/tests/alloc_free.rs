@@ -116,7 +116,7 @@ fn chorus_process_set_retune_and_tail_retirement_never_allocate() {
             )
             .unwrap();
         chorus
-            .set(kithara_effects::FxParamChange {
+            .set(FxParamChange {
                 index: 0,
                 value: f64::from(BaseDelay::MAX),
             })
