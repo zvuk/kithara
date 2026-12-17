@@ -3067,7 +3067,15 @@ mod tests {
     const STALLED_JOIN_ESCAPE_BUDGET: super::Duration =
         CLEANUP_BUDGET.saturating_sub(STALLED_JOIN_PROBE_BUDGET);
 
-    #[kithara::test(native, tokio, multi_thread, serial, timeout(Long))]
+    #[kithara::test(
+        native,
+        tokio,
+        multi_thread,
+        serial,
+        timeout(Long),
+        flash(false),
+        ignore(flash, "real-clock CPU work; runs in real-clock lane")
+    )]
     async fn playback_worker_join_deadline_releases_a_stalled_native_join() {
         use std::{cell::RefCell, pin::pin};
 

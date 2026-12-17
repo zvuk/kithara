@@ -110,7 +110,14 @@ async fn red_registry_never_unregisters_pending_peer() -> Result<(), Box<dyn Std
 /// be released. This test creates many streams against a single
 /// shared Downloader and asserts that the OS thread count does not
 /// grow proportionally.
-#[kithara::test(native, tokio, timeout(Heavy), hang_timeout_secs(10))]
+#[kithara::test(
+    native,
+    tokio,
+    timeout(Heavy),
+    hang_timeout_secs(10),
+    flash(false),
+    ignore(flash, "real-clock CPU work; runs in real-clock lane")
+)]
 async fn red_hls_source_drop_leaks_peer(
     #[future(awt)] test_pattern_hls: CreatedHls,
     temp_dir: TestTempDir,

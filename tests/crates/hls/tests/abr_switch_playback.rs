@@ -20,7 +20,9 @@ async fn abr_switch_on_production_ladder_does_not_hang(
     serial,
     timeout(Long),
     hang_timeout_secs(3),
-    tracing("kithara_abr=debug,kithara_audio=debug,kithara_hls=debug,kithara_stream=debug")
+    tracing("kithara_abr=debug,kithara_audio=debug,kithara_hls=debug,kithara_stream=debug"),
+    flash(false),
+    ignore(flash, "real-clock CPU work; runs in real-clock lane")
 )]
 async fn packaged_abr_switch_keeps_player_continuity(
     temp_dir: TestTempDir,
@@ -122,7 +124,9 @@ async fn mp3_stream_continues_after_seek(
     serial,
     timeout(Long),
     hang_timeout_secs(3),
-    tracing("kithara_abr=debug,kithara_abr_seek=debug,kithara_audio=info,kithara_hls=info")
+    tracing("kithara_abr=debug,kithara_abr_seek=debug,kithara_audio=info,kithara_hls=info"),
+    flash(false),
+    ignore(flash, "real-clock CPU work; runs in real-clock lane")
 )]
 async fn abr_frozen_during_seek_resumes_after(temp_dir: TestTempDir) {
     seek::abr_frozen_during_seek_resumes_after(temp_dir, false).await;

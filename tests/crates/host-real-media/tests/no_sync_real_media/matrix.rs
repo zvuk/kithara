@@ -263,7 +263,15 @@ pub(super) struct CapturedAudio {
     pub(super) start_positions_secs: Vec<f64>,
 }
 
-#[kithara::test(native, tokio, multi_thread, serial, timeout(Heavy))]
+#[kithara::test(
+    native,
+    tokio,
+    multi_thread,
+    serial,
+    timeout(Heavy),
+    flash(false),
+    ignore(flash, "real-clock CPU work; runs in real-clock lane")
+)]
 #[case::mp3_one_44100(&CASES[0])]
 #[case::mp3_distinct_two_48000(&CASES[1])]
 #[case::mp3_alternating_four_44100(&CASES[2])]

@@ -699,7 +699,7 @@ impl NetObserver for HeadArrivals {
     }
 }
 
-#[kithara::test(tokio, timeout(Long), hang_timeout_secs(1), platform = [default, android(feature = "client-host")])]
+#[kithara::test(tokio, timeout(Long), hang_timeout_secs(1), platform = [default, android(feature = "client-host")], flash(false), ignore(flash, "real-clock CPU work; runs in real-clock lane"))]
 #[case::slow_alive_stream_completes("/slow-body",
     Duration::from_millis(400),
     TimeoutOp::Stream,

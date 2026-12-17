@@ -565,7 +565,15 @@ async fn a_lane_the_worker_cannot_hold_is_refused_for_capacity(
     drop(harness);
 }
 
-#[kithara::test(native, tokio, multi_thread, serial, timeout(Heavy))]
+#[kithara::test(
+    native,
+    tokio,
+    multi_thread,
+    serial,
+    timeout(Heavy),
+    flash(false),
+    ignore(flash, "real-clock CPU work; runs in real-clock lane")
+)]
 #[case::tunnel(tunnel_sources().await, TUNNEL_RATE, TUNNEL_CUE, TUNNEL_SUPERSEDING_CUE)]
 #[case::tunnel_weak_beat(
     tunnel_sources().await,

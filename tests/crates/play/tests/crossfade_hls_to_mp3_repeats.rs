@@ -69,6 +69,8 @@ async fn hls_server(saw_segments: &'static [u8]) -> CreatedHls {
     hang_timeout_secs(10),
     tracing("kithara_audio=debug,kithara_decode=debug,kithara_play=debug,kithara_stream=debug"),
     platform = all,
+    flash(false),
+    ignore(flash, "real-clock CPU work; runs in real-clock lane"),
 )]
 async fn repeated_hls_to_mp3_crossfade_leaves_no_silence_gap(
     tone_mp3: &'static [u8],

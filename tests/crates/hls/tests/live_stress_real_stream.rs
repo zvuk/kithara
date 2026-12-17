@@ -410,7 +410,9 @@ async fn live_real_drm_playback_smoke(#[future(awt)] mixed_encrypted: (TestServe
     hang_timeout_secs(3),
     tracing(
         "kithara_audio=info,kithara::audio::pipeline::source=debug,kithara_hls=debug,kithara_stream=debug"
-    )
+    ),
+    flash(false),
+    ignore(flash, "real-clock CPU work; runs in real-clock lane")
 )]
 #[case::hls_sw(platform = not(android), "HLS", DecoderBackend::Symphonia, mixed_plain().await)]
 #[case::hls_android(platform = android, "HLS", DecoderBackend::default(), mixed_plain().await)]
@@ -747,7 +749,9 @@ async fn live_real_stream_seek_resume_native(
     // with no packet; under suite load that gap crosses 3s and the retry then
     // passes. 15s still fails a producer that never publishes, inside 90s.
     hang_timeout_secs(15),
-    tracing("kithara_audio=info,kithara_hls=info")
+    tracing("kithara_audio=info,kithara_hls=info"),
+    flash(false),
+    ignore(flash, "real-clock CPU work; runs in real-clock lane")
 )]
 #[case::hls_ephemeral(false, "HLS", true)]
 #[case::drm_ephemeral(true, "DRM", true)]
@@ -937,7 +941,9 @@ async fn live_stress_real_stream_seek_read_cache(
     serial,
     timeout(Heavy),
     hang_timeout_secs(3),
-    tracing("kithara_audio=info,kithara_hls=info,kithara_stream=info")
+    tracing("kithara_audio=info,kithara_hls=info,kithara_stream=info"),
+    flash(false),
+    ignore(flash, "real-clock CPU work; runs in real-clock lane")
 )]
 #[case::hls("HLS", mixed_plain().await)]
 #[case::drm("DRM", mixed_encrypted().await)]

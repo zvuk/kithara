@@ -497,7 +497,15 @@ fn append_run_failures(label: &str, run: &CommandRun, failures: &mut Vec<String>
     );
 }
 
-#[kithara::test(native, tokio, multi_thread, serial, timeout(Heavy))]
+#[kithara::test(
+    native,
+    tokio,
+    multi_thread,
+    serial,
+    timeout(Heavy),
+    flash(false),
+    ignore(flash, "real-clock CPU work; runs in real-clock lane")
+)]
 #[case::early_128("early", 47, 128)]
 #[case::early_256("early", 47, 256)]
 #[case::early_512("early", 47, 512)]
@@ -592,7 +600,9 @@ async fn offline_callback_geometry_does_not_pace_the_audio_clock(
     multi_thread,
     serial,
     tracing("kithara_test_utils::test::usdt=debug"),
-    timeout(Heavy)
+    timeout(Heavy),
+    flash(false),
+    ignore(flash, "real-clock CPU work; runs in real-clock lane")
 )]
 #[kithara_test_utils::kithara::hang_watchdog(timeout = Duration::from_secs(5), ctx = String)]
 async fn running_sync_command_changes_audible_pcm_within_one_block(
@@ -806,7 +816,15 @@ async fn shared_worker_capture(
     }
 }
 
-#[kithara::test(native, tokio, multi_thread, serial, timeout(Heavy))]
+#[kithara::test(
+    native,
+    tokio,
+    multi_thread,
+    serial,
+    timeout(Heavy),
+    flash(false),
+    ignore(flash, "real-clock CPU work; runs in real-clock lane")
+)]
 async fn bound_sync_pcm_stays_clean_under_shared_worker_deadline_load(
     #[future(awt)] mixed_sources: PreparedSources,
 ) {

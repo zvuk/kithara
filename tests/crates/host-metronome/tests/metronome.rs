@@ -747,7 +747,12 @@ async fn ride_over(source: Asset, frames: u64) -> Ride {
     ride
 }
 
-#[kithara::test(tokio, timeout(Long))]
+#[kithara::test(
+    tokio,
+    timeout(Long),
+    flash(false),
+    ignore(flash, "real-clock CPU work; runs in real-clock lane")
+)]
 async fn the_metronome_clicks_on_every_host_beat_over_a_deck_through_a_tempo_ride(
     sine_440_long: Vec<f32>,
 ) {

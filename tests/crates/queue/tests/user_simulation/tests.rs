@@ -171,7 +171,7 @@ async fn run_multi(kinds: PreparedTracks, actions: Vec<Action>) {
     run_scenario(specs, actions).await;
 }
 
-#[kithara::test(tokio, multi_thread, timeout(Long), platform = not(android))]
+#[kithara::test(tokio, multi_thread, timeout(Long), platform = not(android), flash(false), ignore(flash, "real-clock CPU work; runs in real-clock lane"))]
 async fn loading_progress_survives_sequential_source_responses() {
     let helper = TestServerHelper::new().await;
     let fixture = build_hls_abr(&helper, false, false).await;
@@ -382,7 +382,7 @@ async fn user_sim_scripted_forward_back_end(#[case] kind: PreparedTrack, #[case]
 
 // ─── Seeded random fuzz ──────────────────────────────────────────────────────
 
-#[kithara::test(tokio, multi_thread, timeout(Heavy), platform = all)]
+#[kithara::test(tokio, multi_thread, timeout(Heavy), platform = all, flash(false), ignore(flash, "real-clock CPU work; runs in real-clock lane"))]
 #[case::mp3_file(track_mp3_file().await, AbrMode::Auto(None))]
 #[case::aac_abr_auto(track_hls_aac_lc_abr4().await, AbrMode::Auto(None))]
 #[case::aac_abr_manual0(track_hls_aac_lc_abr4().await, AbrMode::manual(0))]
@@ -395,7 +395,7 @@ async fn user_sim_random_seed_42(#[case] kind: PreparedTrack, #[case] abr: AbrMo
     run_single(kind, abr, scenarios::random_seed(42, 12)).await;
 }
 
-#[kithara::test(tokio, multi_thread, timeout(Heavy), platform = all)]
+#[kithara::test(tokio, multi_thread, timeout(Heavy), platform = all, flash(false), ignore(flash, "real-clock CPU work; runs in real-clock lane"))]
 #[case::mp3_file(track_mp3_file().await, AbrMode::Auto(None))]
 #[case::aac_abr_auto(track_hls_aac_lc_abr4().await, AbrMode::Auto(None))]
 #[case::aac_abr_manual0(track_hls_aac_lc_abr4().await, AbrMode::manual(0))]
@@ -412,7 +412,7 @@ async fn user_sim_random_seed_1337(#[case] kind: PreparedTrack, #[case] abr: Abr
 
 /// 30 s playback then backward seek — the production manual repro.
 /// HLS + DRM matrix; ABR Auto since that's the default users hit.
-#[kithara::test(tokio, multi_thread, timeout(Heavy), platform = all)]
+#[kithara::test(tokio, multi_thread, timeout(Heavy), platform = all, flash(false), ignore(flash, "real-clock CPU work; runs in real-clock lane"))]
 #[case::aac_abr_auto(track_hls_aac_lc_abr4().await, AbrMode::Auto(None))]
 #[case::aac_abr_manual_top(track_hls_aac_lc_abr4().await, AbrMode::manual(3))]
 #[case::mixed_codec_auto(track_hls_mixed_codec_abr4().await, AbrMode::Auto(None))]
@@ -423,7 +423,7 @@ async fn user_sim_long_play_then_seek_backward(#[case] kind: PreparedTrack, #[ca
 }
 
 /// 30 s playback then forward seek — Bug #5 path on long playback.
-#[kithara::test(tokio, multi_thread, timeout(Heavy), platform = all)]
+#[kithara::test(tokio, multi_thread, timeout(Heavy), platform = all, flash(false), ignore(flash, "real-clock CPU work; runs in real-clock lane"))]
 #[case::aac_abr_auto(track_hls_aac_lc_abr4().await, AbrMode::Auto(None))]
 #[case::aac_abr_manual_top(track_hls_aac_lc_abr4().await, AbrMode::manual(3))]
 #[case::mixed_codec_auto(track_hls_mixed_codec_abr4().await, AbrMode::Auto(None))]
@@ -717,7 +717,7 @@ async fn user_sim_seek_storm(#[case] kind: PreparedTrack, #[case] abr: AbrMode) 
 /// Parametrised over Auto (the bug path) AND Manual (the pin — must
 /// always stay green). The Manual cases protect against accidentally
 /// breaking the working path while fixing the Auto one.
-#[kithara::test(tokio, multi_thread, timeout(Heavy), platform = all)]
+#[kithara::test(tokio, multi_thread, timeout(Heavy), platform = all, flash(false), ignore(flash, "real-clock CPU work; runs in real-clock lane"))]
 #[case::aac_abr_auto(track_hls_aac_lc_abr4().await, AbrMode::Auto(None))]
 #[case::aac_abr_manual_top(track_hls_aac_lc_abr4().await, AbrMode::manual(3))]
 #[case::aac_abr_manual0(track_hls_aac_lc_abr4().await, AbrMode::manual(0))]
@@ -764,7 +764,7 @@ async fn user_sim_bounce_between_tracks_with_seeks(#[case] kinds: PreparedTracks
 /// Long play on first track, switch to next, seek inside immediately.
 /// Mirrors the user's manual ride: settle into a track for a while,
 /// then jump to another in the playlist and drag the playhead.
-#[kithara::test(tokio, multi_thread, timeout(Heavy), platform = all)]
+#[kithara::test(tokio, multi_thread, timeout(Heavy), platform = all, flash(false), ignore(flash, "real-clock CPU work; runs in real-clock lane"))]
 #[case::drm_then_plain(tracks_hls_aac_lc_drm_abr4_hls_aac_lc_abr4().await)]
 #[case::plain_then_drm(tracks_hls_aac_lc_abr4_hls_aac_lc_drm_abr4().await)]
 #[case::drm_then_mp3(tracks_hls_aac_lc_drm_abr4_mp3_file().await)]

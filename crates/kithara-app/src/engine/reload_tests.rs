@@ -165,7 +165,8 @@ fn settle_deck_load(rig: &mut Rig, track: &Playable, adaptive: bool) {
     timeout(Long),
     native,
     tokio,
-    tracing("kithara_app=debug,kithara_queue=debug,kithara_play=debug")
+    tracing("kithara_app=debug,kithara_queue=debug,kithara_play=debug"),
+    flash(false)
 )]
 #[case(false, Source::File)]
 #[case(true, Source::File)]

@@ -97,7 +97,15 @@ fn run_rapid_random_seeks(
 /// Reproduces production bug: after ABR switch (V0 AAC → V3 FLAC),
 /// seek causes deadlock because `detect_format_change` picks wrong
 /// segment offset → decoder created at wrong position → "missing ftyp atom".
-#[kithara::test(tokio, native, serial, timeout(Heavy), hang_timeout_secs(3))]
+#[kithara::test(
+    tokio,
+    native,
+    serial,
+    timeout(Heavy),
+    hang_timeout_secs(3),
+    flash(false),
+    ignore(flash, "real-clock CPU work; runs in real-clock lane")
+)]
 #[case::hls("HLS", mixed_plain().await)]
 #[case::drm("DRM", mixed_encrypted().await)]
 async fn stress_seek_during_abr_switch_real_decoder(

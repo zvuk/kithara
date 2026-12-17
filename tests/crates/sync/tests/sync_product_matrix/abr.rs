@@ -50,7 +50,15 @@ async fn rhythmic_ladder(mode: AbrMode) -> PreparedSources {
     sources
 }
 
-#[kithara::test(native, tokio, multi_thread, serial, timeout(Heavy))]
+#[kithara::test(
+    native,
+    tokio,
+    multi_thread,
+    serial,
+    timeout(Heavy),
+    flash(false),
+    ignore(flash, "real-clock CPU work; runs in real-clock lane")
+)]
 #[case::manual_then_auto(AbrMode::manual(1))]
 #[case::autonomous(auto(0))]
 async fn a_synced_hls_rung_change_keeps_the_pcm_beat_grid(#[case] mode: AbrMode) {
@@ -131,7 +139,15 @@ async fn a_synced_hls_rung_change_keeps_the_pcm_beat_grid(#[case] mode: AbrMode)
     assert!(failures.is_empty(), "{failures:#?}");
 }
 
-#[kithara::test(native, tokio, multi_thread, serial, timeout(Heavy))]
+#[kithara::test(
+    native,
+    tokio,
+    multi_thread,
+    serial,
+    timeout(Heavy),
+    flash(false),
+    ignore(flash, "real-clock CPU work; runs in real-clock lane")
+)]
 #[case::after_two_seconds(2)]
 #[case::after_four_seconds(4)]
 async fn a_synced_aac_to_flac_promotion_keeps_native_pcm_time(#[case] switch_at: usize) {

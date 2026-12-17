@@ -428,7 +428,11 @@ const ZVUK_176114086_PHRASE: Start = Start::Beat(64);
 /// An entry on the second beat of Tunnel's first bar.
 const WEAK_BEAT: Start = Start::Bar { bar: 0, beat: 1 };
 
-#[kithara::test(timeout(Heavy))]
+#[kithara::test(
+    timeout(Heavy),
+    flash(false),
+    ignore(flash, "real-clock CPU work; runs in real-clock lane")
+)]
 #[case::tunnel_signalsmith_fixed(TUNNEL, Start::bar(0), StretchKind::Signalsmith, FIXED; cfg(feature = "stretch-signalsmith"))]
 #[case::tunnel_signalsmith_rise(TUNNEL, Start::bar(0), StretchKind::Signalsmith, RISE; cfg(feature = "stretch-signalsmith"))]
 #[case::tunnel_signalsmith_ride(TUNNEL, Start::bar(0), StretchKind::Signalsmith, RIDE; cfg(feature = "stretch-signalsmith"))]

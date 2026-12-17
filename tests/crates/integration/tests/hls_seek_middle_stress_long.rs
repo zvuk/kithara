@@ -252,7 +252,13 @@ async fn wait_for_gate_request(player: &mut OfflinePlayer, gate: &SegmentGateHan
     panic!("{label}: gated segment GET was never requested before release");
 }
 
-#[kithara::test(tokio, multi_thread, timeout(Heavy))]
+#[kithara::test(
+    tokio,
+    multi_thread,
+    timeout(Heavy),
+    flash(false),
+    ignore(flash, "real-clock CPU work; runs in real-clock lane")
+)]
 #[case::symphonia(platform = not(android), DecoderBackend::Symphonia)]
 #[case::apple(platform = apple, DecoderBackend::Apple)]
 #[case::android(platform = android, DecoderBackend::Android)]

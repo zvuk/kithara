@@ -181,7 +181,13 @@ fn assert_monotonic_nondecreasing(samples: &[f64], label: &str) {
     }
 }
 
-#[kithara::test(tokio, multi_thread, timeout(Heavy))]
+#[kithara::test(
+    tokio,
+    multi_thread,
+    timeout(Heavy),
+    flash(false),
+    ignore(flash, "real-clock CPU work; runs in real-clock lane")
+)]
 #[case::mp3_symphonia(platform = not(android), local_mp3().await, 42, DecoderBackend::Symphonia, AbrMode::Auto(None))]
 #[case::mp3_apple(platform = apple, local_mp3().await, 42, DecoderBackend::Apple, AbrMode::Auto(None))]
 #[case::mp3_android(platform = android, local_mp3().await, 42, DecoderBackend::Android, AbrMode::Auto(None))]
@@ -471,7 +477,13 @@ fn playlist_snapshot(queue: &QueueControl<TestPools>, ids: &[TrackId]) -> String
 /// collapses real time. `wait_for_loader_done` accepts `Loaded |
 /// Consumed` (the loader flips straight to `Consumed` when a
 /// `pending_select` was queued for the same track).
-#[kithara::test(tokio, multi_thread, timeout(Heavy))]
+#[kithara::test(
+    tokio,
+    multi_thread,
+    timeout(Heavy),
+    flash(false),
+    ignore(flash, "real-clock CPU work; runs in real-clock lane")
+)]
 #[case::symphonia(platform = not(android), DecoderBackend::Symphonia)]
 #[case::apple(platform = apple, DecoderBackend::Apple)]
 #[case::android(platform = android, DecoderBackend::Android)]

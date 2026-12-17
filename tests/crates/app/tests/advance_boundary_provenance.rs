@@ -533,7 +533,14 @@ async fn natural_eof_advance_with_late_variant_switch_flac(
     setup.close().await;
 }
 
-#[kithara::test(native, tokio, timeout(Heavy), hang_timeout_secs(5))]
+#[kithara::test(
+    native,
+    tokio,
+    timeout(Heavy),
+    hang_timeout_secs(5),
+    flash(false),
+    ignore(flash, "real-clock CPU work; runs in real-clock lane")
+)]
 #[case::flac(
     SAMPLE_RATE,
     collapse_short_unknown_islands,
@@ -597,7 +604,14 @@ async fn natural_eof_advance_app_layer_crossfade_advance(
     setup.close().await;
 }
 
-#[kithara::test(native, tokio, timeout(Heavy), hang_timeout_secs(5))]
+#[kithara::test(
+    native,
+    tokio,
+    timeout(Heavy),
+    hang_timeout_secs(5),
+    flash(false),
+    ignore(flash, "real-clock CPU work; runs in real-clock lane")
+)]
 async fn natural_eof_advance_app_layer_crossfade_advance_flac_resampled_48k_real_geometry(
     #[future(awt)] real_geometry_tracks: (TestServerHelper, [Url; 2]),
     temp_dir: TestTempDir,
@@ -650,7 +664,14 @@ async fn natural_eof_advance_app_layer_crossfade_advance_flac_resampled_48k_real
     setup.close().await;
 }
 
-#[kithara::test(native, tokio, timeout(Heavy), hang_timeout_secs(5))]
+#[kithara::test(
+    native,
+    tokio,
+    timeout(Heavy),
+    hang_timeout_secs(5),
+    flash(false),
+    ignore(flash, "real-clock CPU work; runs in real-clock lane")
+)]
 async fn natural_eof_advance_emits_only_b_flac_resampled_48k(
     #[future(awt)] flac_tracks: (TestServerHelper, [Url; 2]),
     temp_dir: TestTempDir,
@@ -794,7 +815,14 @@ async fn natural_eof_advance_emits_only_b_flac_resampled_48k(
     setup.close().await;
 }
 
-#[kithara::test(native, tokio, timeout(Heavy), hang_timeout_secs(5))]
+#[kithara::test(
+    native,
+    tokio,
+    timeout(Heavy),
+    hang_timeout_secs(5),
+    flash(false),
+    ignore(flash, "real-clock CPU work; runs in real-clock lane")
+)]
 #[case::plain(false, "crossfade FLAC", CrossfadeFlavor::Plain)]
 #[case::eq(false, "crossfade FLAC eq", CrossfadeFlavor::Eq)]
 #[case::eq_stretch(false, "crossfade FLAC eq stretch", CrossfadeFlavor::EqStretch)]

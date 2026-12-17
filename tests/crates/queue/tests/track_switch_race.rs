@@ -901,7 +901,7 @@ async fn completion_observer_keeps_current_changes_in_bus_order(
 // order the completion before the select and dissolve the contended window this
 // gate exists to probe. It therefore has no state-wait equivalent and is left
 // as a timer on purpose.
-#[kithara::test(tokio, multi_thread, timeout(Heavy), platform = all)]
+#[kithara::test(tokio, multi_thread, timeout(Heavy), platform = all, flash(false), ignore(flash, "real-clock CPU work; runs in real-clock lane"))]
 #[kithara_test_utils::kithara::hang_watchdog(ctx = String)]
 async fn concurrent_completion_race_does_not_barge_in(
     #[future(awt)] race_tracks: (TestServerHelper, CreatedHls, CreatedHls),

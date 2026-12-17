@@ -569,7 +569,9 @@ fn the_two_baseline_oracle_still_rejects_a_click_at_the_join(
     native,
     serial,
     timeout(Long),
-    hang_timeout_secs(3)
+    hang_timeout_secs(3),
+    flash(false),
+    ignore(flash, "real-clock CPU work; runs in real-clock lane")
 )]
 #[case::symphonia(platform = not(android), DecoderBackend::Symphonia)]
 #[case::android(platform = android, DecoderBackend::default())]

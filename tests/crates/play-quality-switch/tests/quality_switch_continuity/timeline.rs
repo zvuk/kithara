@@ -190,7 +190,9 @@ fn best_lag_correlation(switched: &[f32], source: &[f32], start_frame: usize) ->
     native,
     serial,
     timeout(Long),
-    hang_timeout_secs(3)
+    hang_timeout_secs(3),
+    flash(false),
+    ignore(flash, "real-clock CPU work; runs in real-clock lane")
 )]
 #[case::symphonia_pair_0(platform = not(android), DecoderBackend::Symphonia, 0..2)]
 #[case::symphonia_pair_1(platform = not(android), DecoderBackend::Symphonia, 2..4)]

@@ -458,6 +458,8 @@ async fn audio_server(
     hang_timeout_secs(5),
     tracing("kithara_audio=debug,kithara_decode=debug,kithara_hls=debug,kithara_stream=debug"),
     platform = all,
+    flash(false),
+    ignore(flash, "real-clock CPU work; runs in real-clock lane"),
 )]
 #[case::ephemeral(true)]
 #[cfg(not(target_arch = "wasm32"))]
