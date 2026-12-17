@@ -1441,11 +1441,8 @@ async fn concurrent_probe_follower_preserves_typed_http_failure_classification(
 
     let mut file_errors = Vec::new();
     while let Ok(envelope) = file_events.try_recv() {
-        if let FileEvent::Error {
-            error: FileError::Io(failure),
-        } = envelope.event
-        {
-            file_errors.push(failure);
+        if let FileEvent::Error { error } = envelope.event {
+            file_errors.push(error);
         }
     }
     assert_eq!(
@@ -1453,12 +1450,17 @@ async fn concurrent_probe_follower_preserves_typed_http_failure_classification(
         1,
         "concurrent probes on the same URL must settle the shared file session once: {file_errors:?}"
     );
+    let FileError::Io(failure) = &file_errors[0] else {
+        panic!(
+            "settled file error must be FileError::Io: {:?}",
+            file_errors[0]
+        );
+    };
     assert!(
         matches!(
-            file_errors[0].cause.as_deref(),
+            failure.cause.as_deref(),
             Some(NetError::Status { status: cause, .. }) if cause.get() == status.as_u16()
         ),
-        "settled file error must carry the typed HTTP status cause: {:?}",
-        file_errors[0]
+        "settled file error must carry the typed HTTP status cause: {failure:?}"
     );
 }
