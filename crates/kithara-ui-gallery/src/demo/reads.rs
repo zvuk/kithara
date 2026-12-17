@@ -773,8 +773,7 @@ impl DemoReads {
     fn settings_get(&self, endpoint: &str, scope: Scope<'_>) -> Option<ReadValue<'_>> {
         match endpoint {
             "settings.refusal" => Some(ReadValue::Text("")),
-            "settings.restart_pending" => Some(ReadValue::Bool(false)),
-            "settings.reset_enabled" => Some(ReadValue::Bool(true)),
+            "settings.restart_pending_hidden" => Some(ReadValue::Bool(true)),
             _ => {
                 let key = scope.get("key")?;
                 if let Some(name) = endpoint.strip_prefix("settings.value.") {
@@ -789,10 +788,6 @@ impl DemoReads {
     }
 
     fn settings_write(&mut self, id: &str, scope: Scope<'_>, value: &WriteValue) {
-        if id == "settings.reset" && *value == WriteValue::Trigger {
-            self.settings = SettingsDemo::default();
-            return;
-        }
         let Some(key) = scope.get("key") else {
             return;
         };

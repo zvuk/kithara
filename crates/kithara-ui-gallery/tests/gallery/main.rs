@@ -382,6 +382,7 @@ mod tests {
             ("gallery/pivot/item", "activation"),
             ("gallery/scene/item", "activation"),
             ("gallery/search/item", "activation"),
+            ("gallery/settings/item", "activation"),
             ("gallery/shader/item", "activation"),
             ("gallery/sprites/item", "activation"),
             ("gallery/sizes/item", "activation"),

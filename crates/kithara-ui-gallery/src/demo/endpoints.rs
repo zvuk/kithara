@@ -368,18 +368,8 @@ fn insert_settings_endpoints(registry: &mut MapEndpoints) {
     );
     registry.insert(
         EndpointCategory::Model,
-        "settings.restart_pending",
+        "settings.restart_pending_hidden",
         EndpointDesc::new(ValueKind::Bool).with_scope("key"),
-    );
-    registry.insert(
-        EndpointCategory::Model,
-        "settings.reset_enabled",
-        EndpointDesc::new(ValueKind::Bool),
-    );
-    registry.insert(
-        EndpointCategory::Command,
-        "settings.reset",
-        EndpointDesc::new(ValueKind::Trigger),
     );
     for (key, value, set) in [
         ("sample.switch", Some(ValueKind::Bool), ValueKind::Trigger),
