@@ -44,10 +44,20 @@ pub(crate) const V2_FIXTURE: &[u8] = &[
 
 pub(crate) const SECONDS_PER_MINUTE: f64 = 60.0;
 pub(crate) const NANOS_PER_SECOND: f64 = 1e9;
+pub(crate) const NANOS_PER_SECOND_U128: u128 = 1_000_000_000;
 
 /// How far a beat may sit from a steady tempo and still be read as that tempo:
 /// two frames of the 50 fps detector.
 pub(crate) const STEADY_TOLERANCE_SECONDS: f64 = 0.04;
+
+/// Spacing between measured phase-drift windows in beat intervals.
+pub(crate) const DRIFT_STEP_BEATS: usize = 16;
+
+/// Width of a measured phase-drift window in beat intervals.
+pub(crate) const DRIFT_WINDOW_BEATS: usize = 32;
+
+/// Smallest number of consecutive observed inliers forming a clean span.
+pub(crate) const MIN_CLEAN_SPAN_BEATS: usize = 2;
 
 /// The shortest run of beats that states a tempo of its own.
 pub(crate) const MIN_STEADY_BEATS: usize = 16;

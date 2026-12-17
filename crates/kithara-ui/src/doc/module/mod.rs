@@ -11,7 +11,7 @@ pub use self::{
     binding::{BindingRef, ViewSet},
     color::ColorSource,
     doc::{ChromeStyle, ModuleDoc, ModuleDrop, parse_module},
-    measure::{Measure, MeasureAxis},
+    measure::{Measure, MeasureAxis, RowSide},
     motion::{Easing, Motion, Pose, Repeat},
     node::{AdaptiveStep, ControlNode, Include, Magnet},
     style::{

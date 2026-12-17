@@ -15,7 +15,7 @@
 .macos-job:
   extends: .builds-beside-checkout
   tags:
-    - kithara-macos
+    - $KITHARA_MACOS_TAG
 
 .apple-device-job:
   extends: .builds-beside-checkout
@@ -63,7 +63,9 @@
 # providers' lists, so the pool steps aside the same way.
 .linux-pool:
   rules:
-    - if: $KITHARA_LINUX_POOL == "off" || $KITHARA_CI_PROFILE == "github-only"
+    - if: $KITHARA_LINUX_POOL == "off"
+      when: never
+    - if: $KITHARA_CI_PROFILE == "github-only" && ($KITHARA_ONLY == null || $KITHARA_ONLY == "") && ($KITHARA_PLAN_GENERATION == null || $KITHARA_PLAN_GENERATION == "")
       when: never
 
 # A ready verification that follows its draft's passed run of the same merge
@@ -167,6 +169,10 @@
   rules:
     - if: $KITHARA_PIPELINE_KIND == "weekly"
 
+.release-verification:
+  rules:
+    - if: $KITHARA_VERIFY_RELEASE_LANES == "1" && $CI_COMMIT_REF_PROTECTED == "true"
+
 .rules-release:
   interruptible: true
   rules:
@@ -182,7 +188,7 @@
     # holds the pipeline's resource group until it times out. `release:publish`
     # carries its own rule and stays out of reach: it is the only job that
     # leaves this machine.
-    - if: $KITHARA_VERIFY_RELEASE_LANES == "1" && $CI_COMMIT_REF_PROTECTED == "true"
+    - !reference [.release-verification, rules]
 
 # Packaging a commit for someone to install by hand is a question a review
 # asks, not a release. It stays off the release rule because opening that one

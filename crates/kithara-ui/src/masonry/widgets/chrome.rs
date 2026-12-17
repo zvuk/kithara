@@ -123,7 +123,7 @@ where
         children.push(self.module_chevron(module.collapsed()));
         let layouts = children
             .iter()
-            .map(|child| ChildLayout::natural(child.natural(), None))
+            .map(|child| ChildLayout::natural(child.natural(), None, None))
             .collect();
         let mut header = MasonryNode::chrome(
             NodeLayout::Flex(Flex::new(
@@ -182,7 +182,7 @@ where
                 let children = vec![header, first_line, content, second_line, footer];
                 let layouts = children
                     .iter()
-                    .map(|child| ChildLayout::natural(child.natural(), None))
+                    .map(|child| ChildLayout::natural(child.natural(), None, None))
                     .collect();
                 MasonryNode::document(
                     NodeLayout::Flex(Flex::new(

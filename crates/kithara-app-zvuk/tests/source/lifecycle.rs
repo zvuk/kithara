@@ -32,22 +32,17 @@ async fn a_mismatched_entry_names_the_plugin_and_not_its_value() {
     assert!(!message.contains("hunter2"), "{message}");
 }
 
-/// The page states a missing account in the words of the catalog it is
-/// built with.
+/// A missing account is reported independently of provider-specific wording.
 #[kithara::test(tokio)]
-async fn a_signed_out_page_reads_its_status_from_the_catalog() {
+async fn a_signed_out_page_preserves_the_auth_required_category() {
     let cancel = kithara_test_utils::cancel_token();
     let environment = environment(&cancel, memory());
     let entry: Section = serde_yaml_ng::from_str("{user_agent: agent}").expect("the entry parses");
     let registration = (Source::FACTORY.register)(&environment, Context::new(cancel, entry))
         .expect("the entry registers");
     let shipped = registration.page().texts[0];
-    let mut words = parse_text(shipped.text, &SourceUri(shipped.path.to_owned()))
+    let words = parse_text(shipped.text, &SourceUri(shipped.path.to_owned()))
         .expect("the source's captions parse");
-    words.entries.insert(
-        "zvuk.status.not_connected".to_owned(),
-        "synthetic locale wording".to_owned(),
-    );
 
     let source = registration
         .build(&words)
@@ -55,7 +50,7 @@ async fn a_signed_out_page_reads_its_status_from_the_catalog() {
 
     assert_eq!(
         source.status(),
-        PageStatus::Unreadable(Some("synthetic locale wording"))
+        PageStatus::Fault(kithara_app_library::SourceFault::AuthRequired)
     );
 }
 
@@ -438,4 +433,70 @@ async fn the_registered_source_restores_its_native_streaming_preference() {
         Some(ReadValue::Bool(false))
     );
     assert_eq!(std::fs::read_to_string(path).unwrap(), "false");
+}
+
+#[kithara::test]
+#[case::direct_429(false)]
+#[case::retry_exhausted_429(true)]
+async fn rate_limited_page_fault_propagates_retry_after_and_respects_cooldown(
+    #[case] nested: bool,
+) {
+    let base = NetError::Status {
+        status: std::num::NonZeroU16::new(429).expect("429 is nonzero"),
+        url: None,
+        body: None,
+        retry_after_secs: Some(30),
+    };
+    let error = if nested {
+        NetError::RetryExhausted {
+            max_retries: 3,
+            source: Box::new(base),
+        }
+    } else {
+        base
+    };
+    let net = DelayedNet::new(Unimock::new(
+        NetMock::post_bytes
+            .next_call(matching!(_, _, _))
+            .returns(Err(error)),
+    ));
+    let expected = kithara_app_library::SourceFault::RateLimited {
+        retry_after_secs: Some(30),
+    };
+    let mut source = source(net.clone()).await;
+    source.select("liked");
+    until(&mut *source, PageStatus::Fault(expected)).await;
+    assert_eq!(source.fault(), Some(expected));
+
+    source.select("liked");
+    source.tick();
+    assert_eq!(source.status(), PageStatus::Fault(expected));
+    release(source, &net).await;
+    assert_eq!(net.events(), ["start:node", "end:node"]);
+}
+
+#[kithara::test]
+async fn non_recoverable_page_fault_does_not_retry_on_reselection() {
+    let net = DelayedNet::new(Unimock::new(
+        NetMock::post_bytes
+            .next_call(matching!(_, _, _))
+            .returns(Err(NetError::Status {
+                status: std::num::NonZeroU16::new(404).expect("404 is nonzero"),
+                url: None,
+                body: None,
+                retry_after_secs: None,
+            })),
+    ));
+    let expected =
+        kithara_app_library::SourceFault::Refused(kithara_app_library::RefusalReason::Unavailable);
+    let mut source = source(net.clone()).await;
+    source.select("liked");
+    until(&mut *source, PageStatus::Fault(expected)).await;
+    assert_eq!(source.fault(), Some(expected));
+
+    source.select("liked");
+    source.tick();
+    assert_eq!(source.status(), PageStatus::Fault(expected));
+    release(source, &net).await;
+    assert_eq!(net.events(), ["start:node", "end:node"]);
 }
