@@ -13,7 +13,8 @@ mod consts {
 
 /// Returns whether the backend stopped its hardware output for idle suspension.
 pub(crate) trait StreamControl {
-    /// Consumes a hardware-loss notification on the session owner.
+    /// Consumes a route-change notification on the session owner: a lost device
+    /// displaces a pinned selection, a configuration change only reopens the route.
     fn take_route_change(&mut self) -> Option<kithara_play::RouteChangeReason> {
         None
     }

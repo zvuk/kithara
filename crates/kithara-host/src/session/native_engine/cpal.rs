@@ -83,6 +83,19 @@ impl AcquiredOutput {
     }
 }
 
+/// A missing device displaces a pinned selection. An invalidated stream, which `CoreAudio`
+/// reports when the nominal sample rate changes, and a changed default only ask the route
+/// to reopen, so the requested device is resolved again before any fallback.
+fn route_change_reason(kind: ErrorKind) -> Option<RouteChangeReason> {
+    match kind {
+        ErrorKind::DeviceNotAvailable => Some(RouteChangeReason::OldDeviceUnavailable),
+        ErrorKind::StreamInvalidated | ErrorKind::DeviceChanged => {
+            Some(RouteChangeReason::RouteConfigurationChange)
+        }
+        _ => None,
+    }
+}
+
 impl CpalStream {
     pub(in crate::session::native_engine) fn take_route_change(
         &mut self,
@@ -97,13 +110,7 @@ impl CpalStream {
                 ?kind,
                 "native output stream reported error"
             );
-            let next = match kind {
-                ErrorKind::DeviceNotAvailable | ErrorKind::StreamInvalidated => {
-                    Some(RouteChangeReason::OldDeviceUnavailable)
-                }
-                ErrorKind::DeviceChanged => Some(RouteChangeReason::RouteConfigurationChange),
-                _ => None,
-            };
+            let next = route_change_reason(kind);
             if reason != Some(RouteChangeReason::OldDeviceUnavailable) {
                 reason = next.or(reason);
             }
@@ -476,6 +483,26 @@ mod tests {
         let (mut failed, mut received) = HeapRb::new(2).split();
         report_error(1, &cpal::Error::new(ErrorKind::DeviceChanged), &mut failed);
         assert_eq!(received.try_pop(), Some(ErrorKind::DeviceChanged));
+    }
+
+    #[kithara::test]
+    #[case::stream_invalidated(ErrorKind::StreamInvalidated)]
+    #[case::device_changed(ErrorKind::DeviceChanged)]
+    fn an_invalidated_stream_or_changed_default_only_requests_a_reopen(#[case] kind: ErrorKind) {
+        assert_eq!(
+            route_change_reason(kind),
+            Some(RouteChangeReason::RouteConfigurationChange)
+        );
+    }
+
+    #[kithara::test]
+    fn only_a_missing_device_displaces_the_selection() {
+        assert_eq!(
+            route_change_reason(ErrorKind::DeviceNotAvailable),
+            Some(RouteChangeReason::OldDeviceUnavailable)
+        );
+        assert_eq!(route_change_reason(ErrorKind::Xrun), None);
+        assert_eq!(route_change_reason(ErrorKind::BackendError), None);
     }
 
     #[kithara::test]
