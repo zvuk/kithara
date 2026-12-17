@@ -31,6 +31,10 @@ impl AttackPoles {
 
     /// Replace requests with ordered applied reductions; return their count. No sanitization or
     /// domain clamp.
+    ///
+    /// The two poles run as two passes so the second reads the first pole's output from the
+    /// slice. One pass that reads the first pole's state instead is the hand-rolled smoother
+    /// shape that `smoothing_primitive_sites` denies.
     pub fn process(&mut self, requests: &mut [f64]) -> usize {
         for request in requests.iter_mut() {
             let step = if *request > self.first {
