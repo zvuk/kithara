@@ -138,11 +138,13 @@ impl RestartError {
             Self::Stream(error) => error.is_recoverable(),
         }
     }
+}
 
-    fn into_session_error(self) -> SessionError {
-        match self {
-            Self::Session(error) => error,
-            Self::Stream(error) => SessionError::StreamStart(error.to_string()),
+impl From<RestartError> for SessionError {
+    fn from(error: RestartError) -> Self {
+        match error {
+            RestartError::Session(error) => error,
+            RestartError::Stream(error) => Self::StreamStart(error.to_string()),
         }
     }
 }
@@ -370,7 +372,7 @@ fn reopen_output_inner<T, S>(state: &mut SessionState<T, S>) -> Result<(), Resta
 
 /// Restarts the output at the rate the settings ask for.
 pub(super) fn restart_stream<T, S>(state: &mut SessionState<T, S>) -> Result<(), SessionError> {
-    restart_stream_inner(state).map_err(RestartError::into_session_error)
+    restart_stream_inner(state).map_err(SessionError::from)
 }
 
 fn restart_stream_inner<T, S>(state: &mut SessionState<T, S>) -> Result<(), RestartError> {
@@ -379,6 +381,27 @@ fn restart_stream_inner<T, S>(state: &mut SessionState<T, S>) -> Result<(), Rest
     }
     let sample_rate = state.settings.config().sample_rate().get();
     #[cfg(target_arch = "wasm32")]
+    if finish_starting_output(state, sample_rate)? {
+        return Ok(());
+    }
+    debug!(sample_rate, "[KITHARA-ROUTE] restarting firewheel stream");
+    if transport::prepare_route_restart(state)? == RouteRestartStatus::Pending {
+        state.output_phase = OutputPhase::Starting;
+        state.publish_root();
+        trace!("[KITHARA-ROUTE] waiting for the previous stream processor to stop");
+        return Ok(());
+    }
+    restart_prepared_output(state, sample_rate)
+}
+
+/// Finishes a web output that is already starting at the requested rate.
+///
+/// Returns whether it handled the restart.
+#[cfg(target_arch = "wasm32")]
+fn finish_starting_output<T, S>(
+    state: &mut SessionState<T, S>,
+    sample_rate: u32,
+) -> Result<bool, RestartError> {
     if let Some(ctx) = &mut state.ctx
         && ctx.output_starting()
         && ctx.requested_output_rate() == Some(sample_rate)
@@ -411,15 +434,16 @@ fn restart_stream_inner<T, S>(state: &mut SessionState<T, S>) -> Result<(), Rest
         state.output_phase = OutputPhase::Running;
         state.publish_route_change();
         state.publish_root();
-        return Ok(());
+        return Ok(true);
     }
-    debug!(sample_rate, "[KITHARA-ROUTE] restarting firewheel stream");
-    if transport::prepare_route_restart(state)? == RouteRestartStatus::Pending {
-        state.output_phase = OutputPhase::Starting;
-        state.publish_root();
-        trace!("[KITHARA-ROUTE] waiting for the previous stream processor to stop");
-        return Ok(());
-    }
+    Ok(false)
+}
+
+/// Starts the output on the route whose previous stream has stopped.
+fn restart_prepared_output<T, S>(
+    state: &mut SessionState<T, S>,
+    sample_rate: u32,
+) -> Result<(), RestartError> {
     let was_fell_back = state.output_device.fell_back_to_default;
     if state.pending_fallback {
         state.output_device.fell_back_to_default = true;
@@ -453,6 +477,22 @@ fn restart_stream_inner<T, S>(state: &mut SessionState<T, S>) -> Result<(), Rest
         .is_some_and(SessionGraph::output_starting);
     #[cfg(not(target_arch = "wasm32"))]
     let starting = false;
+    settle_restarted_fallback(state, starting, was_fell_back);
+    publish_restarted_output(state, starting);
+    trace_stream_info(state, "restart-stream");
+    debug!(
+        sample_rate,
+        "[KITHARA-ROUTE] firewheel stream restart complete"
+    );
+    Ok(())
+}
+
+/// Commits or withdraws a pending fallback once the restarted route started.
+fn settle_restarted_fallback<T, S>(
+    state: &mut SessionState<T, S>,
+    starting: bool,
+    was_fell_back: bool,
+) {
     if starting {
         if state.pending_fallback {
             state.output_device.fell_back_to_default = was_fell_back;
@@ -466,13 +506,6 @@ fn restart_stream_inner<T, S>(state: &mut SessionState<T, S>) -> Result<(), Rest
     {
         change.reason = RouteChangeReason::OldDeviceUnavailable;
     }
-    publish_restarted_output(state, starting);
-    trace_stream_info(state, "restart-stream");
-    debug!(
-        sample_rate,
-        "[KITHARA-ROUTE] firewheel stream restart complete"
-    );
-    Ok(())
 }
 
 /// Publishes the restarted route only after its output has become ready.

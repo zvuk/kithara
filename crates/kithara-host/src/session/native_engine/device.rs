@@ -114,22 +114,24 @@ impl StartDeviceError {
                 )
         )
     }
+}
 
-    fn into_stream_start_error(self) -> StreamStartError {
-        match self {
-            Self::Cpal(error) => {
+impl From<StartDeviceError> for StreamStartError {
+    fn from(error: StartDeviceError) -> Self {
+        match error {
+            StartDeviceError::Cpal(error) => {
                 if matches!(
                     error.kind(),
                     cpal::ErrorKind::PermissionDenied
                         | cpal::ErrorKind::UnsupportedConfig
                         | cpal::ErrorKind::UnsupportedOperation
                 ) {
-                    StreamStartError::terminal(error.to_string())
+                    Self::terminal(error.to_string())
                 } else {
-                    StreamStartError::recoverable(error.to_string())
+                    Self::recoverable(error.to_string())
                 }
             }
-            Self::Graph(message) => StreamStartError::recoverable(message),
+            StartDeviceError::Graph(message) => Self::recoverable(message),
         }
     }
 }
@@ -194,7 +196,7 @@ pub(super) fn start_device(
             Ok((stream, active))
         },
     )
-    .map_err(StartDeviceError::into_stream_start_error)
+    .map_err(StreamStartError::from)
 }
 
 /// Resolves, opens, and starts one route; only a disappearing pinned device retries default once.
@@ -505,7 +507,7 @@ mod tests {
             &error,
             StartDeviceError::Cpal(cpal_error) if cpal_error.kind() == kind
         ));
-        assert!(!error.into_stream_start_error().is_recoverable());
+        assert!(!StreamStartError::from(error).is_recoverable());
         assert_eq!(default_count, 0);
         assert!(!route.fell_back_to_default);
     }

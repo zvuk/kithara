@@ -31,8 +31,11 @@ impl StreamStartError {
         }
     }
 
-    pub(crate) const fn is_recoverable(&self) -> bool {
-        self.recoverable
+    delegate::delegate! {
+        to self {
+            #[field(recoverable)]
+            pub(crate) const fn is_recoverable(&self) -> bool;
+        }
     }
 }
 
