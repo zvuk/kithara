@@ -19,3 +19,23 @@ pub struct Depth(f64);
 #[derive(Clone, Copy, Debug, PartialEq, PartialOrd, Ranged)]
 #[ranged(min = 0.0, max = 1.0, default = 0.25)]
 pub struct StereoPhase(f64);
+
+/// Parameter identities in the effect's declared descriptor order.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum ChorusParam {
+    BaseDelay,
+    Rate,
+    Depth,
+    StereoPhase,
+}
+
+impl TryFrom<usize> for ChorusParam {
+    type Error = ();
+
+    fn try_from(index: usize) -> Result<Self, Self::Error> {
+        [Self::BaseDelay, Self::Rate, Self::Depth, Self::StereoPhase]
+            .get(index)
+            .copied()
+            .ok_or(())
+    }
+}

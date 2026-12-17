@@ -762,9 +762,23 @@ async fn deck_fx_phaser_open_sweep_retune_and_close_during_playback() {
     underruns.checkpoint(harness.metrics(), true, "continued playback at 48 kHz");
 
     set_fx(&harness, route_to(0, RouteKnob::DEFAULT), "close the unit").await;
+    // The INSERT mix moves over its 5 ms transition. On this non-blocking deck
+    // that window can be a short read, all zeros, which is not a dry deck.
+    // Settle it, as the chorus case does, then read the signal after.
+    let settle = render_effect_window(&harness, route_transition_frames(&harness).await).await;
     assert!(
-        sounds(&render_effect_window(&harness, 1024).await),
-        "the deck with its unit closed keeps sounding dry"
+        settle.iter().all(|sample| sample.is_finite()),
+        "the deck stays finite across the route transition"
+    );
+    let dry_after = render_effect_window(&harness, 1024).await;
+    assert!(
+        dry_after.iter().all(|sample| sample.is_finite()),
+        "the deck with its unit closed stays finite"
+    );
+    assert!(
+        dry_after.iter().any(|sample| *sample != 0.0),
+        "the deck with its unit closed keeps sounding dry ({} underruns so far)",
+        harness.metrics().underruns()
     );
     underruns.checkpoint(harness.metrics(), true, "dry deck playback");
     harness.close().await;

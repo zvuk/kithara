@@ -7,7 +7,7 @@ use kithara_dsp::{
 };
 use num_traits::ToPrimitive;
 
-use super::{BaseDelay, ChorusConfig, Depth, Rate, StereoPhase, math};
+use super::{BaseDelay, ChorusConfig, Depth, Rate, StereoPhase, math, parameters::ChorusParam};
 use crate::{DeckEffect, FxParamChange, FxParamDescriptor, consts, delay::delay_ramp_frames};
 
 /// Why a chorus could not be prepared or a buffer shape or parameter was refused.
@@ -234,17 +234,21 @@ impl Chorus {
             value: change.value,
         };
         let mut cfg = self.pending.unwrap_or(self.voice.cfg);
-        match change.index {
-            0 => cfg.base_delay = BaseDelay::checked(change.value).ok_or_else(invalid)?,
-            1 => {
+        let param = ChorusParam::try_from(change.index).map_err(|()| invalid())?;
+        match param {
+            ChorusParam::BaseDelay => {
+                cfg.base_delay = BaseDelay::checked(change.value).ok_or_else(invalid)?;
+            }
+            ChorusParam::Rate => {
                 let lfo_rate = Rate::checked(change.value).ok_or_else(invalid)?;
                 self.lfo_rate = lfo_rate;
                 self.phase_step = math::phase_increment(self.sample_rate, lfo_rate);
                 return Ok(());
             }
-            2 => cfg.depth = Depth::checked(change.value).ok_or_else(invalid)?,
-            3 => cfg.stereo_phase = StereoPhase::checked(change.value).ok_or_else(invalid)?,
-            _ => return Err(invalid()),
+            ChorusParam::Depth => cfg.depth = Depth::checked(change.value).ok_or_else(invalid)?,
+            ChorusParam::StereoPhase => {
+                cfg.stereo_phase = StereoPhase::checked(change.value).ok_or_else(invalid)?;
+            }
         }
         retarget_voice(self, cfg)
     }

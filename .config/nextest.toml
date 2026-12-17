@@ -24,6 +24,13 @@
 [test-groups.macos-app]
 max-threads = 1
 
+# The no-SYNC captures pace real devices and fail on any underrun, and their
+# under-load cases spin a burst load on purpose. `serial` only locks inside one
+# process, and nextest gives each test its own, so without this group every
+# capture in the module renders beside its siblings' stretchers and bursts.
+[test-groups.warp-realtime-capture]
+max-threads = 1
+
 [profile.default]
 default-filter = """
 not (
@@ -214,6 +221,22 @@ platform = 'cfg(target_os = "macos")'
 filter = 'package(kithara-app)'
 test-group = 'macos-app'
 
+# These captures are real CPU on crates that declare no `flash` feature, so a
+# `cfg(feature = "flash")` ignore cannot select them. The 1s profile threshold
+# stays for every other test. Each body budget is `timeout(Long)` (30s).
+[[profile.flash.overrides]]
+filter = 'package(=kithara-effects) and test(=phaser_survives_sixty_seconds_of_extrema_and_abrupt_modulation)'
+slow-timeout = { period = "30s", terminate-after = 1 }
+
+[[profile.flash.overrides]]
+filter = 'package(=kithara-ffi) and test(=native::inner::prepared_pcm::synced_bars_crossfade_follows_mid_overlap_tempo_change)'
+slow-timeout = { period = "30s", terminate-after = 1 }
+
+# Cold FLAC/fMP4 packaging shares the stress test's literal 30s body budget.
+[[profile.flash.overrides]]
+filter = 'binary_id(=kithara-hls-tests::hls_stress) and test(/^stress_seek_abr_audio::stress_seek_abr_audio_(wav_file_like|flac_fmp4)$/)'
+slow-timeout = { period = "30s", terminate-after = 1 }
+
 [[profile.fast.overrides]]
 platform = 'cfg(target_os = "macos")'
 filter = 'package(kithara-app)'
@@ -223,6 +246,10 @@ test-group = 'macos-app'
 platform = 'cfg(target_os = "macos")'
 filter = 'package(kithara-app)'
 test-group = 'macos-app'
+
+[[profile.default.overrides]]
+filter = 'binary_id(=kithara-warp-tests::warp_playback) and test(/^no_sync_passthrough::/)'
+test-group = 'warp-realtime-capture'
 
 [[profile.default.overrides]]
 filter = 'package(=kithara-ffi) and test(live_radio_endurance)'
@@ -236,13 +263,28 @@ slow-timeout = { period = "60s", terminate-after = 1 }
 filter = 'package(=kithara-ffi) and test(live_radio_endurance)'
 slow-timeout = { period = "30s", terminate-after = 63 }
 
+# Five real tracks with a 60s keylocked startup take ~22.5s warm; cold or
+# contended, the first attempt crosses the queue cases' 30s. Nextest applies
+# the first matching override, so this one precedes the queue filter.
+[[profile.default.overrides]]
+filter = 'binary_id(=kithara-sync-tests::sync) and test(/^sync_product_matrix::queue::one_queue_crossfades_five_real_tracks_through_four_public_next_requests/)'
+slow-timeout = { period = "60s", terminate-after = 1 }
+
 [[profile.default.overrides]]
 filter = 'binary_id(=kithara-sync-tests::sync) and test(/^sync_product_matrix::queue::/)'
 slow-timeout = { period = "30s", terminate-after = 1 }
 
 [[profile.ci.overrides]]
+filter = 'binary_id(=kithara-sync-tests::sync) and test(/^sync_product_matrix::queue::one_queue_crossfades_five_real_tracks_through_four_public_next_requests/)'
+slow-timeout = { period = "60s", terminate-after = 1 }
+
+[[profile.ci.overrides]]
 filter = 'binary_id(=kithara-sync-tests::sync) and test(/^sync_product_matrix::queue::/)'
 slow-timeout = { period = "30s", terminate-after = 1 }
+
+[[profile.flash.overrides]]
+filter = 'binary_id(=kithara-sync-tests::sync) and test(/^sync_product_matrix::queue::one_queue_crossfades_five_real_tracks_through_four_public_next_requests/)'
+slow-timeout = { period = "60s", terminate-after = 1 }
 
 [[profile.flash.overrides]]
 filter = 'binary_id(=kithara-sync-tests::sync) and test(/^sync_product_matrix::queue::/)'
@@ -254,9 +296,32 @@ slow-timeout = { period = "30s", terminate-after = 1 }
 filter = 'binary_id(=kithara-sync-tests::sync) and test(=sync_product_matrix::publication::shared_tempo_control_pcm_stays_clean_under_partition_variance)'
 slow-timeout = { period = "30s", terminate-after = 1 }
 
+# The DRM seek-leak cycle is wall-clock I/O. `flash(false)` keeps
+# `timeout(Heavy)` at 90s; this is the matching process deadline. Every
+# other flash test keeps the 1s threshold.
+[[profile.flash.overrides]]
+filter = 'binary_id(=kithara-hls-tests::hls_stress) and test(=red_leak_native_drm_seek_resume::red_leak_native_drm_seek_resume_thread_budget)'
+slow-timeout = { period = "90s", terminate-after = 1 }
+
+# The watchdog under test is a 1s virtual deadline. The body used to share that
+# instant (`timeout(Long)` under flash), so the process threshold could kill
+# the test while it was still joining the panic. The leap assertion is still
+# "before one real second". Every other test keeps the 1s profile threshold.
+[[profile.flash.overrides]]
+filter = 'binary_id(=kithara-queue-tests::queue) and test(=local_track_plays::queue_event_watchdog_keeps_a_virtual_deadline)'
+slow-timeout = { period = "30s", terminate-after = 1 }
+
+[[profile.fast.overrides]]
+filter = 'binary_id(=kithara-sync-tests::sync) and test(/^sync_product_matrix::queue::one_queue_crossfades_five_real_tracks_through_four_public_next_requests/)'
+slow-timeout = { period = "60s", terminate-after = 1 }
+
 [[profile.fast.overrides]]
 filter = 'binary_id(=kithara-sync-tests::sync) and test(/^sync_product_matrix::queue::/)'
 slow-timeout = { period = "30s", terminate-after = 1 }
+
+[[profile.stress.overrides]]
+filter = 'binary_id(=kithara-sync-tests::sync) and test(/^sync_product_matrix::queue::one_queue_crossfades_five_real_tracks_through_four_public_next_requests/)'
+slow-timeout = { period = "60s", terminate-after = 1 }
 
 [[profile.stress.overrides]]
 filter = 'binary_id(=kithara-sync-tests::sync) and test(/^sync_product_matrix::queue::/)'

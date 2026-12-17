@@ -206,3 +206,10 @@ pub(crate) const ARTIFACTS_WINDOW_SECONDS: u32 = 2;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 #[cfg(all(feature = "analysis-beat", feature = "analysis-waveform"))]
 pub(crate) const ARTIFACTS_EXTENT: u64 = 12 * 44_100;
+
+/// Complete native K short-term window length in seconds.
+pub(crate) const K_WINDOW_SECONDS: u64 = 3;
+/// Native K window ends per source second.
+pub(crate) const K_CADENCE_STEPS_PER_SECOND: u64 = 10;
+/// BS.1770 power-to-LUFS offset.
+pub(crate) const LOUDNESS_OFFSET: f64 = -0.691;

@@ -432,7 +432,11 @@ struct KitharaPlayerTests {
         #expect(player.items().first === queued)
         #expect(player.currentAudioItem === queued)
         let lateFailure = player.playerError(
-            from: .trackLoadFailed(itemId: attempted.ffiTrackId, reason: "late", autoSkipped: false)
+            from: .trackLoadFailed(
+                itemId: attempted.ffiTrackId,
+                failure: FfiSourceFailure(kind: .other, detail: "late"),
+                autoSkipped: false
+            )
         )
         // Pins public attribution: the refused track id must not resolve to an audio id,
         // independent of reconcile retiring orphaned native entries after the mutation.
@@ -569,16 +573,17 @@ struct KitharaPlayerTests {
         let error = player.playerError(
             from: .trackLoadFailed(
                 itemId: item.ffiTrackId,
-                reason: "cache rejected",
+                failure: FfiSourceFailure(kind: .unavailable, detail: "cache rejected"),
                 autoSkipped: true
             )
         )
 
-        guard case let .playback(.itemFailed(reason), itemId) = error else {
+        guard case let .playback(.itemFailed(failure), itemId) = error else {
             Issue.record("expected attributed item load failure")
             return
         }
-        #expect(reason == "cache rejected")
+        #expect(failure.detail == "cache rejected")
+        #expect(failure.kind == .unavailable)
         #expect(itemId == item.audioId)
     }
 

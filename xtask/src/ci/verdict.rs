@@ -2,7 +2,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     ffi::OsString,
     fs::{self, OpenOptions},
-    io::{ErrorKind, Write},
+    io::ErrorKind,
     path::{Component, Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -13,6 +13,7 @@ use kithara_devtools::{
     common::project::TestCommandConfig,
     junit::{CaseTiming, parse_junit},
     lock::{FileLock, Wait},
+    publication::replace_file,
     test::selection_receipt,
 };
 use serde::{Deserialize, Serialize};
@@ -170,30 +171,9 @@ impl Journal {
             .context("system clock is before Unix epoch")?
             .as_nanos();
         let temporary = path.with_extension(format!("json.{}.{}.tmp", std::process::id(), suffix));
-        let result = (|| {
-            let mut file = OpenOptions::new()
-                .create_new(true)
-                .write(true)
-                .open(&temporary)
-                .with_context(|| format!("creating temporary journal {}", temporary.display()))?;
-            file.write_all(&bytes)
-                .with_context(|| format!("writing temporary journal {}", temporary.display()))?;
-            file.sync_all()
-                .with_context(|| format!("syncing temporary journal {}", temporary.display()))?;
-            drop(file);
-            fs::rename(&temporary, path).with_context(|| {
-                format!(
-                    "publishing verdict journal {} as {}",
-                    temporary.display(),
-                    path.display()
-                )
-            })?;
-            sync::directory(path)
-        })();
-        if result.is_err() {
-            let _ = fs::remove_file(&temporary);
-        }
-        result
+        replace_file(&temporary, path, &bytes)
+            .with_context(|| format!("publishing verdict journal {}", path.display()))?;
+        sync::directory(path)
     }
 
     /// A run replaces its own earlier entry rather than stacking beside it, so
@@ -1463,7 +1443,6 @@ mod tests {
             let retried = apple.replace("/>", "><flakyFailure/></testcase>");
             let failing = apple.replace("/>", "><failure/></testcase>");
             for kind in [
-                PipelineKind::Branch,
                 PipelineKind::MergeRequest,
                 PipelineKind::Quarantine,
                 PipelineKind::Platforms,
@@ -1511,7 +1490,7 @@ mod tests {
                     (Some(r#"["workspace"]"#), Some(PASSING), true, false),
                     (Some("[]"), Some(PASSING), false, false),
                     (Some("[]"), None, true, false),
-                    (Some("[]"), None, false, kind == PipelineKind::Branch),
+                    (Some("[]"), None, false, false),
                     (Some(r#"["workspace"]"#), Some(wrong.as_str()), false, false),
                     (Some(r#"["workspace"]"#), Some(apple.as_str()), false, true),
                 ] {
@@ -1554,11 +1533,9 @@ mod tests {
             (ci, project.test)
         }
 
-        /// After a passed draft of the same merge, a producer's run holds what
-        /// the draft left: nothing, or none of the required cases the draft
-        /// ran, is a pass; a failure is still one.
+        /// Drafts run no Apple producers; promotion must prove their full scope.
         #[test]
-        fn a_ready_run_after_its_draft_judges_only_what_the_draft_left() {
+        fn a_ready_run_after_its_draft_still_requires_full_apple_evidence() {
             let (ci, test) = repository();
             let apple = PASSING.replace("name=\"pass\"", "name=\"backend::apple::tests::pass\"");
             let failing = apple.replace("/>", "><failure/></testcase>");
@@ -1568,9 +1545,10 @@ mod tests {
                 ..Part::default()
             };
             for (part, xml, passes) in [
-                (&after_draft, "<testsuites/>", true),
-                (&after_draft, PASSING, true),
+                (&after_draft, "<testsuites/>", false),
+                (&after_draft, PASSING, false),
                 (&after_draft, failing.as_str(), false),
+                (&after_draft, apple.as_str(), true),
                 (&Part::default(), "<testsuites/>", false),
                 (&Part::default(), PASSING, false),
             ] {

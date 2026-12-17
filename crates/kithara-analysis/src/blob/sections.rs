@@ -5,7 +5,7 @@ use kithara_key::{KeyEstimate, Mode, MusicalKey, PitchClass};
 use super::track::{read_ranges, write_ranges};
 use crate::{
     ActiveBounds, AnalysisFingerprint, BeatArtifact, BeatGridModel, BeatSnapshot, BeatState,
-    EnergyMap, LoudnessSummary, TrackAnalysis, Waveform,
+    EnergyMap, LoudnessSummary, TrackAnalysis, Waveform, WeightedLoudness,
     blob::{BlobError, Reader, Writer},
 };
 
@@ -20,6 +20,7 @@ pub(super) struct Sections {
     pub(super) energy: Option<EnergyMap>,
     pub(super) loudness: Option<LoudnessSummary>,
     pub(super) bounds: Option<ActiveBounds>,
+    pub(super) weighted: Option<WeightedLoudness>,
 }
 
 impl Sections {
@@ -32,14 +33,19 @@ impl Sections {
             mut energy_tag,
             mut loudness_tag,
             mut bounds_tag,
-        ) = (None, None, None, None, None, None);
-        let mut seen = 0u8;
+            mut weighted_tag,
+        ) = (None, None, None, None, None, None, None);
+        let mut seen = 0u16;
         while reader.remaining() > 0 {
             let id = reader.read_u8()?;
-            if !matches!(id, 1..=7) || seen & (1 << id) != 0 {
+            if !matches!(id, 1..=7 | WeightedLoudness::TLV) {
                 return Err(BlobError::Corrupt);
             }
-            seen |= 1 << id;
+            let bit = 1u16 << u16::from(id);
+            if seen & bit != 0 {
+                return Err(BlobError::Corrupt);
+            }
+            seen |= bit;
             let tag = reader.read_str()?;
             let tag = (!tag.is_empty()).then_some(tag);
             let len = reader.read_u32()? as usize;
@@ -51,6 +57,7 @@ impl Sections {
                 4 => loudness_tag = tag,
                 5 => bounds_tag = tag,
                 6 => wave_tag = tag,
+                WeightedLoudness::TLV => weighted_tag = tag,
                 _ => return Err(BlobError::Corrupt),
             }
             sections.read_payload(id, bytes, rate)?;
@@ -62,6 +69,7 @@ impl Sections {
             .maybe_energy(energy_tag)
             .maybe_loudness(loudness_tag)
             .maybe_bounds(bounds_tag)
+            .maybe_weighted_loudness(weighted_tag)
             .build();
         Ok(sections)
     }
@@ -95,6 +103,11 @@ impl Sections {
             3 if !bytes.is_empty() => self.energy = Some(EnergyMap::read_section(bytes, rate)?),
             4 if !bytes.is_empty() => self.loudness = Some(LoudnessSummary::read_section(bytes)?),
             5 if !bytes.is_empty() => self.bounds = Some(ActiveBounds::read_section(bytes)?),
+            WeightedLoudness::TLV => {
+                self.weighted = (!bytes.is_empty())
+                    .then(|| WeightedLoudness::read_section(bytes, rate))
+                    .transpose()?;
+            }
             2..=6 => {}
             7 => self.beat = Some(read_beat(bytes)?),
             _ => return Err(BlobError::Corrupt),
@@ -104,6 +117,7 @@ impl Sections {
 
     pub(super) fn write(out: &mut Vec<u8>, analysis: &TrackAnalysis) -> Result<(), BlobError> {
         analysis.validate_metrics()?;
+        analysis.validate_weighted()?;
         let tags = analysis.fingerprint();
         write_tagged(out, 1, tags.beat(), analysis.grid(), |grid, out| {
             let mut writer = Writer::new(out);
@@ -166,6 +180,13 @@ impl Sections {
                 Ok(())
             })?;
         }
+        write_tagged(
+            out,
+            WeightedLoudness::TLV,
+            tags.weighted_loudness(),
+            analysis.weighted_loudness(),
+            WeightedLoudness::write_section,
+        )?;
         Ok(())
     }
 }
@@ -173,7 +194,7 @@ impl Sections {
 fn merge_beat_tag(
     current: &mut Option<String>,
     tag: Option<String>,
-    seen: u8,
+    seen: u16,
 ) -> Result<(), BlobError> {
     if seen & (1 << 1) != 0 && seen & (1 << 7) != 0 && *current != tag {
         return Err(BlobError::Corrupt);

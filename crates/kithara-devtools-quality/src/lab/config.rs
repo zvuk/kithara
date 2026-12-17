@@ -1,11 +1,10 @@
 use std::{
     collections::BTreeSet,
-    fs,
     path::{Component, Path},
 };
 
-use anyhow::{Context, Result, bail};
-use kithara_devtools_context::consts::BASELINE_SCHEMA_VERSION;
+use anyhow::{Result, bail};
+use kithara_devtools_context::{common::project::load_config, consts::BASELINE_SCHEMA_VERSION};
 use serde::Deserialize;
 
 use super::manifest::{Profile, Tool};
@@ -82,12 +81,7 @@ pub(super) struct ToolConfig {
 impl QualityLabConfig {
     pub(super) fn load(workspace_root: &Path) -> Result<Self> {
         let path = workspace_root.join(consts::QUALITY_LAB_CONFIG_REL);
-        let text = fs::read_to_string(&path)
-            .with_context(|| format!("read Quality Lab config: {}", path.display()))?;
-        let config: Self = toml::from_str(&text)
-            .with_context(|| format!("parse Quality Lab config: {}", path.display()))?;
-        config.validate()?;
-        Ok(config)
+        load_config(&path, "Quality Lab config", Self::validate)
     }
 
     fn validate(&self) -> Result<()> {
@@ -166,6 +160,34 @@ mod tests {
 
         assert_eq!(config.profiles.scheduled.tools.len(), 3);
         assert_eq!(config.tools.get(Tool::Rustqual).version, "1.8.1");
+    }
+
+    #[test]
+    fn rejects_missing_config() {
+        let temp = tempdir().expect("tempdir");
+        let path = temp.path().join(consts::QUALITY_LAB_CONFIG_REL);
+
+        let error = QualityLabConfig::load(temp.path()).expect_err("missing config must fail");
+
+        assert_eq!(
+            error.to_string(),
+            format!("read Quality Lab config: {}", path.display())
+        );
+    }
+
+    #[test]
+    fn rejects_malformed_config() {
+        let temp = tempdir().expect("tempdir");
+        let path = temp.path().join(consts::QUALITY_LAB_CONFIG_REL);
+        fs::create_dir(temp.path().join(".config")).expect("config dir");
+        fs::write(&path, "[profiles").expect("config");
+
+        let error = QualityLabConfig::load(temp.path()).expect_err("malformed config must fail");
+
+        assert_eq!(
+            error.to_string(),
+            format!("parse Quality Lab config: {}", path.display())
+        );
     }
 
     #[test]

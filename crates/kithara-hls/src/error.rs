@@ -45,9 +45,10 @@ pub enum HlsError {
     /// exhausted its retry budget (the net layer's resilient body) and
     /// settled the slot into the `Failed` typestate. Surfaces as the
     /// terminal [`SourceError::SegmentUnavailable`] so the reader stops
-    /// instead of spinning on a slot that will never load. The typed
-    /// transport cause is logged at the settle site, not carried in the
-    /// message.
+    /// instead of spinning on a slot that will never load. When the fetch
+    /// settled on a typed transport cause — a refusal's HTTP status and
+    /// `Retry-After` — that cause surfaces in its place, on the same chain
+    /// the settle site logs.
     #[error("segment data not ready")]
     SegmentUnavailable,
 }

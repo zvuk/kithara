@@ -6,7 +6,7 @@ use kithara::{
         sync::Arc,
         time::{self, Duration},
     },
-    play::{CrossfadeLength::Seconds, ResourceConfig, ResourceSrc},
+    play::{CrossfadeLength::Seconds, ResourceConfig, ResourceSrc, SourceFailure},
     queue::{AdvanceReason, Queue, QueueConfig, QueueControl, QueueEvent, TrackSource, Transition},
 };
 use kithara_integration_tests::{
@@ -34,7 +34,7 @@ const BLOCK_BUDGET: usize = 3_000;
 struct QueueLog {
     advances: Vec<(Option<TrackId>, AdvanceReason)>,
     crossfades: usize,
-    load_failures: Vec<String>,
+    load_failures: Vec<SourceFailure>,
     ended: bool,
 }
 
@@ -131,8 +131,8 @@ async fn play_queue(
                     log.advances.push((id, reason));
                 }
                 TestEvent::Queue(QueueEvent::CrossfadeStarted { .. }) => log.crossfades += 1,
-                TestEvent::Queue(QueueEvent::TrackLoadFailed { reason, .. }) => {
-                    log.load_failures.push(reason);
+                TestEvent::Queue(QueueEvent::TrackLoadFailed { failure, .. }) => {
+                    log.load_failures.push(failure);
                 }
                 TestEvent::Queue(QueueEvent::QueueEnded) => log.ended = true,
                 _ => {}

@@ -121,6 +121,7 @@ pub(super) fn status(code: u16) -> NetError {
         status: NonZeroU16::new(code).expect("a status code is not zero"),
         url: None,
         body: None,
+        retry_after_secs: None,
     }
 }
 

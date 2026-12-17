@@ -34,7 +34,8 @@ mod types {
 
 use types::{
     FfiDecodeErrorKind, FfiError, FfiItemConfig, FfiItemEvent, FfiKeySource, FfiPlayerEvent,
-    FfiStretchBackendKind, FfiTrackFailureKind, FfiTrackStatus,
+    FfiSourceFailure, FfiSourceFailureKind, FfiStretchBackendKind, FfiTrackFailureKind,
+    FfiTrackStatus,
 };
 
 const MAX_SAFE_INTEGER: u64 = 9_007_199_254_740_991;
@@ -726,6 +727,29 @@ fn track_failure_preserves_kind_offset_and_epoch() {
             Some(MAX_SAFE_INTEGER_F64),
         ),
         (
+            FfiTrackFailureKind::Decode {
+                kind: FfiDecodeErrorKind::Refused {
+                    status: 401,
+                    retry_after_secs: None,
+                },
+            },
+            "Decode",
+            Some("Refused"),
+            None,
+        ),
+        (
+            FfiTrackFailureKind::Decode {
+                kind: FfiDecodeErrorKind::Refused {
+                    status: 429,
+                    // Above 2^53 a `Number` rounds; the payload must not.
+                    retry_after_secs: Some(u64::MAX),
+                },
+            },
+            "Decode",
+            Some("Refused"),
+            None,
+        ),
+        (
             FfiTrackFailureKind::SourceCancelled,
             "SourceCancelled",
             None,
@@ -765,5 +789,107 @@ fn track_failure_preserves_kind_offset_and_epoch() {
                 reason: decoded_reason,
             }) if decoded_reason == reason
         ));
+    }
+}
+
+fn source_failure(kind: FfiSourceFailureKind, detail: &str) -> FfiSourceFailure {
+    FfiSourceFailure {
+        kind,
+        detail: detail.to_owned(),
+    }
+}
+
+/// Every failure-carrying event encodes `failure` as `{ kind, detail }`, with
+/// `retry_after_secs` as a lossless integer or `null` for a rate-limited
+/// kind, and decodes back to the failure it set out with.
+fn assert_source_failure_round_trip(failure: &FfiSourceFailure) {
+    let item_id = TrackId(11);
+    let status = FfiTrackStatus::Failed {
+        failure: failure.clone(),
+    };
+    let events = [
+        encode::encode(&FfiPlayerEvent::ItemDidFail {
+            item_id: Some(item_id),
+            failure: failure.clone(),
+        }),
+        encode::encode(&FfiPlayerEvent::TrackLoadFailed {
+            item_id,
+            failure: failure.clone(),
+            auto_skipped: true,
+        }),
+        encode::encode(&FfiPlayerEvent::TrackStatusChanged { item_id, status }),
+        encode_item::encode_item_event(&FfiItemEvent::Error {
+            failure: failure.clone(),
+        }),
+    ];
+    for encoded in &events {
+        let wire = Reflect::get(encoded, &JsValue::from_str("failure")).expect("failure");
+        assert!(
+            marshal::get_str(&wire, "kind").is_some(),
+            "the wire names the kind"
+        );
+        assert_eq!(
+            marshal::get_str(&wire, "detail").as_deref(),
+            Some(failure.detail.as_str())
+        );
+        let delay = marshal::get_u64(&wire, "retry_after_secs");
+        match failure.kind {
+            FfiSourceFailureKind::RateLimited { retry_after_secs } => {
+                assert_eq!(delay, retry_after_secs);
+                assert!(Reflect::has(&wire, &JsValue::from_str("retry_after_secs")).expect("has"));
+            }
+            _ => assert!(delay.is_none()),
+        }
+    }
+    for encoded in &events[..events.len() - 1] {
+        assert_eq!(decoded_failure(encoded).as_ref(), Some(failure));
+    }
+    assert!(matches!(
+        decode_item::decode_item_event(&events[events.len() - 1]),
+        Some(FfiItemEvent::Error { failure: decoded }) if decoded == *failure
+    ));
+}
+
+/// The failure a decoded player failure event carries.
+fn decoded_failure(encoded: &JsValue) -> Option<FfiSourceFailure> {
+    match decode::decode(encoded) {
+        Some(FfiPlayerEvent::ItemDidFail { failure, .. })
+        | Some(FfiPlayerEvent::TrackLoadFailed { failure, .. })
+        | Some(FfiPlayerEvent::TrackStatusChanged {
+            status: FfiTrackStatus::Failed { failure },
+            ..
+        }) => Some(failure),
+        _ => None,
+    }
+}
+
+#[wasm_bindgen_test]
+fn source_failure_round_trips_every_kind_and_retry_after() {
+    let kind = |kind| source_failure(kind, "detail");
+    let limited = |retry_after_secs| {
+        source_failure(
+            FfiSourceFailureKind::RateLimited { retry_after_secs },
+            "slow down",
+        )
+    };
+
+    for failure in [
+        kind(FfiSourceFailureKind::AuthExpired),
+        kind(FfiSourceFailureKind::Forbidden),
+        kind(FfiSourceFailureKind::Unavailable),
+        limited(Some(30)),
+        limited(None),
+        // Above 2^53 a `Number` rounds; the wire must not.
+        limited(Some(9_007_199_254_740_993)),
+        limited(Some(u64::MAX)),
+        kind(FfiSourceFailureKind::Offline),
+        kind(FfiSourceFailureKind::TransientNetwork),
+        kind(FfiSourceFailureKind::UnsupportedRange),
+        kind(FfiSourceFailureKind::DrmKeyRefused),
+        kind(FfiSourceFailureKind::UnsupportedMedia),
+        kind(FfiSourceFailureKind::Cancelled),
+        kind(FfiSourceFailureKind::Other),
+    ] {
+        assert_source_failure_round_trip(&failure);
     }
 }

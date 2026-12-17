@@ -1,6 +1,6 @@
 android:build:
   extends: .android-job
-  interruptible: false
+  interruptible: true
   rules:
     - !reference [.repeated-jobs, rules]
     - if: $KITHARA_PIPELINE_KIND =~ /^(branch|merge-request|quarantine)$/
@@ -27,7 +27,7 @@ android:test:
     - .android-job
     - .judged
     - .measured
-  interruptible: false
+  interruptible: true
   rules:
     - !reference [.platform-android, rules]
     - !reference [.rules-integration, rules]

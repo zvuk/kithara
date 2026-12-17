@@ -5,6 +5,21 @@ use symphonia_core::errors::{Error as SymphoniaError, SeekErrorKind};
 
 use crate::DecodeError;
 
+/// Re-cast a Symphonia failure so its typed source chain survives.
+///
+/// Symphonia's `Error` reports its payload only through the deprecated
+/// `cause()`; [`std::error::Error::source`] walks past it to nothing, so a
+/// failure classifier would see an opaque wrapper around the typed reader
+/// error. An I/O failure becomes [`DecodeError::Io`] and reaches the chain
+/// beneath it; other payloads keep their wrapper.
+#[must_use]
+pub(super) fn from_symphonia(err: SymphoniaError) -> DecodeError {
+    match err {
+        SymphoniaError::IoError(source) => DecodeError::Io { source },
+        other => DecodeError::backend(other),
+    }
+}
+
 /// The typed payload behind `Interrupted` is lost by the time it reaches here, so only its variant
 /// name can be logged.
 pub(super) fn classify_seek_err(err: &SymphoniaError) -> DecodeError {

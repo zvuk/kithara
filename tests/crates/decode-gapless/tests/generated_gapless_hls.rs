@@ -32,6 +32,7 @@ async fn server() -> TestServerHelper {
 }
 
 #[kithara::test(
+    platform = [default, android],
     native,
     tokio,
     multi_thread,

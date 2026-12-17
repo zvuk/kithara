@@ -5,12 +5,13 @@ use kithara_assets::AssetResource;
 use kithara_assets::ResourceKey;
 use kithara_bufpool::HasPool;
 use kithara_drm::DecryptContext;
+use kithara_net::NetError;
 use kithara_stream::{StreamResult, needs_exact_byte_sizes};
 
 use crate::{
     HlsResult, consts,
     playlist::PlaylistState,
-    segment::{InitSegment, Segment, SegmentContent, SegmentSize, SegmentSlotState},
+    segment::{InitSegment, PlannedFetch, Segment, SegmentContent, SegmentSize, SegmentSlotState},
     variant::{HlsVariant, PlanCtx},
 };
 
@@ -86,6 +87,15 @@ where
             .is_some_and(|seg| seg.state().is_failed())
     }
 
+    /// The typed fetch cause the declared init settled with, when it failed on
+    /// one.
+    pub(crate) fn init_fetch_cause(&self) -> Option<NetError> {
+        self.resources
+            .init
+            .as_ref()
+            .and_then(|seg| seg.state().failure_cause().cloned())
+    }
+
     /// A declared unsized init reserves the addressable prefix even after a terminal failure.
     pub(in crate::variant) fn init_prefix_is_unsized(&self) -> bool {
         self.has_init() && self.init_size() == 0 && self.header_is_addressable()
@@ -102,11 +112,16 @@ where
         self.resources.init.as_ref().map_or_else(
             || Ok(None),
             |seg| {
-                if seg.size().is_exact() {
-                    self.resources.read_at(seg, range, dst)
-                } else {
-                    Ok(None)
+                if !seg.size().is_exact() {
+                    return Ok(None);
                 }
+                let vouched = range.start < range.end
+                    && seg.contains(&self.resources.scope, range.start..range.start + 1);
+                let read = self.resources.read_at(seg, range, dst)?;
+                if read.is_none() && vouched {
+                    self.requeue_lost(PlannedFetch::Init);
+                }
+                Ok(read)
             },
         )
     }

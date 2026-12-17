@@ -7,6 +7,8 @@ mod extent;
 pub(crate) mod loudness;
 mod session;
 mod set;
+#[cfg(feature = "analysis-loudness")]
+mod weighted;
 
 pub use config::{BeatAnalysisConfig, BeatAnalysisConfigPatch, BeatAnalysisConfigPatchError};
 pub use demand::AnalysisDemand;

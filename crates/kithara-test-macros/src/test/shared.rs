@@ -159,9 +159,17 @@ pub(crate) fn make_test_setup(args: &TestArgs, remaining_attrs: &[&Attribute]) -
             ::kithara_test_utils::hang::suppress_expected_panic_dumps();
         }
     });
+    let patterns = args.soft_fail_patterns();
+    let soft_fail = (!patterns.is_empty()).then(|| {
+        quote! {
+            #[cfg(not(target_arch = "wasm32"))]
+            ::kithara_test_utils::hang::suppress_soft_fail_panic_dumps(&[#(#patterns),*]);
+        }
+    });
     quote! {
         #init
         #expected_panic
+        #soft_fail
         #[cfg(not(target_arch = "wasm32"))]
         let _kithara_test_load = ::kithara_test_utils::load::LoadGuard::start();
     }
@@ -509,7 +517,6 @@ pub(crate) fn wrap_with_soft_fail(
     returns_exit_code: bool,
 ) -> TokenStream2 {
     let name_str = fn_name.to_string();
-    let pattern_strs: Vec<_> = patterns.iter().map(|p| p.to_lowercase()).collect();
     let handle_panic = quote! {
         let __msg = if let Some(s) = __panic.downcast_ref::<&str>() {
             (*s).to_string()
@@ -518,12 +525,7 @@ pub(crate) fn wrap_with_soft_fail(
         } else {
             "unknown panic".to_string()
         };
-        let __lower = __msg.to_lowercase();
-        let __patterns: &[&str] = &[#(#pattern_strs),*];
-        if __patterns.iter().any(|p| {
-            __lower.contains(p)
-                || (*p == "timeout" && __lower.contains("timed out"))
-        }) {
+        if ::kithara_test_utils::hang::soft_fail_tolerates(#name_str, &[#(#patterns),*], &__msg) {
             eprintln!("[SOFT FAIL] {}: {}", #name_str, __msg);
         } else {
             std::panic::resume_unwind(__panic);
@@ -637,7 +639,8 @@ mod tests {
     use syn::{Ident, ReturnType, Stmt, parse_quote};
 
     use super::{
-        make_clock_measurement_stmt, sync_body_function, sync_test_body, wrap_with_timeout,
+        make_clock_measurement_stmt, make_test_setup, sync_body_function, sync_test_body,
+        wrap_with_timeout,
     };
 
     #[test]
@@ -718,6 +721,24 @@ mod tests {
                 "residency must precede {operation}: {expanded}"
             );
         }
+        Ok(())
+    }
+
+    #[test]
+    fn soft_fail_patterns_are_registered_on_the_body_thread() -> syn::Result<()> {
+        let args = syn::parse_str::<TestArgs>("soft_fail(\"expected\", \"timeout\")")?;
+        let expanded = make_test_setup(&args, &[]).to_string();
+        let registered = expanded
+            .split_once("suppress_soft_fail_panic_dumps")
+            .map(|(_, call)| call.split_once(';').map_or(call, |(args, _)| args));
+        assert!(
+            registered
+                .is_some_and(|call| call.contains("\"expected\"") && call.contains("\"timeout\"")),
+            "{expanded}"
+        );
+
+        let plain = make_test_setup(&TestArgs::default(), &[]).to_string();
+        assert!(!plain.contains("suppress_soft_fail_panic_dumps"), "{plain}");
         Ok(())
     }
 

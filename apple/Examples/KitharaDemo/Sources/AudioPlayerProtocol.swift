@@ -87,8 +87,8 @@ extension AudioPlayerItemProtocol {
     var rxError: Observable<any Error> {
         let id = audioId
         return eventPublisher.demoObservable().compactMap { event -> (any Error)? in
-            guard case .error(let message) = event else { return nil }
-            return PlayerFailure(audioId: id, message: message)
+            guard case .error(let failure) = event else { return nil }
+            return PlayerFailure(audioId: id, message: failure.detail)
         }
     }
     func isPlayable(progress: PlaybackProgress, and ranges: [ItemLoadedRange]) -> Bool {

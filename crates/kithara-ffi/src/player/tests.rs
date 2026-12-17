@@ -1222,7 +1222,7 @@ mod item_load_and_early_seek_tests {
             .expect("cancelling item A's queued load completes waiting item.load()");
         assert!(!cancelled_result.is_playable);
         assert_eq!(item_a.state().status, FfiItemStatus::Unknown);
-        assert!(item_a.state().error.is_none());
+        assert!(item_a.state().failure.is_none());
 
         super::wait_for_player_signal(&loaded_rx);
         assert_eq!(item_b.state().status, FfiItemStatus::ReadyToPlay);

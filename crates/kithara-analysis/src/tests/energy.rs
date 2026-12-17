@@ -197,6 +197,8 @@ fn a_combined_pass_fits_storage_for_one_filter_bank(analysis_pcm: &'static [f32]
 
 #[kithara::test]
 fn energy_sine_bands_match_in_mono_stereo_and_antiphase(waveform_peak_tones: [Vec<f32>; 5]) {
+    type EnergyEvidence = (Vec<[u8; EnergyMap::CHANNELS]>, RangeSet<u64>);
+
     let pools = pools();
     let rate = NonZeroU32::new(44_100).expect("rate");
     let builder = AnalyzerBuilder::<NoResamplerBackend, _>::new(pools.clone()).with_energy();
@@ -213,7 +215,7 @@ fn energy_sine_bands_match_in_mono_stereo_and_antiphase(waveform_peak_tones: [Ve
                 mono.iter().flat_map(|sample| [*sample, -*sample]).collect(),
             ),
         ];
-        let mut expected: Option<(Vec<[u8; EnergyMap::CHANNELS]>, RangeSet<u64>)> = None;
+        let mut expected: Option<EnergyEvidence> = None;
         for (layout, pcm) in sources {
             let mut pass = builder
                 .build(rate, "bands".into(), 0, AnalysisDemand::ALL)
@@ -456,7 +458,9 @@ fn energy_leaves_a_multichannel_source_unmeasured(analysis_pcm: &'static [f32]) 
     let pools = pools();
     let frames = 8192;
     let six: Vec<f32> = analysis_pcm[..frames * 2]
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .flat_map(|frame| [frame[0], frame[1], frame[0], frame[1], frame[0], frame[1]])
         .collect();
     let layout = ChannelLayout::unspecified(6);
