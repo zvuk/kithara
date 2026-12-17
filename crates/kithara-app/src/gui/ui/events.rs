@@ -20,7 +20,6 @@ use crate::{
         app::Kithara,
         deck::{DeckMsg, consts::TEMPO_STEP},
         message::{Message, SettingsMsg},
-        settings::SECTIONS,
     },
     mix::MixStrip,
 };
@@ -63,15 +62,10 @@ fn deck_snapshot<'a>(state: &'a Kithara, scope: Scope<'_>) -> Option<&'a DeckSna
 /// A settings row wrote its value, or RESET asked the selected section back
 /// to the configuration without preferences.
 fn settings_write(id: &str, scope: Scope<'_>, value: &WriteValue) -> Option<Message> {
-    let key = scope.get("key")?;
-    if let Some(section) = SECTIONS.iter().find(|section| section.id == key) {
-        return (id == format!("settings.set.{}", section.id)).then_some(Message::Settings(
-            SettingsMsg::Reset {
-                section: section.id,
-            },
-        ));
+    if id == "settings.reset" {
+        return Some(Message::Settings(SettingsMsg::Reset));
     }
-    let key = admitted(key)?.key;
+    let key = admitted(scope.get("key")?)?.key;
     (id == format!("settings.set.{key}")).then(|| {
         Message::Settings(SettingsMsg::Write {
             key,

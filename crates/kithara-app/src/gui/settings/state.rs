@@ -12,7 +12,7 @@ use crate::{
     deck::EqMode,
     document::{
         SettingsSource,
-        preferences::{ApplyClass, Key, Shape, admits, admitted, edit_path, read_path},
+        preferences::{ApplyClass, Edit, Key, Leaf, Shape, admits, admitted, edit_path, read_path},
     },
     engine::EngineSnapshot,
     gui::{message::Message, settings::sections::Section},
@@ -25,14 +25,22 @@ use crate::{
 pub(crate) struct Settings {
     /// The document the app was configured with, before any preference.
     base: Value,
-    /// The preferences written over it, as the window has written them.
+    /// What the preferences owner has acknowledged.
+    committed: Value,
+    /// What the window has written, ahead of the owner's answer.
     patch: Value,
+    /// What each admitted key read as when the app started, which is what the
+    /// app is running with and what RESET returns to.
+    startup: BTreeMap<&'static str, Value>,
     /// What each admitted key reads as text, kept so a row's entry seeds itself.
     texts: BTreeMap<&'static str, String>,
-    /// Keys whose value waits for the next start.
+    /// Keys whose value differs from the one the app started with.
     pending: BTreeSet<&'static str>,
     /// Why the last write to a key was refused.
     refusals: BTreeMap<&'static str, String>,
+    /// The section the window stands on, which its RESET acts on.
+    #[field(get, vis = "pub(in crate::gui)")]
+    selected: String,
     /// The first plugin section, which the list labels.
     #[field(with)]
     plugin_head: Option<String>,
@@ -43,15 +51,58 @@ impl Settings {
     pub(crate) fn new(source: SettingsSource, writer: Writer) -> Self {
         let mut settings = Self {
             base: source.base,
+            committed: source.patch.clone(),
             patch: source.patch,
+            startup: BTreeMap::new(),
             texts: BTreeMap::new(),
             pending: BTreeSet::new(),
             refusals: BTreeMap::new(),
+            selected: String::new(),
             plugin_head: None,
             writer,
         };
+        settings.startup = admitted_keys()
+            .filter_map(|admitted| {
+                let value = settings.configured(admitted)?;
+                Some((admitted, value))
+            })
+            .collect();
         settings.refresh();
         settings
+    }
+
+    /// The section the window stands on, which the host learns from the state
+    /// the document turned for itself. A host that keeps no state of its own
+    /// says nothing, and the one that does has already said it.
+    pub(in crate::gui) fn stand(&mut self, section: &str) {
+        if section.is_empty() || self.selected == section {
+            return;
+        }
+        self.selected.clear();
+        self.selected.push_str(section);
+    }
+
+    /// Folds what the preferences owner answered back into what the window
+    /// shows: a refused edit goes back to the value the owner last accepted.
+    pub(in crate::gui) fn reconcile(&mut self) {
+        for outcome in self.writer.drain() {
+            match (outcome.edit, outcome.refused) {
+                (edit, None) => {
+                    let written = match edit {
+                        Edit::Set(value) => Some(value),
+                        Edit::Clear => None,
+                    };
+                    edit_path(&mut self.committed, outcome.key, written);
+                    self.refusals.remove(outcome.key);
+                }
+                (_, Some(reason)) => {
+                    let accepted = read_path(&self.committed, outcome.key).cloned();
+                    edit_path(&mut self.patch, outcome.key, accepted);
+                    self.refusals.insert(outcome.key, reason);
+                }
+            }
+        }
+        self.refresh();
     }
 
     /// The value a row shows: the one in force where the app changes the key
@@ -94,6 +145,17 @@ impl Settings {
         self.plugin_head.as_deref() == Some(key)
     }
 
+    /// Whether the section the window stands on holds a preference, and so may
+    /// be reset.
+    pub(in crate::gui) fn resettable(&self) -> bool {
+        Self::section(&self.selected).is_some_and(|section| {
+            section
+                .keys
+                .iter()
+                .any(|key| self.pending.contains(key) || self.refusals.contains_key(key))
+        })
+    }
+
     /// Records what a row wrote and answers what the app must put in force.
     pub(in crate::gui) fn write(
         &mut self,
@@ -105,21 +167,29 @@ impl Settings {
         let written = encode(admitted, value, self.shown(key, snapshot).as_ref())?;
         self.refusals.remove(key);
         if admitted.class == ApplyClass::Now {
-            return apply(key, &written);
+            let written = match written {
+                Written::Value(value) => value,
+                Written::Clear => self.startup.get(admitted.key)?.clone(),
+            };
+            return apply(key, &written, Mode::Ordinary);
         }
-        match admits(&self.base, &self.patch, key, &written) {
-            Ok(()) => {
-                edit_path(&mut self.patch, key, Some(written.clone()));
-                self.pending.insert(admitted.key);
-                self.writer.set(admitted.key, &written);
-                self.refresh();
-                None
+        let edit = match written {
+            Written::Value(value) => {
+                if let Err(reason) = admits(&self.base, &self.patch, key, &value) {
+                    self.refusals.insert(admitted.key, reason);
+                    return None;
+                }
+                edit_path(&mut self.patch, key, Some(value.clone()));
+                Edit::Set(value)
             }
-            Err(reason) => {
-                self.refusals.insert(admitted.key, reason);
-                None
+            Written::Clear => {
+                edit_path(&mut self.patch, key, None);
+                Edit::Clear
             }
-        }
+        };
+        self.writer.edit(admitted.key, edit);
+        self.refresh();
+        None
     }
 
     /// Clears every preference the section's rows have written and answers what
@@ -130,12 +200,14 @@ impl Settings {
         };
         let mut in_force: Vec<Message> = Vec::new();
         for key in section.keys {
-            edit_path(&mut self.patch, key, None);
-            self.pending.remove(key);
             self.refusals.remove(key);
-            self.writer.clear(key);
-            if let Some(configured) = self.configured(key) {
-                in_force.extend(apply(key, &configured));
+            if !self.pending.contains(key) {
+                continue;
+            }
+            edit_path(&mut self.patch, key, None);
+            self.writer.edit(key, Edit::Clear);
+            if let Some(startup) = self.startup.get(key) {
+                in_force.extend(apply(key, startup, Mode::Reset));
             }
         }
         self.refresh();
@@ -156,14 +228,27 @@ impl Settings {
     }
 
     fn refresh(&mut self) {
-        self.texts = crate::document::preferences::KEYS
-            .iter()
-            .filter_map(|admitted| {
-                let value = self.configured(admitted.key)?;
-                Some((admitted.key, spelled(&value)))
-            })
+        self.texts = admitted_keys()
+            .filter_map(|key| self.configured(key).map(|value| (key, spelled(&value))))
+            .collect();
+        self.pending = admitted_keys()
+            .filter(|key| self.configured(key) != self.startup.get(key).cloned())
             .collect();
     }
+}
+
+fn admitted_keys() -> impl Iterator<Item = &'static str> {
+    crate::document::preferences::KEYS
+        .iter()
+        .map(|admitted| admitted.key)
+}
+
+/// Whether an edit puts a value in force the way a row asks for it, or the
+/// way RESET returns it to what the app started with.
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Mode {
+    Ordinary,
+    Reset,
 }
 
 /// The value a key the app changes while it runs holds right now.
@@ -175,12 +260,16 @@ fn live(key: &str, snapshot: &EngineSnapshot) -> Option<Value> {
     (key == "app.eq_bands").then(|| Value::from(bands))
 }
 
-/// The message that puts a value of a key the app changes while it runs in force.
-fn apply(key: &str, value: &Value) -> Option<Message> {
+/// The message that puts a value of a key the app changes while it runs in
+/// force. A reset asks for the startup value without recording it again.
+fn apply(key: &str, value: &Value, mode: Mode) -> Option<Message> {
     let bands = value
         .as_u64()
         .and_then(|bands| usize::try_from(bands).ok())?;
-    (key == "app.eq_bands").then(|| Message::SetEqMode(EqMode::from(bands)))
+    (key == "app.eq_bands").then(|| match mode {
+        Mode::Ordinary => Message::SetEqMode(EqMode::from(bands)),
+        Mode::Reset => Message::ResetEqMode(EqMode::from(bands)),
+    })
 }
 
 fn decode(admitted: &Key, value: &Value) -> Option<ReadValue<'static>> {
@@ -193,14 +282,26 @@ fn decode(admitted: &Key, value: &Value) -> Option<ReadValue<'static>> {
     }
 }
 
-fn encode(admitted: &Key, value: &WriteValue, shown: Option<&Value>) -> Option<Value> {
+/// What a row wrote, which is a value the document holds or no value at all
+/// when the option leaves the key to its owner.
+enum Written {
+    Value(Value),
+    Clear,
+}
+
+fn encode(admitted: &Key, value: &WriteValue, shown: Option<&Value>) -> Option<Written> {
     match (admitted.shape, value) {
-        (Shape::Switch, _) => shown.and_then(Value::as_bool).map(|on| Value::Bool(!on)),
-        (Shape::Choice(_), WriteValue::Index(at)) => admitted.leaf_value(*at),
-        (Shape::Integer, WriteValue::Scalar(number)) => Some(integer(*number)),
+        (Shape::Switch, _) => shown
+            .and_then(Value::as_bool)
+            .map(|on| Written::Value(Value::Bool(!on))),
+        (Shape::Choice(_), WriteValue::Index(at)) => match admitted.leaf_at(*at)? {
+            Leaf::Unset => Some(Written::Clear),
+            leaf => Some(Written::Value(Value::from(leaf))),
+        },
+        (Shape::Integer, WriteValue::Scalar(number)) => Some(Written::Value(integer(*number))),
         (Shape::Integer, WriteValue::Step(steps)) => {
             let current = shown?.as_u64()?.to_f64()?;
-            Some(integer(current + f64::from(*steps)))
+            Some(Written::Value(integer(current + f64::from(*steps))))
         }
         _ => None,
     }
@@ -216,6 +317,7 @@ fn integer(number: f64) -> Value {
 
 fn spelled(value: &Value) -> String {
     match value {
+        Value::Null => String::new(),
         Value::Bool(on) => on.to_string(),
         Value::Number(number) => number.to_string(),
         Value::String(text) => text.clone(),

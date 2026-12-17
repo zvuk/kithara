@@ -19,7 +19,7 @@ use crate::{
     config::AppConfig,
     document::Config,
     engine::{EngineError, EngineSnapshot},
-    gui::{Boot, FrontendError, immediate},
+    gui::{Boot, FrontendError, Settings, Writer, immediate},
     plugins,
     pools::{self, AppHost, AppHostOwner, AppPools},
     theme::Palette,
@@ -77,14 +77,18 @@ pub async fn run(shutdown: CancelToken) -> Result<(), FrontendError> {
     let grants = plugins::grants(&registered);
     let builder = Boot::builder()
         .maybe_package(ui_package.as_deref())
-        .settings(&settings)
+        .ui_config(&settings)
         .tracks(document.tracks().to_vec())
         .palette(palette)
         .snapshots(Arc::clone(&snapshots))
         .commands(commands)
-        .runtime(runtime)
+        .runtime(runtime.clone())
         .plugins(registered)
-        .chrome_hidden(true);
+        .chrome_hidden(true)
+        .settings(Settings::new(
+            document.settings_source(),
+            Writer::detached(),
+        ));
 
     task::spawn(pump(host, receiver, shutdown.child()));
     let (built, stopped) = worker::spawn(

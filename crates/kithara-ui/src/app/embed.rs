@@ -578,6 +578,11 @@ where
     /// than drawing it. A turn can happen with nothing published, so every call
     /// looks for one, not only the call after an action.
     fn settle(&mut self) {
+        self.settle_actions();
+        self.app.turned(&self.view);
+    }
+
+    fn settle_actions(&mut self) {
         let actions = self.root.take_actions();
         let acted = !actions.is_empty();
         for published in actions {

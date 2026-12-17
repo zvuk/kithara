@@ -108,7 +108,8 @@ impl Engine {
                 }
             }
             AppCmd::RefreshOutputDevices => self.output_devices = (self.probe_output_devices)(),
-            AppCmd::SetEqMode(mode) => self.set_eq_mode(mode),
+            AppCmd::SetEqMode(mode) => self.set_eq_mode(mode, true),
+            AppCmd::ResetEqMode(mode) => self.set_eq_mode(mode, false),
             AppCmd::SetTempo(tempo) => self.set_tempo(tempo),
             AppCmd::StepTempo(steps) => self.step_tempo(steps),
             AppCmd::BroadcastToggle => self.toggle_broadcast(),
@@ -199,23 +200,22 @@ impl Engine {
         self.snapshots.store(Arc::new(self.snapshot()));
     }
 
-    fn set_eq_mode(&mut self, mode: EqMode) {
+    /// Applies a mode the session accepts. An ordinary change is recorded as a
+    /// preference; the settings window's RESET puts the startup mode back and
+    /// records nothing, because it has just cleared the preference.
+    fn set_eq_mode(&mut self, mode: EqMode, record: bool) {
         if self.eq_mode != mode && self.session.set_eq_mode(self.eq_mode, mode) {
             self.eq_mode = mode;
             #[cfg(not(target_arch = "wasm32"))]
-            self.persist_eq_mode(mode);
+            if record {
+                self.persist_eq_mode(mode);
+            }
         }
     }
 
-    /// Records a mode the document does not already ask for. A mode the
-    /// document asks for is not a preference, so the settings window's RESET
-    /// stays clear of it.
     #[cfg(not(target_arch = "wasm32"))]
     fn persist_eq_mode(&self, mode: EqMode) {
         let bands = mode.bands().len();
-        if bands == self.config.eq_bands {
-            return;
-        }
         let Some(preferences) = &self.config.preferences else {
             return;
         };

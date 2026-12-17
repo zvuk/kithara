@@ -42,10 +42,9 @@
                 with: {
                     "key": "app.output_block_frames",
                     "label": "@settings.audio.block",
-                    "options": "[\"@settings.audio.block.64\", \"@settings.audio.block.128\", \"@settings.audio.block.256\", \"@settings.audio.block.512\", \"@settings.audio.block.1024\"]",
+                    "options": "[\"@settings.audio.block.backend\", \"@settings.audio.block.64\", \"@settings.audio.block.128\", \"@settings.audio.block.256\", \"@settings.audio.block.512\", \"@settings.audio.block.1024\"]",
                 },
             ),
-            Include(id: "reset", source: "action.kmodule.ron", with: { "key": "audio", "label": "@settings.reset", "action": "@settings.reset" }),
         ],
     ),
 )

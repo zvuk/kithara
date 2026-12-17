@@ -91,7 +91,7 @@ pub(super) fn runtime_and_config() -> (Runtime, AppConfig) {
 /// The settings window's owner over no document at all, which leaves every
 /// row on the default its key's owner applies.
 pub(super) fn bare_settings() -> Settings {
-    Settings::new(SettingsSource::default(), Writer::new(None))
+    Settings::new(SettingsSource::default(), Writer::detached())
 }
 
 /// The settings window's owner over the baked document and a preferences file.
@@ -99,8 +99,10 @@ pub(super) fn settings(runtime: &Handle, preferences: &Path) -> Settings {
     let document = Config::load_at(None, None, preferences).expect("the baked document loads");
     let writer = document
         .preferences()
-        .map(|preferences| preferences.writer(runtime));
-    Settings::new(document.settings_source(), Writer::new(writer))
+        .map_or_else(Writer::detached, |preferences| {
+            Writer::attached(preferences.writer(runtime), runtime.clone())
+        });
+    Settings::new(document.settings_source(), writer)
 }
 
 pub(super) fn boot(
@@ -408,12 +410,32 @@ pub(super) mod retained {
         preferences: &str,
         check: impl FnOnce(&mut Ui<'_, Studio>),
     ) {
+        studio_with_preferences_in(plugins, size, snapshot, preferences, true, check);
+    }
+
+    /// Runs the retained studio over an explicitly published engine snapshot
+    /// and a preferences file the owner may or may not be able to write.
+    pub(in crate::gui) fn studio_with_preferences_in(
+        plugins: Vec<Registration>,
+        size: (u32, u32),
+        snapshot: EngineSnapshot,
+        preferences: &str,
+        writable: bool,
+        check: impl FnOnce(&mut Ui<'_, Studio>),
+    ) {
         let (runtime, config) = super::runtime_and_config();
         let snapshots = Arc::new(ArcSwap::from_pointee(snapshot));
         let (commands, _receiver) = mpsc::unbounded_channel();
         let directory = TempDir::new().expect("a private preferences directory");
         let path = directory.path().join("preferences.yaml");
         fs::write(&path, preferences).expect("the preferences file");
+        if !writable {
+            let mut permissions = fs::metadata(directory.path())
+                .expect("the preferences directory")
+                .permissions();
+            permissions.set_readonly(true);
+            fs::set_permissions(directory.path(), permissions).expect("the directory is read only");
+        }
         let settings = super::settings(runtime.handle(), &path);
         let boot = boot(
             runtime.handle(),

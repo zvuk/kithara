@@ -10,7 +10,6 @@
         children: [
             Include(id: "group", source: "group.kmodule.ron", with: { "label": "@settings.mixer.eq" }),
             Include(id: "eq", source: "segmented.kmodule.ron", with: { "key": "app.eq_bands", "label": "@settings.mixer.eq_bands", "options": "[\"@settings.mixer.eq.3\", \"@settings.mixer.eq.4\"]" }),
-            Include(id: "reset", source: "action.kmodule.ron", with: { "key": "settings-mixer", "label": "@settings.reset", "action": "@settings.reset" }),
         ],
     ),
 )

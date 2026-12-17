@@ -13,7 +13,6 @@
             Include(id: "order", source: "segmented.kmodule.ron", with: { "key": "queue.playback_order", "label": "@settings.queue.order", "options": "[\"@settings.queue.order.sequential\", \"@settings.queue.order.shuffle\"]" }),
             Include(id: "loads", source: "number.kmodule.ron", with: { "key": "queue.max_concurrent_loads", "label": "@settings.queue.loads", "unit": "" }),
             Include(id: "history", source: "number.kmodule.ron", with: { "key": "queue.max_history_size", "label": "@settings.queue.history", "unit": "" }),
-            Include(id: "reset", source: "action.kmodule.ron", with: { "key": "settings-queue", "label": "@settings.reset", "action": "@settings.reset" }),
         ],
     ),
 )

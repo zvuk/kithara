@@ -64,6 +64,12 @@ impl App for Studio {
         drop(update::update(&mut self.state, Message::Tick));
     }
 
+    fn turned(&mut self, view: &kithara::ui::view::ViewState) {
+        self.state
+            .settings
+            .stand(crate::gui::settings::node::selected(view));
+    }
+
     fn update(&mut self, event: UiEvent) {
         if matches!(event, UiEvent::Window(_)) {
             return;

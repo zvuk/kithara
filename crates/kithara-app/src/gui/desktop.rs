@@ -83,7 +83,12 @@ pub fn run(
         .plugins(plugins)
         .settings(Settings::new(
             config.settings.clone(),
-            Writer::new(config.preferences.clone()),
+            config
+                .preferences
+                .clone()
+                .map_or_else(Writer::detached, |owner| {
+                    Writer::attached(owner, runtime.clone())
+                }),
         ))
         .build()?;
     let shutdown = config.shutdown.clone();

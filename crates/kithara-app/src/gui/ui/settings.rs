@@ -19,7 +19,10 @@ use crate::{
         retained::Studio,
         test_fixture::{
             Calls, Probe,
-            retained::{click, laid, press, studio, studio_with_preferences, studio_with_snapshot},
+            retained::{
+                click, laid, press, studio, studio_with_preferences, studio_with_preferences_in,
+                studio_with_snapshot,
+            },
         },
     },
 };
@@ -351,7 +354,15 @@ fn reset_clears_one_section_only_and_disables_itself() {
         );
 
         press(ui, &nav("bar", "settings-transport"));
-        press(ui, "bar/settings/detail/settings-transport/reset/control");
+        assert_eq!(
+            ui.app().reads(|reads| matches!(
+                reads.get("settings.reset_enabled"),
+                Some(ReadValue::Bool(true))
+            )),
+            true,
+            "RESET is enabled while the section holds a preference"
+        );
+        press(ui, "bar/settings/reset-label");
         assert!(!flag(
             ui,
             "settings.value.queue.settings.gapless",
@@ -367,11 +378,12 @@ fn reset_clears_one_section_only_and_disables_itself() {
             2.0,
             "the other section keeps its preference"
         );
-        assert!(
-            !ui.app().reads(|reads| matches!(
+        assert_eq!(
+            ui.app().reads(|reads| matches!(
                 reads.get("settings.reset_enabled"),
-                Some(ReadValue::Bool(true))
+                Some(ReadValue::Bool(false))
             )),
+            true,
             "RESET disables itself once the section holds nothing"
         );
     });
@@ -495,4 +507,147 @@ fn built_in_audio_section_shows_output_refresh_and_diagnostic() {
             );
         });
     }
+}
+
+/// A row says nothing about a restart while it shows the value the app
+/// started with, whatever the window wrote on the way there.
+#[kithara::test(native)]
+fn a_row_that_returns_to_its_startup_value_asks_for_no_restart() {
+    studio(Vec::new(), TALL, |ui| {
+        open(ui, "bar");
+        press(ui, &nav("bar", "settings-queue"));
+        let order = laid(ui, "bar/settings/detail/settings-queue/order/control")
+            .expect("the playback order row stands");
+        let at = |ui: &Ui<'_, Studio>| {
+            scalar(
+                ui,
+                "settings.value.queue.playback_order",
+                "queue.playback_order",
+            )
+        };
+        let hidden = |ui: &Ui<'_, Studio>| {
+            flag(
+                ui,
+                "settings.restart_pending_hidden",
+                "queue.playback_order",
+            )
+        };
+        assert_eq!(at(ui), 0.0, "the app started in order");
+        assert!(hidden(ui), "the startup value waits for nothing");
+
+        let half = order.w / 2.0;
+        click(
+            ui,
+            Pt {
+                x: order.x + half * 1.5,
+                y: order.y + order.h / 2.0,
+            },
+        );
+        assert_eq!(at(ui), 1.0, "shuffle stands at the second option");
+        assert!(!hidden(ui), "a changed value waits for a restart");
+
+        ui.frame(Duration::from_millis(16));
+        let order = laid(ui, "bar/settings/detail/settings-queue/order/control")
+            .expect("the playback order row stands");
+        let half = order.w / 2.0;
+        click(
+            ui,
+            Pt {
+                x: order.x + half * 0.5,
+                y: order.y + order.h / 2.0,
+            },
+        );
+        assert_eq!(at(ui), 0.0, "the row is back at the startup value");
+        assert!(hidden(ui), "the startup value waits for nothing");
+    });
+}
+
+/// A row whose key the document leaves unset shows the owner's own default,
+/// and writing that option back leaves the key unset.
+#[kithara::test(native)]
+fn the_block_size_row_shows_the_backend_default_and_can_return_to_it() {
+    studio(Vec::new(), TALL, |ui| {
+        open(ui, "bar");
+        let block =
+            laid(ui, "bar/settings/detail/audio/block/control").expect("the block size row stands");
+        let at = |ui: &Ui<'_, Studio>| {
+            scalar(
+                ui,
+                "settings.value.app.output_block_frames",
+                "app.output_block_frames",
+            )
+        };
+        assert_eq!(at(ui), 0.0, "the document names no block size");
+
+        let quarter = block.w / 6.0;
+        click(
+            ui,
+            Pt {
+                x: block.x + quarter * 1.5,
+                y: block.y + block.h / 2.0,
+            },
+        );
+        assert_eq!(at(ui), 1.0, "an explicit block size stands at its option");
+
+        click(
+            ui,
+            Pt {
+                x: block.x + quarter * 0.5,
+                y: block.y + block.h / 2.0,
+            },
+        );
+        assert_eq!(at(ui), 0.0, "the backend default is back");
+    });
+}
+
+/// A write the preferences owner cannot persist leaves the row at the value it
+/// had and says why.
+#[kithara::test(native)]
+fn a_write_the_owner_cannot_persist_returns_the_row_and_says_why() {
+    studio_with_preferences_in(
+        Vec::new(),
+        TALL,
+        EngineSnapshot::unpublished(),
+        "",
+        false,
+        |ui| {
+            open(ui, "bar");
+            press(ui, &nav("bar", "settings-queue"));
+            let order = laid(ui, "bar/settings/detail/settings-queue/order/control")
+                .expect("the playback order row stands");
+            let half = order.w / 2.0;
+            click(
+                ui,
+                Pt {
+                    x: order.x + half * 1.5,
+                    y: order.y + order.h / 2.0,
+                },
+            );
+            assert_eq!(
+                scalar(
+                    ui,
+                    "settings.value.queue.playback_order",
+                    "queue.playback_order"
+                ),
+                1.0,
+                "the row shows what it wrote"
+            );
+
+            ::kithara::platform::thread::sleep(Duration::from_millis(250));
+            ui.frame(Duration::from_millis(16));
+            assert_eq!(
+                scalar(
+                    ui,
+                    "settings.value.queue.playback_order",
+                    "queue.playback_order"
+                ),
+                0.0,
+                "the row is back at the value it had"
+            );
+            assert!(
+                !words(ui, "settings.refusal", "queue.playback_order").is_empty(),
+                "the row says why"
+            );
+        },
+    );
 }

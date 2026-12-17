@@ -43,7 +43,6 @@
                     ),
                 ],
             ),
-            Include(id: "reset", source: "action.kmodule.ron", with: { "key": "settings-transport", "label": "@settings.reset", "action": "@settings.reset" }),
         ],
     ),
 )

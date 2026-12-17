@@ -33,3 +33,5 @@ pub use desktop::{Host, run};
 pub use frontend::FrontendError;
 #[cfg(target_arch = "wasm32")]
 pub(crate) use frontend::{Boot, immediate};
+#[cfg(target_arch = "wasm32")]
+pub(crate) use settings::{Settings, Writer};

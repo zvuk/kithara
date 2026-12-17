@@ -3,6 +3,7 @@
 
 mod consts;
 pub(in crate::gui) mod node;
+mod outcome;
 pub(in crate::gui) mod sections;
 mod state;
 
@@ -12,6 +13,6 @@ mod platform;
 
 pub(crate) use consts::SECTIONS;
 pub(crate) use node::SettingsNode;
-#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use outcome::Outcome;
 pub(crate) use platform::Writer;
 pub(crate) use state::Settings;

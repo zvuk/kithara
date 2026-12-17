@@ -2,6 +2,15 @@
 
 use serde_yaml_ng::{Mapping, Value};
 
+/// What the settings window asks the preferences owner to write.
+#[derive(Clone, Debug)]
+pub(crate) enum Edit {
+    /// The value the document holds for a key.
+    Set(Value),
+    /// No value at all, which leaves the key to the layers below it.
+    Clear,
+}
+
 /// The two layers a settings row reads: the document the application was
 /// configured with, and the preferences written over it.
 #[derive(Clone, Default)]

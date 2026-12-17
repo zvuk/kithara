@@ -18,6 +18,8 @@ pub(crate) enum Leaf {
     Text(&'static str),
     Int(u64),
     Bool(bool),
+    /// No value at all, which leaves the key to whatever its owner applies.
+    Unset,
 }
 
 impl From<Leaf> for serde_yaml_ng::Value {
@@ -26,6 +28,7 @@ impl From<Leaf> for serde_yaml_ng::Value {
             Leaf::Text(text) => Self::String(text.to_string()),
             Leaf::Int(number) => Self::from(number),
             Leaf::Bool(on) => Self::Bool(on),
+            Leaf::Unset => Self::Null,
         }
     }
 }
@@ -37,6 +40,7 @@ impl Leaf {
             Self::Text(text) => value.as_str() == Some(text),
             Self::Int(number) => value.as_u64() == Some(number),
             Self::Bool(on) => value.as_bool() == Some(on),
+            Self::Unset => value.is_null(),
         }
     }
 }
@@ -62,12 +66,12 @@ pub(crate) fn admitted(key: &str) -> Option<&'static Key> {
 }
 
 impl Key {
-    /// The value a segmented row writes for the option at `index`.
-    pub(crate) fn leaf_value(self, index: usize) -> Option<serde_yaml_ng::Value> {
+    /// The option a segmented row stands at.
+    pub(crate) fn leaf_at(self, index: usize) -> Option<Leaf> {
         let Shape::Choice(leaves) = self.shape else {
             return None;
         };
-        leaves.get(index).copied().map(serde_yaml_ng::Value::from)
+        leaves.get(index).copied()
     }
 
     /// Which option of a segmented row a document value stands at.

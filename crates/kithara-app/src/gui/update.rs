@@ -13,12 +13,16 @@ use super::{
     app::Kithara,
     deck::{self, DeckMsg},
     message::{Message, SettingsMsg},
+    settings::node::selected,
     subscription::subscription_config,
     ui,
 };
 use crate::engine::{AppCmd, Command, DeckCmd};
 
 pub(crate) fn update(state: &mut Kithara, message: Message) -> Task<Message> {
+    let section = selected(state.ui.view()).to_owned();
+    state.settings.stand(&section);
+    state.settings.reconcile();
     let task = match message {
         #[cfg(not(target_arch = "wasm32"))]
         Message::AddMusicFolder => {
@@ -34,9 +38,10 @@ pub(crate) fn update(state: &mut Kithara, message: Message) -> Task<Message> {
             let applied = state.settings.write(key, &value, &snapshot);
             applied.map_or_else(Task::none, |message| update(state, message))
         }
-        Message::Settings(SettingsMsg::Reset { section }) => {
+        Message::Settings(SettingsMsg::Reset) => {
+            let section = state.settings.selected().to_owned();
             let mut tasks: Vec<Task<Message>> = Vec::new();
-            for message in state.settings.reset(section) {
+            for message in state.settings.reset(&section) {
                 tasks.push(update(state, message));
             }
             Task::batch(tasks)
@@ -63,6 +68,10 @@ pub(crate) fn update(state: &mut Kithara, message: Message) -> Task<Message> {
         }
         Message::StepTempo(steps) => {
             state.send(Command::App(AppCmd::StepTempo(steps)));
+            Task::none()
+        }
+        Message::ResetEqMode(mode) => {
+            state.send(Command::App(AppCmd::ResetEqMode(mode)));
             Task::none()
         }
         Message::SetEqMode(mode) => {

@@ -13,8 +13,8 @@ pub(crate) enum SettingsMsg {
         key: &'static str,
         value: WriteValue,
     },
-    /// RESET of the section whose own row asked for it.
-    Reset { section: &'static str },
+    /// RESET of the section the window stands on.
+    Reset,
 }
 
 /// All GUI events flow through this enum.
@@ -38,6 +38,9 @@ pub(crate) enum Message {
     Deck(DeckId, super::deck::DeckMsg),
     /// Replace the EQ topology of every deck.
     SetEqMode(EqMode),
+    /// The settings window's RESET put the startup mode back in force, which
+    /// the engine must not record as a preference.
+    ResetEqMode(EqMode),
     /// The settings window wrote a preference or asked a section back to its
     /// defaults.
     Settings(SettingsMsg),

@@ -18,13 +18,14 @@ pub(crate) const KEYS: &[Key] = &[
         key: "app.output_block_frames",
         class: ApplyClass::NextStart,
         shape: Shape::Choice(&[
+            Leaf::Unset,
             Leaf::Int(64),
             Leaf::Int(128),
             Leaf::Int(256),
             Leaf::Int(512),
             Leaf::Int(1024),
         ]),
-        default: Leaf::Int(512),
+        default: Leaf::Unset,
     },
     Key {
         key: "queue.action_at_item_end",

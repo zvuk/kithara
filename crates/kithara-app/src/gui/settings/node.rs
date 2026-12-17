@@ -1,6 +1,22 @@
-use kithara::ui::render::{Node, ReadValue, Scope};
+use kithara::ui::{
+    render::{Node, ReadValue, Scope},
+    view::ViewState,
+};
 
-use crate::{document::preferences::admitted, engine::EngineSnapshot, gui::settings::Settings};
+use crate::{
+    document::preferences::admitted,
+    engine::EngineSnapshot,
+    gui::settings::{Settings, consts::SECTIONS},
+};
+
+/// The core section the window turned to, among the pages it stands at. A
+/// plugin section has no row of the core's, so it stands nowhere RESET acts.
+pub(in crate::gui) fn selected(view: &ViewState) -> &str {
+    view.standing()
+        .into_values()
+        .find(|page| SECTIONS.iter().any(|section| section.id == *page))
+        .unwrap_or_default()
+}
 
 /// What `settings.*` answers, one node per endpoint family.
 pub(crate) struct SettingsNode<'a> {
@@ -24,6 +40,7 @@ impl<'a, 'b: 'a> Node<'a> for &'a SettingsNode<'b> {
             "refusal" => Some(ReadValue::Text(self.settings.refusal(admitted?))),
             "restart_pending_hidden" => Some(ReadValue::Bool(!self.settings.pending(admitted?))),
             "plugin_label_hidden" => Some(ReadValue::Bool(!self.settings.plugin_head(key?))),
+            "reset_enabled" => Some(ReadValue::Bool(self.settings.resettable())),
             _ => None,
         };
         Some(Box::new(SettingsLeaf(answer)))

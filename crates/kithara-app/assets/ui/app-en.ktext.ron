@@ -12,6 +12,7 @@
         "settings.audio.rate.48": "48",
         "settings.audio.rate.96": "96",
         "settings.audio.block": "Block size",
+        "settings.audio.block.backend": "BACKEND",
         "settings.audio.block.64": "64",
         "settings.audio.block.128": "128",
         "settings.audio.block.256": "256",
