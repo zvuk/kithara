@@ -147,14 +147,15 @@ impl<S> SessionOutput<S> {
         }
     }
 
-    /// The number of rack slots.
-    pub(crate) fn fx_slots(&self) -> usize {
-        self.fx_rack.len()
-    }
-
-    /// Clones the rack slot handles so first activation can resolve rate-dependent defaults.
-    pub(crate) fn fx_rack(&self) -> FxRack<S> {
-        self.fx_rack.clone()
+    delegate::delegate! {
+        to self.fx_rack {
+            /// The number of rack slots.
+            #[call(len)]
+            pub(crate) fn fx_slots(&self) -> usize;
+            /// Clones the rack slot handles so first activation can resolve rate-dependent defaults.
+            #[call(clone)]
+            pub(crate) fn fx_rack(&self) -> FxRack<S>;
+        }
     }
 
     /// Initial parameter snapshot and declared domains of the session FX rack.

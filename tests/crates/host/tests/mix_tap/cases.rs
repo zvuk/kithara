@@ -1039,8 +1039,13 @@ struct CountingEffect {
 }
 
 impl kithara::effects::DeckEffect for CountingEffect {
-    fn parameters(&self) -> &[kithara::effects::FxParamDescriptor] {
-        self.inner.parameters()
+    delegate::delegate! {
+        to self.inner {
+            fn parameters(&self) -> &[kithara::effects::FxParamDescriptor];
+            fn set(&mut self, change: kithara::effects::FxParamChange);
+            fn tail_exhausted(&self) -> bool;
+            fn update_sample_rate(&mut self, sample_rate: std::num::NonZeroU32);
+        }
     }
 
     fn process(&mut self, input: [&[f32]; 2], wet: [&mut [f32]; 2]) {
@@ -1048,18 +1053,6 @@ impl kithara::effects::DeckEffect for CountingEffect {
             cell.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
         self.inner.process(input, wet);
-    }
-
-    fn set(&mut self, change: kithara::effects::FxParamChange) {
-        self.inner.set(change);
-    }
-
-    fn tail_exhausted(&self) -> bool {
-        self.inner.tail_exhausted()
-    }
-
-    fn update_sample_rate(&mut self, sample_rate: std::num::NonZeroU32) {
-        self.inner.update_sample_rate(sample_rate);
     }
 }
 
@@ -1069,12 +1062,11 @@ struct CountingSlot<S> {
 }
 
 impl<S> kithara::effects::FxSlot<S> for CountingSlot<S> {
-    fn parameters(&self) -> Vec<kithara::effects::FxSlotParam> {
-        self.inner.parameters()
-    }
-
-    fn parameters_at(&self, rate: std::num::NonZeroU32) -> Vec<kithara::effects::FxSlotParam> {
-        self.inner.parameters_at(rate)
+    delegate::delegate! {
+        to self.inner {
+            fn parameters(&self) -> Vec<kithara::effects::FxSlotParam>;
+            fn parameters_at(&self, rate: std::num::NonZeroU32) -> Vec<kithara::effects::FxSlotParam>;
+        }
     }
 
     fn prepare(
