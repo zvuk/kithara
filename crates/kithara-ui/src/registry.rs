@@ -87,9 +87,21 @@ pub trait EndpointRegistry {
 /// its bindings validated, by builds that never draw anything.
 pub const SECONDS: &str = "ui.clock.seconds";
 
-/// What that endpoint answers with, declared once so a document may bind to it
-/// without every application having to register it.
-static SECONDS_DESC: EndpointDesc = EndpointDesc::new(ValueKind::Scalar);
+/// Built-in endpoint names, and what each of them answers with.
+pub mod consts {
+    use super::{EndpointDesc, ValueKind};
+
+    /// Whether a named layout module is placed and shown in the current viewport.
+    pub const MODULE_PLACED: &str = "ui.module.placed";
+
+    /// What the placed-module endpoint answers with, scoped to one module instance.
+    pub(super) static MODULE_PLACED_DESC: std::sync::LazyLock<EndpointDesc> =
+        std::sync::LazyLock::new(|| EndpointDesc::new(ValueKind::Bool).with_scope("instance"));
+
+    /// What the clock endpoint answers with, declared once so a document may bind to it
+    /// without every application having to register it.
+    pub(super) static SECONDS_DESC: EndpointDesc = EndpointDesc::new(ValueKind::Scalar);
+}
 
 /// Declares the endpoints a host answers for itself, over whatever the
 /// application declares.
@@ -104,8 +116,11 @@ impl<'a> BuiltinEndpoints<'a> {
 
 impl EndpointRegistry for BuiltinEndpoints<'_> {
     fn endpoint(&self, category: EndpointCategory, id: &EndpointId) -> Option<&EndpointDesc> {
+        if category == EndpointCategory::Model && id.0 == consts::MODULE_PLACED {
+            return Some(&consts::MODULE_PLACED_DESC);
+        }
         if category == EndpointCategory::Model && id.0 == SECONDS {
-            return Some(&SECONDS_DESC);
+            return Some(&consts::SECONDS_DESC);
         }
         self.0.endpoint(category, id)
     }

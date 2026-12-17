@@ -13,13 +13,13 @@ use kithara_ui::{
     draw::Rect,
     ids::SourceUri,
     registry::{EndpointCategory, EndpointDesc, MapEndpoints, ValueKind},
-    render::{Clock, ReadValue, Reads, Skin, UiEvent, tree},
+    render::{Clock, Ctx, ReadValue, Reads, Skin, UiEvent, tree},
     shaping::FontPolicy,
     skin::parse_skin_over,
     source::UiConfig,
     view,
 };
-use num_traits::ToPrimitive;
+use num_traits::{ToPrimitive, cast::AsPrimitive};
 use vello::peniko::color::palette::css::BLACK;
 
 const WIDTH: u32 = 96;
@@ -225,12 +225,20 @@ fn caller_owned_animation_agrees_between_immediate_and_retained_hosts() {
             .unwrap();
         let element = tree::render(
             &compiled.root,
-            &compiled,
-            ui.app(),
-            &view::EMPTY,
+            Ctx::new(
+                &compiled,
+                ui.app(),
+                &view::EMPTY,
+                ui.app().skin().document(),
+                Clock::default(),
+            )
+            .with_viewport(Some(Rect {
+                x: 0.0,
+                y: 0.0,
+                w: WIDTH.as_(),
+                h: HEIGHT.as_(),
+            })),
             ui.app().skin(),
-            Clock::default(),
-            None,
         );
         let immediate = photo
             .shoot(

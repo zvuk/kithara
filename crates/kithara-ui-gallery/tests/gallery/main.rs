@@ -28,7 +28,7 @@ mod tests {
         lottie::builtin_artwork,
         module::{ButtonStyle, ChromeStyle, IconName, Motion, Pose, WaveStyle},
         registry::SECONDS,
-        render::{ControlAction, ReadValue, Reads},
+        render::{ControlAction, Ctx, ReadValue, Reads},
         source::SourceResolver,
         view::ViewState,
     };
@@ -2036,15 +2036,8 @@ mod tests {
             };
             let reads = DemoReads::default();
             let view = ViewState::default();
-            let mut element = tree::render(
-                module,
-                ui,
-                &reads,
-                &view,
-                builtin::skin(),
-                Clock::default(),
-                None,
-            );
+            let ctx = Ctx::new(ui, &reads, &view, builtin::skin_doc(), Clock::default());
+            let mut element = tree::render(module, ctx, builtin::skin());
             let mut state = Tree::new(element.as_widget());
             let node = element.as_widget_mut().layout(
                 &mut state,

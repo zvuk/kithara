@@ -143,6 +143,7 @@ impl Engine {
             MixCmd::Crossfader(position) => self.session.set_crossfader(position),
             MixCmd::CrossfadeDuration(length) => self.session.set_crossfade_duration(length),
             MixCmd::Trim(id, trim) => self.session.set_trim(id, trim),
+            MixCmd::MasterVolume(volume) => self.session.set_master_volume(volume),
         };
         if let Err(error) = result {
             error!(?cmd, %error, "mix edit rejected");

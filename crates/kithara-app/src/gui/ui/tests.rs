@@ -458,13 +458,6 @@ fn cells(node: &ExpandedNode, axis: MeasureAxis) -> Vec<(Band, &ExpandedNode)> {
         .collect()
 }
 
-fn bar_cells<'a>(ui: &'a CompiledUi, bar: &'a ExpandedNode) -> Vec<(Band, &'a str)> {
-    cells(bar, MeasureAxis::Width)
-        .into_iter()
-        .map(|(band, cell)| (band, cell_id(ui, cell)))
-        .collect()
-}
-
 fn root_cells(ui: &CompiledUi) -> Vec<(Band, &CompiledNode)> {
     let CompiledNode::Split {
         measure, children, ..
@@ -483,30 +476,12 @@ fn root_cells(ui: &CompiledUi) -> Vec<(Band, &CompiledNode)> {
         .collect()
 }
 
-fn standing<'a>(ui: &'a CompiledUi, cells: &[(Band, &'a CompiledNode)], room: f32) -> Vec<&'a str> {
-    let mut out: Vec<&str> = cells
-        .iter()
-        .filter(|((from, until), _)| *from <= room && until.is_none_or(|until| room < until))
-        .flat_map(|(_, node)| instances(ui, node))
-        .collect();
-    out.sort_unstable();
-    out
-}
-
-fn standing_height(cells: &[(Band, &CompiledNode)], room: f32) -> f32 {
-    cells
-        .iter()
-        .filter(|((from, until), _)| *from <= room && until.is_none_or(|until| room < until))
-        .map(|(_, node)| compiled_min(node, builtin::skin_doc()).h.min())
-        .sum()
-}
-
 fn micro_bar(ui: &CompiledUi) -> &ExpandedNode {
     module_root(ui, "micro-bar")
 }
 
 fn bar_box(bar: &ExpandedNode) -> SizeSpec {
-    let ExpandedNode::Row {
+    let ExpandedNode::Column {
         size: Some(size), ..
     } = bar
     else {
@@ -528,129 +503,23 @@ fn list_min(pane: &ExpandedNode) -> f32 {
 }
 
 #[kithara::test]
-fn every_block_stands_once_the_window_holds_the_ones_above_it() {
-    for layout in LAYOUTS {
-        let ui = compile_ui(layout).unwrap();
-        let cells = root_cells(&ui);
-
-        assert_eq!(ui.size, SizeSpec::new(Dim::Fill, Dim::Fill), "{layout:?}");
-        for from in cells.iter().map(|((from, _), _)| *from) {
-            if from > 0.0 {
-                assert_eq!(
-                    standing_height(&cells, from),
-                    from,
-                    "{layout:?}: the blocks standing at {from}",
-                );
-            }
-        }
-    }
-}
-
-#[kithara::test]
-fn the_window_takes_its_blocks_one_by_one_as_it_grows_taller() {
-    for layout in LAYOUTS {
-        let ui = compile_ui(layout).unwrap();
-        let cells = root_cells(&ui);
-        let mut ladder: Vec<f32> = cells
-            .iter()
-            .map(|((from, _), _)| *from)
-            .filter(|from| *from > 0.0)
-            .collect();
-        ladder.sort_by(f32::total_cmp);
-        ladder.dedup();
-        let [browser, overview, decks] = ladder[..] else {
-            panic!("{layout:?}: the window climbs three rungs, got {ladder:?}");
-        };
-
-        assert_eq!(
-            standing(&ui, &cells, ui.min.h.min()),
-            ["micro-bar"],
-            "{layout:?}",
-        );
-        assert_eq!(
-            standing(&ui, &cells, browser),
-            ["library", "micro-bar"],
-            "{layout:?}",
-        );
-        assert_eq!(
-            standing(&ui, &cells, overview),
-            ["library", "micro-bar", "overview"],
-            "{layout:?}",
-        );
-        let mut want = vec!["bar", "deck-a", "library", "mixer", "overview"];
-        if layout == DeckLayout::Dual {
-            want.push("deck-b");
-        }
-        want.sort_unstable();
-        assert_eq!(standing(&ui, &cells, decks), want, "{layout:?}");
-    }
-}
-
-#[kithara::test]
-fn the_micro_bar_reveals_its_cells_as_the_window_widens() {
-    for layout in LAYOUTS {
-        let ui = compile_ui(layout).unwrap();
-
-        assert_eq!(
-            bar_cells(&ui, micro_bar(&ui)),
-            [
-                ((0.0, None), "micro-bar/menu/pop"),
-                ((0.0, None), "micro-bar/play"),
-                ((0.0, None), "micro-bar/tag"),
-                ((599.0, None), "micro-bar/summary"),
-                ((0.0, Some(350.0)), "micro-bar/drag"),
-                ((350.0, None), "micro-bar/wave"),
-                ((698.0, None), "micro-bar/speaker"),
-                ((440.0, None), "micro-bar/remain"),
-                ((0.0, None), "micro-bar/settings-open"),
-                ((0.0, None), "micro-bar/window-block"),
-            ],
-            "{layout:?}",
-        );
-    }
-}
-
-#[kithara::test]
-fn the_micro_drag_strip_hands_its_place_to_the_wave() {
-    for layout in LAYOUTS {
-        let ui = compile_ui(layout).unwrap();
-        let cells = bar_cells(&ui, micro_bar(&ui));
-        let band = |id: &str| {
-            cells
-                .iter()
-                .find_map(|(band, cell)| (*cell == id).then_some(*band))
-                .unwrap_or_else(|| panic!("{layout:?}: the bar names {id}"))
-        };
-
-        let (strip_from, strip_until) = band("micro-bar/drag");
-        let (wave_from, wave_until) = band("micro-bar/wave");
-
-        assert_eq!(
-            strip_from, 0.0,
-            "{layout:?}: the strip stands at the narrowest bar"
-        );
-        assert_eq!(strip_until, Some(wave_from), "{layout:?}");
-        assert_eq!(
-            wave_until, None,
-            "{layout:?}: the wave stands from its width up"
-        );
-    }
-}
-
-#[kithara::test]
 fn the_bar_reveals_its_telemetry_as_the_window_widens() {
     for layout in LAYOUTS {
         let ui = compile_ui(layout).unwrap();
 
         assert_eq!(
-            bar_cells(&ui, module_root(&ui, "bar")),
+            cells(module_root(&ui, "bar"), MeasureAxis::Width)
+                .into_iter()
+                .map(|(band, cell)| (band, cell_id(&ui, cell)))
+                .collect::<Vec<_>>(),
             [
                 ((0.0, None), "bar/menu/pop"),
                 ((1250.0, None), "bar/brand"),
                 ((0.0, None), "bar/drag"),
+                ((0.0, None), "bar/volume"),
                 ((1120.0, None), "bar/cpu-block"),
-                ((0.0, None), "bar/before-master"),
-                ((0.0, None), "bar/broadcast-block"),
+                ((860.0, None), "bar/before-master"),
+                ((740.0, None), "bar/broadcast-block"),
                 ((0.0, None), "bar/before-settings"),
                 ((0.0, None), "bar/window-block"),
             ],
@@ -687,7 +556,7 @@ fn the_window_minimum_holds_the_micro_bar() {
 
         assert_eq!(
             ui.min,
-            SizeSpec::new(Dim::Fixed(283.0), Dim::Fixed(42.0)),
+            SizeSpec::new(Dim::Fixed(280.0), Dim::Fixed(42.0)),
             "{layout:?}",
         );
         assert_eq!(
@@ -703,6 +572,22 @@ fn every_walker_reaches_the_nodes_the_documents_declare() {
     for layout in LAYOUTS {
         let ui = compile_ui(layout).unwrap();
         let dual = layout == DeckLayout::Dual;
+        let expected = match layout {
+            DeckLayout::Single => vec![
+                ("overview", "ui.module.hidden@module=ov"),
+                ("library", "ui.module.hidden@module=lib"),
+            ],
+            DeckLayout::Dual => vec![
+                ("overview", "ui.module.hidden@module=ov"),
+                ("mixer", "ui.module.hidden@module=mix"),
+                ("library", "ui.module.hidden@module=lib"),
+            ],
+        };
+        assert_eq!(
+            optional_modules(&ui, "ui.module.hidden"),
+            expected,
+            "{layout:?}"
+        );
 
         for (walker, found, floor) in [
             (
@@ -722,11 +607,6 @@ fn every_walker_reaches_the_nodes_the_documents_declare() {
                 layout.letters().len(),
             ),
             ("guarded_by", guarded_by(&ui, "ui.module.hidden").len(), 4),
-            (
-                "optional_modules",
-                optional_modules(&ui, "ui.module.hidden").len(),
-                3,
-            ),
         ] {
             assert!(
                 found >= floor,
@@ -819,7 +699,7 @@ fn the_bar_owns_the_window_chrome() {
                 "bar/drag",
                 "bar/window",
                 "micro-bar/drag",
-                "micro-bar/window",
+                "micro-bar/window"
             ],
             "{layout:?}",
         );
@@ -882,12 +762,20 @@ impl BandReads {
 
         drop(tree::render(
             &ui.root,
-            &ui,
-            &reads,
-            &view::EMPTY,
+            Ctx::new(
+                &ui,
+                &reads,
+                &view::EMPTY,
+                builtin::skin().document(),
+                Clock::default(),
+            )
+            .with_viewport(Some(::kithara::ui::geom::Rect {
+                x: 0.0,
+                y: 0.0,
+                w: 1280.0,
+                h: 760.0,
+            })),
             builtin::skin(),
-            Clock::default(),
-            None,
         ));
 
         reads.seen.take()
@@ -983,7 +871,7 @@ fn every_eq_bank_carries_its_pointer_menu() {
 
 #[kithara::test]
 fn hosted_studio_controls_claimed_by_the_engine_keep_descriptor_shapes() {
-    const SINGLE_HOSTED_CLAIMS: [(&str, &str); 16] = [
+    const SINGLE_HOSTED_CLAIMS: [(&str, &str); 8] = [
         ("deck-a/next", "activation"),
         ("deck-a/play", "activation"),
         ("deck-a/prev", "activation"),
@@ -991,14 +879,6 @@ fn hosted_studio_controls_claimed_by_the_engine_keep_descriptor_shapes() {
         ("deck-a/wave", "hero-wave"),
         ("deck-a/zoom-in", "activation"),
         ("deck-a/zoom-out", "activation"),
-        ("mixer/a/four-band/high-4", "knob"),
-        ("mixer/a/four-band/high-mid-4", "knob"),
-        ("mixer/a/four-band/low-4", "knob"),
-        ("mixer/a/four-band/low-mid-4", "knob"),
-        ("mixer/a/three-band/high-3", "knob"),
-        ("mixer/a/three-band/low-3", "knob"),
-        ("mixer/a/three-band/mid-3", "knob"),
-        ("mixer/a/volume", "vertical-vu"),
         ("overview/a/wave", "wave"),
     ];
 
@@ -1312,8 +1192,15 @@ fn a_layout_addresses_only_the_decks_it_lays_out() {
             for path in [
                 format!("deck-{letter}/wave"),
                 format!("overview/{letter}/wave"),
-                format!("mixer/{letter}/volume"),
             ] {
+                assert!(paths.contains(&path.as_str()), "{layout:?}: missing {path}");
+            }
+        }
+
+        // A mixer strip needs both decks, so only the dual layout addresses one.
+        if layout == DeckLayout::Dual {
+            for letter in layout.letters() {
+                let path = format!("mixer/{letter}/volume");
                 assert!(paths.contains(&path.as_str()), "{layout:?}: missing {path}");
             }
         }
@@ -1866,6 +1753,10 @@ fn every_module_cell_switches_the_pane_it_names() {
 
         let panes = optional_modules(&ui, "ui.module.hidden");
         for (instance, module) in [("overview", "ov"), ("mixer", "mix"), ("library", "lib")] {
+            if layout == DeckLayout::Single && module == "mix" {
+                assert!(panes.iter().all(|(instance, _)| *instance != "mixer"));
+                continue;
+            }
             let key = format!("ui.module.hidden@module={module}");
             assert!(
                 panes.contains(&(instance, key.as_str())),
@@ -2348,6 +2239,36 @@ fn compiled_from(root: &Path) -> Result<AppUi, UiDocError> {
 }
 
 #[kithara::test]
+fn cpu_state_follows_the_packages_reveal_instead_of_a_host_threshold() {
+    use super::modules::Visibility;
+
+    let root = edited_package(&[("modules/app-bar.kmodule.ron", |text| {
+        text.replace("Reveal(from: 1120.0", "Reveal(from: 1000.0")
+    })]);
+    let mut app = compiled_from(root.path()).unwrap();
+    for layout in LAYOUTS {
+        app.cache.set_layout(layout);
+        for (width, height, expected) in [
+            (999.0, 760.0, Visibility::NoRoom),
+            (1000.0, 760.0, Visibility::Shown),
+            (1001.0, 760.0, Visibility::Shown),
+            (1280.0, 42.0, Visibility::NoRoom),
+        ] {
+            app.cache.window.set_size(iced::Size::new(width, height));
+            assert_eq!(
+                app.module_states()[3],
+                expected,
+                "{layout:?} {width}x{height}"
+            );
+        }
+        app.cache.modules.toggle("cpu");
+        app.cache.window.set_size(iced::Size::new(1280.0, 760.0));
+        assert_eq!(app.module_states()[3], Visibility::Off);
+        app.cache.modules.toggle("cpu");
+    }
+}
+
+#[kithara::test]
 fn a_package_renaming_the_play_control_still_compiles() {
     let root = edited_package(&[("modules/app-deck.kmodule.ron", |text| {
         text.replace("id: \"play\"", "id: \"start\"")
@@ -2658,6 +2579,7 @@ mod answered {
                 matches!(answer, Some(Message::SetTempo(_) | Message::StepTempo(_)))
             }
             "ui.library.add_folder" => matches!(answer, Some(Message::AddMusicFolder)),
+            "player.output.volume" => matches!(answer, Some(Message::Mix(MixCmd::MasterVolume(_)))),
             "mix.crossfader" => matches!(answer, Some(Message::Mix(MixCmd::Crossfader(_)))),
             "mix.crossfade_duration_unit" | "mix.crossfade_duration_value" => {
                 matches!(answer, Some(Message::Mix(MixCmd::CrossfadeDuration(_))))
@@ -2899,73 +2821,73 @@ fn strip_knobs_inherit_the_28px_skin_size_without_document_overrides() {
     let expected = SizeSpec::new(Dim::Fixed(28.0), Dim::Fixed(39.0));
     assert_eq!(builtin::skin_doc().knob.size, expected);
 
-    for layout in LAYOUTS {
-        let ui = compile_ui(layout).unwrap();
-        let mut seen = 0_usize;
-        each_node(&ui, &mut |node| {
-            let ExpandedNode::Control {
-                path,
-                spec: spec @ ControlSpec::Knob { .. },
-                size,
-                ..
-            } = node
-            else {
-                return;
-            };
-            let path = ui.resolve(*path);
-            if path.starts_with("mixer/") {
-                assert_eq!(
-                    *size, None,
-                    "{layout:?}: `{path}` must inherit its size from the skin"
-                );
-                assert_eq!(
-                    control_size(spec, builtin::skin_doc()),
-                    expected,
-                    "{layout:?}: `{path}` must measure 28x39 from the skin"
-                );
-                seen += 1;
-            }
-        });
-        assert_eq!(seen, layout.letters().len() * EQ_KNOBS.len(), "{layout:?}");
-    }
+    // The mixer strip stands only where both decks are laid out.
+    let layout = DeckLayout::Dual;
+    let ui = compile_ui(layout).unwrap();
+    let mut seen = 0_usize;
+    each_node(&ui, &mut |node| {
+        let ExpandedNode::Control {
+            path,
+            spec: spec @ ControlSpec::Knob { .. },
+            size,
+            ..
+        } = node
+        else {
+            return;
+        };
+        let path = ui.resolve(*path);
+        if path.starts_with("mixer/") {
+            assert_eq!(
+                *size, None,
+                "{layout:?}: `{path}` must inherit its size from the skin"
+            );
+            assert_eq!(
+                control_size(spec, builtin::skin_doc()),
+                expected,
+                "{layout:?}: `{path}` must measure 28x39 from the skin"
+            );
+            seen += 1;
+        }
+    });
+    assert_eq!(seen, layout.letters().len() * EQ_KNOBS.len(), "{layout:?}");
 }
 
 #[kithara::test]
 fn strip_seats_only_working_controls_and_binds_trim_once_per_deck() {
-    for layout in LAYOUTS {
-        let ui = compile_ui(layout).unwrap();
-        let paths = control_paths(&ui);
-        for letter in layout.letters() {
-            for absent in ["gain", "filter", "fltr", "cue"] {
-                let candidate = format!("mixer/{letter}/{absent}");
-                assert!(
-                    !paths.contains(&candidate.as_str()),
-                    "{layout:?}: unbacked control `{candidate}` must not be seated"
-                );
-            }
-            let trim_key = format!("mixer.trim@deck={letter}");
-            let strip = format!("mixer/{letter}/");
-            let mut trim_writers = Vec::new();
-            each_node(&ui, &mut |node| {
-                if let ExpandedNode::Control {
-                    path,
-                    write: Some(write),
-                    ..
-                } = node
-                    && ui.resolve(write.key) == trim_key
-                {
-                    let path = ui.resolve(*path);
-                    if path.starts_with(&strip) {
-                        trim_writers.push(path);
-                    }
-                }
-            });
-            assert_eq!(
-                trim_writers,
-                [format!("mixer/{letter}/volume").as_str()],
-                "{layout:?}: `{trim_key}` on the strip is its volume control"
+    // The mixer strip stands only where both decks are laid out.
+    let layout = DeckLayout::Dual;
+    let ui = compile_ui(layout).unwrap();
+    let paths = control_paths(&ui);
+    for letter in layout.letters() {
+        for absent in ["gain", "filter", "fltr", "cue"] {
+            let candidate = format!("mixer/{letter}/{absent}");
+            assert!(
+                !paths.contains(&candidate.as_str()),
+                "{layout:?}: unbacked control `{candidate}` must not be seated"
             );
         }
+        let trim_key = format!("mixer.trim@deck={letter}");
+        let strip = format!("mixer/{letter}/");
+        let mut trim_writers = Vec::new();
+        each_node(&ui, &mut |node| {
+            if let ExpandedNode::Control {
+                path,
+                write: Some(write),
+                ..
+            } = node
+                && ui.resolve(write.key) == trim_key
+            {
+                let path = ui.resolve(*path);
+                if path.starts_with(&strip) {
+                    trim_writers.push(path);
+                }
+            }
+        });
+        assert_eq!(
+            trim_writers,
+            [format!("mixer/{letter}/volume").as_str()],
+            "{layout:?}: `{trim_key}` on the strip is its volume control"
+        );
     }
 }
 
@@ -3259,15 +3181,14 @@ mod strip_geometry {
             panic!("expected compiled mixer module");
         };
         let reads = StripReads { bands };
-        let mut element = tree::render(
-            mixer,
+        let ctx = Ctx::new(
             ui,
             &reads,
             &view::EMPTY,
-            builtin::skin(),
+            builtin::skin_doc(),
             Clock::default(),
-            None,
         );
+        let mut element = tree::render(mixer, ctx, builtin::skin());
         let mut state = Tree::new(element.as_widget());
         let node =
             element
@@ -3298,15 +3219,14 @@ mod strip_geometry {
         bands: u8,
     ) -> BTreeMap<String, Rect> {
         let reads = StripReads { bands };
-        let mut element = tree::render(
-            &ui.root,
+        let ctx = Ctx::new(
             ui,
             &reads,
             &view::EMPTY,
-            builtin::skin(),
+            builtin::skin_doc(),
             Clock::default(),
-            None,
         );
+        let mut element = tree::render(&ui.root, ctx, builtin::skin());
         let mut state = Tree::new(element.as_widget());
         let node =
             element
@@ -3387,21 +3307,19 @@ mod strip_geometry {
     #[::kithara::test(native, tokio)]
     async fn four_channel_mixer_mirrors_a_and_c_left_and_b_and_d_right() {
         fn widen_mixer(layout: &str) -> String {
-            // The shipped 224px mixer fills the 690 and 1156 reveals exactly
-            // (deck minimum 466, then 466 again). Four channels need 400, so
-            // both reveals move by the extra 176 or the split is refused.
+            // The shipped 224px mixer and the second deck stand together at the
+            // 1156 reveal, which they fill exactly (deck minimum 466 with its
+            // tag, the mixer, then 466 again). Four channels need 400, so the
+            // reveal moves by the extra 176 or the split is refused.
             let widened = layout
                 .replace("w: Fixed(224.0)", "w: Fixed(400.0)")
-                .replace("from: 690.0", "from: 866.0")
                 .replace("from: 1156.0", "from: 1332.0");
             assert!(
                 widened.contains("w: Fixed(400.0)")
-                    && widened.contains("from: 866.0")
                     && widened.contains("from: 1332.0")
                     && !widened.contains("w: Fixed(224.0)")
-                    && !widened.contains("from: 690.0")
                     && !widened.contains("from: 1156.0"),
-                "the dual layout must widen the mixer and the reveals that fit it"
+                "the dual layout must widen the mixer and the reveal that fits it"
             );
             widened
         }
@@ -3559,15 +3477,8 @@ mod strip_geometry {
         let right_click = |at: Point, renderer: &mut Renderer| -> ViewState {
             let mut state = ViewState::default();
             let mut messages = Vec::new();
-            let element = tree::render(
-                module(&ui, "mixer"),
-                &ui,
-                &reads,
-                &state,
-                builtin::skin(),
-                Clock::default(),
-                None,
-            );
+            let ctx = Ctx::new(&ui, &reads, &state, builtin::skin_doc(), Clock::default());
+            let element = tree::render(module(&ui, "mixer"), ctx, builtin::skin());
             let mut interface = UserInterface::build(element, size, Cache::default(), renderer);
             let events = [
                 Event::Mouse(mouse::Event::CursorMoved { position: at }),
@@ -3698,5 +3609,727 @@ mod strip_geometry {
                 }
             }
         }
+    }
+}
+
+mod stage_visibility {
+    use std::{collections::BTreeMap, fmt::Write};
+
+    use ::kithara::ui::{
+        compile::{CompiledNode, CompiledUi},
+        draw::Rect,
+        expand::{ControlSpec, ExpandedNode},
+        module::{MeasureAxis, WaveStyle},
+        render::{Clock, Ctx, UiEvent, WriteValue},
+        view,
+    };
+    use kithara_test_utils::kithara;
+
+    use super::{LAYOUTS, compile_ui, module_root};
+    use crate::gui::{
+        message::Message,
+        rig::Rig,
+        ui::{
+            cache::DeckLayout,
+            events::translate,
+            modules::{Modules, Visibility},
+        },
+    };
+
+    fn viewport(width: f32, height: f32) -> Rect {
+        Rect {
+            x: 0.0,
+            y: 0.0,
+            w: width,
+            h: height,
+        }
+    }
+
+    fn frame<'a>(ui: &'a CompiledUi, modules: &'a Modules, rect: Rect) -> Ctx<'a, 'a> {
+        Ctx::new(
+            ui,
+            modules,
+            &view::EMPTY,
+            ::kithara::ui::builtin::skin_doc(),
+            Clock::default(),
+        )
+        .with_viewport(Some(rect))
+    }
+
+    fn switches(mask: u8) -> Modules {
+        let mut modules = Modules::default();
+        for (index, key) in ["ov", "mix", "lib", "cpu"].into_iter().enumerate() {
+            if mask & (1 << index) != 0 {
+                modules.toggle(key);
+            }
+        }
+        modules
+    }
+
+    fn layout_edges(node: &CompiledNode, widths: &mut Vec<f32>, heights: &mut Vec<f32>) {
+        match node {
+            CompiledNode::Split {
+                measure, children, ..
+            } => {
+                for cell in children {
+                    let edges = match measure {
+                        Some(MeasureAxis::Height) => &mut *heights,
+                        _ => &mut *widths,
+                    };
+                    edges.push(cell.from);
+                    edges.extend(cell.until);
+                    layout_edges(&cell.node, widths, heights);
+                }
+            }
+            CompiledNode::Optional { child, .. } => layout_edges(child, widths, heights),
+            CompiledNode::Adaptive {
+                axis, base, steps, ..
+            } => {
+                for (from, node) in steps {
+                    match axis {
+                        MeasureAxis::Width => widths.push(*from),
+                        _ => heights.push(*from),
+                    }
+                    layout_edges(node, widths, heights);
+                }
+                layout_edges(base, widths, heights);
+            }
+            _ => {}
+        }
+    }
+
+    fn boundaries(edges: Vec<f32>, minimum: f32) -> Vec<f32> {
+        let mut sizes: Vec<_> = edges
+            .into_iter()
+            .flat_map(|edge| [edge - 1.0, edge, edge + 1.0])
+            .filter(|size| *size >= minimum)
+            .collect();
+        sizes.push(minimum);
+        sizes.sort_by(f32::total_cmp);
+        sizes.dedup();
+        sizes
+    }
+
+    fn controls<'a>(
+        node: &'a ExpandedNode,
+        ctx: Ctx<'a, '_>,
+        width: f32,
+        out: &mut Vec<&'a ExpandedNode>,
+    ) {
+        match node {
+            ExpandedNode::Optional { block, child } if !ctx.flag(Some(&block.hidden)) => {
+                controls(child, ctx, width, out);
+            }
+            ExpandedNode::Reveal { from, until, child }
+                if *from <= width && until.is_none_or(|until| width < until) =>
+            {
+                controls(child, ctx, width, out);
+            }
+            ExpandedNode::Row { children, .. }
+            | ExpandedNode::Column { children, .. }
+            | ExpandedNode::Slot { children, .. }
+            | ExpandedNode::Stage { children, .. } => {
+                for child in children {
+                    controls(child, ctx, width, out);
+                }
+            }
+            ExpandedNode::Pressable { child, .. }
+            | ExpandedNode::Scroll { child, .. }
+            | ExpandedNode::Object { child, .. }
+            | ExpandedNode::Placed { child, .. } => controls(child, ctx, width, out),
+            ExpandedNode::Popover { anchor, .. } => controls(anchor, ctx, width, out),
+            ExpandedNode::Control { .. } => out.push(node),
+            _ => {}
+        }
+    }
+
+    fn check_stage(ui: &CompiledUi, layout: DeckLayout, modules: &Modules, rect: Rect) {
+        let ctx = frame(ui, modules, rect);
+        let placed = ctx.modules_at(rect);
+        let names: Vec<_> = placed.iter().map(|(name, _)| *name).collect();
+        let diagnostic = format!("{layout:?} {}x{} {names:?}", rect.w, rect.h);
+        let decks = names
+            .iter()
+            .filter(|name| name.starts_with("deck-"))
+            .count();
+        let full = match layout {
+            DeckLayout::Single => 451.0,
+            DeckLayout::Dual => 493.0,
+        };
+        let console = rect.h >= full;
+        for (name, expected) in [
+            ("deck-a", console),
+            ("bar", console),
+            ("overview", console && modules.is_on("ov")),
+            ("library", rect.h >= 252.0 && modules.is_on("lib")),
+            (
+                "deck-b",
+                console && layout == DeckLayout::Dual && rect.w >= 1156.0,
+            ),
+            (
+                "mixer",
+                console && layout == DeckLayout::Dual && rect.w >= 1156.0 && modules.is_on("mix"),
+            ),
+        ] {
+            assert_eq!(
+                names.contains(&name),
+                expected,
+                "{diagnostic}: stage membership of {name}"
+            );
+        }
+
+        assert!(
+            !names.contains(&"mixer") || decks == 2,
+            "{diagnostic}: mixer without two decks"
+        );
+        assert_ne!(
+            names.contains(&"micro-bar"),
+            names.contains(&"bar"),
+            "{diagnostic}: bar handoff"
+        );
+        let mut drawn = Vec::new();
+        for (name, bounds) in &placed {
+            controls(module_root(ui, name), ctx, bounds.w, &mut drawn);
+        }
+        let mut views = BTreeMap::new();
+        let mut play = false;
+        let mut track = false;
+        let mut menu = false;
+        let mut window = false;
+        for node in drawn {
+            let ExpandedNode::Control {
+                path,
+                spec,
+                read,
+                write,
+                ..
+            } = node
+            else {
+                unreachable!("controls returns leaves")
+            };
+            let path = ui.resolve(*path);
+            menu |= path.ends_with("burger-icon");
+            window |= matches!(spec, ControlSpec::WindowControls { .. });
+            track |= read
+                .as_ref()
+                .is_some_and(|read| ui.resolve(read.id) == "deck.track.title");
+            if let ControlSpec::Wave { style, .. } = spec {
+                track = true;
+                // Hero is the zoomed editing view; Micro and Default show the same overview.
+                let kind = if *style == WaveStyle::Hero {
+                    "detail"
+                } else {
+                    "overview"
+                };
+                let key = (
+                    kind,
+                    ui.resolve(read.as_ref().expect("wave has a data binding").key),
+                );
+                if let Some(previous) = views.insert(key, path) {
+                    panic!("{diagnostic}: duplicate {key:?}: {previous} and {path}");
+                }
+            }
+            if let Some(write) = write {
+                let id = ui.resolve(write.id);
+                if id == "deck.transport.toggle_play" {
+                    play = true;
+                    let key = ("transport", ui.resolve(write.key));
+                    if let Some(previous) = views.insert(key, path) {
+                        panic!("{diagnostic}: duplicate transport: {previous} and {path}");
+                    }
+                }
+            }
+            if matches!(
+                spec,
+                ControlSpec::Fader { .. } | ControlSpec::VuVertical { .. }
+            ) {
+                assert!(
+                    decks >= 2,
+                    "{diagnostic}: channel fader {path} without two decks"
+                );
+            }
+        }
+        assert!(
+            play && track && menu && window,
+            "{diagnostic}: missing floor play={play} track={track} menu={menu} window={window}"
+        );
+    }
+
+    #[kithara::test(timeout(Long))]
+    fn every_layout_boundary_and_switch_combination_preserves_the_contract() {
+        for layout in LAYOUTS {
+            let ui = compile_ui(layout).unwrap();
+            let mut widths = vec![320.0, 420.0, 540.0, 640.0, 740.0, 860.0, 1120.0, 1250.0];
+            let mut heights = Vec::new();
+            layout_edges(&ui.root, &mut widths, &mut heights);
+            let widths = boundaries(widths, ui.min.w.min());
+            let heights = boundaries(heights, ui.min.h.min());
+            for mask in 0..16 {
+                let modules = switches(mask);
+                for width in &widths {
+                    for height in &heights {
+                        check_stage(&ui, layout, &modules, viewport(*width, *height));
+                    }
+                }
+            }
+        }
+    }
+
+    #[kithara::test]
+    #[should_panic(expected = "duplicate")]
+    fn the_stage_check_names_a_duplicate_view_even_when_the_control_paths_differ() {
+        fn duplicate_read(node: &mut ExpandedNode, source: &::kithara::ui::expand::Binding) {
+            match node {
+                ExpandedNode::Row { children, .. } | ExpandedNode::Column { children, .. } => {
+                    for child in children {
+                        duplicate_read(child, source);
+                    }
+                }
+                ExpandedNode::Control {
+                    spec: ControlSpec::Wave { .. },
+                    read,
+                    ..
+                } => *read = Some(source.clone()),
+                _ => {}
+            }
+        }
+        let mut ui = compile_ui(DeckLayout::Dual).unwrap();
+        let mut source = None;
+        super::each_expanded(module_root(&ui, "overview"), &mut |node| {
+            if let ExpandedNode::Control {
+                spec: ControlSpec::Wave { .. },
+                read,
+                ..
+            } = node
+                && source.is_none()
+            {
+                source = read.clone();
+            }
+        });
+        let source = source.expect("overview declares its data source");
+        let mut stack = vec![&mut ui.root];
+        while let Some(node) = stack.pop() {
+            match node {
+                CompiledNode::Split { children, .. } => {
+                    stack.extend(children.iter_mut().map(|cell| &mut cell.node));
+                }
+                CompiledNode::Optional { child, .. } => stack.push(child),
+                CompiledNode::Module { root, .. } => duplicate_read(root, &source),
+                _ => {}
+            }
+        }
+        check_stage(
+            &ui,
+            DeckLayout::Dual,
+            &Modules::default(),
+            viewport(1280.0, 760.0),
+        );
+    }
+
+    #[kithara::test]
+    fn module_state_distinguishes_user_off_and_no_room_and_restores_on_grow() {
+        let ui = compile_ui(DeckLayout::Dual).unwrap();
+        let mut modules = Modules::default();
+        for (width, height, expected) in [
+            (1155.0, 760.0, Visibility::NoRoom),
+            (1156.0, 760.0, Visibility::Shown),
+            (1280.0, 492.0, Visibility::NoRoom),
+            (1280.0, 493.0, Visibility::Shown),
+        ] {
+            let rect = viewport(width, height);
+            let placed = frame(&ui, &modules, rect)
+                .modules_at(rect)
+                .iter()
+                .any(|(name, _)| *name == "mixer");
+            assert_eq!(modules.state("mix", placed), expected);
+            assert!(modules.is_on("mix"));
+        }
+        modules.toggle("mix");
+        let rect = viewport(1600.0, 900.0);
+        assert_eq!(modules.state("mix", false), Visibility::Off);
+        assert!(
+            frame(&ui, &modules, rect)
+                .modules_at(rect)
+                .iter()
+                .all(|(name, _)| *name != "mixer")
+        );
+    }
+
+    #[kithara::test]
+    fn hiding_the_library_gives_its_space_to_the_decks_without_a_gap() {
+        for layout in LAYOUTS {
+            let ui = compile_ui(layout).unwrap();
+            let rect = viewport(1280.0, 760.0);
+            let mut modules = Modules::default();
+            let before = frame(&ui, &modules, rect).modules_at(rect);
+            let before_deck = before.iter().find(|(name, _)| *name == "deck-a").unwrap().1;
+            modules.toggle("lib");
+            let after = frame(&ui, &modules, rect).modules_at(rect);
+            let deck = after.iter().find(|(name, _)| *name == "deck-a").unwrap().1;
+            assert!(deck.h > before_deck.h);
+            assert!((deck.y + deck.h - rect.h).abs() < 0.01);
+            assert!(after.iter().all(|(name, _)| *name != "library"));
+        }
+    }
+
+    #[kithara::test]
+    fn compact_controls_reveal_in_priority_order_and_progress_yields_to_wave() {
+        let ui = compile_ui(DeckLayout::Dual).unwrap();
+        let modules = Modules::default();
+        for width in [
+            280.0, 319.0, 320.0, 419.0, 420.0, 539.0, 540.0, 639.0, 640.0, 739.0, 740.0, 859.0,
+            860.0, 920.0,
+        ] {
+            let ctx = frame(&ui, &modules, viewport(width, 42.0));
+            let mut drawn = Vec::new();
+            controls(module_root(&ui, "micro-bar"), ctx, width, &mut drawn);
+            let names: Vec<_> = drawn
+                .iter()
+                .filter_map(|node| match node {
+                    ExpandedNode::Control { path, .. } => Some(ui.resolve(*path)),
+                    _ => None,
+                })
+                .collect();
+            for (threshold, path) in [
+                (0.0, "micro-bar/tag"),
+                (320.0, "micro-bar/prev"),
+                (320.0, "micro-bar/next"),
+                (420.0, "micro-bar/volume"),
+                (540.0, "micro-bar/wave"),
+                (640.0, "micro-bar/remain"),
+                (740.0, "micro-bar/quality/value"),
+                (860.0, "micro-bar/bpm"),
+                (860.0, "micro-bar/sync"),
+            ] {
+                assert_eq!(
+                    names.contains(&path),
+                    width >= threshold,
+                    "{width}: {path}, {names:?}"
+                );
+            }
+            assert_eq!(names.contains(&"micro-bar/progress"), width < 540.0);
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    mod drag_layout {
+        use iced::{Rectangle, advanced::layout::Layout};
+        use kithara::ui::{
+            compile::{CompiledNode, CompiledUi},
+            expand::{ControlSpec, ExpandedNode},
+            module::ChromeStyle,
+            render::Ctx,
+        };
+
+        fn compiled_hidden(node: &CompiledNode, ctx: Ctx<'_, '_>) -> bool {
+            matches!(
+                node,
+                CompiledNode::Optional { block, .. } if ctx.flag(Some(&block.hidden))
+            )
+        }
+
+        fn expanded_hidden(node: &ExpandedNode, ctx: Ctx<'_, '_>) -> bool {
+            matches!(
+                node,
+                ExpandedNode::Optional { block, .. } if ctx.flag(Some(&block.hidden))
+            )
+        }
+
+        fn expanded_drag_bounds(
+            node: &ExpandedNode,
+            layout: Layout<'_>,
+            ctx: Ctx<'_, '_>,
+        ) -> Option<Rectangle> {
+            match node {
+                ExpandedNode::Control {
+                    spec: ControlSpec::WindowDrag,
+                    ..
+                } => Some(layout.bounds()),
+                ExpandedNode::Row {
+                    size,
+                    frame,
+                    surface,
+                    children,
+                    ..
+                }
+                | ExpandedNode::Column {
+                    size,
+                    frame,
+                    surface,
+                    children,
+                    ..
+                } => {
+                    let mut content = layout;
+                    if size.is_some() {
+                        content = content.children().next()?;
+                    }
+                    if surface.is_some() {
+                        content = content.children().next()?;
+                    }
+                    if frame.is_some() {
+                        content = content.children().next()?.children().next()?;
+                    }
+                    let flex = content.children().next()?;
+                    children
+                        .iter()
+                        .filter(|child| !expanded_hidden(child, ctx))
+                        .zip(flex.children())
+                        .find_map(|(child, child_layout)| {
+                            expanded_drag_bounds(child, child_layout, ctx)
+                        })
+                }
+                ExpandedNode::Optional { child, .. } => expanded_drag_bounds(child, layout, ctx),
+                ExpandedNode::Reveal { child, .. } => {
+                    let bounds = layout.bounds();
+                    (bounds.width > 0.0 && bounds.height > 0.0)
+                        .then(|| expanded_drag_bounds(child, layout, ctx))
+                        .flatten()
+                }
+                _ => None,
+            }
+        }
+
+        pub(super) fn module_drag_bounds(
+            ui: &CompiledUi,
+            node: &CompiledNode,
+            layout: Layout<'_>,
+            ctx: Ctx<'_, '_>,
+        ) -> Option<Rectangle> {
+            match node {
+                CompiledNode::Split { children, .. } => {
+                    let flex = layout.children().next()?;
+                    children
+                        .iter()
+                        .filter(|cell| !compiled_hidden(&cell.node, ctx))
+                        .zip(flex.children())
+                        .find_map(|(cell, child_layout)| {
+                            module_drag_bounds(ui, &cell.node, child_layout, ctx)
+                        })
+                }
+                CompiledNode::Optional { child, .. } => module_drag_bounds(ui, child, layout, ctx),
+                CompiledNode::Module {
+                    instance,
+                    chrome,
+                    drop,
+                    root,
+                    ..
+                } if ui.resolve(*instance) == "micro-bar" => {
+                    let shell = if *drop {
+                        layout.children().next()?
+                    } else {
+                        layout
+                    };
+                    let root_layout = match chrome {
+                        ChromeStyle::Plain => shell,
+                        ChromeStyle::Frame => shell.children().next()?.children().next()?,
+                        ChromeStyle::Full => shell
+                            .children()
+                            .next()?
+                            .children()
+                            .next()?
+                            .children()
+                            .nth(2)?
+                            .children()
+                            .next()?,
+                        _ => return None,
+                    };
+                    expanded_drag_bounds(root, root_layout, ctx)
+                }
+                _ => None,
+            }
+        }
+    }
+
+    #[kithara::test(native)]
+    fn the_micro_bar_keeps_a_nonzero_drag_region_at_minimum_size() {
+        use ::kithara::ui::{
+            builtin,
+            render::{
+                fonts::{SANS, load_once},
+                tree,
+            },
+        };
+        use iced::{
+            Renderer, Size,
+            advanced::{
+                layout::{Layout, Limits},
+                renderer::Headless,
+                widget::Tree,
+            },
+        };
+
+        load_once().expect("toolkit fonts load");
+        let renderer =
+            futures::executor::block_on(Renderer::new(SANS, 14.0.into(), Some("tiny-skia")))
+                .expect("software renderer");
+        let skin = builtin::skin();
+
+        for layout in LAYOUTS {
+            let ui = compile_ui(layout).unwrap();
+            let modules = Modules::default();
+            let rect = viewport(ui.min.w.min(), ui.min.h.min());
+            let ctx = Ctx::new(
+                &ui,
+                &modules,
+                &view::EMPTY,
+                skin.document(),
+                Clock::default(),
+            )
+            .with_viewport(Some(rect));
+            let placed = ctx.modules_at(rect);
+            let (_, bounds) = placed
+                .iter()
+                .find(|(name, _)| *name == "micro-bar")
+                .unwrap();
+
+            let mut element = tree::render(&ui.root, ctx, skin);
+            let mut widget_tree = Tree::new(element.as_widget());
+            let root_node = element.as_widget_mut().layout(
+                &mut widget_tree,
+                &renderer,
+                &Limits::new(Size::ZERO, Size::new(rect.w, rect.h)),
+            );
+            let root_layout = Layout::new(&root_node);
+            let content = if ui.resize_edges {
+                root_layout.children().next().expect("window host layer")
+            } else {
+                root_layout
+            };
+            let drag = drag_layout::module_drag_bounds(&ui, &ui.root, content, ctx)
+                .expect("compact window must resolve a WindowDrag layout");
+            assert!(
+                drag.width > 0.0 && drag.width <= bounds.w,
+                "{layout:?}: drag width must be strictly positive within micro-bar: {drag:?} in {bounds:?}"
+            );
+            assert!(
+                drag.height > 0.0 && drag.height <= bounds.h,
+                "{layout:?}: drag height must be strictly positive within micro-bar: {drag:?} in {bounds:?}"
+            );
+        }
+    }
+
+    #[kithara::test]
+    fn listen_mode_never_shows_compact_bpm_or_sync() {
+        struct Listen(Modules);
+
+        impl ::kithara::ui::render::Reads for Listen {
+            fn get(&self, key: &str) -> Option<::kithara::ui::render::ReadValue<'_>> {
+                if key == "ui.layout.selected@layout=1" {
+                    return Some(::kithara::ui::render::ReadValue::Bool(true));
+                }
+                ::kithara::ui::render::Reads::get(&self.0, key)
+            }
+        }
+        let ui = compile_ui(DeckLayout::Single).unwrap();
+        let reads = Listen(Modules::default());
+        for width in [859.0, 860.0, 861.0, 1280.0] {
+            let ctx = Ctx::new(
+                &ui,
+                &reads,
+                &view::EMPTY,
+                ::kithara::ui::builtin::skin_doc(),
+                Clock::default(),
+            )
+            .with_viewport(Some(viewport(width, 42.0)));
+            let mut drawn = Vec::new();
+            controls(module_root(&ui, "micro-bar"), ctx, width, &mut drawn);
+            for node in drawn {
+                if let ExpandedNode::Control { path, .. } = node {
+                    assert!(!["micro-bar/bpm", "micro-bar/sync"].contains(&ui.resolve(*path)));
+                }
+            }
+        }
+    }
+
+    fn stage_table() -> String {
+        let mut table = String::from(
+            "<!-- Generated by stage_visibility::stage_table from the shipped documents. -->\n\n| Layout | Width | Height | Placed modules |\n| --- | ---: | ---: | --- |\n",
+        );
+        for layout in LAYOUTS {
+            let ui = compile_ui(layout).unwrap();
+            let full = match layout {
+                DeckLayout::Single => 451.0,
+                DeckLayout::Dual => 493.0,
+            };
+            for height in [42.0, 252.0, full] {
+                for width in [280.0, 540.0, 1108.0] {
+                    let modules = Modules::default();
+                    let rect = viewport(width, height);
+                    let names: Vec<_> = frame(&ui, &modules, rect)
+                        .modules_at(rect)
+                        .into_iter()
+                        .map(|(name, _)| name)
+                        .collect();
+                    writeln!(
+                        table,
+                        "| {layout:?} | {width} | {height} | {} |",
+                        names.join(", ")
+                    )
+                    .unwrap();
+                }
+            }
+        }
+        table
+    }
+
+    #[kithara::test]
+    fn the_design_system_table_matches_the_checked_stage_walk() {
+        assert_eq!(
+            stage_table(),
+            include_str!("../../../assets/ui/stage-table.md")
+        );
+    }
+
+    #[kithara::test(native, timeout(Long))]
+    fn the_module_menu_reads_live_placement_without_changing_user_switches() {
+        use ::kithara::ui::render::{ReadValue, Reads, Walk};
+
+        use crate::gui::reads::ReadRoot;
+
+        let mut rig = Rig::offline();
+        for (width, expected) in [
+            (1155.0, "no room"),
+            (1156.0, "shown"),
+            (1155.0, "no room"),
+            (1280.0, "shown"),
+        ] {
+            rig.ui
+                .ui
+                .cache
+                .window
+                .set_size(iced::Size::new(width, 760.0));
+            let root = ReadRoot::new(&rig.ui);
+            let reads = Walk::new(&root);
+            assert_eq!(
+                reads.get("ui.module.state@module=mix"),
+                Some(ReadValue::Text(expected))
+            );
+            assert_eq!(
+                reads.get("ui.module.on@module=mix"),
+                Some(ReadValue::Bool(true))
+            );
+        }
+        rig.ui.ui.cache.modules.toggle("mix");
+        let root = ReadRoot::new(&rig.ui);
+        let reads = Walk::new(&root);
+        assert_eq!(
+            reads.get("ui.module.state@module=mix"),
+            Some(ReadValue::Text("off"))
+        );
+    }
+
+    #[kithara::test(native, timeout(Long))]
+    fn master_volume_write_reaches_the_mix_owner() {
+        let mut rig = Rig::offline();
+        let event = UiEvent::Write {
+            key: "player.output.volume".to_owned(),
+            value: WriteValue::Scalar(0.35),
+        };
+        let message = translate(&mut rig.ui, event).expect("master volume has a command");
+        assert!(matches!(message, Message::Mix(_)));
+        rig.message(message);
+        rig.pump();
+        rig.frame();
+        assert!((rig.ui.snapshot.mix.group_master - 0.35).abs() < f32::EPSILON);
     }
 }

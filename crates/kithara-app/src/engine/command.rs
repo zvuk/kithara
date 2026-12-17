@@ -59,6 +59,7 @@ pub(crate) enum MixCmd {
     Crossfader(f32),
     CrossfadeDuration(CrossfadeLength),
     Trim(DeckId, f32),
+    MasterVolume(f32),
 }
 
 #[derive(Debug, Clone)]

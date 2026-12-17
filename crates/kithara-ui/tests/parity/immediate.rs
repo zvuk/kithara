@@ -24,7 +24,7 @@ use kithara_ui::{
     app::App,
     compile::CompiledUi,
     draw::Pt,
-    render::{Clock, Published, Skin, fonts::load_once, tree},
+    render::{Clock, Ctx, Published, Skin, fonts::load_once, tree},
     view::ViewState,
 };
 use num_traits::cast::AsPrimitive;
@@ -90,8 +90,20 @@ impl<'a, A: App> Immediate<'a, A> {
             view,
             ..
         } = self;
-        let element = app
-            .reads(|reads| tree::render(&ui.root, ui, reads, view, skin, Clock::default(), None));
+        let element = app.reads(|reads| {
+            tree::render(
+                &ui.root,
+                Ctx::new(ui, reads, view, skin.document(), Clock::default()).with_viewport(Some(
+                    kithara_ui::geom::Rect {
+                        x: 0.0,
+                        y: 0.0,
+                        w: size.width,
+                        h: size.height,
+                    },
+                )),
+                skin,
+            )
+        });
         let mut interface = UserInterface::build(element, *size, std::mem::take(cache), renderer);
         let mut published: Vec<Published> = Vec::new();
         let (settled, statuses) = interface.update(
@@ -157,8 +169,20 @@ impl<'a, A: App> Immediate<'a, A> {
             view,
             ..
         } = self;
-        let element = app
-            .reads(|reads| tree::render(&ui.root, ui, reads, view, skin, Clock::default(), None));
+        let element = app.reads(|reads| {
+            tree::render(
+                &ui.root,
+                Ctx::new(ui, reads, view, skin.document(), Clock::default()).with_viewport(Some(
+                    kithara_ui::geom::Rect {
+                        x: 0.0,
+                        y: 0.0,
+                        w: size.width,
+                        h: size.height,
+                    },
+                )),
+                skin,
+            )
+        });
         let mut interface = UserInterface::build(element, *size, std::mem::take(cache), renderer);
         drop(interface.update(
             &[],

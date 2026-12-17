@@ -19,7 +19,7 @@ use kithara_ui::{
     module::ChromeStyle,
     registry::{EndpointCategory, EndpointDesc, ValueKind},
     render::{
-        Badge, Clock, ReadValue, Reads, Skin, StereoLevels, TableCell, TableRow, WaveBands,
+        Badge, Clock, Ctx, ReadValue, Reads, Skin, StereoLevels, TableCell, TableRow, WaveBands,
         WaveBucket, WaveformView,
         fonts::{SANS, load_once},
         tree,
@@ -267,12 +267,15 @@ fn dump(
 ) -> String {
     let mut element = tree::render(
         &ui.root,
-        ui,
-        reads,
-        &view::EMPTY,
+        Ctx::new(ui, reads, &view::EMPTY, skin.document(), Clock::default()).with_viewport(Some(
+            kithara_ui::geom::Rect {
+                x: 0.0,
+                y: 0.0,
+                w: viewport.width,
+                h: viewport.height,
+            },
+        )),
         skin,
-        Clock::default(),
-        None,
     );
     let mut tree = Tree::new(element.as_widget());
     let node =
@@ -968,7 +971,7 @@ mod placements {
         builtin,
         geom::Rect,
         registry::EndpointRegistry,
-        render::{AreaKind, LayoutGeometry, LayoutPreview, ReadValue, Reads, Skin, UiEvent},
+        render::{AreaKind, LayoutPreview, ReadValue, Reads, Skin, UiEvent},
         source::MemResolver,
     };
 
@@ -1483,12 +1486,15 @@ fn scene_placement(reads: &FixtureReads) -> (f32, f32) {
     let renderer = headless_renderer();
     let mut element = tree::render(
         &ui.root,
-        &ui,
-        reads,
-        &view::EMPTY,
+        Ctx::new(&ui, reads, &view::EMPTY, skin.document(), Clock::default()).with_viewport(Some(
+            kithara_ui::geom::Rect {
+                x: 0.0,
+                y: 0.0,
+                w: 300.0,
+                h: 200.0,
+            },
+        )),
         &skin,
-        Clock::default(),
-        None,
     );
     let mut tree = Tree::new(element.as_widget());
     let node = element.as_widget_mut().layout(

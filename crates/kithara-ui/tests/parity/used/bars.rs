@@ -12,7 +12,7 @@ use kithara_ui::{
     compile::{CompiledUi, compile},
     draw::{Pt, Rect},
     interact::{Input, MOUSE, PointerInput, PointerPhase},
-    render::{Clock, ReadValue, Reads, Scope, Skin, UiEvent, WriteValue, tree},
+    render::{Clock, Ctx, ReadValue, Reads, Scope, Skin, UiEvent, WriteValue, tree},
     source::{MemResolver, UiConfig},
     view,
 };
@@ -191,12 +191,20 @@ fn neutral_menus(width: u32, height: u32) -> Vec<Vec<Rect>> {
     let viewport = Size::new(width.as_(), height.as_());
     let mut element = tree::render(
         &ui.root,
-        &ui,
-        &reads,
-        &view::EMPTY,
+        Ctx::new(
+            &ui,
+            &reads,
+            &view::EMPTY,
+            builtin::skin().document(),
+            Clock::default(),
+        )
+        .with_viewport(Some(Rect {
+            x: 0.0,
+            y: 0.0,
+            w: viewport.width,
+            h: viewport.height,
+        })),
         builtin::skin(),
-        Clock::default(),
-        None,
     );
     let mut state = Tree::new(element.as_widget());
     let node =

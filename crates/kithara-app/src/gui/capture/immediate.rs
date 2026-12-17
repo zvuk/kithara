@@ -7,9 +7,10 @@ use kithara::ui::{
     builtin,
     capture::{Geometry, Photographer, Stage},
     compile::CompiledUi,
-    render::{Clock, tree},
+    render::{Clock, Ctx, tree},
     view,
 };
+use num_traits::cast::AsPrimitive;
 
 use super::{
     fixture::{self, Fixture},
@@ -64,12 +65,20 @@ impl Stage for Immediate {
         let draw = || {
             tree::render(
                 &compiled.root,
-                compiled,
-                reads,
-                &view::EMPTY,
+                Ctx::new(
+                    compiled,
+                    reads,
+                    &view::EMPTY,
+                    skin.document(),
+                    Clock::default(),
+                )
+                .with_viewport(Some(::kithara::ui::geom::Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    w: (f64::from(self.geometry.width) / self.geometry.scale).as_(),
+                    h: (f64::from(self.geometry.height) / self.geometry.scale).as_(),
+                })),
                 skin,
-                Clock::default(),
-                None,
             )
         };
         self.pixels = self

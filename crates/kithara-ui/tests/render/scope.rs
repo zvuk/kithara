@@ -6,7 +6,7 @@ use kithara_ui::{
     compile::{CompiledUi, compile},
     error::UiDocError,
     registry::{EndpointCategory, EndpointDesc, ValueKind},
-    render::{Clock, ReadValue, Reads, tree},
+    render::{Clock, Ctx, ReadValue, Reads, tree},
     source::UiConfig,
     view,
 };
@@ -43,12 +43,20 @@ fn rendering_two_decks_reads_scoped_endpoints_for_both() {
 
     drop(tree::render(
         &ui.root,
-        &ui,
-        &reads,
-        &view::EMPTY,
+        Ctx::new(
+            &ui,
+            &reads,
+            &view::EMPTY,
+            builtin::skin().document(),
+            Clock::default(),
+        )
+        .with_viewport(Some(kithara_ui::geom::Rect {
+            x: 0.0,
+            y: 0.0,
+            w: 1280.0,
+            h: 760.0,
+        })),
         builtin::skin(),
-        Clock::default(),
-        None,
     ));
 
     let seen = reads.0.borrow();
@@ -132,12 +140,20 @@ fn rendered_endpoints(ui: &CompiledUi, truthy: BTreeSet<String>) -> BTreeSet<Str
     let reads = FlagReads::new(truthy);
     drop(tree::render(
         &ui.root,
-        ui,
-        &reads,
-        &view::EMPTY,
+        Ctx::new(
+            ui,
+            &reads,
+            &view::EMPTY,
+            builtin::skin().document(),
+            Clock::default(),
+        )
+        .with_viewport(Some(kithara_ui::geom::Rect {
+            x: 0.0,
+            y: 0.0,
+            w: 1280.0,
+            h: 760.0,
+        })),
         builtin::skin(),
-        Clock::default(),
-        None,
     ));
     reads.seen.into_inner()
 }

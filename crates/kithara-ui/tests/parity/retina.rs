@@ -31,7 +31,7 @@ use kithara_ui::{
     module::{ChromeStyle, ControlNode, WaveStyle, parse_module},
     registry::{EndpointCategory, EndpointDesc, ValueKind},
     render::{
-        Clock, ReadValue, Reads, Skin, WaveBands, WaveBucket, WaveformView,
+        Clock, Ctx, ReadValue, Reads, Skin, WaveBands, WaveBucket, WaveformView,
         fonts::{SANS, load_once},
         tree,
     },
@@ -214,12 +214,20 @@ impl<'a> RetinaTarget<'a> {
                 app.position.set(position);
                 let element = tree::render(
                     &compiled.root,
-                    compiled,
-                    app,
-                    &view::EMPTY,
+                    Ctx::new(
+                        compiled,
+                        app,
+                        &view::EMPTY,
+                        app.skin().document(),
+                        Clock::default(),
+                    )
+                    .with_viewport(Some(kithara_ui::geom::Rect {
+                        x: 0.0,
+                        y: 0.0,
+                        w: WIDTH.as_(),
+                        h: height.as_(),
+                    })),
                     app.skin(),
-                    Clock::default(),
-                    None,
                 );
                 let mut ui = UserInterface::build(
                     element,
@@ -461,12 +469,20 @@ fn retina_source_switch_with_equal_revision_renders_new_waveform(#[case] engine:
     let mut render = |compiled: &CompiledUi, rescale: bool| {
         let element = tree::render(
             &compiled.root,
-            compiled,
-            &app,
-            &view::EMPTY,
+            Ctx::new(
+                compiled,
+                &app,
+                &view::EMPTY,
+                app.skin.document(),
+                Clock::default(),
+            )
+            .with_viewport(Some(kithara_ui::geom::Rect {
+                x: 0.0,
+                y: 0.0,
+                w: WIDTH.as_(),
+                h: height.as_(),
+            })),
             &app.skin,
-            Clock::default(),
-            None,
         );
         let mut ui = UserInterface::build(
             element,
@@ -594,12 +610,20 @@ fn fractional_object_translation_has_no_tile_seam(#[case] backend: HostBackend) 
             let mut cache = Cache::default();
             let element = tree::render(
                 &compiled.root,
-                &compiled,
-                retained.app(),
-                &view::EMPTY,
+                Ctx::new(
+                    &compiled,
+                    retained.app(),
+                    &view::EMPTY,
+                    retained.app().skin().document(),
+                    Clock::default(),
+                )
+                .with_viewport(Some(kithara_ui::geom::Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    w: WIDTH.as_(),
+                    h: height.as_(),
+                })),
                 retained.app().skin(),
-                Clock::default(),
-                None,
             );
             let mut ui = UserInterface::build(
                 element,

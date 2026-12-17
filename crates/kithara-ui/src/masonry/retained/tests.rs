@@ -3052,12 +3052,20 @@ fn immediate_reads(ui: &CompiledUi, reads: &PagedReads) -> BTreeSet<String> {
     reads.take_seen();
     drop(crate::iced::tree::render(
         &ui.root,
-        ui,
-        reads,
-        &view::EMPTY,
+        Ctx::new(
+            ui,
+            reads,
+            &view::EMPTY,
+            builtin::skin().document(),
+            Clock::default(),
+        )
+        .with_viewport(Some(Rect {
+            x: 0.0,
+            y: 0.0,
+            w: 1280.0,
+            h: 760.0,
+        })),
         builtin::skin(),
-        Clock::default(),
-        None,
     ));
     reads.take_seen()
 }
