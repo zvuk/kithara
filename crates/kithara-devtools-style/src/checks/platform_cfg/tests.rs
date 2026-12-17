@@ -1,11 +1,21 @@
 use std::{
+    collections::BTreeSet,
     fs,
     path::{Path, PathBuf},
 };
 
-use kithara_devtools_ratchet::violation::Violation;
+use kithara_devtools_context::common::scope::Scope;
+use kithara_devtools_ratchet::{
+    exclude::{cfg_test_module_globs, cfg_test_module_globs_for_targets},
+    scan::Scan,
+    violation::Violation,
+};
 
-use super::{check::inspect_files, scope::in_scope, source::inspect_source};
+use super::{
+    super::Check,
+    check::{PlatformCfg, inspect_files},
+    source::inspect_source,
+};
 
 const STORAGE_REL: &str = "crates/kithara-storage/src/fixture.rs";
 
@@ -327,9 +337,22 @@ fn write_fixtures(root: &Path, files: &[(&str, &str)]) -> Vec<PathBuf> {
 }
 
 fn scan(files: &[(&str, &str)]) -> Vec<Violation> {
+    scan_with_targets(files, &[])
+}
+
+fn scan_with_targets(files: &[(&str, &str)], target_roots: &[&str]) -> Vec<Violation> {
     let root = tempfile::tempdir().expect("tempdir");
     let paths = write_fixtures(root.path(), files);
-    inspect_files(root.path(), &paths).expect("scan")
+    let roots: BTreeSet<_> = target_roots
+        .iter()
+        .map(|rel| root.path().join(rel))
+        .collect();
+    let test_files = if roots.is_empty() {
+        cfg_test_module_globs(root.path())
+    } else {
+        cfg_test_module_globs_for_targets(root.path(), roots.iter().map(PathBuf::as_path))
+    };
+    inspect_files(root.path(), &paths, &test_files, &roots).expect("scan")
 }
 
 #[test]
@@ -443,54 +466,125 @@ fn accepts_substantial_target_files() {
 }
 
 #[test]
-fn scope_accepts_converted_paths_and_rejects_the_rest() {
-    assert!(in_scope("crates/kithara-storage/src/lib.rs"));
-    assert!(in_scope(
-        "crates/kithara-storage/src/decorator/chunked/core.rs"
-    ));
-    assert!(in_scope("crates/kithara-storage/tests/support.rs"));
-    assert!(in_scope(
-        "crates/kithara-devtools-context/src/cargo/git/home.rs"
-    ));
-    assert!(in_scope("crates/kithara-devtools-perf/src/bench/tests.rs"));
-    assert!(in_scope("crates/kithara-devtools-similarity/src/config.rs"));
-    assert!(in_scope("crates/kithara-devtools/tests/viz_portable.rs"));
-
-    assert!(!in_scope("crates/kithara-storage-extra/src/lib.rs"));
-    assert!(!in_scope("crates/kithara-storage/build.rs"));
-    assert!(!in_scope("crates/kithara-devtools-style/src/lib.rs"));
-    assert!(!in_scope("crates/kithara-devtools-context/src/lib.rs"));
-    assert!(!in_scope("xtask/src/main.rs"));
-    assert!(!in_scope("tests/crates/sync/tests/harness.rs"));
+fn workspace_scan_checks_crates_tests_and_xtask_by_default() {
+    let root = tempfile::tempdir().expect("fixture root");
+    let files = [
+        (
+            "crates/kithara-storage/src/lib.rs",
+            STACKED_TEST_THEN_PLATFORM,
+        ),
+        ("tests/src/lib.rs", STACKED_TEST_THEN_PLATFORM),
+        ("xtask/src/main.rs", STACKED_TEST_THEN_PLATFORM),
+        (
+            ".config/xtask.toml",
+            "[workspace-scan]\ndefault_roots = [\"crates\", \"tests\"]\n",
+        ),
+    ];
+    write_fixtures(root.path(), &files);
+    let scope = PlatformCfg.policy().scope(&Scope::default());
+    let scan = Scan::new(root.path());
+    let paths = scan.rs_files(&scope).expect("workspace sources");
+    let violations =
+        inspect_files(root.path(), &paths, &[], &BTreeSet::new()).expect("inspect workspace");
+    assert_eq!(violations.len(), 3, "{violations:?}");
+    for (rel, _) in &files[..3] {
+        assert!(
+            violations.iter().any(|violation| {
+                violation.key.starts_with(&format!("{rel}:"))
+                    && violation.message.contains("stacked")
+            }),
+            "{rel} was not checked: {violations:?}"
+        );
+    }
 }
 
 #[test]
-fn inspect_files_enforces_scope() {
-    let storage = "crates/kithara-storage/src/gate.rs";
-    let violations = scan(&[
-        (storage, STACKED_TEST_THEN_PLATFORM),
-        (
-            "crates/kithara-storage/build.rs",
-            STACKED_TEST_THEN_PLATFORM,
-        ),
-        ("xtask/src/gate.rs", STACKED_TEST_THEN_PLATFORM),
-        (
-            "crates/kithara-devtools-style/src/gate.rs",
-            STACKED_TEST_THEN_PLATFORM,
-        ),
-    ]);
-    assert!(
-        violations
-            .iter()
-            .all(|violation| violation.message.contains("stacked")
-                && violation.key.contains(storage)),
-        "{violations:?}"
+fn workspace_scan_preserves_an_explicit_path() {
+    let root = tempfile::tempdir().expect("fixture root");
+    let selected = "xtask/src/main.rs";
+    write_fixtures(
+        root.path(),
+        &[
+            (
+                "crates/kithara-storage/src/lib.rs",
+                STACKED_TEST_THEN_PLATFORM,
+            ),
+            ("tests/src/lib.rs", STACKED_TEST_THEN_PLATFORM),
+            (selected, STACKED_TEST_THEN_PLATFORM),
+        ],
     );
-    assert!(!violations.is_empty(), "{violations:?}");
+    let scope = PlatformCfg
+        .policy()
+        .scope(&Scope::new(Vec::new(), vec![selected.into()]));
+    let scan = Scan::new(root.path());
+    let paths = scan.rs_files(&scope).expect("selected source");
+    let violations =
+        inspect_files(root.path(), &paths, &[], &BTreeSet::new()).expect("inspect selection");
+    assert_eq!(violations.len(), 1, "{violations:?}");
+    assert!(violations[0].key.starts_with(&format!("{selected}:")));
 }
 
 #[test]
-fn inspect_source_checks_an_unscoped_path() {
+fn keeps_cargo_target_test_context_outside_crates() {
+    let root = tempfile::tempdir().expect("fixture root");
+    let paths = write_fixtures(
+        root.path(),
+        &[
+            ("xtask/src/main.rs", "#[cfg(test)] mod cases;"),
+            (
+                "xtask/src/cases.rs",
+                r#"
+#[cfg(unix)] const VALUE: u8 = 1;
+#[cfg(unix)] fn helper() -> u8 { VALUE }
+#[cfg(unix)] fn second() -> u8 { helper() }
+#[cfg(test)] #[cfg(unix)] mod nested {}
+"#,
+            ),
+        ],
+    );
+    let test_files =
+        cfg_test_module_globs_for_targets(root.path(), [&paths[0]].map(PathBuf::as_path));
+    let target_roots = BTreeSet::from([paths[0].clone()]);
+    let violations =
+        inspect_files(root.path(), &paths, &test_files, &target_roots).expect("inspect target");
+    assert_eq!(violations.len(), 1, "{violations:?}");
+    assert!(violations[0].message.contains("stacked"));
+}
+
+#[test]
+fn inspect_files_checks_every_supplied_path() {
+    let paths = [
+        "crates/kithara-storage/src/gate.rs",
+        "crates/kithara-devtools-context/src/cargo/git/home.rs",
+        "crates/kithara-storage-extra/src/lib.rs",
+        "crates/kithara-devtools-style/src/lib.rs",
+        "crates/kithara-devtools-context/src/lib.rs",
+        "crates/kithara-storage/build.rs",
+        "xtask/src/main.rs",
+        "tests/crates/sync/tests/harness.rs",
+        "crates/kithara-resampler/benches/resampler_backends.rs",
+        "crates/kithara-storage/examples/locks.rs",
+    ];
+    let files: Vec<_> = paths
+        .iter()
+        .copied()
+        .map(|rel| (rel, STACKED_TEST_THEN_PLATFORM))
+        .collect();
+    let violations = scan(&files);
+    assert_eq!(violations.len(), paths.len(), "{violations:?}");
+    for rel in paths {
+        let key = format!("{rel}:");
+        assert!(
+            violations.iter().any(|violation| {
+                violation.message.contains("stacked") && violation.key.starts_with(&key)
+            }),
+            "{rel} was not checked: {violations:?}"
+        );
+    }
+}
+
+#[test]
+fn inspect_source_checks_the_supplied_path() {
     let violations = inspect_source("xtask/src/main.rs", STACKED_TEST_THEN_PLATFORM);
     assert!(
         violations
@@ -612,14 +706,6 @@ fn accepts_a_reexport_only_target_facade() {
 }
 
 #[test]
-fn leaves_unconverted_benchmark_and_example_entries_outside_scope() {
-    assert!(!in_scope(
-        "crates/kithara-resampler/benches/resampler_backends.rs"
-    ));
-    assert!(!in_scope("crates/kithara-storage/examples/locks.rs"));
-}
-
-#[test]
 fn keeps_external_test_context_without_hiding_stacked_gates() {
     let violations = scan(&[
         (
@@ -716,5 +802,56 @@ fn resolves_an_inline_modules_explicit_directory() {
         ),
     ]);
     assert_eq!(violations.len(), 1, "{violations:?}");
+    assert!(violations[0].message.contains("trivial"));
+}
+
+#[test]
+fn resolves_external_modules_beside_an_example_target_root() {
+    let root = "crates/kithara-storage/examples/demo.rs";
+    let violations = scan_with_targets(
+        &[
+            (root, "#[cfg(unix)] mod helper;"),
+            (
+                "crates/kithara-storage/examples/helper.rs",
+                "fn helper() {}",
+            ),
+        ],
+        &[root],
+    );
+    assert_eq!(violations.len(), 1, "{violations:?}");
+    assert!(violations[0].key.starts_with(&format!("{root}:")));
+    assert!(violations[0].message.contains("trivial"));
+}
+
+#[test]
+fn resolves_external_modules_beside_a_bench_target_root() {
+    let root = "crates/kithara-resampler/benches/perf.rs";
+    let violations = scan_with_targets(
+        &[
+            (root, "#[cfg(unix)] mod helper;"),
+            (
+                "crates/kithara-resampler/benches/helper.rs",
+                "fn helper() {}",
+            ),
+        ],
+        &[root],
+    );
+    assert_eq!(violations.len(), 1, "{violations:?}");
+    assert!(violations[0].key.starts_with(&format!("{root}:")));
+    assert!(violations[0].message.contains("trivial"));
+}
+
+#[test]
+fn resolves_external_modules_beside_a_build_script_target_root() {
+    let root = "crates/kithara-storage/build.rs";
+    let violations = scan_with_targets(
+        &[
+            (root, "#[cfg(unix)] mod helper;"),
+            ("crates/kithara-storage/helper.rs", "fn helper() {}"),
+        ],
+        &[root],
+    );
+    assert_eq!(violations.len(), 1, "{violations:?}");
+    assert!(violations[0].key.starts_with(&format!("{root}:")));
     assert!(violations[0].message.contains("trivial"));
 }
