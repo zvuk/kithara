@@ -1,5 +1,4 @@
-/// Poles below this magnitude snap to zero, so a long decay never reaches subnormals.
-const FLUSH: f64 = 1e-12;
+use crate::consts;
 
 /// Two cascaded attack poles over a reduction request: the first pole follows the
 /// request with the attack coefficient while the request exceeds it and with the
@@ -54,7 +53,7 @@ impl AttackPoles {
                 self.release_step
             };
             self.first += step * (*request - self.first);
-            if self.first.abs() < FLUSH {
+            if self.first.abs() < consts::ATTACK_POLES_FLUSH {
                 self.first = 0.0;
             }
             *request = self.first;
@@ -65,7 +64,7 @@ impl AttackPoles {
             } else {
                 self.applied += self.attack_step * (*first - self.applied);
             }
-            if self.applied.abs() < FLUSH {
+            if self.applied.abs() < consts::ATTACK_POLES_FLUSH {
                 self.applied = 0.0;
             }
             *first = self.applied;
