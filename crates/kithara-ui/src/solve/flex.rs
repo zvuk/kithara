@@ -20,18 +20,24 @@ pub(crate) struct Item {
     pub(crate) declared: Size<Length>,
     pub(crate) size: Size,
     pub(super) main_minimum: Option<f32>,
+    pub(super) main_maximum: Option<f32>,
     main_weight: Option<f32>,
 }
 
 impl Item {
     #[cfg(any(feature = "iced", feature = "masonry", test))]
-    pub(crate) const fn new(declared: Size<Length>, main_minimum: Option<f32>) -> Self {
+    pub(crate) const fn new(
+        declared: Size<Length>,
+        main_minimum: Option<f32>,
+        main_maximum: Option<f32>,
+    ) -> Self {
         Self {
-            declared,
-            main_minimum,
-            main_weight: None,
             offset: Point::ORIGIN,
+            declared,
             size: Size::ZERO,
+            main_minimum,
+            main_maximum,
+            main_weight: None,
         }
     }
 
@@ -49,11 +55,12 @@ impl Item {
 
     pub(crate) const fn weighted(declared: Size<Length>, main_weight: f32) -> Self {
         Self {
-            declared,
-            main_minimum: None,
-            main_weight: Some(main_weight),
             offset: Point::ORIGIN,
+            declared,
             size: Size::ZERO,
+            main_minimum: None,
+            main_maximum: None,
+            main_weight: Some(main_weight),
         }
     }
 }

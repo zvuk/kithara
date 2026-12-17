@@ -416,6 +416,7 @@ fn row(id: Option<String>, children: Vec<ControlNode>) -> ControlNode {
     ControlNode::Row {
         children,
         id: id.map(NodeId),
+        side: None,
         size: None,
         measure: None,
         gap: None,

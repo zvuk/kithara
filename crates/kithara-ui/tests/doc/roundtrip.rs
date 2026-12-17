@@ -4,8 +4,8 @@ use kithara_ui::{
     ids::SourceUri,
     layout::{FrameSides, LayoutNode, parse_layout},
     module::{
-        ChipStyle, ControlNode, GlyphStyle, IconName, ModuleDoc, PopoverAt, TextStyle, Tone,
-        parse_module,
+        ChipStyle, ControlNode, GlyphStyle, IconName, ModuleDoc, PopoverAt, RowSide, TextStyle,
+        Tone, parse_module,
     },
     param::Param,
     size::{Dim, SizeSpec},
@@ -743,5 +743,55 @@ fn bound_color_colours_roundtrip_on_row_glyph_and_text() {
             active_background: Some(kithara_ui::module::ColorSource::FromRead { .. }),
             ..
         }
+    ));
+}
+
+#[kithara::test]
+fn row_side_roundtrips_fixed_and_parameterised() {
+    let fixed = module_roundtrip(
+        r#"(
+            schema: "kithara.module",
+            version: 1,
+            id: "mirrored-row",
+            root: Row(
+                id: "strip",
+                side: Right,
+                children: [
+                    Text(id: "outer"),
+                    Text(id: "inner"),
+                ],
+            ),
+        )"#,
+    );
+    assert!(matches!(
+        fixed.root,
+        ControlNode::Row {
+            side: Some(Param::Fixed(RowSide::Right)),
+            ..
+        }
+    ));
+
+    let parameterised = module_roundtrip(
+        r#"(
+            schema: "kithara.module",
+            version: 1,
+            id: "strip-row",
+            parameters: ["side"],
+            root: Row(
+                id: "strip",
+                side: "$side",
+                children: [
+                    Text(id: "outer"),
+                    Text(id: "inner"),
+                ],
+            ),
+        )"#,
+    );
+    assert!(matches!(
+        parameterised.root,
+        ControlNode::Row {
+            side: Some(Param::Ref(ref name)),
+            ..
+        } if name == "$side"
     ));
 }
