@@ -130,7 +130,7 @@ impl FxRackSnapshot {
     /// Returns [`FxSlotRefusal::NegotiatedMismatch`] for the first slot that has
     /// no counterpart, or whose negotiated parameters differ in count or
     /// descriptor, or start outside their declared domain.
-    pub fn validate_defaults(&self, defaults: &FxRackSnapshot) -> Result<(), FxSlotRefusal> {
+    pub fn validate_defaults(&self, defaults: &Self) -> Result<(), FxSlotRefusal> {
         for (slot, (declared, negotiated)) in self.slots.iter().zip(&defaults.slots).enumerate() {
             let same_count = declared.params.len() == negotiated.params.len();
             let within = |(d, n): (&FxSlotParamSnapshot, &FxSlotParamSnapshot)| {
