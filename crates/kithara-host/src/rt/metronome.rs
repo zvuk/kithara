@@ -12,7 +12,7 @@ use firewheel::{
         NodeError, ProcBuffers, ProcExtra, ProcInfo, ProcStreamCtx, ProcessStatus,
     },
 };
-use kithara_bufpool::{HasPool, PoolRegion};
+use kithara_bufpool::{HasPool, PoolError, PoolRegion};
 use kithara_config::Config;
 use kithara_dsp::delay::DelayLine;
 use kithara_effects::{CeilingGlide, LimiterConfig};
@@ -465,28 +465,14 @@ where
         _config: &Self::Configuration,
         cx: ConstructProcessorContext,
     ) -> Result<impl AudioNodeProcessor, NodeError> {
-        let delay = NonZeroUsize::new(self.limiter.latency_frames(self.max_rate))
-            .map(|frames| {
-                DelayLine::new(
-                    consts::PAIR,
-                    frames.saturating_add(consts::DELAY_CHUNK_FRAMES),
-                    &self.pools,
-                )
-            })
-            .transpose()
-            .map_err(|error| NodeError(Box::new(error)))?;
-        let mut processor = MetronomeProcessor {
-            delay,
-            ceiling: CeilingGlide::new(self.limiter.ceiling(), cx.stream_info.sample_rate),
-            shape: self.shape,
-            metronome: Metronome::default(),
-            limiter: self.limiter,
-            latency: 0,
-            unpaid: 0,
-            muted: false,
-        };
-        processor.retune(cx.stream_info.sample_rate);
-        Ok(processor)
+        MetronomeProcessor::new(
+            self.shape,
+            self.limiter,
+            cx.stream_info.sample_rate,
+            self.max_rate,
+            &self.pools,
+        )
+        .map_err(|error| NodeError(Box::new(error)))
     }
 
     fn info(&self, _config: &Self::Configuration) -> Result<AudioNodeInfo, NodeError> {
@@ -515,11 +501,45 @@ struct MetronomeProcessor {
     /// Output frames still owed a pair the delay holds.
     unpaid: usize,
     /// Set while the stream rate needs more lookahead than the delay holds;
-    /// the limiter silences the mix until a stream fits, and the click with it.
+    /// the limiter silences the mix until a stream fits, and the click with it,
+    /// while the ceiling keeps following the session.
     muted: bool,
 }
 
 impl MetronomeProcessor {
+    /// A processor at `sample_rate` clicking in `shape` under `limiter`'s
+    /// ceiling and trailing by its lookahead, its delay storage for every
+    /// stream rate up to `max_rate` taken from `pools` once.
+    fn new<S: HasPool<f32>>(
+        shape: Shape,
+        limiter: LimiterConfig,
+        sample_rate: NonZeroU32,
+        max_rate: NonZeroU32,
+        pools: &PoolRegion<S>,
+    ) -> Result<Self, PoolError> {
+        let delay = NonZeroUsize::new(limiter.latency_frames(max_rate))
+            .map(|frames| {
+                DelayLine::new(
+                    consts::PAIR,
+                    frames.saturating_add(consts::DELAY_CHUNK_FRAMES),
+                    pools,
+                )
+            })
+            .transpose()?;
+        let mut processor = Self {
+            delay,
+            ceiling: CeilingGlide::new(limiter.ceiling(), sample_rate),
+            shape,
+            metronome: Metronome::default(),
+            limiter,
+            latency: 0,
+            unpaid: 0,
+            muted: false,
+        };
+        processor.retune(sample_rate);
+        Ok(processor)
+    }
+
     /// Replaces `gain` and `click` with the pairs the lookahead earlier.
     fn delay(&mut self, gain: &mut [f32], click: &mut [f32]) {
         let latency = self.latency;
@@ -627,10 +647,12 @@ impl AudioNodeProcessor for MetronomeProcessor {
         buffers: ProcBuffers,
         extra: &mut ProcExtra,
     ) -> ProcessStatus {
+        let frames = info.frames;
+        let spans = applied_spans(&extra.store, frames);
         if self.muted {
+            self.follow(spans, frames, None);
             return ProcessStatus::ClearAllOutputs;
         }
-        let frames = info.frames;
         let timed = read_render_context(&extra.store, info).is_ok();
         let beats = |span: Span| {
             let config = span.settings().metronome();
@@ -638,7 +660,6 @@ impl AudioNodeProcessor for MetronomeProcessor {
                 .filter(|_| timed && config.enabled())
                 .map(|anchor| (anchor, config.level()))
         };
-        let spans = applied_spans(&extra.store, frames);
         if self.unpaid == 0
             && !self.metronome.sounding()
             && !spans
@@ -721,9 +742,15 @@ mod tests {
     use core::f32::consts::PI;
 
     use kithara_config::{CheckedConfig, LiveConfig};
+    use kithara_effects::{Ceiling, LookaheadMs};
     use kithara_fixture_media::reconstruction::reconstructed_peak;
+    use kithara_test_utils::bufpool::pools;
 
     use super::*;
+    use crate::{
+        host::HostSettingsChange,
+        session::transport::{proc_extra, proc_info_at, settings_store},
+    };
 
     fn rate() -> NonZeroU32 {
         NonZeroU32::new(44_100).expect("test rate")
@@ -1097,5 +1124,46 @@ mod tests {
                 "a new level keeps the duck and the click's shape"
             );
         }
+    }
+
+    #[kithara::test]
+    fn a_ceiling_set_while_silent_holds_from_the_next_stream_that_fits() {
+        // 0.25 ms trails by 12 frames at the prepared 48 kHz and by 24 at 96 kHz.
+        let prepared = NonZeroU32::new(48_000).expect("rate");
+        let limiter = LimiterConfig::builder()
+            .lookahead_ms(LookaheadMs::try_from(0.25).expect("lookahead"))
+            .build();
+        let mut processor = MetronomeProcessor::new(
+            Shape::new(config(0.5, 0.5)),
+            limiter,
+            prepared,
+            prepared,
+            &pools(),
+        )
+        .expect("delay storage");
+        processor.retune(NonZeroU32::new(96_000).expect("rate"));
+        let low = Ceiling::try_from(0.25).expect("ceiling");
+        let info = proc_info_at(0);
+        let (mut extra, ..) = proc_extra();
+        extra.store = settings_store(&[(0, HostSettingsChange::LimiterCeiling(low))], info.frames);
+        let silence = vec![0.0; info.frames];
+        let (mut left, mut right) = (silence.clone(), silence.clone());
+        let status = processor.process(
+            &info,
+            ProcBuffers {
+                inputs: &[&silence, &silence],
+                outputs: &mut [&mut left, &mut right],
+            },
+            &mut extra,
+        );
+        assert_eq!(status, ProcessStatus::ClearAllOutputs);
+
+        processor.retune(prepared);
+
+        assert_eq!(
+            processor.ceiling.settled(),
+            Some(f32::from(low)),
+            "the stream that fits starts at the ceiling set while silent"
+        );
     }
 }

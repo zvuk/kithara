@@ -27,7 +27,8 @@ pub trait LimiterSession: Clone + Send + 'static {
         frames: usize,
     ) -> impl Iterator<Item = LimiterControls> + Clone;
 
-    /// The lowest gain the limiter applied, reported after each block and successful retune.
+    /// The lowest gain the limiter applied, reported when the processor is built, after each
+    /// block it renders and after each successful retune.
     fn report(&mut self, gain: LowestGain);
 }
 
@@ -101,23 +102,25 @@ where
 struct LimiterProcessor<C> {
     limiter: PeakLimiter,
     /// Set while the stream rate needs more lookahead than the limiter holds: the
-    /// output stays silent until a stream that fits.
+    /// output stays silent until a stream that fits, which starts at the controls
+    /// of the last silent block.
     muted: bool,
     session: C,
 }
 
-impl<C> LimiterProcessor<C> {
+impl<C: LimiterSession> LimiterProcessor<C> {
     fn new<S: HasPool<f32>>(
         sample_rate: NonZeroU32,
         max_rate: NonZeroU32,
         config: LimiterConfig,
         enabled: bool,
         pools: &PoolRegion<S>,
-        session: C,
+        mut session: C,
     ) -> Result<Self, LimiterError> {
         let mut limiter = PeakLimiter::new(sample_rate, max_rate, STEREO, config, pools)?;
         limiter.set_enabled(enabled);
         limiter.reset();
+        session.report(limiter.take_lowest_gain());
         Ok(Self {
             limiter,
             session,
@@ -152,7 +155,10 @@ impl<C: LimiterSession> AudioNodeProcessor for LimiterProcessor<C> {
         buffers: ProcBuffers,
         extra: &mut ProcExtra,
     ) -> ProcessStatus {
+        let controls = self.session.controls(&extra.store, info.frames);
         if self.muted {
+            let mut silent: [&mut [f32]; 2] = [&mut [], &mut []];
+            self.limiter.process_planar(&mut silent, controls);
             return ProcessStatus::ClearAllOutputs;
         }
         if buffers.inputs.len() < STEREO.get() || buffers.outputs.len() < STEREO.get() {
@@ -172,7 +178,6 @@ impl<C: LimiterSession> AudioNodeProcessor for LimiterProcessor<C> {
             &mut out_l_slice[..info.frames],
             &mut out_r_slice[..info.frames],
         ];
-        let controls = self.session.controls(&extra.store, info.frames);
         self.limiter.process_planar(&mut channels, controls);
         self.session.report(self.limiter.take_lowest_gain());
 
@@ -570,7 +575,11 @@ mod tests {
                 "report of block {block}"
             );
         }
-        assert_eq!(processor.session.reports.len(), 4, "one report per block");
+        assert_eq!(
+            processor.session.reports.len(),
+            5,
+            "one report when built and one per block"
+        );
     }
 
     #[kithara::test(native)]
@@ -602,7 +611,7 @@ mod tests {
 
         rig.restart(&mut processor, rate);
 
-        assert_eq!(processor.session.reports.len(), 3);
+        assert_eq!(processor.session.reports.len(), 4);
         assert_eq!(
             processor.session.reports.last().copied(),
             Some(LowestGain::Restarted(1.0)),
@@ -612,7 +621,74 @@ mod tests {
     }
 
     #[kithara::test(native)]
-    fn limiter_control_a_node_built_off_passes_its_first_block_at_unity() {
+    fn limiter_control_controls_set_while_silent_hold_from_the_next_stream_that_fits() {
+        // 0.25 ms trails by 12 frames at the prepared 48 kHz and by 24 at 96 kHz.
+        let prepared = rate(48_000);
+        let trail = LookaheadMs::try_from(0.25).unwrap();
+        let (left, right) = ([2.0; FRAMES], [-1.5; FRAMES]);
+        for (ceiling, enabled) in [
+            (Ceiling::try_from(0.5).unwrap(), true),
+            (Ceiling::DEFAULT, false),
+        ] {
+            let controls = vec![LimiterControls {
+                from: 0,
+                ceiling,
+                enabled,
+            }];
+            let config = LimiterConfig::builder().lookahead_ms(trail).build();
+            let mut processor = LimiterProcessor::new(
+                prepared,
+                prepared,
+                config,
+                true,
+                &pools(),
+                Script::default(),
+            )
+            .unwrap();
+            let mut rig = Rig::new(prepared);
+            rig.process(&mut processor, &left, &right);
+            rig.restart(&mut processor, rate(96_000));
+            processor.session.controls.clone_from(&controls);
+            let (status, ..) = rig.process(&mut processor, &left, &right);
+            assert_eq!(status, ProcessStatus::ClearAllOutputs);
+            rig.restart(&mut processor, prepared);
+
+            let config = LimiterConfig::builder()
+                .ceiling(ceiling)
+                .lookahead_ms(trail)
+                .build();
+            let mut expected =
+                PeakLimiter::new(prepared, prepared, STEREO, config, &pools()).unwrap();
+            expected.set_enabled(enabled);
+            expected.reset();
+            assert_eq!(
+                processor.session.reports.last().copied(),
+                Some(expected.take_lowest_gain()),
+                "the restart reports as a limiter built at {ceiling:?}, on {enabled}"
+            );
+            for block in 0..2 {
+                let (_, actual_left, actual_right) = rig.process(&mut processor, &left, &right);
+                let (mut expected_left, mut expected_right) = (left, right);
+                expected.process_planar(
+                    &mut [&mut expected_left, &mut expected_right],
+                    controls.iter().copied(),
+                );
+                assert_eq!(
+                    actual_left.map(f32::to_bits),
+                    expected_left.map(f32::to_bits),
+                    "left block {block} at {ceiling:?}, on {enabled}"
+                );
+                assert_eq!(
+                    actual_right.map(f32::to_bits),
+                    expected_right.map(f32::to_bits),
+                    "right block {block} at {ceiling:?}, on {enabled}"
+                );
+            }
+        }
+    }
+
+    #[kithara::test(native)]
+    fn limiter_control_a_node_built_off_reports_no_reduction_and_passes_its_first_block_at_unity() {
         let rate = rate(48_000);
         let mut processor = LimiterProcessor::new(
             rate,
@@ -623,14 +699,19 @@ mod tests {
             Script::default(),
         )
         .unwrap();
+        assert_eq!(
+            processor.session.reports,
+            [LowestGain::Restarted(1.0)],
+            "a node built off ends the interval before its first block"
+        );
         let mut rig = Rig::new(rate);
         let (left, right) = ([2.0; FRAMES], [-1.5; FRAMES]);
         let (_, actual_left, actual_right) = rig.process(&mut processor, &left, &right);
         assert_eq!(actual_left.map(f32::to_bits), left.map(f32::to_bits));
         assert_eq!(actual_right.map(f32::to_bits), right.map(f32::to_bits));
         assert_eq!(
-            processor.session.reports,
-            [LowestGain::Restarted(1.0)],
+            processor.session.reports.last().copied(),
+            Some(LowestGain::Restarted(1.0)),
             "off reports no reduction"
         );
     }
