@@ -329,6 +329,8 @@ fn negotiated_defaults_must_restate_the_declared_schema() {
     let declared =
         FxParamDescriptor::checked(0.0..=1.0, FxParamUnit::Ratio, linear).expect("declared");
     let wider = FxParamDescriptor::checked(0.0..=10.0, FxParamUnit::Ratio, linear).expect("wider");
+    let narrower =
+        FxParamDescriptor::checked(0.25..=1.0, FxParamUnit::Ratio, linear).expect("narrower");
     let slot = |domain: &FxParamDescriptor, initial| {
         vec![FxSlotParam::checked(domain.clone(), initial).expect("initial")]
     };
@@ -341,6 +343,13 @@ fn negotiated_defaults_must_restate_the_declared_schema() {
     let widened: FxRackSnapshot = [slot(&wider, 2.0)].into_iter().collect();
     assert_eq!(rack.validate_defaults(&widened), mismatch);
 
+    let renamed: FxRackSnapshot = [slot(&narrower, 0.5)].into_iter().collect();
+    assert_eq!(
+        rack.validate_defaults(&renamed),
+        mismatch,
+        "an in-domain starting value under another descriptor"
+    );
+
     let shorter: FxRackSnapshot = [vec![]].into_iter().collect();
     assert_eq!(rack.validate_defaults(&shorter), mismatch);
 
@@ -348,9 +357,13 @@ fn negotiated_defaults_must_restate_the_declared_schema() {
     escaped.apply(FxSlotChange::new(0, 0, 2.0), None);
     assert_eq!(rack.validate_defaults(&escaped), mismatch);
 
+    assert_eq!(rack.validate_defaults(&FxRackSnapshot::default()), mismatch);
+    let extra: FxRackSnapshot = [slot(&declared, 0.25), slot(&declared, 0.25)]
+        .into_iter()
+        .collect();
     assert_eq!(
-        rack.validate_defaults(&FxRackSnapshot::default()),
-        Err(FxSlotRefusal::MissingSlot { slot: 0 })
+        rack.validate_defaults(&extra),
+        Err(FxSlotRefusal::NegotiatedMismatch { slot: 1 })
     );
 }
 

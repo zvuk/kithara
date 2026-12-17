@@ -127,10 +127,9 @@ impl FxRackSnapshot {
     /// equal descriptor and a starting value inside the declared domain.
     ///
     /// # Errors
-    /// Returns [`FxSlotRefusal::MissingSlot`] when `defaults` covers fewer slots
-    /// than this rack, and [`FxSlotRefusal::NegotiatedMismatch`] for the first
-    /// slot whose negotiated parameters differ in count or descriptor, or start
-    /// outside their declared domain.
+    /// Returns [`FxSlotRefusal::NegotiatedMismatch`] for the first slot that has
+    /// no counterpart, or whose negotiated parameters differ in count or
+    /// descriptor, or start outside their declared domain.
     pub fn validate_defaults(&self, defaults: &FxRackSnapshot) -> Result<(), FxSlotRefusal> {
         for (slot, (declared, negotiated)) in self.slots.iter().zip(&defaults.slots).enumerate() {
             let same_count = declared.params.len() == negotiated.params.len();
@@ -141,9 +140,9 @@ impl FxRackSnapshot {
                 return Err(FxSlotRefusal::NegotiatedMismatch { slot });
             }
         }
-        if defaults.slots.len() < self.slots.len() {
-            return Err(FxSlotRefusal::MissingSlot {
-                slot: defaults.slots.len(),
+        if self.slots.len() != defaults.slots.len() {
+            return Err(FxSlotRefusal::NegotiatedMismatch {
+                slot: self.slots.len().min(defaults.slots.len()),
             });
         }
         Ok(())
