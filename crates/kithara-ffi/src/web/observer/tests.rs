@@ -964,17 +964,51 @@ async fn resolved_queue_metadata_reaches_the_item_observer_and_state() {
     let item = caller_item(&url);
     let events = Arc::new(Mutex::new(Vec::new()));
     let observer = item.add_observer(Arc::new(ItemEvents(Arc::clone(&events))));
+    let player_events = Arc::new(Mutex::new(Vec::new()));
+    player.set_observer(Arc::new(Events(Arc::clone(&player_events))));
     player
         .append(Arc::clone(&item))
         .expect("append caller item");
     player
         .select(&item, types::FfiTransition::Cut)
         .expect("select pending item");
+    let document = web_sys::window()
+        .expect("browser window")
+        .document()
+        .expect("browser document");
     wait_until(Duration::from_secs(10), "worker metadata delivery", || {
         player.tick_js();
+        // The backend installs its resume listener after the worklet starts.
+        let click = web_sys::Event::new("click").expect("build a click event");
+        document.dispatch_event(&click).expect("dispatch the click");
         events.lock().iter().any(|event| matches!(event,
             FfiItemEvent::TrackMetadataChanged { metadata } if metadata.title() == Some("Worker title!")))
-    }).await.expect("queue resolves tags and worker publishes them to the item");
+    })
+    .await
+    .unwrap_or_else(|wait| {
+        let player_events = player_events.lock();
+        let load_events: Vec<_> = player_events
+            .iter()
+            .filter(|event| {
+                matches!(
+                    event,
+                    FfiPlayerEvent::TrackAdded { .. }
+                        | FfiPlayerEvent::TrackMetadataChanged { .. }
+                        | FfiPlayerEvent::TrackStatusChanged { .. }
+                        | FfiPlayerEvent::TrackLoadFailed { .. }
+                        | FfiPlayerEvent::ItemDidFail { .. }
+                        | FfiPlayerEvent::Error { .. }
+                )
+            })
+            .collect();
+        panic!(
+            "queue resolves tags and worker publishes them to the item: {wait}; item {:?}, \
+             item events {:?}, load-related player events {:?}",
+            item.state(),
+            &*events.lock(),
+            load_events
+        );
+    });
     assert_eq!(item.state().metadata.title(), Some("Worker title!"));
     player.tick_js();
     assert_eq!(item.state().metadata.title(), Some("Worker title!"));
