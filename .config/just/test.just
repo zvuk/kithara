@@ -96,6 +96,9 @@ audio-artifacts OUTPUT:
 ui:
     #!/usr/bin/env bash
     set -euo pipefail
+    # Every step below draws text with the toolkit's embedded fonts, so
+    # fontconfig has nothing to look up: see `.config/fontconfig-tests.conf`.
+    export FONTCONFIG_FILE="$PWD/.config/fontconfig-tests.conf"
     dir="$PWD/target/parity"
     rm -rf "$dir/scenario"
     KITHARA_UI_SCENARIO_CAPTURE="$dir/scenario" just test run --lane=ui
