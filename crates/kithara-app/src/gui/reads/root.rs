@@ -451,6 +451,7 @@ mod tests {
                     "deck" => "deck=a".to_owned(),
                     "source" => "source=startup".to_owned(),
                     "column" => "column=artist".to_owned(),
+                    "module" => "module=ov".to_owned(),
                     other => format!("{other}=0"),
                 })
                 .collect();
