@@ -153,8 +153,8 @@ async fn probe_metadata_resolves_duration_and_protection_without_fetching_keys_o
         .await
         .expect("HLS probe_metadata must succeed");
 
-    assert_eq!(metadata.duration(), Some(Duration::from_millis(3500)));
-    assert_eq!(metadata.has_protected_content(), encrypted);
+    assert_eq!(metadata.duration, Some(Duration::from_millis(3500)));
+    assert_eq!(metadata.has_protected_content, encrypted);
     assert_eq!(counters.master.load(Ordering::SeqCst), 1);
     assert_eq!(counters.media.load(Ordering::SeqCst), 1);
     assert_eq!(counters.key.load(Ordering::SeqCst), 0);
