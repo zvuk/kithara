@@ -60,6 +60,15 @@ async fn a_long_scenario_outlives_one_virtual_second_under_flash() {
     sleep(Duration::from_secs(3)).await;
 }
 
+/// The scenario deadline is the virtual clock's own: a `Long` scenario that
+/// runs past thirty virtual seconds is cut off at thirty, in no wall time.
+#[kithara::test(native, tokio, timeout(Long), flash(true), feature = "flash")]
+#[serial_test::serial]
+#[should_panic(expected = "timed out after 30s")]
+async fn a_long_scenario_is_cut_off_at_its_tier_deadline_in_virtual_time() {
+    sleep(Duration::from_secs(31)).await;
+}
+
 /// The tier buys no wall time under Flash: an async body that spins past a
 /// second is cut off at one second of wall time, not at the `Long` allowance.
 #[kithara::test(native, tokio, timeout(Long), flash(true), feature = "flash")]

@@ -109,27 +109,36 @@ pub(crate) fn emit_async_timeout_test(
                             async {
                                 let __wall_started =
                                     ::kithara_test_utils::kithara_platform::time::WallInstant::now();
+                                // `time::timeout` picks its clock when it is first
+                                // polled. The outer deadline is polled outside the
+                                // Flash scopes, so it counts real time and cuts off
+                                // a hung body at the wall budget. The inner one runs
+                                // inside them, on the test's own clock: the scenario
+                                // deadline, virtual under Flash.
                                 let __outcome =
                                     ::kithara_test_utils::kithara_platform::time::timeout(
-                                        __timeout_dur,
+                                        __wall_dur,
                                         ::kithara_test_utils::kithara_platform::flash::with_ambient(
                                             #flash,
                                             ::kithara_test_utils::kithara_platform::flash::dynamic(
                                                 #flash,
-                                                ::kithara_test_utils::no_block::watch_root(
-                                                    #fn_name_str,
-                                                    async {
-                                                        #inner_body
-                                                    },
+                                                ::kithara_test_utils::kithara_platform::time::timeout(
+                                                    __timeout_dur,
+                                                    ::kithara_test_utils::no_block::watch_root(
+                                                        #fn_name_str,
+                                                        async {
+                                                            #inner_body
+                                                        },
+                                                    ),
                                                 ),
                                             ),
                                         ),
                                     )
                                     .await;
                                 match __outcome {
-                                    Ok(__v) if __wall_started.elapsed() <= __wall_dur => __v,
-                                    Ok(_) => #wall_timeout,
-                                    Err(_) => #scenario_timeout,
+                                    Ok(Ok(__v)) if __wall_started.elapsed() <= __wall_dur => __v,
+                                    Ok(Ok(_)) | Err(_) => #wall_timeout,
+                                    Ok(Err(_)) => #scenario_timeout,
                                 }
                             },
                             ::core::panic::Location::caller(),
@@ -359,6 +368,8 @@ mod tests {
 
         assert!(expanded.contains("WallInstant :: now ()"));
         assert!(expanded.contains("time :: timeout (__timeout_dur ,"));
+        // Real time is cut off at the wall budget, not only checked afterwards.
+        assert!(expanded.contains("time :: timeout (__wall_dur ,"));
         assert!(expanded.contains("__wall_started . elapsed () <= __wall_dur"));
         assert!(
             !expanded.contains("elapsed () <= __timeout_dur"),
@@ -366,6 +377,43 @@ mod tests {
         );
         // The backstop counts real seconds, so it follows the wall budget.
         assert!(expanded.contains("__wall_dur + :: std :: time :: Duration :: from_secs (3)"));
+        Ok(())
+    }
+
+    #[test]
+    fn native_timeout_emitter_arms_each_deadline_on_its_own_clock() -> syn::Result<()> {
+        let args = syn::parse_str::<TestArgs>("tokio, timeout(Long)")?;
+        let name: Ident = parse_quote!(long_scenario);
+        let expanded = emit_async_timeout_test(
+            &name,
+            &Visibility::Inherited,
+            &ReturnType::Default,
+            &[],
+            &make_preamble(&[], None),
+            &args,
+            &TokenStream2::new(),
+        )
+        .to_string();
+
+        // `time::timeout` picks its clock on its first poll. The outer
+        // deadline is polled outside the Flash scopes and counts real time;
+        // the inner one, the scenario deadline, is polled inside them and
+        // picks the virtual clock.
+        let wall = expanded
+            .find("time :: timeout (__wall_dur ,")
+            .expect("wall deadline");
+        let ambient = expanded
+            .find("flash :: with_ambient (")
+            .expect("ambient scope");
+        let dynamic = expanded.find("flash :: dynamic (").expect("dynamic scope");
+        let scenario = expanded
+            .find("time :: timeout (__timeout_dur ,")
+            .expect("scenario deadline");
+        let body = expanded.find("no_block :: watch_root (").expect("body");
+        assert!(
+            wall < ambient && ambient < dynamic && dynamic < scenario && scenario < body,
+            "{expanded}"
+        );
         Ok(())
     }
 }
