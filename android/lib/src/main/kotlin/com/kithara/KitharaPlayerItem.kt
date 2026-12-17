@@ -49,10 +49,26 @@ class KitharaPlayerItem internal constructor(
         audioId: ULong? = null,
         uuid: Long? = null,
     ) : this(
+        url, additionalHeaders, preferredPeakBitrate,
+        preferredPeakBitrateForExpensiveNetworks, abrMode, isLiveStream,
+        audioId, uuid, null,
+    )
+
+    constructor(
+        url: String,
+        additionalHeaders: Map<String, String>? = null,
+        preferredPeakBitrate: Double = 0.0,
+        preferredPeakBitrateForExpensiveNetworks: Double = 0.0,
+        abrMode: FfiAbrMode? = null,
+        isLiveStream: Boolean = false,
+        audioId: ULong? = null,
+        uuid: Long? = null,
+        beatGrid: BeatGridSource? = null,
+    ) : this(
         FfiAudioPlayerItem(
             FfiItemConfig(
                 abrMode = abrMode,
-                beatGrid = null,
+                beatGrid = beatGrid?.toFfi(),
                 audioId = audioId,
                 headers = additionalHeaders,
                 uuidI64 = uuid,
@@ -78,7 +94,7 @@ class KitharaPlayerItem internal constructor(
     /** Synonym for [audioId]. */
     val id: String get() = audioId
 
-    private val queueId: ULong = inner.queueId()
+    internal val queueId: ULong = inner.queueId()
 
     /** Two wrappers are equal when they stand for the same queued item. */
     override fun equals(other: Any?): Boolean =

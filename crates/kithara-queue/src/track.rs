@@ -9,7 +9,7 @@ use kithara_events::TrackId;
 use kithara_platform::{CancelToken, sync::Arc, time::Duration};
 use kithara_play::{
     ArtifactRequest, ArtifactState, BeatGridSource, Position, ResourceConfig, ResourceSrc,
-    SourceFailure,
+    SourceFailure, SourceProtocol,
 };
 use tracing::debug;
 
@@ -52,6 +52,8 @@ pub struct TrackEntry {
     pub source_changing: bool,
     /// The most recent replacement source failed to load.
     pub source_failed: bool,
+    /// Resolved transport protocol of the active or most recent load.
+    pub protocol: Option<SourceProtocol>,
 }
 
 fn search_text(metadata: &TrackMetadata, name: &str) -> String {
@@ -173,6 +175,7 @@ where
     pub(crate) source: TrackSource<S>,
     source_change: Option<SourceChange<S>>,
     source_failed: bool,
+    protocol: Option<SourceProtocol>,
     logical_duration: Option<Duration>,
     pub(crate) initial_position: Position,
     pub(crate) status: TrackStatus,
@@ -205,6 +208,7 @@ where
             source,
             source_change: None,
             source_failed: false,
+            protocol: None,
             logical_duration: None,
             initial_position,
             load: None,
@@ -225,6 +229,7 @@ where
             status: self.status.clone(),
             source_changing: self.source_change.is_some(),
             source_failed: self.source_failed,
+            protocol: self.protocol,
         }
     }
 
@@ -348,6 +353,19 @@ where
             LoadReport::Slow { id, watch } => {
                 if !watch.is_cancelled() {
                     self.set_status(id, TrackStatus::Slow);
+                }
+            }
+            LoadReport::Protocol {
+                id,
+                watch,
+                protocol,
+            } => {
+                if !watch.is_cancelled()
+                    && let Some(record) = self.record_mut(id)
+                    && record.protocol != Some(protocol)
+                {
+                    record.protocol = Some(protocol);
+                    self.events.push(QueueEvent::TrackProtocolChanged { id });
                 }
             }
             LoadReport::Cover { id, load, cover } => self.place_cover(id, &load, cover),
@@ -520,6 +538,7 @@ where
         let Some(record) = self.record_mut(id) else {
             return;
         };
+        record.protocol = load.protocol();
         record.load = Some(load);
         if !matches!(record.status, TrackStatus::Loading | TrackStatus::Slow) {
             self.set_status(id, TrackStatus::Loading);
@@ -1401,6 +1420,48 @@ mod tests {
             watch: running,
         });
         assert_eq!(status(&tracks), TrackStatus::Slow);
+    }
+
+    #[kithara::test]
+    fn only_a_running_load_updates_resolved_protocol() {
+        let mut tracks = tracks_with(TrackId(1));
+        begin(&mut tracks, TrackId(1));
+        assert_eq!(tracks.records()[0].entry().protocol, None);
+        let watch = |tracks: &Tracks<TestPools>| {
+            tracks.records()[0]
+                .load
+                .as_ref()
+                .map(|load| load.watch().clone())
+                .expect("the track loads")
+        };
+        let ended = watch(&tracks);
+        tracks.set_status(TrackId(1), TrackStatus::Cancelled);
+        begin(&mut tracks, TrackId(1));
+        drop(tracks.drain_events());
+
+        tracks.apply_report(LoadReport::Protocol {
+            id: TrackId(1),
+            watch: ended,
+            protocol: SourceProtocol::Hls,
+        });
+        assert_eq!(tracks.records()[0].entry().protocol, None);
+        assert!(tracks.drain_events().next().is_none());
+
+        let running = watch(&tracks);
+        tracks.apply_report(LoadReport::Protocol {
+            id: TrackId(1),
+            watch: running,
+            protocol: SourceProtocol::Hls,
+        });
+        assert_eq!(
+            tracks.records()[0].entry().protocol,
+            Some(SourceProtocol::Hls)
+        );
+        let events: Vec<_> = tracks.drain_events().collect();
+        assert!(matches!(
+            events.as_slice(),
+            [QueueEvent::TrackProtocolChanged { id: TrackId(1) }]
+        ));
     }
 
     #[kithara::test]

@@ -11,7 +11,7 @@ use kithara_stream::{StreamResult, needs_exact_byte_sizes};
 use crate::{
     HlsResult, consts,
     playlist::PlaylistState,
-    segment::{InitSegment, Segment, SegmentContent, SegmentSize, SegmentSlotState},
+    segment::{InitSegment, PlannedFetch, Segment, SegmentContent, SegmentSize, SegmentSlotState},
     variant::{HlsVariant, PlanCtx},
 };
 
@@ -112,11 +112,16 @@ where
         self.resources.init.as_ref().map_or_else(
             || Ok(None),
             |seg| {
-                if seg.size().is_exact() {
-                    self.resources.read_at(seg, range, dst)
-                } else {
-                    Ok(None)
+                if !seg.size().is_exact() {
+                    return Ok(None);
                 }
+                let vouched = range.start < range.end
+                    && seg.contains(&self.resources.scope, range.start..range.start + 1);
+                let read = self.resources.read_at(seg, range, dst)?;
+                if read.is_none() && vouched {
+                    self.requeue_lost(PlannedFetch::Init);
+                }
+                Ok(read)
             },
         )
     }

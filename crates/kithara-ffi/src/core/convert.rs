@@ -542,7 +542,8 @@ impl TryFrom<&QueueEvent> for FfiPlayerEvent {
                 status: FfiTrackStatus::from(status.clone()),
             },
             QueueEvent::TrackMetadataChanged { id } => Self::TrackMetadataChanged { item_id: *id },
-            QueueEvent::TrackAnalysisChanged { .. }
+            QueueEvent::TrackProtocolChanged { .. }
+            | QueueEvent::TrackAnalysisChanged { .. }
             | QueueEvent::TrackBeatGridChanged { .. }
             | QueueEvent::UpcomingChanged => {
                 return Err(NotForwarded);

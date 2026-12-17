@@ -18,6 +18,7 @@ use kithara_events::{EventBus, EventReceiver, EventSet};
 use kithara_hls::Hls;
 use kithara_platform::{
     CancelToken, CancelWakerGuard, maybe_send::BoxFuture, sync::Arc, time::Duration,
+    tokio::sync::watch,
 };
 use kithara_render::{
     LaneProtocol, LaneStart, LoadRefusal, Open, OpenedPcm, PcmReceiver, StreamWake, TrackConfig,
@@ -25,7 +26,10 @@ use kithara_render::{
 use kithara_signal::{AudioSpec, FrameCount};
 use tracing::warn;
 
-use super::super::{ResourceConfig, ResourceLane, SourceType};
+use super::super::{
+    ResourceConfig, ResourceLane,
+    source::{ResolvedSource, SourceProtocol, resolve_source},
+};
 use crate::{PlayError, PlayWorker};
 
 /// Playlist or container metadata resolved before playback starts.
@@ -81,7 +85,7 @@ impl Resource {
     /// # Errors
     /// Returns source detection, configuration, or decoder initialization failures.
     pub async fn open<S, B>(
-        config: ResourceConfig<S, B>,
+        mut config: ResourceConfig<S, B>,
         wake: kithara_worker::Wake,
         pools: PoolRegion<S>,
     ) -> Result<Self, DecodeError>
@@ -90,17 +94,31 @@ impl Resource {
         S: HasPool<u8> + HasPool<f32> + Send + Sync + 'static,
     {
         let src: Arc<str> = Arc::from(config.src.to_string());
-        let source_type = SourceType::detect(&config.src)?;
+        let source_type = resolve_source(&mut config).await?;
         let wake: Arc<dyn kithara_stream::WorkerWake> = Arc::new(StreamWake::new(wake));
         Ok(match source_type {
-            SourceType::RemoteFile(_) | SourceType::LocalFile(_) => Self::from_reader(
-                Audio::prepare(config.build_file_config(None), wake, pools).await?,
-                Some(src),
-            ),
-            SourceType::HlsStream(_) => Self::from_reader(
-                Audio::prepare(config.build_hls_config(pools.clone(), None)?, wake, pools).await?,
-                Some(src),
-            ),
+            ResolvedSource::File {
+                src: source,
+                response,
+            } => {
+                config.src = source;
+                Self::from_reader(
+                    Audio::prepare(config.build_file_config(None, response), wake, pools).await?,
+                    Some(src),
+                )
+            }
+            ResolvedSource::Hls { url, playlist } => {
+                config.src = super::super::ResourceSrc::Url(url);
+                Self::from_reader(
+                    Audio::prepare(
+                        config.build_hls_config(pools.clone(), None, playlist)?,
+                        wake,
+                        pools,
+                    )
+                    .await?,
+                    Some(src),
+                )
+            }
         })
     }
 
@@ -118,16 +136,17 @@ impl Resource {
     /// # Errors
     /// Returns source detection, configuration, playlist, or decoder setup failures.
     pub async fn probe_metadata<S, B>(
-        config: ResourceConfig<S, B>,
+        mut config: ResourceConfig<S, B>,
         pools: PoolRegion<S>,
     ) -> Result<ResourceMetadata, DecodeError>
     where
         B: Default + ResamplerBackend,
         S: HasPool<u8> + HasPool<f32> + Send + Sync + 'static,
     {
-        match SourceType::detect(&config.src)? {
-            SourceType::HlsStream(_) => {
-                let hls_config = config.build_hls_stream_config(pools)?;
+        match resolve_source(&mut config).await? {
+            ResolvedSource::Hls { url, playlist } => {
+                config.src = super::super::ResourceSrc::Url(url);
+                let hls_config = config.build_hls_stream_config(pools, playlist)?;
                 let metadata =
                     Hls::probe_metadata(hls_config)
                         .await
@@ -141,10 +160,14 @@ impl Resource {
                     is_live: metadata.is_live,
                 })
             }
-            SourceType::RemoteFile(_) | SourceType::LocalFile(_) => {
-                let audio =
-                    Audio::prepare(config.build_file_config(None), Arc::new(ProbeWake), pools)
-                        .await?;
+            ResolvedSource::File { src, response } => {
+                config.src = src;
+                let audio = Audio::prepare(
+                    config.build_file_config(None, response),
+                    Arc::new(ProbeWake),
+                    pools,
+                )
+                .await?;
                 Ok(ResourceMetadata {
                     metadata: audio.metadata().clone(),
                     duration: audio.duration(),
@@ -242,6 +265,7 @@ pub(crate) struct LaneGeometry {
 pub struct ResourceLoad {
     pub(super) opener: Box<ResourceOpener>,
     pub(super) channel: Box<dyn Fn() -> LaneChannel + Send>,
+    pub(super) protocol: watch::Receiver<Option<SourceProtocol>>,
     pub(super) cancel: Option<CancelToken>,
     pub(super) geometry: Result<LaneGeometry, PlayError>,
 }
@@ -274,6 +298,12 @@ impl ResourceLoad {
         (self.channel)()
     }
 
+    /// Watch channel reporting the load's resolved transport protocol.
+    #[must_use]
+    pub fn protocol(&self) -> watch::Receiver<Option<SourceProtocol>> {
+        self.protocol.clone()
+    }
+
     pub(crate) fn lane_geometry(&self) -> Result<LaneGeometry, PlayError> {
         self.geometry.clone()
     }
@@ -294,15 +324,23 @@ impl ResourceLoad {
         let geometry = Self::config_geometry(&track, config.host_sample_rate);
         let channel_worker = worker.clone();
         let cancel = config.cancel.clone();
+        let (protocol_tx, protocol) = watch::channel(SourceProtocol::initial(&config.src));
         Self {
             opener: Box::new(move |position, start, inbox| {
                 Box::pin(async move {
                     let src: Arc<str> = Arc::from(config.src.to_string());
-                    let source_type = SourceType::detect(&config.src)?;
+                    let mut config = config;
+                    let source_type = resolve_source(&mut config).await?;
+                    let resolved_protocol = match &source_type {
+                        ResolvedSource::File { .. } => SourceProtocol::File,
+                        ResolvedSource::Hls { .. } => SourceProtocol::Hls,
+                    };
+                    let _ = protocol_tx.send(Some(resolved_protocol));
                     let cancel = config.cancel.clone();
                     let (opened, lane, latency) = match source_type {
-                        SourceType::RemoteFile(_) | SourceType::LocalFile(_) => {
-                            let audio = config.build_file_config(Some(observer));
+                        ResolvedSource::File { src, response } => {
+                            config.src = src;
+                            let audio = config.build_file_config(Some(observer), response);
                             let (opened, lane, latency) =
                                 worker.load(audio, track, position, start, inbox).await?;
                             (
@@ -311,9 +349,13 @@ impl ResourceLoad {
                                 latency,
                             )
                         }
-                        SourceType::HlsStream(_) => {
-                            let audio =
-                                config.build_hls_config(worker.pools().clone(), Some(observer))?;
+                        ResolvedSource::Hls { url, playlist } => {
+                            config.src = super::super::ResourceSrc::Url(url);
+                            let audio = config.build_hls_config(
+                                worker.pools().clone(),
+                                Some(observer),
+                                playlist,
+                            )?;
                             let (opened, lane, latency) =
                                 worker.load(audio, track, position, start, inbox).await?;
                             (
@@ -327,6 +369,7 @@ impl ResourceLoad {
                 })
             }),
             channel: Box::new(move || channel_worker.lane_channel()),
+            protocol,
             cancel,
             geometry,
         }

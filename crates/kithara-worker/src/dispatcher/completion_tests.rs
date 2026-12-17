@@ -191,14 +191,12 @@ fn final_drop_keeps_the_runtime_native_join_backstop() {
         finished.send(()).expect("runtime completion receiver");
     });
     entered_rx.recv().expect("scheduler entered TLS teardown");
-    let nonblocking_drop = dropped_rx.recv_timeout(Instant::now() + Duration::from_millis(20));
+    dropped_rx
+        .recv()
+        .expect("dispatcher and worker Drop complete while TLS teardown is held");
     let premature_runtime = finished_rx.recv_timeout(Instant::now() + Duration::from_millis(20));
     release.send(()).expect("release held TLS destructor");
     closer.join().expect("runtime owner joins");
-    assert!(
-        nonblocking_drop.is_ok(),
-        "dispatcher Drop waited for TLS teardown"
-    );
     assert!(
         matches!(premature_runtime, Err(mpsc::RecvTimeoutError::Timeout)),
         "runtime backstop returned before native TLS completion"

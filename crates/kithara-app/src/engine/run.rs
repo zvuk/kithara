@@ -37,6 +37,7 @@ pub(crate) async fn run(
             }
         }
     }
+    engine.finish_preferences().await;
     engine.is_shut_down()
 }
 

@@ -44,6 +44,7 @@ impl<'a> RequestContext<'a> {
         } = self;
         let FetchCmd {
             method,
+            retry_policy,
             url,
             range,
             headers,
@@ -59,6 +60,8 @@ impl<'a> RequestContext<'a> {
             tracing::trace!(%url, ?method, ?range, header_names = ?names, "fetch: outgoing FetchCmd");
         }
 
+        let client =
+            retry_policy.map_or_else(|| client.clone(), |policy| client.with_retry_policy(policy));
         let client = client.with_observer(
             bus.cloned()
                 .map(|bus| Observer(Arc::new(RequestObserver { bus, request_id }))),
@@ -71,6 +74,7 @@ impl<'a> RequestContext<'a> {
             };
             return Ok(FetchResponse {
                 headers: resp_headers,
+                url: None,
                 body: BodyStream::empty(),
             });
         }
@@ -108,10 +112,12 @@ impl<'a> RequestContext<'a> {
         }
 
         let resp_headers = byte_stream.headers.clone();
+        let effective_url = byte_stream.url.clone();
         let body = BodyStream::wrap_http(byte_stream, cancel.clone(), max_bytes);
         Ok(FetchResponse {
             body,
             headers: resp_headers,
+            url: effective_url,
         })
     }
 }

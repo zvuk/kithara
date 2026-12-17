@@ -869,7 +869,10 @@
     RUSTUP_TOOLCHAIN=1.100.0
   /usr/bin/xcodebuild -checkFirstLaunchStatus
     RUSTUP_TOOLCHAIN=1.100.0
-  swift test --disable-xctest --cache-path <root>/target/swiftpm --xunit-output <root>/target/xcresult/swift-test.junit.xml
+  swift test --disable-xctest --cache-path <root>/target/swiftpm --xunit-output <root>/target/xcresult/swift-test.junit.xml --skip PlayerConstructionTests
+    KITHARA_LOCAL_DEV=1
+    RUSTUP_TOOLCHAIN=1.100.0
+  swift test --disable-xctest --skip-build --cache-path <root>/target/swiftpm --xunit-output <root>/target/xcresult/swift-lifecycle.junit.xml --filter PlayerConstructionTests
     KITHARA_LOCAL_DEV=1
     RUSTUP_TOOLCHAIN=1.100.0
 # apple-swift-test / branch
@@ -879,7 +882,10 @@
     RUSTUP_TOOLCHAIN=1.100.0
   /usr/bin/xcodebuild -checkFirstLaunchStatus
     RUSTUP_TOOLCHAIN=1.100.0
-  swift test --disable-xctest --cache-path <root>/target/swiftpm --xunit-output <root>/target/xcresult/swift-test.junit.xml
+  swift test --disable-xctest --cache-path <root>/target/swiftpm --xunit-output <root>/target/xcresult/swift-test.junit.xml --skip PlayerConstructionTests
+    KITHARA_LOCAL_DEV=1
+    RUSTUP_TOOLCHAIN=1.100.0
+  swift test --disable-xctest --skip-build --cache-path <root>/target/swiftpm --xunit-output <root>/target/xcresult/swift-lifecycle.junit.xml --filter PlayerConstructionTests
     KITHARA_LOCAL_DEV=1
     RUSTUP_TOOLCHAIN=1.100.0
 # apple-swift-test / platforms
@@ -889,7 +895,10 @@
     RUSTUP_TOOLCHAIN=1.100.0
   /usr/bin/xcodebuild -checkFirstLaunchStatus
     RUSTUP_TOOLCHAIN=1.100.0
-  swift test --disable-xctest --cache-path <root>/target/swiftpm --xunit-output <root>/target/xcresult/swift-test.junit.xml
+  swift test --disable-xctest --cache-path <root>/target/swiftpm --xunit-output <root>/target/xcresult/swift-test.junit.xml --skip PlayerConstructionTests
+    KITHARA_LOCAL_DEV=1
+    RUSTUP_TOOLCHAIN=1.100.0
+  swift test --disable-xctest --skip-build --cache-path <root>/target/swiftpm --xunit-output <root>/target/xcresult/swift-lifecycle.junit.xml --filter PlayerConstructionTests
     KITHARA_LOCAL_DEV=1
     RUSTUP_TOOLCHAIN=1.100.0
 # apple-swift-test / merge-request
@@ -899,7 +908,10 @@
     RUSTUP_TOOLCHAIN=1.100.0
   /usr/bin/xcodebuild -checkFirstLaunchStatus
     RUSTUP_TOOLCHAIN=1.100.0
-  swift test --disable-xctest --cache-path <root>/target/swiftpm --xunit-output <root>/target/xcresult/swift-test.junit.xml
+  swift test --disable-xctest --cache-path <root>/target/swiftpm --xunit-output <root>/target/xcresult/swift-test.junit.xml --skip PlayerConstructionTests
+    KITHARA_LOCAL_DEV=1
+    RUSTUP_TOOLCHAIN=1.100.0
+  swift test --disable-xctest --skip-build --cache-path <root>/target/swiftpm --xunit-output <root>/target/xcresult/swift-lifecycle.junit.xml --filter PlayerConstructionTests
     KITHARA_LOCAL_DEV=1
     RUSTUP_TOOLCHAIN=1.100.0
 # apple-swift-test / quarantine
@@ -909,7 +921,10 @@
     RUSTUP_TOOLCHAIN=1.100.0
   /usr/bin/xcodebuild -checkFirstLaunchStatus
     RUSTUP_TOOLCHAIN=1.100.0
-  swift test --disable-xctest --cache-path <root>/target/swiftpm --xunit-output <root>/target/xcresult/swift-test.junit.xml
+  swift test --disable-xctest --cache-path <root>/target/swiftpm --xunit-output <root>/target/xcresult/swift-test.junit.xml --skip PlayerConstructionTests
+    KITHARA_LOCAL_DEV=1
+    RUSTUP_TOOLCHAIN=1.100.0
+  swift test --disable-xctest --skip-build --cache-path <root>/target/swiftpm --xunit-output <root>/target/xcresult/swift-lifecycle.junit.xml --filter PlayerConstructionTests
     KITHARA_LOCAL_DEV=1
     RUSTUP_TOOLCHAIN=1.100.0
 # apple-swift-test / main
@@ -919,7 +934,10 @@
     RUSTUP_TOOLCHAIN=1.100.0
   /usr/bin/xcodebuild -checkFirstLaunchStatus
     RUSTUP_TOOLCHAIN=1.100.0
-  swift test --disable-xctest --cache-path <root>/target/swiftpm --xunit-output <root>/target/xcresult/swift-test.junit.xml
+  swift test --disable-xctest --cache-path <root>/target/swiftpm --xunit-output <root>/target/xcresult/swift-test.junit.xml --skip PlayerConstructionTests
+    KITHARA_LOCAL_DEV=1
+    RUSTUP_TOOLCHAIN=1.100.0
+  swift test --disable-xctest --skip-build --cache-path <root>/target/swiftpm --xunit-output <root>/target/xcresult/swift-lifecycle.junit.xml --filter PlayerConstructionTests
     KITHARA_LOCAL_DEV=1
     RUSTUP_TOOLCHAIN=1.100.0
 # apple-swift-test / nightly
@@ -929,7 +947,10 @@
     RUSTUP_TOOLCHAIN=1.100.0
   /usr/bin/xcodebuild -checkFirstLaunchStatus
     RUSTUP_TOOLCHAIN=1.100.0
-  swift test --disable-xctest --cache-path <root>/target/swiftpm --xunit-output <root>/target/xcresult/swift-test.junit.xml
+  swift test --disable-xctest --cache-path <root>/target/swiftpm --xunit-output <root>/target/xcresult/swift-test.junit.xml --skip PlayerConstructionTests
+    KITHARA_LOCAL_DEV=1
+    RUSTUP_TOOLCHAIN=1.100.0
+  swift test --disable-xctest --skip-build --cache-path <root>/target/swiftpm --xunit-output <root>/target/xcresult/swift-lifecycle.junit.xml --filter PlayerConstructionTests
     KITHARA_LOCAL_DEV=1
     RUSTUP_TOOLCHAIN=1.100.0
 # apple-swift-test / weekly
@@ -939,7 +960,10 @@
     RUSTUP_TOOLCHAIN=1.100.0
   /usr/bin/xcodebuild -checkFirstLaunchStatus
     RUSTUP_TOOLCHAIN=1.100.0
-  swift test --disable-xctest --cache-path <root>/target/swiftpm --xunit-output <root>/target/xcresult/swift-test.junit.xml
+  swift test --disable-xctest --cache-path <root>/target/swiftpm --xunit-output <root>/target/xcresult/swift-test.junit.xml --skip PlayerConstructionTests
+    KITHARA_LOCAL_DEV=1
+    RUSTUP_TOOLCHAIN=1.100.0
+  swift test --disable-xctest --skip-build --cache-path <root>/target/swiftpm --xunit-output <root>/target/xcresult/swift-lifecycle.junit.xml --filter PlayerConstructionTests
     KITHARA_LOCAL_DEV=1
     RUSTUP_TOOLCHAIN=1.100.0
 # apple-swift-test / release
@@ -949,7 +973,10 @@
     RUSTUP_TOOLCHAIN=1.100.0
   /usr/bin/xcodebuild -checkFirstLaunchStatus
     RUSTUP_TOOLCHAIN=1.100.0
-  swift test --disable-xctest --cache-path <root>/target/swiftpm --xunit-output <root>/target/xcresult/swift-test.junit.xml
+  swift test --disable-xctest --cache-path <root>/target/swiftpm --xunit-output <root>/target/xcresult/swift-test.junit.xml --skip PlayerConstructionTests
+    KITHARA_LOCAL_DEV=1
+    RUSTUP_TOOLCHAIN=1.100.0
+  swift test --disable-xctest --skip-build --cache-path <root>/target/swiftpm --xunit-output <root>/target/xcresult/swift-lifecycle.junit.xml --filter PlayerConstructionTests
     KITHARA_LOCAL_DEV=1
     RUSTUP_TOOLCHAIN=1.100.0
 # apple-test / bench

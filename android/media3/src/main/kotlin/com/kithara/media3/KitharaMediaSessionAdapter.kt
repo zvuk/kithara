@@ -335,6 +335,8 @@ class KitharaMediaSessionAdapter internal constructor(
                 is KitharaPlayerEvent.CrossfadeSettingsChanged,
                 is KitharaPlayerEvent.PlaybackOrderChanged,
                 is KitharaPlayerEvent.ActionAtItemEndChanged,
+                is KitharaPlayerEvent.SynchronizationChanged,
+                is KitharaPlayerEvent.SessionTempoChanged,
                 -> Unit
             }
         }

@@ -7,7 +7,7 @@ use kithara_stream::{MediaInfo, StreamResult};
 
 use super::offsets::Frame;
 use crate::{
-    segment::{MediaSegment, Segment},
+    segment::{MediaSegment, PlannedFetch, Segment},
     variant::HlsVariant,
 };
 
@@ -161,11 +161,16 @@ where
         self.segments().segment(seg_idx as usize).map_or_else(
             || Ok(None),
             |seg| {
-                if seg.size().is_exact() {
-                    self.resources.read_at(seg, range, dst)
-                } else {
-                    Ok(None)
+                if !seg.size().is_exact() {
+                    return Ok(None);
                 }
+                let vouched = range.start < range.end
+                    && seg.contains(&self.resources.scope, range.start..range.start + 1);
+                let read = self.resources.read_at(seg, range, dst)?;
+                if read.is_none() && vouched {
+                    self.requeue_lost(PlannedFetch::Segment(seg_idx));
+                }
+                Ok(read)
             },
         )
     }

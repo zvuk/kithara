@@ -433,7 +433,9 @@ internal class PlayerViewModel(application: Application) : AndroidViewModel(appl
             is KitharaPlayerEvent.QueueItemRemoved,
             is KitharaPlayerEvent.CrossfadeSettingsChanged,
             is KitharaPlayerEvent.PlaybackOrderChanged,
-            is KitharaPlayerEvent.ActionAtItemEndChanged -> Unit
+            is KitharaPlayerEvent.ActionAtItemEndChanged,
+            is KitharaPlayerEvent.SynchronizationChanged,
+            is KitharaPlayerEvent.SessionTempoChanged -> Unit
         }
     }
 

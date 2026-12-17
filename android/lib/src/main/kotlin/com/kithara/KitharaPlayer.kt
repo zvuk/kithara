@@ -183,6 +183,60 @@ class KitharaPlayer(config: Config = Config()) : AutoCloseable {
             }
         }
 
+    /** Applied per-occurrence alignment from the native linked owner. */
+    val synchronization: PlayerSynchronization
+        get() = inner.syncSnapshot().toPublic(items)
+
+    /** Applied pitch holding; false when renderer controls are unavailable. */
+    val keyLock: Boolean
+        get() = inner.syncSnapshot().keyLock ?: false
+
+    /** Requests alignment on this queue. Synchronization starts off by default. */
+    @Throws(KitharaError::class)
+    fun setSync(enabled: Boolean) {
+        try {
+            inner.setSync(enabled)
+        } catch (error: FfiException) {
+            throw KitharaError.fromFfi(error)
+        }
+    }
+
+    /** Reads the shared Host's confirmed tempo in BPM. */
+    @Throws(KitharaError::class)
+    fun sessionTempo(): Double = try {
+        inner.sessionTempo()
+    } catch (error: FfiException) {
+        throw KitharaError.fromFfi(error)
+    }
+
+    /** Changes the process Host tempo, independently of track selection. */
+    @Throws(KitharaError::class)
+    fun setSessionTempo(beatsPerMinute: Double) {
+        try {
+            inner.setSessionTempo(beatsPerMinute)
+        } catch (error: FfiException) {
+            throw KitharaError.fromFfi(error)
+        }
+    }
+
+    /** Changes pitch holding for current and later items. */
+    @Throws(KitharaError::class)
+    fun setKeyLock(enabled: Boolean) {
+        try {
+            inner.setKeyLock(enabled)
+        } catch (error: FfiException) {
+            throw KitharaError.fromFfi(error)
+        }
+    }
+
+    /** Samples the native renderer's accepted crossfade gain law. */
+    @Throws(KitharaError::class)
+    fun crossfadeGains(progress: Float): CrossfadeGains = try {
+        inner.crossfadeGains(progress).let { CrossfadeGains(it.outgoing, it.incoming) }
+    } catch (error: FfiException) {
+        throw KitharaError.fromFfi(error)
+    }
+
     var crossfadeSettings: CrossfadeSettings
         get() = inner.crossfadeSettings().toPublic()
         set(value) {
@@ -551,10 +605,19 @@ class KitharaPlayer(config: Config = Config()) : AutoCloseable {
                 is FfiPlayerEvent.TrackRemoved,
                 is FfiPlayerEvent.CurrentItemAdvanced -> refreshQueueSnapshot()
 
+                is FfiPlayerEvent.SynchronizationChanged -> {
+                    val synchronization = event.state.toPublic(items)
+                    updateState { it.copy(synchronization = synchronization) }
+                    eventsFlow.tryEmit(KitharaPlayerEvent.SynchronizationChanged(synchronization))
+                }
+
+                is FfiPlayerEvent.SessionTempoChanged -> {
+                    updateState { it.copy(sessionTempo = event.beatsPerMinute) }
+                    eventsFlow.tryEmit(KitharaPlayerEvent.SessionTempoChanged(event.beatsPerMinute))
+                }
+
                 // Per-track failure is surfaced via TrackStatusChanged(Failed) and item-side DidFail.
                 is FfiPlayerEvent.ItemDidFail,
-                is FfiPlayerEvent.SynchronizationChanged,
-                is FfiPlayerEvent.SessionTempoChanged,
                 is FfiPlayerEvent.TimeControlStatusChanged,
                 is FfiPlayerEvent.VolumeChanged,
                 is FfiPlayerEvent.MuteChanged,
@@ -610,7 +673,7 @@ private fun Transition.toFfi(): FfiTransition = when (this) {
     is Transition.CrossfadeWith -> FfiTransition.CrossfadeWith(settings.toFfi())
 }
 
-private fun CrossfadeLength.toFfi(): FfiCrossfadeLength = when (this) {
+internal fun CrossfadeLength.toFfi(): FfiCrossfadeLength = when (this) {
     is CrossfadeLength.Seconds -> FfiCrossfadeLength.Seconds(value)
     is CrossfadeLength.Bars -> FfiCrossfadeLength.Bars(value)
 }

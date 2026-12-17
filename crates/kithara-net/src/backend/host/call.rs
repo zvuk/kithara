@@ -18,6 +18,7 @@ pub(in crate::backend::host) mod consts {
 }
 
 pub(super) struct Response {
+    pub(super) url: Option<url::Url>,
     pub(super) headers: Vec<(String, String)>,
     pub(super) status: u16,
 }
@@ -109,10 +110,23 @@ impl CallState {
     }
 
     pub(super) fn response(&self, status: u16, headers: Vec<(String, String)>) {
+        self.response_at(status, headers, None);
+    }
+
+    pub(super) fn response_at(
+        &self,
+        status: u16,
+        headers: Vec<(String, String)>,
+        url: Option<url::Url>,
+    ) {
         self.update(|reports| match reports.phase {
             Phase::Opening => {
                 reports.phase = Phase::Body;
-                reports.response = Some(Response { headers, status });
+                reports.response = Some(Response {
+                    url,
+                    headers,
+                    status,
+                });
             }
             Phase::Body => reports.violate(format!("a second response, HTTP {status}")),
             Phase::Settled => {}

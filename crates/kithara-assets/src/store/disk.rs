@@ -107,13 +107,13 @@ where
 
     StoreBackendInner::Disk {
         store,
-        base: Some(base),
         offline: OfflineRuntime {
             deleter,
             index: offline_index,
             lru,
             pins,
         },
+        base: Some(base),
     }
 }
 

@@ -50,7 +50,14 @@ impl Transport {
             request = request.body(body);
         }
         let response = request.send().await.map_err(NetError::from)?;
-        let mut head = Response::builder().status(response.status());
+        #[cfg(wreq_backend)]
+        let effective_url = url::Url::parse(&response.uri().to_string())
+            .map_err(|error| NetError::Network(error.to_string()))?;
+        #[cfg(not(wreq_backend))]
+        let effective_url = response.url().clone();
+        let mut head = Response::builder()
+            .status(response.status())
+            .extension(effective_url);
         for (name, value) in response.headers() {
             head = head.header(name, value);
         }
