@@ -14,13 +14,13 @@
                     Include(
                         id: "a",
                         source: "app-strip.kmodule.ron",
-                        with: { "deck": "a", "letter": "A" },
+                        with: { "deck": "a", "letter": "A", "side": "left" },
                     ),
                     Divider(id: "between-strips", size: (w: Fixed(1.0), h: Fill)),
                     Include(
                         id: "b",
                         source: "app-strip.kmodule.ron",
-                        with: { "deck": "b", "letter": "B" },
+                        with: { "deck": "b", "letter": "B", "side": "right" },
                     ),
                 ],
             ),

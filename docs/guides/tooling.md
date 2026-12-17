@@ -329,3 +329,18 @@ and `kithara-*` dependencies above external crates, each group sorted by key.
 `cargo sort --check` must stay out of gates; it conflicts with that policy after
 the post-pass. A file class gets a second formatter only when the owner changes
 here and in `.config/just/fmt.just`.
+
+## Native CI projections
+
+`just ci gitlab` derives `.gitlab/ci/catalog.yml` from `.config/xtask.toml`;
+`just ci gitlab --check` checks drift. Native job bodies retain checkout,
+commands, artifacts and reporting. GitLab web/API requests use `KITHARA_ONLY`
+with `all` or space-separated validation lane names; unavailable lanes remain
+declared in `gitlab.unavailable`. Publication and signing are outside this scope.
+
+`just ci plan --request <request.json> --policy <policy.json> --frontend github|gitlab`
+projects the frozen shared plan into native admission, matrices and GitLab
+variables. The orchestration owner supplies matching request, policy and generation
+snapshots. Hosted gates resolve the request and policy before accepting a supplied
+projection; the bootstrap gate reads only that resolver output. These adapters do not install workers, activate hosts or publish bridge
+results; native execution and measurement still require qualification.

@@ -1,6 +1,7 @@
 use std::{borrow::Cow, collections::BTreeMap};
 
-use kithara_app_library::{Playable, PlaybackChoice};
+use kithara_app_library::{Playable, PlaybackChoice, ResolvedStream, SourceFault};
+use kithara_net::Headers;
 use kithara_ui::{
     module::IconName,
     render::{TableCell, TableRow},
@@ -39,6 +40,13 @@ impl Row {
 
     pub(super) fn artist(artist: SearchArtist) -> Self {
         Self::entity(format!("artist:{}", artist.id.0), artist.title, &[])
+    }
+
+    pub(super) fn choices(&self) -> &[PlaybackChoice] {
+        match self {
+            Self::Track(row) => &row.choices,
+            Self::Entity(_) => &[],
+        }
     }
 
     pub(super) fn confirm_reaction(&mut self, id: &TrackId, liked: bool) {
@@ -97,6 +105,17 @@ impl Row {
             .map(|artist| artist.title)
             .collect::<Vec<String>>();
         Self::entity(format!("album:{}", release.id.0), release.title, &artists)
+    }
+
+    pub(super) fn resolve_stream(
+        &self,
+        adaptive: bool,
+        quality: Option<&str>,
+    ) -> Result<ResolvedStream, SourceFault> {
+        let Self::Track(row) = self else {
+            return Err(SourceFault::InvalidInput);
+        };
+        resolve_choices(&row.choices, adaptive, quality)
     }
 
     pub(super) fn set_adaptive(&mut self, adaptive: bool) {
@@ -181,6 +200,7 @@ impl TrackRow {
             .and_then(|stream| stream.hls.as_ref())
         {
             self.choices.push(PlaybackChoice {
+                headers: Headers::default(),
                 source: url.clone(),
                 label: "AUTO".to_owned(),
                 adaptive: true,
@@ -194,6 +214,7 @@ impl TrackRow {
             ] {
                 if let Some(url) = url {
                     self.choices.push(PlaybackChoice {
+                        headers: Headers::default(),
                         source: url.clone(),
                         label: label.to_owned(),
                         adaptive: false,
@@ -244,6 +265,28 @@ impl EntityRow {
             selected,
         )
     }
+}
+
+pub(super) fn resolve_choices(
+    choices: &[PlaybackChoice],
+    adaptive: bool,
+    quality: Option<&str>,
+) -> Result<ResolvedStream, SourceFault> {
+    let choice = match quality {
+        Some(quality) => choices
+            .iter()
+            .find(|choice| choice.label == quality)
+            .ok_or(SourceFault::InvalidInput)?,
+        None => choices
+            .iter()
+            .find(|choice| choice.adaptive == adaptive)
+            .ok_or(SourceFault::UnsupportedMedia)?,
+    };
+    let resolved = choice.resolve_stream();
+    if !matches!(resolved.url.scheme(), "http" | "https") {
+        return Err(SourceFault::Unsupported("resolve_stream"));
+    }
+    Ok(resolved)
 }
 
 #[cfg(test)]
@@ -330,6 +373,7 @@ mod tests {
         let mut expected = Playable::new("https://example.com/master.m3u8".to_owned());
         expected.identity = Some("zvuk:track:track".to_owned());
         expected.choices = vec![PlaybackChoice {
+            headers: Headers::default(),
             source: Url::parse(&expected.source).unwrap(),
             label: "AUTO".to_owned(),
             adaptive: true,

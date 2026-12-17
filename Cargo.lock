@@ -5962,6 +5962,7 @@ dependencies = [
  "derive-where",
  "derive_more",
  "fieldwork",
+ "futures",
  "kithara-abr",
  "kithara-assets",
  "kithara-bufpool",

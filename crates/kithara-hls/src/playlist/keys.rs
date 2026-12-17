@@ -26,6 +26,8 @@ use crate::{
 /// The registry supplies a fully prepared wire request; this type owns only
 /// cache coordination, fetching, validation, and processor execution.
 #[derive_where::derive_where(Clone; S: HasPool<u8> + Send + Sync + 'static)]
+#[derive(fieldwork::Fieldwork)]
+#[fieldwork(opt_in, with)]
 pub struct KeyStore<S>
 where
     S: HasPool<u8> + Send + Sync + 'static,
@@ -37,6 +39,9 @@ where
     key_peer: KeyPeer<S>,
     /// Cache-wide headers (typically equal to `HlsConfig::headers`).
     base_headers: Option<Headers>,
+    /// Source playlist URL whose origin owns sensitive `base_headers`.
+    #[field(with = with_origin, option_set_some, vis = "pub")]
+    source_url: Option<Url>,
     key_registry: Option<KeyProcessorRegistry>,
     pools: PoolRegion<S>,
 }
@@ -59,6 +64,7 @@ where
             scope,
             bus,
             base_headers,
+            source_url: None,
             key_registry,
             pools,
             keys: Arc::new(DashMap::new()),
@@ -137,7 +143,7 @@ where
         }
 
         let Some(request) = registry.prepare(url) else {
-            let headers = self.merged_headers(None);
+            let headers = self.merged_headers(url, None);
             let key = self
                 .key_peer
                 .fetch_validated_in_transaction(
@@ -262,7 +268,7 @@ where
 
         let cache_key = self.scope.key(&AssetResource::Url(url.clone()))?;
         let Some(registry) = self.key_registry.as_ref() else {
-            let headers = self.merged_headers(None);
+            let headers = self.merged_headers(url, None);
             let key = self
                 .key_peer
                 .fetch_validated(&cache_key, url, headers, validated_key_bytes, |_| true)
@@ -278,11 +284,21 @@ where
             .await
     }
 
-    /// Merge per-rule headers on top of base headers.
+    /// Merge per-rule headers on top of origin-filtered base headers.
     /// Rule-specific entries take precedence on key conflict.
-    fn merged_headers(&self, rule_headers: Option<&HashMap<String, String>>) -> Option<Headers> {
+    fn merged_headers(
+        &self,
+        target: &Url,
+        rule_headers: Option<&HashMap<String, String>>,
+    ) -> Option<Headers> {
+        let base = self.base_headers.as_ref().and_then(|headers| {
+            self.source_url.as_ref().map_or_else(
+                || Some(headers.clone()),
+                |origin| headers.for_target(origin, target),
+            )
+        });
         let extra = rule_headers.cloned().map(Headers::from);
-        match (self.base_headers.clone(), extra) {
+        match (base, extra) {
             (None, None) => None,
             (Some(base), None) => Some(base),
             (None, Some(req)) => Some(req),
@@ -316,7 +332,7 @@ where
     }
 
     fn prepared_request(&self, request: PreparedKeyRequest) -> (FetchCmd, KeyProcessor) {
-        let headers = self.merged_headers(Some(&request.headers));
+        let headers = self.merged_headers(&request.url, Some(&request.headers));
         let cmd = FetchCmd::get(request.url).maybe_headers(headers).build();
         (cmd, request.processor)
     }

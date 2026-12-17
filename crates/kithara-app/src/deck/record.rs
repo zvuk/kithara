@@ -1,0 +1,291 @@
+use kithara::{
+    abr::{AbrHandle, AbrMode},
+    effects::{GainDb, eq::EqBandConfig},
+    events::TrackId,
+    host::{DeckId, HostOwned},
+    platform::CancelToken,
+    play::{
+        Pitch, PitchStep, PlayError, ResourcePrep, TrackSettings, TrackSettingsChange, WarpControls,
+    },
+    queue::{QueueConfig, QueueConfigPatch},
+};
+use kithara_app_library::{Playable, ResolvedStream};
+use kithara_config::Configure;
+use tracing::{debug, error};
+
+use super::{EqMode, TempoPercent};
+use crate::{
+    catalog::{Catalog, CatalogError},
+    config::AppConfig,
+    engine::DeckSnapshot,
+    mix::MixStrip,
+    pools::{self, AppHost, AppQueue, AppQueueControl},
+    state::{GridPost, StateController},
+};
+
+/// One deck on the engine thread. Dropping it cancels the deck's tasks.
+pub struct DeckRecord {
+    pub(super) queue: HostOwned<AppQueue>,
+    pub(super) letter: &'static str,
+    cancel: CancelToken,
+    controller: StateController,
+    pub(super) strip: MixStrip,
+    pub(super) eq_bands: Vec<GainDb>,
+    tempo: TempoPercent,
+    synced: bool,
+    pub(super) catalogue: Catalog,
+}
+
+impl DeckRecord {
+    /// `None` when the gains do not fit `current`.
+    pub(super) fn eq_mode_change(&self, current: EqMode, next: EqMode) -> Option<EqModeChange> {
+        let Some(gains) = current.remap(next, &self.eq_bands) else {
+            error!(
+                deck = %self.id(),
+                ?current,
+                requested = ?next,
+                bands = self.eq_bands.len(),
+                "EQ mode state does not match its band layout"
+            );
+            return None;
+        };
+
+        Some(EqModeChange {
+            previous: current.layout(&self.eq_bands),
+            next: next.layout(&gains),
+            gains,
+        })
+    }
+
+    pub(crate) fn load(
+        &mut self,
+        track: &Playable,
+        resolved: Option<ResolvedStream>,
+        config: &AppConfig,
+    ) -> Result<(), CatalogError> {
+        let queue = self.queue.control().clone();
+        self.catalogue
+            .load_onto_resolved(&queue, track, resolved, config)
+    }
+
+    /// Registers a new queue with the Host.
+    ///
+    /// # Errors
+    /// Returns [`PlayError`] when the Host rejects the new deck.
+    pub(super) fn open(
+        letter: &'static str,
+        strip: MixStrip,
+        config: &AppConfig,
+        host: &mut AppHost,
+        controller: impl FnOnce(&HostOwned<AppQueue>, &CancelToken, GridPost) -> StateController,
+    ) -> Result<Self, PlayError> {
+        let cancel = config.shutdown.child();
+
+        let prep = ResourcePrep::builder()
+            .worker(config.worker.clone())
+            .warp(config.warp.clone())
+            .block_on_underrun(host.is_offline())
+            .cancel(cancel.child())
+            .build();
+
+        let mut queue_config = QueueConfig::with_factory(pools::factory(host.settings()))
+            .prep(prep)
+            .store(config.store.clone())
+            .cancel(cancel.clone())
+            .track(
+                TrackSettings::builder()
+                    .controls(
+                        config
+                            .warp
+                            .available_controls(WarpControls::builder().pitch(Pitch::HELD).build())
+                            .unwrap_or_default(),
+                    )
+                    .build(),
+            )
+            .build();
+
+        let mut layout = QueueConfigPatch::default();
+        layout.mixer.eq_bands = Some(if config.eq_bands == EqMode::ThreeBand.bands().len() {
+            EqMode::FourBand.bands().len()
+        } else {
+            config.eq_bands
+        });
+        for patch in [config.queue.clone(), layout] {
+            queue_config
+                .apply(patch)
+                .map_err(|error| PlayError::InvalidConfiguration {
+                    reason: error.to_string(),
+                })?;
+        }
+
+        let queue = host.insert(AppQueue::new(queue_config))?;
+        let grids = GridPost::new(queue.id(), host.poster());
+        let controller = controller(&queue, &cancel, grids);
+        let eq_bands = vec![GainDb::default(); config.eq_bands];
+
+        Ok(Self {
+            queue,
+            letter,
+            cancel,
+            controller,
+            strip,
+            eq_bands,
+            tempo: TempoPercent::DEFAULT,
+            synced: false,
+            catalogue: Catalog::default(),
+        })
+    }
+
+    pub(crate) fn refresh(&self) {
+        self.controller.refresh_continuous();
+    }
+
+    /// Seeks by the queue's own duration: the UI copy lags a tick behind.
+    pub(super) fn seek(&self, fraction: f64) {
+        let queue = self.queue();
+        let Some(duration) = queue.duration_seconds() else {
+            debug!(fraction, "seek dropped: the track has no duration yet");
+            return;
+        };
+
+        let target = fraction.clamp(0.0, 1.0) * duration.max(0.0);
+
+        if let Err(e) = queue.seek(target) {
+            error!("seek failed: {e:?}");
+        }
+    }
+
+    pub(super) fn set_eq_gain(&mut self, band: usize, gain: GainDb) {
+        let Some(slot) = self.eq_bands.get_mut(band) else {
+            return;
+        };
+        *slot = gain;
+
+        if let Err(e) = self.queue().set_eq_gain(band, f32::from(gain)) {
+            debug!(band, db = f32::from(gain), error = ?e, "set EQ gain deferred");
+        }
+    }
+
+    /// True when the queue took `layout`.
+    pub(super) fn set_eq_layout(&self, layout: &[EqBandConfig]) -> bool {
+        self.queue()
+            .set_eq_layout(layout.to_vec())
+            .inspect_err(|error| error!(deck = %self.id(), ?error, "EQ layout refused"))
+            .is_ok()
+    }
+
+    pub(super) fn set_quality(
+        &mut self,
+        track: TrackId,
+        variant: Option<usize>,
+        resolved: Option<ResolvedStream>,
+        config: &AppConfig,
+    ) {
+        let queue = self.queue.control().clone();
+        if queue.current().is_none_or(|current| current.id != track) {
+            return;
+        }
+        if self.catalogue.get(track).is_some() {
+            if let Err(error) = self
+                .catalogue
+                .select_quality_resolved(&queue, track, variant, resolved, config)
+            {
+                error!(%error, "source quality change refused");
+            }
+            return;
+        }
+        let handle = queue.current_abr_handle();
+        let requested = variant.map_or(AbrMode::Auto(None), AbrMode::manual);
+
+        if let Some(handle) = &handle
+            && let Err(error) = handle.set_mode(requested)
+        {
+            error!("abr mode failed: {error:?}");
+        }
+
+        let mode = handle.as_ref().and_then(AbrHandle::mode);
+        self.controller.mutate(|state| state.abr_mode = mode);
+    }
+
+    /// Keeps `tempo` only once the deck took its speed.
+    pub(super) fn set_tempo(&mut self, tempo: TempoPercent) {
+        match self
+            .queue()
+            .configure_track(TrackSettingsChange::Speed(tempo.speed()))
+        {
+            Ok(()) => self.tempo = tempo,
+            Err(e) => error!(speed = tempo.speed(), error = %e, "tempo refused"),
+        }
+    }
+
+    /// The SYNC state the deck shows: whether the host drives the current
+    /// track, or the accepted SYNC state while the deck is empty.
+    pub(super) fn shows_sync(&self) -> bool {
+        self.queue().follows_host().unwrap_or(self.synced)
+    }
+
+    pub(crate) fn snapshot(&self) -> DeckSnapshot {
+        let synced = self.shows_sync();
+        let queue = self.queue();
+        self.controller.read(|state| {
+            let tempo = if self.synced && !synced {
+                TempoPercent::at_speed(state.speed)
+            } else {
+                self.tempo
+            };
+            DeckSnapshot::builder()
+                .id(self.id())
+                .letter(self.letter)
+                .strip(self.strip)
+                .eq_bands(self.eq_bands.clone())
+                .tempo(tempo)
+                .synced(synced)
+                .settings(queue.track_settings())
+                .warp_controls_available(queue.warp_controls().is_some())
+                .state(state)
+                .maybe_catalogue(
+                    state
+                        .current_track_index
+                        .and_then(|index| state.tracks.get(index))
+                        .and_then(|track| self.catalogue.get(track.id)),
+                )
+                .build()
+        })
+    }
+
+    pub(super) fn step_pitch(&self, step: PitchStep) {
+        if let Err(error) = self.queue().step_pitch(step) {
+            error!(deck = %self.id(), ?step, %error, "pitch step refused");
+        }
+    }
+
+    /// Keeps the SYNC state the host accepted. Turned off, the deck takes the
+    /// speed its track plays at as its tempo.
+    pub(super) fn sync_landed(&mut self, on: bool) {
+        self.synced = on;
+        if !on {
+            self.set_tempo(TempoPercent::at_speed(self.queue().default_rate()));
+        }
+    }
+
+    delegate::delegate! {
+        to self.queue {
+            #[must_use]
+            pub fn id(&self) -> DeckId;
+            #[call(control)]
+            pub(crate) fn queue(&self) -> &AppQueueControl;
+        }
+    }
+}
+
+impl Drop for DeckRecord {
+    fn drop(&mut self) {
+        self.cancel.cancel();
+    }
+}
+
+pub(super) struct EqModeChange {
+    pub(super) gains: Vec<GainDb>,
+    pub(super) next: Vec<EqBandConfig>,
+    pub(super) previous: Vec<EqBandConfig>,
+}

@@ -6,6 +6,10 @@ on:
       - .github/workflows/test-census.yml
   workflow_dispatch:
     inputs:
+      plan:
+        description: Native projection of the frozen shared validation plan.
+        type: string
+        default: ""
       base:
         description: Base commit whose tests are being split.
         required: true
@@ -39,7 +43,9 @@ env:
 
 jobs:
   inventory:
-    if: github.event_name == 'workflow_dispatch' && github.actor == github.repository_owner && vars.KITHARA_RUNNER_LABELS != ''
+    if: >-
+      (github.event_name == 'workflow_dispatch' && github.actor == github.repository_owner && vars.KITHARA_RUNNER_LABELS != '')
+      && (inputs.plan == '' || fromJSON(inputs.plan).admission['.github/workflows/test-census.yml::inventory'] == true)
     runs-on: ${{ fromJSON(vars.KITHARA_RUNNER_LABELS) }}
     timeout-minutes: 120
     strategy:

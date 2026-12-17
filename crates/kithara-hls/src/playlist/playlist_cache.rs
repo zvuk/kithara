@@ -47,6 +47,7 @@ where
 struct PlaylistConfig {
     base_url: Option<Url>,
     headers: Option<Headers>,
+    source_url: Option<Url>,
 }
 
 impl<S> PlaylistCache<S>
@@ -61,6 +62,30 @@ where
             master: Arc::new(OnceCell::default()),
             media: Arc::new(DashMap::new()),
         }
+    }
+
+    /// Seed the entry response without fetching the same URL again.
+    ///
+    /// # Errors
+    /// Returns playlist validation errors before publishing any cache state.
+    pub async fn seed_master(&self, url: &Url, bytes: Bytes) -> HlsResult<()> {
+        if bytes.len() > crate::config::MAX_INITIAL_PLAYLIST_BYTES {
+            return Err(HlsError::Net(kithara_net::NetError::TooLarge {
+                bytes: bytes.len() as u64,
+                limit: crate::config::MAX_INITIAL_PLAYLIST_BYTES as u64,
+            }));
+        }
+        let (_, media) = Self::parse_entry(url, &bytes)?;
+        if let Some(media) = media {
+            let cell = self
+                .media
+                .entry(VariantId(0))
+                .or_insert_with(|| Arc::new(OnceCell::default()))
+                .clone();
+            cell.get_or_init(|| async { media }).await;
+        }
+        self.master.get_or_init(|| async { bytes }).await;
+        Ok(())
     }
 
     async fn cached_media_complete(
@@ -112,7 +137,7 @@ where
         C: Fn(&T) -> bool,
     {
         self.fetch
-            .fetch_validated(key, url, self.headers(), parse, cacheable)
+            .fetch_validated(key, url, self.headers_for(url), parse, cacheable)
             .await
     }
 
@@ -133,7 +158,7 @@ where
                     .fetch_validated_in_transaction(
                         key,
                         url,
-                        self.headers(),
+                        self.headers_for(url),
                         |bytes| {
                             let (_, media) = Self::parse_entry(url, bytes)?;
                             Ok((Bytes::copy_from_slice(bytes), media))
@@ -160,6 +185,16 @@ where
     #[must_use]
     pub fn headers(&self) -> Option<Headers> {
         self.config.read().headers.clone()
+    }
+
+    #[must_use]
+    pub fn headers_for(&self, target: &Url) -> Option<Headers> {
+        let config = self.config.read();
+        let headers = config.headers.as_ref()?;
+        config.source_url.as_ref().map_or_else(
+            || Some(headers.clone()),
+            |origin| headers.for_target(origin, target),
+        )
     }
 
     /// Reuse a parsed master within this source. Persistent reuse requires
@@ -269,7 +304,7 @@ where
         key: &ResourceKey,
         url: &Url,
     ) -> HlsResult<MediaPlaylist> {
-        let bytes = self.fetch.download(key, url, self.headers()).await?;
+        let bytes = self.fetch.download(key, url, self.headers_for(url)).await?;
         parse_media_playlist(url.clone(), &bytes)
     }
 
@@ -297,5 +332,9 @@ where
 
     pub fn set_headers(&self, headers: Option<Headers>) {
         self.config.write().headers = headers;
+    }
+
+    pub fn set_source_url(&self, source_url: Option<Url>) {
+        self.config.write().source_url = source_url;
     }
 }
