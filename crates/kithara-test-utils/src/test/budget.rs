@@ -1,6 +1,13 @@
-use std::str::FromStr;
+use std::{
+    future::{Future, poll_fn},
+    str::FromStr,
+    task::{Poll, ready},
+};
 
-use kithara_platform::{flash::AVAILABLE, time::Duration};
+use kithara_platform::{
+    flash::AVAILABLE,
+    time::{Duration, Instant, TimeoutError},
+};
 
 /// Wall-time allowance for a test in real, Flash or Miri execution.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -56,9 +63,43 @@ pub const fn timeout_for_clock(real: Duration, flash: Duration, requested: bool)
     if requested && AVAILABLE { flash } else { real }
 }
 
+/// Poll `future` while the clock it runs on stays inside `budget`.
+///
+/// The budget is read, never armed. Under Flash an armed deadline is a timed
+/// waiter the clock owes a stop to: as soon as every participant parks, the
+/// virtual clock jumps to it, and a scenario waiting on an OS thread, a socket
+/// or a `flash(false)` region is moved to its own deadline in no wall time. A
+/// tier bounds what a scenario spends of its clock, so the clock is read at
+/// every poll and again at completion: the budget runs out only when the
+/// scenario itself moves the clock past it. A ready result wins a tie with the
+/// budget. Real time is bounded separately, by the wall deadline.
+///
+/// # Errors
+///
+/// Returns [`TimeoutError`] once more than `budget` has passed on the clock.
+pub async fn within_budget<F: Future>(
+    budget: Duration,
+    future: F,
+) -> Result<F::Output, TimeoutError> {
+    let started = Instant::now();
+    let mut future = std::pin::pin!(future);
+    poll_fn(|cx| {
+        if started.elapsed() > budget {
+            return Poll::Ready(Err(TimeoutError));
+        }
+        let output = ready!(future.as_mut().poll(cx));
+        Poll::Ready(if started.elapsed() > budget {
+            Err(TimeoutError)
+        } else {
+            Ok(output)
+        })
+    })
+    .await
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{Duration, TestBudget, timeout_for_clock};
+    use super::{Duration, TestBudget, TimeoutError, timeout_for_clock, within_budget};
     use crate::kithara;
 
     #[kithara::test]
@@ -131,5 +172,33 @@ mod tests {
         for invalid in ["Short", "Medium", "Unknown", "quick"] {
             assert!(invalid.parse::<TestBudget>().is_err(), "{invalid}");
         }
+    }
+
+    #[kithara::test(tokio)]
+    async fn a_ready_result_wins_a_tie_with_the_budget() {
+        let output = within_budget(Duration::ZERO, std::future::ready(7)).await;
+        assert!(matches!(output, Ok(7)));
+    }
+
+    #[kithara::test(tokio)]
+    async fn a_result_past_the_budget_is_refused() {
+        let budget = Duration::from_millis(1);
+        let past = budget + Duration::from_millis(1);
+        let output = within_budget(budget, kithara_platform::time::sleep(past)).await;
+        assert!(matches!(output, Err(TimeoutError)));
+    }
+
+    #[kithara::test(tokio)]
+    async fn a_spent_budget_refuses_the_next_poll() {
+        let budget = Duration::from_millis(1);
+        let past = budget + Duration::from_millis(1);
+        let mut budgeted = std::pin::pin!(within_budget(budget, std::future::pending::<()>()));
+        let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+        assert!(budgeted.as_mut().poll(&mut cx).is_pending());
+        kithara_platform::time::sleep(past).await;
+        assert!(matches!(
+            budgeted.as_mut().poll(&mut cx),
+            std::task::Poll::Ready(Err(TimeoutError))
+        ));
     }
 }

@@ -24,7 +24,8 @@ use super::{
 /// This function generates a **sync** `#[test]` fn that:
 /// 1. Spawns a watchdog thread **outside** the tokio runtime.
 /// 2. Creates the runtime manually.
-/// 3. Runs the async body inside `block_on` with `tokio::time::timeout`.
+/// 3. Runs the async body inside `block_on` under a wall deadline and a
+///    scenario budget.
 /// 4. Catches panics via `catch_unwind` so we can call `shutdown_timeout`
 ///    before re-raising.
 /// 5. Calls `runtime.shutdown_timeout(100ms)` — never blocks on zombies.
@@ -109,12 +110,14 @@ pub(crate) fn emit_async_timeout_test(
                             async {
                                 let __wall_started =
                                     ::kithara_test_utils::kithara_platform::time::WallInstant::now();
-                                // `time::timeout` picks its clock when it is first
-                                // polled. The outer deadline is polled outside the
-                                // Flash scopes, so it counts real time and cuts off
-                                // a hung body at the wall budget. The inner one runs
-                                // inside them, on the test's own clock: the scenario
-                                // deadline, virtual under Flash.
+                                // Two deadlines on two clocks. The wall deadline is
+                                // polled outside the Flash scopes, so it takes a
+                                // real timer and cuts a hung body off at the wall
+                                // budget. The scenario budget runs inside them,
+                                // read off the test's own clock, virtual under
+                                // Flash. It is never armed there: an armed
+                                // deadline would be the engine's next event as
+                                // soon as every participant parks.
                                 let __outcome =
                                     ::kithara_test_utils::kithara_platform::time::timeout(
                                         __wall_dur,
@@ -122,7 +125,7 @@ pub(crate) fn emit_async_timeout_test(
                                             #flash,
                                             ::kithara_test_utils::kithara_platform::flash::dynamic(
                                                 #flash,
-                                                ::kithara_test_utils::kithara_platform::time::timeout(
+                                                ::kithara_test_utils::test::within_budget(
                                                     __timeout_dur,
                                                     ::kithara_test_utils::no_block::watch_root(
                                                         #fn_name_str,
@@ -367,7 +370,9 @@ mod tests {
         .to_string();
 
         assert!(expanded.contains("WallInstant :: now ()"));
-        assert!(expanded.contains("time :: timeout (__timeout_dur ,"));
+        // The scenario budget is read off the clock, never armed as a timer.
+        assert!(expanded.contains("within_budget (__timeout_dur ,"));
+        assert!(!expanded.contains("time :: timeout (__timeout_dur ,"));
         // Real time is cut off at the wall budget, not only checked afterwards.
         assert!(expanded.contains("time :: timeout (__wall_dur ,"));
         assert!(expanded.contains("__wall_started . elapsed () <= __wall_dur"));
@@ -381,7 +386,7 @@ mod tests {
     }
 
     #[test]
-    fn native_timeout_emitter_arms_each_deadline_on_its_own_clock() -> syn::Result<()> {
+    fn native_timeout_emitter_reads_the_budget_inside_the_flash_scopes() -> syn::Result<()> {
         let args = syn::parse_str::<TestArgs>("tokio, timeout(Long)")?;
         let name: Ident = parse_quote!(long_scenario);
         let expanded = emit_async_timeout_test(
@@ -395,10 +400,9 @@ mod tests {
         )
         .to_string();
 
-        // `time::timeout` picks its clock on its first poll. The outer
-        // deadline is polled outside the Flash scopes and counts real time;
-        // the inner one, the scenario deadline, is polled inside them and
-        // picks the virtual clock.
+        // The wall deadline is armed as a timer outside the Flash scopes and
+        // counts real time. The scenario budget sits inside them: it reads the
+        // test's own clock, virtual under Flash, and arms nothing there.
         let wall = expanded
             .find("time :: timeout (__wall_dur ,")
             .expect("wall deadline");
@@ -406,12 +410,16 @@ mod tests {
             .find("flash :: with_ambient (")
             .expect("ambient scope");
         let dynamic = expanded.find("flash :: dynamic (").expect("dynamic scope");
-        let scenario = expanded
-            .find("time :: timeout (__timeout_dur ,")
-            .expect("scenario deadline");
+        let budget = expanded
+            .find("within_budget (__timeout_dur ,")
+            .expect("scenario budget");
         let body = expanded.find("no_block :: watch_root (").expect("body");
         assert!(
-            wall < ambient && ambient < dynamic && dynamic < scenario && scenario < body,
+            wall < ambient && ambient < dynamic && dynamic < budget && budget < body,
+            "{expanded}"
+        );
+        assert!(
+            !expanded.contains("time :: timeout (__timeout_dur ,"),
             "{expanded}"
         );
         Ok(())

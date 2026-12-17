@@ -29,10 +29,9 @@ pub(crate) fn resolve_wall(args: &TestArgs) -> Expr {
     })
 }
 
-/// `time::timeout` arms its duration on the test's own clock, so the tier's
-/// allowance bounds the scenario in virtual seconds under Flash just as it
-/// does in real seconds on the real clock. Real time is bounded separately
-/// by [`resolve_wall`].
+/// The tier's allowance bounds the scenario on the test's own clock: virtual
+/// seconds under Flash, as real seconds on the real clock. Real time is
+/// bounded separately by [`resolve_wall`].
 fn resolve_budget(budget: &Ident) -> Expr {
     parse_quote!(::kithara_test_utils::TestBudget::#budget.timeout(false))
 }

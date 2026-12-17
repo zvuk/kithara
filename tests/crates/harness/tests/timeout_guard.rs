@@ -69,6 +69,19 @@ async fn a_long_scenario_is_cut_off_at_its_tier_deadline_in_virtual_time() {
     sleep(Duration::from_secs(31)).await;
 }
 
+#[kithara::flash(false)]
+async fn real_sleep() {
+    sleep(Duration::from_millis(40)).await;
+}
+
+/// The tier is read off the virtual clock, never armed on it: a scenario parked
+/// on a real timer spends wall time and is not moved to its deadline.
+#[kithara::test(native, tokio, timeout(Quick))]
+#[serial_test::serial]
+async fn a_scenario_parked_in_real_time_is_not_moved_to_its_deadline() {
+    real_sleep().await;
+}
+
 /// The tier buys no wall time under Flash: an async body that spins past a
 /// second is cut off at one second of wall time, not at the `Long` allowance.
 #[kithara::test(native, tokio, timeout(Long), flash(true), feature = "flash")]
