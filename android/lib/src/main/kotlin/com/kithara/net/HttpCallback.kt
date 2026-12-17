@@ -7,11 +7,12 @@ interface HttpCallback {
      * Report the response, once per call and before the first read completes.
      *
      * @param status HTTP status code of the response.
+     * @param effectiveUrl final response URL after redirects.
      * @param headers response headers as flattened name and value pairs, less
      *   `Content-Encoding` and `Content-Length` of a body the host's client
      *   decoded.
      */
-    fun onResponse(status: Int, headers: Array<String>)
+    fun onResponse(status: Int, headers: Array<String>, effectiveUrl: String)
 
     /** Answer the outstanding read with the [bytes] written into its buffer. */
     fun onRead(bytes: Int)

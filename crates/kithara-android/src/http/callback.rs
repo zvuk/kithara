@@ -14,12 +14,22 @@ pub(super) fn on_response(
     handle: jlong,
     status: jint,
     headers: &JObjectArray<'_, JString<'_>>,
+    effective_url: &JString<'_>,
 ) -> Result<(), Error> {
     let Some(slot) = slot(handle) else {
         return Ok(());
     };
+    let url = match effective_url.try_to_string(env)?.parse() {
+        Ok(url) => url,
+        Err(error) => {
+            violate(&slot, format!("invalid effective response URL: {error}"));
+            return Ok(());
+        }
+    };
     match u16::try_from(status) {
-        Ok(status) => slot.events.response(status, header_pairs(env, headers)?),
+        Ok(status) => slot
+            .events
+            .response_at(status, header_pairs(env, headers)?, Some(url)),
         Err(_) => violate(&slot, format!("HTTP status {status} is out of range")),
     }
     Ok(())
