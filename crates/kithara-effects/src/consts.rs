@@ -132,9 +132,10 @@ pub(crate) const SATURATOR_SMOOTHING: SmootherConfig = SmootherConfig {
     smooth_seconds: DEFAULT_SMOOTH_SECONDS,
     settle_ratio: MIN_SETTLE_RATIO,
 };
-/// Slope of the fade from the input to the shaped output over Drive: the
-/// output is fully shaped from a Drive of 1/64 upward.
-pub(crate) const SATURATOR_FADE_SLOPE: f64 = 64.0;
+/// Length of the saturator fade between the input and the shaped output: it
+/// opens as Drive leaves zero and closes once a glide to zero would settle.
+/// Its last step before the input stays under -100 dB at 44.1 kHz and above.
+pub(crate) const SATURATOR_FADE_SECONDS: f64 = 0.02;
 /// Twelfth-order elliptic low-pass at eight times the base rate, as
 /// `[b0, b1, b2, a1, a2]` sections with the gain spread evenly: 0.05 dB
 /// ripple up to 0.43 of the base rate and about 110 dB down from 0.55 of it.

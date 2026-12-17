@@ -60,10 +60,20 @@ const BLACKMAN_HARRIS: [f64; 4] = [0.358_75, 0.488_29, 0.141_28, 0.011_68];
 /// Drive this small leaves the curve linear while the signal still runs
 /// through both filters.
 const NEAR_ZERO_DRIVE: f64 = 1.0e-6;
+/// Drive this small leaves the curve almost linear; any steady Drive above
+/// zero plays only the shaped output, never a comb of it with the input.
+const SMALL_DRIVE: f64 = 1.0 / 128.0;
 const FLAT_TONES_HZ: [f64; 6] = [100.0, 1_000.0, 4_000.0, 10_000.0, 16_000.0, 18_000.0];
 const FLAT_DB: f64 = 0.25;
-/// A glide to zero Drive settles into bypass this long after it starts.
-const GLIDE_SECONDS: f64 = 0.062;
+/// A glide from full to zero Drive settles into bypass this long after it
+/// starts: 62 ms of glide, then the 20 ms fade to the input.
+const GLIDE_SECONDS: f64 = 0.082;
+/// A Drive already inside its settling step of zero fades into bypass within
+/// this time, without the 62 ms glide.
+const FADE_SECONDS: f64 = 0.021;
+/// Low tone for the click checks: its waveform changes so little per frame
+/// that a step in the output dominates the frame-to-frame difference.
+const CLICK_TONE_HZ: f64 = 80.0;
 const GLIDE_TOLERANCE_SECONDS: f64 = 0.0015;
 const ONSET_AT: usize = 256;
 /// The anti-alias filters carry the impulse peak at most this many frames late.
@@ -79,9 +89,9 @@ const STEP_MARGIN: f64 = 1.25;
 /// Frames on each side of a sample that set its local peak: one period of
 /// the 997 Hz probe.
 const LOCAL_PEAK_FRAMES: usize = 48;
-/// Frames rendered while a full Drive glides to zero; the glide settles well
-/// inside them.
-const SETTLE_RENDER: usize = 3_600;
+/// Frames rendered while a full Drive glides to zero; the glide and fade
+/// settle well inside them.
+const SETTLE_RENDER: usize = 4_800;
 /// From this frame on every input sample is one of `SPECIAL_SAMPLES`.
 const SPECIAL_FROM: usize = 2_000;
 /// The last frames, long after the glide settles, pass the input bits.
@@ -884,13 +894,15 @@ fn saturator_full_drive_folds_back_at_least_80_db_at_full_resolution(
 #[kithara::test]
 #[case(44_100)]
 #[case(48_000)]
-fn saturator_near_zero_drive_keeps_the_band_flat(#[case] rate: u32) {
-    for hz in FLAT_TONES_HZ {
-        let gain = sine_gain_db(rate, hz, NEAR_ZERO_DRIVE);
-        assert!(
-            gain.abs() <= FLAT_DB,
-            "{hz} Hz at {rate} Hz changes by {gain} dB"
-        );
+fn saturator_small_drives_keep_the_band_flat_without_a_comb(#[case] rate: u32) {
+    for value in [NEAR_ZERO_DRIVE, SMALL_DRIVE] {
+        for hz in FLAT_TONES_HZ {
+            let gain = sine_gain_db(rate, hz, value);
+            assert!(
+                gain.abs() <= FLAT_DB,
+                "{hz} Hz at {rate} Hz with Drive {value} changes by {gain} dB"
+            );
+        }
     }
 }
 
@@ -934,22 +946,94 @@ fn saturator_retuned_glide_settles_in_the_same_time(#[case] rate: u32) {
     );
 }
 
-#[kithara::test]
-fn saturator_tiny_drive_reaches_exact_bypass_without_a_fade_tail() {
-    const SETTLE_FRAMES: usize = 48;
-    let mut effect = prepare(drive(0.000_001));
-    let _ = process_mono(&mut effect, &sine(997.0, WARMUP, AMPLITUDE));
+/// A stereo low tone held at one Drive for `WARMUP` frames, then glided to
+/// zero for `HOLD` frames.
+struct ZeroGlide {
+    held_input: [Vec<f32>; 2],
+    held: [Vec<f32>; 2],
+    input: [Vec<f32>; 2],
+    output: [Vec<f32>; 2],
+}
+
+fn render_to_zero(start: f64) -> ZeroGlide {
+    let left = sine(CLICK_TONE_HZ, WARMUP + HOLD, AMPLITUDE);
+    let right: Vec<f32> = left.iter().map(|sample| -0.5 * *sample).collect();
+    let mut effect = prepare(drive(start));
+    let held = process_stereo(&mut effect, &left[..WARMUP], &right[..WARMUP]);
     effect.set(param(0, 0.0)).expect("zero Drive");
-    let input = sine(997.0, LOUD_FRAMES, AMPLITUDE);
-    let output = process_mono(&mut effect, &input);
-    let settled = (0..input.len())
+    let output = process_stereo(&mut effect, &left[WARMUP..], &right[WARMUP..]);
+    ZeroGlide {
+        held_input: [left[..WARMUP].to_vec(), right[..WARMUP].to_vec()],
+        held,
+        input: [left[WARMUP..].to_vec(), right[WARMUP..].to_vec()],
+        output,
+    }
+}
+
+/// Largest frame-to-frame change of the output minus the input.
+fn max_residual_step(output: &[f32], input: &[f32]) -> f64 {
+    let residual: Vec<f64> = output
+        .iter()
+        .zip(input)
+        .map(|(out, dry)| f64::from(*out) - f64::from(*dry))
+        .collect();
+    residual
+        .windows(2)
+        .map(|pair| (pair[1] - pair[0]).abs())
+        .fold(0.0, f64::max)
+}
+
+/// Fails when a glide from `start` Drive into bypass steps either output
+/// plane harder than the steady shaped output at `start` moves on its own.
+fn assert_no_click_into_bypass(start: f64) {
+    let glide = render_to_zero(start);
+    let planes = glide
+        .held
+        .iter()
+        .zip(&glide.held_input)
+        .zip(glide.output.iter().zip(&glide.input));
+    for (channel, ((held, held_input), (output, input))) in planes.enumerate() {
+        let steady = max_residual_step(&held[WARMUP / 2..], &held_input[WARMUP / 2..]);
+        let step = max_residual_step(output, input);
+        assert!(
+            steady > 0.0,
+            "Drive {start} channel {channel} is shaped before the change"
+        );
+        assert!(
+            step <= STEP_MARGIN * steady,
+            "Drive {start} to zero channel {channel} steps {step}, over {STEP_MARGIN} x {steady}"
+        );
+    }
+}
+
+#[kithara::test]
+fn saturator_tiny_drive_fades_into_exact_stereo_bypass_without_the_glide_tail() {
+    let ZeroGlide { input, output, .. } = render_to_zero(NEAR_ZERO_DRIVE);
+    let bypass = (0..input[0].len())
         .rev()
-        .find(|&frame| output[frame].to_bits() != input[frame].to_bits())
+        .find(|&frame| {
+            output
+                .iter()
+                .zip(&input)
+                .any(|(out, dry)| out[frame].to_bits() != dry[frame].to_bits())
+        })
         .map_or(0, |frame| frame + 1);
+    let seconds = seconds(bypass, FS);
     assert!(
-        settled <= SETTLE_FRAMES,
-        "bypass starts only after {settled} frames"
+        bypass > 0 && seconds <= FADE_SECONDS,
+        "both planes reach bypass after {seconds} s"
     );
+    assert_stereo_bits(
+        &[output[0][bypass..].to_vec(), output[1][bypass..].to_vec()],
+        &[input[0][bypass..].to_vec(), input[1][bypass..].to_vec()],
+        "both planes from the bypass frame",
+    );
+    assert_no_click_into_bypass(NEAR_ZERO_DRIVE);
+}
+
+#[kithara::test]
+fn saturator_small_drive_crosses_the_settling_step_into_bypass_without_a_click() {
+    assert_no_click_into_bypass(SMALL_DRIVE);
 }
 
 #[kithara::test]

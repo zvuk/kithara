@@ -43,14 +43,19 @@ pub enum SaturatorError {
 /// rate before every eighth sample is kept. Both filters are causal, so no
 /// delay is added beyond their own phase. One gain, the square root of the
 /// ratio of slow averages of input and shaped stereo power, matches both
-/// channels to the input level. Drive glides, fading to the input around
-/// zero; from the frame zero settles the input passes bit for bit.
-/// Non-finite samples count as silence.
+/// channels to the input level. Drive glides; any Drive above zero, once
+/// faded in, plays only the shaped output. A glide to zero ends in a short
+/// fade to the input, and Drive settles at zero on the frame the fade does,
+/// from which the input passes bit for bit. Non-finite samples count as
+/// silence.
 #[non_exhaustive]
 pub struct Saturator {
     max_rate: NonZeroU32,
     sample_rate: NonZeroU32,
     drive: SmoothedParam64,
+    /// Linear position of the fade from the input (0) to the shaped output (1).
+    fade: f64,
+    fade_step: f64,
     interpolation: Biquad,
     decimation: Biquad,
     matching: OnePoleLowPass<2>,
@@ -64,6 +69,8 @@ impl fmt::Debug for Saturator {
             .field("max_rate", &self.max_rate)
             .field("sample_rate", &self.sample_rate)
             .field("drive", &self.drive)
+            .field("fade", &self.fade)
+            .field("fade_step", &self.fade_step)
             .field("matching", &self.matching)
             .field("parameters", &self.parameters)
             .finish_non_exhaustive()
@@ -110,6 +117,8 @@ impl Saturator {
                 consts::SATURATOR_SMOOTHING,
                 rate,
             ),
+            fade: fade_of(drive),
+            fade_step: fade_step(rate),
             interpolation: low_pass()?,
             decimation: low_pass()?,
             matching: OnePoleLowPass::new(matching_decay(rate)?)?,
@@ -314,17 +323,36 @@ impl Saturator {
             .process(&mut [&mut input[..], &mut shaped[..]], 0..count)
     }
 
-    /// Advances the Drive glide by one frame and derives its fade.
+    /// Advances the Drive glide and the fade by one frame.
+    ///
+    /// The fade opens whenever Drive is not landing at zero. Once a glide to
+    /// zero would settle, the fade closes instead and Drive keeps gliding
+    /// unsettled until the fade reaches the input, so both land on one frame.
     fn next_controls(&mut self) -> (f64, f64) {
         if !self.drive.has_settled() {
             self.drive.next_smoothed();
+        }
+        let closing = self.landing_at_zero();
+        self.fade = if closing {
+            (self.fade - self.fade_step).max(0.0)
+        } else {
+            (self.fade + self.fade_step).min(1.0)
+        };
+        if !closing || self.fade == 0.0 {
             self.drive.settle();
         }
-        let drive = self.drive.current_value();
-        (drive, blend_of(drive))
+        (self.drive.current_value(), blend_of(self.fade))
     }
 
-    /// Whether Drive has settled at zero, where the fade has reached the input.
+    /// Whether Drive targets zero and lies within its settling step of it.
+    fn landing_at_zero(&self) -> bool {
+        let mut probe = self.drive;
+        probe.settle();
+        probe.current_value() == 0.0
+    }
+
+    /// Whether Drive has settled at zero, which it does only together with
+    /// the fade reaching the input.
     fn bypassed(&self) -> bool {
         self.drive.has_settled() && self.drive.current_value() == 0.0
     }
@@ -339,6 +367,7 @@ impl Saturator {
     pub fn reset(&mut self) {
         self.clear_history();
         self.drive.reset_to_target();
+        self.fade = fade_of(self.drive.current_value());
     }
 
     /// Moves the running saturator to `sample_rate`, keeping history and Drive.
@@ -356,6 +385,7 @@ impl Saturator {
         self.matching.retune(matching_decay(sample_rate)?)?;
         self.sample_rate = sample_rate;
         self.drive.update_sample_rate(sample_rate);
+        self.fade_step = fade_step(sample_rate);
         Ok(())
     }
 
@@ -523,10 +553,22 @@ fn stereo_power(planes: &[&mut [f32]; 2], output: &mut [f32]) {
     }
 }
 
-/// Fade from the input to the shaped output, following the gliding Drive so
-/// the output stays continuous and reaches the input exactly when Drive does.
-fn blend_of(drive: f64) -> f64 {
-    (drive * consts::SATURATOR_FADE_SLOPE).min(1.0)
+/// Settled fade at `drive`: the shaped output above zero, the input at zero.
+fn fade_of(drive: f64) -> f64 {
+    if drive > 0.0 { 1.0 } else { 0.0 }
+}
+
+/// Per-frame advance of the linear fade position at `rate`.
+fn fade_step(rate: NonZeroU32) -> f64 {
+    (consts::SATURATOR_FADE_SECONDS * f64::from(rate.get()))
+        .max(1.0)
+        .recip()
+}
+
+/// Smoothstep of the linear fade position: exactly 0 and 1 at the ends with a
+/// flat start and finish, so the output takes no step entering or leaving it.
+fn blend_of(fade: f64) -> f64 {
+    fade * fade * (-2.0_f64).mul_add(fade, 3.0)
 }
 
 /// Feedback of the slow power averages that match the output level.
