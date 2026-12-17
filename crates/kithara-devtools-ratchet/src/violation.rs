@@ -73,6 +73,13 @@ impl Severity {
     }
 }
 
+/// Stable report order shared by check entrypoints.
+#[must_use]
+pub fn sort_by_key(mut violations: Vec<Violation>) -> Vec<Violation> {
+    violations.sort_by(|a, b| a.key.cmp(&b.key));
+    violations
+}
+
 #[derive(Default)]
 pub struct Report {
     pub violations: Vec<Violation>,

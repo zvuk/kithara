@@ -5,7 +5,7 @@ use std::{
 
 use anyhow::Result;
 use kithara_devtools_context::common::scope::package_for_path;
-use kithara_devtools_ratchet::{violation::Violation, walker::relative_to};
+use kithara_devtools_ratchet::violation::Violation;
 use syn::{Item, UseTree};
 
 use super::{Check, Context};
@@ -23,20 +23,12 @@ impl Check<crate::config::ArchConfig> for ModuleFanOut {
 
     fn run(&self, ctx: &Context<'_>) -> Result<Vec<Violation>> {
         let cfg = &ctx.config.thresholds.module_fan_out;
-        let mut violations = Vec::new();
-
-        for path in ctx.scan.rs_files(ctx.scope)?.iter() {
-            let Some(parsed) = ctx.parsed_file(path) else {
-                continue;
-            };
-            let file = &parsed;
-            let rel = relative_to(ctx.workspace_root, path);
-            let key = rel.to_string_lossy().replace('\\', "/");
+        super::runner::run_parsed_files(ctx, |path, rel, file, violations| {
             let warn = package_for_path(ctx.metadata, path)
                 .and_then(|package| cfg.overrides.get(package.name.as_str()).copied())
                 .unwrap_or(cfg.warn);
 
-            let module_path = file_module_path(rel);
+            let module_path = file_module_path(Path::new(rel));
             let mut neighbours: BTreeSet<String> = BTreeSet::new();
             for item in &file.items {
                 if let Item::Use(u) = item {
@@ -53,10 +45,10 @@ impl Check<crate::config::ArchConfig> for ModuleFanOut {
                     "{n} sibling-module imports from same crate (warn threshold {warn}); \
                      this file is acting as an orchestrator — split or push the wiring up"
                 );
-                violations.push(Violation::warn(consts::ID, key, msg));
+                violations.push(Violation::warn(consts::ID, rel.to_owned(), msg));
             }
-        }
-        Ok(violations)
+            Ok(())
+        })
     }
 }
 

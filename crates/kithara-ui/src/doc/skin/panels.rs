@@ -3,6 +3,7 @@ use serde::{Deserialize, Serialize};
 use super::{
     palette::ColorRole,
     primitives::{FrameSkin, ShadowSkin, StateColors, TextRoleSkin},
+    tones::WaveToneSkin,
 };
 use crate::size::SizeSpec;
 
@@ -12,10 +13,10 @@ use crate::size::SizeSpec;
 pub struct WaveSkin {
     pub background: ColorRole,
     pub band_high_color: ColorRole,
-    pub band_low_color: ColorRole,
-    pub band_mid_color: ColorRole,
-    pub band_low_mid_color: ColorRole,
     pub band_high_mid_color: ColorRole,
+    pub band_low_color: ColorRole,
+    pub band_low_mid_color: ColorRole,
+    pub band_mid_color: ColorRole,
     /// Extent cached ahead of the playhead; the played part takes the accent.
     pub cache_strip_color: ColorRole,
     /// Rails and boundaries of a range the analysis has not covered.
@@ -36,6 +37,11 @@ pub struct WaveSkin {
     pub size: SizeSpec,
     pub cue_badge_text: TextRoleSkin,
     pub overlay: WaveOverlaySkin,
+    pub hit_tone: WaveToneSkin,
+    pub line_tone: WaveToneSkin,
+    pub shape_tone: WaveToneSkin,
+    /// Steady-level lookback before each bar, in milliseconds.
+    pub attack_lookback_ms: f32,
     pub bar_gap: f32,
     /// Width of every band bar; bands nest by level, not by width.
     pub bar_width: f32,
@@ -53,6 +59,8 @@ pub struct WaveSkin {
     pub downbeat_alpha: f32,
     pub grid_alpha: f32,
     pub grid_width: f32,
+    /// Share of each bar occupied by its centred peak and hit lines.
+    pub line_width: f32,
     pub loop_bound_width: f32,
     pub loop_fill_alpha: f32,
     /// Overview strips dim harder than the hero wave.
@@ -61,6 +69,8 @@ pub struct WaveSkin {
     pub playhead_marker_height: f32,
     pub playhead_marker_width: f32,
     pub playhead_width: f32,
+    /// Share of full height a band's peak must rise over the previous bar and steady level.
+    pub transient_rise: f32,
 }
 
 /// What a skin may restate of [`WaveSkin`].
@@ -68,12 +78,13 @@ pub struct WaveSkin {
 #[serde(default, deny_unknown_fields)]
 #[non_exhaustive]
 pub struct WavePatch {
+    pub attack_lookback_ms: Option<f32>,
     pub background: Option<ColorRole>,
     pub band_high_color: Option<ColorRole>,
-    pub band_low_color: Option<ColorRole>,
-    pub band_mid_color: Option<ColorRole>,
-    pub band_low_mid_color: Option<ColorRole>,
     pub band_high_mid_color: Option<ColorRole>,
+    pub band_low_color: Option<ColorRole>,
+    pub band_low_mid_color: Option<ColorRole>,
+    pub band_mid_color: Option<ColorRole>,
     pub bar_gap: Option<f32>,
     pub bar_width: Option<f32>,
     pub cache_strip_alpha: Option<f32>,
@@ -97,7 +108,10 @@ pub struct WavePatch {
     pub grid_alpha: Option<f32>,
     pub grid_color: Option<ColorRole>,
     pub grid_width: Option<f32>,
+    pub hit_tone: Option<WaveToneSkin>,
     pub label_color: Option<ColorRole>,
+    pub line_tone: Option<WaveToneSkin>,
+    pub line_width: Option<f32>,
     pub loop_bound_width: Option<f32>,
     pub loop_fill_alpha: Option<f32>,
     pub micro_size: Option<SizeSpec>,
@@ -108,62 +122,10 @@ pub struct WavePatch {
     pub playhead_marker_height: Option<f32>,
     pub playhead_marker_width: Option<f32>,
     pub playhead_width: Option<f32>,
+    pub shape_tone: Option<WaveToneSkin>,
     pub size: Option<SizeSpec>,
+    pub transient_rise: Option<f32>,
     pub trough_color: Option<ColorRole>,
-}
-
-impl WaveSkin {
-    /// Takes every field the patch restates, keeping the rest.
-    pub(crate) fn patch(&mut self, patch: WavePatch) {
-        super::patch::patch_field(&mut self.background, patch.background);
-        super::patch::patch_field(&mut self.band_low_color, patch.band_low_color);
-        super::patch::patch_field(&mut self.band_mid_color, patch.band_mid_color);
-        super::patch::patch_field(&mut self.band_low_mid_color, patch.band_low_mid_color);
-        super::patch::patch_field(&mut self.band_high_mid_color, patch.band_high_mid_color);
-        super::patch::patch_field(&mut self.band_high_color, patch.band_high_color);
-        super::patch::patch_field(&mut self.trough_color, patch.trough_color);
-        super::patch::patch_field(&mut self.grid_color, patch.grid_color);
-        super::patch::patch_field(&mut self.label_color, patch.label_color);
-        super::patch::patch_field(&mut self.played_color, patch.played_color);
-        super::patch::patch_field(&mut self.cache_strip_color, patch.cache_strip_color);
-        super::patch::patch_field(&mut self.coverage_edge_color, patch.coverage_edge_color);
-        super::patch::patch_field(&mut self.coverage_mark_color, patch.coverage_mark_color);
-        super::patch::patch_field(&mut self.cue_badge_background, patch.cue_badge_background);
-        super::patch::patch_field(&mut self.cue_badge_text, patch.cue_badge_text);
-        super::patch::patch_field(&mut self.frame, patch.frame);
-        super::patch::patch_field(&mut self.default_size, patch.default_size);
-        super::patch::patch_field(&mut self.micro_size, patch.micro_size);
-        super::patch::patch_field(&mut self.size, patch.size);
-        super::patch::patch_field(&mut self.overlay, patch.overlay);
-        super::patch::patch_field(&mut self.bar_gap, patch.bar_gap);
-        super::patch::patch_field(&mut self.bar_width, patch.bar_width);
-        super::patch::patch_field(&mut self.cache_strip_alpha, patch.cache_strip_alpha);
-        super::patch::patch_field(&mut self.cache_strip_height, patch.cache_strip_height);
-        super::patch::patch_field(&mut self.content_inset, patch.content_inset);
-        super::patch::patch_field(
-            &mut self.coverage_baseline_alpha,
-            patch.coverage_baseline_alpha,
-        );
-        super::patch::patch_field(&mut self.coverage_hairline, patch.coverage_hairline);
-        super::patch::patch_field(&mut self.coverage_rail_height, patch.coverage_rail_height);
-        super::patch::patch_field(&mut self.coverage_stub_alpha, patch.coverage_stub_alpha);
-        super::patch::patch_field(&mut self.coverage_stub_height, patch.coverage_stub_height);
-        super::patch::patch_field(&mut self.cue_badge_size, patch.cue_badge_size);
-        super::patch::patch_field(&mut self.cue_line_width, patch.cue_line_width);
-        super::patch::patch_field(&mut self.downbeat_alpha, patch.downbeat_alpha);
-        super::patch::patch_field(&mut self.grid_alpha, patch.grid_alpha);
-        super::patch::patch_field(&mut self.grid_width, patch.grid_width);
-        super::patch::patch_field(&mut self.loop_bound_width, patch.loop_bound_width);
-        super::patch::patch_field(&mut self.loop_fill_alpha, patch.loop_fill_alpha);
-        super::patch::patch_field(&mut self.overview_played_alpha, patch.overview_played_alpha);
-        super::patch::patch_field(&mut self.played_alpha, patch.played_alpha);
-        super::patch::patch_field(
-            &mut self.playhead_marker_height,
-            patch.playhead_marker_height,
-        );
-        super::patch::patch_field(&mut self.playhead_marker_width, patch.playhead_marker_width);
-        super::patch::patch_field(&mut self.playhead_width, patch.playhead_width);
-    }
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize, kithara_derive::SkinWalk)]

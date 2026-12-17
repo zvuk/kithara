@@ -1,10 +1,5 @@
-use std::path::Path;
-
 use anyhow::Result;
-use kithara_devtools_ratchet::{
-    violation::Violation,
-    walker::{compile_globs, matches_any, relative_to},
-};
+use kithara_devtools_ratchet::violation::Violation;
 use syn::{
     BinOp, ExprBinary, ExprIf, ExprMatch, ImplItem, Item, ItemImpl, Local, Pat, Stmt,
     spanned::Spanned,
@@ -26,21 +21,14 @@ impl Check<crate::config::IdiomsConfig> for FunctionBranchDensity {
 
     fn run(&self, ctx: &Context<'_>) -> Result<Vec<Violation>> {
         let cfg = &ctx.config.thresholds.function_branch_density;
-        let exempt = compile_globs(&cfg.exempt_files);
-        let mut violations = Vec::new();
-        for path in ctx.scan.rs_files(ctx.scope)?.iter() {
-            let rel_path = relative_to(ctx.workspace_root, path).to_path_buf();
-            let rel = rel_path.to_string_lossy().replace('\\', "/");
-            if matches_any(&exempt, Path::new(&rel)) {
-                continue;
-            }
-            let Ok(file) = ctx.scan.parse_file(path) else {
-                continue;
-            };
-            collect_dense_fns(&file.items, &rel, cfg.warn_own, &mut violations);
-        }
-        violations.sort_by(|a, b| a.key.cmp(&b.key));
-        Ok(violations)
+        super::runner::run_exempt_rs_files(
+            ctx,
+            &cfg.exempt_files,
+            |_path, rel, file, violations| {
+                collect_dense_fns(&file.items, rel, cfg.warn_own, violations);
+                Ok(())
+            },
+        )
     }
 }
 

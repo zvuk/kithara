@@ -1,42 +1,22 @@
-use anyhow::Result;
-use kithara_devtools_ratchet::{parse::self_ty_name, violation::Violation};
+use kithara_devtools_ratchet::parse::self_ty_name;
 use syn::{Expr, ImplItem, ItemImpl, Stmt, visit, visit::Visit};
 
-use super::{Check, Context};
+use super::runner::define_derivable_check;
 
 pub(crate) struct DerivableError;
 
-impl Check<crate::config::IdiomsConfig> for DerivableError {
-    fn id(&self) -> &'static str {
-        "derivable_error"
-    }
+define_derivable_check!(
+    DerivableError,
+    derivable_error,
+    check_source,
+    |name| format!(
+        "mechanical Error for {name}: use derive_more::Error with explicit source fields"
+    )
+);
 
-    fn run(&self, ctx: &Context<'_>) -> Result<Vec<Violation>> {
-        let config = &ctx.config.thresholds.derivable_error;
-        if !config.enabled {
-            return Ok(Vec::new());
-        }
-        ctx.scan.check_rust_files(ctx.scope, |path, relative, out| {
-            let source = ctx.scan.read_source(path)?;
-            let relative = relative.to_string_lossy();
-            for (name, line) in check_source(&source) {
-                let key = format!("{relative}:{line}:0");
-                let message = format!(
-                    "mechanical Error for {name}: use derive_more::Error with explicit source fields"
-                );
-                out.push(config.severity.violation(self.id(), key, message));
-            }
-            Ok(())
-        })
-    }
-}
-
-fn check_source(source: &str) -> Vec<(String, usize)> {
-    let Ok(file) = syn::parse_file(source) else {
-        return Vec::new();
-    };
+fn check_source(file: &syn::File) -> Vec<(String, usize)> {
     let mut visitor = ErrorVisitor::default();
-    visitor.visit_file(&file);
+    visitor.visit_file(file);
     visitor.findings
 }
 
@@ -89,7 +69,9 @@ fn source_expression(expression: &Expr) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::check_source;
+    fn check_source(source: &str) -> Vec<(String, usize)> {
+        super::super::runner::parsed_findings(source, super::check_source)
+    }
 
     #[test]
     fn reports_empty_error() {

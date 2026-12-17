@@ -1,42 +1,22 @@
-use anyhow::Result;
-use kithara_devtools_ratchet::violation::Violation;
 use quote::ToTokens;
 use syn::{Attribute, visit, visit::Visit};
 
-use super::{Check, Context};
+use super::runner::define_derivable_check;
 
 pub(crate) struct DerivablePatch;
 
-impl Check<crate::config::IdiomsConfig> for DerivablePatch {
-    fn id(&self) -> &'static str {
-        "derivable_patch"
-    }
+define_derivable_check!(DerivablePatch, derivable_patch, check_source, |_| {
+    "verbose humantime patch attribute: use #[patch(humantime)]".to_owned()
+});
 
-    fn run(&self, ctx: &Context<'_>) -> Result<Vec<Violation>> {
-        let config = &ctx.config.thresholds.derivable_patch;
-        if !config.enabled {
-            return Ok(Vec::new());
-        }
-        ctx.scan.check_rust_files(ctx.scope, |path, relative, out| {
-            let source = ctx.scan.read_source(path)?;
-            let relative = relative.to_string_lossy();
-            for line in check_source(&source) {
-                let key = format!("{relative}:{line}:0");
-                let message = "verbose humantime patch attribute: use #[patch(humantime)]";
-                out.push(config.severity.violation(self.id(), key, message));
-            }
-            Ok(())
-        })
-    }
-}
-
-fn check_source(source: &str) -> Vec<usize> {
-    let Ok(file) = syn::parse_file(source) else {
-        return Vec::new();
-    };
+fn check_source(file: &syn::File) -> Vec<(String, usize)> {
     let mut visitor = PatchVisitor::default();
-    visitor.visit_file(&file);
-    visitor.findings
+    visitor.visit_file(file);
+    visitor
+        .findings
+        .into_iter()
+        .map(|line| (String::new(), line))
+        .collect()
 }
 
 #[derive(Default)]
@@ -58,7 +38,9 @@ impl<'ast> Visit<'ast> for PatchVisitor {
 
 #[cfg(test)]
 mod tests {
-    use super::check_source;
+    fn check_source(source: &str) -> Vec<(String, usize)> {
+        super::super::runner::parsed_findings(source, super::check_source)
+    }
 
     #[test]
     fn reports_verbose_humantime_attribute() {

@@ -15,7 +15,7 @@ use crate::{
     consts::SESSION_PUMP_INTERVAL,
     session::{
         decks::DeckInbox,
-        protocol::{HostDispatchError, HostDispatcher, HostPostbox, not_taken},
+        protocol::{HostDispatchError, HostDispatcher, HostPostbox, StreamStartError, not_taken},
         queue::HostProtocol,
         state::{HostRoot, RootView, SessionBufferConfig, SessionState, SessionStream, ensure_ctx},
     },
@@ -58,6 +58,7 @@ impl<S, O: HostOwner<S>> HostDispatcher<O::Command> for SessionClient<S, O> {
 pub(crate) fn spawn<S, O>(
     root: HostRoot,
     view: RootView,
+    output_device: crate::OutputDeviceSelection,
     channel_config: ScopedConfig,
     output: crate::rt::SessionOutput<S>,
     settings: Live<HostSettings, HostProtocol>,
@@ -84,11 +85,17 @@ where
         output,
         settings,
         channel_config,
-        |ctx, rate, decks, previous| {
-            super::web_output::WebOutput::start::<S>(ctx, rate, decks, previous)
+        |ctx, rate, decks, previous, output_device| {
+            let stream = super::web_output::WebOutput::start::<S>(ctx, rate, decks, previous)
                 .map(|backend| SessionStream::Realtime { _backend: backend })
+                .inspect_err(|_| output_device.unavailable())?;
+            if matches!(ctx.output_ready(), Ok(true)) {
+                output_device.commit_fallback();
+            }
+            Ok::<_, StreamStartError>(stream)
         },
     );
+    session.output_device.requested = output_device;
     session.delivery_delay = Some(SESSION_PUMP_INTERVAL);
     session.retains_output = true;
     ensure_ctx(&mut session)?;

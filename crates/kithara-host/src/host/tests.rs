@@ -311,3 +311,18 @@ async fn null_realtime_output_paces_blocks_in_real_time() {
         .expect("remove deck from paced realtime host");
     host.close().await;
 }
+
+#[kithara::test]
+fn realtime_builder_retains_physical_output_selection() {
+    let selection =
+        crate::OutputDeviceSelection::Named(crate::OutputDeviceId::from("usb:42".to_owned()));
+    let config = HostConfig::builder(pools())
+        .output_device(selection.clone())
+        .build();
+    let output_device = match config {
+        HostConfig::Realtime { output_device, .. } => output_device,
+        #[cfg(feature = "offline")]
+        HostConfig::Offline { .. } => panic!("realtime configuration"),
+    };
+    assert_eq!(output_device, selection);
+}

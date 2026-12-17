@@ -41,6 +41,10 @@ pub(crate) fn update(state: &mut Kithara, message: Message) -> Task<Message> {
             handle_deck(state, id, &msg);
             Task::none()
         }
+        Message::AudioOutput(command) => {
+            state.send(Command::App(command));
+            Task::none()
+        }
         Message::SetTempo(tempo) => {
             state.send(Command::App(AppCmd::SetTempo(tempo)));
             Task::none()

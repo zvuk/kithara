@@ -229,3 +229,17 @@ pub fn run_check<C: CheckConfig>(
         check.run(&CheckContext { scan, ..*ctx })
     })
 }
+
+/// Return no findings when a check is disabled.
+///
+/// # Errors
+/// Propagates collection errors when enabled.
+pub fn gated<F>(enabled: bool, collect: F) -> Result<Vec<Violation>>
+where
+    F: FnOnce() -> Result<Vec<Violation>>,
+{
+    if !enabled {
+        return Ok(Vec::new());
+    }
+    collect()
+}

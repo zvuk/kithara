@@ -1,43 +1,20 @@
-use anyhow::Result;
-use kithara_devtools_ratchet::violation::Violation;
-use syn::{Expr, ImplItem, Stmt};
+use syn::{Expr, Stmt};
 
-use super::{Check, Context, derivable_support::check_impls};
+use super::runner::define_derivable_check;
 
 pub(crate) struct DerivableBuiltDefault;
 
-impl Check<crate::config::IdiomsConfig> for DerivableBuiltDefault {
-    fn id(&self) -> &'static str {
-        "derivable_built_default"
-    }
+define_derivable_check!(
+    DerivableBuiltDefault,
+    derivable_built_default,
+    check_source,
+    |name| format!(
+        "builder-backed Default for {name}: use #[derive(kithara_derive::BuiltDefault)]"
+    )
+);
 
-    fn run(&self, ctx: &Context<'_>) -> Result<Vec<Violation>> {
-        let config = &ctx.config.thresholds.derivable_built_default;
-        if !config.enabled {
-            return Ok(Vec::new());
-        }
-        ctx.scan.check_rust_files(ctx.scope, |path, relative, out| {
-            let source = ctx.scan.read_source(path)?;
-            let relative = relative.to_string_lossy();
-            for (name, line) in check_source(&source) {
-                let key = format!("{relative}:{line}:0");
-                let message = format!(
-                    "builder-backed Default for {name}: use #[derive(kithara_derive::BuiltDefault)]"
-                );
-                out.push(config.severity.violation(self.id(), key, message));
-            }
-            Ok(())
-        })
-    }
-}
-
-fn check_source(source: &str) -> Vec<(String, usize)> {
-    check_impls(source, "Default", |implementation| {
-        implementation.items.len() == 1
-            && implementation.items.iter().any(|item| {
-                matches!(item, ImplItem::Fn(function) if function.sig.ident == "default" && builder_build(&function.block.stmts))
-            })
-    })
+fn check_source(file: &syn::File) -> Vec<(String, usize)> {
+    super::derivable_support::default_impl_findings(file, builder_build)
 }
 
 fn builder_build(statements: &[Stmt]) -> bool {
@@ -56,7 +33,9 @@ fn builder_build(statements: &[Stmt]) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::check_source;
+    fn check_source(source: &str) -> Vec<(String, usize)> {
+        super::super::runner::parsed_findings(source, super::check_source)
+    }
 
     #[test]
     fn reports_plain_builder_default() {

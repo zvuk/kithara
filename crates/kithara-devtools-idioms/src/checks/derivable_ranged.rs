@@ -1,49 +1,26 @@
-use anyhow::Result;
-use kithara_devtools_ratchet::{
-    parse::{collect_scopes, self_ty_name},
-    violation::Violation,
-};
+use kithara_devtools_ratchet::parse::{collect_scopes, self_ty_name};
 use syn::{
     Expr, ExprMethodCall, Fields, ImplItem, ItemImpl, Lit, Path, RangeLimits, Token, Type, UnOp,
     punctuated::Punctuated,
     visit::{self, Visit},
 };
 
-use super::{Check, Context};
+use super::runner::define_derivable_check;
 
 pub(crate) struct DerivableRanged;
 
-impl Check<crate::config::IdiomsConfig> for DerivableRanged {
-    fn id(&self) -> &'static str {
-        "derivable_ranged"
-    }
+define_derivable_check!(
+    DerivableRanged,
+    derivable_ranged,
+    check_source,
+    |name| format!(
+        "bounded newtype {name}: replace manual bounds with #[derive(Ranged)]; choose clamp only for a knob"
+    )
+);
 
-    fn run(&self, ctx: &Context<'_>) -> Result<Vec<Violation>> {
-        let config = &ctx.config.thresholds.derivable_ranged;
-        if !config.enabled {
-            return Ok(Vec::new());
-        }
-        ctx.scan.check_rust_files(ctx.scope, |path, relative, out| {
-            let source = ctx.scan.read_source(path)?;
-            let relative = relative.to_string_lossy();
-            for (name, line) in check_source(&source) {
-                let key = format!("{relative}:{line}:0");
-                let message = format!(
-                    "bounded newtype {name}: replace manual bounds with #[derive(Ranged)]; choose clamp only for a knob"
-                );
-                out.push(config.severity.violation(self.id(), key, message));
-            }
-            Ok(())
-        })
-    }
-}
-
-fn check_source(source: &str) -> Vec<(String, usize)> {
-    let Ok(file) = syn::parse_file(source) else {
-        return Vec::new();
-    };
+fn check_source(file: &syn::File) -> Vec<(String, usize)> {
     let mut out = Vec::new();
-    for scope in collect_scopes(&file) {
+    for scope in collect_scopes(file) {
         for item in scope.structs {
             let line = item.ident.span().start().line;
             let Fields::Unnamed(fields) = &item.fields else {
@@ -216,7 +193,9 @@ impl<'ast> Visit<'ast> for RangeScan<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::check_source;
+    fn check_source(source: &str) -> Vec<(String, usize)> {
+        super::super::runner::parsed_findings(source, super::check_source)
+    }
 
     /// The shape `Tempo` had before the derive: a bound pair plus a
     /// `contains` check in the constructor.

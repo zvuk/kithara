@@ -55,4 +55,7 @@
         item_height: 34.0,
         marker_width: 3.0,
     ),
+    wave: (
+        hit_tone: (lightness: 0.95, chroma: 0.6),
+    ),
 )

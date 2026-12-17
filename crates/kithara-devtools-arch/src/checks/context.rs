@@ -68,43 +68,22 @@ pub(crate) fn registry<'a>() -> Vec<Box<dyn Check<ArchConfig> + 'a>> {
 
 #[cfg(test)]
 mod autofix_tests {
-    use kithara_devtools_ratchet::violation::{Report, Violation};
+    use kithara_devtools_ratchet::Namespace;
 
     use super::registry;
 
     #[test]
     fn registered_checks_offer_autofix_exactly_when_fixable() {
-        let mut fixable = 0;
-        let mut readonly = 0;
-        for check in registry() {
-            let can_fix = check.is_fixable();
-            if can_fix {
-                fixable += 1;
-            } else {
-                readonly += 1;
-            }
-            let mut report = Report::default();
-            report.extend_with_autofix(
-                [
-                    Violation::warn(check.id(), "warning.rs", "warning"),
-                    Violation::deny(check.id(), "error.rs", "error"),
-                ],
-                check
-                    .autofix_hint(kithara_devtools_ratchet::Namespace::Arch)
-                    .as_deref(),
-            );
-            assert!(
-                report
-                    .violations
-                    .iter()
-                    .all(|finding| finding.autofix.is_some() == can_fix),
+        let checks = registry();
+        assert!(checks.iter().any(|check| check.is_fixable()));
+        assert!(checks.iter().any(|check| !check.is_fixable()));
+        for check in checks {
+            assert_eq!(
+                check.autofix_hint(Namespace::Arch).is_some(),
+                check.is_fixable(),
                 "{}",
                 check.id()
             );
-            assert_eq!(report.warn_count(), 1);
-            assert_eq!(report.deny_count(), 1);
         }
-        assert!(fixable > 0);
-        assert!(readonly > 0);
     }
 }

@@ -1,50 +1,27 @@
 use std::collections::BTreeMap;
 
-use anyhow::Result;
-use kithara_devtools_ratchet::{
-    parse::{collect_scopes, self_ty_name},
-    violation::Violation,
-};
+use kithara_devtools_ratchet::parse::{collect_scopes, self_ty_name};
 use syn::{Expr, ImplItem, ItemImpl, Stmt};
 
-use super::{Check, Context};
+use super::runner::define_derivable_check;
 
 pub(crate) struct DerivableSkinWalk;
 
 type TraversalKey = (Vec<String>, String);
 type TraversalLines = (Option<usize>, Option<usize>);
 
-impl Check<crate::config::IdiomsConfig> for DerivableSkinWalk {
-    fn id(&self) -> &'static str {
-        "derivable_skin_walk"
-    }
+define_derivable_check!(
+    DerivableSkinWalk,
+    derivable_skin_walk,
+    check_source,
+    |name| format!(
+        "structural skin traversal for {name}: replace manual Frames/Roles impls with #[derive(SkinWalk)]"
+    )
+);
 
-    fn run(&self, ctx: &Context<'_>) -> Result<Vec<Violation>> {
-        let config = &ctx.config.thresholds.derivable_skin_walk;
-        if !config.enabled {
-            return Ok(Vec::new());
-        }
-        ctx.scan.check_rust_files(ctx.scope, |path, relative, out| {
-            let source = ctx.scan.read_source(path)?;
-            let relative = relative.to_string_lossy();
-            for (name, line) in check_source(&source) {
-                let key = format!("{relative}:{line}:0");
-                let message = format!(
-                    "structural skin traversal for {name}: replace manual Frames/Roles impls with #[derive(SkinWalk)]"
-                );
-                out.push(config.severity.violation(self.id(), key, message));
-            }
-            Ok(())
-        })
-    }
-}
-
-fn check_source(source: &str) -> Vec<(String, usize)> {
-    let Ok(file) = syn::parse_file(source) else {
-        return Vec::new();
-    };
+fn check_source(file: &syn::File) -> Vec<(String, usize)> {
     let mut candidates = BTreeMap::<TraversalKey, TraversalLines>::new();
-    for scope in collect_scopes(&file) {
+    for scope in collect_scopes(file) {
         for implementation in scope.impls {
             let Some((trait_path, _)) = &implementation.trait_ else {
                 continue;
@@ -100,7 +77,9 @@ fn is_projection(implementation: &ItemImpl) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::check_source;
+    fn check_source(source: &str) -> Vec<(String, usize)> {
+        super::super::runner::parsed_findings(source, super::check_source)
+    }
 
     #[test]
     fn finds_paired_structural_traversal() {

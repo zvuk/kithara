@@ -72,6 +72,7 @@ impl<S, O: HostOwner<S>> Platform<S, O> {
         let (dispatcher, state, route) = crate::session::web::spawn::<S, O>(
             root,
             view,
+            stream.output_device,
             channel_config,
             output,
             settings,

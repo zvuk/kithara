@@ -13,12 +13,22 @@ mod consts {
 
 /// Returns whether the backend stopped its hardware output for idle suspension.
 pub(crate) trait StreamControl {
+    /// Consumes a route-change notification on the session owner: a lost device
+    /// displaces a pinned selection, a configuration change only reopens the route.
+    fn take_route_change(&mut self) -> Option<kithara_play::RouteChangeReason> {
+        None
+    }
+
     fn suspend(&mut self) -> Result<bool, String> {
         Ok(false)
     }
 }
 
 impl<T: StreamControl> StreamControl for Box<T> {
+    fn take_route_change(&mut self) -> Option<kithara_play::RouteChangeReason> {
+        (**self).take_route_change()
+    }
+
     fn suspend(&mut self) -> Result<bool, String> {
         (**self).suspend()
     }
@@ -84,6 +94,19 @@ pub(crate) fn sync_stream_activity<T: StreamControl, S>(
     deck_demand: bool,
     held: bool,
 ) -> Result<(), super::SessionError> {
+    if let Some(SessionStream::Realtime { _backend: backend }) = &mut state.stream
+        && let Some(reason) = backend.take_route_change()
+    {
+        state.record_route_change(reason);
+        if reason == kithara_play::RouteChangeReason::OldDeviceUnavailable {
+            state.pending_fallback = matches!(
+                state.output_device.requested,
+                crate::OutputDeviceSelection::Named(_)
+            );
+            state.output_device.unavailable();
+        }
+        return invalidate_audio_route(state, "output route changed");
+    }
     if !matches!(
         state.output_phase,
         OutputPhase::Running | OutputPhase::Suspended
@@ -116,6 +139,12 @@ pub(crate) fn sync_stream_activity<T: StreamControl, S>(
     if !suspended {
         return resume_suspended_output(state);
     }
+    suspend_output(state)
+}
+
+fn suspend_output<T: StreamControl, S>(
+    state: &mut SessionState<T, S>,
+) -> Result<(), super::SessionError> {
     if let Some(SessionStream::Realtime { _backend: backend }) = &mut state.stream {
         match backend.suspend() {
             Ok(true) => {

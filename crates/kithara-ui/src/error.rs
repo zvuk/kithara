@@ -35,6 +35,13 @@ pub enum UiDocError {
     },
     #[error("{origin}: invalid skin color {value:?}; expected #RRGGBB or #RRGGBBAA")]
     BadColor { origin: SourceUri, value: String },
+    #[error("{origin}: invalid skin metric {field} = {value}: {reason}")]
+    BadSkinMetric {
+        field: &'static str,
+        origin: SourceUri,
+        reason: &'static str,
+        value: f32,
+    },
     #[cfg(feature = "render")]
     #[error(transparent)]
     Text(#[from] crate::shaping::TextError),

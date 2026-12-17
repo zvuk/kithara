@@ -1,5 +1,5 @@
 use anyhow::{Context as _, Result};
-use kithara_devtools_ratchet::{parse::count_items, violation::Violation, walker::relative_to};
+use kithara_devtools_ratchet::{parse::count_items, violation::Violation};
 
 use super::{Check, Context};
 
@@ -20,36 +20,27 @@ impl Check<crate::config::ArchConfig> for FileDensity {
 
     fn run(&self, ctx: &Context<'_>) -> Result<Vec<Violation>> {
         let cfg = &ctx.config.thresholds.file_density;
-        let mut violations = Vec::new();
-
-        for path in ctx.scan.rs_files(ctx.scope)?.iter() {
-            let Some(parsed) = ctx.parsed_file(path) else {
-                continue;
-            };
-            let file = &parsed;
+        super::runner::run_parsed_files(ctx, |_path, rel, file, violations| {
             let stats = count_items(file);
             if stats.fns < cfg.min_fns_to_evaluate {
-                continue;
+                return Ok(());
             }
             let denom = u32::try_from(stats.types.max(1))
                 .context("file_density: types count overflows u32")?;
             let numer =
                 u32::try_from(stats.fns).context("file_density: fns count overflows u32")?;
             let ratio = f64::from(numer) / f64::from(denom);
-            let key = relative_to(ctx.workspace_root, path)
-                .to_string_lossy()
-                .replace('\\', "/");
             let msg = format!(
                 "{} fns / {} types (ratio {:.1})",
                 stats.fns, stats.types, ratio
             );
             if ratio >= cfg.deny_fns_per_type {
-                violations.push(Violation::deny(consts::ID, key, msg));
+                violations.push(Violation::deny(consts::ID, rel.to_owned(), msg));
             } else if ratio >= cfg.warn_fns_per_type {
-                violations.push(Violation::warn(consts::ID, key, msg));
+                violations.push(Violation::warn(consts::ID, rel.to_owned(), msg));
             }
-        }
-        Ok(violations)
+            Ok(())
+        })
     }
 }
 

@@ -1,11 +1,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use anyhow::Result;
-use kithara_devtools_ratchet::{
-    suppress::Suppressions,
-    violation::Violation,
-    walker::{compile_globs, matches_any, relative_to},
-};
+use kithara_devtools_ratchet::{suppress::Suppressions, violation::Violation};
 use quote::ToTokens;
 use syn::{Field, Fields, GenericArgument, Item, ItemStruct, PathArguments, Type, TypePath};
 
@@ -46,27 +42,20 @@ impl Check<crate::config::ArchConfig> for FieldPassthrough {
 
     fn run(&self, ctx: &Context<'_>) -> Result<Vec<Violation>> {
         let cfg = &ctx.config.thresholds.field_passthrough;
-        let exempt = compile_globs(&cfg.exempt_files);
         let mut all: Vec<StructDecl> = Vec::new();
         let mut suppressions: HashMap<String, Suppressions> = HashMap::new();
-        for path in ctx.scan.rs_files(ctx.scope)?.iter() {
-            let rel = relative_to(ctx.workspace_root, path);
-            if matches_any(&exempt, rel) {
-                continue;
-            }
-            let Some((src, file)) = ctx.parsed_source(path) else {
-                continue;
-            };
-            let src = src.as_str();
-            let file = &file;
-            let rel_str = rel.to_string_lossy().replace('\\', "/");
-            suppressions.insert(rel_str.clone(), Suppressions::parse(src));
-            collect_structs(&rel_str, &file.items, &mut all, cfg);
-        }
+        let _ = super::runner::run_exempt_parsed_sources(
+            ctx,
+            &cfg.exempt_files,
+            |_path, rel, src, file, _violations| {
+                suppressions.insert(rel.to_owned(), Suppressions::parse(src));
+                collect_structs(rel, &file.items, &mut all, cfg);
+                Ok(())
+            },
+        )?;
         let mut out = Vec::new();
         emit_violations(&all, &suppressions, &mut out, cfg);
-        out.sort_by(|a, b| a.key.cmp(&b.key));
-        Ok(out)
+        Ok(super::runner::sort_by_key(out))
     }
 }
 

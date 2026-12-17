@@ -135,7 +135,7 @@ impl RackHost {
                 .settings(settings)
                 .build()
                 .channel_config(),
-            |context, rate, decks, _previous| {
+            |context, rate, decks, _previous, _output_device| {
                 crate::session::offline::mock::start(context, rate, decks)
             },
         );
