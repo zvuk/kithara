@@ -13,8 +13,8 @@ pub(crate) enum SettingsMsg {
         key: &'static str,
         value: WriteValue,
     },
-    /// RESET of the section the window stands on.
-    Reset,
+    /// RESET of the section whose own row asked for it.
+    Reset { section: &'static str },
 }
 
 /// All GUI events flow through this enum.

@@ -1,32 +1,16 @@
-use kithara::ui::{
-    render::{Node, ReadValue, Scope},
-    view::ViewState,
-};
+use kithara::ui::render::{Node, ReadValue, Scope};
 
-use crate::{
-    document::preferences::admitted,
-    engine::EngineSnapshot,
-    gui::settings::{Settings, consts::SECTION, sections},
-};
+use crate::{document::preferences::admitted, engine::EngineSnapshot, gui::settings::Settings};
 
 /// What `settings.*` answers, one node per endpoint family.
 pub(crate) struct SettingsNode<'a> {
     settings: &'a Settings,
     snapshot: &'a EngineSnapshot,
-    view: &'a ViewState,
 }
 
 impl<'a> SettingsNode<'a> {
-    pub(in crate::gui) fn new(
-        settings: &'a Settings,
-        snapshot: &'a EngineSnapshot,
-        view: &'a ViewState,
-    ) -> Self {
-        Self {
-            settings,
-            snapshot,
-            view,
-        }
+    pub(in crate::gui) fn new(settings: &'a Settings, snapshot: &'a EngineSnapshot) -> Self {
+        Self { settings, snapshot }
     }
 }
 
@@ -38,16 +22,8 @@ impl<'a, 'b: 'a> Node<'a> for &'a SettingsNode<'b> {
             "value" => self.settings.read(admitted?, self.snapshot),
             "text" => Some(ReadValue::Text(self.settings.text(admitted?)?)),
             "refusal" => Some(ReadValue::Text(self.settings.refusal(admitted?))),
-            "restart_pending" => Some(ReadValue::Bool(self.settings.pending(admitted?))),
+            "restart_pending_hidden" => Some(ReadValue::Bool(!self.settings.pending(admitted?))),
             "plugin_label_hidden" => Some(ReadValue::Bool(!self.settings.plugin_head(key?))),
-            "reset_enabled" => Some(ReadValue::Bool(
-                self.settings.resettable(
-                    self.view
-                        .page(SECTION)
-                        .unwrap_or_else(|| sections::opening()),
-                    self.snapshot,
-                ),
-            )),
             _ => None,
         };
         Some(Box::new(SettingsLeaf(answer)))

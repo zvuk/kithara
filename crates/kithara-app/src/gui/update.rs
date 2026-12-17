@@ -13,7 +13,6 @@ use super::{
     app::Kithara,
     deck::{self, DeckMsg},
     message::{Message, SettingsMsg},
-    settings::{SECTION, opening},
     subscription::subscription_config,
     ui,
 };
@@ -35,14 +34,9 @@ pub(crate) fn update(state: &mut Kithara, message: Message) -> Task<Message> {
             let applied = state.settings.write(key, &value, &snapshot);
             applied.map_or_else(Task::none, |message| update(state, message))
         }
-        Message::Settings(SettingsMsg::Reset) => {
-            let section = state
-                .ui
-                .view()
-                .page(SECTION)
-                .map_or_else(|| opening().to_owned(), str::to_owned);
+        Message::Settings(SettingsMsg::Reset { section }) => {
             let mut tasks: Vec<Task<Message>> = Vec::new();
-            for message in state.settings.reset(&section) {
+            for message in state.settings.reset(section) {
                 tasks.push(update(state, message));
             }
             Task::batch(tasks)

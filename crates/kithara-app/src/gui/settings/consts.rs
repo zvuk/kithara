@@ -2,9 +2,6 @@
 
 use super::sections::Section;
 
-/// The state the settings window turns its section pages on.
-pub(crate) const SECTION: &str = "/settings-section";
-
 pub(crate) const SECTIONS: &[Section] = &[
     Section {
         id: "audio",

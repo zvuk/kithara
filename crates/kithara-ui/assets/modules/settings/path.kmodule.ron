@@ -23,7 +23,7 @@
             Spacer(id: "gap", size: (w: Fill, h: Fill)),
             Optional(
                 id: "notice",
-                hidden: Model(id: "settings.restart_pending", with: { "key": "$key" }),
+                hidden: Model(id: "settings.restart_pending_hidden", with: { "key": "$key" }),
                 child: Text(id: "notice-text", style: MicroLabel, color: Warning, label: "@settings.restart"),
             ),
             Glyph(id: "icon", icon: Folder, size: (w: Fixed(16.0), h: Fixed(16.0))),

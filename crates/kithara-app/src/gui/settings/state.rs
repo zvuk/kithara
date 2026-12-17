@@ -89,12 +89,6 @@ impl Settings {
         self.pending.contains(key)
     }
 
-    /// Whether a section holds a preference, and so may be reset.
-    pub(in crate::gui) fn resettable(&self, section: &str, snapshot: &EngineSnapshot) -> bool {
-        Self::section(section)
-            .is_some_and(|section| section.keys.iter().any(|key| self.written(key, snapshot)))
-    }
-
     /// Whether the list labels this section as the head of the plugin block.
     pub(in crate::gui) fn plugin_head(&self, key: &str) -> bool {
         self.plugin_head.as_deref() == Some(key)
@@ -159,17 +153,6 @@ impl Settings {
             .or_else(|| read_path(&self.base, key))
             .cloned()
             .or_else(|| admitted(key).map(|admitted| Value::from(admitted.default)))
-    }
-
-    /// Whether a key holds a preference, which the app's own writes count as.
-    fn written(&self, key: &'static str, snapshot: &EngineSnapshot) -> bool {
-        if read_path(&self.patch, key).is_some() {
-            return true;
-        }
-        match (live(key, snapshot), self.configured(key)) {
-            (Some(in_force), Some(configured)) => in_force != configured,
-            _ => false,
-        }
     }
 
     fn refresh(&mut self) {

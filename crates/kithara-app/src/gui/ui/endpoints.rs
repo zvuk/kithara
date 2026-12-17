@@ -3,7 +3,10 @@ use kithara::ui::{
     registry::{EndpointCategory, EndpointDesc, EndpointRegistry, ValueKind},
 };
 
-use crate::document::preferences::{KEYS, Shape};
+use crate::{
+    document::preferences::{KEYS, Shape},
+    gui::settings::SECTIONS,
+};
 
 struct Endpoint {
     scopes: &'static [&'static str],
@@ -882,7 +885,7 @@ fn settings_endpoints() -> Vec<Registration> {
         ),
         keyed(
             EndpointCategory::Model,
-            "settings.restart_pending".to_owned(),
+            "settings.restart_pending_hidden".to_owned(),
             ValueKind::Bool,
         ),
         keyed(
@@ -890,17 +893,14 @@ fn settings_endpoints() -> Vec<Registration> {
             "settings.plugin_label_hidden".to_owned(),
             ValueKind::Bool,
         ),
-        Registration {
-            category: EndpointCategory::Model,
-            id: EndpointId("settings.reset_enabled".to_owned()),
-            desc: EndpointDesc::new(ValueKind::Bool),
-        },
-        Registration {
-            category: EndpointCategory::Command,
-            id: EndpointId("settings.reset".to_owned()),
-            desc: EndpointDesc::new(ValueKind::Trigger),
-        },
     ];
+    for section in SECTIONS {
+        endpoints.push(keyed(
+            EndpointCategory::Command,
+            format!("settings.set.{}", section.id),
+            ValueKind::Trigger,
+        ));
+    }
     for admitted in KEYS {
         endpoints.push(keyed(
             EndpointCategory::Model,

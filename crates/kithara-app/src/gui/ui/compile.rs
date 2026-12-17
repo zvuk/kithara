@@ -23,8 +23,6 @@ use crate::gui::{app::Kithara, message::Message, reads::ReadRoot};
 
 /// The compiled UI plus the host-owned view state it reads back. Both
 /// deck layouts are compiled once; the top bar picks which one renders.
-#[derive(fieldwork::Fieldwork)]
-#[fieldwork(opt_in)]
 pub(crate) struct AppUi {
     pub(crate) cache: ViewCache,
     /// Decodes the decks' covers off the UI thread.
@@ -40,7 +38,6 @@ pub(crate) struct AppUi {
     single: CompiledUi,
     /// State the documents keep for themselves, which no endpoint of this
     /// application declares or answers.
-    #[field(get, vis = "pub(in crate::gui)")]
     view: ViewState,
 }
 

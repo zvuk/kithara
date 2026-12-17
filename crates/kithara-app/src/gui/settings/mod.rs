@@ -10,9 +10,8 @@ mod state;
 #[cfg_attr(not(target_arch = "wasm32"), path = "native.rs")]
 mod platform;
 
-pub(crate) use consts::{SECTION, SECTIONS};
+pub(crate) use consts::SECTIONS;
 pub(crate) use node::SettingsNode;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use platform::Writer;
-pub(in crate::gui) use sections::opening;
 pub(crate) use state::Settings;

@@ -295,8 +295,8 @@ fn the_settings_playback_section_binds_the_crossfade_value_and_unit() {
     let bindings = controls(&ui);
     let unit = bindings
         .iter()
-        .find(|(path, _)| *path == "bar/settings/detail/settings-playback/crossfade-unit")
-        .unwrap_or_else(|| panic!("the playback unit control stands: {bindings:?}"));
+        .find(|(path, _)| *path == "bar/settings/detail/settings-transport/crossfade-unit")
+        .unwrap_or_else(|| panic!("the transport unit control stands: {bindings:?}"));
     assert_eq!(
         unit.1,
         [
@@ -306,7 +306,7 @@ fn the_settings_playback_section_binds_the_crossfade_value_and_unit() {
     );
     let value = bindings
         .iter()
-        .find(|(path, _)| *path == "bar/settings/detail/settings-playback/crossfade-value")
+        .find(|(path, _)| *path == "bar/settings/detail/settings-transport/crossfade-value")
         .unwrap_or_else(|| panic!("the crossfade value stands: {bindings:?}"));
     assert_eq!(value.1, ["mix.crossfade_duration_value"]);
     let mut numeric_readout = false;
@@ -318,7 +318,7 @@ fn the_settings_playback_section_binds_the_crossfade_value_and_unit() {
             spec: ControlSpec::Segmented { items },
             ..
         } = node
-            && ui.resolve(*path) == "bar/settings/detail/settings-playback/crossfade-unit"
+            && ui.resolve(*path) == "bar/settings/detail/settings-transport/crossfade-unit"
         {
             assert_eq!(
                 items.iter().map(|id| ui.resolve(*id)).collect::<Vec<_>>(),
@@ -342,7 +342,7 @@ fn the_settings_playback_section_binds_the_crossfade_value_and_unit() {
             read: Some(read),
             ..
         } = node
-            && ui.resolve(*path) == "bar/settings/detail/settings-playback/value"
+            && ui.resolve(*path) == "bar/settings/detail/settings-transport/value"
         {
             assert_eq!(ui.resolve(read.key), "mix.crossfade_duration_value");
             numeric_readout = true;
@@ -2590,6 +2590,7 @@ mod answered {
                         })
             }
             "deck.eq.mode" => matches!(answer, Some(Message::SetEqMode(_))),
+            _ if id.starts_with("settings.") => matches!(answer, Some(Message::Settings(_))),
             _ => {
                 let Some(Message::Deck(target, msg)) = answer else {
                     return false;

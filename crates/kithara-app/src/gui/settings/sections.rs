@@ -13,11 +13,3 @@ pub(in crate::gui) struct Section {
     /// The preference keys its rows write, in the order they are seated.
     pub(in crate::gui) keys: &'static [&'static str],
 }
-
-/// The section the window opens on, which is the first one that seats a row.
-pub(in crate::gui) fn opening() -> &'static str {
-    super::consts::SECTIONS
-        .iter()
-        .find(|section| !section.keys.is_empty())
-        .map_or(super::consts::SECTIONS[0].id, |section| section.id)
-}

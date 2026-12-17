@@ -17,7 +17,6 @@
                     color: Muted,
                     label: "@settings.plugins",
                     size: (w: Fill, h: Fixed(24.0)),
-                    pad_x: 16.0,
                 ),
             ),
             NavItem(

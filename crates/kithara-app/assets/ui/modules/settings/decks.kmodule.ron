@@ -8,8 +8,9 @@
         id: "rows",
         size: (w: Fill, h: Shrink),
         children: [
-            Include(id: "group", source: "settings/group.kmodule.ron", with: { "label": "@settings.decks.waveform" }),
-            Include(id: "fold", source: "settings/number.kmodule.ron", with: { "key": "app.waveform_fold", "label": "@settings.decks.fold", "unit": "" }),
+            Include(id: "group", source: "group.kmodule.ron", with: { "label": "@settings.decks.waveform" }),
+            Include(id: "fold", source: "number.kmodule.ron", with: { "key": "app.waveform_fold", "label": "@settings.decks.fold", "unit": "" }),
+            Include(id: "reset", source: "action.kmodule.ron", with: { "key": "settings-decks", "label": "@settings.reset", "action": "@settings.reset" }),
         ],
     ),
 )

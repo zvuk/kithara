@@ -91,7 +91,7 @@ pub(crate) fn run(app: Studio) -> Result<(), RunError> {
             .text(package.text())
             .decorations(false)
             .min_size(min_size)
-            .ui_config(&ui_config)
+            .settings(&ui_config)
             .title("Kithara - DJ Studio")
             .build(),
         size,

@@ -69,7 +69,7 @@ impl<'a> ReadRoot<'a> {
             clock: ClockNode::new(&cache.master_bpm, f64::from(snapshot.tempo)),
             engine,
             library: LibraryNode::new(&state.library, !Kithara::PICKS_FOLDERS),
-            settings: SettingsNode::new(&state.settings, snapshot, state.ui.view()),
+            settings: SettingsNode::new(&state.settings, snapshot),
             source: SourcesNode::new(&state.library, &snapshot.track_facts),
             broadcast: BroadcastNode::new(
                 snapshot.broadcast.is_on_air,
@@ -163,7 +163,6 @@ mod tests {
 
     struct Fixture {
         settings: Settings,
-        view: ::kithara::ui::view::ViewState,
         eq_mode: EqMode,
         library: Library,
         facts: std::collections::BTreeMap<String, TrackFacts>,
@@ -179,7 +178,6 @@ mod tests {
         fn new(tempos: [&str; 2]) -> Self {
             Self {
                 settings: test_fixture::bare_settings(),
-                view: ::kithara::ui::view::ViewState::default(),
                 library: test_fixture::mount(
                     None,
                     vec![StartupSource::registered(vec!["dropped.mp3".to_string()])],
@@ -220,7 +218,7 @@ mod tests {
 
             ReadRoot {
                 audio: AudioNode::new(shown),
-                settings: SettingsNode::new(&self.settings, shown, &self.view),
+                settings: SettingsNode::new(&self.settings, shown),
                 decks,
                 clock: ClockNode::new("124.00", 124.0),
                 library: LibraryNode::new(&self.library, true),

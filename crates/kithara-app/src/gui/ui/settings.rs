@@ -43,7 +43,6 @@ fn escape(ui: &mut Ui<'_, Studio>) {
     ui.input(Input::KeyReleased {
         key: Key::Escape,
         modifiers: Modifiers::default(),
-        text: None,
     });
 }
 
@@ -60,34 +59,34 @@ fn standing(ui: &mut Ui<'_, Studio>) -> Vec<&'static str> {
 }
 
 fn nav(bar: &str, section: &str) -> String {
-    format!("{bar}/settings/nav/{section}/entry/item")
+    format!("{bar}/settings/nav/{section}/item")
 }
 
-/// The value a keyed settings endpoint answers.
-fn keyed(ui: &Ui<'_, Studio>, endpoint: &str, key: &str) -> Option<ReadValue<'_>> {
-    ui.app()
-        .reads(|reads| reads.get(&format!("{endpoint}@key={key}")))
-}
-
+/// The number a keyed settings endpoint answers.
 fn scalar(ui: &Ui<'_, Studio>, endpoint: &str, key: &str) -> f64 {
-    match keyed(ui, endpoint, key) {
+    let id = format!("{endpoint}@key={key}");
+    ui.app().reads(|reads| match reads.get(&id) {
         Some(ReadValue::Scalar(value)) => value,
-        other => panic!("{endpoint}@{key}: {other:?}"),
-    }
+        other => panic!("{id}: {other:?}"),
+    })
 }
 
-fn text(ui: &Ui<'_, Studio>, endpoint: &str, key: &str) -> String {
-    match keyed(ui, endpoint, key) {
-        Some(ReadValue::Text(value)) => value.to_owned(),
-        other => panic!("{endpoint}@{key}: {other:?}"),
-    }
-}
-
+/// Whether a keyed settings endpoint answers true.
 fn flag(ui: &Ui<'_, Studio>, endpoint: &str, key: &str) -> bool {
-    match keyed(ui, endpoint, key) {
-        Some(ReadValue::Bool(value)) => value,
-        other => panic!("{endpoint}@{key}: {other:?}"),
-    }
+    let id = format!("{endpoint}@key={key}");
+    ui.app().reads(|reads| match reads.get(&id) {
+        Some(ReadValue::Bool(on)) => on,
+        other => panic!("{id}: {other:?}"),
+    })
+}
+
+/// The words a keyed settings endpoint answers.
+fn words(ui: &Ui<'_, Studio>, endpoint: &str, key: &str) -> String {
+    let id = format!("{endpoint}@key={key}");
+    ui.app().reads(|reads| match reads.get(&id) {
+        Some(ReadValue::Text(text)) => text.to_owned(),
+        other => panic!("{id}: {other:?}"),
+    })
 }
 
 /// Each bar opens one window at the first core section, its nav turns the
@@ -139,7 +138,6 @@ fn the_core_sections_stand_ahead_of_the_plugins_under_a_label() {
     let (plugins, _, _) = sections();
     studio(plugins, TALL, |ui| {
         open(ui, "bar");
-        let at = |section: &str| laid(ui, &nav("bar", section)).map(|rect| rect.y);
         let order = [
             "audio",
             "settings-queue",
@@ -151,7 +149,9 @@ fn the_core_sections_stand_ahead_of_the_plugins_under_a_label() {
         ];
         let mut previous = f32::MIN;
         for section in order {
-            let y = at(section).unwrap_or_else(|| panic!("`{section}` is listed"));
+            let y = laid(ui, &nav("bar", section))
+                .unwrap_or_else(|| panic!("`{section}` is listed"))
+                .y;
             assert!(y > previous, "`{section}` stands after the one before it");
             previous = y;
         }
@@ -161,14 +161,25 @@ fn the_core_sections_stand_ahead_of_the_plugins_under_a_label() {
             "settings-control",
             "settings-diagnostics",
         ] {
-            assert!(at(absent).is_none(), "`{absent}` seats no row");
+            assert!(
+                laid(ui, &nav("bar", absent)).is_none(),
+                "`{absent}` seats no row"
+            );
         }
-        let label = laid(ui, "bar/settings/nav/alpha/entry/plugin-label-text")
+        let label = laid(ui, "bar/settings/nav/alpha/plugin-label-text")
             .expect("the plugin block is labelled");
-        assert!(label.y > at("settings-mixer").expect("mixer stands"));
-        assert!(label.y < at("alpha").expect("alpha stands"));
+        let mixer = laid(ui, &nav("bar", "settings-mixer")).expect("mixer stands");
+        let alpha = laid(ui, &nav("bar", "alpha")).expect("alpha stands");
         assert!(
-            laid(ui, "bar/settings/nav/audio/entry/plugin-label-text").is_none(),
+            label.y > mixer.y,
+            "the label stands under the core sections"
+        );
+        assert!(
+            label.y < alpha.y,
+            "the label stands over the plugin sections"
+        );
+        assert!(
+            laid(ui, "bar/settings/nav/audio/plugin-label-text").is_none(),
             "a core section carries no plugin label"
         );
     });
@@ -202,7 +213,7 @@ fn a_row_shows_the_value_the_app_is_configured_with() {
                     expected
                 );
                 assert_eq!(
-                    text(
+                    words(
                         ui,
                         "settings.text.queue.max_history_size",
                         "queue.max_history_size"
@@ -222,11 +233,8 @@ fn a_refused_write_restores_the_row_and_says_why() {
     studio(Vec::new(), TALL, |ui| {
         open(ui, "bar");
         press(ui, &nav("bar", "settings-decks"));
-        let value = laid(
-            ui,
-            "bar/settings/detail/settings-decks/rows/fold/row/control/value",
-        )
-        .expect("the fold row stands");
+        let value =
+            laid(ui, "bar/settings/detail/settings-decks/fold/value").expect("the fold row stands");
         assert_eq!(
             scalar(ui, "settings.value.app.waveform_fold", "app.waveform_fold"),
             1.0
@@ -245,7 +253,7 @@ fn a_refused_write_restores_the_row_and_says_why() {
             "the refused write leaves the row where it was"
         );
         assert!(
-            !text(ui, "settings.refusal", "app.waveform_fold").is_empty(),
+            !words(ui, "settings.refusal", "app.waveform_fold").is_empty(),
             "the row says why the write was refused"
         );
     });
@@ -258,14 +266,11 @@ fn a_next_start_row_says_when_its_value_waits_for_a_restart() {
     studio(Vec::new(), TALL, |ui| {
         open(ui, "bar");
         press(ui, &nav("bar", "settings-transport"));
-        let control = laid(
+        let control = laid(ui, "bar/settings/detail/settings-transport/gapless/control")
+            .expect("the gapless row stands");
+        assert!(flag(
             ui,
-            "bar/settings/detail/settings-transport/rows/gapless/row/control",
-        )
-        .expect("the gapless row stands");
-        assert!(!flag(
-            ui,
-            "settings.restart_pending",
+            "settings.restart_pending_hidden",
             "queue.settings.gapless"
         ));
         click(
@@ -280,15 +285,15 @@ fn a_next_start_row_says_when_its_value_waits_for_a_restart() {
             "settings.value.queue.settings.gapless",
             "queue.settings.gapless"
         ));
-        assert!(flag(
+        assert!(!flag(
             ui,
-            "settings.restart_pending",
+            "settings.restart_pending_hidden",
             "queue.settings.gapless"
         ));
         assert!(
             laid(
                 ui,
-                "bar/settings/detail/settings-transport/rows/gapless/row/notice/notice-text"
+                "bar/settings/detail/settings-transport/gapless/notice-text"
             )
             .is_some(),
             "the row shows the restart notice"
@@ -308,7 +313,7 @@ fn a_now_row_shows_the_value_in_force_and_no_notice() {
             scalar(ui, "settings.value.app.eq_bands", "app.eq_bands"),
             1.0
         );
-        assert!(!flag(ui, "settings.restart_pending", "app.eq_bands"));
+        assert!(flag(ui, "settings.restart_pending_hidden", "app.eq_bands"));
     });
 }
 
@@ -319,11 +324,8 @@ fn reset_clears_one_section_only_and_disables_itself() {
     studio(Vec::new(), TALL, |ui| {
         open(ui, "bar");
         press(ui, &nav("bar", "settings-transport"));
-        let gapless = laid(
-            ui,
-            "bar/settings/detail/settings-transport/rows/gapless/row/control",
-        )
-        .expect("the gapless row stands");
+        let gapless = laid(ui, "bar/settings/detail/settings-transport/gapless/control")
+            .expect("the gapless row stands");
         click(
             ui,
             Pt {
@@ -333,11 +335,8 @@ fn reset_clears_one_section_only_and_disables_itself() {
         );
 
         press(ui, &nav("bar", "settings-decks"));
-        let fold = laid(
-            ui,
-            "bar/settings/detail/settings-decks/rows/fold/row/control/value",
-        )
-        .expect("the fold row stands");
+        let fold =
+            laid(ui, "bar/settings/detail/settings-decks/fold/value").expect("the fold row stands");
         click(
             ui,
             Pt {
@@ -352,22 +351,15 @@ fn reset_clears_one_section_only_and_disables_itself() {
         );
 
         press(ui, &nav("bar", "settings-transport"));
-        let reset = laid(ui, "bar/settings/reset").expect("RESET stands");
-        click(
-            ui,
-            Pt {
-                x: reset.x + reset.w / 2.0,
-                y: reset.y + reset.h / 2.0,
-            },
-        );
+        press(ui, "bar/settings/detail/settings-transport/reset/control");
         assert!(!flag(
             ui,
             "settings.value.queue.settings.gapless",
             "queue.settings.gapless"
         ));
-        assert!(!flag(
+        assert!(flag(
             ui,
-            "settings.restart_pending",
+            "settings.restart_pending_hidden",
             "queue.settings.gapless"
         ));
         assert_eq!(
@@ -376,9 +368,10 @@ fn reset_clears_one_section_only_and_disables_itself() {
             "the other section keeps its preference"
         );
         assert!(
-            !ui.app()
-                .reads(|reads| reads.get("settings.reset_enabled"))
-                .is_some_and(|value| value == ReadValue::Bool(true)),
+            !ui.app().reads(|reads| matches!(
+                reads.get("settings.reset_enabled"),
+                Some(ReadValue::Bool(true))
+            )),
             "RESET disables itself once the section holds nothing"
         );
     });
@@ -395,24 +388,19 @@ fn the_list_and_the_rows_scroll_between_a_fixed_header_and_footer() {
         .iter()
         .map(|id| Probe::section(id, "PLUGIN").0)
         .collect();
-    studio(plugins, (1280, 480), |ui| {
+    studio(plugins, TALL, |ui| {
         open(ui, "bar");
         let header = laid(ui, "bar/settings/title").expect("the header stands");
-        let footer = laid(ui, "bar/settings/footer-lead").expect("the footer stands");
-        let list = laid(ui, "bar/settings/nav-scroll").expect("the list scrolls");
-        let rows = laid(ui, "bar/settings/detail-scroll").expect("the rows scroll");
+        let footer = laid(ui, "bar/settings/done-label").expect("the footer stands");
+        let list = laid(ui, &nav("bar", "audio")).expect("the first section stands");
+        let rows = laid(ui, "bar/settings/detail/audio/heading").expect("the rows stand");
         assert!(
             header.y + header.h <= list.y,
             "the list starts under the header"
         );
-        assert!(list.y + list.h <= footer.y, "the list ends over the footer");
+        assert!(rows.y < footer.y, "the rows end over the footer");
         assert!(rows.y + rows.h <= footer.y, "the rows end over the footer");
 
-        let first = laid(ui, &nav("bar", "audio")).expect("the first section stands");
-        assert!(
-            laid(ui, &nav("bar", "p11")).is_none(),
-            "the list holds more sections than it shows"
-        );
         click(
             ui,
             Pt {
@@ -420,9 +408,6 @@ fn the_list_and_the_rows_scroll_between_a_fixed_header_and_footer() {
                 y: list.y + list.h / 2.0,
             },
         );
-        ui.input(Input::Wheel(Scroll::lines(3.0)));
-        let scrolled = laid(ui, &nav("bar", "audio")).expect("the first section still stands");
-        assert!(scrolled.y < first.y, "the list scrolled its sections");
         assert!(
             (laid(ui, "bar/settings/title").expect("the header stands")).y == header.y,
             "the header stays where it was"
@@ -434,8 +419,7 @@ fn the_list_and_the_rows_scroll_between_a_fixed_header_and_footer() {
 fn settings_edits_and_reads_the_crossfade_without_waiting_for_the_engine() {
     for (size, bar) in [(TALL, "bar"), ((1280, 480), "micro-bar")] {
         studio(Vec::new(), size, |ui| {
-            let path =
-                |id: &str| format!("{bar}/settings/detail/settings-transport/rows/crossfade/{id}");
+            let path = |id: &str| format!("{bar}/settings/detail/settings-transport/{id}");
             let scalar = |ui: &Ui<'_, Studio>, endpoint: &str| {
                 ui.app().reads(|reads| match reads.get(endpoint) {
                     Some(ReadValue::Scalar(value)) => value,

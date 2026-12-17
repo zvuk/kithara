@@ -182,6 +182,8 @@ fn builtin_catalog_holds_exactly_the_declared_entries() {
         ("menu.toggle.mono", "Mono output"),
         ("menu.toggle.record_set", "Record set"),
         ("menu.broadcast", "Broadcast"),
+        ("settings.choose", "CHOOSE"),
+        ("settings.restart", "RESTART"),
     ];
 
     let expected: BTreeMap<&str, &str> = BUILTIN_ENTRIES.iter().copied().collect();

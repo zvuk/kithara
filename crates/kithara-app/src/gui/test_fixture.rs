@@ -326,6 +326,7 @@ pub(super) mod retained {
     };
     use arc_swap::ArcSwap;
     use kithara_app_library::{BranchNode, Endpoint, Registration, SECTIONS, SourcePage};
+    use tempfile::TempDir;
 
     use super::{Calls, Probe, boot};
     use crate::{engine::EngineSnapshot, gui::retained::Studio};

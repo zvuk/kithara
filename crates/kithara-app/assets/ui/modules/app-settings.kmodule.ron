@@ -62,23 +62,23 @@
                             frame: (top: false, right: true, bottom: false, left: false),
                             frame_color: Line,
                             children: [
-                                Column(
-                                    id: "nav-list",
-                                    size: (w: Fill, h: Fill),
-                                    gap: 0.0,
-                                    pad_y: 8.0,
-                                    children: [
-                                        Scroll(
-                                            id: "nav-scroll",
-                                            size: (w: Fill, h: Fill),
-                                            child: Slot(
+                                Scroll(
+                                    id: "nav-scroll",
+                                    size: (w: Fill, h: Fixed(280.0)),
+                                    child: Column(
+                                        id: "nav-list",
+                                        size: (w: Fill, h: Shrink),
+                                        gap: 0.0,
+                                        pad_y: 8.0,
+                                        children: [
+                                            Slot(
                                                 id: "nav",
                                                 from: "sections",
                                                 each: Include(source: "settings/nav-item.kmodule.ron"),
                                                 size: (w: Fill, h: Shrink),
                                             ),
-                                        ),
-                                    ],
+                                        ],
+                                    ),
                                 ),
                                 Row(
                                     id: "version-cell",
@@ -132,13 +132,6 @@
                                             size: (w: Shrink, h: Fill),
                                             gap: 6.0,
                                             children: [
-                                                Button(
-                                                    id: "reset",
-                                                    size: (w: Shrink, h: Fixed(30.0)),
-                                                    label: "@settings.reset",
-                                                    read: Model(id: "settings.reset_enabled"),
-                                                    write: Command(id: "settings.reset"),
-                                                ),
                                                 Pressable(
                                                     id: "done",
                                                     press: View(id: "/settings", set: Off),

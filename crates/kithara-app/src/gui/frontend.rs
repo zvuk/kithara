@@ -108,6 +108,7 @@ impl Boot {
             #[cfg(not(target_arch = "wasm32"))]
             explorer,
         ];
+        let registered: Vec<_> = registered.into_iter().chain(plugins).collect();
         let plugin_head = registered
             .iter()
             .find(|registration| {
@@ -117,7 +118,6 @@ impl Boot {
             })
             .map(|registration| registration.page().id.to_string());
         let settings = settings.with_plugin_head(plugin_head);
-        let registered: Vec<_> = registered.into_iter().chain(plugins).collect();
         let package = Package::load(
             package,
             SourceAdditions::new(&registered),
