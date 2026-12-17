@@ -7,6 +7,7 @@ use kithara_assets::{
 use kithara_bufpool::HasPool;
 use kithara_download::Downloader;
 use kithara_events::EventBus;
+use kithara_net::NetError;
 use kithara_platform::{CancelScope, CancelToken, sync::Arc, time::sleep, tokio};
 use kithara_storage::{ResourceStatus, StorageError};
 use kithara_stream::{PlayheadState, SourceError as StreamSourceError, StreamType};
@@ -312,7 +313,16 @@ where
         peer.cache(&inner).await;
         drop(handle);
         if let ResourceStatus::Failed(reason) = inner.asset.reader.status() {
-            return Err(StreamSourceError::other(std::io::Error::other(reason)));
+            let error = inner
+                .resource_lease
+                .as_ref()
+                .and_then(ResourceLease::failure_cause)
+                .and_then(|cause| cause.downcast_ref::<NetError>().cloned())
+                .map_or_else(
+                    || StreamSourceError::other(std::io::Error::other(reason)),
+                    StreamSourceError::Net,
+                );
+            return Err(error);
         }
         if inner.source.cancel.is_cancelled()
             && matches!(inner.asset.reader.status(), ResourceStatus::Active)

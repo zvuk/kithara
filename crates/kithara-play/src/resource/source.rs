@@ -229,7 +229,7 @@ async fn collect_playlist(
 enum Classification {
     File { url: Url },
     Hls { url: Url, playlist: Bytes },
-    Error(String),
+    Error(FileIoError),
 }
 
 /// The feed a session publishes its classification on. The token is shared
@@ -355,11 +355,14 @@ where
                         response: None,
                     });
                 }
-                Some(Classification::Error(message)) => {
+                Some(Classification::Error(reason)) => {
                     drop(reservation);
-                    return Err(DecodeError::Io {
-                        source: std::io::Error::other(message),
-                    });
+                    return Err(reason.cause.map_or_else(
+                        || DecodeError::Io {
+                            source: std::io::Error::other(reason.message),
+                        },
+                        |net| network_error(*net),
+                    ));
                 }
                 None => {
                     drop(reservation);
@@ -443,7 +446,7 @@ where
         let playlist = match collect_playlist(response, prefix).await {
             Ok(playlist) => playlist,
             Err(error) => {
-                let _ = classification_tx.send(Some(Classification::Error(error.to_string())));
+                let _ = classification_tx.send(Some(Classification::Error(file_io_error(&error))));
                 return Err(error);
             }
         };
@@ -468,6 +471,13 @@ where
     })
 }
 
+fn file_io_error(error: &DecodeError) -> FileIoError {
+    find_net_cause(error).map_or_else(
+        || FileIoError::from(error.to_string()),
+        |net| FileIoError::net(net.to_string(), net.clone()),
+    )
+}
+
 /// Ends a probe that failed before it could classify the source. The reserved
 /// file session takes the failure the way its own first fetch would have, so
 /// every lease sharing the resource and the file bus carry the typed cause,
@@ -480,14 +490,11 @@ fn fail_probe<S>(
 where
     S: HasPool<u8> + Send + Sync + 'static,
 {
-    let reason = find_net_cause(&error).map_or_else(
-        || FileIoError::from(error.to_string()),
-        |net| FileIoError::net(net.to_string(), net.clone()),
-    );
+    let reason = file_io_error(&error);
     if let Some(reservation) = reservation {
-        reservation.fail(reason);
+        reservation.fail(reason.clone());
     }
-    let _ = classification_tx.send(Some(Classification::Error(error.to_string())));
+    let _ = classification_tx.send(Some(Classification::Error(reason)));
     error
 }
 
