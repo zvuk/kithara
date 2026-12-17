@@ -1,6 +1,9 @@
 use std::num::NonZeroU32;
 
-use kithara_dsp::filter::{FilterError, OnePoleLowPass};
+use kithara_dsp::{
+    envelope::AttackPoles,
+    filter::{FilterError, OnePoleLowPass},
+};
 use num_traits::ToPrimitive;
 
 use crate::consts;
@@ -8,19 +11,15 @@ use crate::consts;
 /// Cascaded attack poles and a fixed first-pole release, with reduction-averaged make-up.
 #[derive(Debug)]
 pub(super) struct Dynamics {
-    reduction: [f64; 2],
+    reduction: AttackPoles,
     makeup: OnePoleLowPass<1>,
-    attack_step: f64,
-    release_step: f64,
 }
 
 impl Dynamics {
     pub(super) fn new(rate: NonZeroU32) -> Result<Self, FilterError> {
         let mut state = Self {
-            reduction: [0.0; 2],
+            reduction: AttackPoles::new(0.0, 0.0),
             makeup: OnePoleLowPass::new(makeup_coefficient(rate))?,
-            attack_step: 0.0,
-            release_step: 0.0,
         };
         state.retune(rate)?;
         Ok(state)
@@ -29,34 +28,25 @@ impl Dynamics {
     pub(super) fn retune(&mut self, rate: NonZeroU32) -> Result<(), FilterError> {
         self.makeup.retune(makeup_coefficient(rate))?;
         let seconds_per_frame = f64::from(rate.get()).recip();
-        self.attack_step = -(-consts::GLUE_ATTACK_POLE_FACTOR * seconds_per_frame
+        let attack_step = -(-consts::GLUE_ATTACK_POLE_FACTOR * seconds_per_frame
             / consts::GLUE_ATTACK_SECONDS)
             .exp_m1();
-        self.release_step =
+        let release_step =
             -(-10.0_f64.ln() * seconds_per_frame / consts::GLUE_RELEASE_SECONDS).exp_m1();
+        self.reduction.retune(attack_step, release_step);
         Ok(())
     }
 
     pub(super) fn reset(&mut self) {
-        self.reduction = [0.0; 2];
+        self.reduction.reset();
         self.makeup.reset();
     }
 
     /// `None` marks settled neutral gain, allowing the owner to reset and copy input bits.
     pub(super) fn gain(&mut self, peak: f64, amount: f64) -> Result<Option<f32>, FilterError> {
-        let requested = reduction_db(peak, amount);
-        let step = if requested > self.reduction[0] {
-            self.attack_step
-        } else {
-            self.release_step
-        };
-        self.reduction[0] += step * (requested - self.reduction[0]);
-        if self.reduction[0] < self.reduction[1] {
-            self.reduction[1] = self.reduction[0];
-        } else {
-            self.reduction[1] += self.attack_step * (self.reduction[0] - self.reduction[1]);
-        }
-        let applied = self.reduction[1];
+        let mut request = [reduction_db(peak, amount)];
+        self.reduction.process(&mut request);
+        let applied = self.reduction.applied();
         let mut makeup = [applied.to_f32().expect("reduction is bounded to 0..=6 dB")];
         self.makeup.process(&mut [&mut makeup[..]], 0..1)?;
         let makeup = f64::from(makeup[0]).clamp(0.0, consts::GLUE_MAX_REDUCTION_DB);
@@ -134,17 +124,16 @@ mod tests {
         for _ in 0..hz * 3 / 100 {
             let _ = state.gain(1.0, 1.0).unwrap();
         }
-        assert!((state.reduction[1] / 6.0 - (1.0 - (-1.0_f64).exp())).abs() < 0.002);
+        assert!((state.reduction.applied() / 6.0 - (1.0 - (-1.0_f64).exp())).abs() < 0.002);
         for _ in 0..hz / 2 {
             let _ = state.gain(1.0, 1.0).unwrap();
-            assert!(state.reduction[1] <= 6.0);
+            assert!(state.reduction.applied() <= 6.0);
         }
-        let settled = state.reduction[1];
+        let settled = state.reduction.applied();
         for _ in 0..hz / 4 {
             let _ = state.gain(0.0, 1.0).unwrap();
-            assert_eq!(state.reduction[1], state.reduction[0]);
         }
-        assert!((state.reduction[1] / settled - 0.1).abs() < 0.001);
+        assert!((state.reduction.applied() / settled - 0.1).abs() < 0.001);
     }
 
     #[kithara::test]
@@ -155,7 +144,7 @@ mod tests {
         let step = -(-0.001_f64).exp_m1();
         for peak in std::iter::repeat_n(1.0, 2000).chain(std::iter::repeat_n(0.0, 7000)) {
             let gain = state.gain(peak, 1.0).unwrap().expect("active Amount");
-            let applied = state.reduction[1];
+            let applied = state.reduction.applied();
             average += step * (applied - average);
             let actual_makeup = 20.0 * f64::from(gain).log10() + applied;
             assert!((actual_makeup - average).abs() < 0.001);
@@ -170,7 +159,7 @@ mod tests {
         let step = -(-1.0 / 48_000.0_f64).exp_m1();
         for _ in 0..480 {
             let gain = state.gain(1.0, 0.25).unwrap().expect("active Amount");
-            let applied = state.reduction[1];
+            let applied = state.reduction.applied();
             average += step * (applied - average);
             let actual_db = 20.0 * f64::from(gain).log10();
             assert!((actual_db - (average - applied)).abs() < 0.0001);
