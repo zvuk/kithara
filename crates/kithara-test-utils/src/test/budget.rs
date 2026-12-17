@@ -174,7 +174,9 @@ mod tests {
         }
     }
 
-    #[kithara::test(tokio)]
+    /// A tie is deterministic only on the virtual clock: on the real clock,
+    /// time passes between the two reads.
+    #[kithara::test(native, tokio, flash(true), feature = "flash")]
     async fn a_ready_result_wins_a_tie_with_the_budget() {
         let output = within_budget(Duration::ZERO, std::future::ready(7)).await;
         assert!(matches!(output, Ok(7)));
