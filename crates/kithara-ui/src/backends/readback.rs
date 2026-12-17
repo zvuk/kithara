@@ -31,9 +31,6 @@ pub(crate) fn read_back(
     size: (u32, u32),
     out: &mut Vec<u8>,
 ) -> Result<(), String> {
-    device
-        .poll(PollType::Wait)
-        .map_err(|error| format!("poll prior render: {error}"))?;
     let (width, height) = size;
     let unpadded = width * 4;
     let padded = unpadded.div_ceil(256) * 256;
