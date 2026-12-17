@@ -1,12 +1,7 @@
 use anyhow::Result;
-use kithara_devtools_ratchet::{
-    suppress::Suppressions,
-    violation::Violation,
-    walker::{compile_globs, matches_any, relative_to},
-};
+use kithara_devtools_ratchet::{suppress::Suppressions, violation::Violation};
 use syn::{
-    Expr, ExprAwait, ExprBlock, ExprCall, ExprMethodCall, ExprPath, Local, Pat, PatIdent, Path,
-    Stmt,
+    Expr, ExprAwait, ExprBlock, ExprCall, ExprMethodCall, ExprPath, Local, Stmt,
     spanned::Spanned,
     visit::{self, Visit},
 };
@@ -62,31 +57,20 @@ impl Check<crate::config::IdiomsConfig> for AwaitUnderGuard {
 
     fn run(&self, ctx: &Context<'_>) -> Result<Vec<Violation>> {
         let cfg = &ctx.config.thresholds.await_under_guard;
-        let exempt = compile_globs(&cfg.exempt_files);
-        let mut violations = Vec::new();
-        for path in ctx.scan.rs_files(ctx.scope)?.iter() {
-            let rel_path = relative_to(ctx.workspace_root, path).to_path_buf();
-            let rel = rel_path.to_string_lossy().replace('\\', "/");
-            if matches_any(&exempt, std::path::Path::new(&rel)) {
-                continue;
-            }
+        super::runner::run_exempt_rs_files(ctx, &cfg.exempt_files, |path, rel, file, violations| {
             let Ok(source) = std::fs::read_to_string(path) else {
-                continue;
-            };
-            let Ok(file) = ctx.scan.parse_file(path) else {
-                continue;
+                return Ok(());
             };
             let suppress = Suppressions::parse(&source);
             let mut v = AwaitVisitor {
-                rel: &rel,
+                rel,
                 suppress: &suppress,
                 guards: Vec::new(),
-                out: &mut violations,
+                out: violations,
             };
-            v.visit_file(&file);
-        }
-        violations.sort_by(|a, b| a.key.cmp(&b.key));
-        Ok(violations)
+            v.visit_file(file);
+            Ok(())
+        })
     }
 }
 
@@ -180,7 +164,7 @@ impl AwaitVisitor<'_> {
 /// `let <ident> = <expr>.<method>()` where method acquires a sync lock —
 /// returns the registered guard binding.
 fn guard_from_local(local: &Local) -> Option<ActiveGuard> {
-    let ident = pat_ident_name(&local.pat)?;
+    let ident = super::pat_ident_string(&local.pat, true)?;
     let init = local.init.as_ref()?;
     let mc = method_call_at_tail(&init.expr)?;
     let method = mc.method.to_string();
@@ -203,7 +187,7 @@ fn drop_call_target(e: &Expr) -> Option<String> {
     let Expr::Path(ExprPath { path, .. }) = &**func else {
         return None;
     };
-    if !path_ends_with(path, "drop") {
+    if !super::path_ends_with(path, "drop") {
         return None;
     }
     if args.len() != 1 {
@@ -215,17 +199,6 @@ fn drop_call_target(e: &Expr) -> Option<String> {
         return Some(p.segments[0].ident.to_string());
     }
     None
-}
-
-fn pat_ident_name(p: &Pat) -> Option<String> {
-    match p {
-        Pat::Ident(PatIdent {
-            ident,
-            subpat: None,
-            ..
-        }) => Some(ident.to_string()),
-        _ => None,
-    }
 }
 
 /// Drill through `?` and final `.method()` to reach the tail method call.
@@ -242,12 +215,6 @@ fn is_sync_lock_method(name: &str) -> bool {
         name,
         "lock" | "lock_sync" | "read" | "write" | "upgradable_read"
     )
-}
-
-fn path_ends_with(path: &Path, name: &str) -> bool {
-    path.segments
-        .last()
-        .is_some_and(|seg| seg.ident == name && seg.arguments.is_none())
 }
 
 #[cfg(test)]

@@ -1,9 +1,6 @@
 use anyhow::Result;
 use kithara_devtools_ratchet::{
-    exclude::attrs_have_test_marker,
-    suppress::Suppressions,
-    violation::Violation,
-    walker::{compile_globs, matches_any, relative_to},
+    exclude::attrs_have_test_marker, suppress::Suppressions, violation::Violation,
 };
 use syn::{
     Attribute, Expr, Field, FnArg, ImplItemFn, ItemConst, ItemFn, ItemMod, ItemStatic, ItemStruct,
@@ -62,31 +59,26 @@ impl Check<crate::config::IdiomsConfig> for RetryFallback {
 
     fn run(&self, ctx: &Context<'_>) -> Result<Vec<Violation>> {
         let cfg = &ctx.config.thresholds.retry_fallback;
-        let exempt = compile_globs(&cfg.exempt_files);
-        let mut violations = Vec::new();
-        for path in ctx.scan.rs_files(ctx.scope)?.iter() {
-            let rel_path = relative_to(ctx.workspace_root, path).to_path_buf();
-            let rel = rel_path.to_string_lossy().replace('\\', "/");
-            if matches_any(&exempt, std::path::Path::new(&rel)) {
-                continue;
-            }
-            let Ok(source) = std::fs::read_to_string(path) else {
-                continue;
-            };
-            let Ok(file) = ctx.scan.parse_file(path) else {
-                continue;
-            };
-            let suppress = Suppressions::parse(&source);
-            let mut v = IdentVisitor {
-                cfg,
-                rel: &rel,
-                suppress: &suppress,
-                out: &mut violations,
-                inside_test_mod: false,
-            };
-            v.visit_file(&file);
-        }
-        Ok(violations)
+        super::runner::run_exempt_suppress(
+            ctx,
+            &cfg.exempt_files,
+            super::runner::ExemptSuppressOpts {
+                normalize_match: true,
+                sort: false,
+                suppress: super::runner::SuppressSource::DiskOptional,
+            },
+            |rel, file, suppress, violations| {
+                let mut v = IdentVisitor {
+                    cfg,
+                    suppress,
+                    rel,
+                    out: violations,
+                    inside_test_mod: false,
+                };
+                v.visit_file(file);
+                Ok(())
+            },
+        )
     }
 }
 
@@ -344,9 +336,9 @@ mod tests {
         let mut out = Vec::new();
         let mut v = IdentVisitor {
             cfg: &cfg,
-            rel: "test.rs",
             suppress: &suppress,
             out: &mut out,
+            rel: "test.rs",
             inside_test_mod: false,
         };
         v.visit_file(&file);

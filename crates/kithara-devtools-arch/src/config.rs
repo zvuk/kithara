@@ -159,11 +159,12 @@ pub(crate) struct MultiConstructorThreshold {
     pub(crate) exempt_files: Vec<String>,
 }
 
+fn owned_strings(items: &[&str]) -> Vec<String> {
+    items.iter().copied().map(str::to_string).collect()
+}
+
 fn default_canonical_ctor_names() -> Vec<String> {
-    ["new", "default"]
-        .iter()
-        .map(|s| (*s).to_string())
-        .collect()
+    owned_strings(&["new", "default"])
 }
 
 impl Default for MultiConstructorThreshold {
@@ -194,9 +195,7 @@ const fn default_field_passthrough_max_depth() -> usize {
 }
 
 fn default_transparent_wrappers() -> Vec<String> {
-    ["Arc", "Rc", "Box", "RefCell", "Cell", "Mutex", "RwLock"]
-        .map(String::from)
-        .to_vec()
+    owned_strings(&["Arc", "Rc", "Box", "RefCell", "Cell", "Mutex", "RwLock"])
 }
 
 impl Default for FieldPassthroughThreshold {
@@ -281,10 +280,7 @@ impl Default for RedundantReexportThreshold {
 }
 
 fn default_redundant_reexport_detect() -> Vec<String> {
-    ["explicit_duplicate", "associated_type_leak"]
-        .iter()
-        .map(|s| (*s).to_string())
-        .collect()
+    owned_strings(&["explicit_duplicate", "associated_type_leak"])
 }
 
 #[derive(Debug, Deserialize, Clone)]
@@ -428,7 +424,7 @@ impl Default for GodStructThreshold {
 }
 
 fn default_std_traits() -> Vec<String> {
-    [
+    owned_strings(&[
         "Drop",
         "Default",
         "Clone",
@@ -490,10 +486,7 @@ fn default_std_traits() -> Vec<String> {
         "Send",
         "Sync",
         "Unpin",
-    ]
-    .iter()
-    .map(|s| (*s).to_string())
-    .collect()
+    ])
 }
 
 #[derive(Debug, Deserialize, Clone)]
@@ -702,12 +695,9 @@ impl Default for DeadExportsThreshold {
 }
 
 fn default_dead_exports_kinds() -> Vec<String> {
-    [
+    owned_strings(&[
         "fn", "method", "const", "static", "type", "struct", "enum", "trait",
-    ]
-    .iter()
-    .map(|s| (*s).to_string())
-    .collect()
+    ])
 }
 
 #[derive(Debug, Deserialize, Clone)]
@@ -744,14 +734,14 @@ impl Default for TraitImplCountThreshold {
 }
 
 fn default_shared_state_patterns() -> Vec<String> {
-    vec![
-        "Arc<Mutex<".to_string(),
-        "Arc<RwLock<".to_string(),
-        "Arc<parking_lot::Mutex<".to_string(),
-        "Arc<parking_lot::RwLock<".to_string(),
-        "Arc<tokio::sync::Mutex<".to_string(),
-        "Arc<tokio::sync::RwLock<".to_string(),
-    ]
+    owned_strings(&[
+        "Arc<Mutex<",
+        "Arc<RwLock<",
+        "Arc<parking_lot::Mutex<",
+        "Arc<parking_lot::RwLock<",
+        "Arc<tokio::sync::Mutex<",
+        "Arc<tokio::sync::RwLock<",
+    ])
 }
 
 #[derive(Debug, Deserialize, Clone)]
@@ -863,10 +853,7 @@ impl Default for SingleWordFilenamesThreshold {
 }
 
 fn default_single_word_exempt_filenames() -> Vec<String> {
-    ["mod.rs", "lib.rs", "main.rs", "build.rs"]
-        .iter()
-        .map(|s| (*s).to_string())
-        .collect()
+    owned_strings(&["mod.rs", "lib.rs", "main.rs", "build.rs"])
 }
 
 #[derive(Debug, Deserialize, Clone)]
@@ -927,7 +914,7 @@ impl Default for RedundantAccessorsThreshold {
 }
 
 fn default_mutable_handle_types() -> Vec<String> {
-    [
+    owned_strings(&[
         "AtomicBool",
         "AtomicI8",
         "AtomicI16",
@@ -949,14 +936,11 @@ fn default_mutable_handle_types() -> Vec<String> {
         "Notify",
         "Semaphore",
         "Condvar",
-    ]
-    .iter()
-    .map(|s| (*s).to_string())
-    .collect()
+    ])
 }
 
 fn default_writer_methods() -> Vec<String> {
-    [
+    owned_strings(&[
         "store",
         "swap",
         "fetch_add",
@@ -983,10 +967,7 @@ fn default_writer_methods() -> Vec<String> {
         "notify_one",
         "notify_all",
         "notify_waiters",
-    ]
-    .iter()
-    .map(|s| (*s).to_string())
-    .collect()
+    ])
 }
 
 #[derive(Debug, Deserialize, Clone)]

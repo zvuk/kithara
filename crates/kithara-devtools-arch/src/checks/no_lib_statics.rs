@@ -4,7 +4,6 @@ use anyhow::Result;
 use kithara_devtools_ratchet::{
     exclude::{attrs_are_test_only, item_is_test_only},
     violation::Violation,
-    walker::relative_to,
 };
 use syn::{Item, ItemMacro, Type};
 
@@ -28,20 +27,13 @@ impl Check<crate::config::ArchConfig> for NoLibStatics {
     fn run(&self, ctx: &Context<'_>) -> Result<Vec<Violation>> {
         let cfg = &ctx.config.thresholds.no_lib_statics;
         let exempt: BTreeSet<&str> = cfg.exempt_crates.iter().map(String::as_str).collect();
-        let mut violations = Vec::new();
-
-        for path in ctx.scan.rs_files(ctx.scope)?.iter() {
-            let rel = relative_to(ctx.workspace_root, path);
-            let key = rel.to_string_lossy().replace('\\', "/");
-            if is_main_or_bin(rel) || crate_is_exempt(rel, &exempt) {
-                continue;
+        super::runner::run_parsed_files(ctx, |_path, rel, file, violations| {
+            let rel_path = std::path::Path::new(rel);
+            if is_main_or_bin(rel_path) || crate_is_exempt(rel_path, &exempt) {
+                return Ok(());
             }
-            let Some(parsed) = ctx.parsed_file(path) else {
-                continue;
-            };
-            let file = &parsed;
             if attrs_are_test_only(&file.attrs) {
-                continue;
+                return Ok(());
             }
             let mut hits: Vec<String> = Vec::new();
             walk(&file.items, &mut hits);
@@ -49,15 +41,15 @@ impl Check<crate::config::ArchConfig> for NoLibStatics {
             for label in hits {
                 violations.push(Violation::warn(
                     consts::ID,
-                    format!("{key}::{label}"),
+                    format!("{rel}::{label}"),
                     format!(
                         "{label}: hidden global in library code; pass the singleton \
                          from the top of the app via config / constructor"
                     ),
                 ));
             }
-        }
-        Ok(violations)
+            Ok(())
+        })
     }
 }
 

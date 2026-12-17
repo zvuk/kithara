@@ -1,11 +1,9 @@
 use anyhow::Result;
-use kithara_devtools_ratchet::{
-    suppress::Suppressions, violation::Violation, walker::compile_globs,
-};
+use kithara_devtools_ratchet::violation::Violation;
 
 use super::{
     Check, Context,
-    struct_index::{LiteralSite, WorkspaceStructIndex, build_index, full_literal_sites},
+    struct_index::{LiteralSite, WorkspaceStructIndex},
 };
 
 pub(crate) mod consts {
@@ -21,35 +19,20 @@ impl Check<crate::config::ArchConfig> for FieldAlwaysEqualsOtherField {
 
     fn run(&self, ctx: &Context<'_>) -> Result<Vec<Violation>> {
         let cfg = &ctx.config.thresholds.field_always_equals_other_field;
-        let exempt = compile_globs(&cfg.exempt_files);
-        let idx = build_index(ctx, &exempt)?;
-        let mut out = Vec::new();
-        emit(&idx, cfg.min_call_sites, &mut out);
-        out.sort_by(|a, b| a.key.cmp(&b.key));
-        Ok(out)
+        super::runner::run_struct_index(ctx, &cfg.exempt_files, |idx, out| {
+            emit(idx, cfg.min_call_sites, out);
+        })
     }
 }
 
 fn emit(idx: &WorkspaceStructIndex, min_call_sites: usize, out: &mut Vec<Violation>) {
-    let empty = Suppressions::default();
-    for (identity, info) in &idx.structs {
+    super::runner::for_each_private_literal_struct(idx, min_call_sites, |info, full, sup| {
         let name = &info.name;
-        if info.is_pub {
-            continue;
-        }
-        let Some(sites) = idx.literals.get(identity) else {
-            continue;
-        };
-        let full = full_literal_sites(sites);
-        if full.len() < min_call_sites {
-            continue;
-        }
         for (i, a) in info.field_names.iter().enumerate() {
             for b in &info.field_names[i + 1..] {
-                let Some(sample) = pair_always_equal(a, b, &full) else {
+                let Some(sample) = pair_always_equal(a, b, full) else {
                     continue;
                 };
-                let sup = idx.suppressions.get(&info.rel).unwrap_or(&empty);
                 if sup.is_suppressed(info.line, consts::ID) {
                     continue;
                 }
@@ -66,7 +49,7 @@ fn emit(idx: &WorkspaceStructIndex, min_call_sites: usize, out: &mut Vec<Violati
                 ));
             }
         }
-    }
+    });
 }
 
 /// `Some(sample_expression_string)` if both fields are present and equal at
@@ -76,16 +59,13 @@ fn emit(idx: &WorkspaceStructIndex, min_call_sites: usize, out: &mut Vec<Violati
 fn pair_always_equal(a: &str, b: &str, sites: &[&LiteralSite]) -> Option<String> {
     let mut sample: Option<&str> = None;
     for site in sites {
-        let av = site.field_exprs.get(a)?;
-        let bv = site.field_exprs.get(b)?;
+        let av = super::runner::explicit_field(site, a)?;
+        let bv = super::runner::explicit_field(site, b)?;
         if av != bv {
             return None;
         }
-        if av == a || av == b {
-            return None;
-        }
         if sample.is_none() {
-            sample = Some(av.as_str());
+            sample = Some(av);
         }
     }
     sample.map(str::to_string)
@@ -134,6 +114,21 @@ mod tests {
             fn z(a: u32, b: u32) -> E { E { a, b, kind: 3 } }
         "#;
         assert_eq!(count(src, 3), 0);
+    }
+
+    #[test]
+    fn matching_pairs_can_vary_between_sites() {
+        let site = |value: &str| LiteralSite {
+            field_exprs: [("a".into(), value.into()), ("b".into(), value.into())].into(),
+            parent_fn: None,
+            has_rest: false,
+        };
+        let sites = [&site("first"), &site("second")];
+        assert_eq!(
+            pair_always_equal("a", "b", &sites).as_deref(),
+            Some("first")
+        );
+        assert_eq!(pair_always_equal("a", "b", &[&site("b")]), None);
     }
 
     #[test]

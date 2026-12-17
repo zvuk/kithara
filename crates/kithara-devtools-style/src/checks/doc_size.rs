@@ -4,10 +4,10 @@ use anyhow::Result;
 use kithara_devtools_ratchet::{
     ScanPolicy,
     violation::Violation,
-    walker::{compile_globs, matches_any, relative_to},
+    walker::{compile_globs, matches_any},
 };
 
-use super::{Check, Context};
+use super::{Check, Context, runner};
 use crate::config::DocSizeConfig;
 
 pub(crate) mod consts {
@@ -27,18 +27,10 @@ impl Check<crate::config::StyleConfig> for DocSize {
 
     fn run(&self, ctx: &Context<'_>) -> Result<Vec<Violation>> {
         let cfg = &ctx.config.thresholds.doc_size;
-        let mut violations = Vec::new();
-        for path in ctx.scan.text_files(ctx.scope)?.iter() {
-            let rel = relative_to(ctx.workspace_root, path)
-                .to_string_lossy()
-                .replace('\\', "/");
-            let Some(src) = ctx.scan.source(path) else {
-                continue;
-            };
-            violations.extend(scan_content(cfg, &rel, &src));
-        }
-        violations.sort_by(|a, b| a.key.cmp(&b.key));
-        Ok(violations)
+        runner::run_text_files(ctx, |_path, rel, src, out| {
+            out.extend(scan_content(cfg, rel, src));
+            Ok(())
+        })
     }
 }
 

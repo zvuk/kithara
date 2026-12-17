@@ -52,40 +52,39 @@ impl Check<crate::config::ArchConfig> for DspKernelRoutes {
 
     fn run(&self, ctx: &Context<'_>) -> Result<Violations> {
         let cfg = &ctx.config.thresholds.dsp_kernel_routes;
-        if !cfg.enabled {
-            return Ok(Vec::new());
-        }
-        let scoped = ctx.scan.rs_files(ctx.scope)?;
-        let mut violations = check_out_of_table_selection(ctx, &scoped)?;
-        let src = normalize_scope_path(&cfg.crate_src_dir);
-        let bench = normalize_scope_path(&cfg.bench_dir);
-        let table = normalize_scope_path(&cfg.route_table);
-        let tests = Path::new(&src)
-            .parent()
-            .map(|p| normalize_scope_path(&p.join("tests").to_string_lossy()));
-        let touches = |t: &str| scope_touches_path(ctx, t, &scoped);
-        let (src_in, bench_in, tests_in, table_in) = (
-            touches(&src),
-            touches(&bench),
-            tests.as_deref().is_some_and(touches),
-            touches(&table),
-        );
-        if bench_in || table_in {
-            check_bench_src_includes(ctx, &mut violations)?;
-        }
-        if !(table_in || src_in || tests_in || bench_in) {
-            return Ok(violations);
-        }
-        let Some(routes) = parse_table_routes(ctx, &table, &mut violations) else {
-            return Ok(violations);
-        };
-        if table_in || src_in || tests_in {
-            check_parity_coverage(ctx, &table, &routes, &mut violations)?;
-        }
-        if table_in || bench_in {
-            check_bench_coverage(ctx, &table, &routes, &mut violations)?;
-        }
-        Ok(violations)
+        super::runner::gated(cfg.enabled, || {
+            let scoped = ctx.scan.rs_files(ctx.scope)?;
+            let mut violations = check_out_of_table_selection(ctx, &scoped)?;
+            let src = normalize_scope_path(&cfg.crate_src_dir);
+            let bench = normalize_scope_path(&cfg.bench_dir);
+            let table = normalize_scope_path(&cfg.route_table);
+            let tests = Path::new(&src)
+                .parent()
+                .map(|p| normalize_scope_path(&p.join("tests").to_string_lossy()));
+            let touches = |t: &str| scope_touches_path(ctx, t, &scoped);
+            let (src_in, bench_in, tests_in, table_in) = (
+                touches(&src),
+                touches(&bench),
+                tests.as_deref().is_some_and(touches),
+                touches(&table),
+            );
+            if bench_in || table_in {
+                check_bench_src_includes(ctx, &mut violations)?;
+            }
+            if !(table_in || src_in || tests_in || bench_in) {
+                return Ok(violations);
+            }
+            let Some(routes) = parse_table_routes(ctx, &table, &mut violations) else {
+                return Ok(violations);
+            };
+            if table_in || src_in || tests_in {
+                check_parity_coverage(ctx, &table, &routes, &mut violations)?;
+            }
+            if table_in || bench_in {
+                check_bench_coverage(ctx, &table, &routes, &mut violations)?;
+            }
+            Ok(violations)
+        })
     }
 }
 

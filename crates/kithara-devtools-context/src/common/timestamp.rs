@@ -1,10 +1,30 @@
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use anyhow::Context as _;
+
+fn elapsed_unix_secs() -> Result<u64, std::time::SystemTimeError> {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_secs())
+}
+
+/// Seconds since the Unix epoch, or zero when the clock is before the epoch.
+#[must_use]
+pub fn unix_now_secs() -> u64 {
+    elapsed_unix_secs().unwrap_or(0)
+}
+
+/// Seconds since the Unix epoch.
+///
+/// # Errors
+/// Returns an error when the system clock is before the Unix epoch.
+pub fn unix_time_secs() -> anyhow::Result<u64> {
+    elapsed_unix_secs().context("system clock is before Unix epoch")
+}
+
 #[must_use]
 pub fn utc_timestamp() -> String {
-    let now = std::time::SystemTime::now();
-    let secs = now
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs();
+    let secs = elapsed_unix_secs().unwrap_or(0);
 
     let days = secs / 86400;
     let time_of_day = secs % 86400;

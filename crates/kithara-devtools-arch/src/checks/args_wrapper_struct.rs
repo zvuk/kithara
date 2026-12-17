@@ -1,11 +1,9 @@
 use anyhow::Result;
-use kithara_devtools_ratchet::{
-    suppress::Suppressions, violation::Violation, walker::compile_globs,
-};
+use kithara_devtools_ratchet::{suppress::Suppressions, violation::Violation};
 
 use super::{
     Check, Context,
-    struct_index::{WorkspaceStructIndex, build_index, unique_consumer},
+    struct_index::{WorkspaceStructIndex, unique_consumer},
 };
 
 pub(crate) mod consts {
@@ -21,12 +19,9 @@ impl Check<crate::config::ArchConfig> for ArgsWrapperStruct {
 
     fn run(&self, ctx: &Context<'_>) -> Result<Vec<Violation>> {
         let cfg = &ctx.config.thresholds.args_wrapper_struct;
-        let exempt = compile_globs(&cfg.exempt_files);
-        let idx = build_index(ctx, &exempt)?;
-        let mut out = Vec::new();
-        emit(&idx, cfg.min_fields, cfg.min_call_sites, &mut out);
-        out.sort_by(|a, b| a.key.cmp(&b.key));
-        Ok(out)
+        super::runner::run_struct_index(ctx, &cfg.exempt_files, |idx, out| {
+            emit(idx, cfg.min_fields, cfg.min_call_sites, out);
+        })
     }
 }
 

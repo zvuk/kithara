@@ -42,7 +42,9 @@ pub(crate) mod pointwise_loop;
 pub(crate) mod pure_collect_loop;
 mod registry;
 pub(crate) mod retry_fallback;
+mod runner;
 pub(crate) mod thin_wrapper_economy;
 
 pub use registry::RedundantAccessorsLookup;
 pub(crate) use registry::{Check, CheckPolicy, Context, Fixer, registry};
+pub(in crate::checks) use runner::{pat_ident_string, path_ends_with, single_ident_path};

@@ -8,8 +8,9 @@ use anyhow::{Context as _, Result};
 use kithara_devtools_ratchet::{
     exclude::item_attrs,
     fix::{FixOutcome, SourceRewriter},
+    parse::{path_segment_names, starts_uppercase},
     violation::Violation,
-    walker::{compile_globs, matches_any, relative_to},
+    walker::{compile_globs, matches_any},
 };
 use proc_macro2::{Spacing, TokenStream, TokenTree};
 use quote::ToTokens;
@@ -20,7 +21,7 @@ use syn::{
     visit::{self, Visit},
 };
 
-use super::{Check, Context, Fixer};
+use super::{Check, Context, Fixer, runner};
 use crate::config::QualifiedPathDepthConfig;
 
 pub(crate) mod consts {
@@ -72,24 +73,19 @@ impl Check<crate::config::StyleConfig> for QualifiedPathDepth {
 
     fn run(&self, ctx: &Context<'_>) -> Result<Vec<Violation>> {
         let cfg = &ctx.config.thresholds.qualified_path_depth;
-        let mut violations = Vec::new();
-        for path in ctx.scan.rs_files(ctx.scope)?.iter() {
-            let rel = relative(ctx.workspace_root, path);
-            if !cfg.covers(&rel) {
-                continue;
+        runner::run_rs_files(ctx, |_path, rel, file, out| {
+            if !cfg.covers(rel) {
+                return;
             }
-            let Ok(file) = ctx.scan.parse_file(path) else {
-                continue;
-            };
             let mut visitor = PathVisitor::default();
-            visitor.visit_file(&file);
+            visitor.visit_file(file);
             for found in visitor.found {
                 if found.gated || !is_deep(cfg, found.path) {
                     continue;
                 }
                 let printed = print_path(found.path);
                 let line = found.path.segments[0].ident.span().start().line;
-                violations.push(Violation::warn(
+                out.push(Violation::warn(
                     consts::ID,
                     format!("{rel}:{line}::{printed}"),
                     format!(
@@ -99,14 +95,12 @@ impl Check<crate::config::StyleConfig> for QualifiedPathDepth {
                     ),
                 ));
             }
-        }
-        violations.sort_by(|a, b| a.key.cmp(&b.key));
-        Ok(violations)
+        })
     }
 }
 
 fn relative(root: &FsPath, path: &FsPath) -> String {
-    relative_to(root, path).to_string_lossy().replace('\\', "/")
+    runner::relative_path(root, path)
 }
 
 /// What one file becomes, and the qualifications it keeps.
@@ -317,7 +311,7 @@ fn settle(proposed: Vec<Import>, skipped: &mut Vec<String>) -> BTreeMap<String, 
 
 /// The import that shortens one path, or why the path keeps its qualification.
 fn propose(scope: &Scope, path: &Path) -> Result<Import, String> {
-    let names = path_names(path);
+    let names = path_segment_names(path);
     let head = &names[0];
     let full_head = scope
         .resolve_head(head)
@@ -361,7 +355,7 @@ fn keep_from(names: &[String]) -> usize {
         .iter()
         .enumerate()
         .skip(1)
-        .find(|(_, name)| starts_upper(name))
+        .find(|(_, name)| starts_uppercase(name))
         .map_or(names.len() - 2, |(idx, _)| idx)
 }
 
@@ -483,7 +477,7 @@ impl Pass<'_> {
         let here = stack.len() - 1;
         stack[here].live.extend(visitor.attr_names);
         for found in &visitor.found {
-            let names = path_names(found.path);
+            let names = path_segment_names(found.path);
             let starts = path_starts(found.path);
             self.consider(&names, &starts, Some(found.path), stack, cutting);
         }
@@ -940,13 +934,6 @@ fn carries_arguments(path: &Path, keep: usize) -> bool {
         .any(|segment| !segment.arguments.is_none())
 }
 
-fn path_names(path: &Path) -> Vec<String> {
-    path.segments
-        .iter()
-        .map(|segment| segment.ident.to_string())
-        .collect()
-}
-
 fn path_starts(path: &Path) -> Vec<usize> {
     path.segments
         .iter()
@@ -954,12 +941,8 @@ fn path_starts(path: &Path) -> Vec<usize> {
         .collect()
 }
 
-fn starts_upper(name: &str) -> bool {
-    name.chars().next().is_some_and(char::is_uppercase)
-}
-
 fn print_path(path: &Path) -> String {
-    path_names(path).join("::")
+    path_segment_names(path).join("::")
 }
 
 /// The end of the file's last top-level `use`, where a new one can go. The
@@ -1220,7 +1203,7 @@ fn is_deep(cfg: &QualifiedPathDepthConfig, path: &Path) -> bool {
         return false;
     }
     let head = path.segments[0].ident.to_string();
-    !cfg.exempt_roots.contains(&head) && !starts_upper(&head)
+    !cfg.exempt_roots.contains(&head) && !starts_uppercase(&head)
 }
 
 impl QualifiedPathDepthConfig {
@@ -1259,13 +1242,23 @@ mod tests {
             .collect()
     }
 
+    fn rewrite_clean(src: &str) -> String {
+        let (out, skipped) = fix(src);
+        assert!(skipped.is_empty(), "skipped: {skipped:?}");
+        out
+    }
+
+    fn assert_unchanged_skipping(src: &str, reason: &str) {
+        let (out, skipped) = fix(src);
+        assert_eq!(out, src);
+        assert!(skipped.iter().any(|s| s.contains(reason)), "{skipped:?}");
+    }
+
     #[test]
     fn a_path_through_a_bound_module_becomes_the_item_it_names() {
         let src = "use iced::mouse;\nfn f() -> u8 {\n    mouse::Event::ButtonPressed\n}\n";
 
-        let (out, skipped) = fix(src);
-
-        assert!(skipped.is_empty(), "skipped: {skipped:?}");
+        let out = rewrite_clean(src);
         assert!(out.contains("use iced::mouse::Event;"), "{out}");
         assert!(out.contains("Event::ButtonPressed"), "{out}");
         assert!(!out.contains("mouse::Event::ButtonPressed"), "{out}");
@@ -1300,9 +1293,7 @@ mod tests {
     fn one_use_carries_every_import_it_was_the_road_to() {
         let src = "use iced::mouse;\nfn f() -> u8 {\n    mouse::Event::ButtonPressed;\n    mouse::click::Kind::Single\n}\n";
 
-        let (out, skipped) = fix(src);
-
-        assert!(skipped.is_empty(), "skipped: {skipped:?}");
+        let out = rewrite_clean(src);
         assert!(
             out.contains("use iced::mouse::{Event, click::Kind};"),
             "{out}"
@@ -1314,9 +1305,7 @@ mod tests {
         let src =
             "use iced::widget::canvas;\nfn f() -> canvas::Cache {\n    canvas::Cache::new()\n}\n";
 
-        let (out, skipped) = fix(src);
-
-        assert!(skipped.is_empty(), "skipped: {skipped:?}");
+        let out = rewrite_clean(src);
         assert!(out.contains("use iced::widget::canvas::Cache;"), "{out}");
         assert!(
             !out.contains("-> canvas::Cache"),
@@ -1329,9 +1318,7 @@ mod tests {
     fn a_path_through_a_crate_the_file_already_names_resolves_to_that_crate() {
         let src = "use iced::widget::Text;\nfn f() -> Text {\n    iced::mouse::Cursor::new()\n}\n";
 
-        let (out, skipped) = fix(src);
-
-        assert!(skipped.is_empty(), "skipped: {skipped:?}");
+        let out = rewrite_clean(src);
         assert!(out.contains("use iced::mouse::Cursor;"), "{out}");
         assert!(out.contains("Cursor::new()"), "{out}");
     }
@@ -1340,9 +1327,7 @@ mod tests {
     fn a_path_through_a_module_the_file_declares_reads_through_self() {
         let src = "use crate::X;\nmod solve;\nfn f() -> X {\n    solve::Length::Fill\n}\n";
 
-        let (out, skipped) = fix(src);
-
-        assert!(skipped.is_empty(), "skipped: {skipped:?}");
+        let out = rewrite_clean(src);
         assert!(out.contains("use self::solve::Length;"), "{out}");
         assert!(out.contains("Length::Fill"), "{out}");
     }
@@ -1351,9 +1336,7 @@ mod tests {
     fn an_all_lowercase_path_keeps_the_module_that_says_where_it_comes_from() {
         let src = "use iced::mouse;\nfn f() {\n    mouse::cursor::position();\n}\n";
 
-        let (out, skipped) = fix(src);
-
-        assert!(skipped.is_empty(), "skipped: {skipped:?}");
+        let out = rewrite_clean(src);
         assert!(out.contains("use iced::mouse::cursor;"), "{out}");
         assert!(out.contains("cursor::position()"), "{out}");
     }
@@ -1362,35 +1345,21 @@ mod tests {
     fn a_name_the_file_already_spells_for_something_else_keeps_its_path() {
         let src = "use iced::mouse;\nuse other::Event;\nfn f() -> Event {\n    mouse::Event::ButtonPressed\n}\n";
 
-        let (out, skipped) = fix(src);
-
-        assert_eq!(out, src, "the shortened path would name the wrong Event");
-        assert!(
-            skipped.iter().any(|s| s.contains("already names")),
-            "{skipped:?}"
-        );
+        assert_unchanged_skipping(src, "already names");
     }
 
     #[test]
     fn two_paths_that_would_bind_one_name_to_two_items_both_stay() {
         let src = "use a::one;\nuse a::two;\nfn f() {\n    one::Event::X;\n    two::Event::Y;\n}\n";
 
-        let (out, skipped) = fix(src);
-
-        assert_eq!(out, src);
-        assert!(
-            skipped.iter().any(|s| s.contains("two different items")),
-            "{skipped:?}"
-        );
+        assert_unchanged_skipping(src, "two different items");
     }
 
     #[test]
     fn a_head_no_line_of_the_file_names_is_the_crate_it_names() {
         let src = "use std::fmt;\nfn f() {\n    unknown::Thing::make();\n}\n";
 
-        let (out, skipped) = fix(src);
-
-        assert!(skipped.is_empty(), "skipped: {skipped:?}");
+        let out = rewrite_clean(src);
         assert!(out.contains("use unknown::Thing;"), "{out}");
         assert!(out.contains("Thing::make()"), "{out}");
         assert!(!out.contains("unknown::Thing::make"), "{out}");
@@ -1400,9 +1369,7 @@ mod tests {
     fn a_file_with_no_use_takes_its_first_one_above_the_item() {
         let src = "/// Doc.\nfn f() {\n    unknown::Thing::make();\n}\n";
 
-        let (out, skipped) = fix(src);
-
-        assert!(skipped.is_empty(), "skipped: {skipped:?}");
+        let out = rewrite_clean(src);
         assert_eq!(
             out, "use unknown::Thing;\n\n/// Doc.\nfn f() {\n    Thing::make();\n}\n",
             "{out}"
@@ -1413,36 +1380,21 @@ mod tests {
     fn a_head_that_no_crate_could_be_called_keeps_its_path() {
         let src = "use std::fmt;\nfn f() {\n    _hidden::Thing::make();\n}\n";
 
-        let (out, skipped) = fix(src);
-
-        assert_eq!(out, src);
-        assert!(
-            skipped.iter().any(|s| s.contains("bound by no `use`")),
-            "{skipped:?}"
-        );
+        assert_unchanged_skipping(src, "bound by no `use`");
     }
 
     #[test]
     fn a_glob_import_stops_the_file_from_being_resolved() {
         let src = "use iced::mouse;\nuse prelude::*;\nfn f() {\n    mouse::Event::X;\n}\n";
 
-        let (out, skipped) = fix(src);
-
-        assert_eq!(out, src);
-        assert!(skipped.iter().any(|s| s.contains("glob")), "{skipped:?}");
+        assert_unchanged_skipping(src, "glob");
     }
 
     #[test]
     fn a_use_inside_a_body_leaves_the_file_alone() {
         let src = "use iced::mouse;\nfn f() {\n    use other::mouse;\n    mouse::Event::X;\n}\n";
 
-        let (out, skipped) = fix(src);
-
-        assert_eq!(out, src);
-        assert!(
-            skipped.iter().any(|s| s.contains("inside a body")),
-            "{skipped:?}"
-        );
+        assert_unchanged_skipping(src, "inside a body");
     }
 
     #[test]
@@ -1482,13 +1434,7 @@ mod tests {
     fn a_declaration_the_file_owns_is_not_shadowed() {
         let src = "use iced::mouse;\nstruct Event;\nfn f() -> Event {\n    mouse::Event::X;\n    Event\n}\n";
 
-        let (out, skipped) = fix(src);
-
-        assert_eq!(out, src);
-        assert!(
-            skipped.iter().any(|s| s.contains("already declared")),
-            "{skipped:?}"
-        );
+        assert_unchanged_skipping(src, "already declared");
     }
 
     #[test]
@@ -1603,9 +1549,7 @@ mod tests {
     fn a_module_that_reads_the_file_shortens_with_it() {
         let src = "use iced::advanced::mouse;\nfn f() -> u8 {\n    mouse::Interaction::None\n}\n#[cfg(test)]\nmod tests {\n    use super::*;\n\n    fn g() -> u8 { mouse::Interaction::Pointer }\n}\n";
 
-        let (out, skipped) = fix(src);
-
-        assert!(skipped.is_empty(), "skipped: {skipped:?}");
+        let out = rewrite_clean(src);
         assert!(out.contains("Interaction::Pointer"), "{out}");
         assert!(
             !out.contains("{ mouse::Interaction"),
@@ -1617,9 +1561,7 @@ mod tests {
     fn a_qualification_inside_a_macro_body_is_shortened_too() {
         let src = "use iced::window;\nfn f() {\n    let _ = window::RedrawRequest::Wait;\n    assert_eq!(one(), window::RedrawRequest::Wait);\n}\nfn one() -> u8 { 0 }\n";
 
-        let (out, skipped) = fix(src);
-
-        assert!(skipped.is_empty(), "skipped: {skipped:?}");
+        let out = rewrite_clean(src);
         assert_eq!(
             out.matches("window::RedrawRequest::Wait").count(),
             0,
@@ -1632,9 +1574,7 @@ mod tests {
     fn a_self_leaf_carries_the_import_from_inside_its_own_group() {
         let src = "use iced::advanced::mouse::{self, Cursor};\nfn f(_: Cursor) -> u8 {\n    mouse::Interaction::None\n}\n";
 
-        let (out, skipped) = fix(src);
-
-        assert!(skipped.is_empty(), "skipped: {skipped:?}");
+        let out = rewrite_clean(src);
         assert!(
             out.contains("use iced::advanced::mouse::{Interaction, Cursor};"),
             "{out}"

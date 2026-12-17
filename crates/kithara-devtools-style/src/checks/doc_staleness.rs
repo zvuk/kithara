@@ -12,10 +12,10 @@ use kithara_devtools_ratchet::{
     ScanPolicy,
     scan::Scan,
     violation::Violation,
-    walker::{compile_globs, matches_any, relative_to, workspace_tracked_files},
+    walker::{compile_globs, matches_any, workspace_tracked_files},
 };
 
-use super::{Check, Context};
+use super::{Check, Context, runner};
 use crate::config::DocStalenessConfig;
 
 pub(crate) mod consts {
@@ -36,20 +36,10 @@ impl Check<crate::config::StyleConfig> for DocStaleness {
     fn run(&self, ctx: &Context<'_>) -> Result<Vec<Violation>> {
         let cfg = &ctx.config.thresholds.doc_staleness;
         let known = source_identifiers(ctx.scan, ctx.workspace_root)?;
-        let mut violations = Vec::new();
-        for path in ctx.scan.text_files(ctx.scope)?.iter() {
-            let rel = relative_to(ctx.workspace_root, path)
-                .to_string_lossy()
-                .replace('\\', "/");
-            let Some(src) = ctx.scan.source(path) else {
-                continue;
-            };
-            violations.extend(scan_content(cfg, &rel, &src, &|ident| {
-                known.contains(ident)
-            }));
-        }
-        violations.sort_by(|a, b| a.key.cmp(&b.key));
-        Ok(violations)
+        runner::run_text_files(ctx, |_path, rel, src, out| {
+            out.extend(scan_content(cfg, rel, src, &|ident| known.contains(ident)));
+            Ok(())
+        })
     }
 }
 
