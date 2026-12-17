@@ -1,4 +1,4 @@
-use std::{collections::BTreeMap, fmt};
+use std::collections::BTreeMap;
 
 use kithara::{
     decode::TrackMetadata,
@@ -22,53 +22,21 @@ pub(crate) fn canonical_source(url: &str) -> String {
 }
 
 /// Typed failure from loading or switching a catalogue track.
-#[derive(Debug)]
+#[derive(Debug, derive_more::Display, derive_more::Error, derive_more::From)]
+#[error(ignore)]
 pub enum CatalogError {
-    InvalidPlayable(InvalidPlayable),
+    #[from]
+    #[display("{_0}")]
+    InvalidPlayable(#[error(source)] InvalidPlayable),
+    /// Not a chain link: [`SourceFault`] is a typed fault, not an error.
+    #[from]
+    #[display("source stream resolution failed: {}", _0.kind())]
     Source(SourceFault),
+    #[display("direct byte stream playback is not supported by the URL queue")]
     DirectUnsupported,
-    Queue(QueueError),
-}
-
-impl fmt::Display for CatalogError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::InvalidPlayable(error) => write!(f, "{error}"),
-            Self::Source(fault) => write!(f, "source stream resolution failed: {}", fault.kind()),
-            Self::DirectUnsupported => {
-                f.write_str("direct byte stream playback is not supported by the URL queue")
-            }
-            Self::Queue(error) => write!(f, "{error}"),
-        }
-    }
-}
-
-impl std::error::Error for CatalogError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match self {
-            Self::InvalidPlayable(error) => Some(error),
-            Self::Queue(error) => Some(error),
-            Self::Source(_) | Self::DirectUnsupported => None,
-        }
-    }
-}
-
-impl From<InvalidPlayable> for CatalogError {
-    fn from(error: InvalidPlayable) -> Self {
-        Self::InvalidPlayable(error)
-    }
-}
-
-impl From<SourceFault> for CatalogError {
-    fn from(fault: SourceFault) -> Self {
-        Self::Source(fault)
-    }
-}
-
-impl From<QueueError> for CatalogError {
-    fn from(error: QueueError) -> Self {
-        Self::Queue(error)
-    }
+    #[from]
+    #[display("{_0}")]
+    Queue(#[error(source)] QueueError),
 }
 
 /// Resolves a stream from `source`, selecting URL issuance vs direct byte
@@ -367,9 +335,31 @@ mod tests {
         assert_eq!(canonical_source("not a source"), "not a source");
     }
 
+    #[kithara::test(native)]
+    fn catalog_error_keeps_its_cause_chain() {
+        use std::error::Error as _;
+
+        assert!(CatalogError::from(InvalidPlayable).source().is_some());
+        let refused = CatalogError::from(QueueError::UnknownTrackId(TrackId::allocate()));
+        assert!(refused.source().is_some());
+        let fault = CatalogError::from(SourceFault::AuthExpired);
+        assert!(fault.source().is_none());
+        assert_eq!(
+            fault.to_string(),
+            "source stream resolution failed: auth_expired"
+        );
+        assert_eq!(
+            CatalogError::DirectUnsupported.to_string(),
+            "direct byte stream playback is not supported by the URL queue"
+        );
+    }
+
     #[cfg(feature = "gui")]
     mod source_resolution_tests {
-        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::{
+            convert::Infallible,
+            sync::atomic::{AtomicUsize, Ordering},
+        };
 
         use ::kithara::{
             host::HostConfig,
@@ -382,7 +372,7 @@ mod tests {
             BranchNode, DirectStream, PageStatus, PlaybackChoice, SourceCapabilities,
         };
         use kithara_config::Configure;
-        use kithara_test_utils::kithara;
+        use kithara_test_utils::{kithara, off_thread::OffThread};
         use url::Url;
 
         use super::*;
@@ -511,184 +501,192 @@ mod tests {
             assert_eq!(direct_err.open_calls.load(Ordering::SeqCst), 1);
         }
 
+        /// Runs `job` against a queue mounted on the offline host, on a thread
+        /// of its own: the host's calls block, and a test body is an async poll.
+        async fn with_mounted_queue<J>(job: J)
+        where
+            J: FnOnce(&AppQueueControl, &AppConfig) + Send + 'static,
+        {
+            let owner = OffThread::spawn("catalog-queue", || Ok::<_, Infallible>(()))
+                .await
+                .expect("owner thread is infallible");
+            owner
+                .call(move |()| {
+                    let scope = CancelScope::new(None);
+                    let cancel = scope.token();
+                    let config = crate::analysis::fixtures::app_config(
+                        &cancel,
+                        crate::analysis::fixtures::memory_store(),
+                    );
+                    let mut host = crate::pools::host(
+                        HostConfig::offline(config.worker.pools().clone()).build(),
+                    )
+                    .expect("offline host");
+                    let prep = ResourcePrep::builder()
+                        .worker(config.worker.clone())
+                        .warp(config.warp.clone())
+                        .block_on_underrun(true)
+                        .cancel(cancel.child())
+                        .build();
+                    let queue_config =
+                        QueueConfig::with_factory(crate::pools::factory(host.settings()))
+                            .prep(prep)
+                            .store(config.store.clone())
+                            .cancel(cancel.child())
+                            .build();
+                    let queue = host
+                        .insert(crate::pools::AppQueue::new(queue_config))
+                        .expect("queue mounts");
+                    job(queue.control(), &config);
+                    let _ = host.remove(&queue);
+                })
+                .await;
+            owner.close().await;
+        }
+
         #[kithara::test(native, tokio)]
         async fn load_onto_resolved_refreshes_existing_track_when_stream_changes() {
-            let scope = CancelScope::new(None);
-            let cancel = scope.token();
-            let config = crate::analysis::fixtures::app_config(
-                &cancel,
-                crate::analysis::fixtures::memory_store(),
-            );
-            let mut host =
-                crate::pools::host(HostConfig::offline(config.worker.pools().clone()).build())
-                    .expect("offline host");
-            let prep = ResourcePrep::builder()
-                .worker(config.worker.clone())
-                .warp(config.warp.clone())
-                .block_on_underrun(true)
-                .cancel(cancel.child())
-                .build();
-            let queue_config = QueueConfig::with_factory(crate::pools::factory(host.settings()))
-                .prep(prep)
-                .store(config.store.clone())
-                .cancel(cancel.child())
-                .build();
-            let queue = host
-                .insert(crate::pools::AppQueue::new(queue_config))
-                .expect("queue mounts");
+            with_mounted_queue(|control, config| {
+                let v1 = Url::parse("https://media.example/v1.mp3").expect("valid URL");
+                let v2 = Url::parse("https://media.example/v2.mp3").expect("valid URL");
+                let mut track = Playable::new(v1.to_string());
+                track.identity = Some("stub:track:1".to_owned());
+                track.choices.push(PlaybackChoice {
+                    source: v1.clone(),
+                    headers: Headers::default(),
+                    label: "High".to_owned(),
+                    adaptive: false,
+                });
 
-            let v1 = Url::parse("https://media.example/v1.mp3").expect("valid URL");
-            let v2 = Url::parse("https://media.example/v2.mp3").expect("valid URL");
-            let mut track = Playable::new(v1.to_string());
-            track.identity = Some("stub:track:1".to_owned());
-            track.choices.push(PlaybackChoice {
-                source: v1.clone(),
-                headers: Headers::default(),
-                label: "High".to_owned(),
-                adaptive: false,
-            });
+                let mut headers_v1 = Headers::default();
+                headers_v1.insert("Authorization", "Bearer token-v1");
+                let mut source = StubSource::url_source(Ok(ResolvedStream {
+                    url: v1.clone(),
+                    headers: headers_v1,
+                    cache_scope: Some("account:1".to_owned()),
+                }));
 
-            let mut headers_v1 = Headers::default();
-            headers_v1.insert("Authorization", "Bearer token-v1");
-            let mut source = StubSource::url_source(Ok(ResolvedStream {
-                url: v1.clone(),
-                headers: headers_v1,
-                cache_scope: Some("account:1".to_owned()),
-            }));
+                let mut catalog = Catalog::default();
+                let resolved_v1 = resolve_from_source(&source, "stub:track:1", None)
+                    .expect("initial stream resolves");
+                catalog
+                    .load_onto_resolved(control, &track, Some(resolved_v1), config)
+                    .expect("initial source load");
+                assert_eq!(control.tracks().len(), 1);
+                let id = control.tracks()[0].id;
+                assert_eq!(
+                    control
+                        .track_source(id)
+                        .and_then(|src| src.uri().map(str::to_owned)),
+                    Some(v1.to_string())
+                );
 
-            let mut catalog = Catalog::default();
-            let resolved_v1 = resolve_from_source(&source, "stub:track:1", None)
-                .expect("initial stream resolves");
-            catalog
-                .load_onto_resolved(queue.control(), &track, Some(resolved_v1), &config)
-                .expect("initial source load");
-            assert_eq!(queue.control().tracks().len(), 1);
-            let id = queue.control().tracks()[0].id;
-            assert_eq!(
-                queue
-                    .control()
-                    .track_source(id)
-                    .and_then(|src| src.uri().map(str::to_owned)),
-                Some(v1.to_string())
-            );
-
-            let mut headers_v2 = Headers::default();
-            headers_v2.insert("Authorization", "Bearer token-v2");
-            source.resolved = Ok(ResolvedStream {
-                url: v2.clone(),
-                headers: headers_v2,
-                cache_scope: Some("account:2".to_owned()),
-            });
-            let resolved_v2 = resolve_from_source(&source, "stub:track:1", None)
-                .expect("refreshed stream resolves");
-            catalog
-                .load_onto_resolved(queue.control(), &track, Some(resolved_v2), &config)
-                .expect("refreshed source load");
-            assert_eq!(queue.control().tracks().len(), 1);
-            let refreshed_id = queue.control().tracks()[0].id;
-            assert_eq!(
-                queue
-                    .control()
-                    .track_source(refreshed_id)
-                    .and_then(|src| src.uri().map(str::to_owned)),
-                Some(v2.to_string())
-            );
-            assert_eq!(source.resolve_calls.load(Ordering::SeqCst), 2);
-            let _ = host.remove(&queue);
+                let mut headers_v2 = Headers::default();
+                headers_v2.insert("Authorization", "Bearer token-v2");
+                source.resolved = Ok(ResolvedStream {
+                    url: v2.clone(),
+                    headers: headers_v2,
+                    cache_scope: Some("account:2".to_owned()),
+                });
+                let resolved_v2 = resolve_from_source(&source, "stub:track:1", None)
+                    .expect("refreshed stream resolves");
+                catalog
+                    .load_onto_resolved(control, &track, Some(resolved_v2), config)
+                    .expect("refreshed source load");
+                assert_eq!(control.tracks().len(), 1);
+                let refreshed_id = control.tracks()[0].id;
+                assert_eq!(
+                    control
+                        .track_source(refreshed_id)
+                        .and_then(|src| src.uri().map(str::to_owned)),
+                    Some(v2.to_string())
+                );
+                assert_eq!(source.resolve_calls.load(Ordering::SeqCst), 2);
+            })
+            .await;
         }
 
         #[kithara::test(native, tokio)]
         async fn load_onto_resolved_refreshes_non_current_track_with_updated_credentials() {
-            let scope = CancelScope::new(None);
-            let cancel = scope.token();
-            let config = crate::analysis::fixtures::app_config(
-                &cancel,
-                crate::analysis::fixtures::memory_store(),
-            );
-            let mut host =
-                crate::pools::host(HostConfig::offline(config.worker.pools().clone()).build())
-                    .expect("offline host");
-            let prep = ResourcePrep::builder()
-                .worker(config.worker.clone())
-                .warp(config.warp.clone())
-                .block_on_underrun(true)
-                .cancel(cancel.child())
-                .build();
-            let queue_config = QueueConfig::with_factory(crate::pools::factory(host.settings()))
-                .prep(prep)
-                .store(config.store.clone())
-                .cancel(cancel.child())
-                .build();
-            let queue = host
-                .insert(crate::pools::AppQueue::new(queue_config))
-                .expect("queue mounts");
+            with_mounted_queue(|control, config| {
+                let track1_v1 = Url::parse("https://media.example/t1-v1.mp3").expect("valid URL");
+                let track1_v2 = Url::parse("https://media.example/t1-v2.mp3").expect("valid URL");
+                let track2_url = Url::parse("https://media.example/t2.mp3").expect("valid URL");
 
-            let track1_v1 = Url::parse("https://media.example/t1-v1.mp3").expect("valid URL");
-            let track1_v2 = Url::parse("https://media.example/t1-v2.mp3").expect("valid URL");
-            let track2_url = Url::parse("https://media.example/t2.mp3").expect("valid URL");
+                let mut track1 = Playable::new(track1_v1.to_string());
+                track1.identity = Some("stub:track:1".to_owned());
+                track1.choices.push(PlaybackChoice {
+                    source: track1_v1.clone(),
+                    headers: Headers::default(),
+                    label: "High".to_owned(),
+                    adaptive: false,
+                });
+                let mut track2 = Playable::new(track2_url.to_string());
+                track2.identity = Some("stub:track:2".to_owned());
+                track2.choices.push(PlaybackChoice {
+                    source: track2_url.clone(),
+                    headers: Headers::default(),
+                    label: "High".to_owned(),
+                    adaptive: false,
+                });
 
-            let mut track1 = Playable::new(track1_v1.to_string());
-            track1.identity = Some("stub:track:1".to_owned());
-            let mut track2 = Playable::new(track2_url.to_string());
-            track2.identity = Some("stub:track:2".to_owned());
+                let mut headers_v1 = Headers::default();
+                headers_v1.insert("Authorization", "Bearer token-v1");
+                let mut headers_v2 = Headers::default();
+                headers_v2.insert("Authorization", "Bearer token-v2");
 
-            let mut headers_v1 = Headers::default();
-            headers_v1.insert("Authorization", "Bearer token-v1");
-            let mut headers_v2 = Headers::default();
-            headers_v2.insert("Authorization", "Bearer token-v2");
+                let mut catalog = Catalog::default();
+                catalog
+                    .load_onto_resolved(
+                        control,
+                        &track1,
+                        Some(ResolvedStream {
+                            url: track1_v1.clone(),
+                            headers: headers_v1.clone(),
+                            cache_scope: Some("account:1".to_owned()),
+                        }),
+                        config,
+                    )
+                    .expect("track 1 initial load");
+                catalog
+                    .load_onto_resolved(
+                        control,
+                        &track2,
+                        Some(ResolvedStream {
+                            url: track2_url.clone(),
+                            headers: headers_v1,
+                            cache_scope: Some("account:1".to_owned()),
+                        }),
+                        config,
+                    )
+                    .expect("track 2 initial load");
+                assert_eq!(control.tracks().len(), 2);
+                let track2_id = control.tracks()[1].id;
 
-            let mut catalog = Catalog::default();
-            catalog
-                .load_onto_resolved(
-                    queue.control(),
-                    &track1,
-                    Some(ResolvedStream {
-                        url: track1_v1.clone(),
-                        headers: headers_v1.clone(),
-                        cache_scope: Some("account:1".to_owned()),
-                    }),
-                    &config,
-                )
-                .expect("track 1 initial load");
-            catalog
-                .load_onto_resolved(
-                    queue.control(),
-                    &track2,
-                    Some(ResolvedStream {
-                        url: track2_url.clone(),
-                        headers: headers_v1,
-                        cache_scope: Some("account:1".to_owned()),
-                    }),
-                    &config,
-                )
-                .expect("track 2 initial load");
-            let track2_id = queue.control().tracks()[1].id;
-            assert_eq!(queue.control().tracks().len(), 2);
+                catalog
+                    .load_onto_resolved(
+                        control,
+                        &track1,
+                        Some(ResolvedStream {
+                            url: track1_v2.clone(),
+                            headers: headers_v2,
+                            cache_scope: Some("account:2".to_owned()),
+                        }),
+                        config,
+                    )
+                    .expect("reloading non-current track with updated credentials must succeed");
 
-            catalog
-                .load_onto_resolved(
-                    queue.control(),
-                    &track1,
-                    Some(ResolvedStream {
-                        url: track1_v2.clone(),
-                        headers: headers_v2,
-                        cache_scope: Some("account:2".to_owned()),
-                    }),
-                    &config,
-                )
-                .expect("reloading non-current track with updated credentials must succeed");
-
-            let tracks = queue.control().tracks();
-            assert_eq!(tracks.len(), 2);
-            assert_eq!(tracks[1].id, track2_id);
-            assert_eq!(
-                queue
-                    .control()
-                    .track_source(tracks[0].id)
-                    .and_then(|src| src.uri().map(str::to_owned)),
-                Some(track1_v2.to_string())
-            );
-            let _ = host.remove(&queue);
+                let tracks = control.tracks();
+                assert_eq!(tracks.len(), 2);
+                assert_eq!(tracks[1].id, track2_id);
+                assert_eq!(
+                    control
+                        .track_source(tracks[0].id)
+                        .and_then(|src| src.uri().map(str::to_owned)),
+                    Some(track1_v2.to_string())
+                );
+            })
+            .await;
         }
     }
 }

@@ -119,7 +119,7 @@ impl<N: Net + Clone + 'static> Source<N> {
     }
 
     pub(super) fn retry_page(&mut self) {
-        if !self.faults.can_retry(Operation::Page, Instant::now()) {
+        if !self.faults.may_rerun(Operation::Page, Instant::now()) {
             return;
         }
         self.faults.record(Operation::Page, Ok(()));

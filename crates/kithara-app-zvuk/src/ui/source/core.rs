@@ -145,7 +145,9 @@ pub(super) struct Faults {
 }
 
 impl Faults {
-    pub(super) fn can_retry(&self, operation: Operation, now: Instant) -> bool {
+    /// True when `operation`'s recorded failure is recoverable and any cooldown
+    /// a server imposed on it has elapsed.
+    pub(super) fn may_rerun(&self, operation: Operation, now: Instant) -> bool {
         self.each.get(&operation).is_some_and(|recorded| {
             recorded.fault.recoverable() && recorded.retry_at.is_none_or(|due| now >= due)
         })
@@ -166,9 +168,7 @@ impl Faults {
                 let retry_at = match fault {
                     SourceFault::RateLimited {
                         retry_after_secs: Some(secs),
-                    } => {
-                        Some(now + Duration::from_secs(secs.min(consts::MAX_RETRY_AFTER.as_secs())))
-                    }
+                    } => Some(now + Duration::from_secs(secs.min(consts::MAX_COOLDOWN.as_secs()))),
                     _ => None,
                 };
                 self.each.insert(
@@ -391,7 +391,7 @@ impl<N: Net + Clone + 'static> LibrarySource for Source<N> {
             self.suggestions = None;
             self.faults.record(Operation::Page, Ok(()));
             self.queue(Instant::now());
-        } else if !self.load.is_loading() && self.faults.can_retry(Operation::Page, Instant::now())
+        } else if !self.load.is_loading() && self.faults.may_rerun(Operation::Page, Instant::now())
         {
             self.retry_page();
         }
@@ -497,7 +497,7 @@ mod tests {
                 retry_after_secs: Some(u64::MAX),
             })
         );
-        assert!(!faults.can_retry(Operation::Page, now));
-        assert!(faults.can_retry(Operation::Page, now + consts::MAX_RETRY_AFTER));
+        assert!(!faults.may_rerun(Operation::Page, now));
+        assert!(faults.may_rerun(Operation::Page, now + consts::MAX_COOLDOWN));
     }
 }
