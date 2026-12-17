@@ -3,8 +3,8 @@ use std::num::NonZeroU32;
 use kithara_bufpool::{PoolError, PoolRegion};
 
 use crate::{
-    DeckEffect, chorus::ChorusError, phaser::PhaserError, reverb::ReverbError,
-    sub_mono::SubMonoError,
+    DeckEffect, chorus::ChorusError, glue_compressor::GlueCompressorError, phaser::PhaserError,
+    reverb::ReverbError, sub_mono::SubMonoError,
 };
 
 /// An immutable definition that prepares a fresh processor for each deck.
@@ -35,6 +35,8 @@ pub enum FxPrepareError {
     Phaser(#[from] PhaserError),
     #[error(transparent)]
     SubMono(#[from] SubMonoError),
+    #[error(transparent)]
+    GlueCompressor(#[from] GlueCompressorError),
 }
 
 impl From<ReverbError> for FxPrepareError {

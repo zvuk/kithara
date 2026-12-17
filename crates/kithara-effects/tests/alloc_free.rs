@@ -5,9 +5,10 @@ use std::num::{NonZeroU32, NonZeroUsize};
 
 use assert_no_alloc::{AllocDisabler, assert_no_alloc};
 use kithara_effects::{
-    GainDb, LimiterConfig, LookaheadMs, PeakLimiter,
+    DeckEffect, FxParamChange, GainDb, LimiterConfig, LookaheadMs, PeakLimiter,
     chorus::{BaseDelay, Chorus, ChorusConfig, Depth, Rate, StereoPhase},
     eq::{EqConfig, EqLayout, StereoEq, generate_log_spaced_bands},
+    glue_compressor::{GlueCompressor, GlueCompressorConfig, GlueCompressorParam},
     phaser::{self, Phaser, PhaserConfig},
     reverb::{Decay, Reverb, ReverbConfig, Width},
     sub_mono::{Frequency, SubMono, SubMonoConfig},
@@ -43,21 +44,19 @@ fn reverb_process_reset_and_tail_retirement_never_allocate() {
             (2, f64::from(Width::MIN)),
             (0, f64::from(Decay::MIN)),
         ] {
-            reverb
-                .set(kithara_effects::FxParamChange { index, value })
-                .unwrap();
+            reverb.set(FxParamChange { index, value }).unwrap();
         }
         reverb
             .process([&[1.0], &[-0.5]], [&mut left[..1], &mut right[..1]])
             .unwrap();
         reverb
-            .set(kithara_effects::FxParamChange {
+            .set(FxParamChange {
                 index: 0,
                 value: f64::from(Decay::MAX),
             })
             .unwrap();
         reverb
-            .set(kithara_effects::FxParamChange {
+            .set(FxParamChange {
                 index: 0,
                 value: f64::from(Decay::MIN),
             })
@@ -108,9 +107,7 @@ fn chorus_process_set_retune_and_tail_retirement_never_allocate() {
             (0, f64::from(BaseDelay::MIN)),
             (2, f64::from(Depth::MIN)),
         ] {
-            chorus
-                .set(kithara_effects::FxParamChange { index, value })
-                .unwrap();
+            chorus.set(FxParamChange { index, value }).unwrap();
         }
         chorus
             .process(
@@ -161,9 +158,7 @@ fn phaser_process_set_retune_and_tail_retirement_never_allocate() {
             (2, f64::from(phaser::Center::MAX)),
             (3, f64::from(phaser::PhaserFeedback::MIN)),
         ] {
-            phaser
-                .set(kithara_effects::FxParamChange { index, value })
-                .unwrap();
+            phaser.set(FxParamChange { index, value }).unwrap();
         }
         phaser
             .process(
@@ -212,7 +207,7 @@ fn sub_mono_process_set_retune_reset_and_tail_retirement_never_allocate() {
         }
         for value in [Frequency::MIN, Frequency::DEFAULT, Frequency::MAX] {
             sub_mono
-                .set(kithara_effects::FxParamChange {
+                .set(FxParamChange {
                     index: 0,
                     value: f64::from(value),
                 })
@@ -225,7 +220,7 @@ fn sub_mono_process_set_retune_reset_and_tail_retirement_never_allocate() {
             )
             .unwrap();
         sub_mono
-            .set(kithara_effects::FxParamChange {
+            .set(FxParamChange {
                 index: 0,
                 value: f64::from(Frequency::MIN),
             })
@@ -366,4 +361,45 @@ fn eq_stereo_process_retune_gain_moves_and_layout_swap_never_allocate() {
     drop(retired);
     assert!(left.iter().chain(&right).all(|sample| sample.is_finite()));
     assert_eq!(&right[512..], &[SENTINEL; 3]);
+}
+
+#[kithara::test(native)]
+fn glue_compressor_process_controls_reset_tail_and_retune_never_allocate() {
+    let mut effect = GlueCompressor::new(
+        NonZeroU32::new(48_000).unwrap(),
+        NonZeroU32::new(96_000).unwrap(),
+        GlueCompressorConfig::default(),
+    )
+    .unwrap();
+    let input = [0.75; 4096];
+    let silence = [0.0; 4096];
+    let mut left = [0.0; 4096];
+    let mut right = [0.0; 4096];
+    assert_no_alloc(|| {
+        for hz in [44_100, 48_000, 96_000, 1] {
+            DeckEffect::update_sample_rate(&mut effect, NonZeroU32::new(hz).unwrap());
+            for amount in [0.0, 1.0, 0.3] {
+                DeckEffect::set(
+                    &mut effect,
+                    FxParamChange {
+                        index: GlueCompressorParam::Amount as usize,
+                        value: amount,
+                    },
+                );
+                for frames in [0, 1, 37, 513, 4096] {
+                    DeckEffect::process(
+                        &mut effect,
+                        [&input[..frames], &input[..frames]],
+                        [&mut left[..frames], &mut right[..frames]],
+                    );
+                    if amount == 1.0 && frames == 4096 {
+                        assert!(!effect.tail_exhausted());
+                    }
+                }
+                DeckEffect::process(&mut effect, [&silence, &silence], [&mut left, &mut right]);
+                effect.reset();
+                assert!(effect.tail_exhausted());
+            }
+        }
+    });
 }
