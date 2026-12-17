@@ -12,7 +12,7 @@ use super::{PcmPacket, PcmReceiver};
 mod consts {
     use super::Duration;
 
-    pub(super) const WAKE_RETRY_SLICE: Duration = Duration::from_millis(50);
+    pub(super) const WAKE_WAIT_SLICE: Duration = Duration::from_millis(50);
 }
 
 /// Wait for a packet or producer closure only when offline blocking is enabled.
@@ -68,7 +68,7 @@ fn wait_until(receiver: &PcmReceiver, watchdog: &mut HangDetector, available: im
         }
         receiver.wake.wake();
         let _real_io = flash::real_io();
-        let slice = watchdog.remaining().min(consts::WAKE_RETRY_SLICE);
+        let slice = watchdog.remaining().min(consts::WAKE_WAIT_SLICE);
         kithara::probe_event!(pcm_wait_started);
         ready.wait_timeout(since, slice);
         kithara::probe_event!(pcm_wait_finished);
