@@ -423,7 +423,7 @@ fn finish_starting_output<T, S>(
             .map_err(|error| SessionError::StreamStart(error.to_string()))?
         {
             state.output_phase = OutputPhase::Starting;
-            return Ok(());
+            return Ok(true);
         }
         ctx.acknowledge_output();
         if state.pending_fallback {

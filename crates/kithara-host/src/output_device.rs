@@ -58,21 +58,21 @@ impl OutputDeviceSnapshot {
             {
                 return Some(ResolvedOutput::Selected(device));
             }
-            return match default() {
-                Some(device) => Some(ResolvedOutput::Fallback(device)),
-                None => {
+            return default().map_or_else(
+                || {
                     self.unavailable();
                     None
-                }
-            };
+                },
+                |device| Some(ResolvedOutput::Fallback(device)),
+            );
         }
-        match default() {
-            Some(device) => Some(ResolvedOutput::Selected(device)),
-            None => {
+        default().map_or_else(
+            || {
                 self.unavailable();
                 None
-            }
-        }
+            },
+            |device| Some(ResolvedOutput::Selected(device)),
+        )
     }
 
     pub(crate) fn unavailable(&mut self) {
