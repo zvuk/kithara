@@ -6,6 +6,7 @@ mod meter;
 mod metrics;
 mod snapshot;
 mod track;
+pub(crate) mod weighted;
 
 #[cfg(test)]
 mod energy_tests;
@@ -19,9 +20,10 @@ pub(crate) use beat::FitRegion;
 pub(crate) use beat::MarkedBeat;
 pub use energy::EnergyMap;
 pub use fingerprint::AnalysisFingerprint;
-pub use grid::{BeatGridUnavailable, ORDINAL_TOLERANCE_BEATS};
+pub use grid::{BeatGridUnavailable, GridSupport, ORDINAL_TOLERANCE_BEATS};
 #[cfg(feature = "analysis-beat")]
 pub(crate) use meter::voted_bar;
 pub use metrics::{ActiveBounds, LoudnessSummary};
 pub use snapshot::{BeatSnapshot, BeatState};
 pub use track::{AnalysisToken, TrackAnalysis};
+pub use weighted::{WeightedLoudness, WeightedPower, WeightedPreparation};

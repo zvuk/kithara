@@ -5,6 +5,7 @@ mod metrics;
 mod progress;
 mod sections;
 mod track;
+pub(crate) mod weighted;
 
 #[cfg(test)]
 pub(crate) use kithara_blob::to_bytes;

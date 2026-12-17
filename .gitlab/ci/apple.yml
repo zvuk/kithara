@@ -5,15 +5,19 @@
   stage: apple
   timeout: 60 minutes
 
-# A separate job preserves both suites' JUnit reports. Network units use the
-# Apple HTTP backend and do not play audio, drive the simulator, or hold
-# Safari, so they take no resource group.
+# A draft's test block is checked before any suite runs it: a block the runner
+# would refuse fails the pipeline here, not inside a lane minutes in.
 apple:net-units:
+  rules:
+    - !reference [.catalog-apple-net-units, rules]
   extends:
     - .apple-job
     - .judged
     - .rules-verify
-  needs: []
+  needs:
+    - job: catalog:manual
+      optional: true
+      artifacts: false
   script:
     - just ci run apple-net-units
   artifacts:
@@ -33,14 +37,17 @@ apple:net-units:
 # run, and job ids follow this file, so the framework and the longest suite are
 # defined first and start when a general registration is free.
 apple:xcframework:
+  rules:
+    - !reference [.catalog-apple-xcframework, rules]
   extends:
     - .apple-job
     - .rules-verify
-  needs: []
+  needs:
+    - job: catalog:manual
+      optional: true
+      artifacts: false
   # A repeat of failed jobs builds it whatever failed: the jobs that read it
   # cannot run without it.
-  rules:
-    - !reference [.verify-kinds, rules]
   script:
     - just ci run apple-xcframework
   # The simulator suite consumes this rather than building its own. The guest
@@ -63,10 +70,12 @@ apple:xcframework:
 # not. The simulator runs on one Mac mini and nowhere else, so no other lane
 # and no other host can answer for the iOS surface.
 apple:ios-test-build:
+  rules:
+    - !reference [.catalog-native-apple:ios-test-build, rules]
   extends:
     - .macos-job
     - .rules-verify
-  stage: apple
+  stage: device-tail
   timeout: 60 minutes
   variables:
     KITHARA_CI_PHASE: produce
@@ -76,8 +85,6 @@ apple:ios-test-build:
       artifacts: true
   # Artifact producers stay available on repeats, as apple:xcframework does.
   # The consumer cannot run without this checkout and its archive.
-  rules:
-    - !reference [.verify-kinds, rules]
   script:
     - just ci run apple-ios-test
   artifacts:
@@ -90,10 +97,12 @@ apple:ios-test-build:
       - .ci-artifacts/ios/clone.env
 
 apple:ios-test:
+  rules:
+    - !reference [.catalog-native-apple:ios-test, rules]
   extends:
     - .macos-job
     - .rules-verify
-  stage: apple
+  stage: device-tail
   timeout: 60 minutes
   variables:
     KITHARA_CI_PHASE: consume
@@ -117,20 +126,31 @@ apple:ios-test:
       - .ci-artifacts/ios/
 
 apple:ios:
+  stage: device-tail
+  rules:
+    - !reference [.catalog-apple-ios, rules]
   extends:
     - .apple-job
   needs:
+    - job: catalog:manual
+      optional: true
+      artifacts: false
     - job: apple:xcframework
       artifacts: true
   script:
     - just ci run apple-ios
 
 apple:test:
+  rules:
+    - !reference [.catalog-apple-test, rules]
   extends:
     - .apple-job
     - .judged
     - .rules-verify
-  needs: []
+  needs:
+    - job: catalog:manual
+      optional: true
+      artifacts: false
   script:
     - just ci run apple-test
   artifacts:
@@ -145,12 +165,15 @@ apple:test:
       - "tests/crates/sync/.ci-artifacts/audio/"
 
 apple:lint:
+  rules:
+    - !reference [.catalog-apple-lint, rules]
   extends:
     - .apple-job
     - .rules-verify
-  needs: []
-  rules:
-    - !reference [.rules-verify, rules]
+  needs:
+    - job: catalog:manual
+      optional: true
+      artifacts: false
   script:
     - just ci run apple-lint
   artifacts:
@@ -162,18 +185,16 @@ apple:lint:
 # The oldest toolchain the workspace claims to build on. Portable crates are
 # checked on Linux (`linux-msrv`); Mac checks only the Apple package lane.
 apple:msrv:
+  rules:
+    - !reference [.catalog-apple-msrv, rules]
   extends: .macos-job
   stage: apple
   timeout: 60 minutes
   interruptible: true
-  needs: []
-  rules:
-    - !reference [.repeated-jobs, rules]
-    - !reference [.rules-integration, rules]
-    - if: $KITHARA_PIPELINE_KIND =~ /^(merge-request|quarantine)$/
-      when: manual
-      allow_failure: true
-      interruptible: true
+  needs:
+    - job: catalog:manual
+      optional: true
+      artifacts: false
   script:
     - just ci run apple-msrv
 
@@ -182,6 +203,8 @@ apple:msrv:
 # flash accounting rather than the change under review. The default branch and
 # nightly carry it; a review is held to the flash-on gate.
 apple:test-flash-off:
+  rules:
+    - !reference [.catalog-apple-test-flash-off, rules]
   extends:
     - .macos-job
     - .judged
@@ -189,7 +212,10 @@ apple:test-flash-off:
     - .measured-on-mac
   stage: apple
   timeout: 60 minutes
-  needs: []
+  needs:
+    - job: catalog:manual
+      optional: true
+      artifacts: false
   script:
     - just ci run apple-test-flash-off
   artifacts:
@@ -205,6 +231,8 @@ apple:test-flash-off:
 
 # Swift package tests use the debug framework from the producer.
 apple:swift-test:
+  rules:
+    - !reference [.catalog-native-apple:swift-test, rules]
   extends:
     - .macos-job
     - .rules-integration
@@ -219,7 +247,9 @@ apple:swift-test:
   artifacts:
     when: always
     reports:
-      junit: .ci-artifacts/junit/apple-swift-test.xml
+      junit:
+        - .ci-artifacts/junit/apple-swift-test.xml
+        - .ci-artifacts/junit/apple-swift-test-lifecycle.xml
     paths:
       - .ci-artifacts/cache/gitlab-$CI_JOB_ID-*.json
       - .ci-artifacts/junit/
@@ -229,33 +259,17 @@ apple:swift-test:
 # session per Mac host, which `.measured-on-mac` serialises together with
 # `apple:test-flash-off`.
 apple:safari:
+  rules:
+    - !reference [.catalog-apple-safari, rules]
   extends:
     - .macos-job
     - .measured-on-mac
   stage: apple
   timeout: 60 minutes
   interruptible: true
-  rules:
-    - !reference [.repeated-jobs, rules]
-    - if: $KITHARA_PIPELINE_KIND == "nightly"
-      interruptible: true
-    - if: $KITHARA_PIPELINE_KIND == "merge-request" && $KITHARA_MERGE_REQUEST_BASE_SHA
-      changes:
-        paths: &safari-paths
-          - tests/crates/ffi-web-analysis/**/*
-          - tests/wasm-runner/**/*
-          - tests/wasm-runner-fixture/**/*
-          - xtask/src/wasm/**/*
-          - .cargo/config.toml
-        compare_to: $KITHARA_MERGE_REQUEST_BASE_SHA
-    - if: $KITHARA_PIPELINE_KIND == "quarantine" && $KITHARA_QUARANTINE_BASE_SHA
-      changes:
-        paths: *safari-paths
-        compare_to: $KITHARA_QUARANTINE_BASE_SHA
-    - if: $KITHARA_PIPELINE_KIND =~ /^(merge-request|quarantine)$/
-      when: manual
-      allow_failure: true
-      interruptible: true
-  needs: []
+  needs:
+    - job: catalog:manual
+      optional: true
+      artifacts: false
   script:
     - just ci run apple-safari

@@ -59,7 +59,13 @@ async fn manual_cross_codec_switch_sustains_post_switch_playback(
     packaged::manual_cross_codec_switch_sustains_post_switch_playback(temp_dir, mixed_plain).await;
 }
 
-#[kithara::test(tokio, native, serial, timeout(Long), hang_timeout_secs(5))]
+#[kithara::test(
+    tokio,
+    native,
+    serial,
+    timeout(Duration::from_secs(30)),
+    hang_timeout_secs(5)
+)]
 #[case::drm_abr_auto_sw(platform = not(android), true, true, DecoderBackend::Symphonia, mixed_encrypted().await)]
 #[case::drm_abr_auto_android(platform = android, true, true, DecoderBackend::default(), mixed_encrypted().await)]
 #[case::drm_abr_auto_hw(platform = apple, true, true, DecoderBackend::Apple, mixed_encrypted().await)]

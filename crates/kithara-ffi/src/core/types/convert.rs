@@ -3,19 +3,22 @@ use std::num::NonZeroU16;
 use kithara::{
     abr::AbrMode,
     play::{CrossfadeCurve, CrossfadeLength, CrossfadeSettings, PlayError, TimeRange},
-    queue::{ActionAtItemEnd, PlaybackOrder, QueueError, RepeatMode, Transition},
+    queue::{ActionAtItemEnd, PlaybackOrder, QueueError, RepeatMode, TrackStatus, Transition},
 };
 
 use super::{
     FfiAbrMode, FfiActionAtItemEnd, FfiCrossfadeCurve, FfiCrossfadeLength, FfiCrossfadeSettings,
-    FfiError, FfiPlaybackOrder, FfiRepeatMode, FfiTimeRange, FfiTransition, duration_to_seconds,
+    FfiError, FfiPlaybackOrder, FfiRepeatMode, FfiTimeRange, FfiTrackStatus, FfiTransition,
+    duration_to_seconds,
 };
 
 impl From<PlayError> for FfiError {
     fn from(err: PlayError) -> Self {
         match err {
             PlayError::NotReady | PlayError::NoActiveSlot => Self::NotReady,
-            PlayError::ItemFailed { reason } => Self::ItemFailed { reason },
+            PlayError::ItemFailed(failure) => Self::ItemFailed {
+                failure: failure.into(),
+            },
             PlayError::SeekFailed { position } => Self::SeekFailed {
                 reason: format!("position {position:?}"),
             },
@@ -29,6 +32,22 @@ impl From<PlayError> for FfiError {
             err => Self::Internal {
                 description: err.to_string(),
             },
+        }
+    }
+}
+
+impl From<TrackStatus> for FfiTrackStatus {
+    fn from(value: TrackStatus) -> Self {
+        match value {
+            TrackStatus::Pending => Self::Pending,
+            TrackStatus::Loading => Self::Loading,
+            TrackStatus::Slow => Self::Slow,
+            TrackStatus::Loaded => Self::Loaded,
+            TrackStatus::Failed(failure) => Self::Failed {
+                failure: failure.into(),
+            },
+            TrackStatus::Consumed => Self::Consumed,
+            TrackStatus::Cancelled => Self::Cancelled,
         }
     }
 }

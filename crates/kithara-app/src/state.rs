@@ -702,6 +702,7 @@ pub(crate) fn apply_event(event: &AnalysisEvent, queue: &AppQueueControl, state:
             QueueEvent::TrackAdded { .. }
             | QueueEvent::TrackRemoved { .. }
             | QueueEvent::TrackMetadataChanged { .. }
+            | QueueEvent::TrackProtocolChanged { .. }
             | QueueEvent::TrackStatusChanged { .. },
         ) => apply_list(queue, state),
         _ => {}

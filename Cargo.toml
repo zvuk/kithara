@@ -509,6 +509,7 @@ hls_m3u8 = "0.7.0"
 # 0.23.2 introduced an Android thread-profiler compilation regression.
 hotpath = "=0.23.1"
 http = "1.5.0"
+httpdate = "1.0.3"
 # Optional: unify lint settings later via workspace.metadata or deny.toml.
 
 # UI frameworks

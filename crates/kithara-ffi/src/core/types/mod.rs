@@ -4,8 +4,10 @@ pub use beat_grid::{
 };
 mod convert;
 mod crossfade;
+mod failure;
 pub(crate) use convert::peak_bitrate_cap;
 pub use crossfade::FfiCrossfadeGains;
+pub use failure::{FfiSourceFailure, FfiSourceFailureKind};
 mod records;
 
 #[cfg(not(target_arch = "wasm32"))]

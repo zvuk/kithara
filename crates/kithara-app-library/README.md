@@ -40,6 +40,7 @@ quality choices keep their ordinary URL loading behavior.
 use std::collections::BTreeMap;
 
 use kithara_app_library::{InvalidPlayable, Playable, PlaybackChoice};
+use kithara_net::Headers;
 use url::Url;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -49,8 +50,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     playable.title = Some("Nocturne".to_owned());
     playable.identity = Some("zvuk:track:42".to_owned());
     playable.choices = vec![
-        PlaybackChoice { source: hls, label: "Auto".to_owned(), adaptive: true },
-        PlaybackChoice { source: mp3, label: "MP3 320".to_owned(), adaptive: false },
+        PlaybackChoice { source: hls, headers: Headers::default(), label: "Auto".to_owned(), adaptive: true },
+        PlaybackChoice { source: mp3, headers: Headers::default(), label: "MP3 320".to_owned(), adaptive: false },
     ];
 
     let record = BTreeMap::<String, String>::from(playable.clone());

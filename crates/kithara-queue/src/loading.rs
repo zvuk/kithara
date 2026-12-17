@@ -3,7 +3,7 @@ use kithara_beat::BeatGridModel;
 use kithara_bufpool::HasPool;
 use kithara_events::TrackId;
 use kithara_platform::{CancelToken, sync::Arc};
-use kithara_play::{ArtifactRequest, BeatGridSource, ResourceConfig};
+use kithara_play::{ArtifactRequest, BeatGridSource, ResourceConfig, SourceProtocol};
 
 use crate::error::QueueError;
 
@@ -14,6 +14,12 @@ pub enum LoadReport {
     /// The downloader found the load's transfer slow. `watch` ends with the
     /// load, so a report from a load that ended since is past news.
     Slow { id: TrackId, watch: CancelToken },
+    /// Source detection resolved the load's transport protocol.
+    Protocol {
+        id: TrackId,
+        watch: CancelToken,
+        protocol: SourceProtocol,
+    },
     /// The track's cover, read beside its audio. `load` is the track's token,
     /// which outlives the load in the resource it built: the audio never
     /// waits for the cover.
@@ -102,6 +108,9 @@ pub(crate) struct TrackLoad {
     /// Ends the tasks watching the load, however the load ends.
     #[field(get, vis = "pub(crate)")]
     watch: CancelToken,
+    /// Protocol known synchronously when the load started, if any.
+    #[field(get, vis = "pub(crate)", copy)]
+    protocol: Option<SourceProtocol>,
     /// Whether dropping the load cancels `token`.
     armed: bool,
 }
@@ -123,6 +132,7 @@ impl TrackLoad {
         Ok(Self {
             watch: token.child(),
             token,
+            protocol: SourceProtocol::initial(config.source()),
             armed: true,
         })
     }

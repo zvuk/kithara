@@ -5,7 +5,7 @@ use kithara_events::TrackId;
 use kithara_play::{
     DeckEqChange, DeckFxChange, DeckMixSettingsChange, EqBandConfig, GainDb, InterruptionKind,
     LayoutRevision, Outbox, OutputSnapshot, PitchStep, PlayError, Player, Position, SeekBatch,
-    Track, TrackCommand, TrackFactory, TrackSettings, TrackSettingsChange,
+    SourceFailure, Track, TrackCommand, TrackFactory, TrackSettings, TrackSettingsChange,
     TrackStatus as PlayingStatus, WarpControlsChange,
 };
 use kithara_signal::SessionFrame;
@@ -790,8 +790,6 @@ pub(super) fn play_error(error: QueueError) -> PlayError {
         QueueError::Play(error) => error,
         QueueError::UnknownTrackId(item) => PlayError::ItemConsumed { item },
         QueueError::NotReady(_) => PlayError::NotReady,
-        error => PlayError::ItemFailed {
-            reason: error.to_string(),
-        },
+        error => PlayError::ItemFailed(SourceFailure::classify(&error)),
     }
 }

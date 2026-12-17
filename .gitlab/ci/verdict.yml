@@ -13,6 +13,8 @@ verdict:
   interruptible: true
   rules:
     - !reference [.linux-pool, rules]
+    - if: $KITHARA_ONLY
+      when: never
     - if: $KITHARA_QUARANTINE_DRAFT == "1" || $CI_COMMIT_REF_NAME =~ /^quarantine\/gh\/.*\/draft-attempt-[0-9]+$/
       when: never
     - !reference [.rules-verify, rules]

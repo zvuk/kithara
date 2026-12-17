@@ -1,4 +1,5 @@
 stages:
+  - verify
   - dispatch
 
 workflow:
@@ -27,10 +28,43 @@ workflow:
     - if: ($CI_PIPELINE_SOURCE == "web" || $CI_PIPELINE_SOURCE == "api") && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $BENCH_TARGET && $RUN_BENCHMARKS == "1"
       auto_cancel:
         on_new_commit: none
+    - if: ($CI_PIPELINE_SOURCE == "web" || $CI_PIPELINE_SOURCE == "api") && $KITHARA_ONLY
     - when: never
+
+verify:plan:
+  stage: verify
+  image: kithara-ci:linux-latest
+  tags:
+    - kithara-cloud-linux
+  timeout: 10 minutes
+  interruptible: true
+  variables:
+    GIT_CLONE_PATH: $CI_BUILDS_DIR/$CI_PROJECT_PATH
+  rules:
+    - if: $KITHARA_PLAN_REQUEST || $KITHARA_PLAN_POLICY || $KITHARA_PLAN_GENERATION || $KITHARA_PLAN_VERIFIED
+  script:
+    - |
+      set -euo pipefail
+      if [ -z "${KITHARA_PLAN_REQUEST:-}" ] || [ -z "${KITHARA_PLAN_POLICY:-}" ] || [ -z "${KITHARA_PLAN_GENERATION:-}" ]; then
+        echo "frozen plan requires KITHARA_PLAN_REQUEST, KITHARA_PLAN_POLICY, and KITHARA_PLAN_GENERATION together" >&2
+        exit 1
+      fi
+      mkdir -p .ci-artifacts/plan
+      printf '%s' "$KITHARA_PLAN_REQUEST" > .ci-artifacts/plan/request.json
+      printf '%s' "$KITHARA_PLAN_POLICY" > .ci-artifacts/plan/policy.json
+      just ci plan --request .ci-artifacts/plan/request.json --policy .ci-artifacts/plan/policy.json --frontend gitlab --generation "$KITHARA_PLAN_GENERATION" --verify-gitlab-env --write-gitlab-dotenv .ci-artifacts/plan/verified.env > .ci-artifacts/plan/verified.json
+  artifacts:
+    when: always
+    reports:
+      dotenv: .ci-artifacts/plan/verified.env
+    paths:
+      - .ci-artifacts/plan/verified.json
 
 .dispatch:
   stage: dispatch
+  needs:
+    - job: verify:plan
+      optional: true
   trigger:
     include:
       - local: .gitlab/ci/pipeline.yml
@@ -41,6 +75,7 @@ workflow:
     # stays the literal `$NAME`, and every rule reads that as a value.
     forward:
       pipeline_variables: true
+      yaml_variables: true
 
 dispatch:bench:
   extends: .dispatch
@@ -49,6 +84,8 @@ dispatch:bench:
     KITHARA_CACHE_TRUST: review
     KITHARA_PIPELINE_KIND: bench
   rules:
+    - if: $KITHARA_ONLY
+      when: never
     - if: ($CI_PIPELINE_SOURCE == "web" || $CI_PIPELINE_SOURCE == "api") && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $BENCH_TARGET && $RUN_BENCHMARKS == "1"
 
 dispatch:merge-request:
@@ -59,6 +96,8 @@ dispatch:merge-request:
     KITHARA_MERGE_REQUEST_BASE_SHA: $CI_MERGE_REQUEST_DIFF_BASE_SHA
     KITHARA_PIPELINE_KIND: merge-request
   rules:
+    - if: $KITHARA_ONLY
+      when: never
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
 
 # Child jobs own host resources; dispatch must not reserve the entire host.
@@ -69,8 +108,10 @@ dispatch:branch:
     KITHARA_CACHE_TRUST: review
     KITHARA_PIPELINE_KIND: branch
   rules:
-    # A draft pull request runs Linux gates only, with the test block
-    # the bridge hands it in `KITHARA_PR_TESTS`. It arrives
+    - if: $KITHARA_ONLY
+      when: never
+    # A draft pull request runs Linux gates only, with
+    # the test block the bridge hands it in `KITHARA_PR_TESTS`. It arrives
     # from the bridge, so its cache stays in quarantine.
     - if: $CI_PIPELINE_SOURCE == "api" && $KITHARA_QUARANTINE_SHA && $KITHARA_QUARANTINE_DRAFT == "1"
       variables:
@@ -88,6 +129,8 @@ dispatch:platforms:
     KITHARA_CACHE_TRUST: review
     KITHARA_PIPELINE_KIND: platforms
   rules:
+    - if: $KITHARA_ONLY
+      when: never
     # A provisioning run rebuilds the Linux image, and a platform matrix beside
     # it would move the same tag underneath the roll-out.
     - if: $KITHARA_PROVISION == "1"
@@ -105,6 +148,8 @@ dispatch:main:
     # compares with the tip it replaced.
     KITHARA_MAIN_BEFORE_SHA: $CI_COMMIT_BEFORE_SHA
   rules:
+    - if: $KITHARA_ONLY
+      when: never
     - if: $CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
 
 # Its own kind rather than a flag on `main`: a kind no lane rule names leaves
@@ -116,6 +161,8 @@ dispatch:provision:
     KITHARA_CACHE_TRUST: trusted
     KITHARA_PIPELINE_KIND: provision
   rules:
+    - if: $KITHARA_ONLY
+      when: never
     - if: ($CI_PIPELINE_SOURCE == "web" || $CI_PIPELINE_SOURCE == "api") && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $KITHARA_PROVISION == "1"
 
 dispatch:quarantine:
@@ -125,6 +172,8 @@ dispatch:quarantine:
     KITHARA_CACHE_TRUST: quarantine
     KITHARA_PIPELINE_KIND: quarantine
   rules:
+    - if: $KITHARA_ONLY
+      when: never
     - if: $KITHARA_QUARANTINE_DRAFT == "1"
       when: never
     - if: $CI_PIPELINE_SOURCE == "api" && $KITHARA_QUARANTINE_SHA
@@ -133,18 +182,24 @@ dispatch:nightly:
   extends: .dispatch
   interruptible: true
   variables:
+    KITHARA_SHARED_MACOS_TAG: kithara-macos-1
     KITHARA_CACHE_TRUST: trusted
     KITHARA_PIPELINE_KIND: nightly
   rules:
+    - if: $KITHARA_ONLY
+      when: never
     - if: $CI_PIPELINE_SOURCE == "schedule" && $KITHARA_SCHEDULE_KIND == "nightly"
 
 dispatch:weekly:
   extends: .dispatch
   interruptible: true
   variables:
+    KITHARA_SHARED_MACOS_TAG: kithara-macos-1
     KITHARA_CACHE_TRUST: trusted
     KITHARA_PIPELINE_KIND: weekly
   rules:
+    - if: $KITHARA_ONLY
+      when: never
     - if: $CI_PIPELINE_SOURCE == "schedule" && $KITHARA_SCHEDULE_KIND == "weekly"
 
 dispatch:release:
@@ -154,4 +209,17 @@ dispatch:release:
     KITHARA_CACHE_TRUST: trusted
     KITHARA_PIPELINE_KIND: release
   rules:
+    - if: $KITHARA_ONLY
+      when: never
     - if: $CI_PIPELINE_SOURCE == "web" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $KITHARA_RELEASE_VERSION =~ /^\d+\.\d+\.\d+(-[0-9A-Za-z.]+)?$/
+
+# Full and named manual validation use the full command scope, including on
+# draft refs. This does not admit publication, signing, or host provisioning.
+dispatch:manual:
+  extends: .dispatch
+  interruptible: true
+  variables:
+    KITHARA_CACHE_TRUST: review
+    KITHARA_PIPELINE_KIND: platforms
+  rules:
+    - if: ($CI_PIPELINE_SOURCE == "web" || $CI_PIPELINE_SOURCE == "api") && $KITHARA_ONLY

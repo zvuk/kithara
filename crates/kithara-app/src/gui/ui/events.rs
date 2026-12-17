@@ -113,11 +113,20 @@ fn deck_view_write(
         }
         ("deck.queue.load", WriteValue::Record(record)) => {
             let track = Playable::try_from(record).ok()?;
+            let resolved = match state.library.resolve_stream(&track, None) {
+                Some(Ok(stream)) => Some(stream),
+                Some(Err(error)) => {
+                    tracing::error!(%error, "source stream resolution failed");
+                    return None;
+                }
+                None => None,
+            };
             let deck = state.snapshot.lettered(letter)?.id;
             state.ui.cache.focus(letter);
             state.send(Command::LoadOntoDeck {
                 deck,
                 track: Box::new(track),
+                resolved,
             });
             None
         }
@@ -169,16 +178,26 @@ fn toggle_crossfade_unit(current: CrossfadeLength) -> Option<CrossfadeLength> {
     })
 }
 
+/// Unit choices in the settings selector's declared order.
+#[derive(Clone, Copy, Debug)]
+enum CrossfadeUnit {
+    Bars,
+    Seconds,
+}
+
+impl TryFrom<usize> for CrossfadeUnit {
+    type Error = ();
+
+    fn try_from(index: usize) -> Result<Self, Self::Error> {
+        [Self::Bars, Self::Seconds].get(index).copied().ok_or(())
+    }
+}
+
 fn set_crossfade_unit(current: CrossfadeLength, index: usize) -> Option<CrossfadeLength> {
-    let wants_bars = match index {
-        0 => true,
-        1 => false,
-        _ => return None,
-    };
-    if wants_bars == matches!(current, CrossfadeLength::Bars(_)) {
-        None
-    } else {
-        toggle_crossfade_unit(current)
+    match (CrossfadeUnit::try_from(index).ok()?, current) {
+        (CrossfadeUnit::Bars, CrossfadeLength::Bars(_))
+        | (CrossfadeUnit::Seconds, CrossfadeLength::Seconds(_)) => None,
+        _ => toggle_crossfade_unit(current),
     }
 }
 

@@ -11,7 +11,9 @@ use kithara::{
     },
     ui::{error::UiDocError, module::IconName, render::TableRow, text::TextDoc},
 };
-use kithara_app_library::{BranchNode, LibrarySource, PageStatus, Registration, worded};
+use kithara_app_library::{
+    BranchNode, LibrarySource, PageStatus, Registration, SourceCapabilities, worded,
+};
 use tracing::debug;
 
 use super::{
@@ -178,6 +180,13 @@ impl LibrarySource for Explorer {
         &self.branch
     }
 
+    fn capabilities(&self) -> SourceCapabilities {
+        SourceCapabilities {
+            offline_supported: true,
+            ..SourceCapabilities::default()
+        }
+    }
+
     fn expand(&mut self, node: &str) {
         if let Some(folder) = self.nodes.get(node).cloned() {
             self.list(folder);
@@ -213,13 +222,15 @@ impl LibrarySource for Explorer {
         }
     }
 
-    fn status(&self) -> PageStatus<'_> {
+    fn status(&self) -> PageStatus {
         let Some(folder) = &self.shown else {
             return PageStatus::Empty;
         };
         match self.listings.get(folder) {
             None => PageStatus::Loading,
-            Some(Listing::Failed) => PageStatus::Unreadable(None),
+            Some(Listing::Failed) => PageStatus::Fault(kithara_app_library::SourceFault::Refused(
+                kithara_app_library::RefusalReason::Unavailable,
+            )),
             Some(Listing::Listed(listed)) if listed.tracks.is_empty() => PageStatus::Empty,
             Some(Listing::Listed(_)) => PageStatus::Ready,
         }

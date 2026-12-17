@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use super::{
     binding::BindingRef,
     color::ColorSource,
-    measure::{Measure, MeasureAxis},
+    measure::{Measure, MeasureAxis, RowSide},
     motion::{Motion, Pose},
     style::{
         ButtonStyle, ChipStyle, DeckSummaryStyle, FaderStyle, GlyphStyle, IconName, PopoverAlign,
@@ -38,6 +38,8 @@ pub enum ControlNode {
     Row {
         #[serde(default)]
         id: Option<NodeId>,
+        #[serde(default)]
+        side: Option<Param<RowSide>>,
         #[serde(default)]
         size: Option<SizeSpec>,
         /// Measures the declared box on this axis and reveals the children

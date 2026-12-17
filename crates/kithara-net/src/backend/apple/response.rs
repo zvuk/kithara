@@ -25,6 +25,7 @@ pub(super) type HttpResponseParts = (Option<u16>, Headers);
 pub(super) struct StreamHead {
     pub(super) headers: Headers,
     pub(super) status: Option<u16>,
+    pub(super) url: Option<url::Url>,
 }
 
 pub(super) fn http_parts(

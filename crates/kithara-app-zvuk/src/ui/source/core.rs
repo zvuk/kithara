@@ -5,7 +5,7 @@ use std::{
 
 use kithara_app_library::{
     BranchNode, Cause, Context, Environment, Factory, KeyAccess, LibrarySource, PAGES, PageStatus,
-    Registration, SECTIONS, Secrets, worded,
+    Registration, SECTIONS, Secrets, SourceCapabilities, SourceFault, worded,
 };
 use kithara_net::{HttpClient, Net};
 use kithara_platform::{
@@ -93,8 +93,6 @@ pub struct Source<N> {
     pub(super) streaming: Streaming,
     /// Whether the account held a token at the last tick.
     pub(super) has_token: bool,
-    /// What the page states while the account holds no token.
-    not_connected: String,
 }
 
 /// The current node's catalogue and stream-enrichment phases.
@@ -132,17 +130,27 @@ pub(super) enum Operation {
     Like,
 }
 
+struct RecordedFault {
+    fault: SourceFault,
+    detail: String,
+    retry_at: Option<Instant>,
+}
+
 /// The current failure of each operation; a playlist or reaction failure
 /// stands beside the page's own.
 #[derive(Default)]
 pub(super) struct Faults {
-    each: BTreeMap<Operation, String>,
+    each: BTreeMap<Operation, RecordedFault>,
     text: String,
 }
 
 impl Faults {
-    fn has(&self, operation: Operation) -> bool {
-        self.each.contains_key(&operation)
+    /// True when `operation`'s recorded failure is recoverable and any cooldown
+    /// a server imposed on it has elapsed.
+    pub(super) fn may_rerun(&self, operation: Operation, now: Instant) -> bool {
+        self.each.get(&operation).is_some_and(|recorded| {
+            recorded.fault.recoverable() && recorded.retry_at.is_none_or(|due| now >= due)
+        })
     }
 
     /// Keeps the failure of `result` as `operation`'s, or clears it, and
@@ -154,12 +162,29 @@ impl Faults {
     ) -> Option<T> {
         match &result {
             Ok(_) => self.each.remove(&operation),
-            Err(error) => self.each.insert(operation, error.to_string()),
+            Err(error) => {
+                let fault = SourceFault::from(error);
+                let now = Instant::now();
+                let retry_at = match fault {
+                    SourceFault::RateLimited {
+                        retry_after_secs: Some(secs),
+                    } => Some(now + Duration::from_secs(secs.min(consts::MAX_COOLDOWN.as_secs()))),
+                    _ => None,
+                };
+                self.each.insert(
+                    operation,
+                    RecordedFault {
+                        fault,
+                        detail: error.to_string(),
+                        retry_at,
+                    },
+                )
+            }
         };
         self.text = self
             .each
             .values()
-            .map(String::as_str)
+            .map(|recorded| recorded.detail.as_str())
             .collect::<Vec<&str>>()
             .join("; ");
         result.ok()
@@ -167,6 +192,13 @@ impl Faults {
 }
 
 impl<N: Net + Clone + 'static> Source<N> {
+    fn signed_out_fault(&self) -> SourceFault {
+        match self.section.row.fault {
+            Some(crate::account::AccountError::Rejected) => SourceFault::AuthExpired,
+            _ => SourceFault::AuthRequired,
+        }
+    }
+
     /// # Errors
     /// Returns an error if a source caption is absent from the text document.
     fn new(
@@ -202,7 +234,6 @@ impl<N: Net + Clone + 'static> Source<N> {
         unlist_playlists(&mut branch);
         let section = Section::new(text, account.row.borrow_and_update().clone())?;
         let has_token = account.token.borrow().is_some();
-        let not_connected = worded(text, "zvuk.status.not_connected", "source.status")?;
         Ok(Self {
             branch,
             client,
@@ -219,7 +250,6 @@ impl<N: Net + Clone + 'static> Source<N> {
             section,
             streaming,
             has_token,
-            not_connected,
         })
     }
 }
@@ -283,6 +313,15 @@ impl Source<HttpClient> {
 }
 
 impl<N: Net + Clone + 'static> LibrarySource for Source<N> {
+    fn capabilities(&self) -> SourceCapabilities {
+        SourceCapabilities {
+            can_search: true,
+            has_account: true,
+            supports_quality: true,
+            ..SourceCapabilities::default()
+        }
+    }
+
     fn branch(&self) -> &BranchNode {
         &self.branch
     }
@@ -297,6 +336,38 @@ impl<N: Net + Clone + 'static> LibrarySource for Source<N> {
 
     fn id(&self) -> &str {
         consts::ID
+    }
+
+    fn fault(&self) -> Option<SourceFault> {
+        if !self.has_token {
+            return Some(self.signed_out_fault());
+        }
+        self.faults
+            .each
+            .values()
+            .next()
+            .map(|recorded| recorded.fault)
+    }
+
+    fn resolve_stream(
+        &self,
+        item_id: &str,
+        quality: Option<&str>,
+    ) -> Result<kithara_app_library::ResolvedStream, SourceFault> {
+        let Some(exposed) = self
+            .account
+            .token
+            .borrow()
+            .as_ref()
+            .map(|token| token.expose().to_owned())
+        else {
+            return Err(self.signed_out_fault());
+        };
+        let mut auth = kithara_net::Headers::default();
+        auth.insert(crate::consts::AUTH_HEADER, exposed);
+        let mut resolved = self.catalogue.resolve_stream(item_id, quality)?;
+        resolved.cache_scope = auth.sensitive_fingerprint();
+        Ok(resolved)
     }
 
     fn read(&self, endpoint: &str) -> Option<ReadValue<'_>> {
@@ -320,21 +391,22 @@ impl<N: Net + Clone + 'static> LibrarySource for Source<N> {
             self.suggestions = None;
             self.faults.record(Operation::Page, Ok(()));
             self.queue(Instant::now());
-        } else if !self.load.is_loading() && self.faults.has(Operation::Page) {
+        } else if !self.load.is_loading() && self.faults.may_rerun(Operation::Page, Instant::now())
+        {
             self.retry_page();
         }
     }
 
     /// Projects the current page state without hiding errors alongside rows.
-    fn status(&self) -> PageStatus<'_> {
+    fn status(&self) -> PageStatus {
         if !self.has_token {
-            PageStatus::Unreadable(Some(&self.not_connected))
+            PageStatus::Fault(self.signed_out_fault())
         } else if !self.streaming.loaded() || self.load.is_loading() {
             PageStatus::Loading
         } else if !self.catalogue.is_empty() {
             PageStatus::Ready
-        } else if self.faults.has(Operation::Page) {
-            PageStatus::Unreadable(None)
+        } else if let Some(recorded) = self.faults.each.get(&Operation::Page) {
+            PageStatus::Fault(recorded.fault)
         } else {
             PageStatus::Empty
         }
@@ -399,5 +471,33 @@ impl<N: Net + Clone + 'static> LibrarySource for Source<N> {
             fn rows(&self, selected: Option<&str>) -> Vec<TableRow<'_>>;
             fn row_key(&self, row: usize) -> Option<&str>;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::num::NonZeroU16;
+
+    use kithara_test_utils::kithara;
+
+    use super::*;
+
+    #[kithara::test]
+    fn huge_retry_after_caps_cooldown_without_panicking() {
+        let mut faults = Faults::default();
+        let error = Error::Status {
+            status: NonZeroU16::new(429).expect("429 is nonzero"),
+            retry_after_secs: Some(u64::MAX),
+        };
+        faults.record::<()>(Operation::Page, Err(error));
+        let now = Instant::now();
+        assert_eq!(
+            faults.each.get(&Operation::Page).map(|entry| entry.fault),
+            Some(SourceFault::RateLimited {
+                retry_after_secs: Some(u64::MAX),
+            })
+        );
+        assert!(!faults.may_rerun(Operation::Page, now));
+        assert!(faults.may_rerun(Operation::Page, now + consts::MAX_COOLDOWN));
     }
 }

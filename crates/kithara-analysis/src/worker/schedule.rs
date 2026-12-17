@@ -80,6 +80,11 @@ impl Schedule {
             .or_else(|| self.gap_target(coverage, extent, Some(window)))
     }
 
+    /// Continuous filters may advance only from their established source prefix.
+    pub(crate) fn ordered(&self, next: u64, extent: Option<u64>) -> Option<u64> {
+        (next < extent? && !self.barren.contains(&next)).then_some(next)
+    }
+
     fn untouched(
         &self,
         coverage: &RangeSet<u64>,
@@ -137,6 +142,16 @@ mod tests {
             out.insert(*start..start.saturating_add(*frames));
         }
         out
+    }
+
+    #[kithara::test]
+    fn ordered_measurement_advances_only_its_valid_prefix() {
+        let mut schedule = Schedule::default();
+        assert_eq!(schedule.ordered(0, Some(1000)), Some(0));
+        assert_eq!(schedule.ordered(200, Some(1000)), Some(200));
+        assert_eq!(schedule.ordered(1000, Some(1000)), None);
+        schedule.barren(200);
+        assert_eq!(schedule.ordered(200, Some(1000)), None);
     }
 
     #[kithara::test]

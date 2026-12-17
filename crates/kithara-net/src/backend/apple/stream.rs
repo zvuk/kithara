@@ -23,6 +23,7 @@ use crate::{ByteStream, backend::pooled::ByteBuffers, error::NetError, types::He
 pub(crate) struct AppleStreamResponse {
     pub(crate) headers: Headers,
     pub(crate) status: Option<u16>,
+    pub(crate) url: Option<url::Url>,
     task: AppleTask,
     body_queue: Arc<AppleBodyQueue>,
     cancel: CancelToken,
@@ -298,6 +299,7 @@ pub(super) async fn wait_for_stream_head(
                     Ok(AppleStreamResponse {
                         headers,
                         status,
+                        url: head.url,
                         task,
                         body_queue,
                         cancel,

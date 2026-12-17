@@ -31,6 +31,8 @@ where
     source_cancel: CancelToken,
     _session_cancel_wake: CancelWakerGuard,
     _source_cancel_wake: CancelWakerGuard,
+    initial_fetch: Mutex<Option<super::initial::InitialFetch>>,
+    initial_response: Mutex<Option<kithara_download::InitialResponseSlot>>,
     /// Current single-writer election handle, if this consumer owns it.
     writer: Mutex<Option<WriterHandle<S>>>,
     inner: Weak<FileInner<S>>,
@@ -93,6 +95,8 @@ where
         let source_cancel_wake = wake_peer_on_cancel(&inner.source.cancel, inner);
         let session_cancel_wake = wake_peer_on_cancel(&session_cancel, inner);
         Self {
+            initial_response: Mutex::new(inner.initial_response().clone()),
+            initial_fetch: Mutex::new(None),
             session_cancel,
             source_cancel,
             _session_cancel_wake: session_cancel_wake,
@@ -199,6 +203,68 @@ where
             .build()
     }
 
+    /// Drain the original GET through the same writer and completion callbacks
+    /// as scheduled range fetches. This needs no second network admission slot.
+    /// A sibling writer releases the unused response so network capacity stays available.
+    fn poll_initial(
+        &self,
+        cx: &mut Context<'_>,
+        inner: &Arc<FileInner<S>>,
+        lease: &ResourceLease<S>,
+    ) -> bool {
+        let mut active = self.initial_fetch.lock();
+        if self.source_cancel.is_cancelled()
+            || self.session_cancel.is_cancelled()
+            || inner.observe_committed()
+        {
+            active.take();
+            if let Some(slot) = self.initial_response.lock().take() {
+                drop(slot.take());
+            }
+            return false;
+        }
+        if active.is_none() {
+            let mut pending = self.initial_response.lock();
+            let Some(slot) = pending.as_ref() else {
+                return false;
+            };
+            let response = slot.take();
+            pending.take();
+            drop(pending);
+            let Some(response) = response else {
+                return false;
+            };
+            let Some(writer) = self.writer_snapshot(lease) else {
+                drop(response);
+                return false;
+            };
+            let cmd = self.build_fetch_cmd(
+                inner,
+                FetchPlan {
+                    cancel: writer.cancel,
+                    epoch: writer.epoch,
+                    start: 0,
+                    end_exclusive: None,
+                },
+            );
+            *active = Some(super::initial::InitialFetch::new(response, cmd));
+        }
+        self.park_on_running_fetch(inner);
+        let watermark = self
+            .writer
+            .lock()
+            .as_ref()
+            .map_or(0, WriterHandle::max_watermark);
+        let total = inner.source.coord.total_bytes();
+        let completed = active
+            .as_mut()
+            .is_some_and(|fetch| fetch.poll(cx, watermark, total).is_ready());
+        if completed {
+            active.take();
+        }
+        !completed
+    }
+
     fn drop_writer(&self) {
         let writer = self.writer.lock().take();
         drop(writer);
@@ -222,7 +288,7 @@ where
         let total = inner.source.coord.total_bytes();
         let upper = total.map_or(writer.watermark, |total| total.min(writer.watermark));
         let gap = match total {
-            None if upper > 0 => 0..upper,
+            None if !inner.source.coord.accepts_ranges() && upper > 0 => 0..upper,
             _ => {
                 let cursor = steering_cursor(&inner.source.coord);
                 let Some(gap) = next_gap_from_cursor(&inner.asset.reader, cursor, upper) else {
@@ -411,6 +477,9 @@ where
         };
 
         lease.register_peer_waker(cx.waker());
+        if self.poll_initial(cx, &inner, lease) {
+            return Poll::Pending;
+        }
         if self.park_on_running_fetch(&inner) || budget == 0 {
             return Poll::Pending;
         }
@@ -615,9 +684,9 @@ mod tests {
         }
     }
 
+    use std::{num::NonZeroU16, sync::atomic::AtomicU64, task::Waker};
     #[cfg(not(target_arch = "wasm32"))]
     use std::{sync::Barrier, thread};
-    use std::{sync::atomic::AtomicU64, task::Waker};
 
     use kithara_assets::{
         AcquisitionResult, AssetResourceState, AssetStore, ResourceLease, StorageBackend,
@@ -630,7 +699,7 @@ mod tests {
     use kithara_test_utils::kithara;
 
     use super::*;
-    use crate::{FileEvent, session::FileSource, test_pools::pools};
+    use crate::{FileError, FileEvent, FileIoError, session::FileSource, test_pools::pools};
 
     /// A worker wake that parks the worker on `entered` until the test releases it.
     #[cfg(not(target_arch = "wasm32"))]
@@ -862,6 +931,53 @@ mod tests {
                     ..
                 })
             ));
+        }
+
+        /// A fetch the server refused settles the session with the typed
+        /// network cause on the event, `Retry-After` included: a failure
+        /// classifier reads the kind from the cause, never from the
+        /// formatted reason.
+        #[kithara::test]
+        #[case::auth_expired(401, None)]
+        #[case::rate_limited(429, Some(30))]
+        fn a_refused_fetch_keeps_its_typed_network_cause(
+            #[case] status: u16,
+            #[case] retry_after_secs: Option<u64>,
+        ) {
+            let (_store, _key, inner, writer) = fresh_session(None);
+            let epoch = writer.epoch();
+            let mut events = inner.source.bus.subscribe::<FileEvent>();
+            let refusal = NetError::Status {
+                status: NonZeroU16::new(status).expect("BUG: hard-coded status is non-zero"),
+                url: None,
+                body: Some("server rejected request".to_owned()),
+                retry_after_secs,
+            };
+
+            inner.finalize_fetch(&epoch, completion(0, 0, None, Some(&refusal)));
+
+            let Ok(Envelope {
+                event: FileEvent::Error { error },
+                ..
+            }) = events.try_recv()
+            else {
+                panic!("a refused fetch must publish the file error");
+            };
+            let FileError::Io(io) = error else {
+                panic!("a refused fetch settles as an I/O failure");
+            };
+            let cause = io
+                .cause
+                .as_deref()
+                .expect("the typed network cause must survive the settle");
+            assert!(
+                matches!(
+                    cause,
+                    NetError::Status { status: actual, retry_after_secs: hint, .. }
+                        if actual.get() == status && *hint == retry_after_secs
+                ),
+                "the cause must keep its status and Retry-After hint: {cause:?}"
+            );
         }
 
         #[kithara::test]
@@ -1142,7 +1258,9 @@ mod tests {
             assert!(!inner.asset.reader.contains_range(3..4));
             inner.fail_current_epoch(
                 &epoch,
-                "bounded response did not identify the requested range at offset 3".to_string(),
+                FileIoError::from(
+                    "bounded response did not identify the requested range at offset 3",
+                ),
             );
             assert!(matches!(
                 store.resource_state(&key).expect("resource state"),
@@ -2118,6 +2236,48 @@ mod tests {
 
             assert!(matches!(Peer::poll_next(&peer, &mut cx, 1), Poll::Pending));
             assert!(!backfill.is_cancelled());
+        }
+
+        /// A chunked response without `Content-Length` that drops after partial
+        /// delivery resumes from the contiguous cached frontier when the origin
+        /// advertises byte ranges, and restarts from zero otherwise.
+        #[kithara::test]
+        #[case::range_capable(true, 512, Some(RangeSpec::new(512, None)))]
+        #[case::without_ranges(false, 0, None)]
+        fn unknown_length_interrupted_response_resumes_from_cached_frontier(
+            #[case] accepts_ranges: bool,
+            #[case] expected_start: u64,
+            #[case] expected_range: Option<RangeSpec>,
+        ) {
+            let (_store, _key, inner, writer) = fresh_session(None);
+            let peer = FilePeer::new(&inner, Some(writer));
+            let mut cx = Context::from_waker(Waker::noop());
+
+            let Poll::Ready(Some(mut fetches)) = Peer::poll_next(&peer, &mut cx, 1) else {
+                panic!("initial fetch must start");
+            };
+            let mut initial = fetches.remove(0);
+            let mut headers = Headers::default();
+            if accepts_ranges {
+                headers.insert("accept-ranges", "bytes");
+            }
+            initial.take_on_response().expect("on_response callback")(&headers);
+            let mut write = initial.take_writer().expect("writer callback");
+            write(&[7_u8; 512]).expect("write partial chunked body");
+            initial.take_on_complete().expect("on_complete callback")(
+                512,
+                Some(&headers),
+                Some(&NetError::Timeout),
+            );
+
+            assert_eq!(inner.source.coord.total_bytes(), None);
+            let lease = inner.resource_lease.as_ref().expect("session lease");
+            let PeerAction::Fetch(plan) = peer.next_action(&inner, lease) else {
+                panic!("interrupted chunked fetch must schedule recovery");
+            };
+            assert_eq!(plan.start, expected_start);
+            assert_eq!(plan.end_exclusive, None);
+            assert_eq!(fetch_range(plan.start, plan.end_exclusive), expected_range);
         }
 
         /// Before the first response has answered how long the resource is, a cursor

@@ -7,8 +7,9 @@ use kithara_platform::sync::Arc;
 use kithara_play::{
     DeckEvent, DeckMixerConfig, DeckPart, DeckPass, DeckProtocol, DeckRefusal, DispatcherProtocol,
     HostedDeck, ItemRole, LoadRefusal, Outbox, OutputSnapshot, PlayError, PlayWorker,
-    PlaybackFault, Player, PlayerEvent, ResourceLoad, SeekBatch, Settled, TempoBounds, Track,
-    TrackCommand, TrackFactory, TrackReceipt, TrackRef, TrackStatus as PlayingStatus,
+    PlaybackFault, Player, PlayerEvent, ResourceLoad, SeekBatch, Settled, SourceFailure,
+    TempoBounds, Track, TrackCommand, TrackFactory, TrackReceipt, TrackRef,
+    TrackStatus as PlayingStatus,
 };
 use kithara_signal::SessionFrame;
 use tracing::warn;
@@ -19,7 +20,7 @@ use super::super::{
     slots::{LoadState, Role},
     types::Continuation,
 };
-use crate::{ActionAtItemEnd, ItemEvent, QueueError, QueueEvent, TrackStatus, loader};
+use crate::{ActionAtItemEnd, ItemEvent, QueueEvent, TrackStatus, loader};
 
 struct DeckSettlement {
     outcomes: Vec<(usize, Settled)>,
@@ -582,14 +583,14 @@ where
             self.tracks.set_status(id, TrackStatus::Cancelled);
             return false;
         }
-        let error = QueueError::Resource(refusal.to_string());
+        let failure = SourceFailure::classify(refusal);
         let host_can_answer_later =
             self.tracks
-                .refused(id, &error, loader::asks_again(refusal), wanted);
+                .refused(id, &failure, loader::asks_again(refusal), wanted);
         if !host_can_answer_later {
             self.announce(QueueEvent::TrackLoadFailed {
                 id,
-                reason: error.to_string(),
+                failure,
                 auto_skipped: false,
             });
         }
@@ -706,12 +707,12 @@ where
         {
             return;
         }
-        let reason = fault.to_string();
+        let failure = SourceFailure::from(fault);
         self.tracks
-            .set_status(id, TrackStatus::Failed(reason.clone()));
+            .set_status(id, TrackStatus::Failed(failure.clone()));
         self.announce(QueueEvent::TrackLoadFailed {
             id,
-            reason,
+            failure,
             auto_skipped: self.config.action_at_item_end == ActionAtItemEnd::Advance,
         });
         if self.target.is_none() && self.config.action_at_item_end == ActionAtItemEnd::Advance {

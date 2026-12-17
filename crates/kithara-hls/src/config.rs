@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+use bytes::Bytes;
 use kithara_abr::AbrMode;
 use kithara_assets::AssetStore;
 use kithara_bufpool::{HasPool, PoolRegion};
@@ -12,7 +13,8 @@ use kithara_net::Headers;
 use kithara_platform::CancelToken;
 use url::Url;
 
-use crate::consts;
+/// Maximum bytes accepted for a pre-fetched entry playlist.
+pub const MAX_INITIAL_PLAYLIST_BYTES: usize = 8 * 1024 * 1024;
 
 /// Encryption key handling configuration.
 ///
@@ -67,6 +69,9 @@ where
     /// Master playlist URL.
     #[config(skip = "transferred to the HLS stream", builder(start_fn), patch(skip))]
     pub(crate) url: Url,
+    /// Entry playlist bytes fetched during source protocol detection.
+    #[config(skip = "transferred to the playlist cache", patch(skip))]
+    pub(crate) initial_playlist: Option<Bytes>,
     /// Initial ABR mode.
     #[config(value, builder(default), patch(skip))]
     pub(crate) initial_abr_mode: AbrMode,
@@ -122,34 +127,47 @@ where
     /// poll, so this counts dispatch rounds, not wall-clock time. A tmp held
     /// by a live sibling writer is exempt — that holder always settles and
     /// releases, so its retry resolves on its own.
-    #[config(value, builder(default = consts::DEFAULT_ACQUIRE_ATTEMPT_BUDGET))]
+    #[config(value, builder(default = crate::consts::DEFAULT_ACQUIRE_ATTEMPT_BUDGET))]
     pub(crate) acquire_attempt_budget: u8,
     /// Max segments to download per step. Three keep the fetcher busy across
     /// one round-trip without planning further ahead than a look-ahead cap
     /// would allow anyway.
-    #[config(value, builder(default = consts::DEFAULT_DOWNLOAD_BATCH_SIZE))]
+    #[config(value, builder(default = crate::consts::DEFAULT_DOWNLOAD_BATCH_SIZE))]
     pub(crate) download_batch_size: usize,
     /// Maximum media-segment prefetch window for ephemeral HLS stores.
     /// The effective maximum is never lower than
     /// [`Self::ephemeral_cache_min_media_window`]. Sized for a shared
     /// 128-entry cache: two concurrent streams each retain 60 media and four
     /// non-media entries.
-    #[config(value, builder(default = consts::DEFAULT_EPHEMERAL_CACHE_MAX_MEDIA_WINDOW))]
+    #[config(value, builder(default = crate::consts::DEFAULT_EPHEMERAL_CACHE_MAX_MEDIA_WINDOW))]
     #[debug(skip)]
     pub(crate) ephemeral_cache_max_media_window: usize,
     /// Minimum media-segment prefetch window for ephemeral HLS stores after
     /// applying [`Self::ephemeral_cache_non_media_reserve`].
-    #[config(value, builder(default = consts::DEFAULT_EPHEMERAL_CACHE_MIN_MEDIA_WINDOW))]
+    #[config(value, builder(default = crate::consts::DEFAULT_EPHEMERAL_CACHE_MIN_MEDIA_WINDOW))]
     #[debug(skip)]
     pub(crate) ephemeral_cache_min_media_window: usize,
     /// Number of non-media HLS cache entries reserved when deriving the
     /// ephemeral media prefetch window from the store cache capacity.
-    #[config(value, builder(default = consts::DEFAULT_EPHEMERAL_CACHE_NON_MEDIA_RESERVE))]
+    #[config(value, builder(default = crate::consts::DEFAULT_EPHEMERAL_CACHE_NON_MEDIA_RESERVE))]
     #[debug(skip)]
     pub(crate) ephemeral_cache_non_media_reserve: usize,
     /// Capacity of the event bus channel (used when `bus` is not provided).
     #[config(value, builder(default = kithara_events::DEFAULT_EVENT_BUS_CAPACITY))]
     pub(crate) event_channel_capacity: usize,
+}
+
+impl<S> HlsConfig<S>
+where
+    S: HasPool<u8> + Send + Sync + 'static,
+{
+    /// Returns request headers safe to send to `target`, stripping sensitive
+    /// credential headers when `target` is on a different origin than `self.url`.
+    pub(crate) fn headers_for(&self, target: &Url) -> Option<Headers> {
+        self.headers
+            .as_ref()
+            .and_then(|headers| headers.for_target(&self.url, target))
+    }
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]

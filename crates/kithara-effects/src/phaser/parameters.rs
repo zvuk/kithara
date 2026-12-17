@@ -19,3 +19,23 @@ pub struct Center(f64);
 #[derive(Clone, Copy, Debug, PartialEq, PartialOrd, Ranged)]
 #[ranged(min = 0.0, max = 0.85, default = 0.5)]
 pub struct PhaserFeedback(f64);
+
+/// Parameter identities in the effect's declared descriptor order.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum PhaserParam {
+    Rate,
+    Depth,
+    Center,
+    Feedback,
+}
+
+impl TryFrom<usize> for PhaserParam {
+    type Error = ();
+
+    fn try_from(index: usize) -> Result<Self, Self::Error> {
+        [Self::Rate, Self::Depth, Self::Center, Self::Feedback]
+            .get(index)
+            .copied()
+            .ok_or(())
+    }
+}

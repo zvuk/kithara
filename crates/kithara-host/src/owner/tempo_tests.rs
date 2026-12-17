@@ -265,6 +265,46 @@ fn a_missing_vote_cannot_publish_after_root_expiry() {
 }
 
 #[kithara::test]
+fn an_expired_earliest_tempo_is_placed_again() {
+    let (mut state, mut lanes) = pair();
+    let seq = tempo(&mut state, 180.0, When::Next).expect("asap");
+    for lane in &mut lanes {
+        lane.drain();
+    }
+    let at = lanes[0].next_timed().expect("placed candidate").at();
+    let start = LaneFrame {
+        segment: at.segment,
+        frame: 0,
+    };
+    let frontier = at.frame.saturating_add(1);
+    assert!(lanes[0].expire_proposals(start, frontier));
+    assert!(lanes[1].expire_proposals(start, frontier));
+    let answers = state.owner.pass();
+    assert!(
+        !answers.iter().any(|answer| matches!(answer, crate::HostSettled::Settings { seq: actual, outcome: Err(_), .. } if *actual == seq)),
+        "an earliest tempo inside the prepared frontier stays open: {answers:?}"
+    );
+    assert!(state.owner.session.tempo_admission.is_pending());
+    let at = ready(&mut lanes);
+    state.owner.pass();
+    for lane in &mut lanes {
+        let due = lane.next_due(at, 1).expect("replayed native frame");
+        due.apply(kithara_render::LaneApplied {
+            source_basis: None,
+            engine_latency: kithara_signal::FrameCount::new(0),
+            ready: None,
+        });
+    }
+    through(&mut state, 128, at.frame.saturating_add(128).max(256));
+    let answers = state.owner.pass();
+    assert!(
+        answers.iter().any(|answer| matches!(answer, crate::HostSettled::Settings { seq: actual, outcome: Ok(_), .. } if *actual == seq)),
+        "the replayed earliest tempo applies: {answers:?}"
+    );
+    assert_eq!(applied_tempo(&state), 180.0);
+}
+
+#[kithara::test]
 fn unaccepted_earliest_tempo_coalesces_without_projecting_or_staging_lanes() {
     let (mut state, mut lanes) = pair();
     let clock = state.owner.session.iteration_clock.take();

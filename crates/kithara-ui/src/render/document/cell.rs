@@ -69,6 +69,8 @@ pub struct GroupMount<T> {
     pub block: Option<Binding>,
     /// What it needs on the flow's own axis, when it names a floor.
     pub minimum: Option<f32>,
+    /// The most it takes on the flow's own axis, when it names a ceiling.
+    pub maximum: Option<f32>,
     /// Whether it stands above the flow rather than in it, taking no room and
     /// no gap there.
     pub floats: bool,
