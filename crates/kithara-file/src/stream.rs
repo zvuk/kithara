@@ -8,7 +8,7 @@ use kithara_bufpool::HasPool;
 use kithara_download::Downloader;
 use kithara_events::EventBus;
 use kithara_platform::{CancelScope, CancelToken, sync::Arc, time::sleep, tokio};
-use kithara_storage::StorageError;
+use kithara_storage::{ResourceStatus, StorageError};
 use kithara_stream::{PlayheadState, SourceError as StreamSourceError, StreamType};
 #[cfg(test)]
 use kithara_test_utils::kithara;
@@ -238,9 +238,11 @@ where
     S: HasPool<u8> + Send + Sync + 'static,
 {
     /// Cache a remote file without opening a decoder. A session transferred from
-    /// protocol detection is adopted together with its initial response;
-    /// otherwise the store's pending resource is claimed here. Either way the
-    /// cache demands the whole file.
+    /// protocol detection is adopted with its initial response; otherwise the
+    /// store's pending resource is claimed here. Either way the cache demands the
+    /// whole file, and a cancelled prefetch that has not written yet releases a
+    /// transferred session's writer role instead of failing the session, so
+    /// playback that joined the resolving session takes it over.
     /// A returned lease keeps a cancelled prefix alive until playback attaches;
     /// its owner must hold it through the handoff.
     ///
@@ -255,21 +257,22 @@ where
             let cancel = cancel.clone();
             configured.on_cancel(move || cancel.cancel())
         });
-        if cancel.is_cancelled() {
-            return Ok(None);
-        }
         let FileSrc::Remote(_) = &config.src else {
             return Ok(None);
         };
-        let downloader = config.downloader.clone().ok_or(SourceError::NoDownloader)?;
         config.look_ahead_bytes = None;
         let config = Arc::new(config);
+        let claimed = config.reservation.as_ref().and_then(FileReservation::take);
+        if cancel.is_cancelled() {
+            drop(claimed);
+            return Ok(None);
+        }
+        let downloader = config.downloader.clone().ok_or(SourceError::NoDownloader)?;
         let (key, coord, attachment) = if let Some(ClaimedFile {
             key,
             coord,
             attachment,
-        }) =
-            config.reservation.as_ref().and_then(FileReservation::take)
+        }) = claimed
         {
             (key, coord, attachment)
         } else {
@@ -308,14 +311,11 @@ where
         let handle = downloader.register(peer.clone(), Some(bus));
         peer.cache(&inner).await;
         drop(handle);
-        if let kithara_storage::ResourceStatus::Failed(reason) = inner.asset.reader.status() {
+        if let ResourceStatus::Failed(reason) = inner.asset.reader.status() {
             return Err(StreamSourceError::other(std::io::Error::other(reason)));
         }
         if inner.source.cancel.is_cancelled()
-            && matches!(
-                inner.asset.reader.status(),
-                kithara_storage::ResourceStatus::Active
-            )
+            && matches!(inner.asset.reader.status(), ResourceStatus::Active)
         {
             let attachment = inner
                 .config
