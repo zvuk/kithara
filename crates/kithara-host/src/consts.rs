@@ -67,7 +67,8 @@ mod cpal {
 #[cfg(all(not(target_arch = "wasm32"), feature = "backend-cpal"))]
 pub(crate) use cpal::*;
 
-pub(crate) const DEFAULT_MAX_SAMPLE_RATE: NonZeroU32 = match NonZeroU32::new(192_000) {
+/// Default maximum output sample rate a session reserves FX and output storage for.
+pub const DEFAULT_MAX_SAMPLE_RATE: NonZeroU32 = match NonZeroU32::new(192_000) {
     Some(sample_rate) => sample_rate,
     None => unreachable!(),
 };

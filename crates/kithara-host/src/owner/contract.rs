@@ -2,7 +2,7 @@ use std::task::Poll;
 
 use kithara_command::{Rejection, Seq, When};
 use kithara_platform::maybe_send::MaybeSend;
-use kithara_play::{DeckControl, DeckPass, HostedDeck, Outbox, PlayError};
+use kithara_play::{DeckControl, DeckPass, FxSlotChange, HostedDeck, Outbox, PlayError};
 use kithara_signal::{FrameCount, SessionFrame};
 
 use crate::{HostSettingsChange, HostSettingsExec};
@@ -129,6 +129,10 @@ pub enum HostCommand<D: ?Sized> {
         deck: Box<D>,
     },
     Configure(HostSettingsChange, When<SessionFrame>),
+    Fx {
+        at: When<SessionFrame>,
+        changes: Vec<FxSlotChange>,
+    },
     Close(DeckId),
     Release(DeckId),
     AttachOutputs {

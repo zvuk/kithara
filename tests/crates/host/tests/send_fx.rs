@@ -427,3 +427,385 @@ async fn the_shared_send_rings_out_after_the_last_deck_leaves() {
     }
     host.close().await;
 }
+
+mod slot_params_and_production_rack {
+    use std::num::NonZeroUsize;
+
+    use kithara::{
+        effects::{
+            FxParamMapping, FxParamUnit, FxPrepareError, FxSlotParam,
+            chorus::{BaseDelay, ChorusConfig, Depth},
+        },
+        host::{DeckControl, HostOwned, MetronomeConfig, production_fx_rack},
+        platform::tokio::sync::mpsc::{UnboundedSender, unbounded_channel},
+        play::{
+            CurveShape, DeckParameter, DeckPass, DeckProgram, FxSlotChange, FxTarget, HostedDeck,
+            Outbox, ParameterKnot, TrackReceipt,
+        },
+        signal::SessionFrame,
+        warp::WarpConfig,
+    };
+    use kithara_integration_tests::offline::{OfflineHostHarness, fx_slot_with_params};
+    use kithara_render::{
+        bridge::{DeckPart, Returned},
+        rt::DeckMixerConfig,
+    };
+    use kithara_test_utils::bufpool::pools_with_budget;
+    use num_traits::ToPrimitive as _;
+
+    use super::*;
+
+    const PARAM_0: DeckParameter = DeckParameter::Fx {
+        unit: 0,
+        target: FxTarget::Param(0),
+    };
+
+    struct SlotScale([FxParamDescriptor; 2], f64);
+
+    impl SlotScale {
+        fn slot(gain: f64) -> FxSlot {
+            let m = Some(FxParamMapping::Linear);
+            let lin = FxParamDescriptor::checked(0.0..=2.0, FxParamUnit::Ratio, m).expect("l");
+            let step = FxParamDescriptor::checked(0.0..=3.0, FxParamUnit::Frames, None).expect("s");
+            let p0 = FxSlotParam::checked(lin.clone(), gain).expect("g");
+            let p1 = FxSlotParam::checked(step.clone(), 1.0).expect("m");
+            let ps = [lin, step];
+            fx_slot_with_params(vec![p0, p1], move || Box::new(Self(ps.clone(), gain)))
+        }
+    }
+
+    impl DeckEffect for SlotScale {
+        fn parameters(&self) -> &[FxParamDescriptor] {
+            &self.0
+        }
+
+        fn process(&mut self, input: [&[f32]; 2], wet: [&mut [f32]; 2]) {
+            for (src, dst) in input.into_iter().zip(wet) {
+                for (sample, out) in src.iter().zip(dst) {
+                    *out = (f64::from(*sample) * self.1).to_f32().expect("f32");
+                }
+            }
+        }
+
+        fn set(&mut self, c: FxParamChange) {
+            if c.index == 0 {
+                self.1 = c.value;
+            }
+        }
+
+        fn tail_exhausted(&self) -> bool {
+            true
+        }
+
+        fn update_sample_rate(&mut self, _: NonZeroU32) {}
+    }
+
+    struct ProgramReceiptDeck(Queue<TestPools>, UnboundedSender<DeckParameter>);
+
+    impl DeckControl for ProgramReceiptDeck {
+        type Control = QueueControl<TestPools>;
+
+        fn control(&self) -> Self::Control {
+            self.0.control()
+        }
+    }
+
+    impl HostedDeck<TestPools> for ProgramReceiptDeck {
+        fn settle(&mut self, receipt: TrackReceipt<'_>, pass: DeckPass<'_>, out: &mut Outbox<'_>) {
+            if let TrackReceipt::Deck { batch, .. } = &receipt {
+                for part in &batch.commands {
+                    if let DeckPart::Returned(Returned::Program(p)) = part {
+                        let _ = self.1.send(p.parameter());
+                    }
+                }
+            }
+            self.0.settle(receipt, pass, out);
+        }
+
+        delegate::delegate! {
+            to self.0 {
+                fn drain(&mut self, pass: DeckPass<'_>, out: &mut Outbox<'_>);
+                fn tick(&mut self, pass: DeckPass<'_>, out: &mut Outbox<'_>);
+                fn wants_output(&self) -> bool;
+                fn worker(&self) -> Option<&PlayWorker<TestPools>>;
+                fn mixer_config(&self) -> DeckMixerConfig;
+                fn close(&mut self, out: &mut Outbox<'_>) -> Result<(), PlayError>;
+                fn hold(&mut self, waker: std::task::Waker);
+                fn release(&mut self);
+            }
+        }
+    }
+
+    fn frame_after(h: &OfflinePlayer, d: u64) -> SessionFrame {
+        SessionFrame::new(i64::try_from(h.host().position() + d).expect("frame"))
+    }
+
+    fn assert_level(samples: &[f32], factor: f32) {
+        assert!(samples.iter().all(|s| (*s - factor * LEVEL).abs() <= 1e-4));
+    }
+
+    async fn set_slot(h: &OfflinePlayer, at: When<SessionFrame>, v: f64) {
+        let b = vec![FxSlotChange::new(0, 0, v)];
+        h.host().fx(at, b).await.expect("fx");
+    }
+
+    async fn scale_player(gain: f64, block: u32) -> OfflinePlayer {
+        let b = NonZeroU32::new(block).expect("b");
+        let q = NonZeroUsize::try_from(b).expect("q");
+        let warp = WarpConfig::builder().render_quantum_frames(q).build();
+        let ob = OfflinePlayerOptions::builder().block_on_underrun(true);
+        let opts = ob.output_block_frames(b).warp(warp).build();
+        let src = asset_source(&assets::fixed_constant_wav_cd_fifth_1323000());
+        let p = OfflinePlayer::with_fx_rack(vec![SlotScale::slot(gain)], opts, SAMPLE_RATE).await;
+        play_source(p, src.into()).await
+    }
+
+    async fn pair_player(b: u32) -> (OfflinePlayer, HostOwned<Queue<TestPools>>) {
+        let h = scale_player(0.5, b).await;
+        let (owned, c) = second_deck(&h).await;
+        set_fx(&h, route_to(0, RouteKnob::MIN)).await;
+        let open = route_to(0, RouteKnob::MAX);
+        h.run(&c, move |q| q.fx(When::Next, open)).await.expect("o");
+        let _ = h.render(1024).await;
+        (h, owned)
+    }
+
+    #[kithara::test(tokio, platform = all)]
+    async fn slot_parameter_updates_send_and_inserts_on_one_frame_in_any_partition() {
+        let mut results = [Vec::new(), Vec::new()];
+        for (dst, step) in results.iter_mut().zip([64, 13]) {
+            let (h, other) = pair_player(64).await;
+            set_slot(&h, When::At(frame_after(&h, 173)), 1.5).await;
+            for n in (0..512).step_by(step).map(|i| step.min(512 - i)) {
+                dst.extend(h.render(n).await);
+            }
+            let snap = h.host().fx_snapshot().await;
+            let p = snap.parameter(0, 0).expect("p");
+            assert!(p.value() == 1.5 && p.authority().is_some());
+            drop(other);
+            h.close().await;
+        }
+        let [reg, prm] = &results;
+        assert!(reg.iter().zip(prm).all(|(a, b)| a.to_bits() == b.to_bits()));
+        let mono = left(reg);
+        assert_level(&mono[..173], 2.0);
+        assert_level(&mono[173..300], 4.0);
+    }
+
+    #[kithara::test(tokio, platform = all)]
+    async fn rejected_slot_parameter_changes_apply_nowhere() {
+        let r = vec![SlotScale::slot(0.5)];
+        let cfg = HostConfig::offline(pools()).fx_rack(r).build();
+        let u = OfflineHostHarness::new(cfg).await.expect("u");
+        let ok = FxSlotChange::new(0, 0, 1.5);
+        let res = u.fx(When::At(SessionFrame::new(10)), vec![ok]).await;
+        assert!(matches!(res, Err(PlayError::Untimed)));
+        assert_eq!(u.fx_snapshot().await.value(0, 0), Some(0.5));
+        u.close().await;
+        let (h, other_owned) = pair_player(512).await;
+        let host = h.host();
+        for (s, i, v) in [(1, 0, 1.0), (0, 2, 1.0), (0, 0, 2.5), (0, 1, 1.5)] {
+            let res = host
+                .fx(When::Next, vec![ok, FxSlotChange::new(s, i, v)])
+                .await;
+            assert!(matches!(res, Err(PlayError::FxSlot(_))));
+        }
+        let late = host.fx(When::At(SessionFrame::new(0)), vec![ok]).await;
+        assert!(matches!(late, Err(PlayError::Late)));
+        let inside_lead = host.fx(When::At(frame_after(&h, 511)), vec![ok]).await;
+        assert!(matches!(inside_lead, Err(PlayError::Late)));
+        assert_eq!(host.fx_snapshot().await.value(0, 0), Some(0.5));
+        set_slot(&h, When::At(frame_after(&h, 512)), 1.5).await;
+        host.invalidate_audio_route("cancel").await.expect("r");
+        assert_level(&left(&h.render(1024).await)[512..], 2.0);
+        assert_eq!(host.fx_snapshot().await.value(0, 0), Some(0.5));
+        drop(other_owned);
+        h.close().await;
+    }
+
+    #[kithara::test(tokio, platform = all)]
+    async fn slot_values_seed_closed_and_later_decks_while_programs_override_until_takeover() {
+        let h = scale_player(0.25, 64).await;
+        set_slot(&h, When::Next, 0.5).await;
+        let _ = h.render(128).await;
+        let p0 = h.deck_snapshot().parameter(PARAM_0).expect("p");
+        assert_eq!(p0.value(), Some(0.5));
+        set_fx(&h, route_to(0, RouteKnob::MAX)).await;
+        let opened = left(&h.render(512).await);
+        assert!(opened.iter().all(|s| *s >= 0.5 * LEVEL - 1e-4));
+        assert_level(&opened[511..], 0.5);
+        set_fx(&h, route_to(0, RouteKnob::MIN)).await;
+        let (tx, mut receipts) = unbounded_channel();
+        let prep = h.resource_prep().clone();
+        let obs = ProgramReceiptDeck(Queue::new(QueueConfig::builder().prep(prep).build()), tx);
+        let (auto_owned, auto_snap) = h.host().insert_observed(obs).await.expect("auto");
+        let ap = || auto_snap.lock().parameter(PARAM_0).expect("p");
+        let auto_c = auto_owned.control().clone();
+        let src = asset_source(&assets::fixed_constant_wav_cd_fifth_1323000());
+        let id = append_source_loaded(&h, &auto_c, src).await;
+        h.run(&auto_c, move |q| {
+            q.select(id, Transition::None).expect("s");
+            q.fx(When::Next, route_to(0, RouteKnob::MAX)).expect("o");
+            q.play();
+        })
+        .await;
+        let (manual_owned, manual_c) = second_deck(&h).await;
+        let open = route_to(0, RouteKnob::MAX);
+        let mr = h.run(&manual_c, move |q| q.fx(When::Next, open)).await;
+        mr.expect("o");
+        let _ = h.render(512).await;
+        assert_eq!(ap().value(), Some(0.5));
+        let s = frame_after(&h, 64);
+        let e = SessionFrame::new(i64::from(s) + 4_096);
+        let k0 = ParameterKnot::new(s, 1.5, CurveShape::LINEAR).expect("s");
+        let k1 = ParameterKnot::new(e, 1.5, CurveShape::HOLD).expect("e");
+        let progs = vec![DeckProgram::new(PARAM_0, vec![k0, k1]).expect("program")];
+        let pr = h.run(&auto_c, move |q| q.deck_programs(progs)).await;
+        pr.expect("p");
+        assert_level(&left(&h.render(256).await)[128..], 3.5);
+        assert_eq!(h.host().fx_snapshot().await.value(0, 0), Some(0.5));
+        assert!(ap().program().is_some() && receipts.try_recv().is_err());
+        set_slot(&h, When::At(frame_after(&h, 101)), 0.25).await;
+        let after = left(&h.render(256).await);
+        assert_level(&after[100..101], 3.5);
+        assert_level(&after[101..], 1.75);
+        assert_eq!(receipts.try_recv().ok(), Some(PARAM_0));
+        let rs = h.host().fx_snapshot().await;
+        let (root_auth, dp) = (rs.parameter(0, 0).expect("s").authority(), ap());
+        assert!(root_auth.is_some() && dp.program().is_none());
+        assert_eq!((dp.value(), dp.authority()), (Some(0.25), root_auth));
+        drop((manual_owned, auto_owned));
+        h.close().await;
+    }
+
+    #[kithara::test(tokio, platform = all)]
+    async fn mismatched_slot_declarations_fail_rack_preparation() {
+        let m = Some(FxParamMapping::Linear);
+        let d2 = FxParamDescriptor::checked(0.0..=2.0, FxParamUnit::Ratio, m).expect("d2");
+        let d4 = FxParamDescriptor::checked(0.0..=4.0, FxParamUnit::Ratio, m).expect("d4");
+        let step = FxParamDescriptor::checked(0.0..=3.0, FxParamUnit::Frames, None).expect("s");
+        let count_bad = fx_slot_with_params(
+            vec![FxSlotParam::checked(d2.clone(), 1.0).expect("p")],
+            || Box::new(Loud),
+        );
+        let ps = [d2, step.clone()];
+        let domain_bad = fx_slot_with_params(
+            vec![
+                FxSlotParam::checked(d4, 1.0).expect("wrong"),
+                FxSlotParam::checked(step, 1.0).expect("step"),
+            ],
+            move || Box::new(SlotScale(ps.clone(), 1.0)),
+        );
+        let cases = [
+            (vec![count_bad], 0),
+            (vec![fx_slot(|| Box::new(Loud)), domain_bad], 1),
+        ];
+        for (rack, want_slot) in cases {
+            let cfg = HostConfig::offline(pools()).fx_rack(rack).build();
+            let host = OfflineHostHarness::new(cfg).await.expect("host");
+            let worker = PlayWorker::new(PlayWorkerConfig::builder(pools()).build());
+            let prep = ResourcePrep::builder().worker(worker).build();
+            let deck = Queue::new(QueueConfig::builder().prep(prep).build());
+            assert!(matches!(
+                host.insert(deck).await,
+                Err(PlayError::Fx(FxPrepareError::ParameterMismatch { slot })) if slot == want_slot
+            ));
+            host.with(|inner| assert!(inner.is_empty())).await;
+            host.close().await;
+        }
+    }
+
+    #[kithara::test(tokio, platform = all)]
+    async fn chorus_slot_jumps_stay_click_free_on_send_and_insert_routes() {
+        let b = NonZeroU32::new(64).expect("b");
+        let q = NonZeroUsize::try_from(b).expect("q");
+        for route in [RouteKnob::MIN, RouteKnob::MAX] {
+            let chorus = ChorusConfig::builder()
+                .base_delay(BaseDelay::MIN)
+                .depth(Depth::MIN)
+                .build();
+            let warp = WarpConfig::builder().render_quantum_frames(q).build();
+            let opts = OfflinePlayerOptions::builder()
+                .block_on_underrun(true)
+                .output_block_frames(b)
+                .warp(warp)
+                .build();
+            let rack: Vec<FxSlot> = vec![Arc::new(chorus)];
+            let p = OfflinePlayer::with_fx_rack(rack, opts, SAMPLE_RATE).await;
+            let src = asset_source(&assets::metronome_sine_wav_half()).into();
+            let h = play_source(p, src).await;
+            set_fx(&h, route_to(0, route)).await;
+            let _ = h.render(4_096).await;
+            set_slot(&h, When::At(frame_after(&h, 128)), 0.0175).await;
+            let mut pcm = h.render(1_525).await;
+            let min_delay = f64::from(BaseDelay::MIN);
+            set_slot(&h, When::At(frame_after(&h, 128)), min_delay).await;
+            pcm.extend(h.render(2_048).await);
+            for (ch, plane) in [left(&pcm), right(&pcm)].into_iter().enumerate() {
+                assert!(
+                    plane.iter().any(|s| s.abs() > 0.2),
+                    "route {route:?} ch {ch} silent"
+                );
+                let max_step = plane
+                    .windows(2)
+                    .map(|w| (w[1] - w[0]).abs())
+                    .fold(0.0_f32, f32::max);
+                assert!(
+                    max_step <= 0.12,
+                    "route {route:?} ch {ch} clicked: max step {max_step}"
+                );
+            }
+            h.close().await;
+        }
+    }
+
+    #[kithara::test(tokio)]
+    async fn production_fx_rack_four_decks_fit_exact_pool_reserve_up_to_ceiling() {
+        let [r192, r768] = [192_000, 768_000].map(|h| NonZeroU32::new(h).expect("hz"));
+        let metro = MetronomeConfig::builder().enabled(true).build();
+        let set = HostSettings::builder().metronome(metro).build();
+        let out_reg = pools_with_budget(usize::MAX);
+        let r0 = set.sample_rate();
+        let rack_bytes = |mr| {
+            let reg = pools_with_budget(usize::MAX);
+            let r = production_fx_rack::<TestPools>(r0, mr);
+            let prep_s = |s: &FxSlot| s.prepare(r0, mr, &reg).expect("p");
+            let _h: Vec<_> = r.iter().map(prep_s).collect();
+            reg.stats().allocated_bytes
+        };
+        let (fx_192k, fx_768k) = (5 * rack_bytes(r192), 5 * rack_bytes(r768));
+        assert!(fx_192k < fx_768k && fx_192k <= 12 * 1024 * 1024 && fx_768k <= 44 * 1024 * 1024);
+        let worker = PlayWorker::new(PlayWorkerConfig::builder(pools()).build());
+        let prep = ResourcePrep::builder().worker(worker).build();
+        let q = || Queue::new(QueueConfig::builder().prep(prep.clone()).build());
+        let cfg = |reg, rack| HostConfig::offline(reg).fx_rack(rack).settings(set).build();
+        let c0 = cfg(out_reg.clone(), Vec::new());
+        let base = OfflineHostHarness::new(c0).await.expect("b");
+        let b0 = base.insert(q()).await.expect("b0");
+        let live_exact = out_reg.stats().allocated_bytes + fx_192k;
+        base.render(512).await;
+        let render_exact = out_reg.stats().allocated_bytes + fx_192k;
+        drop(b0);
+        base.close().await;
+        for (lim, want) in [(live_exact - 1, 3), (render_exact, 4)] {
+            let reg = pools_with_budget(lim);
+            let c = cfg(reg.clone(), production_fx_rack(r0, r192));
+            let host = OfflineHostHarness::new(c).await.expect("h");
+            let mut decks = Vec::new();
+            for _ in 0..want {
+                decks.push(host.insert(q()).await.expect("d"));
+            }
+            if want == 3 {
+                assert!(matches!(host.insert(q()).await, Err(PlayError::Fx(_))));
+            } else {
+                for rate in [r0, r192] {
+                    host.set_sample_rate(rate).await.expect("rate");
+                    host.render(512).await;
+                    assert_eq!(reg.stats().allocated_bytes, render_exact);
+                }
+            }
+            drop(decks);
+            host.close().await;
+        }
+    }
+}

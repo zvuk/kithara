@@ -5,8 +5,10 @@ use firewheel::node::{
 use kithara_command::{ScopedConfig, ScopedSender, scoped_channel};
 use kithara_config::Config;
 use kithara_render::{
-    bridge::DeckProtocol,
-    rt::{install_render_context, invalidate_render_context, publish_render_context},
+    bridge::{DeckProtocol, FxRackSnapshot},
+    rt::{
+        install_fx_slots, install_render_context, invalidate_render_context, publish_render_context,
+    },
 };
 use kithara_signal::{OutputContext, SessionFrame};
 use kithara_sync::SessionAnchor;
@@ -42,20 +44,15 @@ pub(crate) fn install(
     let store = ctx
         .proc_store_mut()
         .ok_or("session transport store is unavailable while the stream is running")?;
-    let capacity = config
-        .values()
-        .root
-        .values()
-        .capacity
-        .get()
-        .saturating_add(1);
+    let root_capacity = config.values().root.values().capacity.get();
+    let capacity = root_capacity.saturating_add(1);
     install_render_context(store, capacity)?;
     store
         .insert(TransportState::new(
             inbox,
             settings,
             session_grid,
-            config.values().root.values().capacity.get(),
+            root_capacity,
         ))
         .map_err(|_| "session transport state store slot already exists")?;
     store
@@ -64,6 +61,21 @@ pub(crate) fn install(
     ctx.add_node(SessionTransportNode { capacity }, None)
         .map_err(|_| "session transport node was rejected by the audio graph")?;
     Ok((channel, observation_output))
+}
+
+pub(crate) fn install_fx(
+    ctx: &mut SessionGraph,
+    fx_values: &FxRackSnapshot,
+    config: ScopedConfig,
+) -> Result<(), &'static str> {
+    let store = ctx
+        .proc_store_mut()
+        .ok_or("session transport store is unavailable while the stream is running")?;
+    install_fx_slots(
+        store,
+        fx_values,
+        config.values().root.values().capacity.get(),
+    )
 }
 
 pub(crate) struct SessionTransportNode {

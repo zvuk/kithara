@@ -4,7 +4,11 @@ use kithara_audio::TrackFailureKind;
 use kithara_bufpool::PoolError;
 use kithara_effects::eq::EqError;
 use kithara_platform::time::Duration;
-use kithara_render::{InvalidCrossfade, bridge::DeckRefusal, rt::BufferGeometryError};
+use kithara_render::{
+    InvalidCrossfade,
+    bridge::{DeckRefusal, FxSlotRefusal},
+    rt::BufferGeometryError,
+};
 
 use crate::{
     api::{SlotId, TrackId},
@@ -17,6 +21,8 @@ use crate::{
 pub enum PlayError {
     #[error(transparent)]
     Fx(#[from] kithara_effects::FxPrepareError),
+    #[error(transparent)]
+    FxSlot(#[from] FxSlotRefusal),
     #[error("player is closed")]
     Closed,
 

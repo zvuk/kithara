@@ -250,6 +250,16 @@ pub struct Reverb {
 }
 
 impl<S: HasPool<f32>> crate::FxSlot<S> for ReverbConfig {
+    fn parameters(&self) -> Vec<crate::FxSlotParam> {
+        let domains = parameter_domains().expect("reverb parameter domains");
+        let vals = [
+            f64::from(self.decay()),
+            f64::from(self.damping()),
+            f64::from(self.width()),
+        ];
+        crate::FxSlotParam::from_domains(domains, vals)
+    }
+
     fn prepare(
         &self,
         rate: NonZeroU32,

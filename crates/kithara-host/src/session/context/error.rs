@@ -2,6 +2,7 @@ use firewheel::{
     error::{ActivateError, AddEdgeError, RemoveNodeError, UpdateError},
     node::NodeError,
 };
+use kithara_play::FxSlotRefusal;
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum GraphError {
@@ -20,4 +21,6 @@ pub(crate) enum GraphError {
     Update(#[from] UpdateError),
     #[error(transparent)]
     Activate(#[from] ActivateError),
+    #[error(transparent)]
+    Fx(#[from] FxSlotRefusal),
 }

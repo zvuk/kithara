@@ -84,6 +84,28 @@ pub(super) fn tone() -> Box<dyn DeckEffect> {
     Box::new(Tone::new())
 }
 
+pub(super) fn test_slot(
+    effect: fn() -> Box<dyn DeckEffect>,
+) -> kithara_integration_tests::offline::host::FxSlot {
+    let sample = effect();
+    let initials: &[f64] = match sample.parameters().len() {
+        0 => &[],
+        1 => &[1.0e308],
+        3 => &[1.0, 1.0, 0.0],
+        n => panic!("unexpected test effect parameter count {n}"),
+    };
+    let params = sample
+        .parameters()
+        .iter()
+        .cloned()
+        .zip(initials.iter().copied())
+        .map(|(d, v)| {
+            kithara::effects::FxSlotParam::checked(d, v).expect("initial fits test domain")
+        })
+        .collect();
+    kithara_integration_tests::offline::fx_slot_with_params(params, effect)
+}
+
 /// A deck of two FX units playing a constant `INPUT`, called back `callback`
 /// frames at a time, built with the halving effect in each unit, both
 /// closed. Opts into offline blocking, so its zero-underrun
@@ -106,7 +128,7 @@ pub(super) async fn prepared_with(
     let block = NonZeroU32::new(u32::try_from(callback).expect("callback fits u32"))
         .expect("nonzero callback");
     let harness = OfflinePlayer::with_fx_rack(
-        vec![fx_slot(effect), fx_slot(effect)],
+        vec![test_slot(effect), test_slot(effect)],
         OfflinePlayerOptions::builder()
             .block_on_underrun(true)
             .output_block_frames(block)

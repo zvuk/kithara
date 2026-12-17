@@ -3,12 +3,60 @@ use std::num::NonZeroU32;
 use kithara_bufpool::{PoolError, PoolRegion};
 
 use crate::{
-    DeckEffect, chorus::ChorusError, glue_compressor::GlueCompressorError, phaser::PhaserError,
-    reverb::ReverbError, sub_mono::SubMonoError,
+    DeckEffect, FxParamDescriptor, chorus::ChorusError, glue_compressor::GlueCompressorError,
+    phaser::PhaserError, reverb::ReverbError, sub_mono::SubMonoError,
 };
 
-/// An immutable definition that prepares a fresh processor for each deck.
+/// One declared parameter of a rack slot: its immutable domain and initial value.
+#[derive(Clone, Debug, PartialEq, fieldwork::Fieldwork)]
+#[fieldwork(opt_in, get)]
+#[non_exhaustive]
+pub struct FxSlotParam {
+    /// The parameter's immutable native domain.
+    #[field(get)]
+    descriptor: FxParamDescriptor,
+    /// The parameter's starting value from the slot definition.
+    #[field(get, copy)]
+    initial: f64,
+}
+
+impl FxSlotParam {
+    /// Checks that `initial` belongs to `descriptor`.
+    #[must_use]
+    pub fn checked(descriptor: FxParamDescriptor, initial: f64) -> Option<Self> {
+        descriptor.contains(initial).then_some(Self {
+            descriptor,
+            initial,
+        })
+    }
+
+    pub(crate) fn from_domains<const N: usize>(
+        domains: [FxParamDescriptor; N],
+        values: [f64; N],
+    ) -> Vec<Self> {
+        domains
+            .into_iter()
+            .zip(values)
+            .map(|(d, v)| Self::checked(d, v).expect("config value fits declared domain"))
+            .collect()
+    }
+}
+
+/// An immutable definition that prepares a fresh processor for each deck and shared send.
 pub trait FxSlot<S>: Send + Sync {
+    /// Declared parameter domains and starting values of this slot, in index order.
+    fn parameters(&self) -> Vec<FxSlotParam> {
+        Vec::new()
+    }
+
+    /// Declared parameter domains and starting values of this slot for `rate`, in index order.
+    ///
+    /// These restate the schema [`Self::parameters`] declares: a session refuses
+    /// to activate a slot whose negotiated parameters differ from it.
+    fn parameters_at(&self, _rate: NonZeroU32) -> Vec<FxSlotParam> {
+        self.parameters()
+    }
+
     /// Prepares the processor off the audio thread using session resources.
     ///
     /// # Errors
@@ -35,6 +83,8 @@ pub enum FxPrepareError {
     Phaser(#[from] PhaserError),
     #[error(transparent)]
     SubMono(#[from] SubMonoError),
+    #[error("FX slot {slot} declared parameters disagree with prepared processor")]
+    ParameterMismatch { slot: usize },
     #[error(transparent)]
     GlueCompressor(#[from] GlueCompressorError),
 }

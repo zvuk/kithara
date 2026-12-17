@@ -9,5 +9,6 @@ mod tap;
 pub(crate) use master::MasterNode;
 pub(crate) use metronome::MetronomeNode;
 pub use metronome::{MetronomeConfig, MetronomeConfigChange, MetronomeConfigControl};
-pub(crate) use output::{FxRack, SessionOutput};
+pub(crate) use output::SessionOutput;
+pub use output::{FxRack, production_fx_rack};
 pub(crate) use tap::TapNode;

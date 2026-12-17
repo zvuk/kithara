@@ -1,15 +1,18 @@
 use std::{convert::Infallible, num::NonZeroU32};
 
 use kithara_command::{
-    LiveError, Outcome, Protocol, Receipt, Rejection, ScopedSender, SendError, Seq, When,
+    Batch, LiveError, Outcome, Port as _, Protocol, Receipt, Rejection, ScopedSender, SendError,
+    Seq, When,
 };
 use kithara_config::ConfigOwner;
-use kithara_play::PlayError;
+use kithara_play::{FxSlotChange, PlayError};
+use kithara_render::rt::converge_fx_slots;
 use kithara_signal::{SessionEpoch, SessionFrame};
 use tracing::{error, warn};
 
 use super::{
     SessionError,
+    context::SessionGraph,
     dispatch::invalidate_audio_route,
     state::{OutputPhase, SessionState},
     timeline::Accepted,
@@ -26,22 +29,23 @@ use crate::{
 pub(crate) enum HostPart {
     /// A change of one Host setting.
     Settings(HostSettingsChange),
+    /// A manual parameter change on one session FX rack slot.
+    Fx(FxSlotChange),
     TempoProposal {
         value: Tempo,
         epoch: SessionEpoch,
     },
 }
 
-impl From<HostPart> for HostSettingsChange {
-    fn from(part: HostPart) -> Self {
-        match part {
-            HostPart::Settings(change) => change,
-            HostPart::TempoProposal { value, .. } => Self::Tempo(value),
+impl HostPart {
+    pub(crate) const fn settings_change(self) -> Option<HostSettingsChange> {
+        match self {
+            Self::Settings(change) => Some(change),
+            Self::TempoProposal { value, .. } => Some(HostSettingsChange::Tempo(value)),
+            Self::Fx(_) => None,
         }
     }
-}
 
-impl HostPart {
     pub(crate) fn validate_epoch(self, actual: SessionEpoch) -> Result<(), TransportProcessError> {
         if matches!(self, Self::TempoProposal { epoch, .. } if epoch != actual) {
             return Err(TransportProcessError::SessionAxisRestarted);
@@ -65,17 +69,14 @@ impl Protocol for HostProtocol {
     /// sent after it on the same frame runs after it; only a later tempo that
     /// steps before the proposal's frame invalidates it.
     fn conflicts(
-        (seq, when, proposal): (Seq, When<SessionFrame>, &kithara_command::Batch<Self>),
-        (other_seq, other_when, retained): (Seq, When<SessionFrame>, &kithara_command::Batch<Self>),
+        (seq, when, proposal): (Seq, When<SessionFrame>, &Batch<Self>),
+        (other_seq, other_when, retained): (Seq, When<SessionFrame>, &Batch<Self>),
     ) -> bool {
         other_seq > seq
             && other_when < when
             && [proposal, retained].into_iter().all(|batch| {
                 batch.commands.iter().any(|part| {
-                    matches!(
-                        HostSettingsChange::from(*part),
-                        HostSettingsChange::Tempo(_)
-                    )
+                    matches!(part.settings_change(), Some(HostSettingsChange::Tempo(_)))
                 })
             })
     }
@@ -136,6 +137,59 @@ impl<T, S> HostSettingsExec<()> for SessionState<T, S> {
 }
 
 impl<T, S> SessionState<T, S> {
+    /// Validates a batch of FX rack slot parameter changes whole and places it on the root queue,
+    /// or applies it directly while no stream or held deck exists.
+    pub(crate) fn exec_fx(
+        &mut self,
+        at: When<SessionFrame>,
+        changes: Vec<FxSlotChange>,
+    ) -> Result<Option<Seq>, PlayError>
+    where
+        S: 'static,
+    {
+        self.fx_values.validate(&changes)?;
+        self.check_when(at)?;
+        if changes.is_empty() {
+            return Ok(None);
+        }
+        if self.channel.is_none() || (self.stream.is_none() && self.deck_nodes.is_empty()) {
+            for change in changes {
+                self.mark_fx_user_set(change);
+                self.fx_values.apply(change, None);
+            }
+            if let Some(store) = self.ctx.as_mut().and_then(SessionGraph::proc_store_mut) {
+                let _ = converge_fx_slots(store, &self.fx_values);
+            }
+            self.refresh_fx_activation_init();
+            self.publish_root();
+            return Ok(None);
+        }
+        let mut uniq: Vec<FxSlotChange> = Vec::with_capacity(changes.len());
+        for c in changes {
+            match uniq
+                .iter_mut()
+                .find(|p| (p.slot, p.change.index) == (c.slot, c.change.index))
+            {
+                Some(prev) => *prev = c,
+                None => uniq.push(c),
+            }
+        }
+        let channel = self.channel.as_mut().ok_or(PlayError::Closed)?;
+        let commands = uniq.into_iter().map(HostPart::Fx).collect();
+        let batch = Batch {
+            commands,
+            basis: Vec::new(),
+        };
+        let seq = channel.send(at, batch).map_err(|error| match error {
+            SendError::Full(_) => SessionError::HostQueueFull.into(),
+            SendError::Closed(_) => PlayError::Closed,
+            SendError::Target(_) => {
+                PlayError::Internal("a host FX slot batch names a target".to_owned())
+            }
+        })?;
+        Ok(Some(seq))
+    }
+
     /// Sends an accepted change to the transport. A change for as soon as
     /// possible goes on the first frame the transport can still apply it at
     /// while the pass clock counts frames on the transport's axis, and to the
@@ -203,6 +257,37 @@ pub(crate) fn settle_root_receipts<T, S>(state: &mut SessionState<T, S>) {
     place_moved(state, moved);
 }
 
+fn settle_fx_receipt<T, S>(
+    state: &mut SessionState<T, S>,
+    receipt: &Receipt<HostProtocol>,
+) -> bool {
+    let cmds = &receipt.batch().commands;
+    if !cmds.iter().any(|p| matches!(p, HostPart::Fx(_))) {
+        return false;
+    }
+    let outcome = match *receipt.outcome() {
+        Outcome::Applied { at, .. } => {
+            for &part in cmds {
+                if let HostPart::Fx(change) = part {
+                    state.fx_values.apply(change, Some(receipt.seq()));
+                }
+            }
+            state.publish_root();
+            Ok(at)
+        }
+        Outcome::Rejected(Rejection::Late) => Err(Rejection::Late),
+        Outcome::Rejected(Rejection::Stale) => Err(Rejection::Stale),
+        Outcome::Rejected(Rejection::Aborted) => Err(Rejection::Aborted),
+        Outcome::Rejected(Rejection::Unanswered) => Err(Rejection::Unanswered),
+        Outcome::Rejected(Rejection::Refused(r)) => {
+            Err(Rejection::Refused(PlayError::Internal(r.to_string())))
+        }
+    };
+    let seq = receipt.seq();
+    state.settled.push(HostSettled::Batch { seq, outcome });
+    cmds.iter().all(|p| matches!(p, HostPart::Fx(_)))
+}
+
 /// Settles one root receipt the owner routed here. An applied change moves
 /// into the settings the Host reads; a tempo it changed is announced. A
 /// change for as soon as possible whose frame the transport refused joins
@@ -216,6 +301,9 @@ pub(crate) fn settle_receipt<T, S>(
 ) {
     crate::owner::publication::adopt_published(state, receipt.seq());
     if state.tempo_admission.receipt(receipt) {
+        return;
+    }
+    if settle_fx_receipt(state, receipt) {
         return;
     }
     let before = *state.settings.config();

@@ -6,21 +6,33 @@ use kithara::{
         HostSettled, PassClock,
         api::{SessionTransportSnapshot, Tempo},
     },
-    platform::{time::Instant, tokio::sync::watch},
+    platform::{
+        time::{Duration, Instant, WallInstant},
+        tokio::sync::watch,
+    },
     play::{DeckPass, Outbox, PlayError},
 };
 use kithara_command::Seq;
+
+type Stamp = Option<(u64, Instant, Duration)>;
 
 /// Observes callback starts on the existing offline session owner.
 #[non_exhaustive]
 pub struct RenderClock<O> {
     inner: O,
-    started: watch::Sender<Option<(u64, Instant)>>,
+    started: watch::Sender<Stamp>,
 }
 
 impl<O> RenderClock<O> {
-    pub(super) fn new(inner: O, started: watch::Sender<Option<(u64, Instant)>>) -> Self {
+    pub(super) fn new(inner: O, started: watch::Sender<Stamp>) -> Self {
         Self { inner, started }
+    }
+
+    fn measure<R>(s: &watch::Sender<Stamp>, pos: u64, run: impl FnOnce() -> R) -> R {
+        let (t0, wall) = (Instant::now(), WallInstant::now());
+        let res = run();
+        s.send_replace(Some((pos, t0, wall.elapsed())));
+        res
     }
 }
 
@@ -51,8 +63,10 @@ impl<S, O: HostOwner<S>> HostOwner<S> for RenderClock<O> {
         frames: usize,
         output: &mut [f32],
     ) -> Result<(), PlayError> {
-        self.started.send_replace(Some((position, Instant::now())));
-        self.inner.render_offline(position, frames, output)
+        let Self { inner, started } = self;
+        Self::measure(started, position, || {
+            inner.render_offline(position, frames, output)
+        })
     }
 
     delegate::delegate! {
@@ -87,5 +101,23 @@ where
 {
     fn into_deck(deck: D) -> Box<Self::Deck> {
         O::into_deck(deck)
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use kithara_test_utils::test::wall_sleep;
+
+    use super::*;
+
+    #[kithara_test_utils::kithara::test(native, flash(true))]
+    fn callback_duration_advances_on_wall_clock_under_flash() {
+        let (tx, rx) = watch::channel(None);
+        let t0 = Instant::now();
+        RenderClock::<()>::measure(&tx, 64, || wall_sleep(Duration::from_millis(2)));
+        let (pos, started, dt) = (*rx.borrow()).expect("recorded");
+        assert!(pos == 64 && dt >= Duration::from_millis(1) && started >= t0);
+        #[cfg(feature = "flash")]
+        assert_eq!(started, t0);
     }
 }

@@ -107,20 +107,20 @@ async fn effect_parameter_programs_apply_on_their_frames_under_two_partitions() 
 async fn an_effect_parameter_program_delivers_zero_as_its_first_value() {
     let harness = prepared_with(64, tone, RouteKnob::MAX).await;
     let parameter = fx(0, FxTarget::Param(0));
-    let unknown = harness
+    let seeded = harness
         .deck_snapshot()
         .parameter(parameter)
         .expect("parameter metadata");
-    assert_eq!(unknown.value(), None);
-    assert_eq!(unknown.program(), None);
-    assert_eq!(unknown.authority(), None, "no change has claimed it yet");
+    assert_eq!(seeded.value(), Some(1.0));
+    assert_eq!(seeded.program(), None);
+    assert_eq!(seeded.authority(), None, "no change has claimed it yet");
     assert_eq!(
         harness
             .deck_snapshot()
             .parameter(fx(0, FxTarget::Param(1)))
             .expect("positive native domain")
             .value(),
-        None
+        Some(1.0)
     );
     let first = frame(harness.host().position() + u64::try_from(FIRST).expect("offset"));
     let program = DeckProgram::new(

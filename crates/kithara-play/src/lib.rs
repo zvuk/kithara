@@ -50,7 +50,8 @@ pub use kithara_render::{
     bridge::{
         CrossfaderGain, CurveShape, CurveShapeError, DeckEqChange, DeckEvent, DeckFxChange,
         DeckMixSettings, DeckMixSettingsChange, DeckParameter, DeckPart, DeckProgram, DeckProtocol,
-        DeckRefusal, DeckSnapshot, EqSnapshot, FadeDir, FilterSnapshot, FxTarget, LayoutRevision,
+        DeckRefusal, DeckSnapshot, EqSnapshot, FadeDir, FilterSnapshot, FxRackSnapshot,
+        FxSlotChange, FxSlotParamSnapshot, FxSlotRefusal, FxSlotSnapshot, FxTarget, LayoutRevision,
         MixTapWriter, OutputMeterReport, ParameterCurveError, ParameterKnot, ParameterSnapshot,
         PlaybackFault, Returned, RouteKnob, RtMetricsSnapshot, Slot, SlotGainProgram,
         SlotOutputSnapshot, SlotSnapshot, TrackClock, Trim,
