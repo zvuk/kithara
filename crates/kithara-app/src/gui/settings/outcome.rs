@@ -6,6 +6,9 @@ use crate::document::preferences::Edit;
 pub(crate) struct Outcome {
     /// The document key the edit was for.
     pub(crate) key: &'static str,
+    /// The sequence the window handed that edit under, which lets a newer
+    /// edit supersede an older answer.
+    pub(crate) issued: u64,
     /// What the window asked the owner to write.
     pub(crate) edit: Edit,
     /// Why the owner refused, when it did.

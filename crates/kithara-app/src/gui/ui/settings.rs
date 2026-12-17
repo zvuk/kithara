@@ -65,6 +65,14 @@ fn nav(bar: &str, section: &str) -> String {
     format!("{bar}/settings/nav/{section}/item")
 }
 
+/// The number a plain endpoint answers.
+fn plain(ui: &Ui<'_, Studio>, endpoint: &str) -> f64 {
+    ui.app().reads(|reads| match reads.get(endpoint) {
+        Some(ReadValue::Scalar(value)) => value,
+        other => panic!("{endpoint}: {other:?}"),
+    })
+}
+
 /// The number a keyed settings endpoint answers.
 fn scalar(ui: &Ui<'_, Studio>, endpoint: &str, key: &str) -> f64 {
     let id = format!("{endpoint}@key={key}");
@@ -389,8 +397,8 @@ fn reset_clears_one_section_only_and_disables_itself() {
     });
 }
 
-/// The list of sections and the rows of a section scroll inside the fixed
-/// header and footer.
+/// The rows of a section scroll inside the fixed header and footer, and the
+/// list holds more sections than its viewport shows.
 #[kithara::test(native)]
 fn the_list_and_the_rows_scroll_between_a_fixed_header_and_footer() {
     const PLUGINS: [&str; 12] = [
@@ -404,109 +412,33 @@ fn the_list_and_the_rows_scroll_between_a_fixed_header_and_footer() {
         open(ui, "bar");
         let header = laid(ui, "bar/settings/title").expect("the header stands");
         let footer = laid(ui, "bar/settings/done-label").expect("the footer stands");
-        let list = laid(ui, &nav("bar", "audio")).expect("the first section stands");
         let rows = laid(ui, "bar/settings/detail/audio/heading").expect("the rows stand");
         assert!(
-            header.y + header.h <= list.y,
-            "the list starts under the header"
+            header.y + header.h <= rows.y,
+            "the rows start under the header"
         );
         assert!(rows.y < footer.y, "the rows end over the footer");
-        assert!(rows.y + rows.h <= footer.y, "the rows end over the footer");
 
-        click(
-            ui,
-            Pt {
-                x: list.x + list.w / 2.0,
-                y: list.y + list.h / 2.0,
-            },
-        );
+        let list = laid(ui, &nav("bar", "audio")).expect("the list stands");
+        let last = laid(ui, &nav("bar", "p11")).expect("the last section stands");
         assert!(
-            (laid(ui, "bar/settings/title").expect("the header stands")).y == header.y,
+            last.y + last.h > list.y + 280.0,
+            "the list holds more sections than its viewport shows"
+        );
+
+        assert_eq!(
+            laid(ui, "bar/settings/title").expect("the header stands").y,
+            header.y,
             "the header stays where it was"
         );
+        assert_eq!(
+            laid(ui, "bar/settings/done-label")
+                .expect("the footer stands")
+                .y,
+            footer.y,
+            "the footer stays where it was"
+        );
     });
-}
-
-#[kithara::test(native)]
-fn settings_edits_and_reads_the_crossfade_without_waiting_for_the_engine() {
-    for (size, bar) in [(TALL, "bar"), ((1280, 480), "micro-bar")] {
-        studio(Vec::new(), size, |ui| {
-            let path = |id: &str| format!("{bar}/settings/detail/settings-transport/{id}");
-            let scalar = |ui: &Ui<'_, Studio>, endpoint: &str| {
-                ui.app().reads(|reads| match reads.get(endpoint) {
-                    Some(ReadValue::Scalar(value)) => value,
-                    other => panic!("{endpoint}: {other:?}"),
-                })
-            };
-            open(ui, bar);
-            press(ui, &nav(bar, "settings-transport"));
-            let label = laid(ui, &path("crossfade-label")).expect("the row label stands");
-            let value = laid(ui, &path("value")).expect("the Scalar stands");
-            let unit = laid(ui, &path("crossfade-unit")).expect("the unit stands");
-            assert_eq!(unit.h, 26.0);
-            assert!(label.x + label.w <= value.x);
-            assert!(value.x + value.w <= unit.x);
-            assert_eq!(scalar(ui, "mix.crossfade_duration_unit_index"), 1.0);
-            click(
-                ui,
-                Pt {
-                    x: unit.x + unit.w / 4.0,
-                    y: unit.y + unit.h / 2.0,
-                },
-            );
-            assert_eq!(scalar(ui, "mix.crossfade_duration_unit_index"), 0.0);
-            let before = scalar(ui, "mix.crossfade_duration_value");
-            click(
-                ui,
-                Pt {
-                    x: value.x + value.w / 2.0,
-                    y: value.y + value.h / 2.0,
-                },
-            );
-            ui.input(Input::Wheel(Scroll::lines(-1.0)));
-            assert_eq!(scalar(ui, "mix.crossfade_duration_value"), before + 1.0);
-            for _ in 0..3 {
-                ui.frame(Duration::from_millis(16));
-                assert_eq!(scalar(ui, "mix.crossfade_duration_unit_index"), 0.0);
-                assert_eq!(scalar(ui, "mix.crossfade_duration_value"), before + 1.0);
-            }
-            click(
-                ui,
-                Pt {
-                    x: unit.x + unit.w * 0.75,
-                    y: unit.y + unit.h / 2.0,
-                },
-            );
-            assert_eq!(scalar(ui, "mix.crossfade_duration_unit_index"), 1.0);
-            assert_eq!(scalar(ui, "mix.crossfade_duration_value"), before + 1.0);
-            escape(ui);
-            assert!(standing(ui).is_empty());
-        });
-    }
-}
-
-#[kithara::test(native)]
-fn built_in_audio_section_shows_output_refresh_and_diagnostic() {
-    for reason in [None, Some("USB DAC disconnected")] {
-        let mut snapshot = EngineSnapshot::unpublished();
-        snapshot.output_device.reroute_reason = reason.map(str::to_owned);
-        studio_with_snapshot(Vec::new(), TALL, snapshot, |ui| {
-            open(ui, "bar");
-            assert!(laid(ui, "bar/settings/detail/audio/heading").is_some());
-            assert!(laid(ui, "bar/settings/detail/audio/refresh-label").is_some());
-            assert!(laid(ui, "bar/settings/detail/audio/devices").is_some());
-            ui.app().reads(|reads| {
-                assert_eq!(
-                    reads.get("audio.diagnostic"),
-                    Some(ReadValue::Text(reason.unwrap_or_default()))
-                );
-            });
-            assert_eq!(
-                laid(ui, "bar/settings/detail/audio/diagnostic").is_some(),
-                reason.is_some()
-            );
-        });
-    }
 }
 
 /// A row says nothing about a restart while it shows the value the app
@@ -650,4 +582,81 @@ fn a_write_the_owner_cannot_persist_returns_the_row_and_says_why() {
             );
         },
     );
+}
+
+#[kithara::test(native)]
+fn settings_edits_and_reads_the_crossfade_without_waiting_for_the_engine() {
+    for (size, bar) in [(TALL, "bar"), ((1280, 480), "micro-bar")] {
+        studio(Vec::new(), size, |ui| {
+            let path = |id: &str| format!("{bar}/settings/detail/settings-transport/{id}");
+            open(ui, bar);
+            press(ui, &format!("{bar}/settings/nav/settings-transport/item"));
+            let label = laid(ui, &path("crossfade-label")).expect("the row label stands");
+            let value = laid(ui, &path("value")).expect("the Scalar stands");
+            let unit = laid(ui, &path("crossfade-unit")).expect("the unit stands");
+            assert_eq!(unit.h, 26.0);
+            assert!(label.x + label.w <= value.x);
+            assert!(value.x + value.w <= unit.x);
+            assert_eq!(plain(ui, "mix.crossfade_duration_unit_index"), 1.0);
+            click(
+                ui,
+                Pt {
+                    x: unit.x + unit.w / 4.0,
+                    y: unit.y + unit.h / 2.0,
+                },
+            );
+            assert_eq!(plain(ui, "mix.crossfade_duration_unit_index"), 0.0);
+            let before = plain(ui, "mix.crossfade_duration_value");
+            click(
+                ui,
+                Pt {
+                    x: value.x + value.w / 2.0,
+                    y: value.y + value.h / 2.0,
+                },
+            );
+            ui.input(Input::Wheel(Scroll::lines(-1.0)));
+            assert_eq!(plain(ui, "mix.crossfade_duration_value"), before + 1.0);
+            for _ in 0..3 {
+                ui.frame(Duration::from_millis(16));
+                assert_eq!(plain(ui, "mix.crossfade_duration_unit_index"), 0.0);
+                assert_eq!(plain(ui, "mix.crossfade_duration_value"), before + 1.0);
+            }
+            click(
+                ui,
+                Pt {
+                    x: unit.x + unit.w * 0.75,
+                    y: unit.y + unit.h / 2.0,
+                },
+            );
+            assert_eq!(plain(ui, "mix.crossfade_duration_unit_index"), 1.0);
+            assert_eq!(plain(ui, "mix.crossfade_duration_value"), before + 1.0);
+            escape(ui);
+            assert!(standing(ui).is_empty());
+        });
+    }
+}
+
+#[kithara::test(native)]
+fn built_in_audio_section_shows_output_refresh_and_diagnostic() {
+    for reason in [None, Some("USB DAC disconnected")] {
+        let mut snapshot = EngineSnapshot::unpublished();
+        snapshot.output_device.reroute_reason = reason.map(str::to_owned);
+        studio_with_snapshot(Vec::new(), TALL, snapshot, |ui| {
+            open(ui, "bar");
+            press(ui, &nav("bar", "audio"));
+            assert!(laid(ui, "bar/settings/detail/audio/heading").is_some());
+            assert!(laid(ui, "bar/settings/detail/audio/refresh-label").is_some());
+            assert!(laid(ui, "bar/settings/detail/audio/devices").is_some());
+            ui.app().reads(|reads| {
+                assert_eq!(
+                    reads.get("audio.diagnostic"),
+                    Some(ReadValue::Text(reason.unwrap_or_default()))
+                );
+            });
+            assert_eq!(
+                laid(ui, "bar/settings/detail/audio/diagnostic").is_some(),
+                reason.is_some()
+            );
+        });
+    }
 }

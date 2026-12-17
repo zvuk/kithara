@@ -40,7 +40,7 @@ impl<'a, 'b: 'a> Node<'a> for &'a SettingsNode<'b> {
             "refusal" => Some(ReadValue::Text(self.settings.refusal(admitted?))),
             "restart_pending_hidden" => Some(ReadValue::Bool(!self.settings.pending(admitted?))),
             "plugin_label_hidden" => Some(ReadValue::Bool(!self.settings.plugin_head(key?))),
-            "reset_enabled" => Some(ReadValue::Bool(self.settings.resettable())),
+            "reset_enabled" => Some(ReadValue::Bool(self.settings.resettable(self.snapshot))),
             _ => None,
         };
         Some(Box::new(SettingsLeaf(answer)))

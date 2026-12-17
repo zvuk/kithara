@@ -41,6 +41,8 @@ pub(crate) struct Settings {
     /// The section the window stands on, which its RESET acts on.
     #[field(get, vis = "pub(in crate::gui)")]
     selected: String,
+    /// The newest edit the window handed the owner, per key.
+    issued: BTreeMap<&'static str, u64>,
     /// The first plugin section, which the list labels.
     #[field(with)]
     plugin_head: Option<String>,
@@ -58,6 +60,7 @@ impl Settings {
             pending: BTreeSet::new(),
             refusals: BTreeMap::new(),
             selected: String::new(),
+            issued: BTreeMap::new(),
             plugin_head: None,
             writer,
         };
@@ -75,7 +78,7 @@ impl Settings {
     /// the document turned for itself. A host that keeps no state of its own
     /// says nothing, and the one that does has already said it.
     pub(in crate::gui) fn stand(&mut self, section: &str) {
-        if section.is_empty() || self.selected == section {
+        if self.selected == section {
             return;
         }
         self.selected.clear();
@@ -83,9 +86,13 @@ impl Settings {
     }
 
     /// Folds what the preferences owner answered back into what the window
-    /// shows: a refused edit goes back to the value the owner last accepted.
+    /// shows: a refused edit goes back to the value the owner last accepted,
+    /// and an answer older than the newest edit of its key is stale.
     pub(in crate::gui) fn reconcile(&mut self) {
         for outcome in self.writer.drain() {
+            if self.issued.get(outcome.key) != Some(&outcome.issued) {
+                continue;
+            }
             match (outcome.edit, outcome.refused) {
                 (edit, None) => {
                     let written = match edit {
@@ -145,15 +152,27 @@ impl Settings {
         self.plugin_head.as_deref() == Some(key)
     }
 
-    /// Whether the section the window stands on holds a preference, and so may
+    /// Whether the section the window stands on holds an override, and so may
     /// be reset.
-    pub(in crate::gui) fn resettable(&self) -> bool {
+    pub(in crate::gui) fn resettable(&self, snapshot: &EngineSnapshot) -> bool {
         Self::section(&self.selected).is_some_and(|section| {
             section
                 .keys
                 .iter()
-                .any(|key| self.pending.contains(key) || self.refusals.contains_key(key))
+                .any(|key| self.overridden(key, snapshot))
         })
+    }
+
+    /// Whether a key holds an override over the lower layers: a preference the
+    /// store admits, or a value the app itself recorded while it ran.
+    fn overridden(&self, key: &'static str, snapshot: &EngineSnapshot) -> bool {
+        if read_path(&self.patch, key).is_some() {
+            return true;
+        }
+        match (live(key, snapshot), read_path(&self.base, key)) {
+            (Some(in_force), Some(configured)) => in_force != *configured,
+            _ => false,
+        }
     }
 
     /// Records what a row wrote and answers what the app must put in force.
@@ -187,27 +206,33 @@ impl Settings {
                 Edit::Clear
             }
         };
-        self.writer.edit(admitted.key, edit);
+        let issued = self.writer.edit(admitted.key, edit);
+        self.issued.insert(admitted.key, issued);
         self.refresh();
         None
     }
 
     /// Clears every preference the section's rows have written and answers what
     /// the app must put back in force.
-    pub(in crate::gui) fn reset(&mut self, section: &str) -> Vec<Message> {
+    pub(in crate::gui) fn reset(
+        &mut self,
+        section: &str,
+        snapshot: &EngineSnapshot,
+    ) -> Vec<Message> {
         let Some(section) = Self::section(section) else {
             return Vec::new();
         };
         let mut in_force: Vec<Message> = Vec::new();
         for key in section.keys {
             self.refusals.remove(key);
-            if !self.pending.contains(key) {
+            if !self.overridden(key, snapshot) {
                 continue;
             }
             edit_path(&mut self.patch, key, None);
-            self.writer.edit(key, Edit::Clear);
-            if let Some(startup) = self.startup.get(key) {
-                in_force.extend(apply(key, startup, Mode::Reset));
+            let issued = self.writer.edit(key, Edit::Clear);
+            self.issued.insert(key, issued);
+            if let Some(value) = self.configured(key) {
+                in_force.extend(apply(key, &value, Mode::Reset));
             }
         }
         self.refresh();

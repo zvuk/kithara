@@ -12,7 +12,9 @@ impl Writer {
     }
 
     /// Hands the owner an edit, which a web build has no owner to hand.
-    pub(crate) fn edit(&self, _key: &'static str, _edit: Edit) {}
+    pub(crate) fn edit(&self, _key: &'static str, _edit: Edit) -> u64 {
+        0
+    }
 
     /// The answers the owner has sent, which a web build has none of.
     pub(crate) fn drain(&self) -> Vec<Outcome> {

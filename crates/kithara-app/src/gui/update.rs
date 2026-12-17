@@ -20,8 +20,6 @@ use super::{
 use crate::engine::{AppCmd, Command, DeckCmd};
 
 pub(crate) fn update(state: &mut Kithara, message: Message) -> Task<Message> {
-    let section = selected(state.ui.view()).to_owned();
-    state.settings.stand(&section);
     state.settings.reconcile();
     let task = match message {
         #[cfg(not(target_arch = "wasm32"))]
@@ -41,18 +39,22 @@ pub(crate) fn update(state: &mut Kithara, message: Message) -> Task<Message> {
         Message::Settings(SettingsMsg::Reset) => {
             let section = state.settings.selected().to_owned();
             let mut tasks: Vec<Task<Message>> = Vec::new();
-            for message in state.settings.reset(&section) {
+            let in_force = {
+                let snapshot = Arc::clone(&state.snapshot);
+                state.settings.reset(&section, &snapshot)
+            };
+            for message in in_force {
                 tasks.push(update(state, message));
             }
             Task::batch(tasks)
         }
         Message::Ui(published) => {
-            if let Some(translated) =
-                ui::settle(state, published).and_then(|event| ui::translate(state, event))
-            {
-                return update(state, translated);
-            }
-            Task::none()
+            let event = ui::settle(state, published);
+            let section = selected(state.ui.view()).to_owned();
+            state.settings.stand(&section);
+            event
+                .and_then(|event| ui::translate(state, event))
+                .map_or_else(Task::none, |translated| update(state, translated))
         }
         Message::Deck(id, msg) => {
             handle_deck(state, id, &msg);

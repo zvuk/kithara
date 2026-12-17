@@ -1,4 +1,10 @@
-use std::{collections::VecDeque, sync::Mutex};
+use std::{
+    collections::VecDeque,
+    sync::{
+        Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
+};
 
 use kithara::platform::{sync::Arc, tokio::runtime::Handle};
 use tracing::error;
@@ -11,6 +17,7 @@ use crate::document::preferences::{Edit, PreferenceWriter};
 pub(crate) struct Writer {
     attached: Option<(PreferenceWriter, Handle)>,
     answers: Arc<Mutex<VecDeque<Outcome>>>,
+    issued: Arc<AtomicU64>,
 }
 
 impl Writer {
@@ -20,6 +27,7 @@ impl Writer {
         Self {
             attached: Some((owner, runtime)),
             answers: Arc::new(Mutex::new(VecDeque::new())),
+            issued: Arc::new(AtomicU64::new(0)),
         }
     }
 
@@ -28,13 +36,16 @@ impl Writer {
         Self {
             attached: None,
             answers: Arc::new(Mutex::new(VecDeque::new())),
+            issued: Arc::new(AtomicU64::new(0)),
         }
     }
 
-    /// Hands the owner an edit the document has already admitted.
-    pub(crate) fn edit(&self, key: &'static str, edit: Edit) {
+    /// Hands the owner an edit the document has already admitted, under the
+    /// sequence the window will match its answer against.
+    pub(crate) fn edit(&self, key: &'static str, edit: Edit) -> u64 {
+        let issued = self.issued.fetch_add(1, Ordering::Relaxed) + 1;
         let Some((owner, runtime)) = &self.attached else {
-            return;
+            return issued;
         };
         let answer = match &edit {
             Edit::Set(value) => owner.set(key, value.clone()),
@@ -43,10 +54,11 @@ impl Writer {
         let Ok(receiver) = answer else {
             self.answer(Outcome {
                 key,
+                issued,
                 edit,
                 refused: Some("the preferences writer refused the edit".to_owned()),
             });
-            return;
+            return issued;
         };
         let answers = Arc::clone(&self.answers);
         let runtime = runtime.clone();
@@ -60,9 +72,15 @@ impl Writer {
                 error!(%reason, key, "settings preference edit refused");
             }
             if let Ok(mut queue) = answers.lock() {
-                queue.push_back(Outcome { key, edit, refused });
+                queue.push_back(Outcome {
+                    key,
+                    issued,
+                    edit,
+                    refused,
+                });
             }
         }));
+        issued
     }
 
     fn answer(&self, outcome: Outcome) {
