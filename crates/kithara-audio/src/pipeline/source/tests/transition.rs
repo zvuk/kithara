@@ -1826,6 +1826,35 @@ async fn failed_seek_commits_its_epoch_for_the_terminal_marker(route_pcm: RouteP
     assert!(matches!(fixture.source.step_track(), TrackStep::Failed(_)));
 }
 
+#[kithara::test(tokio)]
+async fn abandoning_incoming_transition_wakes_parked_worker_for_exhausted_source(
+    route_pcm: RoutePcm,
+) {
+    let mut fixture = route_signal_source(&route_pcm, consts::SAMPLE_RATE).await;
+    let wake = PreparationWake::install(&mut fixture.source);
+    let plan = incoming_plan();
+    let transition = plan.transition();
+    drop(
+        fixture
+            .source
+            .decode
+            .begin_incoming(transition, OutgoingFrontier::Awaiting),
+    );
+    fixture.source.decode.mark_source_exhausted();
+    assert!(matches!(fixture.source.step_track(), TrackStep::Blocked(_)));
+
+    let notified = wake.notified();
+    fixture.source.abandon_incoming();
+    assert!(
+        timeout(Duration::from_millis(50), notified).await.is_ok(),
+        "abandoning an incoming transition must wake the parked worker"
+    );
+    assert!(
+        !matches!(fixture.source.step_track(), TrackStep::Blocked(_)),
+        "after abandoning incoming transition, exhausted source must advance instead of staying parked"
+    );
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 mod platform {
     use kithara_platform::tokio::sync::mpsc;
