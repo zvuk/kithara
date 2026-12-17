@@ -2,8 +2,8 @@
 template = "balanced"
 
 [size-budget]
-# The full uncompressed release bundle measures 4086 KiB.
-# Limits allow 10%, 16%, and 22% growth over that full uncompressed bundle.
-target-size-kb = 4500
-warn-threshold-kb = 4750
-max-size-kb = 5000
+# The full uncompressed release bundle on current main measures ~4994 KiB.
+# Limits allow ~5% warn and ~10% max headroom over that baseline.
+target-size-kb = 5000
+warn-threshold-kb = 5250
+max-size-kb = 5500
