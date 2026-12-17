@@ -6,7 +6,7 @@ use std::{
 
 use anyhow::{Context as _, Result};
 use cargo_metadata::{Metadata, Package, TargetKind};
-use kithara_devtools_context::markdown::is_shell_doctest;
+use kithara_devtools_context::{common::shell::is_env_assignment, markdown::is_shell_doctest};
 use kithara_devtools_ratchet::violation::Violation;
 use toml::Value;
 
@@ -658,17 +658,6 @@ fn split_shell_commands(body: &str) -> Vec<Vec<String>> {
             (!tokens.is_empty()).then_some(tokens)
         })
         .collect()
-}
-
-fn is_env_assignment(token: &str) -> bool {
-    let Some((name, _)) = token.split_once('=') else {
-        return false;
-    };
-    !name.is_empty()
-        && !name.starts_with('-')
-        && name
-            .chars()
-            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
 }
 
 fn shell_words(line: &str) -> Vec<String> {

@@ -91,6 +91,13 @@ macro_rules! define_palette {
         }
 
         impl PaletteDoc {
+            /// Color value written for `role`.
+            pub(crate) fn color(&self, role: ColorRole) -> &str {
+                match role {
+                    $(ColorRole::$role => self.$field.as_str(),)*
+                }
+            }
+
             /// Every role the document declares, paired with the value written
             /// for it.
             pub(crate) fn entries(&self) -> impl Iterator<Item = (ColorRole, &str)> {

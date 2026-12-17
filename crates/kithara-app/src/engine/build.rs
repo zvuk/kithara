@@ -69,5 +69,12 @@ pub(crate) fn build(
         .map(Broadcaster::new)
         .ok_or(EngineError::Missing("broadcast service"))?;
 
-    Ok(Engine::new(session, config, broadcast, snapshots, handle))
+    Ok(Engine::new(
+        session,
+        config,
+        broadcast,
+        snapshots,
+        handle,
+        kithara::host::output_devices,
+    ))
 }

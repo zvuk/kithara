@@ -2,7 +2,7 @@ use std::{
     fs::File,
     io::{self, Error, ErrorKind, Read as _, Seek as _, SeekFrom, Write as _},
     thread,
-    time::{Instant, SystemTime, UNIX_EPOCH},
+    time::Instant,
 };
 
 use fs4::{FileExt, TryLockError};
@@ -87,7 +87,11 @@ impl FileLock {
         let mut file = &self.file;
         file.set_len(0)?;
         file.seek(SeekFrom::Start(0))?;
-        write!(file, "holder={holder}\nsince={}\n", unix_now())
+        write!(
+            file,
+            "holder={holder}\nsince={}\n",
+            crate::common::timestamp::unix_now_secs()
+        )
     }
 
     /// Takes `file`'s shared lock, waiting out an exclusive holder.
@@ -260,7 +264,12 @@ fn holder_of(file: &File) -> String {
                     "a holder that left no record (shared and non-waiting holders write none)"
                         .to_owned()
                 },
-                |(holder, since)| format!("{holder} for {} s", unix_now().saturating_sub(since)),
+                |(holder, since)| {
+                    format!(
+                        "{holder} for {} s",
+                        crate::common::timestamp::unix_now_secs().saturating_sub(since)
+                    )
+                },
             )
         },
     )
@@ -271,12 +280,6 @@ fn read_record(mut file: &File) -> io::Result<String> {
     file.seek(SeekFrom::Start(0))?;
     file.read_to_string(&mut text)?;
     Ok(text)
-}
-
-fn unix_now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |elapsed| elapsed.as_secs())
 }
 
 #[cfg(test)]

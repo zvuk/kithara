@@ -12,12 +12,13 @@ use kithara_download::{FetchCmd, Peer, RequestPriority, reject_html_response};
 use kithara_net::{Headers, NetError, RangeSpec};
 use kithara_platform::{
     CancelToken, CancelWakerGuard,
-    sync::{Arc, Mutex, Weak},
+    sync::{Arc, Mutex, Notify, Weak},
+    tokio,
 };
 use kithara_storage::ResourceStatus;
 
 use super::response::{FetchCompletion, FetchWriter, response_contract};
-use crate::{config::FileConfigOwnerAccess, coord::FileCoord, session::inner::FileInner};
+use crate::{config::FileConfigOwnerAccess, session::inner::FileInner};
 
 /// Gap-driven downloader for one remote file session.
 /// It emits at most one fetch and waits when finite demand is already present.
@@ -26,7 +27,7 @@ where
     S: HasPool<u8> + Send + Sync + 'static,
 {
     /// The fetch this peer has in flight, if any.
-    inflight: Arc<Mutex<Option<Inflight>>>,
+    transfer: Arc<Transfer>,
     session_cancel: CancelToken,
     source_cancel: CancelToken,
     _session_cancel_wake: CancelWakerGuard,
@@ -36,6 +37,11 @@ where
     /// Current single-writer election handle, if this consumer owns it.
     writer: Mutex<Option<WriterHandle<S>>>,
     inner: Weak<FileInner<S>>,
+}
+
+struct Transfer {
+    current: Mutex<Option<Inflight>>,
+    settled: Notify,
 }
 
 /// The fetch a peer is currently streaming.
@@ -95,13 +101,16 @@ where
         let source_cancel_wake = wake_peer_on_cancel(&inner.source.cancel, inner);
         let session_cancel_wake = wake_peer_on_cancel(&session_cancel, inner);
         Self {
+            transfer: Arc::new(Transfer {
+                current: Mutex::new(None),
+                settled: Notify::default(),
+            }),
             initial_response: Mutex::new(inner.initial_response().clone()),
             initial_fetch: Mutex::new(None),
             session_cancel,
             source_cancel,
             _session_cancel_wake: session_cancel_wake,
             _source_cancel_wake: source_cancel_wake,
-            inflight: Arc::new(Mutex::new(None)),
             inner: Arc::downgrade(inner),
             writer: Mutex::new(writer),
         }
@@ -155,7 +164,7 @@ where
             }
         });
 
-        *self.inflight.lock() = Some(Inflight {
+        *self.transfer.current.lock() = Some(Inflight {
             end_exclusive,
             start,
             cancel: fetch_cancel.clone(),
@@ -163,10 +172,10 @@ where
 
         let weak_for_complete = Arc::downgrade(inner);
         let invalid_for_complete = Arc::clone(&invalid_response);
-        let inflight = Arc::clone(&self.inflight);
+        let transfer = Arc::clone(&self.transfer);
         let cb_offset = Arc::clone(&offset);
         let on_complete = Box::new(
-            move |_reported_total: u64, _headers: Option<&Headers>, err: Option<&NetError>| {
+            move |_reported_total: u64, headers: Option<&Headers>, err: Option<&NetError>| {
                 drop(source_cancel_guard);
                 let written = cb_offset.load(Ordering::Acquire).saturating_sub(start);
                 let inner = weak_for_complete.upgrade();
@@ -177,12 +186,14 @@ where
                             end_exclusive,
                             bytes_written: written,
                             error: err,
+                            headers,
                             invalid_response: invalid_for_complete.load(Ordering::Acquire),
                             resume_from: start,
                         },
                     );
                 }
-                *inflight.lock() = None;
+                *transfer.current.lock() = None;
+                transfer.settled.notify_one();
                 if let Some(lease) = inner
                     .as_ref()
                     .and_then(|inner| inner.resource_lease.as_ref())
@@ -267,7 +278,33 @@ where
 
     fn drop_writer(&self) {
         let writer = self.writer.lock().take();
-        drop(writer);
+        if let Some(writer) = writer
+            && let Some(inner) = self.inner.upgrade()
+        {
+            let offset = landed_frontier(&inner.asset.reader, 0, None);
+            let _ = writer.epoch().leave(offset);
+        }
+        self.transfer.settled.notify_one();
+    }
+
+    pub(crate) async fn cache(&self, inner: &Arc<FileInner<S>>) {
+        loop {
+            let settled = self.transfer.settled.notified();
+            let cancelled = self.source_cancel.is_cancelled() || self.session_cancel.is_cancelled();
+            if cancelled {
+                if self.transfer.current.lock().is_none() {
+                    self.drop_writer();
+                    return;
+                }
+            } else if !matches!(inner.asset.reader.status(), ResourceStatus::Active) {
+                return;
+            }
+            tokio::select! {
+                () = settled => {}
+                () = self.source_cancel.cancelled(), if !cancelled => {}
+                () = self.session_cancel.cancelled(), if !cancelled => {}
+            }
+        }
     }
 
     fn next_action(&self, inner: &Arc<FileInner<S>>, lease: &ResourceLease<S>) -> PeerAction<S> {
@@ -285,12 +322,12 @@ where
         let Some(writer) = self.writer_snapshot(lease) else {
             return PeerAction::Pending;
         };
-        let total = inner.source.coord.total_bytes();
+        let total = inner.declared_total_bytes();
         let upper = total.map_or(writer.watermark, |total| total.min(writer.watermark));
         let gap = match total {
-            None if !inner.source.coord.accepts_ranges() && upper > 0 => 0..upper,
+            None if !inner.accepts_ranges() && upper > 0 => 0..upper,
             _ => {
-                let cursor = steering_cursor(&inner.source.coord);
+                let cursor = steering_cursor(inner, total);
                 let Some(gap) = next_gap_from_cursor(&inner.asset.reader, cursor, upper) else {
                     if total.is_some_and(|total| inner.commit_if_complete(&writer.epoch, total)) {
                         return PeerAction::Done;
@@ -312,7 +349,8 @@ where
     /// Cancel a running fetch when uncached demand leaves its immediate forward path.
     fn park_on_running_fetch(&self, inner: &Arc<FileInner<S>>) -> bool {
         let Some((cancel, end_exclusive, start)) = self
-            .inflight
+            .transfer
+            .current
             .lock()
             .as_ref()
             .map(|fetch| (fetch.cancel.clone(), fetch.end_exclusive, fetch.start))
@@ -320,15 +358,16 @@ where
             return false;
         };
         let frontier = landed_frontier(&inner.asset.reader, start, end_exclusive);
-        let overtaken = steering_cursor(&inner.source.coord).is_some_and(|cursor| {
-            !inner
-                .asset
-                .reader
-                .contains_range(cursor..cursor.saturating_add(1))
-                && (cursor < start
-                    || cursor > frontier
-                    || end_exclusive.is_some_and(|end| cursor >= end))
-        });
+        let overtaken =
+            steering_cursor(inner, inner.declared_total_bytes()).is_some_and(|cursor| {
+                !inner
+                    .asset
+                    .reader
+                    .contains_range(cursor..cursor.saturating_add(1))
+                    && (cursor < start
+                        || cursor > frontier
+                        || end_exclusive.is_some_and(|end| cursor >= end))
+            });
         if overtaken {
             cancel.cancel();
         }
@@ -435,12 +474,15 @@ where
 /// either. Both leave the head fetch to establish the resource. An origin that
 /// has not shown it serves byte ranges cannot answer a range request either, so
 /// its cursor waits for the sequential body.
-fn steering_cursor(coord: &FileCoord) -> Option<u64> {
-    if !coord.accepts_ranges() {
+fn steering_cursor<S>(inner: &FileInner<S>, total: Option<u64>) -> Option<u64>
+where
+    S: HasPool<u8> + Send + Sync + 'static,
+{
+    if !inner.accepts_ranges() {
         return None;
     }
-    let total = coord.total_bytes()?;
-    let cursor = coord.position();
+    let total = total?;
+    let cursor = inner.source.coord.position();
     (cursor < total).then_some(cursor)
 }
 
@@ -625,6 +667,7 @@ mod tests {
                 bytes_written,
                 end_exclusive,
                 error,
+                headers: None,
                 resume_from,
                 invalid_response: false,
             }
@@ -905,6 +948,310 @@ mod tests {
         }
 
         #[kithara::test]
+        #[case::empty(b"")]
+        #[case::nonempty(b"chunked body")]
+        fn a_full_chunked_body_commits_at_clean_eof(#[case] bytes: &[u8]) {
+            let (store, key, inner, writer) = fresh_session(None);
+            let peer = make_peer(&inner, Some(writer));
+            let lease = inner.resource_lease.as_ref().expect("remote lease");
+            let PeerAction::Fetch(plan) = peer.next_action(&inner, lease) else {
+                panic!("uncached file must fetch");
+            };
+            assert_eq!(plan.start, 0);
+            assert_eq!(plan.end_exclusive, None);
+            let epoch = plan.epoch.clone();
+            let mut fetch = peer.build_fetch_cmd(&inner, plan);
+            let mut headers = Headers::default();
+            headers.insert("transfer-encoding", "chunked");
+            assert!(inner.capture_content_metadata(&headers, 0, None, &epoch));
+            fetch.take_writer().expect("body writer")(bytes).expect("body write");
+            fetch.take_on_complete().expect("completion callback")(
+                bytes.len() as u64,
+                Some(&headers),
+                None,
+            );
+            assert_ready_bytes(&store, &key, bytes);
+            assert!(matches!(peer.next_action(&inner, lease), PeerAction::Done));
+        }
+
+        #[kithara::test]
+        fn unknown_total_partial_bodies_wait_for_confirmed_eof() {
+            let (store, key, inner, writer) = fresh_session(None);
+            // The continuation asks for the gap, which only an origin that
+            // serves byte ranges can answer.
+            inner.source.coord.note_accepts_ranges();
+            let epoch = writer.epoch();
+            assert!(
+                epoch
+                    .write_at(0, b"prefix", None)
+                    .current()
+                    .is_some_and(|result| result.is_ok())
+            );
+            inner.complete_fetch(&epoch, completion(0, 6, None, None));
+            assert!(writer.is_current());
+            let peer = make_peer(&inner, Some(writer));
+            let lease = inner.resource_lease.as_ref().expect("remote lease");
+            let PeerAction::Fetch(plan) = peer.next_action(&inner, lease) else {
+                panic!("unknown body must get one continuation");
+            };
+            assert_eq!(plan.start, 6);
+            assert_eq!(plan.end_exclusive, None);
+            assert!(
+                epoch
+                    .write_at(6, b"tail", None)
+                    .current()
+                    .is_some_and(|result| result.is_ok())
+            );
+            let mut headers = Headers::default();
+            headers.insert("content-range", "bytes 6-9/*");
+            headers.insert("content-length", "4");
+            assert!(inner.capture_content_metadata(&headers, 6, None, &epoch));
+            inner.complete_fetch(
+                &epoch,
+                FetchCompletion {
+                    headers: Some(&headers),
+                    ..completion(6, 4, None, None)
+                },
+            );
+            assert!(epoch.is_current());
+            assert_eq!(store.final_len(&key), None);
+            assert!(matches!(
+                inner.asset.reader.status(),
+                ResourceStatus::Active
+            ));
+            headers.insert("content-range", "bytes 10-13/*");
+            assert!(inner.capture_content_metadata(&headers, 10, None, &epoch));
+            assert!(
+                epoch
+                    .write_at(10, b"more", None)
+                    .current()
+                    .is_some_and(|result| result.is_ok())
+            );
+            inner.complete_fetch(
+                &epoch,
+                FetchCompletion {
+                    headers: Some(&headers),
+                    ..completion(10, 4, None, None)
+                },
+            );
+            assert_eq!(store.final_len(&key), None);
+            let error = NetError::Status {
+                status: NonZeroU16::new(416).expect("nonzero status"),
+                url: None,
+                body: None,
+                retry_after_secs: None,
+            };
+            inner.complete_fetch(&epoch, completion(14, 0, None, Some(&error)));
+            assert_ready_bytes(&store, &key, b"prefixtailmore");
+        }
+
+        #[kithara::test]
+        fn unknown_length_unexpected_drop_is_bounded_to_one_continuation() {
+            let (store, key, inner, writer) = fresh_session(None);
+            let epoch = writer.epoch();
+            let peer = make_peer(&inner, Some(writer));
+            let lease = inner.resource_lease.as_ref().expect("remote lease");
+            assert!(
+                epoch
+                    .write_at(0, b"prefix", None)
+                    .current()
+                    .is_some_and(|result| result.is_ok())
+            );
+            let mut headers = Headers::default();
+            headers.insert("content-range", "bytes 0-15/*");
+            headers.insert("content-length", "16");
+            assert!(inner.capture_content_metadata(&headers, 0, None, &epoch));
+            inner.complete_fetch(
+                &epoch,
+                FetchCompletion {
+                    headers: Some(&headers),
+                    ..completion(0, 6, None, None)
+                },
+            );
+            assert!(epoch.is_current());
+            let PeerAction::Fetch(plan) = peer.next_action(&inner, lease) else {
+                panic!("first unexpected drop must permit one continuation");
+            };
+            assert_eq!(plan.start, 6);
+            assert_eq!(plan.end_exclusive, None);
+            assert!(
+                epoch
+                    .write_at(6, b"tail", None)
+                    .current()
+                    .is_some_and(|result| result.is_ok())
+            );
+            let mut next_headers = Headers::default();
+            next_headers.insert("content-range", "bytes 6-15/*");
+            next_headers.insert("content-length", "10");
+            assert!(inner.capture_content_metadata(&next_headers, 6, None, &epoch));
+            inner.complete_fetch(
+                &epoch,
+                FetchCompletion {
+                    headers: Some(&next_headers),
+                    ..completion(6, 4, None, None)
+                },
+            );
+            assert!(!epoch.is_current());
+            assert_eq!(store.final_len(&key), None);
+            assert!(matches!(
+                inner.asset.reader.status(),
+                ResourceStatus::Failed(_)
+            ));
+            assert!(matches!(peer.next_action(&inner, lease), PeerAction::Done));
+        }
+
+        #[kithara::test]
+        fn http_416_at_short_prefix_does_not_commit_when_lease_declared_len_is_known() {
+            let (store, key, first, first_writer) = fresh_session(None);
+            let first_epoch = first_writer.epoch();
+            assert_eq!(first_epoch.declare_len(100).current(), Some(true));
+            assert!(
+                first_epoch
+                    .write_at(0, b"prefix", Some(100))
+                    .current()
+                    .is_some_and(|result| result.is_ok())
+            );
+            assert!(first_epoch.leave(6).current().is_some());
+            drop((first_writer, first));
+
+            let successor_coord = make_coord();
+            let (reader, lease, writer) = attach_pending(&store, &key, &successor_coord, None);
+            assert_eq!(successor_coord.total_bytes(), None);
+            assert_eq!(lease.declared_len(), Some(100));
+            let successor = make_inner(reader, lease, successor_coord, EventBus::new(16));
+            let mut events = successor.source.bus.subscribe::<FileEvent>();
+            let peer = make_peer(&successor, writer);
+            let lease = successor.resource_lease.as_ref().expect("successor lease");
+            let PeerAction::Fetch(plan) = peer.next_action(&successor, lease) else {
+                panic!("successor must plan bounded fetch from prefix offset");
+            };
+            assert_eq!(plan.start, 6);
+            assert_eq!(plan.end_exclusive, Some(100));
+
+            let error = NetError::Status {
+                status: NonZeroU16::new(416).expect("nonzero status"),
+                url: None,
+                body: None,
+                retry_after_secs: None,
+            };
+            successor.complete_fetch(
+                &plan.epoch,
+                completion(6, 0, plan.end_exclusive, Some(&error)),
+            );
+            assert!(!plan.epoch.is_current());
+            assert_eq!(store.final_len(&key), None);
+            assert!(matches!(
+                successor.asset.reader.status(),
+                ResourceStatus::Failed(_)
+            ));
+            assert!(matches!(
+                events.try_recv(),
+                Ok(Envelope {
+                    event: FileEvent::Error {
+                        error: FileError::Io(FileIoError { cause: Some(_), .. }),
+                    },
+                    ..
+                })
+            ));
+        }
+
+        #[kithara::test]
+        fn an_exhausted_unknown_transfer_is_not_started_again() {
+            let (_store, _key, inner, writer) = fresh_session(None);
+            let epoch = writer.epoch();
+            assert!(
+                epoch
+                    .write_at(0, b"prefix", None)
+                    .current()
+                    .is_some_and(|result| result.is_ok())
+            );
+            let error = NetError::RetryExhausted {
+                max_retries: 1,
+                source: Box::new(NetError::Network("disconnected".into())),
+            };
+            inner.complete_fetch(&epoch, completion(0, 6, None, Some(&error)));
+            assert!(!writer.is_current());
+        }
+
+        #[kithara::test]
+        #[case(0, 0, false)]
+        #[case(6, 0, true)]
+        #[case(0, 6, true)]
+        #[case(8, 0, false)]
+        fn unsatisfiable_unknown_resume_seals_only_a_nonzero_prefix(
+            #[case] offset: u64,
+            #[case] written: u64,
+            #[case] committed: bool,
+        ) {
+            let (_store, _key, inner, writer) = fresh_session(None);
+            let epoch = writer.epoch();
+            assert!(
+                epoch
+                    .write_at(0, b"prefix", None)
+                    .current()
+                    .is_some_and(|result| result.is_ok())
+            );
+            let error = NetError::Status {
+                status: NonZeroU16::new(416).expect("nonzero status"),
+                url: None,
+                body: None,
+                retry_after_secs: None,
+            };
+            inner.complete_fetch(&epoch, completion(offset, written, None, Some(&error)));
+            assert_eq!(
+                matches!(
+                    inner.asset.reader.status(),
+                    ResourceStatus::Committed { .. }
+                ),
+                committed
+            );
+            if committed {
+                assert_eq!(inner.asset.reader.len(), Some(offset + written));
+            }
+        }
+
+        /// A prefix an earlier writer left is the successor's first request
+        /// offset when that writer saw the origin serve byte ranges. Without
+        /// that knowledge a range request could go unanswered, so the
+        /// successor reads the body from zero.
+        #[kithara::test]
+        #[case::range_origin(true, 6, Some(RangeSpec::new(6, None)))]
+        #[case::unproven_origin(false, 0, None)]
+        fn a_left_prefix_is_the_successor_peers_first_request_offset(
+            #[case] serves_ranges: bool,
+            #[case] expected_start: u64,
+            #[case] expected_range: Option<RangeSpec>,
+        ) {
+            let (store, key, inner, writer) = fresh_session(None);
+            assert!(
+                writer
+                    .epoch()
+                    .write_at(0, b"prefix", None)
+                    .current()
+                    .is_some_and(|result| result.is_ok())
+            );
+            if serves_ranges {
+                inner
+                    .resource_lease
+                    .as_ref()
+                    .expect("remote lease")
+                    .note_serves_ranges();
+            }
+            assert!(writer.epoch().leave(6).current().is_some());
+            drop((writer, inner));
+            let coord = make_coord();
+            let (reader, lease, writer) = attach_pending(&store, &key, &coord, None);
+            let inner = make_inner(reader, lease, coord, EventBus::default());
+            let peer = make_peer(&inner, writer);
+            let lease = inner.resource_lease.as_ref().expect("remote lease");
+            let PeerAction::Fetch(plan) = peer.next_action(&inner, lease) else {
+                panic!("successor must continue the prefix");
+            };
+            assert_eq!(plan.start, expected_start);
+            assert_eq!(fetch_range(plan.start, plan.end_exclusive), expected_range);
+        }
+
+        #[kithara::test]
         fn initial_zero_progress_transient_fails_session() {
             let (store, key, inner, writer) = fresh_session(None);
             let epoch = writer.epoch();
@@ -1022,7 +1369,7 @@ mod tests {
                 on_complete(0, None, Some(&error));
             });
             entered.wait();
-            let inflight_during_settlement = peer.inflight.lock().is_some();
+            let inflight_during_settlement = peer.transfer.current.lock().is_some();
             release.wait();
             completion
                 .join()
@@ -1032,7 +1379,7 @@ mod tests {
                 inflight_during_settlement,
                 "a replacement fetch must not start before the prior callback settles"
             );
-            assert!(peer.inflight.lock().is_none());
+            assert!(peer.transfer.current.lock().is_none());
         }
 
         #[kithara::test(native, timeout(Long))]
@@ -1294,12 +1641,14 @@ mod tests {
         }
 
         #[kithara::test]
-        fn content_range_without_known_total_is_invalid() {
+        fn content_range_without_known_total_preserves_unknown_extent() {
             let mut headers = Headers::default();
             headers.insert("content-length", "8");
             headers.insert("content-range", "bytes 8-15/*");
 
-            assert!(response_contract(&headers, 8, Some(16)).invalid);
+            let contract = response_contract(&headers, 8, Some(16));
+            assert!(!contract.invalid);
+            assert_eq!(contract.total, None);
         }
 
         #[kithara::test]
@@ -1335,99 +1684,76 @@ mod tests {
         #[case::partially_cached(8, None)]
         #[case::bounded_fully_cached(4, Some(4))]
         #[case::bounded_partially_cached(8, Some(4))]
-        fn a_successor_establishes_extent_before_skipping_cached_bytes(
+        fn a_successor_starts_at_the_gap_and_waits_for_demand(
             #[case] total: u64,
             #[case] look_ahead: Option<u64>,
         ) {
             let (store, key, first, first_writer) = fresh_session(look_ahead);
             first.source.coord.set_total_bytes(Some(total));
+            // The first session's response showed byte ranges, so a successor
+            // resumes at the gap instead of reading an unknown extent from zero.
+            first
+                .resource_lease
+                .as_ref()
+                .expect("first lease")
+                .note_serves_ranges();
             let first_epoch = first_writer.epoch();
             assert!(matches!(
                 first_epoch.write_at(0, b"done", None),
                 WriterOutcome::Current(Ok(()))
             ));
-
             let successor_coord = make_coord();
             let (reader, lease, writer) =
                 attach_pending(&store, &key, &successor_coord, look_ahead);
             assert!(writer.is_none());
-            assert_eq!(reader.len(), None);
             assert!(reader.contains_range(0..4));
-            assert!(matches!(reader.status(), ResourceStatus::Active));
             assert_eq!(successor_coord.total_bytes(), None);
             let successor = make_inner(reader, lease, successor_coord, EventBus::new(16));
             drop(first_writer);
             let peer = make_peer(&successor, writer);
             let lease = successor.resource_lease.as_ref().expect("successor lease");
-
-            let PeerAction::Fetch(head) = peer.next_action(&successor, lease) else {
-                panic!("unknown server extent must be established");
-            };
-            assert_eq!(head.start, 0);
-            assert_eq!(head.end_exclusive, look_ahead);
-            assert!(!first_epoch.is_current());
-            let mut headers = Headers::default();
-            headers.insert(
-                "content-length",
-                head.end_exclusive.unwrap_or(total).to_string(),
-            );
-            if let Some(end) = head.end_exclusive {
-                headers.insert("content-range", format!("bytes 0-{}/{total}", end - 1));
+            if look_ahead.is_some() {
+                assert!(matches!(
+                    peer.next_action(&successor, lease),
+                    PeerAction::Pending
+                ));
+                lease.request_until(total + 1);
             }
-            assert!(successor.capture_content_metadata(
-                &headers,
-                head.start,
-                head.end_exclusive,
-                &head.epoch
-            ));
-            assert_eq!(successor.source.coord.total_bytes(), Some(total));
-            successor.complete_fetch(
-                &head.epoch,
-                completion(
-                    head.start,
-                    0,
-                    head.end_exclusive,
-                    Some(&NetError::Cancelled),
-                ),
-            );
-
-            if total > 4 {
-                if look_ahead.is_some() {
-                    assert!(matches!(
-                        peer.next_action(&successor, lease),
-                        PeerAction::Pending
-                    ));
-                    lease.request_until(total);
-                }
-                let PeerAction::Fetch(tail) = peer.next_action(&successor, lease) else {
-                    panic!("known missing tail must be fetched");
+            let PeerAction::Fetch(plan) = peer.next_action(&successor, lease) else {
+                panic!("successor must fetch only its first missing byte");
+            };
+            assert_eq!(plan.start, 4);
+            assert_eq!(plan.end_exclusive, look_ahead.map(|_| total + 1));
+            assert!(!first_epoch.is_current());
+            if total == 4 {
+                let error = NetError::Status {
+                    status: NonZeroU16::new(416).expect("nonzero status"),
+                    url: None,
+                    body: None,
+                    retry_after_secs: None,
                 };
-                assert_eq!(tail.start, 4);
-                assert_eq!(tail.end_exclusive, Some(total));
+                successor.complete_fetch(
+                    &plan.epoch,
+                    completion(4, 0, plan.end_exclusive, Some(&error)),
+                );
+                assert_ready_bytes(&store, &key, b"done");
+            } else {
+                let mut headers = Headers::default();
                 headers.insert("content-range", "bytes 4-7/8");
                 headers.insert("content-length", "4");
                 assert!(successor.capture_content_metadata(
                     &headers,
-                    tail.start,
-                    tail.end_exclusive,
-                    &tail.epoch,
+                    4,
+                    plan.end_exclusive,
+                    &plan.epoch
                 ));
                 assert!(matches!(
-                    tail.epoch.write_at(tail.start, b"tail", None),
+                    plan.epoch.write_at(4, b"tail", None),
                     WriterOutcome::Current(Ok(()))
                 ));
-                successor.complete_fetch(
-                    &tail.epoch,
-                    completion(tail.start, 4, tail.end_exclusive, None),
-                );
+                successor.complete_fetch(&plan.epoch, completion(4, 4, plan.end_exclusive, None));
                 assert_ready_bytes(&store, &key, b"donetail");
-            } else {
-                assert_ready_bytes(&store, &key, b"done");
             }
-            assert!(matches!(
-                peer.next_action(&successor, lease),
-                PeerAction::Done
-            ));
         }
 
         #[kithara::test]
@@ -1572,7 +1898,7 @@ mod tests {
                 &epoch,
                 completion(0, 0, Some(4), Some(&NetError::Cancelled)),
             );
-            *peer.inflight.lock() = None;
+            *peer.transfer.current.lock() = None;
 
             assert!(matches!(
                 Peer::poll_next(&peer, &mut cx, 1),
@@ -1731,6 +2057,7 @@ mod tests {
 
     mod seek {
         use super::*;
+        use crate::coord::FileCoord;
 
         /// An origin that has answered with its length and shown it serves byte ranges.
         fn serve_ranges(coord: &FileCoord) {
@@ -1907,7 +2234,7 @@ mod tests {
             serve_ranges(&inner.source.coord);
             let peer = FilePeer::new(&inner, Some(writer));
             let cancel = inner.source.cancel.child();
-            *peer.inflight.lock() = Some(Inflight {
+            *peer.transfer.current.lock() = Some(Inflight {
                 cancel: cancel.clone(),
                 start,
                 end_exclusive: Some(start + 512),
@@ -2238,9 +2565,10 @@ mod tests {
             assert!(!backfill.is_cancelled());
         }
 
-        /// A chunked response without `Content-Length` that drops after partial
-        /// delivery resumes from the contiguous cached frontier when the origin
-        /// advertises byte ranges, and restarts from zero otherwise.
+        /// A chunked response without `Content-Length` that is interrupted
+        /// after partial delivery resumes from the contiguous cached frontier
+        /// when the origin advertises byte ranges, and restarts from zero
+        /// otherwise.
         #[kithara::test]
         #[case::range_capable(true, 512, Some(RangeSpec::new(512, None)))]
         #[case::without_ranges(false, 0, None)]
@@ -2264,10 +2592,13 @@ mod tests {
             initial.take_on_response().expect("on_response callback")(&headers);
             let mut write = initial.take_writer().expect("writer callback");
             write(&[7_u8; 512]).expect("write partial chunked body");
+            // A superseded fetch settles as cancelled and leaves the prefix for
+            // the recovery asserted below. An errored drop of an unknown-length
+            // body is terminal instead and is asserted in the next test.
             initial.take_on_complete().expect("on_complete callback")(
                 512,
                 Some(&headers),
-                Some(&NetError::Timeout),
+                Some(&NetError::Cancelled),
             );
 
             assert_eq!(inner.source.coord.total_bytes(), None);
@@ -2280,13 +2611,52 @@ mod tests {
             assert_eq!(fetch_range(plan.start, plan.end_exclusive), expected_range);
         }
 
+        /// An errored drop of an unknown-length body is terminal: the fetch has
+        /// spent its transport retries and an unconfirmed extent has nothing to
+        /// resume from, so the peer schedules nothing afterwards.
+        #[kithara::test]
+        fn an_errored_unknown_length_drop_fails_instead_of_rescheduling() {
+            let (_store, _key, inner, writer) = fresh_session(None);
+            let peer = FilePeer::new(&inner, Some(writer));
+            let mut cx = Context::from_waker(Waker::noop());
+
+            let Poll::Ready(Some(mut fetches)) = Peer::poll_next(&peer, &mut cx, 1) else {
+                panic!("initial fetch must start");
+            };
+            let mut initial = fetches.remove(0);
+            let headers = Headers::default();
+            initial.take_on_response().expect("on_response callback")(&headers);
+            let mut write = initial.take_writer().expect("writer callback");
+            write(&[7_u8; 512]).expect("write partial chunked body");
+            initial.take_on_complete().expect("on_complete callback")(
+                512,
+                Some(&headers),
+                Some(&NetError::Timeout),
+            );
+
+            let lease = inner.resource_lease.as_ref().expect("session lease");
+            assert!(matches!(
+                inner.asset.reader.status(),
+                ResourceStatus::Failed(_)
+            ));
+            assert!(matches!(peer.next_action(&inner, lease), PeerAction::Done));
+        }
+
         /// Before the first response has answered how long the resource is, a cursor
         /// past the end is indistinguishable from one inside it. Anchoring a fetch
         /// there would ask for bytes that may not exist and would replace the very
         /// request that reports the real length, so the cursor stays out of it.
         #[kithara::test]
-        fn a_cursor_does_not_steer_before_the_extent_is_known() {
+        #[case::range_origin(true, 512)]
+        #[case::unproven_origin(false, 0)]
+        fn a_cursor_does_not_steer_before_the_extent_is_known(
+            #[case] serves_ranges: bool,
+            #[case] expected_start: u64,
+        ) {
             let (_store, _key, inner, writer) = fresh_session(None);
+            if serves_ranges {
+                inner.source.coord.note_accepts_ranges();
+            }
             assert!(matches!(
                 writer.epoch().write_at(0, &[0u8; 512], None),
                 WriterOutcome::Current(Ok(()))
@@ -2301,7 +2671,7 @@ mod tests {
                 panic!("a resource of unknown extent must fetch");
             };
 
-            assert_eq!(plan.start, 0);
+            assert_eq!(plan.start, expected_start);
         }
 
         /// A cursor past a known extent has no bytes to ask for, so it steers nothing

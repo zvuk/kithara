@@ -142,6 +142,47 @@ fn scan(ctx: &Context<'_>, cfg: &DeadExportsThreshold) -> (Vec<Def>, Refs) {
     (defs, refs)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NameClass {
+    Keep,
+    IntegrationTest,
+    InCrateTest,
+    NeverReferenced,
+}
+
+impl NameClass {
+    fn diagnostic_status(self) -> Option<&'static str> {
+        match self {
+            Self::Keep => None,
+            Self::IntegrationTest => Some(
+                "referenced only by the integration test crate — relocate to tests/ (fixture support)",
+            ),
+            Self::InCrateTest => Some(
+                "referenced only by in-crate #[cfg(test)] — delete the export and its test, or relocate",
+            ),
+            Self::NeverReferenced => Some("never referenced anywhere — delete"),
+        }
+    }
+}
+
+/// Classification is global: a protected definition protects all same-named exports.
+fn classify_name(
+    name: &str,
+    refs: &Refs,
+    exempt: &HashSet<&str>,
+    protected: &HashSet<&str>,
+) -> NameClass {
+    if exempt.contains(name) || protected.contains(name) || refs.prod.contains(name) {
+        NameClass::Keep
+    } else if refs.test_external.contains(name) {
+        NameClass::IntegrationTest
+    } else if refs.test.contains(name) {
+        NameClass::InCrateTest
+    } else {
+        NameClass::NeverReferenced
+    }
+}
+
 fn emit(
     defs: &[Def],
     refs: &Refs,
@@ -150,18 +191,10 @@ fn emit(
 ) -> Vec<Violation> {
     let mut violations = Vec::new();
     for def in defs {
-        if exempt.contains(def.name.as_str())
-            || protected.contains(def.name.as_str())
-            || refs.prod.contains(&def.name)
-        {
+        let Some(status) =
+            classify_name(def.name.as_str(), refs, exempt, protected).diagnostic_status()
+        else {
             continue;
-        }
-        let status = if refs.test_external.contains(&def.name) {
-            "referenced only by the integration test crate — relocate to tests/ (fixture support)"
-        } else if refs.test.contains(&def.name) {
-            "referenced only by in-crate #[cfg(test)] — delete the export and its test, or relocate"
-        } else {
-            "never referenced anywhere — delete"
         };
         let key = format!("{}:{}:{}::{}", def.rel_path, def.line, def.col, def.name);
         let msg = format!(
@@ -189,10 +222,7 @@ fn fix_dead_exports(ctx: &Context<'_>, apply: bool) -> Result<FixOutcome> {
     let dead: HashSet<String> = defs
         .iter()
         .filter(|d| {
-            !refs.prod.contains(&d.name)
-                && !refs.test.contains(&d.name)
-                && !exempt.contains(d.name.as_str())
-                && !protected.contains(d.name.as_str())
+            classify_name(d.name.as_str(), &refs, &exempt, &protected) == NameClass::NeverReferenced
         })
         .map(|d| d.name.clone())
         .collect();
@@ -1239,11 +1269,13 @@ mod tests {
         path::Path,
     };
 
-    use cargo_metadata::Target;
+    use cargo_metadata::{MetadataCommand, Target};
+    use kithara_devtools_context::common::scope::Scope;
+    use kithara_devtools_ratchet::{Check, SharedIndexes, scan::Scan};
     use syn::visit::Visit;
 
-    use super::{RefCollector, Refs, mod_chain_gate, target_files};
-    use crate::consts;
+    use super::{DeadExports, RefCollector, Refs, mod_chain_gate, target_files};
+    use crate::{config::ArchConfig, consts};
 
     #[test]
     fn namespaced_test_markers_are_not_production_exports() {
@@ -1647,5 +1679,254 @@ mod tests {
             !gated(root, "flash/api.rs"),
             "same semantics as item-level cfg: only target_os/target_arch gates protect"
         );
+    }
+
+    const LIB_RS: &str = "\
+pub fn alive_prod() {}\n\
+pub fn only_ext() {}\n\
+pub fn only_int() {}\n\
+pub fn never_ref() {}\n\
+pub fn exempt_me() {}\n\
+pub fn shared_name() {}\n\
+fn credit_prod() { alive_prod(); keep_other::keep_other(); }\n\
+#[cfg(test)]\n\
+mod unit {\n\
+    fn credit_int() { super::only_int(); }\n\
+}\n\
+";
+    const KEEP_OTHER_RS: &str = "pub fn keep_other() {}\n";
+    const TWIN_RS: &str = "#[cfg(target_os = \"linux\")]\npub fn shared_name() {}\n";
+    const GATED_RS: &str = "#[cfg(target_os = \"linux\")]\npub fn gated_fn() {}\n";
+    const JNI_RS: &str = "pub fn jni_only() {}\n";
+    const HARNESS_RS: &str = "fn credit_ext() { lib_a::only_ext(); }\n";
+
+    fn classification_workspace() -> (tempfile::TempDir, cargo_metadata::Metadata, ArchConfig) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        write(
+            root,
+            "Cargo.toml",
+            "[workspace]\nmembers = [\"lib_a\", \"harness\"]\nresolver = \"2\"\n",
+        );
+        write(
+            root,
+            "lib_a/Cargo.toml",
+            "[package]\nname = \"lib_a\"\nversion = \"0.0.0\"\nedition = \"2024\"\n",
+        );
+        write(root, "lib_a/src/lib.rs", LIB_RS);
+        write(root, "lib_a/src/keep_other.rs", KEEP_OTHER_RS);
+        write(root, "lib_a/src/twin.rs", TWIN_RS);
+        write(root, "lib_a/src/gated.rs", GATED_RS);
+        write(root, "lib_a/src/android/jni.rs", JNI_RS);
+        write(
+            root,
+            "harness/Cargo.toml",
+            "[package]\nname = \"harness\"\nversion = \"0.0.0\"\nedition = \"2024\"\n[dependencies]\nlib_a = { path = \"../lib_a\" }\n",
+        );
+        write(root, "harness/src/lib.rs", HARNESS_RS);
+
+        let metadata = MetadataCommand::new()
+            .manifest_path(root.join("Cargo.toml"))
+            .no_deps()
+            .exec()
+            .expect("fixture metadata");
+        let mut config = ArchConfig::default();
+        config.thresholds.dead_exports.test_crates = vec!["harness".into()];
+        config.thresholds.dead_exports.exempt = vec!["exempt_me".into()];
+        config.thresholds.dead_exports.fix_protect_paths = vec!["/android/".into()];
+        (dir, metadata, config)
+    }
+
+    fn with_ctx<R>(
+        metadata: &cargo_metadata::Metadata,
+        config: &ArchConfig,
+        body: impl FnOnce(&super::Context<'_>) -> R,
+    ) -> R {
+        let root = metadata.workspace_root.as_std_path();
+        let scope = Scope::default();
+        let scan = Scan::new(root);
+        let indexes = SharedIndexes::default();
+        let ctx = super::Context::new(config, metadata, root, &scope, &scan, &indexes);
+        body(&ctx)
+    }
+
+    #[test]
+    fn name_classification_table_exact_keys_and_messages() {
+        let (_dir, metadata, config) = classification_workspace();
+        let violations = with_ctx(&metadata, &config, |ctx| {
+            DeadExports.run(ctx).expect("dead_exports report")
+        });
+
+        let expected = [
+            (
+                "lib_a/src/lib.rs:2:7::only_ext",
+                "fn `only_ext` (lib_a) is exported but referenced only by the integration test crate — relocate to tests/ (fixture support)",
+            ),
+            (
+                "lib_a/src/lib.rs:3:7::only_int",
+                "fn `only_int` (lib_a) is exported but referenced only by in-crate #[cfg(test)] — delete the export and its test, or relocate",
+            ),
+            (
+                "lib_a/src/lib.rs:4:7::never_ref",
+                "fn `never_ref` (lib_a) is exported but never referenced anywhere — delete",
+            ),
+        ];
+        let got: Vec<_> = violations
+            .iter()
+            .map(|v| (v.key.as_str(), v.message.as_str()))
+            .collect();
+        assert_eq!(got, expected, "exact keys, messages, and sort order");
+        let reordered = with_ctx(&metadata, &config, |ctx| {
+            let cfg = &config.thresholds.dead_exports;
+            let (mut defs, refs) = super::scan(ctx, cfg);
+            defs.reverse();
+            let exempt: HashSet<&str> = cfg.exempt.iter().map(String::as_str).collect();
+            let protected = super::protected_names(&defs, cfg);
+            super::emit(&defs, &refs, &exempt, &protected)
+        });
+        let reordered_rows: Vec<_> = reordered
+            .iter()
+            .map(|v| (v.key.as_str(), v.message.as_str()))
+            .collect();
+        assert_eq!(
+            reordered_rows, expected,
+            "input order must not affect output order"
+        );
+
+        for silent in [
+            "alive_prod",
+            "exempt_me",
+            "shared_name",
+            "gated_fn",
+            "jni_only",
+            "keep_other",
+        ] {
+            assert!(
+                violations
+                    .iter()
+                    .all(|v| !v.key.ends_with(&format!(":{silent}"))),
+                "{silent} must stay silent (prod/exempt/protected/path)"
+            );
+        }
+    }
+
+    #[test]
+    fn same_named_gated_def_globally_protects_ungated_sibling() {
+        let (_dir, metadata, config) = classification_workspace();
+        let violations = with_ctx(&metadata, &config, |ctx| {
+            DeadExports.run(ctx).expect("dead_exports report")
+        });
+        assert!(
+            violations.iter().all(|v| !v.key.ends_with(":shared_name")),
+            "a gated same-named def protects every def of that name"
+        );
+
+        let outcome = with_ctx(&metadata, &config, |ctx| {
+            DeadExports.fix(ctx, true).expect("apply fix")
+        });
+        let twin = metadata.workspace_root.join("lib_a/src/twin.rs");
+        let lib = metadata.workspace_root.join("lib_a/src/lib.rs");
+        assert_eq!(fs::read_to_string(&twin).unwrap(), TWIN_RS);
+        assert!(
+            fs::read_to_string(&lib)
+                .unwrap()
+                .contains("pub fn shared_name()"),
+            "ungated sibling must not be deleted while the name is protected"
+        );
+        assert!(
+            outcome.changes.iter().all(|c| !c.contains("`shared_name`")),
+            "protected names are not deletion candidates"
+        );
+    }
+
+    #[test]
+    fn platform_gate_and_fix_protect_path_suppress_report_and_delete() {
+        let (_dir, metadata, config) = classification_workspace();
+        let violations = with_ctx(&metadata, &config, |ctx| {
+            DeadExports.run(ctx).expect("dead_exports report")
+        });
+        assert!(violations.iter().all(|v| !v.key.ends_with(":gated_fn")));
+        assert!(violations.iter().all(|v| !v.key.ends_with(":jni_only")));
+
+        let before_gated = fs::read(metadata.workspace_root.join("lib_a/src/gated.rs")).unwrap();
+        let before_jni =
+            fs::read(metadata.workspace_root.join("lib_a/src/android/jni.rs")).unwrap();
+        let outcome = with_ctx(&metadata, &config, |ctx| {
+            DeadExports.fix(ctx, true).expect("apply fix")
+        });
+        assert_eq!(
+            fs::read(metadata.workspace_root.join("lib_a/src/gated.rs")).unwrap(),
+            before_gated
+        );
+        assert_eq!(
+            fs::read(metadata.workspace_root.join("lib_a/src/android/jni.rs")).unwrap(),
+            before_jni
+        );
+        assert!(
+            outcome
+                .changes
+                .iter()
+                .all(|c| !c.contains("`gated_fn`") && !c.contains("`jni_only`"))
+        );
+    }
+
+    #[test]
+    fn fix_dry_run_apply_idempotent_leaves_other_files_unchanged() {
+        let (_dir, metadata, config) = classification_workspace();
+        let root = metadata.workspace_root.as_std_path();
+        let lib = root.join("lib_a/src/lib.rs");
+        let keep = root.join("lib_a/src/keep_other.rs");
+        let twin = root.join("lib_a/src/twin.rs");
+        let gated = root.join("lib_a/src/gated.rs");
+        let jni = root.join("lib_a/src/android/jni.rs");
+        let harness = root.join("harness/src/lib.rs");
+
+        let lib_before = fs::read(&lib).unwrap();
+        let keep_before = fs::read(&keep).unwrap();
+        let twin_before = fs::read(&twin).unwrap();
+        let gated_before = fs::read(&gated).unwrap();
+        let jni_before = fs::read(&jni).unwrap();
+        let harness_before = fs::read(&harness).unwrap();
+
+        let dry = with_ctx(&metadata, &config, |ctx| {
+            DeadExports.fix(ctx, false).expect("dry-run fix")
+        });
+        assert_eq!(dry.writes, 1);
+        assert_eq!(dry.changes, ["lib_a/src/lib.rs: delete `never_ref`"]);
+        assert_eq!(
+            fs::read(&lib).unwrap(),
+            lib_before,
+            "dry-run must not write"
+        );
+        assert_eq!(fs::read(&keep).unwrap(), keep_before);
+        assert_eq!(fs::read(&twin).unwrap(), twin_before);
+        assert_eq!(fs::read(&gated).unwrap(), gated_before);
+        assert_eq!(fs::read(&jni).unwrap(), jni_before);
+        assert_eq!(fs::read(&harness).unwrap(), harness_before);
+
+        let applied = with_ctx(&metadata, &config, |ctx| {
+            DeadExports.fix(ctx, true).expect("apply fix")
+        });
+        assert_eq!(applied.writes, 1);
+        assert_eq!(applied.changes, ["lib_a/src/lib.rs: delete `never_ref`"]);
+        let lib_after = fs::read_to_string(&lib).unwrap();
+        assert_eq!(lib_after, LIB_RS.replacen("pub fn never_ref() {}", "", 1));
+        assert_eq!(
+            fs::read(&keep).unwrap(),
+            keep_before,
+            "other production file unchanged"
+        );
+        assert_eq!(fs::read(&twin).unwrap(), twin_before);
+        assert_eq!(fs::read(&gated).unwrap(), gated_before);
+        assert_eq!(fs::read(&jni).unwrap(), jni_before);
+        assert_eq!(fs::read(&harness).unwrap(), harness_before);
+
+        let second = with_ctx(&metadata, &config, |ctx| {
+            DeadExports.fix(ctx, true).expect("second apply")
+        });
+        assert_eq!(second.writes, 0, "second apply is idempotent");
+        assert!(second.changes.is_empty());
+        assert_eq!(fs::read_to_string(&lib).unwrap(), lib_after);
+        assert_eq!(fs::read(&keep).unwrap(), keep_before);
     }
 }

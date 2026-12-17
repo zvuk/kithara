@@ -105,28 +105,6 @@ where
         Ok(())
     }
 
-    fn retire_gone_deck(&mut self, id: DeckId, index: usize) {
-        let (_, mut record) = self.decks.0.remove(index);
-        if let Some(channel) = &mut self.session.channel
-            && let Err(error) = channel.close(record.scope)
-        {
-            tracing::warn!(%error, ?id, "gone session scope could not close");
-        }
-        if let Err(error) = graph::remove_deck(&mut self.session, id) {
-            tracing::warn!(%error, ?id, "gone session deck node could not retire");
-        }
-        self.retired_dispatches.append(&mut record.dispatches);
-        record.deck.release();
-        drop(record);
-        self.session.settled.push(HostSettled::Closed { deck: id });
-        if self.decks.0.is_empty()
-            && let Err(error) = graph::idle(&mut self.session)
-        {
-            tracing::warn!(%error, "gone session could not idle");
-        }
-        self.publish_root();
-    }
-
     fn open_deck_scope(&mut self, slots: usize) -> Result<kithara_command::ScopeId, PlayError> {
         let scope = self
             .session
@@ -171,6 +149,29 @@ where
         Ok(self.session.output.prepare_fx(rate)?)
     }
 
+    /// Prepares the attaching deck's buffer contract, route notice, and delivery allowance.
+    fn prepare_deck_registration(
+        &mut self,
+        prep: Option<&kithara_play::ResourcePrep<S>>,
+        worker: &PlayWorker<S>,
+    ) -> Result<Option<kithara_events::EventBus>, PlayError> {
+        self.validate_deck_buffers(prep)?;
+        let bus = prep.map(|prep| prep.bus.clone());
+        if self.session.output_device.fell_back_to_default
+            && let Some(bus) = &bus
+        {
+            bus.publish(kithara_play::SessionEvent::RouteChanged {
+                reason: kithara_play::RouteChangeReason::OldDeviceUnavailable,
+                previous_route: kithara_play::RouteDescription::default(),
+            });
+        }
+        if let Some(delay) = &mut self.session.delivery_delay {
+            *delay = (*delay)
+                .max(crate::consts::SESSION_PUMP_INTERVAL.saturating_add(worker.wake_allowance()));
+        }
+        Ok(bus)
+    }
+
     fn publish_root(&self) {
         self.session
             .root_view
@@ -190,12 +191,7 @@ where
         })?;
         crate::session::state::ensure_ctx(&mut self.session)?;
         let prep = deck.resource_prep();
-        self.validate_deck_buffers(prep)?;
-        let bus = prep.map(|prep| prep.bus.clone());
-        if let Some(delay) = &mut self.session.delivery_delay {
-            *delay = (*delay)
-                .max(crate::consts::SESSION_PUMP_INTERVAL.saturating_add(worker.wake_allowance()));
-        }
+        let bus = self.prepare_deck_registration(prep, worker)?;
         let pools = worker.pools().clone();
         if let Some(inbox) = self.dispatcher_inbox.take() {
             self.dispatcher_task = Some((
@@ -246,6 +242,28 @@ where
     fn restart(&mut self) -> Result<(), PlayError> {
         crate::session::dispatch::invalidate_audio_route(&mut self.session, "host restart")
             .map_err(Into::into)
+    }
+
+    fn retire_gone_deck(&mut self, id: DeckId, index: usize) {
+        let (_, mut record) = self.decks.0.remove(index);
+        if let Some(channel) = &mut self.session.channel
+            && let Err(error) = channel.close(record.scope)
+        {
+            tracing::warn!(%error, ?id, "gone session scope could not close");
+        }
+        if let Err(error) = graph::remove_deck(&mut self.session, id) {
+            tracing::warn!(%error, ?id, "gone session deck node could not retire");
+        }
+        self.retired_dispatches.append(&mut record.dispatches);
+        record.deck.release();
+        drop(record);
+        self.session.settled.push(HostSettled::Closed { deck: id });
+        if self.decks.0.is_empty()
+            && let Err(error) = graph::idle(&mut self.session)
+        {
+            tracing::warn!(%error, "gone session could not idle");
+        }
+        self.publish_root();
     }
 
     fn validate_deck_buffers(
@@ -326,6 +344,11 @@ where
             HostCommand::DetachOutputs { tap } => {
                 tap::detach(&mut self.session, tap);
                 Ok(None)
+            }
+            HostCommand::SetOutputDevice(selection) => {
+                crate::session::dispatch::select_output_device(&mut self.session, selection)
+                    .map(|()| None)
+                    .map_err(Into::into)
             }
             HostCommand::Restart => self.restart().map(|()| None),
         }

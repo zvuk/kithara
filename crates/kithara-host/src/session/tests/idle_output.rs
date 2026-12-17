@@ -32,6 +32,7 @@ use crate::{
 };
 
 struct PausableStream {
+    route_change: Option<kithara_play::RouteChangeReason>,
     processor: SessionProcessor,
     suspension: Result<bool, String>,
     frames: u32,
@@ -40,6 +41,10 @@ struct PausableStream {
 }
 
 impl StreamControl for PausableStream {
+    fn take_route_change(&mut self) -> Option<kithara_play::RouteChangeReason> {
+        self.route_change.take()
+    }
+
     fn suspend(&mut self) -> Result<bool, String> {
         self.suspension.clone()
     }
@@ -147,6 +152,7 @@ impl IdleSession {
             })
             .map_err(|error| error.to_string())?;
         Ok(PausableStream {
+            route_change: None,
             processor,
             suspension: Ok(true),
             frames: 0,
@@ -412,4 +418,63 @@ fn idle_resume_does_not_report_a_hardware_route_change() {
         }
     }
     panic!("a hardware suspension failure must invalidate the route");
+}
+
+#[kithara::test]
+fn a_native_loss_notification_reopens_even_while_the_old_processor_is_retained() {
+    let bus = EventBus::default();
+    let mut events = bus.subscribe::<kithara_play::SessionEvent>();
+    let mut state = IdleSession::with_start(IdleSession::start);
+    state.output_device.requested =
+        crate::OutputDeviceSelection::Named(crate::OutputDeviceId::from("usb:lost".to_owned()));
+    state
+        .install(BeatGridId::allocate().expect("deck"), bus)
+        .expect("initial route");
+    state.deliver_one_block();
+    state.stream_mut().expect("live stream").route_change =
+        Some(kithara_play::RouteChangeReason::OldDeviceUnavailable);
+    state.pass();
+    assert!(state.root_view.output_device().fell_back_to_default);
+    assert_eq!(state.output_phase, OutputPhase::Running);
+    assert!(matches!(
+        events.try_recv().expect("recovery event").event,
+        kithara_play::SessionEvent::RouteChanged {
+            reason: kithara_play::RouteChangeReason::OldDeviceUnavailable,
+            ..
+        }
+    ));
+}
+
+#[kithara::test]
+fn a_configuration_invalidation_reopens_the_pinned_output_without_fallback() {
+    let bus = EventBus::default();
+    let mut events = bus.subscribe::<kithara_play::SessionEvent>();
+    let mut state = IdleSession::with_start(IdleSession::start);
+    let requested =
+        crate::OutputDeviceSelection::Named(crate::OutputDeviceId::from("usb:present".to_owned()));
+    state.output_device.requested = requested.clone();
+    state
+        .install(BeatGridId::allocate().expect("deck"), bus)
+        .expect("initial route");
+    state.deliver_one_block();
+    state.stream_mut().expect("live stream").route_change =
+        Some(kithara_play::RouteChangeReason::RouteConfigurationChange);
+    state.pass();
+    let snapshot = state.root_view.output_device();
+    assert_eq!(snapshot.requested, requested);
+    assert!(
+        !snapshot.fell_back_to_default,
+        "an invalidated stream must not displace the pinned device"
+    );
+    assert!(snapshot.reroute_reason.is_none());
+    assert!(!state.pending_fallback);
+    assert_eq!(state.output_phase, OutputPhase::Running);
+    assert!(state.stream.is_some());
+    assert!(matches!(
+        events.try_recv().expect("reopen event").event,
+        kithara_play::SessionEvent::RouteChanged {
+            reason: kithara_play::RouteChangeReason::RouteConfigurationChange,
+            ..
+        }
+    ));
 }

@@ -1,10 +1,6 @@
 use anyhow::Result;
-use kithara_devtools_ratchet::{
-    parse::{qualified, self_ty_name},
-    violation::Violation,
-    walker::relative_to,
-};
-use syn::{Generics, ImplItem, Item, ItemImpl};
+use kithara_devtools_ratchet::{parse::qualified, violation::Violation};
+use syn::{Generics, Item, ItemImpl};
 
 use super::{Check, Context};
 
@@ -25,17 +21,7 @@ impl Check<crate::config::ArchConfig> for GenericParamCount {
 
     fn run(&self, ctx: &Context<'_>) -> Result<Vec<Violation>> {
         let cfg = &ctx.config.thresholds.generic_param_count;
-        let mut violations = Vec::new();
-
-        for path in ctx.scan.rs_files(ctx.scope)?.iter() {
-            let Some(parsed) = ctx.parsed_file(path) else {
-                continue;
-            };
-            let file = &parsed;
-            let rel = relative_to(ctx.workspace_root, path)
-                .to_string_lossy()
-                .replace('\\', "/");
-
+        super::runner::run_parsed_files(ctx, |_path, rel, file, violations| {
             let mut hits: Vec<Hit> = Vec::new();
             walk_items(&file.items, &mut Vec::new(), &mut hits);
 
@@ -68,8 +54,8 @@ impl Check<crate::config::ArchConfig> for GenericParamCount {
                     ));
                 }
             }
-        }
-        Ok(violations)
+            Ok(())
+        })
     }
 }
 
@@ -101,17 +87,9 @@ fn walk_items(items: &[Item], scope: &mut Vec<String>, out: &mut Vec<Hit>) {
 }
 
 fn walk_impl(im: &ItemImpl, scope: &[String], out: &mut Vec<Hit>) {
-    let owner = self_ty_name(&im.self_ty).unwrap_or_else(|| "?".to_string());
-    for it in &im.items {
-        if let ImplItem::Fn(f) = it {
-            push(
-                out,
-                scope,
-                &format!("{owner}::{}", f.sig.ident),
-                &f.sig.generics,
-            );
-        }
-    }
+    super::metrics::walk_impl_fns(im, scope, false, |label, f| {
+        push(out, &[], &label, &f.sig.generics);
+    });
 }
 
 fn push(out: &mut Vec<Hit>, scope: &[String], name: &str, g: &Generics) {

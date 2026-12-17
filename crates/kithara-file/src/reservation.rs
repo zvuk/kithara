@@ -1,6 +1,6 @@
 use std::{any::Any, fmt};
 
-use kithara_assets::{AssetReader, ResourceLease, WriterHandle};
+use kithara_assets::{AssetReader, ResourceKey, ResourceLease, WriterHandle};
 use kithara_bufpool::HasPool;
 use kithara_events::EventBus;
 use kithara_platform::sync::{Arc, Mutex};
@@ -9,12 +9,22 @@ use crate::{FileIoError, coord::FileCoord};
 
 pub(crate) type FileAttachment<S> = (AssetReader<S>, ResourceLease<S>, Option<WriterHandle<S>>);
 
+/// The session a reservation transfers to the file stream that takes it.
+pub(crate) struct ClaimedFile<S: HasPool<u8> + Send + Sync + 'static> {
+    /// Storage identity the session was claimed under.
+    pub(crate) key: ResourceKey,
+    pub(crate) coord: Arc<FileCoord>,
+    pub(crate) attachment: FileAttachment<S>,
+}
+
 /// One-shot transfer of a file session claimed before protocol detection.
 /// Clones share the same attachment and never duplicate writer ownership.
 #[derive_where::derive_where(Clone; S: HasPool<u8> + Send + Sync + 'static)]
 pub struct FileReservation<S: HasPool<u8> + Send + Sync + 'static>(Arc<Mutex<ReservedFile<S>>>);
 
 struct ReservedFile<S: HasPool<u8> + Send + Sync + 'static> {
+    /// Storage identity the claimed session lives under.
+    key: ResourceKey,
     coord: Arc<FileCoord>,
     /// The file bus of the session this reservation claims.
     bus: EventBus,
@@ -22,8 +32,14 @@ struct ReservedFile<S: HasPool<u8> + Send + Sync + 'static> {
 }
 
 impl<S: HasPool<u8> + Send + Sync + 'static> FileReservation<S> {
-    pub(crate) fn new(coord: Arc<FileCoord>, bus: EventBus, attachment: FileAttachment<S>) -> Self {
+    pub(crate) fn new(
+        key: ResourceKey,
+        coord: Arc<FileCoord>,
+        bus: EventBus,
+        attachment: FileAttachment<S>,
+    ) -> Self {
         Self(Arc::new(Mutex::new(ReservedFile {
+            key,
             coord,
             bus,
             attachment: Some(attachment),
@@ -61,10 +77,14 @@ impl<S: HasPool<u8> + Send + Sync + 'static> FileReservation<S> {
             .is_some_and(|(_, _, writer)| writer.is_some())
     }
 
-    pub(crate) fn take(&self) -> Option<(Arc<FileCoord>, FileAttachment<S>)> {
+    pub(crate) fn take(&self) -> Option<ClaimedFile<S>> {
         let mut reserved = self.0.lock();
         let attachment = reserved.attachment.take()?;
-        Some((Arc::clone(&reserved.coord), attachment))
+        Some(ClaimedFile {
+            key: reserved.key.clone(),
+            coord: Arc::clone(&reserved.coord),
+            attachment,
+        })
     }
 }
 

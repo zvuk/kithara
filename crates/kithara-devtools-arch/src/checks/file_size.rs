@@ -1,9 +1,5 @@
-use anyhow::{Context as _, Result};
-use kithara_devtools_ratchet::{
-    exclude::non_test_line_count,
-    violation::Violation,
-    walker::{compile_globs, matches_any, relative_to},
-};
+use anyhow::Result;
+use kithara_devtools_ratchet::{exclude::non_test_line_count, violation::Violation};
 
 use super::{Check, Context};
 
@@ -24,34 +20,17 @@ impl Check<crate::config::ArchConfig> for FileSize {
 
     fn run(&self, ctx: &Context<'_>) -> Result<Vec<Violation>> {
         let cfg = &ctx.config.thresholds.file_size;
-        let exclude = compile_globs(&cfg.exclude_globs);
-        let mut violations = Vec::new();
-
-        for path in ctx.scan.rs_files(ctx.scope)?.iter() {
-            let rel = relative_to(ctx.workspace_root, path);
-            if matches_any(&exclude, rel) {
-                continue;
-            }
-            let content = ctx
-                .scan
-                .source(path)
-                .with_context(|| format!("read {}", path.display()))?;
-            let lines = non_test_line_count(&content);
-            let key = rel.to_string_lossy().replace('\\', "/");
-            if lines >= cfg.deny {
-                violations.push(Violation::deny(
-                    consts::ID,
-                    key,
-                    format!("{lines} lines (deny threshold {})", cfg.deny),
-                ));
-            } else if lines >= cfg.warn {
-                violations.push(Violation::warn(
-                    consts::ID,
-                    key,
-                    format!("{lines} lines (warn threshold {})", cfg.warn),
-                ));
-            }
-        }
-        Ok(violations)
+        let metric = super::runner::FileMetric {
+            id: consts::ID,
+            unit: "lines",
+            warn: cfg.warn,
+            deny: cfg.deny,
+        };
+        super::runner::run_file_metric_threshold(
+            ctx,
+            &cfg.exclude_globs,
+            |_| false,
+            |_, content, key| Ok(metric.finding(key, non_test_line_count(content))),
+        )
     }
 }

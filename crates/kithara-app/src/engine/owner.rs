@@ -34,6 +34,8 @@ use crate::{
 pub(crate) struct Engine {
     config: AppConfig,
     offline: OfflineDownloadManager<AppPools>,
+    output_devices: Vec<kithara::host::OutputDeviceInfo>,
+    probe_output_devices: fn() -> Vec<kithara::host::OutputDeviceInfo>,
     analysis: AnalysisHandle,
     snapshots: Arc<ArcSwap<EngineSnapshot>>,
     broadcast: Broadcaster,
@@ -53,6 +55,7 @@ impl Engine {
         broadcast: Broadcaster,
         snapshots: Arc<ArcSwap<EngineSnapshot>>,
         analysis: AnalysisHandle,
+        probe_output_devices: fn() -> Vec<kithara::host::OutputDeviceInfo>,
     ) -> Self {
         let accepted_tempo = session.host().tempo();
         let event_bus = config.store.config().event_bus.clone().unwrap_or_default();
@@ -65,6 +68,8 @@ impl Engine {
         let eq_mode = EqMode::from(config.eq_bands);
         let engine = Self {
             accepted_tempo,
+            output_devices: probe_output_devices(),
+            probe_output_devices,
             broadcast,
             analysis,
             config,
@@ -97,6 +102,12 @@ impl Engine {
 
     fn apply_app(&mut self, cmd: AppCmd) {
         match cmd {
+            AppCmd::SetOutputDevice(selection) => {
+                if let Err(error) = self.session.host().set_output_device(selection) {
+                    tracing::warn!(%error, "audio output selection failed");
+                }
+            }
+            AppCmd::RefreshOutputDevices => self.output_devices = (self.probe_output_devices)(),
             AppCmd::SetEqMode(mode) => self.set_eq_mode(mode),
             AppCmd::SetTempo(tempo) => self.set_tempo(tempo),
             AppCmd::StepTempo(steps) => self.step_tempo(steps),
@@ -246,6 +257,8 @@ impl Engine {
 
     fn snapshot(&self) -> EngineSnapshot {
         EngineSnapshot {
+            output_device: self.session.host().output_device(),
+            output_devices: self.output_devices.clone(),
             track_facts: Arc::clone(&self.analysis.track_facts()),
             decks: self
                 .session
@@ -497,6 +510,19 @@ mod tests {
         .await;
 
         rig.close().await;
+    }
+
+    #[kithara::test(native)]
+    fn offline_fixture_uses_deterministic_output_inventory_without_hardware_enumeration() {
+        let mut rig = Rig::offline();
+        assert!(rig.snapshots.load().output_devices.is_empty());
+
+        rig.engine.apply(Envelope {
+            command: Command::App(AppCmd::RefreshOutputDevices),
+            seq: 1,
+        });
+        rig.engine.publish();
+        assert!(rig.snapshots.load().output_devices.is_empty());
     }
 
     #[kithara::test(native)]

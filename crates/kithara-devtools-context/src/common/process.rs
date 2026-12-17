@@ -36,6 +36,12 @@ pub struct ProcessRequest<'a> {
     pub timeout: Duration,
 }
 
+/// Own a sequence of command arguments.
+#[must_use]
+pub fn owned_cmd_args(args: &[&str]) -> Vec<String> {
+    args.iter().map(|arg| (*arg).to_owned()).collect()
+}
+
 /// Run a child process with captured files and no extra environment variables.
 ///
 /// # Errors
@@ -106,6 +112,14 @@ mod tests {
     use tempfile::tempdir;
 
     use super::*;
+
+    #[test]
+    fn owned_cmd_args_collects_strings() {
+        assert_eq!(
+            owned_cmd_args(&["lint", "--quiet"]),
+            vec!["lint".to_owned(), "--quiet".to_owned()]
+        );
+    }
 
     #[test]
     fn missing_executable_is_typed() {

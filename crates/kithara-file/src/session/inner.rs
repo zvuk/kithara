@@ -100,6 +100,7 @@ where
     complete: AtomicBool,
     completion_started: AtomicBool,
     terminal_state: AtomicU8,
+    unknown_drop_continuations: AtomicU8,
 
     opened_emitted: OnceLock<()>,
 
@@ -136,6 +137,7 @@ where
             completion_started: AtomicBool::new(complete),
             complete: AtomicBool::new(complete),
             terminal_state: AtomicU8::new(terminal_state as u8),
+            unknown_drop_continuations: AtomicU8::new(0),
         };
         if complete {
             inner.try_build_segment_index();
@@ -167,9 +169,46 @@ where
         FileSegmentIndex::try_build(&self.asset, total)
     }
 
+    /// Record an unexpected truncation on an unknown-length stream.
+    /// Returns `true` while a continuation retry is still permitted, or `false`
+    /// once the retry budget is exhausted.
+    pub(crate) fn allow_unknown_drop_continuation(&self) -> bool {
+        self.unknown_drop_continuations
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |count| {
+                (count < consts::MAX_UNKNOWN_DROP_CONTINUATIONS).then_some(count + 1)
+            })
+            .is_ok()
+    }
+
+    /// Declared resource length from either this source's coordinator or the
+    /// shared pending-resource lease populated by an earlier writer.
+    pub(crate) fn declared_total_bytes(&self) -> Option<u64> {
+        self.source
+            .coord
+            .total_bytes()
+            .or_else(|| self.resource_lease.as_ref()?.declared_len())
+    }
+
+    /// Whether the origin is known to serve byte ranges: from this source's
+    /// own responses, or from an earlier writer's on the shared
+    /// pending-resource lease.
+    pub(crate) fn accepts_ranges(&self) -> bool {
+        self.source.coord.accepts_ranges()
+            || self
+                .resource_lease
+                .as_ref()
+                .is_some_and(ResourceLease::serves_ranges)
+    }
+
     /// Commit the epoch once every byte up to `final_len` has landed.
     /// Returns whether the resource committed through this epoch.
     pub(crate) fn commit_if_complete(&self, epoch: &WriterEpoch<S>, final_len: u64) -> bool {
+        if self
+            .declared_total_bytes()
+            .is_some_and(|declared| declared != final_len)
+        {
+            return false;
+        }
         if self.asset.reader.next_gap(0, final_len).is_some() {
             return false;
         }

@@ -23,6 +23,13 @@ pub struct RouteDescription {
     pub outputs: Vec<PortDescription>,
 }
 
+impl RouteDescription {
+    #[must_use]
+    pub const fn new(outputs: Vec<PortDescription>) -> Self {
+        Self { outputs }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum InterruptionKind {
     Began,

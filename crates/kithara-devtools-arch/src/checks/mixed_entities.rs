@@ -1,5 +1,5 @@
 use anyhow::Result;
-use kithara_devtools_ratchet::{parse::type_weights, violation::Violation, walker::relative_to};
+use kithara_devtools_ratchet::{parse::type_weights, violation::Violation};
 
 use super::{Check, Context};
 
@@ -20,13 +20,7 @@ impl Check<crate::config::ArchConfig> for MixedEntities {
 
     fn run(&self, ctx: &Context<'_>) -> Result<Vec<Violation>> {
         let cfg = &ctx.config.thresholds.mixed_entities;
-        let mut violations = Vec::new();
-
-        for path in ctx.scan.rs_files(ctx.scope)?.iter() {
-            let Some(parsed) = ctx.parsed_file(path) else {
-                continue;
-            };
-            let file = &parsed;
+        super::runner::run_parsed_files(ctx, |_path, rel, file, violations| {
             let weights = type_weights(file);
             let mut sizable: Vec<(String, usize, usize)> = weights
                 .into_iter()
@@ -39,11 +33,8 @@ impl Check<crate::config::ArchConfig> for MixedEntities {
             sizable.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| b.2.cmp(&a.2)));
 
             if sizable.len() < cfg.warn {
-                continue;
+                return Ok(());
             }
-            let key = relative_to(ctx.workspace_root, path)
-                .to_string_lossy()
-                .replace('\\', "/");
             let summary = sizable
                 .iter()
                 .map(|(n, fns, blocks)| format!("{n}({fns} fns, {blocks} impls)"))
@@ -55,12 +46,13 @@ impl Check<crate::config::ArchConfig> for MixedEntities {
                  split into separate modules",
                 cfg.min_fns_per_type, cfg.min_impl_blocks
             );
-            if count >= cfg.deny {
-                violations.push(Violation::deny(consts::ID, key, msg));
-            } else {
-                violations.push(Violation::warn(consts::ID, key, msg));
-            }
-        }
-        Ok(violations)
+            violations.push(super::runner::threshold_violation(
+                consts::ID,
+                rel.to_owned(),
+                msg,
+                count >= cfg.deny,
+            ));
+            Ok(())
+        })
     }
 }

@@ -100,15 +100,11 @@ impl Wave {
                     edge: skin.rgba(skin.wave.coverage_edge_color),
                     mark: skin.rgba(skin.wave.coverage_mark_color),
                 },
-                trough: skin.rgba(skin.wave.trough_color),
                 grid: skin.rgba(skin.wave.grid_color),
                 label: skin.rgba(skin.wave.label_color),
                 played: skin.rgba(skin.wave.played_color),
-                band_low: skin.rgba(skin.wave.band_low_color),
-                band_mid: skin.rgba(skin.wave.band_mid_color),
-                band_high: skin.rgba(skin.wave.band_high_color),
-                band_low_mid: skin.rgba(skin.wave.band_low_mid_color),
-                band_high_mid: skin.rgba(skin.wave.band_high_mid_color),
+                tones: skin.wave_tones,
+                trough: skin.rgba(skin.wave.trough_color),
             },
         }
     }
@@ -208,7 +204,10 @@ impl Drawn {
             _ => None,
         };
         let progress = match reads.get(&derived("deck.playback.position_normalized", scope)) {
-            Some(ReadValue::Scalar(value)) => value.as_(),
+            Some(ReadValue::Scalar(value)) => {
+                let value: f32 = value.as_();
+                if value.is_finite() { value } else { 0.0 }
+            }
             _ => 0.0,
         };
         Self {
@@ -279,7 +278,11 @@ fn overlay_palette(skin: &Skin) -> OverlayPalette {
 /// the playhead is the floor, so a wave with no cache endpoint draws the
 /// played part alone.
 pub(crate) fn cached_extent(reads: &dyn Reads, scope: &str, progress: f32) -> f32 {
-    let played = progress.clamp(0.0, 1.0);
+    let played = if progress.is_finite() {
+        progress.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
     match reads.get(&derived("deck.playback.cached_normalized", scope)) {
         Some(ReadValue::Scalar(cached)) => {
             let cached: f32 = cached.as_();

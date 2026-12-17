@@ -1,4 +1,4 @@
-mod check;
+pub mod check;
 pub mod declaration_index;
 pub mod indexes;
 pub mod struct_index;

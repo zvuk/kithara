@@ -1,12 +1,7 @@
 use anyhow::Result;
-use kithara_devtools_ratchet::{
-    exclude::{attrs_are_test_only, attrs_have_test_marker, item_is_test_only},
-    parse::{qualified, self_ty_name},
-    violation::Violation,
-    walker::relative_to,
-};
+use kithara_devtools_ratchet::{exclude::attrs_are_test_only, violation::Violation};
 use syn::{
-    BinOp, Block, Expr, ImplItem, Item, ItemImpl,
+    BinOp, Block, Expr, Item,
     visit::{self, Visit},
 };
 
@@ -33,22 +28,14 @@ impl Check<crate::config::ArchConfig> for FnCyclomatic {
     /// regression, while one that shrinks shows up as an improvement.
     fn run(&self, ctx: &Context<'_>) -> Result<Vec<Violation>> {
         let limit = ctx.config.thresholds.fn_cyclomatic.deny;
-        let mut violations = Vec::new();
-
-        for path in ctx.scan.rs_files(ctx.scope)?.iter() {
-            let Some(parsed) = ctx.parsed_file(path) else {
-                continue;
-            };
-            let file = &parsed;
+        super::runner::run_parsed_files(ctx, |_path, rel, file, violations| {
             if attrs_are_test_only(&file.attrs) {
-                continue;
+                return Ok(());
             }
-            let rel = relative_to(ctx.workspace_root, path)
-                .to_string_lossy()
-                .replace('\\', "/");
 
-            let mut hits: Vec<(String, usize)> = Vec::new();
-            walk_items(&file.items, &mut Vec::new(), &mut hits);
+            let hits = super::metrics::walk_fn_items(&file.items, true, |label, _, block, out| {
+                out.push((label, complexity(block)));
+            });
 
             for (label, complexity) in hits {
                 let key = format!("{rel}::{label}");
@@ -60,46 +47,8 @@ impl Check<crate::config::ArchConfig> for FnCyclomatic {
                     violations.push(Violation::deny(consts::ID, key.clone(), msg.clone()));
                 }
             }
-        }
-        Ok(violations)
-    }
-}
-
-fn walk_items(items: &[Item], scope: &mut Vec<String>, out: &mut Vec<(String, usize)>) {
-    for item in items {
-        if item_is_test_only(item) {
-            continue;
-        }
-        match item {
-            Item::Fn(f) => out.push((
-                qualified(scope, &f.sig.ident.to_string()),
-                complexity(&f.block),
-            )),
-            Item::Impl(im) => walk_impl(im, scope, out),
-            Item::Mod(m) => {
-                if let Some((_, inner)) = &m.content {
-                    scope.push(m.ident.to_string());
-                    walk_items(inner, scope, out);
-                    scope.pop();
-                }
-            }
-            _ => {}
-        }
-    }
-}
-
-fn walk_impl(im: &ItemImpl, scope: &[String], out: &mut Vec<(String, usize)>) {
-    let owner = self_ty_name(&im.self_ty).unwrap_or_else(|| "?".to_string());
-    for it in &im.items {
-        if let ImplItem::Fn(f) = it
-            && !attrs_are_test_only(&f.attrs)
-            && !attrs_have_test_marker(&f.attrs)
-        {
-            out.push((
-                qualified(scope, &format!("{owner}::{}", f.sig.ident)),
-                complexity(&f.block),
-            ));
-        }
+            Ok(())
+        })
     }
 }
 
@@ -147,9 +96,9 @@ mod tests {
 
     fn measured(source: &str) -> Vec<(String, usize)> {
         let file = syn::parse_file(source).expect("fixture parses");
-        let mut out = Vec::new();
-        walk_items(&file.items, &mut Vec::new(), &mut out);
-        out
+        super::super::metrics::walk_fn_items(&file.items, true, |label, _, block, out| {
+            out.push((label, complexity(block)));
+        })
     }
 
     #[test]

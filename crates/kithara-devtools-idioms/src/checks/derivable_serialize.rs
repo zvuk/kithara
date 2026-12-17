@@ -1,40 +1,20 @@
 use std::collections::BTreeSet;
 
-use anyhow::Result;
-use kithara_devtools_ratchet::{parse::self_ty_name, violation::Violation};
+use kithara_devtools_ratchet::parse::self_ty_name;
 use syn::{Expr, Fields, ImplItem, Item, ItemImpl, Lit, Stmt, visit, visit::Visit};
 
-use super::{Check, Context};
+use super::runner::define_derivable_check;
 
 pub(crate) struct DerivableSerialize;
 
-impl Check<crate::config::IdiomsConfig> for DerivableSerialize {
-    fn id(&self) -> &'static str {
-        "derivable_serialize"
-    }
+define_derivable_check!(
+    DerivableSerialize,
+    derivable_serialize,
+    check_source,
+    |name| format!("unit-struct Serialize for {name}: use #[derive(Serialize)]")
+);
 
-    fn run(&self, ctx: &Context<'_>) -> Result<Vec<Violation>> {
-        let config = &ctx.config.thresholds.derivable_serialize;
-        if !config.enabled {
-            return Ok(Vec::new());
-        }
-        ctx.scan.check_rust_files(ctx.scope, |path, relative, out| {
-            let source = ctx.scan.read_source(path)?;
-            let relative = relative.to_string_lossy();
-            for (name, line) in check_source(&source) {
-                let key = format!("{relative}:{line}:0");
-                let message = format!("unit-struct Serialize for {name}: use #[derive(Serialize)]");
-                out.push(config.severity.violation(self.id(), key, message));
-            }
-            Ok(())
-        })
-    }
-}
-
-fn check_source(source: &str) -> Vec<(String, usize)> {
-    let Ok(file) = syn::parse_file(source) else {
-        return Vec::new();
-    };
+fn check_source(file: &syn::File) -> Vec<(String, usize)> {
     let unit_structs = file
         .items
         .iter()
@@ -49,7 +29,7 @@ fn check_source(source: &str) -> Vec<(String, usize)> {
         unit_structs,
         findings: Vec::new(),
     };
-    visitor.visit_file(&file);
+    visitor.visit_file(file);
     visitor.findings
 }
 
@@ -91,7 +71,9 @@ fn unit_serialization(statements: &[Stmt], type_name: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::check_source;
+    fn check_source(source: &str) -> Vec<(String, usize)> {
+        super::super::runner::parsed_findings(source, super::check_source)
+    }
 
     #[test]
     fn reports_matching_unit_struct_wire() {

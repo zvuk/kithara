@@ -1,3 +1,4 @@
+mod audio;
 mod broadcast;
 mod clock;
 mod deck;

@@ -1,11 +1,7 @@
 use std::collections::BTreeSet;
 
 use anyhow::Result;
-use kithara_devtools_ratchet::{
-    parse::canonical_subject,
-    violation::Violation,
-    walker::{compile_globs, matches_any, relative_to},
-};
+use kithara_devtools_ratchet::{parse::canonical_subject, violation::Violation};
 use syn::{
     BinOp, Expr, ExprBinary, ExprIf, ExprMacro,
     parse::{Parse, ParseStream},
@@ -29,27 +25,20 @@ impl Check<crate::config::IdiomsConfig> for BranchChains {
 
     fn run(&self, ctx: &Context<'_>) -> Result<Vec<Violation>> {
         let cfg = &ctx.config.thresholds.branch_chains;
-        let exempt = compile_globs(&cfg.exempt_files);
-        let mut violations = Vec::new();
-        for path in ctx.scan.rs_files(ctx.scope)?.iter() {
-            let rel_path = relative_to(ctx.workspace_root, path).to_path_buf();
-            let rel = rel_path.to_string_lossy().replace('\\', "/");
-            if matches_any(&exempt, std::path::Path::new(&rel)) {
-                continue;
-            }
-            let Ok(file) = ctx.scan.parse_file(path) else {
-                continue;
-            };
-            let mut v = ChainVisitor {
-                cfg,
-                rel: &rel,
-                skip: BTreeSet::new(),
-                out: &mut violations,
-            };
-            v.visit_file(&file);
-        }
-        violations.sort_by(|a, b| a.key.cmp(&b.key));
-        Ok(violations)
+        super::runner::run_exempt_rs_files(
+            ctx,
+            &cfg.exempt_files,
+            |_path, rel, file, violations| {
+                let mut v = ChainVisitor {
+                    cfg,
+                    rel,
+                    skip: BTreeSet::new(),
+                    out: violations,
+                };
+                v.visit_file(file);
+                Ok(())
+            },
+        )
     }
 }
 

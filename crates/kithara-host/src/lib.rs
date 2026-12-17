@@ -7,6 +7,7 @@ pub mod api;
 pub mod bridge;
 mod error;
 mod host;
+mod output_device;
 pub mod owner;
 mod rt;
 mod session;
@@ -24,6 +25,9 @@ pub use host::{
 pub use kithara_play::{
     FxRackSnapshot, FxSlotChange, FxSlotParamSnapshot, FxSlotRefusal, FxSlotSnapshot,
     SessionSampleRate,
+};
+pub use output_device::{
+    OutputDeviceId, OutputDeviceInfo, OutputDeviceSelection, OutputDeviceSnapshot, output_devices,
 };
 pub use rt::{
     FxRack, MetronomeConfig, MetronomeConfigChange, MetronomeConfigControl, production_fx_rack,

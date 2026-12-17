@@ -2,7 +2,7 @@ use std::num::NonZeroU16;
 
 use kithara::{
     effects::GainDb,
-    host::api::Tempo,
+    host::{OutputDeviceSelection, api::Tempo},
     play::{CrossfadeLength, PitchStep},
     ui::render::{
         DEFAULT_ZOOM, Scope, UiEvent, WindowCommand, WriteValue, Zoom, zoom_in, zoom_out,
@@ -14,7 +14,7 @@ use num_traits::{ToPrimitive, cast::AsPrimitive};
 use super::cache::{DeckLayout, ViewCache};
 use crate::{
     deck::{EqMode, TempoPercent},
-    engine::{Command, MixCmd},
+    engine::{AppCmd, Command, MixCmd},
     gui::{
         app::Kithara,
         deck::{DeckMsg, consts::TEMPO_STEP},
@@ -39,6 +39,7 @@ fn write(state: &mut Kithara, key: &str, value: WriteValue) -> Option<Message> {
         "ui" => ui_write(&mut state.ui.cache, id, scope, &value),
         "broadcast" => broadcast_write(id, &value),
         "clock" => clock_write(id, &value),
+        "audio" => audio_write(&state.snapshot, id, &value),
         "library" => {
             library_write(state, id, &value);
             None
@@ -285,6 +286,29 @@ fn ui_write(
     }
 }
 
+fn audio_write(
+    snapshot: &crate::engine::EngineSnapshot,
+    id: &str,
+    value: &WriteValue,
+) -> Option<Message> {
+    let command = match (id, value) {
+        ("audio.refresh", WriteValue::Trigger) => AppCmd::RefreshOutputDevices,
+        ("audio.select", WriteValue::Index(index)) => {
+            let selection = std::iter::once(OutputDeviceSelection::Default)
+                .chain(
+                    snapshot
+                        .output_devices
+                        .iter()
+                        .map(|device| OutputDeviceSelection::Named(device.id.clone())),
+                )
+                .nth(*index)?;
+            AppCmd::SetOutputDevice(selection)
+        }
+        _ => return None,
+    };
+    Some(Message::AudioOutput(command))
+}
+
 fn clock_write(id: &str, value: &WriteValue) -> Option<Message> {
     match (id, value) {
         ("clock.tempo", WriteValue::Step(steps)) => Some(Message::StepTempo(*steps)),
@@ -334,6 +358,41 @@ mod tests {
     use kithara_test_utils::kithara;
 
     use super::*;
+
+    #[kithara::test]
+    fn audio_selection_routes_the_displayed_uid_and_refresh_is_an_owner_command() {
+        use ::kithara::host::{OutputDeviceId, OutputDeviceInfo, OutputDeviceSelection};
+
+        use crate::engine::{AppCmd, EngineSnapshot};
+
+        let mut snapshot = EngineSnapshot::unpublished();
+        snapshot.output_devices = ["usb:1", "usb:2"]
+            .map(|id| OutputDeviceInfo {
+                id: OutputDeviceId::from(id.to_owned()),
+                name: "USB DAC".into(),
+                channels: 2,
+                sample_rates: vec![48_000],
+                is_default: false,
+            })
+            .into();
+        let named = audio_write(&snapshot, "audio.select", &WriteValue::Index(2));
+        assert!(
+            matches!(named, Some(Message::AudioOutput(AppCmd::SetOutputDevice(
+            OutputDeviceSelection::Named(id)
+        ))) if id.as_ref() == "usb:2")
+        );
+        assert!(matches!(
+            audio_write(&snapshot, "audio.select", &WriteValue::Index(0)),
+            Some(Message::AudioOutput(AppCmd::SetOutputDevice(
+                OutputDeviceSelection::Default
+            )))
+        ));
+        assert!(audio_write(&snapshot, "audio.select", &WriteValue::Index(3)).is_none());
+        assert!(matches!(
+            audio_write(&snapshot, "audio.refresh", &WriteValue::Trigger),
+            Some(Message::AudioOutput(AppCmd::RefreshOutputDevices))
+        ));
+    }
 
     fn press(cache: &mut ViewCache, key: &str) -> Option<Message> {
         let (id, scope) = Scope::split(key);

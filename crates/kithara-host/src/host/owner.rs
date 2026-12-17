@@ -197,6 +197,17 @@ impl<S, O: HostOwner<S>> Host<S, O> {
         self.ask(HostCommand::Restart)
     }
 
+    /// Reopens the realtime route on the session owner's thread.
+    ///
+    /// # Errors
+    /// Returns an error if the owner stops or the output cannot be reopened.
+    pub fn set_output_device(
+        &self,
+        selection: crate::OutputDeviceSelection,
+    ) -> Result<(), PlayError> {
+        self.ask(HostCommand::SetOutputDevice(selection))
+    }
+
     /// Whether the session is driven by offline render requests.
     #[must_use]
     pub const fn is_offline(&self) -> bool {
@@ -282,6 +293,9 @@ impl<S, O: HostOwner<S>> Host<S, O> {
             /// Whether the session holds no deck.
             #[must_use]
             pub fn is_empty(&self) -> bool;
+            /// The last output route published by the owner.
+            #[must_use]
+            pub fn output_device(&self) -> crate::OutputDeviceSnapshot;
             /// The measured output rate and the settings' requested rate.
             #[must_use]
             #[call(sample_rate)]
@@ -313,6 +327,7 @@ where
         match config {
             HostConfig::Realtime {
                 output,
+                output_device,
                 output_block_frames,
                 settings,
                 ..
@@ -325,6 +340,7 @@ where
                     root.view.clone(),
                     RealtimeStreamConfig {
                         output,
+                        output_device,
                         output_block_frames,
                     },
                     channel_config,

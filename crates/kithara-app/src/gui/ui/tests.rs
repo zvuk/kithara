@@ -2131,7 +2131,7 @@ mod answered {
     use std::collections::{BTreeMap, BTreeSet};
 
     use ::kithara::{
-        host::api::Tempo,
+        host::{OutputDeviceSelection, api::Tempo},
         play::PitchStep,
         ui::{
             expand::{Binding, BindingKind},
@@ -2144,7 +2144,7 @@ mod answered {
     use super::*;
     use crate::{
         deck::EqMode,
-        engine::MixCmd,
+        engine::{AppCmd, MixCmd},
         gui::{app::Kithara, deck::DeckMsg, message::Message, rig::Rig, ui::events::translate},
         state::AbrVariant,
     };
@@ -2314,6 +2314,16 @@ mod answered {
                 Some(Message::Window(WindowCommand::ToggleFullScreen))
             ),
             "broadcast.toggle" => matches!(answer, Some(Message::BroadcastToggle)),
+            "audio.refresh" => matches!(
+                answer,
+                Some(Message::AudioOutput(AppCmd::RefreshOutputDevices))
+            ),
+            "audio.select" => matches!(
+                answer,
+                Some(Message::AudioOutput(AppCmd::SetOutputDevice(
+                    OutputDeviceSelection::Default
+                ))) if row == Some(0)
+            ),
             "clock.tempo" => {
                 matches!(answer, Some(Message::SetTempo(_) | Message::StepTempo(_)))
             }
@@ -2414,6 +2424,8 @@ mod answered {
             hang_reset!();
         }
         for key in [
+            "audio.refresh",
+            "audio.select",
             "deck.tempo.reset@deck=a",
             "deck.view.zoom@deck=a",
             "deck.queue.load@deck=b",
