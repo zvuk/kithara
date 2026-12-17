@@ -3,7 +3,7 @@ use wasm_bindgen::{JsCast, JsValue};
 
 use super::{
     decode_item_values::ItemDecode,
-    marshal::{consts::FAILURE, get_bool, get_f64, get_failure, get_str, get_u64, narrow_f32},
+    marshal::{consts::FAILURE, get_bool, get_f64, get_failure, get_str, narrow_f32},
 };
 use crate::types::{FfiItemEvent, FfiTimeRange, FfiTrackMetadata, FfiVariant};
 

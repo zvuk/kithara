@@ -169,7 +169,7 @@ fn post_item(channel: &BroadcastChannel, track: TrackId, event: &FfiItemEvent) {
 
 #[cfg(test)]
 mod tests {
-    use kithara::{
+    use ::kithara::{
         platform::{CancelScope, thread, time::timeout},
         play::{PlayWorker, PlayWorkerConfig, ResourcePrep},
         queue::QueueConfig,
