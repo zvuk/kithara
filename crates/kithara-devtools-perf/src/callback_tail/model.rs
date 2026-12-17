@@ -3,6 +3,26 @@ use serde::{Deserialize, Serialize};
 
 use crate::consts;
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum LabProfileOutcome {
+    Pass {
+        attempt_id: String,
+        duration_ms: u64,
+        note: Option<String>,
+    },
+    Fail {
+        attempt_id: String,
+        duration_ms: u64,
+        note: String,
+    },
+    Unavailable {
+        attempt_id: String,
+        duration_ms: u64,
+        note: String,
+    },
+}
+
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(super) enum ExecutionScope {

@@ -10,7 +10,6 @@ description = "Performance benchmark suites, flamegraph profiling, and regressio
 
 [dependencies]
 kithara-devtools-context = { workspace = true }
-kithara-devtools-quality = { workspace = true }
 kithara-devtools-stress = { workspace = true }
 kithara-devtools-test = { workspace = true }
 

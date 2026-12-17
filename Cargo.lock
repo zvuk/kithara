@@ -5530,7 +5530,6 @@ dependencies = [
  "clap",
  "hex",
  "kithara-devtools-context",
- "kithara-devtools-quality",
  "kithara-devtools-stress",
  "kithara-devtools-test",
  "num-traits",

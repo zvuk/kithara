@@ -15,7 +15,6 @@ use kithara_devtools_context::{
     consts as context_consts, io,
     lock::FileLock,
 };
-use kithara_devtools_quality::lab::LabProfileOutcome;
 use serde::Deserialize;
 use tempfile::TempDir;
 
@@ -26,7 +25,7 @@ use super::{
     },
     model::{
         CallbackTailObservation, CallbackTailReport, CollectionMethod, CollectionProvenance,
-        PcmCheckStatus, VerdictStatus,
+        LabProfileOutcome, PcmCheckStatus, VerdictStatus,
     },
 };
 use crate::{consts, evidence};

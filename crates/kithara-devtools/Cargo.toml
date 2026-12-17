@@ -70,8 +70,6 @@ toml = { workspace = true, optional = true }
 tracing = { workspace = true, optional = true }
 
 [dev-dependencies]
-kithara-devtools-context = { workspace = true, features = ["test-support"] }
-
 tempfile = { workspace = true }
 tracing-subscriber = { workspace = true }
 

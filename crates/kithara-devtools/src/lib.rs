@@ -38,6 +38,8 @@ pub mod orphans;
 pub mod plugin;
 pub mod powerset;
 pub mod semver;
+#[cfg(test)]
+mod testing;
 pub mod typos;
 
 pub use command::{CoreCommand, run, run_with_plugins};

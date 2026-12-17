@@ -261,11 +261,10 @@ mod tests {
         process::Command,
     };
 
-    use kithara_devtools_context::common::libtest::args_of;
     use tempfile::tempdir;
 
     use super::*;
-    use crate::{common::project::ProjectConfig, consts};
+    use crate::{common::project::ProjectConfig, consts, testing::args_of};
 
     fn command_env(command: &Command, key: &str) -> Option<Option<String>> {
         command.get_envs().find_map(|(name, value)| {
@@ -500,7 +499,7 @@ mod tests {
     fn pass(log: &Path, label: &str, exit: i32) -> Command {
         let mut command = Command::new(env::current_exe().expect("current test executable"));
         command
-            .args(kithara_devtools_context::common::child_test_args(
+            .args(crate::testing::child_test_args(
                 module_path!(),
                 "append_pass_marker",
             ))

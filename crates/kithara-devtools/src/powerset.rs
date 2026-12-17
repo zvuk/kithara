@@ -299,8 +299,7 @@ always = ["codec"]
 
     #[test]
     fn forwarding_consumers_inherit_the_model_policy_without_internal_markers() -> Result<()> {
-        let manifest =
-            kithara_devtools_context::common::libtest::package().join("../../Cargo.toml");
+        let manifest = crate::testing::package().join("../../Cargo.toml");
         let ctx = Ctx::load_from_manifest(&manifest)?;
         for no_dev_deps in [false, true] {
             let commands = plan(&ctx, no_dev_deps, Part::Invariants, None)?;

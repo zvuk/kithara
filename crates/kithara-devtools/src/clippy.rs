@@ -226,10 +226,11 @@ fn build_check_command(ctx: &Ctx, lane: Option<&str>, is_macos: bool) -> Result<
 mod tests {
     use std::path::PathBuf;
 
-    use kithara_devtools_context::common::libtest::args_of;
-
     use super::*;
-    use crate::common::project::{ProjectConfig, TestLaneConfig};
+    use crate::{
+        common::project::{ProjectConfig, TestLaneConfig},
+        testing::args_of,
+    };
 
     const FIXTURE_APPLE_TARGETS: AppleCfgScan = |roots| {
         Ok(roots

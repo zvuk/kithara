@@ -830,7 +830,7 @@ mod tests {
             .expect("create fixture directory");
         fs::write(&source_path, source).expect("write fixture");
 
-        let project = kithara_devtools_context::common::libtest::package().join("../..");
+        let project = crate::testing::package().join("../..");
         let mut config: serde_yaml_ng::Value = serde_yaml_ng::from_str(
             &fs::read_to_string(project.join("sgconfig.yml")).expect("project scan config"),
         )
@@ -1079,7 +1079,7 @@ mod tests {
 
     #[test]
     fn raw_index_match_keeps_protocol_sources_and_test_files_out() {
-        let project = kithara_devtools_context::common::libtest::package().join("../..");
+        let project = crate::testing::package().join("../..");
         for path in [
             "crates/kithara-mpa/src/header.rs",
             "crates/kithara-decode/src/symphonia/codec/fdk.rs",
