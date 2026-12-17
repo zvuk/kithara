@@ -546,6 +546,7 @@ fn configured_expectations(config: &QualityAssessmentStageConfig) -> Vec<ToolExp
 
 fn evidence_only_expectations() -> Vec<ToolExpectation> {
     const TOOLS: &[(&str, ProfileScope)] = &[
+        ("extended-clippy", ProfileScope::All),
         ("cargo-shear", ProfileScope::All),
         ("cha", ProfileScope::All),
         ("rustqual", ProfileScope::All),
@@ -1212,28 +1213,46 @@ platforms = ["unavailable-os"]
 
     #[test]
     fn empty_or_partial_deep_stages_keeps_mandatory_deep_expectations() {
-        let (_temp, ctx) = context("");
-        assert!(ctx.config.quality.assessment.deep_stages.is_empty());
-        let expectations = tool_expectations(&ctx);
-        for required in [
-            "apple-build",
-            "loom",
-            "rtsan",
-            "cargo-crap",
-            "cargo-mutants",
-        ] {
-            let entry = expectations
+        let (_empty_temp, empty_ctx) = context("");
+        assert!(empty_ctx.config.quality.assessment.deep_stages.is_empty());
+        let (_partial_temp, partial_ctx) = context(
+            r#"
+[[quality.assessment.deep_stages]]
+name = "custom-loom"
+command = ["just", "test", "loom"]
+tools = ["loom"]
+"#,
+        );
+        for (label, ctx) in [("empty", &empty_ctx), ("partial", &partial_ctx)] {
+            let expectations = tool_expectations(ctx);
+            for required in [
+                "extended-clippy",
+                "apple-build",
+                "loom",
+                "rtsan",
+                "cargo-crap",
+                "cargo-mutants",
+            ] {
+                let entry = expectations
+                    .iter()
+                    .find(|item| item.tool == required)
+                    .unwrap_or_else(|| {
+                        panic!("{label}: missing mandatory deep expectation {required}")
+                    });
+                assert_eq!(entry.depth, DepthScope::DeepOnly);
+                assert_eq!(entry.profile, ProfileScope::All);
+            }
+            let selenium = expectations
                 .iter()
-                .find(|item| item.tool == required)
-                .unwrap_or_else(|| panic!("missing mandatory deep expectation {required}"));
-            assert_eq!(entry.depth, DepthScope::DeepOnly);
-            assert_eq!(entry.profile, ProfileScope::All);
+                .find(|item| item.tool == "selenium-tests")
+                .expect("selenium-tests expectation");
+            assert_eq!(selenium.profile, ProfileScope::CompleteOnly);
         }
-        let selenium = expectations
-            .iter()
-            .find(|item| item.tool == "selenium-tests")
-            .expect("selenium-tests expectation");
-        assert_eq!(selenium.profile, ProfileScope::CompleteOnly);
+        let partial_loom = tool_expectations(&partial_ctx)
+            .into_iter()
+            .find(|item| item.tool == "loom")
+            .expect("configured loom expectation");
+        assert_eq!(partial_loom.owner.as_deref(), Some("custom-loom"));
     }
 
     #[cfg(unix)]
