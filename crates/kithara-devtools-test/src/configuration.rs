@@ -398,7 +398,7 @@ mod tests {
     }
 
     #[test]
-    fn pinned_nightly_fixture_ignores_ambient_compiler_wrappers() {
+    fn pinned_nightly_fixture_ignores_ambient_toolchain_and_compiler_wrappers() {
         let executable = std::env::current_exe().unwrap();
         let module = module_path!().split_once("::").unwrap().1;
         let output = Command::new(&executable)
@@ -407,6 +407,7 @@ mod tests {
                 "--exact".to_owned(),
                 "--nocapture".to_owned(),
             ])
+            .env("RUSTUP_TOOLCHAIN", "missing-d2-ambient-toolchain")
             .env("RUSTC_WRAPPER", &executable)
             .env("RUSTC_WORKSPACE_WRAPPER", &executable)
             .output()
@@ -474,12 +475,22 @@ mod tests {
             toml::from_str(&fs::read_to_string(repo.join(".config/ci-pins.toml")).unwrap())
                 .unwrap();
         let nightly = pins["nightly_toolchain"].as_str().unwrap();
-        let stable = crate::testing::active_toolchain(root);
+        let stable = pins["stable_toolchain"].as_str().unwrap();
         fs::create_dir(root.join("src")).unwrap();
         fs::write(root.join("src/lib.rs"), "pub fn subject() {}\n").unwrap();
+        fs::create_dir(root.join("tests")).unwrap();
+        fs::write(
+            root.join("tests/integration.rs"),
+            "#[test]\nfn integration() { subject::subject(); }\n",
+        )
+        .unwrap();
         fs::write(
             root.join("Cargo.toml"),
-            "[package]\nname = \"subject\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+            concat!(
+                "[package]\nname = \"subject\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+                "[features]\nparity = []\n",
+                "[[test]]\nname = \"integration\"\nrequired-features = [\"parity\"]\n",
+            ),
         )
         .unwrap();
         fs::write(
@@ -491,7 +502,7 @@ mod tests {
         fs::create_dir(&cargo_home).unwrap();
         let lane = ResolvedLane {
             env: BTreeMap::from([
-                ("RUSTUP_TOOLCHAIN".to_owned(), stable.clone()),
+                ("RUSTUP_TOOLCHAIN".to_owned(), stable.to_owned()),
                 ("CARGO_HOME".to_owned(), cargo_home.display().to_string()),
                 (
                     "CARGO_TARGET_DIR".to_owned(),
@@ -502,10 +513,11 @@ mod tests {
             lane: "subject".to_owned(),
             cargo: TestCargoOptions {
                 lib: true,
+                tests: vec!["integration".to_owned()],
                 ..Default::default()
             },
             runner: TestRunner::default(),
-            features: Vec::new(),
+            features: vec!["parity".to_owned()],
         };
         let cargo_args = lane.cargo_args("--profile", false);
         let query = Configuration {
@@ -515,7 +527,8 @@ mod tests {
         };
         let graph_cargo = pinned_cargo(nightly, &query.lane().env).unwrap();
         let graph = query.graph(root, &graph_cargo, &[]).unwrap();
-        let native_cargo = pinned_cargo(&stable, &query.lane().env).unwrap();
+        assert_eq!(graph.targets().len(), 2);
+        let native_cargo = pinned_cargo(stable, &query.lane().env).unwrap();
         for warm in [false, true] {
             let artifact = query
                 .cargo_build(root, &native_cargo, &[])

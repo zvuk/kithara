@@ -65,7 +65,7 @@ pub mod hls_server;
 #[cfg(any(feature = "all", feature = "audio", feature = "wasm"))]
 pub mod hls_spec;
 #[cfg(all(feature = "all", not(target_arch = "wasm32")))]
-pub mod hls_test_helpers;
+pub use native::hls_stream::hls_test_helpers;
 #[cfg(any(feature = "all", feature = "audio", feature = "wasm"))]
 pub mod hls_url;
 #[cfg(feature = "all")]

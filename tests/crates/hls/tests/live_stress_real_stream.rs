@@ -755,7 +755,10 @@ async fn live_real_stream_seek_resume_native(
     native,
     serial,
     timeout(browser_timeout(60, 360)),
-    hang_timeout_secs(3),
+    // `wait_for_packet` inherits this budget. One DRM fetch holds the producer
+    // with no packet; under suite load that gap crosses 3s and the retry then
+    // passes. 15s still fails a producer that never publishes, inside 60s.
+    hang_timeout_secs(15),
     tracing("kithara_audio=info,kithara_hls=info")
 )]
 #[case::hls_ephemeral(false, "HLS", true)]
@@ -1030,7 +1033,8 @@ async fn live_ephemeral_small_cache_playback(
     native,
     serial,
     timeout(browser_timeout(30, 120)),
-    hang_timeout_secs(3),
+    // Same inherited packet wait as the seek/read cache stress above.
+    hang_timeout_secs(15),
     tracing("kithara_audio=info,kithara_hls=info,kithara_stream=info")
 )]
 #[case::hls_sw(platform = not(android), false, "HLS", DecoderBackend::Symphonia, mixed_plain().await)]

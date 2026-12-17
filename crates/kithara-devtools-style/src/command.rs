@@ -1,28 +1,17 @@
-use std::{
-    collections::{BTreeMap, HashSet},
-    fs,
-    path::{Path, PathBuf},
-    time::{Duration, Instant},
-};
+use std::{fs, path::PathBuf};
 
 use anyhow::{Context as _, Result, bail};
 #[cfg(test)]
 use cargo_metadata::MetadataCommand;
 use clap::Args;
-use kithara_devtools_context::{
-    Ctx,
-    common::{project::ProjectConfig, scope::Scope},
-};
+use kithara_devtools_context::{Ctx, common::scope::Scope};
 use kithara_devtools_ratchet::{
-    baseline::Baseline,
-    exclude::{apply_lint_excludes, cfg_test_module_globs},
-    report,
+    Namespace, execution, report,
     scan::Scan,
     thresholds::{Thresholds, register_plugins},
     verdict_cache::VerdictCache,
-    violation::{Report, Violation},
+    violation::Report,
 };
-use rayon::prelude::*;
 
 use super::{
     checks::{Check, Context, registry},
@@ -119,21 +108,10 @@ pub fn run_with_checks(
     };
     let project = &workspace.config;
 
-    let known_ids: HashSet<&str> = registry.iter().map(|c| c.id()).collect();
-
-    let filter: Option<HashSet<&str>> = if args.check.is_empty() {
-        None
-    } else {
-        for requested in &args.check {
-            if !known_ids.contains(requested.as_str()) {
-                bail!("unknown style check id: '{requested}'");
-            }
-        }
-        Some(args.check.iter().map(String::as_str).collect())
-    };
+    let selected = execution::select_checks(&registry, &args.check, Namespace::Style)?;
 
     if args.fix {
-        run_fix(&registry, &filter, &ctx, args.allow_dirty)?;
+        run_fix(&selected, &ctx, args.allow_dirty)?;
     }
 
     let refreshed_scan = Scan::new(&workspace_root);
@@ -148,11 +126,6 @@ pub fn run_with_checks(
         ..ctx
     };
 
-    let selected: Vec<&dyn Check<StyleConfig>> = registry
-        .iter()
-        .map(Box::as_ref)
-        .filter(|check| filter.as_ref().is_none_or(|ids| ids.contains(check.id())))
-        .collect();
     let ran: Vec<&'static str> = selected.iter().map(|check| check.id()).collect();
 
     let cache = VerdictCache::open(
@@ -162,7 +135,7 @@ pub fn run_with_checks(
         &workspace_root,
         &format!("{config:?}{thresholds:?}"),
     )?;
-    let outcomes = run_checks(&selected, &ctx, project, &workspace_root, &cache)?;
+    let outcomes = execution::run_checks(&selected, &ctx, project, Namespace::Style, &cache)?;
 
     if args.timings {
         let rows: Vec<_> = ran
@@ -175,34 +148,19 @@ pub fn run_with_checks(
 
     let mut report = Report::default();
     for (check, (_, violations)) in selected.iter().zip(outcomes) {
-        report.extend_with_autofix(
-            violations,
-            check
-                .autofix_hint(kithara_devtools_ratchet::Namespace::Style)
-                .as_deref(),
-        );
+        report.extend_with_autofix(violations, check.autofix_hint(Namespace::Style).as_deref());
     }
 
-    if args.update_baseline {
-        let new_baseline = Baseline::from_report(&report);
-        let path = new_baseline.save(&config_dir)?;
-        let total: usize = new_baseline.checks.values().map(BTreeMap::len).sum();
-        println!(
-            "wrote style baseline ({} entry across {} check(s)) to {}",
-            total,
-            new_baseline.checks.len(),
-            path.display(),
-        );
+    let Some(diff) = execution::baseline(
+        &report,
+        &config_dir,
+        &scope,
+        Namespace::Style,
+        args.update_baseline,
+    )?
+    else {
         return Ok(());
-    }
-
-    let baseline = Baseline::load(&config_dir)?;
-    let baseline = if scope.is_empty() {
-        baseline
-    } else {
-        baseline.filter_keys(|k| scope.key_in_scope(k))
     };
-    let diff = baseline.diff(&report.violations);
 
     if let Some(path) = &args.report {
         let path = workspace_root.join(path);
@@ -230,56 +188,12 @@ pub fn run_with_checks(
     Ok(())
 }
 
-/// Runs each selected check, returning its wall time and its violations in
-/// registry order.
-///
-/// Eleven of the twelve checks walked the tree themselves, so the namespace
-/// scanned the workspace eleven times on one core. The shared scan does that
-/// once and the checks spread over the machine; `collect` preserves registry
-/// order, so the merged report is the one the sequential loop produced.
-fn run_checks(
-    selected: &[&dyn Check<StyleConfig>],
-    ctx: &Context<'_>,
-    project: &ProjectConfig,
-    workspace_root: &Path,
-    cache: &VerdictCache,
-) -> Result<Vec<(Duration, Vec<Violation>)>> {
-    let test_module_paths = cfg_test_module_globs(workspace_root);
-    selected
-        .par_iter()
-        .map(|check| {
-            let started = Instant::now();
-            let scope = check.policy().scope(ctx.scope);
-            let check_ctx = Context {
-                scope: &scope,
-                ..*ctx
-            };
-            let mut violations = kithara_devtools_ratchet::run_check(*check, &check_ctx, cache)?;
-            if !check.policy().keeps_source_findings() {
-                let mut check_report = Report::default();
-                check_report.extend(violations);
-                apply_lint_excludes(
-                    &mut check_report,
-                    &project.lint_exclude.paths,
-                    &project.lint_exclude.modules,
-                    &test_module_paths,
-                    workspace_root,
-                );
-                violations = check_report.violations;
-            }
-            violations.sort_by(|a, b| a.key.cmp(&b.key));
-            Ok((started.elapsed(), violations))
-        })
-        .collect()
-}
-
 /// Runs every selected fixer in registry order, then the whole chain again
 /// while any of them still rewrote a file: a fixer can leave work for one that
 /// ran before it, as a reorder that moves associated consts ahead of spaced
 /// methods leaves those methods touching for `declaration_spacing`.
 fn run_fix(
-    registry: &[Box<dyn Check<StyleConfig> + '_>],
-    filter: &Option<HashSet<&str>>,
+    selected: &[&dyn Check<StyleConfig>],
     ctx: &Context<'_>,
     allow_dirty: bool,
 ) -> Result<()> {
@@ -295,28 +209,15 @@ fn run_fix(
     for pass in 1..=MAX_PASSES {
         all_skipped.clear();
         let mut pass_writes = 0_usize;
-        for check in registry {
-            if let Some(filter) = filter
-                && !filter.contains(check.id())
-            {
-                continue;
-            }
-            if !check.is_fixable() {
+        execution::fix_checks(selected, ctx, true, |check, outcome| {
+            let Some(outcome) = outcome else {
                 all_skipped.push(format!(
                     "style/{}: check '{}' has no autofix",
                     check.id(),
                     check.id()
                 ));
-                continue;
-            }
-            let effective = check.policy().scope(ctx.scope);
-            let outcome = check.fix(
-                &Context {
-                    scope: &effective,
-                    ..*ctx
-                },
-                true,
-            )?;
+                return;
+            };
             if outcome.writes > 0 {
                 println!("style/{}: patched {} file(s)", check.id(), outcome.writes);
                 pass_writes += outcome.writes;
@@ -324,7 +225,7 @@ fn run_fix(
             for r in outcome.skipped {
                 all_skipped.push(format!("style/{}: {}", check.id(), r));
             }
-        }
+        })?;
         total_writes += pass_writes;
         if pass_writes == 0 {
             break;
@@ -386,7 +287,11 @@ mod tests {
             config: &config,
         };
 
-        run_fix(&registry(), &Some(HashSet::from(checks)), &ctx, true).expect("fix");
+        let registry = registry();
+        let selected =
+            execution::select_checks(&registry, &checks.map(str::to_owned), Namespace::Style)
+                .expect("selection");
+        run_fix(&selected, &ctx, true).expect("fix");
         fs::read_to_string(&path).expect("read")
     }
 
