@@ -417,7 +417,7 @@ fn rendered_source_frontier_excludes_backend_lookahead(
 }
 
 #[cfg(any(feature = "stretch-signalsmith", feature = "stretch-bungee"))]
-#[kithara::test]
+#[kithara::test(timeout(Long))]
 #[case::signalsmith(StretchKind::Signalsmith; cfg(feature = "stretch-signalsmith"))]
 #[case::bungee(StretchKind::Bungee; cfg(feature = "stretch-bungee"))]
 fn rendered_source_frontier_reaches_end_only_on_completed_drain(

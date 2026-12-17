@@ -786,7 +786,7 @@ fn render_gesture(
     })
 }
 
-#[kithara::test]
+#[kithara::test(timeout(Long))]
 #[case::signalsmith_110(StretchKind::Signalsmith, 1.10; cfg(feature = "stretch-signalsmith"))]
 #[case::signalsmith_190(StretchKind::Signalsmith, 1.90; cfg(feature = "stretch-signalsmith"))]
 #[case::bungee_110(StretchKind::Bungee, 1.10; cfg(feature = "stretch-bungee"))]

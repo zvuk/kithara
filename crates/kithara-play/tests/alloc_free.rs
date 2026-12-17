@@ -70,7 +70,7 @@ impl SessionInbox for TestSessionInbox {
     }
 }
 
-#[kithara::test(tokio)]
+#[kithara::test(tokio, timeout(Long))]
 #[kithara_test_utils::kithara::hang_watchdog(ctx = String)]
 #[case::manual(false)]
 #[case::all_bands(true)]

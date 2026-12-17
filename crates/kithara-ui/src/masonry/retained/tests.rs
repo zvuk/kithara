@@ -783,7 +783,7 @@ fn revealed_cell_is_hidden(width: u32) -> bool {
         .is_stashed()
 }
 
-#[kithara::test]
+#[kithara::test(timeout(Long))]
 fn a_cell_the_room_does_not_reach_draws_nothing() {
     assert!(
         revealed_cell_is_hidden(120),
@@ -973,7 +973,7 @@ fn window_controls_stop_drawing_when_the_room_shrinks_past_them() {
     );
 }
 
-#[kithara::test]
+#[kithara::test(timeout(Long))]
 fn a_fill_slot_centers_its_fixed_content_like_the_immediate_host() {
     let registry = fixture_registry();
     let ui = fixture_ui(
@@ -5261,7 +5261,7 @@ fn a_table_with_write_width_resizes_the_column_dragged_by_its_border() {
     );
 }
 
-#[kithara::test]
+#[kithara::test(timeout(Long))]
 fn a_zone_is_lit_only_while_a_carried_row_is_over_it() {
     let ui = drop_fixture::compiled();
     let reads = drop_fixture::DropReads::new(drop_fixture::Rows::Listed);

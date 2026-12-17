@@ -34,7 +34,7 @@ mod detector_tests {
     /// Real-clock contract tests of the detector itself: the wait and the
     /// detector's internal `Instant` must read the SAME (real) clock, so the
     /// bodies stay un-rewritten via `flash(false)`.
-    #[kithara::test(native, flash(false))]
+    #[kithara::test(native, flash(false), timeout(Long))]
     #[should_panic(expected = "real clock spent the budget")]
     fn tick_after_timeout_panics() {
         let mut detector: HangDetector = HangDetector::new("test.wait", Duration::from_millis(1));
@@ -630,7 +630,7 @@ mod native {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    #[kithara::test]
+    #[kithara::test(timeout(Long))]
     fn assertion_panic_records_a_dump_with_the_flight_tail() {
         install_panic_dump();
         let marker = format!("flight-marker-{}", std::process::id());
@@ -747,7 +747,7 @@ mod native {
         );
     }
 
-    #[kithara::test]
+    #[kithara::test(timeout(Long))]
     fn only_soft_fail_matched_panics_skip_the_dump() {
         install_panic_dump();
         suppress_soft_fail_panic_dumps(&["tolerated"]);

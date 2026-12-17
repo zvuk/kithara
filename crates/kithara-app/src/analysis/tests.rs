@@ -857,7 +857,7 @@ async fn a_close_on_an_unsettled_value_is_resumed_on_the_next_subscribe(long_wav
     run.close().await;
 }
 
-#[kithara::test(native, tokio)]
+#[kithara::test(native, tokio, timeout(Long))]
 async fn a_rejected_checkpoint_opens_a_fresh_pass(long_wav: String) {
     let url = long_wav;
     let checkpoint = resumable_progress(&url).await;

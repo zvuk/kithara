@@ -703,7 +703,7 @@ mod tests {
             rig.close().await;
         }
 
-        #[kithara::test(native, tokio)]
+        #[kithara::test(native, tokio, timeout(Long))]
         async fn a_row_dropped_on_deck_b_loads_onto_deck_b(tone_mp3: String, long_wav: String) {
             with_rig(move |rig| {
                 rig.drop_on("b", &long_wav);

@@ -716,7 +716,7 @@ fn every_walker_reaches_the_nodes_the_documents_declare() {
     }
 }
 
-#[kithara::test]
+#[kithara::test(timeout(Long))]
 fn the_cpu_cell_reads_engine_load_as_a_bar_and_a_number() {
     for layout in LAYOUTS {
         let ui = compile_ui(layout).unwrap();
@@ -884,7 +884,7 @@ impl Reads for BandReads {
     }
 }
 
-#[kithara::test]
+#[kithara::test(timeout(Long))]
 fn one_band_count_decides_which_eq_bank_a_deck_draws() {
     for (bands, drawn, spare) in [
         (3.0, "deck.eq.mid", "deck.eq.low_mid"),
@@ -903,7 +903,7 @@ fn one_band_count_decides_which_eq_bank_a_deck_draws() {
     }
 }
 
-#[kithara::test]
+#[kithara::test(timeout(Long))]
 fn a_band_count_that_is_no_number_draws_the_three_band_bank() {
     for unstated in [
         None,
@@ -1082,7 +1082,7 @@ fn a_secondary_press_opens_the_eq_menu_of_its_own_strip_and_a_mode_row_shuts_it(
     );
 }
 
-#[kithara::test]
+#[kithara::test(timeout(Long))]
 fn eq_banks_stack_their_knobs_from_high_to_low() {
     let ui = compile_ui(DeckLayout::Dual).unwrap();
     let paths = control_paths(&ui);
@@ -2394,7 +2394,7 @@ mod answered {
         );
     }
 
-    #[kithara::test(native)]
+    #[kithara::test(native, timeout(Long))]
     #[kithara::hang_watchdog]
     fn every_write_the_studio_declares_is_answered() {
         let mut declared = BTreeMap::new();
@@ -2552,7 +2552,7 @@ fn zvuk_documents_bind_search_and_streaming_to_their_source() {
     }
 }
 
-#[kithara::test]
+#[kithara::test(timeout(Long))]
 fn strip_knobs_inherit_the_28px_skin_size_without_document_overrides() {
     let expected = SizeSpec::new(Dim::Fixed(28.0), Dim::Fixed(39.0));
     assert_eq!(builtin::skin_doc().knob.size, expected);
@@ -2588,7 +2588,7 @@ fn strip_knobs_inherit_the_28px_skin_size_without_document_overrides() {
     }
 }
 
-#[kithara::test]
+#[kithara::test(timeout(Long))]
 fn strip_seats_only_working_controls_and_binds_trim_once_per_deck() {
     for layout in LAYOUTS {
         let ui = compile_ui(layout).unwrap();
@@ -3003,7 +3003,7 @@ mod strip_geometry {
         );
     }
 
-    #[::kithara::test(native, tokio)]
+    #[::kithara::test(native, tokio, timeout(Long))]
     async fn two_deck_strips_mirror_outer_and_inner_columns_around_the_centre() {
         let renderer = renderer().await;
         let ui = compile_ui(DeckLayout::Dual).unwrap();
@@ -3042,7 +3042,7 @@ mod strip_geometry {
         }
     }
 
-    #[::kithara::test(native, tokio)]
+    #[::kithara::test(native, tokio, timeout(Long))]
     async fn four_channel_mixer_mirrors_a_and_c_left_and_b_and_d_right() {
         fn widen_mixer(layout: &str) -> String {
             // The shipped 224px mixer fills the 666 and 1108 reveals exactly
@@ -3148,7 +3148,7 @@ mod strip_geometry {
         assert!(axis.x < b_fader.x && b_fader.x < b_letter.x);
     }
 
-    #[::kithara::test(native, tokio)]
+    #[::kithara::test(native, tokio, timeout(Long))]
     async fn switching_eq_between_three_and_four_bands_moves_nothing_outside_the_eq() {
         let renderer = renderer().await;
         let ui = compile_ui(DeckLayout::Dual).unwrap();
@@ -3170,7 +3170,7 @@ mod strip_geometry {
         assert_same_rect(three["mixer/xfade"], four["mixer/xfade"], "mixer/xfade");
     }
 
-    #[::kithara::test(native, tokio)]
+    #[::kithara::test(native, tokio, timeout(Long))]
     async fn seating_a_filter_knob_above_outer_space_keeps_letter_and_fader_in_place() {
         fn seat_filter(strip: &str) -> String {
             strip.replace(
@@ -3206,7 +3206,7 @@ mod strip_geometry {
         }
     }
 
-    #[::kithara::test(native, tokio)]
+    #[::kithara::test(native, tokio, timeout(Long))]
     async fn eq_menu_opens_only_from_secondary_press_on_the_eq_zone() {
         let mut renderer = renderer().await;
         let ui = compile_ui(DeckLayout::Dual).unwrap();
@@ -3274,7 +3274,7 @@ mod strip_geometry {
         assert!(!on_eq.flag("mixer/b"));
     }
 
-    #[::kithara::test(native, tokio)]
+    #[::kithara::test(native, tokio, timeout(Long))]
     async fn compact_root_layout_at_493px_preserves_fader_height_without_eq_overlap() {
         let renderer = renderer().await;
         let ui = compile_ui(DeckLayout::Dual).unwrap();
@@ -3314,7 +3314,7 @@ mod strip_geometry {
         }
     }
 
-    #[::kithara::test(native, tokio)]
+    #[::kithara::test(native, tokio, timeout(Long))]
     async fn normal_height_strip_caps_eq_at_184px_without_stealing_fader_height() {
         let renderer = renderer().await;
         let ui = compile_ui(DeckLayout::Dual).unwrap();

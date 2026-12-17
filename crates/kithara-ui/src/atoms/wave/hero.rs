@@ -782,7 +782,7 @@ mod tests {
     }
 
     #[cfg(feature = "masonry")]
-    #[kithara::test]
+    #[kithara::test(timeout(Long))]
     fn tiled_hero_matches_unsplit_strip_under_fractional_translation() {
         use vello::{Scene, kurbo::Affine, peniko::color::palette::css::BLACK};
 

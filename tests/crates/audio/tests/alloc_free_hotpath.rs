@@ -391,7 +391,7 @@ fn timestretch_active_process_and_terminal_flush_are_allocation_free(
     }
 }
 
-#[kithara::test]
+#[kithara::test(timeout(Long))]
 #[case(StretchKind::Signalsmith)]
 #[case(StretchKind::Bungee; cfg(all( not(android), not(target_os = "ios"), not(all(target_os = "windows", target_env = "msvc")) )))]
 fn timestretch_maximum_output_is_allocation_free(

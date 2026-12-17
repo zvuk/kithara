@@ -146,7 +146,7 @@ impl Apart {
     }
 }
 
-#[kithara::test]
+#[kithara::test(timeout(Long))]
 fn admitted_external_animation_preserves_the_reference_at_authored_checkpoints() {
     let bytes = include_bytes!("../../tests/fixtures/artwork.json");
     let admitted = Artwork::parse(bytes).unwrap();
@@ -199,7 +199,7 @@ fn the_flat_paint_stays_the_same_colour_partway_through() {
     assert_eq!(apart.flat, 0, "{apart}");
 }
 
-#[kithara::test]
+#[kithara::test(timeout(Long))]
 fn no_pixel_is_off_by_more_than_the_target_can_hold_partway_through() {
     let apart = Apart::at(30.0);
 

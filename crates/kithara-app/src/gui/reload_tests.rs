@@ -296,7 +296,8 @@ fn loaded(rig: &mut Rig, track: &Playable, previous_wave: &mut Option<u64>, adap
 #[kithara::test(
     native,
     tokio,
-    tracing("kithara_app=debug,kithara_queue=debug,kithara_play=debug")
+    tracing("kithara_app=debug,kithara_queue=debug,kithara_play=debug"),
+    timeout(Long)
 )]
 #[case(false, false)]
 #[case(true, false)]

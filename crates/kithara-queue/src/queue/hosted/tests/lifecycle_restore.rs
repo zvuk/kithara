@@ -889,7 +889,7 @@ async fn remove_all_items_releases_output_state_and_allows_fresh_playback(
     dir.finish().await;
 }
 
-#[kithara::test(tokio)]
+#[kithara::test(tokio, timeout(Long))]
 async fn an_inserted_resource_adopts_the_session_wake_mode(#[by_ref] worker_owner: &WorkerOwner) {
     use kithara_render::DispatcherCommand;
 

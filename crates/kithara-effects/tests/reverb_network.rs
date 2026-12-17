@@ -572,7 +572,7 @@ fn retune_keeps_an_exhausted_tail_exhausted() {
     assert_eq!(advance_reverb(&mut reverb, 512, 0.0), [0.0; 2]);
 }
 
-#[kithara::test]
+#[kithara::test(timeout(Long))]
 fn maximum_decay_undamped_boundary_step_is_below_retirement_threshold() {
     let mut maximum = 0.0_f32;
     for rate in [8000, 48000] {

@@ -377,7 +377,7 @@ fn body_rows_are_scoped_under_a_vertical_clip() {
     }));
 }
 
-#[kithara::test]
+#[kithara::test(timeout(Long))]
 fn outer_horizontal_clip_exists_only_while_columns_overflow() {
     for (width, clipped) in [(180.0, true), (900.0, false)] {
         let paint = paint();

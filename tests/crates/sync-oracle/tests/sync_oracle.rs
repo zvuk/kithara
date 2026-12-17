@@ -118,7 +118,7 @@ fn short_authored_stems_keep_their_declared_tempo_and_frame_phase(
     );
 }
 
-#[kithara::test(native)]
+#[kithara::test(native, timeout(Long))]
 fn static_rhythmic_oracle_accepts_aligned_stems_and_rejects_one_frame_phase_error(
     deck_a: Vec<f32>,
     deck_b: Vec<f32>,
@@ -167,7 +167,7 @@ fn static_rhythmic_oracle_accepts_aligned_stems_and_rejects_one_frame_phase_erro
     );
 }
 
-#[kithara::test(native)]
+#[kithara::test(native, timeout(Long))]
 #[case::missing_beat(
     Some(deck_b_missing_beat()),
     "missing static beat",

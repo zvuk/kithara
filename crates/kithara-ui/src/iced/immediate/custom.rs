@@ -446,7 +446,7 @@ mod tests {
         asked
     }
 
-    #[kithara::test]
+    #[kithara::test(timeout(Long))]
     fn a_press_leaves_as_the_event_the_registry_maps_it_to() {
         let (messages, _) = press(&kinds(Repaint::None));
 

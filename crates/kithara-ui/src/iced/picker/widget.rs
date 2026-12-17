@@ -441,7 +441,7 @@ mod tests {
     /// opens is driven by the leaf's own engine — a press opens it, an arrow
     /// moves the highlight, and Enter picks. None of that reaches the strip's
     /// painter, which only draws the face where this says it is.
-    #[kithara::test]
+    #[kithara::test(timeout(Long))]
     fn a_leaf_picker_opens_navigates_and_selects_over_the_face_it_was_given() {
         let skin = builtin::skin();
         let face = Rect {

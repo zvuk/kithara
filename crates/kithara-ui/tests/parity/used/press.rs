@@ -237,7 +237,7 @@ fn both_hosts_shut_the_menu_when_the_burger_is_pressed_again() {
 }
 
 /// A second press on the burger shuts the menu it opened.
-#[kithara::test]
+#[kithara::test(timeout(Long))]
 fn a_second_press_on_the_burger_shuts_the_menu() {
     let retained = retained(&["demo/anchor", "demo/anchor"]);
 

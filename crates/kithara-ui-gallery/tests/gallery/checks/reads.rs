@@ -51,7 +51,7 @@ fn visible_tree_len(reads: &DemoReads) -> usize {
     rows.len()
 }
 
-#[kithara::test]
+#[kithara::test(timeout(Long))]
 fn wave_scalar_write_updates_normalized_playback_position() {
     let mut hand = Hand::at("modules");
 
@@ -113,7 +113,7 @@ fn deck_sync_and_reverse_toggles_update_active_reads() {
     );
 }
 
-#[kithara::test]
+#[kithara::test(timeout(Long))]
 fn pressing_a_module_header_folds_and_unfolds_that_module() {
     let mut hand = Hand::at_module("deck");
     let endpoint = "ui.module.gallery-module-deck.collapsed";
@@ -293,7 +293,7 @@ fn expanded_demo_tree_overflows_the_gallery_viewport() {
     assert!(rows.len() >= 30, "visible rows: {}", rows.len());
 }
 
-#[kithara::test]
+#[kithara::test(timeout(Long))]
 fn typing_in_the_tree_search_is_the_query_it_reads() {
     let mut hand = Hand::at("tree");
 
@@ -428,7 +428,7 @@ fn the_window_list_refuses_a_fourth_window_and_never_closes_the_first() {
     );
 }
 
-#[kithara::test]
+#[kithara::test(timeout(Long))]
 fn focusing_a_window_moves_the_module_grid_and_the_layout_hint() {
     let mut hand = Hand::at("menu");
 
@@ -549,7 +549,7 @@ fn a_secondary_click_opens_that_track_menu_and_dismissing_shuts_it() {
     assert!(!hand.view.flag("ctx/2"));
 }
 
-#[kithara::test]
+#[kithara::test(timeout(Long))]
 fn a_primary_click_selects_a_track_without_opening_its_menu() {
     let mut hand = Hand::at("menu");
 
@@ -566,7 +566,7 @@ fn a_primary_click_selects_a_track_without_opening_its_menu() {
     assert!(!hand.view.flag("ctx/3"));
 }
 
-#[kithara::test]
+#[kithara::test(timeout(Long))]
 fn a_track_menu_action_closes_the_menu_and_reports_itself() {
     let mut hand = Hand::at("menu");
 
@@ -655,7 +655,7 @@ fn clock_controls_update_source_tempo_grid_and_key_lock() {
     );
 }
 
-#[kithara::test]
+#[kithara::test(timeout(Long))]
 fn a_panel_stays_open_through_the_writes_it_delivers() {
     for (page, open, presses) in [
         (

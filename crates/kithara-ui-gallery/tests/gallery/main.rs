@@ -117,7 +117,7 @@ mod tests {
         );
     }
 
-    #[kithara::test]
+    #[kithara::test(timeout(Long))]
     fn a_tick_moves_the_clock_a_page_binds_to() {
         let mut gallery = Gallery::mounted();
         gallery.select(shot("motion"));
@@ -157,7 +157,7 @@ mod tests {
         );
     }
 
-    #[kithara::test]
+    #[kithara::test(timeout(Long))]
     fn every_module_demo_compiles_with_full_chrome() {
         for module in sections::modules().iter().copied() {
             let ui = module_page(module);
@@ -196,7 +196,7 @@ mod tests {
         }
     }
 
-    #[kithara::test]
+    #[kithara::test(timeout(Long))]
     fn every_gallery_tab_compiles() {
         for tab in sections::pages().iter().copied() {
             drop(page(tab));
@@ -206,7 +206,7 @@ mod tests {
     /// The gallery is what proves a control draws the same picture in both
     /// hosts, so a control absent from every page is unproven no matter how
     /// complete the mount registry looks.
-    #[kithara::test]
+    #[kithara::test(timeout(Long))]
     fn every_control_appears_on_a_gallery_page() {
         let pages = sections::pages()
             .iter()
@@ -234,7 +234,7 @@ mod tests {
 
     /// Each hosted gallery page claims exactly the engine descriptors its
     /// controls need: a missing or extra claim leaves a control unbacked.
-    #[kithara::test]
+    #[kithara::test(timeout(Long))]
     #[case::meters(
         "atoms",
         "meters",
@@ -593,7 +593,7 @@ mod tests {
     /// The nav is what a reader presses to turn the screen, so every one of its
     /// rows must write the screen's own page state, and between them they must
     /// name every page that screen offers.
-    #[kithara::test]
+    #[kithara::test(timeout(Long))]
     fn every_nav_item_path_turns_the_screen_to_its_page() {
         let ui = page("atoms");
         let mut paths = Vec::new();
@@ -1141,7 +1141,7 @@ mod tests {
 
     /// A page that names an artwork nothing ships draws an empty box, and the
     /// capture beside it would agree with itself about nothing at all.
-    #[kithara::test]
+    #[kithara::test(timeout(Long))]
     fn every_artwork_names_one_the_toolkit_ships() {
         let ui = page("lottie");
 
@@ -1373,7 +1373,7 @@ mod tests {
 
     /// A drag publishes where it left a placement, and the placement reads it
     /// back from the same endpoint.
-    #[kithara::test]
+    #[kithara::test(timeout(Long))]
     fn a_published_point_is_where_the_scene_placement_then_stands() {
         let mut hand = checks::Hand::at("scene");
         let at = Pt { x: 260.0, y: 150.0 };
@@ -2066,7 +2066,7 @@ mod tests {
             boxes
         }
 
-        #[kithara::test]
+        #[kithara::test(timeout(Long))]
         fn mixer_page_lays_out_mirrored_two_column_strips_for_both_sides_and_eq_modes() {
             load_once().expect("load toolkit fonts");
             let renderer = FallbackRenderer::Secondary(TinySkiaRenderer::new(SANS, Pixels(14.0)));

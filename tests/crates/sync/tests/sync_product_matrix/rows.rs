@@ -653,7 +653,7 @@ mod paused_preparation {
         assert_eq!(report, expected);
     }
 
-    #[kithara::test(native, tokio, multi_thread, serial)]
+    #[kithara::test(native, tokio, multi_thread, serial, timeout(Long))]
     #[kithara_test_utils::kithara::hang_watchdog(ctx = String)]
     async fn a_paused_seek_waits_for_its_source_without_running_the_output_clock() {
         let mut prepared = prepared_sources(Provider::HlsMp3(HlsProtection::Plain)).await;

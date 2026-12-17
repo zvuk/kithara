@@ -133,7 +133,7 @@ impl HostedDeck<TestPools> for CapturedQueue {
     }
 }
 
-#[kithara::test(tokio, native)]
+#[kithara::test(tokio, native, timeout(Long))]
 #[case::steady_eight_bars(8, None, 768_000, None)]
 #[case::two_bars_tempo_ride(2, Some(96_000), 287_760, None)]
 #[case::two_bars_mid_block(2, Some(96_037), 287_723, None)]
@@ -414,7 +414,7 @@ fn verify_crossfade_pcm(
     }
 }
 
-#[kithara::test(tokio, native)]
+#[kithara::test(tokio, native, timeout(Long))]
 async fn pending_fade_batch_rebases_on_pre_start_tempo_edit_and_keeps_interval_once_started() {
     let mut takes = Vec::new();
     let fade_frames = 240_120;

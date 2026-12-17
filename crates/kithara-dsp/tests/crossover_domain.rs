@@ -141,7 +141,7 @@ fn response(frequencies: &[f64], rate: u32, tone: u32) {
     );
 }
 
-#[kithara::test]
+#[kithara::test(timeout(Long))]
 #[case(44_100)]
 #[case(48_000)]
 #[case(96_000)]

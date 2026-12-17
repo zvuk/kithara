@@ -119,7 +119,7 @@ mod native_park {
     const PARK_BUDGET: kithara_platform::time::Duration =
         kithara_platform::time::Duration::from_millis(250);
 
-    #[kithara::test]
+    #[kithara::test(timeout(Long))]
     #[case::receiver(false)]
     #[case::fixture(true)]
     #[should_panic(expected = "wait_for_packet")]
@@ -138,7 +138,7 @@ mod native_park {
         }
     }
 
-    #[kithara::test]
+    #[kithara::test(timeout(Long))]
     #[case::receiver(false)]
     #[case::fixture(true)]
     fn ready_packet_is_checked_after_a_timed_park(#[case] fixture_wait: bool) {

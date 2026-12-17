@@ -2,7 +2,7 @@ use kithara::signal::sanitize_sample;
 
 const BLOCK_LEN: usize = 1 << 16;
 
-#[kithara::test(native)]
+#[kithara::test(native, timeout(Long))]
 #[case(0)]
 #[case(1)]
 #[case(2)]

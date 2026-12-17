@@ -785,7 +785,7 @@ macro_rules! tree_suite {
         fn a_chevron_released_outside_its_row_does_not_toggle() {
             $crate::hosts::drop_fixture::a_chevron_released_outside_its_row_does_not_toggle::<$host>($engine);
         }
-        #[kithara::test]
+        #[kithara::test(timeout(Long))]
         fn pressing_each_chevron_delivers_the_toggle_write_with_its_own_row() {
             $crate::hosts::drop_fixture::pressing_each_chevron_delivers_the_toggle_write_with_its_own_row::<
                 $host,

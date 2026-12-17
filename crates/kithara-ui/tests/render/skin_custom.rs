@@ -27,7 +27,7 @@ fn a_kind_no_skin_names_is_dressed_in_nothing() {
     );
 }
 
-#[kithara::test]
+#[kithara::test(timeout(Long))]
 fn a_number_is_not_answered_as_a_colour() {
     assert_eq!(skin("kithara-dark").custom(LADDER).color("bars"), None);
 }

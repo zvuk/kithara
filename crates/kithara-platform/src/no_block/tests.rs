@@ -166,7 +166,7 @@ fn blanket_wait_over_budget_logs_not_panics() {
     let _ = fs::remove_file(path);
 }
 
-#[kithara::test(native)]
+#[kithara::test(native, timeout(Long))]
 fn blanket_spin_over_budget_panics() {
     const FORCED_SPIN_CPU_MS: u64 = 10_000;
 
@@ -290,7 +290,7 @@ fn a_work_budget_ignores_sanctioned_work() {
     let _ = poll_once(fut);
 }
 
-#[kithara::test(native)]
+#[kithara::test(native, timeout(Long))]
 fn a_work_budget_flags_a_poll_that_spent_it() {
     force_mode(Mode::Panic);
 

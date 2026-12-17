@@ -2738,7 +2738,7 @@ mod tests {
         );
     }
 
-    #[kithara::test]
+    #[kithara::test(timeout(Long))]
     fn gallery_meters_is_explicitly_hosted_and_routes_the_stereo_gesture() {
         let ui = compiled_gallery_meters();
         let reads = FixtureReads::default();

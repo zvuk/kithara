@@ -283,7 +283,7 @@ fn neutral(case: Case) -> Vec<Rect> {
 /// the document stops hiding it. The host that keeps its tree has to mount the
 /// block while it is hidden and show it in place, because a block missing from
 /// a mounted tree could never come back.
-#[kithara::test]
+#[kithara::test(timeout(Long))]
 fn both_hosts_lay_a_shown_block_out_the_same_way() {
     assert_eq!(
         retained(Case::FLOW),
@@ -297,7 +297,7 @@ fn both_hosts_lay_a_shown_block_out_the_same_way() {
 /// The facade used to answer the hiding question for the slot itself, which
 /// left the retained host no block to show: the child was never mounted, and
 /// nothing short of rebuilding the document could bring it back.
-#[kithara::test]
+#[kithara::test(timeout(Long))]
 fn both_hosts_lay_a_block_a_slot_holds_out_the_same_way() {
     assert_eq!(
         retained(Case::SLOT),

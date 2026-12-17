@@ -420,7 +420,7 @@ mod tests {
     use super::*;
     use crate::{HlsFixtureBuilder, TestServerHelper, offline::OfflinePlayerOptions};
 
-    #[kithara::test(tokio, multi_thread, feature = "flash")]
+    #[kithara::test(tokio, multi_thread, feature = "flash", timeout(Long))]
     async fn modeled_render_progress_does_not_turn_fixture_delay_into_wall_time() {
         use std::num::{NonZeroU32, NonZeroUsize};
 

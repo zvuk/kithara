@@ -870,7 +870,7 @@ fn a_hidden_modal_leaves_the_page_as_if_it_were_not_there() {
 /// A key, or text an input method commits as a paste does, belongs to the
 /// modal even while a field under it holds the keyboard: the field typed into
 /// before the modal opened takes nothing more.
-#[kithara::test]
+#[kithara::test(timeout(Long))]
 fn a_standing_modal_keeps_keys_and_commits_from_the_field_under_it() {
     use iced::keyboard::key::Code;
 

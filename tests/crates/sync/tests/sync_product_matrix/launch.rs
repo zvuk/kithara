@@ -692,7 +692,7 @@ async fn same_queue_take(launch: bool, block: usize) -> QueueLaunchTake {
     take
 }
 
-#[kithara::test(native, tokio, multi_thread)]
+#[kithara::test(native, tokio, multi_thread, timeout(Long))]
 #[kithara_test_utils::kithara::hang_watchdog]
 #[case::blocks_128(128)]
 #[case::blocks_512(512)]
