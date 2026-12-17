@@ -2574,12 +2574,12 @@ mod stage_visibility {
     ) {
         match node {
             ExpandedNode::Optional { block, child } if !ctx.flag(Some(&block.hidden)) => {
-                controls(child, ctx, width, out)
+                controls(child, ctx, width, out);
             }
             ExpandedNode::Reveal { from, until, child }
                 if *from <= width && until.is_none_or(|until| width < until) =>
             {
-                controls(child, ctx, width, out)
+                controls(child, ctx, width, out);
             }
             ExpandedNode::Row { children, .. }
             | ExpandedNode::Column { children, .. }
@@ -2757,10 +2757,9 @@ mod stage_visibility {
                 read,
                 ..
             } = node
+                && source.is_none()
             {
-                if source.is_none() {
-                    source = read.clone();
-                }
+                source = read.clone();
             }
         });
         let source = source.expect("overview declares its data source");
@@ -2768,7 +2767,7 @@ mod stage_visibility {
         while let Some(node) = stack.pop() {
             match node {
                 CompiledNode::Split { children, .. } => {
-                    stack.extend(children.iter_mut().map(|cell| &mut cell.node))
+                    stack.extend(children.iter_mut().map(|cell| &mut cell.node));
                 }
                 CompiledNode::Optional { child, .. } => stack.push(child),
                 CompiledNode::Module { root, .. } => duplicate_read(root, &source),
