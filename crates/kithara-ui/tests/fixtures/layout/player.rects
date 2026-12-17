@@ -11,14 +11,15 @@ split[0] 0.000 0.000 1280.000 720.000
     deck-a/column[0] 0.000 48.000 1280.000 320.000
       deck-a/wave 0.000 48.000 1280.000 288.000
       deck-a/column[0]/row[1] 0.000 337.000 1280.000 30.000
-        deck-a/transport/cue 0.000 337.000 58.000 30.000
-        deck-a/transport/play 58.000 337.000 72.000 30.000
-        deck-a/transport/sync 130.000 337.000 58.000 30.000
-        deck-a/transport/reverse 188.000 337.000 48.000 30.000
-        deck-a/transport/loop 236.000 337.000 74.000 30.000
-        deck-a/transport/jump-back 310.000 337.000 52.000 30.000
-        deck-a/transport/jump-forward 362.000 337.000 52.000 30.000
-        deck-a/column[0]/row[1]/spacer 414.000 337.000 661.200 30.000
+        deck-a/transport/tag 0.000 337.000 24.000 30.000
+        deck-a/transport/cue 24.000 337.000 58.000 30.000
+        deck-a/transport/play 82.000 337.000 72.000 30.000
+        deck-a/transport/sync 154.000 337.000 58.000 30.000
+        deck-a/transport/reverse 212.000 337.000 48.000 30.000
+        deck-a/transport/loop 260.000 337.000 74.000 30.000
+        deck-a/transport/jump-back 334.000 337.000 52.000 30.000
+        deck-a/transport/jump-forward 386.000 337.000 52.000 30.000
+        deck-a/column[0]/row[1]/spacer 438.000 337.000 637.200 30.000
         deck-a/transport/zoom-out 1075.200 337.000 36.000 30.000
         deck-a/transport/zoom-in 1111.200 337.000 36.000 30.000
         deck-a/transport/stream/pop 1147.200 337.000 42.000 30.000
@@ -42,14 +43,15 @@ split[0] 0.000 0.000 960.000 600.000
     deck-a/column[0] 0.000 40.000 960.000 267.000
       deck-a/wave 0.000 40.000 960.000 235.000
       deck-a/column[0]/row[1] 0.000 276.000 960.000 30.000
-        deck-a/transport/cue 0.000 276.000 58.000 30.000
-        deck-a/transport/play 58.000 276.000 72.000 30.000
-        deck-a/transport/sync 130.000 276.000 58.000 30.000
-        deck-a/transport/reverse 188.000 276.000 48.000 30.000
-        deck-a/transport/loop 236.000 276.000 74.000 30.000
-        deck-a/transport/jump-back 310.000 276.000 52.000 30.000
-        deck-a/transport/jump-forward 362.000 276.000 52.000 30.000
-        deck-a/column[0]/row[1]/spacer 414.000 276.000 341.200 30.000
+        deck-a/transport/tag 0.000 276.000 24.000 30.000
+        deck-a/transport/cue 24.000 276.000 58.000 30.000
+        deck-a/transport/play 82.000 276.000 72.000 30.000
+        deck-a/transport/sync 154.000 276.000 58.000 30.000
+        deck-a/transport/reverse 212.000 276.000 48.000 30.000
+        deck-a/transport/loop 260.000 276.000 74.000 30.000
+        deck-a/transport/jump-back 334.000 276.000 52.000 30.000
+        deck-a/transport/jump-forward 386.000 276.000 52.000 30.000
+        deck-a/column[0]/row[1]/spacer 438.000 276.000 317.200 30.000
         deck-a/transport/zoom-out 755.200 276.000 36.000 30.000
         deck-a/transport/zoom-in 791.200 276.000 36.000 30.000
         deck-a/transport/stream/pop 827.200 276.000 42.000 30.000
@@ -73,12 +75,13 @@ split[0] 0.000 0.000 320.000 240.000
     deck-a/column[0] 0.000 16.000 320.000 107.000
       deck-a/wave 0.000 16.000 320.000 75.000
       deck-a/column[0]/row[1] 0.000 92.000 320.000 30.000
-        deck-a/transport/cue 0.000 92.000 58.000 30.000
-        deck-a/transport/play 58.000 92.000 72.000 30.000
-        deck-a/transport/sync 130.000 92.000 58.000 30.000
-        deck-a/transport/reverse 188.000 92.000 48.000 30.000
-        deck-a/transport/loop 236.000 92.000 74.000 30.000
-        deck-a/transport/jump-back 310.000 92.000 10.000 30.000
+        deck-a/transport/tag 0.000 92.000 24.000 30.000
+        deck-a/transport/cue 24.000 92.000 58.000 30.000
+        deck-a/transport/play 82.000 92.000 72.000 30.000
+        deck-a/transport/sync 154.000 92.000 58.000 30.000
+        deck-a/transport/reverse 212.000 92.000 48.000 30.000
+        deck-a/transport/loop 260.000 92.000 60.000 30.000
+        deck-a/transport/jump-back 320.000 92.000 0.000 30.000
         deck-a/transport/jump-forward 320.000 92.000 0.000 30.000
         deck-a/column[0]/row[1]/spacer 320.000 92.000 0.000 30.000
         deck-a/transport/zoom-out 320.000 92.000 0.000 30.000

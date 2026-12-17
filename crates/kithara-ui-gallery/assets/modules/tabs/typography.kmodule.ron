@@ -18,14 +18,6 @@
                 size: (w: Fill, h: Fixed(52.0)),
                 gap: Some(24.0),
                 children: [
-                    Text(id: "deck-letter", style: DeckLetter, label: "A B C D", size: (w: Fill, h: Fill)),
-                    Text(id: "deck-letter-spec", style: MicroLabel, label: "DECK LETTER / SPACE GROTESK 700 / 12PX", size: (w: Fixed(380.0), h: Fill)),
-                ],
-            ),
-            Row(
-                size: (w: Fill, h: Fixed(52.0)),
-                gap: Some(24.0),
-                children: [
                     Text(id: "track-title", style: TrackTitle, label: "Midnight City", size: (w: Fill, h: Fill)),
                     Text(id: "track-title-spec", style: MicroLabel, label: "TRACK / SPACE GROTESK 500 / 12PX", size: (w: Fixed(380.0), h: Fill)),
                 ],

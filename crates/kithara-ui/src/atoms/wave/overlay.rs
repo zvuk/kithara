@@ -12,7 +12,6 @@ use crate::{
 pub(crate) struct Overlay<'a> {
     pub(crate) art: Option<&'a Image>,
     pub(crate) artist: &'a str,
-    pub(crate) badge: &'a str,
     pub(crate) bpm: &'a str,
     pub(crate) key: &'a str,
     pub(crate) remain: &'a str,
@@ -27,9 +26,6 @@ pub(crate) struct OverlayPalette {
     pub(crate) art_label: Rgba,
     pub(crate) artist: Rgba,
     pub(crate) background: Rgba,
-    pub(crate) badge_background: Rgba,
-    pub(crate) badge_border: Rgba,
-    pub(crate) badge_text: Rgba,
     pub(crate) bpm: Rgba,
     pub(crate) key: Rgba,
     pub(crate) readout_background: Rgba,
@@ -130,29 +126,6 @@ fn draw_telemetry(
         .min((header.h - metrics.padding_y * 2.0).max(0.0));
     let readout_y = header.y + (header.h - readout_height) / 2.0;
     let mut right = header.x + header.w - metrics.padding_x;
-    let badge = Rect {
-        h: metrics.badge_size,
-        w: metrics.badge_size,
-        x: right - metrics.badge_size,
-        y: header.y + (header.h - metrics.badge_size) / 2.0,
-    };
-    quad(
-        list,
-        badge,
-        metrics.badge_frame,
-        data.palette.badge_background,
-        data.palette.badge_border,
-    );
-    draw_centered(
-        list,
-        text,
-        data.badge,
-        badge,
-        metrics.badge_text,
-        data.palette.badge_text,
-    );
-    right = badge.x - metrics.gap;
-
     let remain = readout_rect(right, metrics.remain_width, readout_y, readout_height);
     draw_readout(
         list,

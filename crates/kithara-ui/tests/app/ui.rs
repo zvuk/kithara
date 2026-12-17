@@ -1826,7 +1826,7 @@ impl App for Bare {
 fn a_hand_over_the_hero_wave_takes_its_information_strip_out_of_the_picture() {
     /// A deck's hero wave, which carries the strip of track information across its
     /// top the way the shipped decks do.
-    const HERO_WAVE: &str = r#"Wave(id: "wave", style: Hero, badge: Some("A"),
+    const HERO_WAVE: &str = r#"Wave(id: "wave", style: Hero,
     size: Some((w: Fill, h: Fill)))"#;
 
     let endpoints = menu_endpoints();

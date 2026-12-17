@@ -19,6 +19,7 @@ use crate::{
     module::TextAlign,
     mount,
     mount::{
+        badge::deck_tag::host::DeckTag,
         deck::{summary::host::Summary, wave::host::Wave},
         label::glyph::host::Glyph,
         panel::{
@@ -92,6 +93,12 @@ impl ViewControl for mount::label::text::host::Text<'_> {
 }
 
 impl ViewControl for Glyph<'_> {
+    fn view<'a>(&self, cx: &Cx<'a, '_, '_>) -> Rendered<'a> {
+        painted(self, cx)
+    }
+}
+
+impl ViewControl for DeckTag<'_> {
     fn view<'a>(&self, cx: &Cx<'a, '_, '_>) -> Rendered<'a> {
         painted(self, cx)
     }

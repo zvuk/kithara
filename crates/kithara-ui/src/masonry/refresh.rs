@@ -2,8 +2,8 @@ use kithara_platform::sync::Arc;
 
 use crate::{
     atoms::{
-        bar::preset::PresetData, deck::summary::Loaded, icon::glyph::GlyphData,
-        painter::ControlPainter, wave::face::Drawn,
+        bar::preset::PresetData, deck::summary::Loaded, deck_tag::DeckTagData,
+        icon::glyph::GlyphData, painter::ControlPainter, wave::face::Drawn,
     },
     hosts::controls::{Draws, Reading},
     masonry::retained::{
@@ -12,6 +12,7 @@ use crate::{
     },
     mount::{
         Preset,
+        badge::deck_tag::host::DeckTag,
         deck::{
             summary::host::{Summary, snapshot},
             wave::host::Wave,
@@ -227,6 +228,39 @@ impl NodeControl for Glyph<'_> {
         A: std::fmt::Debug + Send + 'static,
     {
         if self.active.is_some() || self.color.and_then(|color| color.binding()).is_some() {
+            refreshing(self, host, cx)
+        } else {
+            painted(self, host, cx)
+        }
+    }
+}
+
+impl Refresh for DeckTag<'_> {
+    fn refresh(
+        &self,
+        _read: Reading<'_>,
+        _endpoint: Option<&str>,
+    ) -> Option<DataRefresh<DeckTagData>> {
+        let master = self.master.cloned();
+        let active = self.active.cloned();
+        Some(Box::new(move |data, ctx| {
+            let next = DeckTagData {
+                master: ctx.flag(master.as_ref()),
+                active: active
+                    .as_ref()
+                    .is_none_or(|binding| ctx.flag(Some(binding))),
+            };
+            std::mem::replace(data, next) != *data
+        }))
+    }
+}
+
+impl NodeControl for DeckTag<'_> {
+    fn leaf<A>(&self, host: &MasonryHost<'_, A>, cx: &Cx<'_>) -> MasonryNode<A>
+    where
+        A: std::fmt::Debug + Send + 'static,
+    {
+        if self.master.is_some() || self.active.is_some() {
             refreshing(self, host, cx)
         } else {
             painted(self, host, cx)

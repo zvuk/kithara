@@ -14,7 +14,7 @@ pub struct DrawPoolLimits {
     #[config(builder(default = 512))]
     pub command_capacity: usize,
     /// Maximum reusable buffers kept by each pool. Zero is treated as one.
-    #[config(builder(default = 64))]
+    #[config(builder(default = 128))]
     pub max_buffers: usize,
     /// Hard byte limit shared by every draw buffer kind.
     #[config(builder(default = 64 * 1024 * 1024))]

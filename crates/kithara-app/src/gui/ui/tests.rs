@@ -6,7 +6,7 @@ use ::kithara::ui::{
     error::UiDocError,
     expand::{ControlSpec, ExpandedNode},
     ids::SourceUri,
-    module::{ButtonStyle, IconName, MeasureAxis, TextAlign, TextStyle, ViewSet, WaveStyle},
+    module::{ButtonStyle, Deck, IconName, MeasureAxis, TextAlign, ViewSet, WaveStyle},
     registry::{EndpointCategory, ValueKind},
     render::{
         Clock, ControlAction, Ctx, Published, ReadValue, Reads, UiEvent, Walk, WriteValue, tree,
@@ -1342,29 +1342,35 @@ fn every_laid_out_deck_takes_dropped_tracks() {
 }
 
 #[kithara::test]
-fn deck_letter_captions_name_their_deck() {
+fn deck_tags_name_their_deck() {
     for layout in LAYOUTS {
         let ui = compile_ui(layout).unwrap();
         let mut seen = 0_usize;
         each_node(&ui, &mut |node| {
             if let ExpandedNode::Control {
                 path,
-                spec:
-                    ControlSpec::Text {
-                        style: TextStyle::DeckLetter,
-                        label: Some(label),
-                        ..
-                    },
+                spec: ControlSpec::DeckTag { deck, .. },
                 ..
             } = node
             {
                 let path = ui.resolve(*path);
-                let letter = path.rsplit('/').nth(1).unwrap_or_default();
-                assert_eq!(ui.resolve(*label), letter.to_uppercase(), "at `{path}`");
+                let id = match deck {
+                    Deck::A => "a",
+                    Deck::B => "b",
+                    Deck::C => "c",
+                    Deck::D => "d",
+                    _ => panic!("a deck tag names A, B, C, or D"),
+                };
+                let named = format!("deck-{id}");
+                assert!(
+                    path.split('/')
+                        .any(|segment| segment == id || segment == named),
+                    "{layout:?}: deck {id} tag at `{path}` does not name that deck"
+                );
                 seen += 1;
             }
         });
-        assert!(seen > 0, "{layout:?}: no deck letter caption");
+        assert!(seen > 0, "{layout:?}: no deck tag");
     }
 }
 
@@ -3057,20 +3063,20 @@ mod strip_geometry {
     #[::kithara::test(native, tokio)]
     async fn four_channel_mixer_mirrors_a_and_c_left_and_b_and_d_right() {
         fn widen_mixer(layout: &str) -> String {
-            // The shipped 224px mixer fills the 666 and 1108 reveals exactly
-            // (deck minimum 442, then 442 again). Four channels need 400, so
+            // The shipped 224px mixer fills the 690 and 1156 reveals exactly
+            // (deck minimum 466, then 466 again). Four channels need 400, so
             // both reveals move by the extra 176 or the split is refused.
             let widened = layout
                 .replace("w: Fixed(224.0)", "w: Fixed(400.0)")
-                .replace("from: 666.0", "from: 842.0")
-                .replace("from: 1108.0", "from: 1284.0");
+                .replace("from: 690.0", "from: 866.0")
+                .replace("from: 1156.0", "from: 1332.0");
             assert!(
                 widened.contains("w: Fixed(400.0)")
-                    && widened.contains("from: 842.0")
-                    && widened.contains("from: 1284.0")
+                    && widened.contains("from: 866.0")
+                    && widened.contains("from: 1332.0")
                     && !widened.contains("w: Fixed(224.0)")
-                    && !widened.contains("from: 666.0")
-                    && !widened.contains("from: 1108.0"),
+                    && !widened.contains("from: 690.0")
+                    && !widened.contains("from: 1156.0"),
                 "the dual layout must widen the mixer and the reveals that fit it"
             );
             widened

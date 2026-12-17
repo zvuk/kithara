@@ -5,7 +5,7 @@ use crate::{
     ids::{InternId, SourceUri},
     layout::FrameSides,
     module::{
-        BindingRef, ButtonStyle, ChipStyle, ChromeStyle, ColorSource, ControlNode,
+        BindingRef, ButtonStyle, ChipStyle, ChromeStyle, ColorSource, ControlNode, Deck,
         DeckSummaryStyle, FaderStyle, GlyphStyle, IconName, MeasureAxis, Motion, PopoverAlign,
         PopoverAt, Pose, ScalarFormat, TableColumn, TableFrame, TextAlign, TextStyle, Tone,
         ViewSet, WaveStyle, WindowControlsStyle,
@@ -224,7 +224,6 @@ pub enum ControlSpec {
     },
     Wave {
         style: WaveStyle,
-        badge: Option<InternId>,
         zoom: Option<Binding>,
     },
     Vis,
@@ -302,6 +301,11 @@ pub enum ControlSpec {
     Chip {
         label: InternId,
         style: ChipStyle,
+    },
+    DeckTag {
+        deck: Deck,
+        master: Option<Binding>,
+        active: Option<Binding>,
     },
     Knob {
         label: Option<InternId>,
@@ -475,6 +479,7 @@ impl ControlSpec {
             | Self::ContextBar { .. }
             | Self::Crossfader { .. }
             | Self::DeckSummary { .. }
+            | Self::DeckTag { .. }
             | Self::Divider
             | Self::Fader { .. }
             | Self::Glyph { .. }
@@ -609,6 +614,7 @@ pub(crate) struct ControlSite<'a> {
     pub(crate) columns: &'a [TableColumn],
     pub(crate) path: &'a str,
     pub(crate) active: Option<&'a BindingRef>,
+    pub(crate) master: Option<&'a BindingRef>,
     pub(crate) color_read: Option<&'a BindingRef>,
     pub(crate) columns_state: Option<&'a BindingRef>,
     pub(crate) status: Option<&'a BindingRef>,
@@ -634,6 +640,7 @@ impl<'a> ControlSite<'a> {
             path,
             columns: &[],
             active: None,
+            master: None,
             color_read: None,
             columns_state: None,
             status: None,

@@ -59,11 +59,10 @@
                                 read: Telemetry(id: "levels"),
                                 write: Parameter(id: "gain"),
                             ),
-                            Text(
+                            DeckTag(
                                 id: "channel",
                                 size: (w: Fixed(28.0), h: Fill),
-                                style: DeckLetter,
-                                label: "A",
+                                deck: A,
                             ),
                         ],
                     ),

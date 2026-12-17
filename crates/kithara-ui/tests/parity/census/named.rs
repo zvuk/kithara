@@ -175,6 +175,10 @@ pub(crate) const ROWS: &[Row] = &[
         gestures: Gestures::empty(),
     },
     Row {
+        name: "DeckTag",
+        gestures: Gestures::empty(),
+    },
+    Row {
         name: "Cell",
         gestures: Gestures::empty(),
     },

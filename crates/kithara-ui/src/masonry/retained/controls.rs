@@ -12,6 +12,7 @@ use crate::{
         chip::Chip,
         chrome::{chevron::ChromeChevron, label::ChromeLabel},
         deck::{clock::Clock, summary::Summary, tempo::Tempo},
+        deck_tag::DeckTag,
         design::{
             cell::Cell, crossfader::Crossfader, fader::Fader, meter::Meter, segmented::Segmented,
             select::Select, status_dot::StatusDot, swatch::Swatch,
@@ -329,7 +330,7 @@ mod analysed {
         };
         let mut wave = Painted::pooled(
             Wave::new(WaveStyle::Default, skin),
-            Drawn::read(WaveStyle::Default, 1.0, None, None, &NoReads, ""),
+            Drawn::read(WaveStyle::Default, 1.0, None, &NoReads, ""),
             skin,
             &DrawBuffers::default(),
         );
@@ -549,6 +550,8 @@ impl Retained for Select {}
 impl Retained for StatusDot {}
 
 impl Retained for Swatch {}
+
+impl Retained for DeckTag {}
 
 impl Retained for Glyph {}
 

@@ -114,6 +114,7 @@ pub(crate) const fn primary(control: &ControlNode) -> Option<(Gesture, ValueKind
         | ControlNode::Glyph { .. }
         | ControlNode::StatusDot { .. }
         | ControlNode::Swatch { .. }
+        | ControlNode::DeckTag { .. }
         | ControlNode::Cell { .. }
         | ControlNode::Custom { .. }
         | ControlNode::Shader { .. } => return None,
@@ -129,6 +130,7 @@ pub(super) fn read_slots(
         (site.color_read, Some(ValueKind::Color)),
         (site.scope, Some(ValueKind::Scalar)),
         (site.zoom, Some(ValueKind::Scalar)),
+        (site.master, Some(ValueKind::Bool)),
         (site.active, Some(ValueKind::Bool)),
         (site.read, read_kind(site.control)),
     ]

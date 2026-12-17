@@ -25,16 +25,13 @@ pub(crate) mod host {
         atoms::wave::face::{Drawn, Wave as Face},
         expand::Binding,
         hosts::controls::{Draws, Reading},
-        ids::InternId,
         module::WaveStyle,
         render::Skin,
     };
 
-    /// The wave as a host draws it: the badge it wears and the endpoint its
-    /// zoom follows.
+    /// The wave as a host draws it, following the endpoint its zoom reads.
     #[derive(Builder)]
     pub(crate) struct Wave<'a> {
-        pub(crate) badge: Option<InternId>,
         pub(crate) zoom: Option<&'a Binding>,
         pub(crate) style: WaveStyle,
     }
@@ -48,7 +45,6 @@ pub(crate) mod host {
             Some(Drawn::read(
                 self.style,
                 read.ctx.wave_zoom(self.zoom),
-                self.badge.map(|id| read.ctx.ui.resolve(id)),
                 read.value,
                 &read.ctx,
                 read.scope,

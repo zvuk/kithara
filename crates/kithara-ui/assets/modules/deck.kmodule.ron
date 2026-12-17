@@ -8,7 +8,6 @@
             Wave(
                 id: "wave",
                 style: Hero,
-                badge: Some("A"),
                 read: Telemetry(id: "deck.playback.waveform", with: { "deck": "$deck" }),
                 write: Command(id: "deck.transport.seek_normalized", with: { "deck": "$deck" }),
                 zoom: Model(id: "deck.view.zoom"),
@@ -16,7 +15,7 @@
                 write_loop_start: Command(id: "deck.transport.loop_start", with: { "deck": "$deck" }),
                 write_loop_end: Command(id: "deck.transport.loop_end", with: { "deck": "$deck" }),
             ),
-            Include(id: "transport", source: "deck/transport.kmodule.ron", with: { "deck": "$deck" }),
+            Include(id: "transport", source: "deck/transport.kmodule.ron", with: { "deck": "$deck", "letter": "A" }),
             Slot(id: "extra-controls"),
         ],
     ),

@@ -191,6 +191,7 @@ pub(super) fn walk_module(
         | ControlNode::Select { id, .. }
         | ControlNode::StatusDot { id, .. }
         | ControlNode::Swatch { id, .. }
+        | ControlNode::DeckTag { id, .. }
         | ControlNode::Cell { id, .. }
         | ControlNode::Readout { id, .. }
         | ControlNode::Chip { id, .. }

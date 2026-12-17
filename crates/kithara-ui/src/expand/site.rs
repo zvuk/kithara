@@ -22,6 +22,7 @@ pub(super) struct ExtraBindings {
     pub(super) active: Option<BindingRef>,
     pub(super) color: Option<ColorSource>,
     pub(super) columns_state: Option<BindingRef>,
+    pub(super) master: Option<BindingRef>,
     pub(super) query: Option<BindingRef>,
     pub(super) scope: Option<BindingRef>,
     pub(super) status: Option<BindingRef>,
@@ -46,6 +47,7 @@ pub(super) struct ExtraBindingRefs<'a> {
     pub(super) active: Option<&'a BindingRef>,
     pub(super) columns_state: Option<&'a BindingRef>,
     pub(super) color_read: Option<&'a BindingRef>,
+    pub(super) master: Option<&'a BindingRef>,
     pub(super) query: Option<&'a BindingRef>,
     pub(super) scope: Option<&'a BindingRef>,
     pub(super) status: Option<&'a BindingRef>,
@@ -60,6 +62,7 @@ impl ExtraBindings {
             active: self.active.as_ref(),
             columns_state: self.columns_state.as_ref(),
             color_read: self.color.as_ref().and_then(ColorSource::binding),
+            master: self.master.as_ref(),
             query: self.query.as_ref(),
             scope: self.scope.as_ref(),
             status: self.status.as_ref(),
@@ -102,6 +105,10 @@ impl ExtraBindings {
                 self.substitute_glyph(context, active.as_ref(), color.as_ref(), path)?;
             }
             ControlNode::Lottie { active, .. } | ControlNode::StatusDot { active, .. } => {
+                self.active = substituted(active.as_ref(), context, path)?;
+            }
+            ControlNode::DeckTag { master, active, .. } => {
+                self.master = substituted(master.as_ref(), context, path)?;
                 self.active = substituted(active.as_ref(), context, path)?;
             }
             ControlNode::Shader { uniforms, .. } => {

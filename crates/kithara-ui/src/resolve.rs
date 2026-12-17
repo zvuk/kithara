@@ -250,6 +250,7 @@ impl Loader<'_> {
             | ControlNode::Select { .. }
             | ControlNode::StatusDot { .. }
             | ControlNode::Swatch { .. }
+            | ControlNode::DeckTag { .. }
             | ControlNode::Cell { .. }
             | ControlNode::Readout { .. }
             | ControlNode::Chip { .. }

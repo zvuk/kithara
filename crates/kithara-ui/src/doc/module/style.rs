@@ -146,7 +146,6 @@ macro_rules! text_roles {
             brand_small => BrandSmall,
             caption => Caption,
             cell => Cell,
-            deck_letter => DeckLetter,
             micro_label => MicroLabel,
             module_title => ModuleTitle,
             mono => Mono,
@@ -221,6 +220,38 @@ pub enum ChipStyle {
     PivotFamily,
     PivotMultiplier,
     Routing,
+}
+
+/// The four decks the interface names, keyed by letter.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[non_exhaustive]
+pub enum Deck {
+    A,
+    B,
+    C,
+    D,
+}
+
+impl Deck {
+    /// The letter that names the deck.
+    pub(crate) const fn letter(self) -> &'static str {
+        match self {
+            Self::A => "A",
+            Self::B => "B",
+            Self::C => "C",
+            Self::D => "D",
+        }
+    }
+
+    /// The palette role that carries the deck's hue.
+    pub(crate) const fn hue(self) -> crate::skin::ColorRole {
+        match self {
+            Self::A => crate::skin::ColorRole::DeckA,
+            Self::B => crate::skin::ColorRole::DeckB,
+            Self::C => crate::skin::ColorRole::DeckC,
+            Self::D => crate::skin::ColorRole::DeckD,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]

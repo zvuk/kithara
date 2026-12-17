@@ -134,14 +134,7 @@ pub(super) fn control_spec(
         }
         ControlNode::TitleBar { label, .. } => title_bar_spec(context, machine, label, path),
         ControlNode::Text { .. } => text_spec(context, machine, control, extra, path),
-        ControlNode::Wave { style, badge, .. } => wave_spec(
-            context,
-            machine,
-            *style,
-            badge.as_deref(),
-            extra.zoom.as_ref(),
-            path,
-        ),
+        ControlNode::Wave { style, .. } => wave_spec(context, machine, *style, extra.zoom.as_ref()),
         ControlNode::Table { .. } => table_spec(context, machine, control, extra, path),
         ControlNode::Search { .. } => Ok(ControlSpec::Search),
         ControlNode::Tree { .. } => tree_spec(context, machine, extra),
@@ -177,6 +170,7 @@ pub(super) fn control_spec(
         ControlNode::Swatch { role, label, .. } => {
             swatch_spec(context, machine.interner, *role, label, path)
         }
+        ControlNode::DeckTag { .. } => deck_tag_spec(context, machine, control, extra, path),
         _ => return caption_spec(context, control, path, machine),
     };
     spec.map(Some)
@@ -294,6 +288,23 @@ fn select_spec(
 ) -> Result<ControlSpec, UiDocError> {
     Ok(ControlSpec::Select {
         label: intern_text(context, interner, label, path, &context.origin)?,
+    })
+}
+
+fn deck_tag_spec(
+    context: &Context<'_>,
+    machine: &mut Expander<'_, '_>,
+    control: &ControlNode,
+    extra: &ExtraBindings,
+    path: &str,
+) -> Result<ControlSpec, UiDocError> {
+    let ControlNode::DeckTag { deck, .. } = control else {
+        unreachable!("deck_tag_spec is called only for a deck tag")
+    };
+    Ok(ControlSpec::DeckTag {
+        deck: context.param(deck, path)?,
+        master: optional_binding(context, machine, extra.master.as_ref())?,
+        active: optional_binding(context, machine, extra.active.as_ref())?,
     })
 }
 
@@ -472,6 +483,7 @@ fn fixed_control_spec(control: &ControlNode) -> Option<ControlSpec> {
         | ControlNode::Select { .. }
         | ControlNode::StatusDot { .. }
         | ControlNode::Swatch { .. }
+        | ControlNode::DeckTag { .. }
         | ControlNode::Cell { .. }
         | ControlNode::Readout { .. }
         | ControlNode::Chip { .. }
@@ -510,13 +522,10 @@ fn wave_spec(
     context: &Context<'_>,
     machine: &mut Expander<'_, '_>,
     style: WaveStyle,
-    badge: Option<&str>,
     zoom: Option<&BindingRef>,
-    path: &str,
 ) -> Result<ControlSpec, UiDocError> {
     Ok(ControlSpec::Wave {
         style,
-        badge: intern_optional_text(context, machine.interner, badge, path, &context.origin)?,
         zoom: intern_optional_binding(machine.interner, zoom, &context.origin)?,
     })
 }

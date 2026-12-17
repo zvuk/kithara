@@ -16,7 +16,7 @@
                     Include(
                         id: "telemetry",
                         source: "deck/transport.kmodule.ron",
-                        with: { "deck": "a" },
+                        with: { "deck": "a", "letter": "A" },
                     ),
                 ],
             ),

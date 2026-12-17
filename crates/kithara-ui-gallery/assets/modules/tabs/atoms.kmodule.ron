@@ -11,6 +11,7 @@
             Include(id: "toggles", source: "../primitives/toggles.kmodule.ron"),
             Include(id: "readouts", source: "../primitives/readouts.kmodule.ron"),
             Include(id: "chips", source: "../primitives/chips.kmodule.ron"),
+            Include(id: "deck-tags", source: "../primitives/deck-tags.kmodule.ron"),
         ],
     ),
 )

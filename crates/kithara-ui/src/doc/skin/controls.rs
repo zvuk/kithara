@@ -97,7 +97,6 @@ pub struct CrossfaderSkin {
     pub rail_frame: FrameSkin,
     pub size: SizeSpec,
     pub label_text: TextRoleSkin,
-    pub letter_text: TextRoleSkin,
     pub ticks: TickSkin,
     pub arrow_gap: f32,
     pub arrow_size: f32,
@@ -122,7 +121,6 @@ pub struct CrossfaderPatch {
     pub arrow_size: Option<f32>,
     pub label_gap: Option<f32>,
     pub label_text: Option<TextRoleSkin>,
-    pub letter_text: Option<TextRoleSkin>,
     pub padding_bottom: Option<f32>,
     pub padding_top: Option<f32>,
     pub padding_x: Option<f32>,
@@ -147,7 +145,6 @@ impl CrossfaderSkin {
         super::patch::patch_field(&mut self.thumb_color, patch.thumb_color);
         super::patch::patch_field(&mut self.thumb_notch_color, patch.thumb_notch_color);
         super::patch::patch_field(&mut self.label_text, patch.label_text);
-        super::patch::patch_field(&mut self.letter_text, patch.letter_text);
         super::patch::patch_field(&mut self.rail_frame, patch.rail_frame);
         super::patch::patch_field(&mut self.size, patch.size);
         super::patch::patch_field(&mut self.ticks, patch.ticks);
@@ -658,6 +655,31 @@ impl ChipSkin {
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize, kithara_derive::SkinWalk)]
 #[serde(deny_unknown_fields)]
 #[non_exhaustive]
+pub struct DeckTagSkin {
+    pub size: SizeSpec,
+    pub text: TextRoleSkin,
+}
+
+/// What a skin may restate of [`DeckTagSkin`].
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[serde(default, deny_unknown_fields)]
+#[non_exhaustive]
+pub struct DeckTagPatch {
+    pub size: Option<SizeSpec>,
+    pub text: Option<TextRoleSkin>,
+}
+
+impl DeckTagSkin {
+    /// Takes every field the patch restates, keeping the rest.
+    pub(crate) fn patch(&mut self, patch: DeckTagPatch) {
+        super::patch::patch_field(&mut self.size, patch.size);
+        super::patch::patch_field(&mut self.text, patch.text);
+    }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize, kithara_derive::SkinWalk)]
+#[serde(deny_unknown_fields)]
+#[non_exhaustive]
 pub struct ButtonSkin {
     /// What a button that is present but not asking to be read draws its
     /// word and its mark in.
@@ -851,7 +873,6 @@ macro_rules! define_text_skin {
         #[serde(deny_unknown_fields)]
         #[non_exhaustive]
         pub struct TextSkin {
-            pub deck_letter_active: ColorRole,
             pub size: SizeSpec,
             $(pub $field: TextRoleSkin,)*
         }
@@ -861,7 +882,6 @@ macro_rules! define_text_skin {
         #[serde(default, deny_unknown_fields)]
         #[non_exhaustive]
         pub struct TextPatch {
-            pub deck_letter_active: Option<ColorRole>,
             pub size: Option<SizeSpec>,
             $(pub $field: Option<TextRoleSkin>,)*
         }
@@ -870,9 +890,6 @@ macro_rules! define_text_skin {
 
             /// Takes every field the patch restates, keeping the rest.
             pub(crate) fn patch(&mut self, patch: TextPatch) {
-                if let Some(value) = patch.deck_letter_active {
-                    self.deck_letter_active = value;
-                }
                 if let Some(value) = patch.size {
                     self.size = value;
                 }

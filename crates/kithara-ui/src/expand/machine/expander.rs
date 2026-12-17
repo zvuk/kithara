@@ -317,6 +317,7 @@ fn finish_control(
             scope: extra.scope,
             zoom: extra.zoom,
             active: extra.active,
+            master: extra.master,
             color_read: extra.color_read,
             writes: extra.writes,
             ..ControlSite::new(control, path)
@@ -918,6 +919,7 @@ pub(in crate::expand) fn walk(
         | ControlNode::Select { id, .. }
         | ControlNode::StatusDot { id, .. }
         | ControlNode::Swatch { id, .. }
+        | ControlNode::DeckTag { id, .. }
         | ControlNode::Cell { id, .. }
         | ControlNode::Readout { id, .. }
         | ControlNode::Chip { id, .. }

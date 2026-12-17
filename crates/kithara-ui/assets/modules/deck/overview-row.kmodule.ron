@@ -14,12 +14,10 @@
                 background: BgPanel,
                 frame: (top: false, right: true, bottom: false, left: false),
                 children: [
-                    Text(
-                        id: "letter",
+                    DeckTag(
+                        id: "tag",
                         size: (w: Fill, h: Fill),
-                        style: DeckLetter,
-                        align: Center,
-                        label: "$letter",
+                        deck: "$letter",
                         active: Telemetry(id: "deck.focused", with: { "deck": "$deck" }),
                     ),
                 ],

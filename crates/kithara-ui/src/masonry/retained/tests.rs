@@ -4327,7 +4327,7 @@ fn a_hand_drawn_across_the_retained_wave_seeks() {
             "",
             r#"style: Hero,"#,
             r#"zoom: Model(id: "deck.view.zoom"),"#,
-            r#"style: Hero, badge: Some("A"), zoom: Model(id: "deck.view.zoom"),"#,
+            r#"style: Hero, zoom: Model(id: "deck.view.zoom"),"#,
         ] {
             let mut root = seeking_wave_root(extra, takes_drops);
 
@@ -4378,9 +4378,9 @@ fn studio_deck_root(reads: &DeckReads) -> (CompiledUi, MasonryRoot<TestAction>) 
                     size: (w: Fill, h: Fixed(42.0)))),
                 (weight: 2.1, node: Split(axis: Horizontal, children: [
                     (weight: 1.0, node: Module(instance: "deck-a", source: "deck.kmodule.ron",
-                        with: { "deck": "a", "letter": "A" })),
+                        with: { "deck": "a" })),
                     (weight: 1.0, node: Module(instance: "deck-b", source: "deck.kmodule.ron",
-                        with: { "deck": "b", "letter": "B" })),
+                        with: { "deck": "b" })),
                 ])),
             ]))"#,
     );
@@ -4394,13 +4394,12 @@ fn studio_deck_root(reads: &DeckReads) -> (CompiledUi, MasonryRoot<TestAction>) 
     resolver.insert(
         "deck.kmodule.ron",
         r#"(schema: "kithara.module", version: 1, id: "app-deck",
-            parameters: ["deck", "letter"],
+            parameters: ["deck"],
             drop: Some((write: Command(id: "deck.queue.load", with: { "deck": "$deck" }))),
             root: Column(background: BgInset, children: [
                 Wave(
                     id: "wave",
                     style: Hero,
-                    badge: Some("$letter"),
                     read: Telemetry(id: "deck.playback.waveform", with: { "deck": "$deck" }),
                     write: Command(id: "deck.transport.seek_normalized", with: { "deck": "$deck" }),
                     zoom: Model(id: "deck.view.zoom"),

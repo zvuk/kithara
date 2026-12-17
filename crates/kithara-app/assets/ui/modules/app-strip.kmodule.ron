@@ -19,12 +19,10 @@
                 size: (w: Fill, h: Fill),
                 children: [
                     Slot(id: "space", size: (w: Fill, h: Fill)),
-                    Text(
+                    DeckTag(
                         id: "channel",
                         size: (w: Fixed(28.0), h: Fixed(24.0)),
-                        style: DeckLetter,
-                        align: Center,
-                        label: "$letter",
+                        deck: "$letter",
                     ),
                 ],
             ),

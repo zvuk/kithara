@@ -12,7 +12,6 @@
             Wave(
                 id: "wave",
                 style: Hero,
-                badge: Some("$letter"),
                 read: Telemetry(id: "deck.playback.waveform", with: { "deck": "$deck" }),
                 write: Command(id: "deck.transport.seek_normalized", with: { "deck": "$deck" }),
                 zoom: Model(id: "deck.view.zoom", with: { "deck": "$deck" }),
@@ -25,6 +24,11 @@
                 background: BgDeep,
                 background_alpha: 0.84,
                 children: [
+                    DeckTag(
+                        id: "tag",
+                        size: (w: Fixed(24.0), h: Fill),
+                        deck: "$letter",
+                    ),
                     Button(
                         id: "play",
                         size: (w: Fixed(68.0), h: Fill),

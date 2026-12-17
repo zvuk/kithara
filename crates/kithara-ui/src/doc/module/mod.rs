@@ -4,6 +4,7 @@ mod doc;
 mod measure;
 mod motion;
 mod node;
+mod node_access;
 mod style;
 
 pub(crate) use self::style::text_roles;
@@ -15,8 +16,8 @@ pub use self::{
     motion::{Easing, Motion, Pose, Repeat},
     node::{AdaptiveStep, ControlNode, Include, Magnet},
     style::{
-        ButtonStyle, ChipStyle, DeckSummaryStyle, FaderStyle, GlyphStyle, IconName, PopoverAlign,
-        PopoverAt, PopoverDismiss, ScalarFormat, TableColumn, TableColumnStyle, TableFrame,
-        TextAlign, TextStyle, Tone, WaveStyle, WindowControlsStyle,
+        ButtonStyle, ChipStyle, Deck, DeckSummaryStyle, FaderStyle, GlyphStyle, IconName,
+        PopoverAlign, PopoverAt, PopoverDismiss, ScalarFormat, TableColumn, TableColumnStyle,
+        TableFrame, TextAlign, TextStyle, Tone, WaveStyle, WindowControlsStyle,
     },
 };

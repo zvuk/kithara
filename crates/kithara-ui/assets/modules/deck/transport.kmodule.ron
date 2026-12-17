@@ -2,13 +2,18 @@
     schema: "kithara.module",
     version: 1,
     id: "deck-transport",
-    parameters: ["deck"],
+    parameters: ["deck", "letter"],
     root: Row(
         gap: 0.0,
         size: (w: Fill, h: Fixed(30.0)),
         background: BgDeep,
         background_alpha: 0.84,
         children: [
+            DeckTag(
+                id: "tag",
+                size: (w: Fixed(24.0), h: Fill),
+                deck: "$letter",
+            ),
             Button(
                 id: "cue",
                 size: (w: Fixed(58.0), h: Fixed(30.0)),
