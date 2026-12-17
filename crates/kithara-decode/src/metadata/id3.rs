@@ -89,6 +89,17 @@ fn synchsafe(bytes: &[u8]) -> io::Result<usize> {
     })
 }
 
+/// Bytes an extended header holds past its four size bytes.
+fn extended_size(version: Version, size: [u8; 4]) -> io::Result<usize> {
+    let size = match version {
+        Version::V4 => synchsafe(&size)?.checked_sub(4),
+        Version::V2 | Version::V3 => {
+            Some(usize::try_from(u32::from_be_bytes(size)).map_err(invalid)?)
+        }
+    };
+    size.ok_or_else(|| invalid("ID3 extended header"))
+}
+
 struct FrameHeader<'a> {
     key: &'a [u8],
     size: usize,
@@ -181,20 +192,23 @@ fn frame_body(key: &[u8], size: usize, encoded: bool) -> FrameBody {
 /// Where an unsynchronised tag body stands: `remaining` source bytes belong
 /// to the tag, and a `0` that follows `0xff` is padding rather than data.
 struct TagBody {
-    remaining: usize,
     after_ff: bool,
+    remaining: usize,
 }
 
 impl<R: Read + Seek + ?Sized, S: HasPool<u8>> Reader<'_, R, S> {
+    /// Parses the frames of one tag. `ID3v2.2` and `ID3v2.3` unsynchronise
+    /// the whole tag, so a frame size counts the bytes left once the padding
+    /// is gone. `ID3v2.4` pads each frame and its size already counts the
+    /// padding.
     pub(super) fn id3(&mut self, header: &[u8; 10]) -> io::Result<()> {
         let version = Version::try_from(header[3])?;
-        let mut remaining = self.id3_body_size(version, header)?;
-        // ID3v2.2 and ID3v2.3 unsynchronise the whole tag, so a frame size
-        // counts the bytes left once the padding is gone. ID3v2.4 pads each
-        // frame and its size already counts the padding.
+        let size = synchsafe(&header[6..10])?;
+        let extended = header[5] & 0x40 != 0 && !matches!(version, Version::V2);
         if header[5] & 0x80 != 0 && !matches!(version, Version::V4) {
-            return self.id3_tag_unsynchronised(version, remaining);
+            return self.id3_tag_unsynchronised(version, extended, size);
         }
+        let mut remaining = self.id3_body_size(version, extended, size)?;
         while remaining >= version.header_len() {
             let mut frame = [0; 10];
             self.read(&mut frame[..version.header_len()])?;
@@ -211,40 +225,45 @@ impl<R: Read + Seek + ?Sized, S: HasPool<u8>> Reader<'_, R, S> {
         Ok(())
     }
 
-    /// Source bytes the tag holds after its extended header, which `ID3v2.2`
-    /// never carries.
-    fn id3_body_size(&mut self, version: Version, header: &[u8; 10]) -> io::Result<usize> {
-        let size = synchsafe(&header[6..10])?;
-        if header[5] & 0x40 != 0 && !matches!(version, Version::V2) {
-            return size
-                .checked_sub(self.id3_extended(version)?)
-                .ok_or_else(|| invalid("ID3 extended extent"));
+    /// Source bytes the tag holds after its extended header.
+    fn id3_body_size(
+        &mut self,
+        version: Version,
+        extended: bool,
+        size: usize,
+    ) -> io::Result<usize> {
+        if !extended {
+            return Ok(size);
         }
-        Ok(size)
+        size.checked_sub(self.id3_extended(version)?)
+            .ok_or_else(|| invalid("ID3 extended extent"))
     }
 
     fn id3_extended(&mut self, version: Version) -> io::Result<usize> {
         let mut size = [0; 4];
         self.read(&mut size)?;
-        let size = match version {
-            Version::V4 => synchsafe(&size)?.checked_sub(4),
-            Version::V2 | Version::V3 => {
-                Some(usize::try_from(u32::from_be_bytes(size)).map_err(invalid)?)
-            }
-        }
-        .ok_or_else(|| invalid("ID3 extended header"))?;
+        let size = extended_size(version, size)?;
         self.source
             .seek(SeekFrom::Current(i64::try_from(size).map_err(invalid)?))?;
         size.checked_add(4)
             .ok_or_else(|| invalid("ID3 extended size"))
     }
 
-    /// Frames of a tag whose whole body is stored unsynchronised.
-    fn id3_tag_unsynchronised(&mut self, version: Version, remaining: usize) -> io::Result<()> {
+    /// Frames of a tag whose whole body is stored unsynchronised, extended
+    /// header included.
+    fn id3_tag_unsynchronised(
+        &mut self,
+        version: Version,
+        extended: bool,
+        size: usize,
+    ) -> io::Result<()> {
         let mut body = TagBody {
-            remaining,
             after_ff: false,
+            remaining: size,
         };
+        if extended {
+            self.skip_unsynchronised_extended(&mut body, version)?;
+        }
         loop {
             let mut header = [0; 10];
             if !self.unsynchronised(&mut body, &mut header[..version.header_len()])? {
@@ -294,6 +313,20 @@ impl<R: Read + Seek + ?Sized, S: HasPool<u8>> Reader<'_, R, S> {
             skipped += wrote;
         }
         Ok(())
+    }
+
+    /// Steps the extended header of an unsynchronised tag, which the tag
+    /// flag escapes together with its frames.
+    fn skip_unsynchronised_extended(
+        &mut self,
+        body: &mut TagBody,
+        version: Version,
+    ) -> io::Result<()> {
+        let mut size = [0; 4];
+        if !self.unsynchronised(body, &mut size)? {
+            return Err(invalid("ID3 extended header"));
+        }
+        self.skip_unsynchronised(body, extended_size(version, size)?)
     }
 
     /// Reads one run of an unsynchronised tag body into `out` without the

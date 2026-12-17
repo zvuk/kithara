@@ -158,6 +158,18 @@ fn id3_tag_unsynchronization_reads_an_escaped_frame_size() {
 }
 
 #[kithara::test]
+fn id3_tag_unsynchronization_steps_an_escaped_extended_header() {
+    // The extended header is 0xff00 bytes long, so its size field ends in
+    // `0xff 0x00` and the tag-level unsynchronisation pads the header itself.
+    let mut body = b"\0\0\xff\0\0\0\0\0\0\0".to_vec();
+    body.resize(4 + 0xff00, 0);
+    body.extend(id3_body(&[("TIT2", b"\x03Title")]));
+    let bytes = id3_tag(3, 0xc0, &unsynchronize(&body));
+    let tags = extract(&mut Cursor::new(bytes)).expect("extract");
+    assert_eq!(tags.title.as_deref(), Some("Title"));
+}
+
+#[kithara::test]
 fn id3_tag_unsynchronization_skips_oversized_artwork_and_keeps_tags() {
     let mut picture = b"\x03image/jpeg\0\x03\0\xff\x00\xff\xe0".to_vec();
     picture.resize(MAX_EMBEDDED_ARTWORK_BYTES + 64 * 1024 + 1, 0x41);
